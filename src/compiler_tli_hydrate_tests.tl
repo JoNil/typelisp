@@ -1261,7 +1261,9 @@
         [holder : load.CompilerLoadTliCatalogBox
           (ptr-read
             (int->ptr
-              (cast (array-ref state.tli-catalog-ptr 0) : u64)
+              (cast
+                (load.compiler-load-session-state-tli-box-ptr (& state))
+                : u64)
               : (Ptr load.CompilerLoadTliCatalogBox)))]
         [gid : i64
           (hydrate.tli-multi-catalog-find-module (& holder.multi) "stdlib.io")]

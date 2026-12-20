@@ -44,6 +44,7 @@
 (import lint_core)
 (import tlci_core as tlci)
 (import tlci_loader as tlci_loader_support)
+(import compiler_abort as abort)
 (import compiler_owned_view as owned_view)
 (import compiler_source_overlay as source_overlay)
 (import package_cache_core)
@@ -898,7 +899,8 @@
   (slots (__tl_dyn-array CompilerLoadDependencyCatalogEntry))
   (len i64))
 
-(defstruct CompilerLoadDependencyCatalogRegistry
+(defstruct CompilerLoadDependencyCatalogData
+  (id u64)
   ;; The registry owns parsed image/key storage. Native mappings must be
   ;; released before this arena is destroyed.
   (owner-arena (__tl_dyn-array i64))
@@ -907,6 +909,13 @@
   ;; The first failed release of a replaced mapping, copied into the owner
   ;; arena; empty when none failed. Session release reports it once.
   (deferred-release-error (__tl_dyn-array String)))
+
+;; Copy handle into `compiler-load-slot-registry.catalog-slots` so a package
+;; child session shares its enclosing package's admitted dependency catalog by
+;; value without aliasing or copying the underlying storage.
+(defstruct CompilerLoadDependencyCatalogRegistry
+  (slot i64)
+  (id u64))
 
 ;; Small lifetime-bound capability used by typechecking after dependency
 ;; discovery is complete. The address points at the registry's stable one-slot
@@ -978,12 +987,13 @@
     (__tl_make-array CompilerLoadDependencyCatalogEntry 0)
     0))
 
-(define (compiler-load-dependency-catalog-registry-new) : CompilerLoadDependencyCatalogRegistry
-  (CompilerLoadDependencyCatalogRegistry
-    (__tl_make-array 0)
-    (__tl_make-array (compiler-load-dependency-catalog-empty-list))
-    (__tl_make-array 0)
-    (__tl_make-array "")))
+(define (compiler-load-dependency-catalog-data-empty) : CompilerLoadDependencyCatalogData
+  (CompilerLoadDependencyCatalogData
+    (cast 0 : u64)
+    (__tl_make-array i64 0)
+    (__tl_make-array CompilerLoadDependencyCatalogList 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array String 0)))
 
 ;; What answers a session's source reads during an overlay check (#7455). While
 ;; `active`, an admitted overlay entry answers its canonical path, every other
@@ -1047,7 +1057,18 @@
   (cfgs sym_i64_env.SymI64Env)
   (stdlib-roots svec.Vec))
 
+;; Copy handle into `compiler-load-slot-registry.session-slots`.
+;; `shared-address` carries the single monotonic per-session identity validated
+;; on every slot access, install, and retire. `abi-pad` (always 0) keeps the
+;; `Copy` handle at 24 bytes (> 16 bytes) so TypeLisp classifies it as
+;; memory-backed and permits `(&mut load CompilerLoadSessionState)` borrows
+;; retained inside driver and lowering context records (E0207).
 (defstruct CompilerLoadSessionState
+  (slot i64)
+  (shared-address u64)
+  (abi-pad u64))
+
+(defstruct CompilerLoadSessionData
   (cache-enabled (__tl_dyn-array bool))
   (program-cache-enabled (__tl_dyn-array bool))
   (ast-floor (__tl_dyn-array i64))
@@ -1072,12 +1093,13 @@
   (lazy-qualified-observer CompilerLoadLazyQualifiedObserverState)
   (embedded-stdlib-provenance CompilerLoadEmbeddedStdlibProvenanceState)
   (dependency-catalog CompilerLoadDependencyCatalogRegistry)
+  (owns-dependency-catalog bool)
   ;; Verification policy is snapshotted per package build before admission.
   ;; A process environment lookup must never become mutable route state shared
   ;; by interleaved compiler jobs.
   (dependency-tlci-force-source (__tl_dyn-array bool))
   (package-release (__tl_dyn-array bool))
-  (invocation-paths cli_option.CompilerInvocationPaths)
+  (invocation-paths (__tl_dyn-array cli_option.CompilerInvocationPaths))
   (manifests (__tl_dyn-array CompilerPackageManifestInput))
   ;; Intern table this session's floor bookkeeping is bound to once
   ;; `compiler-load-session-state-use-with-intern-state!` installs it; the
@@ -1092,9 +1114,7 @@
   ;; accumulate in the process-lived session owner across batch entries. The
   ;; mutable handle names a dedicated, resettable payload arena.
   (surface-summary-owner-arena (__tl_dyn-array i64))
-  ;; Stable arena address of the canonical shallow state record. Every field
-  ;; is itself an arena-backed handle, so reading this record preserves the
-  ;; session identity without a reference-typed temporary during bootstrap.
+  ;; Owner arena captured when this session was allocated.
   (owner-arena i64)
   (owner-arena-handle arena.Arena)
   (shared-address u64)
@@ -1115,6 +1135,329 @@
   ;; CompilerLoadParsedProgramSlot. Slot storage lives in `owner-arena`.
   (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms))
   (lzss-dict-cache (__tl_dyn-array lzss.CompilerLzssDictCache)))
+
+;; Process-lifetime arena (`0`) captured at module startup so persistent slot
+;; tables and free lists never allocate inside transient compile/job arenas.
+(define compiler-load-session-slot-arena : arena.Arena
+  (arena.current))
+
+(define (compiler-load-session-data-empty) : CompilerLoadSessionData
+  (CompilerLoadSessionData
+    (__tl_make-array bool 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array CompilerLoadProgramCacheSlot 0)
+    (__tl_make-array CompilerLoadProgramAdmissionSlot 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array CompilerLoadPreludeCacheSlot 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array String 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array CompilerLoadSurfaceSummaryList 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (CompilerLoadLazyQualifiedObserverState
+      (__tl_make-array bool 0)
+      (__tl_make-array i64 0)
+      (__tl_make-array sym_i64_env.SymI64Env 0)
+      (__tl_make-array CompilerLoadLazyQualifiedObserverStack 0))
+    (CompilerLoadEmbeddedStdlibProvenanceState
+      (__tl_make-array sym_i64_env.SymI64Env 0)
+      (__tl_make-array sym_i64_env.SymI64Env 0)
+      (__tl_make-array sym_i64_env.SymI64Env 0)
+      (__tl_make-array sym_i64_env.SymI64Env 0)
+      (__tl_make-array sym_i64_env.SymI64Env 0)
+      (__tl_make-array (__tl_dyn-array String) 0)
+      (__tl_make-array (__tl_dyn-array String) 0)
+      (__tl_make-array (__tl_dyn-array String) 0)
+      (__tl_make-array (__tl_dyn-array String) 0)
+      (__tl_make-array sym_i64_env.SymI64Env 0)
+      (__tl_make-array bool 0)
+      (__tl_make-array CompilerLoadPreludeFailure 0)
+      (__tl_make-array CompilerLoadStdlibProofs 0))
+    (CompilerLoadDependencyCatalogRegistry 0 (cast 0 : u64))
+    false
+    (__tl_make-array bool 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array cli_option.CompilerInvocationPaths 0)
+    (__tl_make-array CompilerPackageManifestInput 0)
+    (__tl_make-array ci.InternCompatState 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array bool 0)
+    (__tl_make-array i64 0)
+    0
+    compiler-load-session-slot-arena
+    (cast 0 : u64)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array CompilerLoadSourceProvider 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array CompilerLoadPackageGraphInputs 0)
+    (__tl_make-array cdiag.CompilerDiagnosticList 0)
+    (__tl_make-array cdiag.CompilerDiagnosticList 0)
+    (__tl_make-array CompilerLoadParsedPrograms 0)
+    (__tl_make-array lzss.CompilerLzssDictCache 0)))
+
+(define (compiler-load-session-slots-make [cap : i64]) : (__tl_dyn-array
+    CompilerLoadSessionData)
+  (let
+    [slots : (__tl_dyn-array CompilerLoadSessionData)
+      (__tl_make-array (compiler-load-session-data-empty))]
+    (for [_index (iterator.range 1 cap)]
+      (__tl_array-push! slots (compiler-load-session-data-empty)))
+    slots))
+
+(defstruct CompilerLoadSlotFreeList
+  (slots (__tl_dyn-array i64))
+  (count i64))
+
+;; Process-lifetime arena (`0`) slot tables and free lists consolidated into
+;; one registry so persistent tables never allocate inside transient compile
+;; arenas and module state stays behind a single mutable root.
+;; `free-lists` slot 0 tracks recycled dependency catalog slots; slot 1 tracks
+;; recycled session slots.
+(defstruct CompilerLoadSlotRegistry
+  (catalog-slots (__tl_dyn-array CompilerLoadDependencyCatalogData))
+  (catalog-slot-count i64)
+  (catalog-next-id u64)
+  (session-slots (__tl_dyn-array CompilerLoadSessionData))
+  (session-slot-count i64)
+  (session-next-id u64)
+  (free-lists (__tl_dyn-array CompilerLoadSlotFreeList)))
+
+(define (compiler-load-slot-registry-init) : CompilerLoadSlotRegistry
+  (let
+    [free-lists : (__tl_dyn-array CompilerLoadSlotFreeList)
+      (__tl_make-array (CompilerLoadSlotFreeList (__tl_make-array i64 16) 0))]
+    (__tl_array-push!
+      free-lists
+      (CompilerLoadSlotFreeList (__tl_make-array i64 16) 0))
+    (CompilerLoadSlotRegistry
+      (__tl_make-array CompilerLoadDependencyCatalogData 16)
+      1
+      (cast 1 : u64)
+      (compiler-load-session-slots-make 16)
+      1
+      (cast 1 : u64)
+      free-lists)))
+
+(define compiler-load-slot-registry : CompilerLoadSlotRegistry
+  (compiler-load-slot-registry-init))
+
+(define (compiler-load-slot-free-pop! [kind : i64]) : i64
+  (let
+    [count : i64 (array-ref compiler-load-slot-registry.free-lists kind).count]
+    (if (> count 0)
+      (let
+        [next-count : i64 (- count 1)]
+        (set!
+          (array-ref compiler-load-slot-registry.free-lists kind).count
+          next-count)
+        (array-ref
+          (array-ref compiler-load-slot-registry.free-lists kind).slots
+          next-count))
+      0)))
+
+(define (compiler-load-slot-free-push! [kind : i64] [slot : i64]) : unit
+  (in-arena
+    compiler-load-session-slot-arena
+    (let
+      [count : i64
+        (array-ref compiler-load-slot-registry.free-lists kind).count]
+      [old-cap : i64
+        (array-length
+          (array-ref compiler-load-slot-registry.free-lists kind).slots)]
+      (when
+        (>= count old-cap)
+        (let
+          [next-cap : i64
+            (if (< old-cap 16)
+              16
+              (* old-cap 2))]
+          [next : (__tl_dyn-array i64) (__tl_make-array i64 next-cap)]
+          (for [index (iterator.range 0 count)]
+            (set!
+              (array-ref next index)
+              (array-ref
+                (array-ref compiler-load-slot-registry.free-lists kind).slots
+                index)))
+          (set!
+            (array-ref compiler-load-slot-registry.free-lists kind).slots
+            next)))
+      (set!
+        (array-ref
+          (array-ref compiler-load-slot-registry.free-lists kind).slots
+          count)
+        slot)
+      (set!
+        (array-ref compiler-load-slot-registry.free-lists kind).count
+        (+ count 1)))))
+
+(define (compiler-load-session-slot-abort)
+  (:cold) : never
+  (abort.compiler-abort
+    "tl: compiler_load: stale or invalid CompilerLoadSessionState handle\n"))
+
+(define (compiler-load-catalog-slot-abort)
+  (:cold) : never
+  (abort.compiler-abort
+    "tl: compiler_load: stale or invalid CompilerLoadDependencyCatalogRegistry handle\n"))
+
+(define (compiler-load-session-validated-slot
+  [slot : i64]
+  [shared-address : u64]) : i64
+  (if (and
+    (> slot 0)
+    (< slot compiler-load-slot-registry.session-slot-count)
+    (!= shared-address (cast 0 : u64))
+    (=
+      (array-ref compiler-load-slot-registry.session-slots slot).shared-address
+      shared-address))
+    slot
+    (compiler-load-session-slot-abort)))
+
+(define (compiler-load-catalog-validated-slot [slot : i64] [id : u64]) : i64
+  (if (and
+    (> slot 0)
+    (< slot compiler-load-slot-registry.catalog-slot-count)
+    (!= id (cast 0 : u64))
+    (= (array-ref compiler-load-slot-registry.catalog-slots slot).id id))
+    slot
+    (compiler-load-catalog-slot-abort)))
+
+(define (compiler-load-catalog-validated-slot-for-handle
+  [catalog : CompilerLoadDependencyCatalogRegistry]) : i64
+  (compiler-load-catalog-validated-slot catalog.slot catalog.id))
+
+(defmacro (compiler-load-session-data [state : Expr]) : Expr
+  `(array-ref
+    compiler-load-slot-registry.session-slots
+    (compiler-load-session-validated-slot
+      (__tl-project-field ,state slot)
+      (__tl-project-field ,state shared-address))))
+
+(defmacro (compiler-load-session-invocation-paths-ref [state : Expr]) : Expr
+  `(array-ref
+    (__tl-project-field (compiler-load-session-data ,state) invocation-paths)
+    0))
+
+(defmacro (compiler-load-session-catalog-data [state : Expr]) : Expr
+  `(array-ref
+    compiler-load-slot-registry.catalog-slots
+    (compiler-load-catalog-validated-slot-for-handle
+      (__tl-project-field
+        (compiler-load-session-data ,state)
+        dependency-catalog))))
+
+(define (compiler-load-dependency-catalog-slots-move!
+  [old : (&mut (__tl_dyn-array CompilerLoadDependencyCatalogData))]
+  [next : (&mut (__tl_dyn-array CompilerLoadDependencyCatalogData))]
+  [count : i64]) : unit
+  (for [index (iterator.range 0 count)]
+    (set!
+      (array-ref next index)
+      (replace!
+        (array-ref old index)
+        (compiler-load-dependency-catalog-data-empty)))))
+
+(define (compiler-load-dependency-catalog-slots-grow!) : unit
+  (in-arena
+    compiler-load-session-slot-arena
+    (let
+      [old-cap : i64 (array-length compiler-load-slot-registry.catalog-slots)]
+      [next-cap : i64
+        (if (< old-cap 16)
+          16
+          (* old-cap 2))]
+      [next : (__tl_dyn-array CompilerLoadDependencyCatalogData)
+        (__tl_make-array CompilerLoadDependencyCatalogData next-cap)]
+      (compiler-load-dependency-catalog-slots-move!
+        (&mut compiler-load-slot-registry.catalog-slots)
+        (&mut next)
+        compiler-load-slot-registry.catalog-slot-count)
+      (set! compiler-load-slot-registry.catalog-slots next))))
+
+(define (compiler-load-dependency-catalog-slot-alloc!
+  [data : CompilerLoadDependencyCatalogData]) : CompilerLoadDependencyCatalogRegistry
+  (let
+    [recycled : i64 (compiler-load-slot-free-pop! 0)]
+    [slot : i64
+      (if (> recycled 0)
+        recycled
+        (let
+          [next : i64 compiler-load-slot-registry.catalog-slot-count]
+          (when
+            (>= next (array-length compiler-load-slot-registry.catalog-slots))
+            (compiler-load-dependency-catalog-slots-grow!))
+          (set! compiler-load-slot-registry.catalog-slot-count (+ next 1))
+          next))]
+    [id : u64 compiler-load-slot-registry.catalog-next-id]
+    (set! compiler-load-slot-registry.catalog-next-id (+ id (cast 1 : u64)))
+    (set! data.id id)
+    (set! (array-ref compiler-load-slot-registry.catalog-slots slot) data)
+    (CompilerLoadDependencyCatalogRegistry slot id)))
+
+(define (compiler-load-dependency-catalog-registry-new) : CompilerLoadDependencyCatalogRegistry
+  (compiler-load-dependency-catalog-slot-alloc!
+    (CompilerLoadDependencyCatalogData
+      (cast 0 : u64)
+      (__tl_make-array 0)
+      (__tl_make-array (compiler-load-dependency-catalog-empty-list))
+      (__tl_make-array 0)
+      (__tl_make-array ""))))
+
+(define (compiler-load-session-slots-move!
+  [old : (&mut (__tl_dyn-array CompilerLoadSessionData))]
+  [next : (&mut (__tl_dyn-array CompilerLoadSessionData))]
+  [count : i64]) : unit
+  (for [index (iterator.range 0 count)]
+    (set!
+      (array-ref next index)
+      (replace! (array-ref old index) (compiler-load-session-data-empty)))))
+
+(define (compiler-load-session-slots-grow!) : unit
+  (in-arena
+    compiler-load-session-slot-arena
+    (let
+      [old-cap : i64 (array-length compiler-load-slot-registry.session-slots)]
+      [next-cap : i64
+        (if (< old-cap 16)
+          16
+          (* old-cap 2))]
+      [next : (__tl_dyn-array CompilerLoadSessionData)
+        (compiler-load-session-slots-make next-cap)]
+      (compiler-load-session-slots-move!
+        (&mut compiler-load-slot-registry.session-slots)
+        (&mut next)
+        compiler-load-slot-registry.session-slot-count)
+      (set! compiler-load-slot-registry.session-slots next))))
+
+(define (compiler-load-session-slot-alloc! [data : CompilerLoadSessionData]) : CompilerLoadSessionState
+  (let
+    [recycled : i64 (compiler-load-slot-free-pop! 1)]
+    [slot : i64
+      (if (> recycled 0)
+        recycled
+        (let
+          [next : i64 compiler-load-slot-registry.session-slot-count]
+          (when
+            (>= next (array-length compiler-load-slot-registry.session-slots))
+            (compiler-load-session-slots-grow!))
+          (set! compiler-load-slot-registry.session-slot-count (+ next 1))
+          next))]
+    [id : u64 compiler-load-slot-registry.session-next-id]
+    (set! compiler-load-slot-registry.session-next-id (+ id (cast 1 : u64)))
+    (set! data.shared-address id)
+    (set! (array-ref compiler-load-slot-registry.session-slots slot) data)
+    (CompilerLoadSessionState slot id (cast 0 : u64))))
 
 ;; Per-source traversal data stays explicit without widening the hot recursive
 ;; declaration-loader call for each independently owned field.
@@ -1163,11 +1506,6 @@
   [cell : (& cell (__tl_dyn-array bool))]) : bool
   (array-ref cell 0))
 
-(define (compiler-load-session-state-bool-cell-set!
-  [cell : (__tl_dyn-array bool)]
-  [value : bool]) : unit
-  (set! (array-ref cell 0) value))
-
 (define compiler-load-no-stdlib-roots-cell : (__tl_dyn-array String)
   (__tl_make-array String 0))
 
@@ -1207,20 +1545,21 @@
 
 (define (compiler-load-session-package-profile
   [state : (& CompilerLoadSessionState)]) : pkg_profile.PackageProfile
-  (if (array-ref state.package-release 0)
+  (if (array-ref (compiler-load-session-data state).package-release 0)
     (pkg_profile.PackageProfile.Release)
     (pkg_profile.PackageProfile.Dev)))
 
 (define (compiler-load-session-set-package-profile!
   [state : CompilerLoadSessionState]
   [profile : pkg_profile.PackageProfile]) : unit
-  (compiler-load-session-state-bool-cell-set!
-    state.package-release
+  (set!
+    (array-ref (compiler-load-session-data state).package-release 0)
     (pkg_profile.package-profile-release? (& profile))))
 
 (define (compiler-load-session-state-new-with-reset-safety-and-catalog
   [standalone-reset-safe : bool]
   [catalog : CompilerLoadDependencyCatalogRegistry]
+  [owns-dependency-catalog : bool]
   [profile : pkg_profile.PackageProfile]
   [invocation-paths : cli_option.CompilerInvocationPaths]
   [manifests : (__tl_dyn-array CompilerPackageManifestInput)]) : CompilerLoadSessionState
@@ -1233,8 +1572,8 @@
       (compiler-load-session-state-i64-cell 0)]
     [lazy-qualified-observer : CompilerLoadLazyQualifiedObserverState
       (compiler-load-lazy-qualified-observer-state-new)]
-    [initial : CompilerLoadSessionState
-      (CompilerLoadSessionState
+    [initial : CompilerLoadSessionData
+      (CompilerLoadSessionData
         (compiler-load-session-state-flags-new)
         (compiler-load-session-state-bool-cell true)
         (compiler-load-session-state-i64-cell 0)
@@ -1259,10 +1598,11 @@
         lazy-qualified-observer
         (compiler-load-embedded-stdlib-provenance-state-new)
         catalog
+        owns-dependency-catalog
         (compiler-load-session-state-bool-cell false)
         (compiler-load-session-state-bool-cell
           (pkg_profile.package-profile-release? (& profile)))
-        invocation-paths
+        (__tl_make-array invocation-paths)
         manifests
         (__tl_make-array ci.InternCompatState 1)
         (compiler-load-session-state-bool-cell false)
@@ -1270,7 +1610,7 @@
         (compiler-load-session-state-i64-cell 0)
         (arena.tl_arena_current)
         (arena.current)
-        0
+        (cast 0 : u64)
         (compiler-load-session-state-i64-cell 0)
         (compiler-load-session-state-i64-cell 0)
         (compiler-load-source-provider-cell)
@@ -1280,18 +1620,14 @@
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (compiler-load-parsed-programs-empty))
         (__tl_make-array lzss.CompilerLzssDictCache.Empty))]
-    [cell : (__tl_dyn-array CompilerLoadSessionState) (__tl_make-array initial)]
-    [address : u64
-      (unsafe
-        (ptr->int (__tl_array-data cell)))]
-    (set! (array-ref cell 0).shared-address address)
-    (owned_view.compiler-owned-element-view cell 0)))
+    (compiler-load-session-slot-alloc! initial)))
 
 (define (compiler-load-session-state-new-with-standalone-reset-safety
   [standalone-reset-safe : bool]) : CompilerLoadSessionState
   (compiler-load-session-state-new-with-reset-safety-and-catalog
     standalone-reset-safe
     (compiler-load-dependency-catalog-registry-new)
+    true
     (pkg_profile.package-default-profile)
     (cli_option.compiler-invocation-paths)
     (__tl_make-array CompilerPackageManifestInput 0)))
@@ -1302,6 +1638,7 @@
   (compiler-load-session-state-new-with-reset-safety-and-catalog
     standalone
     (compiler-load-dependency-catalog-registry-new)
+    true
     (pkg_profile.package-default-profile)
     (cli_option.clone-compiler-invocation-paths paths)
     (__tl_make-array CompilerPackageManifestInput 0)))
@@ -1331,6 +1668,7 @@
       (compiler-load-session-state-new-with-reset-safety-and-catalog
         true
         (compiler-load-dependency-catalog-registry-new)
+        true
         (pkg_profile.package-default-profile)
         (cli_option.clone-compiler-invocation-paths paths)
         manifests))
@@ -1340,23 +1678,29 @@
 (define (compiler-command-session-finish
   [previous : CompilerCommandSession]
   [status : i64]) : i64
-  (compiler-load-default-session-use!)
-  (compiler-load-tli-release!)
   (let
-    [child : CompilerLoadSessionState (compiler-load-serial-test-session-state)]
-    [released
-      (compiler-load-session-state-dependency-catalog-release!
-        (&mut (compiler-load-serial-test-session-state)))]
-    (compiler-load-session-state-surface-summaries-reset! (& child))
-    (compiler-load-session-state-embedded-provenance-reset! (& child))
-    (compiler-load-session-state-dotted-path-cache-reset! child)
-    (compiler-load-default-session-state-set! previous.previous-default)
-    (compiler-load-session-state-restore! previous.active)
-    (match released
-      [(Ok) status]
-      [(Err message)
-        (io.print-error message)
-        1])))
+    [displaced-active : CompilerLoadSessionState
+      compiler-load-active-session-state]
+    (compiler-load-default-session-use!)
+    (compiler-load-tli-release!)
+    (let
+      [child : CompilerLoadSessionState
+        (compiler-load-serial-test-session-state)]
+      [released
+        (compiler-load-session-state-dependency-catalog-release!
+          (&mut (compiler-load-serial-test-session-state)))]
+      (compiler-load-session-state-surface-summaries-reset! (& child))
+      (compiler-load-session-state-embedded-provenance-reset! (& child))
+      (compiler-load-session-state-dotted-path-cache-reset! child)
+      (compiler-load-default-session-state-set! previous.previous-default)
+      (compiler-load-session-state-restore! previous.active)
+      (compiler-load-session-state-retire! (& child))
+      (compiler-load-session-state-retire! (& displaced-active))
+      (match released
+        [(Ok) status]
+        [(Err message)
+          (io.print-error message)
+          1]))))
 
 (define (compiler-load-clone-manifest-inputs
   [source : (& (__tl_dyn-array CompilerPackageManifestInput))]) : (__tl_dyn-array
@@ -1375,16 +1719,16 @@
   (compiler-load-session-state-new-with-reset-safety-and-catalog
     true
     (compiler-load-dependency-catalog-registry-new)
+    true
     (compiler-load-session-package-profile parent)
-    (cli_option.clone-compiler-invocation-paths (& parent.invocation-paths))
-    (compiler-load-clone-manifest-inputs (& parent.manifests))))
+    (cli_option.clone-compiler-invocation-paths
+      (& (compiler-load-session-invocation-paths-ref parent)))
+    (compiler-load-clone-manifest-inputs
+      (& (compiler-load-session-data parent).manifests))))
 
-;; A package child owns fresh parse caches and hydrated surfaces, but borrows the
-;; enclosing package's admitted images. Its teardown must release only those
-;; derived surfaces, never the enclosing catalog or its executable mappings.
-(define (compiler-load-session-state-new-for-package-child
+(define (compiler-load-session-state-new-for-package-child-with-owned-paths
   [parent : (& CompilerLoadSessionState)]
-  [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerLoadSessionState
+  [paths : cli_option.CompilerInvocationPaths]) : CompilerLoadSessionState
   (let
     [force-source : bool
       (compiler-load-session-state-dependency-tlci-force-source? parent)]
@@ -1393,25 +1737,41 @@
     [state : CompilerLoadSessionState
       (compiler-load-session-state-new-with-reset-safety-and-catalog
         true
-        (owned_view.compiler-owned-reference-shared-view
-          (& parent.dependency-catalog))
+        (compiler-load-session-data parent).dependency-catalog
+        false
         profile
-        (cli_option.clone-compiler-invocation-paths paths)
-        (compiler-load-clone-manifest-inputs (& parent.manifests)))]
-    (set! (array-ref state.dependency-tlci-force-source 0) force-source)
+        paths
+        (compiler-load-clone-manifest-inputs
+          (& (compiler-load-session-data parent).manifests)))]
+    (set!
+      (array-ref
+        (compiler-load-session-data state).dependency-tlci-force-source
+        0)
+      force-source)
     state))
+
+;; A package child owns fresh parse caches and hydrated surfaces, but borrows the
+;; enclosing package's admitted images. Its teardown must release only those
+;; derived surfaces, never the enclosing catalog or its executable mappings.
+(define (compiler-load-session-state-new-for-package-child
+  [parent : (& CompilerLoadSessionState)]
+  [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerLoadSessionState
+  (compiler-load-session-state-new-for-package-child-with-owned-paths
+    parent
+    (cli_option.clone-compiler-invocation-paths paths)))
 
 (define (compiler-load-session-state-new) : CompilerLoadSessionState
   (compiler-load-session-state-new-with-standalone-reset-safety false))
 
 (define (compiler-load-session-state-tli-active?
   [state : (& CompilerLoadSessionState)]) : bool
-  (!= (array-ref state.tli-catalog-ptr 0) 0))
+  (!= (array-ref (compiler-load-session-data state).tli-catalog-ptr 0) 0))
 
 (define (compiler-load-session-state-tli-arena
   [state : (& CompilerLoadSessionState)]) : i64
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       0
       (unsafe
@@ -1420,7 +1780,8 @@
 (define (compiler-load-session-state-tli-arenas
   [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array i64)
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       (__tl_make-array i64 0)
       (unsafe
@@ -1433,15 +1794,16 @@
 (define (compiler-load-session-state-tli-release!
   [state : (& CompilerLoadSessionState)]) : unit
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.tli-stdlib-provenance-ids
+    (compiler-load-session-data state).embedded-stdlib-provenance.tli-stdlib-provenance-ids
     0
     (sym_i64_env.sym-i64-empty))
   (owned_view.compiler-owned-cell-set!
-    state.package-graph-inputs
+    (compiler-load-session-data state).package-graph-inputs
     0
     CompilerLoadPackageGraphInputs.Absent)
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (when
       (!= addr 0)
       (unsafe
@@ -1459,7 +1821,10 @@
             (tli_hydrate.tli-multi-hydrated-package-bundle-count
               (& holder.multi))]
           [base : (MutPtr i64)
-            (ptr-cast (__tl_array-data state.tli-catalog-ptr) : (MutPtr i64))]
+            (ptr-cast
+              (__tl_array-data
+                (compiler-load-session-data state).tli-catalog-ptr)
+              : (MutPtr i64))]
           (ptr-write! (ptr-offset base 1) 1)
           (ptr-write! (ptr-offset base 2) pkg-bundles)
           (ptr-write! (ptr-offset base 3) hydrated-pkg)
@@ -1471,7 +1836,8 @@
 (define (compiler-load-session-state-tli-ensure-box!
   [state : (& CompilerLoadSessionState)]) : i64
   (let
-    [existing : i64 (array-ref state.tli-catalog-ptr 0)]
+    [existing : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (!= existing 0)
       existing
       (let
@@ -1505,7 +1871,8 @@
               (let
                 [base : (MutPtr i64)
                   (ptr-cast
-                    (__tl_array-data state.tli-catalog-ptr)
+                    (__tl_array-data
+                      (compiler-load-session-data state).tli-catalog-ptr)
                     : (MutPtr i64))]
                 (ptr-write! base addr)
                 (ptr-write! (ptr-offset base 1) 0)
@@ -1517,7 +1884,8 @@
 
 (define (compiler-load-session-graph-debug-disabled?
   [state : (& CompilerLoadSessionState)]) : bool
-  (match (& (array-ref state.package-graph-inputs 0))
+  (match (&
+    (array-ref (compiler-load-session-data state).package-graph-inputs 0))
     [(Absent) false]
     [(Present _ _ _ disabled) disabled]))
 
@@ -1532,7 +1900,7 @@
     (unsafe
       (arena.from-raw-handle (compiler-load-session-state-tli-arena state)))
     (owned_view.compiler-owned-cell-set!
-      state.package-graph-inputs
+      (compiler-load-session-data state).package-graph-inputs
       0
       (CompilerLoadPackageGraphInputs.Present
         target
@@ -1707,7 +2075,8 @@
 (define (compiler-load-session-state-tli-hydrated-any?
   [state : (& CompilerLoadSessionState)]) : bool
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       false
       (unsafe
@@ -1720,7 +2089,8 @@
 (define (compiler-load-session-state-tli-archive-paths
   [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array String)
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       (__tl_make-array String 0)
       (unsafe
@@ -1735,7 +2105,8 @@
 (define (compiler-load-session-state-tli-stdlib-hydrated?
   [state : (& CompilerLoadSessionState)]) : bool
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       false
       (unsafe
@@ -1753,7 +2124,9 @@
       [holder : CompilerLoadTliCatalogBox
         (ptr-read
           (int->ptr
-            (cast (array-ref state.tli-catalog-ptr 0) : u64)
+            (cast
+              (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)
+              : u64)
             : (Ptr CompilerLoadTliCatalogBox)))]
       (tli_codec.tli-directory-snapshot-sha256
         (&
@@ -1764,7 +2137,8 @@
 (define (compiler-load-session-state-tli-startup-symbols
   [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array String)
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       (__tl_make-array String 0)
       (unsafe
@@ -1779,7 +2153,8 @@
 (define (compiler-load-session-state-tli-facts-ptr
   [state : (& CompilerLoadSessionState)]) : i64
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       0
       (unsafe
@@ -1817,7 +2192,8 @@
   [state : (& CompilerLoadSessionState)]
   [decls : (& ast.AstDeclList)]) : unit
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (when (= addr 0) (return unit))
     (unsafe
       (let
@@ -1855,7 +2231,8 @@
 (define (compiler-load-session-state-tli-catalog-ptr
   [state : (& CompilerLoadSessionState)]) : i64
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       0
       (unsafe
@@ -1885,7 +2262,8 @@
   [state : (& CompilerLoadSessionState)]
   [module-name : (& str)]) : tli_hydrate.TliOptionalDigest
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       (tli_hydrate.TliOptionalDigest.None)
       (unsafe
@@ -1901,7 +2279,8 @@
   [state : (& CompilerLoadSessionState)]
   [package-root : (& str)]) : bool
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       false
       (unsafe
@@ -1948,7 +2327,8 @@
   [entry-path : (& str)]
   [stdlib-roots : (& svec.Vec)]) : unit
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (when
       (!= addr 0)
       (let
@@ -2070,7 +2450,7 @@
   [state : (& CompilerLoadSessionState)]
   [module-name : (& str)]) : bool
   (compiler-load-tli-addr-has-module?
-    (array-ref state.tli-catalog-ptr 0)
+    (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)
     module-name))
 
 (define compiler-load-tli-hydration-error-prefix : String
@@ -2093,7 +2473,8 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       (Err
         (box
@@ -2174,7 +2555,8 @@
   [seen : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadPackageTliHydrate
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       (ResultCompilerLoadPackageTliHydrate.Missing)
       (let
@@ -2285,7 +2667,8 @@
 (define (compiler-load-session-state-tli-take-pending-source-stdlib!
   [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array String)
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       (__tl_make-array String 0)
       (unsafe
@@ -2310,7 +2693,8 @@
   [state : (& CompilerLoadSessionState)]
   [module-name : (& str)]) : unit
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (when
       (!= addr 0)
       (unsafe
@@ -2340,7 +2724,8 @@
 (define (compiler-load-session-state-tli-source-stdlib-needed
   [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array String)
   (let
-    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    [addr : i64
+      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
     (if (= addr 0)
       (__tl_make-array String 0)
       (unsafe
@@ -2380,13 +2765,14 @@
   [state : (& state CompilerLoadSessionState)]
   [force-source : bool]) : unit
   (owned_view.compiler-owned-cell-set!
-    state.dependency-tlci-force-source
+    (compiler-load-session-data state).dependency-tlci-force-source
     0
     force-source))
 
 (define (compiler-load-session-state-dependency-tlci-force-source?
   [state : (& state CompilerLoadSessionState)]) : bool
-  (compiler-load-session-state-bool-cell-get state.dependency-tlci-force-source))
+  (compiler-load-session-state-bool-cell-get
+    (compiler-load-session-data state).dependency-tlci-force-source))
 
 (define (compiler-load-dependency-tlci-force-source?) : bool
   (compiler-load-session-state-dependency-tlci-force-source?
@@ -2399,14 +2785,15 @@
       (unsafe
         (ptr->int
           (ptr-cast
-            (__tl_array-data state.dependency-catalog.entries)
+            (__tl_array-data (compiler-load-session-catalog-data state).entries)
             : (Ptr CompilerLoadDependencyCatalogList))))
       : i64)
     (cast
       (unsafe
         (ptr->int
           (ptr-cast
-            (__tl_array-data state.dependency-catalog.generation)
+            (__tl_array-data
+              (compiler-load-session-catalog-data state).generation)
             : (Ptr i64))))
       : i64)))
 
@@ -2425,7 +2812,7 @@
 
 (define (compiler-load-dependency-catalog-owner-arena
   [state : (& state CompilerLoadSessionState)]) : i64
-  (array-ref state.dependency-catalog.owner-arena 0))
+  (array-ref (compiler-load-session-catalog-data state).owner-arena 0))
 
 (define (compiler-load-dependency-catalog-owner-arena-ensure!
   [state : (& state CompilerLoadSessionState)]) : i64
@@ -2436,10 +2823,31 @@
       (let
         [next : i64 (arena.tl_arena_make_small)]
         (owned_view.compiler-owned-cell-set!
-          state.dependency-catalog.owner-arena
+          (compiler-load-session-catalog-data state).owner-arena
           0
           next)
         next))))
+
+(define (compiler-load-dependency-catalog-key-copy
+  [key : (& CompilerLoadDependencyCatalogKey)]) : CompilerLoadDependencyCatalogKey
+  (CompilerLoadDependencyCatalogKey
+    (string.copy (& key.canonical-root))
+    (string.copy (& key.package-name))
+    (string.copy (& key.package-version))
+    (string.copy (& key.artifact-path))
+    key.source-digest
+    key.image-content-hash
+    key.host-platform
+    key.callback-abi-version
+    (string.copy (& key.compiler-identity))))
+
+(define (compiler-load-dependency-catalog-generation
+  [state : (& CompilerLoadSessionState)]) : i64
+  (array-ref (compiler-load-session-catalog-data state).generation 0))
+
+(define (compiler-load-dependency-catalog-entry-count
+  [state : (& CompilerLoadSessionState)]) : i64
+  (array-ref (compiler-load-session-catalog-data state).entries 0).len)
 
 (define (compiler-load-dependency-catalog-key-eq?
   [left : (& left CompilerLoadDependencyCatalogKey)]
@@ -2478,15 +2886,13 @@
   [state : (& state CompilerLoadSessionState)]
   [key : (& CompilerLoadDependencyCatalogKey)]) : i64
   (let
-    [items : (& state CompilerLoadDependencyCatalogList)
-      (& (array-ref state.dependency-catalog.entries 0))]
+    [items (& (array-ref (compiler-load-session-catalog-data state).entries 0))]
     [slot : i64
       (compiler-load-dependency-catalog-find-root-slot items key.canonical-root)]
     (if (and
       (>= slot 0)
       (let
-        [entry : (& items CompilerLoadDependencyCatalogEntry)
-          (& (array-ref items.slots slot))]
+        [entry (& (array-ref items.slots slot))]
         (compiler-load-dependency-catalog-key-eq? entry.key key)))
       slot
       -1)))
@@ -2523,7 +2929,7 @@
   (let
     [items : CompilerLoadDependencyCatalogList
       (owned_view.compiler-owned-element-view
-        state.dependency-catalog.entries
+        (compiler-load-session-catalog-data state).entries
         0)]
     [slot : i64
       (compiler-load-dependency-catalog-find-root-slot
@@ -2544,12 +2950,12 @@
                     (string.string-length
                       (&
                         (array-ref
-                          state.dependency-catalog.deferred-release-error
+                          (compiler-load-session-catalog-data state).deferred-release-error
                           0)))
                     0)
                   (set!
                     (array-ref
-                      state.dependency-catalog.deferred-release-error
+                      (compiler-load-session-catalog-data state).deferred-release-error
                       0)
                     (in-arena
                       (unsafe
@@ -2559,8 +2965,14 @@
                       (string.copy (& message)))))])
             (set! (array-ref items.slots slot) entry)
             (set!
-              (array-ref state.dependency-catalog.generation 0)
-              (+ (array-ref state.dependency-catalog.generation 0) 1))
+              (array-ref
+                (compiler-load-session-catalog-data state).generation
+                0)
+              (+
+                (array-ref
+                  (compiler-load-session-catalog-data state).generation
+                  0)
+                1))
             slot)))
       (let
         [owner : i64
@@ -2572,10 +2984,14 @@
         [next-slot : i64 ready.len]
         (set! (array-ref ready.slots next-slot) entry)
         (+= ready.len 1)
-        (set! (array-ref state.dependency-catalog.entries 0) ready)
         (set!
-          (array-ref state.dependency-catalog.generation 0)
-          (+ (array-ref state.dependency-catalog.generation 0) 1))
+          (array-ref (compiler-load-session-catalog-data state).entries 0)
+          ready)
+        (set!
+          (array-ref (compiler-load-session-catalog-data state).generation 0)
+          (+
+            (array-ref (compiler-load-session-catalog-data state).generation 0)
+            1))
         next-slot))))
 
 (define (compiler-load-dependency-catalog-release-from!
@@ -2602,26 +3018,36 @@
 (define (compiler-load-session-state-dependency-catalog-release!
   [state : (&mut state CompilerLoadSessionState)]) : ResultCompilerLoadDependencyCatalogUnit
   (let
-    [owner : i64 (array-ref state.dependency-catalog.owner-arena 0)]
+    [owner : i64
+      (array-ref (compiler-load-session-catalog-data state).owner-arena 0)]
     ;; Copy the deferred error out of the owner arena before destroying it.
     [error : String
       (compiler-load-dependency-catalog-release-from!
-        (& (array-ref state.dependency-catalog.entries 0))
+        (& (array-ref (compiler-load-session-catalog-data state).entries 0))
         0
         (string.copy
-          (& (array-ref state.dependency-catalog.deferred-release-error 0))))]
+          (&
+            (array-ref
+              (compiler-load-session-catalog-data state).deferred-release-error
+              0))))]
     (if (> owner 0)
       (unsafe
         (arena.tl_arena_destroy owner))
       unit)
-    (set! (array-ref state.dependency-catalog.owner-arena 0) 0)
-    (set! (array-ref state.dependency-catalog.deferred-release-error 0) "")
     (set!
-      (array-ref state.dependency-catalog.entries 0)
+      (array-ref (compiler-load-session-catalog-data state).owner-arena 0)
+      0)
+    (set!
+      (array-ref
+        (compiler-load-session-catalog-data state).deferred-release-error
+        0)
+      "")
+    (set!
+      (array-ref (compiler-load-session-catalog-data state).entries 0)
       (compiler-load-dependency-catalog-empty-list))
     (set!
-      (array-ref state.dependency-catalog.generation 0)
-      (+ (array-ref state.dependency-catalog.generation 0) 1))
+      (array-ref (compiler-load-session-catalog-data state).generation 0)
+      (+ (array-ref (compiler-load-session-catalog-data state).generation 0) 1))
     (if (= (string.string-length error) 0)
       Ok
       (Err error))))
@@ -2637,7 +3063,9 @@
 
 (define (compiler-load-canonical-path [path : (& str)]) : String
   (compiler-load-canonical-path-at
-    (& compiler-load-active-session-state.invocation-paths.cwd)
+    (&
+      (compiler-load-session-invocation-paths-ref
+        compiler-load-active-session-state).cwd)
     path))
 
 (define (compiler-load-dependency-catalog-slot-for-provenance-id
@@ -2862,8 +3290,7 @@
   [state : (& state CompilerLoadSessionState)]
   [slot : i64]) : CompilerLoadDependencyCatalogAdmittedImage
   (let
-    [items : (& state CompilerLoadDependencyCatalogList)
-      (& (array-ref state.dependency-catalog.entries 0))]
+    [items (& (array-ref (compiler-load-session-catalog-data state).entries 0))]
     (if (or (< slot 0) (>= slot items.len))
       NoCatalog
       (let
@@ -2928,10 +3355,10 @@
 
 (define (compiler-load-session-state-structural-session
   [state : (& state CompilerLoadSessionState)]) : cis.InternStructuralSessionHandle
-  (if (array-ref state.intern-state-ready 0)
+  (if (array-ref (compiler-load-session-data state).intern-state-ready 0)
     (let
-      [intern-state : (& state ci.InternCompatState)
-        (& (array-ref state.intern-state 0))]
+      [intern-state
+        (& (array-ref (compiler-load-session-data state).intern-state 0))]
       (cis.intern-structural-session-handle-from-source-names
         (ci.intern-source-name-session-handle-from-state intern-state)))
     (cis.InternStructuralSessionHandle 0)))
@@ -2939,8 +3366,7 @@
 (define (compiler-load-dependency-catalog-observe
   [state : (& state CompilerLoadSessionState)]) : CompilerLoadDependencyCatalogObservation
   (let
-    [items : (& state CompilerLoadDependencyCatalogList)
-      (& (array-ref state.dependency-catalog.entries 0))]
+    [items (& (array-ref (compiler-load-session-catalog-data state).entries 0))]
     [unavailable : i64 0]
     [metadata-only : i64 0]
     [trusted-code : i64 0]
@@ -2965,28 +3391,49 @@
           (+= entry-bytes (array-length image.entries))
           (+= import-bytes (array-length image.imports))]))
     (let
-      [tli-addr : i64 (array-ref state.tli-catalog-ptr 0)]
+      [tli-addr : i64
+        (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
       [tli-active : bool
         (or
           (!= tli-addr 0)
           (and
-            (>= (array-length state.tli-catalog-ptr) 6)
-            (!= (array-ref state.tli-catalog-ptr 1) 0)))]
+            (>=
+              (array-length (compiler-load-session-data state).tli-catalog-ptr)
+              6)
+            (!=
+              (array-ref (compiler-load-session-data state).tli-catalog-ptr 1)
+              0)))]
       [tli-pkg-bundles : i64
-        (if (and (= tli-addr 0) (>= (array-length state.tli-catalog-ptr) 6))
-          (array-ref state.tli-catalog-ptr 2)
+        (if (and
+          (= tli-addr 0)
+          (>=
+            (array-length (compiler-load-session-data state).tli-catalog-ptr)
+            6))
+          (array-ref (compiler-load-session-data state).tli-catalog-ptr 2)
           0)]
       [tli-hydrated-pkg-bundles : i64
-        (if (and (= tli-addr 0) (>= (array-length state.tli-catalog-ptr) 6))
-          (array-ref state.tli-catalog-ptr 3)
+        (if (and
+          (= tli-addr 0)
+          (>=
+            (array-length (compiler-load-session-data state).tli-catalog-ptr)
+            6))
+          (array-ref (compiler-load-session-data state).tli-catalog-ptr 3)
           0)]
       [tli-hydrated-modules : i64
-        (if (and (= tli-addr 0) (>= (array-length state.tli-catalog-ptr) 6))
-          (array-ref state.tli-catalog-ptr 4)
+        (if (and
+          (= tli-addr 0)
+          (>=
+            (array-length (compiler-load-session-data state).tli-catalog-ptr)
+            6))
+          (array-ref (compiler-load-session-data state).tli-catalog-ptr 4)
           0)]
       [tli-pkg-hits : i64
-        (if (and (= tli-addr 0) (>= (array-length state.tli-catalog-ptr) 6))
-          (array-ref state.tli-catalog-ptr 5)
+        (if (and
+          (= tli-addr 0)
+          (>=
+            (array-length (compiler-load-session-data state).tli-catalog-ptr)
+            6))
+          (array-ref (compiler-load-session-data state).tli-catalog-ptr 5)
           0)]
       (when
         (!= tli-addr 0)
@@ -3012,7 +3459,7 @@
             (set! tli-pkg-hits holder.package-tli-hits))))
       (CompilerLoadDependencyCatalogObservation
         items.len
-        (array-ref state.dependency-catalog.generation 0)
+        (array-ref (compiler-load-session-catalog-data state).generation 0)
         unavailable
         metadata-only
         trusted-code
@@ -3043,7 +3490,10 @@
 ;; writes its globals; test harnesses swap the default through this function.
 (define (compiler-load-default-session-state-set!
   [state : CompilerLoadSessionState]) : unit
-  (set! (array-ref compiler-load-default-session-state 0) state))
+  (let
+    [_valid : i64
+      (compiler-load-session-validated-slot state.slot state.shared-address)]
+    (set! (array-ref compiler-load-default-session-state 0) state)))
 
 ;; Serial/test compatibility selector. Production call sites are migrated to
 ;; explicit state APIs incrementally; do not add new compile-job dependencies.
@@ -3056,59 +3506,379 @@
 ;; state through a visibly unsafe shallow read.
 (define (compiler-load-invocation-extra-tli-candidates?) : bool
   (and
-    compiler-load-active-session-state.invocation-paths.extra-tli-select-cfg
+    (compiler-load-session-invocation-paths-ref
+      compiler-load-active-session-state).extra-tli-select-cfg
     (not
       (svec.is-empty?
-        (& compiler-load-active-session-state.invocation-paths.extra-tli-paths)))))
+        (&
+          (compiler-load-session-invocation-paths-ref
+            compiler-load-active-session-state).extra-tli-paths)))))
 
 (define (compiler-load-invocation-cwd) : String
-  (string.copy (& compiler-load-active-session-state.invocation-paths.cwd)))
+  (string.copy
+    (&
+      (compiler-load-session-invocation-paths-ref
+        compiler-load-active-session-state).cwd)))
 
 (define (compiler-load-native-bindings [target : target_cfg.CompilerTargetCfg]) : native_tools.SourceToolBindings
   (native_tools.bindings
-    (& compiler-load-active-session-state.invocation-paths.native-tools)
+    (&
+      (compiler-load-session-invocation-paths-ref
+        compiler-load-active-session-state).native-tools)
     target))
 
 (define (compiler-load-invocation-git) : String
   (string.copy
-    (& compiler-load-active-session-state.invocation-paths.native-tools.git)))
+    (&
+      (compiler-load-session-invocation-paths-ref
+        compiler-load-active-session-state).native-tools.git)))
 
 (define (compiler-load-active-invocation-paths) : cli_option.CompilerInvocationPaths
   (cli_option.clone-compiler-invocation-paths
-    (& compiler-load-active-session-state.invocation-paths)))
+    (&
+      (compiler-load-session-invocation-paths-ref
+        compiler-load-active-session-state))))
 
 (define (compiler-load-invocation-temp-root) : String
   (string.copy
-    (& compiler-load-active-session-state.invocation-paths.temp-root)))
+    (&
+      (compiler-load-session-invocation-paths-ref
+        compiler-load-active-session-state).temp-root)))
 
 (define (compiler-load-invocation-debug-info?) : bool
-  compiler-load-active-session-state.invocation-paths.debug-info)
+  (compiler-load-session-invocation-paths-ref
+    compiler-load-active-session-state).debug-info)
 
 (define (compiler-load-invocation-debug-path-remap) : String
   (string.copy
-    (& compiler-load-active-session-state.invocation-paths.debug-path-remap)))
-
-(define (compiler-load-active-session-state-shared-view) : CompilerLoadSessionState
-  (unsafe
-    (ptr-read (ptr-addr-of compiler-load-active-session-state))))
-
-(define (compiler-load-session-state-shared-view
-  [state : (& state CompilerLoadSessionState)]) : CompilerLoadSessionState
-  (unsafe
-    (ptr-read (int->ptr state.shared-address : (Ptr CompilerLoadSessionState)))))
+    (&
+      (compiler-load-session-invocation-paths-ref
+        compiler-load-active-session-state).debug-path-remap)))
 
 ;; Serial/test compatibility accessor. Production jobs pass their owned state
 ;; directly; adapters that cannot yet own a job context use this accessor so
 ;; stateful compiler modules do not depend on the selector variable itself.
 (define (compiler-load-serial-test-session-state) : CompilerLoadSessionState
-  (compiler-load-active-session-state-shared-view))
+  compiler-load-active-session-state)
+
+(define (compiler-load-dependency-catalog-retire!
+  [catalog : CompilerLoadDependencyCatalogRegistry]) : unit
+  (in-arena
+    compiler-load-session-slot-arena
+    (let
+      [default-session : CompilerLoadSessionState
+        (array-ref compiler-load-default-session-state 0)]
+      (when
+        (and
+          (> catalog.slot 0)
+          (< catalog.slot compiler-load-slot-registry.catalog-slot-count)
+          (!= catalog.id (cast 0 : u64))
+          (=
+            (array-ref compiler-load-slot-registry.catalog-slots catalog.slot).id
+            catalog.id)
+          (!=
+            catalog.id
+            (compiler-load-session-data compiler-load-active-session-state).dependency-catalog.id)
+          (!=
+            catalog.id
+            (compiler-load-session-data default-session).dependency-catalog.id))
+        (set!
+          (array-ref compiler-load-slot-registry.catalog-slots catalog.slot)
+          (compiler-load-dependency-catalog-data-empty))
+        (compiler-load-slot-free-push! 0 catalog.slot)))))
+
+(define (compiler-load-session-state-retire!
+  [state : (& CompilerLoadSessionState)]) : unit
+  (in-arena
+    compiler-load-session-slot-arena
+    (let
+      [default-session : CompilerLoadSessionState
+        (array-ref compiler-load-default-session-state 0)]
+      (when
+        (and
+          (> state.slot 0)
+          (< state.slot compiler-load-slot-registry.session-slot-count)
+          (!= state.shared-address (cast 0 : u64))
+          (!=
+            state.shared-address
+            compiler-load-active-session-state.shared-address)
+          (!= state.shared-address default-session.shared-address)
+          (=
+            (array-ref compiler-load-slot-registry.session-slots state.slot).shared-address
+            state.shared-address))
+        (let
+          [owns-catalog : bool
+            (array-ref compiler-load-slot-registry.session-slots state.slot).owns-dependency-catalog]
+          [catalog : CompilerLoadDependencyCatalogRegistry
+            (array-ref compiler-load-slot-registry.session-slots state.slot).dependency-catalog]
+          (set!
+            (array-ref compiler-load-slot-registry.session-slots state.slot)
+            (compiler-load-session-data-empty))
+          (when owns-catalog (compiler-load-dependency-catalog-retire! catalog))
+          (compiler-load-slot-free-push! 1 state.slot))))))
+
+(define (compiler-load-session-state-new-for-package-child-inheriting-paths
+  [parent : (& CompilerLoadSessionState)]) : CompilerLoadSessionState
+  (let
+    [paths : cli_option.CompilerInvocationPaths
+      (cli_option.clone-compiler-invocation-paths
+        (& (compiler-load-session-invocation-paths-ref parent)))]
+    (compiler-load-session-state-new-for-package-child-with-owned-paths
+      parent
+      paths)))
+
+(define (compiler-load-session-state-verify-dependency-tlci?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (compiler-load-session-invocation-paths-ref state).verify-dependency-tlci)
+
+(define (compiler-load-session-state-force-dependency-source?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (compiler-load-session-invocation-paths-ref state).force-dependency-source)
+
+(define (compiler-load-session-state-debug-info?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (compiler-load-session-invocation-paths-ref state).debug-info)
+
+(define (compiler-load-session-state-debug-path-remap
+  [state : (& CompilerLoadSessionState)]) : String
+  (string.copy
+    (& (compiler-load-session-invocation-paths-ref state).debug-path-remap)))
+
+(define (compiler-load-session-state-max-errors
+  [state : (& CompilerLoadSessionState)]) : i64
+  (compiler-load-session-invocation-paths-ref state).max-errors)
+
+(define (compiler-load-session-state-extra-tli-select-cfg?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (compiler-load-session-invocation-paths-ref state).extra-tli-select-cfg)
+
+(define (compiler-load-session-state-extra-tli-path-count
+  [state : (& CompilerLoadSessionState)]) : i64
+  (svec.len
+    (& (compiler-load-session-invocation-paths-ref state).extra-tli-paths)))
+
+(define (compiler-load-session-state-extra-tli-path-at
+  [state : (& CompilerLoadSessionState)]
+  [index : i64]) : String
+  (string.copy
+    (&
+      (array-ref
+        (compiler-load-session-invocation-paths-ref state).extra-tli-paths.slots
+        index))))
+
+(define (compiler-load-session-state-sysroot-options
+  [state : (& CompilerLoadSessionState)]) : cli_option.TliSysrootOptions
+  (cli_option.tli-sysroot-options-clone
+    (& (compiler-load-session-invocation-paths-ref state).sysroot)))
+
+(define (compiler-load-session-state-fetched-source
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : package_cache_core.PackageSourceMembership
+  (compiler-load-fetched-source
+    (& (compiler-load-session-invocation-paths-ref state))
+    path))
+
+(define (compiler-load-session-state-manifest-count
+  [state : (& CompilerLoadSessionState)]) : i64
+  (array-length (compiler-load-session-data state).manifests))
+
+(define (compiler-load-session-state-manifest-clone
+  [state : (& CompilerLoadSessionState)]
+  [index : i64]) : CompilerPackageManifestInput
+  (clone-compiler-package-manifest-input
+    (& (array-ref (compiler-load-session-data state).manifests index))))
+
+(define (compiler-load-session-state-intern-state-ready?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (array-ref (compiler-load-session-data state).intern-state-ready 0))
+
+(define (compiler-load-session-state-embedded-module-ids
+  [state : (& CompilerLoadSessionState)]) : sym_i64_env.SymI64Env
+  (array-ref
+    (compiler-load-session-data state).embedded-stdlib-provenance.module-ids
+    0))
+
+(define (compiler-load-session-state-set-embedded-provenance-noted!
+  [state : (& CompilerLoadSessionState)]
+  [noted : bool]) : unit
+  (set!
+    (array-ref
+      (compiler-load-session-data state).embedded-stdlib-provenance.noted
+      0)
+    noted))
+
+(define (compiler-load-session-state-embedded-provenance-owner-arena
+  [state : (& CompilerLoadSessionState)]) : i64
+  (array-ref
+    (compiler-load-session-data state).embedded-provenance-owner-arena
+    0))
+
+(define (compiler-load-session-state-dotted-path-cache-owner-arena
+  [state : (& CompilerLoadSessionState)]) : i64
+  (array-ref (compiler-load-session-data state).dotted-path-cache-owner-arena 0))
+
+(define (compiler-load-session-state-surface-summary-load-depth-reset!
+  [state : (& CompilerLoadSessionState)]) : unit
+  (set!
+    (array-ref (compiler-load-session-data state).surface-summary-load-depth 0)
+    0))
+
+(define (compiler-load-session-state-tli-box-ptr
+  [state : (& CompilerLoadSessionState)]) : i64
+  (array-ref (compiler-load-session-data state).tli-catalog-ptr 0))
+
+(define (compiler-load-session-state-lazy-qualified-observer-flag
+  [state : (& CompilerLoadSessionState)]
+  [index : i64]) : bool
+  (array-ref
+    (compiler-load-session-data state).lazy-qualified-observer.flags
+    index))
+
+(define (compiler-load-session-state-lazy-qualified-observer-flag-set!
+  [state : (&mut CompilerLoadSessionState)]
+  [index : i64]
+  [value : bool]) : unit
+  (set!
+    (array-ref
+      (compiler-load-session-data state).lazy-qualified-observer.flags
+      index)
+    value))
+
+(define (compiler-load-session-state-lazy-qualified-observer-root-id
+  [state : (& CompilerLoadSessionState)]
+  [index : i64]) : i64
+  (array-ref
+    (compiler-load-session-data state).lazy-qualified-observer.root-ids
+    index))
+
+(define (compiler-load-session-state-lazy-qualified-observer-root-id-set!
+  [state : (&mut CompilerLoadSessionState)]
+  [index : i64]
+  [value : i64]) : unit
+  (set!
+    (array-ref
+      (compiler-load-session-data state).lazy-qualified-observer.root-ids
+      index)
+    value))
+
+(define (compiler-load-session-state-lazy-qualified-observer-members
+  [state : (& CompilerLoadSessionState)]
+  [index : i64]) : sym_i64_env.SymI64Env
+  (array-ref
+    (compiler-load-session-data state).lazy-qualified-observer.member-sets
+    index))
+
+(define (compiler-load-session-state-lazy-qualified-observer-members-set!
+  [state : (&mut CompilerLoadSessionState)]
+  [index : i64]
+  [value : sym_i64_env.SymI64Env]) : unit
+  (set!
+    (array-ref
+      (compiler-load-session-data state).lazy-qualified-observer.member-sets
+      index)
+    value))
+
+(define (compiler-load-session-state-lazy-qualified-observer-stack-len
+  [state : (& CompilerLoadSessionState)]) : i64
+  (array-ref (compiler-load-session-data state).lazy-qualified-observer.stack 0).len)
+
+(define (compiler-load-session-state-lazy-qualified-observer-stack-capacity
+  [state : (& CompilerLoadSessionState)]) : i64
+  (array-length
+    (array-ref
+      (compiler-load-session-data state).lazy-qualified-observer.stack
+      0).slots))
+
+(define (compiler-load-session-state-lazy-qualified-observer-stack-push!
+  [state : (&mut CompilerLoadSessionState)]
+  [frame : CompilerLoadLazyQualifiedObserverFrame]) : unit
+  (let
+    [stack
+      (&mut
+        (array-ref
+          (compiler-load-session-data state).lazy-qualified-observer.stack
+          0))]
+    [len : i64 stack.len]
+    [cap : i64 (array-length stack.slots)]
+    (when
+      (>= len cap)
+      (let
+        [next-cap : i64
+          (if (< cap 4)
+            4
+            (* cap 2))]
+        [next : (__tl_dyn-array CompilerLoadLazyQualifiedObserverFrame)
+          (__tl_make-array CompilerLoadLazyQualifiedObserverFrame next-cap)]
+        (for [index (iterator.range 0 len)]
+          (set! (array-ref next index) (array-ref stack.slots index)))
+        (set! stack.slots next)))
+    (set! (array-ref stack.slots len) frame)
+    (set! stack.len (+ len 1))))
+
+(define (compiler-load-session-state-lazy-qualified-observer-stack-pop!
+  [state : (&mut CompilerLoadSessionState)]) : CompilerLoadLazyQualifiedObserverFrame
+  (let
+    [stack
+      (&mut
+        (array-ref
+          (compiler-load-session-data state).lazy-qualified-observer.stack
+          0))]
+    [next-len : i64 (- stack.len 1)]
+    [frame : CompilerLoadLazyQualifiedObserverFrame
+      (array-ref stack.slots next-len)]
+    (set! stack.len next-len)
+    frame))
+
+(define (compiler-load-session-state-kept-diagnostic-count
+  [state : (& CompilerLoadSessionState)]) : i64
+  (cdiag.compiler-diagnostic-list-count
+    (& (array-ref (compiler-load-session-data state).load-diagnostics 0))))
+
+(define (compiler-load-session-state-lzss-cache-empty?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (match (& (array-ref (compiler-load-session-data state).lzss-dict-cache 0))
+    [(Empty) true]
+    [_ false]))
+
+(define (compiler-load-session-state-set-cache-enabled!
+  [state : (& CompilerLoadSessionState)]
+  [enabled : bool]) : unit
+  (set! (array-ref (compiler-load-session-data state).cache-enabled 0) enabled))
+
+(define (compiler-load-session-state-program-cache-ready?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (array-ref (compiler-load-session-data state).program-cache-ready 0))
+
+(define (compiler-load-session-state-program-admission-ready?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (array-ref (compiler-load-session-data state).program-admission-ready 0))
+
+(define (compiler-load-session-state-runtime-prelude-cache-ready?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (array-ref (compiler-load-session-data state).runtime-prelude-cache-ready 0))
+
+(define (compiler-load-session-state-set-program-cache-hit-count!
+  [state : (& CompilerLoadSessionState)]
+  [count : i64]) : unit
+  (set!
+    (array-ref (compiler-load-session-data state).program-cache-hit-count 0)
+    count))
+
+(define (compiler-load-session-state-set-runtime-prelude-cache-ready!
+  [state : (& CompilerLoadSessionState)]
+  [ready : bool]) : unit
+  (set!
+    (array-ref (compiler-load-session-data state).runtime-prelude-cache-ready 0)
+    ready))
 
 ;; Source provider (#7455). Installing one makes every source read of the
 ;; session answer admitted overlay entries from the overlay and record each
 ;; consumed source in the provider's ledger; finishing hands the ledger back.
 (define (compiler-load-session-state-source-provider
   [state : (& state CompilerLoadSessionState)]) : CompilerLoadSourceProvider
-  (owned_view.compiler-owned-element-view state.source-provider 0))
+  (owned_view.compiler-owned-element-view
+    (compiler-load-session-data state).source-provider
+    0))
 
 (define (compiler-load-session-state-source-provider-active?
   [state : (& state CompilerLoadSessionState)]) : bool
@@ -3126,7 +3896,7 @@
     [ledger : source_overlay.CompilerSourceLedger
       (source_overlay.compiler-source-ledger-new overlay.limits)]
     (set!
-      (array-ref state.source-provider 0)
+      (array-ref (compiler-load-session-data state).source-provider 0)
       (CompilerLoadSourceProvider true overlay ledger (arena.tl_arena_current)))))
 
 ;; Stop the provider and return its ledger.
@@ -3137,9 +3907,9 @@
       (compiler-load-session-state-source-provider state)]
     (in-arena
       (unsafe
-        (arena.from-raw-handle state.owner-arena))
+        (arena.from-raw-handle (compiler-load-session-data state).owner-arena))
       (set!
-        (array-ref state.source-provider 0)
+        (array-ref (compiler-load-session-data state).source-provider 0)
         (compiler-load-source-provider-inactive)))
     provider.ledger))
 
@@ -3163,7 +3933,10 @@
           canonical
           path
           (source_overlay.compiler-source-content-copy content))
-        (owned_view.compiler-owned-cell-set! state.source-provider 0 provider))
+        (owned_view.compiler-owned-cell-set!
+          (compiler-load-session-data state).source-provider
+          0
+          provider))
       unit)))
 
 ;; Record `text` as consumed from `path` under `class` and `canonical`.
@@ -3186,7 +3959,10 @@
           canonical
           path
           text)
-        (owned_view.compiler-owned-cell-set! state.source-provider 0 provider))
+        (owned_view.compiler-owned-cell-set!
+          (compiler-load-session-data state).source-provider
+          0
+          provider))
       unit)))
 
 (define (compiler-load-source-provider-canonical-path
@@ -3237,7 +4013,9 @@
 (define (compiler-load-expected-source-blob
   [state : (& CompilerLoadSessionState)]
   [path : (& str)]) : io.ResultIoString
-  (match (compiler-load-fetched-source (& state.invocation-paths) path)
+  (match (compiler-load-fetched-source
+    (& (compiler-load-session-invocation-paths-ref state))
+    path)
     [(OutsideCheckout) (OkIoString "")]
     [(Tracked id) (OkIoString id)]
     [(Untracked) (ErrIoString (IoInvalidPath (string.copy path)))]))
@@ -3489,7 +4267,8 @@
 
 (define (compiler-load-session-state-standalone-reset-safe?
   [state : (& CompilerLoadSessionState)]) : bool
-  (compiler-load-session-state-bool-cell-get state.standalone-reset-safe))
+  (compiler-load-session-state-bool-cell-get
+    (compiler-load-session-data state).standalone-reset-safe))
 
 ;; Resetting compiler entries own the compatibility default session. Running
 ;; one while a driver-owned session is selected would invalidate the driver's
@@ -3505,19 +4284,18 @@
 (define (compiler-load-default-session-use!) : unit
   (set!
     compiler-load-active-session-state
-    (owned_view.compiler-owned-element-view
-      compiler-load-default-session-state
-      0)))
+    (array-ref compiler-load-default-session-state 0)))
 
 (define (compiler-load-session-state-cache-enabled?
   [state : (& state CompilerLoadSessionState)]) : bool
-  (compiler-load-session-state-bool-cell-get state.cache-enabled))
+  (compiler-load-session-state-bool-cell-get
+    (compiler-load-session-data state).cache-enabled))
 
 (define (compiler-load-session-state-program-cache-set-enabled-cell!
   [state : CompilerLoadSessionState]
   [enabled : bool]) : unit
-  (compiler-load-session-state-bool-cell-set!
-    state.program-cache-enabled
+  (set!
+    (array-ref (compiler-load-session-data state).program-cache-enabled 0)
     enabled))
 
 (define (compiler-load-session-state-program-cache-fill!
@@ -3526,21 +4304,33 @@
   (unless
     (>= index compiler-load-program-cache-capacity)
     (owned_view.compiler-owned-cell-set!
-      state.program-cache
+      (compiler-load-session-data state).program-cache
       index
       (CompilerLoadProgramCacheEmpty))
     (compiler-load-session-state-program-cache-fill! state (+ index 1))))
 
 (define (compiler-load-session-state-program-cache-stats-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
-  (owned_view.compiler-owned-cell-set! state.program-cache-hit-count 0 0)
-  (owned_view.compiler-owned-cell-set! state.program-cache-miss-count 0 0)
-  (owned_view.compiler-owned-cell-set! state.program-cache-store-count 0 0))
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).program-cache-hit-count
+    0
+    0)
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).program-cache-miss-count
+    0
+    0)
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).program-cache-store-count
+    0
+    0))
 
 (define (compiler-load-session-state-program-cache-clear!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-session-state-program-cache-fill! state 0)
-  (owned_view.compiler-owned-cell-set! state.program-cache-ready 0 true)
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).program-cache-ready
+    0
+    true)
   (compiler-load-session-state-program-admission-clear! state)
   (compiler-load-session-state-program-cache-stats-reset! state))
 
@@ -3550,14 +4340,14 @@
 
 (define (compiler-load-session-state-program-cache-ensure!
   [state : (& CompilerLoadSessionState)]) : unit
-  (if (array-ref state.program-cache-ready 0)
+  (if (array-ref (compiler-load-session-data state).program-cache-ready 0)
     unit
     (compiler-load-session-state-program-cache-clear! state)))
 
 (define (compiler-load-session-state-program-cache-note-hit!
   [state : (& CompilerLoadSessionState)]) : unit
   (owned_view.compiler-owned-cell-set!
-    state.program-cache-hit-count
+    (compiler-load-session-data state).program-cache-hit-count
     0
     (+ (compiler-load-session-state-program-cache-hit-count-value state) 1)))
 
@@ -3568,7 +4358,7 @@
 (define (compiler-load-session-state-program-cache-note-miss!
   [state : (& CompilerLoadSessionState)]) : unit
   (owned_view.compiler-owned-cell-set!
-    state.program-cache-miss-count
+    (compiler-load-session-data state).program-cache-miss-count
     0
     (+ (compiler-load-session-state-program-cache-miss-count-value state) 1)))
 
@@ -3579,21 +4369,21 @@
 (define (compiler-load-session-state-program-cache-note-store!
   [state : (& CompilerLoadSessionState)]) : unit
   (owned_view.compiler-owned-cell-set!
-    state.program-cache-store-count
+    (compiler-load-session-data state).program-cache-store-count
     0
     (+ (compiler-load-session-state-program-cache-store-count-value state) 1)))
 
 (define (compiler-load-session-state-program-cache-hit-count-value
   [state : (& state CompilerLoadSessionState)]) : i64
-  (array-ref state.program-cache-hit-count 0))
+  (array-ref (compiler-load-session-data state).program-cache-hit-count 0))
 
 (define (compiler-load-session-state-program-cache-miss-count-value
   [state : (& state CompilerLoadSessionState)]) : i64
-  (array-ref state.program-cache-miss-count 0))
+  (array-ref (compiler-load-session-data state).program-cache-miss-count 0))
 
 (define (compiler-load-session-state-program-cache-store-count-value
   [state : (& state CompilerLoadSessionState)]) : i64
-  (array-ref state.program-cache-store-count 0))
+  (array-ref (compiler-load-session-data state).program-cache-store-count 0))
 
 (define (compiler-load-cfg-key-equal?
   [left : (& left sym_i64_env.SymI64Env)]
@@ -3661,7 +4451,8 @@
   [state : (& CompilerLoadSessionState)]
   [key : (& key CompilerLoadProgramCacheKey)]) : CompilerLoadProgramCacheLookup
   (for [index (iterator.range 0 compiler-load-program-cache-capacity)]
-    (match (& (array-ref state.program-cache index))
+    (match (&
+      (array-ref (compiler-load-session-data state).program-cache index))
       [(CompilerLoadProgramCacheEmpty) (break)]
       [(CompilerLoadProgramCacheFull slot-key program)
         (when
@@ -3696,16 +4487,17 @@
   (for [index (iterator.range 0 compiler-load-program-cache-capacity)]
     (let
       [store? : bool
-        (match (& (array-ref state.program-cache index))
+        (match (&
+          (array-ref (compiler-load-session-data state).program-cache index))
           [(CompilerLoadProgramCacheEmpty) true]
           [(CompilerLoadProgramCacheFull slot-key _)
             (compiler-load-program-cache-key-equal? (& slot-key) (& key))])]
       (when
         store?
         (in-arena
-          state.owner-arena-handle
+          (compiler-load-session-data state).owner-arena-handle
           (owned_view.compiler-owned-cell-set!
-            state.program-cache
+            (compiler-load-session-data state).program-cache
             index
             (CompilerLoadProgramCacheFull
               key
@@ -3719,7 +4511,7 @@
   [key : CompilerLoadProgramCacheKey]
   [program : (& ast.AstProgram)]) : bool
   (in-arena
-    state.owner-arena-handle
+    (compiler-load-session-data state).owner-arena-handle
     (compiler-load-session-state-program-cache-ensure! state)
     (compiler-load-session-state-program-cache-store-at state key program)))
 
@@ -3735,7 +4527,8 @@
   [state : (& CompilerLoadSessionState)]
   [key : (& key CompilerLoadProgramCacheKey)]) : bool
   (for [index (iterator.range 0 compiler-load-program-cache-capacity)]
-    (match (& (array-ref state.program-cache index))
+    (match (&
+      (array-ref (compiler-load-session-data state).program-cache index))
       [(CompilerLoadProgramCacheEmpty) (return true)]
       [(CompilerLoadProgramCacheFull slot-key _)
         (when
@@ -3766,10 +4559,15 @@
   [state : (& CompilerLoadSessionState)]) : unit
   (let
     [table : CompilerLoadParsedPrograms
-      (owned_view.compiler-owned-element-view state.parsed-programs 0)]
+      (owned_view.compiler-owned-element-view
+        (compiler-load-session-data state).parsed-programs
+        0)]
     (set! table.len 0)
     (load_i64_i64_map.clear-ref! (&mut table.by-path))
-    (owned_view.compiler-owned-cell-set! state.parsed-programs 0 table)))
+    (owned_view.compiler-owned-cell-set!
+      (compiler-load-session-data state).parsed-programs
+      0
+      table)))
 
 ;; Only a load inside a frame that the session program cache does not serve
 ;; shares parsed programs; a source provider must see every read.
@@ -3777,7 +4575,11 @@
   [state : (& CompilerLoadSessionState)]
   [cache-current : bool]) : bool
   (and
-    (> (array-ref state.surface-summary-load-depth 0) 0)
+    (>
+      (array-ref
+        (compiler-load-session-data state).surface-summary-load-depth
+        0)
+      0)
     (not (compiler-load-session-state-source-provider-active? state))
     (not
       (and
@@ -3791,7 +4593,9 @@
   [pools : ast.AstNodePoolContext]) : i64
   (let
     [table : CompilerLoadParsedPrograms
-      (owned_view.compiler-owned-element-view state.parsed-programs 0)]
+      (owned_view.compiler-owned-element-view
+        (compiler-load-session-data state).parsed-programs
+        0)]
     (match (load_i64_i64_map.get (& table.by-path) key.path-id)
       [(LookupFound index)
         (match (& (array-ref table.slots index))
@@ -3824,8 +4628,8 @@
     (let
       [module-fallback : CompilerLoadModuleFallback
         (compiler-load-module-fallback-from-roots-at
-          (& state.invocation-paths.cwd)
-          (& state.invocation-paths.stdlib-fallback)
+          (& (compiler-load-session-invocation-paths-ref state).cwd)
+          (& (compiler-load-session-invocation-paths-ref state).stdlib-fallback)
           (& consumer.path)
           stdlib-roots
           (string.copy (& consumer.module-fallback))
@@ -3870,13 +4674,15 @@
   [claimed : bool]) : unit
   (let
     [table : CompilerLoadParsedPrograms
-      (owned_view.compiler-owned-element-view state.parsed-programs 0)]
+      (owned_view.compiler-owned-element-view
+        (compiler-load-session-data state).parsed-programs
+        0)]
     [index : i64 table.len]
     ;; Slot storage outlives every load, so it grows in the session's owner
     ;; arena and is reused by the next load.
     (in-arena
       (unsafe
-        (arena.from-raw-handle state.owner-arena))
+        (arena.from-raw-handle (compiler-load-session-data state).owner-arena))
       (when
         (>= index (array-length table.slots))
         (let
@@ -3904,7 +4710,10 @@
         (compiler-load-parsed-program-copy program)))
     (set! (array-ref table.claimed index) claimed)
     (set! table.len (+ index 1))
-    (owned_view.compiler-owned-cell-set! state.parsed-programs 0 table)))
+    (owned_view.compiler-owned-cell-set!
+      (compiler-load-session-data state).parsed-programs
+      0
+      table)))
 
 ;; A shared parse runs in three steps, so no borrow of the session state spans
 ;; the parse, which may reach it: look up the program this load parsed for
@@ -3924,7 +4733,9 @@
         (compiler-load-session-state-parsed-program-index state key pools)
         -1)]
     [table : CompilerLoadParsedPrograms
-      (owned_view.compiler-owned-element-view state.parsed-programs 0)]
+      (owned_view.compiler-owned-element-view
+        (compiler-load-session-data state).parsed-programs
+        0)]
     (when
       (>= index 0)
       (match (& (array-ref table.slots index))
@@ -4055,7 +4866,7 @@
   (unless
     (>= index compiler-load-program-cache-capacity)
     (owned_view.compiler-owned-cell-set!
-      state.program-admission
+      (compiler-load-session-data state).program-admission
       index
       (CompilerLoadProgramAdmissionEmpty))
     (compiler-load-session-state-program-admission-fill! state (+ index 1))))
@@ -4063,11 +4874,14 @@
 (define (compiler-load-session-state-program-admission-clear!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-session-state-program-admission-fill! state 0)
-  (owned_view.compiler-owned-cell-set! state.program-admission-ready 0 true))
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).program-admission-ready
+    0
+    true))
 
 (define (compiler-load-session-state-program-admission-ensure!
   [state : (& state CompilerLoadSessionState)]) : unit
-  (if (array-ref state.program-admission-ready 0)
+  (if (array-ref (compiler-load-session-data state).program-admission-ready 0)
     unit
     (compiler-load-session-state-program-admission-clear! state)))
 
@@ -4075,7 +4889,9 @@
   [state : (& CompilerLoadSessionState)]
   [key : (& key CompilerLoadProgramCacheKey)]) : bool
   (for [index (iterator.range 0 compiler-load-program-cache-capacity)]
-    (match (array-ref state.program-admission index)
+    (match (array-ref
+      (compiler-load-session-data state).program-admission
+      index)
       [(CompilerLoadProgramAdmissionEmpty) (break)]
       [(CompilerLoadProgramAdmissionFull slot-key)
         (when
@@ -4099,10 +4915,12 @@
   [state : (& state CompilerLoadSessionState)]
   [key : CompilerLoadProgramCacheKey]) : bool
   (for [index (iterator.range 0 compiler-load-program-cache-capacity)]
-    (match (array-ref state.program-admission index)
+    (match (array-ref
+      (compiler-load-session-data state).program-admission
+      index)
       [(CompilerLoadProgramAdmissionEmpty)
         (owned_view.compiler-owned-cell-set!
-          state.program-admission
+          (compiler-load-session-data state).program-admission
           index
           (CompilerLoadProgramAdmissionFull key))
         (return true)]
@@ -4148,12 +4966,13 @@
 (define (compiler-load-session-state-note-persistent-interns!
   [state : (&mut state CompilerLoadSessionState)]) : unit
   (let
-    [wired : bool (array-ref state.intern-state-ready 0)]
+    [wired : bool
+      (array-ref (compiler-load-session-data state).intern-state-ready 0)]
     [floor : i64
       (if wired
         (let
-          [interns : (& state ci.InternCompatState)
-            (& (array-ref state.intern-state 0))]
+          [interns
+            (& (array-ref (compiler-load-session-data state).intern-state 0))]
           (if (=
             (ci.intern-active-table-id)
             (ci.intern-compat-state-table-id interns))
@@ -4164,9 +4983,9 @@
       (> floor (compiler-load-session-state-intern-floor-value state))
       (if wired
         (ci.intern-compat-state-persistent-arena-floor-refresh!
-          (&mut (array-ref state.intern-state 0)))
+          (&mut (array-ref (compiler-load-session-data state).intern-state 0)))
         (ci.intern-persistent-arena-floor-refresh!))
-      (set! (array-ref state.intern-floor 0) floor))))
+      (set! (array-ref (compiler-load-session-data state).intern-floor 0) floor))))
 
 (defstruct CompilerLoadReaderFloor
   (publication i64)
@@ -4260,7 +5079,7 @@
     (compiler-load-session-state-ast-floor-value state))
     (begin
       (owned_view.compiler-owned-cell-set!
-        state.ast-floor
+        (compiler-load-session-data state).ast-floor
         0
         (ast.ast-node-pool-len))
       (ast.ast-node-protected-floor-set! (ast.ast-node-pool-len)))
@@ -4269,7 +5088,7 @@
     (ast.ty-node-pool-len)
     (compiler-load-session-state-ty-floor-value state))
     (owned_view.compiler-owned-cell-set!
-      state.ty-floor
+      (compiler-load-session-data state).ty-floor
       0
       (ast.ty-node-pool-len))
     unit)
@@ -4289,7 +5108,7 @@
     (compiler-load-session-state-ast-floor-value state))
     (begin
       (owned_view.compiler-owned-cell-set!
-        state.ast-floor
+        (compiler-load-session-data state).ast-floor
         0
         (ast.ast-node-pool-context-expr-len pools))
       (ast.ast-node-protected-floor-set!
@@ -4299,7 +5118,7 @@
     (ast.ast-node-pool-context-type-len pools)
     (compiler-load-session-state-ty-floor-value state))
     (owned_view.compiler-owned-cell-set!
-      state.ty-floor
+      (compiler-load-session-data state).ty-floor
       0
       (ast.ast-node-pool-context-type-len pools))
     unit)
@@ -4307,7 +5126,7 @@
 
 (define (compiler-load-session-state-ast-floor-value
   [state : (& state CompilerLoadSessionState)]) : i64
-  (array-ref state.ast-floor 0))
+  (array-ref (compiler-load-session-data state).ast-floor 0))
 
 (define (compiler-load-session-ast-floor-value) : i64
   (compiler-load-session-state-ast-floor-value
@@ -4315,7 +5134,7 @@
 
 (define (compiler-load-session-state-ty-floor-value
   [state : (& state CompilerLoadSessionState)]) : i64
-  (array-ref state.ty-floor 0))
+  (array-ref (compiler-load-session-data state).ty-floor 0))
 
 (define (compiler-load-session-ty-floor-value) : i64
   (compiler-load-session-state-ty-floor-value
@@ -4323,7 +5142,7 @@
 
 (define (compiler-load-session-state-intern-floor-value
   [state : (& state CompilerLoadSessionState)]) : i64
-  (array-ref state.intern-floor 0))
+  (array-ref (compiler-load-session-data state).intern-floor 0))
 
 (define (compiler-load-session-intern-floor-value) : i64
   (compiler-load-session-state-intern-floor-value
@@ -4334,10 +5153,19 @@
   [ast-floor : i64]
   [ty-floor : i64]
   [intern-floor : i64]) : unit
-  (owned_view.compiler-owned-cell-set! state.ast-floor 0 ast-floor)
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).ast-floor
+    0
+    ast-floor)
   (ast.ast-node-protected-floor-set! ast-floor)
-  (owned_view.compiler-owned-cell-set! state.ty-floor 0 ty-floor)
-  (owned_view.compiler-owned-cell-set! state.intern-floor 0 intern-floor))
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).ty-floor
+    0
+    ty-floor)
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).intern-floor
+    0
+    intern-floor))
 
 (define (compiler-load-session-floors-set!
   [ast-floor : i64]
@@ -4352,26 +5180,35 @@
 (define (compiler-load-session-state-use!
   [state : (& state CompilerLoadSessionState)]) : unit
   (let
-    [state : CompilerLoadSessionState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (set! (array-ref state.intern-state-ready 0) false)
-    (set! compiler-load-active-session-state state)))
+    [handle : CompilerLoadSessionState
+      (CompilerLoadSessionState state.slot state.shared-address (cast 0 : u64))]
+    (set!
+      (array-ref (compiler-load-session-data handle).intern-state-ready 0)
+      false)
+    (set! compiler-load-active-session-state handle)))
 
 ;; Reinstall a displaced session exactly as it was saved, without touching its
 ;; intern-state flags. Only this module may write the active-session global.
 (define (compiler-load-session-state-restore!
   [state : CompilerLoadSessionState]) : unit
-  (set! compiler-load-active-session-state state))
+  (let
+    [_valid : i64
+      (compiler-load-session-validated-slot state.slot state.shared-address)]
+    (set! compiler-load-active-session-state state)))
 
 (define (compiler-load-session-state-use-with-intern-state!
   [state : (& state CompilerLoadSessionState)]
   [intern-state : ci.InternCompatState]) : unit
   (let
-    [state : CompilerLoadSessionState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (set! (array-ref state.intern-state 0) intern-state)
-    (set! (array-ref state.intern-state-ready 0) true)
-    (set! compiler-load-active-session-state state)))
+    [handle : CompilerLoadSessionState
+      (CompilerLoadSessionState state.slot state.shared-address (cast 0 : u64))]
+    (set!
+      (array-ref (compiler-load-session-data handle).intern-state 0)
+      intern-state)
+    (set!
+      (array-ref (compiler-load-session-data handle).intern-state-ready 0)
+      true)
+    (set! compiler-load-active-session-state handle)))
 
 ;; Read the interner that defines this session's id domain. Production driver
 ;; sessions bind an explicit owner before load starts; the active-table capture
@@ -4379,8 +5216,10 @@
 ;; `compiler-load-session-state-use!` adapter.
 (define (compiler-load-session-state-interns
   [state : (& state CompilerLoadSessionState)]) : ci.InternCompatState
-  (if (array-ref state.intern-state-ready 0)
-    (owned_view.compiler-owned-element-view state.intern-state 0)
+  (if (array-ref (compiler-load-session-data state).intern-state-ready 0)
+    (owned_view.compiler-owned-element-view
+      (compiler-load-session-data state).intern-state
+      0)
     (ci.intern-compat-state-capture-active)))
 
 ;; Intern into the table that gives this load session's id-keyed caches their
@@ -4390,10 +5229,10 @@
 (define (compiler-load-session-state-intern
   [state : (&mut state CompilerLoadSessionState)]
   [name : String]) : i64
-  (if (array-ref state.intern-state-ready 0)
+  (if (array-ref (compiler-load-session-data state).intern-state-ready 0)
     (let
-      [interns : (&mut state ci.InternCompatState)
-        (&mut (array-ref state.intern-state 0))]
+      [interns
+        (&mut (array-ref (compiler-load-session-data state).intern-state 0))]
       ;; The compatibility bridge keeps its active scalar cursor outside the
       ;; state record. While this session owns the installed table, that live
       ;; cursor is authoritative; recapture it after the insertion. A session
@@ -4412,32 +5251,42 @@
 (define (compiler-load-session-cache-enable!) : unit
   (set!
     (array-ref
-      (__tl-project-field compiler-load-active-session-state cache-enabled)
+      (compiler-load-session-data compiler-load-active-session-state).cache-enabled
       0)
     true))
 
 (define (compiler-load-session-state-program-cache-disable!
   [state : CompilerLoadSessionState]) : unit
-  (set! (array-ref state.program-cache-enabled 0) false)
-  (set! (array-ref state.program-cache-ready 0) false)
-  (set! (array-ref state.program-admission-ready 0) false)
-  (set! (array-ref state.program-cache-hit-count 0) 0)
-  (set! (array-ref state.program-cache-miss-count 0) 0)
-  (set! (array-ref state.program-cache-store-count 0) 0))
+  (set!
+    (array-ref (compiler-load-session-data state).program-cache-enabled 0)
+    false)
+  (set!
+    (array-ref (compiler-load-session-data state).program-cache-ready 0)
+    false)
+  (set!
+    (array-ref (compiler-load-session-data state).program-admission-ready 0)
+    false)
+  (set!
+    (array-ref (compiler-load-session-data state).program-cache-hit-count 0)
+    0)
+  (set!
+    (array-ref (compiler-load-session-data state).program-cache-miss-count 0)
+    0)
+  (set!
+    (array-ref (compiler-load-session-data state).program-cache-store-count 0)
+    0))
 
 (define (compiler-load-session-program-cache-disable!) : unit
   (set!
     (array-ref
-      (__tl-project-field
-        compiler-load-active-session-state
-        program-cache-enabled)
+      (compiler-load-session-data compiler-load-active-session-state).program-cache-enabled
       0)
     false)
   (compiler-load-program-cache-clear!))
 
 (define (compiler-load-session-state-program-cache-enabled?
   [state : (& state CompilerLoadSessionState)]) : bool
-  (array-ref state.program-cache-enabled 0))
+  (array-ref (compiler-load-session-data state).program-cache-enabled 0))
 
 (define (compiler-load-session-program-cache-enabled?) : bool
   (compiler-load-session-state-program-cache-enabled?
@@ -4446,27 +5295,25 @@
 (define (compiler-load-session-program-cache-enable!) : unit
   (set!
     (array-ref
-      (__tl-project-field
-        compiler-load-active-session-state
-        program-cache-enabled)
+      (compiler-load-session-data compiler-load-active-session-state).program-cache-enabled
       0)
     true))
 
 (define (compiler-load-session-cache-disable-for-test!) : unit
-  (set!
-    compiler-load-active-session-state
-    (compiler-load-session-state-new-for-invocation
-      (& compiler-load-active-session-state)))
+  (let
+    [previous : CompilerLoadSessionState compiler-load-active-session-state]
+    (set!
+      compiler-load-active-session-state
+      (compiler-load-session-state-new-for-invocation (& previous)))
+    (compiler-load-session-state-retire! (& previous)))
   (set!
     (array-ref
-      (__tl-project-field compiler-load-active-session-state cache-enabled)
+      (compiler-load-session-data compiler-load-active-session-state).cache-enabled
       0)
     false)
   (set!
     (array-ref
-      (__tl-project-field
-        compiler-load-active-session-state
-        program-cache-enabled)
+      (compiler-load-session-data compiler-load-active-session-state).program-cache-enabled
       0)
     true)
   (compiler-load-session-floors-set! 0 0 0)
@@ -4478,10 +5325,12 @@
 ;; those resets cannot preserve the old session's floors. Callers must invoke
 ;; this while allocating in the arena that will outlive the retired session.
 (define (compiler-load-session-fresh-reset!) : unit
-  (set!
-    compiler-load-active-session-state
-    (compiler-load-session-state-new-for-invocation
-      (& compiler-load-active-session-state)))
+  (let
+    [previous : CompilerLoadSessionState compiler-load-active-session-state]
+    (set!
+      compiler-load-active-session-state
+      (compiler-load-session-state-new-for-invocation (& previous)))
+    (compiler-load-session-state-retire! (& previous)))
   (compiler-load-session-reset-pools!)
   ;; Fresh sessions retire every cached AST owner, so no declaration-origin
   ;; sidecar keyed by a retired storage address may survive into the next run.
@@ -4494,16 +5343,19 @@
 
 (define (compiler-load-session-cache-enabled?) : bool
   (array-ref
-    (__tl-project-field compiler-load-active-session-state cache-enabled)
+    (compiler-load-session-data compiler-load-active-session-state).cache-enabled
     0))
 
 (define (compiler-load-session-state-embedded-stdlib-source-used?
   [state : (& CompilerLoadSessionState)]) : bool
-  (array-ref state.cache-enabled 1))
+  (array-ref (compiler-load-session-data state).cache-enabled 1))
 
 (define (compiler-load-session-state-note-embedded-stdlib-source!
   [state : (& CompilerLoadSessionState)]) : unit
-  (owned_view.compiler-owned-cell-set! state.cache-enabled 1 true))
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).cache-enabled
+    1
+    true))
 
 ;; Canonical ids of modules whose source matches the embedded stdlib payload.
 ;; The owning session's intern table gives these ids meaning: embedded source
@@ -4513,10 +5365,12 @@
 ;; own source.
 (define (compiler-load-session-state-provenance-arena-value
   [state : CompilerLoadSessionState]) : i64
-  (if (array-ref state.intern-state-ready 0)
+  (if (array-ref (compiler-load-session-data state).intern-state-ready 0)
     (ci.intern-compat-state-persistent-arena-current-head
-      (array-ref state.intern-state 0))
-    (array-ref state.embedded-provenance-owner-arena 0)))
+      (array-ref (compiler-load-session-data state).intern-state 0))
+    (array-ref
+      (compiler-load-session-data state).embedded-provenance-owner-arena
+      0)))
 
 (cfg
   test
@@ -4536,21 +5390,29 @@
 
 (define (compiler-load-session-state-embedded-provenance-arena
   [state : (& state CompilerLoadSessionState)]) : i64
-  (if (array-ref state.intern-state-ready 0)
+  (if (array-ref (compiler-load-session-data state).intern-state-ready 0)
     (ci.intern-compat-state-persistent-arena-current-head
-      (array-ref state.intern-state 0))
+      (array-ref (compiler-load-session-data state).intern-state 0))
     (begin
-      (if (= (array-ref state.embedded-provenance-owner-arena 0) 0)
+      (if (=
+        (array-ref
+          (compiler-load-session-data state).embedded-provenance-owner-arena
+          0)
+        0)
         (owned_view.compiler-owned-cell-set!
-          state.embedded-provenance-owner-arena
+          (compiler-load-session-data state).embedded-provenance-owner-arena
           0
           (compiler-load-cache-arena-make))
         unit)
-      (array-ref state.embedded-provenance-owner-arena 0))))
+      (array-ref
+        (compiler-load-session-data state).embedded-provenance-owner-arena
+        0))))
 
 (define (compiler-load-session-state-embedded-provenance-noted?
   [state : (& CompilerLoadSessionState)]) : bool
-  (array-ref state.embedded-stdlib-provenance.noted 0))
+  (array-ref
+    (compiler-load-session-data state).embedded-stdlib-provenance.noted
+    0))
 
 ;; End the current load's stdlib resolution on STATE. The resolver keeps a
 ;; load's local tree and settled sources on the session active as it resolves,
@@ -4568,7 +5430,7 @@
 
 (define (compiler-load-lzss-cache-clear! [state : (& CompilerLoadSessionState)]) : unit
   (owned_view.compiler-owned-cell-set!
-    state.lzss-dict-cache
+    (compiler-load-session-data state).lzss-dict-cache
     0
     lzss.CompilerLzssDictCache.Empty))
 
@@ -4579,15 +5441,15 @@
   (compiler-load-session-state-parsed-programs-clear! state)
   (compiler-load-lzss-cache-clear! state)
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.resolved-embedded
+    (compiler-load-session-data state).embedded-stdlib-provenance.resolved-embedded
     0
     (compiler-load-no-stdlib-roots))
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.resolved-disk
+    (compiler-load-session-data state).embedded-stdlib-provenance.resolved-disk
     0
     (compiler-load-no-stdlib-roots))
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.local-tree
+    (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
     0
     (compiler-load-no-stdlib-roots)))
 
@@ -4601,46 +5463,49 @@
 (define (compiler-load-session-state-embedded-provenance-clear!
   [state : (& state CompilerLoadSessionState)]) : unit
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.module-ids
+    (compiler-load-session-data state).embedded-stdlib-provenance.module-ids
     0
     (sym_i64_env.sym-i64-empty))
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.embedded-source-paths
+    (compiler-load-session-data state).embedded-stdlib-provenance.embedded-source-paths
     0
     (sym_i64_env.sym-i64-empty))
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.equivalence-cache
+    (compiler-load-session-data state).embedded-stdlib-provenance.equivalence-cache
     0
     (sym_i64_env.sym-i64-empty))
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.canonical-paths
+    (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
     0
     (sym_i64_env.sym-i64-empty))
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.suffix-claims
+    (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
     0
     (sym_i64_env.sym-i64-empty))
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.roots
+    (compiler-load-session-data state).embedded-stdlib-provenance.roots
     0
     (compiler-load-no-stdlib-roots))
   (compiler-load-session-state-load-resolution-reset! state)
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.tli-stdlib-provenance-ids
+    (compiler-load-session-data state).embedded-stdlib-provenance.tli-stdlib-provenance-ids
     0
     (sym_i64_env.sym-i64-empty))
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.noted
+    (compiler-load-session-data state).embedded-stdlib-provenance.noted
     0
     false)
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.prelude-failure
+    (compiler-load-session-data state).embedded-stdlib-provenance.prelude-failure
     0
     (CompilerLoadPreludeFailure -1 false))
   (let
-    [owner : i64 (array-ref state.embedded-provenance-owner-arena 0)]
+    [owner : i64
+      (array-ref
+        (compiler-load-session-data state).embedded-provenance-owner-arena
+        0)]
     (owned_view.compiler-owned-cell-set!
-      state.embedded-provenance-owner-arena
+      (compiler-load-session-data state).embedded-provenance-owner-arena
       0
       0)
     (if (> owner 0)
@@ -4684,7 +5549,9 @@
         embedded?
         (let
           [paths : sym_i64_env.SymI64Env
-            (array-ref state.embedded-stdlib-provenance.embedded-source-paths 0)]
+            (array-ref
+              (compiler-load-session-data state).embedded-stdlib-provenance.embedded-source-paths
+              0)]
           [path-id : i64
             (compiler-load-session-state-intern
               state
@@ -4693,18 +5560,25 @@
             (sym_i64_env.sym-i64-contains-id (& paths) path-id)
             (set!
               (array-ref
-                state.embedded-stdlib-provenance.embedded-source-paths
+                (compiler-load-session-data state).embedded-stdlib-provenance.embedded-source-paths
                 0)
               (sym_i64_env.sym-i64-bind-id paths path-id 1)))))
       (set!
-        (array-ref state.embedded-stdlib-provenance.module-ids 0)
+        (array-ref
+          (compiler-load-session-data state).embedded-stdlib-provenance.module-ids
+          0)
         (sym_i64_env.sym-i64-bind-id
-          (array-ref state.embedded-stdlib-provenance.module-ids 0)
+          (array-ref
+            (compiler-load-session-data state).embedded-stdlib-provenance.module-ids
+            0)
           id
           (if embedded?
             compiler-load-stdlib-origin-embedded
             (sym_i64_env.sym-i64-lookup-id-or
-              (& (array-ref state.embedded-stdlib-provenance.module-ids 0))
+              (&
+                (array-ref
+                  (compiler-load-session-data state).embedded-stdlib-provenance.module-ids
+                  0))
               id
               compiler-load-stdlib-origin-trusted)))))))
 
@@ -4746,7 +5620,9 @@
         (string.copy suffix)
         (& (string.copy disk-path)))]
     [cache : sym_i64_env.SymI64Env
-      (array-ref state.embedded-stdlib-provenance.equivalence-cache 0)]
+      (array-ref
+        (compiler-load-session-data state).embedded-stdlib-provenance.equivalence-cache
+        0)]
     (if (sym_i64_env.sym-i64-contains-id cache key)
       unit
       (let
@@ -4760,10 +5636,12 @@
             (arena.from-raw-handle
               (compiler-load-session-state-embedded-provenance-arena state)))
           (owned_view.compiler-owned-cell-set!
-            state.embedded-stdlib-provenance.equivalence-cache
+            (compiler-load-session-data state).embedded-stdlib-provenance.equivalence-cache
             0
             (sym_i64_env.sym-i64-bind-id
-              (array-ref state.embedded-stdlib-provenance.equivalence-cache 0)
+              (array-ref
+                (compiler-load-session-data state).embedded-stdlib-provenance.equivalence-cache
+                0)
               key
               outcome)))
         (when
@@ -4773,14 +5651,14 @@
             (& (str_cat.str-cat "stdlib/" suffix))
             false)
           (owned_view.compiler-owned-cell-set!
-            state.embedded-stdlib-provenance.noted
+            (compiler-load-session-data state).embedded-stdlib-provenance.noted
             0
             true))))))
 
 (define (compiler-load-session-state-stdlib-proofs
   [state : (& state CompilerLoadSessionState)]) : CompilerLoadStdlibProofs
   (owned_view.compiler-owned-element-view
-    state.embedded-stdlib-provenance.retained-proofs
+    (compiler-load-session-data state).embedded-stdlib-provenance.retained-proofs
     0))
 
 ;: Keep stdlib trusted-source proofs across this session's later batch entries.
@@ -4789,7 +5667,7 @@
   (when
     (= (compiler-load-session-state-stdlib-proofs state).arena 0)
     (owned_view.compiler-owned-cell-set!
-      state.embedded-stdlib-provenance.retained-proofs
+      (compiler-load-session-data state).embedded-stdlib-provenance.retained-proofs
       0
       (CompilerLoadStdlibProofs
         (__tl_make-array CompilerLoadStdlibProof 0)
@@ -4802,7 +5680,7 @@
   (let
     [owner : i64 (compiler-load-session-state-stdlib-proofs state).arena]
     (owned_view.compiler-owned-cell-set!
-      state.embedded-stdlib-provenance.retained-proofs
+      (compiler-load-session-data state).embedded-stdlib-provenance.retained-proofs
       0
       (CompilerLoadStdlibProofs (__tl_make-array CompilerLoadStdlibProof 0) 0 0))
     (when
@@ -4867,7 +5745,7 @@
                         grown))]
                   (set! (array-ref slots proofs.len) proof)
                   (owned_view.compiler-owned-cell-set!
-                    state.embedded-stdlib-provenance.retained-proofs
+                    (compiler-load-session-data state).embedded-stdlib-provenance.retained-proofs
                     0
                     (CompilerLoadStdlibProofs
                       slots
@@ -4929,11 +5807,19 @@
   [source : (& str)]) : bool
   (let
     [count : i64
-      (array-length (& (array-ref state.embedded-stdlib-provenance.roots 0)))]
+      (array-length
+        (&
+          (array-ref
+            (compiler-load-session-data state).embedded-stdlib-provenance.roots
+            0)))]
     (any? [index (iterator.range 0 count)]
       (source_overlay.compiler-source-path-under?
         (&
-          (array-ref (array-ref state.embedded-stdlib-provenance.roots 0) index))
+          (array-ref
+            (array-ref
+              (compiler-load-session-data state).embedded-stdlib-provenance.roots
+              0)
+            index))
         source))))
 
 (define (compiler-load-session-state-settled-stdlib-suffix
@@ -4942,7 +5828,9 @@
   [path-id : i64]) : String
   (let
     [paths : sym_i64_env.SymI64Env
-      (array-ref state.embedded-stdlib-provenance.canonical-paths 0)]
+      (array-ref
+        (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
+        0)]
     [suffix-id : i64 (sym_i64_env.sym-i64-lookup-id-or (& paths) path-id -1)]
     (if (>= suffix-id 0)
       (ci.intern-str suffix-id)
@@ -4950,7 +5838,9 @@
         (let
           [candidate : String (compiler-load-stdlib-suffix normalized)]
           [claims : sym_i64_env.SymI64Env
-            (array-ref state.embedded-stdlib-provenance.suffix-claims 0)]
+            (array-ref
+              (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
+              0)]
           (match (ci.intern-lookup (string.copy (& candidate)))
             [(InternLookupFound cand-id)
               (if (=
@@ -4972,9 +5862,13 @@
     [active : CompilerLoadSessionState
       (compiler-load-serial-test-session-state)]
     [canonical : String
-      (compiler-load-canonical-path-at (& load-state.invocation-paths.cwd) path)]
+      (compiler-load-canonical-path-at
+        (& (compiler-load-session-invocation-paths-ref load-state).cwd)
+        path)]
     [active-canonical : String
-      (compiler-load-canonical-path-at (& active.invocation-paths.cwd) path)]
+      (compiler-load-canonical-path-at
+        (& (compiler-load-session-invocation-paths-ref active).cwd)
+        path)]
     (if (or
       (compiler-load-session-state-under-stdlib-root? load-state (& canonical))
       (compiler-load-session-state-under-stdlib-root?
@@ -5110,9 +6004,13 @@
     [identity? : bool (string.eq path (str_cat.str-cat "stdlib/" suffix))]
     [path-id : i64 (compiler-load-session-state-intern state path)]
     [claims : sym_i64_env.SymI64Env
-      (array-ref state.embedded-stdlib-provenance.suffix-claims 0)]
+      (array-ref
+        (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
+        0)]
     [paths : sym_i64_env.SymI64Env
-      (array-ref state.embedded-stdlib-provenance.canonical-paths 0)]
+      (array-ref
+        (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
+        0)]
     [claimant : i64 (sym_i64_env.sym-i64-lookup-id-or (& claims) suffix-id -1)]
     (in-arena
       (unsafe
@@ -5121,13 +6019,13 @@
       (if (< claimant 0)
         (begin
           (owned_view.compiler-owned-cell-set!
-            state.embedded-stdlib-provenance.suffix-claims
+            (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
             0
             (sym_i64_env.sym-i64-bind-id claims suffix-id path-id))
           (if identity?
             unit
             (owned_view.compiler-owned-cell-set!
-              state.embedded-stdlib-provenance.canonical-paths
+              (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
               0
               (sym_i64_env.sym-i64-bind-id paths path-id suffix-id))))
         (if (or
@@ -5135,7 +6033,7 @@
           (= (sym_i64_env.sym-i64-lookup-id-or (& paths) path-id 0) -1))
           unit
           (owned_view.compiler-owned-cell-set!
-            state.embedded-stdlib-provenance.canonical-paths
+            (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
             0
             (sym_i64_env.sym-i64-bind-id
               (sym_i64_env.sym-i64-bind-id paths claimant -1)
@@ -5162,10 +6060,7 @@
   (let
     [paths : sym_i64_env.SymI64Env
       (array-ref
-        (unsafe
-          (ptr-read
-            (ptr-addr-of
-              compiler-load-active-session-state.embedded-stdlib-provenance.canonical-paths)))
+        (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.canonical-paths
         0)]
     (if (< paths.head 0)
       path
@@ -5198,17 +6093,11 @@
         (let
           [claims : sym_i64_env.SymI64Env
             (array-ref
-              (unsafe
-                (ptr-read
-                  (ptr-addr-of
-                    compiler-load-active-session-state.embedded-stdlib-provenance.suffix-claims)))
+              (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.suffix-claims
               0)]
           [failure : CompilerLoadPreludeFailure
             (array-ref
-              (unsafe
-                (ptr-read
-                  (ptr-addr-of
-                    compiler-load-active-session-state.embedded-stdlib-provenance.prelude-failure)))
+              (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.prelude-failure
               0)]
           [claim : i64
             (sym_i64_env.sym-i64-lookup-id-or (& claims) suffix-id -1)]
@@ -5237,19 +6126,13 @@
     [(Err diag)
       (match (ci.intern-lookup (compiler-load-stdlib-suffix (string.copy path)))
         [(InternLookupFound suffix-id)
-          (let
-            [failed : (__tl_dyn-array CompilerLoadPreludeFailure)
-              (unsafe
-                (ptr-read
-                  (ptr-addr-of
-                    compiler-load-active-session-state.embedded-stdlib-provenance.prelude-failure)))]
-            (set!
-              (array-ref failed 0)
-              (CompilerLoadPreludeFailure
-                suffix-id
-                (string.eq
-                  (cdiag.compiler-diagnostic-path (& (deref diag)))
-                  path))))]
+          (set!
+            (array-ref
+              (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.prelude-failure
+              0)
+            (CompilerLoadPreludeFailure
+              suffix-id
+              (string.eq (cdiag.compiler-diagnostic-path (& (deref diag))) path)))]
         [(InternLookupMissing) unit])
       (Err diag)]))
 
@@ -5278,9 +6161,7 @@
     (&mut compiler-load-active-session-state))
   (set!
     (array-ref
-      (__tl-project-field
-        compiler-load-active-session-state
-        surface-summary-load-depth)
+      (compiler-load-session-data compiler-load-active-session-state).surface-summary-load-depth
       0)
     0)
   (if (compiler-load-session-cache-enabled?)
@@ -5346,7 +6227,9 @@
   (compiler-load-session-state-load-resolution-end! (& state))
   (compiler-load-session-state-surface-summaries-reset! (& state))
   (compiler-load-session-state-lazy-qualified-observer-reset! (&mut state))
-  (set! (array-ref state.surface-summary-load-depth 0) 0)
+  (set!
+    (array-ref (compiler-load-session-data state).surface-summary-load-depth 0)
+    0)
   (if (compiler-load-session-state-cache-enabled? state)
     (begin
       ;; Cached programs below the floor go back to their parsed form (#8757).
@@ -5368,9 +6251,7 @@
     (&mut compiler-load-active-session-state))
   (set!
     (array-ref
-      (__tl-project-field
-        compiler-load-active-session-state
-        surface-summary-load-depth)
+      (compiler-load-session-data compiler-load-active-session-state).surface-summary-load-depth
       0)
     0)
   (if (compiler-load-session-cache-enabled?)
@@ -5385,7 +6266,11 @@
   (compiler-load-session-state-embedded-provenance-reset! (& load-state))
   (compiler-load-session-state-surface-summaries-reset! (& load-state))
   (compiler-load-session-state-lazy-qualified-observer-reset! (&mut load-state))
-  (set! (array-ref load-state.surface-summary-load-depth 0) 0)
+  (set!
+    (array-ref
+      (compiler-load-session-data load-state).surface-summary-load-depth
+      0)
+    0)
   (if (compiler-load-session-state-cache-enabled? load-state)
     (begin
       (ci.intern-compat-state-reset-to!
@@ -5400,7 +6285,7 @@
   (unless
     (>= index compiler-load-runtime-prelude-cache-capacity)
     (owned_view.compiler-owned-cell-set!
-      state.runtime-prelude-cache
+      (compiler-load-session-data state).runtime-prelude-cache
       index
       (CompilerLoadPreludeCacheEmpty))
     (compiler-load-session-state-runtime-prelude-cache-fill! state (+ index 1))))
@@ -5408,7 +6293,10 @@
 (define (compiler-load-session-state-runtime-prelude-cache-clear!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-session-state-runtime-prelude-cache-fill! state 0)
-  (owned_view.compiler-owned-cell-set! state.runtime-prelude-cache-ready 0 true))
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).runtime-prelude-cache-ready
+    0
+    true))
 
 (define (compiler-load-runtime-prelude-cache-clear!) : unit
   (compiler-load-session-state-runtime-prelude-cache-clear!
@@ -5416,7 +6304,9 @@
 
 (define (compiler-load-session-state-runtime-prelude-cache-ensure!
   [state : (& state CompilerLoadSessionState)]) : unit
-  (if (array-ref state.runtime-prelude-cache-ready 0)
+  (if (array-ref
+    (compiler-load-session-data state).runtime-prelude-cache-ready
+    0)
     unit
     (compiler-load-session-state-runtime-prelude-cache-clear! state)))
 
@@ -5461,7 +6351,10 @@
   (let
     [result : CompilerLoadPreludeCacheLookup (CompilerLoadPreludeCacheMiss)]
     (for [index (iterator.range 0 compiler-load-runtime-prelude-cache-capacity)]
-      (match (& (array-ref state.runtime-prelude-cache index))
+      (match (&
+        (array-ref
+          (compiler-load-session-data state).runtime-prelude-cache
+          index))
         [(CompilerLoadPreludeCacheEmpty) (break)]
         [(CompilerLoadPreludeCacheFull slot-key decls paths modules seen)
           (when
@@ -5497,16 +6390,19 @@
   (for [index (iterator.range 0 compiler-load-runtime-prelude-cache-capacity)]
     (let
       [store? : bool
-        (match (& (array-ref state.runtime-prelude-cache index))
+        (match (&
+          (array-ref
+            (compiler-load-session-data state).runtime-prelude-cache
+            index))
           [(CompilerLoadPreludeCacheEmpty) true]
           [(CompilerLoadPreludeCacheFull slot-key _ _ _ _)
             (compiler-load-prelude-cache-key-equal? slot-key key)])]
       (when
         store?
         (in-arena
-          state.owner-arena-handle
+          (compiler-load-session-data state).owner-arena-handle
           (owned_view.compiler-owned-cell-set!
-            state.runtime-prelude-cache
+            (compiler-load-session-data state).runtime-prelude-cache
             index
             (CompilerLoadPreludeCacheFull
               (compiler-load-prelude-cache-key-copy key)
@@ -5529,7 +6425,7 @@
   [modules : (& ast.AstDeclModuleList)]
   [seen : sym_i64_env.SymI64Env]) : unit
   (in-arena
-    state.owner-arena-handle
+    (compiler-load-session-data state).owner-arena-handle
     (compiler-load-session-state-runtime-prelude-cache-ensure! state)
     (when
       (compiler-load-session-state-runtime-prelude-cache-store-at
@@ -5550,7 +6446,7 @@
   [seen : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : unit
   (in-arena
-    state.owner-arena-handle
+    (compiler-load-session-data state).owner-arena-handle
     (compiler-load-session-state-runtime-prelude-cache-ensure! state)
     (when
       (compiler-load-session-state-runtime-prelude-cache-store-at
@@ -5588,7 +6484,7 @@
     [effective-roots : svec.Vec
       (compiler-load-roots-with-fallback
         stdlib-roots
-        (& state.invocation-paths.stdlib-fallback))]
+        (& (compiler-load-session-invocation-paths-ref state).stdlib-fallback))]
     [root-ids : CompilerLoadInternIdSeq
       (compiler-load-root-cache-ids-from
         effective-roots
@@ -5622,7 +6518,7 @@
   ;; wrapper boundary: the state-taking store's own in-arena does not cover its
   ;; write through the global active-session state argument.
   (in-arena
-    compiler-load-active-session-state.owner-arena-handle
+    (compiler-load-session-data compiler-load-active-session-state).owner-arena-handle
     (compiler-load-session-state-runtime-prelude-cache-store
       (&mut compiler-load-active-session-state)
       key
@@ -5787,18 +6683,18 @@
 
 (define (compiler-load-session-state-lazy-import-mode-enabled?
   [state : (& CompilerLoadSessionState)]) : bool
-  (array-ref state.cache-enabled 2))
+  (array-ref (compiler-load-session-data state).cache-enabled 2))
 
 (define (compiler-load-session-state-lazy-import-mode-set-enabled!
   [state : CompilerLoadSessionState]
   [enabled : bool]) : unit
-  (set! (array-ref state.cache-enabled 2) enabled))
+  (set! (array-ref (compiler-load-session-data state).cache-enabled 2) enabled))
 
 (define (compiler-load-session-state-lazy-imports-enabled?
   [state : (& CompilerLoadSessionState)]) : bool
   (and
     (compiler-load-session-state-lazy-import-mode-enabled? state)
-    state.invocation-paths.lazy-imports))
+    (compiler-load-session-invocation-paths-ref state).lazy-imports))
 
 (define (compiler-load-prelude-importer? [path : (& str)]) : bool
   (let
@@ -5860,14 +6756,18 @@
 (define (compiler-load-roots-with-env [roots : (& svec.Vec)]) : svec.Vec
   (compiler-load-roots-with-fallback
     roots
-    (& compiler-load-active-session-state.invocation-paths.stdlib-fallback)))
+    (&
+      (compiler-load-session-invocation-paths-ref
+        compiler-load-active-session-state).stdlib-fallback)))
 
 (define (compiler-load-stdlib-root-configured? [roots : (& svec.Vec)]) : bool
   (or
     (> (svec.len roots) 0)
     (>
       (string.string-length
-        (& compiler-load-active-session-state.invocation-paths.stdlib-fallback))
+        (&
+          (compiler-load-session-invocation-paths-ref
+            compiler-load-active-session-state).stdlib-fallback))
       0)))
 
 (define (compiler-load-cache-root-prefix [root : (& str)]) : String
@@ -5965,7 +6865,7 @@
                   (& root)
                   suffix
                   candidate
-                  (& state.invocation-paths))]
+                  (& (compiler-load-session-invocation-paths-ref state)))]
               ;; A failed probe reserves this candidate just like a hit.
               (return
                 (match probe
@@ -5992,7 +6892,7 @@
     (&
       (compiler-load-roots-with-fallback
         roots
-        (& state.invocation-paths.stdlib-fallback)))))
+        (& (compiler-load-session-invocation-paths-ref state).stdlib-fallback)))))
 
 (define (compiler-load-resolve-stdlib-root
   [suffix : (& str)]
@@ -6125,11 +7025,11 @@
   (unless
     (>= index compiler-load-dotted-path-cache-capacity)
     (owned_view.compiler-owned-cell-set!
-      state.dotted-path-cache-ready
+      (compiler-load-session-data state).dotted-path-cache-ready
       index
       false)
     (owned_view.compiler-owned-cell-set!
-      state.dotted-path-cache-values
+      (compiler-load-session-data state).dotted-path-cache-values
       index
       "")
     (compiler-load-session-state-dotted-path-cache-clear-ready!
@@ -6138,28 +7038,35 @@
 
 (define (compiler-load-session-state-dotted-path-arena-ensure!
   [state : (& state CompilerLoadSessionState)]) : i64
-  (if (= (array-ref state.dotted-path-cache-owner-arena 0) 0)
+  (if (=
+    (array-ref
+      (compiler-load-session-data state).dotted-path-cache-owner-arena
+      0)
+    0)
     (owned_view.compiler-owned-cell-set!
-      state.dotted-path-cache-owner-arena
+      (compiler-load-session-data state).dotted-path-cache-owner-arena
       0
       (compiler-load-cache-arena-make))
     unit)
-  (array-ref state.dotted-path-cache-owner-arena 0))
+  (array-ref (compiler-load-session-data state).dotted-path-cache-owner-arena 0))
 
 (define (compiler-load-session-state-dotted-path-cache-reset!
   [state : (& CompilerLoadSessionState)]) : unit
   (compiler-load-session-state-dotted-path-cache-clear-ready! state 0)
   (let
-    [owner : i64 (array-ref state.dotted-path-cache-owner-arena 0)]
+    [owner : i64
+      (array-ref
+        (compiler-load-session-data state).dotted-path-cache-owner-arena
+        0)]
     (owned_view.compiler-owned-cell-set!
-      state.dotted-path-cache-owner-arena
+      (compiler-load-session-data state).dotted-path-cache-owner-arena
       0
       0)
     (if (> owner 0)
       (compiler-load-cache-arena-destroy! owner)
       unit))
   (owned_view.compiler-owned-cell-set!
-    state.dotted-path-cache-generation
+    (compiler-load-session-data state).dotted-path-cache-generation
     0
     (ci.intern-generation)))
 
@@ -6170,7 +7077,9 @@
 (define (compiler-load-session-state-dotted-path-cache-ensure!
   [state : (& state CompilerLoadSessionState)]) : unit
   (if (=
-    (array-ref state.dotted-path-cache-generation 0)
+    (array-ref
+      (compiler-load-session-data state).dotted-path-cache-generation
+      0)
     (ci.intern-generation))
     unit
     (compiler-load-session-state-dotted-path-cache-reset! state)))
@@ -6183,11 +7092,20 @@
   [module-id : i64]) : CompilerLoadMaybeString
   (let
     [bucket : i64 (compiler-load-dotted-path-cache-bucket module-id)]
-    (if (if (array-ref state.dotted-path-cache-ready bucket)
-      (= (array-ref state.dotted-path-cache-keys bucket) module-id)
+    (if (if (array-ref
+      (compiler-load-session-data state).dotted-path-cache-ready
+      bucket)
+      (=
+        (array-ref
+          (compiler-load-session-data state).dotted-path-cache-keys
+          bucket)
+        module-id)
       false)
       (CompilerLoadSomeString
-        (string.copy (array-ref state.dotted-path-cache-values bucket)))
+        (string.copy
+          (array-ref
+            (compiler-load-session-data state).dotted-path-cache-values
+            bucket)))
       (CompilerLoadNoString))))
 
 (define (compiler-load-session-state-dotted-path-cache-store!
@@ -6197,15 +7115,15 @@
   (let
     [bucket : i64 (compiler-load-dotted-path-cache-bucket module-id)]
     (owned_view.compiler-owned-cell-set!
-      state.dotted-path-cache-ready
+      (compiler-load-session-data state).dotted-path-cache-ready
       bucket
       true)
     (owned_view.compiler-owned-cell-set!
-      state.dotted-path-cache-keys
+      (compiler-load-session-data state).dotted-path-cache-keys
       bucket
       module-id)
     (owned_view.compiler-owned-cell-set!
-      state.dotted-path-cache-values
+      (compiler-load-session-data state).dotted-path-cache-values
       bucket
       path)))
 
@@ -6444,7 +7362,7 @@
                   (& root)
                   ""
                   (string.copy (& root))
-                  (& state.invocation-paths))))))]
+                  (& (compiler-load-session-invocation-paths-ref state)))))))]
       [below : String
         (if (> (string.string-length spelled) 0)
           spelled
@@ -6661,7 +7579,10 @@
     [set? : bool
       (=
         (array-length
-          (& (array-ref state.embedded-stdlib-provenance.local-tree 0)))
+          (&
+            (array-ref
+              (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
+              0)))
         1)]
     (unless
       (and
@@ -6669,17 +7590,19 @@
         (string.eq
           (&
             (array-ref
-              (array-ref state.embedded-stdlib-provenance.local-tree 0)
+              (array-ref
+                (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
+                0)
               0))
           (& tree)))
       (when
         set?
         (owned_view.compiler-owned-cell-set!
-          state.embedded-stdlib-provenance.resolved-embedded
+          (compiler-load-session-data state).embedded-stdlib-provenance.resolved-embedded
           0
           (compiler-load-no-stdlib-roots))
         (owned_view.compiler-owned-cell-set!
-          state.embedded-stdlib-provenance.resolved-disk
+          (compiler-load-session-data state).embedded-stdlib-provenance.resolved-disk
           0
           (compiler-load-no-stdlib-roots)))
       (in-arena
@@ -6690,7 +7613,7 @@
           [cell : (__tl_dyn-array String) (__tl_make-array String 1)]
           (set! (array-ref cell 0) (string.copy (& tree)))
           (owned_view.compiler-owned-cell-set!
-            state.embedded-stdlib-provenance.local-tree
+            (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
             0
             cell))))))
 
@@ -6703,14 +7626,20 @@
       (string.copy
         (&
           (array-ref
-            (array-ref state.embedded-stdlib-provenance.local-tree 0)
+            (array-ref
+              (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
+              0)
             0)))
       "")))
 
 (define (compiler-load-local-stdlib-tree-set-with-state
   [state : (& state CompilerLoadSessionState)]) : bool
   (=
-    (array-length (& (array-ref state.embedded-stdlib-provenance.local-tree 0)))
+    (array-length
+      (&
+        (array-ref
+          (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
+          0)))
     1))
 
 ;; The load's local stdlib tree for an importer rooted at IMPORT-ROOT. When no
@@ -6762,11 +7691,17 @@
     [normalized : String (compiler-load-normalize-path path)]
     (cond
       [(compiler-load-path-listed?
-          (& (array-ref state.embedded-stdlib-provenance.resolved-embedded 0))
+          (&
+            (array-ref
+              (compiler-load-session-data state).embedded-stdlib-provenance.resolved-embedded
+              0))
           (& normalized))
         (ResolvedEmbedded)]
       [(compiler-load-path-listed?
-          (& (array-ref state.embedded-stdlib-provenance.resolved-disk 0))
+          (&
+            (array-ref
+              (compiler-load-session-data state).embedded-stdlib-provenance.resolved-disk
+              0))
           (& normalized))
         (ResolvedDisk)]
       [else (ResolvedUnknown)])))
@@ -6782,11 +7717,17 @@
     [normalized : String (compiler-load-normalize-path path)]
     [embedded-listed? : bool
       (compiler-load-path-listed?
-        (& (array-ref state.embedded-stdlib-provenance.resolved-embedded 0))
+        (&
+          (array-ref
+            (compiler-load-session-data state).embedded-stdlib-provenance.resolved-embedded
+            0))
         (& normalized))]
     [disk-listed? : bool
       (compiler-load-path-listed?
-        (& (array-ref state.embedded-stdlib-provenance.resolved-disk 0))
+        (&
+          (array-ref
+            (compiler-load-session-data state).embedded-stdlib-provenance.resolved-disk
+            0))
         (& normalized))]
     (cond
       [(not (compiler-load-stdlib-import? (& normalized))) true]
@@ -6805,19 +7746,22 @@
               (compiler-load-session-state-embedded-provenance-arena state)))
           (if embedded?
             (owned_view.compiler-owned-cell-set!
-              state.embedded-stdlib-provenance.resolved-embedded
+              (compiler-load-session-data state).embedded-stdlib-provenance.resolved-embedded
               0
               (compiler-load-path-list-with
                 (&
                   (array-ref
-                    state.embedded-stdlib-provenance.resolved-embedded
+                    (compiler-load-session-data state).embedded-stdlib-provenance.resolved-embedded
                     0))
                 (& normalized)))
             (owned_view.compiler-owned-cell-set!
-              state.embedded-stdlib-provenance.resolved-disk
+              (compiler-load-session-data state).embedded-stdlib-provenance.resolved-disk
               0
               (compiler-load-path-list-with
-                (& (array-ref state.embedded-stdlib-provenance.resolved-disk 0))
+                (&
+                  (array-ref
+                    (compiler-load-session-data state).embedded-stdlib-provenance.resolved-disk
+                    0))
                 (& normalized)))))
         true])))
 
@@ -7515,7 +8459,9 @@
           importer-path
           stdlib-roots
           (Ordinary import-root)
-          (array-ref compiler-load-active-session-state.tli-catalog-ptr 0)))
+          (array-ref
+            (compiler-load-session-data compiler-load-active-session-state).tli-catalog-ptr
+            0)))
       import-path
       expected-module)))
 
@@ -7537,7 +8483,9 @@
           importer-path
           stdlib-roots
           (Package manifest-dir deps)
-          (array-ref compiler-load-active-session-state.tli-catalog-ptr 0)))
+          (array-ref
+            (compiler-load-session-data compiler-load-active-session-state).tli-catalog-ptr
+            0)))
       (& import-path)
       expected-module)))
 
@@ -7574,7 +8522,9 @@
   [stdlib-roots : (& svec.Vec)]) : ResultCompilerLoadResolvedImport
   (compiler-load-resolve-import-spec-with-tli-and-roots-classified-with-state
     (&mut compiler-load-active-session-state)
-    (array-ref compiler-load-active-session-state.tli-catalog-ptr 0)
+    (array-ref
+      (compiler-load-session-data compiler-load-active-session-state).tli-catalog-ptr
+      0)
     importer-path
     import-root
     kind
@@ -7702,11 +8652,15 @@
   [contents : (& str)]
   [history : (& str)]) : ast.AstDecl
   (let
-    [c (& state.lzss-dict-cache)]
+    [c (& (compiler-load-session-data state).lzss-dict-cache)]
     (compiler-load-include-bin-def-with-pools
       pools
       name
-      (if (> (array-ref state.surface-summary-load-depth 0) 0)
+      (if (>
+        (array-ref
+          (compiler-load-session-data state).surface-summary-load-depth
+          0)
+        0)
         (lzss.compiler-lzss-encode-cached c history contents)
         (lzss.compiler-lzss-encode history contents)))))
 
@@ -7870,7 +8824,7 @@
         ".tlsd")]
     [contents : io.ResultIoString
       (match (compiler-load-fetched-source
-        (& state.invocation-paths)
+        (& (compiler-load-session-invocation-paths-ref state))
         (& dictionary))
         [(Untracked) (OkIoString "")]
         [(Tracked _)
@@ -7917,14 +8871,17 @@
       (and
         lzss-source?
         (not
-          (string.eq state.invocation-paths.embedded-stdlib-source-manifest ""))
+          (string.eq
+            (compiler-load-session-invocation-paths-ref state).embedded-stdlib-source-manifest
+            ""))
         (let
           [canonical : String
             (compiler-load-canonical-path-at
-              (& state.invocation-paths.cwd)
+              (& (compiler-load-session-invocation-paths-ref state).cwd)
               importer-path)]
           (string.eq
-            (& state.invocation-paths.embedded-stdlib-source-manifest)
+            (&
+              (compiler-load-session-invocation-paths-ref state).embedded-stdlib-source-manifest)
             (& canonical))))]
     [source
       (try
@@ -7932,7 +8889,7 @@
           (match (compiler-load-fetched-index-member
             (&
               (array-ref
-                state.invocation-paths.fetched-sources.indexes.slots
+                (compiler-load-session-invocation-paths-ref state).fetched-sources.indexes.slots
                 checkout))
             resolved)
             [(Tracked id)
@@ -7947,7 +8904,7 @@
                   include-path
                   pack?))])
           (match (compiler-load-fetched-source
-            (& state.invocation-paths)
+            (& (compiler-load-session-invocation-paths-ref state))
             resolved)
             [(OutsideCheckout)
               (if (not (compiler-load-module-source-on-disk? state resolved))
@@ -8117,23 +9074,25 @@
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadInclude
   (unless
     (or
-      (= state.invocation-paths.fetched-sources.indexes.len 0)
+      (=
+        (compiler-load-session-invocation-paths-ref state).fetched-sources.indexes.len
+        0)
       (compiler-load-pkg-import? (& include-path)))
     (let
       [canonical
         (source_overlay.compiler-source-canonical-path
-          (& state.invocation-paths.cwd)
+          (& (compiler-load-session-invocation-paths-ref state).cwd)
           (& importer-path))]
       [index
         (compiler-load-fetched-source-index
-          (& state.invocation-paths)
+          (& (compiler-load-session-invocation-paths-ref state))
           (& canonical))]
       (when
         (>= index 0)
         (let
           [resolved
             (source_overlay.compiler-source-canonical-path
-              (& state.invocation-paths.cwd)
+              (& (compiler-load-session-invocation-paths-ref state).cwd)
               (&
                 (compiler-load-join-import-path
                   (& canonical)
@@ -8142,7 +9101,7 @@
             (source_overlay.compiler-source-path-under?
               (&
                 (array-ref
-                  state.invocation-paths.fetched-sources.indexes.slots
+                  (compiler-load-session-invocation-paths-ref state).fetched-sources.indexes.slots
                   index).root)
               (& resolved))
             (return
@@ -9872,7 +10831,7 @@
 
 (define (compiler-load-session-state-surface-summary-owner-arena
   [state : (& state CompilerLoadSessionState)]) : i64
-  (array-ref state.surface-summary-owner-arena 0))
+  (array-ref (compiler-load-session-data state).surface-summary-owner-arena 0))
 
 (define (compiler-load-session-state-surface-summary-owner-arena-ensure!
   [state : (& state CompilerLoadSessionState)]) : i64
@@ -9884,7 +10843,7 @@
       (let
         [fresh : i64 (compiler-load-cache-arena-make)]
         (owned_view.compiler-owned-cell-set!
-          state.surface-summary-owner-arena
+          (compiler-load-session-data state).surface-summary-owner-arena
           0
           fresh)
         fresh))))
@@ -9906,7 +10865,7 @@
 
 ;; The owner arena of the active load session, which identifies it.
 (define (compiler-load-active-session-owner-arena) : i64
-  compiler-load-active-session-state.owner-arena)
+  (compiler-load-session-data compiler-load-active-session-state).owner-arena)
 
 (define (compiler-load-session-state-surface-summaries-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
@@ -9920,21 +10879,24 @@
     ;; a handle into the destroyed generation between batch entries.
     (in-arena
       (unsafe
-        (arena.from-raw-handle state.owner-arena))
+        (arena.from-raw-handle (compiler-load-session-data state).owner-arena))
       (owned_view.compiler-owned-cell-set!
-        state.surface-summaries
+        (compiler-load-session-data state).surface-summaries
         0
         (compiler-load-surface-summary-list-empty))
       (owned_view.compiler-owned-cell-set!
-        state.lazy-import-skip-record-count
+        (compiler-load-session-data state).lazy-import-skip-record-count
         0
         0))
-    (owned_view.compiler-owned-cell-set! state.surface-summary-owner-arena 0 0)
+    (owned_view.compiler-owned-cell-set!
+      (compiler-load-session-data state).surface-summary-owner-arena
+      0
+      0)
     (when
       (> payload-owner 0)
       (if (= (arena.tl_arena_current) payload-owner)
         (unsafe
-          (arena.tl_arena_set state.owner-arena))
+          (arena.tl_arena_set (compiler-load-session-data state).owner-arena))
         unit)
       (compiler-load-cache-arena-destroy! payload-owner))))
 
@@ -9945,12 +10907,15 @@
 (define (compiler-load-session-state-surface-summary-load-enter!
   [state : (& CompilerLoadSessionState)]) : unit
   (let
-    [depth : i64 (array-ref state.surface-summary-load-depth 0)]
+    [depth : i64
+      (array-ref
+        (compiler-load-session-data state).surface-summary-load-depth
+        0)]
     (if (= depth 0)
       (compiler-load-session-state-surface-summaries-reset! state)
       unit)
     (owned_view.compiler-owned-cell-set!
-      state.surface-summary-load-depth
+      (compiler-load-session-data state).surface-summary-load-depth
       0
       (+ depth 1))))
 
@@ -9961,9 +10926,14 @@
 (define (compiler-load-session-state-surface-summary-load-exit!
   [state : (& CompilerLoadSessionState)]) : unit
   (let
-    [next : i64 (- (array-ref state.surface-summary-load-depth 0) 1)]
+    [next : i64
+      (-
+        (array-ref
+          (compiler-load-session-data state).surface-summary-load-depth
+          0)
+        1)]
     (owned_view.compiler-owned-cell-set!
-      state.surface-summary-load-depth
+      (compiler-load-session-data state).surface-summary-load-depth
       0
       next)
     (when (<= next 0) (compiler-load-lzss-cache-clear! state))))
@@ -9981,7 +10951,10 @@
 (define (compiler-load-session-state-partial-count
   [state : (& CompilerLoadSessionState)]) : i64
   (cdiag.compiler-diagnostic-list-count
-    (& (owned_view.compiler-owned-element-view state.partial-diagnostics 0))))
+    (&
+      (owned_view.compiler-owned-element-view
+        (compiler-load-session-data state).partial-diagnostics
+        0))))
 
 (define (compiler-load-session-state-partial-report!
   [state : (& CompilerLoadSessionState)]
@@ -9989,10 +10962,12 @@
   (:cold) : unit
   (let
     [diagnostics : cdiag.CompilerDiagnosticList
-      (owned_view.compiler-owned-element-view state.partial-diagnostics 0)]
+      (owned_view.compiler-owned-element-view
+        (compiler-load-session-data state).partial-diagnostics
+        0)]
     (cdiag.compiler-diagnostic-list-push! (&mut diagnostics) diag)
     (owned_view.compiler-owned-cell-set!
-      state.partial-diagnostics
+      (compiler-load-session-data state).partial-diagnostics
       0
       diagnostics)))
 
@@ -10034,7 +11009,7 @@
   (:cold) : unit
   (in-arena
     (unsafe
-      (arena.from-raw-handle state.owner-arena))
+      (arena.from-raw-handle (compiler-load-session-data state).owner-arena))
     (let
       [copy : cdiag.CompilerDiagnosticList
         (cdiag.compiler-diagnostic-list-empty)]
@@ -10044,10 +11019,13 @@
           (cdiag.compiler-diagnostic-copy-ref
             (& (cdiag.compiler-diagnostic-list-get kept index)))))
       (owned_view.compiler-owned-cell-set!
-        state.partial-diagnostics
+        (compiler-load-session-data state).partial-diagnostics
         0
         (cdiag.compiler-diagnostic-list-empty))
-      (owned_view.compiler-owned-cell-set! state.load-diagnostics 0 copy))))
+      (owned_view.compiler-owned-cell-set!
+        (compiler-load-session-data state).load-diagnostics
+        0
+        copy))))
 
 ;; Ends a depth-0 program load that reported failures. The load fails with the
 ;; last deduplicated diagnostic, or with its fatal error appended after them;
@@ -10059,7 +11037,10 @@
   (let
     [diagnostics : cdiag.CompilerDiagnosticList
       (compiler-load-partial-diagnostics-dedup
-        (& (owned_view.compiler-owned-element-view state.partial-diagnostics 0)))]
+        (&
+          (owned_view.compiler-owned-element-view
+            (compiler-load-session-data state).partial-diagnostics
+            0)))]
     [result : ResultCompilerLoadWithPaths
       (match loaded
         [(Ok _ _ _ _)
@@ -10104,7 +11085,9 @@
   (:cold) : cdiag.CompilerDiagnosticList
   (let
     [kept : cdiag.CompilerDiagnosticList
-      (owned_view.compiler-owned-element-view state.load-diagnostics 0)]
+      (owned_view.compiler-owned-element-view
+        (compiler-load-session-data state).load-diagnostics
+        0)]
     [taken : cdiag.CompilerDiagnosticList
       (if (and
         (> kept.len 0)
@@ -10115,7 +11098,7 @@
         (cdiag.compiler-diagnostic-list-single
           (cdiag.clone-compiler-diagnostic diag)))]
     (owned_view.compiler-owned-cell-set!
-      state.load-diagnostics
+      (compiler-load-session-data state).load-diagnostics
       0
       (cdiag.compiler-diagnostic-list-empty))
     taken))
@@ -10163,7 +11146,9 @@
   (:cold) : unit
   (let
     [diagnostics : cdiag.CompilerDiagnosticList
-      (owned_view.compiler-owned-element-view state.partial-diagnostics 0)]
+      (owned_view.compiler-owned-element-view
+        (compiler-load-session-data state).partial-diagnostics
+        0)]
     [origin : cdiag.CompilerDiagnosticSpan
       (cdiag.compiler-diagnostic-primary-span
         (&
@@ -10187,7 +11172,10 @@
               diag
               (& origin)
               (& label))))))
-    (owned_view.compiler-owned-cell-set! state.partial-diagnostics 0 labeled)))
+    (owned_view.compiler-owned-cell-set!
+      (compiler-load-session-data state).partial-diagnostics
+      0
+      labeled)))
 
 ;; An import whose load failed because its source exists neither on disk nor
 ;; in the embedded stdlib is reported at the import form, and true is
@@ -10238,7 +11226,7 @@
         source
         cfgs
         pools
-        state.invocation-paths.max-errors)]
+        (compiler-load-session-invocation-paths-ref state).max-errors)]
     [program-diagnostics : (Tuple ast.AstProgram cdiag.CompilerDiagnosticList)
       (match recovered
         [(Parsed program diagnostics) (tuple program (deref diagnostics))]
@@ -10275,7 +11263,9 @@
 
 (define (compiler-load-session-state-surface-summaries
   [state : (& state CompilerLoadSessionState)]) : CompilerLoadSurfaceSummaryList
-  (owned_view.compiler-owned-element-view state.surface-summaries 0))
+  (owned_view.compiler-owned-element-view
+    (compiler-load-session-data state).surface-summaries
+    0))
 
 (define (compiler-load-surface-summaries) : CompilerLoadSurfaceSummaryList
   (compiler-load-session-state-surface-summaries
@@ -10283,12 +11273,12 @@
 
 (define (compiler-load-session-state-lazy-import-skip-count
   [state : (& state CompilerLoadSessionState)]) : i64
-  (array-ref state.lazy-import-skip-record-count 0))
+  (array-ref (compiler-load-session-data state).lazy-import-skip-record-count 0))
 
 (define (compiler-load-session-state-lazy-import-record-skip!
   [state : (& CompilerLoadSessionState)]) : unit
   (owned_view.compiler-owned-cell-set!
-    state.lazy-import-skip-record-count
+    (compiler-load-session-data state).lazy-import-skip-record-count
     0
     (+ (compiler-load-session-state-lazy-import-skip-count state) 1)))
 
@@ -10355,7 +11345,7 @@
           [owned : CompilerLoadSurfaceSummary
             (clone-compiler-load-surface-summary summary)]
           (owned_view.compiler-owned-cell-set!
-            state.surface-summaries
+            (compiler-load-session-data state).surface-summaries
             0
             (compiler-load-surface-summary-list-record
               (compiler-load-session-state-surface-summaries state)
@@ -10590,7 +11580,7 @@
       (unsafe
         (arena.from-raw-handle payload-owner))
       (owned_view.compiler-owned-cell-set!
-        state.surface-summaries
+        (compiler-load-session-data state).surface-summaries
         0
         (compiler-load-surface-summary-remove-source-in
           (compiler-load-session-state-surface-summaries state)
@@ -10866,12 +11856,6 @@
         name
         alias))))
 
-(define (compiler-load-session-state-lazy-qualified-observer
-  [state : (& state CompilerLoadSessionState)]) : (&
-    state
-    CompilerLoadLazyQualifiedObserverState)
-  (& state.lazy-qualified-observer))
-
 (define (compiler-load-lazy-qualified-observer-flag
   [observer : (& observer CompilerLoadLazyQualifiedObserverState)]
   [index : i64]) : bool
@@ -10907,17 +11891,11 @@
 
 (define (compiler-load-session-state-lazy-qualified-observer-active?
   [state : (& state CompilerLoadSessionState)]) : bool
-  (let
-    [observer : (& state CompilerLoadLazyQualifiedObserverState)
-      (compiler-load-session-state-lazy-qualified-observer state)]
-    (compiler-load-lazy-qualified-observer-flag observer 0)))
+  (array-ref (compiler-load-session-data state).lazy-qualified-observer.flags 0))
 
 (define (compiler-load-session-state-lazy-qualified-observer-exhaustive?
   [state : (& state CompilerLoadSessionState)]) : bool
-  (let
-    [observer : (& state CompilerLoadLazyQualifiedObserverState)
-      (compiler-load-session-state-lazy-qualified-observer state)]
-    (compiler-load-lazy-qualified-observer-flag observer 1)))
+  (array-ref (compiler-load-session-data state).lazy-qualified-observer.flags 1))
 
 ;; Serial/test compatibility adapters. Production demand walks receive their
 ;; owning session explicitly and must not observe the active selector.
@@ -10930,8 +11908,7 @@
   [locals : sym_i64_env.SymI64Env]
   [name : i64]) : sym_i64_env.SymI64Env
   (let
-    [observer : (& state CompilerLoadLazyQualifiedObserverState)
-      (compiler-load-session-state-lazy-qualified-observer state)]
+    [observer (& (compiler-load-session-data state).lazy-qualified-observer)]
     (if (or
       (= name (compiler-load-lazy-qualified-observer-root-id observer 0))
       (= name (compiler-load-lazy-qualified-observer-root-id observer 1)))
@@ -10941,8 +11918,7 @@
 (define (compiler-load-session-state-lazy-qualified-observer-reset!
   [state : (&mut state CompilerLoadSessionState)]) : unit
   (let
-    [observer : (&mut state CompilerLoadLazyQualifiedObserverState)
-      (&mut state.lazy-qualified-observer)]
+    [observer (&mut (compiler-load-session-data state).lazy-qualified-observer)]
     (compiler-load-lazy-qualified-observer-flag-set! observer 0 false)
     (compiler-load-lazy-qualified-observer-flag-set! observer 1 false)
     (compiler-load-lazy-qualified-observer-root-id-set! observer 0 0)
@@ -10984,13 +11960,13 @@
         state
         name
         (compiler-load-lazy-qualified-observer-root-id
-          (& state.lazy-qualified-observer)
+          (& (compiler-load-session-data state).lazy-qualified-observer)
           0)
         (compiler-load-lazy-qualified-observer-members
-          (& state.lazy-qualified-observer)
+          (& (compiler-load-session-data state).lazy-qualified-observer)
           0))]
     (owned_view.compiler-owned-cell-set!
-      state.lazy-qualified-observer.member-sets
+      (compiler-load-session-data state).lazy-qualified-observer.member-sets
       0
       members)))
 
@@ -11001,7 +11977,7 @@
   (let
     [secondary-root-id : i64
       (compiler-load-lazy-qualified-observer-root-id
-        (& state.lazy-qualified-observer)
+        (& (compiler-load-session-data state).lazy-qualified-observer)
         1)]
     (if (compiler-load-session-state-lazy-name-qualified-by-id?
       state
@@ -11014,21 +11990,21 @@
             name
             secondary-root-id
             (compiler-load-lazy-qualified-observer-members
-              (& state.lazy-qualified-observer)
+              (& (compiler-load-session-data state).lazy-qualified-observer)
               1))]
         (owned_view.compiler-owned-cell-set!
-          state.lazy-qualified-observer.flags
+          (compiler-load-session-data state).lazy-qualified-observer.flags
           2
           true)
         (owned_view.compiler-owned-cell-set!
-          state.lazy-qualified-observer.member-sets
+          (compiler-load-session-data state).lazy-qualified-observer.member-sets
           1
           members))
       (if (and
         (not (sym_i64_env.sym-i64-contains-id locals name))
         (= name secondary-root-id))
         (owned_view.compiler-owned-cell-set!
-          state.lazy-qualified-observer.flags
+          (compiler-load-session-data state).lazy-qualified-observer.flags
           3
           true)
         unit))))
@@ -14181,7 +15157,9 @@
               (match (compiler-load-resolved-import-beside-importer-with-state
                 (compiler-load-resolve-import-spec-with-tli-and-roots-classified-with-state
                   load-state
-                  (array-ref load-state.tli-catalog-ptr 0)
+                  (array-ref
+                    (compiler-load-session-data load-state).tli-catalog-ptr
+                    0)
                   (& importer-path)
                   (& import-root)
                   (ast.clone-ast-import-kind kind)
@@ -14759,14 +15737,18 @@
   [source-module-fallback : String]
   [source-module-fallback-id : i64]) : ResultCompilerLoadWithPaths
   (let
-    [entry-depth : i64 (array-ref load-state.surface-summary-load-depth 0)]
+    [entry-depth : i64
+      (array-ref
+        (compiler-load-session-data load-state).surface-summary-load-depth
+        0)]
     [_ : unit
       (compiler-load-session-state-surface-summary-load-enter! load-state)]
     [source-path-id : i64 parse-identity.source-path-id]
     [module-fallback : CompilerLoadModuleFallback
       (compiler-load-module-fallback-from-roots-at
-        (& load-state.invocation-paths.cwd)
-        (& load-state.invocation-paths.stdlib-fallback)
+        (& (compiler-load-session-invocation-paths-ref load-state).cwd)
+        (&
+          (compiler-load-session-invocation-paths-ref load-state).stdlib-fallback)
         path
         stdlib-roots
         module-id-fallback
@@ -14896,9 +15878,10 @@
   [parse-identity : CompilerLoadParseIdentity]) : ResultCompilerLoadWithPaths
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [active : CompilerLoadSessionState compiler-load-active-session-state]
     [result : ResultCompilerLoadWithPaths
       (compiler-load-program-with-paths-and-roots-expect-cfg-root-with-pools
-        (&mut compiler-load-active-session-state)
+        (&mut active)
         (& (string.copy path))
         program
         seen
@@ -15345,7 +16328,8 @@
                 (& (string.copy path))
                 stdlib-roots
                 (&
-                  compiler-load-active-session-state.invocation-paths.stdlib-fallback))]
+                  (compiler-load-session-invocation-paths-ref
+                    compiler-load-active-session-state).stdlib-fallback))]
             (compiler-load-program-cache-note-miss!)
             (if (or immediate (compiler-load-program-admission-contains? key))
               (if immediate
@@ -15387,7 +16371,8 @@
               (compiler-load-session-file-cache-immediate?
                 (& (string.copy path))
                 stdlib-roots
-                (& load-state.invocation-paths.stdlib-fallback))]
+                (&
+                  (compiler-load-session-invocation-paths-ref load-state).stdlib-fallback))]
             (compiler-load-session-state-program-cache-note-miss! load-state)
             (if (or
               immediate
@@ -15655,7 +16640,7 @@
           (array-length
             (&
               (array-ref
-                compiler-load-active-session-state.embedded-stdlib-provenance.resolved-embedded
+                (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.resolved-embedded
                 0)))
           0))
         (Ok decls paths modules seen)
@@ -16534,8 +17519,12 @@
   [path : String]
   [stdlib-roots : (& svec.Vec)]) : String
   (compiler-load-stdlib-owned-path-from-roots-at
-    (& compiler-load-active-session-state.invocation-paths.cwd)
-    (& compiler-load-active-session-state.invocation-paths.stdlib-fallback)
+    (&
+      (compiler-load-session-invocation-paths-ref
+        compiler-load-active-session-state).cwd)
+    (&
+      (compiler-load-session-invocation-paths-ref
+        compiler-load-active-session-state).stdlib-fallback)
     path
     stdlib-roots))
 
@@ -16616,7 +17605,9 @@
       [absolute : String (compiler-load-canonical-path path)]
       [relative : String
         (compiler-load-root-relative-path
-          (& compiler-load-active-session-state.invocation-paths.cwd)
+          (&
+            (compiler-load-session-invocation-paths-ref
+              compiler-load-active-session-state).cwd)
           (& absolute))]
       [best : String relative]
       (for [index (iterator.range 0 (svec.len (& roots)))]
@@ -16928,7 +17919,8 @@
   [directory : (& str)]
   [fallback-roots : (& svec.Vec)]
   [fallback-cfgs : sym_i64_env.SymI64Env]) : CompilerLoadPackageSourceOptions
-  (match (& (array-ref state.package-graph-inputs 0))
+  (match (&
+    (array-ref (compiler-load-session-data state).package-graph-inputs 0))
     [(Absent)
       (CompilerLoadPackageSourceOptions
         fallback-cfgs
@@ -16946,7 +17938,7 @@
           directory
           (target_cfg.clone-compiler-target-cfg target)
           roots
-          (& state.invocation-paths)))]))
+          (& (compiler-load-session-invocation-paths-ref state))))]))
 
 (define (compiler-load-package-force-source-import
   [resolved : String]
@@ -17302,7 +18294,8 @@
                       stdlib-roots
                       (Package (& manifest-dir) deps)
                       (array-ref
-                        compiler-load-active-session-state.tli-catalog-ptr
+                        (compiler-load-session-data
+                          compiler-load-active-session-state).tli-catalog-ptr
                         0)))
                   (ast.clone-ast-import-kind kind)
                   (string.copy import-path)
@@ -17844,14 +18837,18 @@
   (let
     [entry-depth : i64
       (array-ref
-        compiler-load-active-session-state.surface-summary-load-depth
+        (compiler-load-session-data compiler-load-active-session-state).surface-summary-load-depth
         0)]
     [_ : unit (compiler-load-surface-summary-load-enter!)]
     [source-path-id : i64 parse-identity.source-path-id]
     [module-fallback : CompilerLoadModuleFallback
       (compiler-load-module-fallback-from-roots-at
-        (& compiler-load-active-session-state.invocation-paths.cwd)
-        (& compiler-load-active-session-state.invocation-paths.stdlib-fallback)
+        (&
+          (compiler-load-session-invocation-paths-ref
+            compiler-load-active-session-state).cwd)
+        (&
+          (compiler-load-session-invocation-paths-ref
+            compiler-load-active-session-state).stdlib-fallback)
         path
         stdlib-roots
         module-id-fallback
@@ -21637,16 +22634,18 @@
   [state : (& state CompilerLoadSessionState)]
   [path : (& str)]) : i64
   (let
-    [count : i64 (array-length state.manifests)]
+    [count : i64 (array-length (compiler-load-session-data state).manifests)]
     (when
       (> count 0)
       (let
         [canonical : String
-          (compiler-load-canonical-path-at (& state.invocation-paths.cwd) path)]
+          (compiler-load-canonical-path-at
+            (& (compiler-load-session-invocation-paths-ref state).cwd)
+            path)]
         (for [index (iterator.range 0 count)]
           (when
             (compiler-load-manifest-input-matches?
-              (& (array-ref state.manifests index))
+              (& (array-ref (compiler-load-session-data state).manifests index))
               (& canonical))
             (return index)))))
     -1))
@@ -21673,7 +22672,7 @@
         (compiler-load-normalized-dirname
           (&
             (compiler-load-canonical-path-at
-              (& state.invocation-paths.cwd)
+              (& (compiler-load-session-invocation-paths-ref state).cwd)
               path)))]
       [dir : String (compiler-load-manifest-entry-directory (& root) entry)]
       (while (and
@@ -21711,12 +22710,14 @@
   [state : (& state CompilerLoadSessionState)]
   [path : (& str)]) : bool
   (when
-    (match (compiler-load-fetched-source (& state.invocation-paths) path)
+    (match (compiler-load-fetched-source
+      (& (compiler-load-session-invocation-paths-ref state))
+      path)
       [(Untracked) true]
       [_ false])
     (return false))
   (let
-    [count : i64 (array-length state.manifests)]
+    [count : i64 (array-length (compiler-load-session-data state).manifests)]
     (when
       (> count 0)
       (let
@@ -21726,19 +22727,20 @@
           (>= frozen 0)
           (return
             (compiler-load-manifest-input-present?
-              (& (array-ref state.manifests frozen)))))
+              (&
+                (array-ref (compiler-load-session-data state).manifests frozen)))))
         (let
           [dir : String
             (compiler-load-normalized-dirname
               (&
                 (compiler-load-canonical-path-at
-                  (& state.invocation-paths.cwd)
+                  (& (compiler-load-session-invocation-paths-ref state).cwd)
                   path)))]
           (for [i (iterator.range 0 count)]
             (let
               [present : i64
                 (compiler-load-entry-boundary-presence
-                  (& (array-ref state.manifests i))
+                  (& (array-ref (compiler-load-session-data state).manifests i))
                   (& dir))]
               (when (>= present 0) (return (= present 1))))))))
     (not (compiler-load-source-absent? path))))
@@ -21810,7 +22812,9 @@
     [result : io.ResultIoString
       (if (and
         coordinate
-        (match (compiler-load-fetched-source (& state.invocation-paths) path)
+        (match (compiler-load-fetched-source
+          (& (compiler-load-session-invocation-paths-ref state))
+          path)
           [(OutsideCheckout) true]
           [_ false]))
         (compiler-load-manifest-coordinated-read state path overlay lock-input)
@@ -21873,9 +22877,11 @@
       (>= frozen 0)
       (return
         (clone-compiler-package-manifest-input
-          (& (array-ref state.manifests frozen)))))
+          (& (array-ref (compiler-load-session-data state).manifests frozen)))))
     (CompilerPackageManifestInput
-      (compiler-load-canonical-path-at (& state.invocation-paths.cwd) path)
+      (compiler-load-canonical-path-at
+        (& (compiler-load-session-invocation-paths-ref state).cwd)
+        path)
       (match (compiler-load-manifest-source-with-state
         state
         path
@@ -21966,7 +22972,10 @@
       (>= frozen 0)
       (return
         (compiler-load-render-captured-manifest-diagnostic
-          (& (array-ref compiler-load-active-session-state.manifests frozen))
+          (&
+            (array-ref
+              (compiler-load-session-data compiler-load-active-session-state).manifests
+              frozen))
           diag)))
     (match (compiler-load-manifest-source-with-state
       (& compiler-load-active-session-state)
@@ -22131,7 +23140,7 @@
             (compiler-load-dirname
               (&
                 (compiler-load-canonical-path-at
-                  (& state.invocation-paths.cwd)
+                  (& (compiler-load-session-invocation-paths-ref state).cwd)
                   (& candidate)))))
             [(CompilerLoadNoPath) (CompilerLoadNoPath)]
             [(CompilerLoadSomePath _)
@@ -22183,7 +23192,7 @@
         (compiler-load-dirname
           (&
             (compiler-load-canonical-path-at
-              (& state.invocation-paths.cwd)
+              (& (compiler-load-session-invocation-paths-ref state).cwd)
               start-path)))
         ""
         256)
@@ -22212,15 +23221,23 @@
   [root : (& str)]) : unit
   (let
     [canonical : String
-      (compiler-load-canonical-path-at (& state.invocation-paths.cwd) root)]
+      (compiler-load-canonical-path-at
+        (& (compiler-load-session-invocation-paths-ref state).cwd)
+        root)]
     [count : i64
-      (array-length (& (array-ref state.embedded-stdlib-provenance.roots 0)))]
+      (array-length
+        (&
+          (array-ref
+            (compiler-load-session-data state).embedded-stdlib-provenance.roots
+            0)))]
     (unless
       (any? [index (iterator.range 0 count)]
         (string.eq
           (&
             (array-ref
-              (array-ref state.embedded-stdlib-provenance.roots 0)
+              (array-ref
+                (compiler-load-session-data state).embedded-stdlib-provenance.roots
+                0)
               index))
           (& canonical)))
       (in-arena
@@ -22235,11 +23252,13 @@
               (string.copy
                 (&
                   (array-ref
-                    (array-ref state.embedded-stdlib-provenance.roots 0)
+                    (array-ref
+                      (compiler-load-session-data state).embedded-stdlib-provenance.roots
+                      0)
                     index)))))
           (set! (array-ref grown count) (string.copy (& canonical)))
           (owned_view.compiler-owned-cell-set!
-            state.embedded-stdlib-provenance.roots
+            (compiler-load-session-data state).embedded-stdlib-provenance.roots
             0
             grown))))))
 
@@ -22265,18 +23284,16 @@
       (& (svec.get roots index ""))))
   (compiler-load-session-state-note-stdlib-root!
     state
-    (& state.invocation-paths.stdlib-fallback)))
+    (& (compiler-load-session-invocation-paths-ref state).stdlib-fallback)))
 
 ;: Snapshot the verified stdlib provider roots currently noted on the active
 ;: session as owned strings, so an intra-file intern reset can restore them
 ;: without retaining pre-reset intern IDs.
 (define (compiler-load-session-stdlib-roots-snapshot) : svec.Vec
   (let
-    [cell : (__tl_dyn-array (__tl_dyn-array String))
-      (unsafe
-        (ptr-read
-          (ptr-addr-of
-            compiler-load-active-session-state.embedded-stdlib-provenance.roots)))]
+    [cell
+      (&
+        (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.roots)]
     [count : i64 (array-length (& (array-ref cell 0)))]
     [out : svec.Vec (svec.with-capacity count)]
     (for [index (iterator.range 0 count)]
@@ -22300,11 +23317,9 @@
 ;: a single file inside them matches the embedded stdlib.
 (define (compiler-load-under-stdlib-root? [source : (& str)]) : bool
   (let
-    [cell : (__tl_dyn-array (__tl_dyn-array String))
-      (unsafe
-        (ptr-read
-          (ptr-addr-of
-            compiler-load-active-session-state.embedded-stdlib-provenance.roots)))]
+    [cell
+      (&
+        (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.roots)]
     (any? [index (iterator.range 0 (array-length (& (array-ref cell 0))))]
       (source_overlay.compiler-source-path-under?
         (& (array-ref (array-ref cell 0) index))
@@ -22337,10 +23352,7 @@
         (let
           [module-ids : sym_i64_env.SymI64Env
             (array-ref
-              (unsafe
-                (ptr-read
-                  (ptr-addr-of
-                    compiler-load-active-session-state.embedded-stdlib-provenance.module-ids)))
+              (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.module-ids
               0)]
           (match (ci.intern-lookup
             (compiler-load-canonical-module-id-from-path (& inner)))
@@ -22445,7 +23457,7 @@
                     (& prov-path))]
                 [embedded-paths : sym_i64_env.SymI64Env
                   (array-ref
-                    state.embedded-stdlib-provenance.embedded-source-paths
+                    (compiler-load-session-data state).embedded-stdlib-provenance.embedded-source-paths
                     0)]
                 [already-noted? : bool
                   (match (ci.intern-lookup (string.copy (& inner)))
@@ -22475,10 +23487,7 @@
         [normalized : String (compiler-load-normalize-path path)]
         [module-ids : sym_i64_env.SymI64Env
           (array-ref
-            (unsafe
-              (ptr-read
-                (ptr-addr-of
-                  compiler-load-active-session-state.embedded-stdlib-provenance.module-ids)))
+            (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.module-ids
             0)]
         (if (and
           (string.eq path (& normalized))
@@ -22512,7 +23521,7 @@
           (sym_i64_env.sym-i64-contains-id
             (&
               (array-ref
-                state.embedded-stdlib-provenance.embedded-source-paths
+                (compiler-load-session-data state).embedded-stdlib-provenance.embedded-source-paths
                 0))
             id)]
         [(InternLookupMissing) false])]
@@ -22539,7 +23548,7 @@
     (let
       [ids : sym_i64_env.SymI64Env
         (owned_view.compiler-owned-element-view
-          state.embedded-stdlib-provenance.tli-stdlib-provenance-ids
+          (compiler-load-session-data state).embedded-stdlib-provenance.tli-stdlib-provenance-ids
           0)]
       (unless
         (sym_i64_env.sym-i64-contains-id ids provenance-id)
@@ -22548,7 +23557,7 @@
             (arena.from-raw-handle
               (compiler-load-session-state-embedded-provenance-arena state)))
           (owned_view.compiler-owned-cell-set!
-            state.embedded-stdlib-provenance.tli-stdlib-provenance-ids
+            (compiler-load-session-data state).embedded-stdlib-provenance.tli-stdlib-provenance-ids
             0
             (sym_i64_env.sym-i64-bind-id ids provenance-id 1)))))))
 
@@ -22588,10 +23597,7 @@
     (let
       [ids : sym_i64_env.SymI64Env
         (array-ref
-          (unsafe
-            (ptr-read
-              (ptr-addr-of
-                compiler-load-active-session-state.embedded-stdlib-provenance.tli-stdlib-provenance-ids)))
+          (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.tli-stdlib-provenance-ids
           0)]
       (match (ci.intern-lookup (string.copy path))
         [(InternLookupFound id) (sym_i64_env.sym-i64-contains-id ids id)]

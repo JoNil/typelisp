@@ -92,18 +92,24 @@
 (define (compiler-load-embedded-provenance-observer-ok?) : bool
   (let
     [state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
+      load.compiler-load-active-session-state]
     [previous : bool
       (load.compiler-load-session-state-embedded-provenance-noted? (& state))]
     [false-ok : bool
       (begin
-        (set! (array-ref state.embedded-stdlib-provenance.noted 0) false)
+        (load.compiler-load-session-state-set-embedded-provenance-noted!
+          (& state)
+          false)
         (not (compiler-load-embedded-provenance-noted?)))]
     [true-ok : bool
       (begin
-        (set! (array-ref state.embedded-stdlib-provenance.noted 0) true)
+        (load.compiler-load-session-state-set-embedded-provenance-noted!
+          (& state)
+          true)
         (compiler-load-embedded-provenance-noted?))]
-    (set! (array-ref state.embedded-stdlib-provenance.noted 0) previous)
+    (load.compiler-load-session-state-set-embedded-provenance-noted!
+      (& state)
+      previous)
     (and false-ok true-ok)))
 
 (define (compiler-load-string-vec-one [root : String]) : svec.Vec
@@ -154,103 +160,105 @@
   (if (load.compiler-load-session-state-lazy-qualified-observer-active? state)
     unit
     (load.compiler-load-session-state-lazy-qualified-observer-reset! state))
-  (let
-    [observer : (&mut state load.CompilerLoadLazyQualifiedObserverState)
-      (&mut state.lazy-qualified-observer)]
-    (compiler-load-lazy-qualified-observer-stack-push
-      (&mut (array-ref observer.stack 0))
-      (load.CompilerLoadLazyQualifiedObserverFrame
-        (load.compiler-load-lazy-qualified-observer-flag observer 0)
-        (load.compiler-load-lazy-qualified-observer-flag observer 1)
-        (load.compiler-load-lazy-qualified-observer-root-id observer 0)
-        (load.compiler-load-lazy-qualified-observer-members observer 0)
-        (load.compiler-load-lazy-qualified-observer-root-id observer 1)
-        (load.compiler-load-lazy-qualified-observer-members observer 1)
-        (load.compiler-load-lazy-qualified-observer-flag observer 2)
-        (load.compiler-load-lazy-qualified-observer-flag observer 3)))
-    (load.compiler-load-lazy-qualified-observer-flag-set! observer 1 true)
-    (load.compiler-load-lazy-qualified-observer-flag-set! observer 0 true)
-    (load.compiler-load-lazy-qualified-observer-root-id-set! observer 0 root-id)
-    (load.compiler-load-lazy-qualified-observer-members-set!
-      observer
-      0
-      (sym_i64_env.sym-i64-empty))
-    (load.compiler-load-lazy-qualified-observer-root-id-set!
-      observer
-      1
-      secondary-root-id)
-    (load.compiler-load-lazy-qualified-observer-members-set!
-      observer
-      1
-      (sym_i64_env.sym-i64-empty))
-    (load.compiler-load-lazy-qualified-observer-flag-set! observer 2 false)
-    (load.compiler-load-lazy-qualified-observer-flag-set! observer 3 false)))
+  (load.compiler-load-session-state-lazy-qualified-observer-stack-push!
+    state
+    (load.CompilerLoadLazyQualifiedObserverFrame
+      (load.compiler-load-session-state-lazy-qualified-observer-flag state 0)
+      (load.compiler-load-session-state-lazy-qualified-observer-flag state 1)
+      (load.compiler-load-session-state-lazy-qualified-observer-root-id state 0)
+      (load.compiler-load-session-state-lazy-qualified-observer-members state 0)
+      (load.compiler-load-session-state-lazy-qualified-observer-root-id state 1)
+      (load.compiler-load-session-state-lazy-qualified-observer-members state 1)
+      (load.compiler-load-session-state-lazy-qualified-observer-flag state 2)
+      (load.compiler-load-session-state-lazy-qualified-observer-flag state 3)))
+  (load.compiler-load-session-state-lazy-qualified-observer-flag-set!
+    state
+    1
+    true)
+  (load.compiler-load-session-state-lazy-qualified-observer-flag-set!
+    state
+    0
+    true)
+  (load.compiler-load-session-state-lazy-qualified-observer-root-id-set!
+    state
+    0
+    root-id)
+  (load.compiler-load-session-state-lazy-qualified-observer-members-set!
+    state
+    0
+    (sym_i64_env.sym-i64-empty))
+  (load.compiler-load-session-state-lazy-qualified-observer-root-id-set!
+    state
+    1
+    secondary-root-id)
+  (load.compiler-load-session-state-lazy-qualified-observer-members-set!
+    state
+    1
+    (sym_i64_env.sym-i64-empty))
+  (load.compiler-load-session-state-lazy-qualified-observer-flag-set!
+    state
+    2
+    false)
+  (load.compiler-load-session-state-lazy-qualified-observer-flag-set!
+    state
+    3
+    false))
 
 (define (compiler-load-session-state-lazy-qualified-observer-end-pair!
   [state : (&mut state load.CompilerLoadSessionState)]) : CompilerLoadLazyQualifiedObserverResult
   (let
     [out : CompilerLoadLazyQualifiedObserverResult
       (CompilerLoadLazyQualifiedObserverResult
-        (load.compiler-load-lazy-qualified-observer-members
-          (& state.lazy-qualified-observer)
+        (load.compiler-load-session-state-lazy-qualified-observer-members
+          state
           0)
-        (load.compiler-load-lazy-qualified-observer-members
-          (& state.lazy-qualified-observer)
+        (load.compiler-load-session-state-lazy-qualified-observer-members
+          state
           1)
-        (load.compiler-load-lazy-qualified-observer-flag
-          (& state.lazy-qualified-observer)
-          2)
-        (load.compiler-load-lazy-qualified-observer-flag
-          (& state.lazy-qualified-observer)
-          3))]
+        (load.compiler-load-session-state-lazy-qualified-observer-flag state 2)
+        (load.compiler-load-session-state-lazy-qualified-observer-flag state 3))]
     [len : i64
-      (compiler-load-lazy-qualified-observer-stack-count
-        (& (array-ref state.lazy-qualified-observer.stack 0)))]
+      (load.compiler-load-session-state-lazy-qualified-observer-stack-len state)]
     (if (= len 0)
       ;; Preserve the historical empty-pop behavior: return the current
       ;; observation above, then leave the observer fully inactive.
       (load.compiler-load-session-state-lazy-qualified-observer-reset! state)
       (let
-        [stack : (&mut state load.CompilerLoadLazyQualifiedObserverStack)
-          (&mut (array-ref state.lazy-qualified-observer.stack 0))]
         [frame : load.CompilerLoadLazyQualifiedObserverFrame
-          (array-ref stack.slots (- len 1))]
-        (set! stack.len (- len 1))
-        (let
-          [observer : (&mut state load.CompilerLoadLazyQualifiedObserverState)
-            (&mut state.lazy-qualified-observer)]
-          (load.compiler-load-lazy-qualified-observer-flag-set!
-            observer
-            0
-            frame.active)
-          (load.compiler-load-lazy-qualified-observer-flag-set!
-            observer
-            1
-            frame.exhaustive)
-          (load.compiler-load-lazy-qualified-observer-root-id-set!
-            observer
-            0
-            frame.root-id)
-          (load.compiler-load-lazy-qualified-observer-members-set!
-            observer
-            0
-            frame.members)
-          (load.compiler-load-lazy-qualified-observer-root-id-set!
-            observer
-            1
-            frame.secondary-root-id)
-          (load.compiler-load-lazy-qualified-observer-members-set!
-            observer
-            1
-            frame.secondary-members)
-          (load.compiler-load-lazy-qualified-observer-flag-set!
-            observer
-            2
-            frame.secondary-qualified)
-          (load.compiler-load-lazy-qualified-observer-flag-set!
-            observer
-            3
-            frame.secondary-direct))))
+          (load.compiler-load-session-state-lazy-qualified-observer-stack-pop!
+            state)]
+        (load.compiler-load-session-state-lazy-qualified-observer-flag-set!
+          state
+          0
+          frame.active)
+        (load.compiler-load-session-state-lazy-qualified-observer-flag-set!
+          state
+          1
+          frame.exhaustive)
+        (load.compiler-load-session-state-lazy-qualified-observer-root-id-set!
+          state
+          0
+          frame.root-id)
+        (load.compiler-load-session-state-lazy-qualified-observer-members-set!
+          state
+          0
+          frame.members)
+        (load.compiler-load-session-state-lazy-qualified-observer-root-id-set!
+          state
+          1
+          frame.secondary-root-id)
+        (load.compiler-load-session-state-lazy-qualified-observer-members-set!
+          state
+          1
+          frame.secondary-members)
+        (load.compiler-load-session-state-lazy-qualified-observer-flag-set!
+          state
+          2
+          frame.secondary-qualified)
+        (load.compiler-load-session-state-lazy-qualified-observer-flag-set!
+          state
+          3
+          frame.secondary-direct)))
     out))
 
 (define (compiler-load-structural-member-demand-from-lazy
@@ -375,7 +383,7 @@
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [active-state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
+      load.compiler-load-active-session-state]
     [scan-decls : ast.AstDeclList
       (load.compiler-load-importer-scan-decls (& decls))]
     [result : load.ResultCompilerLoadWithPaths
@@ -1378,11 +1386,8 @@
 ;; How many diagnostics the session keeps from its last partial load, before
 ;; any consumer takes them; zero after a complete or plainly fatal load.
 (define (compiler-load-kept-diagnostic-count) : i64
-  (cdiag.compiler-diagnostic-list-count
-    (&
-      (owned_view.compiler-owned-element-view
-        load.compiler-load-active-session-state.load-diagnostics
-        0))))
+  (load.compiler-load-session-state-kept-diagnostic-count
+    (& load.compiler-load-active-session-state)))
 
 ;; The failures a load reported, as a consumer takes them right after it: none
 ;; when complete, every kept diagnostic, or the one fatal diagnostic.
@@ -3435,10 +3440,8 @@
     [_ false]))
 
 (define (compiler-load-lzss-cache-empty?) : bool
-  (match (&
-    (array-ref load.compiler-load-active-session-state.lzss-dict-cache 0))
-    [(Empty) true]
-    [_ false]))
+  (load.compiler-load-session-state-lzss-cache-empty?
+    (& load.compiler-load-active-session-state)))
 
 (define (compiler-load-lzss-temp-step-ok?
   [mode : i64]
@@ -5117,7 +5120,7 @@
 (define (compiler-load-session-explicit-cache-api-isolation-ok?) : bool
   (let
     [previous-state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
+      load.compiler-load-active-session-state]
     [state-a : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [state-b : load.CompilerLoadSessionState
@@ -5179,7 +5182,8 @@
           [(CompilerLoadPreludeCacheHit _ _ _ _) true]
           [_ false])
         (string.eq dotted "pkg/explicit.tl")
-        (not (array-ref state-b.program-cache-ready 0))
+        (not
+          (load.compiler-load-session-state-program-cache-ready? (& state-b)))
         (=
           (load.compiler-load-session-state-program-cache-hit-count-value
             state-b)
@@ -5188,8 +5192,12 @@
           (load.compiler-load-session-state-program-cache-store-count-value
             state-b)
           0)
-        (not (array-ref state-b.program-admission-ready 0))
-        (not (array-ref state-b.runtime-prelude-cache-ready 0))
+        (not
+          (load.compiler-load-session-state-program-admission-ready?
+            (& state-b)))
+        (not
+          (load.compiler-load-session-state-runtime-prelude-cache-ready?
+            (& state-b)))
         (match (load.compiler-load-session-state-dotted-path-cache-lookup
           state-b
           702)
@@ -5326,7 +5334,7 @@
 (define (compiler-load-session-embedded-provenance-isolation-ok?) : bool
   (let
     [previous-state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
+      load.compiler-load-active-session-state]
     [active-intern-before : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
     [state-a : load.CompilerLoadSessionState
@@ -5362,8 +5370,12 @@
     (load.compiler-load-session-state-note-embedded-module!
       (&mut state-b)
       "stdlib/state_b.tl")
-    (set! (array-ref state-a.embedded-stdlib-provenance.noted 0) true)
-    (set! (array-ref state-b.embedded-stdlib-provenance.noted 0) true)
+    (load.compiler-load-session-state-set-embedded-provenance-noted!
+      (& state-a)
+      true)
+    (load.compiler-load-session-state-set-embedded-provenance-noted!
+      (& state-b)
+      true)
     (let
       [before : bool
         (and
@@ -5431,7 +5443,7 @@
           (=
             (ci.intern-pool-len)
             (ci.intern-compat-state-pool-len
-              (& (array-ref state-a.intern-state 0))))
+              (& (load.compiler-load-session-state-interns (& state-a)))))
           (compiler-load-session-state-embedded-stdlib-module-id?
             state-a
             "stdlib.state_active")))
@@ -5445,7 +5457,7 @@
 (define (compiler-load-canonical-stdlib-path-claims-ok?) : bool
   (let
     [previous-state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
+      load.compiler-load-active-session-state]
     [state : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [_use : unit (load.compiler-load-session-state-use! state)]
@@ -5525,7 +5537,7 @@
   (let
     [home : arena.Arena (arena.current)]
     [previous-state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
+      load.compiler-load-active-session-state]
     [state-a : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [state-b : load.CompilerLoadSessionState
@@ -5649,8 +5661,12 @@
         (CompilerLoadLazyImportDirect))]
     [_seed-b-caches : unit
       (begin
-        (set! (array-ref state-b.program-cache-hit-count 0) 7)
-        (set! (array-ref state-b.runtime-prelude-cache-ready 0) true))]
+        (load.compiler-load-session-state-set-program-cache-hit-count!
+          (& state-b)
+          7)
+        (load.compiler-load-session-state-set-runtime-prelude-cache-ready!
+          (& state-b)
+          true))]
     [_clear-a-caches : unit
       (begin
         (load.compiler-load-session-state-program-cache-clear! (& state-a))
@@ -5725,9 +5741,14 @@
     (cond
       [(not before-reset)
         (io.panic "compiler-load: traversal before-reset mismatch")]
-      [(not (= (array-ref state-b.program-cache-hit-count 0) 7))
+      [(!=
+          (load.compiler-load-session-state-program-cache-hit-count-value
+            (& state-b))
+          7)
         (io.panic "compiler-load: traversal program cache mismatch")]
-      [(not (array-ref state-b.runtime-prelude-cache-ready 0))
+      [(not
+          (load.compiler-load-session-state-runtime-prelude-cache-ready?
+            (& state-b)))
         (io.panic "compiler-load: traversal prelude cache mismatch")]
       [(not
           (match (load.compiler-load-session-state-dotted-path-cache-lookup
@@ -5769,7 +5790,7 @@
 (define (compiler-load-session-lazy-intern-isolation-ok?) : bool
   (let
     [previous-load-state : load.CompilerLoadSessionState
-      (load.compiler-load-active-session-state-shared-view)]
+      load.compiler-load-active-session-state]
     [previous-interns : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
     [state-a : load.CompilerLoadSessionState
@@ -5885,57 +5906,59 @@
   [state : (&mut state load.CompilerLoadSessionState)]
   [offset : i64]
   [level : i64]) : unit
-  (let
-    [observer : (&mut state load.CompilerLoadLazyQualifiedObserverState)
-      (&mut state.lazy-qualified-observer)]
-    ;; Production begin-pair makes every active query exhaustive. Vary this
-    ;; internal bit here so the frame test proves it is snapshotted rather
-    ;; than accidentally derived from active state during a pop.
-    (load.compiler-load-lazy-qualified-observer-flag-set!
-      observer
-      1
-      (compiler-load-lazy-qualified-observer-test-exhaustive? level))
-    (load.compiler-load-lazy-qualified-observer-members-set!
-      observer
-      0
-      (sym_i64_env.sym-i64-bind-id
-        (sym_i64_env.sym-i64-empty)
-        (compiler-load-lazy-qualified-observer-test-member offset level)
-        1))
-    (load.compiler-load-lazy-qualified-observer-members-set!
-      observer
-      1
-      (sym_i64_env.sym-i64-bind-id
-        (sym_i64_env.sym-i64-empty)
-        (compiler-load-lazy-qualified-observer-test-secondary-member
-          offset
-          level)
-        1))
-    (load.compiler-load-lazy-qualified-observer-flag-set!
-      observer
-      2
-      (compiler-load-lazy-qualified-observer-test-secondary-qualified? level))
-    (load.compiler-load-lazy-qualified-observer-flag-set!
-      observer
-      3
-      (compiler-load-lazy-qualified-observer-test-secondary-direct? level))))
+  ;; Production begin-pair makes every active query exhaustive. Vary this
+  ;; internal bit here so the frame test proves it is snapshotted rather
+  ;; than accidentally derived from active state during a pop.
+  (load.compiler-load-session-state-lazy-qualified-observer-flag-set!
+    state
+    1
+    (compiler-load-lazy-qualified-observer-test-exhaustive? level))
+  (load.compiler-load-session-state-lazy-qualified-observer-members-set!
+    state
+    0
+    (sym_i64_env.sym-i64-bind-id
+      (sym_i64_env.sym-i64-empty)
+      (compiler-load-lazy-qualified-observer-test-member offset level)
+      1))
+  (load.compiler-load-session-state-lazy-qualified-observer-members-set!
+    state
+    1
+    (sym_i64_env.sym-i64-bind-id
+      (sym_i64_env.sym-i64-empty)
+      (compiler-load-lazy-qualified-observer-test-secondary-member offset level)
+      1))
+  (load.compiler-load-session-state-lazy-qualified-observer-flag-set!
+    state
+    2
+    (compiler-load-lazy-qualified-observer-test-secondary-qualified? level))
+  (load.compiler-load-session-state-lazy-qualified-observer-flag-set!
+    state
+    3
+    (compiler-load-lazy-qualified-observer-test-secondary-direct? level)))
 
 (define (compiler-load-lazy-qualified-observer-test-empty-state?
   [state : (& state load.CompilerLoadSessionState)]
   [offset : i64]) : bool
   (let
-    [observer : (& state load.CompilerLoadLazyQualifiedObserverState)
-      (load.compiler-load-session-state-lazy-qualified-observer state)]
     [primary-members : sym_i64_env.SymI64Env
-      (load.compiler-load-lazy-qualified-observer-members observer 0)]
+      (load.compiler-load-session-state-lazy-qualified-observer-members state 0)]
     [secondary-members : sym_i64_env.SymI64Env
-      (load.compiler-load-lazy-qualified-observer-members observer 1)]
-    [stack (& (array-ref observer.stack 0))]
+      (load.compiler-load-session-state-lazy-qualified-observer-members state 1)]
     (and
-      (not (load.compiler-load-lazy-qualified-observer-flag observer 0))
-      (not (load.compiler-load-lazy-qualified-observer-flag observer 1))
-      (= (load.compiler-load-lazy-qualified-observer-root-id observer 0) 0)
-      (= (load.compiler-load-lazy-qualified-observer-root-id observer 1) 0)
+      (not
+        (load.compiler-load-session-state-lazy-qualified-observer-flag state 0))
+      (not
+        (load.compiler-load-session-state-lazy-qualified-observer-flag state 1))
+      (=
+        (load.compiler-load-session-state-lazy-qualified-observer-root-id
+          state
+          0)
+        0)
+      (=
+        (load.compiler-load-session-state-lazy-qualified-observer-root-id
+          state
+          1)
+        0)
       (not
         (sym_i64_env.sym-i64-contains-id
           primary-members
@@ -5944,17 +5967,21 @@
         (sym_i64_env.sym-i64-contains-id
           secondary-members
           (compiler-load-lazy-qualified-observer-test-secondary-member offset 0)))
-      (not (load.compiler-load-lazy-qualified-observer-flag observer 2))
-      (not (load.compiler-load-lazy-qualified-observer-flag observer 3))
-      (= (compiler-load-lazy-qualified-observer-stack-count stack) 0))))
+      (not
+        (load.compiler-load-session-state-lazy-qualified-observer-flag state 2))
+      (not
+        (load.compiler-load-session-state-lazy-qualified-observer-flag state 3))
+      (=
+        (load.compiler-load-session-state-lazy-qualified-observer-stack-len
+          state)
+        0))))
 
 (define (compiler-load-lazy-qualified-observer-test-stack-capacity-zero?
   [state : (& state load.CompilerLoadSessionState)]) : bool
-  (let
-    [observer : (& state load.CompilerLoadLazyQualifiedObserverState)
-      (load.compiler-load-session-state-lazy-qualified-observer state)]
-    [stack (& (array-ref observer.stack 0))]
-    (= (array-length stack.slots) 0)))
+  (=
+    (load.compiler-load-session-state-lazy-qualified-observer-stack-capacity
+      state)
+    0))
 
 (define (compiler-load-lazy-qualified-observer-test-state-at?
   [state : (& state load.CompilerLoadSessionState)]
@@ -5963,22 +5990,30 @@
   (if (< level 0)
     (compiler-load-lazy-qualified-observer-test-empty-state? state offset)
     (let
-      [observer : (& state load.CompilerLoadLazyQualifiedObserverState)
-        (load.compiler-load-session-state-lazy-qualified-observer state)]
       [primary-members : sym_i64_env.SymI64Env
-        (load.compiler-load-lazy-qualified-observer-members observer 0)]
+        (load.compiler-load-session-state-lazy-qualified-observer-members
+          state
+          0)]
       [secondary-members : sym_i64_env.SymI64Env
-        (load.compiler-load-lazy-qualified-observer-members observer 1)]
+        (load.compiler-load-session-state-lazy-qualified-observer-members
+          state
+          1)]
       (and
-        (load.compiler-load-lazy-qualified-observer-flag observer 0)
+        (load.compiler-load-session-state-lazy-qualified-observer-flag state 0)
         (=
-          (load.compiler-load-lazy-qualified-observer-flag observer 1)
+          (load.compiler-load-session-state-lazy-qualified-observer-flag
+            state
+            1)
           (compiler-load-lazy-qualified-observer-test-exhaustive? level))
         (=
-          (load.compiler-load-lazy-qualified-observer-root-id observer 0)
+          (load.compiler-load-session-state-lazy-qualified-observer-root-id
+            state
+            0)
           (compiler-load-lazy-qualified-observer-test-root offset level))
         (=
-          (load.compiler-load-lazy-qualified-observer-root-id observer 1)
+          (load.compiler-load-session-state-lazy-qualified-observer-root-id
+            state
+            1)
           (compiler-load-lazy-qualified-observer-test-secondary-root
             offset
             level))
@@ -5991,15 +6026,19 @@
             offset
             level))
         (=
-          (load.compiler-load-lazy-qualified-observer-flag observer 2)
+          (load.compiler-load-session-state-lazy-qualified-observer-flag
+            state
+            2)
           (compiler-load-lazy-qualified-observer-test-secondary-qualified?
             level))
         (=
-          (load.compiler-load-lazy-qualified-observer-flag observer 3)
+          (load.compiler-load-session-state-lazy-qualified-observer-flag
+            state
+            3)
           (compiler-load-lazy-qualified-observer-test-secondary-direct? level))
         (=
-          (compiler-load-lazy-qualified-observer-stack-count
-            (array-ref observer.stack 0))
+          (load.compiler-load-session-state-lazy-qualified-observer-stack-len
+            state)
           (+ level 1))))))
 
 (define (compiler-load-lazy-qualified-observer-test-result-at?
@@ -6568,7 +6607,15 @@
               (Missing "outer missing")))]
         [nested-entry : load.CompilerLoadDependencyCatalogEntry
           (load.CompilerLoadDependencyCatalogEntry
-            (owned_view.compiler-owned-shared-view nested-key)
+            (load.compiler-load-dependency-catalog-key-copy (& nested-key))
+            None
+            (tlci.tlci-spmd-callables-empty)
+            (make-array u8 32)
+            (load.CompilerLoadDependencyCatalogStatus.Unavailable
+              (Missing "nested missing")))]
+        [nested-entry-repeat : load.CompilerLoadDependencyCatalogEntry
+          (load.CompilerLoadDependencyCatalogEntry
+            (load.compiler-load-dependency-catalog-key-copy (& nested-key))
             None
             (tlci.tlci-spmd-callables-empty)
             (make-array u8 32)
@@ -6588,7 +6635,7 @@
         [nested-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
             (&mut state)
-            (owned_view.compiler-owned-shared-view nested-entry))]
+            nested-entry)]
         [metadata-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
             (&mut state)
@@ -6609,7 +6656,7 @@
         [same-slot : i64
           (load.compiler-load-dependency-catalog-record-owned!
             (&mut state)
-            nested-entry)]
+            nested-entry-repeat)]
         [observation : load.CompilerLoadDependencyCatalogObservation
           (load.compiler-load-dependency-catalog-observe state)]
         (set!
@@ -6687,8 +6734,8 @@
               (load.compiler-load-session-state-dependency-catalog-handle
                 (& state))
               nested-slot
-              (owned_view.compiler-owned-shared-view nested-key)
-              (array-ref state.dependency-catalog.generation 0)
+              (load.compiler-load-dependency-catalog-key-copy (& nested-key))
+              (load.compiler-load-dependency-catalog-generation (& state))
               (ci.intern nested-key.package-name)
               (ci.intern nested-key.package-version)
               (ci.intern nested-key.artifact-path)
@@ -6741,14 +6788,13 @@
         (array-ref checks 0)
         release-ok
         (= (load.compiler-load-dependency-catalog-owner-arena state) 0)
-        (= (array-ref state.dependency-catalog.entries 0).len 0)))))
+        (= (load.compiler-load-dependency-catalog-entry-count (& state)) 0)))))
 
 ;; A child session that shares `parent`'s dependency catalog.
 (define (compiler-load-test-catalog-child
   [parent : (& load.CompilerLoadSessionState)]) : load.CompilerLoadSessionState
-  (load.compiler-load-session-state-new-for-package-child
-    parent
-    (& parent.invocation-paths)))
+  (load.compiler-load-session-state-new-for-package-child-inheriting-paths
+    parent))
 
 (define (compiler-load-test-catalog-code-entry
   [root : (& str)]
@@ -6872,7 +6918,7 @@
         (match second
           [(Ok) true]
           [(Err _) false])
-        (= (array-ref parent.dependency-catalog.entries 0).len 0)))))
+        (= (load.compiler-load-dependency-catalog-entry-count (& parent)) 0)))))
 
 ;; A source's provider follows where it lies (#8733): a disk file under the
 ;; cwd's `stdlib/` is stdlib only once that directory is a stdlib root; then
@@ -7746,11 +7792,11 @@
 (define (compiler-load-session-state-cache-set-enabled!
   [state : load.CompilerLoadSessionState]
   [enabled : bool]) : unit
-  (load.compiler-load-session-state-bool-cell-set! state.cache-enabled enabled))
+  (load.compiler-load-session-state-set-cache-enabled! (& state) enabled))
 
 (define (compiler-load-session-state-cache-enable!
   [state : (&mut state load.CompilerLoadSessionState)]) : unit
-  (set! (array-ref state.cache-enabled 0) true))
+  (load.compiler-load-session-state-set-cache-enabled! state true))
 
 (define (compiler-load-lazy-import-skip-count) : i64
   (load.compiler-load-session-state-lazy-import-skip-count
@@ -7766,10 +7812,10 @@
   [module : String]) : bool
   (let
     [ids : sym_i64_env.SymI64Env
-      (array-ref state.embedded-stdlib-provenance.module-ids 0)]
-    (if (array-ref state.intern-state-ready 0)
+      (load.compiler-load-session-state-embedded-module-ids state)]
+    (if (load.compiler-load-session-state-intern-state-ready? state)
       (match (ci.intern-compat-state-lookup
-        (& (array-ref state.intern-state 0))
+        (& (load.compiler-load-session-state-interns state))
         (& module))
         [(InternLookupFound id) (sym_i64_env.sym-i64-contains-id ids id)]
         [(InternLookupMissing) false])
@@ -8367,6 +8413,199 @@
       ok
       (io.panic
         "compiler-load: cached numeric literal spellings did not survive session reset"))))
+
+(test
+  compiler-load-dependency-catalog-double-retire-safe
+  (let
+    [c1 : load.CompilerLoadDependencyCatalogRegistry
+      (load.compiler-load-dependency-catalog-registry-new)]
+    [free-before : i64
+      (array-ref load.compiler-load-slot-registry.free-lists 0).count]
+    (unless
+      (and
+        (> c1.slot 0)
+        (!= c1.id (cast 0 : u64))
+        (=
+          (array-ref load.compiler-load-slot-registry.catalog-slots c1.slot).id
+          c1.id))
+      (io.panic "compiler-load: fresh catalog slot id mismatch"))
+    (load.compiler-load-dependency-catalog-retire! c1)
+    (let
+      [free-after-first : i64
+        (array-ref load.compiler-load-slot-registry.free-lists 0).count]
+      (unless
+        (and
+          (= free-after-first (+ free-before 1))
+          (=
+            (array-ref load.compiler-load-slot-registry.catalog-slots c1.slot).id
+            (cast 0 : u64)))
+        (io.panic "compiler-load: first catalog retire did not free slot"))
+      (load.compiler-load-dependency-catalog-retire! c1)
+      (unless
+        (=
+          (array-ref load.compiler-load-slot-registry.free-lists 0).count
+          free-after-first)
+        (io.panic "compiler-load: catalog double-retire must be a no-op"))
+      (let
+        [c2 : load.CompilerLoadDependencyCatalogRegistry
+          (load.compiler-load-dependency-catalog-registry-new)]
+        [c3 : load.CompilerLoadDependencyCatalogRegistry
+          (load.compiler-load-dependency-catalog-registry-new)]
+        [free-after-realloc : i64
+          (array-ref load.compiler-load-slot-registry.free-lists 0).count]
+        (unless
+          (and
+            (= c2.slot c1.slot)
+            (!= c2.id c1.id)
+            (!= c3.slot c2.slot)
+            (!= c3.id c2.id))
+          (io.panic "compiler-load: catalog reallocation aliased or reused id"))
+        (load.compiler-load-dependency-catalog-retire! c1)
+        (unless
+          (and
+            (=
+              (array-ref load.compiler-load-slot-registry.catalog-slots c2.slot).id
+              c2.id)
+            (=
+              (array-ref load.compiler-load-slot-registry.free-lists 0).count
+              free-after-realloc))
+          (io.panic
+            "compiler-load: stale catalog handle corrupted recycled slot"))
+        (load.compiler-load-dependency-catalog-retire! c2)
+        (load.compiler-load-dependency-catalog-retire! c3)))))
+
+(test
+  compiler-load-session-slot-reuse-and-stale-retire
+  (let
+    [s1 : load.CompilerLoadSessionState (load.compiler-load-session-state-new)]
+    [s1-copy : load.CompilerLoadSessionState s1]
+    [free-before : i64
+      (array-ref load.compiler-load-slot-registry.free-lists 1).count]
+    (load.compiler-load-session-state-retire! (& s1))
+    (let
+      [free-after-first : i64
+        (array-ref load.compiler-load-slot-registry.free-lists 1).count]
+      (unless
+        (and
+          (= free-after-first (+ free-before 1))
+          (=
+            (array-ref load.compiler-load-slot-registry.session-slots s1.slot).shared-address
+            (cast 0 : u64)))
+        (io.panic "compiler-load: first session retire did not free slot"))
+      (load.compiler-load-session-state-retire! (& s1-copy))
+      (unless
+        (=
+          (array-ref load.compiler-load-slot-registry.free-lists 1).count
+          free-after-first)
+        (io.panic "compiler-load: session double-retire must be a no-op"))
+      (let
+        [s2 : load.CompilerLoadSessionState
+          (load.compiler-load-session-state-new)]
+        (unless
+          (and (= s2.slot s1.slot) (!= s2.shared-address s1.shared-address))
+          (io.panic
+            "compiler-load: recycled session slot must get fresh shared-address"))
+        (load.compiler-load-session-state-program-cache-set-enabled-cell!
+          s2
+          false)
+        (load.compiler-load-session-state-retire! (& s1-copy))
+        (unless
+          (and
+            (=
+              (array-ref load.compiler-load-slot-registry.session-slots s2.slot).shared-address
+              s2.shared-address)
+            (not
+              (load.compiler-load-session-state-program-cache-enabled? (& s2))))
+          (io.panic
+            "compiler-load: stale session handle corrupted recycled slot"))
+        (let
+          [previous : load.CompilerLoadSessionState
+            load.compiler-load-active-session-state]
+          [default-session : load.CompilerLoadSessionState
+            (array-ref load.compiler-load-default-session-state 0)]
+          (load.compiler-load-session-state-use! (& s2))
+          (load.compiler-load-session-state-retire! (& s2))
+          (unless
+            (=
+              (array-ref load.compiler-load-slot-registry.session-slots s2.slot).shared-address
+              s2.shared-address)
+            (io.panic
+              "compiler-load: active session must be protected from retire"))
+          (load.compiler-load-session-state-retire! (& default-session))
+          (unless
+            (=
+              (array-ref
+                load.compiler-load-slot-registry.session-slots
+                default-session.slot).shared-address
+              default-session.shared-address)
+            (io.panic
+              "compiler-load: default session must be protected from retire"))
+          (load.compiler-load-session-state-restore! previous)
+          (load.compiler-load-session-state-retire! (& s2))
+          (unless
+            (=
+              (array-ref load.compiler-load-slot-registry.session-slots s2.slot).shared-address
+              (cast 0 : u64))
+            (io.panic
+              "compiler-load: restored inactive session did not retire cleanly")))))))
+
+(test
+  compiler-load-session-reset-retires-displaced-slots
+  (load.compiler-load-session-cache-disable-for-test!)
+  (load.compiler-load-session-cache-disable-for-test!)
+  (let
+    [sess-after-disable : i64
+      load.compiler-load-slot-registry.session-slot-count]
+    [cat-after-disable : i64
+      load.compiler-load-slot-registry.catalog-slot-count]
+    (for [_i (iterator.range 0 8)]
+      (load.compiler-load-session-cache-disable-for-test!))
+    (unless
+      (and
+        (=
+          load.compiler-load-slot-registry.session-slot-count
+          sess-after-disable)
+        (=
+          load.compiler-load-slot-registry.catalog-slot-count
+          cat-after-disable))
+      (io.panic
+        "compiler-load: cache-disable-for-test leaked session or catalog slots")))
+  (load.compiler-load-session-fresh-reset!)
+  (load.compiler-load-session-fresh-reset!)
+  (let
+    [sess-after-fresh : i64 load.compiler-load-slot-registry.session-slot-count]
+    [cat-after-fresh : i64 load.compiler-load-slot-registry.catalog-slot-count]
+    (for [_i (iterator.range 0 8)]
+      (load.compiler-load-session-fresh-reset!))
+    (unless
+      (and
+        (= load.compiler-load-slot-registry.session-slot-count sess-after-fresh)
+        (= load.compiler-load-slot-registry.catalog-slot-count cat-after-fresh))
+      (io.panic
+        "compiler-load: session-fresh-reset leaked session or catalog slots")))
+  (for [_w (iterator.range 0 2)]
+    (let
+      [paths (load.compiler-load-active-invocation-paths)]
+      [saved : load.CompilerCommandSession
+        (load.compiler-command-session-enter (& paths))]
+      (load.compiler-load-session-cache-disable-for-test!)
+      (load.compiler-command-session-finish saved 0)))
+  (let
+    [sess-after-cmd : i64 load.compiler-load-slot-registry.session-slot-count]
+    [cat-after-cmd : i64 load.compiler-load-slot-registry.catalog-slot-count]
+    (for [_i (iterator.range 0 6)]
+      (let
+        [paths (load.compiler-load-active-invocation-paths)]
+        [saved : load.CompilerCommandSession
+          (load.compiler-command-session-enter (& paths))]
+        (load.compiler-load-session-cache-disable-for-test!)
+        (load.compiler-command-session-finish saved 0)))
+    (unless
+      (and
+        (= load.compiler-load-slot-registry.session-slot-count sess-after-cmd)
+        (= load.compiler-load-slot-registry.catalog-slot-count cat-after-cmd))
+      (io.panic
+        "compiler-load: command-session-finish leaked displaced active slots"))))
 
 (test
   compiler-load-manifest-windows-resources-and-manifest
