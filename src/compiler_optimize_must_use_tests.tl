@@ -207,6 +207,7 @@
         (OptimizeMustUseDecision "compiler_optimize" "OptPhiPreMatResult" false)
         (OptimizeMustUseDecision "compiler_optimize" "OptBgPlanResult" false)
         (OptimizeMustUseDecision "compiler_optimize" "OptBgBlocksResult" false)
+        (OptimizeMustUseDecision "compiler_optimize" "OptBgHoistedResult" false)
         (OptimizeMustUseDecision
           "compiler_optimize"
           "OptBgPreheaderResult"
@@ -227,6 +228,10 @@
         (OptimizeMustUseDecision
           "compiler_optimize"
           "OptInlinePreCleanupResult"
+          false)
+        (OptimizeMustUseDecision
+          "compiler_optimize"
+          "OptPureCallFunctionResult"
           false)
         (OptimizeMustUseDecision
           "compiler_regalloc"
