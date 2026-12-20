@@ -16,6 +16,7 @@ SPMD_SIMD_ROOT=${TYPELISP_SPMD_SIMD_ARTIFACT_ROOT:-$ROOT/target/spmd-simd-verify
 # A forced-SDE duplicate run builds and executes only the AVX-512 route, so the
 # native observations stay in the ordinary run's root.
 SPMD_SIMD_NATIVE_ROOT=${TYPELISP_SPMD_SIMD_NATIVE_ROOT:-$ROOT/target/spmd-simd-verify}
+MIR_REGRESSION_OBS_ROOT=${TYPELISP_MIR_REGRESSION_OBS_ROOT:-$ROOT/target/backend-mir-regression/observations}
 WORKDIR="$ROOT/target/cross-mode-differential"
 SELF_TEST=0
 CASE_FILTER=
@@ -74,7 +75,7 @@ validate_manifest() {
             invalid = 1
         }
         function valid_descriptor(value) {
-            return value ~ /^(integration|stage|tlci|tlci-diagnostic|spmd|coff|expected):[A-Za-z0-9_.:\/-]+$/
+            return value ~ /^(integration|stage|tlci|tlci-diagnostic|spmd|coff|mir-regression|expected):[A-Za-z0-9_.:\/-]+$/
         }
         function valid_metadata(value, count, item, i) {
             count = split(value, item, ",")
@@ -433,6 +434,38 @@ resolve_coff_observation() {
     metadata_add "$_cm_coff_dir" execution=native
 }
 
+resolve_mir_regression_observation() {
+    _cm_mr_spec=$1
+    _cm_mr_dir=$2
+    _cm_mr_case=${_cm_mr_spec%%:*}
+    _cm_mr_route=${_cm_mr_spec#*:}
+    _cm_mr_fixture=${_cm_mr_case%%-*}
+    _cm_mr_base="$MIR_REGRESSION_OBS_ROOT/$_cm_mr_case.$_cm_mr_route"
+    [ -f "$_cm_mr_base.exit" ] || fail "MIR regression exit observation is missing: $_cm_mr_base.exit"
+    [ -f "$_cm_mr_base.stdout" ] || fail "MIR regression stdout observation is missing: $_cm_mr_base.stdout"
+    [ -f "$_cm_mr_base.stderr" ] || fail "MIR regression stderr observation is missing: $_cm_mr_base.stderr"
+    tr -d '\r\n' < "$_cm_mr_base.exit" > "$_cm_mr_dir/exit"
+    printf '\n' >> "$_cm_mr_dir/exit"
+    cp "$_cm_mr_base.stdout" "$_cm_mr_dir/stdout"
+    cp "$_cm_mr_base.stderr" "$_cm_mr_dir/stderr"
+    case "$_cm_mr_route" in
+        opt0)
+            metadata_add "$_cm_mr_dir" opt-level=0
+            metadata_add "$_cm_mr_dir" emission=assembly
+            ;;
+        opt2)
+            [ -f "$MIR_REGRESSION_OBS_ROOT/$_cm_mr_fixture.mir-verified" ] &&
+                [ "$(tr -d '\r\n' < "$MIR_REGRESSION_OBS_ROOT/$_cm_mr_fixture.mir-verified")" = mir-verified ] ||
+                fail "MIR regression verified receipt is missing for $_cm_mr_fixture"
+            metadata_add "$_cm_mr_dir" opt-level=2
+            metadata_add "$_cm_mr_dir" emission=direct-object
+            metadata_add "$_cm_mr_dir" route=mir
+            ;;
+        *) fail "unknown MIR regression route: $_cm_mr_route" ;;
+    esac
+    metadata_add "$_cm_mr_dir" execution=native
+}
+
 resolve_expected_observation() {
     _cm_expected_name=$1
     _cm_expected_dir=$2
@@ -476,6 +509,10 @@ resolve_observation() {
         coff:*)
             resolve_coff_observation \
                 "${_cm_resolve_descriptor#coff:}" "$_cm_resolve_dir"
+            ;;
+        mir-regression:*)
+            resolve_mir_regression_observation \
+                "${_cm_resolve_descriptor#mir-regression:}" "$_cm_resolve_dir"
             ;;
         expected:*)
             resolve_expected_observation \
