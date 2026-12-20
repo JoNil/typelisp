@@ -2203,16 +2203,6 @@
     [namespace-tag : String
       (string.int->string (canonical-namespace-tag record.kind))]
     [kind-tag : String (string.int->string (canonical-kind-tag record.kind))]
-    [scoped-name : String
-      (match record.kind
-        [(or (Field) (EnumMember))
-          (string.concat3-borrowed
-            (string.int->string
-              (csym.compiler-registry-handle-owner-index
-                record.symbol.declaration-ordinal))
-            "/"
-            record.display-name)]
-        [_ (string.copy (& record.display-name))])]
     (match record.provenance
       [(EditableSource)
         (str_cat.str-cat
@@ -2221,7 +2211,7 @@
           (canonical-key-field source-owner)
           (canonical-key-field namespace-tag)
           (canonical-key-field kind-tag)
-          (canonical-key-field scoped-name)
+          (canonical-key-field (& record.display-name))
           "0:0:0:")]
       [(Generated generator item key)
         (str_cat.str-cat
@@ -2230,7 +2220,7 @@
           (canonical-key-field source-owner)
           (canonical-key-field namespace-tag)
           (canonical-key-field kind-tag)
-          (canonical-key-field scoped-name)
+          (canonical-key-field (& record.display-name))
           (canonical-key-field generator)
           (canonical-key-field item)
           (canonical-key-field key))])))
@@ -2335,10 +2325,19 @@
               (if (array-ref slots slot-index).occupied
                 (set! assigned (array-ref slots slot-index).canonical-index)
                 (let
+                  ;; A registry owner index identifies the parent only inside
+                  ;; this check. Frame members with its canonical identity.
+                  [member?
+                    (match record.kind
+                      [(or (Field) (EnumMember)) true]
+                      [_ false])]
                   [parent-symbol : CompilerSemanticSymbolId
                     (CompilerSemanticSymbolId
                       record.symbol.module-id
-                      record.symbol.declaration-ordinal
+                      (if member?
+                        (csym.compiler-registry-handle-owner-index
+                          record.symbol.declaration-ordinal)
+                        record.symbol.declaration-ordinal)
                       -1)]
                   [parent-slot-index : i64
                     (bit-and
@@ -2375,13 +2374,22 @@
                     [owned-key : String
                       (with-escape
                         scratch
-                        (if (and
-                          (>= record.symbol.local-ordinal 0)
-                          parent-occupied)
-                          (canonical-local-key
-                            (array-ref symbols parent-canonical-index)
-                            record)
-                          (canonical-top-key record (& contextual))))]
+                        (cond
+                          [member?
+                            (if parent-occupied
+                              (str_cat.str-cat
+                                "tl-semantic-v1|m|"
+                                (canonical-key-field
+                                  (& (array-ref symbols parent-canonical-index)))
+                                (canonical-key-field (& record.display-name)))
+                              "")]
+                          [(and
+                              (>= record.symbol.local-ordinal 0)
+                              parent-occupied)
+                            (canonical-local-key
+                              (array-ref symbols parent-canonical-index)
+                              record)]
+                          [else (canonical-top-key record (& contextual))]))]
                     (set! assigned canonical-len)
                     (set! (array-ref symbols canonical-len) owned-key)
                     (set!

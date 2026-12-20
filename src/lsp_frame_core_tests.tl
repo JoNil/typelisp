@@ -3955,7 +3955,7 @@
 
 (cfg
   test
-  (define (lsp-configured-lint-test-watch [uri : (& str)]) : json.Json
+  (define (lsp-test-watch [uri : (& str)] [kind : i64]) : json.Json
     (lsp.lsp-json-obj
       "jsonrpc"
       (JsonString "2.0")
@@ -3970,7 +3970,7 @@
               "uri"
               (JsonString (string.copy uri))
               "type"
-              (lsp.lsp-json-number 2))
+              (lsp.lsp-json-number kind))
             (json.list-empty)))))))
 
 (cfg
@@ -4020,7 +4020,8 @@
     [uri : (& str)]
     [version : (& str)]
     [line : i64]
-    [column : i64]) : String
+    [column : i64]
+    [width : i64]) : String
     (cat.str-cat
       "{\"textDocument\":{\"uri\":\""
       (string.copy uri)
@@ -4029,7 +4030,7 @@
       "},\"edits\":[{\"range\":{\"start\":"
       (json.stringify (lsp.lsp-position line column))
       ",\"end\":"
-      (json.stringify (lsp.lsp-position line (+ column 5)))
+      (json.stringify (lsp.lsp-position line (+ column width)))
       "},\"newText\":\"updated\"}]}")))
 
 ;; A Windows invocation retains native separators even when the editor uses
@@ -4065,6 +4066,576 @@
         (string.contains (& out) "\"code\":\"E0201\"")
         (not (string.contains (& out) "\"code\":\"E0301\"")))
       (io.panic "Windows working directory displaced the document diagnostic"))))
+
+(test
+  lsp-retired-import-cache-capacity
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [program (ast.ast-program (ast.ast-decl-list-new))]
+    [cfgs (sym_i64_env.sym-i64-empty)]
+    [retired
+      (compiler_load.CompilerLoadProgramCacheKey
+        CompilerLoadProgramFile
+        (ci.intern "edited.tl")
+        cfgs)]
+    [stable
+      (compiler_load.CompilerLoadProgramCacheKey
+        CompilerLoadProgramFile
+        (ci.intern "stable.tl")
+        cfgs)]
+    (unless
+      (and
+        (compiler_load.compiler-load-program-cache-store retired (& program))
+        (compiler_load.compiler-load-program-cache-store stable (& program)))
+      (io.panic "failed to warm the cache"))
+    (compiler_load.compiler-load-program-cache-invalidate-path! "./edited.tl")
+    (unless
+      (and
+        (not (compiler_load.compiler-load-program-cache-can-store retired))
+        (not
+          (compiler_load.compiler-load-program-cache-store retired (& program)))
+        (match (compiler_load.compiler-load-program-cache-lookup retired)
+          [(CompilerLoadProgramCacheMiss) true]
+          [_ false]))
+      (io.panic "retired key was reusable"))
+    (let
+      [capacity compiler_load.compiler-load-program-cache-capacity]
+      (for [i (iterator.range 2 (+ capacity 1))]
+        (let
+          [key
+            (compiler_load.CompilerLoadProgramCacheKey
+              CompilerLoadProgramEmbedded
+              i
+              cfgs)]
+          (unless
+            (and
+              (=
+                (< i capacity)
+                (compiler_load.compiler-load-program-cache-can-store key))
+              (=
+                (< i capacity)
+                (compiler_load.compiler-load-program-cache-store
+                  key
+                  (& program))))
+            (io.panic "retirement changed the remaining cache capacity")))))
+    (match (compiler_load.compiler-load-program-cache-lookup stable)
+      [(CompilerLoadProgramCacheHit _) unit]
+      [_ (io.panic "retirement hid an unrelated import")])
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+;; Cold admissions can advance the pool floors. Once a provider changes,
+;; no generation of that provider may pin another edit's transient storage.
+(test
+  lsp-import-refresh-retained-owners
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [wire (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [state (lsp.lsp-server-state-new)]
+    [lib-path "target/lsp_import_retained/lib.tl"]
+    [lib (lsp.lsp-resolved-path-to-file-uri (& lib-path))]
+    [main
+      (lsp.lsp-resolved-path-to-file-uri "target/lsp_import_retained/main.tl")]
+    [disk "(define (plain [x : i64]) : i64 x)"]
+    [shifted ";; shift\n(define (plain [x : i64]) : i64 x)"]
+    [source "(import lib.*)\n(define value : i64 (plain 1))"]
+    [root (arena.tl_arena_current)]
+    [roots (lsp_svec.new)]
+    [load (compiler_load.compiler-load-serial-test-session-state)]
+    (lsp-dep-view-test-mkdir "target/lsp_import_retained")
+    (lsp-dep-view-test-write lib-path disk)
+    (for [version (iterator.range 1 4)]
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event
+            (if (= version 1)
+              "textDocument/didOpen"
+              "textDocument/didChange")
+            main
+            source
+            version)
+          wire
+          job)))
+    (let
+      [stores
+        (compiler_load.compiler-load-session-state-program-cache-store-count-value
+          load)]
+      [sizes (make-array i64 8)]
+      (for [mode (iterator.range 0 4)]
+        (for [i (iterator.range 0 6)]
+          (in-arena
+            wire
+            (when
+              (= mode 1)
+              (lsp-dep-view-test-write
+                lib-path
+                (if (= (bit-and i 1) 0)
+                  (& shifted)
+                  (& disk))))
+            (lsp-test-install-message
+              (&
+                (if (or (< mode 2) (and (= mode 3) (> i 0)))
+                  (lsp-test-watch lib 2)
+                  (lsp-test-document-event
+                    (if (and (= mode 2) (= i 0))
+                      "textDocument/didOpen"
+                      "textDocument/didChange")
+                    lib
+                    (if (= mode 2)
+                      (& disk)
+                      (& shifted))
+                    (+ (+ 10 (* mode 6)) i))))
+              wire))
+          (set! state (lsp-test-next state (& roots) job))
+          (unless
+            (and
+              (lsp-documents-smoke-check-cache-ok? (& state.documents) main)
+              (=
+                stores
+                (compiler_load.compiler-load-session-state-program-cache-store-count-value
+                  load)))
+            (io.panic
+              "source refresh lost the importer or readmitted a retired import"))
+          (when (= i 2) (set! sizes (lsp-test-retained-owner-sizes root)))
+          (when
+            (> i 2)
+            (let
+              [now (lsp-test-retained-owner-sizes root)]
+              (for [k (iterator.range 0 (array-length sizes))]
+                (unless
+                  (= (array-ref sizes k) (array-ref now k))
+                  (io.print-format
+                    "mode {}, owner {}: {} -> {}\n"
+                    mode
+                    k
+                    (array-ref sizes k)
+                    (array-ref now k))
+                  (io.panic "refresh retained transient storage"))))))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! wire)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
+  (define (lsp-import-event
+    [state : lvf.LspServerState]
+    [wire : arena.Arena]
+    [job : tc.TcJobState]
+    [method : (& str)]
+    [uri : (& str)]
+    [source : (& str)]
+    [version : i64]) : lvf.LspServerState
+    (lsp-test-deliver
+      state
+      (lsp-test-document-event (string.copy method) uri source version)
+      wire
+      job)))
+
+(test
+  lsp-import-member-owner
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [wire (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [state (lsp.lsp-server-state-new)]
+    [lib-path "target/lsp_member_owner/lib.tl"]
+    [lib (lsp.lsp-resolved-path-to-file-uri lib-path)]
+    [main (lsp.lsp-resolved-path-to-file-uri "target/lsp_member_owner/main.tl")]
+    [open "textDocument/didOpen"]
+    [rename "textDocument/rename"]
+    [source
+      "(import other.*)
+(import lib.*)
+(define (grab [y : Rec0]) : i64 y.data)
+(define (stay [z : Rec1]) : i64 z.data)
+(define first : Choice0 (Choice0.Pick 0))
+(define second : Choice1 (Choice1.Pick 1))"]
+    (lsp-dep-view-test-mkdir "target/lsp_member_owner")
+    (lsp-dep-view-test-write
+      "target/lsp_member_owner/other.tl"
+      "(defstruct More (unrelated i64))\n(defenum Variant (MoreData i64))")
+    (for [offset (iterator.range 0 2)]
+      (let
+        [types
+          (cat.str-cat
+            (if (= offset 0)
+              ""
+              "(module lib)\n")
+            "(defstruct Rec0 (data i64))
+(defstruct Rec1 (data i64))
+(defenum Choice0 (Pick i64))
+(defenum Choice1 (Pick i64))")]
+        (lsp-dep-view-test-write lib-path types)
+        (set! state (lsp-import-event state wire job open main source 11))
+        (set! state (lsp-import-event state wire job open lib types 21))
+        (for [member (iterator.range 0 2)]
+          (let
+            [line (+ 1 (* member 2))]
+            [decl (+ line offset)]
+            [col (+ 18 member)]
+            [use (+ line 2)]
+            [at (- 35 member)]
+            [edits
+              (cat.str-cat
+                "\"documentChanges\":["
+                (lsp-import-test-edit lib "21" decl col 4)
+                ","
+                (lsp-import-test-edit main "11" use at 4)
+                "]")]
+            (set!
+              state
+              (lsp-import-expect state wire job rename main use at edits))
+            (set!
+              state
+              (lsp-import-expect state wire job rename lib decl col edits))))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! wire)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
+  (define (lsp-test-remove-file [path : (& str)]) : unit
+    (match (fs.try-remove-file-if-exists path)
+      [(OkIoUnit) unit]
+      [(ErrIoUnit _) (io.panic "could not remove test provider")])))
+
+(test
+  lsp-import-resolver-probes
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [wire (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [load (compiler_load.compiler-load-serial-test-session-state)]
+    [state (lsp.lsp-server-state-new)]
+    [main (lsp.lsp-resolved-path-to-file-uri "target/lsp_probes/main.tl")]
+    [nested "target/lsp_probes/src/lib.tl"]
+    [root "target/lsp_probes/lib.tl"]
+    [lib "(define (plain [x : i64]) : i64 x)"]
+    [source
+      "(; comment\n import src.bridge.*)\n(define value : i64 (forward 1))"]
+    (lsp-dep-view-test-mkdir "target/lsp_probes")
+    (lsp-dep-view-test-mkdir "target/lsp_probes/src")
+    (lsp-test-remove-file root)
+    (lsp-dep-view-test-write nested lib)
+    (lsp-dep-view-test-write
+      "target/lsp_probes/src/bridge.tl"
+      "(import lib.*)\n(define (forward [x : i64]) : i64 (plain x))")
+    ;; The third check reuses the parsed bridge. The root miss must still
+    ;; belong to this current analysis, even though no declaration names it.
+    (for [version (iterator.range 9 12)]
+      (set!
+        state
+        (lsp-import-event
+          state
+          wire
+          job
+          (if (= version 9)
+            "textDocument/didOpen"
+            "textDocument/didChange")
+          main
+          source
+          version)))
+    (unless
+      (and
+        (lsp-documents-smoke-check-cache-ok? (& state.documents) main)
+        (>
+          (compiler_load.compiler-load-session-state-program-cache-hit-count-value
+            load)
+          0)
+        (lsp_svec.contains?
+          (& (array-ref state.documents.slots 0).import-paths)
+          (lsp.lsp-normalized-absolute-path root)))
+      (io.panic "warm transitive import lost the higher-priority candidate"))
+    (for [step (iterator.range 0 4)]
+      (let
+        [path
+          (if (< step 2)
+            (& nested)
+            (& root))]
+        [remove? (or (= step 0) (= step 3))]
+        [uri (lsp.lsp-resolved-path-to-file-uri path)]
+        (if remove?
+          (lsp-test-remove-file path)
+          (lsp-dep-view-test-write
+            path
+            (if (= step 1)
+              (string.copy (& lib))
+              "(define (plain [x : i64]) : bool false)")))
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp-test-watch
+              uri
+              (if remove?
+                3
+                1))
+            wire
+            job))
+        (let
+          [out (lsp.lsp-frame-memory-copy-stdout)]
+          (unless
+            (and
+              (=
+                (lsp-documents-smoke-check-cache-ok? (& state.documents) main)
+                (= (bit-and step 1) 1))
+              (string.contains out "\"version\":11")
+              (cond
+                [(= step 0) (string.contains out "E0301")]
+                [(= step 2)
+                  (and
+                    (string.contains out "E0206")
+                    (string.contains out "bridge.tl\""))]
+                [else (not (string.contains out "\"code\":"))]))
+            (io.panic
+              "missing, preferred or restored transitive provider was stale")))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! wire)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-import-duplicate-owners
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [wire (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [state (lsp.lsp-server-state-new)]
+    [open "textDocument/didOpen"]
+    [close "textDocument/didClose"]
+    [rename "textDocument/rename"]
+    [refused "\"code\":-32803"]
+    [unrelated "(define n : i64 1)"]
+    [root (lsp.lsp-resolved-path-to-file-uri "target/lsp_duplicate")]
+    [main (cat.str-cat (string.copy root) "/main.tl")]
+    [other (cat.str-cat (string.copy root) "/other.tl")]
+    [lib (cat.str-cat (string.copy root) "/lib.tl")]
+    [source "(import lib.*)\n(define value : i64 (plain 1))"]
+    [disk "(define (plain [x : i64]) : i64 x)"]
+    [shifted (cat.str-cat ";; moved\n" (string.copy disk))]
+    (lsp-dep-view-test-mkdir "target/lsp_duplicate")
+    (lsp-dep-view-test-write "target/lsp_duplicate/lib.tl" disk)
+    (set! state (lsp-import-event state wire job open main source 11))
+    (for [suffix (array "/./lib.tl" "/%6cib.tl")]
+      (let
+        [alias (cat.str-cat (string.copy root) (string.copy suffix))]
+        (for [order (iterator.range 0 2)]
+          (let
+            [original? (= order 0)]
+            [stay
+              (if original?
+                (& lib)
+                (& alias))]
+            [leave
+              (if original?
+                (& alias)
+                (& lib))]
+            (set! state (lsp-import-event state wire job open lib disk 17))
+            (set! state (lsp-import-event state wire job open alias shifted 31))
+            (set!
+              state
+              (lsp-import-event state wire job open other unrelated 42))
+            (unless
+              (and
+                (not
+                  (lsp-documents-smoke-check-cache-ok? (& state.documents) main))
+                (lsp-documents-smoke-check-cache-ok? (& state.documents) other))
+              (io.panic "duplicate ownership did not fail locally"))
+            (set!
+              state
+              (lsp-import-expect state wire job rename main 2 22 refused))
+            (set! state (lsp-import-event state wire job close leave "" 0))
+            (unless
+              (lsp-documents-smoke-check-cache-ok? (& state.documents) stay)
+              (io.panic "surviving alias was not rechecked"))
+            (let
+              [edits
+                (cat.str-cat
+                  "\"documentChanges\":["
+                  (lsp-import-test-edit
+                    stay
+                    (if original?
+                      "17"
+                      "31")
+                    (+ 1 order)
+                    10
+                    5)
+                  ","
+                  (lsp-import-test-edit main "11" 2 22 5)
+                  "]")]
+              (set!
+                state
+                (lsp-import-expect state wire job rename main 2 22 edits)))
+            (set! state (lsp-import-event state wire job close stay "" 0))))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! wire)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
+  (define (lsp-import-single-publication? [out : (& str)] [uri : (& str)]) : bool
+    (let
+      [count : i64 0]
+      (for [i (iterator.range 0 (string.string-length out))]
+        (when (string.is-string-prefix-at out uri i) (+= count 1)))
+      (= count 1))))
+
+(test
+  lsp-import-diagnostic-owner
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [wire (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [state (lsp.lsp-server-state-new)]
+    [open "textDocument/didOpen"]
+    [change "textDocument/didChange"]
+    [main (lsp.lsp-resolved-path-to-file-uri "target/lsp_diag_owner/main.tl")]
+    [lib (lsp.lsp-resolved-path-to-file-uri "target/lsp_diag_owner/lib.tl")]
+    [other (lsp.lsp-resolved-path-to-file-uri "target/lsp_diag_owner/other.tl")]
+    [source "(import lib.*)\n(define value : i64 (plain 1))"]
+    [bad ";; moved\n(define (plain [x : i64]) : i64 missing)"]
+    [good ";; moved\n(define (plain [x : i64]) : i64 1)"]
+    (lsp-dep-view-test-mkdir "target/lsp_diag_owner")
+    (lsp-dep-view-test-write "target/lsp_diag_owner/lib.tl" bad)
+    (set! state (lsp-import-event state wire job open main source 11))
+    (let
+      [out (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and (string.contains out lib) (string.contains out "E0201"))
+        (io.panic "closed provider error was lost")))
+    (set! state (lsp-import-event state wire job open lib good 21))
+    (unless
+      (lsp-import-single-publication? (lsp.lsp-frame-memory-copy-stdout) lib)
+      (io.panic "opening the provider cleared its own publication"))
+    (set! state (lsp-import-event state wire job change lib bad 22))
+    (let
+      [out (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and
+          (lsp-import-single-publication? out lib)
+          (string.contains out "\"version\":22")
+          (string.contains out "\"start\":{\"line\":1,\"character\":32}")
+          (string.contains out "E0201")
+          (string.contains out "unused-variable"))
+        (io.panic "importer replaced the provider's error or lint")))
+    (set! state (lsp-test-deliver state (lsp-test-watch other 2) wire job))
+    (unless
+      (string.eq (lsp.lsp-frame-memory-copy-stdout) "")
+      (io.panic "unrelated watch republished an incomplete importer"))
+    (set! state (lsp-import-event state wire job change lib good 23))
+    (let
+      [out (lsp.lsp-frame-memory-copy-stdout)]
+      (unless
+        (and
+          (lsp-import-single-publication? out lib)
+          (string.contains out "\"version\":23")
+          (not (string.contains out "E0201"))
+          (string.contains out "unused-variable"))
+        (io.panic "importer cleared the repaired provider's lint")))
+    (set!
+      state
+      (lsp-import-event state wire job "textDocument/didClose" lib "" 0))
+    (unless
+      (string.contains (lsp.lsp-frame-memory-copy-stdout) "E0201")
+      (io.panic "closing the provider did not restore the disk error"))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! wire)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-import-completion-provider
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [wire (arena.make)]
+    [job (tc.tc-job-state-new)]
+    [root "target/lsp_member_completion"]
+    [main
+      (lsp.lsp-resolved-path-to-file-uri
+        "target/lsp_member_completion/left/main.tl")]
+    [lib
+      (lsp.lsp-resolved-path-to-file-uri
+        "target/lsp_member_completion/left/lib.tl")]
+    [complete "textDocument/completion"]
+    [rename "textDocument/rename"]
+    [refused "\"code\":-32803"]
+    [overlay "(module lib)\n(define (combine [x : i64]) : i64 x)"]
+    [open "textDocument/didOpen"]
+    [source
+      "(import lib as dep)
+(define value : i64 (dep.combine 1))
+(define (read [dep : i64]) : i64 (dep.combine 1))"]
+    [_files : unit
+      (begin
+        (lsp-dep-view-test-mkdir root)
+        (lsp-dep-view-test-mkdir "target/lsp_member_completion/left")
+        (lsp-dep-view-test-write
+          "target/lsp_member_completion/lib.tl"
+          "(module lib)\n(define (copyBad [x : i64]) : i64 x)")
+        (lsp-dep-view-test-write
+          "target/lsp_member_completion/left/lib.tl"
+          "(define (compose [x : i64]) : i64 x)"))]
+    [state
+      (lsp.lsp-server-state-initialize-workspaces
+        (lsp.lsp-server-state-new)
+        (lsp.lsp-json-obj
+          "params"
+          (lsp.lsp-json-obj
+            "rootUri"
+            (JsonString (lsp.lsp-resolved-path-to-file-uri root))))
+        (& (lsp.lsp-default-compiler-options)))]
+    (set! state (lsp-import-event state wire job open main source 11))
+    (for [step (iterator.range 0 3)]
+      (when
+        (= step 1)
+        (set! state (lsp-import-event state wire job open lib overlay 21))
+        (set! state (lsp-import-expect state wire job rename lib 2 10 refused)))
+      (when
+        (= step 2)
+        (set!
+          state
+          (lsp-import-event state wire job "textDocument/didClose" lib "" 0)))
+      (set!
+        state
+        (lsp-import-expect
+          state
+          wire
+          job
+          complete
+          main
+          2
+          28
+          (if (= step 1)
+            "\"label\":\"combine\""
+            "\"label\":\"compose\"")))
+      (when
+        (string.contains (lsp.lsp-frame-memory-copy-stdout) "copyBad")
+        (io.panic "completion included an unrelated provider"))
+      (set!
+        state
+        (lsp-import-expect state wire job complete main 3 41 "\"items\":[]")))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! wire)
+    (lsp.lsp-frame-fresh-session-reset!)))
 
 ;; The importer only exists in the editor. Its sibling stays closed and uses
 ;; an alias: references include the qualifier, while rename replaces the leaf.
@@ -4194,7 +4765,7 @@
                           (& invalid)
                           text)
                         revision)]
-                    [else (lsp-configured-lint-test-watch lib)])]
+                    [else (lsp-test-watch lib 2)])]
                 (set! state (lsp-test-deliver state event wire job))))
             (when
               (= line 0)
@@ -4254,11 +4825,11 @@
               [edits
                 (cat.str-cat
                   "\"documentChanges\":["
-                  (lsp-import-test-edit lib version line 10)
+                  (lsp-import-test-edit lib version line 10 5)
                   ","
-                  (lsp-import-test-edit main "13" 3 18)
+                  (lsp-import-test-edit main "13" 3 18 5)
                   ","
-                  (lsp-import-test-edit alias "null" 2 24)
+                  (lsp-import-test-edit alias "null" 2 24 5)
                   "]")]
               (set!
                 state
@@ -4424,11 +4995,7 @@
       (io.panic "a code action used a lint result of a changed policy"))
     (set!
       state
-      (lsp-test-deliver
-        state
-        (lsp-configured-lint-test-watch (& manifest-uri))
-        transport
-        job))
+      (lsp-test-deliver state (lsp-test-watch (& manifest-uri) 2) transport job))
     (let
       [published : String (lsp.lsp-frame-memory-copy-stdout)]
       (unless
@@ -4599,11 +5166,7 @@
       (byte_buf.str-as-bytes (lint_baseline.header "baselined")))
     (set!
       state
-      (lsp-test-deliver
-        state
-        (lsp-configured-lint-test-watch (& baseline-uri))
-        transport
-        job))
+      (lsp-test-deliver state (lsp-test-watch (& baseline-uri) 2) transport job))
     (let
       [published : String (lsp.lsp-frame-memory-copy-stdout)]
       (unless

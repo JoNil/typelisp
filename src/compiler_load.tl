@@ -709,6 +709,7 @@
 
 (defenum CompilerLoadProgramCacheSlot
   (CompilerLoadProgramCacheEmpty)
+  (CompilerLoadProgramCacheRetired CompilerLoadProgramCacheKey)
   (CompilerLoadProgramCacheFull CompilerLoadProgramCacheKey ast.AstProgram))
 
 (defenum CompilerLoadProgramAdmissionSlot
@@ -995,6 +996,47 @@
     (__tl_make-array i64 0)
     (__tl_make-array String 0)))
 
+;; A source check can retain the resolver's probes, including misses before a
+;; fallback and checks that fail before a program is available. The caller
+;; supplies storage through the check and takes the paths back afterwards.
+(defstruct CompilerLoadImportProbes
+  (owner i64)
+  (paths svec.Vec))
+
+(define (compiler-load-replace-import-probes!
+  [slot : (&mut CompilerLoadImportProbes)]
+  [next : CompilerLoadImportProbes]) : CompilerLoadImportProbes
+  (replace! (deref slot) next))
+
+(define (compiler-load-swap-import-probes!
+  [state : (&mut CompilerLoadSessionState)]
+  [next : CompilerLoadImportProbes]) : CompilerLoadImportProbes
+  (compiler-load-replace-import-probes!
+    (&mut (array-ref (compiler-load-session-data state).import-probes 0))
+    next))
+
+(define (compiler-load-note-import-path!
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : unit
+  (let
+    [owner (array-ref (compiler-load-session-data state).import-probes 0).owner]
+    (when
+      (> owner 0)
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle owner))
+        (let
+          [canonical
+            (compiler-load-canonical-path-at
+              (& (compiler-load-session-invocation-paths-ref state).cwd)
+              path)]
+          [paths
+            (&mut
+              (array-ref (compiler-load-session-data state).import-probes 0).paths)]
+          (unless
+            (svec.contains? paths (& canonical))
+            (svec.push-ref! paths canonical)))))))
+
 ;; What answers a session's source reads during an overlay check (#7455). While
 ;; `active`, an admitted overlay entry answers its canonical path, every other
 ;; source is read as usual, and each consumed source is recorded in `ledger`,
@@ -1120,6 +1162,7 @@
   (shared-address u64)
   (dotted-path-cache-owner-arena (__tl_dyn-array i64))
   (embedded-provenance-owner-arena (__tl_dyn-array i64))
+  (import-probes (__tl_dyn-array CompilerLoadImportProbes))
   (source-provider (__tl_dyn-array CompilerLoadSourceProvider))
   (tli-catalog-ptr (__tl_dyn-array i64))
   (package-graph-inputs (__tl_dyn-array CompilerLoadPackageGraphInputs))
@@ -1198,6 +1241,7 @@
     (cast 0 : u64)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
+    (__tl_make-array CompilerLoadImportProbes 0)
     (__tl_make-array CompilerLoadSourceProvider 0)
     (__tl_make-array i64 0)
     (__tl_make-array CompilerLoadPackageGraphInputs 0)
@@ -1613,6 +1657,7 @@
         (cast 0 : u64)
         (compiler-load-session-state-i64-cell 0)
         (compiler-load-session-state-i64-cell 0)
+        (__tl_make-array (CompilerLoadImportProbes 0 (svec.new)))
         (compiler-load-source-provider-cell)
         (compiler-load-tli-ptr-cell)
         (__tl_make-array CompilerLoadPackageGraphInputs.Absent)
@@ -3899,24 +3944,25 @@
       (array-ref (compiler-load-session-data state).source-provider 0)
       (CompilerLoadSourceProvider true overlay ledger (arena.tl_arena_current)))))
 
-;; Return the admitted overlay together with its ledger so an editor batch
-;; can reuse the same input bytes with a fresh ledger for the next check.
+;; Restore the previous provider without allocating another inactive ledger
+;; in the session for every editor check. The caller can reuse the overlay.
 (define (compiler-load-session-state-source-provider-take!
-  [state : (&mut CompilerLoadSessionState)]) : CompilerLoadSourceProvider
+  [state : (&mut CompilerLoadSessionState)]
+  [previous : CompilerLoadSourceProvider]) : CompilerLoadSourceProvider
   (let
-    [provider : CompilerLoadSourceProvider
-      (compiler-load-session-state-source-provider state)]
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle (compiler-load-session-data state).owner-arena))
-      (set!
-        (array-ref (compiler-load-session-data state).source-provider 0)
-        (compiler-load-source-provider-inactive)))
+    [provider (compiler-load-session-state-source-provider state)]
+    (set!
+      (array-ref (compiler-load-session-data state).source-provider 0)
+      previous)
     provider))
 
 (define (compiler-load-session-state-source-provider-finish!
   [state : (&mut CompilerLoadSessionState)]) : source_overlay.CompilerSourceLedger
-  (compiler-load-session-state-source-provider-take! state).ledger)
+  (in-arena
+    (compiler-load-session-data state).owner-arena-handle
+    (compiler-load-session-state-source-provider-take!
+      state
+      (compiler-load-source-provider-inactive)).ledger))
 
 ;; Record one consumed source whose content identity is already known.
 (define (compiler-load-session-state-source-record!
@@ -4343,50 +4389,35 @@
   (compiler-load-session-state-program-cache-clear!
     (& compiler-load-active-session-state)))
 
-;; Local imports are cached by path and cfg. A source change retires every
-;; cfg for this path. Keep the table dense: lookup stops at the first hole.
-(define (compiler-load-program-cache-remove-path!
-  [slots : (&mut (__tl_dyn-array CompilerLoadProgramCacheSlot))]
-  [cwd : (& str)]
-  [path : (& str)])
-  (:cold) : unit
-  (let
-    [canonical (compiler-load-canonical-path-at cwd path)]
-    [next : i64 0]
-    (for [i (iterator.range 0 compiler-load-program-cache-capacity)]
-      (match (& (array-ref slots i))
-        [(CompilerLoadProgramCacheEmpty) (break)]
-        [(CompilerLoadProgramCacheFull key _)
-          (when
-            (and
-              (compiler-load-program-source-kind-equal?
-                key.kind
-                CompilerLoadProgramFile)
-              (string.eq
-                (compiler-load-canonical-path-at
-                  cwd
-                  (& (ci.intern-str key.path-id)))
-                (& canonical)))
-            (set! (array-ref slots i) (CompilerLoadProgramCacheEmpty))
-            (continue))])
-      (when
-        (< next i)
-        (set!
-          (array-ref slots next)
-          (replace! (array-ref slots i) (CompilerLoadProgramCacheEmpty))))
-      (+= next 1))))
-
+;; The AST pool cannot reclaim a single admitted tree. Retire its key in
+;; place so subsequent generations parse in edit storage without raising the
+;; persistent floor again. Other keys keep their normal admission and hits.
 (define (compiler-load-program-cache-invalidate-path! [path : (& str)]) : unit
   (when
     (compiler-load-session-state-program-cache-ready?
       (& compiler-load-active-session-state))
     (let
+      [canonical (compiler-load-canonical-path path)]
       [cwd (compiler-load-invocation-cwd)]
-      (compiler-load-program-cache-remove-path!
+      [slots
         (&mut
-          (compiler-load-session-data compiler-load-active-session-state).program-cache)
-        (& cwd)
-        path))))
+          (compiler-load-session-data compiler-load-active-session-state).program-cache)]
+      (for [i (iterator.range 0 compiler-load-program-cache-capacity)]
+        (match (& (array-ref slots i))
+          [(CompilerLoadProgramCacheEmpty) (break)]
+          [(CompilerLoadProgramCacheRetired _) unit]
+          [(CompilerLoadProgramCacheFull key _)
+            (when
+              (and
+                (compiler-load-program-source-kind-equal?
+                  key.kind
+                  CompilerLoadProgramFile)
+                (string.eq
+                  (compiler-load-canonical-path-at
+                    (& cwd)
+                    (& (ci.intern-str key.path-id)))
+                  (& canonical)))
+              (set! (array-ref slots i) (CompilerLoadProgramCacheRetired key)))])))))
 
 (define (compiler-load-session-state-program-cache-ensure!
   [state : (& CompilerLoadSessionState)]) : unit
@@ -4504,6 +4535,7 @@
     (match (&
       (array-ref (compiler-load-session-data state).program-cache index))
       [(CompilerLoadProgramCacheEmpty) (break)]
+      [(CompilerLoadProgramCacheRetired _) unit]
       [(CompilerLoadProgramCacheFull slot-key program)
         (when
           (compiler-load-program-cache-key-equal? (& slot-key) key)
@@ -4530,31 +4562,22 @@
       (ast.ast-program
         (compiler-load-decl-list-append decls-box (& (ast.ast-decl-list-new))))]))
 
-(define (compiler-load-session-state-program-cache-store-at
+(define (compiler-load-program-cache-store-slot
   [state : (& CompilerLoadSessionState)]
-  [key : CompilerLoadProgramCacheKey]
-  [program : (& ast.AstProgram)]) : bool
+  [key : (& key CompilerLoadProgramCacheKey)]) : i64
   (for [index (iterator.range 0 compiler-load-program-cache-capacity)]
-    (let
-      [store? : bool
-        (match (&
-          (array-ref (compiler-load-session-data state).program-cache index))
-          [(CompilerLoadProgramCacheEmpty) true]
-          [(CompilerLoadProgramCacheFull slot-key _)
-            (compiler-load-program-cache-key-equal? (& slot-key) (& key))])]
-      (when
-        store?
-        (in-arena
-          (compiler-load-session-data state).owner-arena-handle
-          (owned_view.compiler-owned-cell-set!
-            (compiler-load-session-data state).program-cache
-            index
-            (CompilerLoadProgramCacheFull
-              key
-              (compiler-load-program-cache-copy program)))
-          (compiler-load-session-state-program-cache-note-store! state))
-        (return true))))
-  false)
+    (match (&
+      (array-ref (compiler-load-session-data state).program-cache index))
+      [(CompilerLoadProgramCacheEmpty) (return index)]
+      [(CompilerLoadProgramCacheRetired retired)
+        (when
+          (compiler-load-program-cache-key-equal? (& retired) key)
+          (return -1))]
+      [(CompilerLoadProgramCacheFull slot-key _)
+        (when
+          (compiler-load-program-cache-key-equal? (& slot-key) key)
+          (return index))]))
+  -1)
 
 (define (compiler-load-session-state-program-cache-store
   [state : (&mut CompilerLoadSessionState)]
@@ -4563,7 +4586,17 @@
   (in-arena
     (compiler-load-session-data state).owner-arena-handle
     (compiler-load-session-state-program-cache-ensure! state)
-    (compiler-load-session-state-program-cache-store-at state key program)))
+    (let
+      [index (compiler-load-program-cache-store-slot state (& key))]
+      (when (< index 0) (return false))
+      (owned_view.compiler-owned-cell-set!
+        (compiler-load-session-data state).program-cache
+        index
+        (CompilerLoadProgramCacheFull
+          key
+          (compiler-load-program-cache-copy program)))
+      (compiler-load-session-state-program-cache-note-store! state)
+      true)))
 
 (define (compiler-load-program-cache-store
   [key : CompilerLoadProgramCacheKey]
@@ -4573,24 +4606,11 @@
     key
     program))
 
-(define (compiler-load-session-state-program-cache-can-store-at
-  [state : (& CompilerLoadSessionState)]
-  [key : (& key CompilerLoadProgramCacheKey)]) : bool
-  (for [index (iterator.range 0 compiler-load-program-cache-capacity)]
-    (match (&
-      (array-ref (compiler-load-session-data state).program-cache index))
-      [(CompilerLoadProgramCacheEmpty) (return true)]
-      [(CompilerLoadProgramCacheFull slot-key _)
-        (when
-          (compiler-load-program-cache-key-equal? (& slot-key) key)
-          (return true))]))
-  false)
-
 (define (compiler-load-session-state-program-cache-can-store
   [state : (& CompilerLoadSessionState)]
   [key : (& key CompilerLoadProgramCacheKey)]) : bool
   (compiler-load-session-state-program-cache-ensure! state)
-  (compiler-load-session-state-program-cache-can-store-at state key))
+  (>= (compiler-load-program-cache-store-slot state key) 0))
 
 (define (compiler-load-program-cache-can-store
   [key : (& key CompilerLoadProgramCacheKey)]) : bool
@@ -6905,6 +6925,7 @@
         [root : String (svec.get roots i "")]
         [candidate : String
           (compiler-load-join-root-path (& root) (string.copy suffix))]
+        [_note : unit (compiler-load-note-import-path! state (& candidate))]
         [probe : io.ResultIoBool (io.try-file-exists? (& candidate))]
         (match probe
           [(OkIoBool false) unit]
@@ -7932,6 +7953,7 @@
           (if prelude?
             (RootAbsent)
             (compiler-load-probe-candidate
+              state
               (compiler-load-normalize-path
                 (compiler-load-join-root-path dir (string.copy module-path)))))]
         [(CompilerLoadNoPath) (RootAbsent)])]
@@ -7964,6 +7986,7 @@
                 (if (or prelude? cwd-probed?)
                   (Ok module-path)
                   (match (compiler-load-probe-candidate
+                    state
                     (string.copy module-path))
                     [(RootFound cwd-path)
                       (compiler-load-settle-stdlib-disk-source-with-state
@@ -7975,7 +7998,10 @@
 
 ;; Probe a resolver candidate without aborting: a failed host probe (such as
 ;; an overlong path or a permission error) is neither a hit nor an absence.
-(define (compiler-load-probe-candidate [path : String]) : CompilerLoadRootPath
+(define (compiler-load-probe-candidate
+  [state : (& CompilerLoadSessionState)]
+  [path : String]) : CompilerLoadRootPath
+  (compiler-load-note-import-path! state (& path))
   (match (io.try-file-exists? (& path))
     [(OkIoBool false) (RootAbsent)]
     [(OkIoBool true) (RootFound path)]
@@ -8037,7 +8063,7 @@
         (compiler-load-normalize-path
           (compiler-load-join-root-path import-root (string.copy module-path)))]
       (if (compiler-load-nested-import-root? import-root)
-        (match (compiler-load-probe-candidate (string.copy root-primary))
+        (match (compiler-load-probe-candidate state (string.copy root-primary))
           [(RootAbsent)
             (let
               [importer-dir : String (compiler-load-dirname importer-path)]
@@ -8051,7 +8077,7 @@
                 (if (and
                   (not (string.eq importer-dir import-root))
                   (compiler-load-nested-import-root? importer-dir))
-                  (compiler-load-probe-candidate importer-primary)
+                  (compiler-load-probe-candidate state importer-primary)
                   (RootAbsent))
                 (& module-path)
                 stdlib-roots
@@ -8161,9 +8187,10 @@
   (compiler-load-resolve-candidate-or-root-with-state
     state
     (match (if (compiler-load-nested-import-root? importer-dir)
-      (compiler-load-probe-candidate primary)
+      (compiler-load-probe-candidate state primary)
       (RootAbsent))
-      [(RootAbsent) (compiler-load-probe-candidate (string.copy fallback))]
+      [(RootAbsent)
+        (compiler-load-probe-candidate state (string.copy fallback))]
       [(RootFound path) (RootFound path)]
       [(RootProbeFailed path) (RootProbeFailed path)])
     module-path
@@ -16355,6 +16382,9 @@
   [source-path-id : i64]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : parser.ResultAstProgramDiagnostic
+  (compiler-load-note-import-path!
+    (& compiler-load-active-session-state)
+    (& path))
   ;; A source provider must see every read, so its checks bypass the cache.
   (if (and
     (compiler-load-session-cache-enabled?)
@@ -16398,6 +16428,7 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : parser.ResultAstProgramDiagnostic
+  (compiler-load-note-import-path! load-state (& path))
   ;; A source provider must see every read, so its checks bypass the cache.
   (if (and
     (compiler-load-session-state-cache-enabled? load-state)

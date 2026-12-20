@@ -2,6 +2,7 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.vector)
+(import (vector.vector String) as svec)
 (import compiler_semantic_index)
 (import cli_option_core)
 (import lint_result_core)
@@ -94,6 +95,7 @@
   ;; not be the target of a versioned WorkspaceEdit.
   (version i64)
   (diagnostic-uris LspDiagnosticUris)
+  (import-paths svec.Vec)
   (decls lsp_decl_vec.Vec)
   (decls-valid bool)
   (outline String)
@@ -148,6 +150,7 @@
   (path String)
   (source-fingerprint i64)
   (source-len i64)
+  (import-paths svec.Vec)
   ;; `owner-arena > 0` is a retained current index; the ordinary empty index
   ;; represents a fingerprinted current negative result.
   (index compiler_semantic_index.CompilerSemanticSourceIndex))

@@ -1248,19 +1248,13 @@
   (:cold) : String
   (owned_view.compiler-owned-element-view uris.slots index))
 
-(define (lsp-diagnostic-uris-contains-from?
+(define (lsp-diagnostic-uris-contains?
   [uris : (& lvf.LspDiagnosticUris)]
   [uri : (& str)])
   (:cold) : bool
   (for [index (iterator.range 0 (lsp-diagnostic-uris-len uris))]
     (when (string.eq (lsp-diagnostic-uris-get uris index) uri) (return true)))
   false)
-
-(define (lsp-diagnostic-uris-contains?
-  [uris : (& lvf.LspDiagnosticUris)]
-  [uri : (& str)])
-  (:cold) : bool
-  (lsp-diagnostic-uris-contains-from? uris uri))
 
 (define (lsp-diagnostic-uris-add [uris : lvf.LspDiagnosticUris] [uri : String])
   (:cold) : lvf.LspDiagnosticUris
@@ -1488,6 +1482,7 @@
             text
             version
             cached-diagnostic-uris
+            (lsp_svec.new)
             (lsp_decl_vec.new)
             false
             ""
@@ -2504,7 +2499,30 @@
     (& uri)
     (lsp-json-list-cons (lsp-diagnostic 1 1 message "") (json.list-empty))))
 
+;; Versioned publications belong to the open document, even when a caller
+;; used a different file URI for the same path.
+(define (lsp-diagnostic-uri-open?
+  [docs : (& lsp_document_vec.Vec)]
+  [uri : (& str)]) : bool
+  (match (lsp-file-uri-to-path uri)
+    [(Ok path) (>= (lsp-documents-find-path-index docs (& path)) 0)]
+    [(Err _) false]))
+
+(define (lsp-other-publisher?
+  [docs : (& lsp_document_vec.Vec)]
+  [root-uri : (& str)]
+  [uri : (& str)]) : bool
+  (for [doc (lsp_document_vec.view docs)]
+    (when
+      (and
+        (not (string.eq (& doc.uri) root-uri))
+        (lsp-diagnostic-uris-contains? (& doc.diagnostic-uris) uri))
+      (return true)))
+  false)
+
 (define (lsp-clear-diagnostic-uris-not-in
+  [docs : (& lsp_document_vec.Vec)]
+  [root-uri : (& str)]
   [old-uris : (& lvf.LspDiagnosticUris)]
   [next-uris : (& lvf.LspDiagnosticUris)])
   (:cold) : unit
@@ -2516,7 +2534,10 @@
       (let
         [old-uri : String (lsp-diagnostic-uris-get old-uris index)]
         (unless
-          (lsp-diagnostic-uris-contains? next-uris old-uri)
+          (or
+            (lsp-diagnostic-uris-contains? next-uris old-uri)
+            (lsp-diagnostic-uri-open? docs (& old-uri))
+            (lsp-other-publisher? docs root-uri (& old-uri)))
           (lsp-publish-diagnostics (& old-uri) (json.list-empty)))
         (-= index 1)))))
 
@@ -2528,6 +2549,8 @@
     [(Found _ _ old-diagnostic-uris)
       (lsp-publish-diagnostics uri (json.list-empty))
       (lsp-clear-diagnostic-uris-not-in
+        docs
+        uri
         old-diagnostic-uris
         (& (lsp-diagnostic-uris-empty)))]
     [(Missing) (lsp-publish-diagnostics uri (json.list-empty))]))
@@ -2819,6 +2842,7 @@
     out))
 
 (define (lsp-publish-external-diagnostic-groups
+  [docs : (& lsp_document_vec.Vec)]
   [root-uri : (& str)]
   [fallback-path : (& str)]
   [text : (& str)]
@@ -2837,6 +2861,7 @@
         (unless
           (or
             (string.eq diag-uri root-uri)
+            (lsp-diagnostic-uri-open? docs (& diag-uri))
             (lsp-diagnostic-uris-contains? result diag-uri))
           (lsp-publish-diagnostics
             (& diag-uri)
@@ -2886,6 +2911,7 @@
       LspLintCacheInvalid)))
 
 (define (lsp-analyze-diagnostic-result
+  [docs : (& lsp_document_vec.Vec)]
   [uri : (& str)]
   [path : (& str)]
   [text : (& str)]
@@ -2914,6 +2940,7 @@
     (lsp-publish-document-diagnostics uri version uri-diags)
     (LspAnalyzeResult
       (lsp-publish-external-diagnostic-groups
+        docs
         uri
         path
         text
@@ -2943,9 +2970,34 @@
 ;; Individual checks still resolve their own imports and own their ledgers.
 (defstruct LspImportSources
   (owner i64)
-  (overlay source_overlay.CompilerSourceOverlay))
+  (overlay source_overlay.CompilerSourceOverlay)
+  (ambiguous lsp_svec.Vec))
 
-(define (lsp-import-overlay [docs : (& lsp_document_vec.Vec)] [entry : (& str)])
+;; Check ownership before discarding disk-identical overlays. A duplicate
+;; blocks only the documents that use that path, not unrelated analyses.
+(define (lsp-import-sources
+  [owner : arena.Arena]
+  [docs : (& lsp_document_vec.Vec)]) : LspImportSources
+  (let
+    [seen (lsp_svec.new)]
+    [ambiguous (lsp_svec.new)]
+    (for [doc (lsp_document_vec.view docs)]
+      (when
+        (>= doc.version 0)
+        (let
+          [path (lsp-normalized-absolute-path (& doc.path))]
+          (if (lsp_svec.contains? (& seen) (& path))
+            (lsp_svec.push-ref! (&mut ambiguous) path)
+            (lsp_svec.push-ref! (&mut seen) path)))))
+    (LspImportSources
+      (arena.raw-handle owner)
+      (source_overlay.compiler-source-overlay-empty "")
+      ambiguous)))
+
+(define (lsp-import-overlay
+  [docs : (& lsp_document_vec.Vec)]
+  [entry : (& str)]
+  [ambiguous : (& lsp_svec.Vec)])
   (:cold) : source_overlay.ResultCompilerSourceOverlay
   (let
     [inputs (source_overlay.compiler-source-overlay-inputs)]
@@ -2967,7 +3019,9 @@
         (let
           [path (lsp-normalized-absolute-path (& doc.path))]
           (when
-            (source_overlay.compiler-source-path-under? (& root) (& path))
+            (and
+              (source_overlay.compiler-source-path-under? (& root) (& path))
+              (not (lsp_svec.contains? ambiguous (& path))))
             (match (source_overlay.compiler-source-read-text (& path))
               [(ErrIoString _) unit]
               [(OkIoString disk)
@@ -3018,6 +3072,7 @@
 
 (define (lsp-check-document-index
   [imports : (&mut LspImportSources)]
+  [paths : (&mut lsp_svec.Vec)]
   [docs : (& lsp_document_vec.Vec)]
   [path : (& str)]
   [text : (& str)]
@@ -3038,7 +3093,7 @@
           (& canonical))
         (match (lsp-in-compiler-session
           imports.owner
-          (lsp-import-overlay docs (& canonical)))
+          (lsp-import-overlay docs (& canonical) (& imports.ambiguous)))
           [(Err failure) (return (lsp-overlay-failure path failure))]
           [(Ok overlay) (set! imports.overlay overlay)]))]
     [count
@@ -3055,6 +3110,8 @@
             0)))]
     [state (compiler_load.compiler-load-serial-test-session-state)]
     [source (string.copy text)]
+    [prior-provider
+      (compiler_load.compiler-load-session-state-source-provider (& state))]
     [_install : unit
       (when
         active
@@ -3063,6 +3120,12 @@
           (replace!
             imports.overlay
             (source_overlay.compiler-source-overlay-empty ""))))]
+    [previous
+      (compiler_load.compiler-load-swap-import-probes!
+        (&mut state)
+        (compiler_load.CompilerLoadImportProbes
+          (arena.tl_arena_current)
+          (lsp_svec.new)))]
     [result
       (lsp-in-compiler-session
         session
@@ -3076,12 +3139,16 @@
           observer
           track-unsafe?
           error-limit))]
+    (set!
+      (deref paths)
+      (compiler_load.compiler-load-swap-import-probes! (&mut state) previous).paths)
     (when
       active
       (let
         [provider
           (compiler_load.compiler-load-session-state-source-provider-take!
-            (&mut state))]
+            (&mut state)
+            prior-provider)]
         [ledger provider.ledger]
         (set! imports.overlay provider.overlay)
         (when
@@ -3094,6 +3161,22 @@
             (lsp-overlay-failure
               path
               (source_overlay.compiler-source-ledger-failure (& ledger)))))))
+    (for [duplicate (lsp_svec.view (& imports.ambiguous))]
+      (when
+        (or
+          (string.eq (& canonical) duplicate)
+          (lsp_svec.contains? paths duplicate))
+        (match result
+          [(or (Ok _ index) (Partial _ index))
+            (sem.compiler-semantic-source-index-release! (&mut index))]
+          [(Err _) unit])
+        (return
+          (lsp-overlay-failure
+            path
+            (source_overlay.compiler-source-overlay-error
+              source_overlay.compiler-source-overlay-error-duplicate
+              path
+              "overlay names the same source twice")))))
     result))
 
 (define (lsp-lint-syntax
@@ -3157,6 +3240,7 @@
 ;; reliable syntax findings; semantic and module-wide findings fail closed.
 (define (lsp-analyze-document
   [imports : (&mut LspImportSources)]
+  [paths : (&mut lsp_svec.Vec)]
   [docs : (& lsp_document_vec.Vec)]
   [uri : (& str)]
   [path : (& str)]
@@ -3172,6 +3256,7 @@
   (match lint-input
     [(Rejected diag)
       (lsp-analyze-diagnostic-result
+        docs
         uri
         path
         text
@@ -3225,6 +3310,7 @@
         [checked : sem.ResultCompilerCheckWithSemanticIndex
           (lsp-check-document-index
             imports
+            paths
             docs
             path
             text
@@ -3283,6 +3369,7 @@
                 LspLintCacheInvalid)]
             [(Partial diag semantic-index)
               (lsp-analyze-diagnostic-result
+                docs
                 uri
                 path
                 text
@@ -3310,6 +3397,7 @@
                         code))]
                   [(Valid) unit]))
               (lsp-analyze-diagnostic-result
+                docs
                 uri
                 path
                 text
@@ -5851,46 +5939,14 @@
   [type-context : bool]
   [member-context : bool])
   (:cold) : bool
-  (if member-context
-    (if type-context
-      false
-      (or
-        (match kind
-          [(Field) true]
-          [_ false])
-        (match kind
-          [(EnumMember) true]
-          [_ false])))
-    (if type-context
-      (or
-        (match kind
-          [(Struct) true]
-          [_ false])
-        (match kind
-          [(Enum) true]
-          [_ false]))
-      (or
-        (match kind
-          [(Value) true]
-          [_ false])
-        (match kind
-          [(Function) true]
-          [_ false])
-        (match kind
-          [(ExternValue) true]
-          [_ false])
-        (match kind
-          [(ExternFunction) true]
-          [_ false])
-        (match kind
-          [(Macro) true]
-          [_ false])
-        (match kind
-          [(Struct) true]
-          [_ false])
-        (match kind
-          [(EnumMember) true]
-          [_ false])))))
+  (match kind
+    [(Field) (and member-context (not type-context))]
+    [(EnumMember) (not type-context)]
+    [(Struct) (not member-context)]
+    [(Enum) (and type-context (not member-context))]
+    [(or (Value) (Function) (ExternValue) (ExternFunction) (Macro))
+      (and (not type-context) (not member-context))]
+    [_ false]))
 
 (define (lsp-completion-record-stable-key
   [record : (& record sem.CompilerSemanticRecord)])
@@ -6347,68 +6403,6 @@
           (set! best-end record.span.end-byte))))
     found))
 
-(define (lsp-completion-workspace-module-exists?
-  [workspace : (& workspace lvf.LspWorkspaceIndex)]
-  [module : (& str)])
-  (:cold) : bool
-  (let
-    [sources : lvf.LspWorkspaceSources workspace.sources]
-    [source-index : i64 0]
-    [found : bool false]
-    (while (and
-      (< source-index (lsp-workspace-sources-len (& sources)))
-      (not found))
-      (when
-        (string.eq
-          (lsp-workspace-sources-get (& sources) source-index).module
-          module)
-        (set! found true))
-      (+= source-index 1))
-    found))
-
-(define (lsp-completion-collect-workspace-module-decls!
-  [results : (&mut results LspCompletionResults)]
-  [index : (& index sem.CompilerSemanticSourceIndex)]
-  [query : sem.CompilerSemanticVisibleBindingQuery]
-  [workspace : (& workspace lvf.LspWorkspaceIndex)]
-  [module : String]
-  [prefix : String]
-  [type-context : bool])
-  (:cold) : unit
-  (let
-    [sources : lvf.LspWorkspaceSources workspace.sources]
-    (for [source-index
-      (iterator.range 0 (lsp-workspace-sources-len (& sources)))]
-      (let
-        [source : lvf.LspWorkspaceSource
-          (lsp-workspace-sources-get (& sources) source-index)]
-        (when
-          (string.eq source.module module)
-          (let
-            [decls (& source.decls)]
-            (for [decl-index (iterator.range 0 (lsp_decl_vec.len decls))]
-              (let
-                [decl (lvf.lsp-decl-vec-ref decls decl-index)]
-                [allowed : bool
-                  (if type-context
-                    (or (= decl.symbol-kind 23) (= decl.symbol-kind 10))
-                    (and
-                      (!= decl.symbol-kind 10)
-                      (or
-                        (not decl.restricted-constructor?)
-                        (sem.compiler-semantic-path-family-visible?
-                          index
-                          query
-                          (& source.path)))))]
-                (when
-                  allowed
-                  (lsp-completion-add-workspace-decl!
-                    results
-                    (& source)
-                    decl
-                    prefix
-                    3))))))))))
-
 (define (lsp-completion-collect-owned-members!
   [results : (&mut results LspCompletionResults)]
   [query : sem.CompilerSemanticVisibleBindingQuery]
@@ -6474,7 +6468,6 @@
 (define (lsp-completion-collect-qualified!
   [results : (&mut results LspCompletionResults)]
   [doc : (& doc lvf.LspDocument)]
-  [workspace : (& workspace lvf.LspWorkspaceIndex)]
   [context : (& context LspCompletionContext)]
   [type-context : bool])
   (:cold) : unit
@@ -6550,26 +6543,16 @@
                   (sem.compiler-semantic-source-index-get
                     (& index)
                     module-index)]
-                [module : String module-record.resolved-type]
-                [workspace-backed : bool
-                  (lsp-completion-workspace-module-exists? workspace module)]
-                (if workspace-backed
-                  (lsp-completion-collect-workspace-module-decls!
-                    results
-                    (& index)
-                    query
-                    workspace
-                    module
-                    (string.copy (& context.prefix))
-                    type-context)
-                  (lsp-completion-collect-module-records!
-                    results
-                    query
-                    (& index)
-                    module-record.module-id
-                    module
-                    (string.copy (& context.prefix))
-                    type-context)))
+                ;; Only this check knows which provider won resolution.
+                ;; Workspace names can coincide across nested or sibling roots.
+                (lsp-completion-collect-module-records!
+                  results
+                  query
+                  (& index)
+                  module-record.module-id
+                  module-record.resolved-type
+                  (string.copy (& context.prefix))
+                  type-context))
               (when
                 (and
                   (>= point-index 0)
@@ -6629,21 +6612,11 @@
       [(ImportPathOrItem)
         (lsp-completion-collect-import! (&mut results) workspace context)]
       [(DottedMember)
-        (lsp-completion-collect-qualified!
-          (&mut results)
-          doc
-          workspace
-          context
-          false)]
+        (lsp-completion-collect-qualified! (&mut results) doc context false)]
       [(Field) (lsp-completion-collect-field! (&mut results) doc context)]
       [(Type)
         (if (> (string.string-length context.receiver) 0)
-          (lsp-completion-collect-qualified!
-            (&mut results)
-            doc
-            workspace
-            context
-            true)
+          (lsp-completion-collect-qualified! (&mut results) doc context true)
           (begin
             (lsp-completion-collect-visible!
               (&mut results)
@@ -8078,6 +8051,7 @@
       (string.copy (& doc.text))
       doc.version
       (lsp-diagnostic-uris-copy (& doc.diagnostic-uris))
+      (lsp_svec.clone-vec (& doc.import-paths))
       (lsp-decls-copy (& doc.decls))
       doc.decls-valid
       (string.copy (& doc.outline))
@@ -8225,6 +8199,7 @@
               (string.copy (& entry.path))
               entry.source-fingerprint
               entry.source-len
+              (lsp_svec.clone-vec (& entry.import-paths))
               entry.index)))))
     copy))
 
@@ -8242,8 +8217,7 @@
         [affected : bool
           (or
             (string.eq (& entry.path) normalized)
-            ;; A failed closed load may not have retained its import path.
-            (not (sem.compiler-semantic-source-index-complete? (& entry.index)))
+            (lsp_svec.contains? (& entry.import-paths) (& normalized))
             (sem.compiler-semantic-source-index-contains-path?
               (& entry.index)
               (string.copy (& normalized))))]
@@ -8577,6 +8551,7 @@
   [source : lvf.LspWorkspaceSource]
   [fingerprint : i64]
   [source-len : i64]
+  [import-paths : lsp_svec.Vec]
   [semantic-index : sem.CompilerSemanticSourceIndex])
   (:cold) : unit
   (unsafe
@@ -8587,6 +8562,7 @@
         (string.copy (& source.path))
         fingerprint
         source-len
+        import-paths
         semantic-index)))
   (+= cache.len 1))
 
@@ -8913,6 +8889,7 @@
               (>= existing 0)
               (lsp-workspace-semantic-cache-remove-index! cache existing))
             (let
+              [paths (lsp_svec.new)]
               [semantic-index : sem.CompilerSemanticSourceIndex
                 (match (lsp-resolve-compiler-config
                   workspace
@@ -8932,6 +8909,7 @@
                           error-limit)]
                       (lsp-check-document-index
                         imports
+                        (&mut paths)
                         docs
                         (& source.path)
                         (& text)
@@ -8960,6 +8938,7 @@
                 source
                 fingerprint
                 source-len
+                paths
                 semantic-index))
             1)))]))
 
@@ -8974,10 +8953,7 @@
       (lsp-workspace-semantic-context-key workspace stdlib-roots)]
     [source-checks : i64 0]
     [import-owner (arena.make)]
-    [imports
-      (LspImportSources
-        (arena.raw-handle import-owner)
-        (source_overlay.compiler-source-overlay-empty ""))]
+    [imports (lsp-import-sources import-owner docs)]
     (unless
       (string.eq cache.context-key context-key)
       (lsp-workspace-semantic-cache-release-all! cache)
@@ -9213,9 +9189,10 @@
               -1)]
           [candidate : lvf.LspWorkspaceSemanticFact
             (lvf.LspWorkspaceSemanticFact
-              (if (> (string.string-length path) 0)
-                (lsp-path-to-file-uri path)
-                "")
+              (cond
+                [open (string.copy (& (array-ref docs.slots doc-index).uri))]
+                [(> (string.string-length path) 0) (lsp-path-to-file-uri path)]
+                [else ""])
               open
               version
               (match record.role
@@ -10275,7 +10252,8 @@
 (define (lsp-invalidate-source!
   [cache : (&mut lvf.LspWorkspaceSemanticCache)]
   [docs : (&mut lsp_document_vec.Vec)]
-  [path : (& str)]) : unit
+  [path : (& str)]
+  [document-event? : bool]) : unit
   (compiler_load.compiler-load-program-cache-invalidate-path! path)
   (lsp-workspace-semantic-cache-invalidate-path! cache path)
   (let
@@ -10284,15 +10262,10 @@
       (let
         [doc (&mut (array-ref docs.slots index))]
         (when
-          (and
-            (not
-              (string.eq (lsp-normalized-absolute-path (& doc.path)) normalized))
+          (if (string.eq (lsp-normalized-absolute-path (& doc.path)) normalized)
+            document-event?
             (or
-              ;; A failed load can omit the changed path from the checked
-              ;; closure. Only incomplete importers need a conservative retry.
-              (and
-                (not doc.semantic.index.complete)
-                (>= (lsp-next-import-operand (& doc.text) 0) 0))
+              (lsp_svec.contains? (& doc.import-paths) (& normalized))
               (sem.compiler-semantic-source-index-contains-path?
                 (& doc.semantic.index)
                 (string.copy (& normalized)))
@@ -10328,7 +10301,8 @@
         (lsp-invalidate-source!
           (&mut draft.semantic-cache)
           (&mut draft.documents)
-          path)]
+          path
+          true)]
       [(All)
         (lsp-workspace-index-refresh-documents!
           (&mut draft.workspace)
@@ -10374,7 +10348,7 @@
                 [(Ok path)
                   (when
                     (string.eq (fs.extension (& path)) "tl")
-                    (lsp-invalidate-source! semantic-cache docs path)
+                    (lsp-invalidate-source! semantic-cache docs path false)
                     (lsp-workspace-index-refresh-path!
                       workspace
                       docs
@@ -14072,6 +14046,23 @@
   [state : lvf.LspServerState]
   [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : LspHandleResult
+  (when
+    (string.eq method "workspace/didChangeWatchedFiles")
+    (return
+      (let
+        [settings? : bool
+          (lsp-watched-package-settings? (& params) (& state.documents))]
+        [next : lvf.LspServerState
+          (lsp-server-state-did-change-watched-files state params)]
+        (if settings?
+          (Continue
+            (lsp-configuration-refresh
+              (& next)
+              (& next.workspace.options)
+              stdlib-roots))
+          (begin
+            (lsp-refresh-analyses! (&mut next) stdlib-roots false)
+            (Continue next))))))
   (let
     [document
       (match (json.object-get-value-owned-ref (& params) "textDocument")
@@ -14118,11 +14109,7 @@
               (if (< idx 0)
                 (lsp-diagnostic-uris-empty)
                 (lsp-diagnostic-uris-copy
-                  (& (array-ref state.documents.slots idx).diagnostic-uris))))])
-        (lsp-documents-set-check-cache!
-          (&mut state.documents)
-          (& uri)
-          LspCheckCacheInvalid)))
+                  (& (array-ref state.documents.slots idx).diagnostic-uris))))])))
     (let
       [next (lsp-server-state-swap-documents (& state) (Changed path))]
       (lsp-refresh-analyses! (&mut next) stdlib-roots false)
@@ -14167,6 +14154,7 @@
 
 (define (lsp-document-event-method? [method : (& str)]) : bool
   (or
+    (string.eq method "workspace/didChangeWatchedFiles")
     (string.eq method "textDocument/didOpen")
     (string.eq method "textDocument/didChange")
     (string.eq method "textDocument/didClose")))
@@ -14240,26 +14228,35 @@
         (arena.tl_arena_set scratch))]
     ;; The draft owns the copied cache entries. The semantic snapshot owns
     ;; its index and source identity independently of both draft and scratch.
+    [paths (lsp_svec.new)]
+    [current (& (array-ref docs.slots index))]
     [analysis
-      (let
-        [doc (& (array-ref docs.slots index))]
-        (lsp-analyze-document
-          imports
-          docs
-          (& doc.uri)
-          (& doc.path)
-          (& doc.text)
-          doc.version
-          config.stdlib-bindings
-          config.cfgs
-          (& config.project)
-          (& config.lint)
-          config.error-limit
-          session))]
+      (lsp-analyze-document
+        imports
+        (&mut paths)
+        docs
+        (& current.uri)
+        (& current.path)
+        (& current.text)
+        current.version
+        config.stdlib-bindings
+        config.cfgs
+        (& config.project)
+        (& config.lint)
+        config.error-limit
+        session)]
+    [_clear : unit
+      (lsp-clear-diagnostic-uris-not-in
+        docs
+        (& current.uri)
+        (& current.diagnostic-uris)
+        (& analysis.diagnostic-uris))]
     [doc (&mut (array-ref docs.slots index))]
-    (lsp-clear-diagnostic-uris-not-in
-      (& doc.diagnostic-uris)
-      (& analysis.diagnostic-uris))
+    (set!
+      doc.import-paths
+      (lsp-in-compiler-session
+        lsp-document-cache-arena
+        (lsp_svec.clone-vec (& paths))))
     (set!
       doc.diagnostic-uris
       (lsp-cache-diagnostic-uris-copy (& analysis.diagnostic-uris)))
@@ -14286,10 +14283,7 @@
   [all? : bool]) : unit
   (let
     [import-owner (arena.make)]
-    [imports
-      (LspImportSources
-        (arena.raw-handle import-owner)
-        (source_overlay.compiler-source-overlay-empty ""))]
+    [imports (lsp-import-sources import-owner (& state.documents))]
     (for [index (iterator.range 0 (lsp_document_vec.len (& state.documents)))]
       (when
         (or
@@ -14419,27 +14413,9 @@
   (match (json.object-get message "params")
     [(JsonMissing) (Continue state)]
     [(JsonFound params)
-      (cond
-        [(string.eq method "workspace/didChangeConfiguration")
-          (lsp-handle-configuration-change params state stdlib-roots)]
-        [(string.eq method "workspace/didChangeWatchedFiles")
-          (let
-            [settings? : bool
-              (lsp-watched-package-settings? (& params) (& state.documents))]
-            [next : lvf.LspServerState
-              (lsp-server-state-did-change-watched-files state params)]
-            (if settings?
-              (Continue
-                (lsp-configuration-refresh
-                  (& next)
-                  (& next.workspace.options)
-                  stdlib-roots))
-              (begin
-                (lsp-refresh-analyses! (&mut next) stdlib-roots false)
-                (Continue next))))]
-        [else
-          (Continue
-            (lsp-server-state-did-change-workspace-folders state params))])]))
+      (if (string.eq method "workspace/didChangeConfiguration")
+        (lsp-handle-configuration-change params state stdlib-roots)
+        (Continue (lsp-server-state-did-change-workspace-folders state params)))]))
 
 (define (lsp-handle-workspace-symbol-with-params!
   [id : json.Json]
@@ -15210,7 +15186,6 @@
             [(Missing) (Continue state)])]
         [(or
             (string.eq method "workspace/didChangeConfiguration")
-            (string.eq method "workspace/didChangeWatchedFiles")
             (string.eq method "workspace/didChangeWorkspaceFolders"))
           (lsp-handle-stateful-notification method message state stdlib-roots)]
         [(string.eq method "$/cancelRequest") (Continue state)]
