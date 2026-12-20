@@ -114635,72 +114635,72 @@
         (array-ref opt-inline-tailrec-converted slot))]
     [(None) false]))
 
+(define (opt-tailrec-function-at!
+  [type-segment-bases : i64]
+  [functions : (&mut ir.CompilerIrFunctionSeq)]
+  [index : i64]) : unit
+  (let
+    [original : ir.CompilerIrFunction
+      (replace!
+        (array-ref functions.slots index)
+        (Function
+          0
+          (ir.compiler-ir-param-seq-empty)
+          (Unit)
+          0
+          (ir.compiler-ir-block-list-empty)
+          Ordinary
+          false))]
+    [orig-entry : i64
+      (match (& original)
+        [(Function _ _ _ _ orig-blocks _ _) (opt-cfg-entry-label orig-blocks)])]
+    [orig-convertible? : bool
+      (match (& original)
+        [(Function name orig-params _ _ orig-blocks _ _)
+          (and
+            (opt-tailrec-blocks-have-convertible?
+              orig-blocks
+              name
+              orig-params.len)
+            (opt-ssa-explicit-entry-available? orig-blocks))])]
+    [converted : ir.CompilerIrFunction
+      (opt-tailrec-function type-segment-bases original)]
+    [conv-entry : i64
+      (match (& converted)
+        [(Function _ _ _ _ conv-blocks _ _) (opt-cfg-entry-label conv-blocks)])]
+    ;; Preserve the existing inliner refusal for original self tail calls,
+    ;; including frame-refused sites, and add calls exposed by forwarding.
+    (set!
+      (array-ref opt-inline-tailrec-converted index)
+      (or (!= conv-entry orig-entry) orig-convertible?))
+    (set! (array-ref functions.slots index) converted)))
+
+(define (opt-tailrec-observe-if-debug!
+  [type-segment-bases : i64]
+  [functions : (& ir.CompilerIrFunctionSeq)]) : unit
+  ;; Observe the converted sequence before indexing or inlining can change
+  ;; it. Only diagnostics traverse the sequence a second time.
+  (when
+    (and
+      (not compiler-opt-debug-suppressed?)
+      (or
+        compiler-opt-debug-trace-passes
+        (compiler-opt-debug-pass-selected?
+          (& compiler-opt-owned-state.debug-state)
+          "tailrec")))
+    (for [slot (iterator.range 0 functions.len)]
+      (compiler-opt-debug-observe-function!
+        type-segment-bases
+        "tailrec"
+        (ir.compiler-ir-function-seq-borrow functions slot)))))
+
 (define (opt-tailrec-function-seq!
   [type-segment-bases : i64]
   [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
-  (let
-    [index : i64 0]
-    (set! opt-inline-tailrec-converted (__tl_make-array bool functions.len))
-    (while (< index functions.len)
-      (let
-        [original : ir.CompilerIrFunction
-          (replace!
-            (array-ref functions.slots index)
-            (Function
-              0
-              (ir.compiler-ir-param-seq-empty)
-              (Unit)
-              0
-              (ir.compiler-ir-block-list-empty)
-              Ordinary
-              false))]
-        [orig-entry : i64
-          (match (& original)
-            [(Function _ _ _ _ orig-blocks _ _)
-              (opt-cfg-entry-label orig-blocks)])]
-        [orig-convertible? : bool
-          (match (& original)
-            [(Function name orig-params _ _ orig-blocks _ _)
-              (and
-                (opt-tailrec-blocks-have-convertible?
-                  orig-blocks
-                  name
-                  orig-params.len)
-                (opt-ssa-explicit-entry-available? orig-blocks))])]
-        [converted : ir.CompilerIrFunction
-          (opt-tailrec-function type-segment-bases original)]
-        [conv-entry : i64
-          (match (& converted)
-            [(Function _ _ _ _ conv-blocks _ _)
-              (opt-cfg-entry-label conv-blocks)])]
-        ;; Preserve the existing inliner refusal for original self tail calls,
-        ;; including frame-refused sites, and add calls exposed by forwarding.
-        (set!
-          (array-ref opt-inline-tailrec-converted index)
-          (or (!= conv-entry orig-entry) orig-convertible?))
-        (set! (array-ref functions.slots index) converted))
-      (+= index 1))
-    ;; Observe the converted sequence before indexing or inlining can change
-    ;; it. Only diagnostics traverse the sequence a second time.
-    (when
-      (and
-        (not compiler-opt-debug-suppressed?)
-        (or
-          compiler-opt-debug-trace-passes
-          (compiler-opt-debug-pass-selected?
-            (& compiler-opt-owned-state.debug-state)
-            "tailrec")))
-      (for [slot (iterator.range 0 functions.len)]
-        (compiler-opt-debug-observe-function!
-          type-segment-bases
-          "tailrec"
-          (ir.compiler-ir-function-seq-borrow (& functions) slot))))
-    functions))
-
-(define (opt-devirt-known-function-seq [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
+  (set! opt-inline-tailrec-converted (__tl_make-array bool functions.len))
   (for [index (iterator.range 0 functions.len)]
-    (opt-devirt-known-function-function!
-      (&mut (array-ref functions.slots index))))
+    (opt-tailrec-function-at! type-segment-bases (&mut functions) index))
+  (opt-tailrec-observe-if-debug! type-segment-bases (& functions))
   functions)
 
 ;; Full inlining uses the call census and SCC order. Opt1 expands tiny leaves.
@@ -125637,38 +125637,58 @@
   (total-instrs i64)
   (called (__tl_dyn-array bool)))
 
-(define (opt-inline-pre-cleanup-scan [functions : (& ir.CompilerIrFunctionSeq)]) : OptInlinePreCleanupScan
+(define (opt-inline-pre-cleanup-build-slots
+  [functions : (& ir.CompilerIrFunctionSeq)]) : opt_i64_i64_map.Map
   (let
-    [total-instrs : i64 0]
     [count : i64 functions.len]
-    [called : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [slots : opt_i64_i64_map.Map
       (opt_i64_i64_map.with-capacity (opt-function-index-capacity count))]
     (for [i (iterator.range 0 count)]
       (match (& (array-ref functions.slots i))
         [(Function name _ _ _ _ _ _)
           (opt_i64_i64_map.insert-ref! (&mut slots) name i)]))
+    slots))
+
+(define (opt-inline-pre-cleanup-scan-fn!
+  [func : (& ir.CompilerIrFunction)]
+  [slots : (& opt_i64_i64_map.Map)]
+  [count : i64]
+  [total-instrs : (&mut i64)]
+  [called : (&mut (__tl_dyn-array bool))]) : unit
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (match (& blocks)
+        [(Array bseq)
+          (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count bseq))]
+            (match (ir.compiler-ir-block-seq-borrow bseq bi)
+              [(Block _ iseq)
+                (for [ii
+                  (iterator.range 0 (ir.compiler-ir-instr-seq-count iseq))]
+                  (match (ir.compiler-ir-instr-seq-borrow iseq ii)
+                    [(Return _) unit]
+                    [(or (Call _ cname _ _) (TailCall cname _ _))
+                      (+= (deref total-instrs) 1)
+                      (let
+                        [slot : i64
+                          (opt_i64_i64_map.get-value-or slots cname -1)]
+                        (when
+                          (and (>= slot 0) (< slot count))
+                          (set! (array-ref (deref called) slot) true)))]
+                    [_ (+= (deref total-instrs) 1)]))]))])]))
+
+(define (opt-inline-pre-cleanup-scan [functions : (& ir.CompilerIrFunctionSeq)]) : OptInlinePreCleanupScan
+  (let
+    [total-instrs : i64 0]
+    [count : i64 functions.len]
+    [called : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    [slots : opt_i64_i64_map.Map (opt-inline-pre-cleanup-build-slots functions)]
     (for [i (iterator.range 0 count)]
-      (match (& (array-ref functions.slots i))
-        [(Function _ _ _ _ blocks _ _)
-          (match (& blocks)
-            [(Array bseq)
-              (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count bseq))]
-                (match (ir.compiler-ir-block-seq-borrow bseq bi)
-                  [(Block _ iseq)
-                    (for [ii
-                      (iterator.range 0 (ir.compiler-ir-instr-seq-count iseq))]
-                      (match (ir.compiler-ir-instr-seq-borrow iseq ii)
-                        [(Return _) unit]
-                        [(or (Call _ cname _ _) (TailCall cname _ _))
-                          (+= total-instrs 1)
-                          (let
-                            [slot : i64
-                              (opt_i64_i64_map.get-value-or (& slots) cname -1)]
-                            (when
-                              (and (>= slot 0) (< slot count))
-                              (set! (array-ref called slot) true)))]
-                        [_ (+= total-instrs 1)]))]))])]))
+      (opt-inline-pre-cleanup-scan-fn!
+        (& (array-ref functions.slots i))
+        (& slots)
+        count
+        (&mut total-instrs)
+        (&mut called)))
     (OptInlinePreCleanupScan total-instrs called)))
 
 (defstruct OptInlinePreCleanupPlan
@@ -125912,31 +125932,55 @@
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
   [functions : ir.CompilerIrFunctionSeq]
-  [level : i64]) : ir.CompilerIrFunctionSeq
+  [level : i64]
+  [fuse-prepass? : bool]) : ir.CompilerIrFunctionSeq
   (let
     [speed? : bool (opt_level.opt-level-speed? level)]
     [size-opt? : bool (opt_level.opt-level-size? level)]
+    [count : i64 functions.len]
     (when
-      (or (and (not speed?) (not size-opt?)) (<= functions.len 0))
+      (or (and (not speed?) (not size-opt?)) (<= count 0))
+      (when
+        fuse-prepass?
+        (set! opt-inline-tailrec-converted (__tl_make-array bool count)))
       (return functions))
     (let
-      [count : i64 functions.len]
       [scratch : arena.Arena (arena.make)]
-      [scan : OptInlinePreCleanupScan
-        (in-arena scratch (opt-inline-pre-cleanup-scan (& functions)))]
+      [total-instrs : i64 0]
+      [called : (__tl_dyn-array bool)
+        (in-arena scratch (__tl_make-array bool count))]
+      [slots : opt_i64_i64_map.Map
+        (in-arena scratch (opt-inline-pre-cleanup-build-slots (& functions)))]
       (when
-        (and speed? (< scan.total-instrs 262144))
+        fuse-prepass?
+        (set! opt-inline-tailrec-converted (__tl_make-array bool count)))
+      (for [i (iterator.range 0 count)]
+        (when
+          fuse-prepass?
+          (opt-devirt-known-function-function!
+            (&mut (array-ref functions.slots i)))
+          (opt-tailrec-function-at! type-segment-bases (&mut functions) i))
+        (opt-inline-pre-cleanup-scan-fn!
+          (& (array-ref functions.slots i))
+          (& slots)
+          count
+          (&mut total-instrs)
+          (&mut called)))
+      (when
+        fuse-prepass?
+        (opt-tailrec-observe-if-debug! type-segment-bases (& functions)))
+      (when
+        (and speed? (< total-instrs 262144))
         (arena.destroy-safe! scratch)
         (return functions))
       (let
-        [called (& scan.called)]
         [prev-suppressed? : bool compiler-opt-debug-suppressed?]
         (set! compiler-opt-debug-suppressed? true)
         (for [i (iterator.range 0 count)]
           (let
             [plan : OptInlinePreCleanupPlan
               (opt-inline-pre-cleanup-plan
-                (and (< i (array-length called)) (array-ref called i))
+                (array-ref called i)
                 false
                 (& (array-ref functions.slots i)))]
             (when
@@ -125991,10 +126035,9 @@
         (opt-inline-pre-cleanup-program!
           pools
           type-segment-bases
-          (opt-tailrec-function-seq!
-            type-segment-bases
-            (opt-devirt-known-function-seq functions))
-          level)]
+          functions
+          level
+          true)]
       [built-index : OptFunctionIndex (opt-function-index-build pre-cleaned)]
       [cg-built : OptCallGraphBuildResult
         (opt-callgraph-build-with-extra (& built-index) true)]
@@ -127063,14 +127106,16 @@
 
 (defstruct OptGlobalDisqualifications
   (disq opt_i64_i64_map.Map)
-  (addr-taken opt_i64_i64_map.Map))
+  (addr-taken opt_i64_i64_map.Map)
+  (total-instrs i64))
 
 (defstruct OptProgramFacts
   (:lifetimes funcs)
   (index (OptProgramIndex funcs))
   (disq opt_i64_i64_map.Map)
   (cells OptGlobalCellScan)
-  (addr-taken opt_i64_i64_map.Map))
+  (addr-taken opt_i64_i64_map.Map)
+  (icache-scale i64))
 
 (define (opt-program-facts-build
   [functions : (& funcs ir.CompilerIrFunctionSeq)]) : (OptProgramFacts funcs)
@@ -127081,14 +127126,15 @@
         (opt-function-index-capacity count)
         functions)]
     (match disqualified
-      [(OptGlobalDisqualifications disq addr-taken)
+      [(OptGlobalDisqualifications disq addr-taken total-instrs)
         (OptProgramFacts
           (if (<= count (opt-program-summary-function-limit))
             (opt-program-index-build functions)
             (opt-program-index-empty-for functions))
           disq
           (opt-global-cell-scan-functions (opt-global-cell-scan-new) functions)
-          addr-taken)])))
+          addr-taken
+          (/ total-instrs 65536))])))
 
 (define (opt-program-index-count [index : (& index (OptProgramIndex funcs))]) : i64
   index.calls.count)
@@ -128737,7 +128783,8 @@
     [scan : OptGlobalDisqualifications
       (OptGlobalDisqualifications
         (opt_i64_i64_map.with-capacity capacity)
-        (opt_i64_i64_map.with-capacity capacity))]
+        (opt_i64_i64_map.with-capacity capacity)
+        0)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [index (iterator.range 0 functions.len)]
       (match (ir.compiler-ir-function-seq-borrow functions index)
@@ -128747,11 +128794,17 @@
               (for [block (iterator.range 0 seq.len)]
                 (match (ir.compiler-ir-block-seq-borrow seq block)
                   [(Block _ instrs)
+                    (+= scan.total-instrs instrs.len)
                     (for [at (iterator.range 0 instrs.len)]
-                      (opt-const-globals-disq-instr!
-                        (&mut scan)
-                        (&mut uses)
-                        (ir.compiler-ir-instr-seq-borrow instrs at)))]))])]))
+                      (let
+                        [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
+                        (match instr
+                          [(Return _) (-= scan.total-instrs 1)]
+                          [_ unit])
+                        (opt-const-globals-disq-instr!
+                          (&mut scan)
+                          (&mut uses)
+                          instr)))]))])]))
     scan))
 
 ;; Build the constant table: literal `CompilerIrValue.I64` globals that are not
@@ -130536,7 +130589,7 @@
       (opt-licm-return-alias-map functions capacity)]
     [written : opt_i64_i64_map.Map
       (match disq
-        [(OptGlobalDisqualifications d a)
+        [(OptGlobalDisqualifications d a _)
           ;; `d` already contains both stored globals and addr-taken globals
           ;; (`opt-const-globals-disq-instr` inserts both into `disq`).
           d])]
@@ -130715,96 +130768,96 @@
   [level : i64]) : OptProgramSummaries
   (if (not (opt_level.opt-level-full? level))
     (opt-program-summaries-empty)
-    (let
-      [scale : i64 (opt-program-seq-icache-scale reachable-functions)]
-      (if (not (opt-function-seq-defines? reachable-functions "main"))
+    (if (not (opt-function-seq-defines? reachable-functions "main"))
+      (let
+        [summaries : OptProgramSummaries (opt-program-summaries-empty)]
+        (set!
+          summaries.icache-scale
+          (opt-program-seq-icache-scale reachable-functions))
+        summaries)
+      (let
+        [count : i64 (opt-function-seq-count reachable-functions)]
+        [capacity : i64 (opt-function-index-capacity count)]
+        [facts (opt-program-facts-build reachable-functions)]
+        [_externs : unit (opt-effect-links-install! externs)]
+        [summaries : OptProgramSummaries
+          (if (<= count (opt-program-summary-function-limit))
+            (opt-program-call-summaries
+              type-segment-bases
+              globals
+              reachable-functions
+              facts.index)
+            (opt-program-summaries-empty))]
+        (set! summaries.icache-scale facts.icache-scale)
         (let
-          [summaries : OptProgramSummaries (opt-program-summaries-empty)]
-          (set! summaries.icache-scale scale)
-          summaries)
-        (let
-          [count : i64 (opt-function-seq-count reachable-functions)]
-          [capacity : i64 (opt-function-index-capacity count)]
-          [facts (opt-program-facts-build reachable-functions)]
-          [_externs : unit (opt-effect-links-install! externs)]
-          [summaries : OptProgramSummaries
-            (if (<= count (opt-program-summary-function-limit))
-              (opt-program-call-summaries
-                type-segment-bases
-                globals
-                reachable-functions
-                facts.index)
-              (opt-program-summaries-empty))]
-          (set! summaries.icache-scale scale)
-          (let
-            [_divisors : unit
-              (set!
-                summaries.const-divisors
-                (opt-sym-map-from-map
-                  (& (opt-const-divisors-build globals facts.disq))))]
-            [lengths : OptConstLengths
-              (opt-cl-build-in-scratch
-                type-segment-bases
-                globals
-                reachable-functions
-                facts.disq
-                capacity
-                (& summaries.call-memory))]
-            [cell : OptGlobalCellSummary
-              (opt-global-cell-summary-build-with-call-memory
-                type-segment-bases
-                globals
-                reachable-functions
-                facts
-                (& summaries.call-memory)
-                (&mut summaries.nonneg-globals))]
-            ;; IAG-2's storage table and GAP-1's call-site facts both start from
-            ;; the functions no IR call site accounts for; the walk that finds
-            ;; them runs only when one of the two tables is built.
-            [roots : OptArgGlobalScan
-              (if (and
-                (<= count (opt-summary-function-limit))
-                (or
-                  (and
-                    (= (bit-and cell.present-flags 1) 0)
-                    (> (ir.compiler-ir-global-seq-count globals) 0))
-                  (!= (bit-and cell.present-flags 32) 0)))
-                (opt-arg-global-roots
-                  globals
-                  externs
-                  reachable-functions
-                  capacity)
-                (OptArgGlobalScan
-                  (opt_i64_i64_map.with-capacity 0)
-                  (opt_i64_i64_map.with-capacity 0)
-                  (opt_i64_i64_map.with-capacity 0)))]
-            [arg-global : opt_i64_i64_map.Map
-              (opt-arg-global-build
-                type-segment-bases
-                reachable-functions
-                roots
-                (& cell)
-                capacity)]
+          [_divisors : unit
             (set!
-              summaries.const-lengths
-              (opt-sym-map-from-map (& lengths.lengths)))
-            (set!
-              summaries.init-functions
-              (opt-sym-map-from-map (& lengths.inits)))
-            (set!
-              cell.obj-mod-ref
-              (opt-global-obj-build
-                type-segment-bases
+              summaries.const-divisors
+              (opt-sym-map-from-map
+                (& (opt-const-divisors-build globals facts.disq))))]
+          [lengths : OptConstLengths
+            (opt-cl-build-in-scratch
+              type-segment-bases
+              globals
+              reachable-functions
+              facts.disq
+              capacity
+              (& summaries.call-memory))]
+          [cell : OptGlobalCellSummary
+            (opt-global-cell-summary-build-with-call-memory
+              type-segment-bases
+              globals
+              reachable-functions
+              facts
+              (& summaries.call-memory)
+              (&mut summaries.nonneg-globals))]
+          ;; IAG-2's storage table and GAP-1's call-site facts both start from
+          ;; the functions no IR call site accounts for; the walk that finds
+          ;; them runs only when one of the two tables is built.
+          [roots : OptArgGlobalScan
+            (if (and
+              (<= count (opt-summary-function-limit))
+              (or
+                (and
+                  (= (bit-and cell.present-flags 1) 0)
+                  (> (ir.compiler-ir-global-seq-count globals) 0))
+                (!= (bit-and cell.present-flags 32) 0)))
+              (opt-arg-global-roots
                 globals
+                externs
                 reachable-functions
-                facts.index
-                roots
-                (!= (bit-and cell.present-flags 1) 0)
-                capacity))
-            (opt-global-cell-import-map! (&mut cell) (& arg-global) 64)
-            (set! cell.ids (opt-sym-map-from-map (& cell.ids.fallback)))
-            (set! summaries.global-cell cell))
-          summaries)))))
+                capacity)
+              (OptArgGlobalScan
+                (opt_i64_i64_map.with-capacity 0)
+                (opt_i64_i64_map.with-capacity 0)
+                (opt_i64_i64_map.with-capacity 0)))]
+          [arg-global : opt_i64_i64_map.Map
+            (opt-arg-global-build
+              type-segment-bases
+              reachable-functions
+              roots
+              (& cell)
+              capacity)]
+          (set!
+            summaries.const-lengths
+            (opt-sym-map-from-map (& lengths.lengths)))
+          (set!
+            summaries.init-functions
+            (opt-sym-map-from-map (& lengths.inits)))
+          (set!
+            cell.obj-mod-ref
+            (opt-global-obj-build
+              type-segment-bases
+              globals
+              reachable-functions
+              facts.index
+              roots
+              (!= (bit-and cell.present-flags 1) 0)
+              capacity))
+          (opt-global-cell-import-map! (&mut cell) (& arg-global) 64)
+          (set! cell.ids (opt-sym-map-from-map (& cell.ids.fallback)))
+          (set! summaries.global-cell cell))
+        summaries))))
 
 ;; Substitute a proven constant global with its literal value in
 ;; scalar operand positions. For an ordinary operand this lets the backend fold

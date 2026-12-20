@@ -23698,6 +23698,12 @@
       (opt.opt-program-seq-icache-scale (& small-fns))
       0
       "small program has icache-scale 0")
+    (let
+      [facts (opt.opt-program-facts-build (& small-fns))]
+      (test.assert-i64-eq
+        facts.icache-scale
+        (opt.opt-program-seq-icache-scale (& small-fns))
+        "opt-program-facts-build icache-scale matches standalone scan"))
     (opt.opt-bce-set-icache-scale! 0)
     (test.assert-i64-eq
       (opt.opt-bce-version-body-max)
@@ -104567,9 +104573,9 @@ i0.cont:
             three-b
             (ir.compiler-ir-function-seq-empty))))]
     [os-out : ir.CompilerIrFunctionSeq
-      (opt.opt-inline-pre-cleanup-program! pools bases os-seq 3)]
+      (opt.opt-inline-pre-cleanup-program! pools bases os-seq 3 false)]
     [o2-out : ir.CompilerIrFunctionSeq
-      (opt.opt-inline-pre-cleanup-program! pools bases o2-seq 2)]
+      (opt.opt-inline-pre-cleanup-program! pools bases o2-seq 2 false)]
     [os-small-ir : String (opt-test-render-func (& (array-ref os-out.slots 1)))]
     [o2-small-ir : String (opt-test-render-func (& (array-ref o2-out.slots 1)))]
     (test.assert-false
@@ -104584,6 +104590,35 @@ i0.cont:
     (test.assert-true
       (string.contains (& o2-small-ir) "alloc ")
       "-O2 pre-cleanup keeps 262144-instr program floor")))
+
+(test
+  opt-inline-pre-cleanup-fused-tailrec-and-floor
+  (let
+    [rec-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @pc_fused_tail(n=%0:i64, acc=%1:i64) -> i64 vars 6 {
+         entry:
+           %2 = eq %0, 0 : i64
+           branch %2, done, step
+         done:
+           return %1
+         step:
+           %3 = sub %0, 1 : i64
+           %4 = add %1, %0 : i64
+           tailcall pc_fused_tail(%3, %4) : i64
+         }")]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [seq : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        rec-fn
+        (ir.compiler-ir-function-seq-empty))]
+    [out : ir.CompilerIrFunctionSeq
+      (opt.opt-inline-pre-cleanup-program! pools bases seq 2 true)]
+    [ir-text : String (opt-test-render-func (& (array-ref out.slots 0)))]
+    (test.assert-false
+      (string.contains (& ir-text) "tailcall pc_fused_tail")
+      "fused prepass rewrites self tail call even below 262144-instr floor")))
 
 (test
   opt-const-global-pack-words

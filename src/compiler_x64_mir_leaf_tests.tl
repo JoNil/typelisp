@@ -4542,6 +4542,7 @@
         false
         false
         false
+        false
         (__tl_make-array bool 0)
         false
         0
@@ -17555,3 +17556,53 @@ entry:
         (cast (array-ref b.instrs.slots 1).op : i64)
         mir_obj.mir-op-mov-rr
         "forwarded mov preserved before alu-rm reading d"))))
+
+(test
+  mir-frame-addrs-skips-alloc-without-addrof
+  (let
+    [scan : mir_leaf.ScanInfo
+      (mir_leaf.ScanInfo
+        true
+        (__tl_make-array bool 0)
+        (__tl_make-array bool 0)
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        (__tl_make-array bool 0)
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        (lmap.with-capacity 1)
+        false
+        false
+        false
+        false
+        false
+        false
+        false
+        (__tl_make-array bool 0)
+        false
+        0
+        false
+        (__tl_make-array i64 0)
+        0)]
+    [params : ir.CompilerIrParamSeq (ir.compiler-ir-param-seq-empty)]
+    [blocks : ir.CompilerIrBlockList (ir.compiler-ir-block-list-empty)]
+    [regs : (__tl_dyn-array i64) (__tl_make-array -1 -1 -1)]
+    [regs1 : (__tl_dyn-array i64) (__tl_make-array -1 -1 -1)]
+    [used : i64 0]
+    (match (& blocks)
+      [(Array seq)
+        (let
+          [fa
+            (mir_leaf.frame-addrs!
+              0
+              (& params)
+              seq
+              (& scan)
+              true
+              (&mut regs)
+              (& regs1)
+              (&mut used))]
+          (test.assert-i64-eq
+            (array-length fa)
+            0
+            "frame-addrs! returns empty array when has-addrof? is false"))])))
