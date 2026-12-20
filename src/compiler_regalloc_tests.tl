@@ -23829,3 +23829,355 @@
             (= (array-ref guard.poisoned 10) 1)
             (= (array-length blocked-guard.spans-call) 0))
           "crossing-guard u8 bitmask preserves distinct bits for high root and tail slots")))))
+
+(cfg
+  test
+  (test
+    c381-regalloc-ipra-density-evict
+    ;; 1. Priority helper: dense short-span and segmented coalesced classes beat
+    ;; sparse long-span intervals; absent/zero/large weights avoid div0/overflow.
+    (let
+      [starts : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 4 -1)]
+      [ends : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 4 -1)]
+      [segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (__tl_make-array reg.CompilerRegIntervalSeq 4)]
+      (for [i (iterator.range 0 4)]
+        (set! (array-ref segs i) (reg.compiler-reg-interval-seq-empty)))
+      (set! (array-ref starts 0) 0)
+      (set! (array-ref ends 0) 653)
+      (set! (array-ref starts 1) 10)
+      (set! (array-ref ends 1) 29)
+      (set! (array-ref starts 2) 0)
+      (set! (array-ref ends 2) 600)
+      (set!
+        (array-ref segs 2)
+        (reg.compiler-reg-interval-seq-append
+          (&
+            (reg.compiler-reg-interval-seq-append
+              (& (reg.compiler-reg-interval-seq-empty))
+              (reg.CompilerRegInterval 2 0 9)))
+          (reg.CompilerRegInterval 2 591 600)))
+      (let
+        [idx : reg.CompilerRegIntervalIndex
+          (reg.CompilerRegIntervalIndex starts ends segs)]
+        [p-sparse : i64 (reg.compiler-reg-greedy-evict-priority (& idx) 8192 0)]
+        [p-dense : i64 (reg.compiler-reg-greedy-evict-priority (& idx) 6144 1)]
+        [p-coal : i64 (reg.compiler-reg-greedy-evict-priority (& idx) 6144 2)]
+        [p-absent : i64 (reg.compiler-reg-greedy-evict-priority (& idx) 6144 3)]
+        [p-zero : i64 (reg.compiler-reg-greedy-evict-priority (& idx) 0 1)]
+        [p-big : i64
+          (reg.compiler-reg-greedy-evict-priority (& idx) 1099511627776 1)]
+        (test.assert-true
+          (and
+            (> p-dense p-sparse)
+            (= p-coal p-dense)
+            (= p-absent 6144)
+            (= p-zero 0)
+            (> p-big 0))
+          "evict-priority favors dense/segmented intervals without div0 or overflow")))
+    ;; 2. Full greedy eviction: dense non-crossing v1 (weight 6) evicts sparse
+    ;; call-crossing IPRA resident v0 (weight 8) from caller-saved r8 and
+    ;; terminates cleanly; without a call, v0 keeps r8; over cascade cap refuses.
+    (let
+      [starts : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 2 -1)]
+      [ends : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 2 -1)]
+      [segs : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (__tl_make-array reg.CompilerRegIntervalSeq 2)]
+      (set! (array-ref starts 0) 0)
+      (set! (array-ref ends 0) 653)
+      (set! (array-ref starts 1) 10)
+      (set! (array-ref ends 1) 29)
+      (set! (array-ref segs 0) (reg.compiler-reg-interval-seq-empty))
+      (set! (array-ref segs 1) (reg.compiler-reg-interval-seq-empty))
+      (let
+        [idx : reg.CompilerRegIntervalIndex
+          (reg.CompilerRegIntervalIndex starts ends segs)]
+        [cands : reg.CompilerRegIntervalSeq
+          (reg.compiler-reg-interval-seq-append
+            (&
+              (reg.compiler-reg-interval-seq-append
+                (& (reg.compiler-reg-interval-seq-empty))
+                (reg.CompilerRegInterval 0 0 653)))
+            (reg.CompilerRegInterval 1 10 29))]
+        [pool-slots : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+        [band : i64 (reg.compiler-reg-priority-band-span)]
+        [ref-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+        [empty-i64 : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+        [empty-bool : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+        [empty-seq : (__tl_dyn-array reg.CompilerRegIdSeq)
+          (__tl_make-array reg.CompilerRegIdSeq 0)]
+        [empty-set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+        [call-pts : live.CompilerLiveI64Set
+          (live.compiler-live-set-insert (live.compiler-live-set-empty) 100)]
+        [clobbers : reg.CompilerRegCallClobbers
+          (reg.CompilerRegCallClobbers
+            (__tl_make-array i64 1)
+            (__tl_make-array i64 1)
+            (__tl_make-array i64 1)
+            1
+            true)]
+        (set! (array-ref pool-slots 0) cabi.compiler-reg-id-r8)
+        (set! (array-ref ref-counts 0) (* 8192 band))
+        (set! (array-ref ref-counts 1) (* 6144 band))
+        (set! (array-ref clobbers.points 0) 100)
+        (let
+          [pool : reg.CompilerRegIdSeq (reg.CompilerRegIdSeq pool-slots 1)]
+          [res-ipra : reg.CompilerRegGreedyResult
+            (reg.compiler-reg-greedy-run-with-occ
+              (& cands)
+              (& pool)
+              (reg.compiler-reg-assignment-table-make 2)
+              (& idx)
+              (& empty-set)
+              (& empty-set)
+              (& empty-seq)
+              (& ref-counts)
+              (& empty-i64)
+              (& empty-i64)
+              (& call-pts)
+              (& clobbers)
+              (& empty-set)
+              (& empty-set)
+              (& (reg.compiler-reg-id-seq-empty))
+              1
+              -1
+              (& empty-seq)
+              (& empty-bool))]
+          [res-nocall : reg.CompilerRegGreedyResult
+            (reg.compiler-reg-greedy-run-with-occ
+              (& cands)
+              (& pool)
+              (reg.compiler-reg-assignment-table-make 2)
+              (& idx)
+              (& empty-set)
+              (& empty-set)
+              (& empty-seq)
+              (& ref-counts)
+              (& empty-i64)
+              (& empty-i64)
+              (& empty-set)
+              (& (reg.compiler-reg-call-clobbers-empty))
+              (& empty-set)
+              (& empty-set)
+              (& (reg.compiler-reg-id-seq-empty))
+              1
+              -1
+              (& empty-seq)
+              (& empty-bool))]
+          [evict-capped : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+          (set!
+            (array-ref evict-capped 0)
+            (reg.compiler-reg-greedy-evict-cascade-cap))
+          (let
+            [cap-ev : i64
+              (reg.compiler-reg-greedy-find-evictable
+                (& res-nocall.occupancy)
+                (& idx)
+                (& ref-counts)
+                (& evict-capped)
+                (& call-pts)
+                (& empty-set)
+                1
+                false
+                1
+                6144
+                (& pool.slots)
+                0
+                1
+                false
+                (& (reg.compiler-reg-id-seq-empty)))]
+            (test.assert-true
+              (and
+                (not
+                  (reg.compiler-reg-assignment-table-has-reg-home?
+                    res-ipra.assignments
+                    0))
+                (reg.compiler-reg-assignment-table-has-reg-home?
+                  res-ipra.assignments
+                  1)
+                (reg.compiler-reg-assignment-table-has-reg-home?
+                  res-nocall.assignments
+                  0)
+                (not
+                  (reg.compiler-reg-assignment-table-has-reg-home?
+                    res-nocall.assignments
+                    1))
+                (= cap-ev -1))
+              "dense non-crossing evicts sparse IPRA resident, preserves non-crossing resident, respects cascade cap")))))
+    ;; 3. Param-roots + call at point 0 anti-symmetry: inclusive-start spanning
+    ;; applies symmetrically to both var and other (no ping-pong in either
+    ;; direction).
+    (let
+      [band : i64 (reg.compiler-reg-priority-band-span)]
+      [pool-slots : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [empty-i64 : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      [empty-bool : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+      [empty-seq : (__tl_dyn-array reg.CompilerRegIdSeq)
+        (__tl_make-array reg.CompilerRegIdSeq 0)]
+      [param-forb : (__tl_dyn-array reg.CompilerRegIdSeq)
+        (__tl_make-array reg.CompilerRegIdSeq 2)]
+      [empty-set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+      [param-roots : live.CompilerLiveI64Set
+        (live.compiler-live-set-insert (live.compiler-live-set-empty) 0)]
+      [call-at-0 : live.CompilerLiveI64Set
+        (live.compiler-live-set-insert (live.compiler-live-set-empty) 0)]
+      [clobbers0 : reg.CompilerRegCallClobbers
+        (reg.CompilerRegCallClobbers
+          (__tl_make-array i64 1)
+          (__tl_make-array i64 1)
+          (__tl_make-array i64 1)
+          1
+          true)]
+      [zero-evict : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 2 0)]
+      (set! (array-ref pool-slots 0) cabi.compiler-reg-id-r8)
+      (set! (array-ref param-forb 0) (reg.compiler-reg-id-seq-empty))
+      (set! (array-ref param-forb 1) (reg.compiler-reg-id-seq-empty))
+      (set! (array-ref clobbers0.points 0) 0)
+      (let
+        [pool : reg.CompilerRegIdSeq (reg.CompilerRegIdSeq pool-slots 1)]
+        ;; 3a. Dense non-crossing Q [10,29] (w=6144) evicts sparse param P
+        ;; [0,653] (w=8192) spanning call at 0; P cannot evict Q back.
+        [starts-a : (__tl_dyn-array i64)
+          (reg.compiler-reg-make-i64-filled 2 -1)]
+        [ends-a : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 2 -1)]
+        [segs-a : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+          (__tl_make-array reg.CompilerRegIntervalSeq 2)]
+        [refs-a : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+        [cands-a : reg.CompilerRegIntervalSeq
+          (reg.compiler-reg-interval-seq-append
+            (&
+              (reg.compiler-reg-interval-seq-append
+                (& (reg.compiler-reg-interval-seq-empty))
+                (reg.CompilerRegInterval 0 0 653)))
+            (reg.CompilerRegInterval 1 10 29))]
+        ;; 3b. Dense param P [0,10] (w=5000) spanning call at 0 evicts sparse
+        ;; non-crossing Q [2,500] (w=8000); Q cannot evict P back (no ping-pong).
+        [starts-b : (__tl_dyn-array i64)
+          (reg.compiler-reg-make-i64-filled 2 -1)]
+        [ends-b : (__tl_dyn-array i64) (reg.compiler-reg-make-i64-filled 2 -1)]
+        [segs-b : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+          (__tl_make-array reg.CompilerRegIntervalSeq 2)]
+        [refs-b : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+        [cands-b : reg.CompilerRegIntervalSeq
+          (reg.compiler-reg-interval-seq-append
+            (&
+              (reg.compiler-reg-interval-seq-append
+                (& (reg.compiler-reg-interval-seq-empty))
+                (reg.CompilerRegInterval 0 0 10)))
+            (reg.CompilerRegInterval 1 2 500))]
+        (set! (array-ref starts-a 0) 0)
+        (set! (array-ref ends-a 0) 653)
+        (set! (array-ref starts-a 1) 10)
+        (set! (array-ref ends-a 1) 29)
+        (set! (array-ref segs-a 0) (reg.compiler-reg-interval-seq-empty))
+        (set! (array-ref segs-a 1) (reg.compiler-reg-interval-seq-empty))
+        (set! (array-ref refs-a 0) (* 8192 band))
+        (set! (array-ref refs-a 1) (* 6144 band))
+        (set! (array-ref starts-b 0) 0)
+        (set! (array-ref ends-b 0) 10)
+        (set! (array-ref starts-b 1) 2)
+        (set! (array-ref ends-b 1) 500)
+        (set! (array-ref segs-b 0) (reg.compiler-reg-interval-seq-empty))
+        (set! (array-ref segs-b 1) (reg.compiler-reg-interval-seq-empty))
+        (set! (array-ref refs-b 0) (* 5000 band))
+        (set! (array-ref refs-b 1) (* 8000 band))
+        (let
+          [idx-a : reg.CompilerRegIntervalIndex
+            (reg.CompilerRegIntervalIndex starts-a ends-a segs-a)]
+          [idx-b : reg.CompilerRegIntervalIndex
+            (reg.CompilerRegIntervalIndex starts-b ends-b segs-b)]
+          [res-a : reg.CompilerRegGreedyResult
+            (reg.compiler-reg-greedy-run-with-occ
+              (& cands-a)
+              (& pool)
+              (reg.compiler-reg-assignment-table-make 2)
+              (& idx-a)
+              (& empty-set)
+              (& param-roots)
+              (& param-forb)
+              (& refs-a)
+              (& empty-i64)
+              (& empty-i64)
+              (& call-at-0)
+              (& clobbers0)
+              (& empty-set)
+              (& empty-set)
+              (& (reg.compiler-reg-id-seq-empty))
+              1
+              -1
+              (& empty-seq)
+              (& empty-bool))]
+          [res-b : reg.CompilerRegGreedyResult
+            (reg.compiler-reg-greedy-run-with-occ
+              (& cands-b)
+              (& pool)
+              (reg.compiler-reg-assignment-table-make 2)
+              (& idx-b)
+              (& empty-set)
+              (& param-roots)
+              (& param-forb)
+              (& refs-b)
+              (& empty-i64)
+              (& empty-i64)
+              (& call-at-0)
+              (& clobbers0)
+              (& empty-set)
+              (& empty-set)
+              (& (reg.compiler-reg-id-seq-empty))
+              1
+              -1
+              (& empty-seq)
+              (& empty-bool))]
+          [p-evicts-q : i64
+            (reg.compiler-reg-greedy-find-evictable
+              (& res-a.occupancy)
+              (& idx-a)
+              (& refs-a)
+              (& zero-evict)
+              (& call-at-0)
+              (& param-roots)
+              1
+              true
+              0
+              8192
+              (& pool.slots)
+              0
+              1
+              false
+              (& (reg.compiler-reg-id-seq-empty)))]
+          [q-evicts-p : i64
+            (reg.compiler-reg-greedy-find-evictable
+              (& res-b.occupancy)
+              (& idx-b)
+              (& refs-b)
+              (& zero-evict)
+              (& call-at-0)
+              (& param-roots)
+              1
+              false
+              1
+              8000
+              (& pool.slots)
+              0
+              1
+              false
+              (& (reg.compiler-reg-id-seq-empty)))]
+          (test.assert-true
+            (and
+              (not
+                (reg.compiler-reg-assignment-table-has-reg-home?
+                  res-a.assignments
+                  0))
+              (reg.compiler-reg-assignment-table-has-reg-home?
+                res-a.assignments
+                1)
+              (= p-evicts-q -1)
+              (reg.compiler-reg-assignment-table-has-reg-home?
+                res-b.assignments
+                0)
+              (not
+                (reg.compiler-reg-assignment-table-has-reg-home?
+                  res-b.assignments
+                  1))
+              (= q-evicts-p -1))
+            "param-roots call-at-0 density eviction is anti-symmetric in both directions"))))))
