@@ -74565,6 +74565,7 @@
           (tc-job-state-set-field! state builtin-name-filter-address addr)))
       (let
         [words (int->ptr (cast addr : u64) : (MutPtr i64))]
+        [session (ci.intern-source-name-session-capture-active)]
         [i : i64 3]
         [limit (string.string-length rows)]
         [index : i64 0]
@@ -74572,27 +74573,32 @@
           (ptr-write! (ptr-offset words i) 0)
           (set! i (+ i 1)))
         (ptr-write! words cbi.compiler-builtin-generation)
-        (ptr-write! (ptr-offset words 1) (ci.intern-active-table-id))
-        (ptr-write! (ptr-offset words 2) (ci.intern-pool-len))
-        (while (< index limit)
-          (let
-            [bar (string.index-of-byte rows index 124)]
-            [end
-              (if (< bar 0)
-                limit
-                bar)]
-            (match (ci.intern-lookup
-              (string.copy (string.substring-view rows index (- end index))))
-              [(ci.InternLookupFound id)
-                (let
-                  [h (bit-xor id (shr id 7))]
-                  [h (bit-xor h (shr h 13))]
-                  [slot (ptr-offset words (+ 3 (bit-and (shr h 6) 63)))]
-                  (ptr-write!
-                    slot
-                    (bit-or (ptr-read slot) (shl 1 (bit-and h 63)))))]
-              [(ci.InternLookupMissing) unit])
-            (set! index (+ end 1))))))
+        (ptr-write! (ptr-offset words 1) session.table-id)
+        (ptr-write! (ptr-offset words 2) session.source-count)
+        (in-arena
+          (arena.from-raw-handle (tc-job-state-field state owner-arena i64))
+          (while (< index limit)
+            (let
+              [bar (string.index-of-byte rows index 124)]
+              [end
+                (if (< bar 0)
+                  limit
+                  bar)]
+              [name : String
+                (string-from-bytes
+                  (ptr-offset (string-data rows) index)
+                  (- end index))]
+              (match (ci.intern-source-name-session-lookup (& session) (& name))
+                [(ci.InternLookupFound id)
+                  (let
+                    [h (bit-xor id (shr id 7))]
+                    [h (bit-xor h (shr h 13))]
+                    [slot (ptr-offset words (+ 3 (bit-and (shr h 6) 63)))]
+                    (ptr-write!
+                      slot
+                      (bit-or (ptr-read slot) (shl 1 (bit-and h 63)))))]
+                [(ci.InternLookupMissing) unit])
+              (set! index (+ end 1)))))))
     addr))
 
 (define (tc-builtin-filter-ensure! [state : TcJobState]) : i64
