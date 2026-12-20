@@ -25236,7 +25236,7 @@
       [(string.eq pass "sccp") (NotObservable "folds constants and phis")]
       [(string.eq pass "bool_branch")
         (NotObservable "rewrites branch conditions")]
-      [(string.eq pass "thread_branch") (NotObservable "retargets jumps")]
+      [(string.eq pass "thread_branch") (Taint)]
       [(string.eq pass "cfg") (Effect)]
       [(string.eq pass "bit_test") (NotObservable "rewrites bit tests")]
       [(string.eq pass "switch") (Shared)]
@@ -44127,9 +44127,14 @@
   [start : i64]
   [limit : i64]) : bool
   (for [slot (iterator.range start limit)]
-    (match (ir.compiler-ir-instr-seq-borrow instrs slot)
-      [(Mov _ _ _) unit]
-      [_ (return false)]))
+    (let
+      [instr (ir.compiler-ir-instr-seq-borrow instrs slot)]
+      (match instr
+        [(Mov _ src _)
+          (when
+            (or (opt-addr-taken-write? instr) (opt-addr-taken-operand? src))
+            (return false))]
+        [_ (return false)])))
   true)
 
 ;; Per-round foreign-use dominator span (1-based) and batch-independence marks.
@@ -44345,13 +44350,19 @@
                           (when
                             (and
                               (< (cast v : u64) (cast frame : u64))
-                              (> (array-ref state.def-block v) 0)
-                              (!=
-                                inp.label
-                                (opt-cfg-index-label
-                                  index
-                                  (- (array-ref state.def-block v) 1))))
-                            (opt-thread-reach-note! state doms id v))]
+                              (> (array-ref state.def-block v) 0))
+                            ;; A phi input defined in this same block reads the
+                            ;; previous iteration on a backedge; mark it
+                            ;; unbypassable in O(1) during the census.
+                            (if (= (array-ref state.def-block v) (+ id 1))
+                              (set! (array-ref state.lo v) -1)
+                              (when
+                                (!=
+                                  inp.label
+                                  (opt-cfg-index-label
+                                    index
+                                    (- (array-ref state.def-block v) 1)))
+                                (opt-thread-reach-note! state doms id v))))]
                         [_ unit])))]
                 [_
                   (let
@@ -44441,6 +44452,12 @@
       (match (opt-cfg-index-id index spec.merge-label)
         [(Some id) id]
         [(None) -1])]
+    (when
+      (and
+        (>= var 0)
+        (< var (array-length state.lo))
+        (< (array-ref state.lo var) 0))
+      (return (No)))
     (if (and
       (< (cast var : u64) (cast state.frame : u64))
       (>= mid 0)
@@ -44451,7 +44468,6 @@
       (let
         [lo : i64 (array-ref state.lo var)]
         [hi : i64 (array-ref state.hi var)]
-        (when (< lo 0) (return (No)))
         (when
           (> lo 0)
           (cond
@@ -44555,7 +44571,9 @@
                 mov-dst
                 (- 0 1))]
             [_ (- 0 1)])]
-        (if (< dst 0)
+        (if (or
+          (< dst 0)
+          (opt-addr-taken-var? (& opt-function-addr-taken.marks) dst))
           (return (No))
           (match (opt-thread-def-admissible
             index
@@ -44833,15 +44851,9 @@
                 [_ (No)]))]
           [_ (No)]))]))
 
-;; Re-express a value the target's phi carried for the merge edge at the
-;; redirected origin. A value the merge itself defines is one of its phis or one
-;; of its body Movs: the phi's own input for the edge we came in on is what it
-;; would have held, and a Mov names whatever it copies (resolved again, since
-;; that may be a phi of the same block). Anything defined outside the merge
-;; dominates the merge and therefore dominates every predecessor of it, so it is
-;; already correct where it stands. LLVM performs the same substitution while
-;; cloning: `TranslateMap[PN] = PN->getIncomingValueForBlock(EdgeBB)`
-;; (`SimplifyCFG.cpp:3646-3649`).
+;; Follow local Movs, then substitute at most one phi. Phis execute in
+;; parallel: the selected input is already a value at the predecessor's
+;; terminator. Only a separate forwarding block can translate it further.
 (define (opt-thread-translate-through-defs
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [phi-count : i64]
@@ -44872,17 +44884,7 @@
               (if (< slot 0)
                 (Some (Var var))
                 (match (ir.compiler-ir-instr-seq-borrow instrs slot)
-                  [(Phi _ inputs _)
-                    (match (opt-thread-phi-input-value inputs label)
-                      [(No) (No)]
-                      [(Some carried)
-                        (opt-thread-translate-through-defs
-                          instrs
-                          phi-count
-                          mov-limit
-                          (& carried)
-                          label
-                          (- fuel 1))])]
+                  [(Phi _ inputs _) (opt-thread-phi-input-value inputs label)]
                   [_ (No)])))))]
       [_ (Some (deref value))])))
 
@@ -45412,7 +45414,13 @@
                       spec.mov-limit
                       (opt-thread-chain-drop-slot chain)))))]
             [(Var var)
-              (if (or (<= depth 0) (opt-thread-touched? index state label))
+              ;; A successor on the chain could itself be the block whose
+              ;; phis we take out for repair. Never walk around that loop.
+              (if (or
+                (<= depth 0)
+                (= label spec.true-label)
+                (= label spec.false-label)
+                (opt-thread-touched? index state label))
                 false
                 (let
                   [forward-maybe
@@ -45454,6 +45462,7 @@
 (define (opt-thread-last-const-mov
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [var : i64]) : OptThreadConstBool
+  (when (opt-value-tainted? (& (ir.CompilerIrValue.Var var))) (return (No)))
   (let
     [found : OptThreadConstBool (No)]
     (for [slot (iterator.range 0 (- (ir.compiler-ir-instr-seq-count instrs) 1))]
@@ -45611,6 +45620,7 @@
             (= true-label false-label)
             (= true-label merge-label)
             (= false-label merge-label)
+            (opt-value-tainted? (& (ir.CompilerIrValue.Var cond-var)))
             (>= (opt-thread-phi-slot-for-var instrs phi-count cond-var) 0)
             (opt-thread-latch-merge?
               index
@@ -46087,6 +46097,7 @@
   (when
     (<= remaining 0)
     (return (Result (ir.compiler-ir-block-list-empty) false)))
+  (opt-loop-taint-install! frame blocks)
   (let
     [_refresh : unit
       (opt-cfg-index-refresh-blocks! (&mut context.doms.index) blocks)]
@@ -46417,7 +46428,10 @@
   (let
     [n : i64 (array-ref facts 0)]
     (unless
-      (or (= type-tag 0) (>= n (opt-thread-facts-capacity)))
+      (or
+        (= type-tag 0)
+        (>= n (opt-thread-facts-capacity))
+        (opt-value-tainted? (& (ir.CompilerIrValue.Var var))))
       (set! (array-ref facts (+ 1 (* 3 n))) var)
       (set! (array-ref facts (+ 2 (* 3 n))) literal)
       (set!
@@ -46678,7 +46692,9 @@
         [(Literal right)
           (opt-thread-chain-var-literal facts op ty var (& right))]
         [(Var other)
-          (if (= var other)
+          (if (and
+            (= var other)
+            (not (opt-value-tainted? (& (ir.CompilerIrValue.Var var)))))
             (opt-thread-chain-self-compare op ty)
             (No))]
         [(Unknown) (No)])]))
@@ -46706,12 +46722,16 @@
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [slot : i64 0]
     (while (< slot count)
-      (match (ir.compiler-ir-instr-seq-borrow instrs slot)
-        [(Mov dst _ _)
-          (if (= (opt-bool-branch-use-count uses dst) 0)
-            (+= slot 1)
-            (return slot))]
-        [_ (return slot)]))
+      (let
+        [instr (ir.compiler-ir-instr-seq-borrow instrs slot)]
+        (match instr
+          [(Mov dst _ _)
+            (if (and
+              (= (opt-bool-branch-use-count uses dst) 0)
+              (not (opt-addr-taken-write? instr)))
+              (+= slot 1)
+              (return slot))]
+          [_ (return slot)])))
     slot))
 
 (define (opt-thread-chain-link
@@ -46884,12 +46904,21 @@
 (define (opt-thread-chain-blocked
   [ctx : (OptThreadChainCheck index doms merge-instrs chain-labels exit-labels)]
   [state : (&mut state OptThreadRoundState)]) : OptThreadBlocked
+  (opt-thread-reach-ensure! state ctx.index ctx.doms)
   (let
     [block-count : i64 (opt-cfg-index-block-count ctx.index)]
     [blocked : i64 (ir.compiler-ir-label-none)]
     (for [phi-slot (iterator.range 0 ctx.phi-count)]
       (match (ir.compiler-ir-instr-seq-borrow ctx.merge-instrs phi-slot)
         [(Phi var _ _)
+          (when
+            (or
+              (and
+                (>= var 0)
+                (< var (array-length state.lo))
+                (< (array-ref state.lo var) 0))
+              (opt-addr-taken-var? (& opt-function-addr-taken.marks) var))
+            (return (No)))
           (for [slot (iterator.range 0 block-count)]
             (match (& (array-ref ctx.index.blocks slot))
               [(Block label instrs)
@@ -110043,8 +110072,9 @@
     [s
       (if size-opt?
         s
-        (opt-stage
+        (opt-stage-effect
           "thread_branch"
+          s
           (let
             [blocks (opt-pass-blocks s)]
             [s
@@ -111555,9 +111585,12 @@
   (match (& func)
     [(Function _ _ _ frame blocks _ _)
       (let
-        [no-addr-taken : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+        [_addr-taken : unit (opt-addr-taken-refresh! frame blocks)]
         [fact-list : OptGlobalFacts
-          (opt-global-facts-from-blocks (LatePrecopy) no-addr-taken blocks)]
+          (opt-global-facts-from-blocks
+            (LatePrecopy)
+            (& opt-function-addr-taken.marks)
+            blocks)]
         (if (or
           (= (opt-global-facts-count fact-list) 0)
           (and
