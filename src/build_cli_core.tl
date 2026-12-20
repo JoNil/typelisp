@@ -5789,71 +5789,49 @@
       " "
       (string.copy (& source.generation)))))
 
-(define (build-package-link-path-transcript [path : String])
-  (:cold) : ResultBuildString
-  (if (build-package-file-regular? (& path))
-    (let
-      [digest
-        (try
-          (build-package-file-digest
-            path
-            "build: cannot fingerprint native link input"))]
-      (Ok
-        (str_cat.str-cat
-          (build-package-transcript-field "link-file-path" path)
-          (build-package-transcript-field "link-file-digest" digest))))
-    (Ok "")))
-
-;; Explicit Windows `.res` inputs share the linker's bounded reader and size
-;; budget. The same handle sizes and reads the bytes used for fingerprinting.
-(define (build-package-link-resource-transcript [path : String])
-  (:cold) : ResultBuildString
-  (match (link_input.read-bounded (& path) pe_input.max-bytes)
-    [(link_input.ReadFile.Ok contents)
-      (let
-        [digest (build-package-content-digest (byte_buf.as-bytes (& contents)))]
-        (Ok
-          (str_cat.str-cat
-            (build-package-transcript-field "link-file-path" path)
-            (build-package-transcript-field "link-file-digest" digest))))]
-    [(link_input.ReadFile.Limit)
-      (Err
-        (str_cat.str-cat
-          "build: cannot fingerprint native link input "
-          path
-          ": resource file exceeds input limit"))]
-    [(link_input.ReadFile.Failure why)
-      (Err
-        (str_cat.str-cat
-          "build: cannot fingerprint native link input "
-          path
-          ": "
-          why))]))
-
-(define (build-package-link-resources-transcript
-  [args : (& process.ProcessStringList)])
+;; Bounded Windows `.res` inputs use the linker reader; other callers stay optional.
+(define (build-package-link-path-transcript [path : String] [resource? : bool])
   (:cold) : ResultBuildString
   (let
-    [out (text_buf.empty)]
-    (for [i (iterator.range 0 (process.args-count args))]
-      (set!
-        out
-        (text_buf.append
-          out
-          (try
-            (build-package-link-resource-transcript (process.args-ref args i))))))
-    (Ok (text_buf.render out))))
+    [context : String "build: cannot fingerprint native link input"]
+    [prefix : String
+      (str_cat.str-cat
+        (string.copy (& context))
+        " "
+        (string.copy (& path))
+        ": ")]
+    [digest : String
+      (if resource?
+        (match (link_input.read-bounded (& path) pe_input.max-bytes)
+          [(link_input.ReadFile.Ok contents)
+            (build-package-content-digest (byte_buf.as-bytes (& contents)))]
+          [(link_input.ReadFile.Limit)
+            (return
+              (Err (str_cat.str-cat prefix "resource file exceeds input limit")))]
+          [(link_input.ReadFile.Failure why)
+            (return (Err (str_cat.str-cat prefix why)))])
+        (if (build-package-file-regular? (& path))
+          (try (build-package-file-digest path context))
+          (return (Ok ""))))]
+    (Ok
+      (str_cat.str-cat
+        (build-package-transcript-field "link-file-path" path)
+        (build-package-transcript-field "link-file-digest" digest)))))
 
 ;; Paths outside a prepared dynamic link use the ordinary file transcript.
 (define (build-package-link-paths-transcript
-  [args : (& process.ProcessStringList)])
+  [args : (& process.ProcessStringList)]
+  [resource? : bool])
   (:cold) : ResultBuildString
   (let
     [out (text_buf.empty)]
     (for [i (iterator.range 0 (process.args-count args))]
       (let
         [file
-          (try (build-package-link-path-transcript (process.args-ref args i)))]
+          (try
+            (build-package-link-path-transcript
+              (process.args-ref args i)
+              resource?))]
         (set! out (text_buf.append out file))))
     (Ok (text_buf.render out))))
 
@@ -5889,11 +5867,13 @@
             [direct
               (try
                 (build-package-link-path-transcript
-                  (build-package-link-library-candidate (& dir) (& library))))]
+                  (build-package-link-library-candidate (& dir) (& library))
+                  false))]
             [file
               (try
                 (build-package-link-path-transcript
-                  (build-package-link-library-candidate (& dir) (& lib))))]
+                  (build-package-link-library-candidate (& dir) (& lib))
+                  false))]
             (set! out (text_buf.append (text_buf.append out direct) file))))))
     (Ok (text_buf.render out))))
 
@@ -5907,8 +5887,9 @@
       (let
         [out
           (try
-            (build-package-link-resources-transcript
-              (& inputs.windows-resources)))]
+            (build-package-link-paths-transcript
+              (& inputs.windows-resources)
+              true))]
         [mf (& inputs.windows-manifest)]
         [manifest-text : String
           (match (& mf.mode)
@@ -5935,7 +5916,8 @@
                 [file-text
                   (try
                     (build-package-link-path-transcript
-                      (string.copy (& mf.path))))]
+                      (string.copy (& mf.path))
+                      false))]
                 (str_cat.str-cat
                   (build-package-transcript-field
                     "windows-manifest-mode"
@@ -6010,9 +5992,9 @@
     [(Other)
       (let
         [raw-text
-          (try (build-package-link-paths-transcript (& inputs.raw-args)))]
+          (try (build-package-link-paths-transcript (& inputs.raw-args) false))]
         [archives
-          (try (build-package-link-paths-transcript (& inputs.archives)))]
+          (try (build-package-link-paths-transcript (& inputs.archives) false))]
         [library-text
           (match target
             [(Linux) ""]
