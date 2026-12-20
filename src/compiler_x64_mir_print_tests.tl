@@ -3,6 +3,7 @@
 (import compiler_abi as abi)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
+(import compiler_backend_program_data as be_data)
 (import compiler_ir_types as ir_types)
 (import compiler_object_archive as archive)
 (import compiler_x64_mir_debug as mir_dbg)
@@ -2034,3 +2035,163 @@
           (if coff?
             "int-lit-pool-coff"
             "int-lit-pool-elf"))))))
+
+(test
+  mir-print-cmp-mr-reg-mem-roundtrip-parity
+  (for [ci (iterator.range 0 2)]
+    (let
+      [coff? : bool (= ci 1)]
+      [sink (mir_obj.mir-data-sink-new coff? true)]
+      [b (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-cmp-mr
+        8
+        1
+        9
+        4
+        mir_obj.mir-no-reg
+        0
+        0
+        320)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-cmp-mr
+        8
+        1
+        12
+        4
+        mir_obj.mir-no-reg
+        0
+        0
+        320)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-cmp-mr
+        4
+        1
+        0
+        5
+        mir_obj.mir-no-reg
+        0
+        0
+        -8)
+      (push-op! (&mut b) mir_obj.mir-op-cmp-mr 1 1 1 7 mir_obj.mir-no-reg 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "cmp_rm_fn" false false 16 (& b))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains (& printed) "    cmpq 320(%rsp), %r9\n")
+          "cmp-mr cc=1 prints mem, reg order for %r9")
+        (test.assert-true
+          (string.contains (& printed) "    cmpq 320(%rsp), %r12\n")
+          "cmp-mr cc=1 prints mem, reg order for %r12")
+        (test.assert-true
+          (string.contains (& printed) "    cmpl -8(%rbp), %eax\n")
+          "cmp-mr cc=1 prints 32-bit mem, reg")
+        (test.assert-true
+          (string.contains (& printed) "    cmpb (%rdi), %cl\n")
+          "cmp-mr cc=1 prints 8-bit mem, reg")
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff?
+            "cmp-mr-reg-mem-coff"
+            "cmp-mr-reg-mem-elf"))))))
+
+(test
+  mir-print-tls-current-arena-roundtrip-and-shared-object
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [arg-reg : i64
+        (if coff?
+          1
+          7)]
+      [f-local : i64
+        (if coff?
+          1
+          0)]
+      [f-ext : i64
+        (if coff?
+          3
+          2)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-op! (&mut b) mir_obj.mir-op-sys 8 3 0 0 0 0 f-local 0)
+      (push-op! (&mut b) mir_obj.mir-op-sys 8 3 0 0 0 0 f-ext 0)
+      (push-op! (&mut b) mir_obj.mir-op-sys 8 4 0 arg-reg 0 0 f-local 0)
+      (push-op! (&mut b) mir_obj.mir-op-sys 8 4 0 arg-reg 0 0 f-ext 0)
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit!
+        sink
+        "_tl_user_tls_roundtrip"
+        false
+        false
+        16
+        (& b))
+      (let
+        [u
+          (mir_obj.mir-data-sink-finish
+            sink
+            (text_buf.append
+              (text_buf.empty)
+              (if coff?
+                "    .section .rdata,\"dr\"\n.L_tl_null_arena:\n    .zero 64\n"
+                "    .section .rodata\n.L_tl_null_arena:\n    .zero 64\n")))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (if coff?
+          (begin
+            (test.assert-true
+              (string.contains
+                (& printed)
+                "    movq %gs:0x28, %rax\n    testb $16, 48(%rax)\n    cmovnzq .L_tl_null_arena(%rip), %rax\n")
+              "Win64 TLS load prints exact %gs:0x28 local-runtime sequence")
+            (test.assert-true
+              (string.contains
+                (& printed)
+                "    leaq __tl_null_arena(%rip), %r11\n    testq %rcx, %rcx\n    cmovzq %r11, %rcx\n    movq %rcx, %gs:0x28\n")
+              "Win64 TLS store prints exact %gs:0x28 external-runtime sequence"))
+          (begin
+            (test.assert-true
+              (string.contains
+                (& printed)
+                "    movq %fs:tl_current_arena@tpoff, %rax\n    testb $16, 48(%rax)\n    cmovnzq .L_tl_null_arena(%rip), %rax\n")
+              "Linux TLS load prints exact @tpoff local-runtime sequence")
+            (test.assert-true
+              (string.contains
+                (& printed)
+                "    leaq __tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff\n")
+              "Linux TLS store prints exact @tpoff external-runtime sequence")
+            (match (be_data.compiler-backend-shared-object-assembly
+              (string.copy (& printed)))
+              [(Ok so-buf)
+                (let
+                  [so-asm : String (text_buf.render so-buf)]
+                  (test.assert-true
+                    (string.contains
+                      (& so-asm)
+                      "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %fs:(%rax), %rax\n")
+                    "shared-object rewrites MIR TLS load to initial-exec @gottpoff")
+                  (test.assert-true
+                    (string.contains
+                      (& so-asm)
+                      "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n")
+                    "shared-object rewrites MIR TLS store to initial-exec @gottpoff")
+                  (test.assert-true
+                    (not (string.contains (& so-asm) "@tpoff"))
+                    "shared-object leaves no local-exec @tpoff"))]
+              [(Err _)
+                (test.assert-true
+                  false
+                  "shared-object rewrite of MIR TLS sequence must succeed")])))
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff?
+            "tls-arena-coff"
+            "tls-arena-elf"))))))

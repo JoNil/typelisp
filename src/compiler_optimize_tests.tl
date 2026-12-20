@@ -41,6 +41,11 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import lex)
 
+;; Representation owner for optimizer probes that install type masks. The
+;; production optimizer now receives this index by borrow from its caller.
+(define opt-test-representations : ir.CompilerIrRepresentationIndex
+  (ir.compiler-ir-representation-index-empty))
+
 ;; Whole-program entries arm the checked tier; a fixture must restore the
 ;; caller's mode so later band-only and explicitly armed probes stay distinct.
 (defmacro (with-test-inline-mode [body : comptime.Expr]) : comptime.Expr
@@ -1820,7 +1825,8 @@
         type-segment-bases
         128
         (& params)
-        blocks)]
+        blocks
+        (& opt-test-representations))]
     [call-memory : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
     [cells : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
     [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& folded))]
@@ -1844,7 +1850,8 @@
         (&mut ctx2)
         (& params)
         128
-        (& gvn))]
+        (& gvn)
+        (& opt-test-representations))]
     (match (opt.opt-cfg-find-block (& after) entry)
       [(Some matched-block)
         (match matched-block
@@ -2135,7 +2142,8 @@
       functions
       (& (ir.compiler-ir-extern-seq-empty))
       level
-      spans)))
+      spans
+      (& opt-test-representations))))
 
 (define (opt-test-inline-program-functions
   [type-segment-bases : i64]
@@ -4719,7 +4727,8 @@
         (opt-input-arena-functions)
         (& (ir.compiler-ir-extern-seq-empty))
         2
-        (ir.compiler-source-spans-empty))]
+        (ir.compiler-source-spans-empty)
+        (& opt-test-representations))]
     [out : ir.CompilerIrFunctionSeq
       (match inlined
         [(Program functions _) functions])]
@@ -4926,7 +4935,8 @@
         (opt-input-arena-functions)
         (& (ir.compiler-ir-extern-seq-empty))
         1
-        (ir.compiler-source-spans-empty))]
+        (ir.compiler-source-spans-empty)
+        (& opt-test-representations))]
     [out : ir.CompilerIrFunctionSeq
       (match inlined
         [(Program functions _) functions])]
@@ -7468,7 +7478,8 @@
               "entry:
                %0 = mov 20 : i64
                %1 = mov 22 : i64
-               %2 = add %0, %1 : i64"))))]
+               %2 = add %0, %1 : i64"))
+          (& opt-test-representations)))]
     [fold-noop-result : opt.OptBlockListPassResult
       (let
         [nm : bool true]
@@ -7483,7 +7494,8 @@
           (opt-test-addr-taken-blocks
             1
             (irt.blocks "entry:
-               return 42"))))]
+               return 42"))
+          (& opt-test-representations)))]
     (compiler-optimize-self-test-require!
       "fold pass reports a real rewrite"
       (match fold-fire-result
@@ -9454,7 +9466,8 @@
       pools
       type-segment-bases
       func
-      (opt.opt-program-summaries-empty)))
+      (opt.opt-program-summaries-empty)
+      (& opt-test-representations)))
     [(Function _ _ _ _ optimized-blocks _ _)
       (unless
         (=
@@ -12034,10 +12047,11 @@
       (&mut index)
       (ast.ast-nominal-name-id-key (ci.intern "C179TagEnum"))
       1)
+    (set! opt-test-representations index)
     (opt.opt-licm-deref-program-facts!
       (ast.ast-node-pool-reader-type-segment-bases)
       (& globals)
-      index)))
+      (& opt-test-representations))))
 
 (test
   c179-phi-pre-stride-add-join-loop
@@ -13249,7 +13263,8 @@
         (&mut ctx)
         (& (opt-bounds-dom-test-params))
         8
-        (& blocks))]
+        (& blocks)
+        (& opt-test-representations))]
     [after : i64
       (opt.opt-count-bounds-blocks
         (ir.compiler-ir-block-list-view after-blocks))]
@@ -13323,7 +13338,8 @@
       (&mut ctx)
       (& (opt-bounds-dom-slice-params))
       11
-      blocks)))
+      blocks
+      (& opt-test-representations))))
 
 (define (compiler-optimize-bounds-dom-slice-word-self-test) : i64
   (let
@@ -13416,7 +13432,8 @@
             (&mut ctx)
             (& (opt-bounds-dom-addr-taken-params))
             12
-            (& blocks))]
+            (& blocks)
+            (& opt-test-representations))]
         (match (opt.opt-cvp-range-blocks-with-context
           (ast.ast-node-pool-reader-type-segment-bases)
           (&mut ctx)
@@ -14991,7 +15008,8 @@
       (&mut ctx)
       (& (opt-bounds-dom-test-params))
       16
-      (& blocks))))
+      (& blocks)
+      (& opt-test-representations))))
 
 (define (opt-bounds-run-checks [variant : i64]) : i64
   (let
@@ -15113,7 +15131,8 @@
         (&mut ctx)
         (& (opt-bounds-dom-test-params))
         20
-        (& blocks))]
+        (& blocks)
+        (& opt-test-representations))]
     (and
       input-ok
       (opt-bounds-run-length-chain-verified?
@@ -15207,7 +15226,8 @@
         (&mut ctx)
         (& (opt-bounds-dom-test-params))
         16
-        (& blocks))]
+        (& blocks)
+        (& opt-test-representations))]
     (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view walked-blocks))))
 
 (define (compiler-optimize-bounds-stride-run-self-test) : i64
@@ -15689,7 +15709,8 @@
       (&mut ctx)
       (& params)
       8
-      blocks)))
+      blocks
+      (& opt-test-representations))))
 
 (define (compiler-optimize-dom-cmp-rule-a-cfg-self-test) : i64
   (let
@@ -15814,7 +15835,8 @@
       (&mut ctx)
       (& (opt-phi-carried-params))
       12
-      blocks)))
+      blocks
+      (& opt-test-representations))))
 
 (define (compiler-optimize-dom-cmp-phi-carried-self-test) : i64
   (let
@@ -16073,7 +16095,8 @@
         (&mut ctx)
         (& (opt-branch-fold-params))
         12
-        blocks)]
+        blocks
+        (& opt-test-representations))]
     (match (opt.opt-cvp-range-blocks-with-context
       (ast.ast-node-pool-reader-type-segment-bases)
       (&mut ctx)
@@ -16490,7 +16513,8 @@
         (ast.ast-node-pool-reader-type-segment-bases)
         func
         scratch
-        (& summaries))]
+        (& summaries)
+        (& opt-test-representations))]
     [ok : bool
       (opt.opt-function-eq
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -23932,21 +23956,38 @@
     (match (& local-alloc-fn)
       [(Function _ _ ret _ blocks _ _)
         (test.assert-true
-          (opt.opt-inline-single-block-alloc-ok? false (& blocks) 1 (& ret))
+          (opt.opt-inline-single-block-alloc-ok?
+            false
+            (& blocks)
+            1
+            (& ret)
+            (& opt-test-representations))
           "1-block callee with local Alloc/AddrOf is single-block-alloc eligible")])
     (test.assert-true
-      (not (opt.opt-inline-callee-ok? (& local-alloc-fn) 999999))
+      (not
+        (opt.opt-inline-callee-ok?
+          (& local-alloc-fn)
+          999999
+          (& opt-test-representations)))
       "1-block local-alloc callee stays refused by opt-inline-callee-ok? at scale<4")
     (opt.opt-inline-static-set-program-instrs! 262144)
     (test.assert-true
-      (opt.opt-inline-callee-ok? (& local-alloc-fn) 999999)
+      (opt.opt-inline-callee-ok?
+        (& local-alloc-fn)
+        999999
+        (& opt-test-representations))
       "1-block local-alloc callee is admitted by opt-inline-callee-ok? at scale>=4")
     (opt.opt-inline-callee-summaries-reset!)
     (match (& param-addrof-fn)
       [(Function _ _ ret _ blocks _ _)
         (test.assert-true
           (not
-            (opt.opt-inline-single-block-alloc-ok? false (& blocks) 1 (& ret)))
+            (opt.opt-inline-single-block-alloc-ok?
+              false
+              (& blocks)
+              1
+              (& ret)
+              (& opt-test-representations)))
           "1-block callee taking AddrOf param is refused")])
     (match (& guard-off-entry)
       [(Function _ _ _ _ blocks _ _)
@@ -30533,10 +30574,23 @@
     [unknown : ir.CompilerIrRepresentationIndex
       (ir.compiler-ir-representation-index-empty)]
     (and
-      (not (opt.opt-inline-multiblock-return-type-ok? false (& enum-ty)))
-      (opt.opt-inline-multiblock-return-type-ok? false (& (I64)))
-      (opt.opt-inline-multiblock-return-type-ok? false (& (Unit)))
-      (opt.opt-inline-multiblock-return-type-ok? true (& enum-ty))
+      (not
+        (opt.opt-inline-multiblock-return-type-ok?
+          false
+          (& enum-ty)
+          (& opt-test-representations)))
+      (opt.opt-inline-multiblock-return-type-ok?
+        false
+        (& (I64))
+        (& opt-test-representations))
+      (opt.opt-inline-multiblock-return-type-ok?
+        false
+        (& (Unit))
+        (& opt-test-representations))
+      (opt.opt-inline-multiblock-return-type-ok?
+        true
+        (& enum-ty)
+        (& opt-test-representations))
       (opt.opt-inline-return-representation-ok? (& two-word) (& enum-ty))
       (not (opt.opt-inline-return-representation-ok? (& wide) (& enum-ty)))
       (not (opt.opt-inline-return-representation-ok? (& unknown) (& enum-ty))))))
@@ -30764,15 +30818,20 @@
                     (not
                       (opt.opt-inline-callee-ok?
                         private-callee
-                        private-caller-name))
+                        private-caller-name
+                        (& opt-test-representations)))
                     (not
                       (opt.opt-inline-multiblock-callee-body-ok?
                         1
                         (& private-params)
                         (& (U64))
                         2
-                        (& (opt-inline-private-memory-test-body))))
-                    (opt.opt-inline-callee-ok? source-callee source-caller-name)
+                        (& (opt-inline-private-memory-test-body))
+                        (& opt-test-representations)))
+                    (opt.opt-inline-callee-ok?
+                      source-callee
+                      source-caller-name
+                      (& opt-test-representations))
                     (not
                       (opt.opt-inline-params-have-private-memory?
                         (& source-params)))
@@ -30902,7 +30961,8 @@
     (& params)
     (& ret)
     9
-    (& blocks)))
+    (& blocks)
+    (& opt-test-representations)))
 
 ;; The shape gate's verdict on each body above, and the reason text a
 ;; `--trace-passes` `inline-shape|` line carries for it.
@@ -30930,7 +30990,8 @@
     (& (irt.params "x=%0:i64"))
     (& (I64))
     (+ count 2)
-    (& (opt-inline-one-block-test-body count))))
+    (& (opt-inline-one-block-test-body count))
+    (& opt-test-representations)))
 
 ;; INL-23. The multiblock gate leaves a one-block body to the single-block tier
 ;; while it fits that tier's cap and admits it one instruction past the cap;
@@ -31013,7 +31074,8 @@
         (& (opt-inline-alloc-sret-params))
         (& (U64))
         9
-        (& (opt-inline-alloc-sret-body 5 2)))
+        (& (opt-inline-alloc-sret-body 5 2))
+        (& opt-test-representations))
       (= addr-param (opt.opt-inline-shape-addr-of))
       (= alloc-param (opt.opt-inline-shape-alloc))
       (= private-memory (opt.opt-inline-shape-private-memory-param))
@@ -31027,7 +31089,8 @@
         (& (opt-inline-alloc-sret-params))
         (& (U64))
         9
-        (& (opt-inline-alloc-sret-store-body)))
+        (& (opt-inline-alloc-sret-store-body))
+        (& opt-test-representations))
       (string.eq (opt.opt-inline-shape-reason-text admitted) "ok")
       (string.eq (opt.opt-inline-shape-reason-text addr-param) "addr_of")
       (string.eq (opt.opt-inline-shape-reason-text alloc-param) "alloc")
@@ -32252,7 +32315,8 @@
               pools
               bases
               (ir.clone-compiler-ir-function func)
-              summaries)]
+              summaries
+              (& opt-test-representations))]
           (test.assert-i64-eq
             (ir.compiler-ir-block-list-count (opt.opt-function-blocks (& next)))
             1
@@ -32285,17 +32349,6 @@
                 (arena.from-raw-handle source))
               (ir.clone-compiler-ir-program (& raw)))]
           [request (opt.optimize-request pools level)]
-          (when
-            supplied?
-            (set! request.representations? true)
-            (set!
-              request.representations
-              (ir.compiler-ir-representation-index-with-authority
-                pools
-                request.interns
-                -1
-                (& program)
-                (ir.compiler-ir-representation-index-empty))))
           (set!
             request.input-retirement
             (opt.OptInputRetirement.Retire
@@ -32304,10 +32357,24 @@
               opt-test-retire-input!
               opt-test-release-no-chunk!))
           (match (with-test-inline-mode
-            (opt.optimize-program
-              program
-              (ir.compiler-source-spans-empty)
-              request))
+            (if supplied?
+              (let
+                [representations : ir.CompilerIrRepresentationIndex
+                  (ir.compiler-ir-representation-index-with-authority
+                    pools
+                    request.interns
+                    -1
+                    (& program)
+                    (ir.compiler-ir-representation-index-empty))]
+                (opt.optimize-program-with-representations
+                  program
+                  (ir.compiler-source-spans-empty)
+                  request
+                  (& representations)))
+              (opt.optimize-program
+                program
+                (ir.compiler-source-spans-empty)
+                request)))
             [(Program result _)
               (test.assert-i64-eq
                 (array-ref state.calls 0)
@@ -32406,7 +32473,8 @@
                 (ast.ast-node-pool-context-type-segment-bases owner)
                 (ir.clone-compiler-ir-function
                   (ir.compiler-ir-function-seq-borrow functions 0))
-                (opt.opt-program-summaries-empty))]
+                (opt.opt-program-summaries-empty)
+                (& opt-test-representations))]
             (test.assert-true
               (= (opt.opt-function-single-defs? (& next)) (not bad?))
               (if bad?
@@ -39316,7 +39384,8 @@
       (& (opt.opt-global-cell-summary-empty))
       true
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) next])))
 
 (define (opt-licm-array-params) : ir.CompilerIrParamSeq
@@ -39352,7 +39421,8 @@
       (& (opt.opt-global-cell-summary-empty))
       true
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) next])))
 
 (define (opt-licm-array-optimized-function-with-direct-call-clean
@@ -39369,7 +39439,8 @@
       (& (opt.opt-global-cell-summary-empty))
       false
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) next])))
 
 ;; The POST-BCE run, which is where the descriptor-header exception lives (see
@@ -39391,7 +39462,8 @@
       (& (opt.opt-global-cell-summary-empty))
       true
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) next])))
 
 (define (opt-licm-touch-clean-map [symbols : OptLicmTestSymbols] [bits : i64]) : opt_i64_i64_map.Map
@@ -39623,7 +39695,8 @@
           (& (opt.opt-global-cell-summary-empty))
           true
           (&mut (opt.opt-use-cache-new))
-          (& func))
+          (& func)
+          (& opt-test-representations))
           [(Result next _) next]))]
     [cold-wg-late (opt.opt-function-blocks cold-wg-late-func)]
     (cond
@@ -40329,7 +40402,8 @@
         (ir.compiler-ir-global-builder-to-seq builder)]
       (opt.opt-licm-deref-globals-fill!
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& globals)))))
+        (& globals)
+        (& opt-test-representations)))))
 
 ;; R7: a `Global` operand is a hidden rip-relative load of that global's cell,
 ;; so the descriptor chain rooted at one is loop-invariant exactly when the body
@@ -40801,7 +40875,8 @@
         (& cells)
         true
         (&mut (opt.opt-use-cache-new))
-        (& func))
+        (& func)
+        (& opt-test-representations))
         [(Result next _) next]))))
 
 (define (opt-licm-frame-call-loop-loads
@@ -40987,7 +41062,8 @@
             (& (opt.opt-global-cell-summary-empty))
             false
             (&mut (opt.opt-use-cache-new))
-            (& func))
+            (& func)
+            (& opt-test-representations))
             [(Result next _) next]))]
       [clean-call (opt.opt-function-blocks clean-call-func)]
       [clean-indirect-func : ir.CompilerIrFunction
@@ -41007,7 +41083,8 @@
             (& (opt.opt-global-cell-summary-empty))
             false
             (&mut (opt.opt-use-cache-new))
-            (& func))
+            (& func)
+            (& opt-test-representations))
             [(Result next _) next]))]
       [clean-indirect (opt.opt-function-blocks clean-indirect-func)]
       [fresh-func : ir.CompilerIrFunction
@@ -42326,7 +42403,8 @@
       (& (opt.opt-global-cell-summary-empty))
       true
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) next])))
 
 (define (opt-licm-ls-return-alias-map [symbols : OptLicmTestSymbols]) : opt_i64_i64_map.Map
@@ -45482,7 +45560,8 @@ exit:
     [output
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& input))]
+        (& input)
+        (& opt-test-representations))]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& input))))
       "valid large merge fixture")
@@ -45616,17 +45695,22 @@ exit:
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [f64-func : ir.CompilerIrFunction
-      (opt.opt-unroll-function bases (& (opt-unroll-f64-merge-test-function)))]
+      (opt.opt-unroll-function
+        bases
+        (& (opt-unroll-f64-merge-test-function))
+        (& opt-test-representations))]
     [f64-out (opt.opt-function-blocks f64-func)]
     [nested-chk : ir.CompilerIrFunction
       (opt.opt-unroll-function
         bases
-        (& (opt-unroll-nested-inner-test-function true)))]
+        (& (opt-unroll-nested-inner-test-function true))
+        (& opt-test-representations))]
     [nested-chk-out (opt.opt-function-blocks nested-chk)]
     [nested-free : ir.CompilerIrFunction
       (opt.opt-unroll-function
         bases
-        (& (opt-unroll-nested-inner-test-function false)))]
+        (& (opt-unroll-nested-inner-test-function false))
+        (& opt-test-representations))]
     [nested-free-out (opt.opt-function-blocks nested-free)]
     (and
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& f64-func))))
@@ -45658,29 +45742,34 @@ exit:
     [merge-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-load-store-test-function 0)))]
+        (& (opt-unroll-load-store-test-function 0))
+        (& opt-test-representations))]
     [merge (opt.opt-function-blocks merge-func)]
     ;; Second pass over the already-rewritten function: the generated labels
     ;; and the dropped self-edge make the result ineligible to its own scan.
     [idempotent-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& merge-func))]
+        (& merge-func)
+        (& opt-test-representations))]
     [idempotent (opt.opt-function-blocks idempotent-func)]
     [refused-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-load-store-test-function 1)))]
+        (& (opt-unroll-load-store-test-function 1))
+        (& opt-test-representations))]
     [refused (opt.opt-function-blocks refused-func)]
     [fill-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-load-store-test-function 2)))]
+        (& (opt-unroll-load-store-test-function 2))
+        (& opt-test-representations))]
     [fill (opt.opt-function-blocks fill-func)]
     [checked-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-load-store-test-function 3)))]
+        (& (opt-unroll-load-store-test-function 3))
+        (& opt-test-representations))]
     [checked (opt.opt-function-blocks checked-func)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& merge-func)))))
@@ -45869,7 +45958,8 @@ exit:
     [direct-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         bases
-        (& (opt-unroll-done-test-function "  jump body" "  return %9")))]
+        (& (opt-unroll-done-test-function "  jump body" "  return %9"))
+        (& opt-test-representations))]
     [direct (opt.opt-function-blocks direct-func)]
     [phi-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
@@ -45879,12 +45969,14 @@ exit:
             "  %11 = lt 0, %0 : bool
   branch %11, body, exit"
             "  %12 = phi [0, entry], [%9, body] : i64
-  return %12")))]
+  return %12"))
+        (& opt-test-representations))]
     [phi-out (opt.opt-function-blocks phi-func)]
     [kept-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         bases
-        (& (opt-unroll-done-test-function "  jump body" "  return %3")))]
+        (& (opt-unroll-done-test-function "  jump body" "  return %3"))
+        (& opt-test-representations))]
     [kept (opt.opt-function-blocks kept-func)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& direct-func)))))
@@ -45946,7 +46038,8 @@ exit:
     [out
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& input))]
+        (& input)
+        (& opt-test-representations))]
     [blocks (opt.opt-function-blocks out)]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
@@ -45991,7 +46084,8 @@ exit:
     [out
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& copy))]
+        (& copy)
+        (& opt-test-representations))]
     [blocks (opt.opt-function-blocks out)]
     (test.assert-i64-eq
       (opt-unroll-test-count-store-ptr-in-block
@@ -46040,7 +46134,8 @@ exit:
     [out
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& input))]
+        (& input)
+        (& opt-test-representations))]
     [expected : (Array i64 8) (array 0 0 0 1 1 2 2 3)]
     (test.assert-i64-eq
       (opt-unroll-test-count-store-ptr-in-block
@@ -46087,7 +46182,8 @@ exit:
     [out
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& input))]
+        (& input)
+        (& opt-test-representations))]
     [blocks (opt.opt-function-blocks out)]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
@@ -46141,7 +46237,8 @@ exit:
     [merge
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& two-loads))]
+        (& two-loads)
+        (& opt-test-representations))]
     (test.assert-i64-eq
       (opt-unroll-done-test-offset (opt.opt-function-blocks merge))
       1
@@ -46247,17 +46344,20 @@ exit:
     [down-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-descending-test-function 0)))]
+        (& (opt-unroll-descending-test-function 0))
+        (& opt-test-representations))]
     [down (opt.opt-function-blocks down-func)]
     [step-two-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-descending-test-function 1)))]
+        (& (opt-unroll-descending-test-function 1))
+        (& opt-test-representations))]
     [step-two (opt.opt-function-blocks step-two-func)]
     [variant-floor-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-descending-test-function 2)))]
+        (& (opt-unroll-descending-test-function 2))
+        (& opt-test-representations))]
     [variant-floor (opt.opt-function-blocks variant-floor-func)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& down-func))))) 1]
@@ -46311,22 +46411,26 @@ exit:
     [func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-test-function (opt-unroll-test-blocks 1))))]
+        (& (opt-unroll-test-function (opt-unroll-test-blocks 1)))
+        (& opt-test-representations))]
     [out (opt.opt-function-blocks func)]
     [nonunit-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-test-function (opt-unroll-test-blocks 2))))]
+        (& (opt-unroll-test-function (opt-unroll-test-blocks 2)))
+        (& opt-test-representations))]
     [nonunit (opt.opt-function-blocks nonunit-func)]
     [vector-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-vector-test-function)))]
+        (& (opt-unroll-vector-test-function))
+        (& opt-test-representations))]
     [vector-out (opt.opt-function-blocks vector-func)]
     [mutable-vector-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-mutable-vector-test-function false)))]
+        (& (opt-unroll-mutable-vector-test-function false))
+        (& opt-test-representations))]
     [mutable-vector-out (opt.opt-function-blocks mutable-vector-func)]
     [store-required-input : ir.CompilerIrFunction
       (opt-unroll-mutable-vector-test-function false)]
@@ -46341,27 +46445,32 @@ exit:
     [local-base-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-mutable-vector-test-function true)))]
+        (& (opt-unroll-mutable-vector-test-function true))
+        (& opt-test-representations))]
     [local-base-out (opt.opt-function-blocks local-base-func)]
     [map-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-mutable-map-test-function 0)))]
+        (& (opt-unroll-mutable-map-test-function 0))
+        (& opt-test-representations))]
     [map-out (opt.opt-function-blocks map-func)]
     [alias-map-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-mutable-map-test-function 1)))]
+        (& (opt-unroll-mutable-map-test-function 1))
+        (& opt-test-representations))]
     [alias-map-out (opt.opt-function-blocks alias-map-func)]
     [local-store-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-mutable-map-test-function 2)))]
+        (& (opt-unroll-mutable-map-test-function 2))
+        (& opt-test-representations))]
     [local-store-out (opt.opt-function-blocks local-store-func)]
     [bad-store-index-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-mutable-map-test-function 3)))]
+        (& (opt-unroll-mutable-map-test-function 3))
+        (& opt-test-representations))]
     [bad-store-index-out (opt.opt-function-blocks bad-store-index-func)]
     [pipeline-map-func : ir.CompilerIrFunction
       (opt-test-optimize-function
@@ -47193,7 +47302,9 @@ exit:
 (define (opt-bce-mask-rewrite [variant : i64]) : ir.CompilerIrBlockList
   (let
     [func
-      (opt.opt-bce-version-function (& (opt-bce-mask-test-function variant)))]
+      (opt.opt-bce-version-function
+        (& (opt-bce-mask-test-function variant))
+        (& opt-test-representations))]
     (opt.opt-function-take-blocks! (&mut func))))
 
 (define (opt-bce-mask-block-checks
@@ -47300,29 +47411,35 @@ exit:
   (let
     [versioned : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 1))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 1)))
+        (& opt-test-representations))]
     [out (opt.opt-function-blocks versioned)]
     [unchanged : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 0))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 0)))
+        (& opt-test-representations))]
     [unchanged-out (opt.opt-function-blocks unchanged)]
     [scaled : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 2))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 2)))
+        (& opt-test-representations))]
     [scaled-out (opt.opt-function-blocks scaled)]
     [offset : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 3))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 3)))
+        (& opt-test-representations))]
     [offset-out (opt.opt-function-blocks offset)]
     [negative-scale-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 4))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 4)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [derived : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 5))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 5)))
+        (& opt-test-representations))]
     [derived-out (opt.opt-function-blocks derived)]
     [slow-unroll-shape : opt.OptUnrollMaybeShape
       (match (opt.opt-cfg-find-block-ref out (ir.compiler-ir-label "loop"))
@@ -47334,35 +47451,41 @@ exit:
             slow-block)])]
     [step8-counter : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 19))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 19)))
+        (& opt-test-representations))]
     [step8-counter-out (opt.opt-function-blocks step8-counter)]
     [noninv-bound-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 20))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 20)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [zero-step-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 22))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 22)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [var-step-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 23))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 23)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [lit-bound : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 24))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 24)))
+        (& opt-test-representations))]
     [lit-bound-out (opt.opt-function-blocks lit-bound)]
     [max-bound-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 25))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 25)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [direct-exit : ir.CompilerIrFunction
       (opt.opt-bce-version-function
@@ -47370,7 +47493,8 @@ exit:
           (opt-bce-version-test-function
             (opt.opt-blocks-build
               (opt-bce-version-test-blocks 1)
-              opt-bce-version-test-direct-exit-blocks!))))]
+              opt-bce-version-test-direct-exit-blocks!)))
+        (& opt-test-representations))]
     [direct-exit-out (opt.opt-function-blocks direct-exit)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& versioned))))) 1]
@@ -47763,79 +47887,95 @@ exit:
   (let
     [mul-load : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 6))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 6)))
+        (& opt-test-representations))]
     [mul-load-out (opt.opt-function-blocks mul-load)]
     [mul-store : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 7))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 7)))
+        (& opt-test-representations))]
     [mul-store-out (opt.opt-function-blocks mul-store)]
     [dphi : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 8))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 8)))
+        (& opt-test-representations))]
     [dphi-out (opt.opt-function-blocks dphi)]
     [dphi-off : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 9))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 9)))
+        (& opt-test-representations))]
     [dphi-off-out (opt.opt-function-blocks dphi-off)]
     [partial : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 10))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 10)))
+        (& opt-test-representations))]
     [partial-out (opt.opt-function-blocks partial)]
     [kmin-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 11))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 11)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [neg-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 12))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 12)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [zero-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 13))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 13)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [base-counter-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 14))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 14)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [in-loop-base-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 15))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 15)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [two-scale1 : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 16))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 16)))
+        (& opt-test-representations))]
     [two-scale1-out (opt.opt-function-blocks two-scale1)]
     [step8-scale1 : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 17))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 17)))
+        (& opt-test-representations))]
     [step8-scale1-out (opt.opt-function-blocks step8-scale1)]
     [step8-lone-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 18))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 18)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [fan3 : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 21))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 21)))
+        (& opt-test-representations))]
     [fan3-out (opt.opt-function-blocks fan3)]
     [wide-step8 : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 34))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 34)))
+        (& opt-test-representations))]
     [wide-step8-out (opt.opt-function-blocks wide-step8)]
     [wide-step8-signed : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 35))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 35)))
+        (& opt-test-representations))]
     [wide-step8-signed-out (opt.opt-function-blocks wide-step8-signed)]
     [guard-label : i64 (ir.compiler-ir-label "loop__bce_guard")]
     (cond
@@ -48204,41 +48344,49 @@ exit:
     [slow-label : i64 (ir.compiler-ir-label "loop")]
     [descending : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 26))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 26)))
+        (& opt-test-representations))]
     [descending-out (opt.opt-function-blocks descending)]
     [descending-wrap-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 27))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 27)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [dphi-fan : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 28))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 28)))
+        (& opt-test-representations))]
     [dphi-fan-out (opt.opt-function-blocks dphi-fan)]
     [scaled-fan : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 29))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 29)))
+        (& opt-test-representations))]
     [scaled-fan-out (opt.opt-function-blocks scaled-fan)]
     [reflexive-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 30))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 30)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [all-folded : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 31))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 31)))
+        (& opt-test-representations))]
     [all-folded-out (opt.opt-function-blocks all-folded)]
     [merged : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 32))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 32)))
+        (& opt-test-representations))]
     [merged-out (opt.opt-function-blocks merged)]
     [unmerged-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 33))))]
+            (& (opt-bce-version-test-function (opt-bce-version-test-blocks 33)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     (cond
       ;; --- decreasing index: `base - i` ---------------------------------------
@@ -48881,34 +49029,42 @@ exit:
   (let
     [versioned : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 0))))]
+        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 0)))
+        (& opt-test-representations))]
     [out (opt.opt-function-blocks versioned)]
     [scaled : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 13))))]
+        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 13)))
+        (& opt-test-representations))]
     [scaled-out (opt.opt-function-blocks scaled)]
     [chain : ir.CompilerIrFunction
-      (opt.opt-bce-version-function (& (opt-bce-mb-test-chain-function 1)))]
+      (opt.opt-bce-version-function
+        (& (opt-bce-mb-test-chain-function 1))
+        (& opt-test-representations))]
     [chain-out (opt.opt-function-blocks chain)]
     [step-two : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 3))))]
+        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 3)))
+        (& opt-test-representations))]
     [step-two-out (opt.opt-function-blocks step-two)]
     [down : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 14))))]
+        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 14)))
+        (& opt-test-representations))]
     [down-out (opt.opt-function-blocks down)]
     ;; Re-running the pass on its own output must find nothing: the fast
     ;; labels now exist, which is what opt-bce-mb-fast-labels-fresh? refuses on.
     [down-again-out : ir.CompilerIrBlockList
       (let
-        [func (opt.opt-bce-version-function (& down))]
+        [func
+          (opt.opt-bce-version-function (& down) (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [wrong-way-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 15))))]
+            (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 15)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& versioned))))) 1]
@@ -49176,11 +49332,13 @@ exit:
   (let
     [versioned : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 4))))]
+        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 4)))
+        (& opt-test-representations))]
     [out (opt.opt-function-blocks versioned)]
     [marked : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 5))))]
+        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 5)))
+        (& opt-test-representations))]
     [marked-out (opt.opt-function-blocks marked)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& versioned))))) 1]
@@ -49427,7 +49585,8 @@ exit:
 
 (define (opt-bce-mb2-test-versioned-fn [variant : i64]) : ir.CompilerIrFunction
   (opt.opt-bce-version-function
-    (& (opt-bce-mb2-test-function (opt-bce-mb2-test-blocks variant)))))
+    (& (opt-bce-mb2-test-function (opt-bce-mb2-test-blocks variant)))
+    (& opt-test-representations)))
 
 (define (opt-bce-mb2-test-versioned [variant : i64]) : ir.CompilerIrBlockList
   (let
@@ -50315,7 +50474,8 @@ exit:
 
 (define (opt-bce-mb3-test-versioned-fn [variant : i64]) : ir.CompilerIrFunction
   (opt.opt-bce-version-function
-    (& (opt-bce-mb3-test-function (opt-bce-mb3-test-blocks variant)))))
+    (& (opt-bce-mb3-test-function (opt-bce-mb3-test-blocks variant)))
+    (& opt-test-representations)))
 
 (define (opt-bce-mb3-test-versioned [variant : i64]) : ir.CompilerIrBlockList
   (let
@@ -50338,7 +50498,9 @@ exit:
 (define (opt-bce-mb3-test-refixed-blocks [variant : i64]) : ir.CompilerIrBlockList
   (let
     [func
-      (opt.opt-bce-version-function (& (opt-bce-mb3-test-versioned-fn variant)))]
+      (opt.opt-bce-version-function
+        (& (opt-bce-mb3-test-versioned-fn variant))
+        (& opt-test-representations))]
     (opt.opt-function-take-blocks! (&mut func))))
 
 (define (compiler-optimize-bce-version-mb-merged-body-self-test) : i64
@@ -50537,7 +50699,8 @@ exit:
 
 (define (opt-bce-fuse-test-versioned [variant : i64]) : ir.CompilerIrFunction
   (opt.opt-bce-version-function
-    (& (opt-bce-fuse-test-function (opt-bce-fuse-test-blocks variant)))))
+    (& (opt-bce-fuse-test-function (opt-bce-fuse-test-blocks variant)))
+    (& opt-test-representations)))
 
 (define (opt-bce-fuse-test-has-block?
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -50582,7 +50745,9 @@ exit:
     [stored-fn : ir.CompilerIrFunction (opt-bce-fuse-test-versioned 2)]
     [stored (opt.opt-function-blocks stored-fn)]
     [again-fn : ir.CompilerIrFunction
-      (opt.opt-bce-version-function (& read-only-fn))]
+      (opt.opt-bce-version-function
+        (& read-only-fn)
+        (& opt-test-representations))]
     [again (opt.opt-function-blocks again-fn)]
     (cond
       [(not (opt-bce-fuse-test-verify-ok? read-only-fn)) 1]
@@ -50684,7 +50849,8 @@ exit:
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 2))))]
+            (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 2)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     ;; The same nine-block chain the positive fixture versions, with each
     ;; forwarder padded to twenty-three instructions: 166 cloned instructions
@@ -50693,7 +50859,9 @@ exit:
     [too-big : ir.CompilerIrBlockList
       (let
         [func
-          (opt.opt-bce-version-function (& (opt-bce-mb-test-chain-function 22)))]
+          (opt.opt-bce-version-function
+            (& (opt-bce-mb-test-chain-function 22))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     (cond
       ;; every rejection leaves the function untouched.
@@ -50751,7 +50919,8 @@ exit:
           (opt.opt-loop-apply-budget)
           (opt.opt-loop-apply-budget)
           (Nil)
-          probe)
+          probe
+          (& opt-test-representations))
           [(Result next _) next])]
       [(Err _) func])))
 
@@ -50815,7 +50984,8 @@ exit:
               (opt.opt-load-header-set-from-function
                 type-segment-bases
                 params
-                blocks)
+                blocks
+                (& opt-test-representations))
               (& empty-calls)
               (& empty-cells)))]
         (opt-bce-version-reason-probe-loops
@@ -50981,7 +51151,8 @@ exit:
         opt-bce-fold-test-frame
         (opt-bce-fold-test-blocks variant)
         Ordinary
-        false))))
+        false))
+    (& opt-test-representations)))
 
 (define (opt-bce-fold-test-versioned [variant : i64]) : ir.CompilerIrBlockList
   (let
@@ -51184,7 +51355,9 @@ exit:
     false))
 
 (define (opt-bce-mb-test-nest-versioned [mode : i64] [pad : i64]) : ir.CompilerIrFunction
-  (opt.opt-bce-version-function (& (opt-bce-mb-test-nest-function mode pad))))
+  (opt.opt-bce-version-function
+    (& (opt-bce-mb-test-nest-function mode pad))
+    (& opt-test-representations)))
 
 ;; The nest admission (M2). The outer loop of a nest versions like any other
 ;; counted loop -- the inner loop is simply more blocks in the clone group --
@@ -51384,7 +51557,8 @@ exit:
       (let
         [func
           (opt.opt-bce-version-function
-            (& (opt-bce-version-reject-test-function)))]
+            (& (opt-bce-version-reject-test-function))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     ;; The FIRST loop's application is refused: the second must still version.
     [skip-a : ir.CompilerIrFunction
@@ -51500,7 +51674,8 @@ exit:
   (let
     [versioned : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 1))))]
+        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 1)))
+        (& opt-test-representations))]
     [out (opt.opt-function-blocks versioned)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& versioned))))) 1]
@@ -51708,7 +51883,9 @@ exit:
     false))
 
 (define (opt-bce-p5a-test-versioned [variant : i64]) : ir.CompilerIrFunction
-  (opt.opt-bce-version-function (& (opt-bce-p5a-test-function variant))))
+  (opt.opt-bce-version-function
+    (& (opt-bce-p5a-test-function variant))
+    (& opt-test-representations)))
 
 (define (compiler-optimize-bce-version-p5a-self-test) : i64
   (let
@@ -51920,12 +52097,14 @@ exit:
     [bounded : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-p5a-remainder-function true)))]
+        (& (opt-unroll-p5a-remainder-function true))
+        (& opt-test-representations))]
     [bounded-out (opt.opt-function-blocks bounded)]
     [control : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-p5a-remainder-function false)))]
+        (& (opt-unroll-p5a-remainder-function false))
+        (& opt-test-representations))]
     [control-out (opt.opt-function-blocks control)]
     (cond
       ;; a trip count of at most 7 leaves the loop alone: five blocks, no guard.
@@ -56022,28 +56201,32 @@ exit:
     [versioned : ir.CompilerIrFunction
       (opt.opt-bce-version-function-with-types
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-bce-mb-eq-test-function 1)))]
+        (& (opt-bce-mb-eq-test-function 1))
+        (& opt-test-representations))]
     [out (opt.opt-function-blocks versioned)]
     [in-loop-base-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function-with-types
             (ast.ast-node-pool-reader-type-segment-bases)
-            (& (opt-bce-mb-eq-test-function 2)))]
+            (& (opt-bce-mb-eq-test-function 2))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [scaled-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function-with-types
             (ast.ast-node-pool-reader-type-segment-bases)
-            (& (opt-bce-mb-eq-test-function 3)))]
+            (& (opt-bce-mb-eq-test-function 3))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [stored-out : ir.CompilerIrBlockList
       (let
         [func
           (opt.opt-bce-version-function-with-types
             (ast.ast-node-pool-reader-type-segment-bases)
-            (& (opt-bce-mb-eq-test-function 4)))]
+            (& (opt-bce-mb-eq-test-function 4))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& versioned))))) 1]
@@ -56375,7 +56558,8 @@ exit:
   (opt.opt-bce-version-function-with-types-and-calls
     (ast.ast-node-pool-reader-type-segment-bases)
     (& (opt.opt-sym-map-from-map (& (opt-bce-mbcall-test-clean-map))))
-    (& (opt-bce-mbcall-test-function variant))))
+    (& (opt-bce-mbcall-test-function variant))
+    (& opt-test-representations)))
 
 (define (opt-bce-mbcall-test-out [variant : i64]) : ir.CompilerIrBlockList
   (let
@@ -56449,7 +56633,8 @@ exit:
           (opt.opt-bce-version-function-with-types-and-calls
             (ast.ast-node-pool-reader-type-segment-bases)
             (& (opt.opt-sym-map-from-map (& (opt-bce-mbcall-test-clean-map))))
-            (& versioned))]
+            (& versioned)
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     (cond
       ;; (4) SSA validity of the cloned call: the pass's own verifier is what
@@ -57675,7 +57860,8 @@ exit:
         (& (opt.opt-global-cell-summary-empty))
         late?
         (&mut (opt.opt-use-cache-new))
-        (& func))
+        (& func)
+        (& opt-test-representations))
         [(Result next _) next])]
     [out (opt.opt-function-blocks result)]
     (+
@@ -57780,7 +57966,8 @@ exit:
             (& (opt.opt-global-cell-summary-empty))
             (= visit 1)
             (&mut (opt.opt-use-cache-new))
-            (& func))
+            (& func)
+            (& opt-test-representations))
             [(Result next _) next]))))
     (let
       [out (opt.opt-function-blocks func)]
@@ -58119,10 +58306,11 @@ exit:
       (opt-licm-payload-mask! (&mut index) "One" 3)
       (opt-licm-payload-mask! (&mut index) "Wrap" 3)
       (opt-licm-payload-mask! (&mut index) "Pair" 3))
+    (set! opt-test-representations index)
     (opt.opt-licm-deref-program-facts!
       (ast.ast-node-pool-reader-type-segment-bases)
       (& globals)
-      index)))
+      (& opt-test-representations))))
 
 (define (opt-licm-payload-mask!
   [index : (&mut index ir.CompilerIrRepresentationIndex)]
@@ -58337,7 +58525,8 @@ exit:
       (& (opt.opt-global-cell-summary-empty))
       true
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) next])))
 
 (define (compiler-optimize-licm-dh-self-test) : i64
@@ -58848,7 +59037,8 @@ exit:
           (& (opt.opt-global-cell-summary-empty))
           true
           (&mut (opt.opt-use-cache-new))
-          (& loop-fn))
+          (& loop-fn)
+          (& opt-test-representations))
           [(Result next _) next])]
       [opt-blocks (opt.opt-function-blocks (& opt-fn))]
       [entry-has-load? : bool
@@ -59025,7 +59215,8 @@ exit:
       (& (opt.opt-global-cell-summary-empty))
       false
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) (opt.opt-function-take-blocks! (&mut next))])))
 
 ;; The loop this packet's clause is tested on. The two address GEPs sit in the
@@ -60779,7 +60970,8 @@ exit:
         (&mut ctx)
         (& (opt-bce-mask-cap-params))
         8
-        (& blocks))]
+        (& blocks)
+        (& opt-test-representations))]
     (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view after))))
 
 (define (compiler-optimize-bce-masked-capacity-self-test) : i64
@@ -63357,7 +63549,8 @@ done:
           pools
           type-segment-bases
           func
-          (opt.opt-program-summaries-empty)))]
+          (opt.opt-program-summaries-empty)
+          (& opt-test-representations)))]
     [pipeline-loop-blocks (opt.opt-function-blocks pipeline-loop)]
     [entry-backedge : ir.CompilerIrFunction (opt-ssa-entry-backedge-function)]
     [entry-backedge-out : ir.CompilerIrFunction
@@ -63382,7 +63575,8 @@ done:
           pools
           type-segment-bases
           func
-          (opt.opt-program-summaries-empty)))]
+          (opt.opt-program-summaries-empty)
+          (& opt-test-representations)))]
     [pipeline-nested-blocks (opt.opt-function-blocks pipeline-nested)]
     (cond
       [(not
@@ -65142,7 +65336,8 @@ done:
         (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.clone-compiler-ir-function (& func))
-        (opt.opt-program-summaries-empty))]
+        (opt.opt-program-summaries-empty)
+        (& opt-test-representations))]
     [fixed : ir.CompilerIrFunction
       (opt-test-optimize-function
         (ast.ast-node-pool-reader-context-current)
@@ -65528,7 +65723,8 @@ done:
       (opt.opt-load-header-set-from-function
         type-segment-bases
         (& params)
-        blocks))
+        blocks
+        (& opt-test-representations)))
     (opt-load-cse-empty-state-for-size
       (profile_state.compiler-profile-state-metrics
         (profile_state.compiler-profile-state-new))
@@ -65550,7 +65746,8 @@ done:
       (opt.opt-load-header-set-from-function
         type-segment-bases
         (& params)
-        blocks))
+        blocks
+        (& opt-test-representations)))
     (opt-test-load-cse-state-with-caps-and-facts
       (profile_state.compiler-profile-state-metrics
         (profile_state.compiler-profile-state-new))
@@ -65584,7 +65781,8 @@ done:
       (opt.opt-load-header-set-from-function
         type-segment-bases
         (& params)
-        blocks)]
+        blocks
+        (& opt-test-representations))]
     [seq : ir.CompilerIrInstrSeq instrs]
     [words : opt.OptExprTable (opt.opt-expr-table-new)]
     [load-state : opt.OptLoadCseState
@@ -65621,7 +65819,8 @@ done:
       (opt.opt-load-header-set-from-function
         type-segment-bases
         (& params)
-        blocks))
+        blocks
+        (& opt-test-representations)))
     (opt.opt-value-sources-new)
     call-memory
     (opt-test-load-cse-state-with-caps-and-facts
@@ -65698,7 +65897,8 @@ done:
       (opt.opt-load-header-set-from-function
         type-segment-bases
         (& params)
-        blocks))
+        blocks
+        (& opt-test-representations)))
     instrs))
 
 (define (opt-count-mov-dst-i64-src-from
@@ -66703,7 +66903,8 @@ done:
             type-segment-bases
             (& descriptor-globals)
             (& summaries)
-            (& func)))))))
+            (& func)
+            (& opt-test-representations)))))))
 
 (define (opt-call-block-scan-case?
   [count : i64]
@@ -66788,7 +66989,8 @@ done:
       type-segment-bases
       (& descriptor-globals)
       (& summaries)
-      (& func))))
+      (& func)
+      (& opt-test-representations))))
 
 (define (opt-call-block-scan-early-exits? [unresolved : i64]) : bool
   (let
@@ -67121,7 +67323,8 @@ done:
             (& globals)
             (& (ir.compiler-ir-extern-seq-empty))
             (& functions)
-            2)]
+            2
+            (& opt-test-representations))]
         [pad : i64 (ir.compiler-ir-symbol-id (opt-test-symbol "summary_pad0"))]
         (bit-or
           (if (and
@@ -67514,7 +67717,8 @@ done:
           (opt-call-memory-global-element-globals
             global-element-array
             global-element-scalar))
-        (opt_i64_i64_map.with-capacity 8))]
+        (opt_i64_i64_map.with-capacity 8)
+        (& opt-test-representations))]
     [global-element-summaries : opt_i64_i64_map.Map
       (let
         [index (opt.opt-program-index-build global-element-functions)]
@@ -67522,7 +67726,8 @@ done:
           (ast.ast-node-pool-reader-type-segment-bases)
           (& global-element-descriptors)
           index
-          8))]
+          8
+          (& opt-test-representations)))]
     [global-element-blind : opt_i64_i64_map.Map
       (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -68554,27 +68759,36 @@ done:
     [word-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         bases
-        (& (opt-lc-word-test-function (I64 7) (I64 0))))]
+        (& (opt-lc-word-test-function (I64 7) (I64 0)))
+        (& opt-test-representations))]
     [word-out (opt.opt-function-blocks word-func)]
     [word-body : i64 (ir.compiler-ir-label "lc_body")]
     [word-guard : i64 (ir.compiler-ir-label "lc_body__bce_guard")]
     [word-fast : i64 (ir.compiler-ir-label "lc_body__bce_fast")]
     [word-exit : i64 (ir.compiler-ir-label "lc_exit")]
     [asc-func : ir.CompilerIrFunction
-      (opt.opt-unroll-function bases (& (opt-lc-asc-test-function 4)))]
+      (opt.opt-unroll-function
+        bases
+        (& (opt-lc-asc-test-function 4))
+        (& opt-test-representations))]
     [asc-out (opt.opt-function-blocks asc-func)]
     [long-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         bases
-        (& (opt-lc-word-test-function (I64 20) (I64 0))))]
+        (& (opt-lc-word-test-function (I64 20) (I64 0)))
+        (& opt-test-representations))]
     [long-out (opt.opt-function-blocks long-func)]
     [varbound-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         bases
-        (& (opt-lc-word-test-function (I64 7) (Var 2))))]
+        (& (opt-lc-word-test-function (I64 7) (Var 2)))
+        (& opt-test-representations))]
     [varbound-out (opt.opt-function-blocks varbound-func)]
     [store-func : ir.CompilerIrFunction
-      (opt.opt-unroll-function bases (& (opt-lc-store-test-function)))]
+      (opt.opt-unroll-function
+        bases
+        (& (opt-lc-store-test-function))
+        (& opt-test-representations))]
     [store-out (opt.opt-function-blocks store-func)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& word-func))))) 1]
@@ -68760,7 +68974,8 @@ done:
     [word-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         bases
-        (& (opt-lc-word-test-function (I64 7) (I64 0))))]
+        (& (opt-lc-word-test-function (I64 7) (I64 0)))
+        (& opt-test-representations))]
     [word-frame : i64 (opt.opt-function-frame (& word-func))]
     [word-combined : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
@@ -69195,10 +69410,16 @@ done:
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [dual-func : ir.CompilerIrFunction
-      (opt.opt-unroll-function bases (& (opt-uce-dual-test-function 0)))]
+      (opt.opt-unroll-function
+        bases
+        (& (opt-uce-dual-test-function 0))
+        (& opt-test-representations))]
     [dual-out (opt.opt-function-blocks dual-func)]
     [mixed-func : ir.CompilerIrFunction
-      (opt.opt-unroll-function bases (& (opt-uce-dual-test-function 1)))]
+      (opt.opt-unroll-function
+        bases
+        (& (opt-uce-dual-test-function 1))
+        (& opt-test-representations))]
     [mixed-out (opt.opt-function-blocks mixed-func)]
     [guard : i64 (ir.compiler-ir-label "lc_body__bce_guard")]
     [fast : i64 (ir.compiler-ir-label "lc_body__bce_fast")]
@@ -69286,7 +69507,10 @@ done:
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [func : ir.CompilerIrFunction
-      (opt.opt-unroll-function bases (& (opt-uce-dual-test-function 2)))]
+      (opt.opt-unroll-function
+        bases
+        (& (opt-uce-dual-test-function 2))
+        (& opt-test-representations))]
     [out (opt.opt-function-blocks func)]
     [body : i64 (ir.compiler-ir-label "lc_body")]
     (cond
@@ -69327,8 +69551,10 @@ done:
     [once : ir.CompilerIrFunction
       (opt.opt-unroll-function
         bases
-        (& (opt-lc-word-test-function (I64 7) (I64 0))))]
-    [twice : ir.CompilerIrFunction (opt.opt-unroll-function bases (& once))]
+        (& (opt-lc-word-test-function (I64 7) (I64 0)))
+        (& opt-test-representations))]
+    [twice : ir.CompilerIrFunction
+      (opt.opt-unroll-function bases (& once) (& opt-test-representations))]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& twice))))) 1]
       [(not
@@ -73674,7 +73900,8 @@ done:
         (& (opt-gc-test-globals symbols))
         (& (ir.compiler-ir-extern-seq-empty))
         functions
-        2)]
+        2
+        (& opt-test-representations))]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [optimized : ir.CompilerIrFunction
       (optimize-function-with-level-and-summaries
@@ -74053,7 +74280,8 @@ done:
       (& (opt-lp-test-cells symbols))
       false
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) next])))
 
 (define (opt-lp-has-block? [blocks : ir.CompilerIrBlockList] [label : String]) : bool
@@ -74164,7 +74392,8 @@ done:
       (& (opt-lp-test-cells symbols))
       false
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) (opt.opt-function-take-blocks! (&mut next))])))
 
 ;; A one-entry `direct-call-clean` map for `lp_callee`, carrying exactly `bits`.
@@ -74194,7 +74423,8 @@ done:
       cells
       false
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) (opt.opt-function-take-blocks! (&mut next))])))
 
 (define (opt-lp-promoted-with-clean-map
@@ -75255,7 +75485,8 @@ done:
       (& functions)
       (& facts)
       (& (opt.opt-sym-map-from-map (& (opt-le-test-call-memory symbols))))
-      (&mut nonneg-discard))))
+      (&mut nonneg-discard)
+      (& opt-test-representations))))
 
 (define (opt-le-family
   [cells : (& cells opt.OptGlobalCellSummary)]
@@ -75452,7 +75683,8 @@ done:
             functions
             facts
             (& (opt.opt-sym-map-from-map (& call-memory)))
-            (&mut nonneg-discard))]
+            (&mut nonneg-discard)
+            (& opt-test-representations))]
         (match (opt-function-seq-find functions "read-raw")
           [(No) (test.assert-true false "missing read-raw fixture")]
           [(Some func)
@@ -76011,7 +76243,8 @@ done:
             functions
             facts
             (& (opt.opt-sym-map-from-map (& call-memory)))
-            (&mut nonneg-discard))]
+            (&mut nonneg-discard)
+            (& opt-test-representations))]
         (tuple
           (opt-le-family cells (opt-test-symbol "sret-a"))
           (opt-le-family cells (opt-test-symbol "sret-b"))))]))
@@ -76359,7 +76592,8 @@ done:
         (& (opt-mr-test-globals symbols))
         (& (ir.compiler-ir-extern-seq-empty))
         functions
-        2)]
+        2
+        (& opt-test-representations))]
     [optimized
       (opt.opt-global-snapshot-function
         (& summaries)
@@ -76770,7 +77004,8 @@ done:
         (& globals)
         (& (ir.compiler-ir-extern-seq-empty))
         (& before-inline)
-        2)]
+        2
+        (& opt-test-representations))]
     [_retained-check : unit
       (let
         [retained (ir.compiler-ir-function-seq-borrow (& before-inline) 0)]
@@ -77071,7 +77306,8 @@ done:
       cells
       true
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) (opt.opt-function-take-blocks! (&mut next))])))
 
 ;; Both tables must propagate extern re-entry through direct and tail calls,
@@ -77307,7 +77543,8 @@ return 0" true)
                   (& globals)
                   (& externs)
                   (& functions)
-                  2)]
+                  2
+                  (& opt-test-representations))]
               [cell summaries.global-cell.mod-ref]
               [object summaries.global-cell.obj-mod-ref]
               [queries (array name (opt-test-symbol "wrapper"))]
@@ -77404,7 +77641,8 @@ return 0" true)
         (ir.compiler-ir-function-seq-prepend
           (opt-alias-test-wrapper wrapper)
           (opt-mr-test-functions symbols))))
-    2))
+    2
+    (& opt-test-representations)))
 
 ;; `blocks` after load GVN under the program's summaries.
 (define (opt-alias-test-gvn
@@ -77591,7 +77829,8 @@ return 0" true)
                   (& globals)
                   (& externs)
                   (& functions)
-                  2)]
+                  2
+                  (& opt-test-representations))]
               [cells summaries.global-cell.mod-ref]
               [storage summaries.global-cell.obj-mod-ref]
               (test.assert-true
@@ -77665,7 +77904,8 @@ return 0" true)
                   (& globals)
                   (& externs)
                   (& functions)
-                  2)]
+                  2
+                  (& opt-test-representations))]
               [cells summaries.global-cell.mod-ref]
               (test.assert-true cells.built? "cell table is available")
               (test.assert-true
@@ -78098,7 +78338,8 @@ return 0" true)
       cells
       false
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) (opt.opt-function-take-blocks! (&mut next))])))
 
 (define (compiler-optimize-licm-element-store-descriptor-self-test) : i64
@@ -78187,7 +78428,8 @@ return 0" true)
   (let
     [func
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-al-down-blocks step latch))))]
+        (& (opt-bce-version-test-function (opt-al-down-blocks step latch)))
+        (& opt-test-representations))]
     (opt.opt-function-take-blocks! (&mut func))))
 
 (define (compiler-optimize-bce-version-descending-self-test) : i64
@@ -78394,7 +78636,8 @@ return 0" true)
   (let
     [func
       (opt.opt-bce-version-function
-        (& (opt-bce-mb-test-function (opt-vt-blocks variant))))]
+        (& (opt-bce-mb-test-function (opt-vt-blocks variant)))
+        (& opt-test-representations))]
     (opt.opt-function-take-blocks! (&mut func))))
 
 (define (opt-vt-verified? [variant : i64]) : bool
@@ -78403,7 +78646,8 @@ return 0" true)
       (opt.opt-verify-function
         (&
           (opt.opt-bce-version-function
-            (& (opt-bce-mb-test-function (opt-vt-blocks variant)))))))))
+            (& (opt-bce-mb-test-function (opt-vt-blocks variant)))
+            (& opt-test-representations)))))))
 
 (define (opt-vt-reason [variant : i64]) : i64
   (opt-bce-version-reason-probe
@@ -79854,7 +80098,8 @@ return 0" true)
                 (& call-functions)))
             false
             (&mut (opt.opt-use-cache-new))
-            (& call-fixture))
+            (& call-fixture)
+            (& opt-test-representations))
             [(Result next _) next])]
         (opt.opt-function-take-blocks! (&mut func)))]
     ;; (d) the versioning unlock: the promoted bound is an invariant Var, which
@@ -79874,7 +80119,8 @@ return 0" true)
           (ir.compiler-ir-function-seq-prepend
             (opt-test-closed-world-main)
             version-functions))
-        2)]
+        2
+        (& opt-test-representations))]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [versioned : ir.CompilerIrBlockList
       (let
@@ -80353,7 +80599,8 @@ return 0" true)
       cells
       false
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) (opt.opt-function-take-blocks! (&mut next))])))
 
 ;; Does block `label` hold the instruction defining `dst`?
@@ -80521,7 +80768,8 @@ return 0" true)
       cells
       true
       (&mut (opt.opt-use-cache-new))
-      (& func))
+      (& func)
+      (& opt-test-representations))
       [(Result next _) (opt.opt-function-take-blocks! (&mut next))])))
 
 (define (compiler-optimize-licm-global-header-partial-self-test) : i64
@@ -80644,7 +80892,8 @@ return 0" true)
         (& cells)
         true
         (&mut (opt.opt-use-cache-new))
-        (& func))
+        (& func)
+        (& opt-test-representations))
         [(Result next _) (opt.opt-function-take-blocks! (&mut next))])]
     (cond
       [(not (= (opt-fz-preheader-loads (& after)) 14)) 1]
@@ -80954,7 +81203,8 @@ return 0" true)
   (let
     [func
       (opt.opt-bce-version-function
-        (& (opt-bce-mb-test-function (opt-mc-blocks variant))))]
+        (& (opt-bce-mb-test-function (opt-mc-blocks variant)))
+        (& opt-test-representations))]
     (opt.opt-function-take-blocks! (&mut func))))
 
 (define (opt-mc-verified? [variant : i64]) : bool
@@ -80963,7 +81213,8 @@ return 0" true)
       (opt.opt-verify-function
         (&
           (opt.opt-bce-version-function
-            (& (opt-bce-mb-test-function (opt-mc-blocks variant)))))))))
+            (& (opt-bce-mb-test-function (opt-mc-blocks variant)))
+            (& opt-test-representations)))))))
 
 (define (opt-mc-fast-checks [variant : i64]) : i64
   (let
@@ -81126,7 +81377,8 @@ done:
 
 (define (opt-bce-lp-versioned [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrBlockList
   (let
-    [versioned : ir.CompilerIrFunction (opt.opt-bce-version-function func)]
+    [versioned : ir.CompilerIrFunction
+      (opt.opt-bce-version-function func (& opt-test-representations))]
     (opt.opt-function-take-blocks! (&mut versioned))))
 
 ;; The checks the versioning left in `fast-label`'s clone, or -1 when the
@@ -81218,7 +81470,7 @@ done:
           "bounds_check %5, %0 message \"second\"
      %10 = eq"))]
     [before (opt.opt-function-blocks (& func))]
-    [out (opt.opt-bce-version-function (& func))]
+    [out (opt.opt-bce-version-function (& func) (& opt-test-representations))]
     [blocks (opt.opt-function-blocks (& out))]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
@@ -81748,7 +82000,8 @@ done:
          b1:
            %2 = add %0, 1 : i64
          %3 = add %0, 1 : i64
-         return %3")))
+         return %3"))
+      (& opt-test-representations))
       [(Result blocks _)
         (test.assert-i64-eq
           (opt-cse-block-arith-count (& blocks) "entry")
@@ -82850,9 +83103,11 @@ done:
     [func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         bases
-        (& (opt-loop-budget-unroll-function 3 false)))]
+        (& (opt-loop-budget-unroll-function 3 false))
+        (& opt-test-representations))]
     [out (opt.opt-function-blocks func)]
-    [round2 : ir.CompilerIrFunction (opt.opt-unroll-function bases (& func))]
+    [round2 : ir.CompilerIrFunction
+      (opt.opt-unroll-function bases (& func) (& opt-test-representations))]
     [round2-out (opt.opt-function-blocks round2)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))) 1]
@@ -82887,18 +83142,25 @@ done:
 (define (compiler-optimize-loop-budget-bce-self-test) : i64
   (let
     [versioned3 : ir.CompilerIrFunction
-      (opt.opt-bce-version-function (& (opt-loop-budget-bce-function 3)))]
+      (opt.opt-bce-version-function
+        (& (opt-loop-budget-bce-function 3))
+        (& opt-test-representations))]
     [out3 (opt.opt-function-blocks versioned3)]
     [round2-3-out : ir.CompilerIrBlockList
       (let
-        [func (opt.opt-bce-version-function (& versioned3))]
+        [func
+          (opt.opt-bce-version-function
+            (& versioned3)
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [budget : i64 (opt.opt-loop-apply-budget)]
     [capped : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-loop-budget-bce-function (+ budget 1))))]
+        (& (opt-loop-budget-bce-function (+ budget 1)))
+        (& opt-test-representations))]
     [out5 (opt.opt-function-blocks capped)]
-    [round5 : ir.CompilerIrFunction (opt.opt-bce-version-function (& capped))]
+    [round5 : ir.CompilerIrFunction
+      (opt.opt-bce-version-function (& capped) (& opt-test-representations))]
     [round5-out (opt.opt-function-blocks round5)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& versioned3)))))
@@ -82986,7 +83248,9 @@ done:
 (define (compiler-optimize-loop-budget-mb-self-test) : i64
   (let
     [versioned : ir.CompilerIrFunction
-      (opt.opt-bce-version-function (& (opt-loop-budget-mb-function)))]
+      (opt.opt-bce-version-function
+        (& (opt-loop-budget-mb-function))
+        (& opt-test-representations))]
     [out (opt.opt-function-blocks versioned)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& versioned))))) 1]
@@ -83043,7 +83307,8 @@ done:
         [func
           (opt.opt-unroll-function
             (ast.ast-node-pool-reader-type-segment-bases)
-            (& (opt-loop-budget-unroll-function 2 false)))]
+            (& (opt-loop-budget-unroll-function 2 false))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [broken : ir.CompilerIrFunction (opt-loop-budget-unroll-function 2 true)]
     [stopped : ir.CompilerIrFunction
@@ -83051,7 +83316,8 @@ done:
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt.opt-cfg-context-build (opt.opt-function-blocks broken))
         broken
-        (opt.opt-loop-apply-budget))
+        (opt.opt-loop-apply-budget)
+        (& opt-test-representations))
         [(Result result _) result])]
     [stopped-out (opt.opt-function-blocks stopped)]
     (cond
@@ -86648,7 +86914,8 @@ done:
       (&mut ctx)
       (& (opt-nn-params))
       64
-      (& blocks))))
+      (& blocks)
+      (& opt-test-representations))))
 
 (define (opt-nn-block-of
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -87154,7 +87421,8 @@ done:
         (&mut ctx)
         (& (opt-unr-params))
         32
-        (& blocks))]
+        (& blocks)
+        (& opt-test-representations))]
     (match (opt.opt-cvp-range-blocks-with-context
       (ast.ast-node-pool-reader-type-segment-bases)
       (&mut ctx)
@@ -87319,7 +87587,8 @@ done:
     [func
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unr-loop-function mode)))]
+        (& (opt-unr-loop-function mode))
+        (& opt-test-representations))]
     (opt.opt-function-take-blocks! (&mut func))))
 
 (define (opt-unr-has-block?
@@ -89577,7 +89846,8 @@ done:
   (let
     [func
       (opt.opt-bce-version-function
-        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks variant))))]
+        (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks variant)))
+        (& opt-test-representations))]
     (opt.opt-function-take-blocks! (&mut func))))
 
 (define (opt-bce-mb-index-form-verified? [variant : i64]) : bool
@@ -89586,7 +89856,8 @@ done:
       (opt.opt-verify-function
         (&
           (opt.opt-bce-version-function
-            (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks variant)))))))))
+            (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks variant)))
+            (& opt-test-representations)))))))
 
 (define (opt-bce-mb-guard-op-count
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -89608,7 +89879,8 @@ done:
       (opt.opt-bce-version-function
         (&
           (opt-bce-mb-selfloop-function
-            (opt-bce-mb-call-selfloop-blocks true true))))]
+            (opt-bce-mb-call-selfloop-blocks true true)))
+        (& opt-test-representations))]
     [call-loop (opt.opt-function-blocks call-loop-func)]
     [callfree-loop : ir.CompilerIrBlockList
       (let
@@ -89616,7 +89888,8 @@ done:
           (opt.opt-bce-version-function
             (&
               (opt-bce-mb-selfloop-function
-                (opt-bce-mb-call-selfloop-blocks false true))))]
+                (opt-bce-mb-call-selfloop-blocks false true)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [lone-check-loop : ir.CompilerIrBlockList
       (let
@@ -89624,7 +89897,8 @@ done:
           (opt.opt-bce-version-function
             (&
               (opt-bce-mb-selfloop-function
-                (opt-bce-mb-call-selfloop-blocks true false))))]
+                (opt-bce-mb-call-selfloop-blocks true false)))
+            (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     (cond
       ;; --- A. `base - i`, an invariant VARIABLE base -------------------------
@@ -89893,19 +90167,23 @@ done:
     [guard-label : i64 (ir.compiler-ir-label "loop__bce_guard")]
     [container : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 34))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 34)))
+        (& opt-test-representations))]
     [container-out (opt.opt-function-blocks container)]
     [signed : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 35))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 35)))
+        (& opt-test-representations))]
     [signed-out (opt.opt-function-blocks signed)]
     [point : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 36))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 36)))
+        (& opt-test-representations))]
     [point-out (opt.opt-function-blocks point)]
     [shared : ir.CompilerIrFunction
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 37))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 37)))
+        (& opt-test-representations))]
     [shared-out (opt.opt-function-blocks shared)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& container))))) 1]
@@ -90255,12 +90533,14 @@ done:
     [func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-cascade-test-function)))]
+        (& (opt-unroll-cascade-test-function))
+        (& opt-test-representations))]
     [out (opt.opt-function-blocks func)]
     [round2 : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& func))]
+        (& func)
+        (& opt-test-representations))]
     [round2-out (opt.opt-function-blocks round2)]
     ;; The nearest refused neighbour: same class factor (16), same counted
     ;; shape, but the body only STORES -- no Load -- so the gate refuses it a
@@ -90269,7 +90549,8 @@ done:
     [fill-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-unroll-load-store-test-function 2)))]
+        (& (opt-unroll-load-store-test-function 2))
+        (& opt-test-representations))]
     [fill (opt.opt-function-blocks fill-func)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))) 1]
@@ -90469,7 +90750,9 @@ done:
 (define (opt-bce-hoist-rewrite [variant : i64]) : ir.CompilerIrBlockList
   (let
     [func
-      (opt.opt-bce-version-function (& (opt-bce-hoist-test-function variant)))]
+      (opt.opt-bce-version-function
+        (& (opt-bce-hoist-test-function variant))
+        (& opt-test-representations))]
     (opt.opt-function-take-blocks! (&mut func))))
 
 ;; The ok-label of the first check in `label`, or "" when it holds none. A moved
@@ -92234,7 +92517,8 @@ exit:
     [func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& input))]
+        (& input)
+        (& opt-test-representations))]
     [blocks (opt.opt-function-blocks func)]
     [group : ir.CompilerIrInstrSeq
       (opt-unroll-sum-test-instrs blocks "body__unroll_body")]
@@ -94487,7 +94771,8 @@ exit:
         params
         (& types)
         (& (opt.opt-sym-map-empty))
-        blocks)]
+        blocks
+        (& opt-test-representations))]
     (match (opt.opt-licm-root-env-offset (& state.roots) (& (Var 1)))
       [(LookupFound offset) (= offset 0)]
       [(LookupMissing) false])))
@@ -94513,7 +94798,8 @@ exit:
         params
         (& types)
         (& (opt.opt-sym-map-empty))
-        blocks)]
+        blocks
+        (& opt-test-representations))]
     (and
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
       (match (opt.opt-licm-root-env-offset
@@ -94634,7 +94920,7 @@ exit:
           Ordinary
           false)]
       [optimized : ir.CompilerIrFunction
-        (opt.opt-bce-version-function (& original))]
+        (opt.opt-bce-version-function (& original) (& opt-test-representations))]
       [blocks (opt.opt-function-blocks optimized)]
       [versioned? (or (< variant 3) (= variant 11) (= variant 13))]
       (test.assert-true
@@ -94738,7 +95024,7 @@ exit:
           Ordinary
           false)]
       [optimized : ir.CompilerIrFunction
-        (opt.opt-bce-version-function (& original))]
+        (opt.opt-bce-version-function (& original) (& opt-test-representations))]
       [blocks (opt.opt-function-blocks optimized)]
       (test.assert-true
         (opt.opt-verify-ok? (& (opt.opt-verify-function (& optimized))))
@@ -94818,7 +95104,7 @@ exit:
           Ordinary
           false)]
       [optimized : ir.CompilerIrFunction
-        (opt.opt-bce-version-function (& original))]
+        (opt.opt-bce-version-function (& original) (& opt-test-representations))]
       [blocks (opt.opt-function-blocks optimized)]
       (test.assert-true
         (opt.opt-verify-ok? (& (opt.opt-verify-function (& original))))
@@ -96646,7 +96932,8 @@ return
         (ast.ast-node-pool-reader-type-segment-bases)
         context
         false
-        func)]
+        func
+        (& opt-test-representations))]
     unit)
   ;; Split the existing mutable map's header from its body so the real
   ;; rotation stage, rather than the already-rotated defensive route, must
@@ -97726,7 +98013,8 @@ return
           functions
           (& (ir.compiler-ir-extern-seq-empty))
           level
-          (ir.compiler-source-spans-empty))
+          (ir.compiler-source-spans-empty)
+          (& opt-test-representations))
           [(Program result _)
             (match (opt-function-seq-find (& result) "main")
               [(Some func)
@@ -98184,7 +98472,8 @@ i0.cont:
                 (& lib-globals)
                 (& lib-externs)
                 (& lib-functions)
-                2)]
+                2
+                (& opt-test-representations))]
             (test.assert-i64-eq
               (opt.opt-sym-map-len (& lib-summaries.const-divisors))
               0
@@ -98416,7 +98705,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -98434,7 +98725,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -98452,7 +98745,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -98473,7 +98768,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -98579,7 +98876,8 @@ i0.cont:
             (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))
             false
             (&mut uses)
-            func)
+            func
+            (& opt-test-representations))
             [(Result next _)
               (if (match (opt.opt-verify-function (& next))
                 [(Ok) true]
@@ -98675,7 +98973,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -99601,7 +99901,8 @@ i0.cont:
             functions
             facts
             (& (opt.opt-sym-map-from-map (& call-mem)))
-            (&mut nonneg-discard))]
+            (&mut nonneg-discard)
+            (& opt-test-representations))]
         [copy-a : i64 (opt-le-family (& cells) (opt-test-symbol "ig_copy_a"))]
         [copy-b : i64 (opt-le-family (& cells) (opt-test-symbol "ig_copy_b"))]
         [tail-a : i64 (opt-le-family (& cells) (opt-test-symbol "ig_tail_a"))]
@@ -99993,13 +100294,15 @@ i0.cont:
       (opt.opt-load-header-set-from-function
         type-segment-bases
         (& params)
-        (& blocks))]
+        (& blocks)
+        (& opt-test-representations))]
     [hs-dense : opt.OptLoadHeaderSet
       (opt.opt-load-header-set-from-function-with-size
         type-segment-bases
         (& params)
         (& blocks)
-        8)]
+        8
+        (& opt-test-representations))]
     (test.assert-true
       (not (opt.opt-load-slice-var? (& hs-sparse) 0))
       "sparse header set poisons String var with earlier-block AddrOf out of slice class")
@@ -100130,13 +100433,15 @@ i0.cont:
       (opt.opt-load-header-set-from-function
         type-segment-bases
         (& params)
-        (& blocks))]
+        (& blocks)
+        (& opt-test-representations))]
     [hs-dense : opt.OptLoadHeaderSet
       (opt.opt-load-header-set-from-function-with-size
         type-segment-bases
         (& params)
         (& blocks)
-        8)]
+        8
+        (& opt-test-representations))]
     (test.assert-true
       (opt.opt-load-header-var? (& hs-sparse) 0)
       "sparse: AddrOf before DynArray def keeps code 1 header")
@@ -100663,13 +100968,15 @@ i0.cont:
       (opt.opt-load-header-set-from-function
         type-segment-bases
         (& params)
-        (& blocks))]
+        (& blocks)
+        (& opt-test-representations))]
     [hs-dense : opt.OptLoadHeaderSet
       (opt.opt-load-header-set-from-function-with-size
         type-segment-bases
         (& params)
         (& blocks)
-        8)]
+        8
+        (& opt-test-representations))]
     (test.assert-true
       (not (opt.opt-load-header-var? (& hs-sparse) 2))
       "sparse: Gep 0 off pre-SSA multi-def loop-latch var %1 is not marked header")
@@ -103043,7 +103350,8 @@ i0.cont:
       (opt.opt-cfg-context-build
         (opt.opt-function-blocks (& simd-with-dead-phi)))
       false
-      simd-with-dead-phi)
+      simd-with-dead-phi
+      (& opt-test-representations))
       [(Result unrolled _)
         (let
           [out (opt.opt-function-blocks (& unrolled))]
@@ -103882,7 +104190,8 @@ i0.cont:
       functions
       (& (ir.compiler-ir-extern-seq-empty))
       2
-      (ir.compiler-source-spans-empty))
+      (ir.compiler-source-spans-empty)
+      (& opt-test-representations))
       [(Program result _) result])))
 
 (test
@@ -104963,7 +105272,8 @@ i0.cont:
       functions
       (& (ir.compiler-ir-extern-seq-empty))
       3
-      (ir.compiler-source-spans-empty))
+      (ir.compiler-source-spans-empty)
+      (& opt-test-representations))
       [(Program result _) result])))
 
 (define (opt-test-blocks-has-mov-of-var?
@@ -105145,7 +105455,8 @@ i0.cont:
         (& params)
         (& (U64))
         4
-        (& redef-blocks))]
+        (& redef-blocks)
+        (& opt-test-representations))]
     (test.assert-i64-eq
       reason
       (opt.opt-inline-shape-sret-param-def)
@@ -106556,7 +106867,8 @@ i0.cont:
                 (& (array-ref index.values 0))
                 (opt.OptInlineSpanInputs (& index) (& census) (& scc) (& spans))
                 (array-ref scc.scc-of 0)
-                (ir.compiler-source-spans-empty))]
+                (ir.compiler-source-spans-empty)
+                (& opt-test-representations))]
             (opt.opt-inline-caller-walk-unpublish!)
             (opt.opt-inline-callee-summaries-reset!)
             (opt.opt-inline-checked-set-active! armed?)
@@ -107231,7 +107543,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -107247,7 +107561,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -107263,7 +107579,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -107373,7 +107691,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -107392,7 +107712,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -107585,7 +107907,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -107603,7 +107927,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -107619,7 +107945,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -107637,7 +107965,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -107729,7 +108059,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -107751,7 +108083,9 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+            (opt.opt-bce-version-function
+              (& (array-ref fns.slots 0))
+              (& opt-test-representations))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -107900,7 +108234,8 @@ i0.cont:
         params
         (& types)
         (& (opt.opt-sym-map-empty))
-        blocks)]
+        blocks
+        (& opt-test-representations))]
     [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
     [args
       (ir.CompilerIrCallArgs.Array
@@ -108302,7 +108637,8 @@ i0.cont:
                 types
                 (& calls)
                 (&mut provenance)
-                instr)
+                instr
+                (& opt-test-representations))
               (set!
                 state
                 (opt.opt-licm-store-state-instr
@@ -108357,7 +108693,8 @@ i0.cont:
         (& (opt.opt-global-cell-summary-empty))
         false
         (&mut (opt.opt-use-cache-new))
-        func)
+        func
+        (& opt-test-representations))
         [(Result next _) next])]))
 
 ;; Standalone driver for tests and ad-hoc runs: builds its own CFG context and
@@ -108635,7 +108972,8 @@ i0.cont:
         type-segment-bases
         func
         remaining
-        summaries)]
+        summaries
+        (& opt-test-representations))]
     (Result state.func state.changed?)))
 
 (define (opt-dce-late-final-pass
@@ -108661,7 +108999,8 @@ i0.cont:
     (ir.compiler-ir-clone-function pools func)
     level
     0
-    summaries)
+    summaries
+    (& opt-test-representations))
     [(Result next _) next]))
 
 (define (opt-scc-next-child
@@ -108714,7 +109053,8 @@ i0.cont:
       type-segment-bases
       (& (opt_i64_i64_map.with-capacity 1))
       index
-      capacity)))
+      capacity
+      (& opt-test-representations))))
 
 (define (opt-const-divisor-rewrite-instr
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
@@ -108762,7 +109102,8 @@ i0.cont:
       functions
       (& facts)
       (& (opt.opt-sym-map-empty))
-      (&mut nonneg-discard))))
+      (&mut nonneg-discard)
+      (& opt-test-representations))))
 
 (define (opt-load-cse-no-cells-view) : opt.OptGlobalCellSummary
   (unsafe
@@ -108846,7 +109187,8 @@ i0.cont:
     [program (opt.opt-program-index-build functions)]
     (opt.opt-pure-call-inline-memory-seed-from-program!
       type-segment-bases
-      (& program))
+      (& program)
+      (& opt-test-representations))
     (let
       [index : opt.OptFunctionIndex
         (opt.opt-function-index-build
@@ -109818,20 +110160,23 @@ i0.cont:
       (opt.opt-call-memory-descriptor-globals
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-call-memory-global-element-globals arr scalar))
-        (opt_i64_i64_map.with-capacity 8))]
+        (opt_i64_i64_map.with-capacity 8)
+        (& opt-test-representations))]
     [index (opt.opt-program-index-build (& functions))]
     [with-desc : opt_i64_i64_map.Map
       (opt.opt-call-memory-build-with-descriptor-globals
         (ast.ast-node-pool-reader-type-segment-bases)
         (& descriptors)
         (& index)
-        8)]
+        8
+        (& opt-test-representations))]
     [without-desc : opt_i64_i64_map.Map
       (opt.opt-call-memory-build-with-descriptor-globals
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt_i64_i64_map.with-capacity 1))
         (& index)
-        8)]
+        8
+        (& opt-test-representations))]
     [u64-class : i64
       (opt.opt-load-type-alias-class
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -110382,11 +110727,16 @@ i0.cont:
           false
           func
           false)
-        (& summaries))]
+        (& summaries)
+        (& opt-test-representations))]
     [gen-before : i64 round1.body-gen]
     [storage-before : u64 (opt.opt-pass-body-storage (& round1.func))]
     [round2 : opt.OptPassState
-      (opt.optimize-function-round-with-summaries pools round1 (& summaries))]
+      (opt.optimize-function-round-with-summaries
+        pools
+        round1
+        (& summaries)
+        (& opt-test-representations))]
     (test.assert-i64-eq
       round2.body-gen
       gen-before
@@ -110439,7 +110789,8 @@ i0.cont:
                   (& summaries.global-cell)
                   (& (opt.opt-len-eq-use-empty (& opt.opt-load-cse-no-cells)))
                   (&mut cache)
-                  (& gvn-out))
+                  (& gvn-out)
+                  (& opt-test-representations))
                   [(No) unit]
                   [(Some _ _)
                     (test.assert-true false "bounds_dom no-op must return No")])
@@ -112763,7 +113114,8 @@ i0.cont:
           cfg-func
           false)
         (& summaries)
-        0)]
+        0
+        (& opt-test-representations))]
     [after-clean : opt.OptPassState
       (opt.optimize-function-round-with-summaries-ex
         pools
@@ -112774,7 +113126,8 @@ i0.cont:
           clean-func
           false)
         (& summaries)
-        0)]
+        0
+        (& opt-test-representations))]
     (test.assert-true
       after-cfg.cvp-final-needed?
       "post-cvp_range CFG fold must mark cvp-final-needed?")
@@ -112824,7 +113177,8 @@ i0.cont:
           func
           false)
         (& summaries)
-        1)]
+        1
+        (& opt-test-representations))]
     [entry-label : i64 (ir.compiler-ir-label "entry")]
     [loop-label : i64 (ir.compiler-ir-label "loop")]
     [blocks (opt.opt-function-blocks (& out.func))]
@@ -112854,21 +113208,24 @@ i0.cont:
         type-segment-bases
         (opt-test-function (irt.instrs "return 1"))
         1
-        (& summaries))]
+        (& summaries)
+        (& opt-test-representations))]
     [changed-cold : opt.OptPassState
       (opt.optimize-function-fixed-state
         pools
         type-segment-bases
         (opt-test-function (irt.instrs "%0 = add 1, 2 : i64\nreturn %0"))
         1
-        (& summaries))]
+        (& summaries)
+        (& opt-test-representations))]
     [two-round : opt.OptPassState
       (opt.optimize-function-fixed-state
         pools
         type-segment-bases
         (opt-test-function (irt.instrs "%0 = add 1, 2 : i64\nreturn %0"))
         2
-        (& summaries))]
+        (& summaries)
+        (& opt-test-representations))]
     (test.assert-true
       (not unchanged-cold.changed?)
       "cold single-round fixed-state must report changed?=false on unchanged body")
@@ -112955,14 +113312,16 @@ i0.cont:
           (ir.clone-compiler-ir-function (& func))
           false)
         (& summaries)
-        0)]
+        0
+        (& opt-test-representations))]
     [after-r2 : opt.OptPassState
       (opt.optimize-function-fixed-state
         pools
         type-segment-bases
         func
         2
-        (& summaries))]
+        (& summaries)
+        (& opt-test-representations))]
     [header-label : i64 (ir.compiler-ir-label "loop_header")]
     [r1-blocks (opt.opt-function-blocks (& after-r1.func))]
     [r2-blocks (opt.opt-function-blocks (& after-r2.func))]
@@ -113327,7 +113686,8 @@ i0.cont:
           func
           false)
         (& summaries)
-        0)]
+        0
+        (& opt-test-representations))]
     (test.assert-true
       (= (opt-test-pass-ctx-storage (& after-cfg)) before-ctx-storage)
       "cfg phi-only cleanup must keep the same OptCfgContext")
@@ -113471,7 +113831,8 @@ i0.cont:
         (& summaries.global-cell)
         true
         8
-        (ir.clone-compiler-ir-block-list (& blocks)))]
+        (ir.clone-compiler-ir-block-list (& blocks))
+        (& opt-test-representations))]
     (match gvn-res
       [(opt.OptDomLoadCseResult.Result gvn-blocks _ gvn-changed? analysis)
         (test.assert-true
@@ -113492,7 +113853,8 @@ i0.cont:
               (& summaries.global-cell)
               (& (opt.opt-len-eq-use-empty (& opt.opt-load-cse-no-cells)))
               (&mut cache-fresh)
-              (& gvn-blocks))]
+              (& gvn-blocks)
+              (& opt-test-representations))]
           [shared-out : opt.OptMaybeBoundsDomResult
             (opt.opt-bounds-dom-blocks-with-borrowed-context-and-analysis
               tsb
@@ -113503,7 +113865,8 @@ i0.cont:
               (& (opt.opt-len-eq-use-empty (& opt.opt-load-cse-no-cells)))
               (&mut cache-shared)
               analysis
-              (& gvn-blocks))]
+              (& gvn-blocks)
+              (& opt-test-representations))]
           (match fresh-out
             [(Some fb ff)
               (match shared-out
@@ -113731,7 +114094,8 @@ i0.cont:
         (& summaries.global-cell)
         false
         (&mut uses)
-        func)]
+        func
+        (& opt-test-representations))]
     (match res
       [(Result committed next-ctx)
         (let
@@ -114142,7 +114506,8 @@ i0.cont:
   (let
     [bce
       (opt.opt-bce-version-function
-        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 34))))]
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 34)))
+        (& opt-test-representations))]
     [split (opt-c347-run-bool-chain bce)]
     (let
       [split-blocks (opt.opt-function-blocks (& split))]
@@ -114502,9 +114867,14 @@ other:
             tsb
             (& params)
             (& blocks)
-            frame)]
+            frame
+            (& opt-test-representations))]
         [sparse : opt.OptLoadHeaderSet
-          (opt.opt-load-header-set-from-function tsb (& params) (& blocks))]
+          (opt.opt-load-header-set-from-function
+            tsb
+            (& params)
+            (& blocks)
+            (& opt-test-representations))]
         (for [v (iterator.range 0 frame)]
           (test.assert-i64-eq
             (opt.opt-load-header-set-code (& sparse) v)
@@ -114724,7 +115094,8 @@ other:
       nonneg
       len-eq
       (&mut cache)
-      blocks)
+      blocks
+      (& opt-test-representations))
       [(Some out next-frame) (opt.OptBoundsDomResult.Result out next-frame)]
       [(No)
         (opt.OptBoundsDomResult.Result
@@ -114749,7 +115120,8 @@ other:
       context
       false
       (&mut cache)
-      func)))
+      func
+      (& opt-test-representations))))
 
 (define (opt-test-global-value-number-function-with-context-cached
   [type-segment-bases : i64]
@@ -114832,7 +115204,8 @@ other:
     cells
     verified?
     frame
-    blocks)
+    blocks
+    (& opt-test-representations))
     [(opt.OptDomLoadCseResult.Result out-blocks out-frame changed? _)
       (opt.OptBlockRewriteResult.Result out-blocks out-frame changed?)]))
 
@@ -116051,7 +116424,8 @@ other:
           pools
           tsb
           (ir.clone-compiler-ir-function (& not-func))
-          (& (opt.opt-program-summaries-empty)))]
+          (& (opt.opt-program-summaries-empty))
+          (& opt-test-representations))]
       [not-scratch : i64 (arena.tl_arena_make)]
       [not-summaries : opt.OptProgramSummaries
         (opt.opt-program-summaries-empty)]
@@ -116061,7 +116435,8 @@ other:
           tsb
           (ir.clone-compiler-ir-function (& not-func))
           not-scratch
-          (& not-summaries))]
+          (& not-summaries)
+          (& opt-test-representations))]
       (unsafe
         (arena.tl_arena_destroy not-scratch))
       (test.assert-true
@@ -116146,7 +116521,8 @@ other:
           pools
           tsb
           (ir.clone-compiler-ir-function (& bit-func))
-          (& (opt.opt-program-summaries-empty)))]
+          (& (opt.opt-program-summaries-empty))
+          (& opt-test-representations))]
       [bit-scratch : i64 (arena.tl_arena_make)]
       [bit-summaries : opt.OptProgramSummaries
         (opt.opt-program-summaries-empty)]
@@ -116156,7 +116532,8 @@ other:
           tsb
           (ir.clone-compiler-ir-function (& bit-func))
           bit-scratch
-          (& bit-summaries))]
+          (& bit-summaries)
+          (& opt-test-representations))]
       (unsafe
         (arena.tl_arena_destroy bit-scratch))
       (test.assert-true
@@ -116218,7 +116595,8 @@ other:
           pools
           tsb
           (ir.clone-compiler-ir-function (& rot-func))
-          (& (opt.opt-program-summaries-empty)))]
+          (& (opt.opt-program-summaries-empty))
+          (& opt-test-representations))]
       [rot-scratch : i64 (arena.tl_arena_make)]
       [rot-summaries : opt.OptProgramSummaries
         (opt.opt-program-summaries-empty)]
@@ -116228,7 +116606,8 @@ other:
           tsb
           (ir.clone-compiler-ir-function (& rot-func))
           rot-scratch
-          (& rot-summaries))]
+          (& rot-summaries)
+          (& opt-test-representations))]
       (unsafe
         (arena.tl_arena_destroy rot-scratch))
       (test.assert-true
@@ -116331,7 +116710,8 @@ other:
         tsb
         (ir.clone-compiler-ir-function (& loop-fn))
         2
-        (opt.opt-program-summaries-empty))
+        (opt.opt-program-summaries-empty)
+        (& opt-test-representations))
         [(Result f _) f])]
     [recheck : opt.OptFunctionPassResult
       (opt.opt-cfg-straighten-below-threader-pass
@@ -116364,7 +116744,8 @@ other:
         tsb
         (ir.clone-compiler-ir-function (& thread-fn))
         2
-        (opt.opt-program-summaries-empty))
+        (opt.opt-program-summaries-empty)
+        (& opt-test-representations))
         [(Result f _) f])]
     (test.assert-true
       (not (opt-st2-changed? recheck))
@@ -117460,7 +117841,8 @@ return %3"]
             level
             (& sum-tiled)
             (&mut in-tiled)
-            (& avail))]
+            (& avail)
+            (& opt-test-representations))]
         [scope
           (opt.compiler-opt-debug-enter! session false "__tile_bmax_1__" false)]
         [serial
@@ -117471,7 +117853,8 @@ return %3"]
             level
             (& sum-serial)
             (&mut in-serial)
-            (& avail))]
+            (& avail)
+            (& opt-test-representations))]
         (opt.compiler-opt-debug-leave! scope)
         (test.assert-i64-eq
           tiled.len
@@ -117553,7 +117936,8 @@ return %3"]
           (arena.raw-handle range-scratch)
           (& summaries)
           (&mut input)
-          (& avail))]
+          (& avail)
+          (& opt-test-representations))]
       (arena.destroy-safe! range-scratch)
       (arena.destroy-safe! scratch)
       (test.assert-i64-eq
@@ -117825,8 +118209,15 @@ return %3"]
           (ir.CompilerIrInstr.Load 1 (ir.CompilerIrValue.Global g0) (I64))]
         [store-instr : ir.CompilerIrInstr
           (ir.CompilerIrInstr.Store g0 (ir.CompilerIrValue.I64 1) (I64))]
-        (opt.opt-licm-global-header-tables-fill! bases (& globals) 40)
-        (opt.opt-licm-deref-globals-fill! bases (& globals))
+        (opt.opt-licm-global-header-tables-fill!
+          bases
+          (& globals)
+          40
+          (& opt-test-representations))
+        (opt.opt-licm-deref-globals-fill!
+          bases
+          (& globals)
+          (& opt-test-representations))
         (test.assert-true
           (opt.opt-licm-global-header? (ir.compiler-ir-symbol-id g0))
           "dense LICM header table marks DynArray global")

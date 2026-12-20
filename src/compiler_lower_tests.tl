@@ -538,7 +538,8 @@
         (& (optimize.opt-global-cell-summary-empty))
         false
         (&mut (optimize.opt-use-cache-new))
-        func)
+        func
+        (& (ir.compiler-ir-representation-index-empty)))
         [(Result next _) next])]))
 
 (define (lower-test-functions [result : lower.ResultCompilerLower]) : LowerTestFunctions

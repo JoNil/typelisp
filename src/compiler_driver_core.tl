@@ -3094,10 +3094,6 @@
             (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
             typecheck-state
             (compiler_ir_types.compiler-ir-representation-index-empty))))]
-    (be_state.compiler-backend-state-set-representations-for-pools!
-      backend-state
-      (& pools)
-      (owned_view.compiler-owned-shared-view representations))
     representations))
 
 ;; The optimized program's one owner (#8408). `compiler-driver-optimize-lowered`
@@ -3179,7 +3175,8 @@
   [profile-state : profile_state.CompilerProfileState]
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [lower-state : compiler_lower.CompilerLowerState]
-  [representations : compiler_ir_types.CompilerIrRepresentationIndex]
+  [representations
+    : (& representations compiler_ir_types.CompilerIrRepresentationIndex)]
   [route : CompilerDriverOutputRoute]) : compiler_optimize.CompilerOptimizedProgram
   (compiler-driver-release-typecheck-caches-after-lower-for-job!
     typecheck-state
@@ -3199,8 +3196,6 @@
         (be_state.compiler-backend-state-intern backend-state)
         opt-level
         profile-state
-        true
-        representations
         (compiler-driver-lowered-input-retirement lower-state)
         (compiler-driver-lowered-input-chunk-bounds lower-state)
         (compiler-driver-take-pending-external-summaries!)
@@ -3210,7 +3205,11 @@
       (in-arena
         (unsafe
           (arena.from-raw-handle output))
-        (compiler_optimize.optimize-program program spans request))]
+        (compiler_optimize.optimize-program-with-representations
+          program
+          spans
+          request
+          representations))]
     [startup-plan : tli_compact_ir.TliStartupInitPlan
       (compiler-driver-take-pending-startup-plan!)]
     (when
@@ -3271,7 +3270,7 @@
       profile-state
       typecheck-state
       lower-state
-      representations
+      (& representations)
       route)
       [(Program optimized optimized-spans)
         (when
@@ -3279,6 +3278,10 @@
           (compiler-driver-release-lowered-ir! opt-level lower-state)
           (compiler-driver-release-optimize-output!)
           (return (Exhausted)))
+        (be_state.compiler-backend-state-set-representations-for-pools!
+          backend-state
+          (& pools)
+          representations)
         (be_state.compiler-backend-state-set-opt-level! backend-state opt-level)
         (be_state.compiler-backend-state-set-optimize-for-size!
           backend-state
