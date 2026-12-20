@@ -4581,7 +4581,7 @@
   [reg : (& str)]
   [ty : (& compiler_ast_types.AstType)]) : String
   (if (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8)
-    (be_state.compiler-backend-string-shared-view reg)
+    (compiler-backend-register-spelling reg)
     (compiler-backend-register-part reg 4)))
 
 (define (compiler-backend-float-bits-load-mnemonic
@@ -4652,10 +4652,7 @@
     [line : be_state.CompilerBackendAsmBuf
       (be_state.compiler-backend-asm-buf-with-capacity
         be_state.compiler-backend-asm-line-capacity)]
-    (be_operand.compiler-backend-emit-load-i64-immediate-into
-      (&mut line)
-      n
-      (be_state.compiler-backend-string-shared-view reg))
+    (be_operand.compiler-backend-emit-load-i64-immediate-into (&mut line) n reg)
     (be_state.compiler-backend-asm-buf-finish (& line))))
 
 (define (compiler-backend-emit-load-typed-var-to-reg
@@ -6056,9 +6053,9 @@
             dst-var
             (__tl_make-array
               src0
-              (be_state.compiler-backend-global-shared-view src1)
+              (compiler-backend-register-spelling src1)
               dst0
-              (be_state.compiler-backend-global-shared-view dst1)
+              (compiler-backend-register-spelling dst1)
               reg0)
             (if sse1?
               (if sse0?
@@ -15864,9 +15861,9 @@
         [load-reg : String
           (if (string.eq planned-value "")
             ;; Callers that did not pick the load register scavenge one.
-            (be_operand.compiler-backend-scavenge-reg
+            (be_operand.compiler-backend-scavenge-reg-ref
               dst
-              (owned_view.compiler-owned-reference-shared-view exclude)
+              exclude
               exclude-n
               "%r8"
               backend-state)
@@ -15979,7 +15976,7 @@
     "%rcx"
     ""
     ""
-    (be_state.compiler-backend-string-shared-view extra)))
+    (compiler-backend-register-spelling extra)))
 
 (define compiler-backend-c-abi-stage-exclude-count : i64
   8)
@@ -16705,7 +16702,7 @@
   [index : i64]) : i64
   (if (>= index instrs.len)
     0
-    (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+    (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
       [(or (CopyBytes dst src _) (Gep _ dst src _) (StorePtr dst src _))
         (+
           (compiler-backend-copy-run-protect-value-count
@@ -16751,7 +16748,7 @@
   [index : i64]) : i64
   (if (< cursor instrs.len)
     (let
-      [instr (compiler_ir_types.compiler-ir-instr-seq-ref instrs cursor)]
+      [instr (compiler_ir_types.compiler-ir-instr-seq-borrow instrs cursor)]
       [rest : i64 (+ cursor 1)]
       (match instr
         [(or (CopyBytes dst src _) (Gep _ dst src _) (StorePtr dst src _))
@@ -16778,7 +16775,7 @@
 (define (compiler-backend-copy-run-protect-exclude
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
+  [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]) : (__tl_dyn-array String)
   (let
     [n : i64
@@ -18986,21 +18983,18 @@
     [_ false]))
 
 (define (compiler-backend-instr-seq-return-count
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]) : i64
+  [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]) : i64
   (let
-    [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
     [count : i64 instrs.len]
     [out : i64 0]
-    [index : i64 0]
-    (while (< index count)
-      (match (& (array-ref slots index))
+    (for [index (iterator.range 0 count)]
+      (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
         [(Return _) (+= out 1)]
-        [_ unit])
-      (+= index 1))
+        [_ unit]))
     out))
 
 (define (compiler-backend-shared-return-block-count
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]) : i64
+  [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]) : i64
   (compiler-backend-instr-seq-return-count instrs))
 
 (define (compiler-backend-block-list-return-count
@@ -19013,7 +19007,7 @@
   [index : i64]) : i64
   (if (>= index (compiler_ir_types.compiler-ir-block-seq-count blocks))
     0
-    (match (compiler_ir_types.compiler-ir-block-seq-ref blocks index)
+    (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks index)
       [(Block _ instrs)
         (+
           (compiler-backend-shared-return-block-count instrs)
@@ -19463,7 +19457,7 @@
     "%rdx"
     ""
     ""
-    (be_state.compiler-backend-string-shared-view magic)))
+    (compiler-backend-register-spelling magic)))
 
 (define (compiler-backend-divmod-mask-exclude
   [magic : String]
