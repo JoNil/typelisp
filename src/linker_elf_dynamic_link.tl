@@ -28,6 +28,7 @@
 (cfg (not windows) (import stdlib.fs_rooted_linux as lx))
 (cfg windows (import stdlib.fs_rooted_windows as wx))
 (import stdlib.iterator)
+(import stdlib.math)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 
@@ -35,7 +36,8 @@
 ;: those same bytes, including for files named only by a script or DSO.
 (defenum SourceData
   (Binary byte_buf.ByteBuf i64)
-  (Script byte_buf.ByteBuf script.LinkerScript)
+  ;; Indices into profile-files, empty for an explicit inventory lookup.
+  (Script byte_buf.ByteBuf script.LinkerScript (__tl_dyn-array i64))
   (Err String))
 
 (defstruct Source
@@ -158,11 +160,7 @@
     [pos start]
     (while (< pos buf.len)
       (let
-        [left (- buf.len pos)]
-        [n
-          (if (> left 1048576)
-            1048576
-            left)]
+        [n (math.i64-min 1048576 (- buf.len pos))]
         [count
           (read-chunk!
             reader
@@ -195,10 +193,7 @@
         (return (Err (cat.str-cat path ": cannot open regular link input"))))
       (when (= size 0) (return (Err (cat.str-cat path ": empty link input"))))
       (let
-        [prefix
-          (if (< size 18)
-            size
-            18)]
+        [prefix (math.i64-min size 18)]
         [head (byte_buf.from-array (__tl_make-array u8 prefix))]
         (unless
           (fill! (&mut reader) (&mut head) 0)
@@ -225,10 +220,7 @@
                 (=
                   (read-chunk!
                     (&mut reader)
-                    (byte_buf.bytes-mut-slice-view
-                      (byte_buf.as-mut-bytes (&mut head))
-                      0
-                      1))
+                    (byte_buf.as-mut-bytes (&mut head)))
                   0)
                 (= (reader-size (& reader)) size))
               (return
@@ -239,7 +231,7 @@
                 (& bytes.slots)
                 (& (script.default-limits)))
                 [(Err why) (Err why.message)]
-                [(Ok parsed) (Script bytes parsed)])
+                [(Ok parsed) (Script bytes parsed (__tl_make-array i64 0))])
               (Binary bytes kind))))))))
 
 (define (read-source [path : String] [remaining : (&mut i64)]) : Source
@@ -424,10 +416,17 @@
     [else kind-script]))
 
 ;: Selection consumes the script already parsed for name resolution.
-(define (read-body [file : (&mut InputFile)] [data : SourceData]) : BodyResult
+(define (read-body
+  [file : (&mut InputFile)]
+  [data : SourceData]
+  [profile-start : i64]) : BodyResult
   (match data
     [(Err why) (Err why)]
-    [(Script _ parsed) (Ok (select.ScriptInput parsed))]
+    [(Script _ parsed targets)
+      ;; The selector places all the direct inputs before the named files.
+      (for [i (iterator.range 0 (array-length targets))]
+        (+= (array-ref targets i) profile-start))
+      (Ok (select.ScriptInput parsed targets))]
     [(Binary contents kind)
       (when (= kind kind-dso) (return (dso-body (& file.path) contents.slots)))
       (set! file.contents contents)
@@ -467,7 +466,7 @@
           (replace! source.data (SourceData.Err "link input already consumed"))]
         [path (& source.path)]
         (set! (array-ref files i) (new-file path))
-        (match (read-body (&mut (array-ref files i)) data)
+        (match (read-body (&mut (array-ref files i)) data count)
           [(Err why) (return (Err why))]
           [(Ok body)
             (let
@@ -627,7 +626,7 @@
                     (string.copy (& (array-ref files i).path))
                     ": "
                     why)))])]
-        [(or (ArchiveInput _) (ScriptInput _))
+        [(or (ArchiveInput _) (ScriptInput _ _))
           (when (< after 0) (set! after g.sections.len))]
         [_ unit]))
     (select.define-output! (&mut request) "_GLOBAL_OFFSET_TABLE_")

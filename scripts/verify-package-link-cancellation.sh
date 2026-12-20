@@ -273,6 +273,47 @@ if "$@" --message-format json > "$WORK/missing.ndjson" 2> "$WORK/missing.err"; t
 fi
 check_dynamic_events "$WORK/missing.ndjson" '[1]'
 cmp "$WORK/selected-reference" "$out/link_cancel" || fail "failed preparation changed the executable"
+
+# Deliver SIGTERM on return from opening a nested script, after discovery
+# and before the successful preparation unmasks pending signals. As in the
+# archive cancellation gate, stop at the syscall to avoid racing the build.
+command -v gdb >/dev/null || fail "this regression requires GDB"
+mkdir -p "$WORK/nested/vendor"
+cp -r "$WORK/pkg/src" "$WORK/nested/"
+cat > "$WORK/nested/typelisp.pkg" <<'PKG'
+(package (name "nested") (version "1") (kind bin)
+  (link (linux-search-paths "vendor") (linux-libraries "wrap")))
+PKG
+printf 'INPUT(hidden.so)\n' > "$WORK/nested/vendor/libwrap.so"
+printf 'INPUT(hidden.o)\n' > "$WORK/nested/vendor/hidden.so"
+printf '.section .note.GNU-stack,"",@progbits\n' | as -o "$WORK/nested/vendor/hidden.o"
+cat > "$WORK/nested.gdb" <<'GDB'
+set confirm off
+set disable-randomization off
+set debuginfod enabled off
+set startup-with-shell off
+handle SIGTERM nostop noprint pass
+catch syscall openat
+commands
+  silent
+  if (long) $rax >= 0 && $_regex((char *) $rsi, ".*/vendor/hidden[.]so$")
+    disable 1
+    pipe info inferiors | awk '$1 == "*" && $3 == "process" { print $4 }' | xargs -r kill -s TERM
+  end
+  continue
+end
+run
+GDB
+set -- "$COMPILER" build --manifest-path "$WORK/nested/typelisp.pkg" --message-format json
+gdb -nx -batch -x "$WORK/nested.gdb" --args "$@" > "$WORK/nested.log" 2>&1
+grep -q 'Program terminated with signal SIGTERM' "$WORK/nested.log" || fail "nested build missed SIGTERM"
+grep '^{' "$WORK/nested.log" > "$WORK/nested.ndjson" || fail "nested cancellation lost events"
+check_dynamic_events "$WORK/nested.ndjson" '[null]'
+[ -z "$(ls -A "$WORK/nested/target/dev")" ] || fail "interrupted preparation left outputs"
+"$@" > "$WORK/nested-retry.ndjson"
+check_dynamic_events "$WORK/nested-retry.ndjson" '[0]'
+"$@" > "$WORK/nested-hit.ndjson"
+check_dynamic_events "$WORK/nested-hit.ndjson" '[]'
 [ ! -s "$probes" ] || fail "selected build ran the driver"
 
 rm -rf "$WORK"

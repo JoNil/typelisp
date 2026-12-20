@@ -222,7 +222,8 @@
           (set! profile true)
           (match (driver.read-body
             (&mut (driver.new-file (& path)))
-            (driver.read-data (& path) (&mut remaining)))
+            (driver.read-data (& path) (&mut remaining))
+            0)
             [(Err message) (return (Err message))]
             [(Ok body)
               (let

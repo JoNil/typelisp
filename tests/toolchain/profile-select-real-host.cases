@@ -186,6 +186,75 @@ stderr contains missing.a
 exec "{{dir}}/explicit/target/dev/explicit"
 exit 22
 
+# The searched script precedes a raw archive with the same basename as its
+# selected member. Looking up the member again in direct-input order would
+# silently select the later archive and return 11 even after replacement.
+step searched-script-binding
+sh mkdir -p "{{dir}}/shadow/vendor" "{{dir}}/decoy" && cp -r "{{dir}}/scripted/src" "{{dir}}/shadow/"
+sh CCV_search="{{dir}}/shadow/vendor"
+sh CCV_shadow="{{dir}}/shadow/target/dev/shadow"
+sh CCV_rebuild="build --manifest-path {{dir}}/shadow/typelisp.pkg --stdlib-root {{root}}/stdlib"
+sh printf '(package (name "shadow") (version "1") (kind bin) (link (linux-search-paths "vendor") (linux-libraries "wrap") (linux-args "%s/decoy/libtlx.a")))\n' "{{dir}}" > "{{dir}}/shadow/typelisp.pkg"
+sh cp "{{dir}}/11.a" "{{dir}}/decoy/libtlx.a" && cp "{{dir}}/11.a" "{{search}}/libtlx.a"
+sh printf 'INPUT(-ltlx)\n' > "{{search}}/libwrap.so"
+exec env {{env}} "{{compiler}}" {{rebuild}}
+exit 0
+stdout contains Built {{shadow}}
+exec "{{shadow}}"
+exit 11
+sh cp "{{dir}}/22.a" "{{search}}/libtlx.a"
+exec env {{env}} "{{compiler}}" {{rebuild}}
+exit 0
+stdout contains Built {{shadow}}
+exec "{{shadow}}"
+exit 22
+exec env {{env}} "{{compiler}}" {{rebuild}}
+exit 0
+stdout contains Fresh {{shadow}}
+sh cp "{{shadow}}" "{{shadow}}.runtime-inputs" "{{shadow}}.s" "{{shadow}}.o" "{{dir}}/saved/"
+sh rm -r "{{dir}}/shadow/target"
+exec env {{env}} "{{compiler}}" {{rebuild}}
+exit 0
+stdout contains Built {{shadow}}
+exec "{{shadow}}"
+exit 22
+sh for suffix in '' .runtime-inputs .s .o; do cmp "{{shadow}}$suffix" "{{dir}}/saved/shadow$suffix" || exit 1; done
+step searched-script-nested-binding
+sh printf 'INPUT(inner.so)\n' > "{{search}}/libwrap.so"
+sh printf 'GROUP(libtlx.a)\n' > "{{search}}/inner.so"
+exec env {{env}} "{{compiler}}" {{rebuild}}
+exit 0
+stdout contains Built {{shadow}}
+exec "{{shadow}}"
+exit 22
+sh printf 'INPUT(%s/libtlx.a)\n' "{{search}}" > "{{search}}/inner.so"
+exec env {{env}} "{{compiler}}" {{rebuild}}
+exit 0
+stdout contains Built {{shadow}}
+exec "{{shadow}}"
+exit 22
+step searched-script-order
+sh printf 'INPUT(%s/decoy/libtlx.a -ltlx)\n' "{{dir}}" > "{{search}}/inner.so"
+exec env {{env}} "{{compiler}}" {{rebuild}}
+exit 0
+exec "{{shadow}}"
+exit 11
+sh printf 'INPUT(-ltlx %s/decoy/libtlx.a)\n' "{{dir}}" > "{{search}}/inner.so"
+exec env {{env}} "{{compiler}}" {{rebuild}}
+exit 0
+exec "{{shadow}}"
+exit 22
+# Even the same path can occur twice. The raw copy of inner.so resolves
+# against the explicit inventory. The first, searched copy must win.
+step searched-and-raw-script
+sh sed -i "s|linux-args |linux-args \"{{search}}/inner.so\" |" "{{dir}}/shadow/typelisp.pkg"
+sh printf 'INPUT(libtlx.a)\n' > "{{search}}/inner.so"
+exec env {{env}} "{{compiler}}" {{rebuild}}
+exit 0
+stdout contains Built {{shadow}}
+exec "{{shadow}}"
+exit 22
+
 # No writer exists. An open that blocks while signals are masked would
 # require SIGKILL and fail the exact exit-status check.
 step selected-script-fifo

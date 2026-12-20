@@ -2205,6 +2205,12 @@
   (Other)
   (Prepared native_dynamic.Plan native_dynamic.ProfileUse))
 
+(define (source-tool-dynamic-link-interrupted!
+  [target : be_state.CompilerBackendTarget]
+  [inputs : (& SourceToolLinkInputs)]) : unit
+  (source-tool-link-plan! target (& inputs.origins) "")
+  (source-tool-native-event! target "typelisp-dynamic-elf-v1" -1))
+
 (define (source-tool-prepare-dynamic-link!
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
@@ -2242,8 +2248,7 @@
             [(Cancel mask cancelled?)
               (native_dynamic.CancelScope mask cancelled?)])))])
     [(Interrupted)
-      (source-tool-link-plan! target (& inputs.origins) "")
-      (source-tool-native-event! target "typelisp-dynamic-elf-v1" -1)
+      (source-tool-dynamic-link-interrupted! target inputs)
       (Err (string.copy (& source-tool-interrupted-message)))]
     [(Err why)
       (source-tool-link-plan! target (& inputs.origins) "")

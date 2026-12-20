@@ -115,7 +115,9 @@
   (ArchiveInput object_views.Vec)
   ;; The same bytes back the view, provider identity and final binding.
   (DsoInput DsoView (__tl_dyn-array u8))
-  (ScriptInput script.LinkerScript))
+  ;; Searched scripts carry a file index for each operand. Raw scripts
+  ;; and the standalone selector use the declared inventory instead.
+  (ScriptInput script.LinkerScript (__tl_dyn-array i64)))
 
 (defstruct SelectFile
   (label String)
@@ -881,21 +883,26 @@
   (let
     [f : (& r SelectFile) (file-at request file)]
     (match f.body
-      [(ScriptInput body)
+      [(ScriptInput body targets)
         (for [j (iterator.range first (+ first count))]
           (let
             [input : (& r script.LinkerScriptInput)
               (& (array-ref body.inputs.slots j))]
+            [bound (> (array-length targets) 0)]
             [target : i64
-              (match input.kind
-                [(Library) (lookup-file! s request (& input.name))]
-                [(Path)
-                  (let
-                    [exact : i64 (script-path request (& input.name))]
-                    (if (>= exact 0)
-                      exact
-                      (script-name s request (& input.name))))])]
-            (if (>= target 0)
+              (if bound
+                (if (= (array-length targets) body.inputs.len)
+                  (array-ref targets j)
+                  -1)
+                (match input.kind
+                  [(Library) (lookup-file! s request (& input.name))]
+                  [(Path)
+                    (let
+                      [exact : i64 (script-path request (& input.name))]
+                      (if (>= exact 0)
+                        exact
+                        (script-name s request (& input.name))))]))]
+            (if (or bound (>= target 0))
               (use-file! s request target (or as-needed input.as-needed) depth)
               (match input.kind
                 [(Library) unit]
@@ -927,7 +934,7 @@
           "linker scripts nest too deeply"))
       (return unit))
     (match f.body
-      [(ScriptInput body)
+      [(ScriptInput body _)
         (for [i (iterator.range 0 body.items.len)]
           (match (array-ref body.items.slots i).command
             [(Input first count)
@@ -963,7 +970,7 @@
       (scan-archive! s request file)
       (when (> s.group-depth 0) (ints.push-ref! (&mut s.group) file))]
     [(DsoInput _ _) (load-dso! s request file as-needed)]
-    [(ScriptInput _) (expand-script! s request file as-needed depth)]))
+    [(ScriptInput _ _) (expand-script! s request file as-needed depth)]))
 
 (define (version-row!
   [s : (&mut Selector)]

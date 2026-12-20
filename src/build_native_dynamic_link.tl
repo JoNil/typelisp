@@ -433,9 +433,10 @@
           (when (regular-file? (& path)) (return path))))))
   "")
 
-(define (contains-path? [files : (& sources.Vec)] [path : (& str)]) : bool
-  (any? [k (iterator.range 0 files.len)]
-    (string.eq (& (array-ref files.slots k).path) path)))
+(define (path-index [files : (& sources.Vec)] [path : (& str)]) : i64
+  (for [k (iterator.range 0 files.len)]
+    (when (string.eq (& (array-ref files.slots k).path) path) (return k)))
+  -1)
 
 ;; A file a linker script names: an absolute path as written; a bare name
 ;; (ncurses' `INPUT(libncursesw.so.6 -ltinfo)`) in each directory of `dirs`,
@@ -456,51 +457,56 @@
           (when (regular-file? (& path)) (return path))))
       ""]))
 
-;; A library that is a GNU linker script (glibc's libm.so, ncurses'
-;; libncursesw.so) names further files: each becomes a named file the driver
-;; resolves the script's inputs to, and is itself read when it is a script.
-(define (script-files!
+;; Record the chosen named file for every searched script operand. Repeating
+;; the lookup by basename in the combined inventory could select a later raw
+;; argument instead. Keep the original bytes and parsed spellings intact.
+(define (read-searched!
   [inputs : (&mut Inputs)]
   [dirs : (& svec.Vec)]
-  [source : (& driver.Source)]
+  [path : String]
   [depth : i64]) : LinkResult
   (let
-    [path (& source.path)]
-    (match (& source.data)
-      [(Err why) (Err (string.copy why))]
-      [(Binary _ _) (Ok)]
-      [(Script _ parsed)
-        (when
-          (>= depth select.max-script-depth)
-          (return
-            (Err
-              (cat.str-cat
-                (string.copy path)
-                ": linker scripts nest too deeply"))))
-        (for [i (iterator.range 0 parsed.inputs.len)]
+    [data : driver.SourceData
+      (match (driver.read-data (& path) (&mut inputs.remaining))
+        [(Err why) (return (Err why))]
+        [(Binary bytes kind) (Binary bytes kind)]
+        [(Script bytes parsed _)
+          (when
+            (>= depth select.max-script-depth)
+            (return (Err (cat.str-cat path ": linker scripts nest too deeply"))))
           (let
-            [input (& (array-ref parsed.inputs.slots i))]
-            [found : String (script-input-path dirs input)]
-            (when
-              (string.eq (& found) "")
-              (return
-                (Err
-                  (cat.str-cat
-                    (string.copy path)
-                    ": cannot find "
-                    (match input.kind
-                      [(script.Library) "-l"]
-                      [(script.Path) ""])
-                    (string.copy (& input.name))
-                    " in "
-                    (joined dirs)))))
-            (unless
-              (contains-path? (& inputs.named) (& found))
+            [targets (__tl_make-array i64 parsed.inputs.len)]
+            (for [i (iterator.range 0 parsed.inputs.len)]
               (let
-                [child (driver.read-source found (&mut inputs.remaining))]
-                (try (script-files! inputs dirs (& child) (+ depth 1)))
-                (sources.push-ref! (&mut inputs.named) child)))))
-        (Ok)])))
+                [input (& (array-ref parsed.inputs.slots i))]
+                [found : String (script-input-path dirs input)]
+                (when
+                  (string.eq (& found) "")
+                  (return
+                    (Err
+                      (cat.str-cat
+                        path
+                        ": cannot find "
+                        (match input.kind
+                          [(script.Library) "-l"]
+                          [(script.Path) ""])
+                        (string.copy (& input.name))
+                        " in "
+                        (joined dirs)))))
+                (let
+                  [index (path-index (& inputs.named) (& found))]
+                  (when
+                    (< index 0)
+                    (try (read-searched! inputs dirs found (+ depth 1)))
+                    (set! index (- inputs.named.len 1)))
+                  (set! (array-ref targets i) index))))
+            (Script bytes parsed targets))])]
+    (sources.push-ref!
+      (if (= depth 0)
+        (&mut inputs.direct)
+        (&mut inputs.named))
+      (driver.Source path false data))
+    (Ok)))
 
 (define (suffix? [text : (& str)] [tail : (& str)]) : bool
   (let
@@ -608,10 +614,7 @@
                 (if (= (array-length s.profile.search-roots) 0)
                   " (the toolchain profile declares no library search root)"
                   "")))))
-        (let
-          [source (driver.read-source path (&mut inputs.remaining))]
-          (try (script-files! (&mut inputs) (& dirs) (& source) 0))
-          (sources.push-ref! (&mut inputs.direct) source))))
+        (try (read-searched! (&mut inputs) (& dirs) path 0))))
     ;; `--as-needed` holds for the program's later inputs; `--no-undefined`
     ;; is an executable's own rule.
     (let
@@ -653,8 +656,8 @@
               [path : String (host-path s (& file.path))]
               (unless
                 (or
-                  (contains-path? (& inputs.direct) (& path))
-                  (contains-path? (& inputs.named) (& path)))
+                  (>= (path-index (& inputs.direct) (& path)) 0)
+                  (>= (path-index (& inputs.named) (& path)) 0))
                 (let
                   [source (driver.read-source path (&mut inputs.remaining))]
                   (match (& source.data)

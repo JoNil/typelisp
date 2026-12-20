@@ -5927,7 +5927,7 @@
                 (& (array-ref request.profile-files.slots (- i direct))))]
             [digest
               (match (& file.data)
-                [(or (Binary bytes _) (Script bytes _))
+                [(or (Binary bytes _) (Script bytes _ _))
                   (match (sha256.digest (byte_buf.as-bytes bytes))
                     [(Sha256FinalizeOk hash) (sha256.to-hex (& hash))]
                     [(Sha256FinalizeErr _)
@@ -5951,7 +5951,18 @@
                   (build-package-transcript-field "link-file-digest" digest)
                   (if file.as-needed
                     (build-package-transcript-field "as-needed" "true")
-                    ""))))))
+                    ""))))
+            (match (& file.data)
+              [(Script _ _ targets)
+                (for [index targets]
+                  (set!
+                    out
+                    (text_buf.append
+                      out
+                      (build-package-transcript-field
+                        "script-target"
+                        (string.int->string (deref index))))))]
+              [_ unit])))
         (Ok (text_buf.render out)))]
     [(Other)
       (let
@@ -7576,13 +7587,24 @@
           (>= mask 0)
           (let
             [interrupted (build-package-publication-cancelled? mask)]
-            [status (build-package-publication-cancel-leave mask)]
+            ;; Unblocking delivers a pending signal immediately. Failed
+            ;; preparation (including an interrupted probe) already reported.
             (when
-              (= status 1)
-              (events.report-error
-                "build: failed to restore cancellation delivery"))
-            (when (!= status 0) (return status))
-            (when interrupted (return 1))))
+              interrupted
+              (match (& prepared)
+                [(Ok)
+                  (build_run_core.source-tool-dynamic-link-interrupted!
+                    target
+                    (& link-inputs))]
+                [(Err _) unit]))
+            (let
+              [status (build-package-publication-cancel-leave mask)]
+              (when
+                (= status 1)
+                (events.report-error
+                  "build: failed to restore cancellation delivery"))
+              (when (!= status 0) (return status))
+              (when interrupted (return 1)))))
         (match prepared
           [(Err message)
             (events.report-error message)
