@@ -880,7 +880,7 @@
             --locked --update-lock --resolved-dep <alias> <path> <context> <targets> --dependency-context <context>
             --package-metadata <name> <version> <kind> <entry> <digest>
             --package-link <scope> <field> <value> --worker-cache-remote <component> <public>
-            --worker-tools <linker> <cc> <archiver> <cwd> <as-origin> <link-origin> <cc-origin> <ar-origin>
+            --worker-tools <linker> <cc> <cwd> <as-origin> <link-origin> <cc-origin>
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-toolchain-profile <id> <origin> <generation> <store>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git> <embedded-source-manifest> <package-policy>
@@ -1174,16 +1174,12 @@
               (process.command
                 (cli_option.cli-args-value-at (& args) 2)
                 (process.args-empty))
-              (process.command
-                (cli_option.cli-args-value-at (& args) 3)
-                (process.args-empty))
-              (cli_option.cli-args-value-at (& args) 4)
+              (cli_option.cli-args-value-at (& args) 3)
               (process.env-empty)
               (native_tools.SourceToolOrigins
+                (cli_option.cli-args-value-at (& args) 4)
                 (cli_option.cli-args-value-at (& args) 5)
-                (cli_option.cli-args-value-at (& args) 6)
-                (cli_option.cli-args-value-at (& args) 7)
-                (cli_option.cli-args-value-at (& args) 8))
+                (cli_option.cli-args-value-at (& args) 6))
               (native_tools.AmbientTools)))
           (set! has-tools true)]
         [(string.eq args.name "--worker-toolchain-profile")

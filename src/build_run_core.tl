@@ -1381,7 +1381,6 @@
     out))
 
 (define (source-tool-native-event!
-  [role : (& str)]
   [target : be_state.CompilerBackendTarget]
   [tool : (& str)]
   [status : i64]) : unit
@@ -1390,7 +1389,7 @@
     (with-scratch
       (let
         [out : events.EventRecord (events.begin-record "native-tool")]
-        (events.string-field (&mut out) "role" role)
+        (events.string-field (&mut out) "role" "linker")
         (events.string-field
           (&mut out)
           "target"
@@ -1440,12 +1439,8 @@
         (events.append (&mut out) "]")
         (events.finish-record! out)))))
 
-(defenum SourceToolRole
-  (Linker)
-  (Archiver))
-
-;; Run `command`; a failed linker names the declarations behind the libraries
-;; it could not find (source-tool-link-failure-notes).
+;; Run the linker `command`; a failure names the declarations behind the
+;; libraries it could not find (source-tool-link-failure-notes).
 ;; Poll the contained child between cancellation queries. A timeout moves the
 ;; live authority into the result, so each round owns exactly one child.
 (define (source-tool-await-cancellable
@@ -1487,27 +1482,12 @@
 
 (define (source-tool-run-command-for
   [tools : (& native_tools.SourceToolBindings)]
-  [role : SourceToolRole]
   [target : be_state.CompilerBackendTarget]
   [command : process.ProcessCommand]
   [link-inputs : SourceToolLinkInputs]
   [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
   (let
-    [role-name : String
-      (match role
-        [(Linker) "linker"]
-        [(Archiver) "archiver"])]
-    [failure-name : String
-      (if (and
-        (match role
-          [(Archiver) true]
-          [_ false])
-        (match target
-          [(Linux) true]
-          [_ false]))
-        "archiver (deterministic Linux archives require rcsD support; use GNU ar or llvm-ar)"
-        (string.copy (& role-name)))]
     [tool : String (process.command-executable command)]
     [_selected : unit
       (let
@@ -1519,19 +1499,16 @@
             (Err
               (str_cat.str-cat
                 (string.copy (& tools.origins.linker))
-                ": the profile has no "
-                (string.copy (& role-name))
-                " tool")))))]
+                ": the profile has no linker tool")))))]
     [command-to-run : process.ProcessCommand
       (source-tool-execution-command tools command)]
     (match (match (source-tool-run-output command-to-run cancel)
       [(ToolFinished result) result]
       [(ToolInterrupted)
-        (source-tool-native-event! (& role-name) target (& tool) -1)
+        (source-tool-native-event! target (& tool) -1)
         (return (Err (string.copy (& source-tool-interrupted-message))))])
       [(OkProcessOutput output)
         (source-tool-native-event!
-          (& role-name)
           target
           (& tool)
           (process.output-status output))
@@ -1548,44 +1525,19 @@
                   [stderr : String (process.output-stderr output)]
                   (source-tool-link-failure-notes (& stderr) (& link-inputs))))]
             (Err
-              (match role
-                [(Linker)
-                  (str_cat.str-cat
-                    (source-tool-host-link-error
-                      (LinkHostFailed)
-                      target
-                      (str_cat.str-cat "'" tool "' exited with status " status))
-                    notes)]
-                [(Archiver)
-                  (str_cat.str-cat
-                    "Error: "
-                    failure-name
-                    " '"
-                    tool
-                    "' failed for target "
-                    (source-tool-target-name target)
-                    " with status "
-                    status
-                    notes)]))))]
-      [(ErrProcessOutput error)
-        (source-tool-native-event! (& role-name) target (& tool) -1)
-        (Err
-          (match role
-            [(Linker)
-              (source-tool-host-link-error
-                (LinkHostUnavailable)
-                target
-                (str_cat.str-cat "'" tool "': " (process.error-message error)))]
-            [(Archiver)
               (str_cat.str-cat
-                "Error: failed to run "
-                failure-name
-                " '"
-                tool
-                "' for target "
-                (source-tool-target-name target)
-                ": "
-                (process.error-message error))]))])))
+                (source-tool-host-link-error
+                  (LinkHostFailed)
+                  target
+                  (str_cat.str-cat "'" tool "' exited with status " status))
+                notes))))]
+      [(ErrProcessOutput error)
+        (source-tool-native-event! target (& tool) -1)
+        (Err
+          (source-tool-host-link-error
+            (LinkHostUnavailable)
+            target
+            (str_cat.str-cat "'" tool "': " (process.error-message error))))])))
 
 ;; The host tool's name, status and error text stay in the note.
 (define (source-tool-host-link-error
@@ -1898,77 +1850,6 @@
               (process.env-cons "TEMP" scratch (process.env-empty)))))]
       [_ (Ok (source-tool-bind-command (& tools.linker) args))])))
 
-(define (source-tool-archiver-command
-  [tools : (& native_tools.SourceToolBindings)]
-  [obj-path : String]
-  [archive-path : String])
-  (:cold) : process.ProcessCommand
-  (source-tool-bind-command
-    (& tools.archiver)
-    (process.args-cons
-      "rcsD"
-      (process.args-cons archive-path (process.args-single obj-path)))))
-
-(define (source-tool-windows-msvc-archiver-args
-  [obj-path : String]
-  [archive-path : String])
-  (:cold) : process.ProcessStringList
-  (process.args-cons
-    "/NOLOGO"
-    (process.args-cons
-      "/Brepro"
-      (process.args-cons
-        (str_cat.str-cat "/OUT:" archive-path)
-        (process.args-single obj-path)))))
-
-(define (source-tool-windows-llvm-archiver-args
-  [obj-path : String]
-  [archive-path : String])
-  (:cold) : process.ProcessStringList
-  (process.args-cons
-    "--format=coff"
-    (process.args-cons
-      "rcsD"
-      (process.args-cons archive-path (process.args-single obj-path)))))
-
-(define (source-tool-ascii-fold-char [c : char])
-  (:cold) : char
-  (if (and (>= c 'A') (<= c 'Z'))
-    (cast (+ (cast c : i64) 32) : char)
-    c))
-
-(define (source-tool-ascii-case-eq [left : (& left str)] [right : String])
-  (:cold) : bool
-  (let
-    [left-n : i64 (string.string-length left)]
-    [right-n : i64 (string.string-length right)]
-    [i : i64 0]
-    [same : bool (= left-n right-n)]
-    (while (and same (< i left-n))
-      (if (=
-        (source-tool-ascii-fold-char (string.string-ref left i))
-        (source-tool-ascii-fold-char (string.string-ref right i)))
-        unit
-        (set! same false))
-      (+= i 1))
-    same))
-
-(define (source-tool-windows-llvm-archiver-name? [command : (& command str)])
-  (:cold) : bool
-  (let
-    [basename : String (source-tool-fs-basename command)]
-    (or
-      (source-tool-ascii-case-eq basename "llvm-ar")
-      (source-tool-ascii-case-eq basename "llvm-ar.exe"))))
-
-(define (source-tool-windows-msvc-archiver-name? [command : (& command str)])
-  (:cold) : bool
-  (let
-    [basename : String (source-tool-fs-basename command)]
-    (or
-      (source-tool-ascii-case-eq basename "lib")
-      (source-tool-ascii-case-eq basename "lib.exe"))))
-
 (define (source-tool-bind-command
   [binding : (& process.ProcessCommand)]
   [args : process.ProcessStringList]) : process.ProcessCommand
@@ -1980,28 +1861,6 @@
         command
         (process.command-env binding))
       (process.command-with-env-list command (process.command-env binding)))))
-
-(define (source-tool-windows-archiver-command
-  [tools : (& native_tools.SourceToolBindings)]
-  [obj-path : String]
-  [archive-path : String])
-  (:cold) : ResultSourceToolCommand
-  (let
-    [command : String (process.command-executable (& tools.archiver))]
-    (cond
-      [(source-tool-windows-llvm-archiver-name? (& command))
-        (Ok
-          (source-tool-bind-command
-            (& tools.archiver)
-            (source-tool-windows-llvm-archiver-args obj-path archive-path)))]
-      [(source-tool-windows-msvc-archiver-name? (& command))
-        (Ok
-          (source-tool-bind-command
-            (& tools.archiver)
-            (source-tool-windows-msvc-archiver-args obj-path archive-path)))]
-      [else
-        (Err
-          "TYPELISP_WINDOWS_LIB must resolve to llvm-ar(.exe) or MSVC lib(.exe); deterministic Windows archives require llvm-ar --format=coff rcsD or lib.exe /Brepro")])))
 
 (define (source-tool-clean-temp-step
   [first : SourceToolCommandStatus]
@@ -2379,7 +2238,7 @@
             [(Cancel mask cancelled?)
               (native_dynamic.CancelScope mask cancelled?)])))])
     [(Interrupted)
-      (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" -1)
+      (source-tool-native-event! target "typelisp-dynamic-elf-v1" -1)
       (Err (string.copy (& source-tool-interrupted-message)))]
     [(Err why) (source-tool-dynamic-link-failed target inputs why)]
     [(Ok sealed provenance)
@@ -2399,11 +2258,7 @@
         (& inputs.archives)
         debug?)
         [(Ok)
-          (source-tool-native-event!
-            "linker"
-            target
-            "typelisp-dynamic-elf-v1"
-            0)
+          (source-tool-native-event! target "typelisp-dynamic-elf-v1" 0)
           (source-tool-write-link-explanation!
             inputs
             (&
@@ -2418,7 +2273,7 @@
   [inputs : (& SourceToolLinkInputs)]
   [why : String])
   (:cold) : SourceToolCommandStatus
-  (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" 1)
+  (source-tool-native-event! target "typelisp-dynamic-elf-v1" 1)
   (let
     [notes : String (source-tool-link-failure-notes (& why) inputs)]
     (Err (str_cat.str-cat "Error: dynamic ELF link: " why notes))))
@@ -2551,11 +2406,7 @@
                     (static_elf.Preserve))
                   (source-tool-explaining? (& link-inputs)))))
               [(Linked)
-                (source-tool-native-event!
-                  "linker"
-                  target
-                  "typelisp-static-elf-v1"
-                  0)
+                (source-tool-native-event! target "typelisp-static-elf-v1" 0)
                 (return (Ok))]
               [(Failed failure)
                 ;; Past its capacity the static linker yields to the host
@@ -2566,11 +2417,7 @@
                     (match (& failure.kind)
                       [(Capacity) false]
                       [_ true]))
-                  (source-tool-native-event!
-                    "linker"
-                    target
-                    "typelisp-static-elf-v1"
-                    1)
+                  (source-tool-native-event! target "typelisp-static-elf-v1" 1)
                   (return
                     (Err
                       (source-tool-static-link-error
@@ -2587,7 +2434,6 @@
                 [else "the link has archives the internal linker does not take"]))))
         (match (source-tool-run-command-for
           tools
-          (Linker)
           target
           (try
             (source-tool-linux-link-command
@@ -2673,7 +2519,6 @@
               (deref external-fallback)
               (source-tool-link-plan! target (& link-inputs.origins) "")
               (source-tool-native-event!
-                "linker"
                 target
                 "typelisp-static-pe-v1"
                 (match (& result)
@@ -2728,7 +2573,6 @@
             [result : SourceToolCommandStatus
               (match (source-tool-run-command-for
                 tools
-                (Linker)
                 target
                 command
                 link-inputs
@@ -4052,8 +3896,6 @@
       (set!
         tools.crt-linker
         (process.command-with-env tools.crt-linker name value))]
-    [(string.eq role "archiver")
-      (set! tools.archiver (process.command-with-env tools.archiver name value))]
     [else (return (Err "build: invalid worker tool environment role"))])
   (Ok tools))
 
@@ -4062,22 +3904,22 @@
   [tools : (& native_tools.SourceToolBindings)]) : process.ProcessStringList
   (set!
     args
+    (source-tool-worker-append-option
+      args
+      "--worker-tools"
+      (process.command-executable (& tools.linker))))
+  (set!
+    args
     (source-tool-args-append
-      (source-tool-args-append
-        (source-tool-worker-append-option
-          args
-          "--worker-tools"
-          (process.command-executable (& tools.linker)))
-        (& (process.command-executable (& tools.crt-linker))))
-      (& (process.command-executable (& tools.archiver)))))
+      args
+      (& (process.command-executable (& tools.crt-linker)))))
   (set! args (source-tool-args-append args (& tools.cwd)))
   (let
-    [origins : (Array String 4)
+    [origins : (Array String 3)
       (array
         (string.copy (& tools.origins.assembler))
         (string.copy (& tools.origins.linker))
-        (string.copy (& tools.origins.crt-linker))
-        (string.copy (& tools.origins.archiver)))]
+        (string.copy (& tools.origins.crt-linker)))]
     (for [i (iterator.range 0 (array-length origins))]
       (set! args (source-tool-args-append args (& (array-ref origins i))))))
   ;; The worker reloads and revalidates the same selected generation.
@@ -4111,10 +3953,7 @@
       args
       "crt-linker"
       (& (process.command-env (& tools.crt-linker)))))
-  (source-tool-worker-append-env
-    args
-    "archiver"
-    (& (process.command-env (& tools.archiver)))))
+  args)
 
 (define (source-tool-read-worker-manifest [size : (& str)]) : ResultSourceToolString
   (let

@@ -145,11 +145,13 @@ that runs no tool keeps the selection unresolved and refuses any tool use.
 The C-runtime link rereads the generation its process revalidated without
 hashing its files again. At its spawn, a freestanding link checks the
 linker's bytes against the profile's linker row. The tools then come from
-the profile alone. The linker, archiver and driver are
-the profile's tool rows, run with an exact empty environment. Windows links
+the profile alone. The profile's linker and driver
+tool rows run with an exact empty environment; its archiver row stays part
+of the sealed profile and is revalidated even though owned archives are
+written in process. Windows links
 pass `/LIBPATH:` for the bound library roots. The Linux C-runtime link uses
 the profile's dyn-nonpie inventory. Under a selection, no `CC`,
-`TYPELISP_LINUX_CC`, `TYPELISP_WINDOWS_LINK`, `TYPELISP_WINDOWS_LIB`, `PATH`
+`TYPELISP_LINUX_CC`, `TYPELISP_WINDOWS_LINK`, `PATH`
 search, inherited `LIB`/`LIBRARY_PATH` or MSVC discovery runs, and the Linux
 driver is never probed. Package freshness includes the profile ID and
 generation.

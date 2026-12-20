@@ -275,8 +275,8 @@ Windows the fixpoint script runs from Git Bash and links with `lld-link` by
 default. Set `TYPELISP_WINDOWS_LINK` to override that linker. The script only
 consults `TYPELISP_WINDOWS_CLANG` for a published seed whose assembler help
 lacks the Windows target. The Windows package archive gate also requires
-`llvm-ar` and checks
-the deterministic `TYPELISP_WINDOWS_LIB` contract documented in
+`llvm-ar` for its oracle and checks
+that owned archives ignore `TYPELISP_WINDOWS_LIB`, documented in
 [`packages.md`](../docs/packages.md).
 
 `sh scripts/ci-verify.sh --list-gates linux` (or `windows`) lists the required

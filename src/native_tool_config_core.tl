@@ -72,8 +72,7 @@
 (defstruct SourceToolOrigins
   (assembler String)
   (linker String)
-  (crt-linker String)
-  (archiver String))
+  (crt-linker String))
 
 (clone_gen.gen-clone SourceToolOrigins)
 
@@ -83,7 +82,6 @@
   (linux-cc String)
   (cc String)
   (windows-link String)
-  (windows-lib String)
   (has-path bool)
   (path String)
   (inherited process.ProcessEnvList))
@@ -99,7 +97,6 @@
       (env.var-value "TYPELISP_LINUX_CC")
       (env.var-value "CC")
       (env.var-value "TYPELISP_WINDOWS_LINK")
-      (env.var-value "TYPELISP_WINDOWS_LIB")
       (match path-value
         [(EnvSomeString _) true]
         [(EnvNoString) false])
@@ -152,7 +149,6 @@
 (defstruct SourceToolBindings
   (linker process.ProcessCommand)
   (crt-linker process.ProcessCommand)
-  (archiver process.ProcessCommand)
   (cwd String)
   (inherited-env process.ProcessEnvList)
   (origins SourceToolOrigins)
@@ -263,14 +259,12 @@
           (SourceToolBindings
             (source-tool-captured-command "ld" cwd (& path-list))
             (source-tool-captured-command cc.value cwd (& path-list))
-            (process.command "ar" (process.args-empty))
             (string.copy cwd)
             inherited-env
             (SourceToolOrigins
               "in-process Linux assembler"
               "target default"
-              cc.origin
-              "target default")
+              cc.origin)
             (AmbientTools)))]
       [(Windows)
         (let
@@ -282,24 +276,15 @@
               "lld-link"
               cwd
               (& path-list))]
-          ;; Preserve the legacy override setting for native-tool config reports.
-          ;; Owned archive production has no archiver to resolve from PATH or MSVC.
-          [lib : CompilerHostSetting
-            (setting-of
-              (& snapshot.windows-lib)
-              "TYPELISP_WINDOWS_LIB"
-              (CompilerHostSetting "llvm-ar" "target default"))]
           (SourceToolBindings
             link.command
             (process.command "" (process.args-empty))
-            (process.command lib.value (process.args-empty))
             (string.copy cwd)
             inherited-env
             (SourceToolOrigins
               "in-process Windows assembler"
               link.origin
-              "unused on Windows"
-              lib.origin)
+              "unused on Windows")
             (AmbientTools)))])))
 
 (defstruct InvocationNativeTools
@@ -320,7 +305,7 @@
     (empty-bindings)
     ""
     ""
-    (AmbientEnv "" "" "" "" false "" (process.env-empty))))
+    (AmbientEnv "" "" "" false "" (process.env-empty))))
 
 ;: Bindings that run no tool yet: deferred ambient lookup, a pending or
 ;: rejected selection. Every role's origin names the selection.
@@ -334,14 +319,9 @@
     (SourceToolBindings
       (process.command "" (process.args-empty))
       (process.command "" (process.args-empty))
-      (process.command "" (process.args-empty))
       (string.copy cwd)
       (process.env-empty)
-      (SourceToolOrigins
-        ""
-        (string.copy (& origin))
-        (string.copy (& origin))
-        origin)
+      (SourceToolOrigins "" (string.copy (& origin)) (string.copy (& origin)))
       selection)))
 
 (define (selection-origin [source : (& SelectionSource)]) : String
@@ -550,7 +530,6 @@
             (if linux?
               (profile-tool (& stored.profile) roots 3)
               (process.command "" (process.args-empty)))
-            (profile-tool (& stored.profile) roots 1)
             (string.copy cwd)
             (process.env-empty)
             (SourceToolOrigins
@@ -560,8 +539,7 @@
               (string.copy (& origin))
               (if linux?
                 (string.copy (& origin))
-                "unused on Windows")
-              origin)
+                "unused on Windows"))
             (ProfileSealed
               (SealedSelection
                 (SelectionSource

@@ -223,7 +223,7 @@ shown as the paths the loader uses on this machine. Native tool rows identify
 the selected target default, toolchain discovery, environment override or
 [selected toolchain profile](native-link-v1.md#select-a-profile-for-builds)
 (`cli` for `--toolchain-profile`, `user` for `toolchain select`).
-The in-process Linux assembler has a `builtin` origin.
+The in-process assemblers and archive producers have a `builtin` origin.
 Both formats replace executable selections, configuration values taken from
 the environment, credential-bearing URLs and raw linker arguments with
 `<redacted>`. Unrelated environment variables are outside the configuration
@@ -675,8 +675,8 @@ host `.tlci` output. Backend settings also affect `.tlci` when they change its
 compile-time metadata or code.
 
 The adjacent `<runtime-artifact>.runtime-inputs` file binds retained runtime
-outputs to all material codegen, assembler, archiver, linker, compiler, tool,
-and dependency inputs and is managed as package build state. Linux assembly
+outputs to all material codegen, assembler, archive producer, linker,
+compiler, tool, and dependency inputs and is managed as package build state. Linux assembly
 records the in-process assembler route and compiler producer identity.
 The two freshness decisions are independent, but every changed side is staged and committed in
 one transaction. A failure before commit leaves the previous pair untouched;
@@ -758,9 +758,10 @@ recovery. The dependency lockfile and sysroot publication contracts are
 described separately below.
 
 Owned archives require no external archiver. The archive producer uses the
-in-process assemblers on both hosts. `TYPELISP_WINDOWS_LIB` remains a
-native-tool configuration reporting setting. Changing it leaves owned
-archive production and freshness unchanged.
+in-process assemblers on both hosts. `config show` reports the package
+archiver row as the target's `builtin` in-process archive producer.
+`TYPELISP_WINDOWS_LIB` is ignored: changing it or supplying an unknown
+command leaves owned archive production and freshness unchanged.
 
 Explicit native archives, including C-wrapper libraries, pass through to the
 final linker in manifest order. A Windows executable with a declared native
@@ -957,7 +958,7 @@ command. The relative release-file path is bound to the invocation directory.
 | `TYPELISP_REMAP_PATH_PREFIX` | A `FROM=TO` mapping for emitted debug paths when debug information is enabled. |
 | `TYPELISP_LAZY_IMPORTS`, `TYPELISP_LAZY_DOTTED_IMPORTS` | Loader execution policy. `0`, `false`, or `off` disables lazy imports. |
 | `TYPELISP_BACKEND_CODE_MODEL` | Code model for emitted native artifacts. |
-| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK`, `TYPELISP_WINDOWS_LIB` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. A [selected toolchain profile](native-link-v1.md#select-a-profile-for-builds) ignores all of these. |
+| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. A [selected toolchain profile](native-link-v1.md#select-a-profile-for-builds) ignores all of these. |
 | `PATH`, `LIB`, `LIBPATH`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `SDKROOT` | Native tool search and execution inputs recorded in package artifact fingerprints. |
 | `TYPELISP_DOC_OPEN_PROGRAM`, `DISPLAY`, `WAYLAND_DISPLAY`, `SESSIONNAME`, `WT_SESSION` | Documentation viewer and graphical session detection. |
 | `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | Machine-local preference file discovery on the host. |
