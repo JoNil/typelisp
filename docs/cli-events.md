@@ -1,6 +1,6 @@
 # Machine-readable CLI events
 
-Pass `--message-format json` to `build`, `check`, `compile`, `doc`, `lint`,
+Pass `--message-format json` to `build`, `check`, `compile`, `doc`, `fetch`, `lint`,
 `run`, `test`, `new`, `init`, `clean`, `cache`, `expand`, `inspect`, or `explain` with the command's usual arguments. Add the option
 among the command's options. The default format is `human`, which can also be
 selected explicitly. Lint's `--format` continues to select the human renderer.
@@ -123,6 +123,36 @@ require a schema version increment.
   (`legacy` or `versioned`), and the `outcome` (`hit`, `miss`, `corrupt`,
   `published`, or `reused`). A fetch can report a miss or corrupt entry and
   subsequently publish a checkout or reuse one published by another process.
+- **`git-acquisition`** tracks one online attempt to populate the package
+  cache. Each record identifies the `dependency` alias, the requested
+  `pin_kind` (`rev`, `branch` or `tag`) and a `phase`. A lock replay requests
+  a `rev` even for a dependency originally pinned by name. A warm exact hit,
+  an offline refusal and an inactive lock row produce no acquisition records.
+
+  A successful attempt reports `resolve`, `negotiate`, `pack-received`,
+  `pack-verified`, `tag-verified` (only for a peeled tag chain),
+  `commit-verified`, `plan`, `materialize`, `inventory`, `admission`, then
+  `publication` or `winner-reuse`. A named pin can find a verified winner
+  once its commit is known. Cache records can occur between phases.
+
+  Negotiation reports `protocol` (`v0`, `v1` or `v2`), `object_format`
+  (`sha1` or `sha256`) and `depth` (1 for depth one, 0 for no depth request).
+  Phase records carry the corresponding bounded counts. The `terminal`
+  record repeats negotiated fields when available and summarizes `refs`,
+  `pack_bytes`, `objects`, `entries` and `inventory_bytes`. These count
+  listed refs, pack bytes received, verified objects, planned entries and
+  encoded inventory bytes. Counts start at zero and can be partial on failure.
+
+  Progress stops at the first failure. After the stage and cache handles
+  close, `cleanup` reports `outcome` of `complete` or `failed`. Exactly one
+  `terminal` record follows with `outcome` of `success` or `failed`. Failures
+  include `failed_phase` and a closed `reason` such as `remote-refused`,
+  `cancelled`, `admission` or `cleanup`. These records omit URLs, ref names,
+  object IDs, paths, server text and payloads. Acquisition success covers
+  the cache transaction only. A cancellation before publication stops the
+  attempt and runs cleanup, including while waiting for the cache slot.
+  An interrupt after commit can stop the command with the entry already
+  published. Check `package-lock` and `command-status` separately.
 - **`package-lock`** carries the lockfile `path` and `outcome` (`replayed`,
   `unchanged`, `reused`, `published`, or `failed`). The `dependency` alias is
   present on replay and null for lockfile-wide outcomes. A transaction error

@@ -2,6 +2,7 @@
 ;; under test control. Most responses close their connection; the reuse
 ;; scenario keeps discovery open for the listing request.
 (import git_protocol_tests as script)
+(import git_acquire_core as acquire)
 (import stdlib.fs)
 (import git_object_core as git)
 (import git_checkout_materialize_core as writer)
@@ -244,6 +245,7 @@
         [_ (io.panic "create stage")])]
     [file (str_cat.str-cat (string.copy (& path)) "/a")]
     [state (Peer 0 0 0 0 0 0 0 0)]
+    [report (acquire.new-report)]
     [peer
       (unsafe
         (ptr-addr-of state))]
@@ -301,7 +303,10 @@
           ;; request, and finishes before this frame releases the peer.
           (lambda () : refs.CheckoutSockets
             (unsafe
-              (refs.checkout-sockets adapter)))))]
+              (refs.checkout-sockets adapter)))
+          (&mut report)
+          (lambda ([_event : acquire.Event]) : unit
+            unit)))]
     [message
       (match result
         [(Ok id _ _)
@@ -316,7 +321,7 @@
                 "file bytes")]
             [_ (io.panic "read file")])
           id]
-        [(Err reason) reason])]
+        [(Err reason) (refs.checkout-message reason)])]
     (match (fs.try-remove-file-if-exists (& file))
       [(OkIoUnit) unit]
       [_ (io.panic "remove file")])

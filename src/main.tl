@@ -268,6 +268,12 @@
 
 (define (cli-message-arguments [command : (& str)] [count : i64]) : bool
   (cond
+    [(cli-eq? command "fetch")
+      (cli_option.cli-message-arguments!
+        package_fetch_cli_core.fetch-cli-options
+        2
+        count
+        false)]
     [(cli-eq? command "cache")
       (cli_option.cli-message-arguments!
         cache_cli.cache-cli-options

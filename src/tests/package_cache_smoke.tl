@@ -328,7 +328,7 @@
 (define (transaction-stage [parent : (& rooted.Directory)] [path : (& str)]) : tx.Stage
   (match (tx.begin-stage parent path tx.never-cancelled)
     [(Ok attempt) attempt]
-    [(Err reason) (io.panic (& reason))]))
+    [(or (Err reason) (CleanupFailed reason)) (io.panic (& reason))]))
 
 (define (transaction-finish
   [stage : (&mut tx.Stage)]

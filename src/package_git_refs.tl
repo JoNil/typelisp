@@ -2,7 +2,8 @@
 ;; and the verified checkout of an active one. Every connection of one
 ;; operation shares its time budget, DNS snapshot and verified TLS session. The
 ;; caller owns a scratch arena for the entire operation. Only hex IDs, the
-;; verified commit object, the encoded inventory or a closed error escape it.
+;; verified commit object, the encoded inventory, a bounded report and a
+;; closed error escape it.
 (import git_acquire_core as acquire)
 (import git_acquire_http_core as acquire_http)
 (import git_checkout_inventory_core as inv)
@@ -36,15 +37,6 @@
   (Err String))
 
 (clone.gen-clone ResultCommit)
-
-;; A verified checkout: the commit ID, its raw commit object and the encoded
-;; inventory of the tree written into the caller's stage.
-(defenum ResultCheckout
-  (:must-use)
-  (Ok String String String)
-  (Err String))
-
-(clone.gen-clone ResultCheckout)
 
 ;; Lazily take one snapshot for the lock pass. The Windows adapter query
 ;; uses a dynamically loaded system function outside temporary arenas.
@@ -359,6 +351,35 @@
           [else unit]))
       (ptr-read budget))))
 
+;; No path, transport data or allocation from checkout scratch survives a
+;; failure. Human diagnostics and machine reasons use this same classification.
+(defenum Reason
+  (InvalidGithubPin)
+  (InvalidPin)
+  (InvalidUrl)
+  (Resolver)
+  (Connect ConnectFailure)
+  (Transport acquire.Fault)
+  (Unadvertised)
+  (Remote)
+  (MissingRef)
+  (Cancelled)
+  (Limit)
+  (Protocol)
+  (Pack)
+  (Verification)
+  (Tree)
+  (Write)
+  (Inventory))
+
+;; The verified commit ID, its raw object and the encoded inventory.
+(defenum ResultCheckout
+  (:must-use)
+  (Ok String String String)
+  (Err Reason))
+
+(clone.gen-clone ResultCheckout)
+
 (define (fault-message [fault : (& acquire.Fault)]) : String
   (match fault
     [(Redirect) "refused a redirect"]
@@ -368,21 +389,23 @@
     [(Refused) "has an invalid Git endpoint"]
     [_ "could not fetch from the remote"]))
 
-(define (checkout-failure [error : (& acquire.Error)]) : String
+(define (checkout-message [error : Reason]) : String
   (match error
+    [(InvalidUrl) "has an invalid GitHub URL"]
+    [(Resolver) "could not load the system resolver"]
+    [(Connect reason) (connect-message (& reason))]
     [(Unadvertised) "did not serve the requested revision"]
     [(Remote) "refused to serve the requested revision"]
-    [(or (Unborn) (SymbolicRef)) "did not advertise the requested ref"]
+    [(MissingRef) "did not advertise the requested ref"]
+    [(InvalidGithubPin) "has an invalid GitHub pin"]
     [(InvalidPin) "has an invalid pin"]
-    [(Transport fault) (fault-message fault)]
+    [(Transport fault) (fault-message (& fault))]
     [(Cancelled) "checkout cancelled"]
-    [(or (WireLimit) (RequestLimit) (Protocol (RefLimit)))
-      "exceeded the fetch limits"]
-    [(or (Plan _) (Materialize (Blob _ _)))
-      "has an unsupported or invalid tree"]
-    [(Materialize (Cancelled _)) "checkout cancelled"]
-    [(Materialize _) "could not write the checkout"]
-    [_ "returned an invalid pack"]))
+    [(Limit) "exceeded the fetch limits"]
+    [(Tree) "has an unsupported or invalid tree"]
+    [(Write) "could not write the checkout"]
+    [(Inventory) "returned an invalid tree"]
+    [(or (Protocol) (Pack) (Verification)) "returned an invalid pack"]))
 
 ;; Recover the typed stop even when a nested operation reported a generic
 ;; I/O, pack, lookup or filesystem failure through its boolean poll.
@@ -398,6 +421,32 @@
         [(ConnectCancelled) (Cancelled)]
         [(ConnectTimedOut) (Transport (TimedOut))]
         [_ error])]))
+
+;; Classify the stop that checkout-error recovered. Only a failed dial's
+;; generic I/O or refusal names the connect failure.
+(define (checkout-reason [error : (& acquire.Error)] [failed : ConnectFailure]) : Reason
+  (match error
+    [(or (Cancelled) (Materialize (Cancelled _)) (Pack (Cancelled)))
+      (Cancelled)]
+    [(Transport fault)
+      (match fault
+        [(or (Io) (Refused))
+          (match failed
+            [(NotFailed) (Transport fault)]
+            [_ (Connect failed)])]
+        [_ (Transport fault)])]
+    [(Unadvertised) (Unadvertised)]
+    [(Remote) (Remote)]
+    [(or (Unborn) (SymbolicRef)) (MissingRef)]
+    [(InvalidPin) (InvalidPin)]
+    [(or (InvalidLimits) (WireLimit) (RequestLimit) (Protocol (RefLimit)))
+      (Limit)]
+    [(or (Plan _) (Materialize (Blob _ _))) (Tree)]
+    [(Materialize _) (Write)]
+    [(Inventory) (Inventory)]
+    [(or (Protocol _) (Capability _)) (Protocol)]
+    [(Pack _) (Pack)]
+    [(or (InvalidPeel) (WrongKind) (ObjectVerification)) (Verification)]))
 
 ;; Every socket request can carry a cancellation closure borrowing the
 ;; checkout's stack budget. Only adapters obeying this contract may see it.
@@ -424,7 +473,8 @@
   [request : acquire.Request]
   [network : (& pool CheckoutSockets)]
   [check : (-> Checkpoint CheckoutBudget)]
-  [report : (&mut acquire.Report)]) : acquire.ResultVerified
+  [report : (&mut acquire.Report)]
+  [observe : (-> acquire.Event unit)]) : acquire.ResultVerified
   (let
     [adapter : (& pool net.NetAdapter) (& network.adapter)]
     [adapter-at : (Ptr net.NetAdapter)
@@ -501,9 +551,9 @@
       link
       request
       report
-      (lambda ([_event : acquire.Event]) : unit
+      (lambda ([event : acquire.Event]) : unit
         (check (Progress))
-        unit))))
+        (observe event)))))
 
 ;; One active package pin, fetched fresh and verified natively: its commit's
 ;; tree is written through STAGE, which the caller's cache transaction owns,
@@ -514,18 +564,19 @@
   [snapshot : (& SystemDns)]
   [remote : (& str)]
   [mirror : (& str)]
-  [kind : (& str)]
+  [kind : acquire.RefKind]
   [value : (& str)]
   [stage : (& rooted.Directory)]
-  [poll : (-> materialize.Poll bool)]) : ResultCheckout
+  [poll : (-> materialize.Poll bool)]
+  [report : (&mut acquire.Report)]
+  [observe : (-> acquire.Event unit)]) : ResultCheckout
   (let
     [target (repository-target remote mirror)]
     [pin : git.GitRevSelector
-      (cond
-        [(string.eq kind "rev")
-          (git.GitRevSelector.ExactId (string.copy value))]
-        [(string.eq kind "tag") (git.GitRevSelector.Tag (ref-name true value))]
-        [else (git.GitRevSelector.Branch (ref-name false value))])]
+      (match kind
+        [(ExactId) (git.GitRevSelector.ExactId (string.copy value))]
+        [(Tag) (git.GitRevSelector.Tag (ref-name true value))]
+        [(Branch) (git.GitRevSelector.Branch (ref-name false value))])]
     [_
       (unless
         (and
@@ -533,10 +584,10 @@
           (match (& pin)
             [(ExactId _) true]
             [(or (Branch name) (Tag name)) (valid-ref? name)]))
-        (return (Err "has an invalid GitHub pin")))]
+        (return (Err (InvalidGithubPin))))]
     [repository
       (match (url.parse-http-url (& target) (url.default-url-limits))
-        [(HttpUrlErr _) (return (Err "has an invalid GitHub URL"))]
+        [(HttpUrlErr _) (return (Err (InvalidUrl)))]
         [(HttpUrlOk repository) repository])]
     (checkout-pin!
       snapshot
@@ -551,7 +602,9 @@
       ;; Linux keeps only its descriptor table and Windows uses the Winsock
       ;; table. Both dispatch synchronously and neither saves NetRequest.
       (lambda () : CheckoutSockets
-        (CheckoutSockets (sockets.adapter))))))
+        (CheckoutSockets (sockets.adapter)))
+      report
+      observe)))
 
 (define (checkout-pin!
   [snapshot : (& SystemDns)]
@@ -559,16 +612,17 @@
   [pin : git.GitRevSelector]
   [stage : (& rooted.Directory)]
   [poll : (-> materialize.Poll (Tuple bool i64))]
-  [open-sockets : (-> CheckoutSockets)]) : ResultCheckout
+  [open-sockets : (-> CheckoutSockets)]
+  [report : (&mut acquire.Report)]
+  [observe : (-> acquire.Event unit)]) : ResultCheckout
   (let
     [dns
       (match (open-dns snapshot (& repository))
-        [(Unavailable) (return (Err "could not load the system resolver"))]
+        [(Unavailable) (return (Err (Resolver)))]
         [(Ready state) state])]
     [tls (verified-tls)]
     [failed : ConnectFailure (NotFailed)]
     [origin (url.http-url-origin (& repository))]
-    [report (acquire.new-report)]
     [network (open-sockets)]
     [budget
       (CheckoutBudget
@@ -602,10 +656,11 @@
         (acquire.Request pin (acquire.Any) (acquire.default-limits))
         (& network)
         check
-        (&mut report))]
+        report
+        observe)]
     (match (acquire.fetch-checkout!
       fetched
-      report
+      (deref report)
       (plan.v1-limits)
       (materialize.Options false)
       stage
@@ -624,23 +679,19 @@
                 (tuple-ref sample 0)
                 point).control)
             (HttpExchangeContinue))))
-      (lambda ([_event : acquire.Event]) : unit
-        unit))
+      observe)
       [(Err failure)
-        (let
-          [error (checkout-error failure.error budget.control (& failed))]
-          (Err
-            (match (& error)
-              [(Transport (or (Io) (Refused)))
-                (match failed
-                  [(NotFailed) (checkout-failure (& error))]
-                  [_ (connect-message (& failed))])]
-              [_ (checkout-failure (& error))])))]
+        (set! (deref report) failure.report)
+        (Err
+          (checkout-reason
+            (& (checkout-error failure.error budget.control (& failed)))
+            failed))]
       [(Ok acquired)
+        (set! (deref report) acquired.report)
         (match (inv.git-inventory-encode (& acquired.inventory))
           [(Ok encoded)
             (Ok (string.copy (& acquired.commit.hex)) acquired.raw encoded)]
-          [(Err _) (Err "returned an invalid tree")])])))
+          [(Err _) (Err (Inventory))])])))
 
 (cfg
   test
@@ -761,7 +812,9 @@
       "rooted cancellation preserves timeout")
     (test.assert-string-eq
       (&
-        (checkout-failure
-          (& (checkout-error (Cancelled) (HttpExchangeContinue) (& failed)))))
+        (checkout-message
+          (checkout-reason
+            (& (checkout-error (Cancelled) (HttpExchangeContinue) (& failed)))
+            failed)))
       "checkout cancelled"
       "a stop before the deadline reported a timeout")))

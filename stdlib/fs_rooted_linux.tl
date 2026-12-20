@@ -651,6 +651,18 @@
     0))
 (cfg
   fs-rooted-linux-test-hooks
+  (define fs-linux-rooted-test-also-kind : i64
+    0))
+(cfg
+  fs-rooted-linux-test-hooks
+  (define fs-linux-rooted-test-also-call : i64
+    0))
+(cfg
+  fs-rooted-linux-test-hooks
+  (define fs-linux-rooted-test-also-errno : i64
+    0))
+(cfg
+  fs-rooted-linux-test-hooks
   (define fs-linux-rooted-test-write-max : i64
     0))
 (cfg
@@ -769,6 +781,9 @@
     (set! fs-linux-rooted-test-fail-kind 0)
     (set! fs-linux-rooted-test-fail-call 0)
     (set! fs-linux-rooted-test-fail-errno 0)
+    (set! fs-linux-rooted-test-also-kind 0)
+    (set! fs-linux-rooted-test-also-call 0)
+    (set! fs-linux-rooted-test-also-errno 0)
     (set! fs-linux-rooted-test-write-max 0)
     (set! fs-linux-rooted-test-openat-calls 0)
     (set! fs-linux-rooted-test-mkdirat-calls 0)
@@ -810,6 +825,18 @@
     (set! fs-linux-rooted-test-fail-kind kind)
     (set! fs-linux-rooted-test-fail-call call)
     (set! fs-linux-rooted-test-fail-errno errno-code)))
+
+;: Inject a second, independent fault with the same meaning, such as the
+;: close that follows a failure injected by linux-rooted-test-fail-on!.
+(cfg
+  fs-rooted-linux-test-hooks
+  (define (linux-rooted-test-also-fail-on!
+    [kind : i64]
+    [call : i64]
+    [errno-code : i64]) : unit
+    (set! fs-linux-rooted-test-also-kind kind)
+    (set! fs-linux-rooted-test-also-call call)
+    (set! fs-linux-rooted-test-also-errno errno-code)))
 
 ;: Bound each real write call to force deterministic short-write coverage.
 (cfg
@@ -1016,11 +1043,16 @@
               (+ fs-linux-rooted-test-unlock-calls 1))
             fs-linux-rooted-test-unlock-calls]
           [else 0])]
-      (if (and
-        (= kind fs-linux-rooted-test-fail-kind)
-        (= call fs-linux-rooted-test-fail-call))
-        (- 0 fs-linux-rooted-test-fail-errno)
-        fs-linux-rooted-no-injection))))
+      (cond
+        [(and
+            (= kind fs-linux-rooted-test-fail-kind)
+            (= call fs-linux-rooted-test-fail-call))
+          (- 0 fs-linux-rooted-test-fail-errno)]
+        [(and
+            (= kind fs-linux-rooted-test-also-kind)
+            (= call fs-linux-rooted-test-also-call))
+          (- 0 fs-linux-rooted-test-also-errno)]
+        [else fs-linux-rooted-no-injection]))))
 
 ;: Erased production bridge to the optional injection state.
 (define (linux-rooted-injected-result [_kind : i64]) : i64
