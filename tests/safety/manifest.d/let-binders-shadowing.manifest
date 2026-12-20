@@ -9,9 +9,9 @@ let_annotated_ref_loan_reject|check-fail|tests/safety/let_annotated_ref_loan_rej
 let_annotated_region_escape_reject|check-fail|tests/safety/let_annotated_region_escape_reject.tl|-|region-tagged value cannot escape with-arena 'phase'
 let_annotated_move_only_reject|check-fail|tests/safety/let_annotated_move_only_reject.tl|-|use of moved value `s`
 type_expr_runtime_reject|check-fail|tests/safety/type_expr_runtime_reject.tl|-|typecheck: type-expr is compile-time only; wrap it in (comptime ...)
-type_expr_non_type_reject|check-fail|tests/safety/type_expr_non_type_reject.tl|-|type-expr expects a type argument
-type_expr_zero_arity_reject|check-fail|tests/safety/type_expr_zero_arity_reject.tl|-|type-expr expects exactly one type argument
-type_expr_two_arity_reject|check-fail|tests/safety/type_expr_two_arity_reject.tl|-|type-expr expects exactly one type argument
+type_expr_non_type_reject|check-fail|tests/safety/type_expr_non_type_reject.tl|-|argument 1 type mismatch: expected Expr, found i32
+type_expr_zero_arity_reject|check-fail|tests/safety/type_expr_zero_arity_reject.tl|-|comptime.type-expr expected 1 argument, got 0 arguments
+type_expr_two_arity_reject|check-fail|tests/safety/type_expr_two_arity_reject.tl|-|comptime.type-expr expected 1 argument, got 2 arguments
 type_expr_macro_escape_reject|check-fail|tests/safety/type_expr_macro_escape_reject.tl|-|type value i64 is compile-time only
 let_obligation_paths_ok|run-exit|tests/safety/let_obligation_paths_ok.tl|42|-
 let_obligation_generated_ok|run-exit|tests/safety/let_obligation_generated_ok.tl|0|-

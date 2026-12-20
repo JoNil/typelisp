@@ -21552,9 +21552,13 @@
                               args
                               (ast.AstMaybeType.Some arg-ty))])]
                       [array-only?
+                        ;; The reflection query on a type value, which a
+                        ;; comptime body or a macro typing its helpers allows.
                         (if (and
                           (tc-type-eq (tc-type-strip-region arg-ty) (Expr))
-                          (tc-source-value-bound-id? ctx env name-id))
+                          (or
+                            (tc-ctfe-query-allowed? ctx)
+                            (tc-source-value-bound-id? ctx env name-id)))
                           (Ok (I64))
                           (Err
                             "typecheck: array-length requires fixed array, private dynamic array, or borrowed Slice"))]
@@ -24200,26 +24204,43 @@
         [(Err message) (return (TcSelectedResult.Err message sink))]
         [(Ok) unit])]
     [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
-    (match (tc-selected-call-target
-      ctx
-      env
-      func-id
-      (tc-context-expr-get ctx func-id)
-      raw-name
-      (& info))
+    [target : TcSelectedCallTarget
+      (tc-selected-call-target
+        ctx
+        env
+        func-id
+        (tc-context-expr-get ctx func-id)
+        raw-name
+        (& info))]
+    (tc-ctfe-call-target-record! ctx env func-id raw-name (& info) (& target))
+    (match target
       [(TcSelectedCallTarget.Err message) (TcSelectedResult.Err message sink)]
       [(TcSelectedCallTarget.Builtin)
-        (tc-infer-selected-builtin
-          ctx
-          env
-          func
-          func-id
-          (& info)
-          args
-          syntax
-          expected
-          source
-          sink)]
+        (let
+          [result
+            (tc-infer-selected-builtin
+              ctx
+              env
+              func
+              func-id
+              (& info)
+              args
+              syntax
+              expected
+              source
+              sink)]
+          (when
+            (tc-length-arm? info.arm)
+            (tc-ctfe-callee-record!
+              ctx
+              env
+              func-id
+              raw-name
+              -1
+              (if (>= info.lookup-id 0)
+                info.lookup-id
+                raw-name)))
+          result)]
       [(TcSelectedCallTarget.ArenaForm)
         (tc-infer-selected-arena-call
           ctx
@@ -24250,6 +24271,184 @@
           source
           sink)])))
 
+;; Whether symbol INDEX is declared by the stdlib.
+(define (tc-stdlib-provided? [ctx : TcContext] [index : i64]) : bool
+  (=
+    (tc-provider-id-for-provenance
+      ctx
+      (csym.compiler-symbols-provenance-id-at-index-or
+        (tc-context-symbols ctx)
+        index
+        -1))
+    (cload.compiler-load-provider-stdlib)))
+
+;; Whether symbol INDEX is declared by a stdlib module whose functions the
+;; evaluator implements as compile-time helpers, matched by its full name.
+(define (tc-ctfe-helper-declaration? [ctx : TcContext] [index : i64]) : bool
+  (let
+    [module : String
+      (tc-env-key-name-text
+        (csym.compiler-symbols-owner-module-id-at-index-or
+          (tc-context-symbols ctx)
+          index
+          -1))]
+    (and
+      (tc-stdlib-provided? ctx index)
+      (or
+        (string.eq module "stdlib.string")
+        (string.eq module "stdlib.comptime")
+        (string.eq module "stdlib.runtime")))))
+
+;; The symbol index of the module-level binding the call head NAME denotes in
+;; the current module, as the runtime call resolves it: a function, value,
+;; extern or constructor declared here or reached through an import or alias.
+;; -1 when no declaration visible here claims the name, or when the head is a
+;; macro template's runtime identity, which names the builtin itself.
+(define (tc-ctfe-head-binding [ctx : TcContext] [env : TcTypeEnv] [name : i64]) : i64
+  (if (or
+    (tc-runtime-identity-head? (tc-context-structural-session ctx) name)
+    (not (tc-source-value-bound-id? ctx env name))
+    (tc-declared-name-unresolved? ctx env name))
+    -1
+    (match (tc-source-name-lookup-key-with-field-check-lookup
+      ctx
+      env
+      (tc-hygiene-name-text-id-for-session
+        (tc-context-structural-session ctx)
+        name)
+      name
+      false)
+      [(TcNameLookup.Err _) -1]
+      [(TcNameLookup.Ok _ key)
+        (let
+          [handle : i64 (tc-callee-symbol-handle ctx key)]
+          (if (csym.compiler-symbols-handle-found? handle)
+            (csym.compiler-symbol-handle-index handle)
+            -1))])))
+
+;; The builtin arms of `string-length` and `length`.
+(define (tc-length-arm? [arm : i64]) : bool
+  (or (= arm 2) (= arm 5)))
+
+;; Inside a comptime check, record which target the call at FUNC-ID selected
+;; so the evaluator follows the checker instead of the spelling. As the
+;; runtime call resolves its head, a lexical binding and then any module-level
+;; binding (`tc-ctfe-head-binding`) that is not a stdlib helper declaration
+;; win over every builtin or helper arm. Constructors are declarations;
+;; arena forms and computed callees record none, and the evaluator calls
+;; nothing for them. The string-length arms decide while typing the receiver
+;; whether the call is the intrinsic or reaches a stdlib `length`
+;; (`tc-call-length-fallback`), so they record after that.
+(define (tc-ctfe-call-target-record!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [raw-name : i64]
+  [info : (& info TcCallBuiltinName)]
+  [target : (& target TcSelectedCallTarget)]) : unit
+  (let
+    [canonical : i64
+      (if (>= info.lookup-id 0)
+        info.lookup-id
+        raw-name)]
+    (when
+      (and
+        (>= raw-name 0)
+        (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0))
+      (let
+        [declared : i64
+          (if (tc-name-lexically-bound-id? env raw-name)
+            -2
+            (tc-ctfe-head-binding ctx env raw-name))]
+        (when
+          (or
+            (= declared -2)
+            (and
+              (>= declared 0)
+              (not (tc-ctfe-helper-declaration? ctx declared))))
+          (return
+            (tc-ctfe-callee-record!
+              ctx
+              env
+              func-id
+              raw-name
+              (if (< declared 0)
+                -1
+                declared)
+              -1)))))
+    (match target
+      [(TcSelectedCallTarget.Builtin)
+        (unless
+          (tc-length-arm? info.arm)
+          (tc-ctfe-callee-record! ctx env func-id raw-name -1 canonical))]
+      [(TcSelectedCallTarget.Signature _ _ constructor?)
+        (tc-ctfe-callee-record!
+          ctx
+          env
+          func-id
+          raw-name
+          (if constructor?
+            -1
+            info.declared)
+          (if constructor?
+            -1
+            canonical))]
+      [_ unit])))
+
+;; Record that FUNC-ID calls RAW-NAME: a runtime local; a declaration (DECLARED,
+;; or any call when CANONICAL is negative) unless it is a stdlib helper, which
+;; is recorded by its full qualified name; or else the builtin CANONICAL.
+(define (tc-ctfe-callee-record!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [raw-name : i64]
+  [declared : i64]
+  [canonical : i64]) : unit
+  (let
+    [kinds : i64 (tc-context-shared-field ctx ctfe-int-kinds i64)]
+    ;; The first record of a check wins: typing the callee may already have
+    ;; found the compile-time helper (`tc-ctfe-helper-callee`).
+    (when
+      (and
+        (!= kinds 0)
+        (>= raw-name 0)
+        (< (ctfe_support.ctfe-call-target kinds func-id) 0)
+        (not
+          (tc-macro-walk-field
+            (tc-context-macro-state ctx)
+            defmacro-transformer-active)))
+      (cond
+        [(and (< declared 0) (tc-name-lexically-bound-id? env raw-name))
+          (ctfe_support.ctfe-call-target-record!
+            kinds
+            func-id
+            (ctfe_support.ctfe-call-target-local)
+            0)]
+        [(or
+            (< canonical 0)
+            (and
+              (>= declared 0)
+              (not (tc-ctfe-helper-declaration? ctx declared))))
+          (ctfe_support.ctfe-call-target-record!
+            kinds
+            func-id
+            (ctfe_support.ctfe-call-target-declaration)
+            0)]
+        [else
+          (ctfe_support.ctfe-call-target-record!
+            kinds
+            func-id
+            (ctfe_support.ctfe-call-target-builtin)
+            (let
+              [id : i64
+                (if (>= declared 0)
+                  (tc-tli-hydrated-decl-canonical-id ctx declared)
+                  canonical)]
+              (if (ci.intern-renderable-id? id)
+                id
+                (ci.intern (tc-env-key-name-text id)))))]))))
+
 ;; The length intrinsic can hand an already checked receiver to an ordinary call.
 (define (tc-call-length-fallback
   [ctx : TcContext]
@@ -24261,6 +24460,14 @@
   [first : ast.AstMaybeType]) : ResultTcType
   (let
     [ty (try (tc-call-target-expr-id ctx env func-id))]
+    [raw-name : i64
+      (macro-expression-probe-name-id
+        ctx
+        env
+        (tc-expr-var-name-id (tc-context-expr-segment-bases ctx) (& func)))]
+    ;; Not the intrinsic: the call reaches the binding the name denotes,
+    ;; unless typing the callee found the compile-time helper itself.
+    (tc-ctfe-callee-record! ctx env func-id raw-name -1 -1)
     (tc-selected-project
       (tc-infer-selected-call-signature
         ctx
@@ -43712,8 +43919,10 @@
 ;; id, `a` also its comptime helper aliases), then one type per parameter and
 ;; the result type, each one character of `tc-macro-helper-type-codes`. A table
 ;; instead of one binding call per row keeps this cold, cached setup small.
-(define tc-macro-helper-slots : (Array i64 135)
+(define tc-macro-helper-slots : (Array i64 137)
   (array
+    (cbi.compiler-builtin-ctfe-slot "expr-string?")
+    (cbi.compiler-builtin-ctfe-slot "expr-string-value")
     (cbi.compiler-builtin-ctfe-slot "string-append")
     (cbi.compiler-builtin-ctfe-slot "string-append")
     (cbi.compiler-builtin-ctfe-slot "string-concat")
@@ -43850,7 +44059,7 @@
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")))
 (define tc-macro-helper-signatures : String
-  "isss|asss|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|aesex|asse|asse|aeeb|aeee|iee|aee|asn|isn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
+  "aeb|aes|isss|asss|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|aesex|asse|asse|aeeb|aeee|iee|aee|asn|isn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
 
 ;; e Expr, x ExprList, s String, i i64, b bool, c char, n Never, C clause,
 ;; D clause list, B binding clause, F binding clause list, p pattern,
@@ -43884,7 +44093,7 @@
   [found : (&mut ast.AstMaybeType)]) : TcTypeEnv
   (let
     [pos : i64 0]
-    (for [row (iterator.range 0 134)]
+    (for [row (iterator.range 0 136)]
       (let
         [end (+ pos 1)]
         [id
@@ -65909,11 +66118,22 @@
   (let
     [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
     [check : TcCtfeCheck (tc-ctfe-comptime-check ctx env inner-id expected)]
+    [_checked : unit
+      (when
+        (and
+          (match check.ty
+            [(No) true]
+            [(Some _) false])
+          (not
+            (tc-macro-walk-field
+              (tc-context-macro-state ctx)
+              defmacro-transformer-active)))
+        (return (Err (string.copy (& check.err)))))]
     [ctfe-env : ctfe_support.CtfeEnv
       (if (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
         (return
           (match check.ty
-            [(No) (Err "typecheck: nested comptime body failed check")]
+            [(No) (Err (string.copy (& check.err)))]
             [(Some ty)
               (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
                 [(F64) (tc-infer-comptime-value-type ctx (F64 0.0) expected)]
@@ -73852,7 +74072,39 @@
               (tc-body-type-fact-record! (tc-context-body-state ctx) func-id ty)]
             [(Err _) unit])
           result)
-        (Err message))]))
+        (tc-ctfe-helper-callee ctx env func-id message))]))
+
+;; Inside a comptime body a callee no binding or declaration claims may be a
+;; compile-time helper; otherwise the callee's typing error MESSAGE stands.
+(define (tc-ctfe-helper-callee
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [message : String]) : ResultTcType
+  (let
+    [name : i64
+      (tc-expr-var-name-id
+        (tc-context-expr-segment-bases ctx)
+        (& (tc-context-expr-get ctx func-id)))]
+    [found : ast.AstMaybeType ast.AstMaybeType.No]
+    (when
+      (and
+        (>= name 0)
+        (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
+        (not (tc-name-lexically-bound-id? env name)))
+      (let
+        [_scanned : TcTypeEnv
+          (tc-macro-helper-scan
+            (TcTypeEnv 0 -1 0)
+            (ctfe_support.ctfe-comptime-helper-call-name-id name)
+            (&mut found))]
+        unit))
+    (match found
+      [(Some ty)
+        (tc-body-type-fact-record! (tc-context-body-state ctx) func-id ty)
+        (tc-ctfe-callee-record! ctx env func-id name -1 name)
+        (Ok ty)]
+      [(No) (Err message)])))
 
 (define (tc-call-c-function-signature
   [ctx : TcContext]
@@ -87698,11 +87950,14 @@
       (ctfe_support.ctfe-env-with-type-literals env resolutions))))
 
 ;; Cached check of a comptime body at WANT and linked checks at other types.
+;; An ill-typed body has no TY but the checker's diagnostic ERR; such a check
+;; is never cached.
 (defstruct TcCtfeCheck
   (want ast.AstType)
   (kinds i64)
   (ty ast.AstMaybeType)
-  (next i64))
+  (next i64)
+  (err String))
 
 (define (tc-ctfe-probe! [ctx : TcContext] [mark : i64] [commit? : bool]) : i64
   (ctfe_support.ctfe-kinds-probe!
@@ -87717,7 +87972,75 @@
       defmacro-transformer-active)
     (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)))
 
+;; Type comptime body ID in ENV at EXPECTED, recording its facts into KINDS.
+(define (tc-ctfe-comptime-query
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]
+  [expected : ast.AstMaybeType]
+  [kinds : i64]) : ResultTcType
+  (let
+    [koff (comptime (offset-of (type TcContextShared) ctfe-int-kinds))]
+    [enc (tc-context-shared-field ctx ctfe-int-kinds i64)]
+    (tc-context-shared-i64-set! ctx.shared koff kinds)
+    (let
+      [result : ResultTcType
+        (tc-selected-speculative-query
+          ctx
+          (tc-selected-query-id ctx env id expected))]
+      (tc-context-shared-i64-set! ctx.shared koff enc)
+      result)))
+
+;; A fresh facts map for a comptime check. Outside macro transformers the
+;; checker records every call's target in it (`tc-ctfe-call-target-record!`).
+(define (tc-ctfe-facts-new [ctx : TcContext]) : i64
+  (let
+    [kinds : i64
+      (ctfe_support.ctfe-kinds-new
+        (tc-context-shared-field ctx owner-arena i64)
+        -1)]
+    (unless
+      (tc-macro-walk-field
+        (tc-context-macro-state ctx)
+        defmacro-transformer-active)
+      (ctfe_support.ctfe-call-targets-checked! kinds))
+    kinds))
+
+;; Type comptime body ID into a fresh facts map stored in KINDS. Without an
+;; EXPECTED type the body is first checked at i64, the type of a comptime
+;; integer, and then as written.
+(define (tc-ctfe-comptime-run
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]
+  [expected : ast.AstMaybeType]
+  [kinds : (&mut kinds i64)]) : ResultTcType
+  (let
+    [none? : bool
+      (match expected
+        [(No) true]
+        [(Some _) false])]
+    (set! (deref kinds) (tc-ctfe-facts-new ctx))
+    (match (tc-ctfe-comptime-query
+      ctx
+      env
+      id
+      (if none?
+        (Some (I64))
+        expected)
+      (deref kinds))
+      [(Ok ty) (Ok ty)]
+      [(Err message)
+        (if none?
+          (begin
+            (set! (deref kinds) (tc-ctfe-facts-new ctx))
+            (tc-ctfe-comptime-query ctx env id expected (deref kinds)))
+          (Err message))])))
+
 ;; Check comptime body ID once per expected type into TcContextShared's arena.
+;; The body is checked in ENV, its real lexical and module scope, exactly as
+;; its runtime twin would be, so the checked facts (scalar kinds and selected
+;; call targets) are the ones the program means. An ill-typed body is an error.
 (define (tc-ctfe-comptime-check
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -87734,12 +88057,10 @@
         [(No) (No)])]
     [owner (tc-context-shared-field ctx owner-arena i64)]
     [enc (tc-context-shared-field ctx ctfe-int-kinds i64)]
-    [koff (comptime (offset-of (type TcContextShared) ctfe-int-kinds))]
     [mac?
       (tc-macro-walk-field
         (tc-context-macro-state ctx)
         defmacro-transformer-active)]
-    [iso? (and (not mac?) (= enc 0))]
     [local?
       (or
         (>= env.head 0)
@@ -87748,7 +88069,7 @@
           (>
             (tc-type-env-scoped-runtime-current env).sidecar.stack.slot-count
             0)))]
-    [cache? (and (not mac?) (or iso? (not local?)))]
+    [cache? (not (or mac? local?))]
     [checks
       (if cache?
         (tc-context-shared-field ctx ctfe-checks i64)
@@ -87774,55 +88095,27 @@
               (return cur)))
           (set! p cur.next))))
     (let
-      [cenv env]
-      [_c (when iso? (set! cenv (TcTypeEnv env.store -1 env.abi-pad)))]
-      [saved
-        (if iso?
-          (tc-type-env-scoped-runtime-enter!
-            (tc-type-env-scoped-carrier-from-env cenv))
-          (tc-type-env-scoped-runtime-save env))]
       [kinds : i64 0]
-      [ty : ast.AstMaybeType (No)]
-      [exp : ast.AstMaybeType (Some want)]
-      [pass : i64 0]
-      (tc-selected-speculative-query
-        ctx
-        (while (and (= kinds 0) (< pass 3))
-          (set! kinds (ctfe_support.ctfe-kinds-new owner -1))
-          (tc-context-shared-i64-set! ctx.shared koff kinds)
-          (match (tc-selected-query-id ctx cenv id exp)
-            [(Ok t) (set! ty (Some t))]
-            [(Err _)
-              (set! kinds 0)
-              (+= pass 1)
-              (cond
-                [(= pass 1) (set! exp (No))]
-                [(= pass 2)
-                  (let
-                    [w (tc-ctfe-env ctx)]
-                    [_w (set! w.int-kinds checks)]
-                    [k (ctfe_support.ctfe-int-static-kind id w false)]
-                    [kt (ctfe_support.ctfe-int-kind-type k)]
-                    (ctfe_support.ctfe-kinds-put! checks (- (shl -1 62) id) k)
-                    (when (> k 0) (set! ty (Some kt)))
-                    (if (ctfe_support.ctfe-int-typed-kind? k)
-                      (set! exp (Some kt))
-                      (set! pass 3)))]
-                [else unit])])))
-      (when iso? (tc-type-env-scoped-runtime-restore! saved))
-      (tc-context-shared-i64-set! ctx.shared koff enc)
-      (let
-        [done
-          (TcCtfeCheck want kinds ty (ctfe_support.ctfe-kinds-get checks id 0))]
-        (when
-          cache?
-          (unsafe
-            (let
-              [b (in-arena (arena.from-raw-handle owner) (box done))]
-              [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
-              (ctfe_support.ctfe-kinds-put! checks id p))))
-        (ctfe_support.ctfe-kinds-sub! enc id (& nexp) kinds local?)
-        done))))
+      (match (tc-ctfe-comptime-run ctx env id expected (&mut kinds))
+        [(Err message) (TcCtfeCheck want 0 (No) 0 message)]
+        [(Ok t)
+          (let
+            [done
+              (TcCtfeCheck
+                want
+                kinds
+                (Some t)
+                (ctfe_support.ctfe-kinds-get checks id 0)
+                "")]
+            (ctfe_support.ctfe-kinds-sub! enc id (& nexp) kinds local?)
+            (if cache?
+              (unsafe
+                (let
+                  [b (in-arena (arena.from-raw-handle owner) (box done))]
+                  [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
+                  (ctfe_support.ctfe-kinds-put! checks id p)
+                  (ptr-read (int->ptr (cast p : u64) : (Ptr TcCtfeCheck)))))
+              done))]))))
 
 ;; CTFE base environment (reflection + layout metadata). This is invariant across
 ;; a single compile (same program/symbols/registries), but is requested up to ~8
