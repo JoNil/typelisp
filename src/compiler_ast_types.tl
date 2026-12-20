@@ -3283,7 +3283,7 @@
       [arr : (__tl_dyn-array u8)
         (in-arena
           (arena.from-raw-handle storage)
-          (__tl_make-array-uninit u8 ast-type-node-pool-segment-size))]
+          (__tl_make-array u8 ast-type-node-pool-segment-size))]
       [biased : i64
         (-
           (cast (ptr->int (__tl_array-data arr)) : i64)
@@ -3292,15 +3292,21 @@
       biased)))
 
 (define (ast-type-segment-bases-flags-get [bases : i64] [id : i64]) : u8
-  (unsafe
-    (ptr-read
-      (int->ptr
-        (+
-          (ptr-read (ptr-offset (ast-type-pool-flags-table bases) (shr id 10)))
-          id)
-        : (Ptr u8)))))
+  (let
+    [seg : i64 (shr id 10)]
+    (when
+      (or (= bases 0) (< id 0) (>= seg ast-node-pool-max-segments))
+      (return (cast 15 : u8)))
+    (unsafe
+      (let
+        [biased : i64
+          (ptr-read (ptr-offset (ast-type-pool-flags-table bases) seg))]
+        (if (= biased 0)
+          (cast 15 : u8)
+          (ptr-read (int->ptr (+ biased id) : (Ptr u8))))))))
 
 (define (ast-type-list-flags [bases : i64] [list : i64]) : u8
+  (when (not (ast-type-list-store-valid? bases list)) (return (cast 15 : u8)))
   (let
     [acc : u8 (cast 0 : u8)]
     (for [i (iterator.range 0 (ast-type-list-store-len bases list))]
@@ -3905,7 +3911,9 @@
         (for [i (iterator.range 1 (+ count 1))]
           (ptr-write! (ptr-offset slots (ptr-read (ptr-offset log i))) 0)))
       (ptr-write! log 0)
-      (set! (deref cursor).dedup-count 0))))
+      (set! (deref cursor).dedup-count 0)
+      (for [i (iterator.range 0 20)]
+        (set! (array-ref (deref cursor).scalar-ids i) (cast 0 : i32))))))
 
 ;; Explicit resets can retain every ID. Installed resets have historically
 ;; started a new generation even at the current length. Both renew stamps.
@@ -3917,11 +3925,6 @@
     [drops-ids? : bool (< mark (ast-type-pool-cursor-count cell))]
     [revision : i64 (ast-type-pool-revision-truncate! cell mark)]
     (ast-type-pool-dedup-clear! cell)
-    (unsafe
-      (let
-        [cursor : (MutPtr AstTypePoolCursor) (ast-type-pool-cursor-ptr cell)]
-        (for [i (iterator.range 0 20)]
-          (set! (array-ref (deref cursor).scalar-ids i) (cast 0 : i32)))))
     (when
       (and
         (= cell ty-node-pool-revision-cell)

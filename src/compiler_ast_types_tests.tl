@@ -1809,7 +1809,25 @@
         (=
           (ast.ast-type-segment-bases-flags-get bases reused-slot)
           (cast 0 : u8)))]
-    (and basic-ok? high-ok? clone-ok? trunc-ok?)))
+    ;; dedup-clear! clears scalar-ids; out-of-range/invalid refs return conservative 15.
+    [_clr : unit (ast.ast-node-pool-context-type-dedup-clear! pools)]
+    [i64-after-clr : i64 (ast.ast-node-pool-context-type-push pools (I64))]
+    [bad-cfunc : i64
+      (ast.ast-node-pool-context-type-push
+        pools
+        (CFunc 9223372036854775807 ast.AstCFunctionMode.NonNull))]
+    [bad-ok? : bool
+      (and
+        (!= i64-after-clr id-i64)
+        (= (ast.ast-type-segment-bases-flags-get bases -1) (cast 15 : u8))
+        (=
+          (ast.ast-type-segment-bases-flags-get bases 9223372036854775807)
+          (cast 15 : u8))
+        (=
+          (ast.ast-type-segment-bases-flags-get bases bad-cfunc)
+          (cast 15 : u8))
+        (= (ast.ast-type-list-flags bases 9223372036854775807) (cast 15 : u8)))]
+    (and basic-ok? high-ok? clone-ok? trunc-ok? bad-ok?)))
 
 (cfg
   test
