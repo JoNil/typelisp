@@ -1,0 +1,5 @@
+path	required	advisory	reason
+src/build_artifact_generation.tl	stage2-public-tool-corpora,stage2-inline-typelisp-tests,stage2-cli-build-run-and-chooser-smoke	@compiler	Immutable generations and record cutover behind executable package publication (#7412).
+src/build_package_generation.tl	stage2-public-tool-corpora,stage2-inline-typelisp-tests,stage2-cli-build-run-and-chooser-smoke,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4	@compiler	Executable package generation record codec, freshness, publication and clean (#7412).
+src/build_package_generation_tests.tl	stage2-inline-typelisp-tests	@compiler	Fault-injected record publication, strict codec and collection tests (#7412).
+scripts/verify-package-generation-record.sh	stage2-public-tool-corpora	-	Linux and Windows build/run/no-op/recovery/clean checks of the package generation record (#7412).

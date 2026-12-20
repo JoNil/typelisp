@@ -5029,7 +5029,12 @@ Example:
   archiver, or linker. Changed sides are staged separately and committed as one
   rollback-capable transaction, so failure retains the preceding complete
   runtime/image pair. The adjacent `<runtime-artifact>.runtime-inputs` sidecar
-  binds all material runtime inputs and is removed by `typelisp clean`.
+  binds all material runtime inputs and is removed by `typelisp clean`. An
+  executable package's runtime outputs are instead published as one immutable
+  generation below `target/<profile>/.generations`, bound by size and SHA-256
+  and selected by the atomically replaced `<runtime-artifact>.generation`
+  record; the conventional outputs are copies written after that record, and a
+  missing, malformed, or mismatching record, generation, or copy rebuilds.
 - The optional top-level `(link ...)` section declares native link inputs for
   `bin` package builds, so a package that links system or vendored libraries
   does not need `(:link-lib ...)`/`(:link-search ...)`/`(:link-arg ...)`

@@ -51,6 +51,8 @@
 (import build_run_core)
 (import linker_input_file as link_input)
 (import linker_pe_input as pe_input)
+(import build_artifact_generation as gen)
+(import build_package_generation as pg)
 (import compiler_archive as archive)
 (import compiler_ast_types as ast)
 (import compiler_load as load)
@@ -6568,89 +6570,64 @@
         (& (build-package-transcript-field "runtime-output" artifact-digest))
         symbols))))
 
-(define (build-package-runtime-outputs-regular?
-  [asm-path : (& str)]
-  [obj-path : (& str)]
-  [artifact-path : (& str)]
-  [fingerprint-path : (& str)])
-  (:cold) : bool
-  (and
-    (build-package-file-regular? asm-path)
-    (build-package-file-regular? obj-path)
-    (build-package-file-regular? artifact-path)
-    (build-package-file-regular? fingerprint-path)))
-
-(define (build-package-runtime-fingerprint-fresh?
+(define (build-package-runtime-external-fresh?
   [tools : (& native_tools.SourceToolBindings)]
-  [input-transcript : (& str)]
-  [asm-path : (& str)]
-  [obj-path : (& str)]
-  [artifact-path : (& str)]
-  [fingerprint-path : (& str)]
-  [pdb-path : (& str)])
+  [external : (& str)])
   (:cold) : bool
-  (when
-    (and
-      (not (string.eq pdb-path ""))
-      (not (build-package-file-regular? pdb-path)))
-    (return false))
-  (if (not
-    (build-package-runtime-outputs-regular?
-      asm-path
-      obj-path
-      artifact-path
-      fingerprint-path))
-    false
-    (match (build-package-runtime-output-fingerprint
-      input-transcript
-      asm-path
-      obj-path
-      artifact-path
-      pdb-path)
+  (or
+    (string.eq external "-")
+    (match (build-package-command-transcript
+      "external fallback linker"
+      (& tools.linker))
       [(Err _) false]
-      [(Ok expected)
-        (match (io.try-read-file fingerprint-path)
-          [(ErrIoBytes _) false]
-          [(OkIoBytes contents)
-            (let
-              [saved : String (byte_buf.to-string contents)]
-              (if (string.eq (& saved) (& expected))
-                true
-                (and
-                  (string.is-string-prefix-at
-                    (& saved)
-                    (&
-                      (build-package-transcript-field
-                        "tool-role"
-                        "external fallback linker"))
-                    0)
-                  (match (build-package-command-transcript
-                    "external fallback linker"
-                    (& tools.linker))
-                    [(Err _) false]
-                    [(Ok external)
-                      (string.eq (& saved) (str_cat.str-cat external expected))]))))])])))
+      [(Ok transcript)
+        (string.eq
+          external
+          (& (gen.bytes-digest (byte_buf.str-as-bytes (& transcript)))))])))
 
-(define (build-package-runtime-assembly-fresh?
+;; Whether the record's runtime side was built from these inputs and still
+;; matches its conventional outputs. Its generation is reread byte for byte
+;; when `full?`, as when the other side is republished around it.
+(define (build-package-generation-runtime-fresh?
   [tools : (& native_tools.SourceToolBindings)]
-  [input-transcript : (& str)]
+  [output-dir : (& str)]
+  [old : (& pg.Admission)]
+  [inputs-digest : (& str)]
   [asm-path : (& str)]
   [obj-path : (& str)]
   [artifact-path : (& str)]
-  [fingerprint-path : (& str)]
   [pdb-path : (& str)]
-  [asm : (& str)])
+  [fingerprint-path : (& str)]
+  [asm : (& str)]
+  [full? : bool])
   (:cold) : bool
-  (and
-    (build-package-file-text-eq? asm-path asm)
-    (build-package-runtime-fingerprint-fresh?
-      tools
-      input-transcript
-      asm-path
-      obj-path
-      artifact-path
-      fingerprint-path
-      pdb-path)))
+  (match old
+    [(Admitted record)
+      (let
+        [debug? : bool (not (string.eq pdb-path ""))]
+        [views : (__tl_dyn-array String)
+          (__tl_make-array
+            String
+            (if debug?
+              5
+              4))]
+        (set! (array-ref views 0) (string.copy asm-path))
+        (set! (array-ref views 1) (string.copy obj-path))
+        (set! (array-ref views 2) (string.copy artifact-path))
+        (when debug? (set! (array-ref views 3) (string.copy pdb-path)))
+        (set!
+          (array-ref views (- (array-length views) 1))
+          (string.copy fingerprint-path))
+        (and
+          (build-package-runtime-external-fresh? tools (& record.external))
+          (pg.runtime-fresh?
+            output-dir
+            record
+            inputs-digest
+            asm
+            (& views)
+            full?)))]
+    [_ false]))
 
 (define (build-package-stage-dir-attempt [output-dir : String] [attempt : i64])
   (:cold) : ResultBuildString
@@ -6697,24 +6674,70 @@
   (let
     [dir (try (build-package-stage-dir-attempt output-dir 1))]
     (Ok
-      (BuildPackageStagePaths
-        (string.copy (& dir))
-        (build-package-stage-file (& dir) "a" asm-path)
-        (build-package-stage-file (& dir) "o" obj-path)
-        (build-package-stage-file (& dir) "r" artifact-path)
-        (build-package-stage-file (& dir) "f" fingerprint-path)
-        (if (> (string.string-length tli-path) 0)
-          (build-package-stage-file (& dir) "i" tli-path)
-          "")
-        (if (> (string.string-length tlci-path) 0)
-          (build-package-stage-file (& dir) "t" tlci-path)
-          "")
-        (if (> (string.string-length tli-path) 0)
-          (build-package-stage-file
-            (& dir)
-            "l"
-            (& (build-package-lint-stamp-path artifact-path)))
-          "")))))
+      (build-package-stage-paths-at
+        dir
+        asm-path
+        obj-path
+        artifact-path
+        fingerprint-path
+        tli-path
+        tlci-path))))
+
+;; A runtime build's scratch directory beneath its generations directory
+;; (`pg.begin-scratch!`), under the package profile lock.
+(define (build-package-generation-scratch
+  [txn : (&mut gen.Txn)]
+  [output-dir : (& str)]
+  [asm-path : (& asm-path str)]
+  [obj-path : (& obj-path str)]
+  [artifact-path : (& artifact-path str)]
+  [fingerprint-path : (& fingerprint-path str)]
+  [tlci-path : (& tlci-path str)])
+  (:cold) : ResultBuildPackageStagePaths
+  (match (pg.begin-scratch! txn output-dir)
+    [(StageFailed why)
+      (Err
+        (str_cat.str-cat
+          "build: failed to create package artifact scratch: "
+          why))]
+    [(StageDir dir)
+      (Ok
+        (build-package-stage-paths-at
+          dir
+          asm-path
+          obj-path
+          artifact-path
+          fingerprint-path
+          ""
+          tlci-path))]))
+
+(define (build-package-stage-paths-at
+  [dir : String]
+  [asm-path : (& asm-path str)]
+  [obj-path : (& obj-path str)]
+  [artifact-path : (& artifact-path str)]
+  [fingerprint-path : (& fingerprint-path str)]
+  [tli-path : (& tli-path str)]
+  [tlci-path : (& tlci-path str)])
+  (:cold) : BuildPackageStagePaths
+  (BuildPackageStagePaths
+    (string.copy (& dir))
+    (build-package-stage-file (& dir) "a" asm-path)
+    (build-package-stage-file (& dir) "o" obj-path)
+    (build-package-stage-file (& dir) "r" artifact-path)
+    (build-package-stage-file (& dir) "f" fingerprint-path)
+    (if (> (string.string-length tli-path) 0)
+      (build-package-stage-file (& dir) "i" tli-path)
+      "")
+    (if (> (string.string-length tlci-path) 0)
+      (build-package-stage-file (& dir) "t" tlci-path)
+      "")
+    (if (> (string.string-length tli-path) 0)
+      (build-package-stage-file
+        (& dir)
+        "l"
+        (& (build-package-lint-stamp-path artifact-path)))
+      "")))
 
 (define (build-package-report-stage-cleanup [result : io.ResultIoUnit])
   (:cold) : i64
@@ -7430,9 +7453,21 @@
       0)
     0))
 
+(define (build-package-generation-component
+  [role : String]
+  [scratch : (& str)]
+  [view : (& str)])
+  (:cold) : pg.Component
+  (pg.Component role (string.copy scratch) (string.copy view)))
+
+;; Publish the dirty sides of a runtime package through its generation record
+;; (`build_package_generation`), then report its artifacts.
 (define (build-package-commit-generated-artifacts
   [identity : (& BuildArtifactIdentity)]
+  [txn : (&mut gen.Txn)]
+  [old : (& pg.Admission)]
   [stage : BuildPackageStagePaths]
+  [output-dir : String]
   [asm-path : String]
   [obj-path : String]
   [artifact-path : String]
@@ -7442,19 +7477,25 @@
   [tlci-path : String]
   [tlci-text : String]
   [input-transcript : String]
+  [inputs-digest : String]
+  [external-digest : String]
   [runtime-dirty : bool]
   [tlci-dirty : bool]
   [announce : bool])
   (:cold) : i64
   (let
-    [ok : bool true]
-    [error : String ""]
-    [plan : BuildPackageCommitPlan (build-package-commit-plan-new)]
     [staged-pdb : String
       (if (string.eq (& pdb-path) "")
         ""
         (build-package-pdb-path (& stage.artifact)))]
-    (if runtime-dirty
+    [components : (__tl_dyn-array pg.Component)
+      (__tl_make-array
+        pg.Component
+        (if (string.eq (& pdb-path) "")
+          4
+          5))]
+    (when
+      runtime-dirty
       (match (build-package-runtime-output-fingerprint
         (& input-transcript)
         stage.asm
@@ -7462,74 +7503,77 @@
         stage.artifact
         (& staged-pdb))
         [(Err message)
-          (set! ok false)
-          (set! error message)]
+          (build-package-clean-stage (& stage))
+          (events.report-error message)
+          (return 1)]
         [(Ok fingerprint)
           (match (build_run_core.source-tool-write-file
             stage.fingerprint
             fingerprint
             "build: failed to stage package runtime fingerprint")
             [(Err message)
-              (set! ok false)
-              (set! error message)]
-            [(Ok)
-              (set!
-                plan
-                (build-package-commit-plan-add plan (& asm-path) (& stage.asm)))
-              (set!
-                plan
-                (build-package-commit-plan-add plan (& obj-path) (& stage.obj)))
-              (when
-                (not (string.eq (& pdb-path) ""))
-                (set!
-                  plan
-                  (build-package-commit-plan-add
-                    plan
-                    (& pdb-path)
-                    (& staged-pdb))))
-              (when
-                (not (string.eq (& retired-pdb) ""))
-                (set!
-                  plan
-                  (build-package-commit-plan-add-file
-                    plan
-                    (& retired-pdb)
-                    ""
-                    (& (build-package-pdb-path (& stage.artifact))))))
-              (set!
-                plan
-                (build-package-commit-plan-add
-                  plan
-                  (& artifact-path)
-                  (& stage.artifact)))
-              (set!
-                plan
-                (build-package-commit-plan-add
-                  plan
-                  (& fingerprint-path)
-                  (& stage.fingerprint)))])])
-      unit)
-    (if (and ok tlci-dirty)
-      (match (build-package-write-tlci stage.tlci tlci-text)
-        [(Err message)
-          (set! ok false)
-          (set! error message)]
-        [(Ok)
-          (set!
-            plan
-            (build-package-commit-plan-add plan (& tlci-path) (& stage.tlci)))])
-      unit)
-    (if ok
-      (match (build-package-commit-plan-run-checked plan fs.try-rename -1)
-        [(Err message rollback)
-          (build-package-clean-stage-after-rollback stage (& rollback))
+              (build-package-clean-stage (& stage))
+              (events.report-error message)
+              (return 1)]
+            [(Ok) unit])]))
+    (set!
+      (array-ref components 0)
+      (build-package-generation-component "assembly" (& stage.asm) (& asm-path)))
+    (set!
+      (array-ref components 1)
+      (build-package-generation-component "object" (& stage.obj) (& obj-path)))
+    (set!
+      (array-ref components 2)
+      (build-package-generation-component
+        "runtime"
+        (& stage.artifact)
+        (& artifact-path)))
+    (when
+      (not (string.eq (& pdb-path) ""))
+      (set!
+        (array-ref components 3)
+        (build-package-generation-component
+          "debug-symbols"
+          (& staged-pdb)
+          (& pdb-path))))
+    (set!
+      (array-ref components (- (array-length components) 1))
+      (build-package-generation-component
+        "runtime-inputs"
+        (& stage.fingerprint)
+        (& fingerprint-path)))
+    (let
+      [publication : pg.Publication
+        (pg.Publication
+          (string.copy (& output-dir))
+          (pg.record-path (& artifact-path))
+          components
+          (if (string.eq (& stage.tlci) "")
+            ""
+            (fs.basename (& stage.tlci)))
+          tlci-text
+          (string.copy (& tlci-path))
+          inputs-digest
+          external-digest
+          retired-pdb)]
+      [result : pg.Committed
+        (pg.commit! txn (& publication) old runtime-dirty tlci-dirty)]
+      (match result
+        [(CommitFailed why)
+          (unless txn.abandoned (build-package-clean-stage (& stage)))
           (events.report-error
-            (build-package-commit-error-message
-              message
-              (& rollback)
-              (& stage.dir)))
+            (str_cat.str-cat
+              "build: failed to publish package generation: "
+              why))
           1]
-        [(Ok)
+        [(ViewsFailed why)
+          (build-package-clean-stage (& stage))
+          (events.report-error
+            (str_cat.str-cat
+              "build: published package generation but failed to update its outputs: "
+              why))
+          1]
+        [(Committed)
           (when (!= (build-package-clean-stage-checked (& stage)) 0) (return 1))
           (build-runtime-artifacts!
             identity
@@ -7546,11 +7590,7 @@
             tlci-path
             runtime-dirty
             tlci-dirty
-            announce)])
-      (begin
-        (build-package-clean-stage (& stage))
-        (events.report-error error)
-        1))))
+            announce)]))))
 
 (define (build-package-finish-assembly-fresh-artifacts
   [debug : bool]
@@ -7594,10 +7634,14 @@
       (build-package-runtime-fingerprint-path (& artifact-path))]
     [augmented-asm : String
       (build_run_core.source-tool-augment-assembly-for-target asm target)]
+    [txn : gen.Txn (gen.txn (gen.no-faults))]
+    [old : pg.Admission (pg.read-record (& (pg.record-path (& artifact-path))))]
     [tlci-dirty : bool
-      (and
-        (> (string.string-length (& tlci-path)) 0)
-        (not (build-package-file-text-eq? (& tlci-path) (& tlci-text))))]
+      (match (& old)
+        [(Admitted record)
+          (not
+            (pg.tlci-fresh? (& output-dir) record (& tlci-path) (& tlci-text)))]
+        [_ true])]
     [dynamic : build_run_core.SourceToolDynamicLink (Other)]
     ;; Discovery owns a private probe directory beside the eventual object.
     ;; Leave its cancel scope before freshness lookup or stage creation.
@@ -7670,6 +7714,9 @@
         1]
       [(Ok input-transcript)
         (let
+          [inputs-digest : String
+            (gen.bytes-digest (byte_buf.str-as-bytes (& input-transcript)))]
+          [external-digest : String "-"]
           [runtime-dirty : bool
             (or
               (match (& dynamic)
@@ -7677,15 +7724,18 @@
                 [(Other) false])
               (not (string.eq (& retired-pdb) ""))
               (not
-                (build-package-runtime-assembly-fresh?
+                (build-package-generation-runtime-fresh?
                   tools
-                  (& input-transcript)
+                  (& output-dir)
+                  (& old)
+                  (& inputs-digest)
                   (& asm-path)
                   (& obj-path)
                   (& artifact-path)
-                  (& fingerprint-path)
                   (& pdb-path)
-                  (& augmented-asm))))]
+                  (& fingerprint-path)
+                  (& augmented-asm)
+                  tlci-dirty)))]
           (events.compiler-cache-lookup!
             "package-runtime-assembly"
             (& artifact-path)
@@ -7715,14 +7765,14 @@
                 false
                 false
                 announce))
-            (match (build-package-stage-paths-with-tli
-              output-dir
-              asm-path
-              obj-path
-              artifact-path
-              fingerprint-path
-              ""
-              tlci-path)
+            (match (build-package-generation-scratch
+              (&mut txn)
+              (& output-dir)
+              (& asm-path)
+              (& obj-path)
+              (& artifact-path)
+              (& fingerprint-path)
+              (& tlci-path))
               [(Err message)
                 (events.report-error message)
                 1]
@@ -7805,12 +7855,19 @@
                             (return 1)]
                           [(Ok external)
                             (set!
+                              external-digest
+                              (gen.bytes-digest
+                                (byte_buf.str-as-bytes (& external))))
+                            (set!
                               input-transcript
                               (str_cat.str-cat external input-transcript))]))
                       (compiler_driver_core.compiler-driver-reset-file-state!)
                       (build-package-commit-generated-artifacts
                         (& identity)
+                        (&mut txn)
+                        (& old)
                         stage
+                        output-dir
                         asm-path
                         obj-path
                         artifact-path
@@ -7820,6 +7877,8 @@
                         tlci-path
                         tlci-text
                         input-transcript
+                        inputs-digest
+                        external-digest
                         runtime-dirty
                         tlci-dirty
                         announce)]))])))])))

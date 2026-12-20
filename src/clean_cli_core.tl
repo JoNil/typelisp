@@ -10,6 +10,7 @@
 (import stdlib.io)
 (import stdlib.fs)
 (import build_cli_core)
+(import build_package_generation as pg)
 (import build_run_core as build_run)
 (import cli_event_core as events)
 (import cli_option_core as cli_option)
@@ -345,10 +346,16 @@
         name
         dry-run
         (build_cli_core.build-package-runtime-fingerprint-path (& path)))]
+    [record-status
+      (clean-remove-package-file
+        (string.copy (& manifest-dir))
+        name
+        dry-run
+        (pg.record-path (& path)))]
     (clean-merge-status
       (clean-merge-status runtime-status symbols-status)
       (clean-merge-status
-        fingerprint-status
+        (clean-merge-status fingerprint-status record-status)
         (clean-remove-package-file
           manifest-dir
           name
@@ -494,18 +501,32 @@
             (& manifest-dir)
             (& name)
             profile))))
-    (set!
-      status
-      (clean-merge-status
-        status
-        (clean-remove-package-dir
+    (let
+      [output-dir : String
+        (build_cli_core.build-package-output-dir-profile
           (string.copy (& manifest-dir))
-          (string.copy (& name))
-          dry-run
-          (build_cli_core.build-package-output-dir-profile
-            manifest-dir
-            (& name)
-            profile))))
+          (& name)
+          (pkg_profile.clone-package-profile (& profile)))]
+      ;; Generations no remaining record names go with their records.
+      (unless dry-run (pg.clean! (& output-dir)))
+      (set!
+        status
+        (clean-merge-status
+          status
+          (clean-remove-package-dir
+            (string.copy (& manifest-dir))
+            (string.copy (& name))
+            dry-run
+            (pg.generations-dir (& output-dir)))))
+      (set!
+        status
+        (clean-merge-status
+          status
+          (clean-remove-package-dir
+            (string.copy (& manifest-dir))
+            (string.copy (& name))
+            dry-run
+            output-dir))))
     status))
 
 (define (clean-package-profile

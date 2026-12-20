@@ -264,6 +264,10 @@ echo "[public-tools] package artifact freshness"
 start_public_phase
 sh scripts/verify-package-artifact-freshness.sh
 finish_public_phase package freshness
+echo "[public-tools] package generation record"
+start_public_phase
+sh scripts/verify-package-generation-record.sh
+finish_public_phase package generation-record
 echo "[public-tools] LSP transcript batch manifest contract"
 start_public_phase
 sh scripts/verify-lsp-transcript-batch.sh

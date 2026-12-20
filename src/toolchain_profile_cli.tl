@@ -27,6 +27,7 @@
 (import toolchain_profile_windows_import_core as wi)
 (import toolchain_profile_revalidate as rv)
 (import toolchain_profile_store as store)
+(import build_artifact_generation as gen)
 (import toolchain_profile_show as show)
 (import stdlib.text_buf)
 (import compiler_allocation_profile as allocation)
@@ -305,7 +306,7 @@
       bindings
       (& (store.observed-head observed dir (& profile.id) mode))
       true
-      (store.no-faults))
+      (gen.no-faults))
       [(Saved) (say (str_cat.str-cat "stored " name "\n"))]
       [(Unchanged) (say (str_cat.str-cat "unchanged " name "\n"))]
       [(or (Conflict why) (SaveFailed why))
@@ -828,7 +829,7 @@
       (match (store.load-checked (& dir) id "" true)
         [(Stale why) (store.SaveFailed why)]
         [(Loaded stored)
-          (store.select! (& dir) id (& stored.generation) (store.no-faults))])]
+          (store.select! (& dir) id (& stored.generation) (gen.no-faults))])]
     (match result
       [(or (Conflict why) (SaveFailed why))
         (report
@@ -885,7 +886,7 @@
             (match (store.clear-selection!
               (& dir)
               (string.eq (& clear) "linux")
-              (store.no-faults))
+              (gen.no-faults))
               [(or (Saved) (Unchanged)) true]
               [_ false]))
             (begin
