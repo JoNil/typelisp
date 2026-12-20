@@ -2951,7 +2951,10 @@
         (&mut baseline-state))]
     [_enable-a : unit
       (load_tests.compiler-load-session-state-cache-enable! (&mut state-a))]
-    [_seed-b : unit (set! (array-ref state-b.program-cache-hit-count 0) 17)]
+    [_seed-b : unit
+      (load.compiler-load-session-state-set-program-cache-hit-count!
+        (& state-b)
+        17)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [_fixtures : unit
       (begin
@@ -3099,7 +3102,9 @@
       (load_tests.compiler-load-session-state-cache-enable! (&mut state-a))]
     [_seed-b : unit
       (begin
-        (set! (array-ref state-b.program-cache-hit-count 0) 23)
+        (load.compiler-load-session-state-set-program-cache-hit-count!
+          (& state-b)
+          23)
         (tc_core.tc-prefix-snapshot-cache-note-hit-for-state! prefix-cache-b))]
     [entry : String "target/tc_state_macro_entry.tl"]
     [source : String

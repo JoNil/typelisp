@@ -395,12 +395,15 @@
             (compiler_lower.compiler-lower-state-new-with-intern-state-and-profile-state
               intern-state
               profile-state
-              load-session.invocation-paths.debug-info)
+              (compiler_load.compiler-load-session-state-debug-info?
+                (& load-session)))
             address)
           (be_state.compiler-backend-state-new-with-metrics
             intern-state
             (profile_state.compiler-profile-state-metrics profile-state)
-            (& load-session.invocation-paths.debug-path-remap))))]
+            (&
+              (compiler_load.compiler-load-session-state-debug-path-remap
+                (& load-session))))))]
     (match surface-state
       [(State typecheck-state lower-state-address backend-state)
         (set! (array-ref expr-cell 0) expr-pool)
@@ -421,7 +424,8 @@
             advisory-sink))
         (compiler_diagnostic.compiler-error-budget-set-limit!
           (compiler_typecheck_core.tc-job-state-error-budget typecheck-state)
-          load-session.invocation-paths.max-errors)
+          (compiler_load.compiler-load-session-state-max-errors
+            (& load-session)))
         (compiler-driver-begin-error-budget! typecheck-state)
         (let
           [parser-state : compiler_parse_core.CompilerParseState
@@ -638,12 +642,8 @@
 (define (compiler-driver-state-session-program-cache-disable
   [state : CompilerDriverState]) : CompilerDriverState
   ;; `state` owns the session handle here; disable its cells in place.
-  (set! (array-ref state.load-session.program-cache-enabled 0) false)
-  (set! (array-ref state.load-session.program-cache-ready 0) false)
-  (set! (array-ref state.load-session.program-admission-ready 0) false)
-  (set! (array-ref state.load-session.program-cache-hit-count 0) 0)
-  (set! (array-ref state.load-session.program-cache-miss-count 0) 0)
-  (set! (array-ref state.load-session.program-cache-store-count 0) 0)
+  (compiler_load.compiler-load-session-state-program-cache-disable!
+    state.load-session)
   state)
 
 (define (compiler-driver-state-apply-session-flags!
@@ -1773,7 +1773,8 @@
     (& state.load-session))
   (compiler_load.compiler-load-session-state-lazy-qualified-observer-reset!
     (&mut state.load-session))
-  (set! (array-ref state.load-session.surface-summary-load-depth 0) 0)
+  (compiler_load.compiler-load-session-state-surface-summary-load-depth-reset!
+    (& state.load-session))
   (if (compiler_load.compiler-load-session-state-cache-enabled?
     (& state.load-session))
     (begin
@@ -1795,7 +1796,8 @@
     (& state.load-session))
   (compiler_load.compiler-load-session-state-lazy-qualified-observer-reset!
     (&mut state.load-session))
-  (set! (array-ref state.load-session.surface-summary-load-depth 0) 0)
+  (compiler_load.compiler-load-session-state-surface-summary-load-depth-reset!
+    (& state.load-session))
   (if (compiler_load.compiler-load-session-state-cache-enabled?
     (& state.load-session))
     (begin
@@ -2854,7 +2856,8 @@
         "compiler-backtrace")]
     [public-cfgs : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-remove-id target-cfgs backtrace-id)]
-    (if state.load-session.invocation-paths.debug-info
+    (if (compiler_load.compiler-load-session-state-debug-info?
+      (& state.load-session))
       (cfg_core.compiler-cfg-enable-with-intern-state
         public-cfgs
         "compiler-backtrace"
@@ -4538,14 +4541,17 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]) : compiler_load.ResultCompilerLoadWithPaths
-  (compiler-driver-load-source-with-runtime-with-state-and-pools
-    (&mut (compiler_load.compiler-load-active-session-state-shared-view))
-    input-path
-    source
-    stdlib-roots
-    cfgs
-    pools
-    (profile_state.compiler-profile-state-new)))
+  (let
+    [active : compiler_load.CompilerLoadSessionState
+      compiler_load.compiler-load-active-session-state]
+    (compiler-driver-load-source-with-runtime-with-state-and-pools
+      (&mut active)
+      input-path
+      source
+      stdlib-roots
+      cfgs
+      pools
+      (profile_state.compiler-profile-state-new))))
 
 (define (compiler-driver-load-file-for-pic-image-with-pools
   [load-state : (&mut compiler_load.CompilerLoadSessionState)]
@@ -5565,15 +5571,13 @@
     (ci.intern-compat-state-install! interns)
     (unsafe
       (compiler_ast_types.ast-pool-selection-restore! pools))
-    (if (array-ref parent.intern-state-ready 0)
+    (if (compiler_load.compiler-load-session-state-intern-state-ready? parent)
       (unsafe
         ;; unsafe: installs the global load session; replaced before this arena ends
         (compiler_load.compiler-load-session-state-use-with-intern-state!
           parent
           (compiler_load.compiler-load-session-state-interns parent)))
-      (unsafe
-        ;; unsafe: installs the global load session; replaced before this arena ends
-        (compiler_load.compiler-load-session-state-use! parent)))
+      (compiler_load.compiler-load-session-state-use! parent))
     (compiler_typecheck_core.compiler-typecheck-reset-intern-owned-state!)
     (unsafe
       ;; unsafe: resets global analysis state; it holds no allocation of this arena
@@ -5610,7 +5614,7 @@
       (ci.intern-compat-state-capture-active)]
     [home-builtins : cbi.CompilerBuiltinIdsState (cbi.state-capture)]
     [parent : compiler_load.CompilerLoadSessionState
-      (compiler_load.compiler-load-active-session-state-shared-view)]
+      compiler_load.compiler-load-active-session-state]
     [home-profile-pool : i64
       (array-ref compiler-driver-active-state-pool-arena 0)]
     [home-profile-surface : i64
@@ -5704,6 +5708,8 @@
         (compiler_load.compiler-load-session-state-embedded-provenance-clear!
           (& scope.state.load-session))
         (compiler_load.compiler-load-session-state-dotted-path-cache-reset!
+          (& scope.state.load-session))
+        (compiler_load.compiler-load-session-state-retire!
           (& scope.state.load-session))))))
 
 ;; Serial loading can update the live pool/interner carriers even when a
@@ -5976,7 +5982,7 @@
   (let
     [home : arena.Arena (arena.current)]
     [parent : compiler_load.CompilerLoadSessionState
-      (compiler_load.compiler-load-active-session-state-shared-view)]
+      compiler_load.compiler-load-active-session-state]
     [home-pools : compiler_ast_types.AstPoolSelection
       (compiler_ast_types.ast-pool-selection-save)]
     [home-interns : ci.InternCompatState
@@ -5991,9 +5997,10 @@
             (arena.tl_arena_current))]
         [interns : ci.InternCompatState (ci.intern-compat-state-new)]
         [state : compiler_load.CompilerLoadSessionState
-          (compiler_load.compiler-load-session-state-new-for-package-child
-            (& parent)
-            (& parent.invocation-paths))]
+          (unsafe
+            ;; unsafe: child session slot is retired before this scratch arena ends
+            (compiler_load.compiler-load-session-state-new-for-package-child-inheriting-paths
+              (& parent)))]
         [_install-pools : unit
           (unsafe
             (compiler_ast_types.ast-node-pool-context-install! pools))]
@@ -6003,9 +6010,7 @@
           ;; This boundary uses the serial loader, whose parser advances the
           ;; active interner cursor. Capture that live owner through the serial
           ;; session adapter instead of retaining a pre-parse scalar snapshot.
-          (unsafe
-            ;; unsafe: installs the global load session; replaced before this arena ends
-            (compiler_load.compiler-load-session-state-use! state))]
+          (compiler_load.compiler-load-session-state-use! state)]
         [_reset-intern-caches : unit
           (compiler_typecheck_core.compiler-typecheck-reset-intern-owned-state!)]
         [_reset-analysis : unit
@@ -6092,6 +6097,7 @@
           ;; free list; its persistent arena is destroyed just below
           (ci.intern-compat-state-retire! (&mut interns))
           (arena.tl_arena_destroy intern-arena))
+        (compiler_load.compiler-load-session-state-retire! state)
         result))))
 
 (define (compiler-driver-load-package-paths-with-runtime

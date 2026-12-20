@@ -89672,13 +89672,18 @@
 ;; neither mutate rows nor retain a view after returning.
 ;; Before typing, the effect scan needs candidate operand IDs for cleanup
 ;; edges. Only an inferred cleanup ever attaches an edge to such a candidate.
-;; Generated names can be retargeted while typing; keep those candidates too.
+;; Keep generated names and declared spellings that typing can retarget.
+;; A selected alias can also name a variant without spelling its name.
 (define (tc-borrow-variant-candidate? [ctx : TcContext] [name : i64]) : bool
   (or
     (>= name (ci.intern-capacity))
     (and
       (>= name 0)
-      (tc-bare-variant-declared-name? ctx (ci.intern-dotted-final-id name)))))
+      (or
+        (tc-bare-variant-declared-name? ctx (ci.intern-dotted-final-id name))
+        (and
+          (tc-bare-variant-name-id? name)
+          (>= (tc-expression-variant-handle ctx name -1) 0))))))
 
 ;; Resolve the borrowed name while the call formal is available. The ordinary
 ;; enum resolver records its choice on the operand, so subsequent place and
@@ -89774,7 +89779,6 @@
   [name : i64]) : bool
   (when
     (or
-      (not (tc-borrow-variant-candidate? ctx name))
       (tc-name-lexically-bound-id? env name)
       (>= (tc-dotted-place-root-source-id ctx env name) 0))
     (return false))
@@ -102385,13 +102389,24 @@
             [(TcDottedLookupSource.Source source module)
               (let
                 [owner : TcContext (tc-dotted-lookup-context ctx module)]
-                (if (< enum-id 0)
-                  (tc-bare-variant-visible-handle owner source)
-                  (tc-source-variant-handle-for-enum-id-or
-                    owner
-                    enum-id
-                    source
-                    -1)))]
+                ;; A selected item can bind a variant under a different name.
+                ;; The flat symbol for a shared spelling may belong to another
+                ;; enum, so keep ambiguity and the checked enum authoritative.
+                (cond
+                  [(< enum-id 0)
+                    (let
+                      [visible : i64
+                        (tc-bare-variant-visible-handle owner source)]
+                      (if (= visible -1)
+                        symbol
+                        visible))]
+                  [(and
+                      (>= symbol 0)
+                      (tc-nominal-name-id-eq?
+                        (tc-variant-owner-id-or owner symbol -1)
+                        enum-id))
+                    symbol]
+                  [else (tc-variant-name-handle owner enum-id source)]))]
             [_ -1])]))))
 
 ;; `tc-expression-variant-handle` for an expression, or a called constructor,
@@ -147627,7 +147642,7 @@
         (tc-macro-walk-set!
           (tc-job-state-macro-state job-state)
           macro-expand-stdlib-tlci-module-ids
-          (array-ref load-state.embedded-stdlib-provenance.module-ids 0))
+          (cload.compiler-load-session-state-embedded-module-ids load-state))
         (tc-dependency-tlci-route-counters-reset!
           (tc-job-state-macro-state job-state))
         ;; Legacy macro expansion still reads compatibility globals; bridge the

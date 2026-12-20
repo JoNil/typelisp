@@ -1429,7 +1429,7 @@
   (test.assert-true
     (let
       [previous-state : load.CompilerLoadSessionState
-        (load.compiler-load-active-session-state-shared-view)]
+        load.compiler-load-active-session-state]
       [live-state : load.CompilerLoadSessionState
         (load.compiler-load-session-state-new)]
       [generation-before : i64 (ci.intern-generation)]

@@ -931,7 +931,8 @@
                   [(Active directory records decoded owned-cell)
                     (when
                       (and
-                        load-state.invocation-paths.extra-tli-select-cfg
+                        (compiler_load.compiler-load-session-state-extra-tli-select-cfg?
+                          load-state)
                         (not
                           (tli_codec.tli-directory-cfg-matches?
                             (& directory)
@@ -978,7 +979,8 @@
               (TliExtraCatalogOpen.Err msg)]
             [(Ok directory)
               (if (and
-                load-state.invocation-paths.extra-tli-select-cfg
+                (compiler_load.compiler-load-session-state-extra-tli-select-cfg?
+                  load-state)
                 (not
                   (tli_codec.tli-directory-cfg-matches?
                     (& directory)
@@ -1028,12 +1030,17 @@
   [target : target_cfg.CompilerTargetCfg]
   [cfgs : sym_i64_env.SymI64Env]) : ResultTliCatalogOpen
   (let
-    [count : i64 (svec.len (& load-state.invocation-paths.extra-tli-paths))]
+    [count : i64
+      (compiler_load.compiler-load-session-state-extra-tli-path-count
+        load-state)]
     [matched : bool false]
     (for [i (iterator.range 0 count)]
       (match (tli-open-extra-tli-file-for-session!
         load-state
-        (& (array-ref load-state.invocation-paths.extra-tli-paths.slots i))
+        (&
+          (compiler_load.compiler-load-session-state-extra-tli-path-at
+            load-state
+            i))
         target
         cfgs)
         [(Err msg)
@@ -1070,7 +1077,9 @@
       [cfg-digest : (Array u8 32) (hydrate.tli-hydrate-stdlib-cfg-digest cfgs)]
       [slot : i64
         (tli-batch-cache-lookup-or-open!
-          (& load-state.invocation-paths.sysroot)
+          (&
+            (compiler_load.compiler-load-session-state-sysroot-options
+              load-state))
           target
           (& stdlib-roots.slots)
           (svec.len stdlib-roots)
@@ -1130,7 +1139,9 @@
     (let
       [opened : TliSysrootOpenCatalog
         (tli-sysroot-open-catalog
-          (& load-state.invocation-paths.sysroot)
+          (&
+            (compiler_load.compiler-load-session-state-sysroot-options
+              load-state))
           entry-path
           target
           stdlib-roots
