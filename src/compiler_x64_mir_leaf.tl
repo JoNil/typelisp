@@ -224,7 +224,7 @@
   (disp i64))
 
 (defstruct O2Plan
-  (ok bool)
+  (fail-reason i64)
   (blocks ir.CompilerIrBlockList)
   (vars i64)
   (asgn regalloc.CompilerRegAssignmentTable)
@@ -1459,6 +1459,74 @@
       1
       (& b))))
 
+(define fb-ok : i64
+  0)
+(define fb-precheck-unframed-debug : i64
+  1)
+(define fb-precheck-header-abi : i64
+  2)
+(define fb-precheck-ret-type : i64
+  3)
+(define fb-precheck-empty-or-phi : i64
+  4)
+(define fb-precheck-instr-shape : i64
+  5)
+(define fb-precheck-param-type : i64
+  6)
+(define fb-precheck-instr-ok : i64
+  7)
+(define fb-precheck-sym-runtime : i64
+  8)
+(define fb-lower-o2-vars : i64
+  9)
+(define fb-lower-empty-seq : i64
+  10)
+(define fb-lower-scan-fail : i64
+  11)
+(define fb-lower-regalloc : i64
+  12)
+(define fb-lower-frameless : i64
+  13)
+(define fb-lower-frame-limit : i64
+  14)
+(define fb-lower-scratch-guard : i64
+  15)
+(define fb-lower-compact-switch : i64
+  16)
+(define fb-lower-other : i64
+  17)
+
+(define (record-fallback!
+  [st : bs.CompilerBackendState]
+  [sym : (& str)]
+  [code : i64])
+  (:cold) : unit
+  (let
+    [sink : mo.MirDataSinkHandle
+      (mo.mir-data-sink-from-address
+        (bs.compiler-backend-state-mir-data-sink-address st))]
+    (mo.mir-sink-record-fallback!
+      sink
+      sym
+      (cond
+        [(= code fb-precheck-unframed-debug) "precheck:unframed-debug"]
+        [(= code fb-precheck-header-abi) "precheck:header-abi"]
+        [(= code fb-precheck-ret-type) "precheck:ret-type"]
+        [(= code fb-precheck-empty-or-phi) "precheck:empty-or-phi"]
+        [(= code fb-precheck-instr-shape) "precheck:instr-shape"]
+        [(= code fb-precheck-param-type) "precheck:param-type"]
+        [(= code fb-precheck-instr-ok) "precheck:instr-ok"]
+        [(= code fb-precheck-sym-runtime) "precheck:sym-runtime"]
+        [(= code fb-lower-o2-vars) "lower:o2-vars"]
+        [(= code fb-lower-empty-seq) "lower:empty-seq"]
+        [(= code fb-lower-scan-fail) "lower:scan-fail"]
+        [(= code fb-lower-regalloc) "lower:regalloc"]
+        [(= code fb-lower-frameless) "lower:frameless"]
+        [(= code fb-lower-frame-limit) "lower:frame-limit"]
+        [(= code fb-lower-scratch-guard) "lower:scratch-guard"]
+        [(= code fb-lower-compact-switch) "lower:compact-switch"]
+        [else "lower:other"]))))
+
 (define (precheck?
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -1470,10 +1538,10 @@
   [globals : (& ir.CompilerIrGlobalSeq)]
   [emit-entry : bool]
   [crt-entry : bool]
-  [framed? : bool]) : bool
+  [framed? : bool]) : i64
   (when
     (and (bs.compiler-backend-state-debug-info? st) (not framed?))
-    (return false))
+    (return fb-precheck-unframed-debug))
   ;; Cheapest rejects first: id compares, then the instruction shape scan,
   ;; then per-instruction types and calls, and symbol-text scans last.
   (match func
@@ -1508,16 +1576,16 @@
                     (> params.len 0)
                     (not (main-global-inits-ok? bases pi globals))))))
             (and c-export? tp.windows (not (win64-c-entry-ok? bases pi params))))
-          (return false)))
+          (return fb-precheck-header-abi)))
       (let
         [rt : i64 (ty-of bases pi ret-ty true)]
         [ret-unit : bool (!= (bit-and rt 128) 0)]
         (when
           (or (= rt 0) (and (not framed?) (not (leaf-ty? bases ret-ty))))
-          (return false))
+          (return fb-precheck-ret-type))
         (match raw-blocks
           [(Array seq)
-            (when (<= seq.len 0) (return false))
+            (when (<= seq.len 0) (return fb-precheck-empty-or-phi))
             (for [p (it.range 0 params.len)]
               (match (& (array-ref params.slots p))
                 [(Param _ pty pid)
@@ -1526,11 +1594,11 @@
                       (= (ty-of bases pi pty false) 0)
                       (not (var-ok? pid vars))
                       (and (not framed?) (not (leaf-ty? bases pty))))
-                    (return false))]))
+                    (return fb-precheck-param-type))]))
             (for [b (it.range 0 seq.len)]
               (match (& (array-ref seq.slots b))
                 [(Block _ ins)
-                  (when (<= ins.len 0) (return false))
+                  (when (<= ins.len 0) (return fb-precheck-empty-or-phi))
                   (let
                     [seen-non-phi : bool false]
                     (for [i (it.range 0 ins.len)]
@@ -1538,23 +1606,29 @@
                         [instr : (& fn ir.CompilerIrInstr)
                           (& (array-ref ins.slots i))]
                         (match instr
-                          [(Phi _ _ _) (when seen-non-phi (return false))]
+                          [(Phi _ _ _)
+                            (when
+                              seen-non-phi
+                              (return fb-precheck-empty-or-phi))]
                           [_ (set! seen-non-phi true)])
                         (unless
                           (and
                             (instr-shape-ok? ret-unit (= (+ i 1) ins.len) instr)
-                            (or framed? (leaf-instr? bases pi instr))
-                            (instr-ok? bases tp st plan pi vars instr))
-                          (return false)))))]))]))
-      (not
-        (or
-          (bsc.compiler-backend-spmd-varying-return-function? st name)
-          (bsc.compiler-backend-spmd-mask-return-function? st name)
-          (bsc.compiler-backend-spmd-symbol-prefix?
-            st
-            name
-            "__tl_spmd_ret_uniform_")
-          (not (str.eq (bf.compiler-backend-inline-memory-helper pi name) ""))))]))
+                            (or framed? (leaf-instr? bases pi instr)))
+                          (return fb-precheck-instr-shape))
+                        (unless
+                          (instr-ok? bases tp st plan pi vars instr)
+                          (return fb-precheck-instr-ok)))))]))]))
+      (if (or
+        (bsc.compiler-backend-spmd-varying-return-function? st name)
+        (bsc.compiler-backend-spmd-mask-return-function? st name)
+        (bsc.compiler-backend-spmd-symbol-prefix?
+          st
+          name
+          "__tl_spmd_ret_uniform_")
+        (not (str.eq (bf.compiler-backend-inline-memory-helper pi name) "")))
+        fb-precheck-sym-runtime
+        fb-ok)]))
 
 (define (direct-tail-ok?
   [fa : abi.CompilerRegTargetAbi]
@@ -10685,7 +10759,7 @@
     (match cs
       [(Rewrite out-blks _ out-vars extra-asgn _)
         (O2Plan
-          true
+          fb-ok
           out-blks
           out-vars
           (regalloc.compiler-reg-assignment-table-merge extra-asgn asgn)
@@ -14365,7 +14439,8 @@
   [ppos : (& (__tl_dyn-array i64))]
   [refs : (&mut (__tl_dyn-array bool))]
   [b0-hit? : bool]
-  [need-emerg : (&mut bool)]) : opt64.Option
+  [need-emerg : (&mut bool)]
+  [fail-reason : (&mut i64)]) : opt64.Option
   (let
     [ctx : LeafCtx ctx-in]
     [fa : abi.CompilerRegTargetAbi tp.abi]
@@ -14415,6 +14490,7 @@
             (when
               (and ctx.framed? (= ctx.emerg-off no-slot))
               (set! (deref need-emerg) true))
+            (set! (deref fail-reason) fb-lower-scratch-guard)
             (return (None)))
           (when
             (and
@@ -14481,6 +14557,7 @@
                   (when
                     (and ctx.framed? (= ctx.emerg-off no-slot))
                     (set! (deref need-emerg) true))
+                  (set! (deref fail-reason) fb-lower-scratch-guard)
                   (return (None)))
                 (unless (or wrapped? (not b0-hit?)) (set! es -1))
                 (unless
@@ -14540,6 +14617,7 @@
                 bi
                 -1
                 need-emerg)
+              (set! (deref fail-reason) fb-lower-scratch-guard)
               (return (None)))
             (compact-block! b blk-start scan-start ctx.framed? (&mut tails))
             (when
@@ -14588,6 +14666,7 @@
               (when
                 (and ctx.framed? (= ctx.emerg-off no-slot))
                 (set! (deref need-emerg) true))
+              (set! (deref fail-reason) fb-lower-scratch-guard)
               (return (None)))
             (when
               (and
@@ -14628,6 +14707,7 @@
                       fb
                       t
                       need-emerg)
+                    (set! (deref fail-reason) fb-lower-scratch-guard)
                     (return (None))))))
             (compact-block! b tstart tstart ctx.framed? (&mut tails))
             (if tr.abort?
@@ -14689,7 +14769,10 @@
             (array-ref b.instrs.slots i).imm
             (array-ref tramps.slots t).mir-blk))))
     ;; Keep `.word` case offsets of a compact table within 16 bits.
-    (when (and ctx.compact? (> b.instrs.len 2000)) (return (None)))
+    (when
+      (and ctx.compact? (> b.instrs.len 2000))
+      (set! (deref fail-reason) fb-lower-compact-switch)
+      (return (None)))
     ;; The function is final: register its new copy thunks, in the order
     ;; their indices were predicted.
     (for [i (it.range 0 b.thunk-keys.len)]
@@ -14914,10 +14997,14 @@
   [compact? : bool]
   [ipra-ctx : i64]
   [cur-scc : i64]
-  [framed? : bool]) : opt64.Option
+  [framed? : bool]
+  [fail-reason : (&mut i64)]) : opt64.Option
   (match use-blocks
     [(Array seq)
-      (when (<= seq.len 0) (return (None)))
+      (when
+        (<= seq.len 0)
+        (set! (deref fail-reason) fb-lower-empty-seq)
+        (return (None)))
       (let
         [main? : bool (main-fn? fname sym)]
         [c-export? : bool (bo.compiler-backend-index-c-export? pi fname)]
@@ -14953,7 +15040,10 @@
             [remats1 : (__tl_dyn-array ir.CompilerIrValue)
               (__tl_make-array ir.CompilerIrValue use-vars)]
             [rloads : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
-            (unless scan.ok (return (None)))
+            (unless
+              scan.ok
+              (set! (deref fail-reason) fb-lower-scan-fail)
+              (return (None)))
             (for [v (it.range 0 use-vars)]
               (set! (array-ref regs v) reg-dead)
               (set! (array-ref remats v) (ir.CompilerIrValue.Unit))
@@ -14971,7 +15061,10 @@
                     (&mut remats)
                     (&mut rloads))
                   (assign-o1! tp.abi params use-vars (& scan) (&mut regs)))]
-              (when (< used 0) (return (None)))
+              (when
+                (< used 0)
+                (set! (deref fail-reason) fb-lower-regalloc)
+                (return (None)))
               (when
                 (and crypto? (not o2?) (> (array-length color) 0))
                 (mark-crypto-o1-slot-nonfuse!
@@ -15146,6 +15239,7 @@
                       (& scan)
                       (& dparam)
                       (& rloads)))
+                  (set! (deref fail-reason) fb-lower-frameless)
                   (return (None)))
                 (let
                   [sb : (__tl_dyn-array i64)
@@ -15255,7 +15349,10 @@
                           (and
                             (not (grp? (array-ref scan.var-tys v)))
                             (<= (array-ref scan.addr-words v) 1)))))]
-                  (when (> sub-bytes 2147483640) (return (None)))
+                  (when
+                    (> sub-bytes 2147483640)
+                    (set! (deref fail-reason) fb-lower-frame-limit)
+                    (return (None)))
                   (for [v (it.range 0 use-vars)]
                     (if (>= (array-ref dparam v) 0)
                       (set!
@@ -15402,10 +15499,12 @@
                         (& scan.ppos)
                         (&mut scan.var-refs)
                         scan.b0-hit?
-                        (&mut need-emerg))
+                        (&mut need-emerg)
+                        fail-reason)
                         [(Some res) (return (Some res))]
                         [(None) unit]))))))
             (unless (and (= emerg-bytes 0) framed? need-emerg) (return (None)))
+            (set! (deref fail-reason) fb-ok)
             (set! emerg-bytes 16)))
         (None))]))
 
@@ -15758,8 +15857,9 @@
                 (plan-o2 bases tp.abi st pi pf framed? rbp? crypto?)]
               (when
                 (and (not framed?) (!= o2p.vars orig-vars))
-                (set! o2p.ok false)
+                (set! o2p.fail-reason fb-lower-o2-vars)
                 (return o2p))
+              (when (!= o2p.fail-reason fb-ok) (return o2p))
               (if (= dst-arena 0)
                 (begin
                   (when
@@ -15808,7 +15908,7 @@
                         (ptr-write!
                           (int->ptr dst-slot : (MutPtr O2Plan))
                           (O2Plan
-                            true
+                            fb-ok
                             (cond
                               [cb?
                                 (ir.clone-compiler-ir-block-list (& o2p.blocks))]
@@ -15961,45 +16061,52 @@
             [slot-addr
               (unsafe
                 (ptr->int (ptr-offset (__tl_array-data w.plans) slot)))]
-            (set! (array-ref w.plans slot).ok false)
-            (with-escape
-              scratch
-              (unsafe
-                (let
-                  [fsym : String
-                    (match wf
-                      [(Function n _ _ _ _ _ _)
-                        (bo.compiler-backend-function-symbol-index pi n)])]
-                  (when
-                    (precheck?
-                      bases
-                      tp
-                      st
-                      plan
-                      pi
-                      wf
-                      (& fsym)
-                      globals
-                      emit-entry
-                      crt-entry
-                      framed?)
-                    (begin
-                      (prepare-o2-plan
-                        bases
-                        target
-                        pi
-                        wf
-                        w.arena-handle
-                        slot-addr)
-                      unit))
-                  unit)))))))
+            (set! (array-ref w.plans slot).fail-reason fb-lower-other)
+            (let
+              [wave-fail : i64
+                (with-escape
+                  scratch
+                  (unsafe
+                    (let
+                      [fsym : String
+                        (match wf
+                          [(Function n _ _ _ _ _ _)
+                            (bo.compiler-backend-function-symbol-index pi n)])]
+                      [pre : i64
+                        (precheck?
+                          bases
+                          tp
+                          st
+                          plan
+                          pi
+                          wf
+                          (& fsym)
+                          globals
+                          emit-entry
+                          crt-entry
+                          framed?)]
+                      (if (= pre fb-ok)
+                        (let
+                          [p : O2Plan
+                            (prepare-o2-plan
+                              bases
+                              target
+                              pi
+                              wf
+                              w.arena-handle
+                              slot-addr)]
+                          p.fail-reason)
+                        pre))))]
+              (when
+                (!= wave-fail fb-ok)
+                (set! (array-ref w.plans slot).fail-reason wave-fail)))))))
     (match func
       [(Function fname orig-params ret-ty orig-vars orig-blocks _ cold?)
         (let
           [planned? : bool (and (>= pos w.lo) (< pos w.hi))]
           [none : O2Plan
             (O2Plan
-              false
+              fb-lower-other
               (empty-blocks)
               0
               (regalloc.CompilerRegAssignmentTable 0)
@@ -16010,141 +16117,160 @@
               (replace! (array-ref w.plans (- pos w.lo)) none)
               none)]
           [sym : String (bo.compiler-backend-function-symbol-index pi fname)]
-          (when (and planned? (not taken.ok)) (return (None)))
-          (unless
-            (or
-              planned?
-              (precheck?
-                bases
-                tp
-                st
-                plan
-                pi
-                func
-                (& sym)
-                globals
-                emit-entry
-                crt-entry
-                framed?))
+          (when
+            (and planned? (!= taken.fail-reason fb-ok))
+            (record-fallback! st (& sym) taken.fail-reason)
             (return (None)))
-          (with-escape
-            scratch
-            (unsafe
-              (let
-                [wp : O2Plan
-                  (if (and o2? (not planned?))
-                    (prepare-o2-plan bases target pi func 0 0)
-                    taken)]
-                (if (and o2? (not wp.ok))
-                  (None)
-                  (match orig-blocks
-                    [(Array seq)
-                      (when
-                        (and (not o2?) framed? (> (alloc-zero-count seq) 0))
-                        (set!
-                          wp.blocks
-                          (bc.compiler-backend-fuse-alloc-zero-blocks
-                            pi
-                            (ir.clone-compiler-ir-block-list orig-blocks))))
-                      (when
-                        (and
-                          (not o2?)
-                          framed?
-                          (> orig-vars 16)
-                          (not (bs.compiler-backend-state-debug-info? st))
+          (unless
+            planned?
+            (let
+              [pre : i64
+                (precheck?
+                  bases
+                  tp
+                  st
+                  plan
+                  pi
+                  func
+                  (& sym)
+                  globals
+                  emit-entry
+                  crt-entry
+                  framed?)]
+              (when
+                (!= pre fb-ok)
+                (record-fallback! st (& sym) pre)
+                (return (None)))))
+          (let
+            [fail-reason : i64 fb-ok]
+            (match (with-escape
+              scratch
+              (unsafe
+                (let
+                  [wp : O2Plan
+                    (if (and o2? (not planned?))
+                      (prepare-o2-plan bases target pi func 0 0)
+                      taken)]
+                  (if (and o2? (!= wp.fail-reason fb-ok))
+                    (begin
+                      (set! fail-reason wp.fail-reason)
+                      (opt64.Option.None))
+                    (match orig-blocks
+                      [(Array seq)
+                        (when
+                          (and (not o2?) framed? (> (alloc-zero-count seq) 0))
+                          (set!
+                            wp.blocks
+                            (bc.compiler-backend-fuse-alloc-zero-blocks
+                              pi
+                              (ir.clone-compiler-ir-block-list orig-blocks))))
+                        (when
+                          (and
+                            (not o2?)
+                            framed?
+                            (> orig-vars 16)
+                            (not (bs.compiler-backend-state-debug-info? st))
+                            (let
+                              [raw-n : String
+                                (bs.compiler-backend-symbol-text-index pi fname)]
+                              (crypto-sym? (& sym) (& raw-n))))
                           (let
-                            [raw-n : String
-                              (bs.compiler-backend-symbol-text-index pi fname)]
-                            (crypto-sym? (& sym) (& raw-n))))
-                        (let
-                          [fused? : bool
-                            (match (& wp.blocks)
-                              [(Array s) (> s.len 0)])]
-                          [no-orig : regalloc.CompilerRegColorOrigins
-                            (regalloc.compiler-reg-color-origins 0 0)]
-                          (if fused?
-                            (let
-                              [cfunc : ir.CompilerIrFunction
-                                (match (ir.clone-compiler-ir-function func)
-                                  [(Function fn-n fn-p fn-r fn-v _ fn-a fn-c)
-                                    (ir.CompilerIrFunction.Function
-                                      fn-n
-                                      fn-p
-                                      fn-r
-                                      fn-v
-                                      (ir.clone-compiler-ir-block-list
-                                        (& wp.blocks))
-                                      fn-a
-                                      fn-c)])]
-                              [o1-plan : regalloc.CompilerRegPlan
-                                (regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
-                                  (& cfunc)
-                                  (&
-                                    (bs.compiler-backend-program-index-representations
-                                      pi))
-                                  (bs.compiler-backend-state-metrics st)
-                                  true)]
-                              (set!
-                                wp.color
-                                (frame-colors-from-plan
-                                  bases
-                                  orig-params
-                                  (& o1-plan)
-                                  (& wp.blocks)
-                                  (& no-orig)
-                                  orig-vars)))
-                            (let
-                              [o1-plan : regalloc.CompilerRegPlan
-                                (regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
-                                  func
-                                  (&
-                                    (bs.compiler-backend-program-index-representations
-                                      pi))
-                                  (bs.compiler-backend-state-metrics st)
-                                  true)]
-                              (set!
-                                wp.color
-                                (frame-colors-from-plan
-                                  bases
-                                  orig-params
-                                  (& o1-plan)
-                                  orig-blocks
-                                  (& no-orig)
-                                  orig-vars))))
-                          unit))
-                      (lower-blocks-and-commit!
-                        bases
-                        target
-                        tp
-                        st
-                        plan
-                        pi
-                        (if (> wp.params.len 0)
-                          (& wp.params)
-                          orig-params)
-                        ret-ty
-                        cold?
-                        o2?
-                        wp.asgn
-                        (& wp.color)
-                        (pick o2? wp.vars orig-vars)
-                        (if (match (& wp.blocks)
-                          [(Array s) (> s.len 0)])
-                          (& wp.blocks)
-                          orig-blocks)
-                        (& sym)
-                        globals
-                        emit-entry
-                        crt-entry
-                        spans
-                        span-index
-                        fname
-                        (bf.compiler-backend-compact-switch-blocks?
+                            [fused? : bool
+                              (match (& wp.blocks)
+                                [(Array s) (> s.len 0)])]
+                            [no-orig : regalloc.CompilerRegColorOrigins
+                              (regalloc.compiler-reg-color-origins 0 0)]
+                            (if fused?
+                              (let
+                                [cfunc : ir.CompilerIrFunction
+                                  (match (ir.clone-compiler-ir-function func)
+                                    [(Function fn-n fn-p fn-r fn-v _ fn-a fn-c)
+                                      (ir.CompilerIrFunction.Function
+                                        fn-n
+                                        fn-p
+                                        fn-r
+                                        fn-v
+                                        (ir.clone-compiler-ir-block-list
+                                          (& wp.blocks))
+                                        fn-a
+                                        fn-c)])]
+                                [o1-plan : regalloc.CompilerRegPlan
+                                  (regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
+                                    (& cfunc)
+                                    (&
+                                      (bs.compiler-backend-program-index-representations
+                                        pi))
+                                    (bs.compiler-backend-state-metrics st)
+                                    true)]
+                                (set!
+                                  wp.color
+                                  (frame-colors-from-plan
+                                    bases
+                                    orig-params
+                                    (& o1-plan)
+                                    (& wp.blocks)
+                                    (& no-orig)
+                                    orig-vars)))
+                              (let
+                                [o1-plan : regalloc.CompilerRegPlan
+                                  (regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
+                                    func
+                                    (&
+                                      (bs.compiler-backend-program-index-representations
+                                        pi))
+                                    (bs.compiler-backend-state-metrics st)
+                                    true)]
+                                (set!
+                                  wp.color
+                                  (frame-colors-from-plan
+                                    bases
+                                    orig-params
+                                    (& o1-plan)
+                                    orig-blocks
+                                    (& no-orig)
+                                    orig-vars))))
+                            unit))
+                        (lower-blocks-and-commit!
                           bases
+                          target
+                          tp
+                          st
+                          plan
                           pi
+                          (if (> wp.params.len 0)
+                            (& wp.params)
+                            orig-params)
+                          ret-ty
+                          cold?
+                          o2?
+                          wp.asgn
+                          (& wp.color)
+                          (pick o2? wp.vars orig-vars)
+                          (if (match (& wp.blocks)
+                            [(Array s) (> s.len 0)])
+                            (& wp.blocks)
+                            orig-blocks)
+                          (& sym)
+                          globals
+                          emit-entry
+                          crt-entry
+                          spans
+                          span-index
                           fname
-                          seq
-                          cold?)
-                        ipra-ctx
-                        cur-scc
-                        framed?)]))))))])))
+                          (bf.compiler-backend-compact-switch-blocks?
+                            bases
+                            pi
+                            fname
+                            seq
+                            cold?)
+                          ipra-ctx
+                          cur-scc
+                          framed?
+                          (&mut fail-reason))])))))
+              [(Some v) (Some v)]
+              [(None)
+                (record-fallback!
+                  st
+                  (& sym)
+                  (pick (!= fail-reason fb-ok) fail-reason fb-lower-other))
+                (None)])))])))
