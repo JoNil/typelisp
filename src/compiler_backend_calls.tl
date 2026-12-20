@@ -5285,7 +5285,7 @@
   [float-idx : i64]
   [position : i64]
   [stack-idx : i64]
-  [func-diag : compiler_diagnostic.CompilerDiagnostic]
+  [func-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (>= arg-index (compiler_ir_types.compiler-ir-call-args-count args))
     (Ok "")
@@ -5400,7 +5400,7 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [types : compiler_ast_types.AstTypeList]
-  [func-diag : compiler_diagnostic.CompilerDiagnostic]
+  [func-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-direct-tail-call-args-from
     type-segment-bases
@@ -8567,7 +8567,7 @@
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [_externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [convention : compiler_abi.CompilerCallConvention
@@ -9765,7 +9765,7 @@
   [types : compiler_regalloc.CompilerRegVarTypes]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [extern-call-info : i64
@@ -9952,7 +9952,7 @@
   [_externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [convention : compiler_abi.CompilerCallConvention
@@ -10442,7 +10442,7 @@
   [result : compiler_ir_types.CompilerIrSpmdCallResult]
   [vars : i64]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (match result
     [(Unit) (Ok "")]
@@ -10676,7 +10676,7 @@
   [result : compiler_ir_types.CompilerIrSpmdCallResult]
   [vars : i64]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (match result
     [(Unit) (Ok "")]
@@ -10751,7 +10751,7 @@
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [values : compiler_ir_types.CompilerIrValueSeq
@@ -10828,7 +10828,7 @@
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [uniform-values : compiler_ir_types.CompilerIrValueSeq
@@ -11039,7 +11039,7 @@
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (match backend
     [(Scalar)

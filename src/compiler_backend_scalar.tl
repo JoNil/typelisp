@@ -1010,7 +1010,7 @@
   [vars : i64]
   [frame : i64]
   [symbol : (& symbol str)]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [error : String ""]
@@ -5255,7 +5255,7 @@
   [dst1 : String]
   [sse0? : bool]
   [sse1? : bool]
-  [_instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [_instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (match (compiler-backend-emit-pack-words-direct-registers
     backend-state
@@ -5432,7 +5432,7 @@
   [ty : (& compiler_ast_types.AstType)]
   [vars : i64]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_facts.compiler-backend-const-pack-var? backend-state dst)
     (Ok "")
@@ -5550,7 +5550,7 @@
   [index : i64]
   [ty : compiler_ast_types.AstType]
   [vars : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (match src
     [(Var src-var)

@@ -3543,7 +3543,7 @@
         (& (ir.compiler-ir-extern-seq-empty))
         program-index
         3
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         backend-state)]
     [_restore : unit (emitter-scratch-restore! backend-state saved)]
     result))
@@ -3663,7 +3663,7 @@
         (& (ir.compiler-ir-extern-seq-empty))
         program-index
         3
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         backend-state)]
     [_restore : unit (emitter-scratch-restore! backend-state saved)]
     result))
@@ -3900,7 +3900,7 @@
     "-24(%rbp)"
     false
     false
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok stack-asm)
@@ -3913,7 +3913,7 @@
         "%r13"
         false
         false
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         (be_state.compiler-backend-state-new
           (ci.intern-compat-state-capture-active)))
         [(Ok reg-asm)
@@ -3942,7 +3942,7 @@
     "-24(%rbp)"
     sse?
     sse?
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm) (string.eq asm expected)]
@@ -7519,7 +7519,7 @@ entry:
     vars
     frame
     "_tl_seh_fixture"
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     backend-state)
     [(Ok text) text]
     [(Err _) "error"]))
@@ -9572,7 +9572,7 @@ entry:
         (& ty)
         3
         index
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         index.backend-state)]
     [data : be_state.ResultCompilerBackend
       (be_scalar.compiler-backend-emit-word
@@ -9583,7 +9583,7 @@ entry:
         0
         (U64)
         3
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         index.backend-state)]
     [length : be_state.ResultCompilerBackend
       (be_scalar.compiler-backend-emit-word
@@ -9594,7 +9594,7 @@ entry:
         1
         (I64)
         3
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         index.backend-state)]
     [_group-disable : unit
       (be_facts.compiler-backend-group-vars-disable! index.backend-state)]
@@ -9642,7 +9642,7 @@ entry:
         (& ty)
         4
         index
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         index.backend-state)]
     [data : be_state.ResultCompilerBackend
       (be_scalar.compiler-backend-emit-word
@@ -9653,7 +9653,7 @@ entry:
         0
         (U64)
         4
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         index.backend-state)]
     [length : be_state.ResultCompilerBackend
       (be_scalar.compiler-backend-emit-word
@@ -9664,7 +9664,7 @@ entry:
         1
         (I64)
         4
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         index.backend-state)]
     [copied : be_state.ResultCompilerBackend
       (be_calls.compiler-backend-emit-mov
@@ -20089,7 +20089,7 @@ f:
     (Var 1)
     4
     (I64)
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm)
@@ -20107,7 +20107,7 @@ f:
     (Var 1)
     4
     (F64)
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm)
@@ -20125,7 +20125,7 @@ f:
     (Var 1)
     8
     (I64)
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm)
@@ -20143,7 +20143,7 @@ f:
     (Var 1)
     8
     (F64)
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm)
@@ -20162,7 +20162,7 @@ f:
       (Var 1)
       4
       (I64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
       [(Ok asm)
@@ -20180,7 +20180,7 @@ f:
       (Var 1)
       4
       (F64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
       [(Ok asm)
@@ -20198,7 +20198,7 @@ f:
       (Var 1)
       8
       (I64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
       [(Ok asm)
@@ -20214,7 +20214,7 @@ f:
       (Var 1)
       8
       (F64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
       [(Ok asm)
@@ -20292,7 +20292,7 @@ f:
         (Var 4)
         4
         (I64)
-        (cdiag.clone-compiler-diagnostic (& diag))
+        (& diag)
         (be_state.compiler-backend-state-new
           (ci.intern-compat-state-capture-active)))
         [(Ok asm)
@@ -20311,7 +20311,7 @@ f:
         (Var 4)
         4
         (I64)
-        (cdiag.clone-compiler-diagnostic (& diag))
+        (& diag)
         (be_state.compiler-backend-state-new
           (ci.intern-compat-state-capture-active)))
         [(Ok asm) (string.eq asm "    vpmaskmovq %ymm6, %ymm7, (%rdi)\n")]
@@ -20345,7 +20345,7 @@ f:
           (Var 4)
           16
           (I16)
-          (cdiag.clone-compiler-diagnostic (& diag))
+          (& diag)
           (compiler-backend-simd-staging-state 32))
         (has
           "    vpmovmskb %ymm7, %r11d\n"
@@ -20385,7 +20385,7 @@ f:
     4
     (I64)
     (Move)
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm)
@@ -20405,7 +20405,7 @@ f:
     (Var 2)
     4
     (I64)
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm)
@@ -20441,7 +20441,7 @@ f:
       (Var 1)
       4
       (I64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (compiler-backend-prefix-test-state (Avx2)))
     (has
       "    vmovdqu %ymm6, %ymm15\n"
@@ -20466,7 +20466,7 @@ f:
           (Var 1)
           4
           (I64)
-          (cdiag.compiler-diagnostic-at-start "" "")
+          (& (cdiag.compiler-diagnostic-at-start "" ""))
           (compiler-backend-prefix-test-state (Avx2)))
         (has
           "    vmovdqu -64(%rbp), %ymm7\n"
@@ -20482,7 +20482,7 @@ f:
           (Var 1)
           32
           (Bool)
-          (cdiag.compiler-diagnostic-at-start "" "")
+          (& (cdiag.compiler-diagnostic-at-start "" ""))
           (compiler-backend-prefix-test-state (Avx2)))
         (has
           "    vmovdqu -64(%rbp), %ymm7\n"
@@ -20500,7 +20500,7 @@ f:
       (Var 1)
       32
       (Bool)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (compiler-backend-prefix-test-state (Avx2)))
     (has
       "    vpslldq $1, %ymm15, %ymm0\n"
@@ -20525,7 +20525,7 @@ f:
           (Var 1)
           8
           (I64)
-          (cdiag.compiler-diagnostic-at-start "" "")
+          (& (cdiag.compiler-diagnostic-at-start "" ""))
           (compiler-backend-prefix-test-state (Avx512)))
         (has
           "    vmovdqu64 %zmm6, %zmm15\n"
@@ -20543,7 +20543,7 @@ f:
           (Var 1)
           16
           (I32)
-          (cdiag.compiler-diagnostic-at-start "" "")
+          (& (cdiag.compiler-diagnostic-at-start "" ""))
           (compiler-backend-prefix-test-state (Avx512)))
         (has
           "    valignd $15, %zmm1, %zmm15, %zmm0\n"
@@ -20570,7 +20570,7 @@ f:
           (Var 1)
           64
           (Bool)
-          (cdiag.clone-compiler-diagnostic (& diag))
+          (& diag)
           (compiler-backend-prefix-test-state (Avx512)))
         (has
           "    kmovq %k2, %r11\n"
@@ -20613,7 +20613,7 @@ f:
     (Var 4)
     8
     (I64)
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm)
@@ -20632,7 +20632,7 @@ f:
     (& (ir.CompilerIrValue.Var 3))
     8
     (& (ast.AstType.I64))
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm)
@@ -20651,7 +20651,7 @@ f:
       (Var 3)
       4
       (I64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has
@@ -20669,7 +20669,7 @@ f:
       (Var 3)
       8
       (I64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has
@@ -20840,7 +20840,7 @@ f:
     4
     (I64)
     (Move)
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm) (string.eq asm "    vmovdqu 32(%rdi), %ymm6\n")]
@@ -20856,7 +20856,7 @@ f:
     (Var 4)
     4
     (I64)
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm) (string.eq asm "    vmovdqu %ymm7, (%rdi,%r12,8)\n")]
@@ -20872,7 +20872,7 @@ f:
     (Var 5)
     8
     (I64)
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm) (string.eq asm "    vmovdqu64 32(%rdi), %zmm6{%k1}{z}\n")]
@@ -20946,7 +20946,7 @@ f:
       (& (ir.CompilerIrValue.Var 3))
       8
       (& (ast.AstType.I64))
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has
@@ -20965,7 +20965,7 @@ f:
     (& (ir.CompilerIrValue.Var 3))
     8
     (& (ast.AstType.I64))
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm) (string.eq asm "    vmovdqu64 %zmm6, %zmm7{%k1}\n")]
@@ -20984,7 +20984,7 @@ f:
       (I64 0)
       (Var 1)
       8
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has
@@ -21006,7 +21006,7 @@ f:
       (Var 0)
       (Var 1)
       8
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has
@@ -21600,7 +21600,7 @@ f:
     (Var 0)
     4
     (I64)
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm)
@@ -21907,7 +21907,7 @@ f:
       (Var 0)
       4
       (I64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has "    vextracti128 $1, %ymm6, %xmm2\n" "    vmovq %xmm2, -40(%rbp)\n")
@@ -21928,7 +21928,7 @@ f:
       (Var 0)
       4
       (I64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has "    vextracti128 $1, %ymm6, %xmm2\n" "    vmovq %xmm2, %r12\n")
@@ -21944,7 +21944,7 @@ f:
       (Var 0)
       8
       (I64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has "    vextracti64x4 $1, %zmm6, %ymm2\n" "    vmovq %xmm2, -40(%rbp)\n")
@@ -21966,7 +21966,7 @@ f:
       (Var 0)
       8
       (I64)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has "    vextracti64x4 $1, %zmm6, %ymm2\n" "    vmovq %xmm2, %r12\n")
@@ -22375,7 +22375,7 @@ entry:
     index
     end-value
     lanes
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm) (string.eq asm want)]
@@ -22392,7 +22392,7 @@ entry:
       (Var 1)
       (Var 2)
       8
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has
@@ -22441,7 +22441,7 @@ entry:
     (Var 1)
     (Var 2)
     lanes
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (compiler-backend-simd-staging-state 32)))
 
 (define (compiler-backend-sse2-tail-mask-emits [lanes : i64]) : be_state.ResultCompilerBackend
@@ -22461,7 +22461,7 @@ entry:
       (Var 1)
       (Var 2)
       lanes
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       state)))
 
 (define (compiler-backend-avx2-tail-mask-ok?) : bool
@@ -22542,7 +22542,7 @@ entry:
     1
     (Var 0)
     lanes
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm) (string.eq asm want)]
@@ -22576,7 +22576,7 @@ entry:
     (Var 0)
     (Var 0)
     8
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm) (string.eq asm want)]
@@ -22619,7 +22619,7 @@ entry:
     op
     (Var 0)
     lanes
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm) (string.eq asm want)]
@@ -22676,7 +22676,7 @@ entry:
           (Var 5)
           8
           (I64)
-          (cdiag.compiler-diagnostic-at-start "" "")
+          (& (cdiag.compiler-diagnostic-at-start "" ""))
           backend-state)
         (has "    vpcmpq $0, %zmm7, %zmm6, %k7\n" "    kmovw %k7, -24(%rbp)\n")
         (lacks "%ymm" "%k0"))]
@@ -22695,7 +22695,7 @@ entry:
       (Var 0)
       (Var 1)
       8
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has
@@ -22716,7 +22716,7 @@ entry:
       2
       (Var 0)
       8
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has
@@ -22735,7 +22735,7 @@ entry:
       (Any)
       (Var 0)
       8
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (has
@@ -22753,7 +22753,7 @@ entry:
     (I64 0)
     (Var 1)
     8
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok load-asm)
@@ -22765,7 +22765,7 @@ entry:
         (Var 0)
         (Var 1)
         8
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         (be_state.compiler-backend-state-new
           (ci.intern-compat-state-capture-active)))
         [(Ok store-asm)
@@ -23698,7 +23698,7 @@ entry:
         (Var 1)
         32
         (I8)
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         (compiler-backend-simd-staging-state 128))]
     [state : be_state.CompilerBackendState
       (compiler-backend-simd-staging-state 32)]
@@ -23708,7 +23708,7 @@ entry:
     [partial : bool
       (match (be_operand.compiler-backend-simd-scratch-checked
         state
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         16
         (Ok ""))
         [(Ok _)
@@ -23718,7 +23718,7 @@ entry:
     [full : bool
       (match (be_operand.compiler-backend-simd-scratch-checked
         state
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         32
         (Ok ""))
         [(Ok _)
@@ -23768,7 +23768,7 @@ entry:
     (Var 1)
     lanes
     elem-ty
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm) (string.eq asm want)]
@@ -23789,7 +23789,7 @@ entry:
     (Var 1)
     lanes
     elem-ty
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Ok asm) (string.eq asm want)]
@@ -23810,7 +23810,7 @@ entry:
     (Var 1)
     lanes
     elem-ty
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Err diag)
@@ -23832,7 +23832,7 @@ entry:
     (Var 1)
     lanes
     elem-ty
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
     [(Err diag)
@@ -23858,7 +23858,7 @@ entry:
       (Var 1)
       lanes
       (deref (& elem-ty))
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (compiler-backend-simd-staging-state stack-bytes))
     (be_simd.compiler-backend-emit-vector-binop
       (Avx2)
@@ -23870,7 +23870,7 @@ entry:
       (Var 1)
       lanes
       (deref (& elem-ty))
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (compiler-backend-simd-staging-state stack-bytes)))
     [(Ok asm)
       (and
@@ -23934,7 +23934,7 @@ entry:
       (Var 1)
       64
       (I8)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (compiler-backend-simd-staging-state 448))
     (be_simd.compiler-backend-emit-vector-binop
       (Avx2)
@@ -23946,7 +23946,7 @@ entry:
       (Var 1)
       32
       (I8)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (compiler-backend-simd-staging-state 224)))
     [(Ok asm)
       (and
@@ -23981,7 +23981,7 @@ entry:
     (Var 1)
     16
     elem-ty
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (compiler-backend-simd-staging-state 128))
     [(Ok asm)
       (and
@@ -24014,7 +24014,7 @@ entry:
       (Var 1)
       32
       (I16)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
     (be_simd.compiler-backend-emit-vector-binop
@@ -24027,7 +24027,7 @@ entry:
       (Var 1)
       16
       (I16)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (compiler-backend-simd-staging-state 128)))
     [(Ok asm)
       (if avx512
@@ -27941,7 +27941,7 @@ entry:
         (& ty)
         4
         index
-        (cdiag.clone-compiler-diagnostic (& diag))
+        (& diag)
         index.backend-state)
         [(Ok asm) (string.eq asm "    movq %r12, %r14\n    movq %rbx, %r15\n")]
         [(Err _) false])
@@ -35857,7 +35857,7 @@ entry:
       (regalloc.compiler-reg-assignment-table-empty)
       (& args)
       (compiler-backend-i64-type-list8)
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
       [(Ok asm)
@@ -36249,7 +36249,7 @@ entry:
         assignments
         1
         program-index
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         backend-state)]
     [_restore : unit (emitter-scratch-restore! backend-state saved)]
     result))
@@ -36342,7 +36342,7 @@ entry:
           (& (ir.compiler-ir-function-seq-empty))
           (& externs)
           index
-          (cdiag.compiler-diagnostic-at-start "" "")
+          (& (cdiag.compiler-diagnostic-at-start "" ""))
           index.backend-state)]
       [(Err message)
         (Err (box (cdiag.compiler-diagnostic-at-start "" message)))])))
@@ -36580,7 +36580,7 @@ entry:
       (regalloc.compiler-reg-assignment-table-empty)
       index
       2
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       backend-state)))
 
 (define (compiler-backend-dynamic-indirect-call-emit
@@ -36600,7 +36600,7 @@ entry:
       (regalloc.compiler-reg-assignment-table-empty)
       index
       2
-      (cdiag.compiler-diagnostic-at-start "" "")
+      (& (cdiag.compiler-diagnostic-at-start "" ""))
       backend-state)))
 
 (define (compiler-backend-known-function-indirect-call-target-ok?
@@ -36679,7 +36679,7 @@ entry:
             assignments
             index
             2
-            (cdiag.compiler-diagnostic-at-start "" "")
+            (& (cdiag.compiler-diagnostic-at-start "" ""))
             index.backend-state)]
         [slot : String
           (be_scalar.compiler-backend-cycle-temp-slot-with-backend-state
@@ -36744,7 +36744,7 @@ entry:
           assignments
           index
           2
-          (cdiag.compiler-diagnostic-at-start "" "")
+          (& (cdiag.compiler-diagnostic-at-start "" ""))
           index.backend-state)
           [(Ok asm)
             (let
@@ -49413,7 +49413,7 @@ entry:
         (Any)
         (Var 0)
         4
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         state)
         [(Ok asm)
           (unless
@@ -55003,7 +55003,7 @@ entry:
               (& functions)
               (& externs)
               index
-              (cdiag.compiler-diagnostic-at-start "" "")
+              (& (cdiag.compiler-diagnostic-at-start "" ""))
               backend-state)]
           [jmp-wrapped : String
             (match jmp-res
@@ -55029,7 +55029,7 @@ entry:
               (& functions)
               (& externs)
               index
-              (cdiag.compiler-diagnostic-at-start "" "")
+              (& (cdiag.compiler-diagnostic-at-start "" ""))
               backend-state)]
           [call-wrapped : String
             (match call-res
@@ -55104,7 +55104,7 @@ entry:
         assignments
         2
         program-index
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         backend-state)]
     [jmp-wrapped : String
       (match jmp-res
@@ -55137,7 +55137,7 @@ entry:
         assignments
         2
         program-index
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& (cdiag.compiler-diagnostic-at-start "" ""))
         backend-state)]
     [call-wrapped : String
       (match call-res
@@ -55309,7 +55309,7 @@ entry:
     (Var 1)
     lanes
     elem-ty
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active))))
 
@@ -55331,7 +55331,7 @@ entry:
     (Var 2)
     lanes
     elem-ty
-    (cdiag.compiler-diagnostic-at-start "" "")
+    (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active))))
 
