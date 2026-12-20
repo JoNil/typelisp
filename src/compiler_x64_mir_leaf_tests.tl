@@ -21,6 +21,7 @@
 (import compiler_x64_mir_ipra as mir_ipra)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import compiler_x64_mir_wrap as wrap)
 (import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as elf_reader)
@@ -2957,6 +2958,12 @@
       mir_leaf.no-slot
       false
       false
+      false
+      0
+      (make-array i64 10)
+      0
+      0
+      0
       false)))
 
 ;; Every home of the dividend and the result, shared ones included, against
@@ -8411,14 +8418,13 @@ out:
       (set! sum (+ (* sum 3) (+ (note i) (one i))))
       (set! i (+ i 1)))
     sum))
-(define gf : f64 1.0)
-(define (txt [n : i64]) (:cold) : i64
+(define (crypto-txt [n : i64]) (:cold) : i64
   (let [i : i64 0] [sum : i64 0]
     (while (< i n)
-      (set! sum (+ (* sum 3) (+ (note i) (cast gf : i64))))
+      (set! sum (+ (* sum 3) (+ (note i) 1)))
       (set! i (+ i 1)))
     sum))
-(define (main) : i64 (% (+ (one 7) (+ (two 3 40) (+ (warm 9) (txt 4)))) 251))
+(define (main) : i64 (% (+ (one 7) (+ (two 3 40) (+ (warm 9) (crypto-txt 4)))) 251))
 "]
     [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
     [calls : i64 0]
@@ -16362,6 +16368,12 @@ exit:
           mir_leaf.no-slot
           false
           false
+          false
+          0
+          (make-array i64 10)
+          0
+          0
+          0
           false)]
       [bregs : (__tl_dyn-array (__tl_dyn-array i64))
         (__tl_make-array (__tl_dyn-array i64) 3)]
@@ -16490,6 +16502,12 @@ exit:
           mir_leaf.no-slot
           false
           false
+          false
+          0
+          (make-array i64 10)
+          0
+          0
+          0
           false)]
       [busy : mir_leaf.Busy (mir_leaf.busy-none)]
       (match (& blks)
@@ -16870,6 +16888,12 @@ b:
           mir_leaf.no-slot
           false
           false
+          false
+          0
+          (make-array i64 10)
+          0
+          0
+          0
           false)]
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       ;; Emit `mov %rdi,%r8; sub %rsi,%r8; mov %r8,24(%rsp)` matching spilled sub.
@@ -17063,7 +17087,7 @@ exit:
             "loop-internal positive clamp arm stays inline before merge"))])))
 
 (test
-  mir-win64-indirect-c-call-global-float-args-fall-back-to-xmm
+  mir-win64-indirect-c-call-global-float-args-use-xmm
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [src
@@ -17076,22 +17100,23 @@ exit:
 (define (pointer-f32) (:cold) : i64 (words-f32 (Words24 1 2 3) global-f32))
 (define (main) : i64 (+ (pointer-f64) (pointer-f32)))"]
     [u (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
-    ;; Neither function may be emitted by GP-only MIR leaf because global-f64 /
-    ;; global-f32 must pass in %xmm1 via movsd/movss, not in %rdx via movq.
+    [printed (mir_print.mir-object-unit-print-asm (& u))]
+    [saw-f64 : bool false]
+    [saw-f32 : bool false]
     (for [fi (iterator.range 0 u.fn-units.len)]
       (let
         [sym (& (array-ref u.fn-units.slots fi).symbol)]
-        (test.assert-true
-          (and
-            (not (string.contains sym "_pointer_f64"))
-            (not (string.contains sym "_pointer_f32")))
-          "Win64 CallIndirectC with float global arg stays off GP-only MIR leaf")))
+        (when (string.contains sym "_pointer_f64") (set! saw-f64 true))
+        (when (string.contains sym "_pointer_f32") (set! saw-f32 true))))
     (test.assert-true
-      (string.contains (& u.legacy-asm) "movsd ")
-      "legacy emitter loads global-f64 with movsd into xmm1")
+      (and saw-f64 saw-f32)
+      "Win64 CallIndirectC with float global args lowers through MIR")
     (test.assert-true
-      (string.contains (& u.legacy-asm) "movss ")
-      "legacy emitter loads global-f32 with movss into xmm1")))
+      (string.contains (& printed) "global_f64(%rip), %xmm1")
+      "MIR loads global-f64 with movsd into %xmm1")
+    (test.assert-true
+      (string.contains (& printed) "global_f32(%rip), %xmm1")
+      "MIR loads global-f32 with movss into %xmm1")))
 
 ;; Warm -O2 copies with non-zero displacement canonicalize into one shared
 ;; thunk rather than minting one-shot (size, sr, dr, bias) bodies.
@@ -17750,3 +17775,193 @@ done:
         (test.assert-true
           (string.eq (& mir-out) (& txt-out))
           "wide literal pool matches legacy execution")))))
+
+(test
+  mir-scalar-fp-nan-u64-cast-bitlength-and-mixed-group-parity
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(defstruct PairIF (tag i64) (val f64))
+(define (make-pair [t : i64] [v : f64]) (:cold) : PairIF (PairIF t v))
+(define (use-pair [p : PairIF]) (:cold) : f64 (+ (cast p.tag : f64) p.val))
+(define (fp-nan-checks [a : f64] [b : f64]) (:cold) : i64
+  (let
+    [nan : f64 (/ a a)]
+    [eq-n : bool (= nan nan)]
+    [ne-n : bool (!= nan nan)]
+    [lt-n : bool (< nan b)]
+    [le-n : bool (<= nan b)]
+    [gt-n : bool (> nan b)]
+    [ge-n : bool (>= nan b)]
+    [ok-br : i64 (if (< nan b) 100 1)]
+    [ok-ne : i64 (if (!= nan b) 2 200)]
+    [ok-eq : i64 (if (= nan b) 300 4)]
+    (if eq-n -1
+      (if (not ne-n) -2
+        (if lt-n -3
+          (if le-n -4
+            (if gt-n -5
+              (if ge-n -6
+                (+ ok-br (+ ok-ne ok-eq))))))))))
+(define (fp-u64-casts [hi : u64] [lo : u64] [big : f64]) (:cold) : i64
+  (let
+    [f-hi : f64 (cast hi : f64)]
+    [f-lo : f64 (cast lo : f64)]
+    [s-hi : f32 (cast hi : f32)]
+    [u-big : u64 (cast big : u64)]
+    [u-s : u64 (cast s-hi : u64)]
+    (if (> f-hi 9223372036854775000.0)
+      (if (= f-lo 42.0)
+        (if (= u-big (cast 9223372036854775808 : u64))
+          (if (>= u-s (cast 9223372036854775808 : u64)) 1 0)
+          0)
+        0)
+      0)))
+(define (fp-arith-and-select [x : f32] [y : f32] [flag : bool]) (:cold) : f32
+  (let
+    [mn : f32 (if (< x y) x y)]
+    [mx : f32 (if (> x y) x y)]
+    [bl : f32 (if (<= x y) (- (cast 0.0 : f32) x) (+ y (cast 1.0 : f32)))]
+    [fl : f32 (if flag mn mx)]
+    (+ (+ fl bl) (/ (cast 6.0 : f32) (cast 2.0 : f32)))))
+(define (bitlen-checks [a : i64] [b : u64]) (:cold) : i64
+  (let
+    [pa : i64 a]
+    [ba : i64 0]
+    [pb : u64 b]
+    [bb : u64 (cast 0 : u64)]
+    (while (> pa 0)
+      (set! ba (+ ba 1))
+      (set! pa (shr pa 1)))
+    (while (> pb (cast 0 : u64))
+      (set! bb (+ bb (cast 1 : u64)))
+      (set! pb (shr pb (cast 1 : u64))))
+    (+ ba (cast bb : i64))))
+(define (main) : i64
+  (let
+    [nan-r : i64 (fp-nan-checks 0.0 1.0)]
+    [u64-r : i64
+      (fp-u64-casts
+        (cast 9223372036854775809 : u64)
+        (cast 42 : u64)
+        9223372036854775808.0)]
+    [p : PairIF (make-pair 10 3.5)]
+    [pv : f64 (use-pair p)]
+    [sv : f32 (fp-arith-and-select (cast 2.0 : f32) (cast 5.0 : f32) true)]
+    [bl : i64 (bitlen-checks 8 (cast 9223372036854775808 : u64))]
+    (if (= nan-r 7)
+      (if (= u64-r 1)
+        (if (= pv 13.5)
+          (if (= sv (cast 3.0 : f32))
+            (if (= bl 68) 42 5)
+            4)
+          3)
+        2)
+      1)))"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [tgt
+          (if (= k 0)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))]
+        [u (src-unit (& src) tgt 2)]
+        [assembled
+          (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        (test.assert-true
+          (not (string.contains (& u.legacy-asm) "fp_nan_checks:"))
+          "fp_nan_checks lowers via MIR")
+        (test.assert-true
+          (not (string.contains (& u.legacy-asm) "fp_u64_casts:"))
+          "fp_u64_casts lowers via MIR")
+        (test.assert-true
+          (not (string.contains (& u.legacy-asm) "fp_arith_and_select:"))
+          "fp_arith_and_select lowers via MIR")
+        (test.assert-true
+          (not (string.contains (& u.legacy-asm) "bitlen_checks:"))
+          "bitlen_checks lowers via MIR")
+        (test.assert-true
+          (not (string.contains (& u.legacy-asm) "make_pair:"))
+          "mixed-class RegisterGroup make_pair lowers via MIR")
+        (test.assert-true
+          (not (string.contains (& u.legacy-asm) "use_pair:"))
+          "mixed-class RegisterGroup use_pair lowers via MIR")
+        (match (mir_print.mir-object-unit-verify-print-parity
+          (& u)
+          false
+          (& assembled.bytes))
+          [(Ok _) unit]
+          [(Err msg) (io.panic msg)])
+        (when
+          (and (= k 0) (cfg linux true false))
+          (let
+            [_mk1 (fs.mkdir-status "target")]
+            [_mk2 (fs.mkdir-status "target/exp")]
+            [_mk3 (fs.mkdir-status "target/exp/c392-fp-mir-test")]
+            [obj-path "target/exp/c392-fp-mir-test/fp_parity.o"]
+            [bin-path "target/exp/c392-fp-mir-test/fp_parity.bin"]
+            [_pre1 (fs.remove-file-status bin-path)]
+            [_pre2 (fs.remove-file-status obj-path)]
+            (match (io.try-write-file
+              obj-path
+              (buf.str-as-bytes (& assembled.bytes)))
+              [(OkIoUnit) unit]
+              [(ErrIoUnit e) (io.panic (io.error-message e))])
+            (match (elf_link.link
+              obj-path
+              ""
+              bin-path
+              (elf_link.compiler-link-origins)
+              true)
+              [(Linked) unit]
+              [(Failed f) (io.panic f.message)])
+            (test.assert-i64-eq
+              (run-and-exit-code bin-path)
+              42
+              "scalar FP NaN/u64-cast/BitLength/mixed-group binary exits 42")
+            (let
+              [_rm1 (fs.remove-file-status bin-path)]
+              [_rm2 (fs.remove-file-status obj-path)]
+              unit)))))))
+
+(test
+  mir-win64-xmm-callee-save-and-seh-unwind
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(define (bump [x : f64] [y : i64]) (:cold) : f64 (+ x (cast y : f64)))
+(define (fpo-xmm-save [a : f64] [b : f64] [n : i64]) (:cold) : f64
+  (let
+    [r1 : f64 (bump a n)]
+    [r2 : f64 (bump b (+ n 1))]
+    (+ (+ a b) (+ r1 r2))))
+(define (framed-xmm-save [a : f64] [b : f64] [x : i64] [y : i64]) (:cold) : f64
+  (let
+    [r1 : f64 (bump a x)]
+    [r2 : f64 (bump b y)]
+    (+ (+ r1 r2) (+ (+ a b) (cast (+ x y) : f64)))))
+(define (main) : i64
+  (let
+    [v1 : f64 (fpo-xmm-save 1.5 2.5 3)]
+    [v2 : f64 (framed-xmm-save 1.5 2.5 4 5)]
+    (cast (+ v1 v2) : i64)))"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
+    [printed (mir_print.mir-object-unit-print-asm (& u))]
+    [assembled (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+    (test.assert-true
+      (not (string.contains (& u.legacy-asm) "fpo_xmm_save:"))
+      "Win64 fpo_xmm_save lowers via MIR")
+    (test.assert-true
+      (not (string.contains (& u.legacy-asm) "framed_xmm_save:"))
+      "Win64 framed_xmm_save lowers via MIR")
+    (test.assert-true
+      (string.contains (& printed) "UWOP_SAVE_XMM128 %xmm6")
+      "Win64 MIR emits UWOP_SAVE_XMM128 for callee-saved XMM6")
+    (test.assert-true
+      (string.contains (& printed) "movups %xmm6,")
+      "Win64 MIR emits 16-byte XMM6 callee-save store")
+    (match (mir_print.mir-object-unit-verify-print-parity
+      (& u)
+      false
+      (& assembled.bytes))
+      [(Ok _) unit]
+      [(Err msg) (io.panic msg)])))

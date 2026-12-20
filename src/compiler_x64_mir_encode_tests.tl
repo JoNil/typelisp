@@ -131,8 +131,8 @@
           [cc-count : i64
             (cond
               [(= opcode mir_obj.mir-op-alu-rm) 7]
+              [(= opcode mir_obj.mir-op-alu-rr) 8]
               [(or
-                  (= opcode mir_obj.mir-op-alu-rr)
                   (= opcode mir_obj.mir-op-alu-ri)
                   (= opcode mir_obj.mir-op-alu-rm-sym)
                   (= opcode mir_obj.mir-op-alu-mi)
@@ -141,6 +141,7 @@
               [(= opcode mir_obj.mir-op-muldiv) 5]
               [(= opcode mir_obj.mir-op-sys) 3]
               [(= opcode mir_obj.mir-op-atomic) 4]
+              [(= opcode mir_obj.mir-op-fp) mir_obj.mir-fp-subop-count]
               [(or
                   (= opcode mir_obj.mir-op-shift-imm)
                   (= opcode mir_obj.mir-op-shift-cl))
@@ -453,3 +454,110 @@
     (test.assert-false
       (direct-valid? (mir_obj.MirInstr at 8 0 16 7 no-reg 0 0 0))
       "atomic rejects dst 16")))
+
+(test
+  x64-mir-fp-all-subops-match-text-encoder
+  ;; Exhaustive byte-exact + relocation parity for every mir-op-fp sub-op
+  ;; (0..16), both f32/f64 widths, reg/mem/RIP-relative/extended-register
+  ;; forms, and all flag combinations.
+  (let
+    [scratch (arena.make)]
+    [op (cast mir_obj.mir-op-fp : u8)]
+    [no-reg (cast mir_obj.mir-no-reg : u8)]
+    [rip : i64 mir_obj.mir-rip-reg]
+    [widths : (Array i64 2) (array 4 8)]
+    [regs : (Array (Array i64 3) 6)
+      (array
+        (array 0 1 255)
+        (array 6 13 255)
+        (array 12 4 255)
+        (array 255 4 11)
+        (array 3 rip 255)
+        (array 255 rip 9))]
+    [imms : (Array i64 5) (array 0 1 7 63 -16)]
+    [accepted : i64 0]
+    [failures : i64 0]
+    [report : String ""]
+    (for [cc (iterator.range 0 mir_obj.mir-fp-subop-count)]
+      (let
+        [before : i64 accepted]
+        (for [w (iterator.range 0 2)]
+          (for [fl (iterator.range 0 8)]
+            (for [r (iterator.range 0 6)]
+              (for [k (iterator.range 0 5)]
+                (let
+                  [triple (array-ref regs r)]
+                  [ins
+                    (mir_obj.MirInstr
+                      op
+                      (cast (array-ref widths w) : u8)
+                      (cast cc : u8)
+                      (cast (array-ref triple 0) : u8)
+                      (cast (array-ref triple 1) : u8)
+                      (cast (array-ref triple 2) : u8)
+                      (cast 0 : u8)
+                      (cast fl : u8)
+                      (array-ref imms k))]
+                  (when
+                    (< failures 12)
+                    (let
+                      [failure (check-form! ins scratch (&mut accepted))]
+                      (when
+                        (> (string.string-length (& failure)) 0)
+                        (+= failures 1)
+                        (set! report (str_cat.str-cat report failure))))))))))
+        (when
+          (= accepted before)
+          (+= failures 1)
+          (set!
+            report
+            (str_cat.str-cat
+              report
+              "no accepted form for mir-op-fp cc "
+              (string.int->string cc)
+              "\n")))))
+    (arena.destroy-safe! scratch)
+    (test.assert-i64-eq failures 0 report)
+    ;; Reject invalid sub-op / width / flags / immediate.
+    (test.assert-false
+      (direct-valid?
+        (mir_obj.MirInstr
+          op
+          8
+          (cast mir_obj.mir-fp-subop-count : u8)
+          0
+          1
+          no-reg
+          0
+          0
+          0))
+      "fp rejects unknown cc")
+    (test.assert-false
+      (direct-valid?
+        (mir_obj.MirInstr op 2 (cast mir_obj.mir-fp-mov : u8) 0 1 no-reg 0 0 0))
+      "fp rejects width 2")
+    (test.assert-false
+      (direct-valid?
+        (mir_obj.MirInstr op 4 (cast mir_obj.mir-fp-bsr : u8) 0 1 no-reg 0 0 0))
+      "bsrq rejects width 4")
+    (test.assert-false
+      (direct-valid?
+        (mir_obj.MirInstr op 8 (cast mir_obj.mir-fp-cmps : u8) 0 1 no-reg 0 0 8))
+      "cmpsd rejects imm > 7")
+    (test.assert-false
+      (direct-valid?
+        (mir_obj.MirInstr
+          op
+          8
+          (cast mir_obj.mir-fp-bts-ri : u8)
+          0
+          0
+          no-reg
+          0
+          0
+          64))
+      "btsq rejects imm > 63")
+    (test.assert-false
+      (direct-valid?
+        (mir_obj.MirInstr op 8 (cast mir_obj.mir-fp-mov : u8) 16 1 no-reg 0 0 0))
+      "fp rejects xmm16")))

@@ -232,9 +232,57 @@
 (define mir-op-atomic : i64
   61)
 
-;; One past the last opcode.
-(define mir-op-count : i64
+;; Generalized scalar floating-point / scalar-helper opcode.
+;; `cc` selects the sub-op (`mir-fp-*`), `width` is 4 (f32/32-bit) or
+;; 8 (f64/64-bit), and `flags` selects sub-op variants and memory form.
+(define mir-op-fp : i64
   62)
+
+;; One past the last opcode (kept < 64 so every opcode fits in an i64 bitmask).
+(define mir-op-count : i64
+  63)
+
+;; Sub-ops (`cc`) of `mir-op-fp`:
+(define mir-fp-load : i64
+  0)
+(define mir-fp-store : i64
+  1)
+(define mir-fp-mov : i64
+  2)
+(define mir-fp-arith : i64
+  3)
+(define mir-fp-sqrt : i64
+  4)
+(define mir-fp-neg : i64
+  5)
+(define mir-fp-cmp : i64
+  6)
+(define mir-fp-cvt-ff : i64
+  7)
+(define mir-fp-cvt-i2f : i64
+  8)
+(define mir-fp-cvt-f2i : i64
+  9)
+(define mir-fp-g2x : i64
+  10)
+(define mir-fp-x2g : i64
+  11)
+(define mir-fp-logic : i64
+  12)
+(define mir-fp-minmax : i64
+  13)
+(define mir-fp-cmps : i64
+  14)
+(define mir-fp-bsr : i64
+  15)
+(define mir-fp-bts-ri : i64
+  16)
+(define mir-fp-subop-count : i64
+  17)
+
+;; Unconditional local jump pseudo-cc for `mir-op-jcc-local`.
+(define mir-cc-jmp-local : i64
+  16)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -249,6 +297,8 @@
   5)
 (define mir-alu-imul : i64
   6)
+(define mir-alu-sbb : i64
+  7)
 (define mir-shift-shl : i64
   0)
 (define mir-shift-shr : i64
@@ -1115,6 +1165,72 @@
     (= op mir-op-call-m)
     (= op mir-op-atomic)))
 
+;; Whether a `mir-op-fp` instruction has a memory operand based on `src1`.
+(define (mir-fp-mem? [cc : i64] [flags : i64]) : bool
+  (cond
+    [(or (= cc mir-fp-load) (= cc mir-fp-store) (= cc mir-fp-neg)) true]
+    [(= cc mir-fp-arith) (!= (bit-and flags 4) 0)]
+    [(or (= cc mir-fp-sqrt) (= cc mir-fp-cmp) (= cc mir-fp-cvt-ff))
+      (!= (bit-and flags 1) 0)]
+    [(or (= cc mir-fp-cvt-i2f) (= cc mir-fp-minmax)) (!= (bit-and flags 2) 0)]
+    [else false]))
+
+;; Whether `ins` has a memory operand based on `src1` (sub-op aware for `mir-op-fp`).
+(define (mir-instr-mem? [ins : MirInstr]) : bool
+  (let
+    [op : i64 (cast ins.op : i64)]
+    (if (= op mir-op-fp)
+      (mir-fp-mem? (cast ins.cc : i64) (cast ins.flags : i64))
+      (mir-op-mem? op))))
+
+;; Whether a `mir-op-fp` instruction's `dst` field names a GP register (or index).
+(define (mir-fp-dst-gp? [ins : MirInstr]) : bool
+  (let
+    [cc : i64 (cast ins.cc : i64)]
+    (or
+      (= cc mir-fp-store)
+      (= cc mir-fp-cvt-f2i)
+      (= cc mir-fp-x2g)
+      (= cc mir-fp-bsr)
+      (= cc mir-fp-bts-ri))))
+
+;; Whether a `mir-op-fp` instruction's `src1` field names a GP register (or base).
+(define (mir-fp-src1-gp? [ins : MirInstr]) : bool
+  (let
+    [cc : i64 (cast ins.cc : i64)]
+    (or
+      (mir-fp-mem? cc (cast ins.flags : i64))
+      (= cc mir-fp-cvt-i2f)
+      (= cc mir-fp-g2x)
+      (= cc mir-fp-bsr))))
+
+;; Whether a `mir-op-fp` instruction's `src2` field names a GP register (index).
+(define (mir-fp-src2-gp? [ins : MirInstr]) : bool
+  (let
+    [cc : i64 (cast ins.cc : i64)]
+    (and (mir-fp-mem? cc (cast ins.flags : i64)) (!= cc mir-fp-store))))
+
+;; The XMM register written by `ins` (0..15), or -1.
+(define (mir-instr-written-xmm [ins : MirInstr]) : i64
+  (let
+    [op : i64 (cast ins.op : i64)]
+    (cond
+      [(or (= op mir-op-xorps-zero) (= op mir-op-load-xmm))
+        (cast ins.dst : i64)]
+      [(= op mir-op-fp)
+        (let
+          [cc : i64 (cast ins.cc : i64)]
+          (if (or
+            (= cc mir-fp-store)
+            (= cc mir-fp-cmp)
+            (= cc mir-fp-cvt-f2i)
+            (= cc mir-fp-x2g)
+            (= cc mir-fp-bsr)
+            (= cc mir-fp-bts-ri))
+            -1
+            (cast ins.dst : i64)))]
+      [else -1])))
+
 (define (mir-instr-disp [ins : MirInstr]) : i64
   (cond
     [(= (cast ins.src1 : i64) mir-rip-reg)
@@ -1187,6 +1303,16 @@
             [(or (= cc 0) (= cc 2)) (cast ins.dst : i64)]
             [(= cc 3) abi.compiler-reg-id-rax]
             [else -1]))]
+      [(= opcode mir-op-fp)
+        (let
+          [cc : i64 (cast ins.cc : i64)]
+          (if (or
+            (= cc mir-fp-cvt-f2i)
+            (= cc mir-fp-x2g)
+            (= cc mir-fp-bsr)
+            (= cc mir-fp-bts-ri))
+            (cast ins.dst : i64)
+            -1))]
       [(= opcode mir-op-leave) abi.compiler-reg-id-rbp]
       [else (cast ins.dst : i64)])))
 
@@ -1233,13 +1359,9 @@
       (let
         [ins : MirInstr (array-ref b.instrs.slots i)]
         [op : i64 (cast ins.op : i64)]
-        (cond
-          [(or (= op mir-op-xorps-zero) (= op mir-op-load-xmm))
-            (let
-              [r : i64 (cast ins.dst : i64)]
-              (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r)))))]
-          [(or (= op mir-op-call-r) (= op mir-op-call-m)) (set! mask 0xffff)]
-          [else unit])))
+        [xr : i64 (mir-instr-written-xmm ins)]
+        (when (and (>= xr 0) (< xr 16)) (set! mask (bit-or mask (shl 1 xr))))
+        (when (or (= op mir-op-call-r) (= op mir-op-call-m)) (set! mask 0xffff))))
     mask))
 
 ;; Opcodes whose `imm` indexes the function's interned symbols.
@@ -2599,6 +2721,283 @@
             [(= disp-width 4) (mir-code-field! c disp 4 true)]
             [else (begin)]))])))
 
+;; Mandatory prefix `pp` (0 none, 1 0x66, 2 0xf3, 3 0xf2), REX (`rex-w` sets
+;; REX.W), 0x0f escape when `map > 0`, and opcode byte.
+(define (mir-code-pfx-op!
+  [c : (&mut MirCode)]
+  [pp : i64]
+  [rex-w : bool]
+  [rex : i64]
+  [map : i64]
+  [opcode : i64]) : unit
+  (cond
+    [(= pp 1) (mir-code-byte! c 0x66)]
+    [(= pp 2) (mir-code-byte! c 0xf3)]
+    [(= pp 3) (mir-code-byte! c 0xf2)]
+    [else unit])
+  (let
+    [r : i64
+      (if rex-w
+        (+ rex 8)
+        rex)]
+    (when (> r 0) (mir-code-byte! c (+ 0x40 r)))
+    (when (> map 0) (mir-code-byte! c 0x0f))
+    (mir-code-byte! c opcode)))
+
+(define (mir-code-pfx-rr!
+  [c : (&mut MirCode)]
+  [pp : i64]
+  [rex-w : bool]
+  [map : i64]
+  [opcode : i64]
+  [reg : i64]
+  [rm : i64]) : unit
+  (when (or (> reg 15) (> rm 15)) (set! c.valid false))
+  (mir-code-pfx-op!
+    c
+    pp
+    rex-w
+    (+ (* 4 (mir-reg-bit reg)) (mir-reg-bit rm))
+    map
+    opcode)
+  (mir-code-byte! c (+ 0xc0 (+ (* (bit-and reg 7) 8) (bit-and rm 7)))))
+
+(define (mir-code-pfx-mem!
+  [c : (&mut MirCode)]
+  [pp : i64]
+  [rex-w : bool]
+  [map : i64]
+  [opcode : i64]
+  [reg : i64]
+  [base : i64]
+  [idx : i64]
+  [scale : i64]
+  [disp : i64]) : unit
+  (when (> reg 15) (set! c.valid false))
+  (let
+    [rex-r : i64 (* 4 (mir-reg-bit reg))]
+    [reg-field : i64 (* (bit-and reg 7) 8)]
+    (cond
+      [(or (= base -1) (= base mir-rip-reg))
+        (when (!= idx mir-no-reg) (set! c.valid false))
+        (mir-code-pfx-op! c pp rex-w rex-r map opcode)
+        (mir-code-byte! c (+ reg-field 5))
+        (set! c.fixup-at c.len)
+        (mir-code-le! c 0 4)]
+      [(< base 0)
+        (when (or (= idx 4) (> idx 15)) (set! c.valid false))
+        (mir-code-pfx-op!
+          c
+          pp
+          rex-w
+          (+ rex-r (* 2 (mir-reg-bit idx)))
+          map
+          opcode)
+        (mir-code-byte! c (+ reg-field 4))
+        (mir-code-byte! c (+ (* scale 64) (+ (* (bit-and idx 7) 8) 5)))
+        (set! c.fixup-at c.len)
+        (set! c.fixup (SignedAbsolute))
+        (mir-code-le! c 0 4)]
+      [(= base mir-no-reg)
+        (when
+          (or (= idx mir-no-reg) (= idx 4) (> idx 15) (< scale 0) (> scale 3))
+          (set! c.valid false))
+        (mir-code-pfx-op!
+          c
+          pp
+          rex-w
+          (+ rex-r (* 2 (mir-reg-bit idx)))
+          map
+          opcode)
+        (mir-code-byte! c (+ reg-field 4))
+        (mir-code-byte! c (+ (* scale 64) (+ (* (bit-and idx 7) 8) 5)))
+        (mir-code-field! c disp 4 true)]
+      [else
+        (let
+          [b : i64 (bit-and base 7)]
+          [has-idx : bool (!= idx mir-no-reg)]
+          [use-sib : bool (or has-idx (= b 4))]
+          [disp-width : i64
+            (cond
+              [(and (= disp 0) (!= b 5)) 0]
+              [(enc.signed-fit? disp 1) 1]
+              [else 4])]
+          (when
+            (or (> base 15) (= idx 4) (and has-idx (> idx 15)))
+            (set! c.valid false))
+          (mir-code-pfx-op!
+            c
+            pp
+            rex-w
+            (+
+              rex-r
+              (+
+                (if has-idx
+                  (* 2 (mir-reg-bit idx))
+                  0)
+                (mir-reg-bit base)))
+            map
+            opcode)
+          (mir-code-byte!
+            c
+            (+
+              (*
+                (if (= disp-width 4)
+                  2
+                  disp-width)
+                64)
+              (+
+                reg-field
+                (if use-sib
+                  4
+                  b))))
+          (when
+            use-sib
+            (mir-code-byte!
+              c
+              (if has-idx
+                (+ (* scale 64) (+ (* (bit-and idx 7) 8) b))
+                (+ 0x20 b))))
+          (cond
+            [(= disp-width 1) (mir-code-byte! c disp)]
+            [(= disp-width 4) (mir-code-field! c disp 4 true)]
+            [else (begin)]))])))
+
+(define (mir-encode-fp!
+  [c : (&mut MirCode)]
+  [width : i64]
+  [cc : i64]
+  [dst : i64]
+  [src1 : i64]
+  [src2 : i64]
+  [scale : i64]
+  [flags : i64]
+  [imm : i64]) : unit
+  (let
+    [w48? : bool (or (= width 4) (= width 8))]
+    [ss-pp : i64
+      (if (= width 4)
+        2
+        3)]
+    [ps-pp : i64
+      (if (= width 4)
+        0
+        1)]
+    (cond
+      [(= cc mir-fp-load)
+        (if (and w48? (= flags 0))
+          (mir-code-pfx-mem! c ss-pp false 1 0x10 dst src1 src2 scale imm)
+          (set! c.valid false))]
+      [(= cc mir-fp-store)
+        (if (and w48? (= flags 0))
+          (mir-code-pfx-mem! c ss-pp false 1 0x11 src2 src1 dst scale imm)
+          (set! c.valid false))]
+      [(= cc mir-fp-mov)
+        (cond
+          [(and w48? (= flags 0))
+            (mir-code-pfx-rr! c ps-pp false 1 0x28 dst src1)]
+          [(and w48? (= flags 1))
+            (mir-code-pfx-rr! c ss-pp false 1 0x10 dst src1)]
+          [else (set! c.valid false)])]
+      [(= cc mir-fp-arith)
+        (if (and w48? (= (bit-and flags (bit-not 7)) 0))
+          (let
+            [kind : i64 (bit-and flags 3)]
+            [op : i64
+              (cond
+                [(= kind 0) 0x58]
+                [(= kind 1) 0x5c]
+                [(= kind 2) 0x59]
+                [else 0x5e])]
+            (if (!= (bit-and flags 4) 0)
+              (mir-code-pfx-mem! c ss-pp false 1 op dst src1 src2 scale imm)
+              (mir-code-pfx-rr! c ss-pp false 1 op dst src1)))
+          (set! c.valid false))]
+      [(= cc mir-fp-sqrt)
+        (if (and w48? (= (bit-and flags (bit-not 1)) 0))
+          (if (!= (bit-and flags 1) 0)
+            (mir-code-pfx-mem! c ss-pp false 1 0x51 dst src1 src2 scale imm)
+            (mir-code-pfx-rr! c ss-pp false 1 0x51 dst src1))
+          (set! c.valid false))]
+      [(= cc mir-fp-neg)
+        (if (and w48? (= flags 0))
+          (mir-code-pfx-mem! c ps-pp false 1 0x57 dst src1 src2 scale imm)
+          (set! c.valid false))]
+      [(= cc mir-fp-cmp)
+        (if (and w48? (= (bit-and flags (bit-not 1)) 0))
+          (if (!= (bit-and flags 1) 0)
+            (mir-code-pfx-mem! c ps-pp false 1 0x2e dst src1 src2 scale imm)
+            (mir-code-pfx-rr! c ps-pp false 1 0x2e dst src1))
+          (set! c.valid false))]
+      [(= cc mir-fp-cvt-ff)
+        (if (and w48? (= (bit-and flags (bit-not 1)) 0))
+          (let
+            [pp : i64
+              (if (= width 4)
+                3
+                2)]
+            (if (!= (bit-and flags 1) 0)
+              (mir-code-pfx-mem! c pp false 1 0x5a dst src1 src2 scale imm)
+              (mir-code-pfx-rr! c pp false 1 0x5a dst src1)))
+          (set! c.valid false))]
+      [(= cc mir-fp-cvt-i2f)
+        (if (and w48? (= (bit-and flags (bit-not 3)) 0))
+          (let
+            [rw : bool (!= (bit-and flags 1) 0)]
+            (if (!= (bit-and flags 2) 0)
+              (mir-code-pfx-mem! c ss-pp rw 1 0x2a dst src1 src2 scale imm)
+              (mir-code-pfx-rr! c ss-pp rw 1 0x2a dst src1)))
+          (set! c.valid false))]
+      [(= cc mir-fp-cvt-f2i)
+        (if (and w48? (= flags 0))
+          (mir-code-pfx-rr! c ss-pp true 1 0x2c dst src1)
+          (set! c.valid false))]
+      [(= cc mir-fp-g2x)
+        (if (and w48? (= flags 0))
+          (mir-code-pfx-rr! c 1 (= width 8) 1 0x6e dst src1)
+          (set! c.valid false))]
+      [(= cc mir-fp-x2g)
+        (if (and w48? (= flags 0))
+          (mir-code-pfx-rr! c 1 (= width 8) 1 0x7e src1 dst)
+          (set! c.valid false))]
+      [(= cc mir-fp-logic)
+        (if (and w48? (or (= flags 0) (= flags 1)))
+          (let
+            [op : i64
+              (if (= flags 0)
+                0x57
+                0x54)]
+            (mir-code-pfx-rr! c ps-pp false 1 op dst src1))
+          (set! c.valid false))]
+      [(= cc mir-fp-minmax)
+        (if (and w48? (= (bit-and flags (bit-not 3)) 0))
+          (let
+            [op : i64
+              (if (!= (bit-and flags 1) 0)
+                0x5f
+                0x5d)]
+            (if (!= (bit-and flags 2) 0)
+              (mir-code-pfx-mem! c ss-pp false 1 op dst src1 src2 scale imm)
+              (mir-code-pfx-rr! c ss-pp false 1 op dst src1)))
+          (set! c.valid false))]
+      [(= cc mir-fp-cmps)
+        (if (and w48? (= flags 0) (>= imm 0) (<= imm 7))
+          (begin
+            (mir-code-pfx-rr! c ss-pp false 1 0xc2 dst src1)
+            (mir-code-field! c imm 1 false))
+          (set! c.valid false))]
+      [(= cc mir-fp-bsr)
+        (if (and (= width 8) (= flags 0))
+          (mir-code-pfx-rr! c 0 true 1 0xbd dst src1)
+          (set! c.valid false))]
+      [(= cc mir-fp-bts-ri)
+        (if (and (= width 8) (= flags 0) (>= imm 0) (<= imm 63))
+          (begin
+            (mir-code-pfx-rr! c 0 true 1 0xba 5 dst)
+            (mir-code-field! c imm 1 false))
+          (set! c.valid false))]
+      [else (set! c.valid false)])))
+
 ;; The sign-extended imm8 form of the 0x83 group, also for 16/32-bit
 ;; immediates that only differ in their high ones.
 (define (mir-short-imm? [imm : i64] [width : i64]) : bool
@@ -2739,6 +3138,7 @@
     [(= alu mir-alu-and) 4]
     [(= alu mir-alu-or) 1]
     [(= alu mir-alu-adc) 2]
+    [(= alu mir-alu-sbb) 3]
     [else 6]))
 
 (define (mir-shift-group [kind : i64]) : i64
@@ -2783,7 +3183,7 @@
         (mir-unpack-imm imm width)
         imm)]
     (cond
-      ;; `adc` is spelled `adcq`: its register operands must be 64-bit.
+      ;; `adc`/`sbb` are spelled `adcq`/`sbbq`: their register operands must be 64-bit.
       [(and
           (or
             (= opcode mir-op-alu-rr)
@@ -2791,7 +3191,7 @@
             (= opcode mir-op-alu-rm)
             (= opcode mir-op-alu-rm-sym)
             (= opcode mir-op-alu-mr))
-          (= cc mir-alu-adc)
+          (or (= cc mir-alu-adc) (= cc mir-alu-sbb))
           (!= width 8))
         (set! c.valid false)]
       [(and
@@ -2938,7 +3338,7 @@
       [(= opcode mir-op-alu-mi)
         (mir-code-group-imm-mem!
           c
-          (if (= cc mir-alu-adc)
+          (if (or (= cc mir-alu-adc) (= cc mir-alu-sbb))
             8
             width)
           (mir-alu-group cc)
@@ -3117,6 +3517,8 @@
       [(= opcode mir-op-ud2)
         (mir-code-byte! c 0x0f)
         (mir-code-byte! c 0x0b)]
+      [(= opcode mir-op-fp)
+        (mir-encode-fp! c width cc dst src1 src2 scale flags imm)]
       [else (set! c.valid false)])))
 
 ;; The end of block `b`'s instructions.
@@ -3188,7 +3590,9 @@
       [(= opcode mir-op-jcc-local)
         (asm.emit-branch-direct!
           image
-          (+ 0x70 (cast ins.cc : i64))
+          (if (= (cast ins.cc : i64) mir-cc-jmp-local)
+            0xeb
+            (+ 0x70 (cast ins.cc : i64)))
           (sym.intern! (&mut image.table) (& (mir-local-name ins.imm))))]
       [(= opcode mir-op-local)
         (asm.define-label-id!
@@ -3385,7 +3789,8 @@
       [else mir_dbg.mir-debug-kind-other])))
 
 ;; One Win64 UNWIND_CODE entry computed from a MIR prologue (`kind`: 0 push,
-;; 1 alloc_small, 2 alloc_large u16, 3 alloc_large u32).
+;; 1 alloc_small, 2 alloc_large u16, 3 alloc_large u32, 4 set_fpreg,
+;; 5 save_xmm128, 6 save_xmm128_far, 7 save_nonvol, 8 save_nonvol_far).
 (defstruct MirWin64UnwindCode
   (offset i64)
   (opcode i64)
@@ -3482,6 +3887,7 @@
       (if (>= fpreg-off 0)
         (+ fpreg-off 5)
         0)]
+    [alloc-done? : bool false]
     (for [rel (iterator.range 0 fn-unit.seh-prolog-end)]
       (let
         [ins : MirInstr (array-ref object-unit.fn-instrs.slots (+ lo rel))]
@@ -3509,7 +3915,17 @@
                   (MirWin64UnwindCode prolog-size (shl reg 4) 0 0 0 reg))
                 (+= slots 1)))
             (when
-              (and (> fn-unit.seh-stack-alloc 0) (= (+ rel 1) alloc-end))
+              (and
+                (not alloc-done?)
+                (> fn-unit.seh-stack-alloc 0)
+                (>= rel fn-unit.seh-push-count)
+                (or
+                  (and
+                    (= (cast ins.dst : i64) 4)
+                    (= (cast ins.cc : i64) mir-alu-sub)
+                    (or (= op mir-op-alu-ri) (= op mir-op-alu-rr)))
+                  (= (+ rel 1) alloc-end)))
+              (set! alloc-done? true)
               (let
                 [n : i64 fn-unit.seh-stack-alloc]
                 (when
@@ -3537,6 +3953,89 @@
                       (&mut fwd)
                       (MirWin64UnwindCode prolog-size 17 n 2 3 n))
                     (+= slots 3)])))
+            (when
+              (and
+                (>= rel fn-unit.seh-push-count)
+                (= op mir-op-store-xmm)
+                (= (cast ins.src1 : i64) 4)
+                (= (cast ins.dst : i64) mir-no-reg))
+              (let
+                [xmm : i64 (cast ins.src2 : i64)]
+                [off : i64 ins.imm]
+                (when
+                  (or
+                    (> prolog-size 255)
+                    (< xmm 6)
+                    (>= xmm 16)
+                    (< off 0)
+                    (!= (% off 16) 0)
+                    (> off 0xffffffff))
+                  (set! ok? false))
+                (if (<= (/ off 16) 65535)
+                  (begin
+                    (mir_unwind_codes.push-ref!
+                      (&mut fwd)
+                      (MirWin64UnwindCode
+                        prolog-size
+                        (+ (shl xmm 4) 8)
+                        (/ off 16)
+                        1
+                        5
+                        off))
+                    (+= slots 2))
+                  (begin
+                    (mir_unwind_codes.push-ref!
+                      (&mut fwd)
+                      (MirWin64UnwindCode
+                        prolog-size
+                        (+ (shl xmm 4) 9)
+                        off
+                        2
+                        6
+                        off))
+                    (+= slots 3)))))
+            (when
+              (and
+                (>= rel fn-unit.seh-push-count)
+                (= op mir-op-store-r)
+                (= (cast ins.width : i64) 8)
+                (= (cast ins.src1 : i64) 4)
+                (= (cast ins.dst : i64) mir-no-reg))
+              (let
+                [reg : i64 (cast ins.src2 : i64)]
+                [off : i64 ins.imm]
+                (when
+                  (or
+                    (> prolog-size 255)
+                    (< reg 0)
+                    (>= reg 16)
+                    (< off 0)
+                    (!= (% off 8) 0)
+                    (> off 0xffffffff))
+                  (set! ok? false))
+                (if (<= (/ off 8) 65535)
+                  (begin
+                    (mir_unwind_codes.push-ref!
+                      (&mut fwd)
+                      (MirWin64UnwindCode
+                        prolog-size
+                        (+ (shl reg 4) 4)
+                        (/ off 8)
+                        1
+                        7
+                        off))
+                    (+= slots 2))
+                  (begin
+                    (mir_unwind_codes.push-ref!
+                      (&mut fwd)
+                      (MirWin64UnwindCode
+                        prolog-size
+                        (+ (shl reg 4) 5)
+                        off
+                        2
+                        8
+                        off))
+                    (+= slots 3)))))
             (when
               (and (>= fpreg-off 0) (= (+ rel 1) fn-unit.seh-prolog-end))
               (when (> prolog-size 255) (set! ok? false))

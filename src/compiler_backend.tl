@@ -25013,7 +25013,7 @@
                 [caller-arena : arena.Arena (arena.current)]
                 (when
                   mir-leaf-active?
-                  (match (mir_leaf.mir-try-emit-leaf-function!
+                  (match (mir_leaf.mir-try-emit-leaf-function-for-mode!
                     (&mut wave)
                     functions
                     (& scc-plan.order)
@@ -25023,6 +25023,7 @@
                       batch-s-hi)
                     type-segment-bases
                     target
+                    (be_state.compiler-backend-mode-avx2? mode)
                     plan
                     program-index
                     (& func)

@@ -14,8 +14,8 @@
 (import stdlib.test)
 (import stdlib.text_buf)
 
-;; The direct leaf goes to the object. A float bitcast falls back to text and
-;; materializes a stack home. Forwarding its return leaves the store dead.
+;; The direct leaf goes to the object. A crypto-named function falls back to
+;; text and materializes a stack home. Forwarding its return leaves the store dead.
 (test
   backend-frame-stores-mixed-mir-sink
   (builtins.compiler-builtin-initialize-for-parse!)
@@ -33,7 +33,7 @@ entry:
     (ir.compiler-ir-function-builder-push!
       (&mut functions)
       (irt.func
-        "function @count() -> i64 vars 1 {
+        "function @crypto_count() -> i64 vars 1 {
 entry:
   %0 = bitcast float-bits:4607182418800017408 : f64 to i64
   return %0
@@ -51,7 +51,7 @@ entry:
             (ir.compiler-ir-label "entry")
             (irt.instrs
               "%0 = call direct() : i64
-  %1 = call count() : i64
+  %1 = call crypto_count() : i64
   return %1")))
         Ordinary
         false))
@@ -80,10 +80,10 @@ entry:
           "the executable tail calls main alongside a direct MIR leaf")
         (test.assert-true
           (and
-            (string.contains (& u.legacy-asm) "_tl_count:")
+            (string.contains (& u.legacy-asm) "_tl_crypto_count:")
             (string.contains
               (& u.legacy-asm)
-              "movq %xmm2, %r8\n    movq %r8, %rax\n    ret\n    .size _tl_count")
+              "movq %xmm2, %r8\n    movq %r8, %rax\n    ret\n    .size _tl_crypto_count")
             (not (string.contains (& u.legacy-asm) "movq %r8, -8(%rsp)")))
           "the mixed sink resolves the fallback's dead stack home")]
       [(Err _) (test.assert-true false "mixed MIR emission failed")])))
