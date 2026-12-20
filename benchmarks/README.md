@@ -175,6 +175,10 @@ bash scripts/bench.sh --runs 3 --cpu 2
 
 # Exact ordered subset and explicit report directory:
 bash scripts/bench.sh --cases arith_loop,array_sum --output target/my-bench
+
+# Local-only opt-in Clang -O3 comparison legs (never run in routine CI or --correctness):
+bash scripts/bench.sh --clang-o3 --cpu 0 --runs 3 --cases route_http,json_parse --output target/local-o3
+bash scripts/bench.sh --clang-o3 --clang-o3-v3 --cpu 0 --runs 5 --cases route_http,json_parse --output target/local-o3-v3
 ```
 
 For required CI correctness coverage, `--correctness` builds and runs every
@@ -237,9 +241,16 @@ Environment knobs:
 
 `BENCH_CASES` and `BENCH_FILTER` are mutually exclusive. Command-line options
 `--runs`, `--cpu`, `--output`, `--cases`, and `--filter` override their
-environment counterparts. The compiler flags are intentionally fixed rather
-than configurable: TypeLisp uses `--opt-level 2`, `clang_auto` uses `-O2`, and
-`clang_scalar` uses `-O2 -fno-vectorize -fno-slp-vectorize`.
+environment counterparts. The default compiler flags are fixed: TypeLisp uses
+`--opt-level 2`, `clang_auto` uses `-O2`, and `clang_scalar` uses
+`-O2 -fno-vectorize -fno-slp-vectorize`. Opt-in local-only flags `--clang-o3`
+(`clang -O3 -ffp-contract=off -march=x86-64`) and `--clang-o3-v3`
+(`clang -O3 -ffp-contract=off -march=x86-64-v3`) add extra legs for manual
+timing only; they rotate across all active legs per round, enforce exact exit
+and stdout/stderr SHA-256 parity on every run, record clang version/flags in
+`metadata.tsv`/`builds.tsv`, add paired `median`/`min`/`max`/`geomean` ratios
+(plus `geomean` rows) to `summary.tsv`, and are rejected with `--correctness`
+and never enabled in routine CI.
 
 ## CLI tool corpus benchmark
 
