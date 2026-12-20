@@ -3462,11 +3462,81 @@
                     lower-state))))]
           [use-mir-asm? : bool
             (compiler-driver-use-mir-asm-route? backend-state opt-level)]
+          [mir-asm-route? : bool
+            (and
+              use-mir-asm?
+              (match route
+                [(Assembly) true]
+                [(Buffer) true]
+                [_ false]))]
           [result : ResultCompilerDriverEmit
-            (match route
-              [(Assembly)
-                (match (if use-mir-asm?
-                  (compiler_backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
+            (if mir-asm-route?
+              (let
+                [caller-arena : arena.Arena (arena.current)]
+                [caller-handle : i64 (arena.raw-handle caller-arena)]
+                [mir-arena : arena.Arena (arena.make)]
+                [mir-handle : i64 (arena.raw-handle mir-arena)]
+                (unsafe
+                  (arena.set! mir-arena))
+                (let
+                  [emitted
+                    (compiler_backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                      backend-state
+                      pools
+                      optimized
+                      emit-target
+                      mode
+                      optimized-spans
+                      emit-entry
+                      crt-entry
+                      profile-state)]
+                  (unsafe
+                    (arena.set! caller-arena))
+                  (compiler_backend.compiler-backend-state-reset-stream-home-arena!
+                    backend-state
+                    caller-arena)
+                  (match route
+                    [(Buffer)
+                      (compiler-driver-allocation-profile-snapshot-for-job!
+                        typecheck-state
+                        "backend"
+                        lower-state)
+                      (compiler-driver-allocation-profile-backend-output-snapshot!
+                        (profile_state.compiler-profile-state-allocation-profile
+                          (& profile-state))
+                        backend-state)]
+                    [_ unit])
+                  ;; MirObjectUnit is self-contained in `mir-arena`; release
+                  ;; the optimized IR arena before printing assembly so the two
+                  ;; never peak together.
+                  (compiler-driver-release-optimize-output!)
+                  (let
+                    [printed : ResultCompilerDriverEmit
+                      (match emitted
+                        [(Ok unit-out)
+                          (match route
+                            [(Assembly)
+                              (Assembly
+                                (mir_print.mir-object-unit-print-asm
+                                  (& unit-out)))]
+                            [_
+                              (Buffer
+                                (mir_print.mir-object-unit-print-asm-buf
+                                  (& unit-out)))])]
+                        [(Err diagnostic)
+                          (Err
+                            (in-arena
+                              (unsafe
+                                (arena.from-raw-handle caller-handle))
+                              (box
+                                (compiler_diagnostic.compiler-diagnostic-copy
+                                  (deref diagnostic)))))])]
+                    (unsafe
+                      (arena.tl_arena_destroy mir-handle))
+                    printed)))
+              (match route
+                [(Assembly)
+                  (match (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
                     backend-state
                     pools
                     optimized
@@ -3476,21 +3546,10 @@
                     emit-entry
                     crt-entry
                     profile-state)
-                  (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                    backend-state
-                    pools
-                    optimized
-                    emit-target
-                    mode
-                    optimized-spans
-                    emit-entry
-                    crt-entry
-                    profile-state))
-                  [(Ok asm) (Assembly asm)]
-                  [(Err diagnostic) (Err diagnostic)])]
-              [(Buffer)
-                (match (if use-mir-asm?
-                  (compiler_backend.compiler-backend-emit-program-mir-asm-buf-with-pools-and-crt-and-profile-state-backend-state
+                    [(Ok asm) (Assembly asm)]
+                    [(Err diagnostic) (Err diagnostic)])]
+                [(Buffer)
+                  (match (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
                     backend-state
                     pools
                     optimized
@@ -3500,7 +3559,10 @@
                     emit-entry
                     crt-entry
                     profile-state)
-                  (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+                    [(Ok buf) (Buffer buf)]
+                    [(Err diagnostic) (Err diagnostic)])]
+                [(MirObject)
+                  (match (compiler_backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
                     backend-state
                     pools
                     optimized
@@ -3509,36 +3571,23 @@
                     optimized-spans
                     emit-entry
                     crt-entry
-                    profile-state))
-                  [(Ok buf) (Buffer buf)]
-                  [(Err diagnostic) (Err diagnostic)])]
-              [(MirObject)
-                (match (compiler_backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-                  backend-state
-                  pools
-                  optimized
-                  emit-target
-                  mode
-                  optimized-spans
-                  emit-entry
-                  crt-entry
-                  profile-state)
-                  [(Ok unit-out) (MirObject unit-out)]
-                  [(Err diagnostic) (Err diagnostic)])]
-              [(Pic)
-                (match (compiler_backend.compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                  backend-state
-                  pools
-                  optimized
-                  emit-target
-                  mode
-                  optimized-spans
-                  emit-entry
-                  crt-entry
-                  profile-state)
-                  [(Ok output) (Pic output)]
-                  [(Err diagnostic) (Err diagnostic)])]
-              [(Ir) (io.panic "compiler driver: invalid assembly emit route")])]
+                    profile-state)
+                    [(Ok unit-out) (MirObject unit-out)]
+                    [(Err diagnostic) (Err diagnostic)])]
+                [(Pic)
+                  (match (compiler_backend.compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                    backend-state
+                    pools
+                    optimized
+                    emit-target
+                    mode
+                    optimized-spans
+                    emit-entry
+                    crt-entry
+                    profile-state)
+                    [(Ok output) (Pic output)]
+                    [(Err diagnostic) (Err diagnostic)])]
+                [(Ir) (io.panic "compiler driver: invalid assembly emit route")]))]
           (when
             dwarf-formals?
             (be_state.compiler-backend-state-set-debug-formals!
@@ -3551,17 +3600,19 @@
           (cfg
             compile-profile
             (compiler-driver-profile-finish-phase profile-state "backend"))
-          (match route
-            [(Buffer)
-              (compiler-driver-allocation-profile-snapshot-for-job!
-                typecheck-state
-                "backend"
-                lower-state)
-              (compiler-driver-allocation-profile-backend-output-snapshot!
-                (profile_state.compiler-profile-state-allocation-profile
-                  (& profile-state))
-                backend-state)]
-            [_ unit])
+          (unless
+            mir-asm-route?
+            (match route
+              [(Buffer)
+                (compiler-driver-allocation-profile-snapshot-for-job!
+                  typecheck-state
+                  "backend"
+                  lower-state)
+                (compiler-driver-allocation-profile-backend-output-snapshot!
+                  (profile_state.compiler-profile-state-allocation-profile
+                    (& profile-state))
+                  backend-state)]
+              [_ unit]))
           (let
             [out : ResultCompilerDriverEmit
               (match result

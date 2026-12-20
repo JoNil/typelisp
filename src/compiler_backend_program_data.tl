@@ -1936,34 +1936,32 @@
   [program-index : be_state.CompilerBackendProgramIndex]
   [index : i64]
   [selection : i64]) : String
-  (if (>= index globals.len)
-    ""
-    (match (compiler_ir_types.compiler-ir-global-seq-borrow globals index)
-      [(Global name ty value storage)
-        (str_cat.str-cat
+  (let
+    [buf : text_buf.TextBuf (text_buf.empty)]
+    (for [i (iterator.range index globals.len)]
+      (match (compiler_ir_types.compiler-ir-global-seq-borrow globals i)
+        [(Global name ty value storage)
           (match value
             [(RuntimeGlobal init)
-              (if (compiler-backend-global-init-selected?
-                program-index.backend-state
-                name
-                selection)
-                (compiler-backend-global-init-call
-                  type-segment-bases
-                  target
+              (when
+                (compiler-backend-global-init-selected?
+                  program-index.backend-state
                   name
-                  init
-                  ty
-                  (& storage)
-                  program-index)
-                "")]
-            [_ ""])
-          (compiler-backend-global-initializers-from
-            type-segment-bases
-            target
-            globals
-            program-index
-            (+ index 1)
-            selection))])))
+                  selection)
+                (set!
+                  buf
+                  (text_buf.append
+                    buf
+                    (compiler-backend-global-init-call
+                      type-segment-bases
+                      target
+                      name
+                      init
+                      ty
+                      (& storage)
+                      program-index))))]
+            [_ unit])]))
+    (text_buf.render buf)))
 
 ;; Initializer selection: 0 every global, 1 source-loaded stdlib globals, 2
 ;; every other global.
