@@ -1,2 +1,2 @@
 path	required	advisory	reason
-src/tests/mir_route_fixture.tl	win64-seh-unwind-verifier	@compiler	Direct fixture input in verify-win64-seh-unwind.sh.
+src/tests/mir_route_fixture.tl	win64-seh-unwind-verifier,stage2-backend-mir-regression	@compiler	Direct fixture input in verify-win64-seh-unwind.sh and verify-backend-mir-regression.sh.

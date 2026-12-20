@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-backend-mir-regression	20	all	stage2 backend MIR regression suite	bootstrap-compiler	stage2	1024	-	scripts/verify-backend-mir-regression.sh	linux-1	windows-1	compiler,stdlib,corpus	Consumes compiler behavior or embedded stdlib through the canonical produced compiler or bootstrap.
