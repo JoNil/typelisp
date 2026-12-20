@@ -421,6 +421,22 @@ native `--cycles` runs), reports `c-fma` in `summary.tsv`, `ratios.tsv`
 of `c-provenance.json`, and is never enabled by CI or
 `check-instruction-counts.sh`.
 
+For local-only headroom checks (never enabled in routine CI or
+`check-instruction-counts.sh`), `scripts/measure-instruction-counts.sh` also
+accepts `--c-o3` (`clang -O3 -march=x86-64 -ffp-contract=off`, `benchmark/c-o3/<name>`) and
+`--c-o3-v3` (`clang -O3 -march=x86-64-v3 -ffp-contract=off`,
+`benchmark/c-o3-v3/<name>`), plus `--cpu N` when paired with `--cycles`. Both
+legs enforce exact exit-status, stdout, and stderr parity against TypeLisp (no
+relaxed FP parity), stay out of `c-provenance.json`, retain paired raw rows in
+`runs.tsv` and `cycle-runs.tsv`, rotate leg order per round during `--cycles`,
+and emit `clang_o3_ir`/`typelisp_over_clang_o3_x` and
+`clang_o3_v3_ir`/`typelisp_over_clang_o3_v3_x` in `ratios.tsv`:
+
+```sh
+scripts/measure-instruction-counts.sh --c-o3 --cycles --cycle-runs 3 --cpu 0 \
+  --cases route_http,json_parse --output target/local-o3-ic
+```
+
 C baselines are compiled with `benchmarks/cachegrind-region.c` and run with
 Cachegrind instrumentation off until the C `main` boundary. This excludes
 dynamic-loader and PIE startup while retaining the benchmark, libc work reached
@@ -460,9 +476,9 @@ details and results.
 
 The main measurement prints TypeLisp/Clang Ir geomeans for the
 `realistic-kernel` cases listed in the benchmark manifest, with the pair
-count and separate scalar and auto-vectorized C references (plus `c-fma` when
-`--c-fma` is enabled). It prints the corresponding median-cycle geomeans with
-`--cycles`. The group covers the compiler kernels, routing, graph, physics,
+count and separate scalar and auto-vectorized C references (plus `c-fma`,
+`c-o3`, and `c-o3-v3` when those opt-in flags are enabled). It prints the
+corresponding median-cycle geomeans with `--cycles`. The group covers the compiler kernels, routing, graph, physics,
 bytecode, CRC and sorting workloads. The FP probes and microbenchmarks retain
 per-pair ratios. The SPMD mode matrix reports its own geomeans, including all
 eight AVX2 pairs on a full AVX2 run. A filtered run aggregates the selected

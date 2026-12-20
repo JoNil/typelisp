@@ -4,6 +4,8 @@
 # Native samples run the same executables and check against Cachegrind outputs.
 
 BENCH_CYCLES_EVENTS='cycles:u,instructions:u,branches:u,branch-misses:u,L1-dcache-load-misses:u,L1-icache-load-misses:u'
+BENCH_CYCLES_PIN_CPU=${BENCH_CYCLES_PIN_CPU:-}
+BENCH_CYCLES_TASKSET=${BENCH_CYCLES_TASKSET:-}
 
 # Opt-in compiler cache-miss measurement. The counters are user-space events for
 # the compiler process and any compiler worker threads it starts. LLC events are
@@ -75,11 +77,36 @@ bench_cycles_parse() {
     ' "$@"
 }
 
+bench_cycles_resolve_taskset() {
+    if [ -n "${BENCH_CYCLES_TASKSET:-}" ]; then
+        [ -x "$BENCH_CYCLES_TASKSET" ] || fail "CPU pinning taskset is not executable: $BENCH_CYCLES_TASKSET"
+        return 0
+    fi
+    BENCH_CYCLES_TASKSET=$(command -v taskset 2>/dev/null || true)
+    [ -n "$BENCH_CYCLES_TASKSET" ] || fail "--cpu pinning requires taskset"
+}
+
+bench_cycles_validate_cpu() {
+    _bcvc_cpu=$1
+    case "$_bcvc_cpu" in
+        '' | *[!0-9]*) fail "--cpu requires a non-negative integer: $_bcvc_cpu" ;;
+    esac
+    bench_cycles_resolve_taskset
+    "$BENCH_CYCLES_TASKSET" -c "$_bcvc_cpu" true >/dev/null 2>&1 ||
+        fail "logical CPU $_bcvc_cpu is unavailable to this process (taskset failed)"
+}
+
 bench_cycles_stat() {
     _bcs_file=$1
     _bcs_events=$2
     shift 2
-    env -i LC_ALL=C "$BENCH_PERF" stat --no-big-num -x ';' -o "$_bcs_file" -e "$_bcs_events" -- "$@"
+    if [ -n "${BENCH_CYCLES_PIN_CPU:-}" ]; then
+        bench_cycles_resolve_taskset
+        env -i LC_ALL=C "$BENCH_CYCLES_TASKSET" -c "$BENCH_CYCLES_PIN_CPU" \
+            "$BENCH_PERF" stat --no-big-num -x ';' -o "$_bcs_file" -e "$_bcs_events" -- "$@"
+    else
+        env -i LC_ALL=C "$BENCH_PERF" stat --no-big-num -x ';' -o "$_bcs_file" -e "$_bcs_events" -- "$@"
+    fi
 }
 
 bench_cycles_probe_plan_events() {
@@ -241,6 +268,9 @@ bench_cycles_init() {
         '' | *[!0-9]*) fail "--cycle-runs requires a positive integer" ;;
     esac
     [ "$CYCLE_RUNS" -gt 0 ] || fail "--cycle-runs requires a positive integer"
+    if [ -n "${BENCH_CYCLES_PIN_CPU:-}" ]; then
+        bench_cycles_validate_cpu "$BENCH_CYCLES_PIN_CPU"
+    fi
     _bci_probe="$WORKDIR/logs/cycles-probe"
     if ! bench_cycles_select_groups "$_bci_probe" /bin/true; then
         [ -z "${BENCH_CYCLES_LAST_PROBE:-}" ] || [ ! -f "$BENCH_CYCLES_LAST_PROBE" ] ||
@@ -258,6 +288,10 @@ bench_cycles_init() {
         printf 'runs\t%s\n' "$CYCLE_RUNS"
         printf 'cpu_model\t%s\n' "$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo 2>/dev/null | head -1)"
         awk '/^Cpus_allowed_list:/ {print "cpu_affinity\t" $2}' /proc/self/status 2>/dev/null || true
+        if [ -n "${BENCH_CYCLES_PIN_CPU:-}" ]; then
+            printf 'pinned_cpu\t%s\n' "$BENCH_CYCLES_PIN_CPU"
+            printf 'cpu_pinning\ttaskset -c %s\n' "$BENCH_CYCLES_PIN_CPU"
+        fi
         printf 'kernel\t%s\n' "$(uname -r)"
     } > "$WORKDIR/cycle-metadata.tsv"
     printf 'benchmark\tmode\timplementation\trun\tcycles\tinstructions\tbranches\tbranch_misses\tl1d_misses\tl1i_misses\n' \
@@ -267,7 +301,38 @@ bench_cycles_init() {
 }
 
 # Run native samples against the Cachegrind status, stdout and stderr.
+# Optional leading flags:
+#   --cpu N    Pin native runs to logical CPU N via taskset.
+#   --round R  Measure only round R (1..CYCLE_RUNS), summarizing when R == CYCLE_RUNS.
 bench_cycles_measure() (
+    _bcm_round_only=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --cpu)
+                [ "$#" -ge 2 ] || fail "bench_cycles_measure --cpu requires a value"
+                BENCH_CYCLES_PIN_CPU=$2
+                bench_cycles_validate_cpu "$BENCH_CYCLES_PIN_CPU"
+                shift 2
+                ;;
+            --round)
+                [ "$#" -ge 2 ] || fail "bench_cycles_measure --round requires a value"
+                _bcm_round_only=$2
+                case "$_bcm_round_only" in
+                    '' | *[!0-9]*) fail "bench_cycles_measure --round requires a positive integer: $_bcm_round_only" ;;
+                esac
+                [ "$_bcm_round_only" -ge 1 ] && [ "$_bcm_round_only" -le "$CYCLE_RUNS" ] ||
+                    fail "bench_cycles_measure --round out of range (1..$CYCLE_RUNS): $_bcm_round_only"
+                shift 2
+                ;;
+            --)
+                shift
+                break
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
     benchmark=$1 mode=$2 implementation=$3 expected_status=$4
     expected_stdout=$5 expected_stderr=$6
     shift 6
@@ -275,9 +340,18 @@ bench_cycles_measure() (
     label="$benchmark/$mode/$implementation"
     log="$WORKDIR/logs/$(bench_safe_name "$label")"
     samples="$log.cycles"
-    : > "$samples"
-    run=1
-    while [ "$run" -le "$CYCLE_RUNS" ]; do
+    if [ -n "$_bcm_round_only" ]; then
+        run=$_bcm_round_only
+        end_run=$_bcm_round_only
+        if [ "$run" -eq 1 ]; then
+            : > "$samples"
+        fi
+    else
+        run=1
+        end_run=$CYCLE_RUNS
+        : > "$samples"
+    fi
+    while [ "$run" -le "$end_run" ]; do
         rem=$BENCH_CYCLES_GROUPS
         gi=0
         while [ -n "$rem" ]; do
@@ -323,6 +397,9 @@ bench_cycles_measure() (
             >> "$WORKDIR/cycle-runs.tsv"
         run=$((run + 1))
     done
+    if [ -n "$_bcm_round_only" ] && [ "$_bcm_round_only" -lt "$CYCLE_RUNS" ]; then
+        exit 0
+    fi
     LC_ALL=C awk -F '\t' -v benchmark="$benchmark" -v mode="$mode" \
         -v implementation="$implementation" '
         function sort_and_median(arr, n,    i, j, tmp) {
@@ -362,6 +439,71 @@ bench_cycles_measure() (
         }
     ' "$samples" >> "$WORKDIR/cycle-summary.tsv"
 )
+
+# Measure all legs listed in LEGS_FILE (tab-separated:
+#   impl<TAB>expected_status<TAB>expected_stdout<TAB>expected_stderr<TAB>binary<TAB>args
+# ), rotating the leg execution order cyclically on each round 1..CYCLE_RUNS.
+# Optional leading flag: --cpu N.
+bench_cycles_measure_rotated() {
+    _bcmr_cpu=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --cpu)
+                [ "$#" -ge 2 ] || fail "bench_cycles_measure_rotated --cpu requires a value"
+                _bcmr_cpu=$2
+                shift 2
+                ;;
+            --)
+                shift
+                break
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+    [ "$#" -eq 3 ] || fail "usage: bench_cycles_measure_rotated [--cpu N] BENCHMARK MODE LEGS_FILE"
+    _bcmr_bench=$1
+    _bcmr_mode=$2
+    _bcmr_legs=$3
+    [ -f "$_bcmr_legs" ] || fail "missing rotated cycle legs file: $_bcmr_legs"
+    _bcmr_count=$(awk 'NF > 0 { n++ } END { print n + 0 }' "$_bcmr_legs")
+    [ "$_bcmr_count" -gt 0 ] || fail "empty rotated cycle legs file: $_bcmr_legs"
+    _bcmr_order_log="$WORKDIR/logs/cycle-order.tsv"
+    if [ ! -f "$_bcmr_order_log" ]; then
+        printf 'benchmark\tmode\tround\torder\timplementation\n' > "$_bcmr_order_log"
+    fi
+    _bcmr_round=1
+    while [ "$_bcmr_round" -le "$CYCLE_RUNS" ]; do
+        _bcmr_pos=1
+        while [ "$_bcmr_pos" -le "$_bcmr_count" ]; do
+            _bcmr_idx=$((((_bcmr_round + _bcmr_pos - 2) % _bcmr_count) + 1))
+            _bcmr_row=$(awk -v target="$_bcmr_idx" 'NF > 0 { n++; if (n == target) { print; exit } }' "$_bcmr_legs")
+            [ -n "$_bcmr_row" ] || fail "missing leg index $_bcmr_idx in $_bcmr_legs"
+            IFS=$(printf '\t') read -r _bcmr_impl _bcmr_status _bcmr_stdout _bcmr_stderr _bcmr_bin _bcmr_args <<EOF
+$_bcmr_row
+EOF
+            printf '%s\t%s\t%s\t%s\t%s\n' \
+                "$_bcmr_bench" "$_bcmr_mode" "$_bcmr_round" "$_bcmr_pos" "$_bcmr_impl" \
+                >> "$_bcmr_order_log"
+            if [ -n "$_bcmr_cpu" ]; then
+                # shellcheck disable=SC2086
+                bench_cycles_measure --cpu "$_bcmr_cpu" --round "$_bcmr_round" \
+                    "$_bcmr_bench" "$_bcmr_mode" "$_bcmr_impl" \
+                    "$_bcmr_status" "$_bcmr_stdout" "$_bcmr_stderr" \
+                    "$_bcmr_bin" $_bcmr_args || return $?
+            else
+                # shellcheck disable=SC2086
+                bench_cycles_measure --round "$_bcmr_round" \
+                    "$_bcmr_bench" "$_bcmr_mode" "$_bcmr_impl" \
+                    "$_bcmr_status" "$_bcmr_stdout" "$_bcmr_stderr" \
+                    "$_bcmr_bin" $_bcmr_args || return $?
+            fi
+            _bcmr_pos=$((_bcmr_pos + 1))
+        done
+        _bcmr_round=$((_bcmr_round + 1))
+    done
+}
 
 # Cachegrind has already checked case coverage and parity. An SPMD case
 # unsupported by TypeLisp has a clang measurement but no paired ratio.
@@ -1558,6 +1700,66 @@ EOF
     if bench_cycles_measure demo default typelisp 0 "$WORKDIR/bad.stdout" "$WORKDIR/expected.stderr" "$WORKDIR/fake-bin" 2>/dev/null; then
         fail "bench_cycles_measure accepted stdout mismatch"
     fi
+
+    # Exercise --cpu pinning and per-round leg-order rotation (plus mismatch negative controls).
+    _bcst_ts_log="$WORKDIR/taskset.log"
+    : > "$_bcst_ts_log"
+    cat > "$WORKDIR/fake-taskset" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "-c" ]; then
+    printf '%s\n' "\$2" >> "$_bcst_ts_log"
+    shift 2
+fi
+exec "\$@"
+EOF
+    chmod +x "$WORKDIR/fake-taskset"
+    BENCH_CYCLES_TASKSET="$WORKDIR/fake-taskset"
+    CYCLE_RUNS=3
+    printf 'benchmark\tmode\timplementation\trun\tcycles\tinstructions\tbranches\tbranch_misses\tl1d_misses\tl1i_misses\n' \
+        > "$WORKDIR/cycle-runs.tsv"
+    printf 'benchmark\tmode\timplementation\tmedian_cycles\tmin_cycles\tmax_cycles\truns\tmedian_instructions\tmedian_branches\tmedian_branch_misses\tmedian_l1d_misses\tmedian_l1i_misses\tipc\tbranch_miss_pct\n' \
+        > "$WORKDIR/cycle-summary.tsv"
+    _bcst_legs="$WORKDIR/rotated-legs.tsv"
+    printf 'typelisp\t0\t%s\t%s\t%s\t\n' "$WORKDIR/expected.stdout" "$WORKDIR/expected.stderr" "$WORKDIR/fake-bin" > "$_bcst_legs"
+    printf 'c\t0\t%s\t%s\t%s\t\n' "$WORKDIR/expected.stdout" "$WORKDIR/expected.stderr" "$WORKDIR/fake-bin" >> "$_bcst_legs"
+    printf 'c-scalar\t0\t%s\t%s\t%s\t\n' "$WORKDIR/expected.stdout" "$WORKDIR/expected.stderr" "$WORKDIR/fake-bin" >> "$_bcst_legs"
+    printf 'c-o3\t0\t%s\t%s\t%s\t\n' "$WORKDIR/expected.stdout" "$WORKDIR/expected.stderr" "$WORKDIR/fake-bin" >> "$_bcst_legs"
+    rm -f "$WORKDIR/logs/cycle-order.tsv"
+    bench_cycles_measure_rotated --cpu 0 demo default "$_bcst_legs" ||
+        fail "rotated bench_cycles_measure_rotated --cpu 0 failed"
+    # 4 legs * 3 rounds = 12 paired raw rows; 4 summary rows.
+    [ "$(awk 'END { print NR }' "$WORKDIR/cycle-runs.tsv")" -eq 13 ] ||
+        fail "rotated cycle-runs.tsv expected 12 rows + header"
+    [ "$(awk 'END { print NR }' "$WORKDIR/cycle-summary.tsv")" -eq 5 ] ||
+        fail "rotated cycle-summary.tsv expected 4 rows + header"
+    # Verify taskset -c 0 ran for validation + every group (12 * 2 = 24 + 12 validation calls).
+    [ "$(grep -c '^0$' "$_bcst_ts_log")" -ge 24 ] ||
+        fail "taskset -c 0 was not invoked for all rotated cycle measurements"
+    # Verify exact cyclic leg order rotation across rounds 1, 2, 3.
+    awk -F '\t' '
+        NR > 1 { seq[$3] = seq[$3] (seq[$3] == "" ? "" : ",") $5 }
+        END {
+            ok = (seq[1] == "typelisp,c,c-scalar,c-o3" &&
+                  seq[2] == "c,c-scalar,c-o3,typelisp" &&
+                  seq[3] == "c-scalar,c-o3,typelisp,c")
+            exit ok ? 0 : 1
+        }
+    ' "$WORKDIR/logs/cycle-order.tsv" || fail "bench_cycles_measure_rotated did not rotate leg order per round"
+    # Negative controls: rotated measurement fails on stdout mismatch, stderr mismatch, or status mismatch.
+    printf 'wrong\n' > "$WORKDIR/bad.stderr"
+    printf 'c-o3\t0\t%s\t%s\t%s\t\n' "$WORKDIR/bad.stdout" "$WORKDIR/expected.stderr" "$WORKDIR/fake-bin" > "$_bcst_legs.bad-out"
+    if bench_cycles_measure_rotated --cpu 0 demo default "$_bcst_legs.bad-out" 2>/dev/null; then
+        fail "bench_cycles_measure_rotated accepted stdout mismatch"
+    fi
+    printf 'c-o3\t0\t%s\t%s\t%s\t\n' "$WORKDIR/expected.stdout" "$WORKDIR/bad.stderr" "$WORKDIR/fake-bin" > "$_bcst_legs.bad-err"
+    if bench_cycles_measure_rotated --cpu 0 demo default "$_bcst_legs.bad-err" 2>/dev/null; then
+        fail "bench_cycles_measure_rotated accepted stderr mismatch"
+    fi
+    printf 'c-o3\t1\t%s\t%s\t%s\t\n' "$WORKDIR/expected.stdout" "$WORKDIR/expected.stderr" "$WORKDIR/fake-bin" > "$_bcst_legs.bad-status"
+    if bench_cycles_measure_rotated --cpu 0 demo default "$_bcst_legs.bad-status" 2>/dev/null; then
+        fail "bench_cycles_measure_rotated accepted exit status mismatch"
+    fi
+    BENCH_CYCLES_TASKSET=
 
     # 5. Report self-test: IPC, branch_miss_pct, signed miss deltas, miss ratios (and n/a for ref=0).
     printf '%s\n' \
