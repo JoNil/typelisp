@@ -29043,8 +29043,6 @@ tl_shared_object_init:
             (&mut records)
             compiler-backend-emitting-cold-fn?))]
       [scratch-arena : arena.Arena (arena.current)]
-      [merge? : bool
-        (be_state.compiler-backend-state-tail-merging-enabled? backend-state)]
       [debug? : bool
         (be_state.compiler-backend-state-debug-info? backend-state)]
       [finished : be_state.CompilerBackendPeepholeSweepChunkState
@@ -29084,8 +29082,8 @@ tl_shared_object_init:
                       (be_peephole.compiler-backend-peephole-records-render
                         records
                         stream
-                        merge?
-                        merge?
+                        (be_state.compiler-backend-state-tail-merging-enabled?
+                          backend-state)
                         debug?
                         (be_state.compiler-backend-state-emission-target-policy
                           backend-state).windows)
@@ -29093,8 +29091,8 @@ tl_shared_object_init:
                   (be_peephole.compiler-backend-peephole-records-render
                     records
                     stream
-                    merge?
-                    merge?
+                    (be_state.compiler-backend-state-tail-merging-enabled?
+                      backend-state)
                     debug?
                     (be_state.compiler-backend-state-emission-target-policy
                       backend-state).windows))]
@@ -29419,7 +29417,6 @@ tl_shared_object_init:
           (text_buf_borrowed.empty-like (& asm))
           records
           asm
-          (be_state.compiler-backend-state-tail-merging-enabled? backend-state)
           (and
             probe-final?
             (be_state.compiler-backend-state-tail-merging-enabled?
@@ -29563,7 +29560,6 @@ tl_shared_object_init:
                         backend-state
                         target
                         (& export-hashes)
-                        emit-entry
                         (text_buf.render final)))))
                 (when
                   (not (= arg-entries 0))
@@ -29617,7 +29613,6 @@ tl_shared_object_init:
                           backend-state
                           target
                           (& export-hashes)
-                          emit-entry
                           (text_buf.render final))))]
                   [(and
                       emit-entry
@@ -29638,10 +29633,7 @@ tl_shared_object_init:
                           backend-state
                           target
                           (& export-hashes)
-                          (be_peephole.compiler-backend-machine-outline
-                            (text_buf.render final)
-                            true
-                            false))))]
+                          (text_buf.render final))))]
                   [else (Ok final)]))]
             [(Err message)
               (let
@@ -29926,20 +29918,9 @@ tl_shared_object_init:
   [backend-state : be_state.CompilerBackendState]
   [target : be_state.CompilerBackendTarget]
   [export-hashes : (& (__tl_dyn-array i64))]
-  [emit-entry : bool]
   [asm : String]) : String
   (let
     [coff? : bool (be_state.compiler-backend-target-coff? target)]
-    [opt-size? : bool
-      (be_state.compiler-backend-state-optimize-for-size? backend-state)]
-    [debug-info? : bool
-      (be_state.compiler-backend-state-debug-info? backend-state)]
-    [tail-merge? : bool
-      (and
-        emit-entry
-        (not opt-size?)
-        (not debug-info?)
-        (be_state.compiler-backend-state-tail-merging-enabled? backend-state))]
     ;; COFF retains its runtime fragments and unwind records here.
     [kept : String
       (if (or
@@ -29960,22 +29941,7 @@ tl_shared_object_init:
             (&mut empty-starts)
             (&mut empty-ends)
             (& mir-roots))))]
-    (if (or (not opt-size?) debug-info?)
-      (compiler-backend-fold-closed-image
-        backend-state
-        target
-        export-hashes
-        (if tail-merge?
-          (be_peephole.compiler-backend-machine-outline kept coff? false)
-          kept))
-      (let
-        [outlined : String
-          (be_peephole.compiler-backend-machine-outline kept coff? true)]
-        (compiler-backend-fold-closed-image
-          backend-state
-          target
-          export-hashes
-          outlined)))))
+    (compiler-backend-fold-closed-image backend-state target export-hashes kept)))
 
 (define (compiler-backend-lower-mode-for-target
   [target : be_state.CompilerBackendTarget]

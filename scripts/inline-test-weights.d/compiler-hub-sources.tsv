@@ -47,6 +47,5 @@ src/tests/test_cli_nested_module_macro_vector_smoke.tl	2197
 src/tests/test_cli_package_integration_filter_smoke.tl	1767
 src/tests/test_cli_spawn_error_smoke.tl	1767
 src/tests/test_cli_stdlib_env_smoke.tl	1767
-tests/inline/compiler_complete_tails.tl	930
 tests/inline/compiler_lower_body_index_cache.tl	1791
 tests/inline/windows_param_preassign_backend.tl	1746
