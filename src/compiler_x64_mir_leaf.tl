@@ -5422,21 +5422,54 @@
                   -1
                   (array-ref ctx.regs oid))]
               [_ -1])]
-          ;; A wider power-of-two stride shifts a staged index copy in place, then
-          ;; adds it, as legacy does.
+          ;; A wider power-of-two stride shifts the index in place when it is
+          ;; already in `dr` or dies here without colliding with the base, and
+          ;; folds a simple base/deferred-AddrOf into the final `lea`.
           (when
             (< sh 0)
-            (when
-              (or (< scr 0) (= scr dr) (not (load! b ctx pi off 24 scr)))
-              (return false))
-            (match (bsc.compiler-backend-power-of-two-shift esz)
-              [(Some k) (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shl scr 0 k)]
-              [(None) (return false)])
             (let
-              [brg : i64 (load-ptr! b ctx pi rb dr)]
-              (when (< brg 0) (return false))
-              (mem! b mo.mir-op-lea-idx 8 dr brg scr 0 0 0)
-              (return true)))
+              [k : i64
+                (match (bsc.compiler-backend-power-of-two-shift esz)
+                  [(Some s) s]
+                  [(None) (return false)])]
+              [a : MirAddr (var-addr ctx (resolve-val ctx rb))]
+              [in-place? : bool
+                (and
+                  (gp-home-ok? oreg)
+                  (or (= oreg dr) (!= (bit-and ctx.dying (reg-bit oreg)) 0))
+                  (or (not a.ok) (and (!= a.base oreg) (!= a.idx oreg))))]
+              [idx : i64
+                (if in-place?
+                  oreg
+                  (begin
+                    (when
+                      (or
+                        (< scr 0)
+                        (= scr dr)
+                        (not (load! b ctx pi off 24 scr)))
+                      (return false))
+                    scr))]
+              (when
+                (and
+                  a.ok
+                  (= a.idx no-reg)
+                  (>= a.base 0)
+                  (< a.base 16)
+                  (!= a.base idx)
+                  (!= idx r-rsp)
+                  (imm32? a.disp))
+                (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shl idx 0 k)
+                (mem! b mo.mir-op-lea-idx 8 dr a.base idx 0 0 a.disp)
+                (return true))
+              (let
+                [bdst : i64 (pick (= idx dr) scr dr)]
+                (when (or (< bdst 0) (= bdst idx)) (return false))
+                (let
+                  [brg : i64 (load-ptr! b ctx pi rb bdst)]
+                  (when (or (< brg 0) (= brg idx)) (return false))
+                  (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shl idx 0 k)
+                  (mem! b mo.mir-op-lea-idx 8 dr brg idx 0 0 0)
+                  (return true)))))
           (if (>= oreg 0)
             (let
               [brg : i64 (load-ptr! b ctx pi rb (pick (= dr oreg) scr dr))]

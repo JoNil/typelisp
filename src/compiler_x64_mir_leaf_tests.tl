@@ -17215,3 +17215,82 @@ entry:
         (test.assert-true
           (not (string.contains (& asm) "ext_i32(%rip)"))
           "no raw RIP-relative ext_i32 access survives shared-object pass")))))
+
+;; Wide-stride Gep (16-byte String): in-place shift for dying/dest-home index,
+;; deferred stack AddrOf base fold into `lea`, and live-index preservation.
+(test
+  mir-wide-stride-gep-in-place-and-live-index
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [dead-idx-ir
+      "extern @mk symbol \"mk\" : (-> i64) abi c
+function @gep_dead() -> i64 vars 8 {
+entry:
+  %0 = alloc (Array String 4)
+  %1 = addr_of %0
+  %2 = call mk() : i64
+  %3 = gep %1, %2 : String
+  %4 = load %3 : i64
+  return %4
+}"]
+    [u (ir-unit (& dead-idx-ir) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [shl-cnt : i64 0]
+    [lea-fold? : bool false]
+    [mov-before-shl? : bool false]
+    (for [i (iterator.range 0 u.fn-instrs.len)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        (when
+          (and
+            (= op mir_obj.mir-op-shift-imm)
+            (= (cast ins.cc : i64) mir_obj.mir-shift-shl)
+            (= ins.imm 4))
+          (+= shl-cnt 1)
+          (when
+            (> i 0)
+            (let
+              [prev : mir_obj.MirInstr (array-ref u.fn-instrs.slots (- i 1))]
+              (when
+                (and
+                  (= (cast prev.op : i64) mir_obj.mir-op-mov-rr)
+                  (= prev.dst ins.dst))
+                (set! mov-before-shl? true)))))
+        (when
+          (and
+            (= op mir_obj.mir-op-lea-idx)
+            (= (cast ins.src1 : i64) 4)
+            (!= (cast ins.src2 : i64) mir_obj.mir-no-reg))
+          (set! lea-fold? true))))
+    (test.assert-i64-eq shl-cnt 1 "wide-stride Gep emits one shl 4")
+    (test.assert-false
+      mov-before-shl?
+      "dying wide-stride Gep index shifts in place without staged copy")
+    (test.assert-true
+      lea-fold?
+      "deferred stack AddrOf base folds directly into [rsp + idx + disp] lea"))
+  ;; Live index must be staged so the value returned after the Gep is intact.
+  (let
+    [live-idx-ir
+      "function @gep_live(base=%0:(Ptr String), idx=%1:i64) -> i64 vars 6 {
+entry:
+  %2 = gep %0, %1 : String
+  %3 = load %2 : i64
+  %4 = add %3, %1 : i64
+  return %4
+}"]
+    [u (ir-unit (& live-idx-ir) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    [shl-dst : i64 -1]
+    (for [i (iterator.range 0 u.fn-instrs.len)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+        (when
+          (and
+            (= (cast ins.op : i64) mir_obj.mir-op-shift-imm)
+            (= (cast ins.cc : i64) mir_obj.mir-shift-shl)
+            (= ins.imm 4))
+          (set! shl-dst (cast ins.dst : i64)))))
+    (test.assert-true (>= shl-dst 0) "live-index wide Gep emits shl 4")
+    (test.assert-true
+      (!= shl-dst 6)
+      "live index in %rsi is staged to a scratch rather than shifted in place")))
