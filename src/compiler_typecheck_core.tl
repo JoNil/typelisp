@@ -24279,6 +24279,7 @@
                 [(TcMaybeExternAbi.Some _) true]
                 [_ false]))]
           [specialized? : bool false]
+          [varargs-expanded? : bool false]
           (when
             (and
               (not wrapped?)
@@ -24324,10 +24325,14 @@
                   (ast.clone-ast-expr-list args)
                   params
                   tail)
-                  [(Ok expanded) (set! params expanded)]
+                  [(Ok expanded)
+                    (set! params expanded)
+                    (set! varargs-expanded? true)]
                   [(Err message) (return (TcSelectedResult.Err message sink))]))]
             [_ unit])
           (let
+            [original-sig? : bool
+              (and (not specialized?) (not varargs-expanded?))]
             [shadow : i64 -1]
             [lifetimes : ast.AstLifetimeList
               (cond
@@ -24340,15 +24345,31 @@
                     [_ (ast.ast-lifetime-list-new)])]
                 [else
                   (let
+                    [active-params-id : i64
+                      (if original-sig?
+                        params-box
+                        (ast.ty-node-list-intern (& params.slots) params.len))]
+                    [type-bases : i64
+                      (ast.ast-node-pool-reader-type-segment-bases)]
+                    [sig-flags : u8
+                      (bit-or
+                        (ast.ast-type-list-flags type-bases active-params-id)
+                        (ast.ast-type-ref-flags type-bases (& ret)))]
                     [collected : TcNameIdList
-                      (tc-type-collect-reference-lifetimes-into
-                        (deref (& ret))
-                        (tc-type-list-collect-names-into
-                          0
-                          (ast.ty-node-list-intern (& params.slots) params.len)
-                          1
-                          Nil
-                          Nil))]
+                      (if (=
+                        (bit-and
+                          sig-flags
+                          ast.ast-type-flag-has-ref-or-lifetime)
+                        0)
+                        Nil
+                        (tc-type-collect-reference-lifetimes-into
+                          (deref (& ret))
+                          (tc-type-list-collect-names-into
+                            0
+                            active-params-id
+                            1
+                            Nil
+                            Nil)))]
                     (when
                       (and
                         (>= key 0)
@@ -24482,6 +24503,12 @@
                 args
                 (& params)
                 (& ret)
+                (if original-sig?
+                  params-box
+                  -1)
+                (if original-sig?
+                  ret-id
+                  -1)
                 (& lifetimes)
                 scoped?
                 shadow
@@ -24589,6 +24616,8 @@
           args
           declared-params
           declared-ret
+          -1
+          -1
           lifetimes
           false
           shadow
@@ -24740,6 +24769,8 @@
   [args : (& args ast.AstExprList)]
   [declared-params : (& declared-params ast.AstTypeList)]
   [declared-ret : (& declared-ret ast.AstType)]
+  [declared-params-id : i64]
+  [declared-ret-id : i64]
   [lifetimes : (& lifetimes ast.AstLifetimeList)]
   [scoped? : bool]
   [shadow : i64]
@@ -24833,25 +24864,29 @@
         (if (and constructor? (not lifetime?))
           (let
             [ret : ast.AstType (deref (& ret))]
+            [type-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+            [params-list-id : i64
+              (match subst
+                [(Nil)
+                  (if (>= declared-params-id 0)
+                    declared-params-id
+                    (ast.ty-node-list-intern (& params.slots) params.len))]
+                [_ (ast.ty-node-list-intern (& params.slots) params.len)])]
             [lifetimes : TcNameIdList
-              (tc-name-id-list-without-program
-                (tc-type-list-collect-names-into
-                  0
-                  (ast.ty-node-list-intern (& params.slots) params.len)
-                  1
-                  Nil
-                  Nil))]
+              (if (=
+                (bit-and
+                  (ast.ast-type-list-flags type-bases params-list-id)
+                  ast.ast-type-flag-has-ref-or-lifetime)
+                0)
+                Nil
+                (tc-name-id-list-without-program
+                  (tc-type-list-collect-names-into 0 params-list-id 1 Nil Nil)))]
             [kept : TcNameIdList
               (if (tc-name-id-list-empty? lifetimes)
                 lifetimes
                 (tc-name-id-list-filter-membership
                   lifetimes
-                  (tc-type-list-collect-names-into
-                    0
-                    (ast.ty-node-list-intern (& params.slots) params.len)
-                    3
-                    Nil
-                    Nil)
+                  (tc-type-list-collect-names-into 0 params-list-id 3 Nil Nil)
                   true))]
             (tc-tag-result-region
               ctx
@@ -24870,11 +24905,17 @@
           [_ true])]
       [signature : ast.AstType
         (if capture?
-          (ast.AstType.Func
-            (ast.ast-id-list-intern
-              (& declared-params.slots)
-              declared-params.len)
-            (ast.ast-node-pool-reader-type-push declared-ret))
+          (if (>= declared-params-id 0)
+            (ast.AstType.Func declared-params-id declared-ret-id)
+            (ast.AstType.Func
+              (ast.ast-id-list-intern
+                (& declared-params.slots)
+                declared-params.len)
+              (ast.ast-node-pool-reader-type-push declared-ret)))
+          ast.AstType.Never)]
+      [resolved-declared-ret : ast.AstType
+        (if (= key -1)
+          (tc-resolve-type ctx (deref declared-ret))
           ast.AstType.Never)]
       [foreign-signature? : bool
         (and
@@ -24897,7 +24938,7 @@
                 ctx
                 env
                 declared-params
-                (tc-resolve-type ctx (deref declared-ret))
+                (deref (& resolved-declared-ret))
                 (deref (& result)))]
             [(not foreign?)
               (tc-selected-call-signature-ok?
@@ -25049,13 +25090,13 @@
                             after)]
                         [(and
                           (= key -1)
-                          (match (tc-resolve-type ctx (deref declared-ret))
+                          (match (& resolved-declared-ret)
                             [(or (ast.AstType.Struct _) (ast.AstType.Enum _))
                               true]
                             [_ false])
                           (tc-selected-holds-reference?
                             ctx
-                            (& (tc-resolve-type ctx (deref declared-ret)))
+                            (& resolved-declared-ret)
                             false))
                           (set! (deref semantic-error?) false)
                           (TcSelectedResult.Err
@@ -48513,18 +48554,15 @@
 ;; `tc-type-list-needs-resolution-for-job-and-pools?` on list `list` of the
 ;; resolution pool, read in place.
 (define (tc-type-list-id-needs-resolution-for-job-and-pools?
-  [job-state : TcJobState]
-  [pools : ast.AstNodePoolContext]
+  [_job-state : TcJobState]
+  [_pools : ast.AstNodePoolContext]
   [type-bases : i64]
   [list : i64]) : bool
-  (let
-    [state : TcTypeResolutionCacheState
-      (tc-job-state-type-resolution-cache job-state)]
-    (tc-type-resolution-cache-bind!
-      state
-      (ast.ast-node-pool-context-type-live-revision pools)
-      type-bases)
-    (tc-type-list-id-needs-resolution-for-state? state list)))
+  (!=
+    (bit-and
+      (ast.ast-type-list-flags type-bases list)
+      ast.ast-type-flag-has-var)
+    0))
 
 (define (tc-type-needs-resolution-for-job-and-pools-ref?
   [job-state : TcJobState]
@@ -48538,7 +48576,9 @@
       state
       (ast.ast-node-pool-context-type-live-revision pools)
       type-bases)
-    (tc-type-needs-resolution-for-state? state ty)))
+    (!=
+      (bit-and (ast.ast-type-ref-flags type-bases ty) ast.ast-type-flag-has-var)
+      0)))
 
 (define (tc-type-needs-resolution-for-job-and-pools?
   [job-state : TcJobState]
@@ -48571,13 +48611,13 @@
 ;; advances only this job's cache epoch when the reader starts using a different
 ;; pool revision.
 (define (tc-type-needs-resolution-for-reader-context?
-  [ctx : TcContext]
+  [_ctx : TcContext]
   [ty : (& ast.AstType)]) : bool
-  (let
-    [state : TcTypeResolutionCacheState
-      (tc-job-state-type-resolution-cache (tc-context-job-state ctx))]
-    (tc-type-resolution-cache-bind-active-for-state! state)
-    (tc-type-needs-resolution-for-state? state ty)))
+  (!=
+    (bit-and
+      (ast.ast-type-ref-flags (ast.ast-node-pool-reader-type-segment-bases) ty)
+      ast.ast-type-flag-has-var)
+    0))
 
 ;; id-keyed variant: reads the O(1) precomputed "contains-'/'" metadata slot
 ;; instead of re-hashing the name. The hygiene check needs the string, which
@@ -53213,13 +53253,15 @@
   (tc-resolve-type-name-mode ctx name name-id false (ast.ast-lifetime-list-new)))
 
 (define (tc-resolve-type-composite [ctx : TcContext] [ty : ast.AstType]) : ast.AstType
-  ;; Ordinary compatibility callers may have installed a pool distinct from
-  ;; `ctx.pools`. Classify child ids in the same pool that the rebuilding path
-  ;; would read and append to; the job-owned predicate memo keeps that owner and
-  ;; its segment table isolated from every other compile job.
   (let
     [needs-resolution : bool
-      (tc-type-needs-resolution-for-reader-context? ctx (& ty))]
+      (!=
+        (bit-and
+          (ast.ast-type-ref-flags
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& ty))
+          ast.ast-type-flag-has-var)
+        0)]
     (begin
       (cfg
         compile-profile
@@ -55620,7 +55662,11 @@
     true))
 
 (define (tc-nominal-name-id-eq? [a : i64] [b : i64]) : bool
-  (= (csym.compiler-symbol-name-id-key a) (csym.compiler-symbol-name-id-key b)))
+  (or
+    (= a b)
+    (=
+      (csym.compiler-symbol-name-id-key a)
+      (csym.compiler-symbol-name-id-key b))))
 
 (define (tc-type-eq-ref [a : (& a ast.AstType)] [b : (& b ast.AstType)]) : bool
   (if (or
@@ -55637,135 +55683,58 @@
         (match b
           [(Region _ inner) (tc-type-eq-ref a (& (ast.ty-node-get inner)))]
           [_
-            (match a
-              [(I64)
-                (match b
-                  [(I64) true]
-                  [_ false])]
-              [(Bool)
-                (match b
-                  [(Bool) true]
-                  [_ false])]
-              [(Unit)
-                (match b
-                  [(Unit) true]
-                  [_ false])]
-              [(String)
-                (match b
-                  [(String) true]
-                  [_ false])]
-              [(Struct a-name)
-                (match b
-                  [(Struct b-name) (tc-nominal-name-id-eq? a-name b-name)]
-                  [_ false])]
-              [(Enum a-name)
-                (match b
-                  [(Enum b-name) (tc-nominal-name-id-eq? a-name b-name)]
-                  [_ false])]
-              [(Var a-name)
-                (match b
-                  [(Var b-name) (tc-nominal-name-id-eq? a-name b-name)]
-                  [_ false])]
-              [(Ref a-life a-inner)
-                (match b
-                  [(Ref b-life b-inner)
-                    (and (= a-life b-life) (tc-type-eq-id a-inner b-inner))]
-                  [_ false])]
-              [(MutRef a-life a-inner)
-                (match b
-                  [(MutRef b-life b-inner)
-                    (and (= a-life b-life) (tc-type-eq-id a-inner b-inner))]
-                  [_ false])]
-              [(Func a-args a-ret)
-                (match b
-                  [(Func b-args b-ret)
-                    (and
-                      (tc-type-list-eq-ref a-args b-args)
-                      (tc-type-eq-id a-ret b-ret))]
-                  [_ false])]
-              [(Tuple a-elems)
-                (match b
-                  [(Tuple b-elems) (tc-type-list-eq-ref a-elems b-elems)]
-                  [_ false])]
-              [(Array a-elem a-len)
-                (match b
-                  [(Array b-elem b-len)
-                    (and (= a-len b-len) (tc-type-eq-id a-elem b-elem))]
-                  [_ false])]
-              [(CFunc a-signature a-mode)
-                (match b
-                  [(CFunc b-signature b-mode)
-                    (and
-                      (ast.ast-c-function-mode-eq? a-mode b-mode)
-                      (tc-type-eq-id a-signature b-signature))]
-                  [_ false])]
-              [(Invalidate a-life a-inner)
-                (match b
-                  [(Invalidate b-life b-inner)
-                    (and (= a-life b-life) (tc-type-eq-id a-inner b-inner))]
-                  [_ false])]
-              [(Str)
-                (match b
-                  [(Str) true]
-                  [_ false])]
-              [(U64)
-                (match b
-                  [(U64) true]
-                  [_ false])]
-              [(U8)
-                (match b
-                  [(U8) true]
-                  [_ false])]
-              [(Expr)
-                (match b
-                  [(Expr) true]
-                  [_ false])]
-              [(Never)
-                (match b
-                  [(Never) true]
-                  [_ false])]
-              [(DynArray a-elem)
-                (match b
-                  [(DynArray b-elem) (tc-type-eq-id a-elem b-elem)]
-                  [_ false])]
-              [(Slice a-elem)
-                (match b
-                  [(Slice b-elem) (tc-type-eq-id a-elem b-elem)]
-                  [_ false])]
-              [(Box a-elem)
-                (match b
-                  [(Box b-elem) (tc-type-eq-id a-elem b-elem)]
-                  [_ false])]
-              [(Ptr a-elem)
-                (match b
-                  [(Ptr b-elem) (tc-type-eq-id a-elem b-elem)]
-                  [_ false])]
-              [(MutPtr a-elem)
-                (match b
-                  [(MutPtr b-elem) (tc-type-eq-id a-elem b-elem)]
-                  [_ false])]
-              [(StructArgs a-name a-lifetimes)
-                (match b
-                  [(StructArgs b-name b-lifetimes)
-                    (and
-                      (tc-nominal-name-id-eq? a-name b-name)
-                      (= a-lifetimes b-lifetimes))]
-                  [_ false])]
-              [(EnumArgs a-name a-lifetimes)
-                (match b
-                  [(EnumArgs b-name b-lifetimes)
-                    (and
-                      (tc-nominal-name-id-eq? a-name b-name)
-                      (= a-lifetimes b-lifetimes))]
-                  [_ false])]
-              [(VarArgs a-name a-lifetimes)
-                (match b
-                  [(VarArgs b-name b-lifetimes)
-                    (and
-                      (tc-nominal-name-id-eq? a-name b-name)
-                      (= a-lifetimes b-lifetimes))]
-                  [_ false])]
-              [_ (= (ast.ast-type-tag a) (ast.ast-type-tag b))])])])))
+            (if (!= (ast.ast-type-storage-tag a) (ast.ast-type-storage-tag b))
+              false
+              (match a
+                [(or (Struct a-name) (Enum a-name) (Var a-name))
+                  (match b
+                    [(or (Struct b-name) (Enum b-name) (Var b-name))
+                      (tc-nominal-name-id-eq? a-name b-name)]
+                    [_ false])]
+                [(or (StructArgs a-name a-lt) (EnumArgs a-name a-lt)
+                     (VarArgs a-name a-lt))
+                  (match b
+                    [(or (StructArgs b-name b-lt) (EnumArgs b-name b-lt)
+                         (VarArgs b-name b-lt))
+                      (and (tc-nominal-name-id-eq? a-name b-name) (= a-lt b-lt))]
+                    [_ false])]
+                [(or (Ref a-lt a-in) (MutRef a-lt a-in) (Invalidate a-lt a-in))
+                  (match b
+                    [(or (Ref b-lt b-in) (MutRef b-lt b-in)
+                         (Invalidate b-lt b-in))
+                      (and (= a-lt b-lt) (tc-type-eq-id a-in b-in))]
+                    [_ false])]
+                [(or (DynArray a-el) (Slice a-el) (Box a-el) (Ptr a-el)
+                     (MutPtr a-el))
+                  (match b
+                    [(or (DynArray b-el) (Slice b-el) (Box b-el) (Ptr b-el)
+                         (MutPtr b-el))
+                      (tc-type-eq-id a-el b-el)]
+                    [_ false])]
+                [(Array a-el a-len)
+                  (match b
+                    [(Array b-el b-len)
+                      (and (= a-len b-len) (tc-type-eq-id a-el b-el))]
+                    [_ false])]
+                [(Func a-args a-ret)
+                  (match b
+                    [(Func b-args b-ret)
+                      (and
+                        (tc-type-list-eq-ref a-args b-args)
+                        (tc-type-eq-id a-ret b-ret))]
+                    [_ false])]
+                [(Tuple a-elems)
+                  (match b
+                    [(Tuple b-elems) (tc-type-list-eq-ref a-elems b-elems)]
+                    [_ false])]
+                [(CFunc a-sig a-mode)
+                  (match b
+                    [(CFunc b-sig b-mode)
+                      (and
+                        (ast.ast-c-function-mode-eq? a-mode b-mode)
+                        (tc-type-eq-id a-sig b-sig))]
+                    [_ false])]
+                [_ true]))])])))
 
 ;; Equality's canonical column: completed region-stripped canonical IDs. A
 ;; canonical match is only ever a positive answer; unequal canonical IDs take
@@ -63875,10 +63844,18 @@
             true)
           (let
             [lifetime-free? : bool
-              (not
-                (tc-checked-expr-type-fact-has-region?
-                  (& (tc-resolve-type-ref ctx result))
-                  true))]
+              (if (=
+                (bit-and
+                  (ast.ast-type-ref-flags
+                    (ast.ast-node-pool-reader-type-segment-bases)
+                    result)
+                  (cast 7 : u8))
+                (cast 0 : u8))
+                true
+                (not
+                  (tc-checked-expr-type-fact-has-region?
+                    (& (tc-resolve-type-ref ctx result))
+                    true)))]
             (when
               (or
                 lifetime-free?
@@ -144583,7 +144560,13 @@
   (when
     (and
       (>= (deref cursor) 0)
-      (tc-type-needs-resolution-id-for-state? state id))
+      (!=
+        (bit-and
+          (ast.ast-type-segment-bases-flags-get
+            ast.ty-node-pool-segment-bases
+            id)
+          ast.ast-type-flag-has-var)
+        0))
     (tc-top-env-collect-leaves! state words limit cursor (ast.ty-node-get id))))
 
 (define (tc-top-env-record-leaves!
