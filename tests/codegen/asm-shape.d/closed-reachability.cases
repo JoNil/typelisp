@@ -20,7 +20,9 @@ assemble
 in asm
 contains call _tl_closed_reachability_worker__ipa_pack
 contains _tl_closed_reachability_worker:
-count = 1 ^[[:space:]]+call _tl_closed_reachability_worker$
+# The callback's closure entry adapter is what reaches the original. It
+# forwards its arguments and tail-jumps there instead of calling it (C392).
+count = 1 ^[[:space:]]+jmp _tl_closed_reachability_worker$
 
 case open-coff-keeps-original
 args --no-prebuilt-stdlib --cfg direct-only

@@ -26189,7 +26189,578 @@
           (be_facts.compiler-backend-outgoing-shadow-space target convention)
           (* 16 (compiler_ir_types.compiler-ir-call-args-count args)))])))
 
+;; Where a closure entry adapter forwards each argument word. The Internal
+;; closure call delivers a visible argument one ABI position after the hidden
+;; environment (register position 0), and the target expects it at its own
+;; convention's position, so the adapter only moves words; nothing passes
+;; through a frame slot. Per word: SSE class, the incoming register or incoming
+;; stack slot, and the outgoing register or outgoing stack slot (the unused
+;; member of each pair is invalid / -1). `ok` is false for an argument the
+;; plan does not place: an aggregate passed in memory or by reference.
+(defstruct CompilerBackendAdapterWordPlan
+  (ok bool)
+  (len i64)
+  (sse (__tl_dyn-array i64))
+  (src-regs (__tl_dyn-array i64))
+  (src-slots (__tl_dyn-array i64))
+  (dst-regs (__tl_dyn-array i64))
+  (dst-slots (__tl_dyn-array i64)))
+
+(define (compiler-backend-adapter-word-reg
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [sse? : bool]
+  [ints : i64]
+  [floats : i64]
+  [position : i64]) : i64
+  (if sse?
+    (compiler_abi.compiler-abi-float-arg-register-id
+      (be_state.compiler-backend-target-abi target)
+      convention
+      (be_facts.compiler-backend-call-bank-index
+        target
+        convention
+        floats
+        position))
+    (compiler_abi.compiler-abi-gp-arg-register-id
+      (be_state.compiler-backend-target-abi target)
+      convention
+      (be_facts.compiler-backend-call-bank-index
+        target
+        convention
+        ints
+        position))))
+
+;; Place one word on one side of an adapter. `state` holds that side's int
+;; index, float index, position and stack index. A SysV register group that
+;; does not fit its banks goes to the stack whole without consuming a register
+;; index (`whole-stack?`); every other word takes the next register of its
+;; class, or the next stack slot when its bank is exhausted -- the order of
+;; compiler-backend-emit-param-spills-from and the call-argument emitters.
+(define (compiler-backend-adapter-place-word!
+  [state : (&mut state (__tl_dyn-array i64))]
+  [regs : (&mut regs (__tl_dyn-array i64))]
+  [slots : (&mut slots (__tl_dyn-array i64))]
+  [len : i64]
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [sse? : bool]
+  [whole-stack? : bool]) : unit
+  (let
+    [ints : i64 (array-ref state 0)]
+    [floats : i64 (array-ref state 1)]
+    [position : i64 (array-ref state 2)]
+    [stack : i64 (array-ref state 3)]
+    (if (or
+      whole-stack?
+      (be_scalar.compiler-backend-stack-call-arg-for-banks?
+        target
+        convention
+        sse?
+        ints
+        floats
+        position))
+      (begin
+        (set! (array-ref regs len) compiler_abi.compiler-reg-id-invalid)
+        (set! (array-ref slots len) stack)
+        (set! (array-ref state 3) (+ stack 1)))
+      (begin
+        (set!
+          (array-ref regs len)
+          (compiler-backend-adapter-word-reg
+            target
+            convention
+            sse?
+            ints
+            floats
+            position))
+        (set! (array-ref slots len) -1)))
+    (cond
+      [whole-stack? unit]
+      [sse? (set! (array-ref state 1) (+ floats 1))]
+      [else (set! (array-ref state 0) (+ ints 1))])
+    (set! (array-ref state 2) (+ position 1))))
+
+(define (compiler-backend-adapter-group-whole-stack?
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [ty : (& ty compiler_ast_types.AstType)]
+  [state : (& state (__tl_dyn-array i64))]) : bool
+  (and
+    (be_state.compiler-backend-target-sysv-aggregates? target convention)
+    (not
+      (be_calls.compiler-backend-linux-group-register-banks-fit?
+        type-segment-bases
+        target
+        convention
+        program-index
+        ty
+        (array-ref state 0)
+        (array-ref state 1)
+        (array-ref state 2)))))
+
+(define (compiler-backend-adapter-word-plan
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [param-types : (& param-types compiler_ast_types.AstTypeList)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : CompilerBackendAdapterWordPlan
+  (let
+    [count : i64 (be_facts.compiler-backend-type-list-count param-types)]
+    [sse : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
+    [src-regs : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
+    [src-slots : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
+    [dst-regs : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
+    [dst-slots : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
+    ;; Incoming: Internal, after the hidden environment word.
+    [in-state : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [out-state : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [ok : bool true]
+    [len : i64 0]
+    [index : i64 0]
+    (set! (array-ref in-state 0) 1)
+    (set! (array-ref in-state 2) 1)
+    (while (and ok (< index count))
+      (let
+        [ty : compiler_ast_types.AstType
+          (be_calls.compiler-backend-call-arg-type-at
+            type-segment-bases
+            param-types
+            index)]
+        [float? : bool (be_operand.compiler-backend-float-type? (& ty))]
+        [group? : bool
+          (and
+            (not float?)
+            (be_facts.compiler-backend-group-type?
+              type-segment-bases
+              program-index
+              (& ty)))]
+        [in-whole-stack? : bool
+          (and
+            group?
+            (compiler-backend-adapter-group-whole-stack?
+              type-segment-bases
+              target
+              (Internal)
+              program-index
+              (& ty)
+              (& in-state)))]
+        [out-whole-stack? : bool
+          (and
+            group?
+            (compiler-backend-adapter-group-whole-stack?
+              type-segment-bases
+              target
+              convention
+              program-index
+              (& ty)
+              (& out-state)))]
+        [words : i64
+          (if group?
+            2
+            1)]
+        [word : i64 0]
+        (if (or
+          float?
+          group?
+          (=
+            (be_facts.compiler-backend-abi-memory-size type-segment-bases ty)
+            0))
+          unit
+          (set! ok false))
+        (while (and ok (< word words))
+          (let
+            [sse? : bool
+              (if group?
+                (be_facts.compiler-backend-group-word-sse?
+                  type-segment-bases
+                  program-index
+                  (& ty)
+                  word)
+                float?)]
+            (set!
+              (array-ref sse len)
+              (if sse?
+                1
+                0))
+            (compiler-backend-adapter-place-word!
+              (&mut in-state)
+              (&mut src-regs)
+              (&mut src-slots)
+              len
+              target
+              (Internal)
+              sse?
+              in-whole-stack?)
+            (compiler-backend-adapter-place-word!
+              (&mut out-state)
+              (&mut dst-regs)
+              (&mut dst-slots)
+              len
+              target
+              convention
+              sse?
+              out-whole-stack?)
+            (when
+              (or
+                (and
+                  (< (array-ref src-slots len) 0)
+                  (=
+                    (array-ref src-regs len)
+                    compiler_abi.compiler-reg-id-invalid))
+                (and
+                  (< (array-ref dst-slots len) 0)
+                  (=
+                    (array-ref dst-regs len)
+                    compiler_abi.compiler-reg-id-invalid)))
+              (set! ok false))
+            (set! len (+ len 1))
+            (set! word (+ word 1))))
+        (set! index (+ index 1))))
+    (CompilerBackendAdapterWordPlan
+      ok
+      len
+      sse
+      src-regs
+      src-slots
+      dst-regs
+      dst-slots)))
+
+;; Can the register-to-register moves run in word order? Then no such move
+;; writes a register a later one still reads, so the parallel move never needs a
+;; cycle break (whose XMM temp is a frame slot). Moving each word one position
+;; down always has this shape. Registers loaded from the stack are written
+;; after every register read, so they never conflict.
+(define (compiler-backend-adapter-moves-ordered?
+  [plan : (& plan CompilerBackendAdapterWordPlan)]) : bool
+  (for [k (iterator.range 0 plan.len)]
+    (let
+      [dst : i64 (array-ref plan.dst-regs k)]
+      (when
+        (and
+          (!= dst compiler_abi.compiler-reg-id-invalid)
+          (!= (array-ref plan.src-regs k) compiler_abi.compiler-reg-id-invalid))
+        (for [j (iterator.range (+ k 1) plan.len)]
+          (when
+            (and
+              (= (array-ref plan.src-regs j) dst)
+              (!=
+                (array-ref plan.dst-regs j)
+                compiler_abi.compiler-reg-id-invalid))
+            (return false))))))
+  true)
+
+;; A tail-jumping adapter never touches %rsp, so the target finds its stack
+;; words in the slots the closure call reserved: each outgoing stack word must
+;; come from an incoming stack slot above it, so copying in word order never
+;; overwrites a slot that is still to be read.
+(define (compiler-backend-adapter-stack-words-shift-down?
+  [plan : (& plan CompilerBackendAdapterWordPlan)]) : bool
+  (for [k (iterator.range 0 plan.len)]
+    (let
+      [dst-slot : i64 (array-ref plan.dst-slots k)]
+      [src-slot : i64 (array-ref plan.src-slots k)]
+      (when
+        (and (>= dst-slot 0) (or (< src-slot 0) (<= src-slot dst-slot)))
+        (return false))))
+  true)
+
+(define (compiler-backend-adapter-word-load
+  [sse? : bool]
+  [src : String]
+  [dst : String]) : String
+  (str_cat.str-cat
+    (if sse?
+      "    movsd "
+      "    movq ")
+    src
+    ", "
+    dst
+    "\n"))
+
+;; The forwarded words of a direct adapter, in an order no word clobbers a
+;; source still to be read: stack words read from registers, then the register
+;; words as one parallel move, then the register words read from incoming stack
+;; slots. Stack-to-stack words go through %r11 (never an argument register):
+;; first for a framed adapter, whose outgoing area is its own, and last for a
+;; tail-jumping one, which shifts them down in the caller's area.
+(define (compiler-backend-emit-adapter-words
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [plan : (& plan CompilerBackendAdapterWordPlan)]
+  [tail? : bool]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (let
+    [out : be_state.CompilerBackendAsmBuf
+      (be_state.compiler-backend-asm-buf-with-capacity
+        be_state.compiler-backend-asm-seq-capacity)]
+    [moves : be_calls.CompilerBackendArgMoveSeq
+      (be_calls.compiler-backend-arg-move-seq-with-capacity plan.len)]
+    [stack-copies : be_state.CompilerBackendAsmBuf
+      (be_state.compiler-backend-asm-buf-with-capacity 0)]
+    [loads : be_state.CompilerBackendAsmBuf
+      (be_state.compiler-backend-asm-buf-with-capacity 0)]
+    (for [k (iterator.range 0 plan.len)]
+      (let
+        [sse? : bool (= (array-ref plan.sse k) 1)]
+        [src-reg : i64 (array-ref plan.src-regs k)]
+        [dst-reg : i64 (array-ref plan.dst-regs k)]
+        [src-slot : i64 (array-ref plan.src-slots k)]
+        [dst-slot : i64 (array-ref plan.dst-slots k)]
+        ;; Incoming slots are read relative to the adapter's own %rbp, or to
+        ;; the entry %rsp (one return address above it) without a frame.
+        [src-addr : String
+          (if (< src-slot 0)
+            ""
+            (str_cat.str-cat
+              (string.int->string
+                (if tail?
+                  (-
+                    (be_facts.compiler-backend-incoming-stack-arg-offset
+                      target
+                      src-slot)
+                    8)
+                  (be_facts.compiler-backend-incoming-stack-arg-offset
+                    target
+                    src-slot)))
+              (if tail?
+                "(%rsp)"
+                "(%rbp)")))]
+        [dst-addr : String
+          (if (< dst-slot 0)
+            ""
+            (str_cat.str-cat
+              (string.int->string
+                (if tail?
+                  (-
+                    (be_facts.compiler-backend-incoming-stack-arg-offset
+                      target
+                      dst-slot)
+                    8)
+                  (be_facts.compiler-backend-outgoing-stack-arg-store-offset
+                    target
+                    convention
+                    dst-slot
+                    8
+                    backend-state)))
+              "(%rsp)"))]
+        (cond
+          [(and (>= dst-slot 0) (>= src-slot 0))
+            (be_state.compiler-backend-asm-append
+              (&mut stack-copies)
+              (str_cat.str-cat
+                "    movq "
+                src-addr
+                ", %r11\n    movq %r11, "
+                dst-addr
+                "\n"))]
+          [(>= dst-slot 0)
+            (be_state.compiler-backend-asm-append
+              (&mut out)
+              (compiler-backend-adapter-word-load
+                sse?
+                (compiler_abi.compiler-abi-register-spelling src-reg)
+                dst-addr))]
+          [(>= src-slot 0)
+            (be_state.compiler-backend-asm-append
+              (&mut loads)
+              (compiler-backend-adapter-word-load
+                sse?
+                src-addr
+                (compiler_abi.compiler-abi-register-spelling dst-reg)))]
+          [else
+            (be_calls.compiler-backend-arg-move-push!
+              (&mut moves)
+              (be_calls.CompilerBackendArgMove.BackendArgMove
+                dst-reg
+                (be_calls.CompilerBackendArgMoveSource.BackendArgMoveReg
+                  src-reg)))])))
+    (when
+      (not tail?)
+      (be_state.compiler-backend-asm-append
+        (&mut out)
+        (be_state.compiler-backend-asm-buf-finish (& stack-copies))))
+    (be_state.compiler-backend-asm-append
+      (&mut out)
+      (try
+        (be_calls.compiler-backend-emit-arg-move-list
+          (compiler_regalloc.compiler-reg-assignment-table-empty)
+          moves
+          backend-state)))
+    (be_state.compiler-backend-asm-append
+      (&mut out)
+      (be_state.compiler-backend-asm-buf-finish (& loads)))
+    (when
+      tail?
+      (be_state.compiler-backend-asm-append
+        (&mut out)
+        (be_state.compiler-backend-asm-buf-finish (& stack-copies))))
+    (Ok (be_state.compiler-backend-asm-buf-finish (& out)))))
+
+;; An adapter whose words the plan places. Without a result to normalize, a
+;; shadow area to reserve or stack words to place below the caller's, it jumps
+;; to the target with the caller's frame: no frame of its own, no call, and on
+;; Win64 no unwind record, because it never moves %rsp. Otherwise it calls the
+;; target from a frame that holds only the outgoing area.
+(define (compiler-backend-emit-closure-entry-adapter-direct
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [name : i64]
+  [param-types : compiler_ast_types.AstTypeList]
+  [ret-type : (& compiler_ast_types.AstType)]
+  [convention : compiler_abi.CompilerCallConvention]
+  [plan : (& plan CompilerBackendAdapterWordPlan)]
+  [entry : String]
+  [runtime-plan : be_state.CompilerBackendRuntimePlan]
+  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
+  (let
+    [backend-state : be_state.CompilerBackendState program-index.backend-state]
+    [extern-call-info : i64
+      (be_operand.compiler-backend-index-extern-call-info program-index name)]
+    [normalize : String
+      (be_calls.compiler-backend-call-result-normalize
+        (be_operand.compiler-backend-extern-call-info-c-abi? extern-call-info)
+        "%rax"
+        ret-type)]
+    [shadow : i64
+      (be_facts.compiler-backend-outgoing-shadow-space target convention)]
+    [tail? : bool
+      (and
+        (= (string.string-length normalize) 0)
+        (= shadow 0)
+        (compiler-backend-adapter-stack-words-shift-down? plan))]
+    [out-stack : i64 0]
+    [_count : unit
+      (for [k (iterator.range 0 plan.len)]
+        (when
+          (>= (array-ref plan.dst-slots k) 0)
+          (set! out-stack (+ out-stack 1))))]
+    [frame : i64
+      (if tail?
+        0
+        (be_operand.compiler-backend-round-up-16 (+ shadow (* 8 out-stack))))]
+    [words
+      (try
+        (compiler-backend-emit-adapter-words
+          target
+          convention
+          plan
+          tail?
+          backend-state))]
+    [cfi? : bool
+      (and
+        (be_state.compiler-backend-state-debug-info? backend-state)
+        (be_state.compiler-backend-target-elf? target))]
+    [pre-call : String
+      (be_calls.compiler-backend-varargs-pre-call
+        type-segment-bases
+        target
+        extern-call-info
+        param-types)]
+    [symbol : String
+      (be_operand.compiler-backend-call-symbol-index
+        name
+        runtime-plan
+        program-index)]
+    (Ok
+      (if tail?
+        (str_cat.str-cat
+          entry
+          (if cfi?
+            ":\n    .cfi_startproc\n"
+            ":\n")
+          words
+          pre-call
+          "    jmp "
+          symbol
+          (if cfi?
+            "\n    .cfi_endproc\n\n"
+            "\n\n"))
+        (str_cat.str-cat
+          (be_scalar.compiler-backend-emit-function-entry
+            (be_state.compiler-backend-state-emission-target-policy
+              backend-state)
+            entry
+            frame
+            (compiler_regalloc.compiler-reg-assignment-table-empty)
+            0
+            false
+            backend-state)
+          words
+          pre-call
+          "    call "
+          symbol
+          "\n"
+          normalize
+          "    movq %rbp, %rsp\n    popq %rbp\n"
+          (if cfi?
+            "    .cfi_def_cfa_register %rsp\n    .cfi_def_cfa_offset 8\n    ret\n    .cfi_endproc\n"
+            "    ret\n")
+          (compiler-backend-emit-windows-seh-endproc target)
+          "\n")))))
+
 (define (compiler-backend-emit-closure-entry-adapter
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [name : i64]
+  [param-types : compiler_ast_types.AstTypeList]
+  [ret-type : (& compiler_ast_types.AstType)]
+  [plan : be_state.CompilerBackendRuntimePlan]
+  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
+  (let
+    ;; The adapter is entered as an Internal closure, then forwards with its
+    ;; target's own convention: a C extern target receives a Platform call.
+    [convention : compiler_abi.CompilerCallConvention
+      (compiler_regalloc.compiler-reg-direct-call-convention name)]
+    [words : CompilerBackendAdapterWordPlan
+      (compiler-backend-adapter-word-plan
+        type-segment-bases
+        target
+        convention
+        (& param-types)
+        program-index)]
+    (if (and words.ok (compiler-backend-adapter-moves-ordered? (& words)))
+      (let
+        [entry : String
+          (be_facts.compiler-backend-closure-entry-label
+            (be_state.compiler-backend-symbol-text-index program-index name))]
+        [section : String
+          (if (be_state.compiler-backend-state-function-sections?
+            program-index.backend-state
+            target)
+            (be_operand.compiler-backend-shared-function-section
+              target
+              (& entry))
+            "")]
+        [body
+          (try
+            (compiler-backend-emit-closure-entry-adapter-direct
+              type-segment-bases
+              target
+              name
+              param-types
+              ret-type
+              convention
+              (& words)
+              entry
+              plan
+              program-index))]
+        (Ok (str_cat.str-cat section body)))
+      (compiler-backend-emit-closure-entry-adapter-spilled
+        type-segment-bases
+        target
+        name
+        param-types
+        ret-type
+        plan
+        program-index))))
+
+;; An adapter with an aggregate passed in memory or by reference: its
+;; parameters are spilled to frame slots and the call arguments marshalled from
+;; them.
+(define (compiler-backend-emit-closure-entry-adapter-spilled
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [name : i64]

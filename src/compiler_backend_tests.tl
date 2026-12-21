@@ -4131,6 +4131,8 @@
 ;; The source uses synthetic lambda lowered names because AstExpr.Lambda lowering
 ;; is tracked separately; this pins the backend descriptor, adapter, and
 ;; indirect-call shape produced by the same IR names.
+;; The closure entry adapter forwards its argument registers and tail-jumps to
+;; the target (`jmp _tl_f...`) rather than calling it from a frame.
 (define (compiler-backend-closure-literal-source) : String
   "(define (__tl_lambda_main_0 [x : i64]) : i64 (+ x 1))
 (define (main) : i64
@@ -4174,7 +4176,7 @@
           (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_0:\n")
           (asm-has? asm "    .quad .L_tl_fn_entry___tl_lambda_main_0\n")
           (asm-has? asm ".L_tl_fn_entry___tl_lambda_main_0:\n")
-          (asm-has? asm "    call _tl_f")
+          (asm-has? asm "    jmp _tl_f")
           (asm-has? asm "    leaq .L_tl_fn_desc___tl_lambda_main_0(%rip), ")
           (compiler-backend-call-or-jmp-ok? asm "*(%r10)")
           (asm-lacks? asm "    movq (%r10), %rax\n"))
@@ -4192,7 +4194,7 @@
     [(Ok asm)
       (be_state.backend-and4
         (asm-has? asm "_tl_f")
-        (asm-has? asm "    call _tl_f")
+        (asm-has? asm "    jmp _tl_f")
         (compiler-backend-call-or-jmp-ok? asm "*(%r10)")
         (not
           (let
@@ -4208,7 +4210,7 @@
         (be_state.backend-and8
           (>= (backend.compiler-backend-string-count asm ".globl _tl_f") 4)
           (asm-has? asm "_tl_f")
-          (asm-has? asm "    call _tl_f")
+          (asm-has? asm "    jmp _tl_f")
           (asm-has? asm "main:\n")
           (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_0:\n")
           (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_1:\n")
@@ -48089,7 +48091,8 @@ entry:
       (ir.compiler-ir-extern-builder-snapshot-seq (& externs))
       (ir.CompilerIrReturnStorageAuthority.None))))
 
-;; The text from `label` through the end of its function's first `ret`.
+;; The text from `label` through the end of its function's first `ret`, or of
+;; the tail `jmp` that ends a frameless closure entry adapter.
 (define (compiler-backend-convention-site-body
   [asm : (& asm str)]
   [label : (& label str)]) : String
@@ -48099,10 +48102,20 @@ entry:
         asm
         (str_cat.str-cat label ":\n")
         0)]
-    [end : i64
+    [ret : i64
       (if (< start 0)
         -1
         (backend.compiler-backend-string-find-from asm "    ret\n" start))]
+    [jump : i64
+      (if (and
+        (>= start 0)
+        (string.is-string-prefix-at label ".L_tl_fn_entry_" 0))
+        (backend.compiler-backend-string-find-from asm "    jmp " start)
+        -1)]
+    [end : i64
+      (if (and (>= jump 0) (or (< ret 0) (< jump ret)))
+        jump
+        ret)]
     (if (< end 0)
       ""
       (string.substring asm start (- end start)))))
