@@ -53682,29 +53682,35 @@
   [mode : CompilerLowerMode]
   [target-ty : (& target-ty ast.AstType)]
   [dst-elem : (& dst-elem ast.AstType)]
-  [value : ast.AstExpr]) : LowerMaybeVectorMapValue
-  (match (ast.ast-expr-unspan-owned-with-segment-bases
-    (tc_core.tc-context-expr-bases ctx)
-    value)
-    [(Ann inner-box _)
-      (lower-simple-vector-map-casted-literal
-        ctx
-        mode
-        target-ty
-        dst-elem
-        (lower-context-expr-get ctx inner-box))]
-    [(Literal lit)
-      (if (and
-        (> (lower-simd-lanes-for-elem-type mode target-ty) 0)
-        (tc_core.tc-type-eq (deref target-ty) (deref dst-elem)))
-        (Some
-          (Uniform
-            (lower-literal-value-with-type
-              (tc_core.tc-context-source-names ctx)
-              lit
-              target-ty)))
-        (No))]
-    [_ (No)]))
+  [inner-id : i64]) : LowerMaybeVectorMapValue
+  (unless
+    (and
+      (> (lower-simd-lanes-for-elem-type mode target-ty) 0)
+      (tc_core.tc-type-eq (deref target-ty) (deref dst-elem)))
+    (return (No)))
+  (let
+    [bases : i64 (tc_core.tc-context-expr-bases ctx)]
+    [inner : ast.AstExpr
+      (ast.ast-expr-segment-bases-get-unspanned bases inner-id)]
+    ;; Preserve the source precision before looking through its annotations.
+    [from-ty : ast.AstType
+      (lower-static-cast-source-type ctx (& inner) target-ty)]
+    (while true
+      (match (& inner)
+        [(Ann next _)
+          (set! inner (ast.ast-expr-segment-bases-get-unspanned bases next))]
+        [(Literal lit)
+          (let
+            [value : ir.CompilerIrValue
+              (lower-literal-value-with-type
+                (tc_core.tc-context-source-names ctx)
+                lit
+                (& from-ty))]
+            (return
+              (Some
+                (Uniform (lower-static-cast-value value (& from-ty) target-ty)))))]
+        [_ (return (No))]))
+    (No)))
 
 (define (lower-simple-vector-map-lane-array-value
   [ctx : tc_core.TcContext]
@@ -54285,7 +54291,7 @@
             mode
             (& target-ty)
             dst-elem
-            (lower-clone-ast-expr (& inner)))
+            inner-box)
             [(Some plan) (Some plan)]
             [(No)
               (if (tc_core.tc-type-eq (deref (& target-ty)) (deref dst-elem))
@@ -63156,9 +63162,7 @@
 
 ;; Masked SPMD lowering has no vector conversion, so a cast may reach its
 ;; operand only when lanes need no conversion: a cast between identical numeric
-;; lanes, or a casted numeric literal, a constant that keeps its existing
-;; lowering (#7306 leaves literals unchanged). An integer literal cast to a
-;; float lane is not converted here and fails closed in the backend (#8568).
+;; lanes, or a bare numeric literal converted before the splat.
 ;; Every other cast is rejected at `origin-id` here, whatever a caller's census
 ;; admitted: lowering its operand would load lanes in the source domain and
 ;; store the same bits in the destination domain (#7306).
@@ -63182,31 +63186,11 @@
         (match (lower-simple-vector-map-casted-literal
           ctx
           (lower-state-mode state)
-          (& (deref (& ty)))
-          (& (deref (& ty)))
-          inner)
+          (& ty)
+          (& ty)
+          inner-id)
           [(Some (Uniform value))
-            ;; A literal in the other numeric representation needs the same
-            ;; conversion as a scalar cast before its result can be splatted.
-            (if (!=
-              (match (& ty)
-                [(or (F32) (F64)) true]
-                [_ false])
-              (match (& value)
-                [(F64 _) true]
-                [_ false]))
-              (match (try
-                (lower-expr-id
-                  (LowerExprScope
-                    ctx
-                    (lower-mctx-env m)
-                    (lower-mctx-type-env m))
-                  state
-                  origin-id))
-                [(Expr after converted result-ty)
-                  (Ok
-                    (lower-emit-splat after (& converted) lanes (& result-ty)))])
-              (Ok (lower-emit-masked-preheader-splat state value lanes ty)))]
+            (Ok (lower-emit-masked-preheader-splat state value lanes ty))]
           [_
             (lower-avx512-masked-unsupported ctx origin-id "this literal cast")]))
       (match (lower-masked-spmd-numeric-expr-type
@@ -73846,6 +73830,18 @@
     (tc_core.tc-persistent-shadow-tracking-restore! saved-shadow)
     result))
 
+(define (lower-static-cast-source-type
+  [ctx : tc_core.TcContext]
+  [inner : (& ast.AstExpr)]
+  [to-ty : (& ast.AstType)]) : ast.AstType
+  (match inner
+    [(or (Ann _ ty-id) (Cast _ ty-id))
+      (lower-static-data-type ctx (tc_core.tc-context-type-get ctx ty-id))]
+    ;; `lower-cast-source-expr` casts an integer literal from i64.
+    [(Literal (Int _ _)) (I64)]
+    [(Literal lit) (tc_core.tc-literal-type lit)]
+    [_ (deref to-ty)]))
+
 (define (lower-global-value-ref
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
@@ -73873,15 +73869,7 @@
               ctx
               (tc_core.tc-context-type-get ctx cast-ty-id))]
           [from-ty : ast.AstType
-            (match (& inner)
-              [(or (Ann _ ty-id) (Cast _ ty-id))
-                (lower-static-data-type
-                  ctx
-                  (tc_core.tc-context-type-get ctx ty-id))]
-              ;; `lower-cast-source-expr` casts an integer literal from i64.
-              [(Literal (Int _ _)) (I64)]
-              [(Literal lit) (tc_core.tc-literal-type lit)]
-              [_ (deref (& to-ty))])]
+            (lower-static-cast-source-type ctx (& inner) (& to-ty))]
           (match (lower-global-value-ref ctx mode names (& inner) from-ty)
             [(Ok value)
               (Ok (lower-static-cast-value value (& from-ty) (& to-ty)))]
