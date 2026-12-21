@@ -5413,13 +5413,9 @@
                                 (tli-partition-sanitize-module-filename
                                   mod-name)
                                 ".s")]
-                            (match (if (and
-                              (opt_level.opt-level-mir-asm?
-                                opt-level
-                                (ir.compiler-source-spans-debug? (& opt-spans)))
-                              (not
-                                (be_state.compiler-backend-state-shared-object-code-model?
-                                  be-state-mod)))
+                            (match (if (not
+                              (be_state.compiler-backend-state-shared-object-code-model?
+                                be-state-mod))
                               (backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
                                 be-state-mod
                                 pools

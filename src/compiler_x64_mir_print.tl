@@ -1556,6 +1556,7 @@
     (push-nl! out))
   (when
     (!= dbg-unit.dwarf-primary-file 0)
+    (push-str! out (& (mir_dbg.mir-debug-dwarf-macros)))
     (push-str! out ".tl_dwarf_unit ")
     (push-i64! out dbg-unit.dwarf-primary-file)
     (push-nl! out))
@@ -1623,26 +1624,58 @@
     [file : i64 (shr packed 40)]
     [line : i64 (bit-and (shr packed 16) 0xffffff)]
     [col : i64 (bit-and packed 0xffff)]
-    (if coff
-      (when
-        (and (>= function-id 0) (< function-id cv-fn-count))
-        (push-str! out "    .cv_loc ")
-        (push-i64! out function-id)
-        (push-char! out ' ')
-        (push-i64! out file)
-        (push-char! out ' ')
-        (push-i64! out line)
-        (push-char! out ' ')
-        (push-i64! out col)
-        (push-nl! out))
-      (begin
+    (cond
+      [coff
+        (when
+          (and (>= function-id 0) (< function-id cv-fn-count))
+          (push-str! out "    .cv_loc ")
+          (push-i64! out function-id)
+          (push-char! out ' ')
+          (push-i64! out file)
+          (push-char! out ' ')
+          (push-i64! out line)
+          (push-char! out ' ')
+          (push-i64! out col)
+          (push-nl! out))]
+      [(= packed mir_dbg.mir-debug-loc-home)
+        (push-str! out "    .tl_dwarf_home\n")]
+      [else
         (push-str! out "    .loc ")
         (push-i64! out file)
         (push-char! out ' ')
         (push-i64! out line)
         (push-char! out ' ')
         (push-i64! out col)
-        (push-nl! out)))))
+        (push-nl! out)])))
+
+;; The DWARF5 subprogram and formals of framed function `f`, around its
+;; `.cfi_startproc`.
+(define (print-frame-start!
+  [out : (&mut buf.ByteBufBuilder)]
+  [dbg-unit : (& u mir_dbg.MirDebugUnit)]
+  [f : (& mir_dbg.MirDebugFn)]) : unit
+  (when
+    (> f.decl-file 0)
+    (push-str! out "    .tl_dwarf_function ")
+    (push-i64! out f.decl-file)
+    (push-str! out ", ")
+    (push-quoted-str! out (& f.decl-name))
+    (push-nl! out))
+  (push-str! out "    .cfi_startproc\n")
+  (for [i (iterator.range f.param-start (+ f.param-start f.param-count))]
+    (let
+      [p : (& u mir_dbg.MirDebugParam) (& (array-ref dbg-unit.params.slots i))]
+      (push-str! out "    .tl_dwarf_parameter ")
+      (push-i64! out p.type)
+      (push-str! out ", ")
+      (push-i64! out p.first)
+      (push-str! out ", ")
+      (push-i64! out p.second)
+      (push-str! out ", ")
+      (push-i64! out p.indirect)
+      (push-str! out ", ")
+      (push-quoted-str! out (& p.name))
+      (push-nl! out))))
 
 (define (print-loc-rows-through!
   [out : (&mut buf.ByteBufBuilder)]
@@ -2326,7 +2359,7 @@
           [df : (& u mir_dbg.MirDebugFn)
             (& (array-ref object-unit.debug.fns.slots fn-unit.debug-fn))]
           [frame? : bool (and df.frame? (not coff))]
-          (when frame? (push-str! out "    .cfi_startproc\n"))
+          (when frame? (print-frame-start! out (& object-unit.debug) df))
           (set!
             dst
             (mir_dbg.MirDebugEmit

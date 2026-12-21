@@ -1419,6 +1419,12 @@
   (let
     [n : i64 b.locs.len]
     (cond
+      ;; The line before the home row still holds after it.
+      [(and
+          (> n 2)
+          (= (array-ref b.locs.slots (- n 1)) mir_dbg.mir-debug-loc-home)
+          (= (array-ref b.locs.slots (- n 3)) packed))
+        unit]
       [(= packed 0) unit]
       [(and (> n 0) (= (array-ref b.locs.slots (- n 1)) packed)) unit]
       [(and (> n 0) (= b.instrs.len 0) (= (array-ref b.locs.slots (- n 2)) 0))
@@ -1426,6 +1432,42 @@
       [else
         (mir_i64s.push-ref! (&mut b.locs) b.instrs.len)
         (mir_i64s.push-ref! (&mut b.locs) packed)])))
+
+;; Whether the last row, noted since the row list had length `mark`, still
+;; waits for its first instruction.
+(define (mir-fn-builder-loc-open? [b : (& MirFnBuilder)] [mark : i64]) : bool
+  (let
+    [n : i64 b.locs.len]
+    (and
+      (> n mark)
+      (= (array-ref b.locs.slots (- n 2)) b.instrs.len)
+      (!= (array-ref b.locs.slots (- n 1)) mir_dbg.mir-debug-loc-home))))
+
+;; Give the code from instruction `at` on, noted as `from` or not at all since
+;; the last row, the location `packed`.
+(define (mir-fn-builder-relocate!
+  [b : (&mut MirFnBuilder)]
+  [at : i64]
+  [from : i64]
+  [packed : i64]) : unit
+  (let
+    [n : i64 b.locs.len]
+    (cond
+      [(<= b.instrs.len at) unit]
+      [(or
+        (= n 0)
+        (< (array-ref b.locs.slots (- n 2)) at)
+        (= (array-ref b.locs.slots (- n 1)) mir_dbg.mir-debug-loc-home))
+        (mir_i64s.push-ref! (&mut b.locs) at)
+        (mir_i64s.push-ref! (&mut b.locs) packed)]
+      [(= (array-ref b.locs.slots (- n 1)) from)
+        (set! (array-ref b.locs.slots (- n 1)) packed)]
+      [else unit])))
+
+;; The parameters are in their homes from the next instruction on.
+(define (mir-fn-builder-note-home! [b : (&mut MirFnBuilder)]) : unit
+  (mir_i64s.push-ref! (&mut b.locs) b.instrs.len)
+  (mir_i64s.push-ref! (&mut b.locs) mir_dbg.mir-debug-loc-home))
 
 ;; The first line row at an instruction index >= `start`.
 (define (mir-fn-builder-loc-cursor [b : (& MirFnBuilder)] [start : i64]) : i64
@@ -1450,7 +1492,7 @@
     c))
 
 ;; Keep the last line row of each instruction index, from cursor `k` on: the
-;; others cover no code.
+;; others cover no code. The home row stays too.
 (define (mir-fn-builder-unique-locs! [b : (&mut MirFnBuilder)] [k : i64]) : unit
   (let
     [w : i64 k]
@@ -1458,8 +1500,17 @@
     (while (< c b.locs.len)
       (when
         (or
-          (= (+ c 2) b.locs.len)
-          (!= (array-ref b.locs.slots (+ c 2)) (array-ref b.locs.slots c)))
+          (= (array-ref b.locs.slots (+ c 1)) mir_dbg.mir-debug-loc-home)
+          (let
+            [next : i64
+              (if (and
+                (< (+ c 2) b.locs.len)
+                (= (array-ref b.locs.slots (+ c 3)) mir_dbg.mir-debug-loc-home))
+                (+ c 4)
+                (+ c 2))]
+            (or
+              (= next b.locs.len)
+              (!= (array-ref b.locs.slots next) (array-ref b.locs.slots c)))))
         (set! (array-ref b.locs.slots w) (array-ref b.locs.slots c))
         (set! (array-ref b.locs.slots (+ w 1)) (array-ref b.locs.slots (+ c 1)))
         (+= w 2))

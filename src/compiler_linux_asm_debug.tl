@@ -743,7 +743,7 @@
     (cond
       [(= indirect 1) (u8! (&mut expr) 0x06)]
       ;; DW_OP_deref
-      [(and (not (= second 0)) (not (= second (+ offset 8))))
+      [(!= second 0)
         (u8! (&mut expr) 0x93)
         ;; DW_OP_piece
         (u8! (&mut expr) 8)
@@ -848,13 +848,13 @@
           [(Home offset)
             (set! cfa-offset offset)
             (when (> offset 0) (set! home (asm.label-address code (& row.at))))]
-          [(Leave)
+          [(or (Leave) (CfaRegister 7))
             (v5-close-home!
               (&mut ranges)
               home
               (asm.label-address code (& row.at)))
             (set! home -1)]
-          [(Resume)
+          [(or (Resume) (CfaRegister 6))
             (when
               (> cfa-offset 0)
               (set! home (asm.label-address code (& row.at))))]

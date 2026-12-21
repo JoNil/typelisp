@@ -21763,28 +21763,6 @@
                     total))
                 (Array (compiler_ir_types.CompilerIrBlockSeq out sn)))))])]))
 
-;; Exclude formals whose incoming slots can be overwritten or exposed by
-;; address. Copying a scalar value out of its slot leaves the home intact.
-(define (compiler-backend-dwarf-uncertain-formals!
-  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
-  [uncertain : (&mut (__tl_dyn-array bool))]) : unit
-  (match blocks
-    [(Array seq)
-      (for [b (iterator.range 0 seq.len)]
-        (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
-          [(Block _ instrs)
-            (for [i (iterator.range 0 instrs.len)]
-              (let
-                [ins : (& blocks compiler_ir_types.CompilerIrInstr)
-                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)]
-                [var : i64
-                  (match ins
-                    [(AddrOf _ src _) src]
-                    [_ (compiler_ir_types.compiler-ir-instr-dst-or ins -1)])]
-                (when
-                  (and (>= var 0) (< var (array-length uncertain)))
-                  (set! (array-ref uncertain var) true))))]))]))
-
 (defstruct CompilerBackendDwarfParameterHome
   (first i64)
   (second i64)
@@ -21800,37 +21778,11 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [backend-state : be_state.CompilerBackendState]) : CompilerBackendDwarfParameterHome
   (let
-    [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
-      (& (array-ref graph.nodes type-id))]
-    [struct? (= node.kind compiler_ir_types.compiler-debug-type-struct)]
-    [scalar?
-      (and
-        (= node.kind compiler_ir_types.compiler-debug-type-scalar)
-        (> (be_scalar.compiler-backend-dwarf-scalar-encoding (& node.name)) 0))]
-    [pointer?
-      (and
-        (= node.kind compiler_ir_types.compiler-debug-type-pointer)
-        (let
-          [target (& (array-ref graph.nodes node.target))]
-          (=
-            (if (= target.kind compiler_ir_types.compiler-debug-type-forward)
-              (__tl-project-field (array-ref graph.nodes target.target) kind)
-              target.kind)
-            compiler_ir_types.compiler-debug-type-struct)))]
+    [group? (be_facts.compiler-backend-group-var? backend-state var)]
     [indirect : i64
-      (if (and struct? (= node.register-words 0))
-        1
-        0)]
-    (unless
-      (or scalar? pointer? (and struct? (> node.size 0)))
-      (return (CompilerBackendDwarfParameterHome 0 0 0)))
-    (let
-      [group? (be_facts.compiler-backend-group-var? backend-state var)]
-      (when
-        (if (and struct? (= node.register-words 2))
-          (not group?)
-          group?)
-        (return (CompilerBackendDwarfParameterHome 0 0 0)))
+      (be_scalar.compiler-backend-dwarf-parameter-indirect graph type-id group?)]
+    (if (< indirect 0)
+      (CompilerBackendDwarfParameterHome 0 0 0)
       (match (be_operand.compiler-backend-emit-assignment-lookup
         backend-state
         assignments
@@ -21886,16 +21838,18 @@
       [uncertain : (__tl_dyn-array bool) (__tl_make-array bool extent)]
       (when
         (> extent 0)
-        (compiler-backend-dwarf-uncertain-formals! blocks (&mut uncertain)))
+        (be_scalar.compiler-backend-dwarf-uncertain-formals!
+          blocks
+          (&mut uncertain)))
       (for [i (iterator.range 0 params.len)]
         (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
           [(Param name _ var)
             (let
               [type-id
-                (cond
-                  [(< i (array-length types)) (array-ref types i)]
-                  [(string.is-string-prefix-at name "$" 0) -1]
-                  [else -2])]
+                (be_scalar.compiler-backend-dwarf-parameter-type
+                  (& types)
+                  i
+                  name)]
               [home : CompilerBackendDwarfParameterHome
                 (match (& graph)
                   [(Graph graph)
@@ -28710,37 +28664,6 @@ tl_shared_object_init:
     [final-text
       (compiler-backend-whole-text-finish (text_buf.render buf) target)]
     (compiler-backend-pic-asm (& final-text) target)))
-
-(define (compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendPic
-  (let
-    [problem : String
-      (compiler-backend-state-authorize-return-storage!
-        backend-state
-        pools
-        program
-        target)]
-    (if (> (string.string-length problem) 0)
-      (be_state.ResultCompilerBackendPic.Err
-        (be_state.compiler-backend-return-storage-authority-diagnostic problem))
-      (compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-        backend-state
-        (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
-        program
-        target
-        mode
-        spans
-        emit-entry
-        crt-entry
-        profile-state))))
 
 (define (compiler-backend-emit-source-pic-for-target
   [src : String]

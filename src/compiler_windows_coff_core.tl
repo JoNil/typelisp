@@ -3,7 +3,6 @@
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector String) as windows_coff_svec)
-(import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_object_coff as coff)
 (import compiler_profile_state as profile_state)
 (import compiler_driver_core)
@@ -12,7 +11,6 @@
 (import compiler_ast_types)
 (import compiler_backend)
 (import compiler_ir_types)
-(import compiler_opt_level as opt_level)
 (import compiler_diagnostic)
 (import sym_i64_env)
 (cfg test (import stdlib.test))
@@ -78,92 +76,10 @@
       (cfg
         compile-profile
         (compiler_driver_core.compiler-driver-profile-start-phase profile-state))
-      (if (opt_level.opt-level-mir-asm?
-        opt-level
-        (compiler_ir_types.compiler-source-spans-debug? (& optimized-spans)))
-        (if (or force-assembly (not emit-entry))
-          (let
-            [emitted
-              (compiler_backend.compiler-backend-emit-program-mir-asm-buf-with-pools-and-crt-and-profile-state-backend-state
-                backend-state
-                pools
-                optimized
-                (Windows)
-                mode
-                optimized-spans
-                emit-entry
-                false
-                profile-state)]
-            [advisories
-              (begin
-                (cfg
-                  compile-profile
-                  (compiler_driver_core.compiler-driver-profile-finish-phase
-                    profile-state
-                    "backend.assembly"))
-                (compiler_driver_core.compiler-driver-advisories-for-job
-                  typecheck-state))]
-            (match emitted
-              [(Err diag)
-                (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-                  typecheck-state
-                  "backend.assembly-error"
-                  lower-state)
-                (compiler_driver_core.compiler-driver-release-optimize-output!)
-                (Err
-                  (box
-                    (compiler_diagnostic.compiler-diagnostic-with-fallback-path
-                      (deref diag)
-                      input-path))
-                  advisories)]
-              [(Ok asm)
-                (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-                  typecheck-state
-                  "backend.assembly"
-                  lower-state)
-                (compiler_driver_core.compiler-driver-release-optimize-output!)
-                (Assembly
-                  asm
-                  (if force-assembly
-                    "forced-assembly"
-                    "missing-entry-symbol")
-                  advisories)]))
-          (let
-            [emitted
-              (compiler_driver_core.compiler-driver-emit-windows-coff-mir-object
-                backend-state
-                pools
-                optimized
-                mode
-                optimized-spans
-                emit-entry
-                profile-state
-                typecheck-state
-                lower-state)]
-            [advisories
-              (compiler_driver_core.compiler-driver-advisories-for-job
-                typecheck-state)]
-            (match emitted
-              [(BackendErr diag)
-                (Err
-                  (box
-                    (compiler_diagnostic.compiler-diagnostic-with-fallback-path
-                      (deref diag)
-                      input-path))
-                  advisories)]
-              [(CoffObject bytes)
-                (compiler-windows-batch-coff-artifact
-                  input-path
-                  (Ok bytes)
-                  advisories)]
-              [(AssembleErr message)
-                (compiler-windows-batch-coff-artifact
-                  input-path
-                  (Err message)
-                  advisories)])))
+      (if (or force-assembly (not emit-entry))
         (let
           [emitted
-            (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+            (compiler_backend.compiler-backend-emit-program-mir-asm-buf-with-pools-and-crt-and-profile-state-backend-state
               backend-state
               pools
               optimized
@@ -201,35 +117,45 @@
                 "backend.assembly"
                 lower-state)
               (compiler_driver_core.compiler-driver-release-optimize-output!)
-              (if (or force-assembly (not emit-entry))
-                (Assembly
-                  asm
-                  (if force-assembly
-                    "forced-assembly"
-                    "missing-entry-symbol")
-                  advisories)
-                (let
-                  [final-text : String (text_buf.render asm)]
-                  [_start : unit
-                    (cfg
-                      compile-profile
-                      (compiler_driver_core.compiler-driver-profile-start-phase
-                        profile-state)
-                      unit)]
-                  [assembled (windows_asm.assemble-windows-x64 (& final-text))]
-                  (cfg
-                    compile-profile
-                    (compiler_driver_core.compiler-driver-profile-finish-phase
-                      profile-state
-                      "assemble.coff-object"))
-                  (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-                    typecheck-state
-                    "assemble.coff-object"
-                    lower-state)
-                  (compiler-windows-batch-coff-artifact
-                    input-path
-                    assembled
-                    advisories)))])))]))
+              (Assembly
+                asm
+                (if force-assembly
+                  "forced-assembly"
+                  "missing-entry-symbol")
+                advisories)]))
+        (let
+          [emitted
+            (compiler_driver_core.compiler-driver-emit-windows-coff-mir-object
+              backend-state
+              pools
+              optimized
+              mode
+              optimized-spans
+              emit-entry
+              profile-state
+              typecheck-state
+              lower-state)]
+          [advisories
+            (compiler_driver_core.compiler-driver-advisories-for-job
+              typecheck-state)]
+          (match emitted
+            [(BackendErr diag)
+              (Err
+                (box
+                  (compiler_diagnostic.compiler-diagnostic-with-fallback-path
+                    (deref diag)
+                    input-path))
+                advisories)]
+            [(CoffObject bytes)
+              (compiler-windows-batch-coff-artifact
+                input-path
+                (Ok bytes)
+                advisories)]
+            [(AssembleErr message)
+              (compiler-windows-batch-coff-artifact
+                input-path
+                (Err message)
+                advisories)])))]))
 
 (define (compiler-windows-batch-state-emit-file
   [state : (&mut compiler_driver_core.CompilerDriverState)]
