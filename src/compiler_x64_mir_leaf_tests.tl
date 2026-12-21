@@ -19050,7 +19050,16 @@ bad:
           0
           0)
         (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
-        (test.assert-i64-eq b.instrs.len 2 "nonmatching pair remains")
+        ;; A 64-bit self-copy is a no-op compaction drops; any other copy
+        ;; stays beside its producer.
+        (test.assert-i64-eq
+          b.instrs.len
+          (if (and
+            (= (array-ref row 5) 8)
+            (= (array-ref row 6) (array-ref row 7)))
+            1
+            2)
+          "nonmatching pair remains")
         (test.assert-i64-eq (count-ops (& b) op) 1 "producer opcode unchanged")
         (test.assert-i64-eq
           (cast (array-ref b.instrs.slots 0).flags : i64)
