@@ -1,0 +1,1154 @@
+# A package load reads one module under each package's cfgs, stdlib roots and
+# import context. Each view is identified by what its load read: the arm each
+# cfg site kept, its includes and the module each import reached. A declared
+# module read with two identities is one E0305 in both import orders, cold and
+# warm, at O0 and O2 (#12266, #12323); identical views share one module.
+# Policy: any difference in a cfg site the parser resolves, under one declared
+# module name, makes the providers incompatible, used or not.
+# Modules from stdlib roots, the prelude included, are read as the one stdlib
+# of the link is built: without `test` (#12260), so its test helpers are
+# unbound on both routes, unless the root package's own stdlib directories hold
+# the module, and with the root package's `compiler-backtrace`.
+# Manifest cfgs, `*-test-hooks` included, stay per package: one a stdlib module
+# consults and two packages set differently is a consistent E0305.
+do none
+target -
+opt -
+
+case c404-cfg-selected-same-module
+file source/stdlib/variant.tl
+(define (choice) : i64 (cfg dep-mode 9 42))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode"))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+step ad-o0-cold
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step ad-o0-warm
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step ad-o2-cold
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step ad-o2-warm
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step da-o0-cold
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step da-o0-warm
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step da-o2-cold
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step da-o2-warm
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+
+case c404-cfg-selected-signature
+file source/stdlib/variant.tl
+(cfg dep-mode (define (choose [first : i64] [second : i64]) : i64 second))
+(cfg (not dep-mode) (define (choose [first : i64]) : i64 first))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode"))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choose 7 42))
+end-file
+file peer/typelisp.pkg
+(package (name "peer") (version "1") (kind staticlib))
+end-file
+file peer/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choose 9))
+end-file
+file dp/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (peer "../peer")))
+end-file
+file dp/src/main.tl
+(import dep.src.lib as dep) (import peer.src.lib as peer) (define (main) : i64 (+ (dep.answer) (peer.answer)))
+end-file
+file pd/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (peer "../peer")))
+end-file
+file pd/src/main.tl
+(import peer.src.lib as peer) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (peer.answer)))
+end-file
+step dp-o0-cold
+run build --manifest-path "{{dir}}/dp/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step dp-o0-warm
+run build --manifest-path "{{dir}}/dp/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step dp-o2-cold
+run build --manifest-path "{{dir}}/dp/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step dp-o2-warm
+run build --manifest-path "{{dir}}/dp/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step pd-o0-cold
+run build --manifest-path "{{dir}}/pd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step pd-o0-warm
+run build --manifest-path "{{dir}}/pd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step pd-o2-cold
+run build --manifest-path "{{dir}}/pd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step pd-o2-warm
+run build --manifest-path "{{dir}}/pd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+
+case c404-include-str-roots
+file source/stdlib/variant.tl
+(import stdlib.string)
+(include-str contents "stdlib/sample.txt")
+(define (choice) : i64 (string.string-length (& contents)))
+end-file
+file priv/sample.txt
+123456789
+end-file
+file pub/sample.txt
+123456789012345678901234567890123456789012
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../priv"))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (stdlib-root "../pub") (dependencies (dep "../dep")))
+end-file
+file first/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant) (define (main) : i64 (+ (dep.answer) (variant.choice)))
+end-file
+file last/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (stdlib-root "../pub") (dependencies (dep "../dep")))
+end-file
+file last/src/main.tl
+(import stdlib.variant) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (variant.choice)))
+end-file
+step first-o0-cold
+run build --manifest-path "{{dir}}/first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step first-o0-warm
+run build --manifest-path "{{dir}}/first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step first-o2-cold
+run build --manifest-path "{{dir}}/first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step first-o2-warm
+run build --manifest-path "{{dir}}/first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step last-o0-cold
+run build --manifest-path "{{dir}}/last/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step last-o0-warm
+run build --manifest-path "{{dir}}/last/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step last-o2-cold
+run build --manifest-path "{{dir}}/last/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step last-o2-warm
+run build --manifest-path "{{dir}}/last/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+
+case c404-compatible-providers
+file source/stdlib/variant.tl
+(define (choice) : i64 21)
+end-file
+file copy/variant.tl
+(define (choice) : i64 21)
+end-file
+file dep-plain/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep-plain/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file dep-cfg/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode"))
+end-file
+file dep-cfg/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file dep-copy/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../copy"))
+end-file
+file dep-copy/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file sibling-ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-plain")))
+end-file
+file sibling-ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file sibling-da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-plain")))
+end-file
+file sibling-da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file renamed-ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-plain")))
+end-file
+file renamed-ad/src/main.tl
+(import stdlib.variant as vv) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (vv.choice)))
+end-file
+file renamed-da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-plain")))
+end-file
+file renamed-da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as vv) (define (main) : i64 (+ (dep.answer) (vv.choice)))
+end-file
+file selected-ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-plain")))
+end-file
+file selected-ad/src/main.tl
+(import stdlib.variant.choice as pick) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (pick)))
+end-file
+file selected-da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-plain")))
+end-file
+file selected-da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant.choice as pick) (define (main) : i64 (+ (dep.answer) (pick)))
+end-file
+file unconsulted-cfg-ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-cfg")))
+end-file
+file unconsulted-cfg-ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file unconsulted-cfg-da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-cfg")))
+end-file
+file unconsulted-cfg-da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file second-root-copy-ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-copy")))
+end-file
+file second-root-copy-ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file second-root-copy-da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-copy")))
+end-file
+file second-root-copy-da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+step sibling-ad
+run run --manifest-path "{{dir}}/sibling-ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+step sibling-da
+run run --manifest-path "{{dir}}/sibling-da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+step renamed-ad
+run run --manifest-path "{{dir}}/renamed-ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+step renamed-da
+run run --manifest-path "{{dir}}/renamed-da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+step selected-ad
+run run --manifest-path "{{dir}}/selected-ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+step selected-da
+run run --manifest-path "{{dir}}/selected-da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+step unconsulted-cfg-ad
+run run --manifest-path "{{dir}}/unconsulted-cfg-ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+step unconsulted-cfg-da
+run run --manifest-path "{{dir}}/unconsulted-cfg-da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+step second-root-copy-ad
+run run --manifest-path "{{dir}}/second-root-copy-ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+step second-root-copy-da
+run run --manifest-path "{{dir}}/second-root-copy-da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+
+case c404-test-before-dependency
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.arena) (import stdlib.base64) (define (f) : i64 42)
+end-file
+file dep-string/typelisp.pkg
+(package (name "dep") (version "1") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file dep-string/src/lib.tl
+(import stdlib.arena) (import stdlib.string) (define (f) : i64 42)
+end-file
+file test-first/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file test-first/src/main.tl
+(cfg test (import stdlib.test)) (import dep.src.lib as dep) (define (main) : i64 (dep.f)) (test smoke (test.assert-i64-eq (dep.f) 42 "dep"))
+end-file
+file dep-first/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file dep-first/src/main.tl
+(import dep.src.lib as dep) (cfg test (import stdlib.test)) (define (main) : i64 (dep.f)) (test smoke (test.assert-i64-eq (dep.f) 42 "dep"))
+end-file
+file root-test-first/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep-string")))
+end-file
+file root-test-first/src/main.tl
+(cfg test (import stdlib.test)) (import dep.src.lib as dep) (define (main) : i64 (dep.f)) (test smoke (test.assert-i64-eq (dep.f) 42 "dep"))
+end-file
+file root-dep-first/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep-string")))
+end-file
+file root-dep-first/src/main.tl
+(import dep.src.lib as dep) (cfg test (import stdlib.test)) (define (main) : i64 (dep.f)) (test smoke (test.assert-i64-eq (dep.f) 42 "dep"))
+end-file
+step test-first
+run test --manifest-path "{{dir}}/test-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+step dep-first
+run test --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+step root-test-first
+run test --manifest-path "{{dir}}/root-test-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+step root-dep-first
+run test --manifest-path "{{dir}}/root-dep-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+
+case c404-provider-test-cfg
+file helper/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl"))
+end-file
+file helper/src/main.tl
+(cfg test (import stdlib.test)) (import stdlib.byte_reader) (define (main) : i64 0) (test smoke (test.assert-i64-eq (array-length (byte_reader.byte-reader-test-bytes)) 15 "n"))
+end-file
+file arena/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl"))
+end-file
+file arena/src/main.tl
+(cfg test (import stdlib.test)) (import stdlib.arena) (define (f) : i64 (let [a (arena.make)] 7)) (define (main) : i64 0) (test smoke (test.assert-i64-eq (f) 7 "f"))
+end-file
+step helper-prebuilt
+run test --manifest-path "{{dir}}/helper/typelisp.pkg" --target {{host-target}} --jobs 1
+exit 2
+stderr contains error[E0201]: typecheck: unbound name byte_reader.byte-reader-test-bytes
+step helper-source
+run test --manifest-path "{{dir}}/helper/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 2
+stderr contains error[E0201]: typecheck: unbound name byte_reader.byte-reader-test-bytes
+step arena-prebuilt
+run test --manifest-path "{{dir}}/arena/typelisp.pkg" --target {{host-target}} --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+step arena-source
+run test --manifest-path "{{dir}}/arena/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+
+# A provider reaching a module through a selected-item import identifies that
+# module under each view (C382 R2 selected.sh class).
+case c404-provider-selected-import
+file source/stdlib/variant.tl
+(import stdlib.detail.choice as choose) (define (choice) : i64 (choose))
+end-file
+file source/stdlib/detail.tl
+(define (choice) : i64 (cfg dep-mode 42 9))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode"))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+step ad-o0-cold
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.detail
+step ad-o0-warm
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.detail
+step ad-o2-cold
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.detail
+step ad-o2-warm
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.detail
+step da-o0-cold
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.detail
+step da-o0-warm
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.detail
+step da-o2-cold
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.detail
+step da-o2-warm
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.detail
+
+# A provider import resolved relative to the importing package reaches a
+# different module in each package (C395 id-sibling class).
+case c404-provider-package-relative-import
+file source/stdlib/variant.tl
+(import detail as d) (define (choice) : i64 (d.value))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file dep/detail.tl
+(define (value) : i64 9)
+end-file
+file ad/detail.tl
+(define (value) : i64 42)
+end-file
+file da/detail.tl
+(define (value) : i64 42)
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+step ad-o0-cold
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step da-o0-cold
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+
+# The parser resolves a cfg inside a quoted template when it parses the module
+# that defines the macro, so the arm it keeps splits the provider like any
+# other cfg site, whether nothing, a dependency, the app or the provider itself
+# expands the macro.
+case c404-macro-template-cfg
+file app-ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../app-dep")))
+end-file
+file app-ad/src/main.tl
+(import stdlib.plain as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.pick)))
+end-file
+file app-da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../app-dep")))
+end-file
+file app-da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.plain as direct) (define (main) : i64 (+ (dep.answer) (direct.pick)))
+end-file
+file app-dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode"))
+end-file
+file app-dep/src/lib.tl
+(import stdlib.plain) (define (answer) : i64 (plain.choice))
+end-file
+file unused-ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file unused-ad/src/main.tl
+(import stdlib.plain as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file unused-da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file unused-da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.plain as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file source/stdlib/variant.tl
+(defmacro (pick) : Expr `(cfg dep-mode 9 42)) (define (choice) : i64 21) (define (inner) : i64 (pick))
+end-file
+file source/stdlib/plain.tl
+(defmacro (pick) : Expr `(cfg dep-mode 9 42)) (define (choice) : i64 21)
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode"))
+end-file
+file dep/src/lib.tl
+(import stdlib.plain) (define (answer) : i64 (+ (plain.choice) (plain.pick)))
+end-file
+file inner/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode"))
+end-file
+file inner/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file inner-ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../inner")))
+end-file
+file inner-da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../inner")))
+end-file
+file inner-ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file inner-da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+step unused-ad
+run build --manifest-path "{{dir}}/unused-ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.plain
+step unused-da
+run build --manifest-path "{{dir}}/unused-da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.plain
+step app-ad
+run build --manifest-path "{{dir}}/app-ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.plain
+step app-da
+run build --manifest-path "{{dir}}/app-da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.plain
+step inner-ad
+run build --manifest-path "{{dir}}/inner-ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+step inner-da
+run build --manifest-path "{{dir}}/inner-da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.variant
+
+# Views that keep the same arm of every cfg site share the provider, however
+# `any` and `all` short-circuit. The cfgs are manifest cfgs, so every host
+# keeps the same arms.
+case c404-same-arm-any-all
+file source/stdlib/variant.tl
+(define (choice) : i64 (+ (cfg (any dep-mode shared) 21 0) (cfg (all dep-mode absent) 0 0)))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode" "shared"))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (cfg "shared"))
+end-file
+file ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (cfg "shared"))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+step ad-o0-cold
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+step da-o0-cold
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 42
+
+# Identical copies of a module under two packages' stdlib roots are one module
+# named `stdlib/<suffix>` in both orders.
+case c404-identical-copies-two-roots
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../priv"))
+end-file
+file dep/src/lib.tl
+(import stdlib.detail) (define (answer) : i64 (detail.choice))
+end-file
+file priv/detail.tl
+(define (choice) : i64 21)
+end-file
+file pub/detail.tl
+(define (choice) : i64 21)
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../pub"))
+end-file
+file ad/src/main.tl
+(import stdlib.detail) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (detail.choice)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../pub"))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.detail) (define (main) : i64 (+ (dep.answer) (detail.choice)))
+end-file
+step ad-o0-cold
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step da-o0-cold
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+
+# An include present under only one package's root fails the same way in
+# both orders.
+case c404-absent-include-one-root
+file source/stdlib/variant.tl
+(import stdlib.string) (include-str contents "stdlib/sample.txt") (define (choice) : i64 (string.string-length (& contents)))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../priv"))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file pub/sample.txt
+111111111111111111111111111111111111111111
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../pub"))
+end-file
+file ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../pub"))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+step ad-o0-cold
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0302]: compiler-load: cannot read include-str stdlib/sample.txt
+step da-o0-cold
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0302]: compiler-load: cannot read include-str stdlib/sample.txt
+
+# A package module declaring a stdlib module name is another identity for that
+# name (C395 id-named-local).
+case c404-local-module-named-like-stdlib
+file source/stdlib/variant.tl
+(define (choice) : i64 9)
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file ad/src/local.tl
+(module stdlib.variant) (define (choice) : i64 42)
+end-file
+file da/src/local.tl
+(module stdlib.variant) (define (choice) : i64 42)
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import local as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import local as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+step ad-o0-cold
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load:
+step da-o0-cold
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load:
+
+# The implicit prelude is a stdlib module read without `test` too, so a package
+# test whose dependency imports it sees one core_macros (#12260).
+case c404-dependency-imports-core-macros
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.core_macros) (define (f) : i64 42)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(cfg test (import stdlib.test)) (import dep.src.lib as dep) (define (main) : i64 0) (test smoke (test.assert-i64-eq (dep.f) 42 "m"))
+end-file
+file helper/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") )
+end-file
+file helper/src/main.tl
+(cfg test (import stdlib.test)) (import stdlib.core_macros) (define (main) : i64 0) (test smoke (test.assert-true (core_macros.core-macros-user-fold true true) "m"))
+end-file
+step dependency
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+step helper-source
+run test --manifest-path "{{dir}}/helper/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 2
+stderr contains unbound name core_macros.core-macros-user-fold
+step helper-prebuilt
+run test --manifest-path "{{dir}}/helper/typelisp.pkg" --target {{host-target}} --jobs 1
+exit 2
+stderr contains unbound name core_macros.core-macros-user-fold
+
+# A provider reads `compiler-backtrace` from the root package, so a debug app
+# and a default dependency share stdlib.runtime.
+case c404-backtrace-root-debug
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.runtime) (define (answer) : i64 7)
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (profile dev (debug true)))
+end-file
+file ad/src/main.tl
+(import stdlib.runtime as direct) (import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (profile dev (debug true)))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.runtime as direct) (define (main) : i64 (dep.answer))
+end-file
+step ad-o0
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 7
+step ad-o2
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 2
+exit 7
+step da-o0
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 7
+step da-o2
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 2
+exit 7
+
+# The mirror: a debug dependency under a default app.
+case c404-backtrace-dependency-debug
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (profile dev (debug true)))
+end-file
+file dep/src/lib.tl
+(import stdlib.runtime) (define (answer) : i64 7)
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.runtime as direct) (import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.runtime as direct) (define (main) : i64 (dep.answer))
+end-file
+step ad-o0
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 7
+step ad-o2
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 2
+exit 7
+step da-o0
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 7
+step da-o2
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 2
+exit 7
+
+# Views of the implicit prelude are identified too: a dependency's view of an
+# overridden core_macros that keeps another cfg arm than the app's prelude is
+# one E0305 in both orders.
+case c404-prelude-cfg-view
+file source/stdlib/core_macros.tl
+(define (probe) : i64 (cfg dep-mode 9 42))
+end-file
+sh cat "{{root}}/stdlib/core_macros.tl" >> "{{dir}}/source/stdlib/core_macros.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode"))
+end-file
+file dep/src/lib.tl
+(import stdlib.core_macros) (define (answer) : i64 (core_macros.probe))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.string) (import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.string) (define (main) : i64 (dep.answer))
+end-file
+step ad-o0
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.core_macros
+step ad-o2
+run build --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.core_macros
+step da-o0
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 0
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.core_macros
+step da-o2
+run build --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level 2
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.core_macros
+
+# A disk copy byte-identical to the embedded module is the same source, so an
+# app root holding it shares the module with a dependency on the embedded stdlib.
+case c404-embedded-disk-copy
+file pubroot/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/checked_size.tl" "{{dir}}/pubroot/checked_size.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.checked_size) (define (answer) : i64 3)
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../pubroot"))
+end-file
+file ad/src/main.tl
+(import stdlib.checked_size as direct) (import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../pubroot"))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.checked_size as direct) (define (main) : i64 (dep.answer))
+end-file
+step ad-source
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step da-source
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ad-prebuilt
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 3
+step da-prebuilt
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 3
+
+# Every view of a stdlib-root file reads the same build-mode cfgs, whichever
+# package imports it: a root inside the app keeps the app's `test` for the
+# dependency's view too. The steps run outside any stdlib tree, as the copy is
+# the only one the packages read.
+case c404-root-inside-app
+file app/stdlib/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/string.tl" "{{dir}}/app/stdlib/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(cfg test (import stdlib.test)) (import stdlib.string) (import dep.src.lib as dep) (define (main) : i64 (dep.answer)) (test smoke (test.assert-i64-eq (dep.answer) 3 "m"))
+end-file
+file plain/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file plain/src/main.tl
+(import stdlib.string as direct) (import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd dep
+step test
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/app/stdlib" --jobs 1
+exit 0
+step build
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/app/stdlib" --opt-level 0
+exit 3
+step plain
+run run --manifest-path "{{dir}}/plain/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/app/stdlib" --opt-level 0
+exit 3
+
+# The `test` a root package keeps for its own stdlib copy belongs to the
+# module, not the path: a dependency's embedded or outside copy of the same
+# `stdlib/<suffix>` keeps it too, so byte-identical copies stay one module
+# under test, check and a build whose app has a test block, whether the
+# dependency reads the repository's local stdlib tree or, from a directory
+# without one, the embedded stdlib.
+case c404-root-copy-keeps-test
+file app/stdlib/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/string.tl" "{{dir}}/app/stdlib/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")) (stdlib-root "stdlib"))
+end-file
+file app/src/main.tl
+(cfg test (import stdlib.test)) (import stdlib.string) (import dep.src.lib as dep) (define (main) : i64 (dep.answer)) (test smoke (test.assert-i64-eq (dep.answer) 3 "m"))
+end-file
+file da/stdlib/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/string.tl" "{{dir}}/da/stdlib/string.tl"
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")) (stdlib-root "stdlib"))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.string) (define (main) : i64 (dep.answer)) (cfg test (import stdlib.test)) (test smoke (test.assert-i64-eq (dep.answer) 3 "m"))
+end-file
+file nested/stdlib/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/string.tl" "{{dir}}/nested/stdlib/string.tl"
+file nested/vendor/dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file nested/vendor/dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file nested/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "vendor/dep")) (stdlib-root "stdlib"))
+end-file
+file nested/src/main.tl
+(cfg test (import stdlib.test)) (import stdlib.string) (import dep.src.lib as dep) (define (main) : i64 (dep.answer)) (test smoke (test.assert-i64-eq (dep.answer) 3 "m"))
+end-file
+file pubroot/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/string.tl" "{{dir}}/pubroot/string.tl"
+file diskdep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../pubroot"))
+end-file
+file diskdep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file disk/stdlib/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/string.tl" "{{dir}}/disk/stdlib/string.tl"
+file disk/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../diskdep")) (stdlib-root "stdlib"))
+end-file
+file disk/src/main.tl
+(cfg test (import stdlib.test)) (import stdlib.string) (import dep.src.lib as dep) (define (main) : i64 (dep.answer)) (test smoke (test.assert-i64-eq (dep.answer) 3 "m"))
+end-file
+step test-source
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp test file: stdlib/string.tl
+step test-prebuilt
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --jobs 1
+exit 0
+stdout contains TypeLisp test file: stdlib/string.tl
+step test-check-source
+run test --check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step check-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step check-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 0
+step run-source
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step run-prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 3
+step da-test-source
+run test --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp test file: stdlib/string.tl
+step da-run-source
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step nested-test-source
+run test --manifest-path "{{dir}}/nested/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp test file: stdlib/string.tl
+step disk-test-source
+run test --manifest-path "{{dir}}/disk/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp test file: stdlib/string.tl
+step disk-run-source
+run run --manifest-path "{{dir}}/disk/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+cwd dep
+step embedded-test-source
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp test file: stdlib/string.tl
+step embedded-test-check-source
+run test --check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step embedded-check-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step embedded-run-source
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step embedded-da-run-source
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step embedded-nested-test-source
+run test --manifest-path "{{dir}}/nested/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+step embedded-disk-test-source
+run test --manifest-path "{{dir}}/disk/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+
+# A package whose own tree holds the core-macro prelude tests it with `test`,
+# as the typelisp repository does: the prelude reads `test` by the same rule
+# as any other stdlib module.
+case c404-root-copy-prelude-test
+file cm/stdlib/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/cm/stdlib/core_macros.tl"
+file cm/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (stdlib-root "stdlib"))
+end-file
+file cm/src/main.tl
+(cfg test (import stdlib.test)) (define (main) : i64 3) (test smoke (test.assert-i64-eq 1 1 "m"))
+end-file
+file repo/stdlib/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/repo/stdlib/core_macros.tl"
+file repo/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl"))
+end-file
+file repo/src/main.tl
+(cfg test (import stdlib.test)) (define (main) : i64 3) (test smoke (test.assert-i64-eq 1 1 "m"))
+end-file
+step cm-test-source
+run test --manifest-path "{{dir}}/cm/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp test file: stdlib/core_macros.tl
+step cm-test-prebuilt
+run test --manifest-path "{{dir}}/cm/typelisp.pkg" --target {{host-target}} --jobs 1
+exit 0
+stdout contains TypeLisp test file: stdlib/core_macros.tl
+step cm-test-check-source
+run test --check --manifest-path "{{dir}}/cm/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step cm-test-check-prebuilt
+run test --check --manifest-path "{{dir}}/cm/typelisp.pkg" --target {{host-target}}
+exit 0
+cwd repo
+step repo-test-source
+run test --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp test file: stdlib/core_macros.tl
+step repo-test-prebuilt
+run test --target {{host-target}} --jobs 1
+exit 0
+stdout contains TypeLisp test file: stdlib/core_macros.tl
+
+# A package loaded through relative spellings, as `typelisp build` from the
+# repository root reads `typelisp.pkg` with `--stdlib-root src`, still holds a
+# root inside it, so that root's modules keep `test` for the package's tests.
+case c404-relative-root-keeps-test
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl"))
+end-file
+file app/lib/helper.tl
+(cfg test (define (probe) : i64 7)) (define (base) : i64 1)
+end-file
+file app/src/main.tl
+(cfg test (import stdlib.test)) (import stdlib.helper) (define (main) : i64 (helper.base)) (test smoke (test.assert-i64-eq (helper.probe) 7 "p"))
+end-file
+cwd app
+step relative-source
+run test --manifest-path typelisp.pkg --target {{host-target}} --stdlib-root lib --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+step relative-prebuilt
+run test --manifest-path typelisp.pkg --target {{host-target}} --stdlib-root lib --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)

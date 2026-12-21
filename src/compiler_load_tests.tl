@@ -8104,20 +8104,23 @@
           [holder-dedup : i64
             (sym_i64_env.sym-i64-lookup-id-or (& out-seen) dedup-key -1)]
           [closure-ok? : bool
-            (not
-              (load.compiler-load-imported-closure-identity-taken?
+            (<
+              (load.compiler-load-imported-closure-identity-taken
                 (& out-decls)
                 (& out-paths)
                 out-seen
                 "."
-                (& deps)))]
+                (& deps))
+              0)]
           [forged-rejected? : bool
-            (load.compiler-load-imported-closure-identity-taken?
-              (& out-decls)
-              (& out-paths)
-              seen0
-              "."
-              (& deps))]
+            (>=
+              (load.compiler-load-imported-closure-identity-taken
+                (& out-decls)
+                (& out-paths)
+                seen0
+                "."
+                (& deps))
+              0)]
           [same-id-ok? : bool
             (and
               (load.compiler-load-same-source-path-id? embedded-id embedded-id)

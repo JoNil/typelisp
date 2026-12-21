@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c404-provider-identity.cases	stage2-c404-provider-identity	@corpus	Source stdlib provider identity cases.

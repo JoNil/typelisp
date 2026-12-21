@@ -35,6 +35,7 @@
 (import (vector.vector String) as svec)
 (import compiler_embedded_stdlib as ces)
 (import compiler_lzss as lzss)
+(import stdlib.sort)
 (import stdlib.string)
 (import stdlib.string_utf8 as utf8)
 (import stdlib.str_cat_runtime as str_cat)
@@ -1053,6 +1054,50 @@
     svec.Vec
     bool))
 
+;: A module view of a multi-view (package-graph) load (#12266): a module read
+;: from one source under one set of roots and cfgs, identified by its canonical
+;: name, the arm each cfg site kept, its includes and each import's declared
+;: module and canonical name. NAMES are the cfgs its closure read. Its import
+;: CONTEXT counts only when the closure read through it (LOCAL?).
+(defstruct CompilerLoadModuleView
+  (key i64)
+  (path-id i64)
+  (module-id i64)
+  (owned-id i64)
+  (names sym_i64_env.SymI64Env)
+  (identity i64)
+  (context i64)
+  (local? bool))
+
+;; The cfgs a loader parse of PATH-ID read, and the arms it kept.
+(defstruct CompilerLoadParseLog
+  (path-id i64)
+  (names sym_i64_env.SymI64Env)
+  (outcomes i64))
+
+;; ROOT is the root package load's cfgs (prelude first). TESTED are the stdlib
+;; directories inside the root package: its own `stdlib/` and its roots there.
+(defstruct CompilerLoadModuleViews
+  (views (__tl_dyn-array CompilerLoadModuleView))
+  (open (__tl_dyn-array i64))
+  (depth i64)
+  (parses (__tl_dyn-array CompilerLoadParseLog))
+  (root sym_i64_env.SymI64Env)
+  (tested (__tl_dyn-array String)))
+
+;; Views hold for one package load, parse logs for the session.
+(define (compiler-load-module-views-new
+  [parses : (__tl_dyn-array CompilerLoadParseLog)]
+  [root : sym_i64_env.SymI64Env]
+  [tested : (__tl_dyn-array String)]) : CompilerLoadModuleViews
+  (CompilerLoadModuleViews
+    (__tl_make-array CompilerLoadModuleView 0)
+    (__tl_make-array i64 0)
+    0
+    parses
+    root
+    tested))
+
 (defstruct CompilerLoadPackageSourceOptions
   (cfgs sym_i64_env.SymI64Env)
   (stdlib-roots svec.Vec))
@@ -1123,6 +1168,7 @@
   (source-provider (__tl_dyn-array CompilerLoadSourceProvider))
   (tli-catalog-ptr (__tl_dyn-array i64))
   (package-graph-inputs (__tl_dyn-array CompilerLoadPackageGraphInputs))
+  (module-views (__tl_dyn-array CompilerLoadModuleViews))
   ;; Independent failures of the top-level load in progress, in traversal
   ;; order: recovered parse diagnostics and unknown-import diagnostics. The
   ;; depth-0 frame empties it and fails with the last one (or its fatal error,
@@ -1201,6 +1247,7 @@
     (__tl_make-array CompilerLoadSourceProvider 0)
     (__tl_make-array i64 0)
     (__tl_make-array CompilerLoadPackageGraphInputs 0)
+    (__tl_make-array CompilerLoadModuleViews 0)
     (__tl_make-array cdiag.CompilerDiagnosticList 0)
     (__tl_make-array cdiag.CompilerDiagnosticList 0)
     (__tl_make-array CompilerLoadParsedPrograms 0)
@@ -1616,6 +1663,11 @@
         (compiler-load-source-provider-cell)
         (compiler-load-tli-ptr-cell)
         (__tl_make-array CompilerLoadPackageGraphInputs.Absent)
+        (__tl_make-array
+          (compiler-load-module-views-new
+            (__tl_make-array CompilerLoadParseLog 0)
+            (sym_i64_env.sym-i64-empty)
+            (__tl_make-array String 0)))
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (compiler-load-parsed-programs-empty))
@@ -4832,6 +4884,7 @@
                   pools)]
               [embedded
                 (compiler-load-parse-source-diagnostic-escaping-with-pools
+                  state
                   (string.copy path)
                   source
                   cfgs
@@ -5993,7 +6046,9 @@
 ;: cwd. A path already spelled `stdlib/<suffix>` is its own canonical form and
 ;: is not mapped, so the table stays empty unless a root lies elsewhere. A
 ;: suffix names one file per session: when a second file claims it, neither
-;: file takes the shared name, and both keep their path-derived names.
+;: file takes the shared name, and both keep their path-derived names. A
+;: multi-view load names every copy `stdlib/<suffix>`; its module views decide
+;: whether two copies are one module.
 (define (compiler-load-session-state-note-stdlib-path!
   [state : (&mut CompilerLoadSessionState)]
   [suffix-id : i64]
@@ -6016,29 +6071,34 @@
       (unsafe
         (arena.from-raw-handle
           (compiler-load-session-state-embedded-provenance-arena state)))
-      (if (< claimant 0)
-        (begin
-          (owned_view.compiler-owned-cell-set!
-            (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
-            0
-            (sym_i64_env.sym-i64-bind-id claims suffix-id path-id))
-          (if identity?
-            unit
+      (when
+        (< claimant 0)
+        (owned_view.compiler-owned-cell-set!
+          (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
+          0
+          (sym_i64_env.sym-i64-bind-id claims suffix-id path-id)))
+      (cond
+        [(and
+            (>= claimant 0)
+            (or
+              (= claimant path-id)
+              (= (sym_i64_env.sym-i64-lookup-id-or (& paths) path-id 0) -1)))
+          unit]
+        [(or (< claimant 0) (compiler-load-multi-view? state))
+          (unless
+            identity?
             (owned_view.compiler-owned-cell-set!
               (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
               0
-              (sym_i64_env.sym-i64-bind-id paths path-id suffix-id))))
-        (if (or
-          (= claimant path-id)
-          (= (sym_i64_env.sym-i64-lookup-id-or (& paths) path-id 0) -1))
-          unit
+              (sym_i64_env.sym-i64-bind-id paths path-id suffix-id)))]
+        [else
           (owned_view.compiler-owned-cell-set!
             (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
             0
             (sym_i64_env.sym-i64-bind-id
               (sym_i64_env.sym-i64-bind-id paths claimant -1)
               path-id
-              -1)))))))
+              -1))]))))
 
 (define (compiler-load-session-note-stdlib-path!
   [suffix-id : i64]
@@ -6049,6 +6109,310 @@
     suffix-id
     suffix
     disk-path))
+
+(define (compiler-load-provider-path? [path : (& str)]) : bool
+  (or
+    (compiler-load-stdlib-import? path)
+    (compiler-load-stdlib-provider-path? path)))
+
+;: A module resolved from a stdlib root is read as the one stdlib of the link
+;: is built, whichever package imports it: with the root package's
+;: `compiler-backtrace`, and without `test` (#12260) unless the root package's
+;: own stdlib directories hold its `stdlib/<suffix>`, so every copy of it reads
+;: alike. Other cfgs stay per package.
+(define (compiler-load-provider-cfgs
+  [path : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  (unless (compiler-load-provider-path? path) (return cfgs))
+  (let
+    [views : CompilerLoadModuleViews
+      (compiler-load-module-views (& compiler-load-active-session-state))]
+    [test : i64 (ci.intern "test")]
+    [backtrace : i64 (ci.intern "compiler-backtrace")]
+    [out : sym_i64_env.SymI64Env
+      (cfg_core.compiler-cfg-remove-id
+        (cfg_core.compiler-cfg-remove-id cfgs test)
+        backtrace)]
+    (when
+      (!= (parser.compiler-cfg-value views.root backtrace) 0)
+      (set! out (cfg_core.compiler-cfg-enable-id out backtrace)))
+    (when
+      (!= (parser.compiler-cfg-value views.root test) 0)
+      (let
+        [logical : String
+          (compiler-load-canonical-stdlib-path
+            (compiler-load-strip-embedded-stdlib-provenance-prefix path))]
+        [canonical : String (compiler-load-canonical-path path)]
+        (when
+          (any? [index (iterator.range 0 (array-length views.tested))]
+            (or
+              (source_overlay.compiler-source-path-under?
+                (& (array-ref views.tested index))
+                (& canonical))
+              (and
+                (compiler-load-stdlib-import? (& logical))
+                (io.file-exists?
+                  (compiler-load-join-root-path
+                    (& (array-ref views.tested index))
+                    (compiler-load-stdlib-suffix (& logical)))))))
+          (set! out (cfg_core.compiler-cfg-enable-id out test)))))
+    out))
+
+(define (compiler-load-multi-view? [state : (& CompilerLoadSessionState)]) : bool
+  (match (&
+    (array-ref (compiler-load-session-data state).package-graph-inputs 0))
+    [(Absent) false]
+    [_ true]))
+
+(define (compiler-load-module-views [state : (& CompilerLoadSessionState)]) : CompilerLoadModuleViews
+  (owned_view.compiler-owned-element-view
+    (compiler-load-session-data state).module-views
+    0))
+
+(define (compiler-load-module-views-set!
+  [state : (& CompilerLoadSessionState)]
+  [views : CompilerLoadModuleViews]) : unit
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).module-views
+    0
+    views))
+
+;; Whether CFGS give every cfg name in NAMES the value it had.
+(define (compiler-load-cfgs-agree?
+  [names : sym_i64_env.SymI64Env]
+  [cfgs : sym_i64_env.SymI64Env]) : bool
+  (match (sym_i64_env.sym-i64-view names)
+    [(SymI64ViewNil) true]
+    [(SymI64ViewBind key value rest)
+      (and
+        (= (parser.compiler-cfg-value cfgs key) value)
+        (compiler-load-cfgs-agree? rest cfgs))]))
+
+(define (compiler-load-names-union
+  [into : sym_i64_env.SymI64Env]
+  [names : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  (match (sym_i64_env.sym-i64-view names)
+    [(SymI64ViewNil) into]
+    [(SymI64ViewBind key value rest)
+      (compiler-load-names-union
+        (if (sym_i64_env.sym-i64-contains-id into key)
+          into
+          (sym_i64_env.sym-i64-bind-id into key value))
+        rest)]))
+
+;; Open the view of MODULE-ID read from PATH under CFGS, ROOTS and the import
+;; CONTEXT (package directory or import root). A view of the same source and
+;; roots whose closure read cfgs these agree with, and no other context, is
+;; reused and pushed as `(- -2 index)`; a new view is pushed as its index. -1
+;; outside a multi-view load.
+(define (compiler-load-module-view-open!
+  [path : (& str)]
+  [path-id : i64]
+  [module-id : i64]
+  [cfgs : sym_i64_env.SymI64Env]
+  [roots : (& svec.Vec)]
+  [context : (& str)]) : i64
+  (unless
+    (compiler-load-multi-view? (& compiler-load-active-session-state))
+    (return -1))
+  (in-arena
+    (compiler-load-session-data compiler-load-active-session-state).owner-arena-handle
+    (let
+      [views : CompilerLoadModuleViews
+        (compiler-load-module-views (& compiler-load-active-session-state))]
+      [key : i64
+        (ci.intern-composite-pair-id
+          (ci.intern-composite-pair-id path-id module-id)
+          (ci.intern (compiler-load-roots-cache-key roots)))]
+      [context-id : i64 (ci.intern (string.copy context))]
+      [frame : i64 -1]
+      (for [index (iterator.range 0 (array-length views.views))]
+        (when
+          (and
+            (= frame -1)
+            (= (array-ref views.views index).key key)
+            (or
+              (not (array-ref views.views index).local?)
+              (= (array-ref views.views index).context context-id))
+            (compiler-load-cfgs-agree? (array-ref views.views index).names cfgs))
+          (set! frame (- -2 index))))
+      (when
+        (= frame -1)
+        (let
+          ;; An entry under a stdlib root is that root's `stdlib/<suffix>`.
+          [owned-id : i64
+            (ci.intern
+              (compiler-load-stdlib-owned-path-from-roots
+                (compiler-load-canonical-stdlib-path (string.copy path))
+                roots))]
+          [parse : CompilerLoadParseLog
+            (CompilerLoadParseLog path-id (sym_i64_env.sym-i64-empty) -1)]
+          (for [index (iterator.range 0 (array-length views.parses))]
+            (when
+              (and
+                (= (array-ref views.parses index).path-id path-id)
+                (compiler-load-cfgs-agree?
+                  (array-ref views.parses index).names
+                  cfgs))
+              (set! parse (array-ref views.parses index))))
+          (set! frame (array-length views.views))
+          (__tl_array-push!
+            views.views
+            (CompilerLoadModuleView
+              key
+              path-id
+              module-id
+              owned-id
+              parse.names
+              (ci.intern-composite-pair-id owned-id parse.outcomes)
+              context-id
+              false))))
+      (if (< views.depth (array-length views.open))
+        (set! (array-ref views.open views.depth) frame)
+        (__tl_array-push! views.open frame))
+      (+= views.depth 1)
+      (compiler-load-module-views-set!
+        (& compiler-load-active-session-state)
+        views)
+      frame)))
+
+;; The innermost new view read an include's CONTENTS or a module, LOCAL? if so.
+(define (compiler-load-module-view-read!
+  [state : (& CompilerLoadSessionState)]
+  [local? : bool]
+  [contents : (& str)]) : unit
+  (let
+    [views : CompilerLoadModuleViews (compiler-load-module-views state)]
+    [frame : i64
+      (if (> views.depth 0)
+        (array-ref views.open (- views.depth 1))
+        -1)]
+    (when
+      (>= frame 0)
+      (when local? (set! (array-ref views.views frame).local? true))
+      (unless
+        (= (string.string-length contents) 0)
+        (match (manifest_sha256.digest (byte_buf.str-as-bytes contents))
+          [(Sha256FinalizeOk digest)
+            (set!
+              (array-ref views.views frame).identity
+              (ci.intern-composite-pair-id
+                (array-ref views.views frame).identity
+                (ci.intern (manifest_sha256.to-hex (& digest)))))]
+          [(Sha256FinalizeErr _) unit])))))
+
+;; The source a view of PATH-ID parsed, as its load resolved it: an embedded
+;; module's original text, so a byte-identical disk copy reads the same.
+(define (compiler-load-module-source-text [path-id : i64]) : String
+  (match (compiler-load-canonical-source (& (ci.intern-str path-id)))
+    [(or (CanonicalDisk text) (CanonicalEmbedded text)) text]
+    [(CanonicalUnavailable _) ""]))
+
+;; Close the innermost view into its importer's. A view loaded only to identify
+;; it (SHADOW?) yields SKIP unless its load failed.
+(define (compiler-load-module-view-close!
+  [frame : i64]
+  [result : ResultCompilerLoadWithPaths]
+  [skip : ResultCompilerLoadWithPaths]
+  [shadow? : bool]) : ResultCompilerLoadWithPaths
+  (unless
+    (= frame -1)
+    (in-arena
+      (compiler-load-session-data compiler-load-active-session-state).owner-arena-handle
+      (let
+        [views : CompilerLoadModuleViews
+          (compiler-load-module-views (& compiler-load-active-session-state))]
+        [view : CompilerLoadModuleView
+          (array-ref
+            views.views
+            (if (< frame -1)
+              (- -2 frame)
+              frame))]
+        (-= views.depth 1)
+        (let
+          [parent : i64
+            (if (> views.depth 0)
+              (array-ref views.open (- views.depth 1))
+              -1)]
+          (when
+            (>= parent 0)
+            (set!
+              (array-ref views.views parent).names
+              (compiler-load-names-union
+                (array-ref views.views parent).names
+                view.names))
+            (set!
+              (array-ref views.views parent).identity
+              (ci.intern-composite-pair-id
+                (ci.intern-composite-pair-id
+                  (array-ref views.views parent).identity
+                  view.module-id)
+                view.owned-id))
+            (when view.local? (set! (array-ref views.views parent).local? true))))
+        (compiler-load-module-views-set!
+          (& compiler-load-active-session-state)
+          views))))
+  (if (and
+    shadow?
+    (match (& result)
+      [(Ok _ _ _ _) true]
+      [_ false]))
+    skip
+    result))
+
+;; Two views of one declared module with different identities are one E0305,
+;; for the smallest such module; identical copies in two roots are one module.
+(define (compiler-load-check-provider-conflicts
+  [entry-path : (& str)]
+  [result : ResultCompilerLoadWithPaths]) : ResultCompilerLoadWithPaths
+  (let
+    [views : CompilerLoadModuleViews
+      (compiler-load-module-views (& compiler-load-active-session-state))]
+    [clash : i64 -1]
+    (for [i (iterator.range 0 (array-length views.views))]
+      (for [j (iterator.range 0 i)]
+        (let
+          [a : CompilerLoadModuleView (array-ref views.views j)]
+          [b : CompilerLoadModuleView (array-ref views.views i)]
+          (when
+            (and
+              (= a.module-id b.module-id)
+              (not
+                (and
+                  (= a.identity b.identity)
+                  (or
+                    (= a.path-id b.path-id)
+                    (string.eq
+                      (& (compiler-load-module-source-text a.path-id))
+                      (& (compiler-load-module-source-text b.path-id))))))
+              (or
+                (< clash 0)
+                (sort.string-less-borrowed?
+                  (& (ci.intern-str b.module-id))
+                  (& (ci.intern-str clash)))))
+            (set! clash b.module-id)))))
+    (if (and
+      (>= clash 0)
+      (match (& result)
+        [(Ok _ _ _ _) true]
+        [_ false]))
+      (Err
+        (box
+          (cdiag.compiler-diagnostic-load
+            AmbiguousImport
+            (cdiag.compiler-diagnostic-at-start
+              (string.copy entry-path)
+              (compiler-load-incompatible-message clash)))))
+      result)))
+
+(define (compiler-load-stdlib-module-id? [module-id : i64]) : bool
+  (compiler-load-string-prefix-at? (& (ci.intern-str module-id)) "stdlib." 0))
+
+(define (compiler-load-incompatible-message [module-id : i64]) : String
+  (str_cat.str-cat
+    "compiler-load: incompatible sources for module "
+    (ci.intern-str module-id)
+    " (different source, cfg selection or resolved input)"))
 
 ;: The name identity of the module read from PATH: `stdlib/<suffix>` when a
 ;: stdlib root resolved it, else PATH itself. The path keeps naming the real
@@ -8953,6 +9317,7 @@
     (& resolved)
     checkout)
     [(OkIoString source)
+      (compiler-load-module-view-read! state true (& source))
       (let
         [history
           (try
@@ -11461,6 +11826,12 @@
   [source-path-id : i64]
   [expected-module : ast.AstMaybeModuleName]
   [seen : sym_i64_env.SymI64Env]) : bool
+  ;; Each view of a stdlib module is loaded so that it is identified.
+  (when
+    (and
+      (compiler-load-multi-view? state)
+      (compiler-load-provider-path? (& (ci.intern-str source-path-id))))
+    (return false))
   (match (compiler-load-session-state-surface-summary-find-source
     state
     source-path-id)
@@ -15179,6 +15550,13 @@
                       [(Err diag) (Err diag)])]
                   [(Err diag) (Err diag)])))]
           [(Import decl-meta (Spec kind import-path expected-module alias span))
+            (compiler-load-module-view-read!
+              (& compiler-load-active-session-state)
+              (not
+                (or
+                  (compiler-load-macro-import-kind? kind)
+                  (compiler-load-string-prefix-at? import-path "stdlib." 0)))
+              "")
             (if (compiler-load-macro-import-kind? kind)
               (match (compiler-load-decls-with-module-and-roots-cfg-root-with-pools-from
                 load-state
@@ -15238,6 +15616,11 @@
                       import.expected-module]
                     [alias : ast.AstMaybeImportAlias import.alias]
                     [resolved-id : i64 (compiler-load-source-path-id resolved)]
+                    ;; A package load reads each stdlib module in its own view.
+                    [import-cfgs : sym_i64_env.SymI64Env
+                      (if (compiler-load-multi-view? load-state)
+                        (compiler-load-provider-cfgs (& resolved) cfgs)
+                        cfgs)]
                     [tli-hit : bool
                       (compiler-load-session-state-tli-has-module?
                         load-state
@@ -15276,7 +15659,7 @@
                           stdlib-roots
                           expected-module
                           (& (string.copy import-root))
-                          cfgs
+                          import-cfgs
                           pools)
                         unit)]
                     [preload-skip : bool
@@ -15321,7 +15704,7 @@
                             (string.copy import-path)
                             expected-module
                             (& (string.copy import-root))
-                            cfgs
+                            import-cfgs
                             pools
                             importer-source-module
                             importer-source-module-id)))
@@ -15888,62 +16271,81 @@
                   (string.copy module-id)
                   module-name-id)
                   [(Ok _ _)
-                    (if (compiler-load-seen-module-contains?
-                      seen
-                      (& (string.copy module-id))
-                      module-name-id)
-                      (compiler-load-seen-module-with-paths
-                        (& (string.copy source-path))
-                        source-path-id
-                        (& (string.copy module-id))
-                        module-name-id
-                        (& load-decls)
-                        seen)
-                      (match (compiler-load-check-dotted-import-aliases
-                        (string.copy source-path)
-                        (& load-decls))
-                        [(Ok)
-                          ;; Replace a speculative lazy summary with the
-                          ;; identity established by the actual load.
-                          (compiler-load-session-state-surface-summary-remove-source!
-                            load-state
-                            source-path-id)
-                          (compiler-load-session-state-record-surface-summary!
-                            load-state
-                            (&
-                              (compiler-load-surface-summary-from-decls
-                                (& (string.copy source-path))
-                                source-path-id
-                                (& (string.copy import-root))
-                                module-name-id
-                                source-module-id
-                                explicit-module
-                                (not
-                                  (compiler-load-no-expected-module?
-                                    expected-module))
-                                (& load-decls))))
-                          (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
-                            load-state
-                            (CompilerLoadTraversalContext
-                              source-path-id
-                              parse-identity.decl-owner-id
-                              (& scan-decls))
-                            load-decls
+                    (let
+                      [seen? : bool
+                        (compiler-load-seen-module-contains?
+                          seen
+                          (& (string.copy module-id))
+                          module-name-id)]
+                      [view : i64
+                        (compiler-load-module-view-open!
+                          path
+                          source-path-id
+                          module-name-id
+                          cfgs
+                          stdlib-roots
+                          (& import-root))]
+                      [skip : ResultCompilerLoadWithPaths
+                        (compiler-load-seen-module-with-paths
+                          (& (string.copy source-path))
+                          source-path-id
+                          (& (string.copy module-id))
+                          module-name-id
+                          (& load-decls)
+                          seen)]
+                      (compiler-load-module-view-close!
+                        view
+                        (if (and seen? (< view 0))
+                          (Ok
+                            (ast.ast-decl-list-new)
+                            (ast.ast-decl-path-list-new)
+                            (ast.ast-decl-module-list-new)
+                            seen)
+                          (match (compiler-load-check-dotted-import-aliases
                             (string.copy source-path)
-                            (string.copy module-id)
-                            module-name-id
-                            (& (string.copy source-module))
-                            source-module-id
-                            (compiler-load-seen-module-bind
-                              seen
-                              (& module-id)
-                              module-name-id
-                              source-path-id)
-                            stdlib-roots
-                            import-root
-                            cfgs
-                            pools)]
-                        [(Err diag) (Err diag)]))]
+                            (& load-decls))
+                            [(Ok)
+                              (compiler-load-session-state-surface-summary-remove-source!
+                                load-state
+                                source-path-id)
+                              (compiler-load-session-state-record-surface-summary!
+                                load-state
+                                (&
+                                  (compiler-load-surface-summary-from-decls
+                                    (& (string.copy source-path))
+                                    source-path-id
+                                    (& (string.copy import-root))
+                                    module-name-id
+                                    source-module-id
+                                    explicit-module
+                                    (not
+                                      (compiler-load-no-expected-module?
+                                        expected-module))
+                                    (& load-decls))))
+                              (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
+                                load-state
+                                (CompilerLoadTraversalContext
+                                  source-path-id
+                                  parse-identity.decl-owner-id
+                                  (& scan-decls))
+                                load-decls
+                                (string.copy source-path)
+                                (string.copy module-id)
+                                module-name-id
+                                (& (string.copy source-module))
+                                source-module-id
+                                (compiler-load-seen-module-bind
+                                  seen
+                                  (& module-id)
+                                  module-name-id
+                                  source-path-id)
+                                stdlib-roots
+                                import-root
+                                cfgs
+                                pools)]
+                            [(Err diag) (Err diag)]))
+                        skip
+                        seen?))]
                   [(Err diag) (Err diag)])]
               [(Err diag) (Err diag)]))])]
     (compiler-load-session-state-surface-summary-load-exit! load-state)
@@ -16042,14 +16444,62 @@
   [path : String]
   [source : (& str)]
   [cfgs : sym_i64_env.SymI64Env]) : parser.ResultAstProgramDiagnostic
-  (parser.parse-ast-source-diagnostic-with-cfg path source cfgs))
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [parsed : parser.ResultAstProgramDiagnostic
+      (compiler-load-parse-source-diagnostic-escaping-with-pools
+        (& compiler-load-active-session-state)
+        path
+        source
+        cfgs
+        pools)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    parsed))
 
+;; A parse in a multi-view load logs the cfgs it reads and the arms it keeps
+;; (#12266), quote-like forms included.
 (define (compiler-load-parse-source-diagnostic-escaping-with-pools
+  [state : (& CompilerLoadSessionState)]
   [path : String]
   [source : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : parser.ResultAstProgramDiagnostic
-  (parser.parse-ast-source-diagnostic-with-cfg-and-pools path source cfgs pools))
+  (unless
+    (compiler-load-multi-view? state)
+    (return
+      (parser.parse-ast-source-diagnostic-with-cfg-and-pools
+        path
+        source
+        cfgs
+        pools)))
+  (let
+    [log : (__tl_dyn-array sym_i64_env.SymI64Env)
+      (__tl_make-array sym_i64_env.SymI64Env 2)]
+    [path-id : i64 (compiler-load-source-path-id (& path))]
+    (for [slot (iterator.range 0 2)]
+      (set! (array-ref log slot) (sym_i64_env.sym-i64-empty)))
+    (parser.compiler-parse-cfg-consults! cfgs (& log) true)
+    (let
+      [parsed : parser.ResultAstProgramDiagnostic
+        (parser.parse-ast-source-diagnostic-with-cfg-and-pools
+          path
+          source
+          cfgs
+          pools)]
+      (parser.compiler-parse-cfg-consults! cfgs (& log) false)
+      (in-arena
+        (compiler-load-session-data state).owner-arena-handle
+        (let
+          [views : CompilerLoadModuleViews (compiler-load-module-views state)]
+          (__tl_array-push!
+            views.parses
+            (CompilerLoadParseLog
+              path-id
+              (compiler-load-cfg-key-copy (& (array-ref log 0)))
+              (sym_i64_env.sym-i64-lookup-id-or (& (array-ref log 1)) -1 -1)))
+          (compiler-load-module-views-set! state views)))
+      parsed)))
 
 (define (compiler-load-parse-file-diagnostic-escaping
   [path : String]
@@ -16076,6 +16526,7 @@
   (match (compiler-load-session-state-try-read-source-text load-state (& path))
     [(OkIoString source)
       (compiler-load-parse-source-diagnostic-escaping-with-pools
+        load-state
         path
         (& source)
         cfgs
@@ -16171,12 +16622,14 @@
             [(CompilerEmbeddedStdlibSomeSource trusted-source)
               (set! verified? true)
               (compiler-load-parse-source-diagnostic-escaping-with-pools
+                load-state
                 path
                 (& trusted-source)
                 cfgs
                 pools)]
             [(CompilerEmbeddedStdlibNoSource)
               (compiler-load-parse-source-diagnostic-escaping-with-pools
+                load-state
                 path
                 (& source)
                 cfgs
@@ -16535,6 +16988,7 @@
           (CompilerLoadPersistentProgramResult
             (compiler-load-program-cache-key-copy key)
             (compiler-load-parse-source-diagnostic-escaping-with-pools
+              load-state
               path
               source
               cfgs
@@ -16547,6 +17001,7 @@
             parsed
             pools)]))
     (compiler-load-parse-source-diagnostic-escaping-with-pools
+      load-state
       path
       source
       cfgs
@@ -16619,6 +17074,7 @@
             cfgs
             pools)]))
     (compiler-load-parse-source-diagnostic-escaping-with-pools
+      load-state
       path
       source
       cfgs
@@ -16672,6 +17128,7 @@
     [program
       (try
         (compiler-load-parse-source-diagnostic-escaping-with-pools
+          load-state
           (string.copy path)
           source
           cfgs
@@ -17375,8 +17832,11 @@
         (compiler-load-session-state-tli-note-source-stdlib-needed!
           state
           module-name)
+        ;; A multi-view load identifies each view of a seen module.
         (unless
-          (sym_i64_env.sym-i64-contains-id out-seen module-id)
+          (and
+            (sym_i64_env.sym-i64-contains-id out-seen module-id)
+            (not (compiler-load-multi-view? state)))
           (let
             [module-path : String
               (compiler-load-dotted-module-path-uncached module-name)]
@@ -17414,7 +17874,7 @@
                       out-seen
                       stdlib-roots
                       (Some module-id)
-                      cfgs
+                      (compiler-load-provider-cfgs (& resolved) cfgs)
                       (string.copy module-name)
                       module-name
                       pools)]
@@ -17975,17 +18435,24 @@
               (compiler-load-path-in-package-dependency?
                 (& (ci.intern-str holder))
                 manifest-dir
-                deps)))))]
+                deps)))
+          ;; The provider registry decides between two stdlib sources.
+          (not
+            (and
+              (> holder 1)
+              (compiler-load-provider-path? (& (ci.intern-str holder)))
+              (compiler-load-provider-path? (& (ci.intern-str source-path-id)))))))]
     [(No) false]))
 
 ;; Check every module hydrated in the transitive closure of a package
-;; dependency import against the pre-import holder table.
-(define (compiler-load-imported-closure-identity-taken?
+;; dependency import against the pre-import holder table: the first module
+;; another source holds, or -1.
+(define (compiler-load-imported-closure-identity-taken
   [imported-decls : (& ast.AstDeclList)]
   [imported-paths : (& ast.AstDeclPathList)]
   [seen : sym_i64_env.SymI64Env]
   [manifest-dir : (& str)]
-  [deps : (& CompilerPkgDeps)]) : bool
+  [deps : (& CompilerPkgDeps)]) : i64
   (let
     [n : i64 (ast.ast-decl-list-len imported-decls)]
     (for [i (iterator.range 0 n)]
@@ -18005,9 +18472,9 @@
                 true
                 manifest-dir
                 deps)
-              (return true)))]
+              (return mod-id)))]
         [_ unit]))
-    false))
+    -1))
 
 (define (compiler-load-package-dependency-source-options
   [state : (& CompilerLoadSessionState)]
@@ -18413,6 +18880,13 @@
                     [(Err diag) (Err diag)])]
                 [(Err diag) (Err diag)]))]
           [(Import decl-meta (Spec kind import-path expected-module alias span))
+            (compiler-load-module-view-read!
+              (& compiler-load-active-session-state)
+              (not
+                (or
+                  (compiler-load-macro-import-kind? kind)
+                  (compiler-load-string-prefix-at? import-path "stdlib." 0)))
+              "")
             (if (compiler-load-macro-import-kind? kind)
               (match (compiler-load-package-decls-with-module-and-roots-from
                 decls
@@ -18515,6 +18989,8 @@
                           alias))]
                     [preload-pools : ast.AstNodePoolContext
                       (ast.ast-node-pool-context-capture-active)]
+                    [provider-cfgs : sym_i64_env.SymI64Env
+                      (compiler-load-provider-cfgs (& resolved) cfgs)]
                     [preload-demand : CompilerLoadLazyAliasDemand
                       (compiler-load-lazy-import-preload-demand
                         preload-candidate
@@ -18534,7 +19010,7 @@
                           stdlib-roots
                           expected-module
                           (& (string.copy manifest-dir))
-                          cfgs
+                          provider-cfgs
                           preload-pools)
                         unit)]
                     [preload-skip : bool
@@ -18569,7 +19045,7 @@
                             (& import-path)
                             seen
                             stdlib-roots
-                            cfgs
+                            provider-cfgs
                             preload-pools)]
                         [package-externs
                           (match (compiler-load-package-dependency-import!
@@ -18597,7 +19073,7 @@
                             (& (string.copy manifest-dir))
                             source-root
                             deps
-                            cfgs
+                            provider-cfgs
                             true
                             (string.copy fallback)
                             (string.copy source-fallback)
@@ -18633,32 +19109,53 @@
                                   expected-module
                                   alias
                                   (& imported-decls))])]
-                          (when
-                            (or
-                              (compiler-load-package-import-identity-taken?
-                                resolved-id
-                                validated-module
-                                seen
-                                package-externs
-                                (& manifest-dir)
-                                deps)
-                              (and
-                                package-externs
-                                (compiler-load-imported-closure-identity-taken?
-                                  (& imported-decls)
-                                  (& imported-paths)
-                                  seen
-                                  (& manifest-dir)
-                                  deps)))
-                            (return
-                              (Err
-                                (box
-                                  (cdiag.compiler-diagnostic-load
-                                    AmbiguousImport
-                                    (cdiag.compiler-diagnostic-from-ast-span
-                                      importer-path
-                                      (ast.clone-ast-source-span span)
-                                      "compiler-load: import has the module identity of another loaded source; declare a distinct module in one of them"))))))
+                          (let
+                            [taken : i64
+                              (cond
+                                [(compiler-load-package-import-identity-taken?
+                                    resolved-id
+                                    validated-module
+                                    seen
+                                    package-externs
+                                    (& manifest-dir)
+                                    deps)
+                                  (match validated-module
+                                    [(Some id) id]
+                                    [(No) -1])]
+                                [package-externs
+                                  (compiler-load-imported-closure-identity-taken
+                                    (& imported-decls)
+                                    (& imported-paths)
+                                    seen
+                                    (& manifest-dir)
+                                    deps)]
+                                [else -1])]
+                            (when
+                              (>= taken 0)
+                              (return
+                                (Err
+                                  (box
+                                    (cdiag.compiler-diagnostic-load
+                                      AmbiguousImport
+                                      (cdiag.compiler-diagnostic-from-ast-span
+                                        importer-path
+                                        (ast.clone-ast-source-span span)
+                                        ;; A stdlib name, or an import a stdlib
+                                        ;; module makes, reads as the end-of-load E0305.
+                                        (let
+                                          [stdlib-id : i64
+                                            (cond
+                                              [(compiler-load-stdlib-module-id?
+                                                  taken)
+                                                taken]
+                                              [(compiler-load-stdlib-module-id?
+                                                  importer-source-module-id)
+                                                importer-source-module-id]
+                                              [else -1])]
+                                          (if (>= stdlib-id 0)
+                                            (compiler-load-incompatible-message
+                                              stdlib-id)
+                                            "compiler-load: import has the module identity of another loaded source; declare a distinct module in one of them")))))))))
                           (when
                             (not
                               (or
@@ -19059,60 +19556,80 @@
                   (string.copy module-id)
                   module-name-id)
                   [(Ok _ _)
-                    (if (compiler-load-seen-module-contains?
-                      seen
-                      (& (string.copy module-id))
-                      module-name-id)
-                      (compiler-load-seen-module-with-paths
-                        (& (string.copy source-path))
-                        source-path-id
-                        (& (string.copy module-id))
-                        module-name-id
-                        (& load-decls)
-                        seen)
-                      (match (compiler-load-check-dotted-import-aliases
-                        (string.copy source-path)
-                        (& load-decls))
-                        [(Ok)
-                          ;; Replace a speculative lazy summary with the
-                          ;; identity established by the actual load.
-                          (compiler-load-session-state-surface-summary-remove-source!
-                            (& compiler-load-active-session-state)
-                            source-path-id)
-                          (compiler-load-record-surface-summary!
-                            (&
-                              (compiler-load-surface-summary-from-decls
-                                (& (string.copy source-path))
-                                source-path-id
-                                (& (string.copy manifest-dir))
-                                module-name-id
-                                source-module-id
-                                explicit-module
-                                (not
-                                  (compiler-load-no-expected-module?
-                                    expected-module))
-                                (& load-decls))))
-                          (compiler-load-package-decls-with-module-and-roots
-                            (& load-decls)
-                            (&
-                              (compiler-load-importer-scan-decls (& load-decls)))
+                    (let
+                      [seen? : bool
+                        (compiler-load-seen-module-contains?
+                          seen
+                          (& (string.copy module-id))
+                          module-name-id)]
+                      [view : i64
+                        (compiler-load-module-view-open!
+                          path
+                          source-path-id
+                          module-name-id
+                          cfgs
+                          stdlib-roots
+                          manifest-dir)]
+                      [skip : ResultCompilerLoadWithPaths
+                        (compiler-load-seen-module-with-paths
+                          (& (string.copy source-path))
+                          source-path-id
+                          (& (string.copy module-id))
+                          module-name-id
+                          (& load-decls)
+                          seen)]
+                      (compiler-load-module-view-close!
+                        view
+                        (if (and seen? (< view 0))
+                          (Ok
+                            (ast.ast-decl-list-new)
+                            (ast.ast-decl-path-list-new)
+                            (ast.ast-decl-module-list-new)
+                            seen)
+                          (match (compiler-load-check-dotted-import-aliases
                             (string.copy source-path)
-                            source-path-id
-                            (& (string.copy module-id))
-                            module-name-id
-                            (& (string.copy source-module))
-                            source-module-id
-                            (compiler-load-seen-module-bind
-                              seen
-                              (& (string.copy module-id))
-                              module-name-id
-                              source-path-id)
-                            stdlib-roots
-                            (string.copy manifest-dir)
-                            source-root
-                            deps
-                            cfgs)]
-                        [(Err diag) (Err diag)]))]
+                            (& load-decls))
+                            [(Ok)
+                              (compiler-load-session-state-surface-summary-remove-source!
+                                (& compiler-load-active-session-state)
+                                source-path-id)
+                              (compiler-load-record-surface-summary!
+                                (&
+                                  (compiler-load-surface-summary-from-decls
+                                    (& (string.copy source-path))
+                                    source-path-id
+                                    (& (string.copy manifest-dir))
+                                    module-name-id
+                                    source-module-id
+                                    explicit-module
+                                    (not
+                                      (compiler-load-no-expected-module?
+                                        expected-module))
+                                    (& load-decls))))
+                              (compiler-load-package-decls-with-module-and-roots
+                                (& load-decls)
+                                (&
+                                  (compiler-load-importer-scan-decls
+                                    (& load-decls)))
+                                (string.copy source-path)
+                                source-path-id
+                                (& (string.copy module-id))
+                                module-name-id
+                                (& (string.copy source-module))
+                                source-module-id
+                                (compiler-load-seen-module-bind
+                                  seen
+                                  (& (string.copy module-id))
+                                  module-name-id
+                                  source-path-id)
+                                stdlib-roots
+                                (string.copy manifest-dir)
+                                source-root
+                                deps
+                                cfgs)]
+                            [(Err diag) (Err diag)]))
+                        skip
+                        seen?))]
                   [(Err diag) (Err diag)])]
               [(Err diag) (Err diag)]))])]
     (compiler-load-surface-summary-load-exit!)
@@ -19564,6 +20081,33 @@
       deps
       cfgs)))
 
+;; Open a fresh view registry for the package load at MANIFEST-DIR, ROOTS, CFGS.
+(define (compiler-load-module-views-begin!
+  [manifest-dir : (& str)]
+  [roots : (& svec.Vec)]
+  [cfgs : (& sym_i64_env.SymI64Env)]) : unit
+  (in-arena
+    (compiler-load-session-data compiler-load-active-session-state).owner-arena-handle
+    (let
+      [dir : String (compiler-load-canonical-path manifest-dir)]
+      [tested : (__tl_dyn-array String) (__tl_make-array String 1)]
+      (set!
+        (array-ref tested 0)
+        (compiler-load-join-root-path (& dir) "stdlib"))
+      (for [index (iterator.range 0 (svec.len roots))]
+        (let
+          [root : String
+            (compiler-load-canonical-path (& (svec.get roots index "")))]
+          (when
+            (source_overlay.compiler-source-path-under? (& dir) (& root))
+            (__tl_array-push! tested root))))
+      (compiler-load-module-views-set!
+        (& compiler-load-active-session-state)
+        (compiler-load-module-views-new
+          (compiler-load-module-views (& compiler-load-active-session-state)).parses
+          (compiler-load-cfg-key-copy cfgs)
+          tested)))))
+
 (define (compiler-load-package-entry-with-runtime-cfg
   [input-path : (& str)]
   [source : CompilerLoadMaybeString]
@@ -19576,90 +20120,102 @@
   (compiler-load-session-state-fix-local-stdlib-tree!
     (& compiler-load-active-session-state)
     (compiler-load-local-stdlib-tree ""))
-  (if emit-entry
-    (match (compiler-load-package-stdlib-prelude-file-with-roots-cfg
-      (& (string.copy (& compiler-load-runtime-prelude-path)))
-      (sym_i64_env.sym-i64-empty)
-      stdlib-roots
-      (& (string.copy manifest-dir))
-      deps
-      cfgs)
-      [(Ok runtime-decls runtime-paths runtime-modules runtime-seen)
-        (match (compiler-load-package-core-macro-prelude-with-roots-cfg
-          runtime-seen
+  (compiler-load-module-views-begin! manifest-dir stdlib-roots (& cfgs))
+  (let
+    [runtime-cfgs : sym_i64_env.SymI64Env
+      (compiler-load-provider-cfgs (& compiler-load-runtime-prelude-path) cfgs)]
+    [prelude-cfgs : sym_i64_env.SymI64Env
+      (compiler-load-provider-cfgs
+        (& compiler-load-core-macro-prelude-path)
+        cfgs)]
+    (compiler-load-check-provider-conflicts
+      input-path
+      (if emit-entry
+        (match (compiler-load-package-stdlib-prelude-file-with-roots-cfg
+          (& (string.copy (& compiler-load-runtime-prelude-path)))
+          (sym_i64_env.sym-i64-empty)
           stdlib-roots
           (& (string.copy manifest-dir))
           deps
-          cfgs)
-          [(Ok macro-decls macro-paths macro-modules prelude-seen)
-            (match (match source
-              [(CompilerLoadNoString)
-                (compiler-load-package-entry-file-with-paths-and-roots-cfg
-                  input-path
-                  prelude-seen
-                  stdlib-roots
-                  manifest-dir
-                  deps
-                  cfgs)]
-              [(CompilerLoadSomeString text)
-                (compiler-load-package-stdlib-prelude-source-with-roots-cfg
-                  input-path
-                  (& text)
-                  prelude-seen
-                  stdlib-roots
-                  manifest-dir
-                  deps
-                  cfgs)])
+          runtime-cfgs)
+          [(Ok runtime-decls runtime-paths runtime-modules runtime-seen)
+            (match (compiler-load-package-core-macro-prelude-with-roots-cfg
+              runtime-seen
+              stdlib-roots
+              (& (string.copy manifest-dir))
+              deps
+              prelude-cfgs)
+              [(Ok macro-decls macro-paths macro-modules prelude-seen)
+                (match (match source
+                  [(CompilerLoadNoString)
+                    (compiler-load-package-entry-file-with-paths-and-roots-cfg
+                      input-path
+                      prelude-seen
+                      stdlib-roots
+                      manifest-dir
+                      deps
+                      cfgs)]
+                  [(CompilerLoadSomeString text)
+                    (compiler-load-package-stdlib-prelude-source-with-roots-cfg
+                      input-path
+                      (& text)
+                      prelude-seen
+                      stdlib-roots
+                      manifest-dir
+                      deps
+                      cfgs)])
+                  [(Ok entry-decls entry-paths entry-modules seen)
+                    (Ok
+                      (compiler-load-decl-list-append
+                        (&
+                          (compiler-load-decl-list-append
+                            (& runtime-decls)
+                            (& macro-decls)))
+                        (& entry-decls))
+                      (compiler-load-decl-path-list-append
+                        (&
+                          (compiler-load-decl-path-list-append
+                            (& runtime-paths)
+                            (& macro-paths)))
+                        (& entry-paths))
+                      (compiler-load-decl-module-list-append
+                        (&
+                          (compiler-load-decl-module-list-append
+                            (& runtime-modules)
+                            (& macro-modules)))
+                        (& entry-modules))
+                      seen)]
+                  [(Err diag) (Err diag)])]
+              [(Err diag) (Err diag)])]
+          [(Err diag) (Err diag)])
+        (match (compiler-load-package-core-macro-prelude-with-roots-cfg
+          (sym_i64_env.sym-i64-empty)
+          stdlib-roots
+          (& (string.copy manifest-dir))
+          deps
+          prelude-cfgs)
+          [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
+            (match (compiler-load-package-entry-file-with-paths-and-roots-cfg
+              input-path
+              prelude-seen
+              stdlib-roots
+              manifest-dir
+              deps
+              cfgs)
               [(Ok entry-decls entry-paths entry-modules seen)
                 (Ok
                   (compiler-load-decl-list-append
-                    (&
-                      (compiler-load-decl-list-append
-                        (& runtime-decls)
-                        (& macro-decls)))
+                    (& prelude-decls)
                     (& entry-decls))
                   (compiler-load-decl-path-list-append
-                    (&
-                      (compiler-load-decl-path-list-append
-                        (& runtime-paths)
-                        (& macro-paths)))
+                    (& prelude-paths)
                     (& entry-paths))
                   (compiler-load-decl-module-list-append
-                    (&
-                      (compiler-load-decl-module-list-append
-                        (& runtime-modules)
-                        (& macro-modules)))
+                    (& prelude-modules)
                     (& entry-modules))
                   seen)]
               [(Err diag) (Err diag)])]
-          [(Err diag) (Err diag)])]
-      [(Err diag) (Err diag)])
-    (match (compiler-load-package-core-macro-prelude-with-roots-cfg
-      (sym_i64_env.sym-i64-empty)
-      stdlib-roots
-      (& (string.copy manifest-dir))
-      deps
-      cfgs)
-      [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
-        (match (compiler-load-package-entry-file-with-paths-and-roots-cfg
-          input-path
-          prelude-seen
-          stdlib-roots
-          manifest-dir
-          deps
-          cfgs)
-          [(Ok entry-decls entry-paths entry-modules seen)
-            (Ok
-              (compiler-load-decl-list-append (& prelude-decls) (& entry-decls))
-              (compiler-load-decl-path-list-append
-                (& prelude-paths)
-                (& entry-paths))
-              (compiler-load-decl-module-list-append
-                (& prelude-modules)
-                (& entry-modules))
-              seen)]
-          [(Err diag) (Err diag)])]
-      [(Err diag) (Err diag)])))
+          [(Err diag) (Err diag)])))))
 
 (define (compiler-load-package-file-with-runtime-cfg
   [input-path : (& str)]
