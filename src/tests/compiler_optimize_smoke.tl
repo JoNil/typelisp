@@ -3428,6 +3428,174 @@
             (& out))
           "refusal restores the original exits, phi inputs and frame")))))
 
+;; The empty preheader has nothing to lose, so the fast copy may return to the
+;; guard. Memory counts the body visits and ends the walk: the second visit
+;; goes back through entry, the fourth leaves with 4 visits and %3 = 2.
+(define (smoke-bce-return-eval [func : ir.CompilerIrFunction] [len : i64]) : i64
+  (let
+    [frame (opt.opt-function-frame (& func))]
+    [blocks
+      (ir.compiler-ir-blocks-with-tail
+        (opt.opt-function-take-blocks! (&mut func))
+        (Block
+          (ir.compiler-ir-label "start")
+          (ot.opt-test-instrs
+            (Mov 0 (I64 2) (I64))
+            (Mov 1 (I64 len) (I64))
+            (Mov 2 (I64 4096) (I64))
+            (Jump (ir.compiler-ir-label "entry")))))]
+    (ot.opt-promote-eval
+      (& (opt.opt-function-replace-frame-blocks func frame blocks))
+      0)))
+
+(test
+  bce-guard-return-to-empty-preheader
+  (let
+    [func
+      (irt.func
+        "function @again(n=%0:i64, len=%1:i64, visits=%2:i64) -> i64 vars 12 {
+         entry:
+           jump header
+         header:
+           %3 = phi [0, entry], [%8, latch] : i64
+           %4 = lt %3, %0 : i64
+           branch %4, body, exit
+         body:
+           bounds_check %3, %1 message \"guard_ok\"
+           %5 = load %2 : i64
+           %6 = add %5, 1 : i64
+           store_ptr %2, %6 : i64
+           %7 = eq %6, 2 : i64
+           branch %7, entry, latch
+         latch:
+           %8 = add %3, 1 : i64
+           jump header
+         exit:
+           %9 = load %2 : i64
+           %10 = mul %9, 10 : i64
+           %11 = add %10, %3 : i64
+           return %11
+       }")]
+    (smoke-assert-verified (& func))
+    (let
+      [out
+        (opt.opt-bce-version-function (& func) (& ot.opt-test-representations))]
+      (smoke-assert-verified (& out))
+      (test.assert-i64-eq
+        (ot.opt-bce-mask-block-checks
+          (opt.opt-function-blocks (& out))
+          "body__bce_fast")
+        0
+        "the loop is versioned")
+      (for [len (iterator.range 1 3)]
+        (let
+          [expected : i64
+            (if (= len 2)
+              42
+              -1)]
+          (test.assert-i64-eq
+            (smoke-bce-return-eval (ir.clone-compiler-ir-function (& func)) len)
+            expected
+            "original result")
+          (test.assert-i64-eq
+            (smoke-bce-return-eval (ir.clone-compiler-ir-function (& out)) len)
+            expected
+            "versioned result"))))))
+
+;; The latch leaves to pre, which is also the preheader: its phi must take the
+;; latch value from both blocks that replace the latch edge.
+(test
+  bce-tighten-exit-is-preheader
+  (let
+    [blocks
+      (smoke-bce-checked-version
+        (irt.func
+          "function @again(n=%0:i64, len=%1:i64) -> i64 vars 11 {
+           start:
+             jump pre
+           pre:
+             %2 = phi [0, start], [%8, latch] : i64
+             jump header
+           header:
+             %3 = phi [0, pre], [%9, latch] : i64
+             bounds_check %3, %1 message \"index\"
+             jump inner
+           inner:
+             %4 = phi [0, header], [%5, inner] : i64
+             %5 = add %4, 1 : i64
+             %6 = lt %5, 2 : i64
+             branch %6, inner, after
+           after:
+             %7 = call next(%2) : i64
+             jump latch
+           latch:
+             %8 = add %2, 1 : i64
+             %9 = add %3, 1 : i64
+             %10 = lt %9, %0 : i64
+             branch %10, header, pre
+         }"))]
+    (test.assert-true
+      (ot.opt-bce-mask-has-block? (& blocks) "header__pred_abort")
+      "the trip range is tightened")))
+
+;; Merging the guard's two lengths puts the min in pre, which falls into outer.
+;; Empty, pre has no last instruction; otherwise the last one defines %3.
+(test
+  bce-guard-min-falling-preheader
+  (for [variant (iterator.range 0 2)]
+    (let
+      [empty? (= variant 0)]
+      [blocks
+        (smoke-bce-checked-version
+          (irt.func
+            (str_cat.str-cat
+              "function @min(n=%0:i64, len=%1:i64, cap=%2:i64) -> i64 vars 11 {
+               start:
+                 jump pre
+               pre:
+               "
+              (if empty?
+                ""
+                "%3 = call next() : i64\n")
+              "outer:
+                 %4 = phi [0, pre], [%9, next] : i64
+                 jump entry
+               entry:
+                 jump header
+               header:
+                 %5 = phi [0, entry], [%7, body] : i64
+                 %6 = lt %5, %0 : i64
+                 branch %6, body, next
+               body:
+                 bounds_check %5, %1 message \"len\"
+                 bounds_check %5, "
+              (if empty?
+                "%2"
+                "%3")
+              " message \"cap\"
+                 %7 = add %5, 1 : i64
+                 jump header
+               next:
+                 %8 = call next() : bool
+                 %9 = add %4, 1 : i64
+                 branch %8, outer, done
+               done:
+                 return %9
+             }")))]
+      (match (opt.opt-cfg-find-block-ref
+        (& blocks)
+        (ir.compiler-ir-label "pre"))
+        [(Some block)
+          (match block
+            [(Block _ instrs)
+              (test.assert-i64-eq
+                instrs.len
+                (if empty?
+                  2
+                  3)
+                "the compare and the select end the preheader")])]
+        [(No) (test.assert-true false "preheader survives")]))))
+
 (test
   bce-guard-falling-latch
   (let

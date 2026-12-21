@@ -88715,11 +88715,16 @@
   (stable? bool))
 
 ;; Region remapping changes the preheader label to the guard for header
-;; phi inputs. An executable edge with that label would skip the preheader.
+;; phi inputs. An executable edge with that label would skip the preheader,
+;; which loses nothing only when a jump is all it holds.
 ;; Check the final group, including any forwarders pulled in by exit wiring.
 (define (opt-bce-mb-preheader-safe?
   [index : (& index OptCfgIndex)]
+  [blocks : (& ir.CompilerIrBlockList)]
   [shape : (& OptBceMbShape)]) : bool
+  (when
+    (>= (opt-bounds-dom-range-forward-label blocks index shape.preheader) 0)
+    (return true))
   (match (opt-cfg-index-id index shape.preheader)
     [(None) false]
     [(Some id)
@@ -88745,7 +88750,7 @@
   [shape : (& OptBceMbShape)]
   [cell : (&mut cell (__tl_dyn-array i64))]) : OptBceApplyHit
   (unless
-    (opt-bce-mb-preheader-safe? (& facts.doms.index) shape)
+    (opt-bce-mb-preheader-safe? (& facts.doms.index) (& blocks) shape)
     (return (opt-bce-trace-refuse-apply (opt-bce-reason-exit-wiring) blocks)))
   (let
     ;; Wiring may already have added phis, so the caller's frame is stale.
@@ -89766,34 +89771,38 @@
             (ir.compiler-ir-instr-seq-borrow instrs next)))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
-;; The block with `moved` spliced in ahead of its terminator. `target` is the
-;; edge the block then takes, or `ir.compiler-ir-label-none` to keep the
-;; original terminator (the hoist moves checks INTO an existing preheader that
-;; already jumps to the header; the tighten re-aims it at its early-exit test).
+;; The block with `moved` spliced in ahead of its terminator, or at the end when
+;; it falls through. `target` is the edge the block then takes, or
+;; `ir.compiler-ir-label-none` to keep its original way out (the hoist moves
+;; checks INTO an existing preheader that already jumps to the header; the
+;; tighten re-aims it at its early-exit test).
 (define (opt-bce-splice-instrs
   [instrs : (& ir.CompilerIrInstrSeq)]
   [moved : (& moved ir.CompilerIrInstrSeq)]
   [target : i64]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+    [kept : i64
+      (if (opt-cfg-instr-seq-can-fallthrough? instrs)
+        count
+        (- count 1))]
     [moved-count : i64 (ir.compiler-ir-instr-seq-count moved)]
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity (+ count moved-count))]
-    (ir.compiler-ir-instr-builder-clone-seq-range!
-      (&mut builder)
-      instrs
-      0
-      (- count 1))
+    (ir.compiler-ir-instr-builder-clone-seq-range! (&mut builder) instrs 0 kept)
     (ir.compiler-ir-instr-builder-clone-seq-range!
       (&mut builder)
       moved
       0
       moved-count)
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
-      (if (< target 0)
-        (ir.clone-compiler-ir-instr
-          (ir.compiler-ir-instr-seq-borrow instrs (- count 1)))
+    (if (< target 0)
+      (ir.compiler-ir-instr-builder-clone-seq-range!
+        (&mut builder)
+        instrs
+        kept
+        count)
+      (ir.compiler-ir-instr-builder-push!
+        (&mut builder)
         (ir.CompilerIrInstr.Jump target)))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
@@ -90407,6 +90416,16 @@
       (for [bi (iterator.range 0 seq.len)]
         (match (ir.compiler-ir-block-seq-take! (&mut seq) bi)
           [(Block label instrs)
+            ;; The exit can also be the preheader, so its phis come first.
+            (when
+              (= label edit.exit-label)
+              (set!
+                instrs
+                (opt-bce-tighten-exit-instrs
+                  (& instrs)
+                  edit.latch
+                  (opt-clone-suffixed edit.header "__pred_exit")
+                  (opt-clone-suffixed edit.header "__pred_abort"))))
             (cond
               [(= label edit.preheader)
                 (ir.compiler-ir-block-builder-push!
@@ -90490,16 +90509,6 @@
                       edit.exit-label
                       edit.base
                       (& edit.ty))))]
-              [(= label edit.exit-label)
-                (ir.compiler-ir-block-builder-push!
-                  out
-                  (ir.CompilerIrBlock.Block
-                    label
-                    (opt-bce-tighten-exit-instrs
-                      (& instrs)
-                      edit.latch
-                      (opt-clone-suffixed edit.header "__pred_exit")
-                      (opt-clone-suffixed edit.header "__pred_abort"))))]
               [else
                 (ir.compiler-ir-block-builder-push!
                   out
