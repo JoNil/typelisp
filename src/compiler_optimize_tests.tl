@@ -27210,7 +27210,7 @@
 ;; -> {guard_a, exit}, guard_a -> {guard_b, exit}, guard_b -> {body, exit}, the
 ;; call in `body`. Each guard's exit arm cannot reach the site without leaving
 ;; the loop, so every one of them counts toward the site's control-dependence
-;; depth (see opt-inline-sole-call-loop-site-depth): the site reads 3, one past
+;; depth (see opt-inline-loop-site-depth): the site reads 3, one past
 ;; opt-inline-sole-call-max-loop-depth. The guards test the two parameters the
 ;; header does not, so no pass can fold them into the header's own branch.
 (define (opt-inline-sole-call-deep-loop-caller
@@ -27289,7 +27289,7 @@
 
 ;; The same acyclic leaf at an IN-LOOP site the loop runs every iteration
 ;; absorbs too: the site is the loop body itself, depth 1 under
-;; opt-inline-sole-call-loop-site-depth, and the boundary it retires is paid per
+;; opt-inline-loop-site-depth, and the boundary it retires is paid per
 ;; iteration (asm-render-line into asm-render-chunk's per-line loop is this
 ;; shape at benchmark size).
 (define (compiler-optimize-inline-sole-call-loop-site-absorb-ok?) : bool
@@ -108983,7 +108983,8 @@ i0.cont:
       frame-cell
       (ir.clone-compiler-ir-block-list blocks)
       (&mut ctx)
-      (&mut (opt.opt-use-cache-new)))
+      (&mut (opt.opt-use-cache-new))
+      (&mut (opt.opt-block-undo-new false 0)))
       [(Result out changed?)
         (if changed?
           out

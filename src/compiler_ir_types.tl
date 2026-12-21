@@ -7350,6 +7350,19 @@
       builder
       (compiler-ir-instr-seq-take! instrs index))))
 
+;; Clones `[start, end)` of a borrowed sequence into `builder`. A caller that
+;; owns a source it no longer reads moves it with
+;; `compiler-ir-instr-builder-append-seq-range!` instead.
+(define (compiler-ir-instr-builder-clone-seq-range!
+  [builder : (&mut builder CompilerIrInstrBuilder)]
+  [instrs : (& instrs CompilerIrInstrSeq)]
+  [start : i64]
+  [end : i64]) : unit
+  (for [index (iterator.range start end)]
+    (compiler-ir-instr-builder-push!
+      builder
+      (clone-compiler-ir-instr (compiler-ir-instr-seq-borrow instrs index)))))
+
 (compiler-ir-dense-builder
   CompilerIrBlock
   CompilerIrBlockBuilder

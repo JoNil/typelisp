@@ -2201,7 +2201,7 @@
 
 ;; The nonleaf callee's one site sits in the latch of `main`'s loop, one
 ;; deciding branch below the header: the sole-call tier absorbs it (INL-13,
-;; opt-inline-sole-call-loop-site-shallow?), so `main` loses the call and
+;; opt-inline-shallow-loop-sites), so `main` loses the call and
 ;; gains the callee's own call to `external_helper`. The cost band still
 ;; refuses the body; the tier moves it because nothing else references it.
 (define (smoke-inline-phi-nonleaf-cost?) : bool
