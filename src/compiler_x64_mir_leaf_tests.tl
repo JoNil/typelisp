@@ -2949,10 +2949,12 @@
       0
       false
       0
+      false
       (__tl_make-array bool 0)
       0
       0
       (lmap.with-capacity 1)
+      false
       false
       0
       false
@@ -4576,7 +4578,8 @@
         0
         false
         (__tl_make-array i64 0)
-        0)]
+        0
+        false)]
     (for [v (iterator.range 0 5)]
       (set! (array-ref spill v) mir_leaf.reg-spill))
     (let
@@ -10232,19 +10235,8 @@ out:
             "swcase"
             "swdefault")]
           (test.assert-true (>= (unit-fn-frame (& o2) name) 0) "-O2 uses MIR"))
-        (for [name (array "looped" "selfish")]
-          (test.assert-true (>= (unit-fn-frame (& o1) name) 0) "-O1 uses MIR"))
-        (for [name (array "swcase" "swdefault")]
-          (match target
-            [(be_state.CompilerBackendTarget.Windows)
-              (test.assert-i64-eq
-                (unit-fn-frame (& o1) name)
-                -1
-                "Win64 -O1 function sections keep a switch on the legacy path")]
-            [_
-              (test.assert-true
-                (>= (unit-fn-frame (& o1) name) 0)
-                "-O1 uses MIR")]))))))
+        (for [name (array "looped" "selfish" "swcase" "swdefault")]
+          (test.assert-true (>= (unit-fn-frame (& o1) name) 0) "-O1 uses MIR"))))))
 
 ;; `guarded` returns 0 without its frame. The block that goes on to the
 ;; framed code is laid out just before it, after the frameless return, so the
@@ -15019,58 +15011,62 @@ entry:
             (test.assert-true
               (> (string.string-length (& obj.bytes)) 0)
               "located io-panic object assembles")
-            ;; Win64 -O1 enables COMDAT function sections (not closed-executable),
-            ;; so located abort rows intentionally fall back to legacy text.
-            (unless
-              (and win? (= lvl 1))
-              (let
-                [panic-row? false]
-                [panic-call? false]
-                [last-op : i64 -1]
-                (test.assert-true
-                  (>= (unit-fn-frame (& u) "boom") 0)
-                  "boom lowers through MIR")
-                (test.assert-true
-                  (string.contains
-                    (& u.legacy-asm)
-                    ".set .L_tl_abort_used_tl_panic_at, 1")
-                  "trailer enables .L_tl_abort_used_tl_panic_at for MIR kind 8")
-                (for [r (iterator.range 0 u.fn-rows.len)]
-                  (when
-                    (= (array-ref u.fn-rows.slots r).kind 8)
-                    (set! panic-row? true)))
-                (test.assert-true
-                  panic-row?
-                  "MIR records kind-8 panic abort row")
-                (for [fi (iterator.range 0 u.fn-units.len)]
-                  (let
-                    [fu (& (array-ref u.fn-units.slots fi))]
-                    (when
-                      (string.contains (& fu.symbol) "boom")
-                      (for [k
-                        (iterator.range
-                          fu.instr-start
-                          (+ fu.instr-start fu.instr-len))]
-                        (let
-                          [ins (array-ref u.fn-instrs.slots k)]
-                          (set! last-op (cast ins.op : i64))
-                          (when
-                            (and
-                              (= (cast ins.op : i64) mir_obj.mir-op-call-sym)
-                              (= (cast ins.flags : i64) 1)
-                              (string.eq
-                                (& (array-ref u.fn-syms.slots ins.imm))
-                                ".L_tl_abort_tl_panic_at"))
-                            (set! panic-call? true)))))))
-                (test.assert-true
-                  panic-call?
-                  "boom calls .L_tl_abort_tl_panic_at with abort-row flag")
+            (let
+              [fsec? (and win? (= lvl 1))]
+              [want-callee
+                (if fsec?
+                  "tl_abort_thunk.p.at"
+                  ".L_tl_abort_tl_panic_at")]
+              [panic-row? false]
+              [panic-call? false]
+              [last-op : i64 -1]
+              (test.assert-true
+                (>= (unit-fn-frame (& u) "boom") 0)
+                "boom lowers through MIR")
+              (test.assert-true
+                (string.contains
+                  (& u.legacy-asm)
+                  ".set .L_tl_abort_used_tl_panic_at, 1")
+                "trailer enables .L_tl_abort_used_tl_panic_at for MIR kind 8")
+              (for [r (iterator.range 0 u.fn-rows.len)]
                 (when
-                  win?
+                  (= (array-ref u.fn-rows.slots r).kind 8)
+                  (set! panic-row? true)))
+              (test.assert-true panic-row? "MIR records kind-8 panic abort row")
+              (for [fi (iterator.range 0 u.fn-units.len)]
+                (let
+                  [fu (& (array-ref u.fn-units.slots fi))]
+                  (when
+                    (string.contains (& fu.symbol) "boom")
+                    (for [k
+                      (iterator.range
+                        fu.instr-start
+                        (+ fu.instr-start fu.instr-len))]
+                      (let
+                        [ins (array-ref u.fn-instrs.slots k)]
+                        (set! last-op (cast ins.op : i64))
+                        (when
+                          (and
+                            (= (cast ins.op : i64) mir_obj.mir-op-call-sym)
+                            (= (cast ins.flags : i64) 1)
+                            (string.eq
+                              (& (array-ref u.fn-syms.slots ins.imm))
+                              want-callee))
+                          (set! panic-call? true)))))))
+              (test.assert-true
+                panic-call?
+                "boom calls expected panic abort entry with abort-row flag")
+              (when
+                win?
+                (test.assert-true
+                  (!= last-op mir_obj.mir-op-call-sym)
+                  "Win64 body must not end in bare call without ud2")
+                (when
+                  (= lvl 2)
                   (test.assert-i64-eq
                     last-op
                     mir_obj.mir-op-ud2
-                    "Win64 body ending in noreturn panic call keeps trailing ud2"))))))))
+                    "Win64 -O2 body ending in noreturn panic call keeps trailing ud2"))))))))
     (assert-runs-like-legacy (& src) "42|")))
 
 (test
@@ -16574,10 +16570,12 @@ exit:
           0
           false
           0
+          false
           (__tl_make-array bool 0)
           0
           0
           (lmap.with-capacity 1)
+          false
           false
           0
           false
@@ -16711,10 +16709,12 @@ exit:
           0
           false
           0
+          false
           (__tl_make-array bool 0)
           0
           0
           (lmap.with-capacity 1)
+          false
           false
           0
           false
@@ -17100,10 +17100,12 @@ b:
           0
           false
           0
+          false
           (__tl_make-array bool 0)
           0
           0
           (lmap.with-capacity 1)
+          false
           false
           0
           false
@@ -17894,7 +17896,8 @@ entry:
         0
         false
         (__tl_make-array i64 0)
-        0)]
+        0
+        false)]
     [params : ir.CompilerIrParamSeq (ir.compiler-ir-param-seq-empty)]
     [blocks : ir.CompilerIrBlockList (ir.compiler-ir-block-list-empty)]
     [regs : (__tl_dyn-array i64) (__tl_make-array -1 -1 -1)]
@@ -20029,3 +20032,451 @@ entry:
     (test.assert-true
       (>= loads 5)
       "Win64 copy_all4_xmm emits inline 16-byte movups for 64B + 24B copies")))
+
+;; C392: non-crypto functions under `ctx.fsec?` (ELF --no-entry / library-object
+;; and Windows open COFF) lower located bounds/div/shift/panic aborts (via
+;; `tl_abort_thunk.{o,d,s,p}.at`) and dense switches through typed MIR with
+;; zero new MIR opcodes (`mir-op-count == 63`).
+(test
+  mir-fsec-located-abort-and-switch-elf-and-coff
+  (test.assert-i64-eq
+    mir_obj.mir-op-count
+    63
+    "fsec MIR generalization adds zero MIR opcodes")
+  (let
+    [src
+      "(import stdlib.io as io)
+(defenum Op (A) (B) (C) (D) (E))
+(define (fsec-bounds [xs : (& (Array i64 4))] [i : i64]) (:cold) : i64
+  (array-ref xs i))
+(define (fsec-div [a : i64] [b : i64]) (:cold) : i64
+  (/ a b))
+(define (fsec-shift [a : i64] [k : i64]) (:cold) : i64
+  (shl a k))
+(define (fsec-panic [x : i64]) (:cold) : i64
+  (if (= x 0)
+    (io.panic \"fsec boom\")
+    (+ x 7)))
+(define (fsec-switch [op : Op] [x : i64]) (:cold) : i64
+  (match op
+    [(A) (+ x 1)]
+    [(B) (+ x 3)]
+    [(C) (* x 5)]
+    [(D) (- x 7)]
+    [(E) (+ x 11)]))
+(define (main) : i64
+  (let [xs : (Array i64 4) (array 10 20 30 40)]
+    (+ (+ (fsec-bounds (& xs) 2) (fsec-div 40 5))
+       (+ (fsec-shift 3 2) (+ (fsec-panic 1) (fsec-switch (C) 4))))))
+"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [win? (be_state.compiler-backend-target-coff? target)]
+        (for [lvl (iterator.range 1 3)]
+          (match (backend.compiler-backend-lower-source-for-target
+            (string.copy (& src))
+            target)
+            [(Ok prog spans owner)
+              (match (opt.optimize-program-with-spans-and-level
+                (& prog)
+                spans
+                lvl)
+                [(Program opt-prog opt-spans)
+                  (let
+                    [st
+                      (be_state.compiler-backend-state-new
+                        (ci.intern-compat-state-capture-active))]
+                    (be_state.compiler-backend-state-set-opt-level! st lvl)
+                    (be_state.compiler-backend-state-set-closed-link! st false)
+                    (unless
+                      win?
+                      (be_state.compiler-backend-state-set-library-object!
+                        st
+                        true))
+                    (let
+                      [u
+                        (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                          st
+                          (ast.ast-node-pool-reader-context-current)
+                          opt-prog
+                          target
+                          (be_state.CompilerBackendMode.Scalar)
+                          opt-spans
+                          false
+                          false
+                          (profile_state.compiler-profile-state-new))
+                          [(Ok u) u]
+                          [(Err d) (io.panic (deref d).message)])]
+                      [obj
+                        (unwrap-object
+                          (mir_obj.mir-object-unit-assemble (& u) false))]
+                      [printed (mir_print.mir-object-unit-print-asm (& u))]
+                      [seen-o false]
+                      [seen-d false]
+                      [seen-s false]
+                      [seen-p false]
+                      (lower.compiler-lower-arena-state-release!
+                        (lower.compiler-lower-state-arenas owner))
+                      (test.assert-true
+                        (>= (unit-fn-frame (& u) "fsec_bounds") 0)
+                        "fsec_bounds lowers through MIR")
+                      (test.assert-true
+                        (>= (unit-fn-frame (& u) "fsec_div") 0)
+                        "fsec_div lowers through MIR")
+                      (test.assert-true
+                        (>= (unit-fn-frame (& u) "fsec_shift") 0)
+                        "fsec_shift lowers through MIR")
+                      (test.assert-true
+                        (>= (unit-fn-frame (& u) "fsec_panic") 0)
+                        "fsec_panic lowers through MIR")
+                      (test.assert-true
+                        (>= (unit-fn-frame (& u) "fsec_switch") 0)
+                        "fsec_switch lowers through MIR")
+                      (for [fi (iterator.range 0 u.fn-units.len)]
+                        (let
+                          [fu (& (array-ref u.fn-units.slots fi))]
+                          (for [k
+                            (iterator.range
+                              fu.instr-start
+                              (+ fu.instr-start fu.instr-len))]
+                            (let
+                              [ins (array-ref u.fn-instrs.slots k)]
+                              (when
+                                (and
+                                  (=
+                                    (cast ins.op : i64)
+                                    mir_obj.mir-op-call-sym)
+                                  (= (cast ins.flags : i64) 1))
+                                (let
+                                  [csym (& (array-ref u.fn-syms.slots ins.imm))]
+                                  (when
+                                    (string.eq csym "tl_abort_thunk.o.at")
+                                    (set! seen-o true))
+                                  (when
+                                    (string.eq csym "tl_abort_thunk.d.at")
+                                    (set! seen-d true))
+                                  (when
+                                    (string.eq csym "tl_abort_thunk.s.at")
+                                    (set! seen-s true))
+                                  (when
+                                    (string.eq csym "tl_abort_thunk.p.at")
+                                    (set! seen-p true))))))))
+                      (test.assert-true
+                        (and seen-o seen-d seen-s seen-p)
+                        "fsec MIR located aborts emit tl_abort_thunk.{o,d,s,p}.at")
+                      (test.assert-true
+                        (string.contains (& printed) ".tl_abort_row")
+                        "fsec MIR print emits .tl_abort_row entries")
+                      (test.assert-true
+                        (string.contains (& printed) "tl_abort_thunk.")
+                        "fsec MIR print emits abort jump thunks")
+                      (match (mir_print.mir-object-unit-verify-print-parity
+                        (& u)
+                        false
+                        (& obj.bytes))
+                        [(Ok _) unit]
+                        [(Err msg) (io.panic msg)])
+                      (let
+                        [raw
+                          (buf.to-array
+                            (buf.from-string (string.copy (& obj.bytes))))]
+                        (if win?
+                          (match (coff.read (& raw) (& (coff.default-limits)))
+                            [(Object parsed)
+                              (let
+                                [has-tlas false]
+                                [has-pdata false]
+                                (for [si (iterator.range 0 parsed.sections.len)]
+                                  (let
+                                    [sn
+                                      (&
+                                        (array-ref parsed.sections.slots si).name)]
+                                    (when
+                                      (string.eq sn ".rdata$TLAS")
+                                      (set! has-tlas true))
+                                    (when
+                                      (string.eq sn ".pdata")
+                                      (set! has-pdata true))))
+                                (test.assert-true
+                                  (and has-tlas has-pdata)
+                                  "COFF fsec MIR emits associative .rdata$TLAS and .pdata"))]
+                            [_ (io.panic "invalid fsec COFF")])
+                          (let
+                            [req
+                              (elf_reader.ElfReadRequest
+                                (elf_reader.ElfIdentity 1 2)
+                                (elf_reader.default-limits))]
+                            (match (elf_reader.read-object (& raw) (& req))
+                              [(ReadObject parsed)
+                                (let
+                                  [has-sites false]
+                                  (for [si
+                                    (iterator.range
+                                      0
+                                      (array-length parsed.sections))]
+                                    (let
+                                      [ns (array-ref parsed.sections si).name]
+                                      (when
+                                        (string.eq
+                                          (&
+                                            (string.substring
+                                              (& obj.bytes)
+                                              ns.offset
+                                              ns.size))
+                                          "tl_abort_sites")
+                                        (set! has-sites true))))
+                                  (test.assert-true
+                                    has-sites
+                                    "ELF fsec MIR emits tl_abort_sites link-order rows"))]
+                              [_ (io.panic "invalid fsec ELF")]))))))])]
+            [(Err d) (io.panic (deref d).message)]))))))
+
+;; C392: SysV >16B private-memory transport parameters (`__tl_internal_abi_mem_s*`)
+;; lower through typed MIR on both caller and callee sides (24B tuple, 32B/48B/64B
+;; arrays, non-4-multiple 19B array, mixed GP/FP/stack args, nested calls, live
+;; XMM homes across calls, tail-position guard, and spilled-home entry `leaq`).
+(test
+  mir-sysv-private-memory-transport-params
+  (let
+    [src
+      "(define g-seed : i64 3)
+
+(define (sum-tup24 [k : (Tuple i64 i64 i64)]) (:cold) : i64
+  (+ (tuple-ref k 0) (+ (* (tuple-ref k 1) 2) (* (tuple-ref k 2) 3))))
+
+(define (sum-arr32 [a : (Array u8 32)]) (:cold) : i64
+  (+ (cast (array-ref a 0) : i64)
+     (+ (cast (array-ref a 15) : i64)
+        (+ (cast (array-ref a 16) : i64) (cast (array-ref a 31) : i64)))))
+
+(define (sum-arr19 [a : (Array u8 19)]) (:cold) : i64
+  (+ (cast (array-ref a 0) : i64)
+     (+ (cast (array-ref a 16) : i64)
+        (+ (cast (array-ref a 17) : i64) (cast (array-ref a 18) : i64)))))
+
+(define (mix-banks
+  [a0 : i64]
+  [a1 : i64]
+  [m1 : (Tuple i64 i64 i64)]
+  [a2 : i64]
+  [f0 : f64]
+  [a3 : i64]
+  [m2 : (Array i64 6)]
+  [a4 : i64]
+  [a5 : i64]
+  [a6 : i64]
+  [f1 : f64]) (:cold) : i64
+  (+ (+ (+ a0 a1) (+ a2 a3))
+     (+ (+ a4 (+ a5 a6))
+        (+ (+ (cast (+ f0 f1) : i64) (sum-tup24 m1))
+           (+ (array-ref m2 0) (array-ref m2 5))))))
+
+(define (sum-arr64 [w : (Array u64 8)] [k : i64]) (:cold) : i64
+  (+ (cast (array-ref w 0) : i64)
+     (+ (cast (array-ref w 7) : i64) k)))
+
+(define (tail-forward [w : (Array u64 8)] [k : i64]) (:cold) : i64
+  (sum-arr64 w (+ k 5)))
+
+(define (call-with-live-fp [x : f64] [y : f64]) (:cold) : i64
+  (let
+    [z1 : f64 (+ x y)]
+    [z2 : f64 (* x 2.0)]
+    [xi : i64 (cast x : i64)]
+    [t : (Tuple i64 i64 i64) (tuple xi 5 7)]
+    [a19 : (Array u8 19)
+      (array
+        (cast 1 : u8) (cast 0 : u8) (cast 0 : u8) (cast 0 : u8)
+        (cast 0 : u8) (cast 0 : u8) (cast 0 : u8) (cast 0 : u8)
+        (cast 0 : u8) (cast 0 : u8) (cast 0 : u8) (cast 0 : u8)
+        (cast 0 : u8) (cast 0 : u8) (cast 0 : u8) (cast 0 : u8)
+        (cast 2 : u8) (cast 4 : u8) (cast 8 : u8))]
+    [a32 : (Array u8 32) (make-array u8 32)]
+    [a48 : (Array i64 6) (array 10 20 30 40 50 60)]
+    [a64 : (Array u64 8)
+      (array
+        (cast 2 : u64) (cast 0 : u64) (cast 0 : u64) (cast 0 : u64)
+        (cast 0 : u64) (cast 0 : u64) (cast 0 : u64) (cast 9 : u64))]
+    (set! (array-ref a19 0) (cast (- xi 2) : u8))
+    (set! (array-ref a32 0) (cast xi : u8))
+    (set! (array-ref a32 15) (cast 4 : u8))
+    (set! (array-ref a32 16) (cast 5 : u8))
+    (set! (array-ref a32 31) (cast 6 : u8))
+    (+ (+ (sum-tup24 t) (sum-arr19 a19))
+       (+ (+ (sum-arr32 a32) (tail-forward a64 1))
+          (+ (mix-banks 1 2 t 3 z1 4 a48 5 6 7 z2)
+             (cast (+ z1 z2) : i64))))))
+
+(define (main) : i64
+  (% (+ (call-with-live-fp 3.0 4.0) (call-with-live-fp 2.0 3.0)) 127))
+"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (for [lvl (iterator.range 1 3)]
+        (let
+          [u (src-unit (& src) target lvl)]
+          [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+          (test.assert-i64-eq
+            u.fn-fallbacks.len
+            0
+            "private-memory transport program has zero MIR fallbacks")
+          (test.assert-true
+            (>= (unit-fn-frame (& u) "sum_tup24") 0)
+            "sum_tup24 lowers through MIR")
+          (unless
+            (be_state.compiler-backend-target-coff? target)
+            (test.assert-true
+              (>= (unit-fn-frame (& u) "sum_arr32") 0)
+              "sum_arr32 lowers through MIR")
+            (test.assert-true
+              (>= (unit-fn-frame (& u) "sum_arr19") 0)
+              "sum_arr19 lowers through MIR"))
+          (test.assert-true
+            (>= (unit-fn-frame (& u) "mix_banks") 0)
+            "mix_banks lowers through MIR")
+          (test.assert-true
+            (>= (unit-fn-frame (& u) "tail_forward") 0)
+            "tail_forward lowers through MIR")
+          (test.assert-true
+            (>= (unit-fn-frame (& u) "main") 0)
+            "main lowers through MIR")
+          ;; On Linux SysV, tail_forward passes a 64B private-memory arg and
+          ;; must not emit a direct `jmp` tail transfer.
+          (unless
+            (be_state.compiler-backend-target-coff? target)
+            (for [fi (iterator.range 0 u.fn-units.len)]
+              (let
+                [fu (& (array-ref u.fn-units.slots fi))]
+                (when
+                  (string.contains (& fu.symbol) "tail_forward")
+                  (for [k
+                    (iterator.range
+                      fu.instr-start
+                      (+ fu.instr-start fu.instr-len))]
+                    (let
+                      [ins (array-ref u.fn-instrs.slots k)]
+                      (test.assert-true
+                        (!= (cast ins.op : i64) mir_obj.mir-op-jmp-sym)
+                        "private-memory tail call must not emit direct jmp-sym")))))))
+          (match (mir_print.mir-object-unit-verify-print-parity
+            (& u)
+            false
+            (& obj.bytes))
+            [(Ok _) unit]
+            [(Err msg) (io.panic msg)]))))
+    ;; Verify exact execution parity vs legacy on Linux (-O1 and -O2).
+    (assert-runs-like-legacy (& src) "91|"))
+  ;; Direct unit test of `emit-entry-moves-emerg!` for SysV private-memory
+  ;; params: GP home (`leaq`), spilled home with free scratch, and spilled home
+  ;; requiring `emerg-off` when all caller GP regs are busy.
+  (let
+    [pslots : (__tl_dyn-array ir.CompilerIrParam)
+      (__tl_make-array ir.CompilerIrParam 2)]
+    [refs : (__tl_dyn-array bool) (__tl_make-array bool 2)]
+    [regs-gp : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [regs-spill : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [slots : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [regs1 : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [tys : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [ppos : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    (set!
+      (array-ref pslots 0)
+      (ir.CompilerIrParam.Param "" (ast.AstType.I64) 0))
+    (set!
+      (array-ref pslots 1)
+      (ir.CompilerIrParam.Param "" (ast.AstType.I64) 1))
+    (set! (array-ref refs 0) true)
+    (set! (array-ref refs 1) true)
+    (set! (array-ref regs-gp 0) 3)
+    (set! (array-ref regs-gp 1) 6)
+    (set! (array-ref regs-spill 0) mir_leaf.reg-spill)
+    (set! (array-ref regs-spill 1) 6)
+    (set! (array-ref slots 0) 24)
+    (set! (array-ref slots 1) 0)
+    (set! (array-ref regs1 0) -1)
+    (set! (array-ref regs1 1) -1)
+    (set! (array-ref tys 0) 8)
+    (set! (array-ref tys 1) 24)
+    ;; Param 0: private-memory at stack slot 2 (`pos-mem-code 2 = -4`);
+    ;; Param 1: GP arg 0 (`%rdi`, code 0).
+    (set! (array-ref ppos 0) (mir_leaf.pos-mem-code 2))
+    (set! (array-ref ppos 1) (mir_leaf.pos-mem-code 2))
+    (set! (array-ref ppos 2) 0)
+    (set! (array-ref ppos 3) 0)
+    (let
+      [pseq (ir.CompilerIrParamSeq pslots 2)]
+      [b1 : mir_obj.MirFnBuilder (mir_obj.mir-fn-builder-new)]
+      [b2 : mir_obj.MirFnBuilder (mir_obj.mir-fn-builder-new)]
+      [b3 : mir_obj.MirFnBuilder (mir_obj.mir-fn-builder-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b1))
+      (test.assert-true
+        (mir_leaf.emit-entry-moves-emerg!
+          (&mut b1)
+          (abi.CompilerRegTargetAbi.Linux)
+          (& pseq)
+          (& refs)
+          (& regs-gp)
+          (& slots)
+          (& regs1)
+          (& tys)
+          (& ppos)
+          32
+          (bit-or (shl 1 3) (shl 1 6))
+          mir_leaf.no-slot
+          false)
+        "GP-homed private-memory param emits leaq into home")
+      (let
+        [saw-lea false]
+        (for [i (iterator.range 0 b1.instrs.len)]
+          (let
+            [ins (array-ref b1.instrs.slots i)]
+            (when
+              (and
+                (= (cast ins.op : i64) mir_obj.mir-op-lea-idx)
+                (= (cast ins.dst : i64) 3)
+                (= (cast ins.src1 : i64) 4)
+                (= ins.imm 48))
+              (set! saw-lea true))))
+        (test.assert-true
+          saw-lea
+          "GP-homed private-memory param emits leaq 48(%rsp), %rbx"))
+      (mir_obj.mir-fn-builder-begin-block! (&mut b2))
+      (test.assert-true
+        (not
+          (mir_leaf.emit-entry-moves-emerg!
+            (&mut b2)
+            (abi.CompilerRegTargetAbi.Linux)
+            (& pseq)
+            (& refs)
+            (& regs-spill)
+            (& slots)
+            (& regs1)
+            (& tys)
+            (& ppos)
+            32
+            mir_leaf.caller-gp-mask
+            mir_leaf.no-slot
+            false))
+        "spilled private-memory param without free GP or emerg-off requests retry")
+      (mir_obj.mir-fn-builder-begin-block! (&mut b3))
+      (test.assert-true
+        (mir_leaf.emit-entry-moves-emerg!
+          (&mut b3)
+          (abi.CompilerRegTargetAbi.Linux)
+          (& pseq)
+          (& refs)
+          (& regs-spill)
+          (& slots)
+          (& regs1)
+          (& tys)
+          (& ppos)
+          32
+          mir_leaf.caller-gp-mask
+          64
+          false)
+        "spilled private-memory param with emerg-off succeeds via save/lea/store/restore"))))
