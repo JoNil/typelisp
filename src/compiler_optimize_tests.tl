@@ -1725,17 +1725,6 @@
           suffix-count)
         (ir.compiler-ir-instr-builder-to-seq builder)))))
 
-(define (opt-test-instr-seq-copy [instrs : (& ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity count)]
-    (for [index (iterator.range 0 count)]
-      (ir.compiler-ir-instr-builder-push!
-        (&mut builder)
-        (ir.compiler-ir-instr-seq-ref instrs index)))
-    (ir.compiler-ir-instr-builder-to-seq builder)))
-
 ;; Dynamic fixture generators cannot use the variadic literal macros above.
 ;; Keep their computed prefixes dense and in source order.
 (define (opt-test-instr-seq-prepend
@@ -1758,7 +1747,7 @@
   [env : opt.OptConstEnv]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
-    [result : ir.CompilerIrInstrSeq (opt-test-instr-seq-copy (& instrs))]
+    [result : ir.CompilerIrInstrSeq (ir.clone-compiler-ir-instr-seq (& instrs))]
     (opt-fold-instrs! type-segment-bases env (&mut result))
     result))
 
@@ -1766,7 +1755,7 @@
   [env : opt.OptConstEnv]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
-    [result : ir.CompilerIrInstrSeq (opt-test-instr-seq-copy (& instrs))]
+    [result : ir.CompilerIrInstrSeq (ir.clone-compiler-ir-instr-seq (& instrs))]
     (opt-strength-instrs! env (&mut result))
     result))
 
@@ -1779,7 +1768,7 @@
   [set : (& set opt_i64_i64_map.Map)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
   (let
-    [result : ir.CompilerIrInstrSeq (opt-test-instr-seq-copy instrs)]
+    [result : ir.CompilerIrInstrSeq (ir.clone-compiler-ir-instr-seq instrs)]
     (opt-dce-instrs! set (&mut result))
     result))
 
@@ -1794,7 +1783,7 @@
   [table : opt.OptExprTable]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
-    [result : ir.CompilerIrInstrSeq (opt-test-instr-seq-copy (& instrs))]
+    [result : ir.CompilerIrInstrSeq (ir.clone-compiler-ir-instr-seq (& instrs))]
     (opt-cse-instrs! type-segment-bases table (&mut result))
     result))
 
@@ -1802,7 +1791,7 @@
   [env : opt.OptCopyEnv]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
-    [result : ir.CompilerIrInstrSeq (opt-test-instr-seq-copy (& instrs))]
+    [result : ir.CompilerIrInstrSeq (ir.clone-compiler-ir-instr-seq (& instrs))]
     (opt-copy-instrs! env (&mut result))
     result))
 
@@ -8280,7 +8269,7 @@
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
-          (opt-test-instr-seq-copy (& instrs))))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [dead-result : opt.OptBlockListPassResult
       (opt.opt-dce-block-list-array-pass
         (&mut (opt.opt-collect-blocks-uses-array 8 dead-blocks))
@@ -50209,7 +50198,7 @@ exit:
         (if (and (>= variant 6) (= label (ir.compiler-ir-label "b2")))
           (let
             [changed : ir.CompilerIrInstrSeq
-              (opt-test-instr-seq-copy (& instrs))]
+              (ir.clone-compiler-ir-instr-seq (& instrs))]
             (ir.compiler-ir-instr-seq-set!
               (&mut changed)
               2
@@ -50229,7 +50218,7 @@ exit:
           (for [index (iterator.range 0 (- count 1))]
             (ir.compiler-ir-instr-builder-push!
               (&mut builder)
-              (ir.compiler-ir-instr-seq-ref instrs index)))
+              (ir.compiler-ir-instr-seq-take! (&mut instrs) index)))
           (when
             (or (= variant 1) (= variant 3))
             (ir.compiler-ir-instr-builder-push!
@@ -89408,7 +89397,7 @@ done:
         (opt-call-memory-test-function
           symbols.caller
           (ir.compiler-ir-param-seq-empty)
-          (opt-test-instr-seq-copy (& instrs))))]
+          (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [globals (opt-t22-storage-globals symbols)]
     [cells
       (opt-test-global-obj-attach
@@ -93612,7 +93601,7 @@ exit:
                   (for [index (iterator.range 0 instrs.len)]
                     (ir.compiler-ir-instr-builder-push!
                       (&mut b)
-                      (ir.compiler-ir-instr-seq-ref instrs index)))
+                      (ir.compiler-ir-instr-seq-take! (&mut instrs) index)))
                   (ir.compiler-ir-block-builder-push!
                     (&mut out)
                     (ir.CompilerIrBlock.Block
