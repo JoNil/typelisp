@@ -145,6 +145,13 @@ normalize_asm() {
             # normalize the arg registers to position-indexed %ABIn tokens for
             # the corpus bodies whose params are register-homed, so the
             # gate compares the param *uses* rather than the ABI register names.
+            if (opt_level == "0") {
+                # -O0 lowers through the same MIR stack-only planner as -O1,
+                # which homes the params of these two bodies in their arg
+                # registers too; the other three diverge beyond arg registers
+                # (expected mismatches, as at opt1).
+                return name == "functions" || name == "register_resident_enum"
+            }
             return (opt_level == "1" || opt_level == "2") &&
                 (name == "functions" ||
                     name == "lambda_capture_struct_enum" ||
@@ -183,6 +190,9 @@ normalize_asm() {
                 if (opt_level == "1" && name == "functions") {
                     s = normalize_one_arg_reg(s, "%r8", 2)
                 }
+                if (opt_level == "0" && name == "functions") {
+                    s = normalize_one_arg_reg(s, "%r8", 2)
+                }
                 s = normalize_one_arg_reg(s, "%r9", 3)
             }
             return s
@@ -204,10 +214,28 @@ normalize_asm() {
             return s
         }
         function skip_loop_divmod_parity_epilogue(s) {
+            if (loop_divmod_parity_opt0_enabled() && s ~ /^popq %CS$/) return 1
             if (!loop_divmod_parity_normalize_enabled()) return 0
             if (s ~ /^leaq [0-9]+\(%rsp\), %rsp$/) return 1
             if (s ~ /^popq %G$/) return 1
             return 0
+        }
+        function loop_divmod_parity_opt0_enabled() {
+            # -O0 forwards the literal divisors into the same magic-number
+            # lowering, but its stack-only planner still homes the dead
+            # literal temp in a callee-saved register picked per target pool
+            # (%r12 on SysV, %rbx on Win64), which also reorders the pop run.
+            # Collapse only the callee-saved choices and drop their pops;
+            # caller-saved registers and %rax/%rdx stay literal.
+            return opt_level == "0" &&
+                name == "target_asm_loop_divmod_parity"
+        }
+        function normalize_loop_divmod_parity_opt0_regs(s) {
+            if (!loop_divmod_parity_opt0_enabled()) return s
+            gsub(/%r1[2-5]d/, "%CSd", s)
+            gsub(/%ebx/, "%CSd", s)
+            gsub(/%r(1[2-5]|bx)/, "%CS", s)
+            return s
         }
         function stack_arg_for_offset(offset) {
             arg_index = (offset / 8) - 1
@@ -454,6 +482,7 @@ normalize_asm() {
             line = normalize_arg_regs(line)
             line = consume_pending_stack_arg(line)
             line = normalize_loop_divmod_parity_regs(line)
+            line = normalize_loop_divmod_parity_opt0_regs(line)
             if (skip_loop_divmod_parity_epilogue(line)) {
                 next
             }
@@ -726,7 +755,12 @@ expected_target_asm_mismatch() {
     # allocates its 32-byte shadow/spill frame without SysV's red zone), so
     # the same three ABI-register-sensitive bodies diverge between SysV and
     # Win64 at opt1 just as at opt2.
+    # MIR -O0 runs the same stack-only planner as -O1, so the same three
+    # bodies diverge at opt0 for the same reasons.
     case "${_etm_opt}:${_etm_name}" in
+        0:lambda_capture_struct_enum) return 0 ;;
+        0:many_args) return 0 ;;
+        0:register_group_phi_return) return 0 ;;
         1:lambda_capture_struct_enum) return 0 ;;
         1:many_args) return 0 ;;
         1:register_group_phi_return) return 0 ;;
