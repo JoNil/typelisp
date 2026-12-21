@@ -88918,6 +88918,38 @@ done:
     42
     "join selection finds the arms and the merge through the CFG index rather than the block layout, folds the triangle as well as the diamond, and spells a literal 1/0 join as a bool zero-extension, with the reversed pair flipping a single-use comparison's predicate; computed vars fold to a select on either join when only the branch reads the compare, a join of several phis takes one select and one compare copy per phi unless the compare is a bit test or a phi's select cannot read the compare's flags, a comparison the join also reads is never flipped, and an arm holding an instruction or a load is still refused"))
 
+;; (m) #6305: the triangle of (b) over an input that is not SSA (`%12` is
+;; defined twice). The rewrite consumes the function's blocks, so the entry
+;; gate has to read the intact input: the join stays a phi and every block
+;; survives.
+(define (opt-ifc-non-ssa-triangle-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %12 = add %0, %1 : i64
+       %12 = add %0, %0 : i64
+       %10 = lt %0, %1 : i64
+       branch %10, arm, merge
+     arm:
+       jump merge
+     merge:
+       %11 = phi [1, arm], [0, entry] : i64
+       %13 = add %11, %12 : i64
+       return %13"))
+
+(test
+  join-select-declines-non-ssa-input
+  (let
+    [out : ir.CompilerIrBlockList
+      (opt-ifc-run (opt-ifc-non-ssa-triangle-blocks))]
+    (test.assert-i64-eq
+      (+
+        (* 100 (ir.compiler-ir-block-list-count (& out)))
+        (+
+          (* 10 (opt-ifc-count (ir.compiler-ir-block-list-view out) 3))
+          (opt-ifc-count (ir.compiler-ir-block-list-view out) 1)))
+      310
+      "join selection declines a function whose input is not SSA: its three blocks and the join's phi survive and no cast is emitted")))
+
 ;; --- T2-2: load-CSE precision (MF-1 keys, MF-4 call filtering, MF-5 cells) ---
 ;;
 ;; Every fixture below runs the CROSS-BLOCK load GVN

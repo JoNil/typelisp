@@ -44763,7 +44763,9 @@
       [(No) (No)])
     (match (opt-cfg-index-id index label)
       [(Some id)
-        (FromState (ir.compiler-ir-block-seq-borrow state.cow-blocks id))]
+        (if (array-ref state.cow-cloned id)
+          (FromState (ir.compiler-ir-block-seq-borrow state.cow-blocks id))
+          (FromIndex (& (array-ref index.blocks id))))]
       [(None) (No)])))
 
 (define (opt-thread-pred-phi-jump?
@@ -44788,10 +44790,12 @@
     [(Some id)
       (if (> (array-length state.cow-cloned) 0)
         (begin
-          (opt-cow-block!
-            (&mut state.cow-blocks.slots)
-            (&mut state.cow-cloned)
-            id)
+          (unless
+            (array-ref state.cow-cloned id)
+            (set!
+              (array-ref state.cow-blocks.slots id)
+              (ir.clone-compiler-ir-block (& (array-ref index.blocks id))))
+            (set! (array-ref state.cow-cloned id) true))
           (Some (ir.compiler-ir-block-seq-take! (&mut state.cow-blocks) id)))
         (No))]
     [(None) (No)]))
@@ -44805,8 +44809,40 @@
     [(Some id)
       (when
         (> (array-length state.cow-cloned) 0)
-        (set! (array-ref state.cow-blocks.slots id) block))]
+        (set! (array-ref state.cow-blocks.slots id) block)
+        (set! (array-ref state.cow-cloned id) true))]
     [(None) unit]))
+
+;; The apply scan of a round clones a block the first time it rewrites one
+;; (`opt-thread-cow-block-take!`); until then readers see the input's block
+;; through the index, so a round copies only the blocks it touches.
+(define (opt-thread-round-cow-start!
+  [state : (&mut OptThreadRoundState)]
+  [blocks : (& ir.CompilerIrBlockList)]) : unit
+  (let
+    [count : i64 (ir.compiler-ir-block-list-count blocks)]
+    (set!
+      state.cow-blocks
+      (ir.CompilerIrBlockSeq (__tl_make-array ir.CompilerIrBlock count) count))
+    (set! state.cow-cloned (__tl_make-array bool count))))
+
+;; The round's blocks: the rewritten clones, and every untouched block moved
+;; out of the input the scan only read.
+(define (opt-thread-round-cow-finish!
+  [state : (&mut OptThreadRoundState)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (match blocks
+    [(Array seq)
+      (for [bi (iterator.range 0 seq.len)]
+        (unless
+          (array-ref state.cow-cloned bi)
+          (set!
+            (array-ref state.cow-blocks.slots bi)
+            (ir.compiler-ir-block-seq-take! (&mut seq) bi))))
+      (Array
+        (replace!
+          state.cow-blocks
+          (ir.CompilerIrBlockSeq (__tl_make-array ir.CompilerIrBlock 0) 0)))]))
 
 (define (opt-thread-touched?
   [index : (& index OptCfgIndex)]
@@ -45556,7 +45592,9 @@
           (match (opt-cfg-index-id index label)
             [(None) (No)]
             [(Some id)
-              (if (= (array-length cow-cloned) 0)
+              (if (or
+                (= (array-length cow-cloned) 0)
+                (not (array-ref cow-cloned id)))
                 (opt-thread-translate-chain-next
                   index
                   cow-cloned
@@ -46596,27 +46634,7 @@
         (ir.compiler-ir-block-list-view (& blocks))
         0)]
     (when (< merge 0) (return (Result blocks false)))
-    (set!
-      state.cow-blocks
-      (match (& blocks)
-        [(Array seq)
-          (let
-            [slots : (__tl_dyn-array ir.CompilerIrBlock)
-              (__tl_make-array ir.CompilerIrBlock seq.len)]
-            (for [bi (iterator.range 0 seq.len)]
-              (match (ir.compiler-ir-block-seq-borrow seq bi)
-                [(Block label instrs)
-                  (set!
-                    (array-ref slots bi)
-                    (ir.CompilerIrBlock.Block
-                      label
-                      (ir.CompilerIrInstrSeq
-                        (opt-copy-instr-slots instrs)
-                        instrs.len)))]))
-            (ir.CompilerIrBlockSeq slots seq.len))]))
-    (set! state.cow-cloned (__tl_make-array bool state.cow-blocks.len))
-    (for [bi (iterator.range 0 state.cow-blocks.len)]
-      (set! (array-ref state.cow-cloned bi) true))
+    (opt-thread-round-cow-start! (&mut state) (& blocks))
     (let
       [budget : (__tl_dyn-array i64) (__tl_make-array i64 1)]
       [changed? : bool
@@ -46631,7 +46649,7 @@
             (ir.compiler-ir-block-list-view (& blocks))
             merge)
           0)]
-      (Result (Array state.cow-blocks) changed?))))
+      (Result (opt-thread-round-cow-finish! (&mut state) blocks) changed?))))
 
 ;; One round threads every edge it can prove, so the fixpoint only has to
 ;; re-run for the opportunities the previous round's cleanup exposed: a depth-2
@@ -46719,27 +46737,7 @@
         (ir.compiler-ir-block-list-view (& blocks))
         0)]
     (when (< merge 0) (return (Result blocks false)))
-    (set!
-      state.cow-blocks
-      (match (& blocks)
-        [(Array seq)
-          (let
-            [slots : (__tl_dyn-array ir.CompilerIrBlock)
-              (__tl_make-array ir.CompilerIrBlock seq.len)]
-            (for [bi (iterator.range 0 seq.len)]
-              (match (ir.compiler-ir-block-seq-borrow seq bi)
-                [(Block label instrs)
-                  (set!
-                    (array-ref slots bi)
-                    (ir.CompilerIrBlock.Block
-                      label
-                      (ir.CompilerIrInstrSeq
-                        (opt-copy-instr-slots instrs)
-                        instrs.len)))]))
-            (ir.CompilerIrBlockSeq slots seq.len))]))
-    (set! state.cow-cloned (__tl_make-array bool state.cow-blocks.len))
-    (for [bi (iterator.range 0 state.cow-blocks.len)]
-      (set! (array-ref state.cow-cloned bi) true))
+    (opt-thread-round-cow-start! (&mut state) (& blocks))
     (let
       [budget : (__tl_dyn-array i64) (__tl_make-array i64 1)]
       [changed? : bool
@@ -46754,6 +46752,8 @@
             (ir.compiler-ir-block-list-view (& blocks))
             merge)
           0)]
+      [next : ir.CompilerIrBlockList
+        (opt-thread-round-cow-finish! (&mut state) blocks)]
       (if changed?
         (begin
           (opt-use-cache-bump! cache)
@@ -46762,12 +46762,12 @@
             (Result
               (opt-thread-const-branch-later-rounds
                 type-segment-bases
-                (opt-cfg-simplify-blocks-with-mode (Array state.cow-blocks) to?)
+                (opt-cfg-simplify-blocks-with-mode next to?)
                 frame
                 (- remaining 1)
                 to?)
               true)))
-        (Result (Array state.cow-blocks) false)))))
+        (Result next false)))))
 
 (define (opt-thread-phi-block-candidate?
   [type-segment-bases : i64]
@@ -50016,6 +50016,12 @@
     (when (not candidate?) (return (Result func false)))
     (let
       [diagnostics? : bool (opt-verify-diagnostics-active?)]
+      ;; The rewrite consumes the blocks, so the production entry gate of
+      ;; `opt-function-pass-commit` runs here, on the intact input (#6305).
+      [_entry : unit
+        (when
+          (and (not diagnostics?) (not (opt-function-entry-ssa-ok? (& func))))
+          (return (Result func false)))]
       [saved : ir.CompilerIrFunction
         (if diagnostics?
           (ir.clone-compiler-ir-function (& func))
@@ -50032,12 +50038,17 @@
               false)
             (match (opt-verify-at
               "join_select"
-              (opt-function-pass-commit
-                "join_select"
-                (if diagnostics?
+              (if diagnostics?
+                (opt-function-pass-commit
+                  "join_select"
                   saved
-                  func)
-                (Result (opt-cfg-simplify-blocks next-blocks) next-frame true)))
+                  (Result (opt-cfg-simplify-blocks next-blocks) next-frame true))
+                (OptFunctionPassResult.Result
+                  (opt-function-replace-frame-blocks
+                    func
+                    next-frame
+                    (opt-cfg-simplify-blocks next-blocks))
+                  true)))
               [(Result next next-changed?)
                 (Result
                   (compiler-opt-debug-observe-function
@@ -50950,11 +50961,10 @@
                 (set!
                   builder
                   (ir.compiler-ir-instr-builder-with-capacity count))
-                (ir.compiler-ir-instr-builder-append-seq-range!
-                  (&mut builder)
-                  instrs
-                  0
-                  index)
+                (for [prev (iterator.range 0 index)]
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut builder)
+                    (ir.compiler-ir-instr-seq-take! instrs prev)))
                 (set! changed? true))
               (let
                 [emit : ir.CompilerIrInstr
@@ -50990,11 +51000,10 @@
                   (set!
                     builder
                     (ir.compiler-ir-instr-builder-with-capacity count))
-                  (ir.compiler-ir-instr-builder-append-seq-range!
-                    (&mut builder)
-                    instrs
-                    0
-                    index)
+                  (for [prev (iterator.range 0 index)]
+                    (ir.compiler-ir-instr-builder-push!
+                      (&mut builder)
+                      (ir.compiler-ir-instr-seq-take! instrs prev)))
                   (set! changed? true))
                 (when
                   changed?
@@ -56002,8 +56011,8 @@
   (let
     [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [slots : ir.CompilerIrInstrSeq
-      (ir.CompilerIrInstrSeq (opt-copy-instr-slots instrs) count)]
+    [slots : (__tl_dyn-array ir.CompilerIrInstr)
+      (__tl_make-array ir.CompilerIrInstr 0)]
     [block-changed? : bool false]
     [first : i64 minted.count]
     [bool-chain? : bool (opt-bool-branch-chain-check-block? label instrs)]
@@ -56011,7 +56020,8 @@
     (for [at (iterator.range 0 count)]
       (let
         [cur : ir.CompilerIrInstr
-          (ir.compiler-ir-instr-seq-take! (&mut slots) at)]
+          (ir.clone-compiler-ir-instr
+            (ir.compiler-ir-instr-seq-borrow instrs at))]
         [instr-changed? : bool false]
         (set! rw.changed? false)
         (opt-copy-subst-instr! (&mut rw) (& (deref env)) (&mut cur))
@@ -56088,8 +56098,20 @@
                       (opt-licm-guard-copy-resolve-ref (& (deref env)) src)]
                     (opt-copy-env-push! env (OptCopyEntry.Copy dst resolved))))]
               [_ unit])))
-        (when instr-changed? (set! block-changed? true))
-        (ir.compiler-ir-instr-seq-set! (&mut slots) at cur))
+        (cond
+          [instr-changed?
+            (unless
+              block-changed?
+              (set! slots (__tl_make-array ir.CompilerIrInstr count))
+              (for [prev (iterator.range 0 at)]
+                (set!
+                  (array-ref slots prev)
+                  (ir.clone-compiler-ir-instr
+                    (ir.compiler-ir-instr-seq-borrow instrs prev))))
+              (set! block-changed? true))
+            (set! (array-ref slots at) cur)]
+          [block-changed? (set! (array-ref slots at) cur)]
+          [else unit]))
       (when
         (opt-inline-instr-call? (ir.compiler-ir-instr-seq-borrow instrs at))
         (+= calls 1)))
@@ -56097,8 +56119,8 @@
       (OptMaybeInstrSeq.No)
       (OptMaybeInstrSeq.Some
         (if (= minted.count first)
-          slots
-          (opt-dom-cell-splice load.cells minted first slots.slots count))))))
+          (ir.CompilerIrInstrSeq slots count)
+          (opt-dom-cell-splice load.cells minted first slots count))))))
 
 ;; Substitute the rewritten loads' values into their uses, counting the uses
 ;; left afterwards (a phi input keeps its copy: copy substitution skips phis).
@@ -63685,11 +63707,20 @@
               (&mut load-state)
               tables
               (ir.compiler-ir-block-seq-borrow blocks index))
+              ;; A cloned workspace is not by itself a change: keep the
+              ;; original block when the rewrite produced the same words.
               [(Some next)
-                (set!
-                  (array-ref blocks.slots index)
-                  (ir.CompilerIrBlock.Block label next))
-                (set! changed? true)]
+                (unless
+                  (match (ir.compiler-ir-block-seq-borrow blocks index)
+                    [(Block _ instrs)
+                      (opt-instr-seq-eq
+                        settings.type-segment-bases
+                        instrs
+                        (& next))])
+                  (set!
+                    (array-ref blocks.slots index)
+                    (ir.CompilerIrBlock.Block label next))
+                  (set! changed? true))]
               [(No) unit])))))
     (Result (Array blocks) changed?)))
 
@@ -89245,11 +89276,10 @@
     [count : i64 (ir.compiler-ir-instr-seq-count at)]
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity (+ count 1))]
-    (ir.compiler-ir-instr-builder-append-seq-range!
-      (&mut builder)
-      (&mut at)
-      0
-      count)
+    (for [next (iterator.range 0 count)]
+      (ir.compiler-ir-instr-builder-push!
+        (&mut builder)
+        (ir.compiler-ir-instr-seq-take! (&mut at) next)))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.Jump exit-label))
