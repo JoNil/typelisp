@@ -143,8 +143,8 @@ in fn _tl_c257_load_alu_u32$typelisp
 match ^[[:space:]]+addl .*\(.*\), %(e[a-z]+|r[0-9]+d)$
 match ^[[:space:]]+xorl .*\(.*\), %(e[a-z]+|r[0-9]+d)$
 in fn _tl_c257_heap_children_sum$typelisp
-match ^[[:space:]]+leaq 1\(%r[a-z0-9]+,%r[a-z0-9]+\), %r[a-z0-9]+$
-match ^[[:space:]]+leaq 2\(%r[a-z0-9]+,%r[a-z0-9]+\), %r[a-z0-9]+$
+match ^[[:space:]]+leaq 1\(%r[a-z0-9]+,%r[a-z0-9]+(,1)?\), %r[a-z0-9]+$
+match ^[[:space:]]+leaq 2\(%r[a-z0-9]+,%r[a-z0-9]+(,1)?\), %r[a-z0-9]+$
 in fn _tl_c257_shift_add_single$typelisp
 match ^[[:space:]]+leaq 3\(,%r[a-z0-9]+,4\), %r[a-z0-9]+$
 in fn _tl_c257_add_two_addr$typelisp
