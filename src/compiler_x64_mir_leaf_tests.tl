@@ -6131,6 +6131,7 @@ entry:
         (ci.intern-compat-state-capture-active))]
     [prog (ir-text-program text false)]
     (be_state.compiler-backend-state-set-opt-level! st lvl)
+    (be_state.compiler-backend-state-set-optimize-for-size! st (= lvl 3))
     (be_state.compiler-backend-state-set-closed-link! st closed?)
     (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
       st
@@ -13838,6 +13839,208 @@ out:
         (test.assert-i64-eq scan.jmp 0 "scan's latch tests again itself")
         (test.assert-true pick.found "pick emits via -O1 MIR")
         (test.assert-i64-eq pick.jmp 0 "no trampoline jumps back into exit")))))
+
+;; The two comparisons leave on opposite arms. Both exits set the flag
+;; before its test, and the store and return still need the same flag.
+(test
+  mir-literal-phi-exits-keep-loop-fallthrough
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @scan(a=%0:i64, b=%1:i64, n=%2:i64, out=%3:(Ptr bool), end=%4:bool) -> bool vars 11 {
+entry:
+  jump head
+head:
+  %5 = phi [0, entry], [%8, latch] : i64
+  %6 = eq %5, %0 : i64
+  branch %6, exit, next
+next:
+  %7 = ne %5, %1 : i64
+  branch %7, latch, exit
+latch:
+  %8 = add %5, 1 : i64
+  %9 = lt %8, %2 : i64
+  branch %9, head, exit
+exit:
+  %10 = phi [true, head], [true, next], [false, latch] : bool
+  branch %10, hit, done
+hit:
+  store_ptr %3, %10 : bool
+  jump done
+done:
+  return %10
+}"]
+    [dynamic (string.replace (string.copy (& text)) "false, latch" "%4, latch")]
+    [cold (string.replace (string.copy (& text)) "vars 11 {" "vars 11 cold {")]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-unit (& text) target 2 true)]
+        [exits : i64 0]
+        (test.assert-i64-eq u.fn-units.len 1 "scan uses MIR")
+        (for [ins (& u.fn-instrs)]
+          (when
+            (= (cast ins.op : i64) mir_obj.mir-op-jcc)
+            (test.assert-i64-eq
+              (cast ins.cc : i64)
+              4
+              "only equality leaves the loop")
+            (let
+              [at : i64 (array-ref u.fn-block-starts.slots ins.imm)]
+              [move (& (array-ref u.fn-instrs.slots at))]
+              (test.assert-i64-eq
+                (cast move.op : i64)
+                mir_obj.mir-op-mov-ri
+                "exit sets its Phi")
+              (test.assert-i64-eq move.imm 1 "each hit sets true")
+              (test.assert-true
+                (any? [use (& u.fn-instrs)]
+                  (and
+                    (= (cast use.op : i64) mir_obj.mir-op-store-r)
+                    (= (cast use.width : i64) 1)
+                    (= use.src2 move.dst)))
+                "the store after the test reads the exit flag"))
+            (+= exits 1)
+            (when (= exits 2) (break))))
+        (test.assert-i64-eq exits 2 "both tests branch to exit moves"))
+      (test.assert-i64-eq
+        (unit-fn-cc
+          (& (ir-unit (& dynamic) target 2 true))
+          "scan"
+          mir_obj.mir-op-jcc)
+        5
+        "a nonliteral Phi input keeps the exit inline")
+      (test.assert-i64-eq
+        (unit-fn-cc
+          (& (ir-unit (& cold) target 2 true))
+          "scan"
+          mir_obj.mir-op-jcc)
+        5
+        "cold functions retain inline moves")
+      (test.assert-i64-eq
+        (unit-fn-cc
+          (& (ir-unit (& text) target 3 true))
+          "scan"
+          mir_obj.mir-op-jcc)
+        5
+        "-Os retains inline moves")
+      (test.assert-i64-eq
+        (unit-fn-cc
+          (& (ir-debug-unit (& text) target 2 true true))
+          "scan"
+          mir_obj.mir-op-jcc)
+        5
+        "debug moves stay with their source row"))))
+
+;; Follow both paths through the single-function MIR. Distinct block numbers
+;; can name the same instruction, including the trampoline's own first move.
+(define (check-phi-return
+  [text : (& str)]
+  [win? : bool]
+  [on-false : i64]
+  [on-true : i64]
+  [safe? : bool]) : unit
+  (let
+    [target
+      (if win?
+        (be_state.CompilerBackendTarget.Windows)
+        (be_state.CompilerBackendTarget.Linux))]
+    [u (ir-unit text target 2 true)]
+    [arg (mir_leaf.pick win? mir_leaf.r-rcx abi.compiler-reg-id-rdi)]
+    (test.assert-i64-eq u.fn-units.len 1 "expected one MIR function")
+    (for [c (iterator.range 0 2)]
+      (let
+        [regs (make-array i64 16)]
+        [pc : i64 0]
+        [stored : i64 -1]
+        [zero? false]
+        [tests : i64 0]
+        [result : i64 -1]
+        (set! (array-ref regs arg) c)
+        (for [_ (iterator.range 0 u.fn-instrs.len)]
+          (let
+            [ins (& (array-ref u.fn-instrs.slots pc))]
+            [op (cast ins.op : i64)]
+            [cc (cast ins.cc : i64)]
+            (+= pc 1)
+            (cond
+              [(= op mir_obj.mir-op-mov-ri)
+                (set! (array-ref regs (cast ins.dst : i64)) ins.imm)]
+              [(= op mir_obj.mir-op-store-r)
+                (set! stored (array-ref regs (cast ins.src2 : i64)))]
+              [(= op mir_obj.mir-op-test-rr)
+                (+= tests 1)
+                (let
+                  [a (array-ref regs (cast ins.src1 : i64))]
+                  [b (array-ref regs (cast ins.src2 : i64))]
+                  (set! zero? (= (bit-and a b) 0)))]
+              [(= op mir_obj.mir-op-jcc)
+                (test.assert-true
+                  (or (= cc 4) (= cc 5))
+                  "expected equality test")
+                (when
+                  (= zero? (= cc 4))
+                  (set! pc (array-ref u.fn-block-starts.slots ins.imm)))]
+              [(= op mir_obj.mir-op-jmp)
+                (set! pc (array-ref u.fn-block-starts.slots ins.imm))]
+              [(= op mir_obj.mir-op-ret)
+                (set! result (array-ref regs mir_leaf.r-rax))
+                (break)]
+              [else (io.panic "unexpected Phi return instruction")])))
+        (test.assert-i64-eq result (- 1 c) "Phi edge must reach its return")
+        (test.assert-i64-eq
+          stored
+          (mir_leaf.pick (= c 1) on-true on-false)
+          "Phi edge store")
+        (when
+          (and safe? (= c 1))
+          (test.assert-i64-eq tests 1 "safe copy folds the literal Phi test"))))))
+
+(test
+  mir-literal-phi-trampolines-reach-emitted-returns
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @check(c=%0:bool, p=%1:(Ptr bool)) -> i64 vars 4 {
+entry:
+  branch %0, join, next
+next:
+  store_ptr %1, %0 : bool
+  jump join
+join:
+  %2 = phi [false, entry], [true, next] : bool
+  branch %2, yes, via
+via:
+  jump no
+yes:
+  return 1
+no:
+  return 0
+}"]
+    ;; With moves on both arms even the original layout needs a trampoline.
+    [both
+      (string.replace
+        (string.copy (& text))
+        "store_ptr %1, %0"
+        "%3 = phi [true, entry] : bool\n  store_ptr %1, %3")]
+    ;; The store prevents threading past the first copy to the second.
+    [nested
+      (string.replace
+        (string.copy (& both))
+        "branch %2"
+        "store_ptr %1, %2 : bool\n  jump inner\ninner:\n  branch %2")]
+    [safe
+      (string.replace
+        (string.copy (& text))
+        "yes:\n  return 1\nno:\n  return 0"
+        "no:\n  return 0\nyes:\n  return 1")]
+    (for [win? (array false true)]
+      (check-phi-return (& text) win? 0 -1 false)
+      (check-phi-return (& both) win? 1 -1 false)
+      (check-phi-return (& nested) win? 1 0 false)
+      (check-phi-return (& safe) win? 0 -1 true))))
 
 ;; A frame address every use of which is the address of a load or constant
 ;; `gep` is no register value: each address is taken again in each block, and
