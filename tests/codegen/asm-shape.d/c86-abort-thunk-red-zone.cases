@@ -1,8 +1,12 @@
-# Located abort operand thunks stay out of red-zone functions (gate
-# stage2-regalloc-backend-asm-shape-gates). A thunk call writes its return
-# address at -8(%rsp), so a stub operand loaded through a register pointing
-# into the red zone would read a clobbered frame; such a stub keeps its staging
-# inline and calls the abort entry directly.
+# Located aborts in red-zone functions (gate
+# stage2-regalloc-backend-asm-shape-gates). The abort call writes its return
+# address at -8(%rsp), so every stub operand read through a register pointing
+# into the red zone must be staged before the call. Typed MIR stages all
+# operands into registers before `call tl_abort_thunk.o.at[...]`; a staging
+# run that sites share moves into the thunk (C392), which copies registers
+# only and jumps to the handler, so nothing reads the red zone after the call.
+# (The legacy text backend kept such stubs inline with a direct
+# `.L_tl_abort_tl_oob_abort_at` call; MIR's shape is equivalent or smaller.)
 
 args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
 
@@ -29,13 +33,22 @@ file abort_thunk_red_zone.tl
     (view-b? (& v) i)))
 end-file
 
-case abort-thunk-red-zone-stub-stays-inline
+case abort-thunk-red-zone-stages-before-call
 source {{work}}/abort_thunk_red_zone.tl
 args --no-entry
 target linux-x86_64
 opt 2
+in asm
+capture thunk ^[[:space:]]+call (tl_abort_thunk[.]o[.]at[.A-Za-z0-9_]*)$
 in fn _tl_abort_thunk_red_zone_copied_view_b_question
 match ^[[:space:]]+leaq -[0-9]+\(%rsp\), %rax$
-match ^[[:space:]]+pushq 8\(%rax\)$
-match ^[[:space:]]+call \.L_tl_abort_tl_oob_abort_at$
-not-contains tl_abort_thunk.
+match ^[[:space:]]+movq -[0-9]+\(%rsp\), %r[a-z0-9]+$
+match ^[[:space:]]+call {{thunk}}$
+match ^[.]L_tl_abort_site_[0-9]+_bounds:$
+match ^[[:space:]]+[.]tl_abort_row _tl_abort_thunk_red_zone_copied_view_b_question, .*, tl_oob_abort_at$
+not-match ^[[:space:]]+call [.]L_tl_abort_
+in fn {{thunk}}
+match ^[[:space:]]+jmp tl_site_tl_oob_abort_at$
+not-match \(
+not-match %rsp
+not-match ^[[:space:]]+(call|push|pop|sub|add|lea)

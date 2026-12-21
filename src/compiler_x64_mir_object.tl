@@ -1742,6 +1742,24 @@
   [handle : MirDataSinkHandle]
   [sym : (& str)]
   [target : (& str)]) : unit
+  (mir-data-sink-ensure-abort-staging-thunk!
+    handle
+    sym
+    target
+    (& (mir_instrs.new))
+    0
+    0))
+
+;; Ensure a deduplicated optional COMDAT abort thunk `sym` exists in `handle`:
+;; the `count` staging moves of `moves` from `from`, then a tail jump to
+;; `target`.
+(define (mir-data-sink-ensure-abort-staging-thunk!
+  [handle : MirDataSinkHandle]
+  [sym : (& str)]
+  [target : (& str)]
+  [moves : (& mir_instrs.Vec)]
+  [from : i64]
+  [count : i64]) : unit
   (let
     [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
     [home : arena.Arena (mir-data-sink-home-arena ptr)]
@@ -1765,11 +1783,13 @@
     (in-arena
       home
       (let
-        [tb : MirFnBuilder (mir-fn-builder-with-capacity 1)]
+        [tb : MirFnBuilder (mir-fn-builder-with-capacity (+ count 1))]
         [unit-idx : i64
           (unsafe
             (deref ptr).fn-units.len)]
         (mir-fn-builder-begin-block! (&mut tb))
+        (for [i (iterator.range from (+ from count))]
+          (mir_instrs.push-ref! (&mut tb.instrs) (array-ref moves.slots i)))
         (let
           [target-sym : i64 (mir-fn-builder-intern-sym! (&mut tb) target)]
           (mir-fn-builder-push-instr!

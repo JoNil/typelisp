@@ -12,7 +12,10 @@
 ;;   jumps into an earlier copy.
 ;; - argument entries (ELF): the calls of one function that all copy the same
 ;;   preserved register to the same argument register take an entry that does;
+;; - abort staging thunks: the argument copies shared by located abort calls
+;;   move into the abort thunk they call;
 ;; compiler_x64_mir_object applies the fold and tail plans while encoding.
+(import compiler_abi as abi)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_outline_miner as miner)
 (import compiler_x64_mir_object as mir_obj)
@@ -1904,3 +1907,256 @@
             (&mut counts)
             (&mut best)
             (&mut defined)))))))
+
+;; Abort staging thunks. A located abort `call tl_abort_thunk.<k>.at` never
+;; returns, and its return address (the abort row's pc) stays in the caller,
+;; so the copies and constants that stage its arguments right before it may as
+;; well run after it. A run that two calls share moves into a COMDAT thunk
+;; named for it, which ends in the handler jump; other runs stay inline. A run
+;; only writes caller-saved registers and never reads %rsp, which is one word
+;; lower in the thunk: the thunk is a frameless unwind leaf (no Win64 `.pdata`),
+;; reads no memory, and only the call itself writes below %rsp, as before.
+;; Debug builds, whose line rows name instructions, and crypto functions keep
+;; their runs. A plain `.at` thunk no call names any more goes.
+(define (abort-thunk-target [sym : (& str)]) : String
+  (cond
+    [(string.eq sym "tl_abort_thunk.o.at") "tl_site_tl_oob_abort_at"]
+    [(string.eq sym "tl_abort_thunk.d.at") "tl_site_tl_div_abort_at"]
+    [(string.eq sym "tl_abort_thunk.s.at") "tl_site_tl_shift_abort_at"]
+    [(string.eq sym "tl_abort_thunk.p.at") "tl_site_tl_panic_at"]
+    [else ""]))
+
+;; Whether `ins` sets a caller-saved register (Win64 when `coff`, else SysV)
+;; to a constant or to a general register other than %rsp.
+(define (abort-staging-move? [ins : mir_obj.MirInstr] [coff : bool]) : bool
+  (let
+    [op : i64 (cast ins.op : i64)]
+    [dst : i64 (cast ins.dst : i64)]
+    [src : i64 (cast ins.src1 : i64)]
+    (and
+      (< dst 16)
+      (!=
+        (bit-and
+          (shl 1 dst)
+          (if coff
+            0x0f07
+            0x0fc7))
+        0)
+      (< src 16)
+      (or
+        (= op mir_obj.mir-op-mov-ri)
+        (and
+          (= op mir_obj.mir-op-mov-rr)
+          (!= src 4)
+          (or (= (cast ins.width : i64) 4) (= (cast ins.width : i64) 8)))))))
+
+;; The register name of `reg` without its `%`.
+(define (abort-staging-reg [reg : i64]) : String
+  (let
+    [name : String (abi.compiler-abi-register-spelling reg)]
+    (string.substring (& name) 1 (- (string.string-length (& name)) 1))))
+
+;; `name` plus `.<w><src>_<dst>` for a copy, `.I<imm>_<dst>` (`m<abs>` below
+;; 0) for a constant.
+(define (abort-staging-name [name : (& str)] [ins : mir_obj.MirInstr]) : String
+  (let
+    [dst : String (abort-staging-reg (cast ins.dst : i64))]
+    (if (= (cast ins.op : i64) mir_obj.mir-op-mov-ri)
+      (string.concat5-borrowed
+        name
+        (if (< ins.imm 0)
+          ".Im"
+          ".I")
+        (&
+          (string.int->string
+            (if (< ins.imm 0)
+              (- 0 ins.imm)
+              ins.imm)))
+        "_"
+        (& dst))
+      (string.concat5-borrowed
+        name
+        (if (= (cast ins.width : i64) 4)
+          ".l"
+          ".q")
+        (& (abort-staging-reg (cast ins.src1 : i64)))
+        "_"
+        (& dst)))))
+
+(define (fold-abort-staging! [sink-address : i64] [debug? : bool]) : unit
+  (when (= sink-address 0) (return unit))
+  (let
+    [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
+    [handle : mir_obj.MirDataSinkHandle
+      (mir_obj.mir-data-sink-from-address sink-address)]
+    [view : MirShrinkView (shrink-view ptr)]
+    [n : i64 view.instrs.len]
+    ;; Per staged call: its index, its run's first and its thunk name.
+    [calls : mir_i64s.Vec (mir_i64s.new)]
+    [firsts : mir_i64s.Vec (mir_i64s.new)]
+    [names : mir_strings.Vec (mir_strings.new)]
+    [uses : symbol_map.Map (symbol_map.with-capacity 16)]
+    (for [f (iterator.range 0 view.units.len)]
+      (let
+        [fu (& (array-ref view.units.slots f))]
+        [fold? : bool
+          (not
+            (or
+              debug?
+              (string.is-string-prefix-at (& fu.symbol) "tl_abort_thunk." 0)
+              (crypto-symbol? (& fu.symbol))))]
+        ;; The SEH block's prologue stays whole.
+        [seh-blk : i64
+          (if (and (>= fu.seh-at 0) (< fu.seh-at fu.block-count))
+            (+ fu.block-start fu.seh-at)
+            -1)]
+        [b : i64 fu.block-start]
+        [start : i64 fu.instr-start]
+        (for [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+          (while (and
+            (< b (+ fu.block-start fu.block-count))
+            (<= (array-ref view.blocks.slots b) k))
+            (set!
+              start
+              (+
+                (array-ref view.blocks.slots b)
+                (if (= b seh-blk)
+                  fu.seh-prolog-end
+                  0)))
+            (+= b 1))
+          (let
+            [ins : mir_obj.MirInstr (array-ref view.instrs.slots k)]
+            (when
+              (and
+                (= (cast ins.op : i64) mir_obj.mir-op-call-sym)
+                (>= ins.imm 0)
+                (< ins.imm view.syms.len)
+                (>
+                  (string.string-length
+                    (&
+                      (abort-thunk-target
+                        (& (array-ref view.syms.slots ins.imm)))))
+                  0))
+              (let
+                [j : i64 k]
+                [name : String
+                  (string.copy (& (array-ref view.syms.slots ins.imm)))]
+                (when
+                  fold?
+                  (while (and
+                    (> j start)
+                    (abort-staging-move?
+                      (array-ref view.instrs.slots (- j 1))
+                      view.coff))
+                    (-= j 1))
+                  (for [i (iterator.range j k)]
+                    (set!
+                      name
+                      (abort-staging-name
+                        (& name)
+                        (array-ref view.instrs.slots i)))))
+                (mir_i64s.push-ref! (&mut calls) k)
+                (mir_i64s.push-ref! (&mut firsts) j)
+                (symbol_map.insert-ref!
+                  (&mut uses)
+                  (string.copy (& name))
+                  (+
+                    (symbol_map.lookup-value-or
+                      (symbol_map.get-borrowed (& uses) (& name))
+                      0)
+                    1))
+                (mir_strings.push-ref! (&mut names) name)))))))
+    (when (= calls.len 0) (return unit))
+    (let
+      [gone : (__tl_dyn-array bool) (__tl_make-array bool n)]
+      ;; Each thunk once: its name, entry and run (copied into `moves`).
+      [made : symbol_map.Map (symbol_map.with-capacity 16)]
+      [made-names : mir_strings.Vec (mir_strings.new)]
+      [made-entries : mir_strings.Vec (mir_strings.new)]
+      [made-at : mir_i64s.Vec (mir_i64s.new)]
+      [moves : mir_instrs.Vec (mir_instrs.new)]
+      ;; Plain entries some call still names.
+      [kept : symbol_map.Map (symbol_map.with-capacity 4)]
+      [dropped : i64 0]
+      (for [s (iterator.range 0 calls.len)]
+        (let
+          [k : i64 (array-ref calls.slots s)]
+          [j : i64 (array-ref firsts.slots s)]
+          [entry
+            (& (array-ref view.syms.slots (array-ref view.instrs.slots k).imm))]
+          [name (& (array-ref names.slots s))]
+          (if (and
+            (< j k)
+            (>=
+              (symbol_map.lookup-value-or
+                (symbol_map.get-borrowed (& uses) name)
+                0)
+              2))
+            (let
+              [sym-idx : i64
+                (symbol_map.lookup-value-or
+                  (symbol_map.get-borrowed (& made) name)
+                  -1)]
+              (when
+                (< sym-idx 0)
+                (set! sym-idx view.syms.len)
+                (symbol_map.insert-ref! (&mut made) (string.copy name) sym-idx)
+                (mir_strings.push-ref! (&mut made-names) (string.copy name))
+                (mir_strings.push-ref! (&mut made-entries) (string.copy entry))
+                (mir_i64s.push-ref! (&mut made-at) moves.len)
+                (for [i (iterator.range j k)]
+                  (mir_instrs.push-ref!
+                    (&mut moves)
+                    (array-ref view.instrs.slots i)))
+                (mir_i64s.push-ref! (&mut made-at) moves.len)
+                (in-arena
+                  (mir_obj.mir-data-sink-home-arena ptr)
+                  (mir_strings.push-ref! (&mut view.syms) (string.copy name))))
+              (for [i (iterator.range j k)]
+                (set! (array-ref gone i) true))
+              (+= dropped (- k j))
+              (set! (array-ref view.instrs.slots k).imm sym-idx))
+            (symbol_map.insert-ref! (&mut kept) (string.copy entry) 1))))
+      (when (= dropped 0) (return unit))
+      ;; A plain entry no call names any more goes; its instructions with it.
+      (let
+        [wp : i64 0]
+        (for [f (iterator.range 0 view.units.len)]
+          (let
+            [sym (& (array-ref view.units.slots f).symbol)]
+            (unless
+              (and
+                (> (string.string-length (& (abort-thunk-target sym))) 0)
+                (=
+                  (symbol_map.lookup-value-or
+                    (symbol_map.get-borrowed (& kept) sym)
+                    0)
+                  0))
+              (when
+                (!= wp f)
+                (unsafe
+                  (ptr-write!
+                    (ptr-offset (__tl_array-data view.units.slots) wp)
+                    (ptr-read (ptr-offset (__tl_array-data view.units.slots) f)))))
+              (+= wp 1))))
+        (set! view.units.len wp))
+      (drop-instrs!
+        (&mut view.instrs)
+        (&mut view.blocks)
+        (&mut view.units)
+        (& gone))
+      (unsafe
+        (set! (deref ptr).fn-instrs view.instrs)
+        (set! (deref ptr).fn-block-starts view.blocks)
+        (set! (deref ptr).fn-syms view.syms)
+        (set! (deref ptr).fn-units view.units))
+      (for [t (iterator.range 0 made-names.len)]
+        (let
+          [lo : i64 (array-ref made-at.slots (* t 2))]
+          (mir_obj.mir-data-sink-ensure-abort-staging-thunk!
+            handle
+            (& (array-ref made-names.slots t))
+            (& (abort-thunk-target (& (array-ref made-entries.slots t))))
+            (& moves)
+            lo
+            (- (array-ref made-at.slots (+ (* t 2) 1)) lo)))))))

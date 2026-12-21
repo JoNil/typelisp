@@ -152,7 +152,6 @@
   (cur-scc i64)
   (sites lmap.Map)
   (fsec? bool)
-  (red-zone? bool)
   (fname i64)
   (compact? bool)
   (framed? bool)
@@ -10211,7 +10210,6 @@
         -1)]
     (when
       (>= panic-site 0)
-      (when (and ctx.fsec? ctx.red-zone? (not ctx.crypto?)) (return false))
       (unless (emit-call-args! b ctx fa pi name args ty 0 false) (return false))
       (rr!
         b
@@ -11007,7 +11005,6 @@
         (when (< key 0) (return false))
         (when
           (>= site 0)
-          (when (and ctx.fsec? ctx.red-zone? (not ctx.crypto?)) (return false))
           (match ins
             [(BinOp _ op _ _ ty)
               (when
@@ -18949,7 +18946,6 @@
                             (bs.compiler-backend-state-function-sections?
                               st
                               target)
-                            red-zone?
                             fname
                             compact?
                             framed?

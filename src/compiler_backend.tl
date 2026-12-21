@@ -28346,7 +28346,9 @@ tl_shared_object_init:
 ;; one body (runtime_prune.fold-identical-functions).
 ;; Typed MIR functions are encoded after the closed-image text passes, so
 ;; they fold their identical bodies on their own (compiler_x64_mir_shrink), in
-;; every complete native link without debug info, -O1 included.
+;; every complete native link without debug info, -O1 included. First, in
+;; every compile, located abort calls share their argument staging through
+;; abort thunks (mir_shrink.fold-abort-staging!).
 (define (compiler-backend-fold-mir-functions!
   [backend-state : be_state.CompilerBackendState]
   [export-hashes : (& (__tl_dyn-array i64))]
@@ -28369,6 +28371,7 @@ tl_shared_object_init:
       ([shrink-arena (arena.make) arena.destroy-safe!])
       (in-arena
         shrink-arena
+        (mir_shrink.fold-abort-staging! sink debug?)
         (when
           (be_state.compiler-backend-state-closed-link? backend-state)
           (mir_shrink.fold-identical-functions! sink export-hashes)
