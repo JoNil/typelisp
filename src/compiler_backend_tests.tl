@@ -2373,7 +2373,9 @@
       (let
         [body (compiler-backend-asm-function-body text "_tl_read_ref")]
         (and
-          (asm-has? body "    movq (%r10), %r8\n    movq %r8, %rax\n")
+          (asm-has?
+            body
+            "    movq (%r10), %r8\n    movq %r8, 8(%rsp)\n    movq 8(%rsp), %rax\n")
           (asm-has? body "    ret")
           (match (source_tests.assemble-for-target (& text) (Windows))
             [(Ok _) true]
@@ -3779,11 +3781,10 @@
           (asm-has? asm "    .ascii \"az\"\n")
           (asm-has? asm "    .quad .L_tl_str_data_l2_12961_16211\n")
           (asm-lacks? asm "    cmpq %r11, %rax\n")
-          ;; COLD-1: the passing check falls through; the abort stub is
-          ;; out of line at the end of the function.
-          (asm-has?
-            asm
-            "    jae .Lf0_str_bounds_ok.0.cold\n.Lf0_str_bounds_ok.0:\n")
+          ;; The passing check branches over the in-line abort call.
+          (and
+            (asm-has? asm "    jb .Lf0_str_bounds_ok.0\n")
+            (asm-has? asm ".Lf0_str_bounds_ok.0:\n"))
           (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
           (asm-lacks? asm "tl_oob_abort:\n"))
         (be_state.backend-and4
@@ -30059,21 +30060,17 @@ entry:
     [(Ok asm)
       (and
         (be_state.backend-and8
-          ;; Both guards share a cold stub because they report the same
-          ;; location and operands. INT_MIN still selects the -1 test.
-          (asm-has?
-            asm
-            "    testq %r8, %r8\n    je .L_tl_abort_site_1_div_zero.cold\n1:\n")
+          ;; Both guards branch over the in-line abort call. INT_MIN still
+          ;; selects the -1 test.
+          (asm-has? asm "    testq %r8, %r8\n    jne 1f\n")
           ;; The red-zone leaf keeps its abort staging in line.
           (and
             (asm-has?
               asm
-              ".L_tl_abort_site_1_div_zero.cold:\n    movq %rax, %rsi\n    movq %r8, %rdx\n    call .L_tl_abort_tl_div_abort_at\n")
+              "    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_div_abort_at\n")
             (asm-lacks? asm "tl_abort_thunk."))
           (asm-has? asm "    cmpq $1, %rax\n    jno 1f\n")
-          (asm-has?
-            asm
-            "    cmpq $-1, %r8\n    je .L_tl_abort_site_1_div_zero.cold\n1:\n    cqto\n")
+          (asm-has? asm "    cmpq $-1, %r8\n    jne 1f\n")
           (asm-has? asm "    cqto\n")
           (asm-has? asm "    idivq %r8\n")
           (asm-has? asm "    movq %rdx, %rax\n")
@@ -30916,12 +30913,8 @@ entry:
     [(Ok asm)
       (be_state.backend-and8
         (asm-has? asm "    movq $-1,")
-        (asm-has?
-          asm
-          "    testq %r8, %r8\n    jl .L_tl_abort_site_1_shift_negative.cold\n")
-        (asm-has?
-          asm
-          "    cmpq $64, %r8\n    jae .L_tl_abort_site_1_shift_negative.cold\n")
+        (asm-has? asm "    testq %r8, %r8\n    jge 1f\n")
+        (asm-has? asm "    cmpq $64, %r8\n    jb 1f\n")
         ;; The red-zone leaf keeps its abort staging in line.
         (and
           (asm-has?
