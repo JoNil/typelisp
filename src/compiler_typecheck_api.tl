@@ -199,7 +199,8 @@
   [expanded : ast.AstProgram]
   [expanded-paths : ast.AstDeclPathList]
   [pools : ast.AstNodePoolContext]
-  [intern-state : (&mut ci.InternCompatState)])
+  [intern-state : (&mut ci.InternCompatState)]
+  [job-state : tc_core.TcJobState])
   (:cold) : spec.ResultSpecProgramWithPaths
   (if (not (spec.compiler-specialize-needed-with-pools (& expanded) pools))
     (Ok expanded expanded-paths)
@@ -238,7 +239,8 @@
                         (& normalized-paths)
                         (tc_core.tc-decl-path-list-last (& normalized-paths) "")
                         pools
-                        intern-state)]
+                        intern-state
+                        (tc_core.tc-spec-comptime-checker job-state pools))]
                     (unsafe
                       (ast.ast-node-pool-context-install! pools))
                     (ci.intern-compat-state-install! intern-state)
@@ -353,7 +355,8 @@
                     expanded
                     expanded-paths
                     pools
-                    (&mut intern-state))
+                    (&mut intern-state)
+                    job-state)
                     [(Ok final-program final-paths)
                       (let
                         [source-names : ci.InternSourceNameSessionHandle

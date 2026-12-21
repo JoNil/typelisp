@@ -1,0 +1,18 @@
+# Safety corpus cases: a comptime parameter's argument is checked in the
+# caller's scope and evaluated from its checked facts, exactly as its runtime
+# twin `(comptime ARG)`, and its value is substituted at the parameter's type
+# (#12106).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+spec_checked_width|run-exit|tests/safety/spec_checked_width.tl|42|-
+spec_checked_typed_substitution|run-exit|tests/safety/spec_checked_typed_substitution.tl|42|-
+spec_checked_caller_type|run-exit|tests/safety/spec_checked_caller_type.tl|42|-
+spec_checked_typed_substitution_reject|check-fail|tests/safety/spec_checked_typed_substitution_reject.tl|tests/safety/spec_checked_typed_substitution_reject.tl:7:5|error[E0206]: typecheck: if branches must match
+spec_checked_decl_length_reject|check-fail|tests/safety/spec_checked_decl_length_reject.tl|tests/safety/spec_checked_decl_length_reject.tl:9:6|error[E0506]: unsupported compile-time call length: it calls a declaration
+spec_checked_local_reject|check-fail|tests/safety/spec_checked_local_reject.tl|tests/safety/spec_checked_local_reject.tl:6:6|error[E0506]: compile-time evaluation cannot reference runtime variable 'string-length'
+spec_checked_untaken_arm_reject|check-fail|tests/safety/spec_checked_untaken_arm_reject.tl|tests/safety/spec_checked_untaken_arm_reject.tl:11:5|error[E0206]: typecheck: if branches must match
+spec_checked_unknown_type_reject|check-fail|tests/safety/spec_checked_unknown_type_reject.tl|tests/safety/spec_checked_unknown_type_reject.tl:5:8|error[E0201]: typecheck: unknown type Pair
+spec_checked_for_owned_local_reject|check-fail|tests/safety/spec_checked_for_owned_local_reject.tl|tests/safety/spec_checked_for_owned_local_reject.tl:14:20|error[E0506]: compile-time evaluation cannot reference runtime variable 'string-length'
+spec_checked_for_owned_shadow|run-exit|tests/safety/spec_checked_for_owned_shadow.tl|42|-
+spec_checked_u64_high|run-exit|tests/safety/spec_checked_u64_high.tl|42|-
+spec_checked_arg_type_reject|check-fail|tests/safety/spec_checked_arg_type_reject.tl|tests/safety/spec_checked_arg_type_reject.tl:6:6|error[E0701]: comptime argument 'n' for function 'g' has type bool, expected i64

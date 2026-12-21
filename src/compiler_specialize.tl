@@ -89,7 +89,10 @@
   (imports SpecImports)
   (shadow-state SpecTemplateShadowState)
   (shadow-head i64)
-  (module i64))
+  ;; The runtime binders in scope, newest first, and the declaration.
+  (locals (__tl_dyn-array i64))
+  (module i64)
+  (decl i64))
 
 (defstruct SpecTemplateEnv
   (address u64))
@@ -102,7 +105,9 @@
   [imports : SpecImports]
   [shadow-state : SpecTemplateShadowState]
   [shadow-head : i64]
-  [module : i64]) : SpecTemplateEnv
+  [locals : (__tl_dyn-array i64)]
+  [module : i64]
+  [decl : i64]) : SpecTemplateEnv
   (let
     [cell : (__tl_dyn-array SpecTemplateEnvData)
       (__tl_make-array
@@ -114,7 +119,9 @@
           imports
           shadow-state
           shadow-head
-          module))]
+          locals
+          module
+          decl))]
     (SpecTemplateEnv
       (unsafe
         (ptr->int (__tl_array-data cell))))))
@@ -298,12 +305,35 @@
     (spec_ci.intern-source-name-session-handle-from-state
       (spec-owner-intern-state owner))))
 
+;; Comptime argument EXPR in declaration DECL of MODULE, of parameter type
+;; EXPECTED (No for a type); it cannot capture LOCALS, the runtime binders.
+;; WHAT names it in a diagnostic.
+(defstruct SpecComptimeArg
+  (expr i64)
+  (module i64)
+  (decl i64)
+  (expected ast.AstMaybeType)
+  (locals (__tl_dyn-array i64))
+  (what String))
+
+;; The checker's evaluator of comptime arguments, as of `(comptime ARG)`.
+(defenum ResultSpecComptimeEval
+  (:must-use)
+  (Ok (-> (& ast.AstDeclPathList) SpecComptimeArg ctfe.ResultCtfe))
+  (Err (Box cdiag.CompilerDiagnostic)))
+
+(defstruct SpecComptimeChecker
+  (start (-> (& ast.AstProgram) (& ast.AstDeclPathList) ResultSpecComptimeEval)))
+
 ;; The specialization cache maps a canonical structural-key handle directly to
 ;; its session-owned generated-symbol handle.
 (defstruct SpecState
   (generated ast.AstDeclList)
   (cache spec_id_i64_map.Map)
-  (ctfe-env ctfe.CtfeEnv)
+  (eval (-> (& ast.AstDeclPathList) SpecComptimeArg ctfe.ResultCtfe))
+  ;; Per template order: its declaration's index.
+  (template-decls (__tl_dyn-array i64))
+  (paths ast.AstDeclPathList)
   (pools SpecOwnerContext)
   (scratch-ids ast.AstExprList))
 
@@ -385,7 +415,7 @@
           spec-profile-name-render-cache-misses-metric)))))
 
 (defenum SpecValueBinding
-  (Bind i64 ctfe.CompilerCtfeValue))
+  (Bind i64 ctfe.CompilerCtfeValue ast.AstType))
 
 (defstruct SpecValueSubst
   (slots-address u64)
@@ -495,12 +525,13 @@
 (define (spec-value-subst-cons
   [key-id : i64]
   [value : ctfe.CompilerCtfeValue]
+  [ty : ast.AstType]
   [rest : SpecValueSubst]) : SpecValueSubst
   (let
     [count : i64 rest.len]
     [slots : (__tl_dyn-array SpecValueBinding)
       (__tl_make-array SpecValueBinding (+ count 1))]
-    (set! (array-ref slots 0) (SpecValueBinding.Bind key-id value))
+    (set! (array-ref slots 0) (SpecValueBinding.Bind key-id value ty))
     (for [at (iterator.range 0 count)]
       (set! (array-ref slots (+ at 1)) (spec-value-subst-at (& rest) at)))
     (spec-value-subst-from-slots (& slots) (+ count 1))))
@@ -571,6 +602,98 @@
                   (ast.ast-pattern-fallback))))))
         cur)]
     [(or (Wildcard) (Literal _)) scope]))
+
+;; SCOPE without the name the variable expression BINDER-ID names; the owned
+;; `for` forms carry their binders as such expressions (#8704).
+(define (spec-binder-scope-mask-expr
+  [owner : (& owner SpecOwnerContext)]
+  [scope : SpecBinderScope]
+  [binder-id : i64]) : SpecBinderScope
+  (match (spec-expr-var-name-id-with-owner
+    owner
+    (& (spec-owner-expr-get owner binder-id)))
+    [(Some name) (spec-binder-scope-mask-name scope name)]
+    [(None) scope]))
+
+;; The scope EXPR's child CHILD is walked in: SCOPE without the names EXPR
+;; binds over CHILD. The rewrite and the substitution walks both take the
+;; name-binding forms' scopes from this one table, so a binder shadows a
+;; template exactly where it shadows a parameter, and is a runtime local to a
+;; comptime argument there (#12106). Let, lambda, match and `with` bind through
+;; the list masks above.
+(define (spec-binder-scope-child
+  [owner : (& owner SpecOwnerContext)]
+  [scope : SpecBinderScope]
+  [expr : (& ast.AstExpr)]
+  [child : i64]) : SpecBinderScope
+  (match expr
+    [(Foreach fe-box)
+      (match fe-box
+        [(Foreach index _ _ _ body)
+          (if (= child body)
+            (spec-binder-scope-mask-name scope index)
+            scope)]
+        [(Foreach2 outer _ _ _ inner _ _ _ body)
+          (if (= child body)
+            (spec-binder-scope-mask-name
+              (spec-binder-scope-mask-name scope outer)
+              inner)
+            scope)])]
+    [(ForeachActive lane _) (spec-binder-scope-mask-name scope lane)]
+    [(SpmdReduce reduce-box)
+      (match reduce-box
+        [(Reduce _ index _ _ _ _ val)
+          (if (= child val)
+            (spec-binder-scope-mask-name scope index)
+            scope)])]
+    [(SpmdScan scan-box)
+      (match scan-box
+        [(Scan _ index _ _ _ prefix _ _ val body)
+          (cond
+            [(= child val) (spec-binder-scope-mask-name scope index)]
+            [(= child body)
+              (spec-binder-scope-mask-name
+                (spec-binder-scope-mask-name scope index)
+                prefix)]
+            [else scope])])]
+    [(SpmdCompact compact-box)
+      (match compact-box
+        [(Compact index _ _ _ slot _ _ keep body)
+          (cond
+            [(= child keep) (spec-binder-scope-mask-name scope index)]
+            [(= child body)
+              (spec-binder-scope-mask-name
+                (spec-binder-scope-mask-name scope index)
+                slot)]
+            [else scope])])]
+    ;; A state binds its source and index names over all but its source.
+    [(ForOwnedState payload)
+      (if (= child (ast.ast-for-owned-state-source (& payload)))
+        scope
+        (spec-binder-scope-mask-expr
+          owner
+          (spec-binder-scope-mask-expr
+            owner
+            scope
+            (ast.ast-for-owned-state-source-name (& payload)))
+          (ast.ast-for-owned-state-index-name (& payload))))]
+    ;; A step binds its item and done names over them and its body; its source
+    ;; and index names use the state's binders and its expected type is read
+    ;; outside the binding.
+    [(ForOwnedStep payload)
+      (let
+        [item : i64 (ast.ast-for-owned-step-binding-name (& payload))]
+        [done : i64 (ast.ast-for-owned-step-done-name (& payload))]
+        (if (or
+          (= child item)
+          (= child done)
+          (= child (ast.ast-for-owned-step-body (& payload))))
+          (spec-binder-scope-mask-expr
+            owner
+            (spec-binder-scope-mask-expr owner scope item)
+            done)
+          scope))]
+    [_ scope]))
 
 (define (spec-binder-scope-templates [scope : SpecBinderScope]) : SpecTemplateEnv
   (match scope
@@ -783,10 +906,6 @@
   (match param
     [(Param name _ _) name]))
 
-(define (spec-state-ctfe-env [state : (& state SpecState)]) : ctfe.CtfeEnv
-  (match state
-    [(SpecState _ _ env _ _) env]))
-
 (define (spec-state-owner [state : (& state SpecState)]) : (&
     state
     SpecOwnerContext)
@@ -802,23 +921,6 @@
 
 (define (spec-state-expr-get [state : (& state SpecState)] [id : i64]) : ast.AstExpr
   (spec-owner-expr-get (spec-state-owner state) id))
-
-(define (spec-ctfe-eval
-  [state : (& state SpecState)]
-  [expr : (& ast.AstExpr)]
-  [module : i64]
-  [fuel : i64]) : ctfe.ResultCtfe
-  (let
-    [ctfe-env : ctfe.CtfeEnv (spec-state-ctfe-env state)]
-    [scoped : ctfe.CtfeEnv
-      (if (< module 0)
-        ctfe-env
-        (ctfe.ctfe-env-with-reflections
-          ctfe-env
-          (ctfe.ctfe-reflect-info-list-in-scope
-            (ctfe.ctfe-env-reflections (& ctfe-env))
-            module)))]
-    (ctfe.compiler-ctfe-eval expr scoped fuel)))
 
 (define (spec-type-kind? [ty : (& ast.AstType)]) : bool
   (cbi.compiler-builtin-refresh!)
@@ -1241,12 +1343,15 @@
         imports
         shadow-state
         -1
-        cbi.compiler-builtin-id-fix-empty))))
+        (__tl_make-array i64 0)
+        cbi.compiler-builtin-id-fix-empty
+        -1))))
 
-;; `templates` resolving bare names in `module`, with its shadows.
+;; `templates` resolving bare names in `module` for `decl`, with its shadows.
 (define (spec-template-env-in-module
   [templates : (& templates SpecTemplateEnv)]
-  [module : i64]) : SpecTemplateEnv
+  [module : i64]
+  [decl : i64]) : SpecTemplateEnv
   (let
     [data : SpecTemplateEnvData
       (spec-template-env-data (SpecTemplateEnv templates.address))]
@@ -1258,13 +1363,16 @@
       data.imports
       data.shadow-state
       data.shadow-head
-      module)))
+      data.locals
+      module
+      decl)))
 
-;; `templates` as a template body in `module` sees them: no binder of the call
-;; site shadows a template there.
+;; `templates` as a template body (declaration `decl`) in `module` sees them: no
+;; binder of the call site shadows a template there.
 (define (spec-template-env-template-scope
   [templates : (& templates SpecTemplateEnv)]
-  [module : i64]) : SpecTemplateEnv
+  [module : i64]
+  [decl : i64]) : SpecTemplateEnv
   (let
     [data : SpecTemplateEnvData
       (spec-template-env-data (SpecTemplateEnv templates.address))]
@@ -1276,7 +1384,9 @@
       data.imports
       data.shadow-state
       -1
-      module)))
+      (__tl_make-array i64 0)
+      module
+      decl)))
 
 (define (spec-template-lookup-slot
   [templates : (& templates SpecTemplateEnv)]
@@ -1368,31 +1478,39 @@
         name-id)]
     [alias-slot : i64
       (spec_id_i64_map.get-value-or (& data.imports.shadow-slots) name-id -1)]
-    (if (and (< slot 0) (< alias-slot 0))
-      ;; Names that cannot select a template need no shadow record.
-      (SpecTemplateEnv templates.address)
-      (spec-template-env-new
-        data.index
-        data.templates
-        data.values
-        data.next
-        data.imports
-        data.shadow-state
-        (let
-          [head : i64
-            (if (< slot 0)
-              data.shadow-head
-              (spec-template-shadow-state-append
-                data.shadow-state
-                data.shadow-head
-                slot))]
-          (if (< alias-slot 0)
-            head
+    (spec-template-env-new
+      data.index
+      data.templates
+      data.values
+      data.next
+      data.imports
+      data.shadow-state
+      (let
+        [head : i64
+          (if (< slot 0)
+            data.shadow-head
             (spec-template-shadow-state-append
               data.shadow-state
-              head
-              alias-slot)))
-        data.module))))
+              data.shadow-head
+              slot))]
+        (if (< alias-slot 0)
+          head
+          (spec-template-shadow-state-append data.shadow-state head alias-slot)))
+      (spec-locals-cons name-id (& data.locals))
+      data.module
+      data.decl)))
+
+;; LOCALS with NAME-ID in front. Binder scopes are shallow, so copy.
+(define (spec-locals-cons
+  [name-id : i64]
+  [locals : (& locals (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  (let
+    [out : (__tl_dyn-array i64)
+      (__tl_make-array i64 (+ (array-length locals) 1))]
+    (set! (array-ref out 0) name-id)
+    (for [index (iterator.range 0 (array-length locals))]
+      (set! (array-ref out (+ index 1)) (array-ref locals index)))
+    out))
 
 (define (spec-template-env-shadow-params
   [templates : (& templates SpecTemplateEnv)]
@@ -1449,6 +1567,23 @@
                   (ast.ast-node-pool-context-expr-get pools body-box)
                   (ast.ast-decl-meta-cold? decl-meta))))]
           [_ unit])))
+    out))
+
+(define (spec-template-decl-indexes [decls : (& ast.AstDeclList)]) : (__tl_dyn-array
+    i64)
+  (let
+    [out : (__tl_dyn-array i64)
+      (__tl_make-array i64 (ast.ast-decl-list-len decls))]
+    [len : i64 0]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(DefFn _ _ params _ _ _)
+          (when
+            (spec-param-list-has-comptime? params)
+            (set! (array-ref out len) index)
+            (+= len 1))]
+        [_ unit]))
     out))
 
 (define (gen-single-decl-list [decl : (& ast.AstDecl)]) : ast.AstDeclList
@@ -3501,113 +3636,6 @@
         (return true)))
     false))
 
-(define (spec-value-runtime-type-matches?
-  [state : (& SpecState)]
-  [value : (& ctfe.CompilerCtfeValue)]
-  [ty : (& ast.AstType)]) : bool
-  (let
-    [env : ctfe.CtfeEnv (spec-state-ctfe-env state)]
-    (cbi.compiler-builtin-refresh!)
-    (match value
-      [(I64 _) (ctfe.ctfe-type-eq-in-env env ty (& (I64)))]
-      [(F64 _) (ctfe.ctfe-type-eq-in-env env ty (& (F64)))]
-      [(F32 _) (ctfe.ctfe-type-eq-in-env env ty (& (F32)))]
-      [(Bool _) (ctfe.ctfe-type-eq-in-env env ty (& (Bool)))]
-      [(Char _) (ctfe.ctfe-type-eq-in-env env ty (& (Char)))]
-      [(or (String _ _) (Name _ _))
-        (ctfe.ctfe-type-eq-in-env env ty (& (String)))]
-      [(Unit) (ctfe.ctfe-type-eq-in-env env ty (& (Unit)))]
-      [(or (Expr _ _) (CapturedExpr _ _ _))
-        (ctfe.ctfe-type-eq-in-env env ty (& (Expr)))]
-      [(or (ExprList _) (CapturedExprList _ _))
-        (ctfe.ctfe-type-eq-in-env env ty (& (ExprList)))]
-      [(or (ExprClause _) (CapturedExprClause _ _))
-        (ctfe.ctfe-type-eq-in-env
-          env
-          ty
-          (& (Var cbi.compiler-builtin-id-fix-ExprClause)))]
-      [(or (ExprClauseList _) (CapturedExprClauseList _ _))
-        (ctfe.ctfe-type-eq-in-env
-          env
-          ty
-          (& (Var cbi.compiler-builtin-id-fix-ExprClauseList)))]
-      [(ExprBindingClause _)
-        (ctfe.ctfe-type-eq-in-env
-          env
-          ty
-          (& (Var cbi.compiler-builtin-id-fix-ExprBindingClause)))]
-      [(ExprBindingClauseList _)
-        (ctfe.ctfe-type-eq-in-env
-          env
-          ty
-          (& (Var cbi.compiler-builtin-id-fix-ExprBindingClauseList)))]
-      [(Pattern _)
-        (ctfe.ctfe-type-eq-in-env
-          env
-          ty
-          (& (Var cbi.compiler-builtin-id-fix-Pattern)))]
-      [(PatternList _)
-        (ctfe.ctfe-type-eq-in-env
-          env
-          ty
-          (& (Var cbi.compiler-builtin-id-fix-PatternList)))]
-      [(MatchArm _)
-        (ctfe.ctfe-type-eq-in-env
-          env
-          ty
-          (& (Var cbi.compiler-builtin-id-fix-MatchArm)))]
-      [(MatchArmList _)
-        (ctfe.ctfe-type-eq-in-env
-          env
-          ty
-          (& (Var cbi.compiler-builtin-id-fix-MatchArmList)))]
-      [(LetBinding _)
-        (ctfe.ctfe-type-eq-in-env
-          env
-          ty
-          (& (Var cbi.compiler-builtin-id-fix-LetBinding)))]
-      [(LetBindingList _)
-        (ctfe.ctfe-type-eq-in-env
-          env
-          ty
-          (& (Var cbi.compiler-builtin-id-fix-LetBindingList)))]
-      [(or (Type _) (TypeInfo _) (TypeInfoBox _) (TypeInfoList _)
-           (TypeField _ _) (TypeFieldList _) (TypeVariantPayload _)
-           (TypeVariantPayloadList _) (TypeVariant _ _) (TypeVariantList _))
-        false])))
-
-(define (spec-value-type-label [value : (& ctfe.CompilerCtfeValue)]) : String
-  (match value
-    [(I64 _) "i64"]
-    [(F64 _) "f64"]
-    [(F32 _) "f32"]
-    [(Bool _) "bool"]
-    [(Char _) "char"]
-    [(or (String _ _) (Name _ _)) "String"]
-    [(Unit) "unit"]
-    [(Type _) "type"]
-    [(or (Expr _ _) (CapturedExpr _ _ _)) "Expr"]
-    [(or (ExprList _) (CapturedExprList _ _)) "expr-list"]
-    [(or (ExprClause _) (CapturedExprClause _ _)) "ExprClause"]
-    [(or (ExprClauseList _) (CapturedExprClauseList _ _)) "ExprClauseList"]
-    [(ExprBindingClause _) "ExprBindingClause"]
-    [(ExprBindingClauseList _) "ExprBindingClauseList"]
-    [(Pattern _) "Pattern"]
-    [(PatternList _) "PatternList"]
-    [(MatchArm _) "MatchArm"]
-    [(MatchArmList _) "MatchArmList"]
-    [(LetBinding _) "LetBinding"]
-    [(LetBindingList _) "LetBindingList"]
-    [(TypeInfo _) "TypeInfo"]
-    [(TypeInfoBox _) "TypeInfoBox"]
-    [(TypeInfoList _) "TypeInfoList"]
-    [(TypeField _ _) "TypeField"]
-    [(TypeFieldList _) "TypeFieldList"]
-    [(TypeVariantPayload _) "TypeVariantPayload"]
-    [(TypeVariantPayloadList _) "TypeVariantPayloadList"]
-    [(TypeVariant _ _) "TypeVariant"]
-    [(TypeVariantList _) "TypeVariantList"]))
-
 ;; Head-first scan: slot 0 is the newest binding, so the first hit is the one
 ;; that shadows. Returns -1 when the name is unbound.
 (define (spec-type-subst-find [subs : (& subs SpecTypeSubst)] [name-id : i64]) : i64
@@ -3632,7 +3660,7 @@
 (define (spec-value-subst-find [subs : (& subs SpecValueSubst)] [name-id : i64]) : i64
   (for [at (iterator.range 0 subs.len)]
     (match (spec-value-subst-at subs at)
-      [(Bind key-id _) (when (= key-id name-id) (return at))]))
+      [(Bind key-id _ _) (when (= key-id name-id) (return at))]))
   (- 0 1))
 
 (define (spec-value-subst-lookup
@@ -3650,7 +3678,12 @@
     (if (< at 0)
       (Unit)
       (match (spec-value-subst-at subs at)
-        [(Bind _ value) value]))))
+        [(Bind _ value _) value]))))
+
+;; The declared type of comptime parameter `name-id` in `subs`.
+(define (spec-value-subst-type [subs : (& subs SpecValueSubst)] [name-id : i64]) : ast.AstType
+  (match (spec-value-subst-at subs (spec-value-subst-find subs name-id))
+    [(Bind _ _ ty) ty]))
 
 ;; An unbound name leaves the environment alone, so the hot inner-scope walk
 ;; shares the outer buffer instead of rebuilding it.
@@ -3665,7 +3698,7 @@
       [kept : i64 0]
       (for [at (iterator.range 0 subs.len)]
         (match (spec-value-subst-at subs at)
-          [(Bind key-id _)
+          [(Bind key-id _ _)
             (unless
               (= key-id name-id)
               (set! (array-ref slots kept) (spec-value-subst-at subs at))
@@ -3695,19 +3728,6 @@
   (SpecSubst
     (spec-type-subst-remove-name (& subs.types) name-id)
     (spec-value-subst-remove-name (& subs.values) name-id)))
-
-;; `subs` without the name the binder expression `binder-id` names, when it is
-;; a variable (possibly span-wrapped). The owned `for` forms carry their
-;; binders as variable expressions (#8704).
-(define (spec-subst-remove-binder-expr
-  [owner : (& owner SpecOwnerContext)]
-  [subs : (& subs SpecSubst)]
-  [binder-id : i64]) : SpecSubst
-  (match (spec-expr-var-name-id-with-owner
-    owner
-    (& (spec-owner-expr-get owner binder-id)))
-    [(Some name) (spec-subst-remove-name subs name)]
-    [(None) (deref subs)]))
 
 (define (spec-subst-remove-params
   [subs : (& subs SpecSubst)]
@@ -3964,32 +3984,15 @@
 (define (spec-ctfe-value-to-expr-with-owner
   [owner : (& owner SpecOwnerContext)]
   [value : (& ctfe.CompilerCtfeValue)]
+  [ty : (& ast.AstType)]
   [origin : (& ast.AstExpr)]) : ResultSpecSubExpr
   (match value
-    [(I64 n)
-      (Ok (spec-owner-expr-push owner (& (Literal (ast.ast-lit-int n)))))]
-    [(F64 n)
+    ;; At the parameter's type, as lowering spells a comptime value.
+    [(or (I64 _) (F64 _) (F32 _) (Bool _) (Char _) (Unit))
       (Ok
         (spec-owner-expr-push
           owner
-          (&
-            (Literal
-              (ast.ast-lit-float (& (cfloat.compiler-float-format-f64 n)))))))]
-    [(F32 n)
-      (Ok
-        (ast.ast-expr-ann-with-pools
-          (spec-owner-pools owner)
-          (spec-owner-expr-push
-            owner
-            (&
-              (Literal
-                (ast.ast-lit-float
-                  (&
-                    (cfloat.compiler-float-format-f64
-                      (cfloat.compiler-float-round-f32-as-f64 n)))))))
-          (& (F32))))]
-    [(Bool b) (Ok (spec-owner-expr-push owner (& (Literal (Bool b)))))]
-    [(Char c) (Ok (spec-owner-expr-push owner (& (Literal (Char c)))))]
+          (& (Literal (ctfe.ctfe-value-to-literal-for-type value ty)))))]
     [(or (String _ _) (Name _ _))
       (Err
         (box
@@ -3997,7 +4000,6 @@
             (RuntimeSubstitution)
             origin
             "cannot substitute compile-time String value into runtime expression")))]
-    [(Unit) (Ok (spec-owner-expr-push owner (& (Literal (Unit)))))]
     [(Type ty)
       (Err
         (box
@@ -4305,78 +4307,70 @@
         (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
           [(Param param-name param-ty is-comptime)
             (if is-comptime
-              (match (spec-ctfe-eval
-                state
-                (& arg)
-                arg-module
-                (ctfe.ctfe-fuel-limit))
-                [(Ok value _)
-                  (if (spec-type-kind? (& param-ty))
-                    (match (& value)
-                      [(Type _)
-                        (match (spec-rewrite-specialized-args-at
-                          params
-                          args
-                          (+ index 1)
-                          call-id
-                          templates
-                          state
-                          arg-module
-                          fn-name)
-                          [(Ok rest-values rest-runtime)
-                            (Ok
-                              (spec-value-cons value rest-values)
-                              rest-runtime)]
-                          [(Err diag) (Err diag)])]
-                      [_
+              (let
+                [type? : bool (spec-type-kind? (& param-ty))]
+                [what : String
+                  (str_cat.str-cat
+                    "comptime argument '"
+                    (spec_ci.intern-compat-state-str
+                      (spec-state-intern state)
+                      param-name)
+                    "' for function '"
+                    (string.copy (& fn-name))
+                    "'")]
+                [checked state.eval]
+                [env-data
+                  (spec-template-env-data (SpecTemplateEnv templates.address))]
+                [value : ctfe.CompilerCtfeValue
+                  (match (checked
+                    (& state.paths)
+                    (SpecComptimeArg
+                      arg-id
+                      arg-module
+                      env-data.decl
+                      (if type?
+                        (ast.AstMaybeType.No)
+                        (Some param-ty))
+                      env-data.locals
+                      (string.copy (& what))))
+                    [(Ok value _) value]
+                    [(Err diag)
+                      (return
                         (Err
                           (box
-                            (spec-diagnostic-at-expr
-                              (SpecializationArgument)
-                              (& arg)
-                              (str_cat.str-cat
-                                "comptime argument '"
-                                (spec_ci.intern-compat-state-str
-                                  (spec-state-intern state)
-                                  param-name)
-                                "' for function '"
-                                fn-name
-                                "' must be a type value such as `(type i64)`"))))])
-                    (if (spec-value-runtime-type-matches?
-                      state
-                      (& value)
-                      (& param-ty))
-                      (match (spec-rewrite-specialized-args-at
-                        params
-                        args
-                        (+ index 1)
-                        call-id
-                        templates
-                        state
-                        arg-module
-                        fn-name)
-                        [(Ok rest-values rest-runtime)
-                          (Ok (spec-value-cons value rest-values) rest-runtime)]
-                        [(Err diag) (Err diag)])
-                      (Err
-                        (box
-                          (spec-diagnostic-at-expr
-                            (SpecializationArgument)
-                            (& arg)
-                            (str_cat.str-cat
-                              "comptime argument '"
-                              (spec_ci.intern-compat-state-str
-                                (spec-state-intern state)
-                                param-name)
-                              "' for function '"
-                              fn-name
-                              "' has type "
-                              (spec-value-type-label (& value))
-                              ", expected "
-                              (spec-type-key-with-owner
-                                (& state.pools)
-                                (& param-ty))))))))]
-                [(Err diag) (Err diag)])
+                            (cdiag.compiler-diagnostic-with-fallback-path
+                              (deref diag)
+                              (ast.ast-decl-path-list-get
+                                (& state.paths)
+                                env-data.decl
+                                "")))))])]
+                (when
+                  (and
+                    type?
+                    (match (& value)
+                      [(Type _) false]
+                      [_ true]))
+                  (return
+                    (Err
+                      (box
+                        (spec-diagnostic-at-expr
+                          (SpecializationArgument)
+                          (& arg)
+                          (str_cat.str-cat
+                            what
+                            " must be a type value such as `(type i64)`"))))))
+                (match (spec-rewrite-specialized-args-at
+                  params
+                  args
+                  (+ index 1)
+                  call-id
+                  templates
+                  state
+                  arg-module
+                  fn-name)
+                  [(Ok rest-values rest-runtime)
+                    (Ok (spec-value-cons value rest-values) rest-runtime)]
+                  [(Err diag) (Err diag)]))
               (let
                 [rewritten-arg : i64
                   (try (spec-rewrite-expr templates state arg-id))]
@@ -4440,6 +4434,7 @@
                       name
                       (ctfe.ctfe-value-owned-copy
                         (& (array-ref values.slots at)))
+                      ty
                       value-subs)
                     type-subs))]
               [(Err diag) (Err diag)])
@@ -4505,7 +4500,10 @@
                       [body-templates : SpecTemplateEnv
                         (spec-template-env-shadow-params
                           (&
-                            (spec-template-env-template-scope templates module))
+                            (spec-template-env-template-scope
+                              templates
+                              module
+                              (array-ref state.template-decls order)))
                           runtime-params)]
                       [rewritten-body : i64
                         (try
@@ -4698,133 +4696,6 @@
                       ra
                       (ast.clone-ast-match-arm-list arms))))
                 (Ok expr-id)))])]
-      [(Foreach fe-box)
-        (match fe-box
-          [(Foreach index index-ty s e b)
-            (let
-              [ch : bool false]
-              [bt : SpecTemplateEnv
-                (spec-template-env-shadow-name templates index)]
-              [rs : i64 (spec-rw-step ch templates state s)]
-              [re : i64 (spec-rw-step ch templates state e)]
-              [rb : i64 (spec-rw-step ch (& bt) state b)]
-              (if ch
-                (Ok
-                  (ast.ast-expr-foreach-id-with-pools p index index-ty rs re rb))
-                (Ok expr-id)))]
-          [(Foreach2 outer o-ty os oe inner i-ty is ie b)
-            (let
-              [ch : bool false]
-              [ot : SpecTemplateEnv
-                (spec-template-env-shadow-name templates outer)]
-              [bt : SpecTemplateEnv
-                (spec-template-env-shadow-name (& ot) inner)]
-              [ros : i64 (spec-rw-step ch templates state os)]
-              [roe : i64 (spec-rw-step ch templates state oe)]
-              [ris : i64 (spec-rw-step ch templates state is)]
-              [rie : i64 (spec-rw-step ch templates state ie)]
-              [rb : i64 (spec-rw-step ch (& bt) state b)]
-              (if ch
-                (Ok
-                  (ast.ast-expr-foreach2-id-with-pools
-                    p
-                    outer
-                    o-ty
-                    ros
-                    roe
-                    inner
-                    i-ty
-                    ris
-                    rie
-                    rb))
-                (Ok expr-id)))])]
-      [(ForeachActive lane body-box)
-        (let
-          [ch : bool false]
-          [bt : SpecTemplateEnv (spec-template-env-shadow-name templates lane)]
-          [rb : i64 (spec-rw-step ch (& bt) state body-box)]
-          (if ch
-            (Ok (ast.ast-expr-foreach-active-with-pools p lane rb))
-            (Ok expr-id)))]
-      [(SpmdReduce reduce-box)
-        (match reduce-box
-          [(Reduce op index ty s e init val)
-            (let
-              [ch : bool false]
-              [vt : SpecTemplateEnv
-                (spec-template-env-shadow-name templates index)]
-              [rs : i64 (spec-rw-step ch templates state s)]
-              [re : i64 (spec-rw-step ch templates state e)]
-              [ri : i64 (spec-rw-step ch templates state init)]
-              [rv : i64 (spec-rw-step ch (& vt) state val)]
-              (if ch
-                (Ok
-                  (ast.ast-expr-spmd-reduce-id-with-pools
-                    p
-                    op
-                    index
-                    ty
-                    rs
-                    re
-                    ri
-                    rv))
-                (Ok expr-id)))])]
-      [(SpmdScan scan-box)
-        (match scan-box
-          [(Scan op index ty s e prefix p-ty init val body)
-            (let
-              [ch : bool false]
-              [vt : SpecTemplateEnv
-                (spec-template-env-shadow-name templates index)]
-              [bt : SpecTemplateEnv
-                (spec-template-env-shadow-name (& vt) prefix)]
-              [rs : i64 (spec-rw-step ch templates state s)]
-              [re : i64 (spec-rw-step ch templates state e)]
-              [ri : i64 (spec-rw-step ch templates state init)]
-              [rv : i64 (spec-rw-step ch (& vt) state val)]
-              [rb : i64 (spec-rw-step ch (& bt) state body)]
-              (if ch
-                (Ok
-                  (ast.ast-expr-spmd-scan-id-with-pools
-                    p
-                    op
-                    index
-                    ty
-                    rs
-                    re
-                    prefix
-                    p-ty
-                    ri
-                    rv
-                    rb))
-                (Ok expr-id)))])]
-      [(SpmdCompact compact-box)
-        (match compact-box
-          [(Compact index ty s e slot s-ty init keep body)
-            (let
-              [ch : bool false]
-              [kt : SpecTemplateEnv
-                (spec-template-env-shadow-name templates index)]
-              [bt : SpecTemplateEnv (spec-template-env-shadow-name (& kt) slot)]
-              [rs : i64 (spec-rw-step ch templates state s)]
-              [re : i64 (spec-rw-step ch templates state e)]
-              [ri : i64 (spec-rw-step ch templates state init)]
-              [rk : i64 (spec-rw-step ch (& kt) state keep)]
-              [rb : i64 (spec-rw-step ch (& bt) state body)]
-              (if ch
-                (Ok
-                  (ast.ast-expr-spmd-compact-id-with-pools
-                    p
-                    index
-                    ty
-                    rs
-                    re
-                    slot
-                    s-ty
-                    ri
-                    rk
-                    rb))
-                (Ok expr-id)))])]
       [(WithResource wr-box)
         (match wr-box
           [(WithResource bindings body)
@@ -4839,7 +4710,7 @@
   [expr : ast.AstExpr]) : ResultSpecSubExpr
   (let
     [start : i64 state.scratch-ids.len]
-    (ast.ast-expr-child-ids-into! expr (&mut state.scratch-ids))
+    (ast.ast-expr-ref-child-ids-into! (& expr) (&mut state.scratch-ids))
     (let
       [end : i64 state.scratch-ids.len]
       [ch : bool false]
@@ -4847,7 +4718,16 @@
       (while (< i end)
         (let
           [cid : i64 (ast.ast-expr-list-get (& state.scratch-ids) i -1)]
-          (match (spec-rewrite-expr templates state cid)
+          (match (spec-rewrite-expr
+            (&
+              (spec-binder-scope-templates
+                (spec-binder-scope-child
+                  (& state.pools)
+                  (SpecBinderScope.Templates (deref templates))
+                  (& expr)
+                  cid)))
+            state
+            cid)
             [(Ok next)
               (when
                 (!= next cid)
@@ -5104,7 +4984,17 @@
           i
           (ast.ast-expr-child-fallback))
           [(ast.AstExprChild.Expr cid)
-            (match (spec-substitute-walk-with-owner owner subs walk cid)
+            (match (spec-substitute-walk-with-owner
+              owner
+              (&
+                (spec-binder-scope-subst
+                  (spec-binder-scope-child
+                    owner
+                    (SpecBinderScope.Subst (deref subs))
+                    expr
+                    cid)))
+              walk
+              cid)
               [(Ok next)
                 (when
                   (!= next cid)
@@ -5198,7 +5088,20 @@
               [next : i64
                 (try
                   (if (and array? (= index 1))
-                    (spec-substitute-walk-with-owner owner subs walk arg)
+                    ;; The length is type syntax: a value is its bare literal.
+                    (match (spec-expr-var-name-id-with-owner
+                      owner
+                      (& (spec-owner-expr-get owner arg)))
+                      [(Some id)
+                        (if (< (spec-value-subst-find (& subs.values) id) 0)
+                          (spec-substitute-walk-with-owner owner subs walk arg)
+                          (spec-ctfe-value-to-expr-with-owner
+                            owner
+                            (& (spec-value-subst-value (& subs.values) id))
+                            (& (spec-value-subst-type (& subs.values) id))
+                            (& expr)))]
+                      [(None)
+                        (spec-substitute-walk-with-owner owner subs walk arg)])
                     (spec-substitute-type-expr-with-owner owner subs walk arg)))]
               (when (!= next arg) (set! ch true))
               (ast.ast-expr-list-push (&mut rewritten) next)))
@@ -5264,14 +5167,23 @@
           [(None)
             (match (spec-value-subst-lookup (& subs.values) name)
               [(Some _)
-                (match (spec-ctfe-value-to-expr-with-owner
-                  owner
-                  (& (spec-value-subst-value (& subs.values) name))
-                  expr)
-                  [(Ok literal) (Ok literal)]
-                  [(Err diag)
-                    (spec-subst-hold-value-failure! (&mut walk.held) diag)
-                    (Ok (spec-substitute-keep-or-push owner expr-id expr))])]
+                (let
+                  ;; At its declared type, as the parameter's runtime twin.
+                  [ty : ast.AstType
+                    (spec-substitute-type-with-owner
+                      owner
+                      (spec-value-subst-type (& subs.values) name)
+                      (& subs.types))]
+                  (match (spec-ctfe-value-to-expr-with-owner
+                    owner
+                    (& (spec-value-subst-value (& subs.values) name))
+                    (& ty)
+                    expr)
+                    [(Ok literal)
+                      (Ok (ast.ast-expr-ann-with-pools p literal (& ty)))]
+                    [(Err diag)
+                      (spec-subst-hold-value-failure! (&mut walk.held) diag)
+                      (Ok (spec-substitute-keep-or-push owner expr-id expr))]))]
               [(None) (Ok (spec-substitute-keep-or-push owner expr-id expr))])])]
       [(Lambda lambda-box)
         (match (& (__tl-box-place lambda-box))
@@ -5306,154 +5218,6 @@
                       ret)
                     mb))
                 (Ok (spec-substitute-keep-or-push owner expr-id expr))))])]
-      [(Foreach fe-box)
-        (match (& (__tl-box-place fe-box))
-          [(Foreach index index-ty s e b)
-            (let
-              [ch : bool false]
-              [mt : ast.AstMaybeType
-                (spec-substitute-type-step
-                  owner
-                  (& subs.types)
-                  index-ty
-                  (&mut ch))]
-              [bs : SpecSubst (spec-subst-remove-name subs index)]
-              [ms : i64 (spec-sub-step ch owner subs walk s)]
-              [me : i64 (spec-sub-step ch owner subs walk e)]
-              [mb : i64 (spec-sub-step ch owner (& bs) walk b)]
-              (if ch
-                (Ok
-                  (ast.ast-expr-foreach-id-with-pools
-                    p
-                    index
-                    (spec-substitute-type-or-clone mt index-ty)
-                    ms
-                    me
-                    mb))
-                (Ok (spec-substitute-keep-or-push owner expr-id expr))))]
-          [(Foreach2 outer o-ty os oe inner i-ty is ie b)
-            (let
-              [ch : bool false]
-              [mt0 : ast.AstMaybeType
-                (spec-substitute-type-step owner (& subs.types) o-ty (&mut ch))]
-              [mt1 : ast.AstMaybeType
-                (spec-substitute-type-step owner (& subs.types) i-ty (&mut ch))]
-              [osubs : SpecSubst (spec-subst-remove-name subs outer)]
-              [bsubs : SpecSubst (spec-subst-remove-name (& osubs) inner)]
-              [ms0 : i64 (spec-sub-step ch owner subs walk os)]
-              [me0 : i64 (spec-sub-step ch owner subs walk oe)]
-              [ms1 : i64 (spec-sub-step ch owner subs walk is)]
-              [me1 : i64 (spec-sub-step ch owner subs walk ie)]
-              [mb : i64 (spec-sub-step ch owner (& bsubs) walk b)]
-              (if ch
-                (Ok
-                  (ast.ast-expr-foreach2-id-with-pools
-                    p
-                    outer
-                    (spec-substitute-type-or-clone mt0 o-ty)
-                    ms0
-                    me0
-                    inner
-                    (spec-substitute-type-or-clone mt1 i-ty)
-                    ms1
-                    me1
-                    mb))
-                (Ok (spec-substitute-keep-or-push owner expr-id expr))))])]
-      ;; A lane name shadows the parameter of that name in the body, a type
-      ;; parameter as much as a value parameter, like every other binder (#8704).
-      [(ForeachActive lane body-box)
-        (let
-          [ch : bool false]
-          [bs : SpecSubst (spec-subst-remove-name subs lane)]
-          [mb : i64 (spec-sub-step ch owner (& bs) walk body-box)]
-          (if ch
-            (Ok (ast.ast-expr-foreach-active-with-pools p lane mb))
-            (Ok (spec-substitute-keep-or-push owner expr-id expr))))]
-      [(SpmdReduce reduce-box)
-        (match (& (__tl-box-place reduce-box))
-          [(Reduce op index ty s e init val)
-            (let
-              [ch : bool false]
-              [mt : ast.AstMaybeType
-                (spec-substitute-type-step owner (& subs.types) ty (&mut ch))]
-              [vs : SpecSubst (spec-subst-remove-name subs index)]
-              [ms : i64 (spec-sub-step ch owner subs walk s)]
-              [me : i64 (spec-sub-step ch owner subs walk e)]
-              [mi : i64 (spec-sub-step ch owner subs walk init)]
-              [mv : i64 (spec-sub-step ch owner (& vs) walk val)]
-              (if ch
-                (Ok
-                  (ast.ast-expr-spmd-reduce-id-with-pools
-                    p
-                    op
-                    index
-                    (spec-substitute-type-or-clone mt ty)
-                    ms
-                    me
-                    mi
-                    mv))
-                (Ok (spec-substitute-keep-or-push owner expr-id expr))))])]
-      [(SpmdScan scan-box)
-        (match (& (__tl-box-place scan-box))
-          [(Scan op index ty s e prefix p-ty init val body)
-            (let
-              [ch : bool false]
-              [mt0 : ast.AstMaybeType
-                (spec-substitute-type-step owner (& subs.types) ty (&mut ch))]
-              [mt1 : ast.AstMaybeType
-                (spec-substitute-type-step owner (& subs.types) p-ty (&mut ch))]
-              [vs : SpecSubst (spec-subst-remove-name subs index)]
-              [bs : SpecSubst (spec-subst-remove-name (& vs) prefix)]
-              [ms : i64 (spec-sub-step ch owner subs walk s)]
-              [me : i64 (spec-sub-step ch owner subs walk e)]
-              [mi : i64 (spec-sub-step ch owner subs walk init)]
-              [mv : i64 (spec-sub-step ch owner (& vs) walk val)]
-              [mb : i64 (spec-sub-step ch owner (& bs) walk body)]
-              (if ch
-                (Ok
-                  (ast.ast-expr-spmd-scan-id-with-pools
-                    p
-                    op
-                    index
-                    (spec-substitute-type-or-clone mt0 ty)
-                    ms
-                    me
-                    prefix
-                    (spec-substitute-type-or-clone mt1 p-ty)
-                    mi
-                    mv
-                    mb))
-                (Ok (spec-substitute-keep-or-push owner expr-id expr))))])]
-      [(SpmdCompact compact-box)
-        (match (& (__tl-box-place compact-box))
-          [(Compact index ty s e slot s-ty init keep body)
-            (let
-              [ch : bool false]
-              [mt0 : ast.AstMaybeType
-                (spec-substitute-type-step owner (& subs.types) ty (&mut ch))]
-              [mt1 : ast.AstMaybeType
-                (spec-substitute-type-step owner (& subs.types) s-ty (&mut ch))]
-              [ks : SpecSubst (spec-subst-remove-name subs index)]
-              [bs : SpecSubst (spec-subst-remove-name (& ks) slot)]
-              [ms : i64 (spec-sub-step ch owner subs walk s)]
-              [me : i64 (spec-sub-step ch owner subs walk e)]
-              [mi : i64 (spec-sub-step ch owner subs walk init)]
-              [mk : i64 (spec-sub-step ch owner (& ks) walk keep)]
-              [mb : i64 (spec-sub-step ch owner (& bs) walk body)]
-              (if ch
-                (Ok
-                  (ast.ast-expr-spmd-compact-id-with-pools
-                    p
-                    index
-                    (spec-substitute-type-or-clone mt0 ty)
-                    ms
-                    me
-                    slot
-                    (spec-substitute-type-or-clone mt1 s-ty)
-                    mi
-                    mk
-                    mb))
-                (Ok (spec-substitute-keep-or-push owner expr-id expr))))])]
       [(Let let-box)
         (match (& (__tl-box-place let-box))
           [(Let bindings body-box)
@@ -5480,48 +5244,22 @@
                       (ast.clone-ast-let-binding-list bindings))
                     rbody))
                 (Ok (spec-substitute-keep-or-push owner expr-id expr))))])]
-      ;; The loop's source and index names bind in its body; only the source
-      ;; expression is evaluated outside them. The name slots are binders, never
-      ;; substituted, so a binder named like a parameter shadows it (#8704).
-      [(ForOwnedState payload)
-        (let
-          [ch : bool false]
-          [sn : i64 (ast.ast-for-owned-state-source-name (& payload))]
-          [in : i64 (ast.ast-for-owned-state-index-name (& payload))]
-          [ws : SpecSubst (spec-subst-remove-binder-expr owner subs sn)]
-          [is : SpecSubst (spec-subst-remove-binder-expr owner (& ws) in)]
-          [msn : i64 (spec-sub-step ch owner (& is) walk sn)]
-          [min : i64 (spec-sub-step ch owner (& is) walk in)]
-          [msrc : i64
-            (spec-sub-step
-              ch
-              owner
-              subs
-              walk
-              (ast.ast-for-owned-state-source (& payload)))]
-          [mbody : i64
-            (spec-sub-step
-              ch
-              owner
-              (& is)
-              walk
-              (ast.ast-for-owned-state-body (& payload)))]
-          (if ch
-            (Ok (ast.ast-expr-for-owned-state-with-pools p msn min msrc mbody))
-            (Ok (spec-substitute-keep-or-push owner expr-id expr))))]
-      ;; A step binds its item and done names in its body. Its source and index
-      ;; names are uses of the enclosing state's binders, and its expected type
-      ;; is read outside the binding, so those keep the outer substitution
-      ;; (#8704); the expected type is type syntax (#8783). The slots are
-      ;; walked in their original order.
+      ;; A step's expected type is type syntax (#8783); its scopes are
+      ;; `spec-binder-scope-child`'s. The slots are walked in their original
+      ;; order.
       [(ForOwnedStep payload)
         (let
           [ch : bool false]
           [bn : i64 (ast.ast-for-owned-step-binding-name (& payload))]
           [et : i64 (ast.ast-for-owned-step-expected-type (& payload))]
           [dn : i64 (ast.ast-for-owned-step-done-name (& payload))]
-          [wb : SpecSubst (spec-subst-remove-binder-expr owner subs bn)]
-          [is : SpecSubst (spec-subst-remove-binder-expr owner (& wb) dn)]
+          [is : SpecSubst
+            (spec-binder-scope-subst
+              (spec-binder-scope-child
+                owner
+                (SpecBinderScope.Subst (deref subs))
+                expr
+                (ast.ast-for-owned-step-body (& payload))))]
           [msn : i64
             (spec-sub-step
               ch
@@ -5821,7 +5559,7 @@
         (match (try
           (spec-rewrite-decl-with-owner
             decl
-            (& (spec-template-env-in-module templates module))
+            (& (spec-template-env-in-module templates module index))
             state))
           ;; Only a template is dropped.
           [(None)
@@ -5999,13 +5737,15 @@
 (define (compiler-specialize-program-with-pools-and-intern-state
   [program : (& ast.AstProgram)]
   [pools : ast.AstNodePoolContext]
-  [intern-state : (& spec_ci.InternCompatState)]) : ResultSpecProgram
+  [intern-state : (& spec_ci.InternCompatState)]
+  [checker : SpecComptimeChecker]) : ResultSpecProgram
   (match (compiler-specialize-program-with-paths-and-pools-and-intern-state
     program
     (& (ast.ast-decl-path-list-new))
     ""
     pools
-    intern-state)
+    intern-state
+    checker)
     [(Ok specialized _) (Ok specialized)]
     [(Err diag) (Err diag)]))
 
@@ -6015,7 +5755,8 @@
   [fallback-path : (& str)]
   [pools : ast.AstNodePoolContext]
   [intern-state : (& spec_ci.InternCompatState)]
-  [profile-state : profile_state.CompilerProfileState]) : ResultSpecProgramWithPaths
+  [profile-state : profile_state.CompilerProfileState]
+  [checker : SpecComptimeChecker]) : ResultSpecProgramWithPaths
   (let
     [owner : SpecOwnerContext
       (spec-owner-context-new-with-profile-state
@@ -6035,8 +5776,7 @@
                 (spec-collect-templates-with-pools
                   (spec-owner-pools owner)
                   decls-box)]
-              ;; The reflections CTFE environment is built only when there are
-              ;; templates to rewrite.
+              ;; The checker starts only when there are templates to rewrite.
               (if (= templates.len 0)
                 (Ok normalized normalized-paths)
                 (let
@@ -6045,13 +5785,16 @@
                       (& templates)
                       (&mut owner)
                       decls-box)]
+                  [start checker.start]
                   [state : SpecState
                     (SpecState
                       (ast.ast-decl-list-new)
                       (spec_id_i64_map.with-capacity 64)
-                      (spec-owner-ctfe-env
-                        owner
-                        (ctfe.ctfe-reflections-from-program (& normalized)))
+                      (match (start (& normalized) (& normalized-paths))
+                        [(Ok checked) checked]
+                        [(Err diag) (return (Err diag))])
+                      (spec-template-decl-indexes decls-box)
+                      (ast.clone-ast-decl-path-list (& normalized-paths))
                       owner
                       (ast.ast-expr-list-with-capacity 16))]
                   (match (spec-rewrite-decls-with-paths-with-owner
@@ -6072,45 +5815,27 @@
   [paths : (& ast.AstDeclPathList)]
   [fallback-path : (& str)]
   [pools : ast.AstNodePoolContext]
-  [intern-state : (& spec_ci.InternCompatState)]) : ResultSpecProgramWithPaths
+  [intern-state : (& spec_ci.InternCompatState)]
+  [checker : SpecComptimeChecker]) : ResultSpecProgramWithPaths
   (compiler-specialize-program-with-paths-and-pools-and-intern-state-and-profile-state
     program
     paths
     fallback-path
     pools
     intern-state
-    (profile_state.compiler-profile-state-new)))
+    (profile_state.compiler-profile-state-new)
+    checker))
 
 ;; Compatibility adapters for the serial compiler surface. The worker graph
 ;; above remains owner-routed; these adapters bridge the active pool and intern
 ;; views, restore the prior ambient pool context, and publish mutations on both
 ;; Ok and Err returns.
-(define (compiler-specialize-program-with-pools
-  [program : (& ast.AstProgram)]
-  [pools : ast.AstNodePoolContext]) : ResultSpecProgram
-  (let
-    [previous-pools : ast.AstPoolSelection (ast.ast-pool-selection-save)]
-    [intern-state : spec_ci.InternCompatState
-      (spec_ci.intern-compat-state-capture-active)]
-    (unsafe
-      (ast.ast-node-pool-context-install! pools))
-    (spec_ci.intern-compat-state-install! intern-state)
-    (let
-      [result : ResultSpecProgram
-        (compiler-specialize-program-with-pools-and-intern-state
-          program
-          pools
-          (& intern-state))]
-      (unsafe
-        (ast.ast-pool-selection-restore! previous-pools))
-      (spec_ci.intern-compat-state-install! intern-state)
-      result)))
-
 (define (compiler-specialize-program-with-paths-and-pools
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
   [fallback-path : String]
-  [pools : ast.AstNodePoolContext]) : ResultSpecProgramWithPaths
+  [pools : ast.AstNodePoolContext]
+  [checker : SpecComptimeChecker]) : ResultSpecProgramWithPaths
   (let
     [previous-pools : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     [intern-state : spec_ci.InternCompatState
@@ -6125,19 +5850,29 @@
           paths
           fallback-path
           pools
-          (& intern-state))]
+          (& intern-state)
+          checker)]
       (unsafe
         (ast.ast-pool-selection-restore! previous-pools))
       (spec_ci.intern-compat-state-install! intern-state)
       result)))
 
-(define (compiler-specialize-program [program : (& ast.AstProgram)]) : ResultSpecProgram
+(define (compiler-specialize-program
+  [program : (& ast.AstProgram)]
+  [checker : SpecComptimeChecker]) : ResultSpecProgram
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [intern-state : spec_ci.InternCompatState
+      (spec_ci.intern-compat-state-capture-active)]
     [result : ResultSpecProgram
-      (compiler-specialize-program-with-pools program pools)]
+      (compiler-specialize-program-with-pools-and-intern-state
+        program
+        pools
+        (& intern-state)
+        checker)]
     (unsafe
       (ast.ast-node-pool-context-install! pools))
+    (spec_ci.intern-compat-state-install! intern-state)
     result))
 
 (define (compiler-specialize-needed-with-pools

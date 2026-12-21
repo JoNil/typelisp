@@ -754,9 +754,10 @@ fi
 
 # The two routes name the consumer's symbols differently (a package-qualified,
 # byte-escaped mangling on the forced-source route), number lifted functions,
-# function-local labels and Windows SEH unwind labels per job, spell the
-# producer's abort-site path differently (absolute against package-relative;
-# the line and column rows still compare), and the native route keeps an
+# function-local labels, abort sites and Windows SEH unwind labels per job,
+# spell the producer's abort-site path differently (absolute against
+# package-relative; the line and column rows still compare), and the native
+# route keeps an
 # unreferenced consumer function the source route drops. A Windows job emits
 # each distinct `.xdata` unwind record once, beside the first function with
 # that frame shape, so a body skips that block; its `.pdata` row still
@@ -774,6 +775,7 @@ compare_consumer_functions() {
             gsub(/\.Lmir_seh_[0-9]+/, ".Lmir_seh_", line)
             gsub(/\.Lmir_helper_[0-9]+/, ".Lmir_helper_", line)
             gsub(/\.L_tl_abort_site_mir_[0-9]+/, ".L_tl_abort_site_mir_", line)
+            gsub(/\.L_tl_abort_site_[0-9]+_/, ".L_tl_abort_site_", line)
             gsub(/_tl_f[0-9]+/, "_tl_f", line)
             gsub(/\.L_tl_seh_end_[0-9]+/, ".L_tl_seh_end_", line)
             gsub(/\.L_tl_xdata_[0-9]+/, ".L_tl_xdata_", line)

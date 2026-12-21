@@ -118,8 +118,10 @@ file discarded.tl
   (extend)
   unit)
 
-(define (discard-specialized-program [program : (& ast.AstProgram)])
-  (spec.compiler-specialize-program program)
+(define (discard-specialized-program
+  [program : (& ast.AstProgram)]
+  [checker : spec.SpecComptimeChecker])
+  (spec.compiler-specialize-program program checker)
   unit)
 
 (define (discard-normalized-program [program : (& ast.AstProgram)])
@@ -227,8 +229,10 @@ file handled.tl
     [(or (SemanticRejected) (CacheUnavailable)) 1]
     [_ 0]))
 
-(define (check-specialized-program [program : (& ast.AstProgram)]) : i64
-  (match (spec.compiler-specialize-program program)
+(define (check-specialized-program
+  [program : (& ast.AstProgram)]
+  [checker : spec.SpecComptimeChecker]) : i64
+  (match (spec.compiler-specialize-program program checker)
     [(Ok _) 1]
     [(Err _) -1]))
 

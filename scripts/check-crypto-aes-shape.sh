@@ -29,6 +29,9 @@ verify_generation() {
     function reserve(load) {
         return "leaq " counter ", " address "\n" load "\nmovq " increment ", %rax\nlock xaddq %rax, (" address ")\n"
     }
+    function reserve_loaded() {
+        return "leaq " counter ", " address "\nmovq " increment ", %rax\nlock xaddq %rax, (" address ")\n"
+    }
     { sub(/\r$/, "") }
     $0 == symbol ":" { active = 1; bodies++; next }
     active && /^[[:space:]]*\.(size|pushsection|globl)[[:space:]]/ { active = 0; next }
@@ -43,19 +46,25 @@ verify_generation() {
             step = reserve(one) "movq %rax, %r15\ntestq %r15, %r15\n"
             want = "pushq %r15\n" step "jne @done\n@retry\n" step "je @retry\n"
             want = want "@done\nmovq %r15, %rax\npopq %r15\nret"
-        } else {
-            ticket = (opt == 0 ? (win ? 24 : -8) : (win ? 16 : -16)) "(%rsp)"
+        } else if (opt == 0) {
+            # The MIR -O0 stack-only planner stages each increment 1 through its
+            # own slot, homes the ticket in one slot that both reservations
+            # write and the zero test (against a staged 0) and return read.
+            ticket = (win ? 32 : -24) "(%rsp)"
+            zero = (win ? 24 : -32) "(%rsp)"
+            first = (win ? 48 : -8) "(%rsp)"
+            again = (win ? 8 : -48) "(%rsp)"
             save = "movq %rax, %r8\nmovq %r8, " ticket "\n"
-            if (opt == 0) {
-                scratch = (win ? 16 : -16) "(%rsp)"
-                want = "movq $1, " ticket "\n" reserve("movq " ticket ", " increment)
-                want = want "movq %rax, " scratch "\n" save
-                want = want "@test\nmovq $0, " scratch "\nmovq " scratch ", %r8\ncmpq %r8, " ticket "\n"
-                retry = "movq $1, " scratch "\n" reserve("movq " scratch ", " increment)
-            } else {
-                want = reserve(one) save "@test\ncmpq $0, " ticket "\n"
-                retry = reserve(one)
-            }
+            want = "movq $1, " first "\nmovq " first ", " increment "\n" reserve_loaded() save
+            want = want "@test\nmovq $0, " zero "\nmovq " ticket ", %r8\ncmpq " zero ", %r8\n"
+            want = want "jne @done\nmovq $1, " again "\nmovq " again ", " increment "\n" reserve_loaded()
+            want = want save "jmp @test\n@done\nmovq " ticket ", %rax\n"
+            want = (win ? "subq $56, %rsp\n" : "") want (win ? "addq $56, %rsp\n" : "") "ret"
+        } else {
+            ticket = (win ? 16 : -16) "(%rsp)"
+            save = "movq %rax, %r8\nmovq %r8, " ticket "\n"
+            want = reserve(one) save "@test\ncmpq $0, " ticket "\n"
+            retry = reserve(one)
             want = want "jne @done\n" retry save "jmp @test\n@done\nmovq " ticket ", %rax\n"
             want = (win ? "subq $40, %rsp\n" : "") want (win ? "addq $40, %rsp\n" : "") "ret"
         }

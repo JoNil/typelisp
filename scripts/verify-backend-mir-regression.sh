@@ -348,17 +348,20 @@ run_negative_controls() {
         "(precheck:sym-runtime)" \
         check_report_tsv "$_nc_dir/fallback-o2.tsv" "neg-fb-o2" 1 336 4096 16384 0 - -
 
-    # 1b. Real-compiler forced MIR fallback at unframed -O0 (precheck:instr-shape).
+    # 1b. -O0 routes framed functions through MIR as well: the calling
+    # function lowers via MIR and the same runtime helper falls back.
     run_mir_report_compile "$HOST_TARGET" 0 "$FALLBACK_SOURCE" \
         "$_nc_dir/fallback-o0.s" \
         "$_nc_dir/fallback-o0.tsv" ||
         fail "fallback_control.tl -O0 compile+report failed"
     expect_failure_with \
-        "forced-fallback-o0-instr-shape" \
+        "forced-fallback-o0-sym-runtime" \
         "$_nc_dir/nc-fb-o0.log" \
-        "unexpected MIR fallback: _tl_fallback_control_call_fallback_control (precheck:instr-shape)" \
-        "" \
+        "unexpected MIR fallback: tl_atomic_i64_load_ptr" \
+        "(precheck:sym-runtime)" \
         check_report_tsv "$_nc_dir/fallback-o0.tsv" "neg-fb-o0" 1 336 4096 16384 0 - -
+    grep -q "^fn	_tl_fallback_control_call_fallback_control	mir	" "$_nc_dir/fallback-o0.tsv" ||
+        fail "fallback_control.tl -O0: call-fallback-control did not lower via MIR"
 
     # 1c. Synthetic TSV oracle check for forced fallback + reason reporting.
     cat > "$_nc_dir/synth-fallback.tsv" <<'EOF'

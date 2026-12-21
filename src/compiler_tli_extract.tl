@@ -4364,7 +4364,8 @@
     [paths : ast.AstDeclPathList]
     [pools : ast.AstNodePoolContext]
     [interns : (&mut intern.InternCompatState)]
-    [templates : (&mut TliPackageTemplates)])
+    [templates : (&mut TliPackageTemplates)]
+    [job-state : tc.TcJobState])
     (:cold) : spec.ResultSpecProgramWithPaths
     (match (symbols.build-compiler-symbols-diagnostic-with-paths
       (& program)
@@ -4380,7 +4381,8 @@
               (& paths)
               ""
               pools
-              interns)]
+              interns
+              (tc.tc-spec-comptime-checker job-state pools))]
           (set!
             (deref templates)
             (TliPackageTemplates.Expanded program paths table))
@@ -4491,7 +4493,8 @@
                                   expanded-paths
                                   pools
                                   (&mut intern-state)
-                                  _templates)
+                                  _templates
+                                  job-state)
                                 (Ok expanded expanded-paths))
                               (Ok expanded expanded-paths))]
                           (unsafe
@@ -5411,7 +5414,9 @@
                                   mod-name)
                                 ".s")]
                             (match (if (and
-                              (>= opt-level 1)
+                              (opt_level.opt-level-mir-asm?
+                                opt-level
+                                (ir.compiler-source-spans-debug? (& opt-spans)))
                               (not
                                 (be_state.compiler-backend-state-shared-object-code-model?
                                   be-state-mod)))
