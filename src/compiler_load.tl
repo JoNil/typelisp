@@ -10511,7 +10511,9 @@
   [fallback-id : i64]) : ResultCompilerLoadModuleId
   (let
     [fallback : String
-      (compiler-load-canonical-module-id-from-path (string.copy path))]
+      (if (= fallback-id 0)
+        (compiler-load-canonical-module-id-from-path (string.copy path))
+        (string.copy (ci.intern-str fallback-id)))]
     (compiler-load-decls-module-id-with-fallback
       path
       decls
@@ -12150,6 +12152,30 @@
           [(Err _) unit])]
       [(Err _) unit])))
 
+(define (compiler-load-surface-summary-parse-identity
+  [load-state : (& CompilerLoadSessionState)]
+  [path : (& str)]
+  [source-path-id : i64]
+  [stdlib-roots : (& svec.Vec)]
+  [expected-module : ast.AstMaybeModuleName]) : CompilerLoadParseIdentity
+  (let
+    [fallback : String (compiler-load-canonical-module-id-from-path path)]
+    [fallback-id : i64
+      (compiler-load-module-fallback-id-for-parse (& fallback) expected-module)]
+    [module-fallback : CompilerLoadModuleFallback
+      (compiler-load-module-fallback-from-roots-at
+        (& (compiler-load-session-invocation-paths-ref load-state).cwd)
+        (&
+          (compiler-load-session-invocation-paths-ref load-state).stdlib-fallback)
+        path
+        stdlib-roots
+        fallback
+        fallback-id)]
+    (CompilerLoadParseIdentity
+      source-path-id
+      module-fallback.module-id
+      cbi.compiler-builtin-id-fix-empty)))
+
 (define (compiler-load-surface-summary-ensure-with-pools
   [load-state : (&mut CompilerLoadSessionState)]
   [path : (& str)]
@@ -12160,14 +12186,13 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : unit
   (let
-    [fallback : String (compiler-load-canonical-module-id-from-path path)]
     [parse-identity : CompilerLoadParseIdentity
-      (CompilerLoadParseIdentity
+      (compiler-load-surface-summary-parse-identity
+        load-state
+        path
         source-path-id
-        (compiler-load-module-fallback-id-for-parse
-          (& fallback)
-          expected-module)
-        cbi.compiler-builtin-id-fix-empty)]
+        stdlib-roots
+        expected-module)]
     (match (compiler-load-session-state-surface-summary-find-source
       load-state
       parse-identity.source-path-id)
@@ -12193,14 +12218,13 @@
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : unit
   (let
-    [fallback : String (compiler-load-canonical-module-id-from-path path)]
     [parse-identity : CompilerLoadParseIdentity
-      (CompilerLoadParseIdentity
+      (compiler-load-surface-summary-parse-identity
+        load-state
+        path
         source-path-id
-        (compiler-load-module-fallback-id-for-parse
-          (& fallback)
-          expected-module)
-        cbi.compiler-builtin-id-fix-empty)]
+        stdlib-roots
+        expected-module)]
     (compiler-load-session-state-surface-summary-remove-source!
       load-state
       parse-identity.source-path-id)
