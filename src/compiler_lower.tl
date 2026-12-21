@@ -2618,7 +2618,7 @@
   (No)
   (Some i64 ast.AstType))
 
-(defenum LowerMaybeArrayVarWithIndex
+(defenum LowerMaybeArrayRef
   (No)
   (Some i64 ast.AstType i64))
 
@@ -51020,12 +51020,12 @@
           (No)))]
     [_ (No)]))
 
-(define (lower-array-ref-var-for-index-with-index-id
+(define (lower-array-ref-var-for-index
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [expr : (& expr ast.AstExpr)]
-  [index : (& index str)]) : LowerMaybeArrayVarWithIndex
+  [index : (& index str)]) : LowerMaybeArrayRef
   (let
     [uview
       (ast.ast-expr-unspan-view-with-segment-bases
@@ -51042,21 +51042,6 @@
               [(No) (No)])
             (No)))]
       [_ (No)])))
-
-(define (lower-array-ref-var-for-index
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [expr : (& expr ast.AstExpr)]
-  [index : (& index str)]) : LowerMaybeArrayVar
-  (match (lower-array-ref-var-for-index-with-index-id
-    ctx
-    env
-    type-env
-    expr
-    index)
-    [(Some array-var elem-ty _) (Some array-var elem-ty)]
-    [(No) (No)]))
 
 (define (lower-array-ref-var-for-program-index
   [ctx : tc_core.TcContext]
@@ -53792,14 +53777,14 @@
                   [index-shadowed? : bool
                     (lower-vector-map-locals-shadows-name? locals index)]
                   (match (if index-shadowed?
-                    (LowerMaybeArrayVar.No)
+                    (LowerMaybeArrayRef.No)
                     (lower-array-ref-var-for-index
                       ctx
                       env
                       type-env
                       (& indexes)
                       index))
-                    [(Some indexes-var indexes-elem)
+                    [(Some indexes-var indexes-elem _)
                       (if (tc_core.tc-type-eq indexes-elem (I64))
                         (Some (Gather source-var indexes-var))
                         (No))]
@@ -54396,9 +54381,9 @@
           (No))]
       [(ArrayRef _ _)
         (match (if (lower-vector-map-locals-shadows-name? locals index)
-          (LowerMaybeArrayVar.No)
+          (LowerMaybeArrayRef.No)
           (lower-array-ref-var-for-index ctx env type-env (& unspanned) index))
-          [(Some array-var array-elem)
+          [(Some array-var array-elem _)
             (if (tc_core.tc-type-eq array-elem (deref dst-elem))
               (Some (Array array-var))
               (No))]
@@ -54467,14 +54452,14 @@
           (match (lower-simple-spmd-broadcast-lane ctx env type-env lane)
             [(Some lane-value)
               (match (if (lower-vector-map-locals-shadows-name? locals index)
-                (LowerMaybeArrayVar.No)
+                (LowerMaybeArrayRef.No)
                 (lower-array-ref-var-for-index
                   ctx
                   env
                   type-env
                   (& source)
                   index))
-                [(Some array-var array-elem)
+                [(Some array-var array-elem _)
                   (if (tc_core.tc-type-eq array-elem (deref dst-elem))
                     (Some (BroadcastArray array-var lane-value))
                     (No))]
@@ -54957,7 +54942,7 @@
   (if (or (not (lower-mode-simd? mode)) (lower-mode-sse2? mode))
     (No (ScalarBackendSelected))
     (match (lower-array-ref-var-for-index ctx env type-env (& value) index)
-      [(Some input-var input-ty)
+      [(Some input-var input-ty _)
         (match (lower-simple-vector-scan-output
           ctx
           env
@@ -55031,7 +55016,7 @@
               value-ty
               inner))]
         [_
-          (match (lower-array-ref-var-for-index-with-index-id
+          (match (lower-array-ref-var-for-index
             ctx
             env
             type-env
