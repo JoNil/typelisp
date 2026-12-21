@@ -5367,7 +5367,9 @@
                                   mod-name)
                                 ".s")]
                             (match (if (and
-                              (>= opt-level 1)
+                              (opt_level.opt-level-mir-asm?
+                                opt-level
+                                (ir.compiler-source-spans-debug? (& opt-spans)))
                               (not
                                 (be_state.compiler-backend-state-shared-object-code-model?
                                   be-state-mod)))

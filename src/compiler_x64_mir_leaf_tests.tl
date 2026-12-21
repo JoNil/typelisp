@@ -2957,7 +2957,6 @@
       false
       0
       false
-      true
       false
       (__tl_make-array mir_leaf.MirAddr 2)
       false
@@ -3579,8 +3578,8 @@
               "target/exp/c293/stack_txt.bin")
             "stack-passed group MIR binary exit code must match legacy"))))))
 
-;; -Os routes framed and calling functions (groups included) through MIR,
-;; while -O0 stays off the framed MIR path.
+;; -Os and -O0 route framed and calling functions (groups included) through
+;; MIR.
 (test
   mir-os-routes-framed-functions
   (let
@@ -3613,7 +3612,7 @@
         true
         (&mut cnt-o0))]
     (test.assert-true (>= cnt-os 2) "-Os emits framed MIR functions")
-    (test.assert-i64-eq cnt-o0 0 "-O0 stays off framed MIR")))
+    (test.assert-true (>= cnt-o0 2) "-O0 emits framed MIR functions")))
 
 (defstruct MirBackEdges
   (found bool)
@@ -16577,7 +16576,6 @@ exit:
           false
           0
           false
-          true
           false
           (__tl_make-array mir_leaf.MirAddr 7)
           false
@@ -16715,7 +16713,6 @@ exit:
           false
           0
           false
-          true
           false
           (__tl_make-array mir_leaf.MirAddr 8)
           false
@@ -17105,7 +17102,6 @@ b:
           false
           0
           false
-          true
           false
           (__tl_make-array mir_leaf.MirAddr 4)
           false
@@ -17908,7 +17904,6 @@ entry:
               (& params)
               seq
               (& scan)
-              true
               false
               (&mut regs)
               (& regs1)
@@ -19363,8 +19358,8 @@ entry:
         (test.assert-true
           (string.contains (& u.legacy-asm) "__tl_spmd_ret_uniform_fb")
           "__tl_spmd_ret_uniform_fb is emitted in legacy-asm")))
-    ;; Verify unframed -O0 fallback records `precheck:instr-shape` for a
-    ;; function with a call while leaf_add stays on MIR.
+    ;; Verify -O0 lowers the calling function via MIR too: only
+    ;; __tl_spmd_ret_uniform_fb falls back, with `precheck:sym-runtime`.
     (let
       [u0 (ir-unit (& mixed-ir) (be_state.CompilerBackendTarget.Linux) 0 true)]
       [framed-reason : String ""]
@@ -19378,12 +19373,16 @@ entry:
           (when
             (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_fb")
             (set! runtime-reason (string.copy (& fb.reason))))))
+      (test.assert-i64-eq
+        u0.fn-fallbacks.len
+        1
+        "-O0 records exactly one MIR fallback")
       (test.assert-true
-        (string.eq (& framed-reason) "precheck:instr-shape")
-        "unframed -O0 call fallback records precheck:instr-shape")
+        (string.eq (& framed-reason) "")
+        "-O0 framed_caller lowers via MIR")
       (test.assert-true
         (string.eq (& runtime-reason) "precheck:sym-runtime")
-        "unframed -O0 __tl_spmd_ret_uniform_fb fallback records precheck:sym-runtime"))))
+        "-O0 __tl_spmd_ret_uniform_fb fallback records precheck:sym-runtime"))))
 
 ;; Assemble a Linux IR unit at LVL with a `_tl_start` stub, verify print parity,
 ;; link, run, and return the process exit code.
