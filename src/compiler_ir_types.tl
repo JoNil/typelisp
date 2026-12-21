@@ -1899,8 +1899,7 @@
 ;;   snapshot  `snapshot` or `snapshot-seq` declares prefix-<name>, an
 ;;             exact-size copy of the live prefix that leaves the builder
 ;;             usable; `_` declares none.
-;; Each family offers `-seq-borrow` for a checked slot reference. The existing
-;; by-value `-seq-ref` keeps its shallow-copy contract for owned-value callers.
+;; Each family offers `-seq-borrow` for a checked slot reference.
 (defmacro (compiler-ir-dense-builder
   [T : type (:kind struct enum)]
   [builder-type : type (:kind struct)]
@@ -6625,13 +6624,6 @@
 (defmacro (compiler-ir-instr-seq-borrow [instrs : Expr] [index : i64]) : Expr
   `(& (array-ref (__tl-project-field-name ,instrs "slots") ,index)))
 
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(defmacro (compiler-ir-instr-seq-ref [instrs : Expr] [index : i64]) : CompilerIrInstr
-  `(owned_view.compiler-owned-array-element-shared-view
-    (__tl-project-field-name ,instrs "slots")
-    ,index))
-
 ;; Moves the element out of a sequence the caller owns, leaving a placeholder
 ;; jump that nothing may read: the consuming rewrites of #9013 take an
 ;; instruction this way instead of copying it out of a view.
@@ -7135,13 +7127,6 @@
 (defmacro (compiler-ir-block-seq-borrow [blocks : Expr] [index : Expr]) : Expr
   `(& (array-ref (__tl-project-field-name ,blocks "slots") ,index)))
 
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(defmacro (compiler-ir-block-seq-ref [blocks : Expr] [index : Expr]) : Expr
-  `(owned_view.compiler-owned-array-element-shared-view
-    (__tl-project-field-name ,blocks "slots")
-    ,index))
-
 ;; compiler-ir-instr-seq-take! for blocks: the placeholder is an empty block.
 (define (compiler-ir-block-seq-take!
   [blocks : (&mut blocks CompilerIrBlockSeq)]
@@ -7203,13 +7188,6 @@
   [params : (& params CompilerIrParamSeq)]
   [index : i64]) : (& params CompilerIrParam)
   (& (array-ref params.slots index)))
-
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(define (compiler-ir-param-seq-ref
-  [params : (& params CompilerIrParamSeq)]
-  [index : i64]) : CompilerIrParam
-  (owned_view.compiler-owned-array-element-shared-view params.slots index))
 
 (define (compiler-ir-function-seq-empty) : CompilerIrFunctionSeq
   (CompilerIrFunctionSeq (__tl_make-array CompilerIrFunction 0) 0))
