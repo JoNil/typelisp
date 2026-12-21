@@ -1,0 +1,42 @@
+# C392: SSE2 i64x2 masked foreach kernels (sign-bit selects, lane compares,
+# tail mask and predicated load/store) and f32x4 sqrt/sub/mul over NaN lanes
+# lower through typed MIR at -O2 and match their scalar loops bit for bit.
+target -
+
+case c392-spmd-mask-mir-run
+source tests/spmd/c392_spmd_mask_mir.tl
+do link-run
+mode scalar sse2 avx2
+opt 0 1 2 s
+exit 42
+in stderr
+empty
+
+case c392-spmd-mask-mir-sse2-shape
+source tests/spmd/c392_spmd_mask_mir.tl
+mode sse2
+opt 2
+in fn _tl_c392_spmd_mask_mir_mk_odd
+contains pshufd $160,
+contains pslld $31,
+contains psrad $31,
+contains pandn
+contains pmovmskb
+contains .L_tl_tail_mask_bytes
+in fn _tl_c392_spmd_mask_mir_mk_zero
+contains pshufd $160,
+contains pslld $29,
+contains psrad $31,
+in fn _tl_c392_spmd_mask_mir_mk_hi
+contains pshufd $245,
+contains pslld $30,
+contains psrad $31,
+in fn _tl_c392_spmd_mask_mir_mk_eq
+contains pcmpeqd
+contains pshufd $177,
+in fn _tl_c392_spmd_mask_mir_vk_fsqrt
+contains sqrtps
+contains subps
+in fn _tl_c392_spmd_mask_mir_vk_fsub
+contains mulps
+contains subps
