@@ -2618,6 +2618,10 @@
   (No)
   (Some i64 ast.AstType))
 
+(defenum LowerMaybeArrayVarWithIndex
+  (No)
+  (Some i64 ast.AstType i64))
+
 (defenum LowerMaybeIrValue
   (No)
   (Some ir.CompilerIrValue))
@@ -2831,7 +2835,7 @@
 
 (defenum LowerMaybeVectorReduce
   (No ir.CompilerSpmdReason)
-  (Array i64 ir.CompilerIrVectorReduceOp ast.AstType i64)
+  (Array i64 i64 ir.CompilerIrVectorReduceOp ast.AstType i64)
   (Value LowerVectorMapValue ir.CompilerIrVectorReduceOp ast.AstType i64))
 
 (defenum LowerMaybeVectorScan
@@ -49358,7 +49362,7 @@
                   (LowerMaybeVectorReduce.No (ReductionValueShape)))]
               [use-sse2-split : bool
                 (match (& sse2-split-plan)
-                  [(or (Array _ _ _ _) (Value _ _ _ _)) true]
+                  [(or (Array _ _ _ _ _) (Value _ _ _ _)) true]
                   [_ false])]
               [plan : LowerMaybeVectorReduce
                 (if use-sse2-split
@@ -49373,7 +49377,7 @@
                     (deref (& acc-ty))
                     (lower-clone-ast-expr (& value))))]
               (match (& plan)
-                [(or (Array _ _ _ _) (Value _ _ _ _))
+                [(or (Array _ _ _ _ _) (Value _ _ _ _))
                   (return
                     (lower-avx2-spmd-reduce-lowered
                       ctx
@@ -51016,12 +51020,12 @@
           (No)))]
     [_ (No)]))
 
-(define (lower-array-ref-var-for-index
+(define (lower-array-ref-var-for-index-with-index-id
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [expr : (& expr ast.AstExpr)]
-  [index : (& index str)]) : LowerMaybeArrayVar
+  [index : (& index str)]) : LowerMaybeArrayVarWithIndex
   (let
     [uview
       (ast.ast-expr-unspan-view-with-segment-bases
@@ -51033,9 +51037,26 @@
           [arr : ast.AstExpr (lower-context-expr-get ctx arr-box)]
           [idx : ast.AstExpr (lower-context-expr-get ctx idx-box)]
           (if (lower-expr-is-var? ctx idx index)
-            (lower-contiguous-sequence-var ctx env type-env arr)
+            (match (lower-contiguous-sequence-var ctx env type-env arr)
+              [(Some array-var elem-ty) (Some array-var elem-ty idx-box)]
+              [(No) (No)])
             (No)))]
       [_ (No)])))
+
+(define (lower-array-ref-var-for-index
+  [ctx : tc_core.TcContext]
+  [env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [expr : (& expr ast.AstExpr)]
+  [index : (& index str)]) : LowerMaybeArrayVar
+  (match (lower-array-ref-var-for-index-with-index-id
+    ctx
+    env
+    type-env
+    expr
+    index)
+    [(Some array-var elem-ty _) (Some array-var elem-ty)]
+    [(No) (No)]))
 
 (define (lower-array-ref-var-for-program-index
   [ctx : tc_core.TcContext]
@@ -55010,13 +55031,13 @@
               value-ty
               inner))]
         [_
-          (match (lower-array-ref-var-for-index
+          (match (lower-array-ref-var-for-index-with-index-id
             ctx
             env
             type-env
             (& value)
             index)
-            [(Some array-var elem-ty)
+            [(Some array-var elem-ty index-id)
               (let
                 [elem : ast.AstType (tc_core.tc-type-without-regions elem-ty)]
                 [lanes : i64
@@ -55028,6 +55049,7 @@
                   (lower-simple-vector-reduce-op-supported? mode op elem))
                   (Array
                     array-var
+                    index-id
                     (lower-simple-vector-reduce-op op)
                     elem
                     lanes)
@@ -56016,7 +56038,7 @@
     [s : LowerState state]
     [value-var : i64 0]
     (match input
-      [(Array array-var)
+      [(Array array-var index-id)
         (match (lower-sequence-element-addr
           scope.ctx
           s
@@ -56025,7 +56047,13 @@
           (& index-ty)
           elem-ty)
           [(Expr addr-state elem-ptr _)
-            (match (lower-emit-load addr-state elem-ptr elem-ty)
+            (match (lower-emit-load
+              (lower-state-record-latest-bounds-check-at-id
+                scope.ctx
+                addr-state
+                index-id)
+              elem-ptr
+              elem-ty)
               [(Expr load-state (Var loaded-var) _)
                 (set! s load-state)
                 (set! value-var loaded-var)]
@@ -56534,7 +56562,7 @@
       (and
         (lower-mode-sse2? (lower-state-mode state))
         (match input
-          [(Array _) true]
+          [(Array _ _) true]
           [_ false]))]
     [group-gangs : i64
       (if sse2-array?
@@ -56587,7 +56615,7 @@
                 (deref elem-ty))))]))
     (set! s (lower-spmd-jump-to s body))
     (match input
-      [(Array _)
+      [(Array _ _)
         (match (lower-emit-gep s data-ptr (Var index-var) elem-ty)
           [(Expr next address _)
             (set! s next)
@@ -56630,7 +56658,7 @@
                 (set! gang-index var)]
               [_ unit])))
         (match input
-          [(Array _)
+          [(Array _ _)
             (lower-spmd-bind-value!
               s
               chunk
@@ -56870,7 +56898,7 @@
             (deref index-ty))])]))
 
 (defenum LowerSpmdReduceInput
-  (Array i64)
+  (Array i64 i64)
   (Value LowerVectorMapValue))
 
 (define (lower-avx2-spmd-reduce-build
@@ -56885,7 +56913,7 @@
     [mapped?
       (match (& input)
         [(Value _) true]
-        [(Array _) false])]
+        [(Array _ _) false])]
     [saved-start range.start]
     [scaffold
       (lower-init-avx2-reduce-loops
@@ -56900,7 +56928,7 @@
     [end-value : ir.CompilerIrValue range.end]
     [arrays
       (match (& input)
-        [(Array array-var)
+        [(Array array-var _)
           (lower-array-var-set-add (lower-array-var-set-empty) array-var 0)]
         [(Value value-plan) (lower-vector-map-value-array-vars value-plan)])]
     [vector-limit : ir.CompilerIrValue Unit]
@@ -56924,7 +56952,7 @@
         (set! vector-limit limit)
         (set! vector-start-ok start-ok)])
     (match (& input)
-      [(Array array-var)
+      [(Array array-var _)
         (lower-spmd-bind-value!
           s
           data-ptr
@@ -56963,7 +56991,7 @@
         vector-start-ok
         vector-limit))
     (match (& input)
-      [(Array _)
+      [(Array _ _)
         (lower-spmd-bind-value!
           s
           chunk-vec
@@ -57106,7 +57134,7 @@
     [scope (LowerSpmdScope ctx env type-env)]
     [elem-ty
       (match (& plan)
-        [(Array _ _ ty lanes)
+        [(Array _ _ _ ty lanes)
           (lower-spmd-select! state (NativeGangs) (ContiguousReduction) lanes)
           ty]
         [(Value _ _ ty lanes)
@@ -57131,13 +57159,13 @@
               [_ -1])]
           (set! range.state split-state)
           (match plan
-            [(Array var vector-op _ lanes)
+            [(Array var index-id vector-op _ lanes)
               (lower-avx2-spmd-reduce-build
                 scope
                 range
                 index-ty
                 (LowerSpmdReduction op vector-op lanes)
-                (Array var)
+                (Array var index-id)
                 elem-ty
                 split-u-var)]
             [(Value value-plan vector-op _ lanes)
