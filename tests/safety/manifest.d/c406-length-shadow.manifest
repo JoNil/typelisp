@@ -14,3 +14,5 @@ c406_length_shadow_wildcard_array|run-exit|tests/safety/c406_length_shadow_wildc
 c406_length_shadow_wildcard_slice|run-exit|tests/safety/c406_length_shadow_wildcard_slice.tl|42|-
 c406_length_shadow_wildcard_string|run-exit|tests/safety/c406_length_shadow_wildcard_string.tl|42|-
 c406_length_shadow_repro|run-exit|tests/safety/c406_length_shadow_repro.tl|77|-
+c406_length_builtin_plain_temporary_reject|check-fail|tests/safety/c406_length_builtin_plain_temporary_reject.tl|-|typecheck: a borrowed temporary must be a direct function-call argument
+c406_length_builtin_temporary_reject|check-fail|tests/safety/c406_length_builtin_temporary_reject.tl|-|typecheck: a borrowed temporary must be a direct function-call argument
