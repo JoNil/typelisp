@@ -1,0 +1,51 @@
+# C392 PR10a: the AVX2 forms of the masked foreach kernels of
+# c392-spmd-mask-mir lower through typed MIR at -O2/-Os: VEX ymm ops, the
+# sign-bit plan as `vpsllq $(63 - k)` + `vblendvpd`, i64x4 lane compares,
+# the 32-byte tail mask with `vpmaskmovq` / `vmaskmovps`, a masked `vsqrtps`
+# that zeroes its inactive lanes first, and `vzeroupper` before each return.
+target -
+
+case c392-avx2-mir-shape
+source tests/spmd/c392_spmd_mask_mir.tl
+target linux-x86_64 windows-x86_64
+mode avx2
+opt 2 s
+in fn _tl_c392_spmd_mask_mir_mk_odd
+contains vpsllq $63, %ymm
+contains vblendvpd %ymm
+contains vpmaskmovq
+contains .L_tl_tail_mask_bytes
+not-contains pshufd
+in fn _tl_c392_spmd_mask_mir_mk_zero
+contains vpsllq $61, %ymm
+contains vblendvpd %ymm
+in fn _tl_c392_spmd_mask_mir_mk_hi
+contains vpsllq $30, %ymm
+contains vblendvpd %ymm
+in fn _tl_c392_spmd_mask_mir_mk_eq
+contains vpcmpeqq %ymm
+contains vblendvpd %ymm
+in fn _tl_c392_spmd_mask_mir_vk_fsqrt
+contains vsqrtps %ymm
+contains vmaskmovps
+contains vpand %ymm
+in fn _tl_c392_spmd_mask_mir_vk_fsub
+contains vmulps
+contains vsubps
+contains vmaskmovps
+
+# Every AVX2 kernel clears the YMM upper halves before it returns and names
+# no legacy-SSE vector op.
+case c392-avx2-mir-vzeroupper
+source tests/spmd/c392_spmd_mask_mir.tl
+target linux-x86_64
+mode avx2
+opt 2
+in fn _tl_c392_spmd_mask_mir_mk_odd
+count >= 1 ^[[:space:]]+vzeroupper$
+count = 0 ^[[:space:]]+(paddq|psubq|movdqu|pand|pandn|por) 
+in fn _tl_c392_spmd_mask_mir_vk_fsub
+count >= 1 ^[[:space:]]+vzeroupper$
+count = 0 ^[[:space:]]+(subps|mulps|movups|sqrtps) 
+in asm
+metric ymm-without-vzeroupper = 0
