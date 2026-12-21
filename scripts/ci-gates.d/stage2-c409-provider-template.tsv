@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-c409-provider-template	4	all	stage2 source stdlib provider template	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/c409-provider-template.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that a library owns its instances of a source stdlib template, so a package build links them in both import orders, cold and warm, at O0 to Os, with no duplicate when two libraries and the application make the same instance.

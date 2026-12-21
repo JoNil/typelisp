@@ -7460,6 +7460,30 @@
     source-module-id
     (ast.ast-decl-path-list-owner-id paths index source-module-id)))
 
+;; A lib compile's instance of a source stdlib template keeps its template's
+;; module but takes a package's path row (#12342): that package module owns it.
+(define (lower-decl-archive-owner-id
+  [lower-state : CompilerLowerState]
+  [paths : (& paths ast.AstDeclPathList)]
+  [index : i64]
+  [decl-path : (& str)]
+  [logical-module-id : i64]
+  [name : i64]) : i64
+  (let
+    [owner-id : i64
+      (ast.ast-decl-path-list-owner-id paths index logical-module-id)]
+    (if (and
+      (compiler-lower-state-module-ownership-enabled lower-state)
+      (spec.spec-specialization-instance-id? name)
+      (not (load.compiler-load-stdlib-import? decl-path))
+      (load.compiler-load-stdlib-provider-path?
+        (&
+          (ci.intern-syntax-name-text-or
+            (ast.ast-decl-path-list-provenance-id paths index -1)
+            ""))))
+      owner-id
+      logical-module-id)))
+
 ;; Mixed AST/name fields may carry ordinary intern-pool IDs or table-backed
 ;; macro-hygiene identities. Lowering owns the explicit source/structural-name
 ;; session needed to render either domain without treating an opaque handle as
@@ -78223,6 +78247,14 @@
                               logical-id
                               name
                               (& logical-name))]
+                          [archive-owner-id : i64
+                            (lower-decl-archive-owner-id
+                              lower-state
+                              (& paths)
+                              cursor.index
+                              (& decl-path)
+                              logical-module-id
+                              name)]
                           (begin
                             (cfg
                               compile-profile
@@ -78415,17 +78447,17 @@
                                         (lower-module-ownership-record-functions!
                                           lower-state
                                           (& lowered-functions)
-                                          logical-module-id)
+                                          archive-owner-id)
                                         (lower-module-ownership-record-functions!
                                           lower-state
                                           (& callable-functions)
-                                          logical-module-id)
+                                          archive-owner-id)
                                         (when
                                           (> wrapper-fns.len 0)
                                           (lower-module-ownership-record-functions!
                                             lower-state
                                             (& wrapper-fns)
-                                            logical-module-id))
+                                            archive-owner-id))
                                         (ir.compiler-ir-function-builder-append-seq!
                                           (&mut cur-functions)
                                           lowered-functions)

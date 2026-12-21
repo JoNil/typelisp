@@ -1,0 +1,139 @@
+# A library's instance of a source stdlib template is its own: it takes the
+# package's path row, so its archive defines it under a package symbol. An
+# importer that makes the same instance names it by its own owner (#12342).
+do none
+target -
+opt 0 1 2 s
+
+case c409-template-issue
+file source/stdlib/variant.tl
+(define (templ [comptime n : i64] [k : i64]) : i64 (+ n k))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.templ 20 22))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.templ 20 22)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.templ 20 22)))
+end-file
+step app-cold
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 42
+step app-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 42
+step ad-cold
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 84
+step ad-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 84
+step da-cold
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 84
+step da-warm
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 84
+
+# Two libraries make the same instance, and so does the application.
+case c409-template-two-deps
+file source/stdlib/variant.tl
+(define (templ [comptime n : i64] [k : i64]) : i64 (+ n k))
+end-file
+file one/typelisp.pkg
+(package (name "one") (version "1") (kind lib))
+end-file
+file two/typelisp.pkg
+(package (name "two") (version "1") (kind lib))
+end-file
+file one/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.templ 20 22))
+end-file
+file two/src/lib.tl
+(import stdlib.variant) (define (helper) : i64 (variant.templ 20 1))
+(define (answer) : i64 (+ (helper) (variant.templ 20 22)))
+end-file
+file ot/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (one "../one") (two "../two")))
+end-file
+file ot/src/main.tl
+(import one.src.lib as one) (import two.src.lib as two) (import stdlib.variant as direct) (define (main) : i64 (+ (one.answer) (two.answer) (direct.templ 20 1)))
+end-file
+file to/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (two "../two") (one "../one")))
+end-file
+file to/src/main.tl
+(import stdlib.variant as direct) (import two.src.lib as two) (import one.src.lib as one) (define (main) : i64 (+ (one.answer) (two.answer) (direct.templ 20 1)))
+end-file
+step ot-cold
+run run --manifest-path "{{dir}}/ot/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 126
+step ot-warm
+run run --manifest-path "{{dir}}/ot/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 126
+step to-cold
+run run --manifest-path "{{dir}}/to/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 126
+step to-warm
+run run --manifest-path "{{dir}}/to/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 126
+
+# An instance at a type of the library's own module, and one the application
+# makes too, in two modules of the library.
+case c409-template-own-type
+file source/stdlib/variant.tl
+(define (pick [comptime T : type] [x : T]) : T x)
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/cell.tl
+(import stdlib.variant) (defstruct Cell (v i64))
+(define (wrap [v : i64]) : Cell (variant.pick (type Cell) (Cell v)))
+(define (get [c : Cell]) : i64 c.v)
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (import src.cell as cell)
+(define (answer) : i64 (+ (cell.get (cell.wrap 40)) (variant.pick (type i64) 2)))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.pick (type i64) 1)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.pick (type i64) 1)))
+end-file
+step ad-cold
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 43
+step ad-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 43
+step da-cold
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 43
+step da-warm
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 43
