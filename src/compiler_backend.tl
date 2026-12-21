@@ -25327,6 +25327,9 @@
                     target
                     (be_state.compiler-backend-mode-avx2? mode)
                     (be_state.compiler-backend-mode-sse2? mode)
+                    (match mode
+                      [(Avx512) true]
+                      [_ false])
                     plan
                     program-index
                     (& (array-ref functions.slots index))
