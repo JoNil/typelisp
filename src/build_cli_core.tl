@@ -1584,21 +1584,13 @@
   (:cold) : events.CacheRemote
   (unless (events.machine?) (return (events.CacheRemote "" false)))
   (let
-    [owner-start : i64 (string.string-length "https://github.com/")]
-    [hash : i64 (string.index-of-byte path 0 (cast '#' : u8))]
-    (unless (> hash owner-start) (return (events.CacheRemote "" false)))
-    (let
-      [remote : String (string.substring path 0 hash)]
-      [slash : i64 (build-string-index-from (& remote) '/' owner-start hash)]
-      [public? : bool
-        (and
-          (> slash owner-start)
-          (load.compiler-load-github-component-valid?
-            (string.substring-view (& remote) owner-start (- slash owner-start)))
-          (load.compiler-load-github-component-valid?
-            (string.substring-view (& remote) (+ slash 1) (- hash (+ slash 1)))))]
-      ;; Classify the original URL and carry the v2 checkout's path component.
-      (events.CacheRemote (fs.basename checkout) public?))))
+    [hash (string.index-of-byte path 0 (cast '#' : u8))]
+    ;; Preserve redaction for a declaration that included private URL data.
+    (events.CacheRemote
+      (fs.basename checkout)
+      (and
+        (> hash 0)
+        (package_dep_core.github-remote? (string.substring-view path 0 hash))))))
 
 (define (build-package-dep-provenance
   [manifest-dir : (& str)]
@@ -2117,18 +2109,6 @@
     (& node.provenance)
     (& node.manifest)))
 
-(define (build-string-index-from
-  [s : (& s str)]
-  [needle : char]
-  [i : i64]
-  [n : i64])
-  (:cold) : i64
-  (let
-    [pos : i64 (string.index-of-byte s i (cast needle : u8))]
-    (if (and (>= pos 0) (< pos n))
-      pos
-      -1)))
-
 (defmacro (build-git-dep-error [alias : Expr] [message : Expr]) : Expr
   `(str_cat.str-cat
     "build: GitHub dependency `"
@@ -2527,7 +2507,7 @@
     (->
       String
       (& dependency BuildGitDependency)
-      (& stage rooted.Directory)
+      (git_checkout.Target stage)
       String
       (-> cache_tx.Checkpoint bool)
       (&mut attempt git_events.Attempt)
@@ -2558,7 +2538,7 @@
   [dns : (& git_refs.SystemDns)]
   [alias : (& label str)]
   [dep : (& BuildGitDependency)]
-  [stage : (& rooted.Directory)]
+  [stage : (git_checkout.Target live)]
   [cancel : (-> cache_tx.Checkpoint bool)]
   [attempt : (&mut git_events.Attempt)])
   (:cold) : git_refs.ResultCheckout
@@ -2598,7 +2578,7 @@
 (define (build-package-cache-checkout
   [alias : String]
   [dep : (& dependency BuildGitDependency)]
-  [stage : (& stage rooted.Directory)]
+  [stage : (git_checkout.Target stage)]
   [path : String]
   [cancel : (-> cache_tx.Checkpoint bool)]
   [attempt : (&mut attempt git_events.Attempt)])
@@ -2744,6 +2724,18 @@
                 (compiler_diagnostic.compiler-diagnostic-message-ref
                   (& (deref diag)))
                 (& cleanup))))))]
+    [(Err (FetchedManifestFailure alias diag source))
+      (Err
+        (FetchedManifestFailure
+          alias
+          (box
+            (compiler_diagnostic.compiler-diagnostic-with-message
+              (& (deref diag))
+              (cache_tx.join-errors
+                (compiler_diagnostic.compiler-diagnostic-message-ref
+                  (& (deref diag)))
+                (& cleanup))))
+          source))]
     [(Err failure)
       (Err
         (OperationalFailure
@@ -2885,7 +2877,7 @@
         (populate
           (string.copy alias)
           dep
-          (cache_tx.stage-directory stage)
+          (cache_tx.stage-target stage)
           (string.copy (& path))
           cancel
           attempt))]
@@ -2983,6 +2975,51 @@
           [(Err message)
             (Err (build-package-cache-problem alias (& entry) message))])))))
 
+;; The transaction needs the real path for authenticated manifest and
+;; containment checks. Relocate all spans before a diagnostic can escape
+;; to either the human renderer or the event sink. Retain the source,
+;; category and code, including on an independent cleanup failure.
+(define (build-package-cache-public-diagnostic
+  [diag : (& compiler_diagnostic.CompilerDiagnostic)]
+  [stage : (& str)]) : compiler_diagnostic.CompilerDiagnostic
+  (let
+    [path (compiler_diagnostic.compiler-diagnostic-path diag)]
+    [public
+      (compiler_diagnostic.compiler-diagnostic-with-message
+        diag
+        (string.replace
+          (compiler_diagnostic.compiler-diagnostic-message diag)
+          (string.copy stage)
+          "<checkout>"))]
+    (if (string.is-string-prefix-at (& path) stage 0)
+      (compiler_diagnostic.compiler-diagnostic-split-at-line
+        (& public)
+        (& path)
+        0
+        "typelisp.pkg"
+        "typelisp.pkg")
+      public)))
+
+(define (build-package-cache-public-result
+  [result : ResultBuildPackageString]
+  [stage : (& str)]) : ResultBuildPackageString
+  (match result
+    [(Err (FetchedManifestFailure alias diag source))
+      (Err
+        (FetchedManifestFailure
+          alias
+          (box (build-package-cache-public-diagnostic (& (deref diag)) stage))
+          source))]
+    [(Err (PackageFailure diag))
+      (Err
+        (PackageFailure
+          (box (build-package-cache-public-diagnostic (& (deref diag)) stage))))]
+    [(Err (OperationalFailure message))
+      (Err
+        (OperationalFailure
+          (string.replace message (string.copy stage) "<checkout>")))]
+    [_ result]))
+
 (define (build-package-cache-run-stage
   [sources : (&mut package_cache_core.PackageSourceInputs)]
   [attempt : (&mut git_events.Attempt)]
@@ -2997,12 +3034,12 @@
   (match (cache_tx.begin-stage staging staging-path fetch.cancel)
     [(CleanupFailed message)
       (set! attempt.cleanup-failed true)
-      (Err (build-package-cache-problem alias staging-path message))]
+      (Err (build-package-cache-problem alias destination-path message))]
     [(Err message)
       (set!
         attempt.interrupted
         (build-package-publication-cancelled? fetch.mask))
-      (Err (build-package-cache-problem alias staging-path message))]
+      (Err (build-package-cache-problem alias destination-path message))]
     [(Ok claimed)
       (with
         ([stage claimed cache_tx.drop-stage])
@@ -3033,8 +3070,10 @@
           [cleanup : String (cache_tx.finish! (&mut stage) staging)]
           (build-package-cache-finish
             attempt
-            (cache_tx.stage-path (& stage))
-            result
+            destination-path
+            (build-package-cache-public-result
+              result
+              (cache_tx.stage-path (& stage)))
             cleanup)))]))
 
 (define (build-package-cache-populate
@@ -3056,7 +3095,7 @@
         fetch.cancel
         cache_tx.StagingParent
         alias
-        (& path))
+        destination-path)
         [(Ok _) unit]
         [(Err failure)
           (set! attempt.interrupted true)
@@ -3082,10 +3121,10 @@
               destination
               (& path)
               (& staging))
-            (Err (build-package-cache-problem alias (& path) error)))]
+            (Err (build-package-cache-problem alias destination-path error)))]
         (build-package-cache-finish
           attempt
-          (& path)
+          destination-path
           result
           (build-package-cache-parent-close (&mut staging)))))))
 

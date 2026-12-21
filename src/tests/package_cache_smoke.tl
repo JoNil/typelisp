@@ -6,7 +6,9 @@
   (all linux fs-rooted-linux-test-hooks)
   (import stdlib.fs_rooted_linux as native))
 (import package_cache_inventory as proof)
-(import git_checkout_inventory_core as inventory)
+(import git_checkout_materialize_core as writer)
+(import git_checkout_materialize_tests as fixture)
+(import git_checkout_plan_core as plan)
 (import git_object_core as git)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.fs)
@@ -215,73 +217,85 @@
       (not
         (string.eq stage-root (cache.package-cache-entry-path root (& key-a)))))))
 
-(define (package-cache-fixture-entry
-  [kind : inventory.GitInventoryKind]
-  [path : String]
-  [hex : (& str)]
-  [size : i64]) : inventory.GitInventoryEntry
-  (match (git.git-object-id-from-hex (Sha1) hex)
-    [(Ok id) (inventory.GitInventoryEntry kind path id.binary size)]
-    [(Err message) (io.panic (& message))]))
+;; The transaction must receive creation evidence from the real writer,
+;; including for the peer used by the relocation and winner tests.
+(define (package-object [hex : String] [ceiling : i64]) : plan.SourceResult
+  (cond
+    [(string.eq (& hex) "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0")
+      (fixture.fixture-object (& hex) ceiling (Blob) "68656c6c6f")]
+    [(string.eq (& hex) "c21b2b64943bc265f7466fdf531d105376150bd2")
+      (fixture.fixture-object
+        (& hex)
+        ceiling
+        (Tree)
+        "313030363434206c65616600b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0")]
+    [(string.eq (& hex) "dc7768497192bea319b0e79bc584e02eb6841f2d")
+      (fixture.fixture-object
+        (& hex)
+        ceiling
+        (Blob)
+        "287061636b61676520286e616d652022696e76656e746f72795f666978747572652229202876657273696f6e202231222920286b696e64207374617469636c696229290a")]
+    [(string.eq (& hex) "1588cb5c17f5a41f720bc67daa296d638ec51ac6")
+      (fixture.fixture-object
+        (& hex)
+        ceiling
+        (Tree)
+        "34303030302073726300c21b2b64943bc265f7466fdf531d105376150bd231303036343420747970656c6973702e706b6700dc7768497192bea319b0e79bc584e02eb6841f2d")]
+    [(string.eq (& hex) "b921d026e0289e054b417ce7dcbab47c4985a484")
+      (fixture.fixture-object
+        (& hex)
+        ceiling
+        (Commit)
+        "7472656520313538386362356331376635613431663732306263363764616132393664363338656335316163360a617574686f722046697874757265203c66697874757265406578616d706c652e696e76616c69643e20313030202b303030300a636f6d6d69747465722046697874757265203c66697874757265406578616d706c652e696e76616c69643e20313030202b303030300a0a666978747572650a")]
+    [else (Missing)]))
 
 (define (package-cache-write-fixture
   [stage : (&mut tx.Stage)]
   [key : (& cache.PackageCacheKey)]) : io.ResultIoUnit
   (let
-    [root (tx.stage-path stage)]
-    [manifest : String
-      "(package (name \"inventory_fixture\") (version \"1\") (kind staticlib))\n"]
-    [raw : String
-      "tree 1588cb5c17f5a41f720bc67daa296d638ec51ac6\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"]
-    [entries : (__tl_dyn-array inventory.GitInventoryEntry)
-      (__tl_make-array inventory.GitInventoryEntry 0)]
-    (__tl_array-push!
-      entries
-      (package-cache-fixture-entry
-        (Directory)
-        "src"
-        "c21b2b64943bc265f7466fdf531d105376150bd2"
-        0))
-    (__tl_array-push!
-      entries
-      (package-cache-fixture-entry
-        (Regular)
-        "src/leaf"
-        "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0"
-        5))
-    (__tl_array-push!
-      entries
-      (package-cache-fixture-entry
-        (Regular)
-        "typelisp.pkg"
-        "dc7768497192bea319b0e79bc584e02eb6841f2d"
-        68))
-    (let
-      [commit (package-cache-fixture-entry (Directory) "" (& key.commit) 0)]
-      [tree
-        (package-cache-fixture-entry
-          (Directory)
+    [digest (writer.native-digest (Sha1))]
+    [refs : (__tl_dyn-array git.GitAdvertisedRef)
+      (__tl_make-array git.GitAdvertisedRef 1)]
+    [_
+      (set!
+        (array-ref refs 0)
+        (git.GitAdvertisedRef
+          "HEAD"
+          (fixture.oid (Sha1) (& key.commit))
+          false
           ""
-          "1588cb5c17f5a41f720bc67daa296d638ec51ac6"
-          0)]
-      [decoded : inventory.GitCheckoutInventory
-        (inventory.GitCheckoutInventory
-          (Sha1)
-          commit.object-id
-          tree.object-id
-          entries)]
-      [encoded : String
-        (match (inventory.git-inventory-encode (& decoded))
-          [(Ok value) value]
-          [(Err message) (io.panic message)])]
-      [_ (try (fs.try-mkdir (& (fs.path-join root "src"))))]
-      [_ (try (cache.package-cache-write-file root "src/leaf" "hello"))]
-      [_
-        (try (cache.package-cache-write-file root "typelisp.pkg" (& manifest)))]
-      [error
-        (tx.write-proofs! stage key (& raw) (& encoded) tx.never-cancelled)]
-      (unless (string.eq (& error) "") (io.panic (& error)))
-      (OkIoUnit))))
+          (git.Absent)))]
+    [commit
+      (match (git.git-object-resolve-verified-commit
+        (Sha1)
+        (git.ExactId (string.copy (& key.commit)))
+        (& refs)
+        (& (git.GitObjectLimits 4096 10 0 0 1 0 1))
+        (lambda ([hex : String]) : git.ResultGitObjectRecord
+          (fixture.resolve-lookup package-object hex))
+        digest)
+        [(Ok verified) verified]
+        [_ (io.panic "fixture commit")])]
+    [raw
+      (match (package-object (string.copy (& key.commit)) 4096)
+        [(Object record _) record.content]
+        [_ (io.panic "missing commit")])]
+    [checked
+      (match (plan.build-plan (& commit) (plan.v1-limits) package-object digest)
+        [(Ok verified) verified]
+        [_ (io.panic "fixture plan")])]
+    [encoded
+      (match (writer.materialize-into
+        (& checked)
+        (tx.stage-target stage)
+        package-object
+        writer.never-cancelled
+        (writer.Options false))
+        [(Ok inventory) inventory]
+        [_ (io.panic "fixture checkout")])]
+    [error (tx.write-proofs! stage key (& raw) encoded tx.never-cancelled)]
+    (unless (string.eq (& error) "") (io.panic (& error)))
+    (OkIoUnit)))
 
 (define (transaction-admit
   [candidate : (& str)]
@@ -643,8 +657,11 @@
       (transaction-require
         (not (io.file-exists? entry))
         "relocated stage was visible")
-      (match (cache.package-cache-verify-entry (& path) key proof.Initial)
-        [(Ok _) unit]
+      (match (transaction-admit
+        (& path)
+        key
+        (tx.stage-checkout (& peer) tx.never-cancelled tx.ValidateStage))
+        [(Admitted _) unit]
         [_ (io.panic "replacement checkout was invalid")])
       ;; The path now holds a valid peer with the same proofs. Admission
       ;; through the retained stage must still see the original's extra file.

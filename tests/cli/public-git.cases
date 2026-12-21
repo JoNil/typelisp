@@ -382,6 +382,13 @@ not-contains url-secret
 test ! -e "{{dir}}/git-offline.log"
 test -f "{{project}}/typelisp.lock"
 
+# The original query never reaches the server, lock or cache key/metadata.
+sh CCV_clean_slot=$(printf 'https://github.com/a/b.git#%s' "{{rev}}" | sha256sum | cut -d ' ' -f1)
+sh CCV_clean_metadata="{{project}}/target/typelisp/cache/packages/v2/git/{{clean_slot}}/typelisp-cache-entry.txt"
+sh grep -Fxq 'url=https://github.com/a/b.git' "{{clean_metadata}}" && grep -Fq '(url "https://github.com/a/b.git")' "{{project}}/typelisp.lock"
+sh ! grep -Fq 'url-secret' "{{dir}}/requests" "{{clean_metadata}}" "{{project}}/typelisp.lock"
+sh grep -q '^FETCH POST /a/b.git/git-upload-pack ' "{{dir}}/requests"
+
 step rejected-credentialed-url
 file auth/typelisp.pkg
 (package (name "events") (version "0.1.0") (kind bin)

@@ -105,22 +105,6 @@
     [(Sha256FinalizeOk digest) (sha256.to-hex (& digest))]
     [_ (io.panic "could not hash cache query identity")]))
 
-(define (cache-public-remote? [url : (& str)]) : bool
-  (let
-    [prefix "https://github.com/"]
-    [start (string.string-length (& prefix))]
-    [end (string.string-length url)]
-    [slash (string.index-of-byte url start (cast '/' : u8))]
-    (and
-      (string.is-string-prefix-at url (& prefix) 0)
-      (> slash start)
-      (> end (+ slash 5))
-      (string.is-string-prefix-at url ".git" (- end 4))
-      (load.compiler-load-github-component-valid?
-        (string.substring-view url start (- slash start)))
-      (load.compiler-load-github-component-valid?
-        (string.substring-view url (+ slash 1) (- end (+ slash 5)))))))
-
 (define (cache-display-slot [component : (& str)]) : String
   (fs.path-join "git" component))
 
@@ -153,7 +137,7 @@
       (cache.package-cache-pin-kind-name
         (lock.package-lock-pin-kind-copy (& entry.pin-kind)))]
     [remote : String
-      (if (cache-public-remote? (& entry.url))
+      (if (package_dep_core.github-remote? (& entry.url))
         (string.copy (& entry.url))
         "<redacted-remote>")]
     [remote-id : String
