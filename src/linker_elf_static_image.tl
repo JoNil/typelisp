@@ -215,7 +215,7 @@
         3)
       1
       6
-      data.start
+      (plan.file-offset p input.data data.start)
       (+ plan.image-base data.start)
       (if zeroed?
         0
