@@ -6460,6 +6460,86 @@
     (arena.destroy-safe! owner)))
 
 (test
+  compiler-ctfe-kinds-splice-occurrences
+  (let
+    [owner : arena.Arena (arena.make)]
+    [k : i64 (ctfe.ctfe-kinds-new (arena.raw-handle owner) -1)]
+    ;; Two splices of one operand: each occurrence keeps its own kind.
+    (let
+      [a (ctfe.ctfe-kinds-enter! k 70 true)]
+      (ctfe.ctfe-kinds-put! k 10 2)
+      (ctfe.ctfe-kinds-put! k 11 7)
+      (ctfe.ctfe-kinds-leave! k a))
+    (let
+      [b (ctfe.ctfe-kinds-enter! k 71 true)]
+      (ctfe.ctfe-kinds-put! k 10 5)
+      (ctfe.ctfe-kinds-put! k 11 7)
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k 10 -1) 5 "second splice")
+      (ctfe.ctfe-kinds-leave! k b))
+    (test.assert-i64-eq (ctfe.ctfe-kinds-get k 10 -1) 16 "body sees a split")
+    (test.assert-i64-eq
+      (ctfe.ctfe-kinds-get k 11 -1)
+      7
+      "agreement stays shared")
+    ;; The evaluator finds both occurrences, and none behind an unknown marker.
+    (let
+      [a (ctfe.ctfe-kinds-enter! k 70 false)]
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k 10 -1) 2 "first splice")
+      (let
+        [u (ctfe.ctfe-kinds-enter! k -1 false)]
+        (test.assert-i64-eq (ctfe.ctfe-kinds-get k 10 -1) 16 "unknown marker")
+        (test.assert-i64-eq (ctfe.ctfe-kinds-get k 11 -1) 7 "unknown shared")
+        (ctfe.ctfe-kinds-leave! k u))
+      (ctfe.ctfe-kinds-leave! k a))
+    (let
+      [c (ctfe.ctfe-kinds-enter! k 72 false)]
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k 10 -1) 16 "unchecked marker")
+      (ctfe.ctfe-kinds-leave! k c))
+    ;; A revisit under another context, after several agreed, conflicts.
+    (let
+      [a (ctfe.ctfe-kinds-enter! k 70 true)]
+      (ctfe.ctfe-kinds-put! k 11 5)
+      (ctfe.ctfe-kinds-put! k 10 7)
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k 11 -1) 16 "shared revisit")
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k 10 -1) 16 "split revisit")
+      (ctfe.ctfe-kinds-leave! k a))
+    (let
+      [b (ctfe.ctfe-kinds-enter! k 71 false)]
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k 10 -1) 5 "other splice kept")
+      (ctfe.ctfe-kinds-leave! k b))
+    ;; A rejected probe removes its occurrence and facts.
+    (let
+      [m (ctfe.ctfe-kinds-probe! k -2 false)]
+      [d (ctfe.ctfe-kinds-enter! k 73 true)]
+      (ctfe.ctfe-kinds-put! k 20 1)
+      (ctfe.ctfe-kinds-leave! k d)
+      (ctfe.ctfe-kinds-probe! k m false)
+      (let
+        [e (ctfe.ctfe-kinds-enter! k 73 false)]
+        (test.assert-i64-eq (ctfe.ctfe-kinds-get k 20 -1) -1 "rolled back")
+        (ctfe.ctfe-kinds-leave! k e)))
+    ;; Call targets and nested maps split the same way.
+    (let
+      [target (ctfe.ctfe-call-target-key 30)]
+      [a (ctfe.ctfe-kinds-enter! k 74 true)]
+      (ctfe.ctfe-call-target-record! k 30 2 0)
+      (ctfe.ctfe-kinds-put! k -50 100)
+      (ctfe.ctfe-kinds-leave! k a)
+      (let
+        [b (ctfe.ctfe-kinds-enter! k 75 true)]
+        (ctfe.ctfe-call-target-record! k 30 3 0)
+        (ctfe.ctfe-kinds-put! k -50 200)
+        (ctfe.ctfe-kinds-leave! k b))
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k target -1) 16 "split target")
+      (let
+        [a (ctfe.ctfe-kinds-enter! k 74 false)]
+        (test.assert-i64-eq (ctfe.ctfe-call-target k 30) 2 "first target")
+        (test.assert-i64-eq (ctfe.ctfe-kinds-get k -50 -1) 100 "first map")
+        (test.assert-i64-eq (ctfe.ctfe-kinds-get k 30 -1) -1 "no alias")
+        (ctfe.ctfe-kinds-leave! k a)))
+    (arena.destroy-safe! owner)))
+
+(test
   compiler-ctfe-static-kind-and-family-context
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
