@@ -50,7 +50,8 @@
         (smoke-cfg-index-test-block label 22))]
     [index : opt.OptCfgIndex (opt.opt-cfg-index-build (& blocks))]
     [active-first : i64
-      (smoke-cfg-index-block-return (opt.opt-cfg-index-find-block index label))]
+      (smoke-cfg-index-block-return
+        (opt.opt-cfg-index-find-block-in (& blocks) (& index) label))]
     [replacement-blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
         (smoke-cfg-index-test-block label 44)
@@ -58,15 +59,20 @@
     [_refresh : unit
       (opt.opt-cfg-index-refresh-blocks! (&mut index) (& replacement-blocks))]
     [dense-second : i64
-      (smoke-cfg-index-block-return (opt.opt-cfg-index-block index 1))]
+      (smoke-cfg-index-block-return
+        (opt.opt-cfg-index-block-in (& replacement-blocks) (& index) 1))]
     [_newer-index : opt.OptCfgIndex
       (opt.opt-cfg-index-build
         (& (ir.compiler-ir-blocks (smoke-cfg-index-test-block other-label 33))))]
     [stale-first : i64
-      (smoke-cfg-index-block-return (opt.opt-cfg-index-find-block index label))]
+      (smoke-cfg-index-block-return
+        (opt.opt-cfg-index-find-block-in (& replacement-blocks) (& index) label))]
     [missing : i64
       (smoke-cfg-index-block-return
-        (opt.opt-cfg-index-find-block index missing-label))]
+        (opt.opt-cfg-index-find-block-in
+          (& replacement-blocks)
+          (& index)
+          missing-label))]
     (cond
       [(not (= active-first 11)) 1]
       [(not (= dense-second 55)) 2]
