@@ -24128,107 +24128,106 @@
                               (return
                                 (let
                                   [described-body (try described-result)]
-                                  (let
-                                    [cold-section? : bool
-                                      (and
-                                        cold?
-                                        target-policy.linux
-                                        (not target-policy.shared-object)
-                                        (be_state.compiler-backend-state-closed-executable?
-                                          program-index.backend-state)
-                                        (be_state.compiler-backend-state-absolute-switch-ok?
-                                          program-index.backend-state)
-                                        (not
-                                          (be_state.compiler-backend-state-function-sections?
-                                            program-index.backend-state
-                                            target))
-                                        (not
-                                          (be_state.compiler-backend-state-debug-info?
-                                            program-index.backend-state))
-                                        (not
-                                          (be_state.compiler-backend-state-optimize-for-size?
-                                            program-index.backend-state)))]
-                                    (Ok
-                                      (str_cat.str-cat
-                                        (be_scalar.compiler-backend-function-symbol-map-comment
-                                          program-index
-                                          name)
-                                        (if (be_state.compiler-backend-state-function-sections?
+                                  [cold-section? : bool
+                                    (and
+                                      cold?
+                                      target-policy.linux
+                                      (not target-policy.shared-object)
+                                      (be_state.compiler-backend-state-closed-executable?
+                                        program-index.backend-state)
+                                      (be_state.compiler-backend-state-absolute-switch-ok?
+                                        program-index.backend-state)
+                                      (not
+                                        (be_state.compiler-backend-state-function-sections?
                                           program-index.backend-state
-                                          target)
-                                          (be_operand.compiler-backend-function-section
-                                            target
-                                            (& symbol))
-                                          (if cold-section?
-                                            "    .section .text.cold,\"ax\",@progbits\n"
-                                            ""))
-                                        (if (and
-                                          (not cold-section?)
-                                          (be_state.compiler-backend-state-loop-align-enabled?
-                                            program-index.backend-state))
-                                          (runtime_prune.function-entry-align)
-                                          "")
-                                        ".globl "
-                                        symbol
-                                        "\n"
-                                        (be_scalar.compiler-backend-debug-location-directive
+                                          target))
+                                      (not
+                                        (be_state.compiler-backend-state-debug-info?
+                                          program-index.backend-state))
+                                      (not
+                                        (be_state.compiler-backend-state-optimize-for-size?
+                                          program-index.backend-state)))]
+                                  (Ok
+                                    (str_cat.str-cat
+                                      (be_scalar.compiler-backend-function-symbol-map-comment
+                                        program-index
+                                        name)
+                                      (if (be_state.compiler-backend-state-function-sections?
+                                        program-index.backend-state
+                                        target)
+                                        (be_operand.compiler-backend-function-section
                                           target
-                                          program-index
-                                          name
-                                          (& debug-position))
-                                        dwarf-function
-                                        ;; Immediately before the entry label:
-                                        ;; the ordinary prologue opens with
-                                        ;; `symbol:`.
-                                        (be_operand.compiler-backend-emit-function-type-directive
-                                          target
-                                          symbol)
-                                        selected-prologue
-                                        ""
-                                        ""
-                                        ;; The text is final here (prologue
-                                        ;; spliced, rsp rebased, FPO decided);
-                                        ;; the fallthrough-`jmp` deletion runs
-                                        ;; later, folded into the streaming
-                                        ;; records parse, over the same bytes.
-                                        described-body
-                                        (compiler-backend-debug-function-end-label
-                                          target
-                                          program-index
-                                          name)
-                                        (be_scalar.compiler-backend-backtrace-function-end-label
-                                          program-index
-                                          name)
-                                        (if (and
-                                          (be_state.compiler-backend-state-debug-info?
-                                            program-index.backend-state)
-                                          target-policy.linux)
-                                          "    .cfi_endproc\n"
-                                          "")
-                                        (compiler-backend-emit-windows-seh-endproc
-                                          target)
-                                        ;; Closes the function at its last
-                                        ;; emitted byte, before the next
-                                        ;; function's `.globl`/`.type`.
-                                        (be_operand.compiler-backend-emit-function-size-directive
-                                          target
-                                          symbol)
-                                        (if cold-section?
-                                          "    .text\n"
-                                          "")
-                                        c-entry
-                                        "\n"
-                                        (be_scalar.compiler-backend-debug-cv-line-table
-                                          target
-                                          program-index
-                                          name
                                           (& symbol))
-                                        (be_scalar.compiler-backend-backtrace-function-entry
-                                          target
-                                          program-index
-                                          spans
-                                          name
-                                          symbol))))))))))]
+                                        (if cold-section?
+                                          "    .section .text.cold,\"ax\",@progbits\n"
+                                          ""))
+                                      (if (and
+                                        (not cold-section?)
+                                        (be_state.compiler-backend-state-loop-align-enabled?
+                                          program-index.backend-state))
+                                        (runtime_prune.function-entry-align)
+                                        "")
+                                      ".globl "
+                                      symbol
+                                      "\n"
+                                      (be_scalar.compiler-backend-debug-location-directive
+                                        target
+                                        program-index
+                                        name
+                                        (& debug-position))
+                                      dwarf-function
+                                      ;; Immediately before the entry label:
+                                      ;; the ordinary prologue opens with
+                                      ;; `symbol:`.
+                                      (be_operand.compiler-backend-emit-function-type-directive
+                                        target
+                                        symbol)
+                                      selected-prologue
+                                      ""
+                                      ""
+                                      ;; The text is final here (prologue
+                                      ;; spliced, rsp rebased, FPO decided);
+                                      ;; the fallthrough-`jmp` deletion runs
+                                      ;; later, folded into the streaming
+                                      ;; records parse, over the same bytes.
+                                      described-body
+                                      (compiler-backend-debug-function-end-label
+                                        target
+                                        program-index
+                                        name)
+                                      (be_scalar.compiler-backend-backtrace-function-end-label
+                                        program-index
+                                        name)
+                                      (if (and
+                                        (be_state.compiler-backend-state-debug-info?
+                                          program-index.backend-state)
+                                        target-policy.linux)
+                                        "    .cfi_endproc\n"
+                                        "")
+                                      (compiler-backend-emit-windows-seh-endproc
+                                        target)
+                                      ;; Closes the function at its last
+                                      ;; emitted byte, before the next
+                                      ;; function's `.globl`/`.type`.
+                                      (be_operand.compiler-backend-emit-function-size-directive
+                                        target
+                                        symbol)
+                                      (if cold-section?
+                                        "    .text\n"
+                                        "")
+                                      c-entry
+                                      "\n"
+                                      (be_scalar.compiler-backend-debug-cv-line-table
+                                        target
+                                        program-index
+                                        name
+                                        (& symbol))
+                                      (be_scalar.compiler-backend-backtrace-function-entry
+                                        target
+                                        program-index
+                                        spans
+                                        name
+                                        symbol)))))))))]
                     [(Err message)
                       (let
                         [_addr-forward-done : unit
