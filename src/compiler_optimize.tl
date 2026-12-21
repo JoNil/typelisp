@@ -42987,17 +42987,16 @@
   [block : (& ir.CompilerIrBlock)]) : bool
   (match block
     [(Block label instrs)
-      (not
-        (=
-          (opt-cfg-merge-target
-            blocks
-            index
-            scratch
-            entry-label
-            loops?
-            label
-            instrs)
-          (ir.compiler-ir-label-none)))]))
+      (!=
+        (opt-cfg-merge-target
+          blocks
+          index
+          scratch
+          entry-label
+          loops?
+          label
+          instrs)
+        (ir.compiler-ir-label-none))]))
 
 ;; One linear scan over the blocks the `cfg` stage just produced, reading the
 ;; predecessor rows of the context index it already built. A function with
