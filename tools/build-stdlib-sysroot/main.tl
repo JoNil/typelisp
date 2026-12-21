@@ -271,7 +271,8 @@
                       (be_state.CompilerBackendMode.Scalar)
                       windows?
                       opt-level
-                      true)
+                      true
+                      false)
                       [(Err message) (io.panic message)]
                       [(Ok emitted)
                         (io.println

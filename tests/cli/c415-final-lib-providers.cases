@@ -1,0 +1,187 @@
+# A library archive built as the `build` root is the final artifact: no bin
+# re-links its source stdlib providers, so the archive carries the provider
+# code its modules reach, and a C program links it alone. A dependency build
+# of the same library drops them again for its bin (#12395).
+do none
+target -
+opt 0 1 2 s
+
+# A provider function and global from a stdlib root the sysroot lacks.
+case c415-staticlib-own-root
+hosts linux
+file lib/typelisp.pkg
+(package (name "c415lib") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file source/stdlib/variant.tl
+(define base : i64 40)
+(define (choice) : i64 (+ base 2))
+end-file
+file lib/src/lib.tl
+(import stdlib.variant)
+(define (answer) (:export-symbol "c415_answer") : i64
+  (+ (variant.choice) variant.base))
+end-file
+file main.c
+extern long long c415_answer(void);
+int main(void) { return (int)(c415_answer() & 0x7f); }
+end-file
+file check.sh
+# Every `_tl_stdlib_` symbol a member needs, some member defines.
+nm "$1" | awk '/ U _tl_stdlib_/ { u[$2] = 1 } / [TtDdRrBb] _tl_stdlib_/ { d[$3] = 1 } END { for (s in u) if (!(s in d)) print "undefined " s }'
+end-file
+step cold
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+stdout contains Built
+step cold-archive
+exec sh "{{dir}}/check.sh" "{{dir}}/lib/target/dev/libc415lib.a"
+stdout empty
+step cold-link
+exec cc "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc415lib.a" -o "{{dir}}/cold"
+step cold-run
+exec "{{dir}}/cold"
+exit 82
+step warm
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+stdout contains Fresh
+step warm-link
+exec cc "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc415lib.a" -o "{{dir}}/warm"
+step warm-run
+exec "{{dir}}/warm"
+exit 82
+
+# The issue's shape: `string.string-length` from the source stdlib.
+case c415-staticlib-string
+hosts linux
+file typelisp.pkg
+(package (name "c415str") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.string)
+(define (answer) (:export-symbol "c415_string_len") : i64
+  (string.string-length "abc"))
+end-file
+file main.c
+extern long long c415_string_len(void);
+int main(void) { return (int)(c415_string_len() & 0x7f); }
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step link
+exec cc "{{dir}}/main.c" "{{dir}}/target/dev/libc415str.a" -o "{{dir}}/prog"
+step run
+exec "{{dir}}/prog"
+exit 3
+
+# A bin's dependency build of a root-built archive drops its providers, so the
+# bin links one copy; a root build carries them again.
+case c415-root-then-dependency
+hosts linux
+file lib/typelisp.pkg
+(package (name "c415dep") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(import stdlib.string)
+(define (answer) (:export-symbol "c415_dep_len") : i64
+  (string.string-length "abcd"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../lib")))
+end-file
+file app/src/main.tl
+(import stdlib.string) (import dep.src.lib as dep)
+(define (main) : i64 (+ (dep.answer) (string.string-length "x")))
+end-file
+file main.c
+extern long long c415_dep_len(void);
+int main(void) { return (int)(c415_dep_len() & 0x7f); }
+end-file
+step root
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step root-members
+exec ar t "{{dir}}/lib/target/dev/libc415dep.a"
+stdout contains stdlib-providers
+step app
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 5
+step dependency-members
+exec ar t "{{dir}}/lib/target/dev/libc415dep.a"
+in stdout
+not-contains stdlib-providers
+step root-again
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step root-link
+exec cc "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc415dep.a" -o "{{dir}}/prog"
+step root-run
+exec "{{dir}}/prog"
+exit 4
+
+# Two final archives with the same providers link into one C program: the
+# second archive's provider member defines nothing the first left undefined.
+case c415-two-staticlibs
+hosts linux
+file one/typelisp.pkg
+(package (name "c415one") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file one/src/lib.tl
+(import stdlib.string)
+(define (one) (:export-symbol "c415_one") : i64 (string.string-length "a"))
+end-file
+file two/typelisp.pkg
+(package (name "c415two") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file two/src/lib.tl
+(import stdlib.string)
+(define (two) (:export-symbol "c415_two") : i64 (string.string-length "bb"))
+end-file
+file main.c
+extern long long c415_one(void);
+extern long long c415_two(void);
+int main(void) { return (int)((c415_one() * 10 + c415_two()) & 0x7f); }
+end-file
+step one
+run build --manifest-path "{{dir}}/one/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step two
+run build --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step link
+exec cc "{{dir}}/main.c" "{{dir}}/one/target/dev/libc415one.a" "{{dir}}/two/target/dev/libc415two.a" -o "{{dir}}/prog"
+step run
+exec "{{dir}}/prog"
+exit 12
+
+# With the prebuilt stdlib, the sysroot's `libstdlib.a` provides the stdlib,
+# as it does for a bin.
+case c415-staticlib-prebuilt
+hosts linux
+file typelisp.pkg
+(package (name "c415pre") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.string)
+(define (answer) (:export-symbol "c415_pre_len") : i64
+  (string.string-length "abcdef"))
+end-file
+file main.c
+extern long long c415_pre_len(void);
+int main(void) { return (int)(c415_pre_len() & 0x7f); }
+end-file
+file link.sh
+sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu
+cc "$1/main.c" "$1/target/dev/libc415pre.a" "$sysroot/libstdlib.a" -o "$1/prog"
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step members
+exec ar t "{{dir}}/target/dev/libc415pre.a"
+in stdout
+not-contains stdlib-providers
+step link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}"
+step run
+exec "{{dir}}/prog"
+exit 6

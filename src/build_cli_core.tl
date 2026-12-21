@@ -6846,6 +6846,28 @@
           "archive-member-count"
           (string.int->string count))))))
 
+;: Whether the runtime inputs OLD record the archive a build that
+;: EMBED-PROVIDERS publishes: a root library carries every source stdlib
+;: provider it reaches, and a dependency drops each for its bin (#12395).
+(define (build-package-lib-providers-fit?
+  [old : (& str)]
+  [embed-providers : bool])
+  (:cold) : bool
+  (if embed-providers
+    (let
+      [fields : String (load.compiler-load-provider-fields old)]
+      [at : i64 (string.index-of-byte (& fields) 0 (cast 10 : u8))]
+      ;; A module record ends with `/`; a dropped provider names its symbol.
+      (while (> at 0)
+        (unless (= (string.string-ref (& fields) (- at 1)) '/') (return false))
+        (set! at (string.index-of-byte (& fields) (+ at 1) (cast 10 : u8))))
+      true)
+    (not
+      (string.contains
+        old
+        (&
+          (str_cat.str-cat "_" (tli_extract.tli-partition-providers-module) "."))))))
+
 (defenum BuildPackageArchiveFreshness
   (Fresh String cli_svec.Vec)
   (Stale))
@@ -6857,7 +6879,8 @@
   [artifact-path : (& str)]
   [tlci-path : (& str)]
   [fingerprint-path : (& str)]
-  [windows? : bool])
+  [windows? : bool]
+  [embed-providers : bool])
   (:cold) : BuildPackageArchiveFreshness
   (unless
     (and
@@ -6877,6 +6900,9 @@
           (match (load.compiler-load-try-read-file-text fingerprint-path)
             [(OkIoString text) text]
             [(ErrIoString _) (return (Stale))])]
+        (unless
+          (build-package-lib-providers-fit? (& old) embed-providers)
+          (return (Stale)))
         (match (build-package-lib-output-fingerprint
           ;; A retained archive keeps the providers it was built with.
           (str_cat.str-cat
@@ -8837,7 +8863,8 @@
                     mode
                     (be_facts.compiler-backend-target-windows? target)
                     request.resolved.values.opt-level
-                    false))]
+                    false
+                    request.embed-providers))]
               (lower.compiler-lower-state-release-arenas! lower-owner)
               (match part-result
                 [(Err message) (BuildPackageLibCode.Failed message)]
@@ -9628,6 +9655,8 @@
     (graph-roots cli_svec.Vec)
     ;; The graph root's debug, which its stdlib providers read (#11970).
     (root-debug bool)
+    ;; Whether the archive carries its source stdlib providers (#12395).
+    (embed-providers bool)
     (invocation cli_option.CompilerInvocationPaths)
     (interface-only bool)
     (validation-deps load.CompilerPkgDeps)
@@ -10019,7 +10048,10 @@
               (string.eq
                 (string.substring-view (& text) 0 base)
                 (& request.lib-input-transcript))
-              (build-package-transcript-sources-unchanged? (& text) base)))]))))
+              (build-package-transcript-sources-unchanged? (& text) base)
+              (build-package-lib-providers-fit?
+                (& text)
+                request.embed-providers)))]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10158,7 +10190,8 @@
                             (& request.artifact-path)))
                         (match (& request.target)
                           [(Windows) true]
-                          [(Linux) false]))
+                          [(Linux) false])
+                        request.embed-providers)
                         [(Fresh digest members)
                           (if (build-package-lint-stamp-replayed!
                             (& request.artifact-path)
@@ -10437,6 +10470,15 @@
           [(ValidateRoot _) true]
           [(ValidateAcquired)
             (not (build-package-declares-test-only? (& manifest.deps)))])]
+      ;; A library built as the command root is the final artifact: no bin
+      ;; re-links its source stdlib providers, so its archive carries them
+      ;; (#12395).
+      [embed-providers : bool
+        (and
+          (build-package-kind-lib? manifest.kind)
+          (match (& validation)
+            [(ValidateRoot _) true]
+            [(ValidateAcquired) false]))]
       [validation-deps : load.CompilerPkgDeps
         (match validation
           [(ValidateRoot deps) deps]
@@ -10630,6 +10672,7 @@
                       (and graph-options.has-debug graph-options.debug)))
                   (cli_svec.clone-vec (& graph-options.stdlib-roots))
                   graph-options.debug
+                  embed-providers
                   invocation
                   interface-only
                   validation-deps
