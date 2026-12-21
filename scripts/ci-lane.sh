@@ -21,7 +21,7 @@ set -eu
 #
 # setup prints a lane job's configuration as KEY=VALUE lines: the gates it
 # owns (for scripts/ci-verify.sh --gates), whether it needs the Linux
-# instruction-count tools, Linux debug tools, forced Intel SDE tools or runs
+# instruction-count tools, Linux debug tools, Intel SDE on every CPU or runs
 # the self_compile check, and its build-invariance worker count of four where
 # that gate is planned.
 #
@@ -292,7 +292,7 @@ lane_setup() {
     done
     _ls_sde_tools=0
     case ",$_ls_planned," in
-        *,stage2-sde-fallback-*) _ls_sde_tools=1 ;;
+        *,stage2-sde-fallback-* | *",$SELF_COMPILE,"*) _ls_sde_tools=1 ;;
     esac
     _ls_self_compile=0
     case ",$_ls_planned," in *",$SELF_COMPILE,"*) _ls_self_compile=1 ;; esac

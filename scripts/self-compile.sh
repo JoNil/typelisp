@@ -3,8 +3,8 @@ set -eu
 
 # self-compile.sh - the main-relative self_compile gate (#9307).
 #
-# self_compile/compile_cli_opt1 is the Cachegrind Ir of the fixpoint compiler
-# compiling src/main.tl at opt1. Its absolute value depends on the host, so no
+# self_compile/compile_cli_opt1 is the instruction count (Intel SDE) of the fixpoint
+# compiler compiling src/main.tl at opt1. Its absolute value depends on the host, so no
 # checked row carries it. Instead:
 #
 #   measure    The `linux-self-compile-measurement` gate: measure the compiler
@@ -41,6 +41,7 @@ SC_WALK_LIMIT=${TYPELISP_SELF_COMPILE_WALK_LIMIT:-200}
 SC_OUT=target/self-compile
 SC_GATE_RECORD=$SC_OUT/measurement/record.tsv
 SC_COMPILER_CACHE_MISSES=0
+SC_SDE_CACHE=target/sde
 
 usage() {
     cat <<'EOF'
@@ -152,7 +153,7 @@ sc_authority() {
 # The reuse key of this host, plus recorded-but-unbound information.
 sc_identity_lines() {
     sc_record_line key.image_os "${ImageOS:-unknown}"
-    sc_record_line key.valgrind "$(sc_first_line valgrind --version)"
+    sc_record_line key.sde "$(sh scripts/fetch-sde.sh --identity) $(sed -n 's/^SDE_CHIP=//p' scripts/measure-instruction-counts.sh)"
     sc_record_line key.as "$(sc_first_line as --version)"
     sc_record_line key.ld "$(sc_first_line ld --version)"
     sc_record_line key.workspace "$(pwd -P)"
@@ -160,7 +161,6 @@ sc_identity_lines() {
     sc_record_line info.image_version "${ImageVersion:-unknown}"
     sc_record_line info.cpu "$(sc_cpu_model)"
     sc_record_line info.kernel "$(uname -r)"
-    sc_record_line info.valgrind_package "$(dpkg-query -W -f='${Version}' valgrind 2>/dev/null || echo unknown)"
     sc_record_line info.runner_environment "${RUNNER_ENVIRONMENT:-local}"
     sc_record_line authority "$(sc_authority)"
 }
@@ -188,8 +188,6 @@ sc_measure_into() {
         Linux*) ;;
         *) sc_fail "self_compile is measured on Linux only" ;;
     esac
-    command -v valgrind >/dev/null 2>&1 ||
-        sc_fail "valgrind is required to measure self_compile; install it (scripts/ci-host-tools.tsv)"
     case "$_smi_compiler" in
         /*) ;;
         *) _smi_compiler="$ROOT/$_smi_compiler" ;;
@@ -197,26 +195,26 @@ sc_measure_into() {
     [ -x "$_smi_compiler" ] || sc_fail "compiler is not executable: $_smi_compiler"
     # The harness clears the environment of the measured process itself; this
     # env -i only keeps the harness from inheriting CI variables.
-    grep -F 'env -i LC_ALL=C "$VALGRIND"' scripts/measure-instruction-counts.sh >/dev/null ||
-        sc_fail "the harness no longer runs Cachegrind under env -i LC_ALL=C; update the recorded env"
+    grep -F 'setarch -R env -i LC_ALL=C "$SDE" "$SDE_CHIP"' scripts/measure-instruction-counts.sh >/dev/null ||
+        sc_fail "the harness no longer runs SDE as recorded (env, chip, no ASLR); update the record"
     set -- --runs 1 --self-compile-only --opt-level 1 --output "$SC_HARNESS_OUTPUT"
     if [ "$SC_COMPILER_CACHE_MISSES" -eq 1 ]; then
         set -- "$@" --compiler-cache-misses
     fi
-    env -i PATH="$PATH" HOME="${HOME:-}" LC_ALL=C \
+    env -i PATH="$PATH" HOME="${HOME:-}" LC_ALL=C TYPELISP_SDE_CACHE="$SC_SDE_CACHE" \
         scripts/measure-instruction-counts.sh "$@" "$_smi_compiler" ||
         sc_fail "self_compile measurement failed"
     _smi_ir=$(awk -F '\t' '$1 == "self_compile" && $2 == "compile_cli_opt1" { print $3 }' \
         "$SC_HARNESS_OUTPUT/summary.tsv")
     sc_is_count "$_smi_ir" || sc_fail "no self_compile count in $SC_HARNESS_OUTPUT/summary.tsv"
-    _smi_cg="$SC_HARNESS_OUTPUT/logs/$SC_HARNESS_LOG"
-    [ -s "$_smi_cg" ] || sc_fail "missing Cachegrind output $_smi_cg"
-    _smi_argv=$(sed -n 's/^cmd: //p' "$_smi_cg" | sed -n 1p)
-    # Keep the Cachegrind output beside the record: the benchmark gate resets
+    _smi_log="$SC_HARNESS_OUTPUT/logs/$SC_HARNESS_LOG"
+    [ -s "$_smi_log" ] || sc_fail "missing count file $_smi_log"
+    _smi_argv=$(sed -n 's/^cmd: //p' "$_smi_log" | sed -n 1p)
+    # Keep the count file beside the record: the benchmark gate resets
     # the shared harness directory after this gate.
     mkdir -p "$(dirname -- "$_smi_record")"
-    cp "$_smi_cg" "$(dirname -- "$_smi_record")/$_smi_role.cachegrind.out"
-    [ -n "$_smi_argv" ] || sc_fail "no cmd: line in $_smi_cg"
+    cp "$_smi_log" "$(dirname -- "$_smi_record")/$_smi_role.icount.out"
+    [ -n "$_smi_argv" ] || sc_fail "no cmd: line in $_smi_log"
     # argv[0] is the compiler path; its length does not affect the count
     # (perf/README.md) while the fixpoint may converge at stage3 or stage4.
     _smi_argv_normalized=$(printf '%s\n' "$_smi_argv" | awk '{ $1 = "<compiler>"; print }')
@@ -517,6 +515,7 @@ sc_cmd_fallback() {
     if [ -d target ]; then
         mv target "$_scf_hold/head-target"
         _scf_moved=1
+        SC_SDE_CACHE=$_scf_hold/head-target/sde
     fi
     sc_log "fallback: measuring $_scf_base in place ($_scf_role), harness from $_scf_head"
     if git -c advice.detachedHead=false checkout --quiet --detach "$_scf_base"; then
@@ -561,7 +560,7 @@ sc_cmd_fallback() {
     cp "$_scf_hold/record.tsv" "$_scf_record"
     if [ -s "$_scf_hold/base-target/instruction-count-check/measure/logs/$SC_HARNESS_LOG" ]; then
         cp "$_scf_hold/base-target/instruction-count-check/measure/logs/$SC_HARNESS_LOG" \
-            "$(dirname -- "$_scf_record")/$_scf_role.cachegrind.out"
+            "$(dirname -- "$_scf_record")/$_scf_role.icount.out"
     fi
     rm -rf -- "$_scf_hold"
 }
@@ -1953,7 +1952,7 @@ sc_cmd_ledger() {
     SC_REF_PROVEN_BUILDABLE=$(sc_record_get "$_scl_work/preparation.tsv" reference_proven_buildable 2>/dev/null || echo no)
     if [ "$(sc_record_get "$_scl_work/preparation.tsv" needs_tools)" = yes ]; then
         # This value is set only by the workflow's successful shared action.
-        # Never predict valgrind's identity from a reference or package plan.
+        # Never predict a tool's identity from a reference or package plan.
         [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] ||
             sc_fail "ledger measurement requires the successful shared Linux instruction-count tools action"
     fi

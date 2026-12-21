@@ -213,10 +213,10 @@ jobs:
         env:
           SDE_TOOLS: ${{ steps.plan.outputs.sde_tools }}
         run: |
-          # Lanes with stage2-sde-fallback-* always require SDE (even on native
-          # AVX-512 hosts). Other lanes still run AVX-512 cases (e.g. ISPC and
-          # public CLI dispatch transcripts), so skip SDE only when the runner
-          # already executes AVX-512 natively.
+          # Lanes with stage2-sde-fallback-* or the self_compile measurement
+          # always require SDE (even on native AVX-512 hosts). Other lanes still
+          # run AVX-512 cases (e.g. ISPC and public CLI dispatch transcripts),
+          # so skip SDE only when the runner already executes AVX-512 natively.
           if [ "$SDE_TOOLS" = 1 ]; then
             echo 'needed=1' >> "$GITHUB_OUTPUT"
           elif [ "$RUNNER_OS" = Linux ]; then
