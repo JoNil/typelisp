@@ -91697,36 +91697,38 @@ exit:
 (define (opt-loop-call-test-keep
   [_blocks : (& ir.CompilerIrBlockList)]
   [_entry : i64]
-  [block : ir.CompilerIrBlock]
-  [_state : (&mut state opt.OptLoopCallRewriteState)]) : ir.CompilerIrBlock
-  block)
+  [_block : (& ir.CompilerIrBlock)]
+  [_state : (&mut state opt.OptLoopCallRewriteState)]) : opt.OptMaybeBlock
+  (opt.OptMaybeBlock.No))
 
 (define (opt-loop-call-test-rewrite
   [_blocks : (& ir.CompilerIrBlockList)]
   [_entry : i64]
-  [block : ir.CompilerIrBlock]
-  [state : (&mut state opt.OptLoopCallRewriteState)]) : ir.CompilerIrBlock
+  [block : (& block ir.CompilerIrBlock)]
+  [state : (&mut state opt.OptLoopCallRewriteState)]) : opt.OptMaybeBlock
   (match block
     [(Block label instrs)
       (let
         [next : i64 (opt.opt-loop-call-alloc-var state)]
         (set! state.changed? true)
-        (Block
-          label
-          (opt-test-instrs-with-tail
-            instrs
-            (ir.CompilerIrInstr.Mov next (I64 next) (I64)))))]))
+        (opt.OptMaybeBlock.Some
+          (Block
+            label
+            (opt-test-instrs-with-tail
+              (ir.clone-compiler-ir-instr-seq instrs)
+              (ir.CompilerIrInstr.Mov next (I64 next) (I64))))))]))
 
 (define (opt-loop-call-test-reject
   [_blocks : (& ir.CompilerIrBlockList)]
   [_entry : i64]
-  [block : ir.CompilerIrBlock]
-  [state : (&mut state opt.OptLoopCallRewriteState)]) : ir.CompilerIrBlock
+  [block : (& block ir.CompilerIrBlock)]
+  [state : (&mut state opt.OptLoopCallRewriteState)]) : opt.OptMaybeBlock
   (match block
     [(Block label _)
       (set! state.changed? true)
       (+= state.next-frame 1)
-      (Block label (irt.instrs "jump loop-call.missing"))]))
+      (opt.OptMaybeBlock.Some
+        (Block label (irt.instrs "jump loop-call.missing")))]))
 
 (define (opt-loop-call-test-fixture) : ir.CompilerIrFunction
   (let
