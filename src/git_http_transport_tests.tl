@@ -1296,7 +1296,39 @@
         "final chunk framing over budget at completion")
       (gh-require
         (and (= gh-closed-1 1) (= gh-connects 0))
-        "complete budget failure closes reusable disposition once"))
+        "complete budget failure closes reusable disposition once")
+      (gh-is
+        (gh-outcome-with
+          (gh-body-limits 1048576 4096 4096 (+ advert result-wire))
+          (gh-good-advert)
+          (str_cat.str-cat (gh-result (& gh-v2-fetch) true) "x")
+          65536)
+        "Faulted:upload-pack:Suffix"
+        "in-budget chunked suffix remains a protocol fault")
+      (gh-require
+        (and (= gh-closed-1 1) (= gh-connects 0))
+        "in-budget chunked suffix closes once without reconnect")
+      (for [index (iterator.range 0 2)]
+        (let
+          [split : i64
+            (if (= index 0)
+              65536
+              1)]
+          (gh-is
+            (gh-outcome-with
+              (gh-body-limits 1048576 4096 4096 (+ advert (- result-wire 1)))
+              (gh-good-advert)
+              (str_cat.str-cat (gh-result (& gh-v2-fetch) true) "x")
+              split)
+            "BodyLimit:upload-pack"
+            (str_cat.str-cat
+              "chunked suffix over cumulative budget, split "
+              (gh-decimal split)))
+          (gh-require
+            (and (= gh-closed-1 1) (= gh-connects 0))
+            (str_cat.str-cat
+              "chunked suffix budget closes once without reconnect, split "
+              (gh-decimal split))))))
     (gh-is
       (gh-outcome-with
         (gh-body-limits 1048576 4096 4096 (+ advert 509))

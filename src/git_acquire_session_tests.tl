@@ -64,6 +64,8 @@
   false)
 (define link-limits : gh.GitHttpLimits
   (gh.git-http-default-limits))
+(define read-limit : i64
+  61)
 
 (define (http-hex [value : i64]) : String
   (let
@@ -143,6 +145,7 @@
   (set! link-limits (gh.git-http-default-limits))
   (set! last-wire -1)
   (set! max-wire 0)
+  (set! read-limit 61)
   (respond!)
   (set! sent-size 0)
   (for [i (iterator.range 0 3)]
@@ -154,11 +157,11 @@
   (set! waits 0)
   (set! refuse false))
 
-;; Copy at most 61 unserved bytes of `input`.
+;; Copy at most `read-limit` unserved bytes of `input`.
 (define (fill! [input : (& str)] [output : (&mut bytes)]) : i64
   (let
     [count : i64 (- (string.string-length input) served)]
-    (when (> count 61) (set! count 61))
+    (when (> count read-limit) (set! count read-limit))
     (when
       (> count (byte_buf.bytes-mut-length output))
       (set! count (byte_buf.bytes-mut-length output)))
@@ -795,7 +798,24 @@
         "HTTP chunked one-byte-over cumulative wire limit including final framing")
       (fixture.require
         (and (= connects 3) (= closes 3))
-        "HTTP chunked limit closes every connection once"))))
+        "HTTP chunked limit closes every connection once")
+      (script-progress! false 0 (& body))
+      (use-chunked!)
+      (set!
+        (array-ref responses 2)
+        (str_cat.str-cat (string.copy (& (array-ref responses 2))) "x"))
+      (set! read-limit 65536)
+      (expect-wire-failure
+        (& (Http))
+        (& pin)
+        (wire-limits (- chunked 1))
+        2
+        12
+        2
+        "HTTP chunked suffix one-byte-over cumulative wire limit")
+      (fixture.require
+        (and (= connects 3) (= closes 3))
+        "HTTP chunked suffix limit closes every connection once"))))
 
 ;; Tighter link and request bounds still win over the other side of the
 ;; intersection.

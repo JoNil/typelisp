@@ -778,8 +778,10 @@
               (+ state.completed-wire (git-http-wire-counts (& counts))))
             (git-http-end state disposition)))]
       [(HttpExchangeBodyFailed error)
-        (GitHttpFailed
-          (git-http-exchange-error (git-http-kind (& state)) error))])))
+        (if (> error.counts.response-body-consumed state.body-remaining)
+          (GitHttpFailed (GitHttpBodyLimit (git-http-kind (& state))))
+          (GitHttpFailed
+            (git-http-exchange-error (git-http-kind (& state)) error)))])))
 
 ;: The session planned its next request (ls-refs or fetch). The response so
 ;: far must have ended at the packet that completed it, and the request must

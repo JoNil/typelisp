@@ -114,10 +114,15 @@ fetch and fresh connections, and is never reset per response.
     excludes request heads, request bodies and response heads. A declared
     length above the remaining balance is rejected before consuming body
     bytes; otherwise pending, data and complete steps check the exchange
-    snapshot and terminal counts before any protocol feed or success. The
-    balance is subtracted once on completion. Exceeding either a payload cap
-    or this budget fails as `GitHttpBodyLimit` for that request and abandons
-    or closes its connection once, including a reusable disposition.
+    snapshot and terminal counts before any protocol feed or success, and a
+    body failure whose consumed wire bytes exceed the remaining balance reports
+    this budget before its exchange fault. An in-budget body failure still
+    keeps its exchange error mapping. The balance is subtracted once on
+    completion.
+    Exceeding either a payload cap or this budget fails as `GitHttpBodyLimit`
+    for that request and abandons or closes its connection once, including a
+    reusable disposition, without closing a connection the exchange already
+    closed.
   - The session's own limits bound refs, capabilities and remote text.
 - Package checkouts (`git_acquire_http_core.fetch`) keep the stricter link and
   `acquire.Request.limits` bounds: each POST is bounded by the smaller
