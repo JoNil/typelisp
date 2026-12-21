@@ -40,7 +40,6 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_ast_types as ast))
-(import compiler_backend_peephole as be_peephole)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_build_identity as build_identity))
@@ -1781,12 +1780,6 @@
       (compiler_driver_core.compiler-driver-state-typecheck state)]
     [macro-state : tc_core.TcMacroState
       (tc_core.tc-job-state-macro-state typecheck-state)]
-    (be_state.compiler-backend-peephole-carry-safe-reset-with-backend-state!
-      backend-state
-      (be_state.compiler-backend-state-stream-state backend-state))
-    (be_peephole.compiler-backend-peephole-owner-global-reset-with-backend-state!
-      backend-state
-      (be_state.compiler-backend-state-stream-state backend-state))
     (be_operand.compiler-backend-state-slot-frame-cache-storage-ensure!
       backend-state)
     (be_operand.compiler-backend-state-immediate-cache-storage-ensure!

@@ -5572,11 +5572,7 @@
 
 ;; SCAV2: true iff line [start,end) is `call <F>` where F is a runtime NORETURN
 ;; abort helper (including the location-aware `_at` variants). A noreturn call
-;; never returns, so the textual fall-through into
-;; the next line is DEAD: the owner map is carried unchanged across it, so the
-;; guard-ok continuation label immediately after it (reached ONLY via the guard's
-;; own conditional jump, across which the register map is identical) sees the
-;; live map from the guard test -- see line-clobber-owners' label arm.
+;; never returns, so the textual fall-through into the next line is dead.
 (define (compiler-backend-peephole-line-noreturn-abort?
   [data : (Ptr u8)]
   [start : i64]
@@ -5686,3 +5682,80 @@
         (compiler-backend-peephole-range-eq? data trap end "\n    ud2"))
         trap
         end))))
+
+;; True iff the byte range [start,end) of `data` contains `needle` as a substring.
+(define (compiler-backend-range-contains-substr?
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]
+  [needle : String]) : bool
+  (let
+    [nlen : i64 (string.string-length needle)]
+    [nd : (Ptr u8)
+      (unsafe
+        (string-data needle))]
+    [i : i64 start]
+    [found : bool false]
+    (while (and (not found) (<= (+ i nlen) end))
+      (let
+        [k : i64 0]
+        [ok : bool true]
+        (while (and ok (< k nlen))
+          (unless
+            (=
+              (be_state.compiler-backend-peephole-byte-at data (+ i k))
+              (be_state.compiler-backend-peephole-byte-at nd k))
+            (set! ok false))
+          (+= k 1))
+        (if ok
+          (set! found true)
+          (+= i 1))))
+    found))
+
+;; True iff the mnemonic token is a call instruction (`call` or `callq`).
+(define (compiler-backend-mnemonic-call?
+  [data : (Ptr u8)]
+  [i : i64]
+  [mlen : i64]) : bool
+  (and
+    (or (= mlen 4) (= mlen 5))
+    (compiler-backend-peephole-range-eq? data i (+ i 4) "call")
+    (or
+      (= mlen 4)
+      (= (be_state.compiler-backend-peephole-byte-at data (+ i 4)) 113))))
+
+;; True iff `text` holds at least one `call`/`callq` line that RETURNS to this
+;; function -- i.e. a call line that is not one of the `never` abort handlers
+;; classified by compiler-backend-peephole-line-noreturn-abort?. Tail transfers
+;; are `jmp`, not `call`, so they are invisible here by construction, and a bare
+;; `syscall` is not a call mnemonic. This is the fact
+;; compiler-backend-function-bool-call-align-needed records; its comment carries
+;; the alignment argument.
+(define (compiler-backend-text-has-call-needing-align?
+  [text : (& text str)]
+  [include-aborts? : bool]) : bool
+  (let
+    [n : i64 (string.string-length text)]
+    [data : (Ptr u8)
+      (unsafe
+        (string-data text))]
+    [i : i64 0]
+    [found : bool false]
+    (while (and (not found) (< i n))
+      (let
+        [end : i64 (compiler-backend-peephole-scan-byte-range data i n 10)]
+        [m : i64 (compiler-backend-cold-line-first data i end)]
+        (when
+          (and
+            (< m end)
+            (compiler-backend-mnemonic-call?
+              data
+              m
+              (- (compiler-backend-cold-token-end data m end) m))
+            (or
+              include-aborts?
+              (compiler-backend-range-contains-substr? data i end "tl_panic_at")
+              (not (compiler-backend-peephole-line-noreturn-abort? data i end))))
+          (set! found true))
+        (set! i (+ end 1))))
+    found))

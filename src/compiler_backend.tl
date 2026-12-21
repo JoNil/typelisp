@@ -528,26 +528,6 @@
       [(LookupMissing) ""])
     ""))
 
-;; Record the addressed object's extent for the sweep's precise leaq poison.
-;; A register-resident group is two words; every other object is its declared
-;; storage words (an `AddrOf`'s storage operand), never less than one slot.
-(define (compiler-backend-note-addr-of-extent!
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [src : i64]
-  [storage-words : i64]
-  [backend-state : be_state.CompilerBackendState]) : unit
-  (compiler-backend-sweep-addr-record!
-    backend-state
-    (be_operand.compiler-backend-addr-of-source-rbp-offset
-      assignments
-      src
-      backend-state)
-    (if (be_operand.compiler-backend-addressable-group-var? backend-state src)
-      16
-      (if (< storage-words 1)
-        8
-        (* 8 storage-words)))))
-
 (define (compiler-backend-set-shift-count-bound!
   [function-state : be_state.CompilerBackendFunctionState]
   [bound : i64]) : unit
@@ -675,87 +655,76 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [src : i64]
-  [storage-words : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  ;; Record the addressed object's extent for the sweep's precise leaq poison.
-  ;; A forwarded or rematerialised AddrOf emits no leaq/spill here and
-  ;; materialises the same slot at each use, so the extent applies there too.
-  (let
-    [_extent : unit
-      (compiler-backend-note-addr-of-extent!
-        assignments
-        src
-        storage-words
-        backend-state)]
-    (if (>=
-      (be_operand.compiler-backend-forwarded-addr-of-src backend-state dst)
-      0)
-      (Ok "")
-      (let
-        [slot : String
-          (be_operand.compiler-backend-addr-of-source-slot
-            assignments
-            src
-            backend-state)]
-        (Ok
-          (match (be_operand.compiler-backend-emit-assignment-lookup
-            backend-state
-            assignments
-            dst)
-            [(Some location)
-              (match location
-                [(or (Register home) (RegisterPair home _))
-                  (str_cat.str-cat
-                    "    leaq "
-                    slot
-                    ", "
-                    (compiler_abi.compiler-abi-register-spelling home)
-                    "\n")]
-                [(Spill offset)
-                  (let
-                    [addr-reg : String
-                      (be_operand.compiler-backend-scavenge-reg
-                        dst
-                        (be_facts.compiler-backend-addr-scavenge-exclude)
-                        0
-                        "%r8"
-                        backend-state)]
-                    (str_cat.str-cat
-                      "    leaq "
-                      slot
-                      ", "
-                      addr-reg
-                      "\n"
-                      "    movq "
-                      addr-reg
-                      ", "
-                      (be_operand.compiler-backend-frame-offset-with-backend-state
-                        backend-state
-                        offset)
-                      "\n"))]
-                ;; The address-of result is defined by CompilerIrInstr.AddrOf, never a remat
-                ;; Mov; unreachable.
-                [(or (SpillPair _ _) (Remat _) (RematLoad _)) ""])]
-            [(No)
-              (let
-                [addr-reg : String
-                  (be_operand.compiler-backend-scavenge-reg
-                    dst
-                    (be_facts.compiler-backend-addr-scavenge-exclude)
-                    0
-                    "%r8"
-                    backend-state)]
+  (if (>=
+    (be_operand.compiler-backend-forwarded-addr-of-src backend-state dst)
+    0)
+    (Ok "")
+    (let
+      [slot : String
+        (be_operand.compiler-backend-addr-of-source-slot
+          assignments
+          src
+          backend-state)]
+      (Ok
+        (match (be_operand.compiler-backend-emit-assignment-lookup
+          backend-state
+          assignments
+          dst)
+          [(Some location)
+            (match location
+              [(or (Register home) (RegisterPair home _))
                 (str_cat.str-cat
                   "    leaq "
                   slot
                   ", "
-                  addr-reg
-                  "\n"
-                  (be_operand.compiler-backend-emit-store-var
-                    assignments
-                    dst
+                  (compiler_abi.compiler-abi-register-spelling home)
+                  "\n")]
+              [(Spill offset)
+                (let
+                  [addr-reg : String
+                    (be_operand.compiler-backend-scavenge-reg
+                      dst
+                      (be_facts.compiler-backend-addr-scavenge-exclude)
+                      0
+                      "%r8"
+                      backend-state)]
+                  (str_cat.str-cat
+                    "    leaq "
+                    slot
+                    ", "
                     addr-reg
-                    backend-state)))]))))))
+                    "\n"
+                    "    movq "
+                    addr-reg
+                    ", "
+                    (be_operand.compiler-backend-frame-offset-with-backend-state
+                      backend-state
+                      offset)
+                    "\n"))]
+              ;; The address-of result is defined by CompilerIrInstr.AddrOf, never a remat
+              ;; Mov; unreachable.
+              [(or (SpillPair _ _) (Remat _) (RematLoad _)) ""])]
+          [(No)
+            (let
+              [addr-reg : String
+                (be_operand.compiler-backend-scavenge-reg
+                  dst
+                  (be_facts.compiler-backend-addr-scavenge-exclude)
+                  0
+                  "%r8"
+                  backend-state)]
+              (str_cat.str-cat
+                "    leaq "
+                slot
+                ", "
+                addr-reg
+                "\n"
+                (be_operand.compiler-backend-emit-store-var
+                  assignments
+                  dst
+                  addr-reg
+                  backend-state)))])))))
 
 (define (compiler-backend-copy-xmm-scratch
   [size : i64]
@@ -2470,14 +2439,9 @@
               source-instr
               ctx.func-diag)]
           [(or (Alloc _ _) (Phi _ _ _)) (Ok "")]
-          [(AddrOf dst src storage-words)
+          [(AddrOf dst src _storage-words)
             (compiler-backend-with-instr-diagnostic
-              (compiler-backend-emit-addr-of
-                assignments
-                dst
-                src
-                storage-words
-                backend-state)
+              (compiler-backend-emit-addr-of assignments dst src backend-state)
               ctx.spans
               ctx.source-function
               source-instr
@@ -11910,12 +11874,7 @@
 ;;
 ;; Windows spells a global read identically -- the `Global` arm of
 ;; `compiler-backend-emit-load-value-into` is target-independent --
-;; so the fold needs no target split. The streaming peephole reads the emitted
-;; `cmpq g(%rip), %rax` through `compiler-backend-peephole-cmp-or-test-token?`,
-;; which classifies compares as flag-only and leaves the reload-elision owner
-;; map untouched; the folded-away `movq` would have published a global owner
-;; for the destination register, so dropping it can only make that map more
-;; conservative.
+;; so the fold needs no target split.
 (define (compiler-backend-mov-global-cmp-address
   [ctx : (& ctx (be_state.CompilerBackendEmissionContext ctx_l))]
   [src : (& compiler_ir_types.CompilerIrValue)]
@@ -18353,615 +18312,6 @@
             backend-state
             name))))))
 
-(define compiler-backend-sweep-capacity : i64
-  131072)
-
-;; Initial capacity of the address-extent tables. They are allocated on the
-;; first recorded frame address, not with the per-function table, so a program
-;; that never takes a frame address pays nothing for them.
-(define compiler-backend-sweep-addr-initial-capacity : i64
-  16)
-
-(define (compiler-backend-sweep-addr-ensure!
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : unit
-  (let
-    [data : (MutPtr be_state.CompilerBackendStreamStateData)
-      (be_state.compiler-backend-stream-state-ptr stream)]
-    (unsafe
-      (if (> (array-length (deref data).sweep-addr-rbp) 0)
-        unit
-        (let
-          [owner : arena.Arena
-            (compiler-backend-sweep-addr-arena-ensure! backend-state stream)]
-          [frames : i64 (array-length (deref data).sweep-sym-off)]
-          [frame-cap : i64
-            (if (> frames 0)
-              frames
-              be_peephole.compiler-backend-sweep-initial-capacity)]
-          (in-arena
-            owner
-            (let
-              [cap : i64 compiler-backend-sweep-addr-initial-capacity]
-              (set! (deref data).sweep-addr-rbp (__tl_make-array i64 cap))
-              (set! (deref data).sweep-addr-ext (__tl_make-array i64 cap))
-              (set!
-                (deref data).sweep-addr-start-arr
-                (__tl_make-array i64 frame-cap))
-              (set!
-                (deref data).sweep-addr-len-arr
-                (__tl_make-array i64 frame-cap)))))))))
-
-(define (compiler-backend-sweep-table-grow!
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : bool
-  (let
-    [data : be_state.CompilerBackendStreamStateData
-      (be_state.compiler-backend-stream-state-data stream)]
-    [old-cap : i64 (array-length data.sweep-sym-off)]
-    [new-cap : i64
-      (if (> (* old-cap 4) compiler-backend-sweep-capacity)
-        compiler-backend-sweep-capacity
-        (* old-cap 4))]
-    (if (<= new-cap old-cap)
-      false
-      (let
-        [owner : arena.Arena
-          (be_state.compiler-backend-state-lazy-table-arena-ensure!
-            backend-state)]
-        (in-arena
-          owner
-          (let
-            [sym-off : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            [sym-len : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            [lo-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            [hi-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            [disp-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            [abi-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            [em-lo-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            [em-hi-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            (for [i (iterator.range 0 data.sweep-count)]
-              (set! (array-ref sym-off i) (array-ref data.sweep-sym-off i))
-              (set! (array-ref sym-len i) (array-ref data.sweep-sym-len i))
-              (set! (array-ref lo-arr i) (array-ref data.sweep-lo-arr i))
-              (set! (array-ref hi-arr i) (array-ref data.sweep-hi-arr i))
-              (set! (array-ref disp-arr i) (array-ref data.sweep-disp-arr i))
-              (set! (array-ref abi-arr i) (array-ref data.sweep-abi-arr i))
-              (set! (array-ref em-lo-arr i) (array-ref data.sweep-em-lo-arr i))
-              (set! (array-ref em-hi-arr i) (array-ref data.sweep-em-hi-arr i)))
-            (set! data.sweep-sym-off sym-off)
-            (set! data.sweep-sym-len sym-len)
-            (set! data.sweep-lo-arr lo-arr)
-            (set! data.sweep-hi-arr hi-arr)
-            (set! data.sweep-disp-arr disp-arr)
-            (set! data.sweep-abi-arr abi-arr)
-            (set! data.sweep-em-lo-arr em-lo-arr)
-            (set! data.sweep-em-hi-arr em-hi-arr)
-            (if (> (array-length data.sweep-addr-rbp) 0)
-              (in-arena
-                (compiler-backend-sweep-addr-arena-ensure! backend-state stream)
-                (let
-                  [addr-cap : i64
-                    (if (< (array-length data.sweep-addr-rbp) new-cap)
-                      new-cap
-                      (array-length data.sweep-addr-rbp))]
-                  [addr-rbp : (__tl_dyn-array i64)
-                    (__tl_make-array i64 addr-cap)]
-                  [addr-ext : (__tl_dyn-array i64)
-                    (__tl_make-array i64 addr-cap)]
-                  [addr-start : (__tl_dyn-array i64)
-                    (__tl_make-array i64 addr-cap)]
-                  [addr-len : (__tl_dyn-array i64)
-                    (__tl_make-array i64 addr-cap)]
-                  (for [i (iterator.range 0 data.sweep-addr-count)]
-                    (set!
-                      (array-ref addr-rbp i)
-                      (array-ref data.sweep-addr-rbp i))
-                    (set!
-                      (array-ref addr-ext i)
-                      (array-ref data.sweep-addr-ext i)))
-                  (for [i (iterator.range 0 data.sweep-count)]
-                    (set!
-                      (array-ref addr-start i)
-                      (array-ref data.sweep-addr-start-arr i))
-                    (set!
-                      (array-ref addr-len i)
-                      (array-ref data.sweep-addr-len-arr i)))
-                  (set! data.sweep-addr-rbp addr-rbp)
-                  (set! data.sweep-addr-ext addr-ext)
-                  (set! data.sweep-addr-start-arr addr-start)
-                  (set! data.sweep-addr-len-arr addr-len)
-                  unit))
-              unit)
-            (be_state.compiler-backend-stream-state-data-set! stream data)
-            true))))))
-
-(define (compiler-backend-sweep-reset!
-  [_backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : unit
-  (let
-    [data : (MutPtr be_state.CompilerBackendStreamStateData)
-      (be_state.compiler-backend-stream-state-ptr stream)]
-    (begin
-      (unsafe
-        (set! (deref data).sweep-count 0)
-        (set! (deref data).sweep-sym-bytes-count 0)
-        (set! (deref data).sweep-addr-count 0)
-        (set! (deref data).sweep-addr-flushed 0)
-        ;; Reclaim the address-extent tables with the
-        ;; program's emission, then drop every handle into them so no later
-        ;; read can touch the rewound pages.
-        (if (> (deref data).sweep-addr-arena 0)
-          (let
-            [home : arena.Arena (arena.current)]
-            [owner : arena.Arena
-              (unsafe
-                (arena.from-raw-handle (deref data).sweep-addr-arena))]
-            (unsafe
-              (arena.set! owner)
-              (arena.rewind
-                (arena.mark-from-raw-handle (deref data).sweep-addr-mark))
-              (arena.set! home)))
-          unit)
-        (set! (deref data).sweep-addr-rbp (deref data).sweep-scratch-empty)
-        (set! (deref data).sweep-addr-ext (deref data).sweep-scratch-empty)
-        (set!
-          (deref data).sweep-addr-start-arr
-          (deref data).sweep-scratch-empty)
-        (set! (deref data).sweep-addr-len-arr (deref data).sweep-scratch-empty))
-      (cfg
-        test
-        (profile_state.compiler-profile-metrics-reset-range!
-          (be_state.compiler-backend-state-metrics _backend-state)
-          be_state.compiler-backend-sweep-swept-stores-metric
-          be_state.compiler-backend-census-metric-end)
-        unit))))
-
-;; Grow the address-extent table on demand. Records arrive per AddrOf, not per
-;; function, so a single large function can outgrow the per-function table.
-(define (compiler-backend-sweep-addr-grow!
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : bool
-  (let
-    [data : be_state.CompilerBackendStreamStateData
-      (be_state.compiler-backend-stream-state-data stream)]
-    [old-cap : i64 (array-length data.sweep-addr-rbp)]
-    [new-cap : i64
-      (if (> (* old-cap 2) compiler-backend-sweep-capacity)
-        compiler-backend-sweep-capacity
-        (* old-cap 2))]
-    (if (<= new-cap old-cap)
-      false
-      (let
-        [owner : arena.Arena
-          (compiler-backend-sweep-addr-arena-ensure! backend-state stream)]
-        (in-arena
-          owner
-          (let
-            [rbp : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            [ext : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            (for [i (iterator.range 0 data.sweep-addr-count)]
-              (set! (array-ref rbp i) (array-ref data.sweep-addr-rbp i))
-              (set! (array-ref ext i) (array-ref data.sweep-addr-ext i)))
-            (set! data.sweep-addr-rbp rbp)
-            (set! data.sweep-addr-ext ext)
-            (be_state.compiler-backend-stream-state-data-set! stream data)
-            true))))))
-
-;; Record one emitted frame-address object: its rbp-relative slot offset and
-;; its extent in bytes. The sweep resolves a `leaq L(%rsp)` to the recorded
-;; objects whose spans contain L and poisons exactly those spans; a leaq with
-;; no recorded span at its offset keeps the old poison-everything watermark.
-;; A record that cannot be stored is NOT soundness-neutral: two coloured
-;; storage ranges can share a base slot, so a surviving narrower record would
-;; win over the fallback for the wider object's leaq. The overflow flag
-;; therefore invalidates this function's whole extent slice at commit, which
-;; makes every leaq in it take the watermark fallback.
-(define (compiler-backend-sweep-addr-record!
-  [backend-state : be_state.CompilerBackendState]
-  [rbp-offset : i64]
-  [extent : i64]) : unit
-  (let
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state backend-state)]
-    [_storage : unit
-      (be_peephole.compiler-backend-sweep-storage-ensure! backend-state stream)]
-    [_addr : unit (compiler-backend-sweep-addr-ensure! backend-state stream)]
-    [data : (MutPtr be_state.CompilerBackendStreamStateData)
-      (be_state.compiler-backend-stream-state-ptr stream)]
-    (unsafe
-      (when
-        (>=
-          (deref data).sweep-addr-count
-          (array-length (deref data).sweep-addr-rbp))
-        (unless
-          (compiler-backend-sweep-addr-grow! backend-state stream)
-          (set! (deref data).sweep-addr-overflow true))))
-    (unsafe
-      (let
-        [count : i64 (deref data).sweep-addr-count]
-        (if (< count (array-length (deref data).sweep-addr-rbp))
-          (begin
-            (set! (array-ref (deref data).sweep-addr-rbp count) rbp-offset)
-            (set! (array-ref (deref data).sweep-addr-ext count) extent)
-            (set! (deref data).sweep-addr-count (+ count 1)))
-          unit)))))
-
-;; Record one FPO-audited function's sweep metadata. A full table silently
-;; drops the entry (the function is simply not swept -- sound).
-(define (compiler-backend-sweep-record!
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]
-  [symbol : (& str)]
-  [lo : i64]
-  [hi : i64]
-  [disp : i64]
-  [em-lo : i64]
-  [em-hi : i64]
-  [win64 : bool]) : unit
-  (let
-    [_storage : unit
-      (be_peephole.compiler-backend-sweep-storage-ensure! backend-state stream)]
-    [data : (Ptr be_state.CompilerBackendStreamStateData)
-      (be_state.compiler-backend-stream-state-view stream)]
-    [len : i64 (string.string-length symbol)]
-    [sdata : (Ptr u8)
-      (unsafe
-        (string-data symbol))]
-    [start : i64
-      (unsafe
-        (deref data).sweep-sym-bytes-count)]
-    [table-ok : bool
-      (or
-        (<
-          (unsafe
-            (deref data).sweep-count)
-          (array-length
-            (unsafe
-              (deref data).sweep-sym-off)))
-        (compiler-backend-sweep-table-grow! backend-state stream))]
-    [bytes-ok : bool
-      (or
-        (<=
-          (+ start len)
-          (array-length
-            (unsafe
-              (deref data).sweep-sym-bytes)))
-        (be_peephole.compiler-backend-sweep-bytes-grow!
-          backend-state
-          stream
-          (+ start len)))]
-    (if (or (not table-ok) (not bytes-ok))
-      (begin
-        (cfg
-          test
-          (be_state.compiler-backend-metric-add!
-            backend-state
-            be_state.compiler-backend-sweep-dropped-funcs-metric
-            1)
-          unit)
-        (if (not table-ok)
-          (cfg
-            test
-            (be_state.compiler-backend-metric-add!
-              backend-state
-              be_state.compiler-backend-sweep-dropped-table-cap-metric
-              1)
-            unit)
-          unit)
-        (if (not bytes-ok)
-          (cfg
-            test
-            (be_state.compiler-backend-metric-add!
-              backend-state
-              be_state.compiler-backend-sweep-dropped-bytes-cap-metric
-              1)
-            unit)
-          unit))
-      (unsafe
-        (let
-          [current : (MutPtr be_state.CompilerBackendStreamStateData)
-            (be_state.compiler-backend-stream-state-ptr stream)]
-          [idx : i64 (deref current).sweep-count]
-          (for [j (iterator.range 0 len)]
-            (set!
-              (array-ref (deref current).sweep-sym-bytes (+ start j))
-              (cast (be_state.compiler-backend-peephole-byte-at sdata j) : u8)))
-          (set! (array-ref (deref current).sweep-sym-off idx) start)
-          (set! (array-ref (deref current).sweep-sym-len idx) len)
-          (set! (array-ref (deref current).sweep-lo-arr idx) lo)
-          (set! (array-ref (deref current).sweep-hi-arr idx) hi)
-          (set! (array-ref (deref current).sweep-disp-arr idx) disp)
-          (set!
-            (array-ref (deref current).sweep-abi-arr idx)
-            (bit-or
-              (if win64
-                1
-                0)
-              (bit-and
-                (be_state.compiler-backend-function-state-i64
-                  (be_state.compiler-backend-state-function-state backend-state)
-                  be_state.compiler-backend-function-i64-emit-plan-reg-mask)
-                (shl 65535 32))
-              (shl 1 48)))
-          (set! (array-ref (deref current).sweep-em-lo-arr idx) em-lo)
-          (set! (array-ref (deref current).sweep-em-hi-arr idx) em-hi)
-          (if (> (array-length (deref current).sweep-addr-start-arr) 0)
-            (begin
-              (set!
-                (array-ref (deref current).sweep-addr-start-arr idx)
-                (deref current).sweep-addr-flushed)
-              (set!
-                (array-ref (deref current).sweep-addr-len-arr idx)
-                (if (deref current).sweep-addr-overflow
-                  -1
-                  (-
-                    (deref current).sweep-addr-count
-                    (deref current).sweep-addr-flushed))))
-            unit)
-          (set!
-            (deref current).sweep-addr-flushed
-            (deref current).sweep-addr-count)
-          (set! (deref current).sweep-addr-overflow false)
-          (set! (deref current).sweep-sym-bytes-count (+ start len))
-          (set! (deref current).sweep-count (+ idx 1)))))))
-
-;; A squeezed rebase keeps every frame object below the callee-save band at
-;; its original %rsp offset while the var region moves down by `squeeze`
-;; bytes. The sweep spells an object's span from the var-region bias, so lift
-;; this function's recorded objects below `band-lo` by the same amount.
-(define (compiler-backend-sweep-addr-lift!
-  [stream : be_state.CompilerBackendStreamState]
-  [band-lo : i64]
-  [squeeze : i64]) : unit
-  (when
-    (> squeeze 0)
-    (unsafe
-      (let
-        [data : (MutPtr be_state.CompilerBackendStreamStateData)
-          (be_state.compiler-backend-stream-state-ptr stream)]
-        (for [i
-          (iterator.range
-            (deref data).sweep-addr-flushed
-            (deref data).sweep-addr-count)]
-          (let
-            [rbp : i64 (array-ref (deref data).sweep-addr-rbp i)]
-            (when
-              (< rbp band-lo)
-              (set! (array-ref (deref data).sweep-addr-rbp i) (+ rbp squeeze)))))))))
-
-;; Compute [lo, hi] (the VAR-REGION slot-start span in canonical delta-0
-;; rsp-relative bytes) and disp (total prologue rsp displacement) for one
-;; FPO-audited function, then record it. Mirrors the rebase pass's biases:
-;;   push mode (push-count > 0): bias_neg = sub-s, disp = 8n + sub-s
-;;   plain FPO (push-count = 0):  bias_neg = frame, disp = frame + 8
-;; lo = bias_neg - 8*slot-vars (deepest var slot), hi = bias_neg - 8 (var 0).
-;; Every protected slot class sits at canonical < lo (CSR/group-word1/
-;; emergency/outgoing) or > hi (positive incoming/tail stack args).
-(define (compiler-backend-sweep-record-fpo!
-  [stream : be_state.CompilerBackendStreamState]
-  [symbol : (& str)]
-  [frame : i64]
-  [push-count : i64]
-  [slot-vars : i64]
-  [em-slot-offset : i64]
-  [em-used-count : i64]
-  [outgoing : i64]
-  [backend-state : be_state.CompilerBackendState]) : unit
-  (let
-    [sub-s : i64
-      (be_operand.compiler-backend-rsp-rebase-push-sub
-        backend-state
-        frame
-        push-count)]
-    [bias-neg : i64
-      (be_peephole.compiler-backend-frame-bias-neg
-        backend-state
-        true
-        frame
-        push-count)]
-    ;; `sub-s` is the adjustment the prologue really emitted in both modes (0
-    ;; for a bare frame, for a dropped alignment pad, and for a red-zone frame),
-    ;; so the sweep's entry delta tracks the text rather than assuming the pad is
-    ;; always there.
-    [disp : i64 (+ (* push-count 8) sub-s)]
-    ;; Emergency scavenge slots live at rbp offset em-slot-offset - 64*i for
-    ;; i in [0, em-used-count); canonical = bias_neg + (negative rbp offset).
-    ;; They are read only by their own restores (visible in the text), EXCEPT
-    ;; when the function has outgoing stack-arg space: arg slots share the
-    ;; frame bottom and are read by callees, so the window stays empty then.
-    [em-hi : i64
-      (if (and (> em-used-count 0) (= outgoing 0))
-        (+
-          (+ bias-neg em-slot-offset)
-          (- (be_scalar.compiler-backend-emergency-slot-size) 8))
-        0)]
-    [em-lo : i64
-      (if (and (> em-used-count 0) (= outgoing 0))
-        (-
-          (+ bias-neg em-slot-offset)
-          (*
-            (be_scalar.compiler-backend-emergency-slot-size)
-            (- em-used-count 1)))
-        8)]
-    (compiler-backend-sweep-record!
-      backend-state
-      stream
-      symbol
-      (- bias-neg (* 8 slot-vars))
-      (- bias-neg 8)
-      disp
-      em-lo
-      em-hi
-      (be_state.compiler-backend-current-fn-win64? backend-state))))
-
-;; Compute [lo, hi] and disp for one Win64 rbp-framed function whose negative
-;; rbp frame refs were successfully rebased to rsp-relative text. The body sees
-;; rsp at rbp-frame, while the scanner starts before the prologue:
-;; pushq %rbp (+8) plus subq $frame means disp = frame + 8.
-(define (compiler-backend-sweep-record-win64!
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]
-  [symbol : (& str)]
-  [frame : i64]
-  [slot-vars : i64]
-  [em-slot-offset : i64]
-  [em-used-count : i64]
-  [outgoing : i64]) : unit
-  (let
-    [em-hi : i64
-      (if (and (> em-used-count 0) (= outgoing 0))
-        (+
-          (+ frame em-slot-offset)
-          (- (be_scalar.compiler-backend-emergency-slot-size) 8))
-        0)]
-    [em-lo : i64
-      (if (and (> em-used-count 0) (= outgoing 0))
-        (-
-          (+ frame em-slot-offset)
-          (*
-            (be_scalar.compiler-backend-emergency-slot-size)
-            (- em-used-count 1)))
-        8)]
-    (compiler-backend-sweep-record!
-      backend-state
-      stream
-      symbol
-      (- frame (* 8 slot-vars))
-      (- frame 8)
-      (+ frame 8)
-      em-lo
-      em-hi
-      true)))
-
-;; Record a function whose stores are not swept: both slot windows are empty.
-(define (compiler-backend-sweep-record-unswept!
-  [backend-state : be_state.CompilerBackendState]
-  [symbol : (& str)]) : unit
-  (compiler-backend-sweep-record!
-    backend-state
-    (be_state.compiler-backend-state-stream-state backend-state)
-    symbol
-    8
-    0
-    0
-    8
-    0
-    (be_state.compiler-backend-current-fn-win64? backend-state)))
-
-;; Commit census and sweep state only for the layout that emit-function returns.
-;; Retries can change the prologue push count and frame displacement, so a
-;; discarded attempt must never enter the ordered sweep metadata stream.
-(define (compiler-backend-commit-frame-layout!
-  [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
-  [_assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [symbol : (& str)]
-  [frame : i64]
-  [push-count : i64]
-  [slot-vars : i64]
-  [outgoing : i64]
-  [squeeze : i64]
-  [fpo-ok : bool]
-  [rebase-ok : bool]
-  [rbp-anchored? : bool]) : unit
-  (if fpo-ok
-    (cfg
-      test
-      (begin
-        (be_state.compiler-backend-metric-add!
-          backend-state
-          be_state.compiler-backend-fpo-metric
-          1)
-        (if (> push-count 0)
-          (be_state.compiler-backend-metric-add!
-            backend-state
-            be_state.compiler-backend-fpo-push-metric
-            1)
-          unit)
-        (if (be_operand.compiler-backend-plan-uses-reg?
-          backend-state
-          _assignments
-          compiler_abi.compiler-reg-id-rbp)
-          (be_state.compiler-backend-metric-add!
-            backend-state
-            be_state.compiler-backend-fpo-rbp-plan-metric
-            1)
-          unit))
-      unit)
-    unit)
-  ;; The sweep's displacement model starts at a function-entry prologue and
-  ;; tracks %rsp-relative var slots; keep fixed %rbp-anchored frames
-  ;; conservatively excluded.
-  (cond
-    [rbp-anchored?
-      (compiler-backend-sweep-record-unswept! backend-state symbol)]
-    [fpo-ok
-      (compiler-backend-sweep-addr-lift!
-        (be_state.compiler-backend-state-stream-state backend-state)
-        (- (* -8 slot-vars) squeeze)
-        squeeze)
-      (compiler-backend-sweep-record-fpo!
-        (be_state.compiler-backend-state-stream-state backend-state)
-        symbol
-        frame
-        push-count
-        ;; The committed frame already includes any squeeze. Never let
-        ;; dropped variable slots make outgoing stores sweep candidates.
-        (if (= frame outgoing)
-          0
-          slot-vars)
-        (+
-          (be_state.compiler-backend-function-scratch-i64
-            (be_state.compiler-backend-state-function-state backend-state)
-            be_state.compiler-backend-scratch-i64-emergency-slot-offset)
-          squeeze)
-        (be_state.compiler-backend-function-scratch-i64
-          (be_state.compiler-backend-state-function-state backend-state)
-          be_state.compiler-backend-scratch-i64-emergency-used-count)
-        outgoing
-        backend-state)]
-    [(and (be_state.compiler-backend-target-seh-unwind? target) rebase-ok)
-      (compiler-backend-sweep-record-win64!
-        backend-state
-        (be_state.compiler-backend-state-stream-state backend-state)
-        symbol
-        frame
-        slot-vars
-        (be_state.compiler-backend-function-scratch-i64
-          (be_state.compiler-backend-state-function-state backend-state)
-          be_state.compiler-backend-scratch-i64-emergency-slot-offset)
-        (be_state.compiler-backend-function-scratch-i64
-          (be_state.compiler-backend-state-function-state backend-state)
-          be_state.compiler-backend-scratch-i64-emergency-used-count)
-        outgoing)]
-    [else (compiler-backend-sweep-record-unswept! backend-state symbol)]))
-
-;; Arena for the address-extent tables. It is created on
-;; first use and rewound by `sweep-reset!` at the end of every program's sweep,
-;; so the tables never survive the emission that built them.
-(define (compiler-backend-sweep-addr-arena-ensure!
-  [_backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : arena.Arena
-  (let
-    [data : (MutPtr be_state.CompilerBackendStreamStateData)
-      (be_state.compiler-backend-stream-state-ptr stream)]
-    (unsafe
-      (if (= (deref data).sweep-addr-arena 0)
-        (let
-          [home : arena.Arena (arena.current)]
-          [owner : arena.Arena
-            (unsafe
-              (arena.from-raw-handle (arena.tl_arena_make_small)))]
-          [_set-owner : unit (arena.set! owner)]
-          [mark : arena.ArenaMark (arena.mark)]
-          (arena.set! home)
-          (set! (deref data).sweep-addr-arena (arena.raw-handle owner))
-          (set! (deref data).sweep-addr-mark (arena.mark-raw-handle mark))
-          owner)
-        (unsafe
-          (arena.from-raw-handle (deref data).sweep-addr-arena))))))
-
 ;; ============================================================================
 ;; GAP9: gep displacement folding (codegen phase 9 / P7a).
 ;;
@@ -22615,13 +21965,12 @@
 ;; Returns an abandoned direct-%rsp attempt to the state planned before its
 ;; body, so the retry emits that body again: the facts the attempt installed
 ;; itself are dropped, and the gep ordinals, instruction cursor, one-shot
-;; operand overrides and sweep address staging it consumed are rewound.
+;; operand overrides it consumed are rewound.
 (define (compiler-backend-emit-attempt-rewind!
   [backend-state : be_state.CompilerBackendState]) : unit
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
-    (be_peephole.compiler-backend-sweep-addr-begin! backend-state)
     (be_state.compiler-backend-function-state-set-bool!
       function-state
       be_state.compiler-backend-function-bool-identity-tail-forwarder-active
@@ -22688,8 +22037,6 @@
             function-state
             be_state.compiler-backend-scratch-i64-current-source-function
             name)]
-        [_sweep-addr-begin : unit
-          (be_peephole.compiler-backend-sweep-addr-begin! backend-state)]
         [scalar-registers-enabled : bool
           (be_state.compiler-backend-state-scalar-registers-enabled?
             backend-state)]
@@ -24316,7 +23663,7 @@
                               function-state
                               be_state.compiler-backend-function-bool-call-align-needed
                               (if need-call-align?
-                                (be_peephole.compiler-backend-text-has-call-needing-align?
+                                (be_operand.compiler-backend-text-has-call-needing-align?
                                   post-prologue
                                   (not target-policy.linux-syscall))
                                 true))]
@@ -24672,7 +24019,7 @@
                               base-rebased)]
                           ;; A failed audit falls back to the rbp frame, whose
                           ;; prologue moves %rsp again: retract the red-zone
-                          ;; fact so no later reader (prologue, sweep record)
+                          ;; fact so no later reader (the prologue)
                           ;; describes a layout this function did not emit.
                           [_red-zone-retract : unit
                             (if fpo-ok
@@ -24795,137 +24142,103 @@
                               (return
                                 (let
                                   [described-body (try described-result)]
-                                  ;; Publish carry-safe labels transactionally:
-                                  ;; FPO attempts may recursively retry this
-                                  ;; function with different final blocks but
-                                  ;; reuse its assembly label scope. An abandoned
-                                  ;; attempt must not leave labels that make the
-                                  ;; accepted body inherit an owner map across a
-                                  ;; non-fallthrough edge.
-                                  (be_peephole.compiler-backend-peephole-collect-carry-safe!
-                                    program-index.backend-state
-                                    (be_state.compiler-backend-state-stream-state
-                                      program-index.backend-state)
-                                    (be_state.compiler-backend-state-function-state
-                                      program-index.backend-state)
-                                    label-scope
-                                    emit-blocks-list)
-                                  (compiler-backend-commit-frame-layout!
-                                    program-index.backend-state
-                                    target
-                                    assignments
-                                    symbol
-                                    final-frame
-                                    final-push-count
-                                    slot-vars
-                                    outgoing-frame-space
-                                    (if fpo-ok
-                                      frame-squeeze
-                                      0)
-                                    fpo-ok
-                                    rebase-ok
-                                    use-anchor?)
-                                  (let
-                                    [cold-section? : bool
-                                      (and
-                                        cold?
-                                        target-policy.linux
-                                        (not target-policy.shared-object)
-                                        (be_state.compiler-backend-state-closed-executable?
-                                          program-index.backend-state)
-                                        (be_state.compiler-backend-state-absolute-switch-ok?
-                                          program-index.backend-state)
-                                        (not
-                                          (be_state.compiler-backend-state-function-sections?
-                                            program-index.backend-state
-                                            target))
-                                        (not
-                                          (be_state.compiler-backend-state-debug-info?
-                                            program-index.backend-state))
-                                        (not
-                                          (be_state.compiler-backend-state-optimize-for-size?
-                                            program-index.backend-state)))]
-                                    (Ok
-                                      (str_cat.str-cat
-                                        (be_scalar.compiler-backend-function-symbol-map-comment
-                                          program-index
-                                          name)
-                                        (if (be_state.compiler-backend-state-function-sections?
+                                  [cold-section? : bool
+                                    (and
+                                      cold?
+                                      target-policy.linux
+                                      (not target-policy.shared-object)
+                                      (be_state.compiler-backend-state-closed-executable?
+                                        program-index.backend-state)
+                                      (be_state.compiler-backend-state-absolute-switch-ok?
+                                        program-index.backend-state)
+                                      (not
+                                        (be_state.compiler-backend-state-function-sections?
                                           program-index.backend-state
-                                          target)
-                                          (be_operand.compiler-backend-function-section
-                                            target
-                                            (& symbol))
-                                          (if cold-section?
-                                            "    .section .text.cold,\"ax\",@progbits\n"
-                                            ""))
-                                        (if (and
-                                          (not cold-section?)
-                                          (be_state.compiler-backend-state-loop-align-enabled?
-                                            program-index.backend-state))
-                                          (runtime_prune.function-entry-align)
-                                          "")
-                                        ".globl "
-                                        symbol
-                                        "\n"
-                                        (be_scalar.compiler-backend-debug-location-directive
+                                          target))
+                                      (not
+                                        (be_state.compiler-backend-state-debug-info?
+                                          program-index.backend-state))
+                                      (not
+                                        (be_state.compiler-backend-state-optimize-for-size?
+                                          program-index.backend-state)))]
+                                  (Ok
+                                    (str_cat.str-cat
+                                      (be_scalar.compiler-backend-function-symbol-map-comment
+                                        program-index
+                                        name)
+                                      (if (be_state.compiler-backend-state-function-sections?
+                                        program-index.backend-state
+                                        target)
+                                        (be_operand.compiler-backend-function-section
                                           target
-                                          program-index
-                                          name
-                                          (& debug-position))
-                                        dwarf-function
-                                        ;; Immediately before the entry label:
-                                        ;; the ordinary prologue opens with
-                                        ;; `symbol:`.
-                                        (be_operand.compiler-backend-emit-function-type-directive
-                                          target
-                                          symbol)
-                                        selected-prologue
-                                        ""
-                                        ""
-                                        ;; The text is final here (prologue
-                                        ;; spliced, rsp rebased, FPO decided);
-                                        ;; the fallthrough-`jmp` deletion runs
-                                        ;; later, folded into the streaming
-                                        ;; records parse, over the same bytes.
-                                        described-body
-                                        (compiler-backend-debug-function-end-label
-                                          target
-                                          program-index
-                                          name)
-                                        (be_scalar.compiler-backend-backtrace-function-end-label
-                                          program-index
-                                          name)
-                                        (if (and
-                                          (be_state.compiler-backend-state-debug-info?
-                                            program-index.backend-state)
-                                          target-policy.linux)
-                                          "    .cfi_endproc\n"
-                                          "")
-                                        (compiler-backend-emit-windows-seh-endproc
-                                          target)
-                                        ;; Closes the function at its last
-                                        ;; emitted byte, before the next
-                                        ;; function's `.globl`/`.type`.
-                                        (be_operand.compiler-backend-emit-function-size-directive
-                                          target
-                                          symbol)
-                                        (if cold-section?
-                                          "    .text\n"
-                                          "")
-                                        c-entry
-                                        "\n"
-                                        (be_scalar.compiler-backend-debug-cv-line-table
-                                          target
-                                          program-index
-                                          name
                                           (& symbol))
-                                        (be_scalar.compiler-backend-backtrace-function-entry
-                                          target
-                                          program-index
-                                          spans
-                                          name
-                                          symbol))))))))))]
+                                        (if cold-section?
+                                          "    .section .text.cold,\"ax\",@progbits\n"
+                                          ""))
+                                      (if (and
+                                        (not cold-section?)
+                                        (be_state.compiler-backend-state-loop-align-enabled?
+                                          program-index.backend-state))
+                                        (runtime_prune.function-entry-align)
+                                        "")
+                                      ".globl "
+                                      symbol
+                                      "\n"
+                                      (be_scalar.compiler-backend-debug-location-directive
+                                        target
+                                        program-index
+                                        name
+                                        (& debug-position))
+                                      dwarf-function
+                                      ;; Immediately before the entry label:
+                                      ;; the ordinary prologue opens with
+                                      ;; `symbol:`.
+                                      (be_operand.compiler-backend-emit-function-type-directive
+                                        target
+                                        symbol)
+                                      selected-prologue
+                                      ""
+                                      ""
+                                      ;; The text is final here (prologue
+                                      ;; spliced, rsp rebased, FPO decided).
+                                      described-body
+                                      (compiler-backend-debug-function-end-label
+                                        target
+                                        program-index
+                                        name)
+                                      (be_scalar.compiler-backend-backtrace-function-end-label
+                                        program-index
+                                        name)
+                                      (if (and
+                                        (be_state.compiler-backend-state-debug-info?
+                                          program-index.backend-state)
+                                        target-policy.linux)
+                                        "    .cfi_endproc\n"
+                                        "")
+                                      (compiler-backend-emit-windows-seh-endproc
+                                        target)
+                                      ;; Closes the function at its last
+                                      ;; emitted byte, before the next
+                                      ;; function's `.globl`/`.type`.
+                                      (be_operand.compiler-backend-emit-function-size-directive
+                                        target
+                                        symbol)
+                                      (if cold-section?
+                                        "    .text\n"
+                                        "")
+                                      c-entry
+                                      "\n"
+                                      (be_scalar.compiler-backend-debug-cv-line-table
+                                        target
+                                        program-index
+                                        name
+                                        (& symbol))
+                                      (be_scalar.compiler-backend-backtrace-function-entry
+                                        target
+                                        program-index
+                                        spans
+                                        name
+                                        symbol)))))))))]
                     [(Err message)
                       (let
                         [_addr-forward-done : unit
@@ -25141,7 +24454,7 @@
       (& (array-ref compiler-backend-cold-callees 0)))))
 
 ;; ============================================================================
-;; Bottom-up IPRA: Tarjan SCC emission order + 100%-sound post-peephole
+;; Bottom-up IPRA: Tarjan SCC emission order + 100%-sound final-text
 ;; physical GP/XMM clobber scanner + caller-side arg/ret/staging mask builder.
 ;; ============================================================================
 (defstruct CompilerBackendIpraSccPlan
@@ -27787,12 +27100,6 @@ tl_shared_object_init:
     (be_state.compiler-backend-state-user-symbol-cache-reset! backend-state)
     (be_facts.compiler-backend-state-slot-cache-reset! backend-state)
     (compiler-backend-copy-thunks-reset! backend-state)
-    (be_state.compiler-backend-peephole-carry-safe-reset-with-backend-state!
-      backend-state
-      (be_state.compiler-backend-state-stream-state backend-state))
-    (be_peephole.compiler-backend-peephole-owner-global-storage-ensure-with-backend-state!
-      backend-state
-      (be_state.compiler-backend-state-stream-state backend-state))
     (be_state.compiler-backend-state-set-abort-site-counter! backend-state 0)
     ;; A 4-byte table entry holding an absolute case address needs a
     ;; 32-bit-absolute relocation, which only a non-PIC, non-shared ELF image
@@ -27812,10 +27119,6 @@ tl_shared_object_init:
         be_state.compiler-backend-phi-xmm-cycle-register-metric
         be_state.compiler-backend-census-metric-end)
       unit)
-    ;; Only frame metadata committed by this emission may match a label.
-    (compiler-backend-sweep-reset!
-      backend-state
-      (be_state.compiler-backend-state-stream-state backend-state))
     (cfg
       test
       (compiler_regalloc.compiler-reg-liveness-census-reset!
@@ -27980,44 +27283,6 @@ tl_shared_object_init:
     (be_state.compiler-backend-state-clear-emission-arena! backend-state)
     result))
 
-(define (compiler-backend-peephole-records-retire!
-  [stream : be_state.CompilerBackendStreamState]) : unit
-  (let
-    [data : (MutPtr be_state.CompilerBackendStreamStateData)
-      (be_state.compiler-backend-stream-state-ptr stream)]
-    (unsafe
-      (set!
-        (deref data).records-lines
-        (__tl_make-array be_state.CompilerBackendPeepholeLineRecord 0))
-      (set! (deref data).records-live (__tl_make-array i64 0))
-      (set! (deref data).records-len 0))))
-
-;; SCAV2: true iff the pending line (owned String or asm byte range) is a
-;; noreturn abort call. Threaded as `prev-abort?` so the guard-ok label emitted
-;; immediately after it carries the owner map (line-clobber-owners label arm).
-;; User-function chunks begin with `.globl`; processing either side separately
-;; matches a whole-text pass because that directive/function-entry boundary
-;; clears pending pair and owner state.  Chunks that split a function remain in
-;; the same group and are rendered together.
-(define (compiler-backend-peephole-chunk-starts-global? [chunk : (& chunk str)]) : bool
-  (let
-    [data : (Ptr u8)
-      (unsafe
-        (string-data chunk))]
-    [n : i64 (string.string-length chunk)]
-    [i : i64 0]
-    (while (and
-      (< i n)
-      (or
-        (= (be_state.compiler-backend-peephole-byte-at data i) 32)
-        (= (be_state.compiler-backend-peephole-byte-at data i) 9)
-        (= (be_state.compiler-backend-peephole-byte-at data i) 10)
-        (= (be_state.compiler-backend-peephole-byte-at data i) 13)))
-      (+= i 1))
-    (and
-      (<= (+ i 6) n)
-      (be_operand.compiler-backend-peephole-range-eq? data i (+ i 6) ".globl"))))
-
 (define (compiler-backend-assembly-stream-carry-home-current!
   [stream : be_state.CompilerBackendStreamState]
   [home-arena : arena.Arena]) : unit
@@ -28028,99 +27293,52 @@ tl_shared_object_init:
       (deref (be_state.compiler-backend-stream-state-ptr stream)).assembly-home-arena
       home-arena)))
 
-;; Flush one raw function group through the record pipeline. `scratch` is active
-;; on entry and rewound before return: the chunk index, the line records and
-;; every synthesized line live there, and only the single rendered group string
-;; escapes into `home`. The group's raw chunks are parsed where the emitter left
-;; them, so the flush neither flattens nor copies them -- one write per surviving
-;; byte, into the final group string.
-(define (compiler-backend-peephole-sweep-chunk-state-flush
+;; Flush one raw function group. `scratch` is active on entry and rewound before
+;; return; only the group's final text escapes into `home`. Legacy-emitted text
+;; is final as emitted apart from its stack probes and, on Win64, its unwind
+;; records, so the group is rendered once: straight into `home`, or into scratch
+;; for the unwind lowering to write the home copy.
+(define (compiler-backend-assembly-stream-flush-group
   [backend-state : be_state.CompilerBackendState]
   [stream : be_state.CompilerBackendStreamState]
-  [state : be_state.CompilerBackendPeepholeSweepChunkState]
+  [out : text_buf.TextBuf]
+  [group : text_buf.TextBuf]
   [scratch-mark : arena.ArenaMark]
-  [home-arena : arena.Arena]) : be_state.CompilerBackendPeepholeSweepChunkState
-  (if (text_buf.empty? (& state.group))
-    state
-    (let
-      [chunks : be_state.CompilerBackendPeepholeChunkArray
-        (be_peephole.compiler-backend-peephole-chunk-array state.group)]
-      [records : be_state.CompilerBackendPeepholeLineVec
-        (be_peephole.compiler-backend-peephole-asm-once-records-chunks
-          backend-state
+  [home-arena : arena.Arena]) : text_buf.TextBuf
+  (let
+    [policy : be_state.CompilerBackendTargetPolicy
+      (be_state.compiler-backend-state-emission-target-policy backend-state)]
+    [kept : String
+      (if policy.seh-unwind
+        (be_peephole.compiler-backend-win64-lower-unwind
           stream
-          chunks
-          true)]
-      [scratch-arena : arena.Arena (arena.current)]
-      [debug? : bool
-        (be_state.compiler-backend-state-debug-info? backend-state)]
-      [finished : be_state.CompilerBackendPeepholeSweepChunkState
+          (be_peephole.compiler-backend-expand-stack-probes
+            (text_buf.render group)
+            policy.linux)
+          home-arena)
         (unsafe
           ;; unsafe: a bare handle to the same home arena keeps an `in-arena`
-          ;; result from naming a caller region; the state it returns lives in
-          ;; that arena, whose owner outlives every use of it
+          ;; result from naming a caller region; the text lives in that arena,
+          ;; whose owner outlives every use of it
           (in-arena
             (arena.from-raw-handle (arena.raw-handle home-arena))
-            (let
-              [_probes : unit
-                (be_peephole.compiler-backend-expand-stack-probes!
-                  backend-state
-                  (&mut records))]
-              [ipra-ctx : i64
-                (be_state.compiler-backend-stream-ipra-fold-ctx stream)]
-              [ipra-lines : (MutPtr be_state.CompilerBackendPeepholeLineRecord)
-                (unsafe
-                  (__tl_array-data records.lines))]
-              [ipra-live : (MutPtr i64)
-                (unsafe
-                  (__tl_array-data records.live))]
-              [ipra-len : i64 records.len]
-              [ipra-bounds : (MutPtr i64)
-                (unsafe
-                  (__tl_array-data records.sweep-boundaries))]
-              [ipra-bound-len : i64 records.sweep-boundary-len]
-              ;; Win64 renders into scratch: the unwind lowering writes the
-              ;; group's only home copy.
-              [kept : String
-                (if (be_state.compiler-backend-state-emission-target-policy
-                  backend-state).seh-unwind
-                  (in-arena
-                    (arena.from-raw-handle (arena.raw-handle scratch-arena))
-                    (be_peephole.compiler-backend-win64-lower-unwind
-                      stream
-                      (be_peephole.compiler-backend-peephole-records-render
-                        records
-                        stream
-                        debug?
-                        (be_state.compiler-backend-state-emission-target-policy
-                          backend-state).windows)
-                      (arena.from-raw-handle (arena.raw-handle home-arena))))
-                  (be_peephole.compiler-backend-peephole-records-render
-                    records
-                    stream
-                    debug?
-                    (be_state.compiler-backend-state-emission-target-policy
-                      backend-state).windows))]
-              [_ipra : unit
-                (when
-                  (!= ipra-ctx 0)
-                  (x64_ipra.mir-ipra-fold-live-records-raw!
-                    ipra-ctx
-                    ipra-lines
-                    ipra-live
-                    ipra-len
-                    ipra-bounds
-                    ipra-bound-len
-                    backend-state))]
-              (be_state.CompilerBackendPeepholeSweepChunkState
-                (text_buf.append state.out kept)
-                (text_buf.empty)))))]
-      [_carry-home : unit
-        (compiler-backend-assembly-stream-carry-home-current! stream home-arena)]
-      (compiler-backend-peephole-records-retire! stream)
+            (be_peephole.compiler-backend-expand-stack-probes
+              (text_buf.render group)
+              policy.linux))))]
+    [ipra-ctx : i64 (be_state.compiler-backend-stream-ipra-fold-ctx stream)]
+    [_ipra : unit
+      (when
+        (!= ipra-ctx 0)
+        (x64_ipra.mir-ipra-fold-text! ipra-ctx (& kept) backend-state))]
+    [finished : text_buf.TextBuf
       (unsafe
-        (arena.rewind scratch-mark))
-      finished)))
+        (in-arena
+          (arena.from-raw-handle (arena.raw-handle home-arena))
+          (text_buf.append out kept)))]
+    (compiler-backend-assembly-stream-carry-home-current! stream home-arena)
+    (unsafe
+      (arena.rewind scratch-mark))
+    finished))
 
 (define (compiler-backend-assembly-stream-start!
   [stream : be_state.CompilerBackendStreamState]
@@ -28156,13 +27374,7 @@ tl_shared_object_init:
           (backend_string_i64_map.with-capacity 16)))
       (set! (deref data).win64-xdata-count 0)
       (set! (deref data).win64-unwind-end-count 0)
-      (set!
-        (deref data).abort-thunk-ids
-        (in-arena
-          (arena.from-raw-handle (arena.raw-handle home-arena))
-          (backend_string_i64_map.with-capacity 16)))
       (set! (deref data).assembly-home-arena home-arena)
-      (set! (deref data).assembly-sweep-cursor 0)
       (set! (deref data).assembly-batch batch)
       (set! (deref data).assembly-batch-count 0)
       (set! (deref data).assembly-raw-ready false)
@@ -28183,7 +27395,7 @@ tl_shared_object_init:
     [data (be_state.compiler-backend-stream-state-ptr stream)]
     (unless
       passthrough?
-      ;; Keep all chunks for the record pipeline, which also handles unwind.
+      ;; Flush the text as one batch, which also lowers its unwind.
       (unsafe
         (set! (deref data).assembly-batch raw)
         (set! (deref data).assembly-batch-count 1))
@@ -28225,7 +27437,7 @@ tl_shared_object_init:
 
 (define (compiler-backend-assembly-stream-rewind-raw!
   [_stream : be_state.CompilerBackendStreamState]) : unit
-  ;; Raw function text stays until a bounded batch has passed peephole/sweep.
+  ;; Raw function text stays until its bounded batch is flushed.
   unit)
 
 ;; Flush the current bounded raw batch, then reclaim its arena before the next
@@ -28240,29 +27452,23 @@ tl_shared_object_init:
       (or (not data.assembly-active) (text_buf.empty? (& data.assembly-batch)))
       (let
         [source-arena : arena.Arena (arena.current)]
-        [state : be_state.CompilerBackendPeepholeSweepChunkState
-          (be_state.CompilerBackendPeepholeSweepChunkState
-            data.assembly-out
-            data.assembly-batch)]
         (unsafe
           (arena.set! data.assembly-peephole-arena))
         (let
-          [flushed : be_state.CompilerBackendPeepholeSweepChunkState
-            (compiler-backend-peephole-sweep-chunk-state-flush
+          [flushed : text_buf.TextBuf
+            (compiler-backend-assembly-stream-flush-group
               backend-state
               stream
-              state
+              data.assembly-out
+              data.assembly-batch
               data.assembly-peephole-mark
               data.assembly-home-arena)]
-          ;; The nested pass grows owner/sweep tables, retires its record
-          ;; sink, and may carry a grown home-arena head. Reload every field
-          ;; it published before updating the assembly half of the same
-          ;; aggregate; writing the pre-pass snapshot here would resurrect
-          ;; stale table handles/counts while leaving their in-place hash
-          ;; entries live.
+          ;; The flush may carry a grown home-arena head and the Win64 unwind
+          ;; intern tables. Reload every field it published before updating
+          ;; the assembly half of the same aggregate.
           [current : be_state.CompilerBackendStreamStateData
             (be_state.compiler-backend-stream-state-data stream)]
-          (set! current.assembly-out flushed.out)
+          (set! current.assembly-out flushed)
           (set! current.assembly-batch-count 0)
           (unsafe
             (arena.set! current.assembly-raw-arena))
@@ -28275,17 +27481,11 @@ tl_shared_object_init:
           (unsafe
             (arena.set! source-arena)))))))
 
-;; Append one function/adapter emission. A batch boundary is also a `.globl`
-;; boundary, so flushing it matches a whole-stream peephole's output.
+;; Append one function/adapter emission to the bounded raw batch.
 (define (compiler-backend-assembly-stream-process-string!
   [raw-asm : String]
   [backend-state : be_state.CompilerBackendState]
   [stream : be_state.CompilerBackendStreamState]) : unit
-  ;; #block-layout does NOT run here. The text is appended to the batch exactly
-  ;; as the emitter left it and each chunk is laid out inside the peephole's own
-  ;; line walk at flush time: a batch chunk IS one whole emitted text, which is
-  ;; the unit the layout rewrites are stated over, so folding the pass into that
-  ;; walk keeps its input and its result while parsing the text once.
   (let
     [data : be_state.CompilerBackendStreamStateData
       (be_state.compiler-backend-stream-state-data stream)]
@@ -28360,86 +27560,18 @@ tl_shared_object_init:
         (unsafe
           (arena.from-raw-handle 0)))
       (set! (deref data).assembly-out (text_buf.empty))
-      (set! (deref data).assembly-sweep-cursor 0)
       (set! (deref data).assembly-batch (text_buf.empty))
       (set! (deref data).assembly-batch-count 0)
       (set! (deref data).assembly-raw-ready false))))
 
-(define (compiler-backend-peephole-asm-buffer-with-state
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]
+;; PIC emits the whole program as one text. MIR and legacy text are final as
+;; emitted apart from the legacy stack probes, lowered here for the target.
+(define (compiler-backend-whole-text-finish
   [asm : String]
-  [drop-fallthrough? : bool]
-  [probe-final? : bool]) : String
-  ;; The streaming pass runs the complete rule set while each line pair and its
-  ;; owner state are hot. Re-running it would parse and copy the whole assembly
-  ;; again to remove only a small fraction of what the first pass removes. Keep
-  ;; that marginal reapplication out of the compile path; the missed cascades
-  ;; are optional code-size rewrites.
-  ;; The same producer resolves dead frame stores before handing records to RMW.
-  ;; #block-layout: the whole-text mirror of the streaming pipeline. The
-  ;; streamed path lays out each emitted text as its own chunk of the walk; this
-  ;; entry hands the walk the SAME texts concatenated as one chunk, and the
-  ;; rewrites are function-local (they never cross a delimiting directive and
-  ;; only name `.L` labels), so laying out the concatenation is laying out each
-  ;; piece. Both are gated inside the walk on `drop-fallthrough?`, the flag that
-  ;; already distinguishes the production shape from the bare peephole the unit
-  ;; tests exercise.
-  (let
-    [records : be_state.CompilerBackendPeepholeLineVec
-      (be_peephole.compiler-backend-peephole-asm-once-records
-        backend-state
-        stream
-        asm
-        drop-fallthrough?)]
-    [_probed : unit
-      (when
-        probe-final?
-        (be_peephole.compiler-backend-expand-stack-probes!
-          backend-state
-          (&mut records)))]
-    [rendered : String
-      (be_peephole.compiler-backend-peephole-records-render-plain records)]
-    (compiler-backend-peephole-records-retire! stream)
-    (compiler-backend-sweep-reset! backend-state stream)
-    rendered))
-
-;; Production entry: same whole-text pass with the fallthrough-`jmp` deletion
-;; folded in, matching what the streaming emission walk applies per group.
-(define (compiler-backend-peephole-asm-drop-fallthrough [asm : String]) : String
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state backend-state)]
-    (compiler-backend-sweep-reset! backend-state stream)
-    (compiler-backend-peephole-asm-buffer-with-state
-      backend-state
-      stream
-      asm
-      true
-      false)))
-
-;; PIC uses the whole-text finalizer rather than a streaming group flush.
-;; Its production boundary must expand probes after the same analyses.
-(define (compiler-backend-peephole-asm-drop-fallthrough-target
-  [asm : String]
-  [target : be_state.CompilerBackendTarget]
-  [merge-tails? : bool]) : String
-  (let
-    [state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state state)]
-    (be_state.compiler-backend-state-set-emission-target-policy!
-      state
-      (be_state.compiler-backend-target-policy-new target))
-    (be_state.compiler-backend-state-set-tail-merging-enabled!
-      state
-      merge-tails?)
-    (compiler-backend-peephole-asm-buffer-with-state state stream asm true true)))
+  [target : be_state.CompilerBackendTarget]) : String
+  (be_peephole.compiler-backend-expand-stack-probes
+    asm
+    (be_state.compiler-backend-target-policy-new target).linux))
 
 (define (compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]
@@ -28451,7 +27583,7 @@ tl_shared_object_init:
   [emit-entry : bool]
   [crt-entry : bool]
   [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendBuffer
-  ;; Stream functions and adapters through peephole and sweep in bounded batches.
+  ;; Stream functions and adapters to the output in bounded batches.
   ;; Each function's raw arena is rewound as soon as its final output chunk is
   ;; copied home, so the backend never retains the program's raw function text.
   (let
@@ -28515,7 +27647,6 @@ tl_shared_object_init:
                   (arena.destroy raw-arena))
                 (unsafe
                   (arena.set! final-home-arena))
-                (compiler-backend-sweep-reset! backend-state stream)
                 (unsafe
                   (arena.destroy peephole-arena))
                 (compiler-backend-clear-scratch-escaped-emit-state!
@@ -28906,11 +28037,9 @@ tl_shared_object_init:
               (Ok
                 (text_buf.append
                   (text_buf.empty)
-                  (compiler-backend-peephole-asm-drop-fallthrough-target
+                  (compiler-backend-whole-text-finish
                     (text_buf.render buf)
-                    target
-                    (be_state.compiler-backend-state-tail-merging-enabled?
-                      backend-state))))]
+                    target)))]
             [(Err diag) (Err diag)])]
         (mir_obj.mir-data-sink-detach-and-finish backend-state sink peep-res)))))
 
@@ -29579,10 +28708,7 @@ tl_shared_object_init:
           (&mut (__tl_make-array i64 0))
           profile-state))]
     [final-text
-      (compiler-backend-peephole-asm-drop-fallthrough-target
-        (text_buf.render buf)
-        target
-        (be_state.compiler-backend-state-tail-merging-enabled? backend-state))]
+      (compiler-backend-whole-text-finish (text_buf.render buf) target)]
     (compiler-backend-pic-asm (& final-text) target)))
 
 (define (compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
