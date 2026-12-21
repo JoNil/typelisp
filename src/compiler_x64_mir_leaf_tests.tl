@@ -21570,3 +21570,175 @@ c392_exit:
           (test.assert-true
             (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
             "AVX2 vector kernels match their scalar loops"))))))
+
+;; Lines of function `name` in `printed` containing `needle`; -1 when no
+;; function label names `name`.
+(define (fn-asm-count [printed : (& str)] [name : (& str)] [needle : (& str)]) : i64
+  (let
+    [n : i64 (string.string-length printed)]
+    [pos : i64 0]
+    [inside : bool false]
+    [found : bool false]
+    [hits : i64 0]
+    (while (< pos n)
+      (let
+        [nl : i64 (string.index-of-byte printed pos (cast 10 : u8))]
+        [end : i64
+          (if (< nl 0)
+            n
+            nl)]
+        [line : String (string.substring printed pos (- end pos))]
+        (set! pos (+ end 1))
+        (cond
+          [(and
+            (> (string.string-length (& line)) 0)
+            (not (string.contains (& line) " "))
+            (not (string.contains (& line) ".L"))
+            (string.contains (& line) ":"))
+            (set! inside (string.contains (& line) name))
+            (when inside (set! found true))]
+          [(and inside (string.contains (& line) needle)) (+= hits 1)]
+          [else unit])))
+    (if found
+      hits
+      -1)))
+
+;; -O0 forwards a literal divisor temp into its division only when the temp
+;; has that one literal move, earlier in the dividing block, and no address;
+;; a forwarded division emits no `idivq`. Each row's function is MIR-lowered.
+(test
+  mir-o0-forwards-only-single-def-same-block-literal-divisors
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @fwd_pos(x=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = mov 32 : i64
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @fwd_redef(x=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = mov 32 : i64
+  %1 = add %1, 1 : i64
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @fwd_pred(x=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = mov 32 : i64
+  jump next
+next:
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @fwd_loop(x=%0:i64, n=%1:i64) -> i64 vars 5 {
+entry:
+  jump loop
+loop:
+  %3 = mod %0, %2 : i64
+  %2 = mov 32 : i64
+  %4 = lt %3, %1 : bool
+  branch %4, loop, done
+done:
+  return %3
+}
+function @fwd_addr(x=%0:i64) -> i64 vars 4 {
+entry:
+  %1 = mov 32 : i64
+  %3 = addr_of %1
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @fwd_zero(x=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = mov 0 : i64
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @fwd_float(x=%0:f64) -> f64 vars 3 {
+entry:
+  %1 = mov float-bits:4611686018427387904 : f64
+  %2 = div %0, %1 : f64
+  return %2
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 0 true)]
+    [printed (mir_print.mir-object-unit-print-asm (& u))]
+    (test.assert-i64-eq u.fn-fallbacks.len 0 "every row lowers through MIR")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_pos" "idiv")
+      0
+      "a single-def same-block literal divisor is forwarded")
+    (test.assert-true
+      (> (fn-asm-count (& printed) "fwd_pos" "sarq") 0)
+      "the forwarded power-of-two divisor lowers to shifts")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_redef" "idiv")
+      1
+      "a temp redefined after its literal move is not forwarded")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_pred" "idiv")
+      1
+      "a literal moved in a predecessor block is not forwarded")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_loop" "idiv")
+      1
+      "a self-loop moving the literal after its use is not forwarded")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_addr" "idiv")
+      1
+      "an address-taken temp is not forwarded")
+    ;; As at -O1, a literal 0 divisor jumps straight to the trap: no zero
+    ;; test of a register divisor is left.
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_zero" "testq")
+      0
+      "a literal 0 divisor is forwarded")
+    (test.assert-true
+      (> (fn-asm-count (& printed) "fwd_zero" "call tl_div_abort") 0)
+      "a forwarded literal 0 divisor keeps the division trap")
+    (test.assert-true
+      (> (fn-asm-count (& printed) "fwd_redef" "testq") 0)
+      "an unforwarded divisor keeps its zero test")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_float" "divsd")
+      1
+      "a float division keeps its divsd")))
+
+;; -O0 drops an empty block nothing names; one a branch targets falls back.
+(test
+  mir-o0-drops-only-unreferenced-empty-blocks
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @empty_dead(x=%0:i64) -> i64 vars 2 {
+entry:
+  return %0
+dead:
+}
+function @empty_target(x=%0:bool) -> i64 vars 2 {
+entry:
+  branch %0, hole, done
+hole:
+done:
+  return 1
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 0 true)]
+    [printed (mir_print.mir-object-unit-print-asm (& u))]
+    [target-reason : String ""]
+    (for [i (iterator.range 0 u.fn-fallbacks.len)]
+      (let
+        [fb (& (array-ref u.fn-fallbacks.slots i))]
+        (when
+          (string.contains (& fb.symbol) "empty_target")
+          (set! target-reason (string.copy (& fb.reason))))))
+    (test.assert-true
+      (>= (fn-asm-count (& printed) "empty_dead" "ret") 1)
+      "an unreferenced empty block is dropped and the function lowers via MIR")
+    (test.assert-i64-eq
+      u.fn-fallbacks.len
+      1
+      "only the targeted empty block falls back")
+    (test.assert-true
+      (string.eq (& target-reason) "precheck:empty-or-phi")
+      "an empty block a branch targets falls back with precheck:empty-or-phi")))
