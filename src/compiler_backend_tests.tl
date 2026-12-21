@@ -329,7 +329,7 @@
 ;; The emit spine takes an `(instrs, index)` cursor over a block's contiguous
 ;; sequence, the same shape `compiler-backend-emit-block` hands it.
 (define (compiler-backend-test-emit-instrs-text
-  [ctx : be_state.CompilerBackendEmissionContext]
+  [ctx : (be_state.CompilerBackendEmissionContext ctx_l)]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instrs : ir.CompilerIrInstrSeq]) : be_state.ResultCompilerBackend
   (let
@@ -12576,6 +12576,13 @@ g:
         (set-state-emit-current-count! program-index.backend-state instr-count)
         (set-state-emit-current-site! program-index.backend-state 0)
         (set-state-fuse-use-counts! program-index.backend-state use-counts))]
+    [ctx-functions (ir.compiler-ir-function-seq-empty)]
+    [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+    [ctx-program-spans (ir.compiler-source-spans-empty)]
+    [ctx-span-index
+      (compiler-backend-source-span-index-build
+        (ir.compiler-source-spans-empty))]
+    [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
     (compiler-backend-test-emit-instrs-text
       (be_state.CompilerBackendEmissionContext
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -12583,20 +12590,20 @@ g:
           be_state.CompilerBackendTarget.Linux)
         "_tl_test"
         (ci.intern "test")
-        blocks
+        (& blocks)
         (ir.compiler-ir-label "entry")
         (regalloc.compiler-reg-assignment-table-empty)
         vars
         (regalloc.compiler-reg-var-types-empty)
         (I64)
         runtime-plan
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& ctx-functions)
+        (& ctx-externs)
         program-index
         (ir.compiler-source-spans-empty)
-        (compiler-backend-source-span-index-build
-          (ir.compiler-source-spans-empty))
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& ctx-program-spans)
+        (& ctx-span-index)
+        (& ctx-func-diag)
         program-index.backend-state
         (be_state.compiler-backend-state-function-state
           program-index.backend-state))
@@ -12712,32 +12719,40 @@ g:
     [_install-use-counts : unit
       (set-state-fuse-use-counts! backend-state use-counts)]
     (asm-ok?
-      (compiler-backend-test-emit-instrs-text
-        (be_state.CompilerBackendEmissionContext
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (be_state.compiler-backend-target-policy-new
-            be_state.CompilerBackendTarget.Linux)
-          "_tl_test"
-          test-id
-          blocks
-          (ir.compiler-ir-label "entry")
-          (regalloc.compiler-reg-assignment-table-empty)
-          compiler-backend-long-block-instr-count
-          (regalloc.compiler-reg-var-types-empty)
-          (I64)
-          (compiler-backend-runtime-helper-full-plan)
-          (ir.compiler-ir-function-seq-empty)
-          (ir.compiler-ir-extern-seq-empty)
-          program-index
-          (ir.compiler-source-spans-empty)
+      (let
+        [ctx-functions (ir.compiler-ir-function-seq-empty)]
+        [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+        [ctx-program-spans (ir.compiler-source-spans-empty)]
+        [ctx-span-index
           (be_state.compiler-backend-source-span-index-build-with-backend-state
             backend-state
-            (& (ir.compiler-source-spans-empty)))
-          (cdiag.compiler-diagnostic-at-start "" "")
-          backend-state
-          (be_state.compiler-backend-state-function-state backend-state))
-        (No)
-        instrs)
+            (& (ir.compiler-source-spans-empty)))]
+        [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
+        (compiler-backend-test-emit-instrs-text
+          (be_state.CompilerBackendEmissionContext
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (be_state.compiler-backend-target-policy-new
+              be_state.CompilerBackendTarget.Linux)
+            "_tl_test"
+            test-id
+            (& blocks)
+            (ir.compiler-ir-label "entry")
+            (regalloc.compiler-reg-assignment-table-empty)
+            compiler-backend-long-block-instr-count
+            (regalloc.compiler-reg-var-types-empty)
+            (I64)
+            (compiler-backend-runtime-helper-full-plan)
+            (& ctx-functions)
+            (& ctx-externs)
+            program-index
+            (ir.compiler-source-spans-empty)
+            (& ctx-program-spans)
+            (& ctx-span-index)
+            (& ctx-func-diag)
+            backend-state
+            (be_state.compiler-backend-state-function-state backend-state))
+          (No)
+          instrs))
       (has "    movl $4095, %eax\n" "    ret\n"))))
 
 (define (compiler-backend-binop-operand-folding-ok?) : bool
@@ -15238,6 +15253,14 @@ f:
     [backend-state : be_state.CompilerBackendState program-index.backend-state]
     [_install-use-counts : unit
       (set-state-fuse-use-counts! backend-state use-counts)]
+    [ctx-functions (ir.compiler-ir-function-seq-empty)]
+    [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+    [ctx-program-spans (ir.compiler-source-spans-empty)]
+    [ctx-span-index
+      (be_state.compiler-backend-source-span-index-build-with-backend-state
+        backend-state
+        (& (ir.compiler-source-spans-empty)))]
+    [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
     (compiler-backend-test-emit-instrs-text
       (be_state.CompilerBackendEmissionContext
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -15245,21 +15268,20 @@ f:
           be_state.CompilerBackendTarget.Linux)
         "_tl_test"
         test-id
-        blocks
+        (& blocks)
         (ir.compiler-ir-label "entry")
         assignments
         vars
         (regalloc.compiler-reg-var-types-empty)
         (I64)
         (compiler-backend-runtime-helper-full-plan)
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& ctx-functions)
+        (& ctx-externs)
         program-index
         (ir.compiler-source-spans-empty)
-        (be_state.compiler-backend-source-span-index-build-with-backend-state
-          backend-state
-          (& (ir.compiler-source-spans-empty)))
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& ctx-program-spans)
+        (& ctx-span-index)
+        (& ctx-func-diag)
         backend-state
         (be_state.compiler-backend-state-function-state backend-state))
       (No)
@@ -15386,32 +15408,40 @@ f:
     [_install-use-counts : unit
       (set-state-fuse-use-counts! backend-state use-counts)]
     (asm-ok?
-      (compiler-backend-test-emit-instrs-text
-        (be_state.CompilerBackendEmissionContext
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (be_state.compiler-backend-target-policy-new
-            be_state.CompilerBackendTarget.Linux)
-          "_tl_test"
-          test-id
-          blocks
-          (ir.compiler-ir-label "entry")
-          (compiler-backend-mov-phi-copy-assignments)
-          3
-          (regalloc.compiler-reg-var-types-empty)
-          (I64)
-          (compiler-backend-runtime-helper-full-plan)
-          (ir.compiler-ir-function-seq-empty)
-          (ir.compiler-ir-extern-seq-empty)
-          program-index
-          (ir.compiler-source-spans-empty)
+      (let
+        [ctx-functions (ir.compiler-ir-function-seq-empty)]
+        [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+        [ctx-program-spans (ir.compiler-source-spans-empty)]
+        [ctx-span-index
           (be_state.compiler-backend-source-span-index-build-with-backend-state
             backend-state
-            (& (ir.compiler-source-spans-empty)))
-          (cdiag.compiler-diagnostic-at-start "" "")
-          backend-state
-          (be_state.compiler-backend-state-function-state backend-state))
-        (No)
-        (compiler-backend-mov-phi-copy-entry-instrs))
+            (& (ir.compiler-source-spans-empty)))]
+        [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
+        (compiler-backend-test-emit-instrs-text
+          (be_state.CompilerBackendEmissionContext
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (be_state.compiler-backend-target-policy-new
+              be_state.CompilerBackendTarget.Linux)
+            "_tl_test"
+            test-id
+            (& blocks)
+            (ir.compiler-ir-label "entry")
+            (compiler-backend-mov-phi-copy-assignments)
+            3
+            (regalloc.compiler-reg-var-types-empty)
+            (I64)
+            (compiler-backend-runtime-helper-full-plan)
+            (& ctx-functions)
+            (& ctx-externs)
+            program-index
+            (ir.compiler-source-spans-empty)
+            (& ctx-program-spans)
+            (& ctx-span-index)
+            (& ctx-func-diag)
+            backend-state
+            (be_state.compiler-backend-state-function-state backend-state))
+          (No)
+          (compiler-backend-mov-phi-copy-entry-instrs)))
       (has "    movl $7, %r12d\n")
       (lacks "    movl $7, %r14d\n" "    movq %r14, %r12\n")
       (has "    jmp .L_tl_test_join\n"))))
@@ -24451,33 +24481,42 @@ entry:
         (set-state-emit-instrs-loop-active! backend-state false)
         (set-state-emit-instrs-next-index! backend-state -1)
         (set-state-identity-tail-forwarder-active! backend-state false))]
-    (match (backend.compiler-backend-emit-instr
-      (&
-        (be_state.CompilerBackendEmissionContext
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (be_state.compiler-backend-target-policy-new
-            be_state.CompilerBackendTarget.Linux)
-          "_tl_test"
-          test-id
-          (ir.compiler-ir-block-list-empty)
-          (ir.compiler-ir-label "entry")
-          (regalloc.compiler-reg-assignment-table-empty)
-          vars
-          (regalloc.compiler-reg-var-types-empty)
-          (I64)
-          (compiler-backend-test-runtime-plan-for-instr instr vars)
-          (ir.compiler-ir-function-seq-empty)
-          (ir.compiler-ir-extern-seq-empty)
-          program-index
-          (ir.compiler-source-spans-empty)
-          (be_state.compiler-backend-source-span-index-build-with-backend-state
-            backend-state
-            (& (ir.compiler-source-spans-empty)))
-          (cdiag.compiler-diagnostic-at-start "" "")
+    (match (let
+      [ctx-blocks (ir.compiler-ir-block-list-empty)]
+      [ctx-functions (ir.compiler-ir-function-seq-empty)]
+      [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+      [ctx-program-spans (ir.compiler-source-spans-empty)]
+      [ctx-span-index
+        (be_state.compiler-backend-source-span-index-build-with-backend-state
           backend-state
-          (be_state.compiler-backend-state-function-state backend-state)))
-      (No)
-      (& instr))
+          (& (ir.compiler-source-spans-empty)))]
+      [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
+      (backend.compiler-backend-emit-instr
+        (&
+          (be_state.CompilerBackendEmissionContext
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (be_state.compiler-backend-target-policy-new
+              be_state.CompilerBackendTarget.Linux)
+            "_tl_test"
+            test-id
+            (& ctx-blocks)
+            (ir.compiler-ir-label "entry")
+            (regalloc.compiler-reg-assignment-table-empty)
+            vars
+            (regalloc.compiler-reg-var-types-empty)
+            (I64)
+            (compiler-backend-test-runtime-plan-for-instr instr vars)
+            (& ctx-functions)
+            (& ctx-externs)
+            program-index
+            (ir.compiler-source-spans-empty)
+            (& ctx-program-spans)
+            (& ctx-span-index)
+            (& ctx-func-diag)
+            backend-state
+            (be_state.compiler-backend-state-function-state backend-state)))
+        (No)
+        (& instr)))
       [(Ok asm)
         (let
           [hit : bool (asm-has? asm needle)]
@@ -24676,31 +24715,39 @@ entry:
         (& (__tl_make-array i64 0)))]
     [_install-use-counts : unit
       (set-state-fuse-use-counts! backend-state use-counts)]
-    (match (compiler-backend-test-emit-instrs-text
-      (be_state.CompilerBackendEmissionContext
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (be_state.compiler-backend-target-policy-new target)
-        "_tl_test"
-        test-id
-        blocks
-        (ir.compiler-ir-label "entry")
-        assignments
-        vars
-        (regalloc.compiler-reg-var-types-empty)
-        (I64)
-        runtime-plan
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
-        program-index
-        (ir.compiler-source-spans-empty)
+    (match (let
+      [ctx-functions (ir.compiler-ir-function-seq-empty)]
+      [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+      [ctx-program-spans (ir.compiler-source-spans-empty)]
+      [ctx-span-index
         (be_state.compiler-backend-source-span-index-build-with-backend-state
           backend-state
-          (& (ir.compiler-source-spans-empty)))
-        (cdiag.compiler-diagnostic-at-start "" "")
-        backend-state
-        (be_state.compiler-backend-state-function-state backend-state))
-      (No)
-      instrs)
+          (& (ir.compiler-source-spans-empty)))]
+      [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
+      (compiler-backend-test-emit-instrs-text
+        (be_state.CompilerBackendEmissionContext
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (be_state.compiler-backend-target-policy-new target)
+          "_tl_test"
+          test-id
+          (& blocks)
+          (ir.compiler-ir-label "entry")
+          assignments
+          vars
+          (regalloc.compiler-reg-var-types-empty)
+          (I64)
+          runtime-plan
+          (& ctx-functions)
+          (& ctx-externs)
+          program-index
+          (ir.compiler-source-spans-empty)
+          (& ctx-program-spans)
+          (& ctx-span-index)
+          (& ctx-func-diag)
+          backend-state
+          (be_state.compiler-backend-state-function-state backend-state))
+        (No)
+        instrs))
       [(Ok asm)
         (let
           [_restore : unit
@@ -49035,31 +49082,39 @@ entry:
     [result : be_state.ResultCompilerBackend
       (match func
         [(Function name _ _ _ blocks _ _)
-          (backend.compiler-backend-emit-instr
-            (&
-              (be_state.CompilerBackendEmissionContext
-                (ast.ast-node-pool-reader-type-segment-bases)
-                (be_state.compiler-backend-target-policy-new target)
-                "_tl_global_pair_store"
-                name
-                blocks
-                (ir.compiler-ir-label "entry")
-                assignments
-                1
-                (regalloc.compiler-reg-var-types-empty)
-                (I64)
-                (compiler-backend-runtime-helper-full-plan)
-                (ir.compiler-ir-function-seq-empty)
-                (ir.compiler-ir-extern-seq-empty)
-                index
-                (ir.compiler-source-spans-empty)
-                (compiler-backend-source-span-index-build
-                  (ir.compiler-source-spans-empty))
-                (cdiag.compiler-diagnostic-at-start "" "")
-                state
-                function-state))
-            (No)
-            (& store-instr))])]
+          (let
+            [ctx-functions (ir.compiler-ir-function-seq-empty)]
+            [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+            [ctx-program-spans (ir.compiler-source-spans-empty)]
+            [ctx-span-index
+              (compiler-backend-source-span-index-build
+                (ir.compiler-source-spans-empty))]
+            [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
+            (backend.compiler-backend-emit-instr
+              (&
+                (be_state.CompilerBackendEmissionContext
+                  (ast.ast-node-pool-reader-type-segment-bases)
+                  (be_state.compiler-backend-target-policy-new target)
+                  "_tl_global_pair_store"
+                  name
+                  (& blocks)
+                  (ir.compiler-ir-label "entry")
+                  assignments
+                  1
+                  (regalloc.compiler-reg-var-types-empty)
+                  (I64)
+                  (compiler-backend-runtime-helper-full-plan)
+                  (& ctx-functions)
+                  (& ctx-externs)
+                  index
+                  (ir.compiler-source-spans-empty)
+                  (& ctx-program-spans)
+                  (& ctx-span-index)
+                  (& ctx-func-diag)
+                  state
+                  function-state))
+              (No)
+              (& store-instr)))])]
     (be_facts.compiler-backend-group-vars-disable! state)
     (if pressure?
       (and
