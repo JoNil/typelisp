@@ -272,8 +272,7 @@
                       windows?
                       opt-level
                       true
-                      false
-                      "")
+                      false)
                       [(Err message) (io.panic message)]
                       [(Ok emitted)
                         (io.println

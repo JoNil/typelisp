@@ -186,9 +186,10 @@ step run
 exec "{{dir}}/prog"
 exit 6
 
-# No C program runs startup init, so a root build that would embed a provider
-# global needing it fails, while a bin still initializes it. A path naming the
-# provider stem does not make the dependency archive stale.
+# No C program runs startup init, so a library that reaches a provider global
+# needing it embeds no providers: a C link fails instead of reading zero, and a
+# bin reuses the archive and initializes the global. A path naming the provider
+# stem does not make that archive stale.
 case c415-staticlib-provider-init
 hosts linux
 file x_stdlib-providers.d/lib/typelisp.pkg
@@ -204,6 +205,10 @@ file source/stdlib/variant.tl
 (define base : i64 (+ (seed) 1))
 (define (choice) : i64 (+ base 1))
 end-file
+file main.c
+extern long long c415_init_answer(void);
+int main(void) { return (int)(c415_init_answer() & 0x7f); }
+end-file
 file app/typelisp.pkg
 (package (name "app") (version "1") (kind bin) (dependencies (dep "../x_stdlib-providers.d/lib")))
 end-file
@@ -213,20 +218,51 @@ file app/src/main.tl
 end-file
 step root
 run build --manifest-path "{{dir}}/x_stdlib-providers.d/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+stdout contains Built
+step root-link
+exec cc "{{dir}}/main.c" "{{dir}}/x_stdlib-providers.d/lib/target/dev/libc415init.a" -o "{{dir}}/prog"
 exit 1
-stderr contains error[E0404]:
-stderr contains library archive cannot initialize stdlib global
-step root-prebuilt
-run build --manifest-path "{{dir}}/x_stdlib-providers.d/lib/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
-exit 1
-stderr contains error[E0404]:
-stderr contains library archive cannot initialize stdlib global
+stderr contains undefined reference to `_tl_stdlib_
+step app-build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+stdout contains Fresh {{dir}}/x_stdlib-providers.d/lib/target/dev/libc415init.a
 step app
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 exit 83
-step app-fresh
-run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+step root-prebuilt
+run build --manifest-path "{{dir}}/x_stdlib-providers.d/lib/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+stdout contains Built
+step app-prebuilt-build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 stdout contains Fresh {{dir}}/x_stdlib-providers.d/lib/target/dev/libc415init.a
 step app-prebuilt
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 exit 83
+
+# `stdlib.env` reads a startup-initialized global, so a library that uses it
+# builds as the root and works in a bin.
+case c415-lib-env
+hosts linux
+file lib/typelisp.pkg
+(package (name "c415env") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(import stdlib.env)
+(define (value) : String (env.var-value "C415_VALUE"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../lib")))
+end-file
+file app/src/main.tl
+(import stdlib.string) (import dep.src.lib as dep)
+(define (main) : i64 (string.string-length (& (dep.value))))
+end-file
+step root
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step app
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Fresh {{dir}}/lib/target/dev/libc415env.a
+step app-run
+exec env C415_VALUE=seven77 "{{dir}}/app/target/dev/app"
+exit 7

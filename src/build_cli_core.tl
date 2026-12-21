@@ -6848,7 +6848,8 @@
 
 ;: Whether the runtime inputs OLD record the archive a build that
 ;: EMBED-PROVIDERS publishes: a root library carries every source stdlib
-;: provider it reaches, and a dependency drops each for its bin (#12395).
+;: provider it reaches, and a dependency drops each for its bin (#12395). A root
+;: library that reaches a provider startup init drops them too, so it never fits.
 (define (build-package-lib-providers-fit?
   [old : (& str)]
   [embed-providers : bool])
@@ -8881,8 +8882,7 @@
                     (be_facts.compiler-backend-target-windows? target)
                     request.resolved.values.opt-level
                     false
-                    request.embed-providers
-                    (& request.manifest-path)))]
+                    request.embed-providers))]
               (lower.compiler-lower-state-release-arenas! lower-owner)
               (match part-result
                 [(Err message) (BuildPackageLibCode.Failed message)]
