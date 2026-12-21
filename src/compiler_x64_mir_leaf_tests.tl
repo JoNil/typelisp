@@ -2955,7 +2955,6 @@
       0
       (lmap.with-capacity 1)
       false
-      false
       0
       false
       true
@@ -16576,7 +16575,6 @@ exit:
           0
           (lmap.with-capacity 1)
           false
-          false
           0
           false
           true
@@ -16714,7 +16712,6 @@ exit:
           0
           0
           (lmap.with-capacity 1)
-          false
           false
           0
           false
@@ -17105,7 +17102,6 @@ b:
           0
           0
           (lmap.with-capacity 1)
-          false
           false
           0
           false
@@ -20385,7 +20381,8 @@ _tl_start:
 ;; C392: non-crypto functions under `ctx.fsec?` (ELF --no-entry / library-object
 ;; and Windows open COFF) lower located bounds/div/shift/panic aborts (via
 ;; `tl_abort_thunk.{o,d,s,p}.at`) and dense switches through typed MIR with
-;; zero new MIR opcodes (`mir-op-count == 63`).
+;; zero new MIR opcodes (`mir-op-count == 63`). A call may name its entry's
+;; setup thunk (`tl_abort_thunk.o.at.<body>`, mir_shrink.outline-abort-thunks!).
 (test
   mir-fsec-located-abort-and-switch-elf-and-coff
   (test.assert-i64-eq
@@ -20502,16 +20499,28 @@ _tl_start:
                                 (let
                                   [csym (& (array-ref u.fn-syms.slots ins.imm))]
                                   (when
-                                    (string.eq csym "tl_abort_thunk.o.at")
+                                    (string.is-string-prefix-at
+                                      csym
+                                      "tl_abort_thunk.o.at"
+                                      0)
                                     (set! seen-o true))
                                   (when
-                                    (string.eq csym "tl_abort_thunk.d.at")
+                                    (string.is-string-prefix-at
+                                      csym
+                                      "tl_abort_thunk.d.at"
+                                      0)
                                     (set! seen-d true))
                                   (when
-                                    (string.eq csym "tl_abort_thunk.s.at")
+                                    (string.is-string-prefix-at
+                                      csym
+                                      "tl_abort_thunk.s.at"
+                                      0)
                                     (set! seen-s true))
                                   (when
-                                    (string.eq csym "tl_abort_thunk.p.at")
+                                    (string.is-string-prefix-at
+                                      csym
+                                      "tl_abort_thunk.p.at"
+                                      0)
                                     (set! seen-p true))))))))
                       (test.assert-true
                         (and seen-o seen-d seen-s seen-p)
