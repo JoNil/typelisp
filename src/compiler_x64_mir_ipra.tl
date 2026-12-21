@@ -43,9 +43,6 @@
       (ptr-read (ptr-offset d i)))
     : i64))
 
-(define (has-bits? [v : i64] [m : i64]) : bool
-  (!= (bit-and v m) 0))
-
 (define (scan-byte [d : (Ptr u8)] [s : i64] [e : i64] [b : i64]) : i64
   (be_op.compiler-backend-peephole-scan-byte-range d s e b))
 
@@ -736,123 +733,14 @@
         (set! (deref ctx).batch-s-lo lo)
         (set! (deref ctx).batch-s-hi hi)))))
 
-(define (fold-one-live-record!
-  [acc : (&mut acc MirIpraClobberAcc)]
-  [rec : (MutPtr be_state.CompilerBackendPeepholeLineRecord)]
-  [env : (& env MirIpraCallEnv)]
-  [syms : (& backend_string_i64_map.Map)]) : bool
-  (unsafe
-    (let
-      [tokens : i64 (deref rec).tokens]
-      [span : i64 (deref rec).span]
-      [sm : i64 be_state.compiler-backend-peephole-record-span-mask]
-      [start : i64 (bit-and span sm)]
-      [end : i64
-        (bit-and
-          (shr span be_state.compiler-backend-peephole-record-span-shift)
-          sm)]
-      [d : (Ptr u8) (string-data (deref rec).src)]
-      (if (= tokens 0)
-        (let
-          [pos : i64 start]
-          (while (and (< pos end) (not acc.fail-closed?))
-            (let
-              [nl : i64 (scan-byte d pos end 10)]
-              (when (and (< pos nl) (outline-label? d pos nl)) (return false))
-              (scan-line-raw! acc d pos nl env syms)
-              (set! pos (+ nl 1))))
-          true)
-        (begin
-          (when
-            (and (< start end) (has-semi? d start end))
-            (set! acc.fail-closed? true)
-            (return true))
-          (let
-            [meta : i64 (deref rec).meta]
-            [kind : i64
-              (bit-and meta be_state.compiler-backend-peephole-record-kind-mask)]
-            (cond
-              [(= kind be_state.compiler-backend-sweep-line-kind-skip) true]
-              [(= kind be_state.compiler-backend-sweep-line-kind-label)
-                (not (outline-label? d start end))]
-              [else
-                (when
-                  (!=
-                    (deref rec).cand
-                    be_state.compiler-backend-sweep-no-candidate)
-                  (return true))
-                (let
-                  [flags : i64
-                    (bit-and
-                      (shr
-                        meta
-                        be_state.compiler-backend-peephole-record-flags-shift)
-                      be_state.compiler-backend-peephole-record-flags-mask)]
-                  [zflags : i64
-                    (bit-or
-                      be_state.compiler-backend-sweep-line-flag-push
-                      (bit-or
-                        be_state.compiler-backend-sweep-line-flag-leave
-                        be_state.compiler-backend-sweep-line-flag-ret))]
-                  (when (has-bits? flags zflags) (return true))
-                  (when
-                    (has-bits?
-                      flags
-                      be_state.compiler-backend-sweep-line-flag-win64-rbp-set)
-                    (set! acc.gp (bit-or acc.gp 32))
-                    (return true))
-                  (when
-                    (has-bits?
-                      flags
-                      be_state.compiler-backend-sweep-line-flag-tracked-rsp-write)
-                    (set! acc.gp (bit-or acc.gp 16))
-                    (return true)))
-                (let
-                  [e : i64 (ws-trim d start end)]
-                  [indent : i64 (bit-and tokens 255)]
-                  (when (<= e start) (return true))
-                  (when
-                    (and
-                      (> indent 0)
-                      (has-bits?
-                        tokens
-                        be_state.compiler-backend-peephole-token-branch))
-                    (let
-                      [ms : i64 (+ start (- indent 1))]
-                      [mlen : i64 (bit-and (shr tokens 8) 255)]
-                      (when
-                        (or (jmp-op? d ms mlen) (jcc-op? d ms mlen))
-                        (when
-                          (local-target? d (ws-skip d (+ ms mlen) e) e)
-                          (return true)))))
-                  (let
-                    [ms : i64
-                      (if (> indent 0)
-                        (+ start (- indent 1))
-                        (ws-skip d start e))]
-                    [me : i64
-                      (if (> indent 0)
-                        (+ ms (bit-and (shr tokens 8) 255))
-                        (tok-end d ms e))]
-                    (when
-                      (< ms e)
-                      (fold-decoded-instr! acc d start ms me e env syms)))
-                  true)])))))))
-
 (define (check-globl-boundary
-  [rec : (MutPtr be_state.CompilerBackendPeepholeLineRecord)]
+  [d : (Ptr u8)]
+  [start : i64]
+  [end : i64]
   [syms : (& backend_string_i64_map.Map)]
   [ctx : (Ptr MirIpraStreamFoldCtx)]) : i64
   (unsafe
     (let
-      [span : i64 (deref rec).span]
-      [sm : i64 be_state.compiler-backend-peephole-record-span-mask]
-      [start : i64 (bit-and span sm)]
-      [end : i64
-        (bit-and
-          (shr span be_state.compiler-backend-peephole-record-span-shift)
-          sm)]
-      [d : (Ptr u8) (string-data (deref rec).src)]
       [e : i64 (ws-trim d start end)]
       [ms : i64 (ws-skip d start e)]
       (if (not (pfx? d ms e ".globl "))
@@ -891,15 +779,17 @@
         (ptr-offset (deref ctx).scc-fail cur-scc)
         (or acc.fail-closed? force-fail?)))))
 
-(define (mir-ipra-fold-live-records-raw!
+;; Fold the clobber summary of every legacy-emitted function in one flushed
+;; stream group into the active IPRA context with the raw text scanner. A
+;; `.globl` naming a function of the current batch whose SCC still needs a scan
+;; opens that function; any other `.globl` closes the open one (failing it
+;; closed when the line carries a `;`), and so does an outlined-body label,
+;; whose code the scanner cannot follow.
+(define (mir-ipra-fold-text!
   [ctx-addr : i64]
-  [lines-ptr : (MutPtr be_state.CompilerBackendPeepholeLineRecord)]
-  [live-ptr : (MutPtr i64)]
-  [rec-len : i64]
-  [bounds-ptr : (MutPtr i64)]
-  [bound-len : i64]
+  [text : (& str)]
   [state : be_state.CompilerBackendState]) : unit
-  (when (or (= ctx-addr 0) (<= rec-len 0) (<= bound-len 0)) (return unit))
+  (when (= ctx-addr 0) (return unit))
   (unsafe
     (let
       [ctx : (Ptr MirIpraStreamFoldCtx)
@@ -915,78 +805,41 @@
           -1
           false)]
       [acc : MirIpraClobberAcc (MirIpraClobberAcc 0 0 false)]
-      (for [bi (iterator.range 0 bound-len)]
+      [d : (Ptr u8) (string-data text)]
+      [n : i64 (string.string-length text)]
+      [i : i64 0]
+      (while (< i n)
         (let
-          [bidx : i64 (ptr-read (ptr-offset bounds-ptr bi))]
-          [next-bidx : i64
-            (if (< (+ bi 1) bound-len)
-              (ptr-read (ptr-offset bounds-ptr (+ bi 1)))
-              rec-len)]
-          (when
-            (and
-              (>= bidx 0)
-              (< bidx rec-len)
-              (= (ptr-read (ptr-offset live-ptr bidx)) 1))
-            (let
-              [fidx : i64
-                (check-globl-boundary (ptr-offset lines-ptr bidx) (& syms) ctx)]
-              (cond
-                [(>= fidx 0)
-                  (flush-scc! ctx env.current-scc (& acc) false)
-                  (let
-                    [s : i64 (ptr-read (ptr-offset (deref ctx).scc-id fidx))]
-                    (ptr-write! (ptr-offset (deref ctx).fn-seen fidx) true)
-                    (set! env.current-scc s)
-                    (set!
-                      env.has-tail-indirect?
-                      (ptr-read (ptr-offset (deref ctx).has-tail-indirect fidx)))
-                    (set! acc.gp (ptr-read (ptr-offset (deref ctx).scc-gp s)))
-                    (set! acc.xmm (ptr-read (ptr-offset (deref ctx).scc-xmm s)))
-                    (set!
-                      acc.fail-closed?
-                      (ptr-read (ptr-offset (deref ctx).scc-fail s))))]
-                [(or (= fidx -1) (= fidx -3))
-                  (flush-scc! ctx env.current-scc (& acc) (= fidx -3))
-                  (set! env.current-scc -1)]
-                [else unit])))
-          (when
-            (and (>= env.current-scc 0) (not acc.fail-closed?))
-            (let
-              [hi : i64
-                (if (< next-bidx rec-len)
-                  next-bidx
-                  rec-len)]
-              (for [i (iterator.range (+ bidx 1) hi)]
-                (when
-                  (= (ptr-read (ptr-offset live-ptr i)) 1)
-                  (unless
-                    (fold-one-live-record!
-                      (&mut acc)
-                      (ptr-offset lines-ptr i)
-                      (& env)
-                      (& syms))
-                    (flush-scc! ctx env.current-scc (& acc) false)
-                    (set! env.current-scc -1)
-                    (break))
-                  (when acc.fail-closed? (break))))))))
+          [nl : i64 (scan-byte d i n 10)]
+          [fidx : i64 (check-globl-boundary d i nl (& syms) ctx)]
+          (cond
+            [(>= fidx 0)
+              (flush-scc! ctx env.current-scc (& acc) false)
+              (let
+                [s : i64 (ptr-read (ptr-offset (deref ctx).scc-id fidx))]
+                (ptr-write! (ptr-offset (deref ctx).fn-seen fidx) true)
+                (set! env.current-scc s)
+                (set!
+                  env.has-tail-indirect?
+                  (ptr-read (ptr-offset (deref ctx).has-tail-indirect fidx)))
+                (set! acc.gp (ptr-read (ptr-offset (deref ctx).scc-gp s)))
+                (set! acc.xmm (ptr-read (ptr-offset (deref ctx).scc-xmm s)))
+                (set!
+                  acc.fail-closed?
+                  (ptr-read (ptr-offset (deref ctx).scc-fail s))))]
+            [(or (= fidx -1) (= fidx -3))
+              (flush-scc! ctx env.current-scc (& acc) (= fidx -3))
+              (set! env.current-scc -1)]
+            [(or (< env.current-scc 0) acc.fail-closed?) unit]
+            [(and (< i nl) (outline-label? d i nl))
+              (flush-scc! ctx env.current-scc (& acc) false)
+              (set! env.current-scc -1)]
+            [else (scan-line-raw! (&mut acc) d i nl (& env) (& syms))])
+          (set! i (+ nl 1))))
       (flush-scc! ctx env.current-scc (& acc) false))))
 
-(define (mir-ipra-fold-live-records!
-  [ctx-addr : i64]
-  [records : (& records be_state.CompilerBackendPeepholeLineVec)]
-  [state : be_state.CompilerBackendState]) : unit
-  (unsafe
-    (mir-ipra-fold-live-records-raw!
-      ctx-addr
-      (__tl_array-data records.lines)
-      (__tl_array-data records.live)
-      records.len
-      (__tl_array-data records.sweep-boundaries)
-      records.sweep-boundary-len
-      state)))
-
 ;; Record an exact clobber summary for a function emitted directly via typed
-;; MIR (bypassing the textual peephole/stream records) into the active IPRA
+;; MIR (bypassing the legacy text scan) into the active IPRA
 ;; fold context so bottom-up callers receive exact register clobber masks.
 (define (mir-ipra-record-function-summary!
   [ctx-addr : i64]

@@ -268,45 +268,6 @@
         done-label
         ":\n"))))
 
-(define (compiler-backend-param-list-from-types
-  [type-segment-bases : i64]
-  [types : (& types compiler_ast_types.AstTypeList)]
-  [idx : i64]) : compiler_ir_types.CompilerIrParamSeq
-  (let
-    [builder : compiler_ir_types.CompilerIrParamBuilder
-      (compiler_ir_types.compiler-ir-param-builder-with-capacity
-        (- (compiler_ast_types.ast-type-list-len (& types)) idx))]
-    (compiler-backend-param-list-from-types-into!
-      type-segment-bases
-      (& types)
-      idx
-      (&mut builder))
-    (compiler_ir_types.compiler-ir-param-builder-to-seq builder)))
-
-(define (compiler-backend-param-list-from-types-into!
-  [type-segment-bases : i64]
-  [types : (& types compiler_ast_types.AstTypeList)]
-  [idx : i64]
-  [builder : (&mut builder compiler_ir_types.CompilerIrParamBuilder)]) : unit
-  (unless
-    (>= idx (compiler_ast_types.ast-type-list-len types))
-    (compiler_ir_types.compiler-ir-param-builder-push!
-      builder
-      (compiler_ir_types.CompilerIrParam.Param
-        (str_cat.str-cat "arg" (string.int->string idx))
-        (compiler_ast_types.ast-type-segment-bases-get
-          type-segment-bases
-          (compiler_ast_types.ast-type-list-get
-            types
-            idx
-            (compiler_ast_types.ast-type-id-fallback)))
-        idx))
-    (compiler-backend-param-list-from-types-into!
-      type-segment-bases
-      types
-      (+ idx 1)
-      builder)))
-
 (define (compiler-backend-addressable-group-vars-instr
   [groups : (& groups compiler_liveness.CompilerLiveI64Set)]
   [out : compiler_liveness.CompilerLiveI64Set]
@@ -1257,50 +1218,6 @@
           ty))
       (return true)))
   false)
-
-;; Build the synthetic var-id set used by closure-entry adapters. Unlike an
-;; ordinary IR function, an adapter is emitted directly from its signature, so
-;; it never passes through regalloc's function-group scan. Its parameter homes
-;; still need the group classification: otherwise word 1 of parameter N falls
-;; back to scalar slot N+1 and aliases word 0 of the following parameter.
-(define (compiler-backend-type-list-group-vars-at
-  [type-segment-bases : i64]
-  [types : (& types compiler_ast_types.AstTypeList)]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [index : i64]
-  [out : compiler_liveness.CompilerLiveI64Set]) : compiler_liveness.CompilerLiveI64Set
-  (if (>= index (compiler_ast_types.ast-type-list-len types))
-    out
-    (compiler-backend-type-list-group-vars-at
-      type-segment-bases
-      types
-      program-index
-      (+ index 1)
-      (if (let
-        [ty
-          (compiler_ast_types.ast-type-segment-bases-get
-            type-segment-bases
-            (compiler_ast_types.ast-type-list-get
-              types
-              index
-              (compiler_ast_types.ast-type-id-fallback)))]
-        (be_facts.compiler-backend-group-type?
-          type-segment-bases
-          program-index
-          ty))
-        (compiler_liveness.compiler-live-set-insert out index)
-        out))))
-
-(define (compiler-backend-type-list-group-vars
-  [type-segment-bases : i64]
-  [types : (& types compiler_ast_types.AstTypeList)]
-  [program-index : be_state.CompilerBackendProgramIndex]) : compiler_liveness.CompilerLiveI64Set
-  (compiler-backend-type-list-group-vars-at
-    type-segment-bases
-    (& types)
-    program-index
-    0
-    (compiler_liveness.compiler-live-set-empty)))
 
 (define (compiler-backend-direct-tail-call?
   [type-segment-bases : i64]
@@ -7549,11 +7466,9 @@
 ;; while the branch runs once per iteration. A loop's back edge is never
 ;; picked, since its header is a loop block.
 ;;
-;; The emitter only NAMES such a block `<block>_branch_cold_<side>`; it is
-;; still emitted inline, so every later peephole sees the usual text. COLD-1
-;; (`compiler-backend-cold-plan`) moves it at render time and inverts the jump,
-;; and refuses whenever the text no longer has the shape above. Full-speed
-;; builds only: -O1 and -Os never name a cold edge and stay byte-identical.
+;; The emitter only NAMES such a block `<block>_branch_cold_<side>`; legacy
+;; text keeps it inline. Full-speed builds only: -O1 and -Os never name a cold
+;; edge.
 (define (compiler-backend-guard-block-label? [label : i64]) : bool
   (let
     [text : String (compiler_ir_types.compiler-ir-label-text label)]
@@ -7631,8 +7546,7 @@
         ;; `__unroll2_guard`, plus their `__bool_and.*` chain): the false arm
         ;; targets the fallback loop while the true arm falls through into the
         ;; next conjunct or fast loop. Both Shape 1 (`true-copies == ""`) and
-        ;; Shape 2 (both non-empty) name the false edge `_branch_cold_false` so
-        ;; COLD-1 moves it out of line.
+        ;; Shape 2 (both non-empty) name the false edge `_branch_cold_false`.
         (let
           [resolved-true : i64
             (be_scalar.compiler-backend-jump-resolve-target

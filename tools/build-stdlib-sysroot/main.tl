@@ -288,7 +288,6 @@
     (unless
       windows?
       ;; Finalize the registered recipes just as the executable emitter does.
-      ;; In particular this folds the arena reset load and coalesces zero stores.
       (let
         [features
           (common.CompilerBackendRuntimeFeatures
@@ -303,7 +302,7 @@
             63)]
         [path (fs.path-join asm-dir "tl_runtime.s")]
         [text
-          (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+          (backend.compiler-backend-whole-text-finish
             (str_cat.str-cat
               (linux.compiler-backend-runtime-data (& features) true true)
               (be_data.compiler-backend-runtime-functions-for-target
@@ -313,8 +312,7 @@
                 false
                 true
                 true))
-            backend-target
-            true)]
+            backend-target)]
         (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
         (io.append-file manifest-out (byte_buf.str-as-bytes "tl_runtime.s\n"))))))
 

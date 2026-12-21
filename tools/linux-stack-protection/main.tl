@@ -43,10 +43,9 @@
         [assembly : String
           (if (string.eq (io.arg 1) "combo-plain")
             raw
-            (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+            (backend.compiler-backend-whole-text-finish
               raw
-              (be_state.CompilerBackendTarget.Linux)
-              true))]
+              (be_state.CompilerBackendTarget.Linux)))]
         (io.write-file (io.arg 4) (byte_buf.str-as-bytes (& assembly)))
         0)]
     [(and

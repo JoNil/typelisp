@@ -8,7 +8,7 @@ gate_compiler_absolute
 gate_require_compiler
 export LC_ALL=C
 export DEBUGINFOD_URLS=
-for tool in gdb readelf llvm-dwarfdump objcopy; do
+for tool in gdb readelf llvm-dwarfdump objcopy objdump; do
     command -v "$tool" >/dev/null || fail "DWARF parameter verification requires $tool"
 done
 gdb --version | sed -n '1p'
@@ -91,6 +91,26 @@ for level in 1 2; do
         END { exit !(stop == 3 && pick == 3 && called == 2 && again && outer) }
     ' "$exe.late" || fail "O$level lost a frame around the late prologue of pick"
 done
+
+# A closure entry adapter that must place a register argument below its
+# caller's stack words keeps a frame (gsplit). The only direct call of the
+# target is the adapter's: its frame CFA must hold through that call, and the
+# entry CFA must be back at its ret.
+exe="$WORK/adapter-frame"
+"$COMPILER" build tests/integration/closure_adapter_arity/arity.tl --debug --opt-level 2 -o "$exe"
+objdump -d --no-show-raw-insn "$exe" > "$exe.dis"
+awk '
+    function pad(pc) { return substr("0000000000000000", 1, 16 - length(pc)) pc }
+    $1 ~ /^[0-9a-f]+:$/ {
+        pc = pad(substr($1, 1, length($1) - 1))
+        if (called) { after = pc; calls++ }
+        if (after != "" && ret == "" && $2 ~ /^retq?$/) ret = pc
+        called = ($2 ~ /^callq?$/ && $NF == "<_tl_arity_gsplit>")
+    }
+    END { if (calls == 1 && ret != "") print after, ret }
+' "$exe.dis" > "$exe.pcs"
+read -r after ret < "$exe.pcs" || fail "missing the framed gsplit adapter call and return"
+check_return_cfa "$exe" "$after" "$ret"
 
 # A package entry's logical owner is empty. Its line table must still use
 # the remapped source path, as must declarations from the imported module.

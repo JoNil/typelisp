@@ -2203,7 +2203,7 @@
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
-  mir-o1-executable-tail-skips-records
+  mir-o1-executable-tail-with-mir-main
   (cbi.compiler-builtin-initialize-for-parse!)
   (for [i (iterator.range 0 2)]
     (let
@@ -2214,7 +2214,6 @@
       [state
         (be_state.compiler-backend-state-new
           (ci.intern-compat-state-capture-active))]
-      [stream (be_state.compiler-backend-state-stream-state state)]
       [_closed (be_state.compiler-backend-state-set-closed-link! state true)]
       [u (mixed-phi-object state target)]
       [asm (& u.legacy-asm)]
@@ -2228,13 +2227,6 @@
           (string.contains asm "\ntl_memcpy:\n")
           (string.contains asm "\n_tl_start:\n"))
         "runtime and startup must survive the flush while main uses MIR")
-      ;; A fresh owner table starts at one. Neither function enters the record
-      ;; pipeline once main also lowers through MIR.
-      (test.assert-i64-eq
-        (unsafe
-          (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-generation)
-        1
-        "no MIR-admitted function should enter the record pipeline")
       (match target
         [(be_state.CompilerBackendTarget.Linux)
           (test.assert-true
