@@ -43,7 +43,16 @@
   [accepted : (&mut i64)]) : String
   (let
     [line : String (mir_print.mir-instr-format-placeholder (& ins))]
-    (when (= (string.string-length (& line)) 0) (return ""))
+    ;; A form the printer cannot spell must not encode either.
+    (when
+      (= (string.string-length (& line)) 0)
+      (let
+        [code (mir_obj.mir-code-new)]
+        (mir_obj.mir-encode-instr! (&mut code) (& ins))
+        (return
+          (if code.valid
+            "encodes without text: an unprintable form\n"
+            ""))))
     (let
       [code (mir_obj.mir-code-new)]
       [out (byte_buf_core.byte-buf-builder-new)]
@@ -881,3 +890,296 @@
         (mir_obj.MirInstr op w vop 5 2 3 0 (cast mir_obj.mir-vop-paddq : u8) 0))
       5
       "vpaddq writes its destination")))
+
+(test
+  x64-mir-vex-sib-and-zero-disp-bases
+  ;; C392 PR10b: VEX memory operands on the bases with encoding quirks: %rsp
+  ;; and %r12 need a SIB byte, %rbp and %r13 a zero 8-bit displacement.
+  (let
+    [scratch (arena.make)]
+    [accepted : i64 0]
+    [report : String ""]
+    (for [base (array (cast 4 : i64) 12 5 13)]
+      (for [disp (array (cast 0 : i64) 32 -4096)]
+        (for [idx (array mir_obj.mir-no-reg 9)]
+          (let
+            [sc : i64
+              (if (= idx mir_obj.mir-no-reg)
+                0
+                3)]
+            [r1 : String
+              (vex-form!
+                scratch
+                (&mut accepted)
+                mir_obj.mir-fp-vop
+                11
+                base
+                idx
+                (+ sc (* 8 2))
+                (+ mir_obj.mir-vop-paddq mir_obj.mir-vop-mem-flag)
+                disp)]
+            [r2 : String
+              (vex-form!
+                scratch
+                (&mut accepted)
+                mir_obj.mir-fp-load
+                3
+                base
+                idx
+                sc
+                mir_obj.mir-fp-vec-int-flag
+                disp)]
+            [r3 : String
+              (vex-form!
+                scratch
+                (&mut accepted)
+                mir_obj.mir-fp-store
+                idx
+                base
+                12
+                sc
+                mir_obj.mir-fp-vec-float-flag
+                disp)]
+            (set! report (str_cat.str-cat report r1 r2 r3))))))
+    (arena.destroy-safe! scratch)
+    (test.assert-i64-eq (string.string-length (& report)) 0 report)
+    (test.assert-i64-eq accepted 72 "VEX SIB / zero-disp forms accepted")))
+
+(define (evex-form!
+  [scratch : arena.Arena]
+  [accepted : (&mut i64)]
+  [width : i64]
+  [cc : i64]
+  [d : i64]
+  [s1 : i64]
+  [s2 : i64]
+  [scale : i64]
+  [flags : i64]
+  [imm : i64]) : String
+  (check-form!
+    (mir_obj.MirInstr
+      (cast mir_obj.mir-op-fp : u8)
+      (cast width : u8)
+      (cast cc : u8)
+      (cast d : u8)
+      (cast s1 : u8)
+      (cast s2 : u8)
+      (cast scale : u8)
+      (cast flags : u8)
+      imm)
+    scratch
+    accepted))
+
+(test
+  x64-mir-fp-avx512-evex-forms-match-text-encoder
+  ;; C392 PR10b: every EVEX `mir-fp-vop` / `mir-fp-vimm` operation, the ZMM
+  ;; load/store/move in both domains with and without an opmask (merging and
+  ;; zeroing), the opmask operations, low and extended registers, and memory
+  ;; operands on every base kind (%rsp/%r12 SIB, %rbp/%r13 zero displacement)
+  ;; at compressed (disp8 * N) and full displacements, byte-exact against the
+  ;; text encoder.
+  (let
+    [scratch (arena.make)]
+    [triples : (Array (Array i64 3) 5)
+      (array
+        (array 2 7 3)
+        (array 9 0 13)
+        (array 13 14 8)
+        (array 6 6 6)
+        (array 1 12 5))]
+    [disps : (Array i64 7) (array 0 64 96 -8 8128 -8192 8192)]
+    [bases : (Array i64 4) (array 4 12 5 13)]
+    [widths : (Array i64 4)
+      (array
+        mir_obj.mir-fp-evex-width
+        (+ mir_obj.mir-fp-evex-width 1)
+        (+ mir_obj.mir-fp-evex-width 7)
+        (+ mir_obj.mir-fp-evex-width 10))]
+    [accepted : i64 0]
+    [report : String ""]
+    (for [p (iterator.range 0 5)]
+      (let
+        [d : i64 (array-ref (array-ref triples p) 0)]
+        [a : i64 (array-ref (array-ref triples p) 1)]
+        [c : i64 (array-ref (array-ref triples p) 2)]
+        (for [w widths]
+          (for [k (iterator.range 0 mir_obj.mir-vop-evex-count)]
+            (let
+              [r1 : String
+                (evex-form!
+                  scratch
+                  (&mut accepted)
+                  w
+                  mir_obj.mir-fp-vop
+                  (pick-k k d)
+                  (pick-k k a)
+                  (pick-k k c)
+                  0
+                  k
+                  0)]
+              (set! report (str_cat.str-cat report r1))
+              (for [base bases]
+                (for [disp disps]
+                  (let
+                    [r2 : String
+                      (evex-form!
+                        scratch
+                        (&mut accepted)
+                        w
+                        mir_obj.mir-fp-vop
+                        (pick-k k d)
+                        base
+                        (if (= c 4)
+                          mir_obj.mir-no-reg
+                          c)
+                        (+ 2 (* 8 a))
+                        (+ k mir_obj.mir-vop-mem-flag)
+                        disp)]
+                    [r3 : String
+                      (evex-form!
+                        scratch
+                        (&mut accepted)
+                        w
+                        mir_obj.mir-fp-vop
+                        (pick-k k d)
+                        base
+                        mir_obj.mir-no-reg
+                        (* 8 c)
+                        (+ k mir_obj.mir-vop-mem-flag)
+                        disp)]
+                    (set! report (str_cat.str-cat report r2 r3)))))))
+          (for [k
+            (array mir_obj.mir-vimm-valignq mir_obj.mir-vimm-vextracti64x4)]
+            (let
+              [r : String
+                (evex-form!
+                  scratch
+                  (&mut accepted)
+                  w
+                  mir_obj.mir-fp-vimm
+                  d
+                  a
+                  c
+                  0
+                  k
+                  5)]
+              (set! report (str_cat.str-cat report r))))
+          (for [fl
+            (array mir_obj.mir-fp-vec-int-flag mir_obj.mir-fp-vec-float-flag)]
+            (let
+              [r3 : String
+                (evex-form!
+                  scratch
+                  (&mut accepted)
+                  w
+                  mir_obj.mir-fp-mov
+                  d
+                  a
+                  0
+                  0
+                  fl
+                  0)]
+              (set! report (str_cat.str-cat report r3))
+              (for [base bases]
+                (for [disp disps]
+                  (let
+                    [r1 : String
+                      (evex-form!
+                        scratch
+                        (&mut accepted)
+                        w
+                        mir_obj.mir-fp-load
+                        d
+                        base
+                        mir_obj.mir-no-reg
+                        0
+                        fl
+                        disp)]
+                    [r2 : String
+                      (evex-form!
+                        scratch
+                        (&mut accepted)
+                        w
+                        mir_obj.mir-fp-store
+                        (if (= a 4)
+                          mir_obj.mir-no-reg
+                          a)
+                        base
+                        d
+                        3
+                        fl
+                        disp)]
+                    (set! report (str_cat.str-cat report r1 r2))))))))))
+    (arena.destroy-safe! scratch)
+    (test.assert-i64-eq (string.string-length (& report)) 0 report)
+    (test.assert-i64-eq accepted 17163 "EVEX forms accepted")))
+
+;; An opmask operation's operands are opmask registers (k0..k7).
+(define (pick-k [k : i64] [r : i64]) : i64
+  (if (or
+    (= k mir_obj.mir-vop-kandw)
+    (= k mir_obj.mir-vop-kmovw-k2k)
+    (= k mir_obj.mir-vop-vpcmpeqq-k))
+    (bit-and r 7)
+    r))
+
+(test
+  x64-mir-evex-written-xmm-for-ipra
+  ;; C392 PR10b: an opmask write (compare, kandw, kmovw) records no XMM
+  ;; clobber, a masked ZMM store none, and a ZMM op its destination's index.
+  (let
+    [op (cast mir_obj.mir-op-fp : u8)]
+    [w (cast mir_obj.mir-fp-evex-width : u8)]
+    [vop (cast mir_obj.mir-fp-vop : u8)]
+    (for [k
+      (array
+        mir_obj.mir-vop-vpcmpeqq-k
+        mir_obj.mir-vop-kandw
+        mir_obj.mir-vop-kmovw-g2k
+        mir_obj.mir-vop-kmovw-k2k)]
+      (test.assert-i64-eq
+        (mir_obj.mir-instr-written-xmm
+          (mir_obj.MirInstr op w vop 3 1 2 0 (cast k : u8) 0))
+        -1
+        "an opmask write records no XMM"))
+    (test.assert-i64-eq
+      (mir_obj.mir-instr-written-xmm
+        (mir_obj.MirInstr
+          op
+          (cast (+ mir_obj.mir-fp-evex-width 1) : u8)
+          (cast mir_obj.mir-fp-store : u8)
+          0
+          7
+          6
+          0
+          (cast mir_obj.mir-fp-vec-int-flag : u8)
+          0))
+      -1
+      "a masked ZMM store writes no XMM")
+    (test.assert-i64-eq
+      (mir_obj.mir-instr-written-xmm
+        (mir_obj.MirInstr
+          op
+          w
+          vop
+          9
+          2
+          3
+          0
+          (cast mir_obj.mir-vop-vpmullq : u8)
+          0))
+      9
+      "vpmullq writes its destination")
+    (test.assert-true
+      (mir_obj.mir-fp-src1-gp?
+        (mir_obj.MirInstr
+          op
+          w
+          vop
+          9
+          3
+          0
+          0
+          (cast mir_obj.mir-vop-vpbroadcastq-gp : u8)
+          0))
+      "vpbroadcastq from a GP reads GP src1")))

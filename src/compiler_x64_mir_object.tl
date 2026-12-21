@@ -493,6 +493,75 @@
 (define mir-vimm-vex-count : i64
   11)
 
+;; `width` of an EVEX-encoded AVX-512 `mir-op-fp` (512-bit ZMM, EVEX.L'L =
+;; 2), plus `mask-k + 8 * zeroing` for an opmask-predicated one: `width` 64
+;; to 79.
+(define mir-fp-evex-width : i64
+  64)
+
+(define (mir-fp-evex? [width : i64]) : bool
+  (and (>= width mir-fp-evex-width) (< width (+ mir-fp-evex-width 16))))
+
+;; AVX-512 `mir-fp-vop` operations beside the VEX kinds that also have an
+;; EVEX form (`mir-fp-vop-evex-code`). `vpbroadcastq-gp` reads 64-bit GP
+;; `src1`; `vpcmpeqq-k` (`vpcmpq $0`) writes opmask `dst`; the opmask ops
+;; (VEX encoded) `kandw dst = src1 & src2`, `kmovw` from 32-bit GP `src1`
+;; and between opmasks read and write opmask registers only.
+(define mir-vop-vpmullq : i64
+  25)
+(define mir-vop-vpbroadcastq-gp : i64
+  26)
+(define mir-vop-vpcmpeqq-k : i64
+  27)
+(define mir-vop-kandw : i64
+  28)
+(define mir-vop-kmovw-g2k : i64
+  29)
+(define mir-vop-kmovw-k2k : i64
+  30)
+(define mir-vop-evex-count : i64
+  31)
+
+;; AVX-512 `mir-fp-vimm` operations: `valignq $imm, %zmm(src2), %zmm(src1),
+;; %zmm(dst)` (`src1` in EVEX.vvvv) and `vextracti64x4 $imm, %zmm(src1),
+;; %ymm(dst)`.
+(define mir-vimm-valignq : i64
+  11)
+(define mir-vimm-vextracti64x4 : i64
+  12)
+(define mir-vimm-evex-count : i64
+  13)
+
+;; Whether EVEX `mir-fp-vop` operation `k` writes an opmask `dst`.
+(define (mir-vop-k-dst? [k : i64]) : bool
+  (or
+    (= k mir-vop-vpcmpeqq-k)
+    (= k mir-vop-kandw)
+    (= k mir-vop-kmovw-g2k)
+    (= k mir-vop-kmovw-k2k)))
+
+;; `(disp8 scale log2 << 28) | (two-operand << 24) | (W << 20) | (map << 16)
+;; | (pp << 8) | opcode` of the EVEX.512 form of `mir-fp-vop` operation `k`,
+;; or -1. The scale is the full 64 bytes but for the broadcasts' element.
+(define (mir-fp-vop-evex-code [k : i64]) : i64
+  (cond
+    [(= k mir-vop-paddq) 0x601101d4]
+    [(= k mir-vop-psubq) 0x601101fb]
+    [(= k mir-vop-pand) 0x601101db]
+    [(= k mir-vop-pandn) 0x601101df]
+    [(= k mir-vop-por) 0x601101eb]
+    [(= k mir-vop-pxor) 0x600101ef]
+    [(= k mir-vop-addps) 0x60010058]
+    [(= k mir-vop-subps) 0x6001005c]
+    [(= k mir-vop-mulps) 0x60010059]
+    [(= k mir-vop-sqrtps) 0x61010051]
+    [(= k mir-vop-vpbroadcastq) 0x31120159]
+    [(= k mir-vop-vbroadcastss) 0x21020118]
+    [(= k mir-vop-vpmullq) 0x60120140]
+    [(= k mir-vop-vpbroadcastq-gp) 0x6112017c]
+    [(= k mir-vop-vpcmpeqq-k) 0x6013011f]
+    [else -1]))
+
 ;; Unconditional local jump pseudo-cc for `mir-op-jcc-local`.
 (define mir-cc-jmp-local : i64
   16)
@@ -1474,11 +1543,15 @@
 (define (mir-fp-src1-gp? [ins : MirInstr]) : bool
   (let
     [cc : i64 (cast ins.cc : i64)]
+    [k : i64 (bit-and (cast ins.flags : i64) 63)]
     (or
       (mir-fp-mem? cc (cast ins.flags : i64))
       (= cc mir-fp-cvt-i2f)
       (= cc mir-fp-g2x)
-      (= cc mir-fp-bsr))))
+      (= cc mir-fp-bsr)
+      (and
+        (= cc mir-fp-vop)
+        (or (= k mir-vop-vpbroadcastq-gp) (= k mir-vop-kmovw-g2k))))))
 
 ;; Whether a `mir-op-fp` instruction's `src2` field names a GP register (index).
 (define (mir-fp-src2-gp? [ins : MirInstr]) : bool
@@ -1501,7 +1574,10 @@
             (= cc mir-fp-store)
             (and
               (= cc mir-fp-vop)
-              (or (= k mir-vop-vzeroupper) (mir-vop-mask-store? k)))
+              (or
+                (= k mir-vop-vzeroupper)
+                (mir-vop-mask-store? k)
+                (mir-vop-k-dst? k)))
             (= cc mir-fp-cmp)
             (= cc mir-fp-cvt-f2i)
             (= cc mir-fp-x2g)
@@ -2891,6 +2967,20 @@
   (valid bool)
   (vex i64))
 
+;; `MirCode.vex` of an EVEX.512 prefix: `mir-code-evex + (vvvv << 1) +
+;; (aaa << 5) + (z << 8) + (log2 disp8-scale << 11)`.
+(define mir-code-evex : i64
+  1024)
+
+(define (mir-code-evex-vex [vv : i64] [width : i64] [nlog : i64]) : i64
+  (+
+    mir-code-evex
+    (+
+      (* 2 vv)
+      (+
+        (* 32 (bit-and width 7))
+        (+ (* 256 (bit-and (shr width 3) 1)) (* 2048 nlog))))))
+
 (define (mir-code-new) : MirCode
   (MirCode (make-array u8 16) 0 -1 (PcRelative) true -1))
 
@@ -3100,7 +3190,8 @@
 ;; Mandatory prefix `pp` (0 none, 1 0x66, 2 0xf3, 3 0xf2), REX (`rex-w` sets
 ;; REX.W), 0x0f escape when `map > 0`, and opcode byte. With `c.vex` set
 ;; (`L | (vvvv << 1)`) the same fields go into a VEX prefix instead, `map` 1,
-;; 2 and 3 selecting 0F, 0F38 and 0F3A.
+;; 2 and 3 selecting 0F, 0F38 and 0F3A. A `c.vex` of `mir-code-evex` and
+;; up (`mir-code-evex-vex`) selects an EVEX.512 prefix.
 (define (mir-code-pfx-op!
   [c : (&mut MirCode)]
   [pp : i64]
@@ -3108,6 +3199,34 @@
   [rex : i64]
   [map : i64]
   [opcode : i64]) : unit
+  (when
+    (>= c.vex mir-code-evex)
+    (let
+      [e : i64 (- c.vex mir-code-evex)]
+      (mir-code-byte! c 0x62)
+      ;; R X B R' 0 0 m m: the high register bits inverted, R' (ModRM.reg
+      ;; bit 4) clear for XMM0-15 and opmasks.
+      (mir-code-byte!
+        c
+        (+
+          (* 128 (- 1 (bit-and (shr rex 2) 1)))
+          (+
+            (* 64 (- 1 (bit-and (shr rex 1) 1)))
+            (+ (* 32 (- 1 (bit-and rex 1))) (+ 16 map)))))
+      ;; W vvvv(inverted) 1 pp.
+      (mir-code-byte!
+        c
+        (+
+          (if rex-w
+            128
+            0)
+          (+ (* 8 (bit-xor (bit-and (shr e 1) 15) 15)) (+ 4 pp))))
+      ;; z L'L=2 b=0 V'(inverted)=1 aaa.
+      (mir-code-byte!
+        c
+        (+ (* 128 (bit-and (shr e 8) 1)) (+ 64 (+ 8 (bit-and (shr e 5) 7)))))
+      (mir-code-byte! c opcode)
+      (return unit)))
   (when
     (>= c.vex 0)
     (let
@@ -3223,10 +3342,15 @@
           [b : i64 (bit-and base 7)]
           [has-idx : bool (!= idx mir-no-reg)]
           [use-sib : bool (or has-idx (= b 4))]
+          ;; EVEX compresses an 8-bit displacement by the access size `n`.
+          [n : i64
+            (if (>= c.vex mir-code-evex)
+              (shl 1 (bit-and (shr (- c.vex mir-code-evex) 11) 7))
+              1)]
           [disp-width : i64
             (cond
               [(and (= disp 0) (!= b 5)) 0]
-              [(enc.signed-fit? disp 1) 1]
+              [(and (= (% disp n) 0) (enc.signed-fit? (/ disp n) 1)) 1]
               [else 4])]
           (when
             (or (> base 15) (= idx 4) (and has-idx (> idx 15)))
@@ -3265,7 +3389,7 @@
                 (+ (* scale 64) (+ (* (bit-and idx 7) 8) b))
                 (+ 0x20 b))))
           (cond
-            [(= disp-width 1) (mir-code-byte! c disp)]
+            [(= disp-width 1) (mir-code-byte! c (/ disp n))]
             [(= disp-width 4) (mir-code-field! c disp 4 true)]
             [else (begin)]))])))
 
@@ -3400,6 +3524,118 @@
               (mir-code-field! c imm 1 false)]))]
       [else (set! c.valid false)])))
 
+;; The EVEX.512 forms of `mir-op-fp` (`mir-fp-evex?` widths, opmask
+;; `width & 7`, zeroing `width & 8`): ZMM load/store/move in both domains,
+;; `mir-fp-vop` (memory operands as the VEX ones, displacement compressed by
+;; the access size) and `mir-fp-vimm`; the opmask operations are VEX encoded.
+(define (mir-encode-evex!
+  [c : (&mut MirCode)]
+  [width : i64]
+  [cc : i64]
+  [dst : i64]
+  [src1 : i64]
+  [src2 : i64]
+  [scale : i64]
+  [flags : i64]
+  [imm : i64]) : unit
+  (let
+    [m : i64 (- width mir-fp-evex-width)]
+    [float? : bool (= flags mir-fp-vec-float-flag)]
+    [vec? : bool (or float? (= flags mir-fp-vec-int-flag))]
+    [vex-m : i64 (mir-code-evex-vex 0 m 6)]
+    (cond
+      ;; Zeroing without an opmask (`{k0}{z}`) raises #UD.
+      [(= m 8) (set! c.valid false)]
+      [(and (= cc mir-fp-load) vec?)
+        (set! c.vex vex-m)
+        (if float?
+          (mir-code-pfx-mem! c 0 false 1 0x10 dst src1 src2 scale imm)
+          (mir-code-pfx-mem! c 2 true 1 0x6f dst src1 src2 scale imm))]
+      [(and (= cc mir-fp-store) vec? (< m 8))
+        (set! c.vex vex-m)
+        (if float?
+          (mir-code-pfx-mem! c 0 false 1 0x11 src2 src1 dst scale imm)
+          (mir-code-pfx-mem! c 2 true 1 0x7f src2 src1 dst scale imm))]
+      [(and (= cc mir-fp-mov) vec?)
+        (set! c.vex vex-m)
+        (if float?
+          (mir-code-pfx-rr! c 0 false 1 0x10 dst src1)
+          (mir-code-pfx-rr! c 2 true 1 0x6f dst src1))]
+      [(= cc mir-fp-vop)
+        (let
+          [k : i64 (bit-and flags 63)]
+          [mem? : bool (!= (bit-and flags mir-vop-mem-flag) 0)]
+          [code : i64 (mir-fp-vop-evex-code k)]
+          [two? : bool (!= (bit-and (shr code 24) 1) 0)]
+          [vv : i64
+            (cond [two? 0] [mem? (bit-and (shr scale 3) 15)] [else src1])]
+          (cond
+            [(and
+                (or
+                  (= k mir-vop-kandw)
+                  (= k mir-vop-kmovw-g2k)
+                  (= k mir-vop-kmovw-k2k))
+                (or mem? (!= m 0) (> dst 7)))
+              (set! c.valid false)]
+            [(= k mir-vop-kandw)
+              (when (or (> src1 7) (> src2 7)) (set! c.valid false))
+              (set! c.vex (+ 1 (* 2 src1)))
+              (mir-code-pfx-rr! c 0 false 1 0x41 dst src2)]
+            [(= k mir-vop-kmovw-g2k)
+              (set! c.vex 0)
+              (mir-code-pfx-rr! c 0 false 1 0x92 dst src1)]
+            [(= k mir-vop-kmovw-k2k)
+              (when (> src1 7) (set! c.valid false))
+              (set! c.vex 0)
+              (mir-code-pfx-rr! c 0 false 1 0x90 dst src1)]
+            [(or
+                (< code 0)
+                (> vv 15)
+                (and mem? (= k mir-vop-vpbroadcastq-gp))
+                (and (mir-vop-k-dst? k) (or (!= m 0) (> dst 7))))
+              (set! c.valid false)]
+            [else
+              (set! c.vex (mir-code-evex-vex vv m (bit-and (shr code 28) 7)))
+              (if mem?
+                (mir-code-pfx-mem!
+                  c
+                  (bit-and (shr code 8) 3)
+                  (!= (bit-and (shr code 20) 1) 0)
+                  (bit-and (shr code 16) 15)
+                  (bit-and code 0xff)
+                  dst
+                  src1
+                  src2
+                  (bit-and scale 3)
+                  imm)
+                (mir-code-pfx-rr!
+                  c
+                  (bit-and (shr code 8) 3)
+                  (!= (bit-and (shr code 20) 1) 0)
+                  (bit-and (shr code 16) 15)
+                  (bit-and code 0xff)
+                  dst
+                  (if two?
+                    src1
+                    src2)))
+              (when (= k mir-vop-vpcmpeqq-k) (mir-code-byte! c 0))]))]
+      [(= cc mir-fp-vimm)
+        (let
+          [k : i64 (bit-and flags 63)]
+          (cond
+            [(or (< imm 0) (> imm 255) (> dst 15) (> src1 15) (> src2 15))
+              (set! c.valid false)]
+            [(= k mir-vimm-valignq)
+              (set! c.vex (mir-code-evex-vex src1 m 6))
+              (mir-code-pfx-rr! c 1 true 3 0x03 dst src2)
+              (mir-code-field! c imm 1 false)]
+            [(and (= k mir-vimm-vextracti64x4) (= m 0))
+              (set! c.vex vex-m)
+              (mir-code-pfx-rr! c 1 true 3 0x3b src1 dst)
+              (mir-code-field! c imm 1 false)]
+            [else (set! c.valid false)]))]
+      [else (set! c.valid false)])))
+
 (define (mir-encode-fp!
   [c : (&mut MirCode)]
   [width : i64]
@@ -3423,6 +3659,10 @@
     (when
       (= width mir-fp-vex-width)
       (mir-encode-vex! c cc dst src1 src2 scale flags imm)
+      (return unit))
+    (when
+      (mir-fp-evex? width)
+      (mir-encode-evex! c width cc dst src1 src2 scale flags imm)
       (return unit))
     (cond
       [(= cc mir-fp-load)
