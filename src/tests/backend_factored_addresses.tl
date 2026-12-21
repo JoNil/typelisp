@@ -192,12 +192,12 @@
             (= factor 72)))]
       [result
         (backend.compiler-backend-mul-gep-asm
-          ctx
+          (& ctx)
           2
           (& (ir.CompilerIrValue.Var 0))
           rhs
           ty
-          instrs
+          (& instrs)
           (if (= mode 21)
             4
             1))]

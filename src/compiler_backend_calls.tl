@@ -114,7 +114,7 @@
 
 (define (compiler-backend-emit-inline-fast-alloc
   [target : be_state.CompilerBackendTarget]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [site : i64]
   [dst : i64]
@@ -5278,14 +5278,14 @@
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [types : compiler_ast_types.AstTypeList]
   [arg-index : i64]
   [int-idx : i64]
   [float-idx : i64]
   [position : i64]
   [stack-idx : i64]
-  [func-diag : compiler_diagnostic.CompilerDiagnostic]
+  [func-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (>= arg-index (compiler_ir_types.compiler-ir-call-args-count args))
     (Ok "")
@@ -5398,9 +5398,9 @@
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [types : compiler_ast_types.AstTypeList]
-  [func-diag : compiler_diagnostic.CompilerDiagnostic]
+  [func-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-direct-tail-call-args-from
     type-segment-bases
@@ -7688,7 +7688,7 @@
 
 (define (compiler-backend-emit-branch-edges
   [backend-state : be_state.CompilerBackendState]
-  [function : String]
+  [function : (& str)]
   [true-label : i64]
   [false-label : i64]
   [true-edge : i64]
@@ -7860,7 +7860,7 @@
 
 (define (compiler-backend-finish-branch
   [backend-state : be_state.CompilerBackendState]
-  [function : String]
+  [function : (& str)]
   [true-label : i64]
   [false-label : i64]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
@@ -7884,7 +7884,7 @@
 (define (compiler-backend-emit-branch-with-phi-copies
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [function : String]
+  [function : (& str)]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [current-label : i64]
   [cond : (& compiler_ir_types.CompilerIrValue)]
@@ -7948,8 +7948,8 @@
 (define (compiler-backend-emit-compare-branch-with-phi-copies
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [function : String]
-  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [function : (& str)]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [current-label : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
   [lhs : compiler_ir_types.CompilerIrValue]
@@ -8017,8 +8017,8 @@
 (define (compiler-backend-emit-load-compare-branch-with-phi-copies
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [function : String]
-  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [function : (& str)]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [current-label : i64]
   [ptr : (& compiler_ir_types.CompilerIrValue)]
   [op : (& compiler_ir_types.CompilerIrBinOp)]
@@ -8086,8 +8086,8 @@
 (define (compiler-backend-emit-gep-load-compare-branch-with-phi-copies
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [function : String]
-  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [function : (& str)]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [current-label : i64]
   [base : (& compiler_ir_types.CompilerIrValue)]
   [offset : (& compiler_ir_types.CompilerIrValue)]
@@ -8555,19 +8555,19 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [source-function : i64]
-  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [current-label : i64]
   [name : i64]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [ty : compiler_ast_types.AstType]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [vars : i64]
   [plan : be_state.CompilerBackendRuntimePlan]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [_externs : compiler_ir_types.CompilerIrExternSeq]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [_externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [convention : compiler_abi.CompilerCallConvention
@@ -8642,13 +8642,13 @@
               target
               source-function
               tail-stack-count
-              (& functions)
+              functions
               program-index
               (&mut overwritten-roots))]
           (or
             (< overwritten 0)
             (compiler_ir_types.compiler-ir-blocks-vars-escape?
-              (& blocks)
+              blocks
               (& overwritten-roots)
               overwritten)))
         false)]
@@ -8662,7 +8662,7 @@
         (not
           (compiler-backend-blocks-expose-frame-at?
             backend-state
-            (& blocks)
+            blocks
             current-label)))]
     (if (and
       frame-safe
@@ -8687,7 +8687,7 @@
                   target
                   convention
                   assignments
-                  (& args)
+                  args
                   (& param-types)
                   c-abi?
                   program-index
@@ -8698,7 +8698,7 @@
                   target
                   convention
                   assignments
-                  (& args)
+                  args
                   (& param-types)
                   backend-state)]
               [(and
@@ -8712,7 +8712,7 @@
                   target
                   convention
                   assignments
-                  (& args)
+                  args
                   (& param-types)
                   vars
                   program-index
@@ -9008,7 +9008,7 @@
 (define (compiler-backend-emit-class-correct-mov
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [dst : i64]
   [src : compiler_ir_types.CompilerIrValue]
   [ty : compiler_ast_types.AstType]
@@ -9760,12 +9760,12 @@
   [dst : i64]
   [name : i64]
   [inline-name : String]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [ty : compiler_ast_types.AstType]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [extern-call-info : i64
@@ -9938,21 +9938,21 @@
 (define (compiler-backend-emit-direct-call-with-arg-assignments
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [current-site : i64]
   [dst : i64]
   [name : i64]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [ty : compiler_ast_types.AstType]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [arg-assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [plan : be_state.CompilerBackendRuntimePlan]
-  [_externs : compiler_ir_types.CompilerIrExternSeq]
+  [_externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [convention : compiler_abi.CompilerCallConvention
@@ -10102,7 +10102,7 @@
               size-optimized?
               convention
               name
-              (& args)
+              args
               (& call-symbol))]
           ;; Route the non-tail direct call through the parallel-move wrapper (not
           ;; the raw naive emitter): a register-homed arg's source register can be
@@ -10348,27 +10348,37 @@
                   "(%rsp)\n"))])]
         [(Err message)
           (be_scalar.compiler-backend-error-at-instruction instr-diag message)]))
-    (if sse2?
-      (be_operand.compiler-backend-sse2-shape-diagnostic
-        type-segment-bases
-        instr-diag
-        (if mask?
-          (Bool)
-          elem-ty)
-        lanes)
-      (be_operand.compiler-backend-avx2-shape-diagnostic
-        type-segment-bases
-        instr-diag
-        (if mask?
-          (Bool)
-          elem-ty)
-        lanes))))
+    (cond
+      [(and sse2? mask?)
+        (be_operand.compiler-backend-sse2-shape-diagnostic
+          type-segment-bases
+          instr-diag
+          (& (compiler_ast_types.AstType.Bool))
+          lanes)]
+      [sse2?
+        (be_operand.compiler-backend-sse2-shape-diagnostic
+          type-segment-bases
+          instr-diag
+          (& elem-ty)
+          lanes)]
+      [mask?
+        (be_operand.compiler-backend-avx2-shape-diagnostic
+          type-segment-bases
+          instr-diag
+          (& (compiler_ast_types.AstType.Bool))
+          lanes)]
+      [else
+        (be_operand.compiler-backend-avx2-shape-diagnostic
+          type-segment-bases
+          instr-diag
+          (& elem-ty)
+          lanes)])))
 
 (define (compiler-backend-spmd-avx2-save-args
   [sse2? : bool]
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [args : compiler_ir_types.CompilerIrSpmdCallArgSeq]
+  [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]
   [index : i64]
   [special-index : i64]
   [lanes : i64]
@@ -10432,7 +10442,7 @@
   [result : compiler_ir_types.CompilerIrSpmdCallResult]
   [vars : i64]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (match result
     [(Unit) (Ok "")]
@@ -10595,7 +10605,7 @@
 
 (define (compiler-backend-spmd-private-save-mask-args
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [args : compiler_ir_types.CompilerIrSpmdCallArgSeq]
+  [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]
   [index : i64]
   [mask-index : i64]
   [lanes : i64]
@@ -10666,7 +10676,7 @@
   [result : compiler_ir_types.CompilerIrSpmdCallResult]
   [vars : i64]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (match result
     [(Unit) (Ok "")]
@@ -10735,13 +10745,13 @@
   [target : be_state.CompilerBackendTarget]
   [name : i64]
   [active-mask : compiler_ir_types.CompilerIrValue]
-  [args : compiler_ir_types.CompilerIrSpmdCallArgSeq]
+  [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]
   [result : compiler_ir_types.CompilerIrSpmdCallResult]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [values : compiler_ir_types.CompilerIrValueSeq
@@ -10812,13 +10822,13 @@
   [name : i64]
   [lanes : i64]
   [active-mask : compiler_ir_types.CompilerIrValue]
-  [args : compiler_ir_types.CompilerIrSpmdCallArgSeq]
+  [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]
   [result : compiler_ir_types.CompilerIrSpmdCallResult]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [uniform-values : compiler_ir_types.CompilerIrValueSeq
@@ -11023,13 +11033,13 @@
   [backend : compiler_ir_types.CompilerIrSpmdBackend]
   [lanes : i64]
   [active-mask : compiler_ir_types.CompilerIrValue]
-  [args : compiler_ir_types.CompilerIrSpmdCallArgSeq]
+  [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]
   [result : compiler_ir_types.CompilerIrSpmdCallResult]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (match backend
     [(Scalar)
@@ -11081,7 +11091,7 @@
 (define (compiler-backend-emit-c-abi-return-slot-store
   [type-segment-bases : i64]
   [base-reg : (& str)]
-  [slot : compiler_ir_types.CompilerIrCAbiReturnSlot]
+  [slot : (& compiler_ir_types.CompilerIrCAbiReturnSlot)]
   [int-idx : i64]
   [sse-idx : i64]) : String
   (match slot
@@ -11105,13 +11115,13 @@
 (define (compiler-backend-emit-c-abi-return-slot-stores
   [type-segment-bases : i64]
   [base-reg : String]
-  [slots : compiler_ir_types.CompilerIrCAbiReturnSlotSeq]
+  [slots : (& compiler_ir_types.CompilerIrCAbiReturnSlotSeq)]
   [int-idx : i64]
   [sse-idx : i64]) : String
   (compiler-backend-emit-c-abi-return-slot-stores-array
     type-segment-bases
     base-reg
-    slots.slots
+    (& slots.slots)
     0
     slots.len
     int-idx
@@ -11120,7 +11130,7 @@
 (define (compiler-backend-emit-c-abi-return-slot-stores-array
   [type-segment-bases : i64]
   [base-reg : String]
-  [slots : (__tl_dyn-array compiler_ir_types.CompilerIrCAbiReturnSlot)]
+  [slots : (& (__tl_dyn-array compiler_ir_types.CompilerIrCAbiReturnSlot))]
   [index : i64]
   [count : i64]
   [int-idx : i64]
@@ -11128,9 +11138,8 @@
   (if (>= index count)
     ""
     (let
-      [slot : compiler_ir_types.CompilerIrCAbiReturnSlot
-        (array-ref slots index)]
-      (match (& slot)
+      [slot (& (array-ref slots index))]
+      (match slot
         [(Slot ty _)
           (let
             [sse? : bool (be_operand.compiler-backend-float-type? ty)]
@@ -11164,7 +11173,7 @@
 
 (define (compiler-backend-emit-c-abi-return-base-save
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [base : compiler_ir_types.CompilerIrValue]
+  [base : (& compiler_ir_types.CompilerIrValue)]
   [save-offset : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
@@ -11201,7 +11210,7 @@
 (define (compiler-backend-emit-c-abi-return-stores
   [type-segment-bases : i64]
   [save-offset : i64]
-  [slots : compiler_ir_types.CompilerIrCAbiReturnSlotSeq]
+  [slots : (& compiler_ir_types.CompilerIrCAbiReturnSlotSeq)]
   [backend-state : be_state.CompilerBackendState]) : String
   (let
     [base-reg : String
@@ -11381,7 +11390,7 @@
 ;; register source/dest conflict the solver emits the moves in this list order
 ;; through emit-load-value.
 (define (compiler-backend-syscall-arg-moves-build-from
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [index : i64]
   [count : i64]) : CompilerBackendArgMoveSeq
   (let
@@ -11402,7 +11411,7 @@
     out))
 
 (define (compiler-backend-syscall-arg-moves-build
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [count : i64]) : CompilerBackendArgMoveSeq
   (compiler-backend-syscall-arg-moves-build-from args 1 count))
 
@@ -11424,7 +11433,7 @@
   [target-policy : be_state.CompilerBackendTargetPolicy]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (not target-policy.linux-syscall)
     (Err
@@ -11629,13 +11638,13 @@
   [type-segment-bases : i64]
   [function : (& str)]
   [current-label : i64]
-  [cases : compiler_ir_types.CompilerIrSwitchCaseSeq]
+  [cases : (& compiler_ir_types.CompilerIrSwitchCaseSeq)]
   [index : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]) : be_state.ResultCompilerBackend
-  (if (>= index (compiler_ir_types.compiler-ir-switch-case-seq-count (& cases)))
+  (if (>= index (compiler_ir_types.compiler-ir-switch-case-seq-count cases))
     (Ok "")
     (let
       [targets : be_state.BackendSymbolSeq
@@ -11693,7 +11702,7 @@
   [type-segment-bases : i64]
   [function : (& str)]
   [current-label : i64]
-  [cases : compiler_ir_types.CompilerIrSwitchCaseSeq]
+  [cases : (& compiler_ir_types.CompilerIrSwitchCaseSeq)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -11715,7 +11724,7 @@
 ;; table base and TARGET-REG the sign-extended 4-byte difference, or, for a
 ;; non-PIC ELF image, TARGET-REG alone receives the 32-bit absolute address.
 (define (compiler-backend-emit-switch-table-lookup
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [index-reg : String]
   [table-reg : String]
@@ -11726,9 +11735,7 @@
     [compact
       (let
         [table-label : String
-          (be_facts.compiler-backend-switch-table-label
-            (string.copy (& function))
-            current-label)]
+          (be_facts.compiler-backend-switch-table-label function current-label)]
         [base-label : String
           (be_facts.compiler-backend-switch-base-label function current-label)]
         [load-offset : String
@@ -11827,7 +11834,7 @@
         (be_scalar.asm2 "    subq " base-reg index-reg))]))
 
 (define (compiler-backend-emit-switch-dispatch-emergency
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [default-label : i64]
   [total-switch : bool]
@@ -12034,7 +12041,7 @@
 
 (define (compiler-backend-emit-switch-dispatch
   [backend-state : be_state.CompilerBackendState]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [index : compiler_ir_types.CompilerIrValue]
   [base : i64]
@@ -12181,7 +12188,7 @@
 ;; that is dead at the transfer, so the jump stays register-indirect and no frame
 ;; slot is needed. An out-of-range key branches straight to the default block.
 (define (compiler-backend-emit-switch-dispatch-direct
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [default-label : i64]
   [total-switch : bool]
@@ -12221,15 +12228,15 @@
 
 (define (compiler-backend-emit-switch
   [type-segment-bases : i64]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [index : compiler_ir_types.CompilerIrValue]
   [base : i64]
-  [cases : compiler_ir_types.CompilerIrSwitchCaseSeq]
+  [cases : (& compiler_ir_types.CompilerIrSwitchCaseSeq)]
   [default-label : i64]
   [trap-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]) : be_state.ResultCompilerBackend
   (let

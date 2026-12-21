@@ -579,7 +579,7 @@
 (define (simd-input-register
   [mode : be_state.CompilerBackendMode]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : compiler_ir_types.CompilerIrValue]
+  [value : (& compiler_ir_types.CompilerIrValue)]
   [role : String]
   [elem-ty : (& compiler_ast_types.AstType)]
   [slot : i64]
@@ -736,7 +736,7 @@
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [vector-bytes : i64 32]
@@ -855,7 +855,7 @@
   [rhs : compiler_ir_types.CompilerIrValue]
   [elem-ty : compiler_ast_types.AstType]
   [mode : be_state.CompilerBackendMode]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [width : String (compiler-backend-mode-width mode)]
@@ -1100,7 +1100,7 @@
   [rhs : compiler_ir_types.CompilerIrValue]
   [elem-ty : compiler_ast_types.AstType]
   [mode : be_state.CompilerBackendMode]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [width : String (compiler-backend-mode-width mode)]
@@ -1348,7 +1348,7 @@
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
   [op : SimdLoadOp]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_operand.compiler-backend-mode-shape-ok? mode elem-ty lanes)
     (let
@@ -1656,7 +1656,7 @@
   [value : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_operand.compiler-backend-mode-shape-ok? mode elem-ty lanes)
     (let
@@ -1729,7 +1729,7 @@
   [dst : i64]
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [elem-ty : compiler_ast_types.AstType
@@ -1784,7 +1784,7 @@
                       assignments
                       dst
                       "xmm"
-                      (I64)
+                      (& (compiler_ast_types.AstType.I64))
                       dst-reg
                       backend-state)))))]
           [(Sse2MulDword)
@@ -1805,7 +1805,7 @@
                     assignments
                     dst
                     "xmm"
-                    (I32)
+                    (& (compiler_ast_types.AstType.I32))
                     dst-reg
                     backend-state))))]
           [(Avx2MulQword)
@@ -1829,7 +1829,7 @@
                     assignments
                     dst
                     "ymm"
-                    (I64)
+                    (& (compiler_ast_types.AstType.I64))
                     dst-reg
                     backend-state))))]
           [(Avx2ShiftQword)
@@ -1850,7 +1850,7 @@
                     assignments
                     dst
                     "ymm"
-                    (I64)
+                    (& (compiler_ast_types.AstType.I64))
                     dst-reg
                     backend-state))))])]
       [(Err message) (be_state.compiler-backend-instr-error instr-diag message)])))
@@ -1865,7 +1865,7 @@
   [rhs : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_operand.compiler-backend-mode-shape-ok? mode elem-ty lanes)
     (let
@@ -2080,7 +2080,7 @@
   [mask : compiler_ir_types.CompilerIrMaybeValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_operand.compiler-backend-mode-shape-ok? mode elem-ty lanes)
     (let
@@ -2302,15 +2302,15 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
-  [op : compiler_ir_types.CompilerIrBinOp]
-  [reg-value : compiler_ir_types.CompilerIrValue]
+  [op : (& compiler_ir_types.CompilerIrBinOp)]
+  [reg-value : (& compiler_ir_types.CompilerIrValue)]
   [base1 : compiler_ir_types.CompilerIrValue]
   [index1 : compiler_ir_types.CompilerIrValue]
   [base2 : compiler_ir_types.CompilerIrValue]
   [index2 : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [elem-ty : (& compiler_ast_types.AstType)]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_operand.compiler-backend-mode-shape-ok? mode elem-ty lanes)
     (let
@@ -2347,7 +2347,7 @@
                     assignments
                     base1
                     index1
-                    (& (compiler-backend-copy-int-ast-type (& elem-ty)))
+                    (& (compiler-backend-copy-int-ast-type elem-ty))
                     backend-state))]
               [addr2-plan
                 (simd-try-emission
@@ -2357,13 +2357,13 @@
                     assignments
                     base2
                     index2
-                    (& (compiler-backend-copy-int-ast-type (& elem-ty)))
+                    (& (compiler-backend-copy-int-ast-type elem-ty))
                     backend-state))]
               (Ok
                 (if (be_state.compiler-backend-mode-sse2? mode)
                   (let
                     [load-op : String
-                      (compiler-backend-mode-vector-move mode (& elem-ty))]
+                      (compiler-backend-mode-vector-move mode elem-ty)]
                     [first-asm : String
                       (if (string.eq dst-reg reg)
                         (simd-asm
@@ -2411,14 +2411,14 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
-  [op : compiler_ir_types.CompilerIrBinOp]
-  [reg-value : compiler_ir_types.CompilerIrValue]
+  [op : (& compiler_ir_types.CompilerIrBinOp)]
+  [reg-value : (& compiler_ir_types.CompilerIrValue)]
   [load-is-lhs : bool]
   [base : compiler_ir_types.CompilerIrValue]
   [index : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [elem-ty : (& compiler_ast_types.AstType)]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_operand.compiler-backend-mode-shape-ok? mode elem-ty lanes)
     (let
@@ -2427,9 +2427,9 @@
       [swappable? : bool
         (compiler-backend-vector-binop-operand-swappable?
           backend-state
-          (& op)
-          (& elem-ty)
-          (& reg-value))]
+          op
+          elem-ty
+          reg-value)]
       (if (= (string.string-length mnemonic) 0)
         (be_state.compiler-backend-instr-error
           instr-diag
@@ -2469,9 +2469,8 @@
                 (if (be_state.compiler-backend-mode-sse2? mode)
                   (let
                     [load-op : String
-                      (compiler-backend-mode-vector-move mode (& elem-ty))]
-                    [reg-move : String
-                      (compiler-backend-sse2-reg-move (& elem-ty))]
+                      (compiler-backend-mode-vector-move mode elem-ty)]
+                    [reg-move : String (compiler-backend-sse2-reg-move elem-ty)]
                     [op-asm : String
                       (if load-is-lhs
                         ;; Exact order is `addr op reg` (loaded operand is LHS).
@@ -2544,7 +2543,7 @@
   [value : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_operand.compiler-backend-mode-shape-ok? mode elem-ty lanes)
     (match (simd-input-register
@@ -2612,7 +2611,7 @@
   [mode : be_state.CompilerBackendMode]
   [type-segment-bases : i64]
   [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [elem-ty : compiler_ast_types.AstType]
+  [elem-ty : (& compiler_ast_types.AstType)]
   [lanes : i64]) : be_state.ResultCompilerBackend
   (match mode
     [(Avx512)
@@ -2732,7 +2731,7 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [width : (& str)]
-  [elem-ty : compiler_ast_types.AstType]
+  [elem-ty : (& compiler_ast_types.AstType)]
   [reg : (& str)]
   [backend-state : be_state.CompilerBackendState]) : String
   (match (be_operand.compiler-backend-vector-var-stack-operand
@@ -2836,13 +2835,13 @@
   (No))
 
 (define (compiler-backend-simd-copy-shape
-  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [dst : i64]
   [vars : i64]) : CompilerBackendSimdCopyShape
   (let
     [seen : backend_i64_i64_map.Map (backend_i64_i64_map.with-capacity 16)]
     (backend_i64_i64_map.insert-ref! (&mut seen) dst 1)
-    (match (& blocks)
+    (match blocks
       [(Array seq)
         (compiler-backend-simd-copy-shape-block-seq
           seq
@@ -3052,13 +3051,13 @@
 
 (define (compiler-backend-emit-vector-lane-id
   [type-segment-bases : i64]
-  [_function : String]
+  [_function : (& str)]
   [_current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mode : be_state.CompilerBackendMode
@@ -3519,7 +3518,7 @@
   [rhs : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mode : be_state.CompilerBackendMode
@@ -3644,7 +3643,7 @@
                       assignments
                       dst
                       (compiler-backend-mode-width mode)
-                      (I8)
+                      (& (compiler_ast_types.AstType.I8))
                       dst-reg
                       backend-state))))))]
         [(Err message)
@@ -3737,7 +3736,7 @@
   [lane-offset : bool]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [avx2? : bool
@@ -4153,7 +4152,7 @@
 
 (define (compiler-backend-emit-vector-shuffle
   [type-segment-bases : i64]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
@@ -4164,7 +4163,7 @@
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]) : be_state.ResultCompilerBackend
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]) : be_state.ResultCompilerBackend
   (let
     [avx512 : bool (be_operand.compiler-backend-avx512-shape-ok? elem-ty lanes)]
     [shape-ok : bool
@@ -4453,6 +4452,11 @@
         0)]
     [else false]))
 
+(defenum CompilerBackendVectorLoadBinopSide
+  (No)
+  (LoadRhs)
+  (LoadLhs))
+
 (define (compiler-backend-vector-load-binop-fold-value
   [backend-state : be_state.CompilerBackendState]
   [mode : be_state.CompilerBackendMode]
@@ -4462,10 +4466,10 @@
   [load-lanes : i64]
   [load-elem-ty : compiler_ast_types.AstType]
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
-  [lhs : compiler_ir_types.CompilerIrValue]
-  [rhs : compiler_ir_types.CompilerIrValue]
+  [lhs : (& compiler_ir_types.CompilerIrValue)]
+  [rhs : (& compiler_ir_types.CompilerIrValue)]
   [bin-lanes : i64]
-  [bin-elem-ty : (& bin-elem-ty compiler_ast_types.AstType)]) : be_state.CompilerBackendVectorLoadBinopFold
+  [bin-elem-ty : (& bin-elem-ty compiler_ast_types.AstType)]) : CompilerBackendVectorLoadBinopSide
   (if (and
     (compiler-backend-var-single-use? use-counts load-dst)
     (= load-lanes bin-lanes)
@@ -4477,7 +4481,7 @@
     (if (and
       (be_operand.compiler-backend-branch-uses-var? rhs load-dst)
       (not (be_operand.compiler-backend-branch-uses-var? lhs load-dst)))
-      (LoadRhs lhs)
+      (LoadRhs)
       (if (and
         (be_operand.compiler-backend-branch-uses-var? lhs load-dst)
         (not (be_operand.compiler-backend-branch-uses-var? rhs load-dst))
@@ -4487,9 +4491,9 @@
             backend-state
             op
             bin-elem-ty
-            (& lhs)
-            (& rhs))))
-        (LoadLhs rhs)
+            lhs
+            rhs)))
+        (LoadLhs)
         (No)))
     (No)))
 
@@ -4865,7 +4869,7 @@
   [src : compiler_ir_types.CompilerIrValue]
   [carry : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [exclude : (__tl_dyn-array String)
@@ -5000,7 +5004,7 @@
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [avx2? : bool
@@ -5071,7 +5075,7 @@
   [carry : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [avx2? : bool
@@ -5267,7 +5271,7 @@
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [avx512? : bool
@@ -5390,7 +5394,7 @@
         (insn mask-move mask-gpr dst-reg)))))
 
 (define (compiler-backend-emit-avx512-tail-mask-dynamic
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst-reg : (& dst-reg str)]
@@ -5398,7 +5402,7 @@
   [index : compiler_ir_types.CompilerIrValue]
   [end-value : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [full-mask : i64 (compiler-backend-avx512-lane-mask lanes)]
@@ -5525,20 +5529,20 @@
 
 (define (compiler-backend-emit-avx512-tail-mask
   [type-segment-bases : i64]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [index : compiler_ir_types.CompilerIrValue]
   [end-value : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (= (compiler-backend-avx512-lane-mask lanes) 0)
     (be_operand.compiler-backend-avx512-shape-diagnostic
       type-segment-bases
       instr-diag
-      (I64)
+      (& (compiler_ast_types.AstType.I64))
       lanes)
     (let
       [dst-reg
@@ -5606,7 +5610,7 @@
   [mask : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (match (& elem-ty)
     [(Bool) true]
@@ -5684,7 +5688,7 @@
   [mask : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (match (& elem-ty)
     [(Bool) true]
@@ -5755,13 +5759,13 @@
   [index : compiler_ir_types.CompilerIrValue]
   [mask : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (= (compiler-backend-avx512-lane-mask lanes) 0)
     (be_operand.compiler-backend-avx512-shape-diagnostic
       type-segment-bases
       instr-diag
-      (Bool)
+      (& (compiler_ast_types.AstType.Bool))
       lanes)
     (let
       [dst-reg
@@ -5841,13 +5845,13 @@
   [value : compiler_ir_types.CompilerIrValue]
   [mask : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (= (compiler-backend-avx512-lane-mask lanes) 0)
     (be_operand.compiler-backend-avx512-shape-diagnostic
       type-segment-bases
       instr-diag
-      (Bool)
+      (& (compiler_ast_types.AstType.Bool))
       lanes)
     (match (be_operand.compiler-backend-avx512-mask-register-use
       assignments
@@ -5953,7 +5957,7 @@
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [lhs-tmp : String
@@ -6027,13 +6031,13 @@
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (= (compiler-backend-avx512-lane-mask lanes) 0)
     (be_operand.compiler-backend-avx512-shape-diagnostic
       type-segment-bases
       instr-diag
-      (I64)
+      (& (compiler_ast_types.AstType.I64))
       lanes)
     (if (or
       (compiler-backend-mask-value-spilled? assignments lhs backend-state)
@@ -6093,7 +6097,7 @@
   [dst : i64]
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [full-mask : i64 (compiler-backend-avx512-lane-mask lanes)]
@@ -6152,7 +6156,7 @@
   [dst : i64]
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [full-mask : i64 (compiler-backend-avx512-lane-mask lanes)]
@@ -6165,7 +6169,7 @@
       (be_operand.compiler-backend-avx512-shape-diagnostic
         type-segment-bases
         instr-diag
-        (I64)
+        (& (compiler_ast_types.AstType.I64))
         lanes)
       (if (or
         (compiler-backend-mask-value-spilled? assignments src backend-state)
@@ -6228,7 +6232,7 @@
   [op : compiler_ir_types.CompilerIrMaskReduceOp]
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [full-mask : i64 (compiler-backend-avx512-lane-mask lanes)]
@@ -6243,7 +6247,7 @@
       (be_operand.compiler-backend-avx512-shape-diagnostic
         type-segment-bases
         instr-diag
-        (I64)
+        (& (compiler_ast_types.AstType.I64))
         lanes)
       (match (be_operand.compiler-backend-avx512-mask-register-use
         assignments
@@ -6314,11 +6318,11 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [mask : compiler_ir_types.CompilerIrValue]
-  [on-true : compiler_ir_types.CompilerIrValue]
-  [on-false : compiler_ir_types.CompilerIrValue]
+  [on-true : (& compiler_ir_types.CompilerIrValue)]
+  [on-false : (& compiler_ir_types.CompilerIrValue)]
   [lanes : i64]
-  [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [elem-ty : (& compiler_ast_types.AstType)]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_operand.compiler-backend-avx512-shape-ok? elem-ty lanes)
     (let
@@ -6459,7 +6463,7 @@
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mode : be_state.CompilerBackendMode (packed-mask-mode backend-state)]
@@ -6469,7 +6473,7 @@
         mode
         type-segment-bases
         instr-diag
-        (Bool)
+        (& (compiler_ast_types.AstType.Bool))
         lanes)
       (match (compiler-backend-binary-operands
         assignments
@@ -6515,7 +6519,7 @@
                   assignments
                   dst
                   (compiler-backend-mode-width mode)
-                  (I8)
+                  (& (compiler_ast_types.AstType.I8))
                   dst-reg
                   backend-state))))]
         [(Err message)
@@ -6529,7 +6533,7 @@
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (simd-vector-mask-mode?
     (be_state.compiler-backend-state-function-state backend-state))
@@ -6560,7 +6564,7 @@
   [dst : i64]
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mode : be_state.CompilerBackendMode (packed-mask-mode backend-state)]
@@ -6570,7 +6574,7 @@
         mode
         type-segment-bases
         instr-diag
-        (Bool)
+        (& (compiler_ast_types.AstType.Bool))
         lanes)
       (match (simd-input-register
         mode
@@ -6612,7 +6616,7 @@
                   assignments
                   dst
                   (compiler-backend-mode-width mode)
-                  (I8)
+                  (& (compiler_ast_types.AstType.I8))
                   dst-reg
                   backend-state))))]
         [(Err message)
@@ -6624,7 +6628,7 @@
   [dst : i64]
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (simd-vector-mask-mode?
     (be_state.compiler-backend-state-function-state backend-state))
@@ -6652,7 +6656,7 @@
   [op : compiler_ir_types.CompilerIrMaskReduceOp]
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mode : be_state.CompilerBackendMode (packed-mask-mode backend-state)]
@@ -6662,7 +6666,7 @@
         mode
         type-segment-bases
         instr-diag
-        (Bool)
+        (& (compiler_ast_types.AstType.Bool))
         lanes)
       (match (simd-input-register
         mode
@@ -6733,7 +6737,7 @@
   [op : compiler_ir_types.CompilerIrMaskReduceOp]
   [src : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (simd-vector-mask-mode?
     (be_state.compiler-backend-state-function-state backend-state))
@@ -7882,11 +7886,11 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
-  [src : compiler_ir_types.CompilerIrValue]
+  [src : (& compiler_ir_types.CompilerIrValue)]
   [bit-index : i64]
   [lanes : i64]
-  [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [elem-ty : (& compiler_ast_types.AstType)]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mode : be_state.CompilerBackendMode (packed-mask-mode backend-state)]
@@ -7955,7 +7959,7 @@
                   assignments
                   dst
                   (compiler-backend-mode-width mode)
-                  (I8)
+                  (& (compiler_ast_types.AstType.I8))
                   dst-reg
                   backend-state))))]
         [(Err message)
@@ -7971,11 +7975,11 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
-  [mask : compiler_ir_types.CompilerIrValue]
-  [on-true : compiler_ir_types.CompilerIrValue]
-  [on-false : compiler_ir_types.CompilerIrValue]
+  [mask : (& compiler_ir_types.CompilerIrValue)]
+  [on-true : (& compiler_ir_types.CompilerIrValue)]
+  [on-false : (& compiler_ir_types.CompilerIrValue)]
   [lanes : i64]
-  [elem-ty : compiler_ast_types.AstType]
+  [elem-ty : (& compiler_ast_types.AstType)]
   [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-avx2-blend
@@ -7983,7 +7987,7 @@
     assignments
     dst
     false
-    (/ (compiler-backend-avx2-sign-bit-mask-mode backend-state (& mask)) 256)
+    (/ (compiler-backend-avx2-sign-bit-mask-mode backend-state mask) 256)
     mask
     on-true
     on-false
@@ -8001,11 +8005,11 @@
   [dst : i64]
   [direct? : bool]
   [polarity : i64]
-  [mask : compiler_ir_types.CompilerIrValue]
-  [on-true : compiler_ir_types.CompilerIrValue]
-  [on-false : compiler_ir_types.CompilerIrValue]
+  [mask : (& compiler_ir_types.CompilerIrValue)]
+  [on-true : (& compiler_ir_types.CompilerIrValue)]
+  [on-false : (& compiler_ir_types.CompilerIrValue)]
   [lanes : i64]
-  [elem-ty : compiler_ast_types.AstType]
+  [elem-ty : (& compiler_ast_types.AstType)]
   [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
@@ -8174,7 +8178,7 @@
 
 (define (select-base-load
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : compiler_ir_types.CompilerIrValue]
+  [value : (& compiler_ir_types.CompilerIrValue)]
   [home : (& str)]
   [reg : (& str)]
   [state : be_state.CompilerBackendState]) : String
@@ -8187,10 +8191,10 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [condition : compiler_ir_types.CompilerIrValue]
-  [on-true : compiler_ir_types.CompilerIrValue]
-  [on-false : compiler_ir_types.CompilerIrValue]
-  [ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [on-true : (& compiler_ir_types.CompilerIrValue)]
+  [on-false : (& compiler_ir_types.CompilerIrValue)]
+  [ty : (& compiler_ast_types.AstType)]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (not (be_operand.compiler-backend-intlike-scalar-type? ty))
     (be_state.compiler-backend-instr-error
@@ -8379,9 +8383,9 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
-  [on-true : compiler_ir_types.CompilerIrValue]
-  [on-false : compiler_ir_types.CompilerIrValue]
-  [ty : compiler_ast_types.AstType]
+  [on-true : (& compiler_ir_types.CompilerIrValue)]
+  [on-false : (& compiler_ir_types.CompilerIrValue)]
+  [ty : (& compiler_ast_types.AstType)]
   [op : compiler_ir_types.CompilerIrBinOp]
   [cmp-lhs : (& compiler_ir_types.CompilerIrValue)]
   [cmp-rhs : (& compiler_ir_types.CompilerIrValue)]
@@ -8637,11 +8641,11 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [mask : compiler_ir_types.CompilerIrValue]
-  [on-true : compiler_ir_types.CompilerIrValue]
-  [on-false : compiler_ir_types.CompilerIrValue]
+  [on-true : (& compiler_ir_types.CompilerIrValue)]
+  [on-false : (& compiler_ir_types.CompilerIrValue)]
   [lanes : i64]
-  [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [elem-ty : (& compiler_ast_types.AstType)]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (= lanes 0)
     (compiler-backend-emit-scalar-select
@@ -8762,7 +8766,7 @@
     (parts ,skip ":\n")))
 
 (define (compiler-backend-avx2-predicated-lanes
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [tag : i64]
   [addr : String]
@@ -8865,7 +8869,7 @@
 
 (define (compiler-backend-emit-avx2-predicated-load
   [type-segment-bases : i64]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
@@ -8874,7 +8878,7 @@
   [mask : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mode : be_state.CompilerBackendMode (packed-mask-mode backend-state)]
@@ -8991,7 +8995,7 @@
                         assignments
                         dst
                         (compiler-backend-mode-width mode)
-                        (I8)
+                        (& (compiler_ast_types.AstType.I8))
                         dst-reg
                         backend-state)))))
               (Ok
@@ -9017,7 +9021,7 @@
 
 (define (compiler-backend-emit-avx2-predicated-store
   [type-segment-bases : i64]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [base : compiler_ir_types.CompilerIrValue]
@@ -9026,7 +9030,7 @@
   [mask : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mode : be_state.CompilerBackendMode (packed-mask-mode backend-state)]
@@ -9239,7 +9243,7 @@
 
 (define (compiler-backend-emit-predicated-load
   [type-segment-bases : i64]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
@@ -9248,7 +9252,7 @@
   [mask : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (simd-vector-mask-mode?
     (be_state.compiler-backend-state-function-state backend-state))
@@ -9279,7 +9283,7 @@
 
 (define (compiler-backend-emit-predicated-store
   [type-segment-bases : i64]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [base : compiler_ir_types.CompilerIrValue]
@@ -9288,7 +9292,7 @@
   [mask : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (simd-vector-mask-mode?
     (be_state.compiler-backend-state-function-state backend-state))
@@ -9378,14 +9382,14 @@
 
 (define (compiler-backend-emit-avx2-tail-mask
   [type-segment-bases : i64]
-  [_function : String]
+  [_function : (& str)]
   [_current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [index : compiler_ir_types.CompilerIrValue]
   [end-value : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mode : be_state.CompilerBackendMode (packed-mask-mode backend-state)]
@@ -9395,7 +9399,7 @@
         mode
         type-segment-bases
         instr-diag
-        (Bool)
+        (& (compiler_ast_types.AstType.Bool))
         lanes)
       (let
         [dst-reg
@@ -9505,20 +9509,20 @@
                 assignments
                 dst
                 (compiler-backend-mode-width mode)
-                (I8)
+                (& (compiler_ast_types.AstType.I8))
                 dst-reg
                 backend-state))))))))
 
 (define (compiler-backend-emit-tail-mask
   [type-segment-bases : i64]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [index : compiler_ir_types.CompilerIrValue]
   [end-value : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (simd-vector-mask-mode?
     (be_state.compiler-backend-state-function-state backend-state))

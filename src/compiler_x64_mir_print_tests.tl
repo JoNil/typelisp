@@ -1932,8 +1932,8 @@
   ;; per-function sections) while strings stay in `tl_backtrace_string_data`.
   (test.assert-i64-eq
     mir_obj.mir-op-count
-    62
-    "C375 S4 adds zero MIR opcodes (mir-op-count stays 62 < 64)")
+    63
+    "MIR opcode budget stays at 63 < 64")
   (for [fs (iterator.range 0 2)]
     (let
       [fn-sec? : bool (= fs 1)]
@@ -2035,6 +2035,211 @@
           (if coff?
             "int-lit-pool-coff"
             "int-lit-pool-elf"))))))
+
+(test
+  mir-print-fp-subops-and-win64-xmm-unwind-roundtrip
+  ;; Every mir-op-fp sub-op + local unconditional jump + Win64 XMM/GP SEH unwind
+  ;; prints cleanly and round-trips byte-identically through the assembler.
+  (for [c (iterator.range 0 2)]
+    (let
+      [coff? : bool (= c 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [no-reg : i64 mir_obj.mir-no-reg]
+      [rip : i64 mir_obj.mir-rip-reg]
+      [s-f64 : i64
+        (mir_obj.mir-fn-builder-intern-sym! (&mut b) ".L_tl_f64_sign_bit")]
+      [s-f32 : i64
+        (mir_obj.mir-fn-builder-intern-sym! (&mut b) ".L_tl_f32_sign_bit")]
+      [l0 : i64 (mir_obj.mir-fn-builder-new-label! (&mut b))]
+      [st (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-align! sink 16)
+      (mir_obj.mir-data-sink-push-label! sink ".L_tl_f64_sign_bit")
+      (mir_obj.mir-data-sink-push-word-const! sink -9223372036854775808 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 0 8)
+      (mir_obj.mir-data-sink-push-label! sink ".L_tl_f32_sign_bit")
+      (mir_obj.mir-data-sink-push-word-const! sink 2147483648 8)
+      (mir_obj.mir-data-sink-push-word-const! sink 0 8)
+      (mir_obj.mir-data-sink-end-unit! sink (& (mir_obj.Rodata)) 0 st)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (when
+        coff?
+        (push-op! (&mut b) mir_obj.mir-op-push-r 8 0 0 5 0 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-mov-rr 8 0 5 4 0 0 0 0)
+        (push-op!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          0
+          0
+          0
+          64)
+        (push-op! (&mut b) mir_obj.mir-op-store-xmm 16 0 no-reg 4 6 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-store-r 8 0 no-reg 4 14 0 0 32)
+        (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 64 b.instrs.len))
+      ;; FP_LOAD / FP_STORE (f32/f64, rsp & rip)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-fp
+        8
+        mir_obj.mir-fp-load
+        0
+        rip
+        no-reg
+        0
+        0
+        (shl (+ s-f64 1) 32))
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-fp
+        4
+        mir_obj.mir-fp-load
+        1
+        4
+        no-reg
+        0
+        0
+        16)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-fp
+        8
+        mir_obj.mir-fp-store
+        no-reg
+        4
+        0
+        0
+        0
+        16)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-fp
+        4
+        mir_obj.mir-fp-store
+        no-reg
+        4
+        1
+        0
+        0
+        24)
+      ;; FP_MOV (movapd/movaps & movsd/movss)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-mov 2 0 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 4 mir_obj.mir-fp-mov 3 1 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-mov 2 0 0 0 1 0)
+      ;; FP_ARITH (reg & mem)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-arith 2 0 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-arith 2 0 0 0 1 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 4 mir_obj.mir-fp-arith 3 1 0 0 2 0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-fp
+        8
+        mir_obj.mir-fp-arith
+        2
+        4
+        no-reg
+        0
+        7
+        16)
+      ;; FP_SQRT, FP_NEG, FP_CMP
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-sqrt 2 2 0 0 0 0)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-fp
+        8
+        mir_obj.mir-fp-neg
+        2
+        rip
+        no-reg
+        0
+        0
+        (shl (+ s-f64 1) 32))
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-fp
+        4
+        mir_obj.mir-fp-neg
+        3
+        rip
+        no-reg
+        0
+        0
+        (shl (+ s-f32 1) 32))
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-cmp 2 0 0 0 0 0)
+      ;; FP_CVT_FF, FP_CVT_I2F, FP_CVT_F2I, FP_G2X, FP_X2G
+      (push-op! (&mut b) mir_obj.mir-op-fp 4 mir_obj.mir-fp-cvt-ff 3 2 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-cvt-ff 2 3 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-cvt-i2f 2 8 0 0 1 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 4 mir_obj.mir-fp-cvt-i2f 3 0 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-cvt-f2i 0 2 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-g2x 2 0 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 4 mir_obj.mir-fp-x2g 0 3 0 0 0 0)
+      ;; FP_LOGIC, FP_MINMAX, FP_CMPS, BSR_Q, BTS_RI, jmp-local
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-logic 2 0 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 4 mir_obj.mir-fp-logic 3 1 0 0 1 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-minmax 2 0 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 4 mir_obj.mir-fp-minmax 3 1 0 0 1 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-cmps 2 0 0 0 0 1)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-bsr 0 8 0 0 0 0)
+      (push-op! (&mut b) mir_obj.mir-op-fp 8 mir_obj.mir-fp-bts-ri 0 0 0 0 0 63)
+      (push-op!
+        (&mut b)
+        mir_obj.mir-op-jcc-local
+        0
+        mir_obj.mir-cc-jmp-local
+        0
+        0
+        0
+        0
+        0
+        l0)
+      (push-op! (&mut b) mir_obj.mir-op-local 0 0 0 0 0 0 0 l0)
+      (when
+        coff?
+        (push-op! (&mut b) mir_obj.mir-op-load-xmm 16 0 6 4 no-reg 0 0 0)
+        (push-op! (&mut b) mir_obj.mir-op-load 8 0 14 4 no-reg 0 0 32)
+        (push-op! (&mut b) mir_obj.mir-op-leave 0 0 0 0 0 0 0 0))
+      (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "fp_subops_fn" false false 16 (& b))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "    xorpd .L_tl_f64_sign_bit(%rip), %xmm2\n")
+          "xorpd sign bit prints")
+        (test.assert-true
+          (string.contains
+            (& printed)
+            "    xorps .L_tl_f32_sign_bit(%rip), %xmm3\n")
+          "xorps sign bit prints")
+        (test.assert-true
+          (string.contains (& printed) "    bsrq %r8, %rax\n")
+          "bsrq prints")
+        (test.assert-true
+          (string.contains (& printed) "    btsq $63, %rax\n")
+          "btsq prints")
+        (test.assert-true
+          (string.contains (& printed) "    jmp .Lmir_l")
+          "unconditional local jump prints")
+        (when
+          coff?
+          (test.assert-true
+            (string.contains (& printed) "# UWOP_SAVE_XMM128 %xmm6, 0\n")
+            "Win64 printer emits UWOP_SAVE_XMM128 comment")
+          (test.assert-true
+            (string.contains (& printed) "# UWOP_SAVE_NONVOL %r14, 32\n")
+            "Win64 printer emits UWOP_SAVE_NONVOL comment"))
+        (assert-roundtrip-identical!
+          (& u)
+          false
+          (if coff?
+            "fp-subops-coff"
+            "fp-subops-elf"))))))
 
 (test
   mir-print-cmp-mr-reg-mem-roundtrip-parity

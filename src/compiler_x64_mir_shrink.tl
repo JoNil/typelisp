@@ -684,16 +684,21 @@
         (and
           (= (cast ins.dst : i64) rsp)
           (!= op mir_obj.mir-op-xorps-zero)
-          (!= op mir_obj.mir-op-load-xmm))
-        (and (= (cast ins.src2 : i64) rsp) (!= op mir_obj.mir-op-store-xmm))
-        (and (= (cast ins.src1 : i64) rsp) (not (mir_obj.mir-op-mem? op)))))))
+          (!= op mir_obj.mir-op-load-xmm)
+          (or (!= op mir_obj.mir-op-fp) (mir_obj.mir-fp-dst-gp? ins)))
+        (and
+          (= (cast ins.src2 : i64) rsp)
+          (!= op mir_obj.mir-op-store-xmm)
+          (or (!= op mir_obj.mir-op-fp) (mir_obj.mir-fp-src2-gp? ins)))
+        (and
+          (= (cast ins.src1 : i64) rsp)
+          (not (mir_obj.mir-instr-mem? ins))
+          (or (!= op mir_obj.mir-op-fp) (mir_obj.mir-fp-src1-gp? ins)))))))
 
 ;; `ins` as a helper runs it: the return address lies between %rsp and the
 ;; caller's slots.
 (define (in-helper [ins : mir_obj.MirInstr]) : mir_obj.MirInstr
-  (if (and
-    (= (cast ins.src1 : i64) rsp)
-    (mir_obj.mir-op-mem? (cast ins.op : i64)))
+  (if (and (= (cast ins.src1 : i64) rsp) (mir_obj.mir-instr-mem? ins))
     (mir_obj.mir-instr-rebase ins rsp 8)
     ins))
 
@@ -735,7 +740,7 @@
             [op : i64 (cast ins.op : i64)]
             (and
               (= (cast ins.src1 : i64) rsp)
-              (mir_obj.mir-op-mem? op)
+              (mir_obj.mir-instr-mem? ins)
               (not
                 (and
                   (linux-probe-lea? ins)
@@ -751,7 +756,10 @@
                         (= op mir_obj.mir-op-store-r)
                         (= op mir_obj.mir-op-store-i)
                         (= op mir_obj.mir-op-test-mi)
-                        (= op mir_obj.mir-op-store-xmm))
+                        (= op mir_obj.mir-op-store-xmm)
+                        (and
+                          (= op mir_obj.mir-op-fp)
+                          (= (cast ins.cc : i64) mir_obj.mir-fp-store)))
                         ins.dst
                         ins.src2)
                       : i64)
@@ -875,11 +883,14 @@
     [op : i64 (cast ins.op : i64)]
     (and
       (outlinable? ins)
-      (!= (cast ins.src1 : i64) rsp)
+      (or
+        (!= (cast ins.src1 : i64) rsp)
+        (and (= op mir_obj.mir-op-fp) (not (mir_obj.mir-fp-src1-gp? ins))))
       (or
         (!= (cast ins.dst : i64) rbx)
         (= op mir_obj.mir-op-xorps-zero)
-        (= op mir_obj.mir-op-load-xmm)))))
+        (= op mir_obj.mir-op-load-xmm)
+        (and (= op mir_obj.mir-op-fp) (not (mir_obj.mir-fp-dst-gp? ins)))))))
 
 (define (unit-helper-count [units : (& mir_fn_units.Vec)]) : i64
   (let

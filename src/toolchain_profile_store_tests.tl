@@ -9,6 +9,7 @@
 (import toolchain_profile_linux_import as li)
 (import toolchain_profile_linux_import_types as t)
 (import tests.toolchain_profile_linux_import_tests as linux-fixture)
+(import build_package_generation_tests as pgt)
 (import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
@@ -869,4 +870,34 @@
         (& (listing (& (store.generations-dir (& dir)))))
         (& ga)
         "no generation stage"))
+    (remove-tree (& dir))))
+
+;; A link planted under a generation's name is unlinked itself, never
+;; followed to the profile and bindings beside its target.
+(test
+  toolchain-store-removal-never-follows-a-link
+  (let
+    [dir (temp-store)]
+    [outside : String (fs.path-join (& dir) "outside")]
+    [link : String
+      (store.generation-dir
+        (& dir)
+        (& (gen.bytes-digest (byte_buf.str-as-bytes "planted"))))]
+    (test.assert-true (store.ensure-dir (& outside)) "outside")
+    (test.assert-true
+      (store.ensure-dir (& (store.generations-dir (& dir))))
+      "generations")
+    (write-text (& (fs.path-join (& outside) "bindings")) "kept")
+    (write-text (& (fs.path-join (& outside) "profile")) "kept")
+    (pgt.make-dir-link! (& link) (& outside))
+    (test.assert-true (store.remove-generation! (& link)) "remove the link")
+    (test.assert-true (gen.absent? (& link)) "link removed")
+    (expect
+      (& (read-text (& (fs.path-join (& outside) "bindings"))))
+      "kept"
+      "bindings beside the link target")
+    (expect
+      (& (read-text (& (fs.path-join (& outside) "profile"))))
+      "kept"
+      "profile beside the link target")
     (remove-tree (& dir))))

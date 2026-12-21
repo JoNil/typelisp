@@ -273,6 +273,7 @@
     [(= alu mir_obj.mir-alu-and) (str_cat.str-cat "and" (width-suffix width))]
     [(= alu mir_obj.mir-alu-or) (str_cat.str-cat "or" (width-suffix width))]
     [(= alu mir_obj.mir-alu-adc) "adcq"]
+    [(= alu mir_obj.mir-alu-sbb) "sbbq"]
     [(= alu mir_obj.mir-alu-imul) (imul-name width)]
     [else (str_cat.str-cat "xor" (width-suffix width))]))
 
@@ -443,6 +444,206 @@
     [signed (line2 "movsbq" mem (reg-name dst 8))]
     [else (line2 "movzbl" mem (reg-name dst 4))]))
 
+;; Format one `mir-op-fp` instruction (sub-ops 0..16).
+(define (format-fp-instr
+  [width : i64]
+  [cc : i64]
+  [dst : i64]
+  [src1 : i64]
+  [src2 : i64]
+  [scale : i64]
+  [flags : i64]
+  [imm : i64]
+  [sym-name : (& str)]
+  [rip-disp : i64]) : String
+  (let
+    [w48? : bool (or (= width 4) (= width 8))]
+    [ss : String
+      (if (= width 4)
+        "ss"
+        "sd")]
+    [ps : String
+      (if (= width 4)
+        "ps"
+        "pd")]
+    (cond
+      [(= cc mir_obj.mir-fp-load)
+        (if (and w48? (= flags 0))
+          (line2
+            (str_cat.str-cat "mov" (& ss))
+            (mem-text src1 src2 scale imm sym-name rip-disp)
+            (reg-name dst 16))
+          "")]
+      [(= cc mir_obj.mir-fp-store)
+        (if (and w48? (= flags 0))
+          (line2
+            (str_cat.str-cat "mov" (& ss))
+            (reg-name src2 16)
+            (mem-text-ext src1 dst scale imm sym-name rip-disp true false))
+          "")]
+      [(= cc mir_obj.mir-fp-mov)
+        (cond
+          [(and w48? (= flags 0))
+            (line2
+              (str_cat.str-cat "mova" (& ps))
+              (reg-name src1 16)
+              (reg-name dst 16))]
+          [(and w48? (= flags 1))
+            (line2
+              (str_cat.str-cat "mov" (& ss))
+              (reg-name src1 16)
+              (reg-name dst 16))]
+          [else ""])]
+      [(= cc mir_obj.mir-fp-arith)
+        (if (and w48? (= (bit-and flags (bit-not 7)) 0))
+          (let
+            [kind : i64 (bit-and flags 3)]
+            [stem : String
+              (cond
+                [(= kind 0) "add"]
+                [(= kind 1) "sub"]
+                [(= kind 2) "mul"]
+                [else "div"])]
+            [op-text : String (str_cat.str-cat (& stem) (& ss))]
+            [rhs : String
+              (if (!= (bit-and flags 4) 0)
+                (mem-text src1 src2 scale imm sym-name rip-disp)
+                (reg-name src1 16))]
+            (line2 op-text rhs (reg-name dst 16)))
+          "")]
+      [(= cc mir_obj.mir-fp-sqrt)
+        (if (and w48? (= (bit-and flags (bit-not 1)) 0))
+          (let
+            [op-text : String (str_cat.str-cat "sqrt" (& ss))]
+            [rhs : String
+              (if (!= (bit-and flags 1) 0)
+                (mem-text src1 src2 scale imm sym-name rip-disp)
+                (reg-name src1 16))]
+            (line2 op-text rhs (reg-name dst 16)))
+          "")]
+      [(= cc mir_obj.mir-fp-neg)
+        (if (and w48? (= flags 0))
+          (line2
+            (str_cat.str-cat "xor" (& ps))
+            (mem-text src1 src2 scale imm sym-name rip-disp)
+            (reg-name dst 16))
+          "")]
+      [(= cc mir_obj.mir-fp-cmp)
+        (if (and w48? (= (bit-and flags (bit-not 1)) 0))
+          (let
+            [op-text : String (str_cat.str-cat "ucomi" (& ss))]
+            [rhs : String
+              (if (!= (bit-and flags 1) 0)
+                (mem-text src1 src2 scale imm sym-name rip-disp)
+                (reg-name src1 16))]
+            (line2 op-text rhs (reg-name dst 16)))
+          "")]
+      [(= cc mir_obj.mir-fp-cvt-ff)
+        (if (and w48? (= (bit-and flags (bit-not 1)) 0))
+          (let
+            [op-text : String
+              (if (= width 4)
+                "cvtsd2ss"
+                "cvtss2sd")]
+            [rhs : String
+              (if (!= (bit-and flags 1) 0)
+                (mem-text src1 src2 scale imm sym-name rip-disp)
+                (reg-name src1 16))]
+            (line2 op-text rhs (reg-name dst 16)))
+          "")]
+      [(= cc mir_obj.mir-fp-cvt-i2f)
+        (if (and w48? (= (bit-and flags (bit-not 3)) 0))
+          (let
+            [q? : bool (!= (bit-and flags 1) 0)]
+            [op-text : String
+              (str_cat.str-cat
+                "cvtsi2"
+                (& ss)
+                (if q?
+                  "q"
+                  "l"))]
+            [rhs : String
+              (if (!= (bit-and flags 2) 0)
+                (mem-text src1 src2 scale imm sym-name rip-disp)
+                (reg-name
+                  src1
+                  (if q?
+                    8
+                    4)))]
+            (line2 op-text rhs (reg-name dst 16)))
+          "")]
+      [(= cc mir_obj.mir-fp-cvt-f2i)
+        (if (and w48? (= flags 0))
+          (line2
+            (str_cat.str-cat "cvtt" (& ss) "2siq")
+            (reg-name src1 16)
+            (reg-name dst 8))
+          "")]
+      [(= cc mir_obj.mir-fp-g2x)
+        (if (and w48? (= flags 0))
+          (line2
+            (if (= width 4)
+              "movd"
+              "movq")
+            (reg-name src1 width)
+            (reg-name dst 16))
+          "")]
+      [(= cc mir_obj.mir-fp-x2g)
+        (if (and w48? (= flags 0))
+          (line2
+            (if (= width 4)
+              "movd"
+              "movq")
+            (reg-name src1 16)
+            (reg-name dst width))
+          "")]
+      [(= cc mir_obj.mir-fp-logic)
+        (if (and w48? (or (= flags 0) (= flags 1)))
+          (line2
+            (str_cat.str-cat
+              (if (= flags 0)
+                "xor"
+                "and")
+              (& ps))
+            (reg-name src1 16)
+            (reg-name dst 16))
+          "")]
+      [(= cc mir_obj.mir-fp-minmax)
+        (if (and w48? (= (bit-and flags (bit-not 3)) 0))
+          (let
+            [op-text : String
+              (str_cat.str-cat
+                (if (!= (bit-and flags 1) 0)
+                  "max"
+                  "min")
+                (& ss))]
+            [rhs : String
+              (if (!= (bit-and flags 2) 0)
+                (mem-text src1 src2 scale imm sym-name rip-disp)
+                (reg-name src1 16))]
+            (line2 op-text rhs (reg-name dst 16)))
+          "")]
+      [(= cc mir_obj.mir-fp-cmps)
+        (if (and w48? (= flags 0) (>= imm 0) (<= imm 7))
+          (let
+            [r1 : String (reg-name src1 16)]
+            [r0 : String (reg-name dst 16)]
+            (if (or
+              (= (string.string-length (& r1)) 0)
+              (= (string.string-length (& r0)) 0))
+              ""
+              (str_cat.str-cat "cmp" (& ss) " " (imm-text imm) ", " r1 ", " r0)))
+          "")]
+      [(= cc mir_obj.mir-fp-bsr)
+        (if (and (= width 8) (= flags 0))
+          (line2 "bsrq" (reg-name src1 8) (reg-name dst 8))
+          "")]
+      [(= cc mir_obj.mir-fp-bts-ri)
+        (if (and (= width 8) (= flags 0) (>= imm 0) (<= imm 63))
+          (line2 "btsq" (imm-text imm) (reg-name dst 8))
+          "")]
+      [else ""])))
+
 ;; Format one non-layout MIR instruction using explicit symbol name `sym-name`
 ;; and RIP displacement `rip-disp`. Returns "" when a register field does not
 ;; name a valid register or the opcode is a layout op.
@@ -535,7 +736,13 @@
             (mem-text-ext src1 src2 scale imm sym-name rip-disp false true)
             (reg-name dst w)))]
       [(= opcode mir_obj.mir-op-alu-rr)
-        (line2 (alu-name cc width) (reg-name src1 width) (reg-name dst width))]
+        (if (or
+          (= cc mir_obj.mir-alu-imul)
+          (and
+            (or (= cc mir_obj.mir-alu-adc) (= cc mir_obj.mir-alu-sbb))
+            (!= width 8)))
+          ""
+          (line2 (alu-name cc width) (reg-name src1 width) (reg-name dst width)))]
       [(= opcode mir_obj.mir-op-alu-ri)
         (line2 (alu-name cc width) (imm-text imm) (reg-name dst width))]
       [(= opcode mir_obj.mir-op-alu-rm)
@@ -636,7 +843,9 @@
         (line2
           "movups"
           (reg-name src2 16)
-          (mem-text-ext src1 dst scale imm sym-name rip-disp true false))]
+          (if (and (= src1 4) (= dst mir_obj.mir-no-reg) (= imm 0))
+            (string.copy "(%rsp)")
+            (mem-text-ext src1 dst scale imm sym-name rip-disp true false)))]
       [(= opcode mir_obj.mir-op-load-xmm)
         (line2
           "movups"
@@ -774,6 +983,18 @@
       [(= opcode mir_obj.mir-op-ret) "ret"]
       [(= opcode mir_obj.mir-op-leave) "leave"]
       [(= opcode mir_obj.mir-op-ud2) "ud2"]
+      [(= opcode mir_obj.mir-op-fp)
+        (format-fp-instr
+          width
+          cc
+          dst
+          src1
+          src2
+          scale
+          flags
+          imm
+          sym-name
+          rip-disp)]
       [else ""])))
 
 ;; Public single-instruction formatter using `"sym"` as placeholder symbol,
@@ -1240,6 +1461,30 @@
         [(= c.kind 4)
           (push-str! out "    # UWOP_SET_FPREG %rbp, ")
           (push-i64! out c.value)]
+        [(= c.kind 5)
+          (push-str! out "    # UWOP_SAVE_XMM128 %xmm")
+          (push-i64! out (shr c.opcode 4))
+          (push-str! out ", ")
+          (push-i64! out c.value)]
+        [(= c.kind 6)
+          (push-str! out "    # UWOP_SAVE_XMM128_FAR %xmm")
+          (push-i64! out (shr c.opcode 4))
+          (push-str! out ", ")
+          (push-i64! out c.value)]
+        [(= c.kind 7)
+          (push-str! out "    # UWOP_SAVE_NONVOL ")
+          (push-str!
+            out
+            (& (abi.compiler-abi-register-spelling (shr c.opcode 4))))
+          (push-str! out ", ")
+          (push-i64! out c.value)]
+        [(= c.kind 8)
+          (push-str! out "    # UWOP_SAVE_NONVOL_FAR ")
+          (push-str!
+            out
+            (& (abi.compiler-abi-register-spelling (shr c.opcode 4))))
+          (push-str! out ", ")
+          (push-i64! out c.value)]
         [else
           (push-str! out "    # UWOP_ALLOC_LARGE ")
           (push-i64! out c.value)])
@@ -1493,15 +1738,33 @@
           (push-str! out ":\n"))]
       [(= opcode mir_obj.mir-op-blk-label) unit]
       [(= opcode mir_obj.mir-op-jcc-local)
-        (push-str! out "    j")
-        (push-str! out (& (raw-cc-name (cast ins.cc : i64))))
-        (push-str! out " .Lmir_l")
-        (push-i64! out ins.imm)
-        (push-nl! out)]
+        (let
+          [fl : i64 (cast ins.flags : i64)]
+          [pfx : String
+            (cond
+              [(= fl 1) ".Lmir_cast_u64_float_"]
+              [(= fl 2) ".Lmir_cast_float_u64_"]
+              [else ".Lmir_l"])]
+          (if (= (cast ins.cc : i64) mir_obj.mir-cc-jmp-local)
+            (push-str! out "    jmp ")
+            (begin
+              (push-str! out "    j")
+              (push-str! out (& (raw-cc-name (cast ins.cc : i64))))
+              (push-str! out " ")))
+          (push-str! out (& pfx))
+          (push-i64! out ins.imm)
+          (push-nl! out))]
       [(= opcode mir_obj.mir-op-local)
-        (push-str! out ".Lmir_l")
-        (push-i64! out ins.imm)
-        (push-str! out ":\n")]
+        (let
+          [fl : i64 (cast ins.flags : i64)]
+          (push-str!
+            out
+            (cond
+              [(= fl 1) ".Lmir_cast_u64_float_"]
+              [(= fl 2) ".Lmir_cast_float_u64_"]
+              [else ".Lmir_l"]))
+          (push-i64! out ins.imm)
+          (push-str! out ":\n"))]
       [(= opcode mir_obj.mir-op-call-helper)
         (push-str! out "    call .Lmir_helper_")
         (push-i64! out ins.imm)
