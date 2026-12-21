@@ -32,20 +32,6 @@
 ;; arrived and then closes, so each request needs a fresh connection.
 (define responses : (Array String 3)
   (make-array String 3))
-(define http-transcript : (Array String 3)
-  (make-array String 3))
-(define progress-transcript : (Array String 3)
-  (make-array String 3))
-(define progress-outbound : (Array String 2)
-  (make-array String 2))
-(define progress-round : i64
-  0)
-(define progress-offset : i64
-  0)
-(define progress-rounds : i64
-  2)
-(define progress-mode : bool
-  false)
 
 ;; Request bytes, recorded without allocating from inside the exchange.
 (define sent : (Array u8 16384)
@@ -141,13 +127,13 @@
 (define (respond!) : unit
   (set!
     (array-ref responses 0)
-    (response "advertisement" (& (array-ref http-transcript 0))))
+    (response "advertisement" (& (array-ref suite.transcript 0))))
   (set!
     (array-ref responses 1)
-    (response "result" (& (array-ref http-transcript 1))))
+    (response "result" (& (array-ref suite.transcript 1))))
   (set!
     (array-ref responses 2)
-    (response "result" (& (array-ref http-transcript 2)))))
+    (response "result" (& (array-ref suite.transcript 2)))))
 
 ;; Serve the transcripts `suite.v2` scripted last with 200 responses.
 (define (serve!) : unit
@@ -157,11 +143,6 @@
   (set! link-limits (gh.git-http-default-limits))
   (set! last-wire -1)
   (set! max-wire 0)
-  (set! progress-mode false)
-  (for [i (iterator.range 0 3)]
-    (set!
-      (array-ref http-transcript i)
-      (string.copy (& (array-ref suite.transcript i)))))
   (respond!)
   (set! sent-size 0)
   (for [i (iterator.range 0 3)]
@@ -265,50 +246,6 @@
 (define (keep-going) : bool
   true)
 
-(define (progress-read-from [wire : (& str)] [max-bytes : i64]) : acquire.Input
-  (let
-    [remaining (- (string.string-length wire) progress-offset)]
-    (cond
-      [(= remaining 0)
-        (if (= progress-round progress-rounds)
-          (End)
-          (ReadFailed))]
-      [else
-        (let
-          [size
-            (if (< remaining 7)
-              remaining
-              (if (< max-bytes 7)
-                max-bytes
-                7))]
-          [chunk (string.substring wire progress-offset size)]
-          (+= progress-offset size)
-          (Chunk chunk))])))
-
-(define (progress-read [max-bytes : i64]) : acquire.Input
-  (progress-read-from
-    (& (array-ref progress-transcript progress-round))
-    max-bytes))
-
-(define (progress-write [request : (& str)]) : bool
-  (fixture.require
-    (< progress-round progress-rounds)
-    "unexpected progress request")
-  (fixture.require
-    (=
-      progress-offset
-      (string.string-length (& (array-ref progress-transcript progress-round))))
-    "progress request preceded response boundary")
-  (fixture.require
-    (string.eq request (& (array-ref progress-outbound progress-round)))
-    "unexpected progress request bytes")
-  (+= progress-round 1)
-  (set! progress-offset 0)
-  true)
-
-(define progress-script : acquire.Wire
-  (acquire.Wire progress-read progress-write keep-going))
-
 (define (link) : http.Link
   (http.Link
     (match (url.parse-http-url
@@ -342,10 +279,7 @@
   [report : (&mut acquire.Report)]) : acquire.ResultVerified
   (suite.clear-events)
   (match transport
-    [(Pkt)
-      (if progress-mode
-        (acquire.acquire request (& progress-script) report suite.record)
-        (acquire.acquire request (& suite.script) report suite.record))]
+    [(Pkt) (acquire.acquire request (& suite.script) report suite.record)]
     [(Http) (http.fetch (link) request report suite.record)]))
 
 (define (fetched
@@ -500,45 +434,22 @@
 
 (define (script-progress! [wide : bool] [kind : i64] [body : (& str)]) : unit
   (script! wide kind body)
-  (for [i (iterator.range 0 3)]
-    (set!
-      (array-ref progress-transcript i)
-      (string.copy (& (array-ref suite.transcript i)))))
-  (for [i (iterator.range 0 2)]
-    (set!
-      (array-ref progress-outbound i)
-      (string.copy (& (array-ref suite.outbound i)))))
-  (let
-    [final : String (string.copy (& (array-ref progress-transcript 2)))]
-    (set!
-      (array-ref progress-transcript 2)
-      (str_cat.str-cat
-        (string.substring (& final) 0 (- (string.string-length (& final)) 4))
-        (wire_fixture.gp-band 2 "Enumerating objects: 3, done.\n")
-        "0000")))
-  (for [i (iterator.range 0 3)]
-    (set!
-      (array-ref http-transcript i)
-      (string.copy (& (array-ref progress-transcript i)))))
-  (set! progress-round 0)
-  (set! progress-offset 0)
-  (set! progress-rounds 2)
-  (set! progress-mode true)
+  (suite.v2-progress!)
   (respond!))
 
 (define (transcript-total) : i64
   (+
     (+
-      (string.string-length (& (array-ref http-transcript 0)))
-      (string.string-length (& (array-ref http-transcript 1))))
-    (string.string-length (& (array-ref http-transcript 2)))))
+      (string.string-length (& (array-ref suite.transcript 0)))
+      (string.string-length (& (array-ref suite.transcript 1))))
+    (string.string-length (& (array-ref suite.transcript 2)))))
 
 (define (chunked-total) : i64
   (+
     (+
-      (http-chunked-length (& (array-ref http-transcript 0)))
-      (http-chunked-length (& (array-ref http-transcript 1))))
-    (http-chunked-length (& (array-ref http-transcript 2)))))
+      (http-chunked-length (& (array-ref suite.transcript 0)))
+      (http-chunked-length (& (array-ref suite.transcript 1))))
+    (http-chunked-length (& (array-ref suite.transcript 2)))))
 
 (define (script! [wide : bool] [kind : i64] [body : (& str)]) : unit
   (let

@@ -152,12 +152,12 @@
 
 ;; --- limits ------------------------------------------------------------------
 ;: `exchange` bounds each HTTP head, chunk and I/O call; `upload` frames the
-;; POST body. `max-request-bytes` bounds each POST body. `max-discovery-bytes`
-;; and `max-response-bytes` bound the discovery and upload-pack response
-;; payloads separately. `max-body-wire-bytes` bounds the cumulative response
-;; body wire bytes across every response of one session, including chunk
-;; framing and trailers, and excludes request heads, request bodies and
-;; response heads.
+;: POST body. `max-request-bytes` bounds each POST body. `max-discovery-bytes`
+;: and `max-response-bytes` bound the discovery and upload-pack response
+;: payloads separately. `max-body-wire-bytes` bounds the cumulative response
+;: body wire bytes across every response of one session, including chunk
+;: framing and trailers, and excludes request heads, request bodies and
+;: response heads.
 (defstruct GitHttpLimits
   (exchange exchange.HttpExchangeLimits)
   (upload encode.HttpRequestBodyLimits)

@@ -127,8 +127,9 @@ fetch and fresh connections, and is never reset per response.
   (96 MiB default versus the 4 GiB link default). The link's per-discovery
   and per-response payload caps remain unchanged. The same request's
   pack/object limits still bound 64 MiB pack bytes, 128 MiB inflated bytes and
-  128 MiB pack object bytes, and the verified object ceiling is 16 MiB by
-  default. The package idle budget (600 seconds without new monotonic wire
+  128 MiB pack object bytes, and the 16 MiB default object ceiling applies to
+  commit/tag verification lookup (`resolve-commit`), not to every blob. The
+  package idle budget (600 seconds without new monotonic wire
   bytes) and redirect refusal still apply as described in
   [packages](packages.md).
 - Inactive ref listing keeps its standalone limits: it bounds the discovery
