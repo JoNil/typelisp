@@ -1130,6 +1130,7 @@
       (& package-run.manifest-dir)
       (& package-run.deps)
       true
+      cfgs
       cfgs)
       [(Err diag) (doc-test-diagnostic-err path code (deref diag))]
       [(Ok decls paths _ _)

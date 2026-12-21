@@ -3849,7 +3849,12 @@
                     (not multi.has-stdlib-bundle)
                     (tli-hydrate-digest-zero? (& imp-sha))))
                   (begin
-                    (tli-multi-push-pending-source-stdlib! multi (& imp-name))
+                    ;; A package records the source providers it read (#11970).
+                    (when
+                      (string.eq
+                        (& (array-ref multi.bundles.slots b-idx).package-root)
+                        "")
+                      (tli-multi-push-pending-source-stdlib! multi (& imp-name)))
                     (+= (array-ref next-edge.slots top) 1))
                   (return
                     (tli-catalog-fail!
@@ -3921,7 +3926,6 @@
     (and
       (= multi.bundles.len 1)
       multi.has-stdlib-bundle
-      (= multi.pending-source-stdlib.len 0)
       (not
         (codec.tli-directory-verifies-records?
           (& (array-ref multi.bundles.slots 0).directory))))
@@ -4207,18 +4211,6 @@
       (for [i (iterator.range 0 n)]
         (set! (array-ref arr i) (string.copy (& (array-ref out.slots i)))))
       arr)))
-
-(define (tli-multi-take-pending-source-stdlib! [multi : (&mut TliMultiCatalog)]) : (__tl_dyn-array
-    String)
-  (let
-    [n : i64 (tli_svec.len (& multi.pending-source-stdlib))]
-    [out : (__tl_dyn-array String) (__tl_make-array String n)]
-    (for [i (iterator.range 0 n)]
-      (set!
-        (array-ref out i)
-        (string.copy (& (array-ref multi.pending-source-stdlib.slots i)))))
-    (set! multi.pending-source-stdlib.len 0)
-    out))
 
 (define (tli-multi-bundle-count [multi : (& TliMultiCatalog)]) : i64
   (tli_bundle_vec.len (& multi.bundles)))

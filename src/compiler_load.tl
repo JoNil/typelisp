@@ -1010,10 +1010,22 @@
 ;; dependency .tli bundles) and hydrated semantic sidecar. Each bundle owns its
 ;; own arena so `compiler-load-session-state-tli-release!` destroys every byte
 ;; deterministically at job end or reset.
+;: A source-stdlib provider module a dependency archive links (#11970), named
+;: by one of its SYMBOLs and read under that dependency's CFGS and ROOTS.
+(defstruct CompilerLoadStdlibProvider
+  (symbol String)
+  (cfgs cfg_core.CompilerCfgSnapshot)
+  (roots svec.Vec))
+
+;; The providers not loaded yet, and the symbols the entry emits for them.
+(defstruct CompilerLoadStdlibProviders
+  (pending (__tl_dyn-array CompilerLoadStdlibProvider))
+  (roots svec.Vec))
+
 (defstruct CompilerLoadTliCatalogBox
   (multi tli_hydrate.TliMultiCatalog)
   (facts tli_hydrate.TliHydratedFacts)
-  (source-stdlib-needed svec.Vec)
+  (source-providers CompilerLoadStdlibProviders)
   (package-tli-hits i64))
 
 (defenum ResultCompilerLoadPackageTliHydrate
@@ -1906,7 +1918,13 @@
             (__tl_make-array CompilerLoadTliCatalogBox 1)]
           (set!
             (array-ref cell 0)
-            (CompilerLoadTliCatalogBox multi facts (svec.new) 0))
+            (CompilerLoadTliCatalogBox
+              multi
+              facts
+              (CompilerLoadStdlibProviders
+                (__tl_make-array CompilerLoadStdlibProvider 0)
+                (svec.new))
+              0))
           (let
             [addr : i64
               (unsafe
@@ -2553,7 +2571,7 @@
                     : (MutPtr CompilerLoadTliCatalogBox))]
                 [holder : CompilerLoadTliCatalogBox (ptr-read p-ro)]
                 (match holder
-                  [(CompilerLoadTliCatalogBox multi-v facts-v needed-v hits-v)
+                  [(CompilerLoadTliCatalogBox multi-v facts-v providers hits-v)
                     (let
                       [out : tli_hydrate.TliProjectClosureResult
                         (tli_hydrate.tli-multi-project-module-closure!
@@ -2562,12 +2580,24 @@
                           module-name
                           seen
                           pools)]
+                      ;; An extra TLI has no runtime binding: its cfg digest
+                      ;; matched this session, whose roots read its providers.
+                      (in-arena
+                        (arena.from-raw-handle multi-v.root-arena)
+                        (for [name (& multi-v.pending-source-stdlib)]
+                          (__tl_array-push!
+                            providers.pending
+                            (CompilerLoadStdlibProvider
+                              (compiler-load-provider-module-record name)
+                              (cfg_core.compiler-cfg-snapshot-from-env cfgs)
+                              (svec.clone-vec stdlib-roots)))))
+                      (set! multi-v.pending-source-stdlib.len 0)
                       (ptr-write!
                         p-rw
                         (CompilerLoadTliCatalogBox
                           multi-v
                           facts-v
-                          needed-v
+                          providers
                           hits-v))
                       out)])))]
           (ast.ast-node-pool-context-capture-writes! pools)
@@ -2582,9 +2612,6 @@
                 (& paths))
               (compiler-load-tli-complete-source-stdlib!
                 state
-                ""
-                stdlib-roots
-                cfgs
                 pools
                 decls
                 paths
@@ -2716,82 +2743,133 @@
             [(ResultCompilerLoadPackageTliHydrate.Err diag)
               (ResultCompilerLoadPackageTliHydrate.Err diag)]))))))
 
-(define (compiler-load-session-state-tli-take-pending-source-stdlib!
-  [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array String)
-  (let
-    [addr : i64
-      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
-    (if (= addr 0)
-      (__tl_make-array String 0)
-      (unsafe
-        (let
-          [p-ro : (Ptr CompilerLoadTliCatalogBox)
-            (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox))]
-          [p-rw : (MutPtr CompilerLoadTliCatalogBox)
-            (int->ptr (cast addr : u64) : (MutPtr CompilerLoadTliCatalogBox))]
-          [holder : CompilerLoadTliCatalogBox (ptr-read p-ro)]
-          (match holder
-            [(CompilerLoadTliCatalogBox multi-v facts-v needed-v hits-v)
-              (let
-                [out : (__tl_dyn-array String)
-                  (tli_hydrate.tli-multi-take-pending-source-stdlib!
-                    (&mut multi-v))]
-                (ptr-write!
-                  p-rw
-                  (CompilerLoadTliCatalogBox multi-v facts-v needed-v hits-v))
-                out)]))))))
+;; The providers in STATE's catalog box, which the caller knows exists.
+(define (compiler-load-tli-providers [state : (& CompilerLoadSessionState)]) : (MutPtr
+    CompilerLoadStdlibProviders)
+  (unsafe
+    (int->ptr
+      (cast
+        (+
+          (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)
+          (comptime
+            (offset-of (type CompilerLoadTliCatalogBox) source-providers)))
+        : u64)
+      : (MutPtr CompilerLoadStdlibProviders))))
 
-(define (compiler-load-session-state-tli-note-source-stdlib-needed!
+;: Part PART of a provider symbol `<owner>::<declared module>/<name>`
+;: (#11970): 0 its owner, 1 its declared module, 2 its name; "" when malformed.
+(define (compiler-load-provider-symbol-part [symbol : (& str)] [part : i64]) : String
+  (let
+    [colon : i64 (string.index-of-byte symbol 0 (cast 58 : u8))]
+    [slash : i64 (string.index-of-byte symbol (+ colon 1) (cast 47 : u8))]
+    (cond
+      [(or (< colon 1) (< slash (+ colon 2))) ""]
+      [(= part 0) (string.substring symbol 0 colon)]
+      [(= part 1) (string.substring symbol (+ colon 2) (- slash (+ colon 2)))]
+      [else
+        (string.substring
+          symbol
+          (+ slash 1)
+          (- (string.string-length symbol) (+ slash 1)))])))
+
+;: The `source-provider` fields of a library's runtime inputs TEXT (#11970).
+(define (compiler-load-provider-fields [text : (& str)]) : String
+  (let
+    [out : String ""]
+    [at : i64 0]
+    [end : i64 (string.index-of-byte text 0 (cast 10 : u8))]
+    (while (>= end 0)
+      (when
+        (compiler-load-string-prefix-at? text "source-provider " at)
+        (set!
+          out
+          (str_cat.str-cat out (string.substring text at (- (+ end 1) at)))))
+      (set! at (+ end 1))
+      (set! end (string.index-of-byte text at (cast 10 : u8))))
+    out))
+
+;: Register the providers a dependency's runtime inputs at PATH record, each
+;: module read under VIEW's cfgs and roots (a module record names no symbol).
+(define (compiler-load-session-state-tli-add-providers!
   [state : (& CompilerLoadSessionState)]
-  [module-name : (& str)]) : unit
-  (let
-    [addr : i64
-      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
-    (when
-      (!= addr 0)
-      (unsafe
+  [path : (& str)]
+  [view : CompilerLoadPackageSourceOptions]) : unit
+  (compiler-load-session-state-tli-ensure-box! state)
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle (compiler-load-session-state-tli-arena state)))
+    (let
+      [p : (MutPtr CompilerLoadStdlibProviders)
+        (compiler-load-tli-providers state)]
+      [providers : CompilerLoadStdlibProviders
+        (unsafe
+          (ptr-read p))]
+      [fields : String
+        (match (compiler-load-try-read-file-text path)
+          [(OkIoString text) (compiler-load-provider-fields (& text))]
+          [(ErrIoString _) ""])]
+      [modules : String ""]
+      [at : i64 0]
+      (while (< at (string.string-length (& fields)))
         (let
-          [p-ro : (Ptr CompilerLoadTliCatalogBox)
-            (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox))]
-          [p-rw : (MutPtr CompilerLoadTliCatalogBox)
-            (int->ptr (cast addr : u64) : (MutPtr CompilerLoadTliCatalogBox))]
-          [holder : CompilerLoadTliCatalogBox (ptr-read p-ro)]
-          (match holder
-            [(CompilerLoadTliCatalogBox multi-v facts-v needed-v hits-v)
-              (let
-                [found : bool false]
-                (for [i (iterator.range 0 (svec.len (& needed-v)))]
-                  (when
-                    (string.eq (& (array-ref needed-v.slots i)) module-name)
-                    (set! found true)))
-                (unless
-                  found
-                  (in-arena
-                    (arena.from-raw-handle multi-v.root-arena)
-                    (svec.push-ref! (&mut needed-v) (string.copy module-name))))
-                (ptr-write!
-                  p-rw
-                  (CompilerLoadTliCatalogBox multi-v facts-v needed-v hits-v)))]))))))
+          [end : i64 (string.index-of-byte (& fields) at (cast 10 : u8))]
+          [colon : i64
+            (+ (string.index-of-byte (& fields) at (cast 58 : u8)) 1)]
+          [symbol : String (string.substring (& fields) colon (- end colon))]
+          [module : String
+            (str_cat.str-cat
+              " "
+              (compiler-load-provider-symbol-part (& symbol) 1)
+              " ")]
+          (set! at (+ end 1))
+          (when (string.eq (& module) "  ") (continue))
+          (unless
+            (string.eq (& (compiler-load-provider-symbol-part (& symbol) 2)) "")
+            (svec.push-ref! (&mut providers.roots) (string.copy (& symbol))))
+          (unless
+            (string.contains (& modules) (& module))
+            (set! modules (str_cat.str-cat modules (string.copy (& module))))
+            (__tl_array-push!
+              providers.pending
+              (CompilerLoadStdlibProvider
+                symbol
+                (cfg_core.compiler-cfg-snapshot-from-env view.cfgs)
+                (svec.clone-vec (& view.stdlib-roots)))))))
+      (unsafe
+        (ptr-write! p providers)))))
 
-(define (compiler-load-session-state-tli-source-stdlib-needed
-  [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array String)
+;: The provider symbols the dependencies of the active session link against.
+(define (compiler-load-provider-roots) : svec.Vec
+  (if (compiler-load-tli-active?)
+    (unsafe
+      (ptr-read
+        (compiler-load-tli-providers (& compiler-load-active-session-state)))).roots
+    (svec.new)))
+
+;: The provider record of the module MODULE: by the canonical path of the
+;: source this load read for it, else (a prebuilt module) by its dotted path.
+(define (compiler-load-provider-module-record [module : (& str)]) : String
   (let
-    [addr : i64
-      (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)]
-    (if (= addr 0)
-      (__tl_make-array String 0)
-      (unsafe
-        (let
-          [holder : CompilerLoadTliCatalogBox
-            (ptr-read
-              (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
-          [n : i64 (svec.len (& holder.source-stdlib-needed))]
-          [out : (__tl_dyn-array String) (__tl_make-array String n)]
-          (for [i (iterator.range 0 n)]
-            (set!
-              (array-ref out i)
-              (string.copy (& (array-ref holder.source-stdlib-needed.slots i)))))
-          out)))))
+    [module-id : i64 (ci.intern (string.copy module))]
+    [summaries : CompilerLoadSurfaceSummaryList
+      (compiler-load-session-state-surface-summaries
+        (& compiler-load-active-session-state))]
+    [path : String (compiler-load-dotted-module-path-uncached module)]
+    (for [index
+      (iterator.range
+        0
+        (compiler-load-surface-summary-list-count (& summaries)))]
+      (let
+        [summary : CompilerLoadSurfaceSummary
+          (compiler-load-surface-summary-list-at (& summaries) index)]
+        (when
+          (= summary.declaration-module-id module-id)
+          (set!
+            path
+            (compiler-load-canonical-stdlib-path
+              (string.copy (& summary.source-path))))
+          (break))))
+    (str_cat.str-cat path "::" (string.copy module) "/")))
 
 (define (compiler-load-tli-active?) : bool
   (compiler-load-session-state-tli-active?
@@ -17805,104 +17883,92 @@
       (ast.ast-node-pool-context-install! pools))
     result))
 
-;; A metadata-only closure can refer to stdlib modules omitted from the TLI
-;; catalog. Load their declarations before the projected imports that use them.
-;; Package dependencies pass their source path for package-relative lookup.
+;; A dependency archive links against the source-stdlib providers its build
+;; recorded (#11970). Each is read from its path under the dependency's view,
+;; which the end-of-load scan checks against every other view of its module.
 (define (compiler-load-tli-complete-source-stdlib!
   [state : (&mut CompilerLoadSessionState)]
-  [importer-path : (& str)]
-  [stdlib-roots : (& svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
   [modules : ast.AstDeclModuleList]
   [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   (let
-    [pending : (__tl_dyn-array String)
-      (compiler-load-session-state-tli-take-pending-source-stdlib! state)]
+    [p : (MutPtr CompilerLoadStdlibProviders)
+      (compiler-load-tli-providers state)]
+    [providers : CompilerLoadStdlibProviders
+      (unsafe
+        (ptr-read p))]
+    [pending : (__tl_dyn-array CompilerLoadStdlibProvider) providers.pending]
     [out-decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [out-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
     [out-modules : ast.AstDeclModuleList (ast.ast-decl-module-list-new)]
     [out-seen : sym_i64_env.SymI64Env seen]
-    (for [idx (iterator.range 0 (array-length pending))]
+    (set! providers.pending (__tl_make-array CompilerLoadStdlibProvider 0))
+    (unsafe
+      (ptr-write! p providers))
+    (for [provider (& pending)]
       (let
-        [module-name : (& pending str) (& (array-ref pending idx))]
-        [module-id : i64 (ci.intern (string.copy module-name))]
-        (compiler-load-session-state-tli-note-source-stdlib-needed!
+        [module-name : String
+          (compiler-load-provider-symbol-part (& provider.symbol) 1)]
+        ;; A module the catalog holds links from its own archive.
+        (when
+          (compiler-load-session-state-tli-has-module? state (& module-name))
+          (continue))
+        (match (compiler-load-resolve-stdlib-module-path-with-state
           state
-          module-name)
-        ;; A multi-view load identifies each view of a seen module.
-        (unless
-          (and
-            (sym_i64_env.sym-i64-contains-id out-seen module-id)
-            (not (compiler-load-multi-view? state)))
-          (let
-            [module-path : String
-              (compiler-load-dotted-module-path-uncached module-name)]
-            (match (if (= (string.string-length importer-path) 0)
-              (compiler-load-resolve-stdlib-module-path-with-state
-                state
-                importer-path
-                module-path
-                stdlib-roots
-                (compiler-load-local-stdlib-tree-or-cwd-with-state state))
-              (compiler-load-resolve-import-result-with-roots-with-state
-                state
-                importer-path
-                module-path
-                stdlib-roots))
-              [(ManifestError diag) (return (Err diag))]
-              [(Err msg)
-                (return
-                  (Err
-                    (box
-                      (cdiag.compiler-diagnostic-at-start
-                        (string.copy importer-path)
-                        (str_cat.str-cat
-                          (string.copy
-                            (& compiler-load-tli-hydration-error-prefix))
-                          msg)))))]
-              [(Ok resolved)
-                (let
-                  [previous : ast.AstPoolSelection
-                    (ast.ast-pool-selection-save)]
-                  [loaded : ResultCompilerLoadWithPaths
-                    (compiler-load-source-fallback-with-pools
-                      state
-                      (& resolved)
-                      out-seen
-                      stdlib-roots
-                      (Some module-id)
-                      (compiler-load-provider-cfgs (& resolved) cfgs)
-                      (string.copy module-name)
-                      module-name
-                      pools)]
-                  (unsafe
-                    (ast.ast-pool-selection-restore! previous))
-                  (match loaded
-                    [(Err diag)
-                      (return
-                        (Err
-                          (compiler-load-tli-hydration-diagnostic
-                            (& (deref diag)))))]
-                    [(Ok src-decls src-paths src-modules src-seen)
-                      (set!
-                        out-decls
-                        (compiler-load-decl-list-append
-                          (& out-decls)
-                          (& src-decls)))
-                      (set!
-                        out-paths
-                        (compiler-load-decl-path-list-append
-                          (& out-paths)
-                          (& src-paths)))
-                      (set!
-                        out-modules
-                        (compiler-load-decl-module-list-append
-                          (& out-modules)
-                          (& src-modules)))
-                      (set! out-seen src-seen)]))])))))
+          ""
+          (compiler-load-provider-symbol-part (& provider.symbol) 0)
+          (& provider.roots)
+          (compiler-load-local-stdlib-tree-or-cwd-with-state state))
+          [(ManifestError diag) (return (Err diag))]
+          [(Err msg)
+            (return
+              (Err
+                (box
+                  (cdiag.compiler-diagnostic-at-start
+                    (string.copy (& module-name))
+                    (str_cat.str-cat
+                      (string.copy (& compiler-load-tli-hydration-error-prefix))
+                      msg)))))]
+          [(Ok resolved)
+            (let
+              [previous : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+              [loaded : ResultCompilerLoadWithPaths
+                (compiler-load-source-fallback-with-pools
+                  state
+                  (& resolved)
+                  out-seen
+                  (& provider.roots)
+                  (Some (ci.intern (string.copy (& module-name))))
+                  (compiler-load-provider-cfgs
+                    (& resolved)
+                    (cfg_core.compiler-cfg-snapshot-to-env provider.cfgs))
+                  (string.copy (& module-name))
+                  (& module-name)
+                  pools)]
+              (unsafe
+                (ast.ast-pool-selection-restore! previous))
+              (match loaded
+                [(Err diag)
+                  (return
+                    (Err
+                      (compiler-load-tli-hydration-diagnostic (& (deref diag)))))]
+                [(Ok src-decls src-paths src-modules src-seen)
+                  (set!
+                    out-decls
+                    (compiler-load-decl-list-append (& out-decls) (& src-decls)))
+                  (set!
+                    out-paths
+                    (compiler-load-decl-path-list-append
+                      (& out-paths)
+                      (& src-paths)))
+                  (set!
+                    out-modules
+                    (compiler-load-decl-module-list-append
+                      (& out-modules)
+                      (& src-modules)))
+                  (set! out-seen src-seen)]))])))
     (if (= (ast.ast-decl-list-len (& out-decls)) 0)
       (Ok decls paths modules out-seen)
       (Ok
@@ -18287,11 +18353,16 @@
       (let
         [decl-path : String
           (ast.ast-decl-path-list-get paths index (string.copy entry-path))]
-        [decl-path-id : i64
+        ;; A reloaded provider's paths name no owner: key them by their path.
+        [owner-id : i64
           (ast.ast-decl-path-list-owner-id
             paths
             index
             cbi.compiler-builtin-id-fix-empty)]
+        [decl-path-id : i64
+          (if (= owner-id cbi.compiler-builtin-id-fix-empty)
+            (compiler-load-source-path-id (& decl-path))
+            owner-id)]
         [decl-provenance-id : i64
           (ast.ast-decl-path-list-provenance-id
             paths
@@ -18636,50 +18707,39 @@
                   imported-modules
                   import-seen
                   primary-mod-id)
-                (let
-                  [effective : CompilerLoadPackageSourceOptions
-                    (compiler-load-package-dependency-source-options
+                (match (compiler-load-tli-complete-source-stdlib!
+                  (&mut (compiler-load-serial-test-session-state))
+                  pools
+                  imported-decls
+                  imported-paths
+                  imported-modules
+                  import-seen)
+                  [(Err diag) (Err diag)]
+                  [(Ok out-decls out-paths out-modules out-seen)
+                    (match (compiler-load-session-state-surface-summary-find-source
                       (& compiler-load-active-session-state)
-                      (& entry.settings)
-                      (& entry.manifest-dir)
-                      stdlib-roots
-                      cfgs)]
-                  (match (compiler-load-tli-complete-source-stdlib!
-                    (&mut (compiler-load-serial-test-session-state))
-                    (& resolved)
-                    (& effective.stdlib-roots)
-                    effective.cfgs
-                    pools
-                    imported-decls
-                    imported-paths
-                    imported-modules
-                    import-seen)
-                    [(Err diag) (Err diag)]
-                    [(Ok out-decls out-paths out-modules out-seen)
-                      (match (compiler-load-session-state-surface-summary-find-source
-                        (& compiler-load-active-session-state)
-                        resolved-id)
-                        [(CompilerLoadSomeSurfaceSummary _) unit]
-                        [(CompilerLoadNoSurfaceSummary)
-                          (compiler-load-record-surface-summary!
-                            (&
-                              (compiler-load-surface-summary-from-decls
-                                (& resolved)
-                                resolved-id
-                                (& entry.manifest-dir)
-                                primary-mod-id
-                                primary-mod-id
-                                true
-                                (not
-                                  (compiler-load-no-expected-module?
-                                    expected-module))
-                                (& out-decls))))])
-                      (ResultCompilerLoadPackageDepImport.Ok
-                        out-decls
-                        out-paths
-                        out-modules
-                        out-seen
-                        primary-mod-id)]))]))]))))
+                      resolved-id)
+                      [(CompilerLoadSomeSurfaceSummary _) unit]
+                      [(CompilerLoadNoSurfaceSummary)
+                        (compiler-load-record-surface-summary!
+                          (&
+                            (compiler-load-surface-summary-from-decls
+                              (& resolved)
+                              resolved-id
+                              (& entry.manifest-dir)
+                              primary-mod-id
+                              primary-mod-id
+                              true
+                              (not
+                                (compiler-load-no-expected-module?
+                                  expected-module))
+                              (& out-decls))))])
+                    (ResultCompilerLoadPackageDepImport.Ok
+                      out-decls
+                      out-paths
+                      out-modules
+                      out-seen
+                      primary-mod-id)])]))]))))
 
 (define (compiler-load-package-expand-include-at
   [kind : CompilerLoadIncludeKind]
@@ -20115,12 +20175,14 @@
   [manifest-dir : (& str)]
   [deps : (& CompilerPkgDeps)]
   [emit-entry : bool]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
+  [cfgs : sym_i64_env.SymI64Env]
+  [root : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   ;; A package load keeps the invocation directory as its local tree.
   (compiler-load-session-state-fix-local-stdlib-tree!
     (& compiler-load-active-session-state)
     (compiler-load-local-stdlib-tree ""))
-  (compiler-load-module-views-begin! manifest-dir stdlib-roots (& cfgs))
+  ;; Its stdlib providers read the graph ROOT's cfgs (#11970).
+  (compiler-load-module-views-begin! manifest-dir stdlib-roots (& root))
   (let
     [runtime-cfgs : sym_i64_env.SymI64Env
       (compiler-load-provider-cfgs (& compiler-load-runtime-prelude-path) cfgs)]
@@ -20231,6 +20293,7 @@
     manifest-dir
     deps
     emit-entry
+    cfgs
     cfgs))
 
 (define (compiler-load-test-mkdir-direct [path : (& str)]) : bool
