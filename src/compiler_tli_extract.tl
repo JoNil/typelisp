@@ -4279,16 +4279,18 @@
     refs))
 
 ;; Drop the code in provider SLOT that no other slot reaches, as a bin prunes
-;; its providers from its roots (#12395).
+;; its providers from its roots (#12395). Returns the first kept provider
+;; global that needs startup init, which no C consumer runs, or "".
 (define (tli-partition-drop-unreached-providers!
   [fn-owners : (&mut (__tl_dyn-array i64))]
   [gl-owners : (&mut (__tl_dyn-array i64))]
   [functions : (& ir.CompilerIrFunctionSeq)]
   [globals : (& ir.CompilerIrGlobalSeq)]
   [slot : i64])
-  (:cold) : unit
+  (:cold) : String
   (let
     [refs : i64_map.Map (i64_map.with-capacity 256)]
+    [runtime-init : String ""]
     [fn-kept : (__tl_dyn-array bool) (__tl_make-array bool functions.len)]
     [gl-kept : (__tl_dyn-array bool) (__tl_make-array bool globals.len)]
     [changed : bool true]
@@ -4305,7 +4307,15 @@
                   (i64_map.contains? (& refs) (ir.compiler-ir-symbol-id name))))
               (set! (array-ref gl-kept i) true)
               (set! changed true)
-              (tli-partition-collect-value-refs! (&mut refs) (& value)))]))
+              (match (& value)
+                [(ir.CompilerIrValue.RuntimeGlobal init)
+                  (tli-partition-note-ref! (&mut refs) init)
+                  (when
+                    (and
+                      (= (array-ref gl-owners i) slot)
+                      (= (string.string-length (& runtime-init)) 0))
+                    (set! runtime-init (ir.compiler-ir-symbol-text name)))]
+                [_ (tli-partition-collect-value-refs! (&mut refs) (& value))]))]))
       (for [i (iterator.range 0 functions.len)]
         (match (& (array-ref functions.slots i))
           [(ir.CompilerIrFunction.Function name _ _ _ _ _ _)
@@ -4323,7 +4333,8 @@
     (for [i (iterator.range 0 functions.len)]
       (unless (array-ref fn-kept i) (set! (array-ref fn-owners i) -1)))
     (for [i (iterator.range 0 globals.len)]
-      (unless (array-ref gl-kept i) (set! (array-ref gl-owners i) -1)))))
+      (unless (array-ref gl-kept i) (set! (array-ref gl-owners i) -1)))
+    runtime-init))
 
 (define (tli-partition-windows-syscall-skip-mask
   [functions : (& ir.CompilerIrFunctionSeq)])
@@ -4818,7 +4829,8 @@
   [windows? : bool]
   [opt-level : i64]
   [is-stdlib? : bool]
-  [embed-providers? : bool])
+  [embed-providers? : bool]
+  [manifest-path : (& str)])
   (:cold) : ResultTliPartitionedEmit
   (let
     [interns : intern.InternCompatState
@@ -4974,12 +4986,27 @@
                     (string.copy (& (array-ref sorted-names m))))))))
           (when
             embed-providers?
-            (tli-partition-drop-unreached-providers!
-              (&mut fn-owners)
-              (&mut gl-owners)
-              (& whole-functions)
-              (& whole-globals)
-              module-count))
+            (let
+              [runtime-init : String
+                (tli-partition-drop-unreached-providers!
+                  (&mut fn-owners)
+                  (&mut gl-owners)
+                  (& whole-functions)
+                  (& whole-globals)
+                  module-count)]
+              (when
+                (> (string.string-length (& runtime-init)) 0)
+                (return
+                  (Err
+                    (diag.compiler-diagnostic-render-tool-source
+                      (&
+                        (diag.compiler-diagnostic-package-at-start
+                          (diag.CompilerPackageKind.DependencyPolicy)
+                          (string.copy manifest-path)
+                          (str_cat.str-cat
+                            "library archive cannot initialize stdlib global `"
+                            runtime-init
+                            "` at startup for a C program; give it a constant initializer or link the library into a TypeLisp bin")))))))))
           ;; Precompute cross-module extern descriptors for all functions and
           ;; non-private globals.
           (let

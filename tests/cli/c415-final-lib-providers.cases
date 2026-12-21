@@ -185,3 +185,40 @@ exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}"
 step run
 exec "{{dir}}/prog"
 exit 6
+
+# No C program runs startup init, so a root build that would embed a provider
+# global needing it fails, while a bin still initializes it. A path naming the
+# provider stem does not make the dependency archive stale.
+case c415-staticlib-provider-init
+hosts linux
+file x_stdlib-providers.d/lib/typelisp.pkg
+(package (name "c415init") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file x_stdlib-providers.d/lib/src/lib.tl
+(import stdlib.variant)
+(define (answer) (:export-symbol "c415_init_answer") : i64
+  (+ (variant.choice) variant.base))
+end-file
+file source/stdlib/variant.tl
+(define (seed) : i64 40)
+(define base : i64 (+ (seed) 1))
+(define (choice) : i64 (+ base 1))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../x_stdlib-providers.d/lib")))
+end-file
+file app/src/main.tl
+(import stdlib.variant) (import dep.src.lib as dep)
+(define (main) : i64 (dep.answer))
+end-file
+step root
+run build --manifest-path "{{dir}}/x_stdlib-providers.d/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 1
+stderr contains error[E0404]:
+stderr contains library archive cannot initialize stdlib global
+step app
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 83
+step app-fresh
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+stdout contains Fresh {{dir}}/x_stdlib-providers.d/lib/target/dev/libc415init.a

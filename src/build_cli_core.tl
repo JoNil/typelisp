@@ -6862,11 +6862,28 @@
         (unless (= (string.string-ref (& fields) (- at 1)) '/') (return false))
         (set! at (string.index-of-byte (& fields) (+ at 1) (cast 10 : u8))))
       true)
-    (not
-      (string.contains
-        old
-        (&
-          (str_cat.str-cat "_" (tli_extract.tli-partition-providers-module) "."))))))
+    (let
+      [stem : String
+        (str_cat.str-cat "_" (tli_extract.tli-partition-providers-module) ".")]
+      [at : i64 0]
+      ;; Only an `archive-member` record names the member, never a path.
+      (while (>= at 0)
+        (let
+          [end : i64 (string.index-of-byte old at (cast 10 : u8))]
+          (when
+            (and
+              (> end at)
+              (string.is-string-prefix-at old "archive-member " at)
+              (string.contains
+                (string.substring-view old at (- end at))
+                (& stem)))
+            (return false))
+          (set!
+            at
+            (if (< end 0)
+              -1
+              (+ end 1)))))
+      true)))
 
 (defenum BuildPackageArchiveFreshness
   (Fresh String cli_svec.Vec)
@@ -8864,7 +8881,8 @@
                     (be_facts.compiler-backend-target-windows? target)
                     request.resolved.values.opt-level
                     false
-                    request.embed-providers))]
+                    request.embed-providers
+                    (& request.manifest-path)))]
               (lower.compiler-lower-state-release-arenas! lower-owner)
               (match part-result
                 [(Err message) (BuildPackageLibCode.Failed message)]

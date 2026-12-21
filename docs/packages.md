@@ -116,6 +116,7 @@ its selected runtime target. `kind "bin"` builds the executable; `kind
 A library archive built as the `build` root also carries the source stdlib
 code it calls (`--no-prebuilt-stdlib`). With the prebuilt stdlib, a C consumer
 links `<sysroot>/lib/<target>/libstdlib.a` after it, as a `bin` does.
+A source stdlib global that needs startup init fails that build with E0404.
 
 Package `build`, `run`, `check`, `test`, `lint`, and `doc` accept
 `--profile dev|release`. `--release` is shorthand for `--profile release`.
