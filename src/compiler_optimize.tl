@@ -33106,12 +33106,16 @@
                 context
                 deref-at
                 deref-header)]
+            ;; Loop bodies alias the function's blocks, and the filter moves
+            ;; instructions out of the list it is given.
+            [owned-body : ir.CompilerIrBlockList
+              (ir.clone-compiler-ir-block-list (& body-blocks))]
             [hoisted
               (opt-licm-filter-body-blocks!
                 (&mut filtered-out)
                 filter-cfg
                 (&mut need-deref?)
-                (&mut body-blocks)
+                (&mut owned-body)
                 (opt-natural-loop-header loop)
                 representations)]
             (unless
