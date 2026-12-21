@@ -5061,7 +5061,7 @@
 
 ;; Collect every import target from the document, skipping strings and comments
 ;; so embedded source never yields a false import. The resolver can return a
-;; candidate for an unresolved path; definition navigation requires a real file.
+;; candidate for an unresolved path; the definition responder validates it.
 (define (lsp-import-target-at-offset
   [text : (& text str)]
   [path : (& str)]
@@ -5100,17 +5100,7 @@
                     [(Found resolved start end)
                       (when
                         (and (>= off start) (< off end))
-                        (match (compiler_load.compiler-load-probe-candidate
-                          resolved)
-                          [(RootFound file)
-                            (match (fs.try-file-kind (& file))
-                              [(OkFsFileKind kind)
-                                (when
-                                  (fs.file-kind-regular? kind)
-                                  (return (Found file start end)))]
-                              [_ unit])]
-                          [_ unit])
-                        (return Missing))
+                        (return (Found resolved start end)))
                       (set! i end)]
                     [(Missing) (+= i 1)]))
                 (+= i 1)))]
@@ -5223,13 +5213,18 @@
             Missing)]
         (match import-target
           [(Found resolved _ _)
-            (lsp-write-response
-              id
-              (lsp-definition-location
-                (lsp-resolved-path-to-file-uri resolved)
-                1
-                1
-                1))]
+            (match (fs.try-file-kind (& resolved))
+              [(OkFsFileKind kind)
+                (if (fs.file-kind-regular? kind)
+                  (lsp-write-response
+                    id
+                    (lsp-definition-location
+                      (lsp-resolved-path-to-file-uri resolved)
+                      1
+                      1
+                      1))
+                  (lsp-write-response id JsonNull))]
+              [_ (lsp-write-response id JsonNull)])]
           [(Missing)
             (match query
               [(Found _ definition)
