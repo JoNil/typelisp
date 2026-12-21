@@ -972,8 +972,8 @@
   [backend-state : be_state.CompilerBackendState]
   [type-segment-bases : i64]
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [profile-state : profile_state.CompilerProfileState]) : be_state.CompilerBackendProgramIndex
   (let
     [_clear-c-memory-calls : unit
@@ -985,7 +985,7 @@
       (compiler_regalloc.compiler-reg-frozen-globals-begin!)]
     [function-count : i64 (compiler-backend-function-seq-count functions)]
     [extern-count : i64
-      (compiler_ir_types.compiler-ir-extern-seq-count (& externs))]
+      (compiler_ir_types.compiler-ir-extern-seq-count externs)]
     [function-names : (__tl_dyn-array String)
       (__tl_make-array String function-count)]
     [function-signatures : (__tl_dyn-array
@@ -1004,25 +1004,25 @@
     [function-ids : backend_i64_i64_map.Map
       (compiler-backend-program-index-function-seq-into
         backend-state
-        (& functions)
+        functions
         (backend_i64_i64_map.with-capacity (+ (* function-count 2) 1))
         (&mut function-names)
         (&mut function-signatures)
         0
         0)]
     [function-leading-sret : (__tl_dyn-array i64)
-      (compiler-backend-program-index-leading-sret (& functions))]
+      (compiler-backend-program-index-leading-sret functions)]
     [_seed-private-memory-calls : unit
       (compiler-backend-seed-private-memory-call-names-seq
         type-segment-bases
-        (& functions)
+        functions
         0)]
     [_seed-runtime-platform-calls : unit
       (compiler-backend-seed-runtime-platform-call-names (& function-ids))]
     [extern-signature-ids : backend_i64_i64_map.Map
       (compiler-backend-program-index-extern-signature-seq-into
         type-segment-bases
-        (& externs)
+        externs
         (& function-ids)
         (backend_i64_i64_map.with-capacity (+ (* extern-count 2) 1))
         (&mut extern-names)
@@ -1032,13 +1032,13 @@
         0)]
     [extern-reference-ids : backend_i64_i64_map.Map
       (compiler-backend-program-index-extern-reference-name-seq-into
-        (& externs)
+        externs
         (backend_i64_i64_map.with-capacity (+ (* extern-count 2) 1))
         0
         0)]
     [extern-link-references : backend_i64_i64_map.Map
       (compiler-backend-program-index-extern-link-seq-into
-        (& externs)
+        externs
         (backend_i64_i64_map.with-capacity (+ (* extern-count 2) 1))
         (&mut extern-link-symbols)
         (&mut extern-provided)
@@ -1539,13 +1539,13 @@
         [entry : i64 (array-ref idx-arr var)]
         (if (>= entry 0)
           (match (be_state.compiler-backend-function-state-const-packs-borrow
-            function-state
+            (& function-state)
             entry)
             [(Pack _ words _)
               (Some
                 (deref
                   (compiler_ir_types.compiler-ir-value-seq-borrow
-                    (& words)
+                    words
                     word-index)))]
             [_ (No)])
           (No)))

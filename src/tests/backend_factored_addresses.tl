@@ -121,13 +121,9 @@
     (fixtures.set-state-gep-fold-cursor! b 0)
     (when
       (= mode 15)
-      (let
-        [use-counts : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-        (set! (array-ref fuse 3) 2)
-        (set! (array-ref use-counts 3) 2)
-        (fixtures.set-state-fuse-need-ready! b true)
-        (fixtures.set-state-fuse-use-counts! b use-counts)
-        (fixtures.set-state-fuse-free-counts! b fuse)))
+      (set! (array-ref fuse 3) 2)
+      (fixtures.set-state-fuse-need-ready! b true)
+      (fixtures.set-state-fuse-free-counts! b fuse))
     (let
       [instrs (ir.CompilerIrInstrSeq slots 4)]
       [blocks
@@ -144,6 +140,7 @@
             0
             (ir.clone-compiler-ir-instr-seq (& instrs))))]
       [uses (backend.compiler-backend-function-use-counts 6 blocks)]
+      [_install-uses (fixtures.set-state-fuse-use-counts! b uses)]
       [ctx
         (be_state.CompilerBackendEmissionContext
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -167,7 +164,6 @@
           (fixtures.compiler-backend-source-span-index-build
             (ir.compiler-source-spans-empty))
           (diagnostic.compiler-diagnostic-at-start "" "")
-          uses
           b
           (be_state.compiler-backend-state-function-state b))]
       [accepted : bool

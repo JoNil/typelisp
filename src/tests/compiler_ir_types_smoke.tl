@@ -1931,10 +1931,14 @@
         (compiler_ir_types.CompilerIrReturnStorageAuthority.None))]
     [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
     [index : compiler_ir_types.CompilerIrRepresentationIndex
-      (compiler_ir_types.compiler-ir-representation-index-build
-        bases
-        (& program)
-        (compiler_ir_types.compiler-ir-representation-index-empty))]
+      (match (& program)
+        [(Program globals functions externs _)
+          (compiler_ir_types.compiler-ir-representation-index-build
+            bases
+            globals
+            functions
+            externs
+            (compiler_ir_types.compiler-ir-representation-index-empty))])]
     (unless
       (compiler-ir-smoke-representation-kind-group?
         (compiler_ir_types.compiler-ir-representation-index-kind

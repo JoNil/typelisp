@@ -2576,8 +2576,8 @@
           (ci.intern-compat-state-capture-active))
         0
         (& (ir.compiler-ir-global-seq-empty))
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
         (profile_state.compiler-profile-state-new))]
     [regs (__tl_make-array i64 3)]
     [da (__tl_make-array mir_leaf.MirAddr 3)]
@@ -3002,8 +3002,8 @@
         st
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-global-seq-empty))
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
         (profile_state.compiler-profile-state-new))]
     ;; MIR types: width, 16 signed, 32 unsigned.
     [types : (Array i64 8) (array 24 40 20 36 18 34 17 33)]
@@ -5472,13 +5472,13 @@ entry:
               st
               bases
               (& (ir.compiler-ir-global-seq-empty))
-              fns
-              exts
+              (& fns)
+              (& exts)
               (profile_state.compiler-profile-state-new))]
           [idx
             (be_state.compiler-backend-source-span-index-build-with-backend-state
               st
-              (ir.compiler-source-spans-empty))]
+              (& (ir.compiler-source-spans-empty)))]
           [wave : mir_leaf.MirO2Wave
             (mir_leaf.MirO2Wave 0 0 0 (__tl_make-array mir_leaf.O2Plan 0))]
           [efns : ir.CompilerIrFunctionSeq
@@ -5865,13 +5865,13 @@ entry:
               st
               bases
               (& (ir.compiler-ir-global-seq-empty))
-              fns
-              exts
+              (& fns)
+              (& exts)
               (profile_state.compiler-profile-state-new))]
           [idx
             (be_state.compiler-backend-source-span-index-build-with-backend-state
               st
-              index-spans)]
+              (& index-spans))]
           [wave : mir_leaf.MirO2Wave
             (mir_leaf.MirO2Wave 0 0 0 (__tl_make-array mir_leaf.O2Plan 0))]
           [efns : ir.CompilerIrFunctionSeq
@@ -6885,8 +6885,8 @@ join:
                   st
                   bases
                   (& (ir.compiler-ir-global-seq-empty))
-                  (ir.clone-compiler-ir-function-seq fns)
-                  (ir.clone-compiler-ir-extern-seq exts)
+                  fns
+                  exts
                   (profile_state.compiler-profile-state-new))]
               [scan
                 (mir_leaf.scan-fn
@@ -7146,8 +7146,8 @@ entry:
               st
               bases
               (& (ir.compiler-ir-global-seq-empty))
-              (ir.clone-compiler-ir-function-seq fns)
-              (ir.clone-compiler-ir-extern-seq exts)
+              fns
+              exts
               (profile_state.compiler-profile-state-new))]
           (test.assert-i64-eq fns.len (array-length why) "one function a case")
           (for [f (iterator.range 0 fns.len)]
@@ -10392,8 +10392,8 @@ entry:
         st
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-global-seq-empty))
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
         (profile_state.compiler-profile-state-new))]
     ;; Var0 (the compare lhs) and the Select destination share %rdi.
     [ctx (division-ctx abi.compiler-reg-id-rdi abi.compiler-reg-id-rsi)]
@@ -10467,8 +10467,8 @@ entry:
         st
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-global-seq-empty))
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
         (profile_state.compiler-profile-state-new))]
     [ctx (division-ctx abi.compiler-reg-id-rdi abi.compiler-reg-id-rsi)]
     [b (mir_obj.mir-fn-builder-new)]
@@ -10539,13 +10539,13 @@ entry:
               st
               bases
               (& (ir.compiler-ir-global-seq-empty))
-              fns
-              exts
+              (& fns)
+              (& exts)
               (profile_state.compiler-profile-state-new))]
           [idx
             (be_state.compiler-backend-source-span-index-build-with-backend-state
               st
-              (ir.compiler-source-spans-empty))]
+              (& (ir.compiler-source-spans-empty)))]
           [wave : mir_leaf.MirO2Wave
             (mir_leaf.MirO2Wave 0 0 0 (__tl_make-array mir_leaf.O2Plan 0))]
           [efns : ir.CompilerIrFunctionSeq
@@ -10735,8 +10735,8 @@ good:
         st
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-global-seq-empty))
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
         (profile_state.compiler-profile-state-new))]
     [tramps (phi_tramps.new)]
     [lhs (ir.CompilerIrValue.Var 0)]
@@ -12997,8 +12997,8 @@ no:
         st
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-global-seq-empty))
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& (ir.compiler-ir-function-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty))
         (profile_state.compiler-profile-state-new))]
     [ctx (division-ctx 7 6)]
     [zero (ir.CompilerIrValue.I64 0)]

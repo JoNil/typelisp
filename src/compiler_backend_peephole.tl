@@ -1201,7 +1201,7 @@
 ;; entries are register SPELLINGS in callee-save slot order, so the copy keeps
 ;; the slot indexing the pop run and the SEH program read.
 (define (compiler-backend-csr-trimmed-push-regs
-  [push-regs : (__tl_dyn-array String)]
+  [push-regs : (& push-regs (__tl_dyn-array String))]
   [ref-mask : i64]
   [backend-state : be_state.CompilerBackendState]) : (__tl_dyn-array String)
   (let

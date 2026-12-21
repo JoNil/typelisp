@@ -38517,12 +38517,9 @@
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     (ir.compiler-ir-representation-index-build
       bases
-      (&
-        (Program
-          (ir.compiler-ir-global-seq-empty)
-          functions
-          (ir.compiler-ir-extern-seq-empty)
-          (ir.CompilerIrReturnStorageAuthority.None)))
+      (& (ir.compiler-ir-global-seq-empty))
+      (& functions)
+      (& (ir.compiler-ir-extern-seq-empty))
       (ir.compiler-ir-representation-index-empty))))
 
 (define (opt-ssa-representation-index-for-function

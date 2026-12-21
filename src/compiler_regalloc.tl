@@ -4657,7 +4657,13 @@
 (define (compiler-reg-live-interval-selection
   [func : (& ir.CompilerIrFunction)]
   [liveness : (& live.CompilerFunctionLiveness)]) : CompilerRegIntervalSelection
-  (compiler-reg-live-interval-selection-with-live-in func liveness true))
+  (match func
+    [(Function _ _ _ vars blocks _ _)
+      (compiler-reg-live-interval-selection-with-live-in
+        blocks
+        vars
+        liveness
+        true)]))
 
 ;; Segmented interval build with the block-entry live-in bridge switchable.
 ;;
@@ -4673,54 +4679,53 @@
 ;; With the bridge off, the coarse hull covers exactly the def/use points and
 ;; the points immediately after each instruction where a variable was live.
 (define (compiler-reg-live-interval-selection-with-live-in
-  [func : (& ir.CompilerIrFunction)]
-  [liveness : (& live.CompilerFunctionLiveness)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [vars : i64]
+  [liveness : (& liveness live.CompilerFunctionLiveness)]
   [seed-live-in? : bool]) : CompilerRegIntervalSelection
-  (match func
-    [(Function _ _ _ vars blocks _ _)
-      (let
-        [build : CompilerRegSegmentBuild
-          (CompilerRegSegmentBuild
-            (compiler-reg-make-i64-filled vars -1)
-            (compiler-reg-make-i64-filled vars -1)
-            (__tl_make-array CompilerRegIntervalSeq vars)
-            (compiler-reg-make-i64-filled vars -1)
-            (compiler-reg-make-i64-filled vars -1)
-            false
-            false
-            (__tl_make-array i64 0)
-            0
-            (unsafe
-              (__tl_make-array-uninit CompilerRegIntervalPacked vars)))]
-        (compiler-reg-live-interval-selection-blocks
-          (& blocks)
-          liveness
-          0
-          (&mut build)
-          seed-live-in?)
-        (for [index (iterator.range 0 vars)]
-          (when
-            (>= (array-ref build.segment-starts index) 0)
-            (compiler-reg-segment-flush-var!
-              (&mut build.segments)
-              (&mut build.segment-starts)
-              (&mut build.segment-ends)
-              (& build.one-slab)
-              index)
-            (when
-              (> (array-ref build.segments index).len 1)
-              (compiler-reg-segment-reverse-seq! (&mut build.segments) index))))
-        (let
-          [starts : (__tl_dyn-array i64) build.starts]
-          [ends : (__tl_dyn-array i64) build.ends]
-          [segments : (__tl_dyn-array CompilerRegIntervalSeq) build.segments]
-          (Selection
-            (compiler-reg-interval-arrays-to-seq
-              starts
-              ends
-              (- vars 1)
-              (& (compiler-reg-interval-seq-empty)))
-            (CompilerRegIntervalIndex starts ends segments))))]))
+  (let
+    [build : CompilerRegSegmentBuild
+      (CompilerRegSegmentBuild
+        (compiler-reg-make-i64-filled vars -1)
+        (compiler-reg-make-i64-filled vars -1)
+        (__tl_make-array CompilerRegIntervalSeq vars)
+        (compiler-reg-make-i64-filled vars -1)
+        (compiler-reg-make-i64-filled vars -1)
+        false
+        false
+        (__tl_make-array i64 0)
+        0
+        (unsafe
+          (__tl_make-array-uninit CompilerRegIntervalPacked vars)))]
+    (compiler-reg-live-interval-selection-blocks
+      blocks
+      liveness
+      0
+      (&mut build)
+      seed-live-in?)
+    (for [index (iterator.range 0 vars)]
+      (when
+        (>= (array-ref build.segment-starts index) 0)
+        (compiler-reg-segment-flush-var!
+          (&mut build.segments)
+          (&mut build.segment-starts)
+          (&mut build.segment-ends)
+          (& build.one-slab)
+          index)
+        (when
+          (> (array-ref build.segments index).len 1)
+          (compiler-reg-segment-reverse-seq! (&mut build.segments) index))))
+    (let
+      [starts : (__tl_dyn-array i64) build.starts]
+      [ends : (__tl_dyn-array i64) build.ends]
+      [segments : (__tl_dyn-array CompilerRegIntervalSeq) build.segments]
+      (Selection
+        (compiler-reg-interval-arrays-to-seq
+          starts
+          ends
+          (- vars 1)
+          (& (compiler-reg-interval-seq-empty)))
+        (CompilerRegIntervalIndex starts ends segments)))))
 
 (defenum CompilerRegMaybeSelection
   (No)
@@ -25807,24 +25812,20 @@
 
 (define (compiler-reg-function-group-vars
   [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [types : CompilerRegVarTypes]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : live.CompilerLiveI64Set
-  (match func
-    [(Function _ _ _ _ blocks _ _)
-      (let
-        [seeded : live.CompilerLiveI64Set
-          (compiler-reg-group-vars-from-types
-            type-segment-bases
-            types
-            representations
-            (&
-              (compiler-reg-group-vars-blocks
-                (live.compiler-live-set-empty)
-                (& blocks))))]
-        (if (= (live.compiler-live-set-word-count (& seeded)) 0)
-          seeded
-          (compiler-reg-group-vars-fixpoint (& seeded) (& blocks))))]))
+  (let
+    [seeded : live.CompilerLiveI64Set
+      (compiler-reg-group-vars-from-types
+        type-segment-bases
+        types
+        representations
+        (&
+          (compiler-reg-group-vars-blocks (live.compiler-live-set-empty) blocks)))]
+    (if (= (live.compiler-live-set-word-count (& seeded)) 0)
+      seeded
+      (compiler-reg-group-vars-fixpoint (& seeded) blocks))))
 
 ;; LLVM-style coalescing-by-rename. LLVM removes a copy by renaming
 ;; the two virtual registers into ONE, so a coalesced class is a single value the

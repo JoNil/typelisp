@@ -3903,7 +3903,7 @@
 
 (define (compiler-backend-fuse-need-enable!
   [backend-state : be_state.CompilerBackendState]
-  [use-counts : (& (__tl_dyn-array i64))]
+  [use-counts : (__tl_dyn-array i64)]
   [free-counts : (__tl_dyn-array i64)]) : unit
   (let
     [function-state : be_state.CompilerBackendFunctionState
@@ -3911,7 +3911,7 @@
     (be_state.compiler-backend-function-state-set-i64-array!
       function-state
       be_state.compiler-backend-function-i64-array-fuse-use-counts
-      (owned_view.compiler-owned-reference-shared-view use-counts))
+      use-counts)
     (be_state.compiler-backend-function-state-set-i64-array!
       function-state
       be_state.compiler-backend-function-i64-array-fuse-free-counts
@@ -4483,6 +4483,15 @@
         function-state
         index)]))
 
+;; The fuse use counts of the function being emitted, borrowed for `ctx`.
+(define (compiler-backend-ctx-use-counts
+  [ctx : (& ctx be_state.CompilerBackendEmissionContext)]) : (&
+    ctx
+    (__tl_dyn-array i64))
+  (be_state.compiler-backend-function-state-i64-array-borrow
+    (& ctx.function-state)
+    be_state.compiler-backend-function-i64-array-fuse-use-counts))
+
 (define (compiler-backend-emit-instrs-with-rax-step
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
   [rax-var : i64]
@@ -4509,7 +4518,7 @@
                 (let
                   [keep-live : bool
                     (be_simd.compiler-backend-var-single-use?
-                      ctx.use-counts
+                      (compiler-backend-ctx-use-counts ctx)
                       dst)]
                   [head
                     (try
@@ -4546,7 +4555,7 @@
               (when
                 (be_operand.compiler-backend-branch-uses-var? src rax-var)
                 (if (be_simd.compiler-backend-var-single-use?
-                  ctx.use-counts
+                  (compiler-backend-ctx-use-counts ctx)
                   dst)
                   (return
                     (be_state.compiler-backend-emit-instrs-continue-mode!
@@ -5153,7 +5162,9 @@
   [index : i64]) : CompilerBackendMaybeGepLoadPairAluDivmodStore
   (match ctx
     [(fields assignments backend-state)
-      (if (be_simd.compiler-backend-var-single-use? ctx.use-counts div-dst)
+      (if (be_simd.compiler-backend-var-single-use?
+        (compiler-backend-ctx-use-counts ctx)
+        div-dst)
         (if (< index instrs.len)
           (let
             [maybe-gep
@@ -5162,7 +5173,7 @@
             (match maybe-gep
               [(Gep gep-dst base offset elem-ty)
                 (if (be_simd.compiler-backend-var-single-use?
-                  ctx.use-counts
+                  (compiler-backend-ctx-use-counts ctx)
                   gep-dst)
                   (if (< after-gep instrs.len)
                     (let
@@ -5286,7 +5297,7 @@
                 (unless
                   (and
                     (be_simd.compiler-backend-var-single-use?
-                      ctx.use-counts
+                      (compiler-backend-ctx-use-counts ctx)
                       alu-dst)
                     (be_operand.compiler-backend-branch-uses-var?
                       div-lhs
@@ -5510,7 +5521,7 @@
                 [(Gep gep-dst2 base2 offset2 elem-ty2)
                   (if (and
                     (be_simd.compiler-backend-var-single-use?
-                      ctx.use-counts
+                      (compiler-backend-ctx-use-counts ctx)
                       gep-dst2)
                     ;; Slot coloring can remap `load-dst` onto `base`'s own var id
                     ;; when `base` dies at the first load; a subsequent gep off
@@ -5544,7 +5555,7 @@
                                     types
                                     (be_state.compiler-backend-program-index-representations-borrow
                                       program-index)
-                                    ctx.use-counts
+                                    (compiler-backend-ctx-use-counts ctx)
                                     base
                                     offset
                                     elem-ty
@@ -6484,7 +6495,7 @@
                 cast-src
                 value-var)
                 (if (be_simd.compiler-backend-var-single-use?
-                  ctx.use-counts
+                  (compiler-backend-ctx-use-counts ctx)
                   cast-dst)
                   (compiler-backend-cmp-fold-walk
                     ctx
@@ -6544,7 +6555,10 @@
               ctx.type-segment-bases
               load-ty)
             8))
-        (not (be_simd.compiler-backend-var-single-use? ctx.use-counts load-dst)))
+        (not
+          (be_simd.compiler-backend-var-single-use?
+            (compiler-backend-ctx-use-counts ctx)
+            load-dst)))
         (No)
         (match (compiler-backend-cmp-fold-walk
           ctx
@@ -6737,7 +6751,7 @@
                           gep-dst)
                         (compiler-backend-bounds-fold-same-base? base gep-base)
                         (be_simd.compiler-backend-var-single-use?
-                          ctx.use-counts
+                          (compiler-backend-ctx-use-counts ctx)
                           gep-dst)
                         (not (string.eq dst-home ""))
                         (not (be_operand.compiler-backend-float-type? load-ty))
@@ -7242,7 +7256,7 @@
                 (= value-var load-dst)
                 (be_operand.compiler-backend-branch-uses-var? cast-src load-dst)
                 (be_simd.compiler-backend-var-single-use?
-                  ctx.use-counts
+                  (compiler-backend-ctx-use-counts ctx)
                   cast-dst))]
             [_ false])]
         ;; M6-J: no cast, and the load itself narrow -- the compare then runs at
@@ -7584,7 +7598,10 @@
   (if (or
     (and (string.eq addr "") (string.eq staged-addr ""))
     (be_operand.compiler-backend-float-type? load-ty)
-    (not (be_simd.compiler-backend-var-single-use? ctx.use-counts load-dst))
+    (not
+      (be_simd.compiler-backend-var-single-use?
+        (compiler-backend-ctx-use-counts ctx)
+        load-dst))
     (>= index instrs.len))
     (No)
     ;; BE-3: the bounds fold takes the M6-D staged address too. A length read
@@ -7771,10 +7788,10 @@
         assignments
         types
         program-index
-        use-counts
         function-state
         backend-state)
       (let
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         [direct-addr : String
           (compiler-backend-gep-load-cmp-address
             backend-state
@@ -8060,7 +8077,9 @@
     (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
       [(Gep gep-dst2 base2 offset2 elem-ty2)
         (if (and
-          (be_simd.compiler-backend-var-single-use? ctx.use-counts gep-dst2)
+          (be_simd.compiler-backend-var-single-use?
+            (compiler-backend-ctx-use-counts ctx)
+            gep-dst2)
           (compiler_optimize.opt-value-eq (& base2) base)
           (compiler_optimize.opt-value-eq (& offset2) offset)
           (=
@@ -8123,9 +8142,13 @@
         (if (or
           (string.eq mnem "")
           (not
-            (be_simd.compiler-backend-var-single-use? ctx.use-counts load-dst))
+            (be_simd.compiler-backend-var-single-use?
+              (compiler-backend-ctx-use-counts ctx)
+              load-dst))
           (not
-            (be_simd.compiler-backend-var-single-use? ctx.use-counts alu-dst))
+            (be_simd.compiler-backend-var-single-use?
+              (compiler-backend-ctx-use-counts ctx)
+              alu-dst))
           (not
             (compiler-backend-gep-rmw-word-type? ctx.type-segment-bases alu-ty)))
           (No)
@@ -8256,15 +8279,15 @@
                 (not other-is-load1)
                 (not
                   (be_simd.compiler-backend-var-single-use?
-                    ctx.use-counts
+                    (compiler-backend-ctx-use-counts ctx)
                     load-dst))
                 (not
                   (be_simd.compiler-backend-var-single-use?
-                    ctx.use-counts
+                    (compiler-backend-ctx-use-counts ctx)
                     load-dst1))
                 (not
                   (be_simd.compiler-backend-var-single-use?
-                    ctx.use-counts
+                    (compiler-backend-ctx-use-counts ctx)
                     alu-dst))
                 (not
                   (compiler-backend-gep-rmw-word-type?
@@ -8416,7 +8439,9 @@
           out)]
       [(Gep gep-dst1 base1 offset1 elem-ty1)
         (if (and
-          (be_simd.compiler-backend-var-single-use? ctx.use-counts gep-dst1)
+          (be_simd.compiler-backend-var-single-use?
+            (compiler-backend-ctx-use-counts ctx)
+            gep-dst1)
           (< (+ index 1) instrs.len))
           (match (compiler_ir_types.compiler-ir-instr-seq-borrow
             instrs
@@ -8515,223 +8540,224 @@
   ;; no base register, so sharing a scavenged one would add a LEA.
   (match ctx
     [(fields
-      type-segment-bases
-      assignments
-      types
-      program-index
-      use-counts
-      function-state
-      backend-state)
-      (match (be_operand.compiler-backend-value-as-i64 offset)
-        [(Some n)
-          (when
-            (and (not inline-base?) (< index instrs.len))
-            (let
-              [maybe-gep
-                (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
-              [after-gep : i64 (+ index 1)]
-              (match maybe-gep
-                [(Gep gep-dst2 base2 offset2 elem-ty2)
-                  (when
-                    (and
-                      (be_simd.compiler-backend-var-single-use?
-                        use-counts
-                        gep-dst2)
-                      ;; Slot coloring can remap `load-dst` onto `base`'s own var id
-                      ;; when `base` dies at the first load; a subsequent gep off
-                      ;; `load-dst` then looks like `base2 == base` even though it is
-                      ;; a pointer chase, not a second read off the original base.
-                      (not
-                        (be_operand.compiler-backend-branch-uses-var?
-                          base
-                          load-dst))
-                      (compiler_optimize.opt-value-eq (& base2) (& base)))
-                    (match (be_operand.compiler-backend-value-as-i64 offset2)
-                      [(Some n2)
-                        (when
-                          (and
-                            (< after-gep instrs.len)
-                            (be_operand.compiler-backend-imm32?
-                              (*
-                                n
-                                (be_operand.compiler-backend-type-size
-                                  type-segment-bases
-                                  elem-ty)))
-                            (be_operand.compiler-backend-imm32?
-                              (*
-                                n2
-                                (be_operand.compiler-backend-type-size
-                                  type-segment-bases
-                                  (& (be-ir-ty elem-ty2))))))
-                          (let
-                            [maybe-load
-                              (compiler_ir_types.compiler-ir-instr-seq-borrow
-                                instrs
-                                after-gep)]
-                            [after-load2 : i64 (+ after-gep 1)]
-                            (match maybe-load
-                              [(Load load-dst2 src2 load-ty2)
-                                (when
-                                  (and
-                                    (be_operand.compiler-backend-branch-uses-var?
-                                      src2
-                                      gep-dst2)
-                                    (not
-                                      (and
-                                        (compiler-backend-load-compare-type?
-                                          type-segment-bases
-                                          load-ty2)
-                                        (be_simd.compiler-backend-var-single-use?
-                                          use-counts
-                                          load-dst2)
-                                        (or
-                                          (compiler-backend-rest-starts-load-compare-branch?
+        type-segment-bases
+        assignments
+        types
+        program-index
+        function-state
+        backend-state)
+      (let
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
+        (match (be_operand.compiler-backend-value-as-i64 offset)
+          [(Some n)
+            (when
+              (and (not inline-base?) (< index instrs.len))
+              (let
+                [maybe-gep
+                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
+                [after-gep : i64 (+ index 1)]
+                (match maybe-gep
+                  [(Gep gep-dst2 base2 offset2 elem-ty2)
+                    (when
+                      (and
+                        (be_simd.compiler-backend-var-single-use?
+                          use-counts
+                          gep-dst2)
+                        ;; Slot coloring can remap `load-dst` onto `base`'s own var id
+                        ;; when `base` dies at the first load; a subsequent gep off
+                        ;; `load-dst` then looks like `base2 == base` even though it is
+                        ;; a pointer chase, not a second read off the original base.
+                        (not
+                          (be_operand.compiler-backend-branch-uses-var?
+                            base
+                            load-dst))
+                        (compiler_optimize.opt-value-eq (& base2) (& base)))
+                      (match (be_operand.compiler-backend-value-as-i64 offset2)
+                        [(Some n2)
+                          (when
+                            (and
+                              (< after-gep instrs.len)
+                              (be_operand.compiler-backend-imm32?
+                                (*
+                                  n
+                                  (be_operand.compiler-backend-type-size
+                                    type-segment-bases
+                                    elem-ty)))
+                              (be_operand.compiler-backend-imm32?
+                                (*
+                                  n2
+                                  (be_operand.compiler-backend-type-size
+                                    type-segment-bases
+                                    (& (be-ir-ty elem-ty2))))))
+                            (let
+                              [maybe-load
+                                (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                  instrs
+                                  after-gep)]
+                              [after-load2 : i64 (+ after-gep 1)]
+                              (match maybe-load
+                                [(Load load-dst2 src2 load-ty2)
+                                  (when
+                                    (and
+                                      (be_operand.compiler-backend-branch-uses-var?
+                                        src2
+                                        gep-dst2)
+                                      (not
+                                        (and
+                                          (compiler-backend-load-compare-type?
                                             type-segment-bases
-                                            instrs
-                                            after-load2
-                                            load-dst2
-                                            types
-                                            (be_state.compiler-backend-program-index-representations-borrow
-                                              program-index)
-                                            use-counts)
-                                          ;; M6-A: `.ptr` and `.len` of the same
-                                          ;; string/vector are the canonical pair, and
-                                          ;; `.len` is almost always the bounds
-                                          ;; check's length operand right behind it.
-                                          (compiler-backend-gep-load-bounds-foldable?
-                                            ctx
-                                            (& base)
-                                            offset2
-                                            (& (be-ir-ty elem-ty2))
-                                            load-dst2
-                                            (& load-ty2)
-                                            instrs
-                                            after-load2)))))
-                                  (let
-                                    ;; GAP9: peek the second gep's folded
-                                    ;; displacement so we only consume its ordinal
-                                    ;; when a pair path actually claims `gep2`.
-                                    [gep-fold-disp2 : i64
-                                      (compiler-backend-gep-fold-peek
-                                        function-state
-                                        type-segment-bases
-                                        0
-                                        (& offset2)
-                                        (& (be-ir-ty elem-ty2)))]
-                                    (match (compiler-backend-gep-load-pair-alu-probe
-                                      backend-state
-                                      type-segment-bases
-                                      assignments
-                                      types
-                                      (be_state.compiler-backend-program-index-representations-borrow
-                                        program-index)
-                                      use-counts
-                                      (& base)
-                                      (& offset)
-                                      (& elem-ty)
-                                      gep-fold-disp
-                                      load-dst
-                                      (& load-ty)
-                                      offset2
-                                      (& (be-ir-ty elem-ty2))
-                                      gep-fold-disp2
-                                      load-dst2
-                                      load-ty2
-                                      instrs
-                                      after-load2)
-                                      [(Some
-                                          mnem
-                                          alu-dst
-                                          addr0
-                                          addr1
-                                          after-binop)
-                                        (let
-                                          [_g2 : i64
-                                            (compiler-backend-consume-gep-fold!
+                                            load-ty2)
+                                          (be_simd.compiler-backend-var-single-use?
+                                            use-counts
+                                            load-dst2)
+                                          (or
+                                            (compiler-backend-rest-starts-load-compare-branch?
+                                              type-segment-bases
+                                              instrs
+                                              after-load2
+                                              load-dst2
+                                              types
+                                              (be_state.compiler-backend-program-index-representations-borrow
+                                                program-index)
+                                              use-counts)
+                                            ;; M6-A: `.ptr` and `.len` of the same
+                                            ;; string/vector are the canonical pair, and
+                                            ;; `.len` is almost always the bounds
+                                            ;; check's length operand right behind it.
+                                            (compiler-backend-gep-load-bounds-foldable?
                                               ctx
+                                              (& base)
                                               offset2
-                                              (& (be-ir-ty elem-ty2)))]
-                                          [pair-alu-res
-                                            (compiler-backend-emit-gep-load-pair-alu
-                                              backend-state
-                                              assignments
-                                              mnem
-                                              alu-dst
-                                              addr0
-                                              addr1)]
-                                          (return
-                                            (compiler-backend-emit-fused-result-rest
-                                              function-state
-                                              backend-state
-                                              pair-alu-res
-                                              after-binop
-                                              out)))]
-                                      [(No)
-                                        ;; Do not absorb a second load that GAP8
-                                        ;; can fold straight into a following ALU
-                                        ;; instruction (e.g. non-commutative `sub`),
-                                        ;; which would split 2 instructions into 3.
-                                        (if (compiler-backend-rest-starts-load-alu-fold?
-                                          backend-state
+                                              (& (be-ir-ty elem-ty2))
+                                              load-dst2
+                                              (& load-ty2)
+                                              instrs
+                                              after-load2)))))
+                                    (let
+                                      ;; GAP9: peek the second gep's folded
+                                      ;; displacement so we only consume its ordinal
+                                      ;; when a pair path actually claims `gep2`.
+                                      [gep-fold-disp2 : i64
+                                        (compiler-backend-gep-fold-peek
+                                          function-state
                                           type-segment-bases
-                                          assignments
-                                          use-counts
-                                          (& base)
+                                          0
                                           (& offset2)
-                                          load-dst2
-                                          (& load-ty2)
-                                          instrs
-                                          after-load2)
-                                          unit
+                                          (& (be-ir-ty elem-ty2)))]
+                                      (match (compiler-backend-gep-load-pair-alu-probe
+                                        backend-state
+                                        type-segment-bases
+                                        assignments
+                                        types
+                                        (be_state.compiler-backend-program-index-representations-borrow
+                                          program-index)
+                                        use-counts
+                                        (& base)
+                                        (& offset)
+                                        (& elem-ty)
+                                        gep-fold-disp
+                                        load-dst
+                                        (& load-ty)
+                                        offset2
+                                        (& (be-ir-ty elem-ty2))
+                                        gep-fold-disp2
+                                        load-dst2
+                                        load-ty2
+                                        instrs
+                                        after-load2)
+                                        [(Some
+                                            mnem
+                                            alu-dst
+                                            addr0
+                                            addr1
+                                            after-binop)
                                           (let
                                             [_g2 : i64
                                               (compiler-backend-consume-gep-fold!
                                                 ctx
                                                 offset2
                                                 (& (be-ir-ty elem-ty2)))]
-                                            [pair-res
-                                              (be_scalar.compiler-backend-emit-load-from-gep-pair
-                                                type-segment-bases
+                                            [pair-alu-res
+                                              (compiler-backend-emit-gep-load-pair-alu
+                                                backend-state
                                                 assignments
-                                                base
-                                                offset
-                                                elem-ty
-                                                load-dst
-                                                load-ty
-                                                offset2
-                                                (be-ir-ty elem-ty2)
-                                                load-dst2
-                                                load-ty2
-                                                backend-state)]
+                                                mnem
+                                                alu-dst
+                                                addr0
+                                                addr1)]
                                             (return
                                               (compiler-backend-emit-fused-result-rest
                                                 function-state
                                                 backend-state
-                                                pair-res
-                                                after-load2
-                                                out))))])))]
-                              [_ unit])))]
-                      [(None) unit]))]
-                [_ unit])))]
-        [(None) unit])
-      (let
-        [single-res
-          (be_scalar.compiler-backend-emit-load-from-gep
-            type-segment-bases
-            assignments
-            load-dst
-            base
-            offset
-            elem-ty
-            load-ty
-            gep-fold-disp
-            backend-state)]
-        (compiler-backend-emit-fused-result-rest
-          function-state
-          backend-state
-          single-res
-          index
-          out))]))
+                                                pair-alu-res
+                                                after-binop
+                                                out)))]
+                                        [(No)
+                                          ;; Do not absorb a second load that GAP8
+                                          ;; can fold straight into a following ALU
+                                          ;; instruction (e.g. non-commutative `sub`),
+                                          ;; which would split 2 instructions into 3.
+                                          (if (compiler-backend-rest-starts-load-alu-fold?
+                                            backend-state
+                                            type-segment-bases
+                                            assignments
+                                            use-counts
+                                            (& base)
+                                            (& offset2)
+                                            load-dst2
+                                            (& load-ty2)
+                                            instrs
+                                            after-load2)
+                                            unit
+                                            (let
+                                              [_g2 : i64
+                                                (compiler-backend-consume-gep-fold!
+                                                  ctx
+                                                  offset2
+                                                  (& (be-ir-ty elem-ty2)))]
+                                              [pair-res
+                                                (be_scalar.compiler-backend-emit-load-from-gep-pair
+                                                  type-segment-bases
+                                                  assignments
+                                                  base
+                                                  offset
+                                                  elem-ty
+                                                  load-dst
+                                                  load-ty
+                                                  offset2
+                                                  (be-ir-ty elem-ty2)
+                                                  load-dst2
+                                                  load-ty2
+                                                  backend-state)]
+                                              (return
+                                                (compiler-backend-emit-fused-result-rest
+                                                  function-state
+                                                  backend-state
+                                                  pair-res
+                                                  after-load2
+                                                  out))))])))]
+                                [_ unit])))]
+                        [(None) unit]))]
+                  [_ unit])))]
+          [(None) unit])
+        (let
+          [single-res
+            (be_scalar.compiler-backend-emit-load-from-gep
+              type-segment-bases
+              assignments
+              load-dst
+              base
+              offset
+              elem-ty
+              load-ty
+              gep-fold-disp
+              backend-state)]
+          (compiler-backend-emit-fused-result-rest
+            function-state
+            backend-state
+            single-res
+            index
+            out)))]))
 
 (define (compiler-backend-emit-fused-gep-store-rest
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
@@ -8800,13 +8826,13 @@
         vars
         ret-ty
         program-index
-        use-counts
         function
         spans
         func-diag
         backend-state
         function-state)
       (let
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         [direct-return
           (try
             (compiler-backend-with-instr-diagnostic
@@ -9984,7 +10010,9 @@
   (match ctx
     [(fields assignments backend-state)
       (and
-        (be_simd.compiler-backend-var-single-use? ctx.use-counts producer-dst)
+        (be_simd.compiler-backend-var-single-use?
+          (compiler-backend-ctx-use-counts ctx)
+          producer-dst)
         (compiler-backend-divmod-producer-retargetable?
           ctx.type-segment-bases
           assignments
@@ -10679,7 +10707,9 @@
   (match ctx
     [(fields assignments backend-state)
       (when
-        (be_simd.compiler-backend-var-single-use? ctx.use-counts div-dst)
+        (be_simd.compiler-backend-var-single-use?
+          (compiler-backend-ctx-use-counts ctx)
+          div-dst)
         (when
           (< index instrs.len)
           (let
@@ -10690,7 +10720,7 @@
               [(Gep gep-dst base offset elem-ty)
                 (when
                   (be_simd.compiler-backend-var-single-use?
-                    ctx.use-counts
+                    (compiler-backend-ctx-use-counts ctx)
                     gep-dst)
                   (when
                     (< after-gep instrs.len)
@@ -10763,7 +10793,9 @@
   (match ctx
     [(fields assignments backend-state function-state)
       (if (and
-        (be_simd.compiler-backend-var-single-use? ctx.use-counts div-dst)
+        (be_simd.compiler-backend-var-single-use?
+          (compiler-backend-ctx-use-counts ctx)
+          div-dst)
         (be_scalar.compiler-backend-signed-literal-divmod-src-shape?
           ctx.type-segment-bases
           div-op
@@ -10777,7 +10809,7 @@
             (match maybe-gep
               [(Gep gep-dst base offset elem-ty)
                 (if (be_simd.compiler-backend-var-single-use?
-                  ctx.use-counts
+                  (compiler-backend-ctx-use-counts ctx)
                   gep-dst)
                   (if (< after-gep instrs.len)
                     (let
@@ -10994,117 +11026,121 @@
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
   (match ctx
     [(fields
-      type-segment-bases
-      assignments
-      types
-      program-index
-      use-counts
-      function-state
-      backend-state)
-      (when
-        (and
-          (compiler-backend-load-compare-type? type-segment-bases load-ty)
-          (be_simd.compiler-backend-var-single-use? use-counts load-dst)
-          ;; The pointer-chase and compare special cases stage the pointer in a
-          ;; register. Let the zero-offset GEP path consume an inline base directly.
-          (match (& ptr)
-            [(Global g)
-              (not
-                (and
-                  (be_state.compiler-backend-inline-aggregate-global?
-                    backend-state
-                    g)
-                  (be_operand.compiler-backend-remat-load-foldable?
-                    backend-state
-                    g)))]
-            [_ true]))
+        type-segment-bases
+        assignments
+        types
+        program-index
+        function-state
+        backend-state)
+      (let
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         (when
-          (< index instrs.len)
-          (let
-            [next (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
-            [after-cmp : i64 (+ index 1)]
-            (match next
-              [(Load second-dst second-src second-ty)
-                (when
-                  (be_operand.compiler-backend-branch-uses-var?
-                    second-src
-                    load-dst)
-                  (return
-                    (compiler-backend-emit-fused-result-rest
-                      function-state
-                      backend-state
-                      (be_scalar.compiler-backend-emit-load-load
-                        type-segment-bases
-                        assignments
-                        load-dst
-                        ptr
-                        load-ty
-                        second-dst
-                        second-ty
-                        backend-state)
-                      after-cmp
-                      out)))]
-              [(BinOp cmp-dst op lhs rhs cmp-ty)
-                (when
+          (and
+            (compiler-backend-load-compare-type? type-segment-bases load-ty)
+            (be_simd.compiler-backend-var-single-use? use-counts load-dst)
+            ;; The pointer-chase and compare special cases stage the pointer in a
+            ;; register. Let the zero-offset GEP path consume an inline base directly.
+            (match (& ptr)
+              [(Global g)
+                (not
                   (and
-                    (compiler-backend-load-compare-type?
-                      type-segment-bases
-                      (& (be-ir-ty cmp-ty)))
-                    (be_facts.compiler-backend-compare-op? op)
-                    (be_operand.compiler-backend-branch-uses-var? lhs load-dst)
-                    (be_simd.compiler-backend-var-single-use?
-                      use-counts
-                      cmp-dst)
-                    (not
-                      (be_scalar.compiler-backend-binop-f64?
-                        types
-                        (be_state.compiler-backend-program-index-representations-borrow
-                          program-index)
-                        lhs
-                        rhs
-                        (& (be-ir-ty cmp-ty)))))
+                    (be_state.compiler-backend-inline-aggregate-global?
+                      backend-state
+                      g)
+                    (be_operand.compiler-backend-remat-load-foldable?
+                      backend-state
+                      g)))]
+              [_ true]))
+          (when
+            (< index instrs.len)
+            (let
+              [next
+                (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
+              [after-cmp : i64 (+ index 1)]
+              (match next
+                [(Load second-dst second-src second-ty)
                   (when
-                    (< after-cmp instrs.len)
-                    (let
-                      [branch
-                        (compiler_ir_types.compiler-ir-instr-seq-borrow
-                          instrs
-                          after-cmp)]
-                      [after-branch : i64 (+ after-cmp 1)]
-                      (match branch
-                        [(or (Branch cond true-label false-label)
-                             (TotalEnumBranch cond true-label false-label))
-                          (when
-                            (be_operand.compiler-backend-branch-uses-var?
-                              cond
-                              cmp-dst)
-                            (return
-                              (compiler-backend-emit-fused-load-compare-branch-rest
-                                ctx
-                                fallthrough
-                                load-dst
-                                ptr
-                                load-ty
-                                op
-                                rhs
-                                (& (be-ir-ty cmp-ty))
-                                true-label
-                                false-label
-                                instrs
-                                after-branch
-                                out)))]
-                        [_ unit]))))]
-              [_ unit]))))
-      (compiler-backend-emit-load-step-fallback
-        ctx
-        fallthrough
-        instr
-        load-dst
-        ptr
-        load-ty
-        instrs
-        index
-        out)]))
+                    (be_operand.compiler-backend-branch-uses-var?
+                      second-src
+                      load-dst)
+                    (return
+                      (compiler-backend-emit-fused-result-rest
+                        function-state
+                        backend-state
+                        (be_scalar.compiler-backend-emit-load-load
+                          type-segment-bases
+                          assignments
+                          load-dst
+                          ptr
+                          load-ty
+                          second-dst
+                          second-ty
+                          backend-state)
+                        after-cmp
+                        out)))]
+                [(BinOp cmp-dst op lhs rhs cmp-ty)
+                  (when
+                    (and
+                      (compiler-backend-load-compare-type?
+                        type-segment-bases
+                        (& (be-ir-ty cmp-ty)))
+                      (be_facts.compiler-backend-compare-op? op)
+                      (be_operand.compiler-backend-branch-uses-var?
+                        lhs
+                        load-dst)
+                      (be_simd.compiler-backend-var-single-use?
+                        use-counts
+                        cmp-dst)
+                      (not
+                        (be_scalar.compiler-backend-binop-f64?
+                          types
+                          (be_state.compiler-backend-program-index-representations-borrow
+                            program-index)
+                          lhs
+                          rhs
+                          (& (be-ir-ty cmp-ty)))))
+                    (when
+                      (< after-cmp instrs.len)
+                      (let
+                        [branch
+                          (compiler_ir_types.compiler-ir-instr-seq-borrow
+                            instrs
+                            after-cmp)]
+                        [after-branch : i64 (+ after-cmp 1)]
+                        (match branch
+                          [(or (Branch cond true-label false-label)
+                               (TotalEnumBranch cond true-label false-label))
+                            (when
+                              (be_operand.compiler-backend-branch-uses-var?
+                                cond
+                                cmp-dst)
+                              (return
+                                (compiler-backend-emit-fused-load-compare-branch-rest
+                                  ctx
+                                  fallthrough
+                                  load-dst
+                                  ptr
+                                  load-ty
+                                  op
+                                  rhs
+                                  (& (be-ir-ty cmp-ty))
+                                  true-label
+                                  false-label
+                                  instrs
+                                  after-branch
+                                  out)))]
+                          [_ unit]))))]
+                [_ unit]))))
+        (compiler-backend-emit-load-step-fallback
+          ctx
+          fallthrough
+          instr
+          load-dst
+          ptr
+          load-ty
+          instrs
+          index
+          out))]))
 
 (define (compiler-backend-emit-store-ptr-step
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
@@ -11118,88 +11154,91 @@
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
   (match ctx
     [(fields
-      type-segment-bases
-      assignments
-      program-index
-      use-counts
-      function-state
-      backend-state)
-      (when
-        (< index instrs.len)
-        (let
-          [maybe-gep
-            (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
-          [after-gep : i64 (+ index 1)]
-          (match maybe-gep
-            [(Gep gep-dst base offset elem-ty)
-              (when
-                (and
-                  (compiler_optimize.opt-value-eq (& base) ptr)
-                  (be_simd.compiler-backend-var-single-use? use-counts gep-dst))
-                (match (be_operand.compiler-backend-value-as-i64 offset)
-                  [(Some n)
-                    (let
-                      [disp : i64
-                        (*
-                          n
-                          (be_operand.compiler-backend-type-size
-                            type-segment-bases
-                            (& (be-ir-ty elem-ty))))]
-                      (when
-                        (be_operand.compiler-backend-imm32? disp)
+        type-segment-bases
+        assignments
+        program-index
+        function-state
+        backend-state)
+      (let
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
+        (when
+          (< index instrs.len)
+          (let
+            [maybe-gep
+              (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
+            [after-gep : i64 (+ index 1)]
+            (match maybe-gep
+              [(Gep gep-dst base offset elem-ty)
+                (when
+                  (and
+                    (compiler_optimize.opt-value-eq (& base) ptr)
+                    (be_simd.compiler-backend-var-single-use?
+                      use-counts
+                      gep-dst))
+                  (match (be_operand.compiler-backend-value-as-i64 offset)
+                    [(Some n)
+                      (let
+                        [disp : i64
+                          (*
+                            n
+                            (be_operand.compiler-backend-type-size
+                              type-segment-bases
+                              (& (be-ir-ty elem-ty))))]
                         (when
-                          (< after-gep instrs.len)
-                          (let
-                            [maybe-store
-                              (compiler_ir_types.compiler-ir-instr-seq-borrow
-                                instrs
-                                after-gep)]
-                            [after-store : i64 (+ after-gep 1)]
-                            (match maybe-store
-                              [(StorePtr dst value1 ty1)
-                                (when
-                                  (be_operand.compiler-backend-branch-uses-var?
-                                    dst
-                                    gep-dst)
-                                  (return
-                                    (compiler-backend-emit-fused-result-rest
-                                      function-state
-                                      backend-state
-                                      (be_scalar.compiler-backend-emit-store-ptr-pair
-                                        type-segment-bases
-                                        assignments
-                                        ptr
-                                        value0
-                                        ty0
-                                        ;; GAP9: this pair ABSORBS the second store's
-                                        ;; gep -- the walker resumes past it -- so its
-                                        ;; ordinal must be consumed here or every later
-                                        ;; gep in the function reads a shifted entry.
-                                        ;; The admitted shape is a constant offset, for
-                                        ;; which the pre-pass records displacement 0, so
-                                        ;; the sum is the same spelling it always was.
-                                        (+
-                                          disp
-                                          (compiler-backend-consume-gep-fold!
-                                            ctx
-                                            offset
-                                            (& (be-ir-ty elem-ty))))
-                                        value1
-                                        ty1
-                                        program-index
-                                        backend-state)
-                                      after-store
-                                      out)))]
-                              [_ unit])))))]
-                  [(None) unit]))]
-            [_ unit])))
-      (compiler-backend-emit-instrs-normal
-        ctx
-        fallthrough
-        instr
-        instrs
-        index
-        out)]))
+                          (be_operand.compiler-backend-imm32? disp)
+                          (when
+                            (< after-gep instrs.len)
+                            (let
+                              [maybe-store
+                                (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                  instrs
+                                  after-gep)]
+                              [after-store : i64 (+ after-gep 1)]
+                              (match maybe-store
+                                [(StorePtr dst value1 ty1)
+                                  (when
+                                    (be_operand.compiler-backend-branch-uses-var?
+                                      dst
+                                      gep-dst)
+                                    (return
+                                      (compiler-backend-emit-fused-result-rest
+                                        function-state
+                                        backend-state
+                                        (be_scalar.compiler-backend-emit-store-ptr-pair
+                                          type-segment-bases
+                                          assignments
+                                          ptr
+                                          value0
+                                          ty0
+                                          ;; GAP9: this pair ABSORBS the second store's
+                                          ;; gep -- the walker resumes past it -- so its
+                                          ;; ordinal must be consumed here or every later
+                                          ;; gep in the function reads a shifted entry.
+                                          ;; The admitted shape is a constant offset, for
+                                          ;; which the pre-pass records displacement 0, so
+                                          ;; the sum is the same spelling it always was.
+                                          (+
+                                            disp
+                                            (compiler-backend-consume-gep-fold!
+                                              ctx
+                                              offset
+                                              (& (be-ir-ty elem-ty))))
+                                          value1
+                                          ty1
+                                          program-index
+                                          backend-state)
+                                        after-store
+                                        out)))]
+                                [_ unit])))))]
+                    [(None) unit]))]
+              [_ unit])))
+        (compiler-backend-emit-instrs-normal
+          ctx
+          fallthrough
+          instr
+          instrs
+          index
+          out))]))
 
 (define (compiler-backend-vector-sign-bit-mode-at
   [backend-state : be_state.CompilerBackendState]
@@ -11274,12 +11313,12 @@
     [(fields
         type-segment-bases
         assignments
-        use-counts
         spans
         source-function
         function-state
         backend-state)
       (let
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         [cmp-dst : i64
           (compiler_ir_types.compiler-ir-instr-dst
             (compiler_ir_types.compiler-ir-instr-seq-borrow instrs cursor))]
@@ -11519,77 +11558,218 @@
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
   (match ctx
     [(fields
-      type-segment-bases
-      assignments
-      use-counts
-      spans
-      source-function
-      func-diag
-      function-state
-      backend-state)
-      (when
-        (< cursor instrs.len)
-        (let
-          [next (compiler_ir_types.compiler-ir-instr-seq-borrow instrs cursor)]
-          [after-next : i64 (+ cursor 1)]
-          (match next
-            [(VectorUnOp vup)
-              ;; Same-block adjacency fixes the reaching definition and keeps the
-              ;; read at the load's scratch point. SSE would require alignment.
-              (let
-                [dst : i64 vup.dst]
-                [op (& vup.op)]
-                [src (& vup.src)]
-                [mask (& vup.mask)]
-                [unop-lanes : i64 vup.lanes]
-                [ty (& vup.ty)]
-                [mode
-                  (be_operand.compiler-backend-vector-mode (& elem-ty) lanes)]
-                [mnemonic
-                  (be_simd.compiler-backend-vector-unop-mnemonic
-                    mode
-                    op
-                    (& elem-ty))]
-                (when
-                  (and
-                    (> (string.string-length mnemonic) 0)
-                    (not (be_state.compiler-backend-mode-sse2? mode))
-                    (be_operand.compiler-backend-mode-shape-ok?
+        type-segment-bases
+        assignments
+        spans
+        source-function
+        func-diag
+        function-state
+        backend-state)
+      (let
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
+        (when
+          (< cursor instrs.len)
+          (let
+            [next
+              (compiler_ir_types.compiler-ir-instr-seq-borrow instrs cursor)]
+            [after-next : i64 (+ cursor 1)]
+            (match next
+              [(VectorUnOp vup)
+                ;; Same-block adjacency fixes the reaching definition and keeps the
+                ;; read at the load's scratch point. SSE would require alignment.
+                (let
+                  [dst : i64 vup.dst]
+                  [op (& vup.op)]
+                  [src (& vup.src)]
+                  [mask (& vup.mask)]
+                  [unop-lanes : i64 vup.lanes]
+                  [ty (& vup.ty)]
+                  [mode
+                    (be_operand.compiler-backend-vector-mode (& elem-ty) lanes)]
+                  [mnemonic
+                    (be_simd.compiler-backend-vector-unop-mnemonic
                       mode
-                      elem-ty
-                      lanes)
-                    (= unop-lanes lanes)
-                    (be_operand.compiler-backend-branch-uses-var? src load-dst)
-                    (be_simd.compiler-backend-var-single-use?
-                      use-counts
-                      load-dst)
-                    (match mask
-                      [(No) true]
-                      [_ false])
-                    (compiler_optimize.opt-type-eq
-                      type-segment-bases
-                      elem-ty
-                      ty)
-                    (match (& index)
-                      [(Var _) true]
-                      [(I64 n)
-                        (and
-                          (be_operand.compiler-backend-imm32? n)
-                          (be_operand.compiler-backend-imm32?
-                            (*
-                              n
-                              (be_operand.compiler-backend-type-size
+                      op
+                      (& elem-ty))]
+                  (when
+                    (and
+                      (> (string.string-length mnemonic) 0)
+                      (not (be_state.compiler-backend-mode-sse2? mode))
+                      (be_operand.compiler-backend-mode-shape-ok?
+                        mode
+                        elem-ty
+                        lanes)
+                      (= unop-lanes lanes)
+                      (be_operand.compiler-backend-branch-uses-var?
+                        src
+                        load-dst)
+                      (be_simd.compiler-backend-var-single-use?
+                        use-counts
+                        load-dst)
+                      (match mask
+                        [(No) true]
+                        [_ false])
+                      (compiler_optimize.opt-type-eq
+                        type-segment-bases
+                        elem-ty
+                        ty)
+                      (match (& index)
+                        [(Var _) true]
+                        [(I64 n)
+                          (and
+                            (be_operand.compiler-backend-imm32? n)
+                            (be_operand.compiler-backend-imm32?
+                              (*
+                                n
+                                (be_operand.compiler-backend-type-size
+                                  type-segment-bases
+                                  elem-ty))))]
+                        [_ false]))
+                    (match (be_simd.simd-output-register
+                      mode
+                      assignments
+                      dst
+                      "unop dst"
+                      backend-state)
+                      [(Err _) unit] ; let ordinary emission report the failing instruction
+                      [(Ok reg)
+                        (return
+                          (compiler-backend-emit-fused-result-rest
+                            function-state
+                            backend-state
+                            (compiler-backend-with-instr-span-parts
+                              spans
+                              source-function
+                              instr
+                              func-diag
+                              (be_simd.compiler-backend-emit-vector-load
+                                mode
                                 type-segment-bases
-                                elem-ty))))]
-                      [_ false]))
-                  (match (be_simd.simd-output-register
-                    mode
-                    assignments
-                    dst
-                    "unop dst"
-                    backend-state)
-                    [(Err _) unit] ; let ordinary emission report the failing instruction
-                    [(Ok reg)
+                                assignments
+                                load-dst
+                                base
+                                index
+                                lanes
+                                elem-ty
+                                (Unary dst reg mnemonic)
+                                func-diag
+                                backend-state))
+                            after-next
+                            out))])))]
+              [(VectorLoad load2-dst base2 index2 lanes2 elem-ty2)
+                (let
+                  [side : CompilerBackendVectorDualLoadSide
+                    (if (and
+                      (< (+ cursor 2) instrs.len)
+                      (= lanes lanes2)
+                      (be_simd.compiler-backend-var-single-use?
+                        use-counts
+                        load-dst)
+                      (be_simd.compiler-backend-var-single-use?
+                        use-counts
+                        load2-dst)
+                      (compiler_optimize.opt-type-eq
+                        type-segment-bases
+                        elem-ty
+                        (& (be-ir-ty elem-ty2))))
+                      (compiler-backend-vector-dual-load-fold-value
+                        backend-state
+                        type-segment-bases
+                        use-counts
+                        load-dst
+                        load2-dst
+                        lanes
+                        (& elem-ty)
+                        instrs
+                        cursor)
+                      (No))]
+                  (match side
+                    [(No) unit]
+                    [_
+                      (let
+                        [op2-instr
+                          (compiler_ir_types.compiler-ir-instr-seq-borrow
+                            instrs
+                            (+ cursor 2))]
+                        (match op2-instr
+                          [(VectorBinOp t2)
+                            (let
+                              [t2-dst : i64 t2.dst]
+                              [op (& t2.op)]
+                              [t2-lanes : i64 t2.lanes]
+                              [ty (& t2.ty)]
+                              [reg-value
+                                (match side
+                                  [(Left) (& t2.lhs)]
+                                  [_ (& t2.rhs)])]
+                              [fused : be_state.ResultCompilerBackend
+                                (be_simd.compiler-backend-emit-vector-binop-dual-memory-source
+                                  (be_operand.compiler-backend-vector-mode
+                                    ty
+                                    t2-lanes)
+                                  type-segment-bases
+                                  assignments
+                                  t2-dst
+                                  op
+                                  reg-value
+                                  base
+                                  index
+                                  base2
+                                  index2
+                                  t2-lanes
+                                  ty
+                                  (&
+                                    (be_state.compiler-backend-instr-diagnostic-ref
+                                      spans
+                                      source-function
+                                      op2-instr))
+                                  backend-state)]
+                              (return
+                                (compiler-backend-emit-fused-result-rest
+                                  function-state
+                                  backend-state
+                                  fused
+                                  (+ cursor 3)
+                                  out)))]
+                          [_ unit]))]))]
+              [(VectorBinOp vb)
+                (let
+                  [bin-dst : i64 vb.dst]
+                  [op (& vb.op)]
+                  [lhs (& vb.lhs)]
+                  [rhs (& vb.rhs)]
+                  [bin-lanes : i64 vb.lanes]
+                  [bin-elem-ty (& vb.ty)]
+                  [bin-mode : be_state.CompilerBackendMode
+                    (be_operand.compiler-backend-vector-mode
+                      bin-elem-ty
+                      bin-lanes)]
+                  (match (if (not
+                    (and
+                      (match (& op)
+                        [(BitAnd) true]
+                        [_ false])
+                      (>
+                        (compiler-backend-vector-sign-bit-mode-at
+                          backend-state
+                          instrs
+                          after-next)
+                        0)))
+                    (be_simd.compiler-backend-vector-load-binop-fold-value
+                      backend-state
+                      bin-mode
+                      type-segment-bases
+                      use-counts
+                      load-dst
+                      lanes
+                      elem-ty
+                      op
+                      lhs
+                      rhs
+                      bin-lanes
+                      bin-elem-ty)
+                    (be_simd.CompilerBackendVectorLoadBinopSide.No))
+                    [(LoadRhs)
                       (return
                         (compiler-backend-emit-fused-result-rest
                           function-state
@@ -11597,196 +11777,59 @@
                           (compiler-backend-with-instr-span-parts
                             spans
                             source-function
-                            instr
+                            next
                             func-diag
-                            (be_simd.compiler-backend-emit-vector-load
-                              mode
+                            (be_simd.compiler-backend-emit-vector-binop-memory-source
+                              bin-mode
                               type-segment-bases
                               assignments
-                              load-dst
+                              bin-dst
+                              op
+                              lhs
+                              false
                               base
                               index
-                              lanes
-                              elem-ty
-                              (Unary dst reg mnemonic)
+                              bin-lanes
+                              bin-elem-ty
                               func-diag
                               backend-state))
                           after-next
-                          out))])))]
-            [(VectorLoad load2-dst base2 index2 lanes2 elem-ty2)
-              (let
-                [side : CompilerBackendVectorDualLoadSide
-                  (if (and
-                    (< (+ cursor 2) instrs.len)
-                    (= lanes lanes2)
-                    (be_simd.compiler-backend-var-single-use?
-                      use-counts
-                      load-dst)
-                    (be_simd.compiler-backend-var-single-use?
-                      use-counts
-                      load2-dst)
-                    (compiler_optimize.opt-type-eq
-                      type-segment-bases
-                      elem-ty
-                      (& (be-ir-ty elem-ty2))))
-                    (compiler-backend-vector-dual-load-fold-value
-                      backend-state
-                      type-segment-bases
-                      use-counts
-                      load-dst
-                      load2-dst
-                      lanes
-                      (& elem-ty)
-                      instrs
-                      cursor)
-                    (No))]
-                (match side
-                  [(No) unit]
-                  [_
-                    (let
-                      [op2-instr
-                        (compiler_ir_types.compiler-ir-instr-seq-borrow
-                          instrs
-                          (+ cursor 2))]
-                      (match op2-instr
-                        [(VectorBinOp t2)
-                          (let
-                            [t2-dst : i64 t2.dst]
-                            [op (& t2.op)]
-                            [t2-lanes : i64 t2.lanes]
-                            [ty (& t2.ty)]
-                            [reg-value
-                              (match side
-                                [(Left) (& t2.lhs)]
-                                [_ (& t2.rhs)])]
-                            [fused : be_state.ResultCompilerBackend
-                              (be_simd.compiler-backend-emit-vector-binop-dual-memory-source
-                                (be_operand.compiler-backend-vector-mode
-                                  ty
-                                  t2-lanes)
-                                type-segment-bases
-                                assignments
-                                t2-dst
-                                op
-                                reg-value
-                                base
-                                index
-                                base2
-                                index2
-                                t2-lanes
-                                ty
-                                (&
-                                  (be_state.compiler-backend-instr-diagnostic-ref
-                                    spans
-                                    source-function
-                                    op2-instr))
-                                backend-state)]
-                            (return
-                              (compiler-backend-emit-fused-result-rest
-                                function-state
-                                backend-state
-                                fused
-                                (+ cursor 3)
-                                out)))]
-                        [_ unit]))]))]
-            [(VectorBinOp vb)
-              (let
-                [bin-dst : i64 vb.dst]
-                [op (& vb.op)]
-                [lhs (& vb.lhs)]
-                [rhs (& vb.rhs)]
-                [bin-lanes : i64 vb.lanes]
-                [bin-elem-ty (& vb.ty)]
-                [bin-mode : be_state.CompilerBackendMode
-                  (be_operand.compiler-backend-vector-mode
-                    bin-elem-ty
-                    bin-lanes)]
-                (match (if (not
-                  (and
-                    (match (& op)
-                      [(BitAnd) true]
-                      [_ false])
-                    (>
-                      (compiler-backend-vector-sign-bit-mode-at
-                        backend-state
-                        instrs
-                        after-next)
-                      0)))
-                  (be_simd.compiler-backend-vector-load-binop-fold-value
-                    backend-state
-                    bin-mode
-                    type-segment-bases
-                    use-counts
-                    load-dst
-                    lanes
-                    elem-ty
-                    op
-                    lhs
-                    rhs
-                    bin-lanes
-                    bin-elem-ty)
-                  (be_simd.CompilerBackendVectorLoadBinopSide.No))
-                  [(LoadRhs)
-                    (return
-                      (compiler-backend-emit-fused-result-rest
-                        function-state
-                        backend-state
-                        (compiler-backend-with-instr-span-parts
-                          spans
-                          source-function
-                          next
-                          func-diag
-                          (be_simd.compiler-backend-emit-vector-binop-memory-source
-                            bin-mode
-                            type-segment-bases
-                            assignments
-                            bin-dst
-                            op
-                            lhs
-                            false
-                            base
-                            index
-                            bin-lanes
-                            bin-elem-ty
+                          out))]
+                    [(LoadLhs)
+                      (return
+                        (compiler-backend-emit-fused-result-rest
+                          function-state
+                          backend-state
+                          (compiler-backend-with-instr-span-parts
+                            spans
+                            source-function
+                            next
                             func-diag
-                            backend-state))
-                        after-next
-                        out))]
-                  [(LoadLhs)
-                    (return
-                      (compiler-backend-emit-fused-result-rest
-                        function-state
-                        backend-state
-                        (compiler-backend-with-instr-span-parts
-                          spans
-                          source-function
-                          next
-                          func-diag
-                          (be_simd.compiler-backend-emit-vector-binop-memory-source
-                            bin-mode
-                            type-segment-bases
-                            assignments
-                            bin-dst
-                            op
-                            rhs
-                            true
-                            base
-                            index
-                            bin-lanes
-                            bin-elem-ty
-                            func-diag
-                            backend-state))
-                        after-next
-                        out))]
-                  [(No) unit]))]
-            [_ unit])))
-      (compiler-backend-emit-instrs-normal
-        ctx
-        fallthrough
-        instr
-        instrs
-        cursor
-        out)]))
+                            (be_simd.compiler-backend-emit-vector-binop-memory-source
+                              bin-mode
+                              type-segment-bases
+                              assignments
+                              bin-dst
+                              op
+                              rhs
+                              true
+                              base
+                              index
+                              bin-lanes
+                              bin-elem-ty
+                              func-diag
+                              backend-state))
+                          after-next
+                          out))]
+                    [(No) unit]))]
+              [_ unit])))
+        (compiler-backend-emit-instrs-normal
+          ctx
+          fallthrough
+          instr
+          instrs
+          cursor
+          out))]))
 
 (define (compiler-backend-emit-copy-bytes-step
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
@@ -11907,7 +11950,10 @@
             ty
             dst
             src)
-          (not (be_simd.compiler-backend-var-single-use? ctx.use-counts dst)))
+          (not
+            (be_simd.compiler-backend-var-single-use?
+              (compiler-backend-ctx-use-counts ctx)
+              dst)))
           (No)
           (match (compiler-backend-gep-load-cmp-branch-probe
             ctx
@@ -12023,185 +12069,186 @@
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
   (match ctx
     [(fields
-      type-segment-bases
-      source-function
-      blocks
-      assignments
-      vars
-      types
-      ret-ty
-      program-index
-      use-counts
-      spans
-      func-diag
-      backend-state
-      function-state)
-      (when
-        (< index instrs.len)
-        (let
-          [next (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
-          [after-jump : i64 (+ index 1)]
-          (match next
-            [(Cast cast-dst cast-src _ _)
-              (when
-                (< after-jump instrs.len)
-                (let
-                  [after-cast
-                    (compiler_ir_types.compiler-ir-instr-seq-borrow
-                      instrs
-                      after-jump)]
-                  [after-binop : i64 (+ after-jump 1)]
-                  (match after-cast
-                    [(BinOp bin-dst op lhs rhs bin-ty)
-                      (when
-                        (and
-                          (be_scalar.compiler-backend-divmod-op? op)
-                          (be_operand.compiler-backend-branch-uses-var?
-                            cast-src
-                            dst)
-                          (be_operand.compiler-backend-branch-uses-var?
-                            rhs
-                            cast-dst)
-                          (be_simd.compiler-backend-var-single-use?
-                            use-counts
-                            dst)
-                          (be_simd.compiler-backend-var-single-use?
-                            use-counts
-                            cast-dst)
-                          (be_scalar.compiler-backend-divmod-safe-literal?
+        type-segment-bases
+        source-function
+        blocks
+        assignments
+        vars
+        types
+        ret-ty
+        program-index
+        spans
+        func-diag
+        backend-state
+        function-state)
+      (let
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
+        (when
+          (< index instrs.len)
+          (let
+            [next (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
+            [after-jump : i64 (+ index 1)]
+            (match next
+              [(Cast cast-dst cast-src _ _)
+                (when
+                  (< after-jump instrs.len)
+                  (let
+                    [after-cast
+                      (compiler_ir_types.compiler-ir-instr-seq-borrow
+                        instrs
+                        after-jump)]
+                    [after-binop : i64 (+ after-jump 1)]
+                    (match after-cast
+                      [(BinOp bin-dst op lhs rhs bin-ty)
+                        (when
+                          (and
+                            (be_scalar.compiler-backend-divmod-op? op)
+                            (be_operand.compiler-backend-branch-uses-var?
+                              cast-src
+                              dst)
+                            (be_operand.compiler-backend-branch-uses-var?
+                              rhs
+                              cast-dst)
+                            (be_simd.compiler-backend-var-single-use?
+                              use-counts
+                              dst)
+                            (be_simd.compiler-backend-var-single-use?
+                              use-counts
+                              cast-dst)
+                            (be_scalar.compiler-backend-divmod-safe-literal?
+                              type-segment-bases
+                              src
+                              (& (be-ir-ty bin-ty))))
+                          ;; The Mov and Cast are elided, but the BinOp still owns
+                          ;; its scratch requirements at lookahead point 2. The
+                          ;; plan-less wrapper would make pressured div/mod
+                          ;; destinations query the Mov's empty scratch site.
+                          (let
+                            [binop-asm
+                              (try
+                                (be_scalar.compiler-backend-emit-binop
+                                  type-segment-bases
+                                  types
+                                  (be_state.compiler-backend-program-index-representations-borrow
+                                    program-index)
+                                  assignments
+                                  bin-dst
+                                  op
+                                  lhs
+                                  src
+                                  (be-ir-ty bin-ty)
+                                  backend-state))]
+                            (be_scalar.compiler-backend-emergency-append
+                              out
+                              binop-asm
+                              backend-state)
+                            (return
+                              (be_state.compiler-backend-emit-instrs-continue-normal!
+                                function-state
+                                after-binop))))]
+                      [_ unit])))]
+              [(BinOp bin-dst op lhs rhs bin-ty)
+                (when
+                  (and
+                    (be_scalar.compiler-backend-divmod-op? op)
+                    (be_operand.compiler-backend-branch-uses-var? rhs dst)
+                    (be_scalar.compiler-backend-divmod-safe-literal?
+                      type-segment-bases
+                      src
+                      (& (be-ir-ty bin-ty))))
+                  (let
+                    [prefix
+                      (try
+                        (if (be_simd.compiler-backend-var-single-use?
+                          use-counts
+                          dst)
+                          (be_state.ResultCompilerBackend.Ok "")
+                          (be_calls.compiler-backend-emit-mov
                             type-segment-bases
+                            assignments
+                            dst
                             src
-                            (& (be-ir-ty bin-ty))))
-                        ;; The Mov and Cast are elided, but the BinOp still owns
-                        ;; its scratch requirements at lookahead point 2. The
-                        ;; plan-less wrapper would make pressured div/mod
-                        ;; destinations query the Mov's empty scratch site.
-                        (let
-                          [binop-asm
-                            (try
-                              (be_scalar.compiler-backend-emit-binop
-                                type-segment-bases
-                                types
-                                (be_state.compiler-backend-program-index-representations-borrow
-                                  program-index)
-                                assignments
-                                bin-dst
-                                op
-                                lhs
-                                src
-                                (be-ir-ty bin-ty)
-                                backend-state))]
-                          (be_scalar.compiler-backend-emergency-append
-                            out
-                            binop-asm
-                            backend-state)
-                          (return
-                            (be_state.compiler-backend-emit-instrs-continue-normal!
-                              function-state
-                              after-binop))))]
-                    [_ unit])))]
-            [(BinOp bin-dst op lhs rhs bin-ty)
-              (when
-                (and
-                  (be_scalar.compiler-backend-divmod-op? op)
-                  (be_operand.compiler-backend-branch-uses-var? rhs dst)
-                  (be_scalar.compiler-backend-divmod-safe-literal?
-                    type-segment-bases
-                    src
-                    (& (be-ir-ty bin-ty))))
-                (let
-                  [prefix
-                    (try
-                      (if (be_simd.compiler-backend-var-single-use?
-                        use-counts
-                        dst)
-                        (be_state.ResultCompilerBackend.Ok "")
-                        (be_calls.compiler-backend-emit-mov
+                            ty
+                            program-index
+                            vars
+                            backend-state)))]
+                    ;; This fusion emits the consumer while the cursor still names
+                    ;; the eliminated Mov. Select the BinOp's point-one scratch
+                    ;; ordinals explicitly so high-pressure spill paths remain
+                    ;; modeled.
+                    [binop-asm
+                      (try
+                        (be_scalar.compiler-backend-emit-binop
                           type-segment-bases
+                          types
+                          (be_state.compiler-backend-program-index-representations-borrow
+                            program-index)
                           assignments
-                          dst
+                          bin-dst
+                          op
+                          lhs
                           src
-                          ty
-                          program-index
+                          (be-ir-ty bin-ty)
+                          backend-state))]
+                    (be_scalar.compiler-backend-emergency-append
+                      out
+                      (str_cat.str-cat prefix binop-asm)
+                      backend-state)
+                    (return
+                      (be_state.compiler-backend-emit-instrs-continue-normal!
+                        function-state
+                        after-jump))))]
+              [(Jump target-label)
+                (return
+                  (compiler-backend-emit-fused-mov-trivial-phi-return-rest
+                    ctx
+                    fallthrough
+                    dst
+                    src
+                    instr
+                    target-label
+                    instrs
+                    after-jump
+                    out))]
+              [(Return maybe)
+                (if (< after-jump instrs.len)
+                  unit
+                  (match maybe
+                    [(Some value)
+                      (when
+                        (be_operand.compiler-backend-branch-uses-var? value dst)
+                        (match (be_scalar.compiler-backend-emit-return
+                          type-segment-bases
+                          source-function
+                          blocks
+                          (Some src)
+                          assignments
                           vars
-                          backend-state)))]
-                  ;; This fusion emits the consumer while the cursor still names
-                  ;; the eliminated Mov. Select the BinOp's point-one scratch
-                  ;; ordinals explicitly so high-pressure spill paths remain
-                  ;; modeled.
-                  [binop-asm
-                    (try
-                      (be_scalar.compiler-backend-emit-binop
-                        type-segment-bases
-                        types
-                        (be_state.compiler-backend-program-index-representations-borrow
+                          ret-ty
                           program-index)
-                        assignments
-                        bin-dst
-                        op
-                        lhs
-                        src
-                        (be-ir-ty bin-ty)
-                        backend-state))]
-                  (be_scalar.compiler-backend-emergency-append
-                    out
-                    (str_cat.str-cat prefix binop-asm)
-                    backend-state)
-                  (return
-                    (be_state.compiler-backend-emit-instrs-continue-normal!
-                      function-state
-                      after-jump))))]
-            [(Jump target-label)
-              (return
-                (compiler-backend-emit-fused-mov-trivial-phi-return-rest
-                  ctx
-                  fallthrough
-                  dst
-                  src
-                  instr
-                  target-label
-                  instrs
-                  after-jump
-                  out))]
-            [(Return maybe)
-              (if (< after-jump instrs.len)
-                unit
-                (match maybe
-                  [(Some value)
-                    (when
-                      (be_operand.compiler-backend-branch-uses-var? value dst)
-                      (match (be_scalar.compiler-backend-emit-return
-                        type-segment-bases
-                        source-function
-                        blocks
-                        (Some src)
-                        assignments
-                        vars
-                        ret-ty
-                        program-index)
-                        [(Ok asm)
-                          (be_scalar.compiler-backend-emergency-append
-                            out
-                            asm
-                            backend-state)
-                          (return (Ok ""))]
-                        [(Err message)
-                          (return
-                            (compiler-backend-instr-error-from-spans
-                              spans
-                              source-function
-                              instr
-                              func-diag
-                              message))]))]
-                  [(No) unit]))]
-            [_ unit])))
-      (compiler-backend-emit-instrs-normal
-        ctx
-        fallthrough
-        instr
-        instrs
-        index
-        out)]))
+                          [(Ok asm)
+                            (be_scalar.compiler-backend-emergency-append
+                              out
+                              asm
+                              backend-state)
+                            (return (Ok ""))]
+                          [(Err message)
+                            (return
+                              (compiler-backend-instr-error-from-spans
+                                spans
+                                source-function
+                                instr
+                                func-diag
+                                message))]))]
+                    [(No) unit]))]
+              [_ unit])))
+        (compiler-backend-emit-instrs-normal
+          ctx
+          fallthrough
+          instr
+          instrs
+          index
+          out))]))
 
 (define (compiler-backend-emit-call-step
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
@@ -12391,436 +12438,452 @@
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
   (match ctx
     [(fields
-      type-segment-bases
-      assignments
-      types
-      program-index
-      use-counts
-      function-state
-      backend-state)
-      (when
-        (be_simd.compiler-backend-var-single-use? use-counts gep-dst)
-        (match (be_operand.compiler-backend-value-as-i64 offset)
-          [(Some n)
-            (when
-              (< index instrs.len)
-              (let
-                [next
-                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
-                [after-load : i64 (+ index 1)]
-                (match next
-                  [(Load load-dst src load-ty)
-                    (when
-                      (be_operand.compiler-backend-branch-uses-var? src gep-dst)
+        type-segment-bases
+        assignments
+        types
+        program-index
+        function-state
+        backend-state)
+      (let
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
+        (when
+          (be_simd.compiler-backend-var-single-use? use-counts gep-dst)
+          (match (be_operand.compiler-backend-value-as-i64 offset)
+            [(Some n)
+              (when
+                (< index instrs.len)
+                (let
+                  [next
+                    (compiler_ir_types.compiler-ir-instr-seq-borrow
+                      instrs
+                      index)]
+                  [after-load : i64 (+ index 1)]
+                  (match next
+                    [(Load load-dst src load-ty)
                       (when
-                        (and
-                          (be_operand.compiler-backend-imm32?
-                            (*
-                              n
-                              (be_operand.compiler-backend-type-size
-                                type-segment-bases
-                                elem-ty)))
-                          (compiler-backend-load-compare-type?
-                            type-segment-bases
-                            load-ty)
-                          (be_simd.compiler-backend-var-single-use?
-                            use-counts
-                            load-dst)
-                          ;; The fused compare+branch needs TWO more instructions.
-                          ;; The end test is a conjunct rather than another nested
-                          ;; `if` because running off the end of the block takes the
-                          ;; same fallback the non-compare shapes take.
-                          (< after-load instrs.len))
-                        (let
-                          [maybe-cmp
-                            (compiler_ir_types.compiler-ir-instr-seq-borrow
-                              instrs
-                              after-load)]
-                          [after-cmp : i64 (+ after-load 1)]
-                          (match maybe-cmp
-                            [(BinOp cmp-dst op lhs rhs cmp-ty)
-                              (when
-                                (and
-                                  (compiler-backend-load-compare-type?
-                                    type-segment-bases
-                                    (& (be-ir-ty cmp-ty)))
-                                  (be_facts.compiler-backend-compare-op? op)
-                                  (be_operand.compiler-backend-branch-uses-var?
-                                    lhs
-                                    load-dst)
-                                  (be_simd.compiler-backend-var-single-use?
-                                    use-counts
-                                    cmp-dst)
-                                  (not
-                                    (be_scalar.compiler-backend-binop-f64?
-                                      types
-                                      (be_state.compiler-backend-program-index-representations-borrow
-                                        program-index)
-                                      lhs
-                                      rhs
-                                      (& (be-ir-ty cmp-ty)))))
-                                (when
-                                  (< after-cmp instrs.len)
-                                  (let
-                                    [branch
-                                      (compiler_ir_types.compiler-ir-instr-seq-borrow
-                                        instrs
-                                        after-cmp)]
-                                    [after-branch : i64 (+ after-cmp 1)]
-                                    (match branch
-                                      [(or (Branch cond true-label false-label)
-                                           (TotalEnumBranch
-                                             cond
-                                             true-label
-                                             false-label))
-                                        (when
-                                          (be_operand.compiler-backend-branch-uses-var?
-                                            cond
-                                            cmp-dst)
-                                          (return
-                                            (let
-                                              [disp
-                                                (compiler-backend-consume-gep-fold!
-                                                  ctx
-                                                  offset
-                                                  elem-ty)]
-                                              (compiler-backend-emit-fused-gep-load-compare-branch-rest
-                                                ctx
-                                                fallthrough
-                                                gep-dst
-                                                disp
-                                                base
-                                                offset
-                                                elem-ty
-                                                op
-                                                rhs
-                                                (& (be-ir-ty cmp-ty))
-                                                true-label
-                                                false-label
-                                                instrs
-                                                after-branch
-                                                out))))]
-                                      [_ unit]))))]
-                            [_ unit])))
-                      (let
-                        [disp
-                          (compiler-backend-consume-gep-fold!
-                            ctx
-                            offset
-                            elem-ty)]
-                        (return
-                          (compiler-backend-emit-fused-gep-load-rest
-                            ctx
-                            fallthrough
-                            gep-dst
-                            disp
-                            base
-                            offset
-                            elem-ty
-                            load-dst
-                            load-ty
-                            instrs
-                            after-load
-                            out))))]
-                  [(StorePtr dst value store-ty)
-                    (when
-                      (be_operand.compiler-backend-branch-uses-var? dst gep-dst)
-                      (return
-                        (let
-                          [disp
-                            (compiler-backend-consume-gep-fold!
-                              ctx
-                              offset
-                              elem-ty)]
-                          (compiler-backend-emit-fused-gep-store-rest
-                            ctx
-                            gep-dst
-                            disp
-                            base
-                            offset
-                            elem-ty
-                            value
-                            store-ty
-                            after-load
-                            out))))]
-                  [(CopyBytes copy-dst copy-src copy-size)
-                    (if (and
-                      (be_operand.compiler-backend-branch-uses-var?
-                        copy-dst
-                        gep-dst)
-                      (be_operand.compiler-backend-imm32?
-                        (*
-                          n
-                          (be_operand.compiler-backend-type-size
-                            type-segment-bases
-                            elem-ty))))
-                      (let
-                        [protect-n : i64
-                          (be_scalar.compiler-backend-copy-run-protect-count
-                            backend-state
-                            assignments
-                            instrs
-                            after-load)]
-                        [protect : (__tl_dyn-array String)
-                          (be_scalar.compiler-backend-copy-run-protect-exclude
-                            backend-state
-                            assignments
-                            instrs
-                            after-load)]
-                        (return
-                          (compiler-backend-emit-fused-result-rest
-                            function-state
-                            backend-state
-                            (let
-                              [disp
-                                (compiler-backend-consume-gep-fold!
-                                  ctx
-                                  offset
-                                  elem-ty)]
-                              (compiler-backend-emit-copy-bytes-from-gep-avoid
-                                type-segment-bases
-                                assignments
-                                base
-                                offset
-                                elem-ty
-                                copy-src
-                                copy-size
-                                protect
-                                protect-n
-                                disp
-                                backend-state))
-                            after-load
-                            out)))
-                      ;; Not the copy DESTINATION (or out of imm32 range there):
-                      ;; the source-side rule owns the mirror shape and declines
-                      ;; back to ordinary emission itself, so the ordinal is
-                      ;; consumed exactly once either way. A copy whose dst AND src
-                      ;; are both this gep cannot reach either rule: that is two
-                      ;; uses, and the whole cluster is behind a single-use gate.
-                      (return
-                        (compiler-backend-emit-gep-copy-src-rest
-                          ctx
-                          fallthrough
-                          instr
-                          gep-dst
-                          base
-                          offset
-                          elem-ty
-                          copy-dst
-                          copy-src
-                          copy-size
-                          instrs
-                          index
-                          after-load
-                          out)))]
-                  [_ unit])))]
-          [(None)
-            (when
-              (< index instrs.len)
-              (let
-                [next
-                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
-                [after-gep : i64 (+ index 1)]
-                (match next
-                  [(Gep _ load-base load-offset _)
-                    (return
-                      (compiler-backend-emit-fused-result-rest
-                        function-state
-                        backend-state
-                        (if (be_operand.compiler-backend-branch-uses-var?
-                          load-base
-                          gep-dst)
-                          (let
-                            [disp
-                              (compiler-backend-consume-gep-fold!
-                                ctx
-                                offset
-                                elem-ty)]
-                            (be_scalar.compiler-backend-emit-gep
-                              type-segment-bases
-                              assignments
-                              gep-dst
-                              base
-                              offset
-                              elem-ty
-                              disp
-                              backend-state))
-                          (let
-                            [disp
-                              (compiler-backend-consume-gep-fold!
-                                ctx
-                                offset
-                                elem-ty)]
-                            (be_scalar.compiler-backend-emit-gep-staged-avoid
-                              type-segment-bases
-                              assignments
-                              gep-dst
-                              base
-                              offset
-                              elem-ty
-                              disp
-                              (be_operand.compiler-backend-value-scalar-register
-                                backend-state
-                                assignments
-                                load-base)
-                              (be_operand.compiler-backend-value-scalar-register
-                                backend-state
-                                assignments
-                                load-offset)
-                              backend-state)))
-                        index
-                        out))]
-                  [(Mov ptr-var src _)
-                    (when
-                      (and
                         (be_operand.compiler-backend-branch-uses-var?
                           src
                           gep-dst)
-                        (be_simd.compiler-backend-var-single-use?
-                          use-counts
-                          ptr-var))
-                      (when
-                        (< after-gep instrs.len)
-                        (let
-                          [maybe-store
-                            (compiler_ir_types.compiler-ir-instr-seq-borrow
-                              instrs
-                              after-gep)]
-                          [after-store : i64 (+ after-gep 1)]
-                          (match maybe-store
-                            [(StorePtr dst value store-ty)
-                              (when
-                                (be_operand.compiler-backend-branch-uses-var?
-                                  dst
-                                  ptr-var)
-                                (return
-                                  (let
-                                    [disp
-                                      (compiler-backend-consume-gep-fold!
-                                        ctx
-                                        offset
-                                        elem-ty)]
-                                    (compiler-backend-emit-fused-gep-store-rest
-                                      ctx
-                                      gep-dst
-                                      disp
-                                      base
-                                      offset
-                                      elem-ty
-                                      value
-                                      store-ty
-                                      after-store
-                                      out))))]
-                            [_ unit]))))]
-                  [(Load load-dst src load-ty)
-                    (when
-                      (be_operand.compiler-backend-branch-uses-var? src gep-dst)
-                      (return
+                        (when
+                          (and
+                            (be_operand.compiler-backend-imm32?
+                              (*
+                                n
+                                (be_operand.compiler-backend-type-size
+                                  type-segment-bases
+                                  elem-ty)))
+                            (compiler-backend-load-compare-type?
+                              type-segment-bases
+                              load-ty)
+                            (be_simd.compiler-backend-var-single-use?
+                              use-counts
+                              load-dst)
+                            ;; The fused compare+branch needs TWO more instructions.
+                            ;; The end test is a conjunct rather than another nested
+                            ;; `if` because running off the end of the block takes the
+                            ;; same fallback the non-compare shapes take.
+                            (< after-load instrs.len))
+                          (let
+                            [maybe-cmp
+                              (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                instrs
+                                after-load)]
+                            [after-cmp : i64 (+ after-load 1)]
+                            (match maybe-cmp
+                              [(BinOp cmp-dst op lhs rhs cmp-ty)
+                                (when
+                                  (and
+                                    (compiler-backend-load-compare-type?
+                                      type-segment-bases
+                                      (& (be-ir-ty cmp-ty)))
+                                    (be_facts.compiler-backend-compare-op? op)
+                                    (be_operand.compiler-backend-branch-uses-var?
+                                      lhs
+                                      load-dst)
+                                    (be_simd.compiler-backend-var-single-use?
+                                      use-counts
+                                      cmp-dst)
+                                    (not
+                                      (be_scalar.compiler-backend-binop-f64?
+                                        types
+                                        (be_state.compiler-backend-program-index-representations-borrow
+                                          program-index)
+                                        lhs
+                                        rhs
+                                        (& (be-ir-ty cmp-ty)))))
+                                  (when
+                                    (< after-cmp instrs.len)
+                                    (let
+                                      [branch
+                                        (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                          instrs
+                                          after-cmp)]
+                                      [after-branch : i64 (+ after-cmp 1)]
+                                      (match branch
+                                        [(or (Branch
+                                               cond
+                                               true-label
+                                               false-label)
+                                             (TotalEnumBranch
+                                               cond
+                                               true-label
+                                               false-label))
+                                          (when
+                                            (be_operand.compiler-backend-branch-uses-var?
+                                              cond
+                                              cmp-dst)
+                                            (return
+                                              (let
+                                                [disp
+                                                  (compiler-backend-consume-gep-fold!
+                                                    ctx
+                                                    offset
+                                                    elem-ty)]
+                                                (compiler-backend-emit-fused-gep-load-compare-branch-rest
+                                                  ctx
+                                                  fallthrough
+                                                  gep-dst
+                                                  disp
+                                                  base
+                                                  offset
+                                                  elem-ty
+                                                  op
+                                                  rhs
+                                                  (& (be-ir-ty cmp-ty))
+                                                  true-label
+                                                  false-label
+                                                  instrs
+                                                  after-branch
+                                                  out))))]
+                                        [_ unit]))))]
+                              [_ unit])))
                         (let
                           [disp
                             (compiler-backend-consume-gep-fold!
                               ctx
                               offset
                               elem-ty)]
-                          (compiler-backend-emit-fused-gep-load-rest
+                          (return
+                            (compiler-backend-emit-fused-gep-load-rest
+                              ctx
+                              fallthrough
+                              gep-dst
+                              disp
+                              base
+                              offset
+                              elem-ty
+                              load-dst
+                              load-ty
+                              instrs
+                              after-load
+                              out))))]
+                    [(StorePtr dst value store-ty)
+                      (when
+                        (be_operand.compiler-backend-branch-uses-var?
+                          dst
+                          gep-dst)
+                        (return
+                          (let
+                            [disp
+                              (compiler-backend-consume-gep-fold!
+                                ctx
+                                offset
+                                elem-ty)]
+                            (compiler-backend-emit-fused-gep-store-rest
+                              ctx
+                              gep-dst
+                              disp
+                              base
+                              offset
+                              elem-ty
+                              value
+                              store-ty
+                              after-load
+                              out))))]
+                    [(CopyBytes copy-dst copy-src copy-size)
+                      (if (and
+                        (be_operand.compiler-backend-branch-uses-var?
+                          copy-dst
+                          gep-dst)
+                        (be_operand.compiler-backend-imm32?
+                          (*
+                            n
+                            (be_operand.compiler-backend-type-size
+                              type-segment-bases
+                              elem-ty))))
+                        (let
+                          [protect-n : i64
+                            (be_scalar.compiler-backend-copy-run-protect-count
+                              backend-state
+                              assignments
+                              instrs
+                              after-load)]
+                          [protect : (__tl_dyn-array String)
+                            (be_scalar.compiler-backend-copy-run-protect-exclude
+                              backend-state
+                              assignments
+                              instrs
+                              after-load)]
+                          (return
+                            (compiler-backend-emit-fused-result-rest
+                              function-state
+                              backend-state
+                              (let
+                                [disp
+                                  (compiler-backend-consume-gep-fold!
+                                    ctx
+                                    offset
+                                    elem-ty)]
+                                (compiler-backend-emit-copy-bytes-from-gep-avoid
+                                  type-segment-bases
+                                  assignments
+                                  base
+                                  offset
+                                  elem-ty
+                                  copy-src
+                                  copy-size
+                                  protect
+                                  protect-n
+                                  disp
+                                  backend-state))
+                              after-load
+                              out)))
+                        ;; Not the copy DESTINATION (or out of imm32 range there):
+                        ;; the source-side rule owns the mirror shape and declines
+                        ;; back to ordinary emission itself, so the ordinal is
+                        ;; consumed exactly once either way. A copy whose dst AND src
+                        ;; are both this gep cannot reach either rule: that is two
+                        ;; uses, and the whole cluster is behind a single-use gate.
+                        (return
+                          (compiler-backend-emit-gep-copy-src-rest
                             ctx
                             fallthrough
+                            instr
                             gep-dst
-                            disp
                             base
                             offset
                             elem-ty
-                            load-dst
-                            load-ty
+                            copy-dst
+                            copy-src
+                            copy-size
                             instrs
-                            after-gep
-                            out))))]
-                  [(StorePtr dst value store-ty)
-                    (when
-                      (be_operand.compiler-backend-branch-uses-var? dst gep-dst)
+                            index
+                            after-load
+                            out)))]
+                    [_ unit])))]
+            [(None)
+              (when
+                (< index instrs.len)
+                (let
+                  [next
+                    (compiler_ir_types.compiler-ir-instr-seq-borrow
+                      instrs
+                      index)]
+                  [after-gep : i64 (+ index 1)]
+                  (match next
+                    [(Gep _ load-base load-offset _)
                       (return
-                        (let
-                          [disp
-                            (compiler-backend-consume-gep-fold!
-                              ctx
-                              offset
-                              elem-ty)]
-                          (compiler-backend-emit-fused-gep-store-rest
-                            ctx
-                            gep-dst
-                            disp
-                            base
-                            offset
-                            elem-ty
-                            value
-                            store-ty
-                            after-gep
-                            out))))]
-                  [(CopyBytes copy-dst copy-src copy-size)
-                    (if (be_operand.compiler-backend-branch-uses-var?
-                      copy-dst
-                      gep-dst)
-                      (let
-                        [protect-n : i64
-                          (be_scalar.compiler-backend-copy-run-protect-count
-                            backend-state
-                            assignments
-                            instrs
-                            after-gep)]
-                        [protect : (__tl_dyn-array String)
-                          (be_scalar.compiler-backend-copy-run-protect-exclude
-                            backend-state
-                            assignments
-                            instrs
-                            after-gep)]
-                        (return
-                          (compiler-backend-emit-fused-result-rest
-                            function-state
-                            backend-state
+                        (compiler-backend-emit-fused-result-rest
+                          function-state
+                          backend-state
+                          (if (be_operand.compiler-backend-branch-uses-var?
+                            load-base
+                            gep-dst)
                             (let
                               [disp
                                 (compiler-backend-consume-gep-fold!
                                   ctx
                                   offset
                                   elem-ty)]
-                              (compiler-backend-emit-copy-bytes-from-gep-avoid
+                              (be_scalar.compiler-backend-emit-gep
                                 type-segment-bases
                                 assignments
+                                gep-dst
                                 base
                                 offset
                                 elem-ty
-                                copy-src
-                                copy-size
-                                protect
-                                protect-n
                                 disp
                                 backend-state))
-                            after-gep
-                            out)))
-                      (return
-                        (compiler-backend-emit-gep-copy-src-rest
-                          ctx
-                          fallthrough
-                          instr
-                          gep-dst
-                          base
-                          offset
-                          elem-ty
-                          copy-dst
-                          copy-src
-                          copy-size
-                          instrs
+                            (let
+                              [disp
+                                (compiler-backend-consume-gep-fold!
+                                  ctx
+                                  offset
+                                  elem-ty)]
+                              (be_scalar.compiler-backend-emit-gep-staged-avoid
+                                type-segment-bases
+                                assignments
+                                gep-dst
+                                base
+                                offset
+                                elem-ty
+                                disp
+                                (be_operand.compiler-backend-value-scalar-register
+                                  backend-state
+                                  assignments
+                                  load-base)
+                                (be_operand.compiler-backend-value-scalar-register
+                                  backend-state
+                                  assignments
+                                  load-offset)
+                                backend-state)))
                           index
-                          after-gep
-                          out)))]
-                  [_ unit])))]))
-      (compiler-backend-emit-instrs-normal
-        ctx
-        fallthrough
-        instr
-        instrs
-        index
-        out)]))
+                          out))]
+                    [(Mov ptr-var src _)
+                      (when
+                        (and
+                          (be_operand.compiler-backend-branch-uses-var?
+                            src
+                            gep-dst)
+                          (be_simd.compiler-backend-var-single-use?
+                            use-counts
+                            ptr-var))
+                        (when
+                          (< after-gep instrs.len)
+                          (let
+                            [maybe-store
+                              (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                instrs
+                                after-gep)]
+                            [after-store : i64 (+ after-gep 1)]
+                            (match maybe-store
+                              [(StorePtr dst value store-ty)
+                                (when
+                                  (be_operand.compiler-backend-branch-uses-var?
+                                    dst
+                                    ptr-var)
+                                  (return
+                                    (let
+                                      [disp
+                                        (compiler-backend-consume-gep-fold!
+                                          ctx
+                                          offset
+                                          elem-ty)]
+                                      (compiler-backend-emit-fused-gep-store-rest
+                                        ctx
+                                        gep-dst
+                                        disp
+                                        base
+                                        offset
+                                        elem-ty
+                                        value
+                                        store-ty
+                                        after-store
+                                        out))))]
+                              [_ unit]))))]
+                    [(Load load-dst src load-ty)
+                      (when
+                        (be_operand.compiler-backend-branch-uses-var?
+                          src
+                          gep-dst)
+                        (return
+                          (let
+                            [disp
+                              (compiler-backend-consume-gep-fold!
+                                ctx
+                                offset
+                                elem-ty)]
+                            (compiler-backend-emit-fused-gep-load-rest
+                              ctx
+                              fallthrough
+                              gep-dst
+                              disp
+                              base
+                              offset
+                              elem-ty
+                              load-dst
+                              load-ty
+                              instrs
+                              after-gep
+                              out))))]
+                    [(StorePtr dst value store-ty)
+                      (when
+                        (be_operand.compiler-backend-branch-uses-var?
+                          dst
+                          gep-dst)
+                        (return
+                          (let
+                            [disp
+                              (compiler-backend-consume-gep-fold!
+                                ctx
+                                offset
+                                elem-ty)]
+                            (compiler-backend-emit-fused-gep-store-rest
+                              ctx
+                              gep-dst
+                              disp
+                              base
+                              offset
+                              elem-ty
+                              value
+                              store-ty
+                              after-gep
+                              out))))]
+                    [(CopyBytes copy-dst copy-src copy-size)
+                      (if (be_operand.compiler-backend-branch-uses-var?
+                        copy-dst
+                        gep-dst)
+                        (let
+                          [protect-n : i64
+                            (be_scalar.compiler-backend-copy-run-protect-count
+                              backend-state
+                              assignments
+                              instrs
+                              after-gep)]
+                          [protect : (__tl_dyn-array String)
+                            (be_scalar.compiler-backend-copy-run-protect-exclude
+                              backend-state
+                              assignments
+                              instrs
+                              after-gep)]
+                          (return
+                            (compiler-backend-emit-fused-result-rest
+                              function-state
+                              backend-state
+                              (let
+                                [disp
+                                  (compiler-backend-consume-gep-fold!
+                                    ctx
+                                    offset
+                                    elem-ty)]
+                                (compiler-backend-emit-copy-bytes-from-gep-avoid
+                                  type-segment-bases
+                                  assignments
+                                  base
+                                  offset
+                                  elem-ty
+                                  copy-src
+                                  copy-size
+                                  protect
+                                  protect-n
+                                  disp
+                                  backend-state))
+                              after-gep
+                              out)))
+                        (return
+                          (compiler-backend-emit-gep-copy-src-rest
+                            ctx
+                            fallthrough
+                            instr
+                            gep-dst
+                            base
+                            offset
+                            elem-ty
+                            copy-dst
+                            copy-src
+                            copy-size
+                            instrs
+                            index
+                            after-gep
+                            out)))]
+                    [_ unit])))]))
+        (compiler-backend-emit-instrs-normal
+          ctx
+          fallthrough
+          instr
+          instrs
+          index
+          out))]))
 
 (defenum CompilerBackendMaybeBitTest
   (No)
@@ -13009,7 +13072,9 @@
                 [_ false])
               (be_operand.compiler-backend-branch-uses-var? test-lhs dst)
               (compiler-backend-bit-test-one? test-rhs)
-              (be_simd.compiler-backend-var-single-use? ctx.use-counts test-dst)
+              (be_simd.compiler-backend-var-single-use?
+                (compiler-backend-ctx-use-counts ctx)
+                test-dst)
               (be_operand.compiler-backend-branch-uses-var? cond test-dst)
               ;; The mask needs no availability test of its own: a known mask can
               ;; always be placed. A literal materializes into the result's home or
@@ -13085,8 +13150,12 @@
       [(Some mask shift-dst _ _ _ _ _ shift-ty)
         (if (and
           (compiler-backend-bit-test-mask-known? mask)
-          (be_simd.compiler-backend-var-single-use? ctx.use-counts masked)
-          (be_simd.compiler-backend-var-single-use? ctx.use-counts shift-dst))
+          (be_simd.compiler-backend-var-single-use?
+            (compiler-backend-ctx-use-counts ctx)
+            masked)
+          (be_simd.compiler-backend-var-single-use?
+            (compiler-backend-ctx-use-counts ctx)
+            shift-dst))
           (compiler-backend-bit-test-branch-tail
             ctx
             shift-dst
@@ -13117,7 +13186,9 @@
               (compiler-backend-bit-test-shr-mask lhs)]
             (if (and
               (compiler-backend-bit-test-mask-known? mask)
-              (be_simd.compiler-backend-var-single-use? ctx.use-counts dst)
+              (be_simd.compiler-backend-var-single-use?
+                (compiler-backend-ctx-use-counts ctx)
+                dst)
               (< (+ index 1) instrs.len))
               (compiler-backend-bit-test-branch-tail
                 ctx
@@ -13245,8 +13316,10 @@
     [(fields assignments backend-state)
       (let
         [uses : i64
-          (if (and (>= dst 0) (< dst (array-length ctx.use-counts)))
-            (array-ref ctx.use-counts dst)
+          (if (and
+            (>= dst 0)
+            (< dst (array-length (compiler-backend-ctx-use-counts ctx))))
+            (array-ref (compiler-backend-ctx-use-counts ctx) dst)
             0)]
         (unless
           (and
@@ -13525,7 +13598,9 @@
         (and
           (< index instrs.len)
           (compiler-backend-gep-fold-64bit-int? ty)
-          (be_simd.compiler-backend-var-single-use? ctx.use-counts dst))
+          (be_simd.compiler-backend-var-single-use?
+            (compiler-backend-ctx-use-counts ctx)
+            dst))
         (return (No)))
       (match rhs
         [(I64 n)
@@ -13551,7 +13626,7 @@
                         1)
                       (not
                         (be_simd.compiler-backend-var-single-use?
-                          ctx.use-counts
+                          (compiler-backend-ctx-use-counts ctx)
                           address-dst))
                       (not
                         (compiler-backend-var-fuse-safe?
@@ -13736,7 +13811,9 @@
   (match ctx
     [(fields backend-state)
       (or
-        (be_simd.compiler-backend-var-single-use? ctx.use-counts var)
+        (be_simd.compiler-backend-var-single-use?
+          (compiler-backend-ctx-use-counts ctx)
+          var)
         (compiler-backend-var-fuse-safe? backend-state var))]))
 
 (define (compiler-backend-flags-not-branch-match
@@ -14192,254 +14269,259 @@
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
   (match ctx
     [(fields
-      type-segment-bases
-      source-function
-      blocks
-      assignments
-      vars
-      types
-      program-index
-      use-counts
-      function-state
-      backend-state)
-      (if (and
-        (be_simd.compiler-backend-var-single-use? use-counts dst)
-        (be_scalar.compiler-backend-rax-forwardable-binop?
-          types
-          (be_state.compiler-backend-program-index-representations-borrow
-            program-index)
-          assignments
-          op
-          lhs
-          rhs
-          ty)
-        (compiler-backend-rest-starts-rax-forwardable-consumer?
-          types
-          (be_state.compiler-backend-program-index-representations-borrow
-            program-index)
-          assignments
-          dst
-          instrs
-          index))
-        (let
-          [head
-            (try
-              (be_scalar.compiler-backend-emit-binop-to-rax
-                type-segment-bases
-                types
-                (be_state.compiler-backend-program-index-representations-borrow
-                  program-index)
-                assignments
+        type-segment-bases
+        source-function
+        blocks
+        assignments
+        vars
+        types
+        program-index
+        function-state
+        backend-state)
+      (let
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
+        (if (and
+          (be_simd.compiler-backend-var-single-use? use-counts dst)
+          (be_scalar.compiler-backend-rax-forwardable-binop?
+            types
+            (be_state.compiler-backend-program-index-representations-borrow
+              program-index)
+            assignments
+            op
+            lhs
+            rhs
+            ty)
+          (compiler-backend-rest-starts-rax-forwardable-consumer?
+            types
+            (be_state.compiler-backend-program-index-representations-borrow
+              program-index)
+            assignments
+            dst
+            instrs
+            index))
+          (let
+            [head
+              (try
+                (be_scalar.compiler-backend-emit-binop-to-rax
+                  type-segment-bases
+                  types
+                  (be_state.compiler-backend-program-index-representations-borrow
+                    program-index)
+                  assignments
+                  dst
+                  op
+                  lhs
+                  rhs
+                  ty
+                  false
+                  backend-state))]
+            (be_state.compiler-backend-asm-append
+              out
+              (be_scalar.compiler-backend-emergency-wrap head backend-state))
+            (return
+              (be_state.compiler-backend-emit-instrs-continue-mode!
+                function-state
+                (Rax dst ty)
+                index)))
+          (if (and
+            (be_facts.compiler-backend-compare-op? op)
+            (compiler-backend-fuse-ok? ctx dst))
+            (when
+              (< index instrs.len)
+              (let
+                [next
+                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
+                [after-branch : i64 (+ index 1)]
+                [float? : bool
+                  (be_scalar.compiler-backend-binop-f64?
+                    types
+                    (be_state.compiler-backend-program-index-representations-borrow
+                      program-index)
+                    lhs
+                    rhs
+                    ty)]
+                (match next
+                  [(Return maybe)
+                    (if (or (< after-branch instrs.len) float?)
+                      unit
+                      (match maybe
+                        [(Some value)
+                          (when
+                            (be_operand.compiler-backend-branch-uses-var?
+                              value
+                              dst)
+                            (return
+                              (compiler-backend-emit-terminator-into
+                                (be_scalar.compiler-backend-emit-binop-return
+                                  type-segment-bases
+                                  backend-state
+                                  source-function
+                                  blocks
+                                  types
+                                  (be_state.compiler-backend-program-index-representations-borrow
+                                    program-index)
+                                  assignments
+                                  vars
+                                  op
+                                  lhs
+                                  rhs
+                                  ty)
+                                out
+                                backend-state)))]
+                        [(No) unit]))]
+                  [(or (Branch cond true-label false-label)
+                       (TotalEnumBranch cond true-label false-label))
+                    (when
+                      (be_operand.compiler-backend-branch-uses-var? cond dst)
+                      (return
+                        (compiler-backend-emit-fused-compare-branch-rest
+                          ctx
+                          fallthrough
+                          dst
+                          op
+                          lhs
+                          rhs
+                          ty
+                          true-label
+                          false-label
+                          instrs
+                          after-branch
+                          out)))]
+                  ;; SS-P5(b) / VG-P-B: a scalar Select reading this comparison's
+                  ;; result and nothing else needs no boolean at all -- the compare's
+                  ;; own flags drive one `cmov<cc>`. The scratch registers are the
+                  ;; ones the SELECT's ordinary emission would have scavenged. The
+                  ;; emitter declines by
+                  ;; returning `No` whenever the operand shapes cannot guarantee the
+                  ;; compare's operands survive the two staging loads.
+                  [(Select sp)
+                    (let
+                      [select-dst : i64 sp.dst]
+                      [select-mask (& sp.mask)]
+                      [select-true (& sp.on-true)]
+                      [select-false (& sp.on-false)]
+                      [select-lanes : i64 sp.lanes]
+                      [select-ty (& sp.ty)]
+                      (match (if (and
+                        (= select-lanes 0)
+                        (be_operand.compiler-backend-branch-uses-var?
+                          select-mask
+                          dst))
+                        (if float?
+                          ;; A float compare: `mins`/`maxs` or the compare-mask blend.
+                          (be_scalar.compiler-backend-emit-float-select-on-compare
+                            assignments
+                            select-dst
+                            select-true
+                            select-false
+                            select-ty
+                            (& op)
+                            (& lhs)
+                            (& rhs)
+                            ;; A compare records its operand type; an old `Bool`
+                            ;; form is declined by the emitter.
+                            (& ty)
+                            backend-state)
+                          (be_simd.compiler-backend-emit-select-on-flags
+                            type-segment-bases
+                            assignments
+                            select-dst
+                            select-true
+                            select-false
+                            select-ty
+                            op
+                            lhs
+                            rhs
+                            (be_scalar.compiler-backend-binop-operand-ty
+                              types
+                              (be_state.compiler-backend-program-index-representations-borrow
+                                program-index)
+                              op
+                              lhs
+                              rhs
+                              ty)
+                            backend-state))
+                        (be_state.CompilerBackendMaybeAsm.No))
+                        [(Some head)
+                          (return
+                            (compiler-backend-emit-fused-result-rest
+                              function-state
+                              backend-state
+                              (Ok head)
+                              after-branch
+                              out))]
+                        [(No) unit]))]
+                  [(UnOp not-dst (Not) not-src (Bool))
+                    ;; A single-use `not` between a comparison and its branch
+                    ;; only reverses the two successors. Keep the compare
+                    ;; flags live, omit both boolean materializations, and
+                    ;; branch to the opposite labels directly.
+                    (when
+                      (and
+                        (be_simd.compiler-backend-var-single-use?
+                          use-counts
+                          dst)
+                        (be_simd.compiler-backend-var-single-use?
+                          use-counts
+                          not-dst)
+                        (be_operand.compiler-backend-branch-uses-var?
+                          not-src
+                          dst))
+                      (when
+                        (< after-branch instrs.len)
+                        (let
+                          [branch
+                            (compiler_ir_types.compiler-ir-instr-seq-borrow
+                              instrs
+                              after-branch)]
+                          [after-not-branch : i64 (+ after-branch 1)]
+                          (match branch
+                            [(or (Branch cond true-label false-label)
+                                 (TotalEnumBranch cond true-label false-label))
+                              (when
+                                (be_operand.compiler-backend-branch-uses-var?
+                                  cond
+                                  not-dst)
+                                (return
+                                  (compiler-backend-emit-fused-compare-branch-rest
+                                    ctx
+                                    fallthrough
+                                    dst
+                                    op
+                                    lhs
+                                    rhs
+                                    ty
+                                    false-label
+                                    true-label
+                                    instrs
+                                    after-not-branch
+                                    out)))]
+                            [_ unit]))))]
+                  [_ unit])))
+            ;; The comparison materializes (a stored bool or a phi input reads it), so
+            ;; the setcc/movzb stay -- but an adjacent branch on that same boolean can
+            ;; still read the comparison's own flags instead of re-deriving them. Every
+            ;; other binop falls straight through to the ordinary emission there.
+            (return
+              (compiler-backend-emit-materialized-compare-branch-step
+                ctx
+                fallthrough
+                instr
                 dst
                 op
                 lhs
                 rhs
                 ty
-                false
-                backend-state))]
-          (be_state.compiler-backend-asm-append
-            out
-            (be_scalar.compiler-backend-emergency-wrap head backend-state))
-          (return
-            (be_state.compiler-backend-emit-instrs-continue-mode!
-              function-state
-              (Rax dst ty)
-              index)))
-        (if (and
-          (be_facts.compiler-backend-compare-op? op)
-          (compiler-backend-fuse-ok? ctx dst))
-          (when
-            (< index instrs.len)
-            (let
-              [next
-                (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
-              [after-branch : i64 (+ index 1)]
-              [float? : bool
-                (be_scalar.compiler-backend-binop-f64?
-                  types
-                  (be_state.compiler-backend-program-index-representations-borrow
-                    program-index)
-                  lhs
-                  rhs
-                  ty)]
-              (match next
-                [(Return maybe)
-                  (if (or (< after-branch instrs.len) float?)
-                    unit
-                    (match maybe
-                      [(Some value)
-                        (when
-                          (be_operand.compiler-backend-branch-uses-var?
-                            value
-                            dst)
-                          (return
-                            (compiler-backend-emit-terminator-into
-                              (be_scalar.compiler-backend-emit-binop-return
-                                type-segment-bases
-                                backend-state
-                                source-function
-                                blocks
-                                types
-                                (be_state.compiler-backend-program-index-representations-borrow
-                                  program-index)
-                                assignments
-                                vars
-                                op
-                                lhs
-                                rhs
-                                ty)
-                              out
-                              backend-state)))]
-                      [(No) unit]))]
-                [(or (Branch cond true-label false-label)
-                     (TotalEnumBranch cond true-label false-label))
-                  (when
-                    (be_operand.compiler-backend-branch-uses-var? cond dst)
-                    (return
-                      (compiler-backend-emit-fused-compare-branch-rest
-                        ctx
-                        fallthrough
-                        dst
-                        op
-                        lhs
-                        rhs
-                        ty
-                        true-label
-                        false-label
-                        instrs
-                        after-branch
-                        out)))]
-                ;; SS-P5(b) / VG-P-B: a scalar Select reading this comparison's
-                ;; result and nothing else needs no boolean at all -- the compare's
-                ;; own flags drive one `cmov<cc>`. The scratch registers are the
-                ;; ones the SELECT's ordinary emission would have scavenged. The
-                ;; emitter declines by
-                ;; returning `No` whenever the operand shapes cannot guarantee the
-                ;; compare's operands survive the two staging loads.
-                [(Select sp)
-                  (let
-                    [select-dst : i64 sp.dst]
-                    [select-mask (& sp.mask)]
-                    [select-true (& sp.on-true)]
-                    [select-false (& sp.on-false)]
-                    [select-lanes : i64 sp.lanes]
-                    [select-ty (& sp.ty)]
-                    (match (if (and
-                      (= select-lanes 0)
-                      (be_operand.compiler-backend-branch-uses-var?
-                        select-mask
-                        dst))
-                      (if float?
-                        ;; A float compare: `mins`/`maxs` or the compare-mask blend.
-                        (be_scalar.compiler-backend-emit-float-select-on-compare
-                          assignments
-                          select-dst
-                          select-true
-                          select-false
-                          select-ty
-                          (& op)
-                          (& lhs)
-                          (& rhs)
-                          ;; A compare records its operand type; an old `Bool`
-                          ;; form is declined by the emitter.
-                          (& ty)
-                          backend-state)
-                        (be_simd.compiler-backend-emit-select-on-flags
-                          type-segment-bases
-                          assignments
-                          select-dst
-                          select-true
-                          select-false
-                          select-ty
-                          op
-                          lhs
-                          rhs
-                          (be_scalar.compiler-backend-binop-operand-ty
-                            types
-                            (be_state.compiler-backend-program-index-representations-borrow
-                              program-index)
-                            op
-                            lhs
-                            rhs
-                            ty)
-                          backend-state))
-                      (be_state.CompilerBackendMaybeAsm.No))
-                      [(Some head)
-                        (return
-                          (compiler-backend-emit-fused-result-rest
-                            function-state
-                            backend-state
-                            (Ok head)
-                            after-branch
-                            out))]
-                      [(No) unit]))]
-                [(UnOp not-dst (Not) not-src (Bool))
-                  ;; A single-use `not` between a comparison and its branch
-                  ;; only reverses the two successors. Keep the compare
-                  ;; flags live, omit both boolean materializations, and
-                  ;; branch to the opposite labels directly.
-                  (when
-                    (and
-                      (be_simd.compiler-backend-var-single-use? use-counts dst)
-                      (be_simd.compiler-backend-var-single-use?
-                        use-counts
-                        not-dst)
-                      (be_operand.compiler-backend-branch-uses-var? not-src dst))
-                    (when
-                      (< after-branch instrs.len)
-                      (let
-                        [branch
-                          (compiler_ir_types.compiler-ir-instr-seq-borrow
-                            instrs
-                            after-branch)]
-                        [after-not-branch : i64 (+ after-branch 1)]
-                        (match branch
-                          [(or (Branch cond true-label false-label)
-                               (TotalEnumBranch cond true-label false-label))
-                            (when
-                              (be_operand.compiler-backend-branch-uses-var?
-                                cond
-                                not-dst)
-                              (return
-                                (compiler-backend-emit-fused-compare-branch-rest
-                                  ctx
-                                  fallthrough
-                                  dst
-                                  op
-                                  lhs
-                                  rhs
-                                  ty
-                                  false-label
-                                  true-label
-                                  instrs
-                                  after-not-branch
-                                  out)))]
-                          [_ unit]))))]
-                [_ unit])))
-          ;; The comparison materializes (a stored bool or a phi input reads it), so
-          ;; the setcc/movzb stay -- but an adjacent branch on that same boolean can
-          ;; still read the comparison's own flags instead of re-deriving them. Every
-          ;; other binop falls straight through to the ordinary emission there.
-          (return
-            (compiler-backend-emit-materialized-compare-branch-step
-              ctx
-              fallthrough
-              instr
-              dst
-              op
-              lhs
-              rhs
-              ty
-              instrs
-              index
-              out))))
-      (compiler-backend-emit-instrs-normal
-        ctx
-        fallthrough
-        instr
-        instrs
-        index
-        out)]))
+                instrs
+                index
+                out))))
+        (compiler-backend-emit-instrs-normal
+          ctx
+          fallthrough
+          instr
+          instrs
+          index
+          out))]))
 
 ;; A `bit_and` count mask the shifts reading it apply themselves
 ;; (be_scalar.compiler-backend-shift-count-mask-free).
@@ -15019,7 +15101,6 @@
   [spans : compiler_ir_types.CompilerSourceSpans]
   [span-index : be_state.CompilerBackendSourceSpanIndex]
   [func-diag : compiler_diagnostic.CompilerDiagnostic]
-  [use-counts : (__tl_dyn-array i64)]
   [prefix : (& str)]
   [suffix : (& str)]) : be_state.ResultCompilerBackend
   ;; One body buffer per function: the whole block/instruction spine appends
@@ -15028,19 +15109,22 @@
   (let
     ;; Edge lookups build this function's edge index from `all-blocks` on
     ;; first use; start without one.
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state
+        program-index.backend-state)]
     [_edge-index-clear : unit
       (be_state.compiler-backend-function-state-set-i64-array!
-        (be_state.compiler-backend-state-function-state
-          program-index.backend-state)
+        function-state
         be_state.compiler-backend-function-i64-array-edge-index
         (__tl_make-array i64 0))]
     [_avx2-sign-bit-plan : unit
       (be_simd.compiler-backend-avx2-sign-bit-mask-plan!
-        (be_state.compiler-backend-state-function-state
-          program-index.backend-state)
+        function-state
         vars
         all-blocks
-        (& use-counts))]
+        (be_state.compiler-backend-function-state-i64-array-borrow
+          (& function-state)
+          be_state.compiler-backend-function-i64-array-fuse-use-counts))]
     ;; `compiler-backend-emit-function` seeds `frame-may-escape` from the
     ;; pre-coloring blocks so dead stack-slot var-id reuse cannot cause false
     ;; frame-escape aliasing at -O0; leave any seeded value intact here.
@@ -15083,10 +15167,8 @@
                 spans
                 span-index
                 func-diag
-                use-counts
                 program-index.backend-state
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state))
+                function-state)
               seq
               (&mut out))]))]
     [_suffix : unit
@@ -19828,12 +19910,10 @@
 (define (compiler-backend-gep-fold-blocks-have-candidate?
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : bool
   (match blocks
-    [(Array seq)
-      (compiler-backend-gep-fold-block-seq-has-candidate?
-        (owned_view.compiler-owned-reference-shared-view seq))]))
+    [(Array seq) (compiler-backend-gep-fold-block-seq-has-candidate? seq)]))
 
 (define (compiler-backend-gep-fold-block-seq-has-candidate?
-  [blocks : compiler_ir_types.CompilerIrBlockSeq]) : bool
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockSeq)]) : bool
   (let
     [count : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]
     [b : i64 0]
@@ -19874,7 +19954,7 @@
         (compiler-backend-gep-fold-block-array (& blocks))]
       [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [uses : (__tl_dyn-array i64)
-        (compiler-backend-function-use-counts vars blocks)]
+        (compiler-backend-function-use-counts vars (& blocks))]
       [cand-base : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [cand-k : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [cand-block : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
@@ -20099,7 +20179,7 @@
     [(LookupMissing) (- 0 1)]))
 
 (define (compiler-backend-placement-fill!
-  [slots : (__tl_dyn-array i64)]
+  [slots : (&mut slots (__tl_dyn-array i64))]
   [value : i64]) : unit
   (let
     [n : i64 (array-length slots)]
@@ -20175,7 +20255,7 @@
     [closes? : bool false]
     (for [i (iterator.range 0 n)]
       (set! (array-ref succ-off i) write)
-      (match (compiler_ir_types.compiler-ir-block-seq-ref seq i)
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow seq i)
         [(Block _ instrs)
           (let
             [kind : i64 (compiler-backend-placement-term-kind instrs)]
@@ -20269,7 +20349,7 @@
 ;; first and every block lands on the smallest loop that contains it.
 (define (compiler-backend-placement-sort-headers!
   [sorted : (&mut sorted (__tl_dyn-array i64))]
-  [size : (__tl_dyn-array i64)]
+  [size : (& size (__tl_dyn-array i64))]
   [count : i64]) : unit
   (for [i (iterator.range 1 count)]
     (let
@@ -20286,10 +20366,10 @@
 ;; the second -- innermost first -- gives every block the smallest loop that
 ;; owns it.
 (define (compiler-backend-placement-loop-info!
-  [st : CompilerBackendPlacement]
+  [st : (&mut st CompilerBackendPlacement)]
   [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [sorted : (&mut sorted (__tl_dyn-array i64))]
-  [size : (__tl_dyn-array i64)]
+  [size : (&mut size (__tl_dyn-array i64))]
   [header-count : i64]) : unit
   (let
     [generation : i64 0]
@@ -20334,7 +20414,7 @@
 ;; ordinal per Gep, whether or not the offset folded, so this count is the
 ;; block's slice of the table.
 (define (compiler-backend-placement-gep-count
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]) : i64
+  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]) : i64
   (let
     [n : i64 instrs.len]
     [total : i64 0]
@@ -20601,7 +20681,7 @@
           [_ unit]))])
   (for [round (iterator.range 0 2)]
     (for [i (iterator.range 0 total)]
-      (match (compiler_ir_types.compiler-ir-block-seq-ref
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow
         seq
         (array-ref st.members i))
         [(Block _ instrs)
@@ -20656,7 +20736,7 @@
 
 (define (compiler-backend-placement-counting-test?
   [st : (& st CompilerBackendPlacement)]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
+  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [g : i64]) : bool
   (match (compiler-backend-placement-branch-cond instrs)
     [(Var v)
@@ -20678,8 +20758,8 @@
                     (and
                       (compiler_ir_types.compiler-ir-binop-compare? (& op))
                       (or
-                        (and li (cb-bound? st (& instrs) g o? (& r)))
-                        (and ri (cb-bound? st (& instrs) g o? (& l))))))))]
+                        (and li (cb-bound? st instrs g o? (& r)))
+                        (and ri (cb-bound? st instrs g o? (& l))))))))]
             [_ unit])
           (-= i 1))
         false)]
@@ -20711,7 +20791,7 @@
             (if (and
               (= (array-ref st.term-kind b) 2)
               (compiler-backend-placement-succ-outside? st nest b generation))
-              (match (compiler_ir_types.compiler-ir-block-seq-ref seq b)
+              (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
                 [(Block _ instrs)
                   (when
                     (compiler-backend-placement-counting-test?
@@ -21652,7 +21732,7 @@
     [total : i64 0]
     (for [i (iterator.range 0 n)]
       (set! (array-ref starts i) total)
-      (match (compiler_ir_types.compiler-ir-block-seq-ref seq i)
+      (match (compiler_ir_types.compiler-ir-block-seq-borrow seq i)
         [(Block _ instrs)
           (+= total (compiler-backend-placement-gep-count instrs))]))
     (set! (array-ref starts n) total)
@@ -21769,9 +21849,7 @@
         (__tl_make-array i64 vars.count)
         (__tl_make-array i64 vars.count)
         (__tl_make-array i64 vars.count))]
-    (compiler-backend-placement-fill!
-      (be_state.compiler-backend-global-shared-view st.inner)
-      (- 0 1))
+    (compiler-backend-placement-fill! (&mut st.inner) (- 0 1))
     ;; The three per-variable tables are deliberately NOT filled: the only
     ;; generations that read them come from the rotation walk, which starts
     ;; above `4 * (header-count + 1)` and so can never be the 0 a fresh array
@@ -21783,7 +21861,7 @@
 
 ;; Record loop membership and, when permitted, leave the layout in `st.order`.
 (define (compiler-backend-placement-plan!
-  [st : CompilerBackendPlacement]
+  [st : (&mut st CompilerBackendPlacement)]
   [nest : (&mut nest compiler_regalloc.CompilerRegLoopNest)]
   [header-count : i64]
   [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
@@ -21796,10 +21874,10 @@
     [size : (__tl_dyn-array i64) (__tl_make-array i64 st.count)]
     [dest : i64 st.count]
     (compiler-backend-placement-loop-info!
-      (be_state.compiler-backend-global-shared-view st)
+      st
       nest
       (&mut sorted)
-      size
+      (&mut size)
       header-count)
     ;; Each walk stamps the nest with its own generations: loop-info! [1, 2h],
     ;; exit sinking (2h, 4h] -- its sink point's spans, then its own walk --
@@ -21809,7 +21887,7 @@
       (for [i (iterator.range 0 st.count)]
         (set! (array-ref st.pos i) i))
       (compiler-backend-placement-gather!
-        (&mut st)
+        st
         nest
         header-count
         (* 6 (+ header-count 1))
@@ -21819,7 +21897,7 @@
       (set!
         dest
         (compiler-backend-placement-sink-exits!
-          (&mut st)
+          st
           nest
           (& sorted)
           header-count
@@ -21829,7 +21907,7 @@
     (when
       rotate?
       (compiler-backend-placement-rotate!
-        (&mut st)
+        st
         nest
         seq
         (& sorted)
@@ -21850,7 +21928,7 @@
             (set! d (- (cb-cold-stop st nest seq p lim) p)))
           (cond
             [(> d 0)
-              (compiler-backend-placement-move-before! (&mut st) p d dest)
+              (compiler-backend-placement-move-before! st p d dest)
               (-= lim d)]
             [else (+= p 1)]))))))
 
@@ -22013,7 +22091,7 @@
                 succ-buf
                 (compiler-backend-placement-vars seq))]
             (compiler-backend-placement-plan!
-              (be_state.compiler-backend-global-shared-view st)
+              (&mut st)
               (&mut nest)
               header-count
               (& seq)
@@ -22292,54 +22370,51 @@
   [pinned : i64]
   [keep-tail? : bool]
   [cold-labels : (& (__tl_dyn-array i64))]) : compiler_ir_types.CompilerIrBlockList
-  (let
-    [dense (be_state.compiler-backend-global-shared-view blocks)]
-    (match dense
-      [(Array seq)
-        (match (compiler-backend-placement-plan-for-seq
-          seq
-          sink?
-          pinned
-          keep-tail?
-          cold-labels)
-          [(No)
-            (be_state.compiler-backend-function-scratch-set-i64!
+  (match blocks
+    [(Array seq)
+      (match (compiler-backend-placement-plan-for-seq
+        (& seq)
+        sink?
+        pinned
+        keep-tail?
+        cold-labels)
+        [(No)
+          (be_state.compiler-backend-function-scratch-set-i64!
+            function-state
+            be_state.compiler-backend-scratch-i64-loop-block-count
+            0)
+          (Array seq)]
+        [(Some st)
+          (let
+            [n st.count]
+            [starts (__tl_make-array i64 (+ n 1))]
+            [total
+              (compiler-backend-placement-gep-starts! (& seq) (&mut starts))]
+            [sp (cb-apply-backphis bs asgn (&mut st) (& seq) pinned sink?)]
+            [sn (array-length (& sp))]
+            (compiler-backend-placement-retain-loop-blocks!
               function-state
-              be_state.compiler-backend-scratch-i64-loop-block-count
-              0)
-            blocks]
-          [(Some st)
-            (let
-              [n st.count]
-              [sp (cb-apply-backphis bs asgn (&mut st) (& seq) pinned sink?)]
-              [sn (array-length (& sp))]
-              (compiler-backend-placement-retain-loop-blocks!
-                function-state
-                (& seq)
-                st.inner)
-              (if (= sn 0)
-                blocks
-                (let
-                  [starts (__tl_make-array i64 (+ n 1))]
-                  [total
-                    (compiler-backend-placement-gep-starts! seq (&mut starts))]
-                  (if (not
-                    (compiler-backend-placement-gep-table-permutable?
-                      function-state
-                      total))
-                    blocks
-                    (begin
-                      (when
-                        (be_state.compiler-backend-function-state-bool?
-                          function-state
-                          be_state.compiler-backend-function-bool-gep-fold-ready)
-                        (compiler-backend-placement-permute-geps!
-                          function-state
-                          st.order
-                          starts
-                          n
-                          total))
-                      (Array (compiler_ir_types.CompilerIrBlockSeq sp sn)))))))])])))
+              (& seq)
+              st.inner)
+            (if (or
+              (= sn 0)
+              (not
+                (compiler-backend-placement-gep-table-permutable?
+                  function-state
+                  total)))
+              (Array seq)
+              (begin
+                (when
+                  (be_state.compiler-backend-function-state-bool?
+                    function-state
+                    be_state.compiler-backend-function-bool-gep-fold-ready)
+                  (compiler-backend-placement-permute-geps!
+                    function-state
+                    st.order
+                    starts
+                    n
+                    total))
+                (Array (compiler_ir_types.CompilerIrBlockSeq sp sn)))))])]))
 
 ;; Exclude formals whose incoming slots can be overwritten or exposed by
 ;; address. Copying a scalar value out of its slot leaves the home intact.
@@ -22844,13 +22919,23 @@
               split-reg-plan
               (& call-save-rewrite))
             split-reg-plan)]
-        [rewritten-blocks : compiler_ir_types.CompilerIrBlockList
-          (match (be_state.compiler-backend-global-shared-view
-            call-save-rewrite)
-            [(Rewrite out-blocks _ _ _ _) out-blocks])]
         [rewritten-vars : i64
           (match (& call-save-rewrite)
             [(Rewrite _ _ out-vars _ _) out-vars])]
+        [rewritten-unpacked : compiler_regalloc.CompilerRegCallSaveRewrite
+          call-save-rewrite]
+        [rewritten-origins-slot : (Array
+          compiler_regalloc.CompilerRegColorOrigins
+          1)
+          (array
+            (match (& rewritten-unpacked)
+              [(Rewrite _ _ _ _ _)
+                (compiler_regalloc.compiler-reg-color-origins 0 0)]))]
+        [rewritten-blocks : compiler_ir_types.CompilerIrBlockList
+          (match rewritten-unpacked
+            [(Rewrite out-blocks origins _ _ _)
+              (set! (array-ref rewritten-origins-slot 0) origins)
+              out-blocks])]
         [ir-unmodified? : bool
           (and
             plan-split-res.ep-live-valid?
@@ -22886,15 +22971,7 @@
         [fn-group-vars-raw : compiler_liveness.CompilerLiveI64Set
           (compiler_regalloc.compiler-reg-function-group-vars
             type-segment-bases
-            (&
-              (Function
-                name
-                (be_state.compiler-backend-global-shared-view params)
-                ret-ty
-                scratch-vars
-                (be_state.compiler-backend-global-shared-view rewritten-blocks)
-                (be_state.compiler-backend-global-shared-view function-abi)
-                cold?))
+            (& rewritten-blocks)
             plan-types
             (be_state.compiler-backend-program-index-representations-borrow
               program-index))]
@@ -22941,11 +23018,15 @@
               name
               scratch-vars)
             (compiler_liveness.compiler-live-set-empty))]
+        [has-source-span-pins? : bool
+          (>
+            (compiler_liveness.compiler-live-set-word-count
+              (& source-span-pinned-vars))
+            0)]
         [coloring-pinned-vars : compiler_liveness.CompilerLiveI64Set
           (compiler_liveness.compiler-live-set-union
             fusion-pinned-vars
-            (be_state.compiler-backend-global-shared-view
-              source-span-pinned-vars))]
+            source-span-pinned-vars)]
         ;; Direct caller-frame stack homes for eligible read-only 8-byte
         ;; incoming stack parameters: skip local spill slots during coloring
         ;; and elide their prologue copies.
@@ -22984,26 +23065,24 @@
           ;; vector and mask homes need this layout even when sharing is off.
           (if (not (or full-width-homes? share-stack-slots?))
             None
-            (match (& call-save-rewrite)
-              [(Rewrite _ origins _ _ _)
-                (compiler_regalloc.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
-                  origins
-                  type-segment-bases
-                  (& rewritten-reg-plan)
-                  (be_state.compiler-backend-program-index-representations-borrow
-                    program-index)
-                  (& fn-group-vars)
-                  (& params)
-                  (& rewritten-blocks)
-                  scratch-vars
-                  rewritten-vars
-                  (& coloring-pinned-vars)
-                  (& direct-stack-offsets)
-                  (> params.len source-param-count)
-                  (and scalar-pipeline? (not scalar-registers-enabled))
-                  share-stack-slots?
-                  shared-ep-live-valid?
-                  (& shared-ep-live))]))]
+            (compiler_regalloc.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+              (& (array-ref rewritten-origins-slot 0))
+              type-segment-bases
+              (& rewritten-reg-plan)
+              (be_state.compiler-backend-program-index-representations-borrow
+                program-index)
+              (& fn-group-vars)
+              (& params)
+              (& rewritten-blocks)
+              scratch-vars
+              rewritten-vars
+              (& coloring-pinned-vars)
+              (& direct-stack-offsets)
+              (> params.len source-param-count)
+              (and scalar-pipeline? (not scalar-registers-enabled))
+              share-stack-slots?
+              shared-ep-live-valid?
+              (& shared-ep-live)))]
         [slot-vars : i64
           (match (& coloring)
             ;; Synthetic scratch ids are register-only and are not referenced
@@ -23023,10 +23102,7 @@
           (match (& coloring)
             [(None) coloring-spans]
             [(Remap remap _ _ _ _)
-              (if (>
-                (compiler_liveness.compiler-live-set-word-count
-                  source-span-pinned-vars)
-                0)
+              (if has-source-span-pins?
                 (be_state.compiler-backend-remap-source-spans
                   coloring-spans
                   name
@@ -23113,9 +23189,14 @@
             (& rewritten-blocks))
             2
             1)]
+        [rewritten-blocks-count : i64
+          (compiler_ir_types.compiler-ir-block-list-count (& rewritten-blocks))]
         [colored-blocks : compiler_ir_types.CompilerIrBlockList
           (match (& coloring)
-            [(None) rewritten-blocks]
+            [(None)
+              (replace!
+                rewritten-blocks
+                (compiler_ir_types.compiler-ir-block-list-empty))]
             [(Remap remap _ _ _ _)
               (compiler_regalloc.compiler-reg-remap-blocks
                 remap
@@ -23232,61 +23313,53 @@
           ;; The one consumer that leaned on the baseline extent, the phi
           ;; staged-copy proof's target-entry query, gets the phi input homes
           ;; through its edge home mask instead.
-          (compiler_regalloc.compiler-reg-with-analysis-scratch
-            emit-vars
-            (be_state.compiler-backend-global-shared-view emit-blocks-list)
-            (if (compiler-backend-assignments-have-register-home?
-              scavenge-assignments)
-              (match (if shared-ep-live-valid?
-                (match (& call-save-rewrite)
-                  [(Rewrite orig-blocks _ _ _ _)
-                    (unsafe
-                      ;; unsafe: grows the global liveness id buffer here; reset before this arena ends
-                      (compiler_regalloc.compiler-reg-scavenge-selection-from-ep-live
-                        orig-blocks
-                        (& emit-blocks-list)
-                        (& shared-ep-live)
-                        (compiler_regalloc.compiler-reg-plan-assignments
-                          (& rewritten-reg-plan))
-                        (& coloring)
-                        rewritten-vars
-                        emit-vars))])
-                (compiler_regalloc.CompilerRegMaybeSelection.No))
-                [(Some reused) reused]
-                [(No)
-                  (let
-                    [scavenge-func : compiler_ir_types.CompilerIrFunction
-                      (Function
-                        name
-                        (be_state.compiler-backend-global-shared-view
-                          emit-params)
-                        ret-ty
-                        emit-vars
-                        (be_state.compiler-backend-global-shared-view
-                          emit-blocks-list)
-                        function-abi
-                        cold?)]
-                    (unsafe
-                      ;; unsafe: grows the global liveness id buffer here; reset before this arena ends
+          (let
+            [scavenge-body
+              (if (compiler-backend-assignments-have-register-home?
+                scavenge-assignments)
+                (match (if (and
+                  shared-ep-live-valid?
+                  (=
+                    rewritten-blocks-count
+                    (compiler_ir_types.compiler-ir-block-list-count
+                      (& emit-blocks-list))))
+                  ;; The pre-coloring blocks the ep-live describes. They moved
+                  ;; into `colored-blocks` only when coloring is the identity;
+                  ;; the emitted list then stands in for them.
+                  (compiler_regalloc.compiler-reg-scavenge-selection-from-ep-live
+                    (match (& coloring)
+                      [(None) (& emit-blocks-list)]
+                      [(Remap _ _ _ _ _) (& rewritten-blocks)])
+                    (& emit-blocks-list)
+                    (& shared-ep-live)
+                    (compiler_regalloc.compiler-reg-plan-assignments
+                      (& rewritten-reg-plan))
+                    (& coloring)
+                    rewritten-vars
+                    emit-vars)
+                  (compiler_regalloc.CompilerRegMaybeSelection.No))
+                  [(Some reused) reused]
+                  [(No)
+                    (let
+                      [scavenge-live : compiler_liveness.CompilerFunctionLiveness
+                        (compiler_liveness.compiler-live-analyze-blocks-edge-precise
+                          (& emit-blocks-list)
+                          emit-vars)]
                       (compiler_regalloc.compiler-reg-live-interval-selection-with-live-in
-                        (& scavenge-func)
-                        (&
-                          (compiler_liveness.compiler-live-analyze-function-edge-precise
-                            (& scavenge-func)))
-                        false)))])
-              (compiler_regalloc.CompilerRegIntervalSelection.Selection
-                (compiler_regalloc.compiler-reg-interval-seq-empty)
-                (compiler_regalloc.compiler-reg-interval-index-build
-                  (& (compiler_regalloc.compiler-reg-interval-seq-empty))
-                  0))))]
-        [scavenge-intervals : compiler_regalloc.CompilerRegIntervalSeq
-          (match (be_state.compiler-backend-global-shared-view
-            scavenge-selection)
-            [(Selection hulls _) hulls])]
-        [scavenge-segments : (__tl_dyn-array
-          compiler_regalloc.CompilerRegIntervalSeq)
-          (match scavenge-selection
-            [(Selection _ index) index.segments])]
+                        (& emit-blocks-list)
+                        emit-vars
+                        (& scavenge-live)
+                        false))])
+                (compiler_regalloc.CompilerRegIntervalSelection.Selection
+                  (compiler_regalloc.compiler-reg-interval-seq-empty)
+                  (compiler_regalloc.compiler-reg-interval-index-build
+                    (& (compiler_regalloc.compiler-reg-interval-seq-empty))
+                    0)))]
+            (if (compiler_regalloc.compiler-reg-analysis-needs-scratch-ref?
+              emit-vars
+              (& emit-blocks-list))
+              (with-scratch scavenge-body)
+              scavenge-body))]
         [types : compiler_regalloc.CompilerRegVarTypes
           (match (& coloring)
             [(None) plan-types]
@@ -23394,13 +23467,15 @@
           : unit
           ;; The logical extent includes widened stack homes and register-only
           ;; ids beyond the physical frame.
-          (compiler-backend-scavenge-install-ctx-from-intervals!
-            function-state
-            emit-vars
-            scavenge-assignments
-            scavenge-intervals
-            ;; Rows exist only for the emitted function's own vars.
-            scavenge-segments)]
+          (match scavenge-selection
+            [(Selection scavenge-intervals scavenge-index)
+              (compiler-backend-scavenge-install-ctx-from-intervals!
+                function-state
+                emit-vars
+                scavenge-assignments
+                scavenge-intervals
+                ;; Rows exist only for the emitted function's own vars.
+                scavenge-index.segments)])]
         (if (not (string.eq inline-memory-name ""))
           (let
             [line-table : String
@@ -23805,11 +23880,6 @@
                   program-index.backend-state
                   assignments
                   emit-blocks-list))]
-            [_fuse-need : unit
-              (compiler-backend-fuse-need-enable!
-                program-index.backend-state
-                (& use-counts)
-                fuse-free-counts)]
             [_non-nan-floats : unit
               (be_simd.compiler-backend-non-nan-float-plan!
                 (be_state.compiler-backend-state-function-state
@@ -23849,6 +23919,11 @@
                     (& emit-blocks-list)
                     (& use-counts))
                   (__tl_make-array i64 0)))]
+            [_fuse-need : unit
+              (compiler-backend-fuse-need-enable!
+                program-index.backend-state
+                use-counts
+                fuse-free-counts)]
             [_identity-tail-forwarder : unit
               (be_state.compiler-backend-function-state-set-bool!
                 (be_state.compiler-backend-state-function-state
@@ -23885,7 +23960,6 @@
                 emit-spans
                 (be_state.compiler-backend-global-shared-view span-index)
                 (be_state.compiler-backend-global-shared-view func-diag)
-                use-counts
                 (if direct-rsp-eligible?
                   (if (> (string.string-length (& dwarf-parameters)) 0)
                     (& direct-prefix-buf)
@@ -24076,7 +24150,7 @@
                       (if (or
                         direct-rsp-eligible?
                         (= (string.string-length (& saving-prologue-body)) 0))
-                        (owned_view.compiler-owned-shared-view body)
+                        body
                         (str_cat.str-cat saving-prologue-body body ""))]
                     ;; Append the shared epilogue and the shared failure target.
                     [post-prologue : String
@@ -24378,8 +24452,7 @@
                     [trim-regs : (__tl_dyn-array String)
                       (if csr-trim-ok?
                         (be_peephole.compiler-backend-csr-trimmed-push-regs
-                          (be_state.compiler-backend-global-shared-view
-                            push-regs)
+                          (& push-regs)
                           rebase-result.csr-ref-mask
                           program-index.backend-state)
                         (unsafe
@@ -24388,7 +24461,7 @@
                               be_peephole.compiler-backend-rsp-rebase-no-push))))]
                     [trim-count : i64
                       (if csr-trim-ok?
-                        (compiler-backend-csr-push-reg-count trim-regs)
+                        (compiler-backend-csr-push-reg-count (& trim-regs))
                         push-count)]
                     [trim-attempt? : bool (< trim-count push-count)]
                     [trim-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
@@ -24414,10 +24487,10 @@
                     ;; the untrimmed text is used and the function keeps
                     ;; the frame it had.
                     [use-trim? : bool (and trim-attempt? trim-result.ok)]
-                    [base-push-regs : (__tl_dyn-array String)
+                    [base-push-regs
                       (if use-trim?
-                        trim-regs
-                        (be_state.compiler-backend-global-shared-view push-regs))]
+                        (& trim-regs)
+                        (& push-regs))]
                     [base-push-count : i64
                       (if use-trim?
                         trim-count
@@ -24458,7 +24531,7 @@
                     [anchor-push-regs : (__tl_dyn-array String)
                       (if (>= chosen-anchor 0)
                         (be_peephole.compiler-backend-rsp-rebase-with-rbp-push
-                          (& base-push-regs))
+                          base-push-regs)
                         (unsafe
                           (ptr-read
                             (ptr-addr-of
@@ -24489,9 +24562,9 @@
                       (if use-anchor?
                         chosen-anchor
                         -1)]
-                    [final-push-regs : (__tl_dyn-array String)
+                    [final-push-regs
                       (if use-anchor?
-                        anchor-push-regs
+                        (& anchor-push-regs)
                         base-push-regs)]
                     [final-push-count : i64
                       (if use-anchor?
@@ -24568,8 +24641,6 @@
                                 false
                                 program-index.backend-state)]
                             [else rebased])]
-                        [entry-symbol : String
-                          (owned_view.compiler-owned-shared-view symbol)]
                         [windows-describe? : bool
                           (be_scalar.compiler-backend-windows-framed-describe-saves?
                             target-policy
@@ -24583,39 +24654,37 @@
                               (be_scalar.compiler-backend-emit-function-entry-fpo-windows-anchored
                                 target-policy
                                 backend-state
-                                entry-symbol
+                                (& symbol)
                                 final-frame
                                 assignments
                                 slot-vars
-                                (& final-push-regs)
+                                final-push-regs
                                 final-push-count
                                 rbp-anchor)
                               (if (> final-push-count 0)
                                 (be_scalar.compiler-backend-emit-function-entry-fpo-push-anchored
                                   backend-state
-                                  entry-symbol
+                                  (& symbol)
                                   final-frame
-                                  (& final-push-regs)
+                                  final-push-regs
                                   final-push-count
                                   rbp-anchor)
                                 (be_scalar.compiler-backend-emit-function-entry-fpo
                                   backend-state
-                                  entry-symbol
+                                  (& symbol)
                                   final-frame)))
                             (be_scalar.compiler-backend-emit-function-entry
                               target-policy
-                              entry-symbol
+                              (& symbol)
                               final-frame
                               assignments
                               slot-vars
                               windows-describe?
                               program-index.backend-state))]
-                        [emitted-body : String
-                          (owned_view.compiler-owned-shared-view final-body)]
                         [described-result : be_state.ResultCompilerBackend
                           (if windows-describe?
                             (be_scalar.compiler-backend-windows-framed-save-splice
-                              (& emitted-body)
+                              (& final-body)
                               0
                               assignments
                               slot-vars
@@ -24623,7 +24692,7 @@
                               (& symbol)
                               func-diag
                               program-index.backend-state)
-                            (Ok emitted-body))]
+                            (Ok final-body))]
                         (return
                           (let
                             [described-body (try described-result)]
@@ -26592,9 +26661,9 @@ tl_shared_object_init:
   [_program : compiler_ir_types.CompilerIrProgram]
   [target-policy : be_state.CompilerBackendTargetPolicy]
   [mode : be_state.CompilerBackendMode]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [runtime-index : be_state.CompilerBackendRuntimeIndex]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -26609,7 +26678,7 @@ tl_shared_object_init:
     (and
       target-policy.shared-object
       (compiler-backend-references-raw-thread-init?
-        (& externs)
+        externs
         plan
         program-index
         (& runtime-index)
@@ -26629,7 +26698,7 @@ tl_shared_object_init:
         (not debug?)
         (be_state.compiler-backend-state-scalar-registers-enabled?
           backend-state))
-        (compiler_regalloc.compiler-reg-nocapture-build-program! (& functions))
+        (compiler_regalloc.compiler-reg-nocapture-build-program! functions)
         (compiler_regalloc.compiler-reg-nocapture-clear!))]
     [closure-names : be_state.BackendSymbolSeq collections.functions.items]
     [strings : be_state.BackendStringSeq collections.strings.items]
@@ -26644,7 +26713,7 @@ tl_shared_object_init:
     [span-index : be_state.CompilerBackendSourceSpanIndex
       (be_state.compiler-backend-source-span-index-build-with-backend-state
         backend-state
-        (be_state.compiler-backend-global-shared-view spans))]
+        (& spans))]
     [runtime-features : runtime_common.CompilerBackendRuntimeFeatures
       (be_data.compiler-backend-runtime-features-for-emission
         target
@@ -26710,7 +26779,7 @@ tl_shared_object_init:
             target
             functions
             (& collections.switch-functions)
-            (& externs)
+            externs
             plan
             runtime-features
             program-index
@@ -26794,15 +26863,15 @@ tl_shared_object_init:
             compile-profile
             (be_state.compiler-backend-profile-start
               program-index.profile-state))
-          (compiler-backend-cold-callees-install! (& functions) (& externs))
+          (compiler-backend-cold-callees-install! functions externs)
           (match (compiler-backend-emit-functions-buffer-into
             type-segment-bases
             target
             mode
-            (& functions)
-            (& functions)
-            (& globals)
-            (& externs)
+            functions
+            functions
+            globals
+            externs
             plan
             program-index
             spans
@@ -26854,7 +26923,7 @@ tl_shared_object_init:
                               (compiler-backend-compact-abort-candidate?
                                 backend-state
                                 target-policy
-                                (& externs)))))
+                                externs))))
                         (if defer-so-trailers?
                           ""
                           (be_scalar.compiler-backend-backtrace-map-trailer
@@ -27136,8 +27205,8 @@ tl_shared_object_init:
               backend-state
               type-segment-bases
               (& globals)
-              (be_state.compiler-backend-global-shared-view functions)
-              (be_state.compiler-backend-global-shared-view externs)
+              (& functions)
+              (& externs)
               profile-state)]
           (begin
             (be_state.compiler-backend-state-set-function-sections!

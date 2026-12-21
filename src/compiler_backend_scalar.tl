@@ -733,7 +733,7 @@
 
 (define (compiler-backend-emit-function-entry
   [target-policy : be_state.CompilerBackendTargetPolicy]
-  [symbol : String]
+  [symbol : (& str)]
   [frame : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
@@ -1198,7 +1198,7 @@
 
 (define (compiler-backend-emit-function-entry-fpo
   [backend-state : be_state.CompilerBackendState]
-  [symbol : String]
+  [symbol : (& str)]
   [frame : i64]) : String
   (let
     [sub : i64 (compiler-backend-fpo-no-push-sub backend-state frame)]
@@ -1241,7 +1241,7 @@
 ;; rewritten epilogues all agree with this layout.
 (define (compiler-backend-emit-function-entry-fpo-push-anchored
   [backend-state : be_state.CompilerBackendState]
-  [symbol : String]
+  [symbol : (& str)]
   [frame : i64]
   [push-regs : (& p (__tl_dyn-array String))]
   [push-count : i64]
@@ -1283,7 +1283,7 @@
 (define (compiler-backend-emit-function-entry-fpo-windows-anchored
   [target-policy : be_state.CompilerBackendTargetPolicy]
   [backend-state : be_state.CompilerBackendState]
-  [symbol : String]
+  [symbol : (& str)]
   [frame : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
