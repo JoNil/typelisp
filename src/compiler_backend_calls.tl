@@ -7549,11 +7549,9 @@
 ;; while the branch runs once per iteration. A loop's back edge is never
 ;; picked, since its header is a loop block.
 ;;
-;; The emitter only NAMES such a block `<block>_branch_cold_<side>`; it is
-;; still emitted inline, so every later peephole sees the usual text. COLD-1
-;; (`compiler-backend-cold-plan`) moves it at render time and inverts the jump,
-;; and refuses whenever the text no longer has the shape above. Full-speed
-;; builds only: -O1 and -Os never name a cold edge and stay byte-identical.
+;; The emitter only NAMES such a block `<block>_branch_cold_<side>`; legacy
+;; text keeps it inline. Full-speed builds only: -O1 and -Os never name a cold
+;; edge.
 (define (compiler-backend-guard-block-label? [label : i64]) : bool
   (let
     [text : String (compiler_ir_types.compiler-ir-label-text label)]
@@ -7631,8 +7629,7 @@
         ;; `__unroll2_guard`, plus their `__bool_and.*` chain): the false arm
         ;; targets the fallback loop while the true arm falls through into the
         ;; next conjunct or fast loop. Both Shape 1 (`true-copies == ""`) and
-        ;; Shape 2 (both non-empty) name the false edge `_branch_cold_false` so
-        ;; COLD-1 moves it out of line.
+        ;; Shape 2 (both non-empty) name the false edge `_branch_cold_false`.
         (let
           [resolved-true : i64
             (be_scalar.compiler-backend-jump-resolve-target

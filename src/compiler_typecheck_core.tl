@@ -6350,6 +6350,7 @@
                   (tc-infer-selected-expansion
                     ctx
                     env
+                    spanned-inner
                     expanded-id
                     provenance-id
                     macro-name-id
@@ -6697,6 +6698,7 @@
             (tc-infer-selected-expansion
               ctx
               env
+              -1
               ex
               prov
               name
@@ -7547,6 +7549,7 @@
 (define (tc-infer-selected-expansion
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [marker : i64]
   [id : i64]
   [provenance-id : i64]
   [macro-name-id : i64]
@@ -7578,7 +7581,7 @@
         ctx
         env
         (ExpansionEnter origin-path-id macro-name-id id)))
-    (match (tc-macro-unsafe-enter-expansion! ctx env macro-name-id)
+    (match (tc-macro-unsafe-enter-splice! ctx env macro-name-id marker)
       [(TcMacroUnsafeEnterResult inner-env unsafe-save)
         (let
           [result
@@ -40554,7 +40557,9 @@
   (saved-slot-open i64)
   (restore-slot? bool)
   ;; Index of this entry's `macro-unsafe-scoped-saves` record, or -1.
-  (scoped-index i64))
+  (scoped-index i64)
+  ;; The CTFE splice occurrence a caller-origin entry restores, or -3.
+  (ctfe-occurrence i64))
 
 (defstruct TcMacroUnsafeEnterResult
   (env TcTypeEnv)
@@ -40666,7 +40671,7 @@
         (unsafe
           (deref data).macro-unsafe-active)
         0))
-      (TcMacroUnsafeSave -1 -1 -1 0 false -1 0 false -1)
+      (TcMacroUnsafeSave -1 -1 -1 0 false -1 0 false -1 -3)
       (let
         [ambient : bool (tc-in-unsafe? env)]
         [prev-depth : i64
@@ -40695,9 +40700,35 @@
           -1
           0
           false
-          -1)))))
+          -1
+          -3)))))
 
 (define (tc-macro-unsafe-enter-expansion!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [macro-name-id : i64]) : TcMacroUnsafeEnterResult
+  (tc-macro-unsafe-enter-splice! ctx env macro-name-id -1))
+
+;; A caller-origin operand also starts a CTFE splice occurrence, unnamed
+;; without its MARKER (`ctfe-kinds-enter!`).
+(define (tc-macro-unsafe-enter-splice!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [macro-name-id : i64]
+  [marker : i64]) : TcMacroUnsafeEnterResult
+  (let
+    [entered (tc-macro-unsafe-enter-hygiene! ctx env macro-name-id)]
+    (set!
+      entered.save.ctfe-occurrence
+      (ctfe_support.ctfe-kinds-enter!
+        (tc-context-shared-field ctx ctfe-int-kinds i64)
+        (if (< macro-name-id 0)
+          marker
+          -2)
+        true))
+    entered))
+
+(define (tc-macro-unsafe-enter-hygiene!
   [ctx : TcContext]
   [env : TcTypeEnv]
   [macro-name-id : i64]) : TcMacroUnsafeEnterResult
@@ -40719,7 +40750,7 @@
           0))
         (TcMacroUnsafeEnterResult
           env
-          (TcMacroUnsafeSave -1 -1 -1 0 false -1 0 false -1))
+          (TcMacroUnsafeSave -1 -1 -1 0 false -1 0 false -1 -3))
         (let
           [prev-depth : i64
             (unsafe
@@ -40823,7 +40854,8 @@
                   caller-block
                   caller-open
                   matched?
-                  scoped-index)))
+                  scoped-index
+                  -3)))
             (TcMacroUnsafeEnterResult
               env
               (TcMacroUnsafeSave
@@ -40835,7 +40867,8 @@
                 caller-block
                 caller-open
                 matched?
-                -1))))))))
+                -1
+                -3))))))))
 
 (define (tc-macro-unsafe-enter-lambda! [ctx : TcContext]) : TcMacroUnsafeSave
   (let
@@ -40846,7 +40879,7 @@
       (unsafe
         (deref data).macro-unsafe-active)
       0)
-      (TcMacroUnsafeSave -1 -1 -1 0 false -1 0 false -1)
+      (TcMacroUnsafeSave -1 -1 -1 0 false -1 0 false -1 -3)
       (let
         [prev-depth : i64
           (unsafe
@@ -40873,20 +40906,25 @@
           -1
           0
           false
-          -1)))))
+          -1
+          -3)))))
 
 (define (tc-macro-unsafe-leave! [ctx : TcContext] [save : TcMacroUnsafeSave]) : unit
   (match save
     [(TcMacroUnsafeSave
-        prev-depth
-        prev-base
-        prev-block
-        prev-open
-        saved-slot-unsafe
-        saved-slot-block
-        saved-slot-open
-        restore-slot?
-        scoped-index)
+      prev-depth
+      prev-base
+      prev-block
+      prev-open
+      saved-slot-unsafe
+      saved-slot-block
+      saved-slot-open
+      restore-slot?
+      scoped-index
+      ctfe-occurrence)
+      (ctfe_support.ctfe-kinds-leave!
+        (tc-context-shared-field ctx ctfe-int-kinds i64)
+        ctfe-occurrence)
       (if (< prev-depth 0)
         unit
         (let
