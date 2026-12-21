@@ -12591,18 +12591,26 @@
           (&mut context.doms.index)
           (opt-function-blocks (& fallback)))
         (when
-          (and
-            diagnostics?
-            strict?
-            (opt-verify-ok?
-              (&
-                (opt-verify-at
-                  (str_cat.str-cat "entry." (string.copy (& pass)))
-                  (opt-verify-post-at
-                    "entry"
-                    (opt-verify-function-with-context (& fallback) context))))))
-          (opt-rewrite-ice! (opt-rewrite-ice-message pass (& fallback) reason)))
+          (and diagnostics? strict?)
+          (opt-commit-strict-check! pass (& fallback) context reason))
         (Result fallback false)])))
+
+;; A strict pass's rejected commit: an internal error when the input it fell
+;; back to verifies, since the pass then broke a valid function.
+(define (opt-commit-strict-check!
+  [pass : String]
+  [fallback : (& ir.CompilerIrFunction)]
+  [context : (& OptCfgContext)]
+  [reason : String]) : unit
+  (when
+    (opt-verify-ok?
+      (&
+        (opt-verify-at
+          (str_cat.str-cat "entry." (string.copy (& pass)))
+          (opt-verify-post-at
+            "entry"
+            (opt-verify-function-with-context fallback context)))))
+    (opt-rewrite-ice! (opt-rewrite-ice-message pass fallback reason))))
 
 ;; The commit check: the full verifier under diagnostics or with unreachable
 ;; blocks, else only the return-storage check when asked, else nothing.
@@ -12767,18 +12775,8 @@
             (&mut context.doms.index)
             (opt-function-blocks (& restored)))
           (when
-            (and
-              strict?
-              (opt-verify-diagnostics-active?)
-              (opt-verify-ok?
-                (&
-                  (opt-verify-at
-                    (str_cat.str-cat "entry." (string.copy (& pass)))
-                    (opt-verify-post-at
-                      "entry"
-                      (opt-verify-function-with-context (& restored) context))))))
-            (opt-rewrite-ice!
-              (opt-rewrite-ice-message pass (& restored) reason)))
+            (and strict? (opt-verify-diagnostics-active?))
+            (opt-commit-strict-check! pass (& restored) context reason))
           (Result restored false))])))
 
 (define (opt-cfg-context-all-blocks-reachable?
