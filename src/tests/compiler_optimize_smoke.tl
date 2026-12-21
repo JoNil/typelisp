@@ -3322,6 +3322,554 @@
     42
     "a phi input out of a block the wire point dominates reads the merge phi"))
 
+(define (smoke-assert-verified [func : (& ir.CompilerIrFunction)]) : unit
+  (match (opt.opt-verify-function func)
+    [(Err msg) (test.assert-true false msg)]
+    [(Ok) unit]))
+
+(define (smoke-bce-checked-version [func : ir.CompilerIrFunction]) : ir.CompilerIrBlockList
+  (smoke-assert-verified (& func))
+  (let
+    [out
+      (opt.opt-bce-version-function (& func) (& ot.opt-test-representations))]
+    (smoke-assert-verified (& out))
+    (opt.opt-function-take-blocks! (&mut out))))
+
+(test
+  bce-guard-entry-edges
+  ;; All explicit switch edges (including default) and a falling preheader
+  ;; must reach the guard. The body still falls into the latch in each copy.
+  (let
+    [entries
+      (array
+        "entry:
+         switch %0 base 0 [0:header, 1:header] default header"
+        "entry:
+         %10 = mov 0 : i64")]
+    (for [entry (& entries)]
+      (let
+        [blocks
+          (smoke-bce-checked-version
+            (ot.opt-bce-mb2-test-function
+              (ir.compiler-ir-blocks-with-tail
+                (irt.blocks
+                  "header:
+                   %3 = phi [0, entry], [%8, latch] : i64
+                   %4 = lt %3, %0 : i64
+                   branch %4, body, exit
+                 body:
+                   bounds_check %3, %1 message \"guard_ok\"
+                 latch:
+                   %8 = add %3, 1 : i64
+                   %9 = lt %8, %2 : i64
+                   branch %9, header, exit
+                 exit:
+                   return %3")
+                (irt.block (string.copy entry)))))]
+        (test.assert-i64-eq
+          (ot.opt-bce-mask-block-checks (& blocks) "body__bce_fast")
+          0
+          "a dedicated preheader reaches a check-free fast copy")))))
+
+;; At n = len = 1 the second visit to entry sets %10 to one and the
+;; latch exits. Redirecting the fast exit to the guard would spin forever.
+(test
+  bce-guard-return-to-preheader
+  (for [variant (iterator.range 0 3)]
+    (let
+      [stub? (= variant 2)]
+      [original
+        (ot.opt-bce-mb2-test-function
+          (irt.blocks
+            (str_cat.str-cat
+              "start:
+                 jump entry
+               entry:
+                 %10 = phi [0, start], "
+              (if stub?
+                "[%3, stub]"
+                "[1, header]")
+              " : i64
+                 switch %0 base 0 [0:header, 1:header] default header
+               header:
+                 %3 = phi [0, entry], [%8, latch] : i64
+                 %4 = lt %3, %0 : i64
+                 branch %4, body, "
+              (if stub?
+                "stub"
+                "entry")
+              "
+               body:
+                 bounds_check %3, %1 message \"guard_ok\"
+               latch:
+                 %8 = add %3, 1 : i64
+                 %9 = eq %10, 0 : i64
+                 branch %9, header, exit
+               "
+              (if stub?
+                "stub:\n                 jump entry\n"
+                "")
+              "exit:\n"
+              ;; Returning %3 needs exit wiring. %10 is already available.
+              (if (= variant 0)
+                "return %10"
+                "return %3"))))]
+      (smoke-assert-verified (& original))
+      (let
+        [out
+          (opt.opt-bce-version-function
+            (& original)
+            (& ot.opt-test-representations))]
+        (smoke-assert-verified (& out))
+        (test.assert-true
+          (opt.opt-function-eq
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& original)
+            (& out))
+          "refusal restores the original exits, phi inputs and frame")))))
+
+(test
+  bce-guard-falling-latch
+  (let
+    [blocks
+      (smoke-bce-checked-version
+        (ot.opt-bce-mb2-test-function
+          (irt.blocks
+            "entry:
+               %4 = bit_and %0, %2 : i64
+               jump header
+             latch:
+               %6 = add %5, 1 : i64
+               %7 = bit_and %6, %2 : i64
+             header:
+               %5 = phi [%4, entry], [%7, latch] : i64
+               bounds_check %5, %1 message \"mask_ok\"
+               %9 = eq %5, 7 : i64
+               branch %9, test2, exit
+             test2:
+               %11 = lt %5, %0 : i64
+               branch %11, latch, exit
+             exit:
+               return %5")))]
+    (test.assert-true
+      (not (ot.opt-bce-mb2-test-versioned? (& blocks)))
+      "inserting a guard would intercept the latch fallthrough")))
+
+;; Six non-phi loop instructions plus four stub jumps, 111 moves and pad.
+;; Exercise both direct-use wiring and forwarding an existing phi input.
+(define (smoke-bce-guard-stubs [first : String] [pad : i64] [tail : String]) : ir.CompilerIrBlockList
+  (let
+    [exit (ir.compiler-ir-label "exit")]
+    [blocks
+      (ir.compiler-ir-blocks-with-tail
+        (irt.blocks tail)
+        (ot.opt-bce-mb2-test-entry-block)
+        (irt.block
+          "header:
+             %3 = phi [0, entry], [%8, latch] : i64
+             %4 = lt %3, %0 : i64
+             branch %4, body, arm0")
+        (irt.block
+          "body:
+             bounds_check %3, %1 message \"arms_ok\"
+             switch %3 base 1 [1:arm1, 2:arm2, 3:arm3] default latch")
+        (irt.block
+          "latch:
+             %8 = add %3, 1 : i64
+             jump header")
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "arm0")
+          (ot.opt-test-instrs-with-tail
+            (ot.opt-bce-mb-test-pad-instrs 36 11 (irt.instrs "jump exit"))
+            (irt.instr first)))
+        (ot.opt-bce-mb-test-chain-block
+          (ir.compiler-ir-label "arm1")
+          exit
+          37
+          47)
+        (ot.opt-bce-mb-test-chain-block
+          (ir.compiler-ir-label "arm2")
+          exit
+          37
+          84)
+        (ot.opt-bce-mb-test-chain-block
+          (ir.compiler-ir-label "arm3")
+          exit
+          pad
+          121))]
+    (smoke-bce-checked-version
+      (ir.CompilerIrFunction.Function
+        (ot.opt-test-symbol "stub_budget")
+        (ot.opt-bce-version-test-params)
+        (I64)
+        (+ 121 pad)
+        blocks
+        Ordinary
+        false))))
+
+(test
+  bce-guard-stub-budget
+  (let
+    [exits
+      (array
+        "exit:
+         return %3"
+        "exit:
+         %5 = phi [%3, arm0], [%3, arm1], [%3, arm2], [%3, arm3] : i64
+         return %5")]
+    (for [tail (& exits)]
+      (let
+        [fits (smoke-bce-guard-stubs "%10 = mov 0 : i64" 39 (string.copy tail))]
+        [large
+          (smoke-bce-guard-stubs "%10 = mov 0 : i64" 40 (string.copy tail))]
+        (test.assert-true
+          (ot.opt-bce-mask-has-block? (& fits) "arm3__bce_fast")
+          "160 instructions including the last forwarder fit")
+        (test.assert-i64-eq
+          (ir.compiler-ir-block-list-count (& large))
+          9
+          "161 instructions exceed the budget and add no blocks")))))
+
+;; arm0 reads %3 itself, so wiring gives it a phi whose id lies past the
+;; function's original frame. Cloning arm0 must rename that definition too.
+(test
+  bce-guard-wired-stub-remap
+  (test.assert-true
+    (ot.opt-bce-mask-has-block?
+      (&
+        (smoke-bce-guard-stubs
+          "%10 = mov %3 : i64"
+          39
+          "exit:
+             return %3"))
+      "arm0__bce_fast")
+    "the wired forwarder joins the clone"))
+
+;; The same wired forwarder in both clones of a two-tier guard.
+(test
+  bce-guard-wired-stub-remap-split
+  (let
+    [blocks
+      (smoke-bce-checked-version
+        (irt.func
+          "function @split(src=%0:(__tl_dyn-array i64), dst=%1:(__tl_dyn-array i64), n=%2:i64) -> i64 vars 23 {
+             entry:
+               %3 = gep %0, 1 : i64
+               %4 = load %3 : i64
+               %5 = gep %0, 0 : i64
+               %6 = load %5 : u64
+               %7 = gep %1, 1 : i64
+               %8 = load %7 : i64
+               %9 = gep %1, 0 : i64
+               %10 = load %9 : u64
+               %11 = lt 0, %2 : i64
+               branch %11, pre, zero
+             zero:
+               return 0
+             pre:
+               jump loop
+             loop:
+               %12 = phi [0, pre], [%20, merge] : i64
+               %13 = phi [0, pre], [%19, merge] : i64
+               bounds_check %12, %4 message \"bc_src\"
+               %14 = gep %6, %12 : i64
+               %15 = load %14 : i64
+               %16 = eq %15, 1 : i64
+               branch %16, hit, miss
+             hit:
+               bounds_check %13, %8 message \"bc_dst\"
+               %17 = gep %10, %13 : i64
+               store_ptr %17, %12 : i64
+               %18 = add %13, 1 : i64
+               jump merge
+             miss:
+               jump merge
+             merge:
+               %19 = phi [%13, miss], [%18, hit] : i64
+               %20 = add %12, 1 : i64
+               %21 = lt %20, %2 : i64
+               branch %21, loop, arm
+             arm:
+               %22 = mov %19 : i64
+               jump exit
+             exit:
+               return %19
+           }"))]
+    (test.assert-true
+      (and
+        (ot.opt-bce-mask-has-block? (& blocks) "arm__bce_fast")
+        (ot.opt-bce-mask-has-block? (& blocks) "arm__bce_fast_part"))
+      "the wired forwarder joins both clones")))
+
+(test
+  bce-guard-first-entry
+  ;; The reentry edge proves 0 < n only on later visits. The first check
+  ;; precedes the latch test, including when both n and len are zero.
+  (let
+    [blocks
+      (smoke-bce-checked-version
+        (ot.opt-bce-mb2-test-function
+          (irt.blocks
+            "entry:
+               jump header
+             header:
+               %3 = phi [0, entry], [%8, latch] : i64
+               bounds_check %3, %1 message \"initial\"
+               jump latch
+             latch:
+               %8 = add %3, 1 : i64
+               %9 = lt %8, %0 : i64
+               branch %9, header, again
+             again:
+               %10 = lt 0, %0 : i64
+               branch %10, entry, done
+             done:
+               return 0")))]
+    (test.assert-i64-eq
+      (ot.opt-bce-mask-block-checks (& blocks) "header")
+      1
+      "checked first access")
+    (test.assert-i64-eq
+      (ot.opt-bce-mask-block-checks (& blocks) "header__bce_fast")
+      0
+      "versioning fired")
+    ;; Bind the parameters after versioning and ask SCCP which copy executes.
+    (let
+      [bound
+        (ir.compiler-ir-blocks-with-tail
+          blocks
+          (irt.block
+            "start:
+            %0 = mov 0 : i64
+            %1 = mov 0 : i64
+            jump entry"))]
+      [ctx (opt.opt-cfg-context-build-borrowed (& bound))]
+      (match (opt.opt-sccp-analyze
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& ctx)
+        (& (ir.compiler-ir-param-seq-empty))
+        (& bound))
+        [(State _ live _ _ _)
+          (test.assert-true
+            (and
+              (array-ref
+                live
+                (ot.opt-promote-block-index
+                  (& bound)
+                  (ir.compiler-ir-label "header")))
+              (not
+                (array-ref
+                  live
+                  (ot.opt-promote-block-index
+                    (& bound)
+                    (ir.compiler-ir-label "header__bce_fast")))))
+            "n = len = 0 reaches only the checked copy")]))))
+
+(test
+  bce-guard-local-entry-facts
+  (let
+    [func
+      (irt.func
+        "function @chain(n=%0:i64, len=%1:i64, i=%2:i64) -> i64 vars 4 {
+         entry:
+           bounds_check %2, %1 message \"local\"
+           jump pre
+         pre:
+           jump again
+         again:
+           %3 = lt 0, %0 : i64
+           branch %3, entry, done
+         done:
+           return %2
+       }")]
+    [blocks (opt.opt-function-blocks (& func))]
+    [facts (opt.opt-bce-dom-facts-empty)]
+    (smoke-assert-verified (& func))
+    (opt.opt-bce-dom-chain-facts!
+      blocks
+      (& (opt.opt-packed-defs-build 4 blocks true))
+      (ir.compiler-ir-label "pre")
+      6
+      (&mut facts))
+    (test.assert-i64-eq
+      facts.len
+      3
+      "only the local bounds check establishes facts")
+    (test.assert-true
+      (opt.opt-bce-mb-entry-decides?
+        blocks
+        (ir.compiler-ir-label "done")
+        (& (Ge))
+        (& (I64 0))
+        (& (Var 0))
+        6)
+      "the branch still decides its ordinary exit edge")))
+
+(define (smoke-bce-late-phi-skips? [tail : String]) : bool
+  (let
+    [blocks
+      (smoke-bce-checked-version
+        (ot.opt-bce-mb2-test-function
+          (ir.compiler-ir-blocks-with-tail
+            (irt.blocks tail)
+            (ot.opt-bce-mb2-test-entry-block)
+            (irt.block
+              "header:
+                   %3 = phi [0, entry], [%8, body] : i64
+                   %4 = lt %3, %0 : i64
+                   branch %4, body, exit")
+            (irt.block
+              "body:
+                   bounds_check %3, %1 message \"index\"
+                   %8 = add %3, 1 : i64
+                   jump header"))))]
+    (test.assert-true
+      (ot.opt-bce-mb2-test-versioned? (& blocks))
+      "versioning fired")
+    (ot.opt-bce-mask-has-block? (& blocks) "header__bce_zero")))
+
+(test
+  bce-guard-late-exit-phi
+  (test.assert-true
+    (not
+      (smoke-bce-late-phi-skips?
+        "exit:
+         %5 = mov 1 : i64
+         %6 = phi [%4, header] : bool
+         branch %6, yes, no
+       yes:
+         return 0
+       no:
+         return %5"))
+    "the header comparison does not dominate the skip edge")
+  (test.assert-true
+    (smoke-bce-late-phi-skips?
+      "exit:
+         %5 = mov 1 : i64
+         %6 = phi [%3, header] : i64
+         return %6")
+    "the skip edge can supply the counter seed"))
+
+(define (smoke-join-select-refused [text : String]) : unit
+  (let
+    [func (irt.func text)]
+    (smoke-assert-verified (& func))
+    (opt.opt-function-addr-taken-invalidate!)
+    (match (opt.opt-join-select-final-pass
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (&mut (opt.opt-use-cache-new))
+      func)
+      [(Result out changed?)
+        (smoke-assert-verified (& out))
+        (test.assert-true
+          (not changed?)
+          "the original phi choices must survive")])))
+
+(test
+  join-select-late-phi
+  ;; True returns 11, false returns 20. Removing arm would make the late
+  ;; phi read 20 even on the true path, giving 21.
+  (smoke-join-select-refused
+    "function @late(c=%0:bool) -> i64 vars 5 {
+       entry:
+         branch %0, arm, join
+       arm:
+         jump join
+       join:
+         %1 = phi [1, arm], [0, entry] : i64
+         %2 = mov 7 : i64
+         %3 = phi [10, arm], [20, entry] : i64
+         %4 = add %1, %3 : i64
+         return %4
+     }")
+  (smoke-join-select-refused
+    "function @multi(x=%0:i64, y=%1:i64) -> i64 vars 8 {
+       entry:
+         %2 = lt %0, %1 : i64
+         branch %2, arm, join
+       arm:
+         jump join
+       join:
+         %3 = phi [%0, arm], [%1, entry] : i64
+         %4 = phi [%1, arm], [%0, entry] : i64
+         %5 = add %3, %4 : i64
+         %6 = phi [10, arm], [20, entry] : i64
+         %7 = add %5, %6 : i64
+         return %7
+     }"))
+
+(test
+  join-select-entry-arm
+  ;; The first visit to join returns 1 without executing repeat.
+  (smoke-join-select-refused
+    "function @entry_arm(c=%0:bool) -> i64 vars 3 {
+       entry:
+         jump join
+       join:
+         %1 = phi [1, entry], [0, repeat] : i64
+         %2 = eq %1, 1 : i64
+         branch %2, done, repeat
+       repeat:
+         branch %0, entry, join
+       done:
+         return %1
+     }"))
+
+(test
+  join-select-entry-join
+  ;; Function entry reaches the join, and through it done, without passing
+  ;; repeat, where the selector would move the definition of %1.
+  (smoke-join-select-refused
+    "function @entry_join(c=%0:bool) -> i64 vars 3 {
+       entry:
+         %1 = phi [1, arm], [0, repeat] : i64
+         %2 = call first() : bool
+         branch %2, repeat, done
+       repeat:
+         branch %0, arm, entry
+       arm:
+         jump entry
+       done:
+         return %1
+     }"))
+
+(test
+  join-select-empty-fallthrough
+  (let
+    [func
+      (irt.func
+        "function @empty(k=%0:i64, c=%1:bool) -> i64 vars 4 {
+         entry:
+           branch %1, arm, join
+         arm:
+           jump join
+         join:
+         dispatch:
+           %2 = lt %0, 0 : i64
+           branch %2, a, b
+         a:
+           jump end
+         b:
+           jump end
+         end:
+           %3 = phi [1, a], [0, b] : i64
+           return %3
+       }")]
+    (smoke-assert-verified (& func))
+    (opt.opt-function-addr-taken-invalidate!)
+    (let
+      [out
+        (ot.opt-join-select-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          func)]
+      (smoke-assert-verified (& out))
+      (test.assert-i64-eq
+        (ot.opt-ifc-count
+          (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))
+          1)
+        1
+        "an empty join is skipped and the independent diamond becomes a cast"))))
+
 (test
   pure-call-dedupe
   (test.assert-i64-eq
