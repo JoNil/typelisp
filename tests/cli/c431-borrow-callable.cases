@@ -1,0 +1,202 @@
+# #12284: shared and mutable borrows of function-typed places build and call the
+# borrowed callee, with the prebuilt stdlib and with the source stdlib.
+
+case c431-borrow-callable
+do none
+file shapes.tl
+(import stdlib.iterator)
+
+(define (one) : i64 1)
+
+(define (two) : i64 2)
+
+(define (answer) : i64 42)
+
+(define (sub [a : i64] [b : i64]) : i64 (- a b))
+
+(defstruct S (n i64) (f (-> i64)))
+
+(define (call-ref [f : (& a (-> i64))]) : i64 ((deref f)))
+
+(define (field-ref [s : (& a S)]) : (& a (-> i64)) (& s.f))
+
+(define (local-shape) : i64
+  (let [f answer] [x (& f)] ((deref x))))
+
+(define (element-const-shape) : i64
+  (let [items (array one answer)] [x (& (array-ref items 1))] ((deref x))))
+
+(define (element-index-shape [index : i64]) : i64
+  (let [items (array one answer)] [x (& (array-ref items index))] ((deref x))))
+
+(define (field-shape) : i64
+  (let [s (S 1 answer)] [x (& s.f)] ((deref x))))
+
+(define (tuple-shape) : i64
+  (let [t (tuple 1 answer)] [x (& (tuple-ref t 1))] ((deref x))))
+
+(define (parameter-shape) : i64
+  (let [f answer] (call-ref (& f))))
+
+(define (returned-shape) : i64
+  (let [s (S 1 answer)] [x (field-ref (& s))] ((deref x))))
+
+(define (for-shared-shape) : i64
+  (let [items (array one two answer)] [total : i64 0]
+    (for [x (& items)] (set! total (+ total ((deref x)))))
+    total))
+
+(define (for-mutable-shape) : i64
+  (let [items (array one two)]
+    (for [x (&mut items)] (set! (deref x) answer))
+    (+ ((array-ref items 0)) ((array-ref items 1)))))
+
+(define (capture-shape [n : i64]) : i64
+  (let [f (lambda () (+ n 40))] [x (& f)] ((deref x))))
+
+(define (arguments-shape) : i64
+  (let [f sub] [x (& f)] ((deref x) 50 8)))
+
+;; The exit value is the number of the first failing shape, or 42.
+(define (main) : i64
+  (cond
+    [(!= (local-shape) 42) 1]
+    [(!= (element-const-shape) 42) 2]
+    [(!= (element-index-shape 1) 42) 3]
+    [(!= (element-index-shape 0) 1) 4]
+    [(!= (field-shape) 42) 5]
+    [(!= (tuple-shape) 42) 6]
+    [(!= (parameter-shape) 42) 7]
+    [(!= (returned-shape) 42) 8]
+    [(!= (for-shared-shape) 45) 9]
+    [(!= (for-mutable-shape) 84) 10]
+    [(!= (capture-shape 2) 42) 11]
+    [(!= (arguments-shape) 42) 12]
+    [else 42]))
+end-file
+file alias.tl
+;; A callee stored through `&mut` must be the one the original place calls next.
+(import stdlib.iterator)
+
+(define (one) : i64 1)
+
+(define (two) : i64 2)
+
+(defstruct S (f (-> i64)))
+
+(define slot : (-> i64) one)
+
+(define (store [p : (&mut a (-> i64))] [f : (-> i64)]) : unit
+  (set! (deref p) f))
+
+;; Each function encodes the calls before and after the store as two digits.
+(define (local-alias) : i64
+  (let [f one] [before : i64 (f)]
+    (store (&mut f) two)
+    (+ (* 10 before) (f))))
+
+(define (loop-alias) : i64
+  (let [f one] [calls : i64 0]
+    (for [i (iterator.range 0 4)]
+      (set! calls (+ (* 10 calls) (f)))
+      (store (&mut f) (if (= (% i 2) 0) two one)))
+    calls))
+
+(define (element-alias) : i64
+  (let [items (array one one)] [before : i64 ((array-ref items 1))]
+    (let [x (&mut (array-ref items 1))] (set! (deref x) two))
+    (+ (* 10 before) ((array-ref items 1)))))
+
+(define (field-alias) : i64
+  (let [s (S one)] [before : i64 (s.f)]
+    (let [x (&mut s.f)] (set! (deref x) two))
+    (+ (* 10 before) (s.f))))
+
+(define (for-alias) : i64
+  (let [items (array one one)] [before : i64 ((array-ref items 0))]
+    (for [x (&mut items)] (set! (deref x) two))
+    (+ (* 10 before) ((array-ref items 0)))))
+
+(define (global-alias) : i64
+  (let [before : i64 (slot)]
+    (store (&mut slot) two)
+    (let [x (& slot)] (+ (* 10 before) ((deref x))))))
+
+(define (capture-alias [n : i64]) : i64
+  (let [f (lambda () n)] [m (+ n 1)] [before : i64 (f)]
+    (store (&mut f) (lambda () m))
+    (+ (* 10 before) (f))))
+
+;; The exit value is the number of the first failing case, or 42.
+(define (main) : i64
+  (cond
+    [(!= (local-alias) 12) 1]
+    [(!= (loop-alias) 1212) 2]
+    [(!= (element-alias) 12) 3]
+    [(!= (field-alias) 12) 4]
+    [(!= (for-alias) 12) 5]
+    [(!= (global-alias) 12) 6]
+    [(!= (capture-alias 1) 12) 7]
+    [else 42]))
+end-file
+file escape.tl
+(define (answer) : i64 42)
+
+(define (bad) : (& a (-> i64)) (let [f answer] (& f)))
+
+(define (main) : i64 ((deref (bad))))
+end-file
+step shapes-o0-prebuilt
+run run "{{dir}}/shapes.tl" --target {{host-target}} --opt-level 0
+exit 42
+step shapes-o0-source
+run run "{{dir}}/shapes.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 42
+step shapes-o1-prebuilt
+run run "{{dir}}/shapes.tl" --target {{host-target}} --opt-level 1
+exit 42
+step shapes-o1-source
+run run "{{dir}}/shapes.tl" --target {{host-target}} --opt-level 1 --no-prebuilt-stdlib
+exit 42
+step shapes-o2-prebuilt
+run run "{{dir}}/shapes.tl" --target {{host-target}} --opt-level 2
+exit 42
+step shapes-o2-source
+run run "{{dir}}/shapes.tl" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 42
+step shapes-os-prebuilt
+run run "{{dir}}/shapes.tl" --target {{host-target}} --opt-level s
+exit 42
+step shapes-os-source
+run run "{{dir}}/shapes.tl" --target {{host-target}} --opt-level s --no-prebuilt-stdlib
+exit 42
+step alias-o0-prebuilt
+run run "{{dir}}/alias.tl" --target {{host-target}} --opt-level 0
+exit 42
+step alias-o0-source
+run run "{{dir}}/alias.tl" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 42
+step alias-o1-prebuilt
+run run "{{dir}}/alias.tl" --target {{host-target}} --opt-level 1
+exit 42
+step alias-o1-source
+run run "{{dir}}/alias.tl" --target {{host-target}} --opt-level 1 --no-prebuilt-stdlib
+exit 42
+step alias-o2-prebuilt
+run run "{{dir}}/alias.tl" --target {{host-target}} --opt-level 2
+exit 42
+step alias-o2-source
+run run "{{dir}}/alias.tl" --target {{host-target}} --opt-level 2 --no-prebuilt-stdlib
+exit 42
+step alias-os-prebuilt
+run run "{{dir}}/alias.tl" --target {{host-target}} --opt-level s
+exit 42
+step alias-os-source
+run run "{{dir}}/alias.tl" --target {{host-target}} --opt-level s --no-prebuilt-stdlib
+exit 42
+step escaping-local-callable-stays-rejected
+run check "{{dir}}/escape.tl" --target {{host-target}}
+exit 1
+stdout empty
+stderr contains error[E0210]: typecheck: returned reference lifetime must be tied to a parameter
+stderr contains escape.tl:3:
