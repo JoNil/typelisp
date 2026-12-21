@@ -19826,3 +19826,117 @@ entry:
     (test.assert-true
       (>= loads 5)
       "Win64 copy_all4_xmm emits inline 16-byte movups for 64B + 24B copies")))
+
+;; C392 residual: a fused shl/add rejected by the busy window when the shift
+;; fixes %rcx must retry narrowed to the shift alone instead of falling back.
+(test
+  mir-lower-scratch-guard-busy-rejection-retry
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(define (scratch_guard_fixture [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64] [i : i64] [j : i64]) (:export-symbol \"tl_scratch_guard_fixture\") : i64
+  (let [x : i64 (+ a 1073741824)]
+    (let [t : i64 (shl x 2)]
+      (let [u : i64 (+ t 4)]
+        (let [q : i64 (/ b 3)]
+          (let [s : i64 (+ (+ a b) (+ (+ c d) (+ (+ e f) (+ g h))))]
+            (let [r : i64 (+ s (+ i j))]
+              (+ (+ q u) (+ (+ x r) 7)))))))))
+(define (main) : i64
+  (bit-and (scratch_guard_fixture 1 2 3 4 5 6 7 8 9 10) 127))"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (src-unit
+            (& src)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2)]
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "scratch_guard_fixture") 0)
+          "scratch-guard fusion rejection retries without fusion at -O2")
+        (test.assert-i64-eq
+          u.fn-fallbacks.len
+          0
+          "scratch-guard fixture lowers via MIR at -O2 on Linux and Windows")))
+    (assert-runs-like-legacy (& src) "71|")))
+
+;; C392 residual: a dead Move to a Unit destination is a no-op, allowed by
+;; precheck, skipped by scan-fn, and emitted as nothing by lowering.
+(test
+  mir-mov-unit-destination-noop
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @unit_mov_fixture(a=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = mov unit : unit
+  %2 = add %0, 1 : i64
+  return %2
+}"]
+    (for [k (iterator.range 0 2)]
+      (for [lvl (iterator.range 1 3)]
+        (let
+          [u
+            (ir-unit
+              (& text)
+              (if (= k 0)
+                (be_state.CompilerBackendTarget.Linux)
+                (be_state.CompilerBackendTarget.Windows))
+              lvl
+              true)]
+          (test.assert-true
+            (>= (unit-fn-frame (& u) "unit_mov_fixture") 0)
+            "unit Mov lowers via MIR as a no-op at -O1 and -O2")
+          (test.assert-i64-eq
+            u.fn-fallbacks.len
+            0
+            "unit Mov records no fallback"))))
+    (let
+      [stub
+        ".text
+.globl _tl_start
+_tl_start:
+    movq $41, %rdi
+    call _tl_unit_mov_fixture
+    movq %rax, %rdi
+    movl $60, %eax
+    syscall
+"]
+      [fns (__tl_make-array String 1)]
+      (set! (array-ref fns 0) "_tl_unit_mov_fixture")
+      (test.assert-i64-eq
+        (run-ir-o2-linux "unit_mov" (& text) (& stub) (& fns))
+        42
+        "unit Mov fixture executes as MIR with the same result"))))
+
+;; C392 residual: a Cast whose source is a function descriptor loads its
+;; symbol address rather than falling back at precheck.
+(test
+  mir-cast-function-descriptor-source-lowers
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(define (cast_target_a [x : i64]) : i64 (+ x 1))
+(define (cast_target_b [x : i64]) : i64 (- x 1))
+(define (cast_fn_fixture) (:export-symbol \"tl_cast_fn_fixture\") : i64
+  (if (unsafe (!= (cast cast_target_a : u64) (cast cast_target_b : u64))) 42 1))
+(define (main) : i64 (cast_fn_fixture))"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (src-unit
+            (& src)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2)]
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "cast_fn_fixture") 0)
+          "Cast of a function descriptor lowers via MIR at -O2")
+        (test.assert-i64-eq
+          u.fn-fallbacks.len
+          0
+          "function-descriptor Cast records no fallback")))
+    (assert-runs-like-legacy (& src) "42|")))
