@@ -91845,19 +91845,33 @@ exit:
 ;; Snapshot the input independently so a leaked edit cannot compare equal to
 ;; another alias of itself after rollback.
 (define (opt-branch-transaction-test-edit
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [reject? : bool]) : unit
-  (match (opt.opt-cfg-find-block blocks (opt-fc-test-label "loop-call.last"))
-    [(No) (test.assert-true false "missing transaction fixture block")]
-    [(Some block)
-      (match block
-        [(Block _ instrs)
-          (ir.compiler-ir-instr-seq-set!
-            (&mut instrs)
-            0
-            (if reject?
-              (Jump (opt-fc-test-label "missing"))
-              (irt.instr "return 7")))])]))
+  [blocks : ir.CompilerIrBlockList]
+  [reject? : bool]) : ir.CompilerIrBlockList
+  (match blocks
+    [(Array seq)
+      (let
+        [target : i64 (opt-fc-test-label "loop-call.last")]
+        [found : i64 (- 0 1)]
+        (for [index (iterator.range 0 seq.len)]
+          (when
+            (match (ir.compiler-ir-block-seq-borrow seq index)
+              [(Block label _) (= label target)])
+            (set! found index)
+            (break)))
+        (unless
+          (< found 0)
+          (match (ir.compiler-ir-block-seq-take! (&mut seq) found)
+            [(Block label instrs)
+              (ir.compiler-ir-instr-seq-set!
+                (&mut instrs)
+                0
+                (if reject?
+                  (Jump (opt-fc-test-label "missing"))
+                  (irt.instr "return 7")))
+              (set!
+                (array-ref seq.slots found)
+                (ir.CompilerIrBlock.Block label instrs))]))
+        (Array seq))]))
 
 (define (opt-branch-transaction-test-case
   [candidate? : bool]
@@ -91870,8 +91884,16 @@ exit:
     [_invalidate : unit
       (if invalid?
         (let
-          [blocks (opt.opt-function-blocks func)]
-          (opt-branch-transaction-test-edit blocks true))
+          [frame : i64 (opt.opt-function-frame (& func))]
+          [blocks : ir.CompilerIrBlockList
+            (opt.opt-function-take-blocks! (&mut func))]
+          [edited : ir.CompilerIrBlockList
+            (opt-branch-transaction-test-edit blocks true)]
+          [_restore : unit
+            (set!
+              func
+              (opt.opt-function-replace-frame-blocks func frame edited))]
+          unit)
         unit)]
     [snapshot : ir.CompilerIrFunction
       (match (& func)
@@ -91913,9 +91935,8 @@ exit:
               (opt.opt-bool-branch-clone-blocks
                 (ir.clone-compiler-ir-block-list blocks)))]
           (set! called? true)
-          (opt-branch-transaction-test-edit blocks reject?)
           (opt.OptBlockRewriteResult.Result
-            blocks
+            (opt-branch-transaction-test-edit blocks reject?)
             (if grow?
               1
               0)
@@ -91997,11 +92018,12 @@ exit:
         (ast.ast-node-pool-reader-context-current)
         (& func))]
     [broken : ir.CompilerIrBlockList
-      (let
-        [blocks (opt.opt-function-blocks func)]
-        (opt.opt-bool-branch-clone-blocks
-          (ir.clone-compiler-ir-block-list blocks)))]
-    [_edit : unit (opt-branch-transaction-test-edit broken true)]
+      (opt-branch-transaction-test-edit
+        (let
+          [blocks (opt.opt-function-blocks func)]
+          (opt.opt-bool-branch-clone-blocks
+            (ir.clone-compiler-ir-block-list blocks)))
+        true)]
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
     [_capture : unit (opt.opt-rewrite-ice-capture! true)]
