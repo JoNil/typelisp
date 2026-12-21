@@ -24200,10 +24200,7 @@
                                       ""
                                       ""
                                       ;; The text is final here (prologue
-                                      ;; spliced, rsp rebased, FPO decided);
-                                      ;; the fallthrough-`jmp` deletion runs
-                                      ;; later, folded into the streaming
-                                      ;; records parse, over the same bytes.
+                                      ;; spliced, rsp rebased, FPO decided).
                                       described-body
                                       (compiler-backend-debug-function-end-label
                                         target

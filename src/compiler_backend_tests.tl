@@ -3851,9 +3851,9 @@
           (asm-has? asm "    .quad .L_tl_str_data_l2_12961_16211\n")
           (asm-lacks? asm "    cmpq %r11, %rax\n")
           ;; The passing check branches over the in-line abort call.
-          (and
-            (asm-has? asm "    jb .Lf0_str_bounds_ok.0\n")
-            (asm-has? asm ".Lf0_str_bounds_ok.0:\n"))
+          (asm-has?
+            asm
+            "    jb .Lf0_str_bounds_ok.0\n    pushq -80(%rsp)\n    pushq %r10\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row _tl_pick, .L_tl_abort_site_1_bounds, .L_tl_abort_path_l16_54620537_2012834829, \"stdlib/string.tl\", 8226, tl_oob_abort_at\n.Lf0_str_bounds_ok.0:\n")
           (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
           (asm-lacks? asm "tl_oob_abort:\n"))
         (be_state.backend-and4
@@ -30131,7 +30131,9 @@ entry:
         (be_state.backend-and8
           ;; Both guards branch over the in-line abort call. INT_MIN still
           ;; selects the -1 test.
-          (asm-has? asm "    testq %r8, %r8\n    jne 1f\n")
+          (asm-has?
+            asm
+            "    testq %r8, %r8\n    jne 1f\n    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_1_div_zero:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_1_div_zero, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n1:\n    cmpq $1, %rax\n    jno 1f\n")
           ;; The red-zone leaf keeps its abort staging in line.
           (and
             (asm-has?
@@ -30139,7 +30141,9 @@ entry:
               "    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_div_abort_at\n")
             (asm-lacks? asm "tl_abort_thunk."))
           (asm-has? asm "    cmpq $1, %rax\n    jno 1f\n")
-          (asm-has? asm "    cmpq $-1, %r8\n    jne 1f\n")
+          (asm-has?
+            asm
+            "    cmpq $-1, %r8\n    jne 1f\n    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_2_div_overflow:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_2_div_overflow, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n1:\n    cqto\n")
           (asm-has? asm "    cqto\n")
           (asm-has? asm "    idivq %r8\n")
           (asm-has? asm "    movq %rdx, %rax\n")
@@ -30844,26 +30848,27 @@ entry:
     ;; The guard's staging stays in line: pushes stage the operands through
     ;; the stack (the red zone on Linux), and Win64 moves a quadword count
     ;; straight into its argument registers.
+    [staging-call : String
+      (str_cat.str-cat
+        (cond
+          [windows-q?
+            (str_cat.str-cat
+              "    # tl_abort_operand_stage\n    movq %r8, %rdx\n    movq $"
+              width
+              ", %r8\n")]
+          [windows?
+            (str_cat.str-cat pushes "    # tl_abort_operand_stage\n" pops)]
+          [else
+            (str_cat.str-cat pushes "    # tl_abort_operand_stage rz\n" pops)])
+        flag-move
+        "    call .L_tl_abort_tl_shift_abort_at\n")]
+    ;; Each guard branches over its adjacent staging, call and abort row to
+    ;; the `1:` that follows the row.
     [staging-ok? : bool
       (and
-        (asm-has?
-          body
-          (str_cat.str-cat
-            (cond
-              [windows-q?
-                (str_cat.str-cat
-                  "    # tl_abort_operand_stage\n    movq %r8, %rdx\n    movq $"
-                  width
-                  ", %r8\n")]
-              [windows?
-                (str_cat.str-cat pushes "    # tl_abort_operand_stage\n" pops)]
-              [else
-                (str_cat.str-cat
-                  pushes
-                  "    # tl_abort_operand_stage rz\n"
-                  pops)])
-            flag-move
-            "    call .L_tl_abort_tl_shift_abort_at\n"))
+        (asm-has? body staging-call)
+        (asm-has? body (str_cat.str-cat cmp staging-call ".L_tl_abort_site_"))
+        (asm-has? body ", tl_shift_abort_at\n1:\n")
         (asm-lacks? body "tl_abort_thunk."))]
     (and
       (> (string.string-length body) 0)
@@ -30873,7 +30878,12 @@ entry:
         body
         (str_cat.str-cat "    movq $" wrong-flag ", " flag-reg "\n"))
       (if signed?
-        (and (asm-has? body test) (asm-lacks? body "_shift_large.cold"))
+        (and
+          (asm-has? body test)
+          (asm-has?
+            body
+            (str_cat.str-cat test staging-call ".L_tl_abort_site_"))
+          (asm-lacks? body "_shift_large.cold"))
         (asm-lacks? body test "_shift_negative.cold")))))
 
 (define (compiler-backend-scalar-shift-matrix-target-ok?
@@ -30982,8 +30992,12 @@ entry:
     [(Ok asm)
       (be_state.backend-and8
         (asm-has? asm "    movq $-1,")
-        (asm-has? asm "    testq %r8, %r8\n    jge 1f\n")
-        (asm-has? asm "    cmpq $64, %r8\n    jb 1f\n")
+        (asm-has?
+          asm
+          "    testq %r8, %r8\n    jge 1f\n    pushq $64\n    pushq %r8\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_1_shift_negative:\n    .tl_abort_row main, .L_tl_abort_site_1_shift_negative, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4123, tl_shift_abort_at\n1:\n    cmpq $64, %r8\n    jb 1f\n")
+        (asm-has?
+          asm
+          "    cmpq $64, %r8\n    jb 1f\n    pushq $64\n    pushq %r8\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_2_shift_large:\n    .tl_abort_row main, .L_tl_abort_site_2_shift_large, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4123, tl_shift_abort_at\n1:\n    movq %r8, %rcx\n    shlq %cl, %rax\n")
         ;; The red-zone leaf keeps its abort staging in line.
         (and
           (asm-has?

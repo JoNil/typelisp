@@ -1345,10 +1345,10 @@
 ;; The clang-shaped signed-divmod SRC keeps %r10 as its normal free fallback,
 ;; but a saturated site must not emergency-borrow it.  %r10 is also the generic
 ;; staging fallback immediately after divmod; restoring an emergency-owned %r10
-;; there gives the reload-elision owner map a target-dependent frame owner
-;; (Win64 and SysV have different occupied pools) and leaves a redundant reload
-;; on Win64.  This flag affects only the emergency tier -- a genuinely free
-;; %r10 remains the preferred choice.
+;; there makes the emitted restore target-dependent (Win64 and SysV have
+;; different occupied pools) and leaves a redundant reload on Win64.  This flag
+;; affects only the emergency tier -- a genuinely free %r10 remains the
+;; preferred choice.
 ;; One emergency slot must preserve the widest physical register bank the
 ;; current backend can expose. GP saves use the first 8 bytes; XMM-family saves
 ;; use 16/32/64 bytes in scalar/AVX2/AVX-512 mode respectively.
@@ -17231,9 +17231,9 @@
             (if direct?
               ""
               (if (string.eq base-home "")
-                ;; Reuse dst-home only when no free scratch register exists
-                ;; (avoiding an emergency borrow without sacrificing owner-map
-                ;; base reuse across sibling loads when a free scratch exists).
+                ;; Reuse dst-home only when no free scratch register exists:
+                ;; that avoids an emergency borrow, and a free scratch, when
+                ;; one exists, still takes the base.
                 (if (and
                   can-reuse-dst-base?
                   (compiler-backend-scratch-exhausted-here?
