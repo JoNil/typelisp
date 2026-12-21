@@ -5060,22 +5060,18 @@
           [else Missing])))))
 
 ;; Collect every import target from the document, skipping strings and comments
-;; so embedded source never yields a false import.
+;; so embedded source never yields a false import. The resolver can return a
+;; candidate for an unresolved path; definition navigation requires a real file.
 (define (lsp-import-target-at-offset
   [text : (& text str)]
-  [path : String]
+  [path : (& str)]
   [stdlib-roots : (& lsp_svec.Vec)]
   [off : i64])
   (:cold) : LspImportTarget
   (let
     [n : i64 (string.string-length text)]
     [i : i64 0]
-    [target : LspImportTarget Missing]
-    (while (and
-      (< i n)
-      (match (& target)
-        [(Found _ _ _) false]
-        [(Missing) true]))
+    (while (< i n)
       (let
         [c : char (string.string-ref text i)]
         (cond
@@ -5098,18 +5094,28 @@
                     (source_text.source-text-skip-space text kw-end n)]
                   (match (lsp-resolve-import-target-at-ref
                     text
-                    (& path)
+                    path
                     stdlib-roots
                     operand-start)
                     [(Found resolved start end)
                       (when
                         (and (>= off start) (< off end))
-                        (set! target (Found resolved start end)))
+                        (match (compiler_load.compiler-load-probe-candidate
+                          resolved)
+                          [(RootFound file)
+                            (match (fs.try-file-kind (& file))
+                              [(OkFsFileKind kind)
+                                (when
+                                  (fs.file-kind-regular? kind)
+                                  (return (Found file start end)))]
+                              [_ unit])]
+                          [_ unit])
+                        (return Missing))
                       (set! i end)]
                     [(Missing) (+= i 1)]))
                 (+= i 1)))]
           [else (+= i 1)])))
-    target))
+    Missing))
 
 (define (lsp-json-int-field-default
   [value : (& value json.Json)]
@@ -5193,13 +5199,28 @@
       (let
         [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
         [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
-        [path : String (string.copy (& doc.path))]
-        [text : String (string.copy (& doc.text))]
         [line0 : i64 (lsp-json-int-field-default position "line" 0)]
         [char0 : i64 (lsp-json-int-field-default position "character" 0)]
-        [off : i64 (lsp-offset-at-position text line0 char0)]
+        [off : i64 (lsp-offset-at-position (& doc.text) line0 char0)]
+        [query : LspSemanticSymbolQuery
+          (lsp-document-semantic-symbol-query doc off)]
+        ;; Only a module or incomplete syntax needs path navigation. The
+        ;; checker already resolved a selected item's definition.
+        [use-import : bool
+          (match (& query)
+            [(Found cursor _)
+              (match cursor.kind
+                [(Module) true]
+                [_ false])]
+            [(Missing) true])]
         [import-target : LspImportTarget
-          (lsp-import-target-at-offset text path stdlib-roots off)]
+          (if use-import
+            (lsp-import-target-at-offset
+              (& doc.text)
+              (& doc.path)
+              stdlib-roots
+              off)
+            Missing)]
         (match import-target
           [(Found resolved _ _)
             (lsp-write-response
@@ -5210,7 +5231,7 @@
                 1
                 1))]
           [(Missing)
-            (match (lsp-document-semantic-symbol-query doc off)
+            (match query
               [(Found _ definition)
                 (lsp-write-response
                   id
