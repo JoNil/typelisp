@@ -3392,11 +3392,6 @@
           (arena.tl_arena_destroy mir-handle))
         out))))
 
-(define (compiler-driver-use-mir-asm-route?
-  [_backend-state : be_state.CompilerBackendState]
-  [opt-level : i64]) : bool
-  (>= opt-level 1))
-
 (define (compiler-driver-mir-route-report-path) : String
   (if (env.var-exists? "TYPELISP_MIR_ROUTE_REPORT")
     (env.var-value "TYPELISP_MIR_ROUTE_REPORT")
@@ -3475,7 +3470,10 @@
             (> (string.string-length (& mir-route-report)) 0)]
           [use-mir-asm? : bool
             (or
-              (compiler-driver-use-mir-asm-route? backend-state opt-level)
+              (opt_level.opt-level-mir-asm?
+                opt-level
+                (compiler_ir_types.compiler-source-spans-debug?
+                  (& optimized-spans)))
               want-mir-route-report?)]
           [mir-asm-route? : bool
             (and
@@ -5836,7 +5834,8 @@
   [manifest-dir : (& str)]
   [deps : (& compiler_load.CompilerPkgDeps)]
   [emit-entry : bool]
-  [cfgs : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
+  [cfgs : sym_i64_env.SymI64Env]
+  [root : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
   (let
     [loaded : compiler_load.ResultCompilerLoadWithPaths
       (events.compiler-phase
@@ -5852,7 +5851,8 @@
             manifest-dir
             deps
             emit-entry
-            cfgs)))]
+            cfgs
+            root)))]
     (compiler-driver-package-runtime-capture-frontend! scope)
     (match loaded
       [(Err diag)

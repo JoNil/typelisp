@@ -12,6 +12,7 @@
 (import compiler_ast_types)
 (import compiler_backend)
 (import compiler_ir_types)
+(import compiler_opt_level as opt_level)
 (import compiler_diagnostic)
 (import sym_i64_env)
 (cfg test (import stdlib.test))
@@ -77,9 +78,9 @@
       (cfg
         compile-profile
         (compiler_driver_core.compiler-driver-profile-start-phase profile-state))
-      (if (compiler_driver_core.compiler-driver-use-mir-asm-route?
-        backend-state
-        opt-level)
+      (if (opt_level.opt-level-mir-asm?
+        opt-level
+        (compiler_ir_types.compiler-source-spans-debug? (& optimized-spans)))
         (if (or force-assembly (not emit-entry))
           (let
             [emitted

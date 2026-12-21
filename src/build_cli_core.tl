@@ -90,6 +90,9 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_tli_codec as tli_codec))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_specialize as spec))
 (import compiler_tli_extract as tli_extract)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -6684,7 +6687,7 @@
   [extra-v3 : String])
   (:cold) : String
   (str_cat.str-cat
-    "typelisp-package-runtime-inputs-v3\n"
+    "typelisp-package-runtime-inputs-v4\n"
     (build-package-transcript-field "producer" producer-identity)
     (build-package-transcript-field
       "target"
@@ -6870,8 +6873,15 @@
       (let
         [archive-bytes (byte_buf.as-bytes (& contents))]
         [digest (build-package-content-digest archive-bytes)]
+        [old : String
+          (match (load.compiler-load-try-read-file-text fingerprint-path)
+            [(OkIoString text) text]
+            [(ErrIoString _) (return (Stale))])]
         (match (build-package-lib-output-fingerprint
-          input-transcript
+          ;; A retained archive keeps the providers it was built with.
+          (str_cat.str-cat
+            input-transcript
+            (load.compiler-load-provider-fields (& old)))
           tli-path
           asm-path
           digest
@@ -6886,10 +6896,7 @@
                   (build-package-lib-member-transcript (& members)))]
               (if (and
                 (> (cli_svec.len (& members)) 0)
-                (=
-                  (fs.file-size fingerprint-path)
-                  (string.string-length (& expected)))
-                (build-package-file-text-eq? fingerprint-path (& expected)))
+                (string.eq (& old) (& expected)))
                 (Fresh digest members)
                 (Stale)))]))]))
 
@@ -8674,6 +8681,75 @@
     (Emitted tli_extract.TliPartitionedEmitResult)
     (Failed String)))
 
+;; A lib compile owns its instances of source stdlib templates: each takes the
+;; path row of the first declaration a module of BUNDLE owns, so its archive
+;; defines it under a package symbol unlike any importer's instance (#12342).
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-instance-paths
+    [decls : (& ast.AstDeclList)]
+    [paths : ast.AstDeclPathList]
+    [bundle : (& tli.TliBundle)])
+    (:cold) : ast.AstDeclPathList
+    (let
+      [len : i64 (ast.ast-decl-path-list-len (& paths))]
+      [instances : (__tl_dyn-array bool) (__tl_make-array bool len)]
+      [found : bool false]
+      [consumer : i64 -1]
+      (for [index
+        (iterator.range
+          0
+          (if (< len (ast.ast-decl-list-len decls))
+            len
+            (ast.ast-decl-list-len decls)))]
+        (match (ast.ast-decl-unwrapped-ref
+          (ast.ast-decl-list-ref-borrowed decls index))
+          [(DefFn _ name _ _ _ _)
+            (when
+              (and
+                (spec.spec-specialization-instance-id? name)
+                (load.compiler-load-stdlib-import?
+                  (& (ast.ast-decl-path-list-get (& paths) index ""))))
+              (set! (array-ref instances index) true)
+              (set! found true))]
+          [_ unit]))
+      (unless found (return paths))
+      (for [index (iterator.range 0 len)]
+        (let
+          [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+          (when
+            (and
+              (< consumer 0)
+              (not (load.compiler-load-stdlib-import? (& path))))
+            (let
+              [module : String
+                (load.compiler-load-canonical-module-id-from-path (& path))]
+              (for [m (iterator.range 0 (array-length bundle.modules))]
+                (when
+                  (string.eq (& (array-ref bundle.modules m).name) (& module))
+                  (set! consumer index)))))))
+      (when (< consumer 0) (return paths))
+      (let
+        [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity len)]
+        (for [index (iterator.range 0 len)]
+          (let
+            [row : i64
+              (if (array-ref instances index)
+                consumer
+                index)]
+            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+              (&mut out)
+              (ast.ast-decl-path-list-get (& paths) row "")
+              (ast.ast-decl-path-list-owner-id
+                (& paths)
+                row
+                cbi.compiler-builtin-id-fix-empty)
+              (ast.ast-decl-path-list-provenance-id
+                (& paths)
+                index
+                cbi.compiler-builtin-id-fix-empty))))
+        out))))
+
 ;; Lower the checked library and emit its module objects. Lowering arenas are
 ;; released here on every path; a failure is rendered while the package
 ;; frontend is still live.
@@ -8694,6 +8770,13 @@
     (let
       [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
       [checked-program : ast.AstProgram (tc_core.tc-context-program ctx)]
+      [checked-paths : ast.AstDeclPathList
+        (match (& checked-program)
+          [(ast.AstProgram.Program decls-box)
+            (build-package-lib-instance-paths
+              (& (deref decls-box))
+              checked-paths
+              (& (deref bundle)))])]
       [lower-state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
       [lower-mode : lower.CompilerLowerMode
         (compiler_driver_core.compiler-driver-lower-mode-for-target target mode)]
@@ -9035,7 +9118,9 @@
         (build-package-lib-publish-staged!
           request
           stage
-          input-transcript
+          (str_cat.str-cat
+            input-transcript
+            (string.copy (& emitted.provider-records)))
           (& fingerprint-path)
           (& members)
           tlci-text
@@ -9541,6 +9626,8 @@
     (announce bool)
     (graph-cfgs cfg_core.CompilerCfgSnapshot)
     (graph-roots cli_svec.Vec)
+    ;; The graph root's debug, which its stdlib providers read (#11970).
+    (root-debug bool)
     (invocation cli_option.CompilerInvocationPaths)
     (interface-only bool)
     (validation-deps load.CompilerPkgDeps)
@@ -9994,6 +10081,10 @@
               (&mut scope.state.load-session)
               (source_overlay.compiler-source-overlay-empty
                 (string.copy (& request.invocation.cwd)))))]
+        [load-cfgs : sym_i64_env.SymI64Env
+          (compiler_check_core.compiler-check-observer-cfgs
+            (& session.state)
+            cfgs)]
         [loaded : load.ResultCompilerLoadWithPaths
           (compiler_driver_core.compiler-driver-package-runtime-load-entry
             (&mut scope)
@@ -10003,9 +10094,13 @@
             (& request.manifest-dir)
             (& request.manifest.deps)
             request.emit-entry
-            (compiler_check_core.compiler-check-observer-cfgs
-              (& session.state)
-              cfgs))]
+            load-cfgs
+            ;; Its stdlib providers read the graph root's debug (#11970).
+            (if request.root-debug
+              (cfg_core.compiler-cfg-enable load-cfgs "compiler-backtrace")
+              (cfg_core.compiler-cfg-remove-id
+                load-cfgs
+                (ci.intern "compiler-backtrace"))))]
         [input-transcript : String
           (if capture-inputs
             (let
@@ -10456,7 +10551,11 @@
                 (& manifest-dir)
                 (& manifest)
                 profile
-                (build-package-runtime-cfg-digest compile-cfgs)
+                (str_cat.str-cat
+                  (build-package-runtime-cfg-digest compile-cfgs)
+                  (if graph-options.debug
+                    " root-debug"
+                    ""))
                 (& resolved.stdlib-bindings)
                 (& lib-sources))
                 [(Err message)
@@ -10530,6 +10629,7 @@
                       (& graph-options.cfgs)
                       (and graph-options.has-debug graph-options.debug)))
                   (cli_svec.clone-vec (& graph-options.stdlib-roots))
+                  graph-options.debug
                   invocation
                   interface-only
                   validation-deps
@@ -11607,6 +11707,14 @@
   (set!
     options.target
     (load.compiler-pkg-graph-target (& manifest.settings) (& options)))
+  ;; Every node reads the root package's resolved debug (#11970).
+  (unless
+    options.has-debug
+    (set!
+      options.debug
+      (match options.profile
+        [(Dev) manifest.settings.dev.debug]
+        [(Release) manifest.settings.release.debug])))
   ;; Seal a selected toolchain profile once for the graph and its workers;
   ;; a rejection stays in the bindings and stops the build before any tool.
   (let

@@ -2640,7 +2640,7 @@
     (push-load! (&mut b) rbx rbx 0)
     (push-load! (&mut b) r15 rsp 0x90)
     (push-load! (&mut b) r15 r15 8)
-    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+    (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
     (test.assert-i64-eq b.instrs.len 3 "the second slot reload is dropped")
     (let
       [ld : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
@@ -2676,7 +2676,7 @@
       0
       0)
     (push-load! (&mut b) r15 rsp 0x90)
-    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+    (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
     (test.assert-i64-eq b.instrs.len 4 "both slot reloads stay")
     (let
       [ld : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
@@ -2717,7 +2717,7 @@
       0
       0)
     (push-load! (&mut b) r15 rsp 0x90)
-    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+    (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
     (test.assert-i64-eq b.instrs.len 3 "both slot reloads stay")
     (let
       [ld : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
@@ -2931,6 +2931,7 @@
       (no-vars)
       (no-vars)
       (no-vars)
+      (no-vars)
       (lmap.with-capacity 1)
       8
       0
@@ -2950,7 +2951,6 @@
       false
       0
       false
-      true
       false
       (__tl_make-array mir_leaf.MirAddr 2)
       false
@@ -3572,8 +3572,8 @@
               "target/exp/c293/stack_txt.bin")
             "stack-passed group MIR binary exit code must match legacy"))))))
 
-;; -Os routes framed and calling functions (groups included) through MIR,
-;; while -O0 stays off the framed MIR path.
+;; -Os and -O0 route framed and calling functions (groups included) through
+;; MIR.
 (test
   mir-os-routes-framed-functions
   (let
@@ -3606,7 +3606,7 @@
         true
         (&mut cnt-o0))]
     (test.assert-true (>= cnt-os 2) "-Os emits framed MIR functions")
-    (test.assert-i64-eq cnt-o0 0 "-O0 stays off framed MIR")))
+    (test.assert-true (>= cnt-o0 2) "-O0 emits framed MIR functions")))
 
 (defstruct MirBackEdges
   (found bool)
@@ -9848,7 +9848,7 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
           0
           0)
         (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
-        (mir_leaf.compact-block! (&mut b) start start false (&mut ends)))
+        (mir_leaf.compact-block! (&mut b) start start (&mut ends)))
       (test.assert-i64-eq
         (count-ops (& b) op)
         (if (< k 2)
@@ -9907,7 +9907,7 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
                   (array-ref row 7)
                   0)))))
         (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
-        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
+        (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
         (for [i (iterator.range 0 3)]
           (test.assert-i64-eq
             (count-ops
@@ -9945,7 +9945,7 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
             0
             1
             (mir_obj.mir-pack-disp-imm (+ (* 8 i) (* 16 (/ i 2))) 0)))
-        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
+        (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
         (test.assert-i64-eq
           (count-ops (& b) mir_obj.mir-op-store-xmm)
           2
@@ -10970,7 +10970,7 @@ good:
         (push-ins! (&mut b) mir_obj.mir-op-xorps-zero 16 11 0 0 0)
         (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 imm)
         (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
-        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
+        (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
         (test.assert-i64-eq
           (count-ops (& b) mir_obj.mir-op-mov-ri)
           1
@@ -10995,7 +10995,7 @@ good:
           (if same?
             c-big
             c-other))
-        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
+        (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
         (test.assert-i64-eq
           (count-ops (& b) mir_obj.mir-op-mov-ri)
           (if same?
@@ -11010,7 +11010,7 @@ good:
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
       (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 10 11 0 0)
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 c-big)
-      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
+      (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
       (test.assert-i64-eq
         (count-ops (& b) mir_obj.mir-op-mov-ri)
         1
@@ -11059,7 +11059,7 @@ good:
             (array-ref row 5)
             (array-ref row 6))
           (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 reg 0 0 c-hi32)
-          (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
+          (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
           (test.assert-i64-eq
             (count-ops (& b) mir_obj.mir-op-mov-ri)
             2
@@ -11072,7 +11072,7 @@ good:
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 5)
       (push-ins! (&mut b) mir_obj.mir-op-alu-ri 4 11 0 0 0)
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 5)
-      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
+      (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
       (test.assert-i64-eq
         (count-ops (& b) mir_obj.mir-op-mov-ri)
         2
@@ -11084,7 +11084,7 @@ good:
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
-      (mir_leaf.compact-block! (&mut b) 1 1 true (&mut ends))
+      (mir_leaf.compact-block! (&mut b) 1 1 (&mut ends))
       (test.assert-i64-eq
         (count-ops (& b) mir_obj.mir-op-mov-ri)
         2
@@ -11108,7 +11108,7 @@ good:
           1
           imm)
         (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 imm)
-        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
+        (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
         (test.assert-i64-eq b.instrs.len 2 "third mov-ri dropped")
         (test.assert-i64-eq
           (cast (array-ref b.instrs.slots 0).op : i64)
@@ -11137,7 +11137,7 @@ good:
           (mir_obj.mir-fn-builder-begin-block! (&mut b))
           (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 imm)
           (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 imm)
-          (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
+          (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
           (test.assert-i64-eq
             (count-ops (& b) mir_obj.mir-op-mov-ri)
             2
@@ -11153,7 +11153,7 @@ good:
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
       (push-ins! (&mut b) mir_obj.mir-op-inc 8 11 0 0 0)
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 c-big)
-      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
+      (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
       (test.assert-i64-eq
         (count-ops (& b) mir_obj.mir-op-mov-ri)
         2
@@ -11165,7 +11165,7 @@ good:
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 mir_leaf.r-rsp 0 0 c-big)
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 mir_leaf.r-rsp 0 0 c-big)
       (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 c-big)
-      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut ends))
+      (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
       (test.assert-i64-eq
         (count-ops (& b) mir_obj.mir-op-mov-ri)
         3
@@ -15924,32 +15924,6 @@ bad:
                   (test.assert-true
                     (>= saved-e2 1)
                     "ii must fall through t=0 and save a second borrow e2 on t=1"))))))))
-    ;; Frameless `compact-block!` must not run `rename-dead-copies!` and leave
-    ;; an undropped `mov d, d` self-move (while framed `compact-block!` renames
-    ;; and drops it).
-    (let
-      [b (mir_obj.mir-fn-builder-new)]
-      [ends (mir_leaf.tail-ends-new)]
-      [self-movs : i64 0]
-      (mir_obj.mir-fn-builder-begin-block! (&mut b))
-      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 1 255 255 42)
-      (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 2 1 255 0)
-      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 1 255 255 99)
-      (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
-      (mir_leaf.compact-block! (&mut b) 0 0 false (&mut ends))
-      (for [k (iterator.range 0 b.instrs.len)]
-        (let
-          [ins : mir_obj.MirInstr (array-ref b.instrs.slots k)]
-          (when
-            (and
-              (= (cast ins.op : i64) mir_obj.mir-op-mov-rr)
-              (= (cast ins.width : i64) 8)
-              (= (cast ins.dst : i64) (cast ins.src1 : i64)))
-            (+= self-movs 1))))
-      (test.assert-i64-eq
-        self-movs
-        0
-        "frameless compact-block! must not leave dead 64-bit mov d, d self-moves"))
     (let
       [mir-out (ir-build-run (& text) (& body) true)]
       [txt-out (ir-build-run (& text) (& body) false)]
@@ -16567,6 +16541,7 @@ exit:
           (no-vars)
           (no-vars)
           (no-vars)
+          (no-vars)
           (lmap.with-capacity 1)
           8
           0
@@ -16586,7 +16561,6 @@ exit:
           false
           0
           false
-          true
           false
           (__tl_make-array mir_leaf.MirAddr 7)
           false
@@ -16706,6 +16680,7 @@ exit:
           (no-vars)
           (no-vars)
           (no-vars)
+          (no-vars)
           (lmap.with-capacity 1)
           8
           used-mask
@@ -16725,7 +16700,6 @@ exit:
           false
           0
           false
-          true
           false
           (__tl_make-array mir_leaf.MirAddr 8)
           false
@@ -17046,7 +17020,7 @@ entry:
         0
         (+ k 1)))
     (push-load! (&mut b) r9 rsp 48)
-    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+    (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
     (let
       [last : mir_obj.MirInstr (array-ref b.instrs.slots (- b.instrs.len 1))]
       (test.assert-i64-eq
@@ -17097,6 +17071,7 @@ b:
           (no-vars)
           (no-vars)
           (no-vars)
+          (no-vars)
           (lmap.with-capacity 1)
           8
           0
@@ -17116,7 +17091,6 @@ b:
           false
           0
           false
-          true
           false
           (__tl_make-array mir_leaf.MirAddr 4)
           false
@@ -17635,7 +17609,7 @@ entry:
       (mir_leaf.rsp-store-r! (&mut b) rdi 32)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (push-load! (&mut b) r9 rsp 32)
-      (mir_leaf.compact-block! (&mut b) 1 0 true (&mut tails))
+      (mir_leaf.compact-block! (&mut b) 1 0 (&mut tails))
       (let
         [ins : mir_obj.MirInstr (array-ref b.instrs.slots 1)]
         (test.assert-i64-eq
@@ -17653,7 +17627,7 @@ entry:
       (push-load! (&mut b) rbx rbx 0)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (push-load! (&mut b) r12 rsp 0x90)
-      (mir_leaf.compact-block! (&mut b) 2 0 true (&mut tails))
+      (mir_leaf.compact-block! (&mut b) 2 0 (&mut tails))
       (let
         [h : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
         [ld : mir_obj.MirInstr (array-ref b.instrs.slots 2)]
@@ -17717,7 +17691,7 @@ entry:
           0
           (+ k 1)))
       (push-load! (&mut b) r9 rsp 40)
-      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+      (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
       (let
         [last : mir_obj.MirInstr (array-ref b.instrs.slots (- b.instrs.len 1))]
         (test.assert-i64-eq
@@ -17751,7 +17725,7 @@ entry:
           0
           0)
         (push-load! (&mut b) r9 rsp 48)
-        (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+        (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
         (let
           [last : mir_obj.MirInstr
             (array-ref b.instrs.slots (- b.instrs.len 1))]
@@ -17777,7 +17751,7 @@ entry:
         0
         0)
       (push-load! (&mut b) r9 rsp 56)
-      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+      (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
       (let
         [last : mir_obj.MirInstr (array-ref b.instrs.slots (- b.instrs.len 1))]
         (test.assert-i64-eq
@@ -17793,7 +17767,7 @@ entry:
       (mir_leaf.rsp-store-r! (&mut b) r12 64)
       (push-load! (&mut b) r9 rsp 64)
       (push-load! (&mut b) r9 r9 16)
-      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+      (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
       (test.assert-i64-eq
         b.instrs.len
         2
@@ -17839,7 +17813,7 @@ entry:
         0
         0
         0)
-      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+      (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
       (test.assert-i64-eq
         b.instrs.len
         3
@@ -17865,7 +17839,7 @@ entry:
         0
         0
         8)
-      (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+      (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
       (test.assert-i64-eq
         b.instrs.len
         3
@@ -17919,7 +17893,6 @@ entry:
               (& params)
               seq
               (& scan)
-              true
               false
               (&mut regs)
               (& regs1)
@@ -18966,7 +18939,7 @@ bad:
       (push-ins! (&mut b) rr 4 d d 0 0)
       (push-ins! (&mut b) sx 4 d d 0 0)
       (push-ins! (&mut b) sx 4 d d 0 0))
-    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+    (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
     (mir_obj.mir-fn-builder-unique-locs! (&mut b) 0)
     (test.assert-i64-eq
       b.instrs.len
@@ -19072,8 +19045,17 @@ bad:
           (array-ref row 7)
           0
           0)
-        (mir_leaf.compact-block! (&mut b) 0 0 false (&mut tails))
-        (test.assert-i64-eq b.instrs.len 2 "nonmatching pair remains")
+        (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
+        ;; A 64-bit self-copy is a no-op compaction drops; any other copy
+        ;; stays beside its producer.
+        (test.assert-i64-eq
+          b.instrs.len
+          (if (and
+            (= (array-ref row 5) 8)
+            (= (array-ref row 6) (array-ref row 7)))
+            1
+            2)
+          "nonmatching pair remains")
         (test.assert-i64-eq (count-ops (& b) op) 1 "producer opcode unchanged")
         (test.assert-i64-eq
           (cast (array-ref b.instrs.slots 0).flags : i64)
@@ -19094,7 +19076,7 @@ bad:
           (push-ins! (&mut b) op 8 0 9 9 0)
           (mir_leaf.br! (&mut b) op 0 0))
         (push-ins! (&mut b) rr 4 9 9 0 0)
-        (mir_leaf.compact-block! (&mut b) 0 0 false (&mut tails))
+        (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
         (test.assert-i64-eq b.instrs.len 3 "no fold across a label or use")
         (test.assert-i64-eq
           (count-ops (& b) sx)
@@ -19230,7 +19212,7 @@ bad:
       0
       0
       0)
-    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+    (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
     (let
       [saw-zext? : bool false]
       [saw-sext? : bool false]
@@ -19286,7 +19268,7 @@ bad:
       0
       0
       0)
-    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+    (mir_leaf.compact-block! (&mut b) 0 0 (&mut tails))
     (test.assert-i64-eq
       b.instrs.len
       1
@@ -19374,8 +19356,8 @@ entry:
         (test.assert-true
           (string.contains (& u.legacy-asm) "__tl_spmd_ret_uniform_fb")
           "__tl_spmd_ret_uniform_fb is emitted in legacy-asm")))
-    ;; Verify unframed -O0 fallback records `precheck:instr-shape` for a
-    ;; function with a call while leaf_add stays on MIR.
+    ;; Verify -O0 lowers the calling function via MIR too: only
+    ;; __tl_spmd_ret_uniform_fb falls back, with `precheck:sym-runtime`.
     (let
       [u0 (ir-unit (& mixed-ir) (be_state.CompilerBackendTarget.Linux) 0 true)]
       [framed-reason : String ""]
@@ -19389,12 +19371,16 @@ entry:
           (when
             (string.contains (& fb.symbol) "__tl_spmd_ret_uniform_fb")
             (set! runtime-reason (string.copy (& fb.reason))))))
+      (test.assert-i64-eq
+        u0.fn-fallbacks.len
+        1
+        "-O0 records exactly one MIR fallback")
       (test.assert-true
-        (string.eq (& framed-reason) "precheck:instr-shape")
-        "unframed -O0 call fallback records precheck:instr-shape")
+        (string.eq (& framed-reason) "")
+        "-O0 framed_caller lowers via MIR")
       (test.assert-true
         (string.eq (& runtime-reason) "precheck:sym-runtime")
-        "unframed -O0 __tl_spmd_ret_uniform_fb fallback records precheck:sym-runtime"))))
+        "-O0 __tl_spmd_ret_uniform_fb fallback records precheck:sym-runtime"))))
 
 ;; Assemble a Linux IR unit at LVL with a `_tl_start` stub, verify print parity,
 ;; link, run, and return the process exit code.
@@ -20969,10 +20955,18 @@ _tl_start:
 (define (spmd-vector-unit
   [src : (& str)]
   [target : be_state.CompilerBackendTarget]) : mir_obj.MirObjectUnit
+  (spmd-vector-unit-mode src target (be_state.CompilerBackendMode.Sse2)))
+
+(define (spmd-vector-unit-mode
+  [src : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [mode : be_state.CompilerBackendMode]) : mir_obj.MirObjectUnit
   (match (let
     [request : lower.CompilerLowerRequest
       (lower.compiler-lower-request
-        (backend.compiler-backend-lower-mode-for-target target (Sse2)))]
+        (backend.compiler-backend-lower-mode-for-target
+          target
+          (be_state.clone-compiler-backend-mode (& mode))))]
     (set! request.executable true)
     (lower.lower-compiler-source-with-request
       "<source>"
@@ -20994,7 +20988,7 @@ _tl_start:
                   (ast.ast-node-pool-reader-context-current)
                   opt-prog
                   target
-                  (be_state.CompilerBackendMode.Sse2)
+                  mode
                   opt-spans
                   true
                   false
@@ -21367,3 +21361,376 @@ c392_exit:
       (run-unit-linux "c392_f32x4_nan" u (& stub) (& fns))
       42
       "packed f32 div/sqrt/sub keep the scalar NaN lane results")))
+
+;; C392 PR10a: the AVX2 forms of the SPMD vector program (i64x4 / f32x8 VEX
+;; ops, the pmuludq multiply, reduce-sum, the tail mask with vpmaskmovq /
+;; vmaskmovps, a lane prefix scan) plus a kernel that calls out after its loop
+;; lower through typed MIR on Linux and Win64 with zero fallbacks and still add
+;; no MIR opcode; Linux runs them against their scalar loops.
+(define (avx2-vector-program-source) : String
+  "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(unsafe
+  (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
+    (:export-symbol \"tl_oob_abort_at\") : never
+    (stub-exit 99)))
+(define (stub-oob) (:export-symbol \"tl_oob_abort\") : never
+  (stub-exit 98))
+(define (vk-i64 [a : (& (Slice i64))] [b : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : unit
+  (foreach ([i : i64 0 37])
+    (set! (array-ref out i) (+ (* (array-ref a i) (array-ref b i)) (- (array-ref a i) r)))))
+(define (vk-sum [a : (& (Slice i64))] [r : i64]) : i64
+  (spmd-reduce sum ([i : i64 0 37]) 0 (+ (array-ref a i) r)))
+(define (vk-f32 [a : (& (Slice f32))] [out : (&mut (Slice f32))] [k : f32]) : unit
+  (let [w : f32 (ann 0.5 : f32)]
+    (foreach ([i : i64 0 37])
+      (set! (array-ref out i) (+ (* w (array-ref a i)) (- (array-ref a i) (* (array-ref a i) k)))))))
+(define (note [x : i64]) (:cold) : i64
+  (+ x 1))
+(define (vk-call [a : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : i64
+  (foreach ([i : i64 0 37])
+    (set! (array-ref out i) (+ (array-ref a i) r)))
+  (* (note (array-ref out 3)) 2))
+(define (vk-scan [a : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : unit
+  (spmd-scan sum ([i : i64 0 37] [prefix : i64 r]) (array-ref a i)
+    (set! (array-ref out i) prefix)))
+(define (main) : i64
+  (let [a : (Array i64 40) (make-array i64 40)]
+       [b : (Array i64 40) (make-array i64 40)]
+       [o : (Array i64 40) (make-array i64 40)]
+       [c : (Array i64 40) (make-array i64 40)]
+       [p : (Array i64 40) (make-array i64 40)]
+       [fa : (Array f32 40) (make-array f32 40)]
+       [fo : (Array f32 40) (make-array f32 40)]
+       [bad : i64 0]
+       [i : i64 0]
+    (while (< i 40)
+      (set! (array-ref a i) (- (* i 3000000017) 77))
+      (set! (array-ref b i) (+ (* i i) 0x100000007))
+      (set! (array-ref fa i) (* (cast (+ i 1) : f32) (ann 0.75 : f32)))
+      (set! (array-ref c i) 7)
+      (set! (array-ref p i) 9)
+      (set! i (+ i 1)))
+    (vk-i64 (& a) (& b) (&mut o) 5)
+    (vk-f32 (& fa) (&mut fo) (ann 1.25 : f32))
+    (when (!= (vk-call (& a) (&mut c) 11) (* (+ (+ (array-ref a 3) 11) 1) 2))
+      (set! bad (+ bad 8)))
+    (vk-scan (& a) (&mut p) 13)
+    (set! i 0)
+    (let [run : i64 13]
+      (while (< i 37)
+        (let [x : i64 (array-ref a i)] [y : i64 (array-ref b i)] [fx : f32 (array-ref fa i)]
+          (when (!= (array-ref o i) (+ (* x y) (- x 5))) (set! bad (+ bad 1)))
+          (when (!= (array-ref fo i) (+ (* (ann 0.5 : f32) fx) (- fx (* fx (ann 1.25 : f32)))))
+            (set! bad (+ bad 2)))
+          (when (!= (array-ref c i) (+ x 11)) (set! bad (+ bad 16)))
+          (set! run (+ run x))
+          (when (!= (array-ref p i) run) (set! bad (+ bad 32))))
+        (set! i (+ i 1))))
+    (when (!= (array-ref c 37) 7) (set! bad (+ bad 64)))
+    (when (!= (array-ref p 37) 9) (set! bad (+ bad 64)))
+    (let [s : i64 (vk-sum (& a) 3)] [t : i64 0]
+      (set! i 0)
+      (while (< i 37) (set! t (+ t (+ (array-ref a i) 3))) (set! i (+ i 1)))
+      (when (!= s t) (set! bad (+ bad 4))))
+    (if (= bad 0) 42 (bit-and bad 127))))
+")
+
+;; Whether every non-abort `call` in function `name` of `printed` directly
+;; follows a `vzeroupper` and every `ret` follows one with no YMM register
+;; named since, with at least one of each.
+(define (vzeroupper-duty-ok? [printed : (& str)] [name : (& str)]) : bool
+  (let
+    [n : i64 (string.string-length printed)]
+    [pos : i64 0]
+    [inside : bool false]
+    [prev-vz : bool false]
+    [clean : bool true]
+    [calls : i64 0]
+    [rets : i64 0]
+    [ok : bool true]
+    (while (< pos n)
+      (let
+        [nl : i64 (string.index-of-byte printed pos (cast 10 : u8))]
+        [end : i64
+          (if (< nl 0)
+            n
+            nl)]
+        [line : String (string.substring printed pos (- end pos))]
+        (set! pos (+ end 1))
+        (cond
+          [(and
+              (> (string.string-length (& line)) 0)
+              (not (string.contains (& line) " "))
+              (not (string.contains (& line) ".L"))
+              (string.contains (& line) ":"))
+            (set! inside (string.contains (& line) name))]
+          [(not inside) unit]
+          [(string.contains (& line) "vzeroupper")
+            (set! prev-vz true)
+            (set! clean true)]
+          [else
+            (when (string.contains (& line) "%ymm") (set! clean false))
+            (when
+              (and
+                (string.contains (& line) "    call ")
+                (not (string.contains (& line) "abort")))
+              (+= calls 1)
+              (unless prev-vz (set! ok false)))
+            (when
+              (string.eq (& line) "    ret")
+              (+= rets 1)
+              (unless clean (set! ok false)))
+            (unless
+              (string.is-string-prefix-at (& line) "." 0)
+              (set! prev-vz false))])))
+    (and ok (> calls 0) (> rets 0))))
+
+(test
+  mir-avx2-spmd-vector-kernels-lower-and-run
+  (test.assert-i64-eq
+    mir_obj.mir-op-count
+    63
+    "AVX2 vectors add zero MIR opcodes")
+  (let
+    [src (avx2-vector-program-source)]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u
+          (spmd-vector-unit-mode
+            (& src)
+            target
+            (be_state.CompilerBackendMode.Avx2))]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-i64-eq
+          u.fn-fallbacks.len
+          0
+          "AVX2 vector program has zero MIR fallbacks")
+        (for [f (array "vk_i64" "vk_sum" "vk_f32" "vk_call" "vk_scan")]
+          (test.assert-true
+            (>= (unit-fn-frame (& u) f) 0)
+            (str_cat.str-cat f " lowers through MIR")))
+        (for [m
+          (array
+            "vmovdqu"
+            "vpbroadcastq"
+            "vpaddq"
+            "vpsubq"
+            "vpmuludq"
+            "vpsrlq $32, %ymm"
+            "vpsllq $32, %ymm"
+            "vextracti128 $1, %ymm"
+            "vpmaskmovq"
+            "vmaskmovps"
+            "vbroadcastss"
+            "vmulps"
+            "vaddps"
+            "vsubps"
+            "vpslldq $8, %ymm"
+            "vperm2i128 $8, %ymm"
+            "vpermq $255, %ymm"
+            "vzeroupper")]
+          (test.assert-true
+            (string.contains (& printed) m)
+            (str_cat.str-cat "AVX2 vector MIR prints " m)))
+        (test.assert-true
+          (vzeroupper-duty-ok? (& printed) "vk_call")
+          "vk_call clears the YMM upper halves before its call and its ret")
+        ;; Win64: the YMM homes XMM6+ save their low halves (callee-saved)
+        ;; in the prologue, restored after the epilogue's vzeroupper.
+        (when
+          (be_state.compiler-backend-target-coff? target)
+          (test.assert-true
+            (string.contains (& printed) "movups %xmm6, ")
+            "Win64 AVX2 kernel saves XMM6")
+          (test.assert-true
+            (string.contains (& printed) "vzeroupper\n    movups ")
+            "Win64 AVX2 kernel restores XMM6+ after vzeroupper"))
+        (match (mir_print.mir-object-unit-verify-print-parity
+          (& u)
+          false
+          (& obj.bytes))
+          [(Ok _) unit]
+          [(Err msg) (io.panic msg)])
+        (unless
+          (be_state.compiler-backend-target-coff? target)
+          (test.assert-true
+            (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
+            "AVX2 vector kernels match their scalar loops"))))))
+
+;; Lines of function `name` in `printed` containing `needle`; -1 when no
+;; function label names `name`.
+(define (fn-asm-count [printed : (& str)] [name : (& str)] [needle : (& str)]) : i64
+  (let
+    [n : i64 (string.string-length printed)]
+    [pos : i64 0]
+    [inside : bool false]
+    [found : bool false]
+    [hits : i64 0]
+    (while (< pos n)
+      (let
+        [nl : i64 (string.index-of-byte printed pos (cast 10 : u8))]
+        [end : i64
+          (if (< nl 0)
+            n
+            nl)]
+        [line : String (string.substring printed pos (- end pos))]
+        (set! pos (+ end 1))
+        (cond
+          [(and
+            (> (string.string-length (& line)) 0)
+            (not (string.contains (& line) " "))
+            (not (string.contains (& line) ".L"))
+            (string.contains (& line) ":"))
+            (set! inside (string.contains (& line) name))
+            (when inside (set! found true))]
+          [(and inside (string.contains (& line) needle)) (+= hits 1)]
+          [else unit])))
+    (if found
+      hits
+      -1)))
+
+;; -O0 forwards a literal divisor temp into its division only when the temp
+;; has that one literal move, earlier in the dividing block, and no address;
+;; a forwarded division emits no `idivq`. Each row's function is MIR-lowered.
+(test
+  mir-o0-forwards-only-single-def-same-block-literal-divisors
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @fwd_pos(x=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = mov 32 : i64
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @fwd_redef(x=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = mov 32 : i64
+  %1 = add %1, 1 : i64
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @fwd_pred(x=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = mov 32 : i64
+  jump next
+next:
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @fwd_loop(x=%0:i64, n=%1:i64) -> i64 vars 5 {
+entry:
+  jump loop
+loop:
+  %3 = mod %0, %2 : i64
+  %2 = mov 32 : i64
+  %4 = lt %3, %1 : bool
+  branch %4, loop, done
+done:
+  return %3
+}
+function @fwd_addr(x=%0:i64) -> i64 vars 4 {
+entry:
+  %1 = mov 32 : i64
+  %3 = addr_of %1
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @fwd_zero(x=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = mov 0 : i64
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @fwd_float(x=%0:f64) -> f64 vars 3 {
+entry:
+  %1 = mov float-bits:4611686018427387904 : f64
+  %2 = div %0, %1 : f64
+  return %2
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 0 true)]
+    [printed (mir_print.mir-object-unit-print-asm (& u))]
+    (test.assert-i64-eq u.fn-fallbacks.len 0 "every row lowers through MIR")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_pos" "idiv")
+      0
+      "a single-def same-block literal divisor is forwarded")
+    (test.assert-true
+      (> (fn-asm-count (& printed) "fwd_pos" "sarq") 0)
+      "the forwarded power-of-two divisor lowers to shifts")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_redef" "idiv")
+      1
+      "a temp redefined after its literal move is not forwarded")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_pred" "idiv")
+      1
+      "a literal moved in a predecessor block is not forwarded")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_loop" "idiv")
+      1
+      "a self-loop moving the literal after its use is not forwarded")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_addr" "idiv")
+      1
+      "an address-taken temp is not forwarded")
+    ;; As at -O1, a literal 0 divisor jumps straight to the trap: no zero
+    ;; test of a register divisor is left.
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_zero" "testq")
+      0
+      "a literal 0 divisor is forwarded")
+    (test.assert-true
+      (> (fn-asm-count (& printed) "fwd_zero" "call tl_div_abort") 0)
+      "a forwarded literal 0 divisor keeps the division trap")
+    (test.assert-true
+      (> (fn-asm-count (& printed) "fwd_redef" "testq") 0)
+      "an unforwarded divisor keeps its zero test")
+    (test.assert-i64-eq
+      (fn-asm-count (& printed) "fwd_float" "divsd")
+      1
+      "a float division keeps its divsd")))
+
+;; -O0 drops an empty block nothing names; one a branch targets falls back.
+(test
+  mir-o0-drops-only-unreferenced-empty-blocks
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @empty_dead(x=%0:i64) -> i64 vars 2 {
+entry:
+  return %0
+dead:
+}
+function @empty_target(x=%0:bool) -> i64 vars 2 {
+entry:
+  branch %0, hole, done
+hole:
+done:
+  return 1
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 0 true)]
+    [printed (mir_print.mir-object-unit-print-asm (& u))]
+    [target-reason : String ""]
+    (for [i (iterator.range 0 u.fn-fallbacks.len)]
+      (let
+        [fb (& (array-ref u.fn-fallbacks.slots i))]
+        (when
+          (string.contains (& fb.symbol) "empty_target")
+          (set! target-reason (string.copy (& fb.reason))))))
+    (test.assert-true
+      (>= (fn-asm-count (& printed) "empty_dead" "ret") 1)
+      "an unreferenced empty block is dropped and the function lowers via MIR")
+    (test.assert-i64-eq
+      u.fn-fallbacks.len
+      1
+      "only the targeted empty block falls back")
+    (test.assert-true
+      (string.eq (& target-reason) "precheck:empty-or-phi")
+      "an empty block a branch targets falls back with precheck:empty-or-phi")))

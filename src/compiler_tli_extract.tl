@@ -69,7 +69,9 @@
 (defstruct TliPartitionedEmitResult
   (asm-files (__tl_dyn-array String))
   (emitted-modules i64)
-  (skipped-modules i64))
+  (skipped-modules i64)
+  ;; The `source-provider` runtime input fields of its consumer (#11970).
+  (provider-records String))
 
 (defenum ResultTliPartitionedEmit
   (Ok TliPartitionedEmitResult)
@@ -4362,7 +4364,8 @@
     [paths : ast.AstDeclPathList]
     [pools : ast.AstNodePoolContext]
     [interns : (&mut intern.InternCompatState)]
-    [templates : (&mut TliPackageTemplates)])
+    [templates : (&mut TliPackageTemplates)]
+    [job-state : tc.TcJobState])
     (:cold) : spec.ResultSpecProgramWithPaths
     (match (symbols.build-compiler-symbols-diagnostic-with-paths
       (& program)
@@ -4378,7 +4381,8 @@
               (& paths)
               ""
               pools
-              interns)]
+              interns
+              (tc.tc-spec-comptime-checker job-state pools))]
           (set!
             (deref templates)
             (TliPackageTemplates.Expanded program paths table))
@@ -4489,7 +4493,8 @@
                                   expanded-paths
                                   pools
                                   (&mut intern-state)
-                                  _templates)
+                                  _templates
+                                  job-state)
                                 (Ok expanded expanded-paths))
                               (Ok expanded expanded-paths))]
                           (unsafe
@@ -4698,6 +4703,36 @@
           ok))]
     [_ false]))
 
+(define (tli-partition-strings [items : (& strings.Vec)])
+  (:cold) : (__tl_dyn-array String)
+  (let
+    [out : (__tl_dyn-array String) (__tl_make-array String (strings.len items))]
+    (for [i (iterator.range 0 (strings.len items))]
+      (set! (array-ref out i) (strings.get items i "")))
+    out))
+
+;; The runtime input fields, once each, of the SYMBOLS that name a source-stdlib
+;; provider, `stdlib/<suffix>::<declared module>/<name>` (#11970).
+(define (tli-partition-provider-records [symbols : (& strings.Vec)])
+  (:cold) : String
+  (let
+    [records : String ""]
+    (for [symbol symbols]
+      (let
+        [field : String
+          (str_cat.str-cat
+            "source-provider "
+            (string.int->string (string.string-length symbol))
+            ":"
+            (string.copy symbol)
+            "\n")]
+        (when
+          (and
+            (hydrate.tli-hydrate-string-starts-with? symbol "stdlib/")
+            (not (string.contains (& records) (& field))))
+          (set! records (str_cat.str-cat records field)))))
+    records))
+
 (define (tli-emit-partitioned-modules!
   [bundle : (&mut tli.TliBundle)]
   [tli-out : (& str)]
@@ -4882,6 +4917,8 @@
                 (ir.compiler-ir-representation-index-empty))]
             [manifest-buf : text_buf.TextBuf (text_buf.empty)]
             [emitted-files : strings.Vec (strings.new)]
+            ;; Unowned kept references and stdlib imports name its providers.
+            [provider-symbols : strings.Vec (strings.new)]
             [emitted-modules : i64 0]
             [skipped-modules : i64 0]
             (for [i (iterator.range 0 fn-count)]
@@ -5229,6 +5266,11 @@
                                   (not
                                     (i64_map.contains? (& added-externs) fid)))
                                 (i64_map.insert-ref! (&mut added-externs) fid 1)
+                                (when
+                                  (< (array-ref fn-owners i) 0)
+                                  (strings.push-ref!
+                                    (&mut provider-symbols)
+                                    (ir.compiler-ir-symbol-text fn-name)))
                                 (let
                                   [cloned-ext : ir.CompilerIrExtern
                                     (ir.compiler-ir-clone-extern
@@ -5285,6 +5327,11 @@
                                   (not
                                     (i64_map.contains? (& added-externs) gid)))
                                 (i64_map.insert-ref! (&mut added-externs) gid 1)
+                                (when
+                                  (< (array-ref gl-owners i) 0)
+                                  (strings.push-ref!
+                                    (&mut provider-symbols)
+                                    (ir.compiler-ir-symbol-text gl-name)))
                                 (ir.compiler-ir-extern-builder-push!
                                   (&mut e-builder)
                                   (ir.compiler-ir-clone-extern
@@ -5367,7 +5414,9 @@
                                   mod-name)
                                 ".s")]
                             (match (if (and
-                              (>= opt-level 1)
+                              (opt_level.opt-level-mir-asm?
+                                opt-level
+                                (ir.compiler-source-spans-debug? (& opt-spans)))
                               (not
                                 (be_state.compiler-backend-state-shared-object-code-model?
                                   be-state-mod)))
@@ -5455,16 +5504,15 @@
                         (str_cat.str-cat
                           "cannot write manifest: "
                           (string.copy manifest-out))))])))
-            (let
-              [out-count : i64 (strings.len (& emitted-files))]
-              [out-arr : (__tl_dyn-array String)
-                (__tl_make-array String out-count)]
-              (for [i (iterator.range 0 out-count)]
-                (set!
-                  (array-ref out-arr i)
-                  (strings.get (& emitted-files) i "")))
-              (Ok
-                (TliPartitionedEmitResult
-                  out-arr
-                  emitted-modules
-                  skipped-modules)))))])))
+            (for [module (& bundle.modules)]
+              (for [imp (& module.imports)]
+                (strings.push-ref!
+                  (&mut provider-symbols)
+                  (load.compiler-load-provider-module-record
+                    (& imp.module-name)))))
+            (Ok
+              (TliPartitionedEmitResult
+                (tli-partition-strings (& emitted-files))
+                emitted-modules
+                skipped-modules
+                (tli-partition-provider-records (& provider-symbols))))))])))

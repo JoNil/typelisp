@@ -1346,7 +1346,7 @@
   [package-name : (& str)]
   [package-version : (& str)]
   [target : target_cfg.CompilerTargetCfg]
-  [cfgs : sym_i64_env.SymI64Env]
+  [view : compiler_load.CompilerLoadPackageSourceOptions]
   [require-archive : bool]) : ResultTliPackageCatalogOpen
   (let
     [canonical-root : String
@@ -1406,7 +1406,7 @@
               [(Ok directory)
                 (let
                   [cfg-digest : (Array u8 32)
-                    (hydrate.tli-hydrate-cfg-digest cfgs)]
+                    (hydrate.tli-hydrate-cfg-digest view.cfgs)]
                   [has-companion : bool
                     (!= (bit-and directory.flags tli.tli-has-tlci-companion) 0)]
                   [spmd-res : ResultTliSpmdCallables
@@ -1440,8 +1440,16 @@
                         spmd-callables
                         directory
                         (& cfg-digest)
-                        cfgs)
-                        [(Ok _) ResultTliPackageCatalogOpen.Ok]
+                        view.cfgs)
+                        [(Ok _)
+                          (compiler_load.compiler-load-session-state-tli-add-providers!
+                            load-state
+                            (&
+                              (str_cat.str-cat-scoped
+                                (& archive-path)
+                                ".runtime-inputs"))
+                            view)
+                          ResultTliPackageCatalogOpen.Ok]
                         [(Err msg)
                           (ResultTliPackageCatalogOpen.Err
                             (tli-package-diagnostic
@@ -1521,14 +1529,12 @@
                       (& manifest.name)
                       (& manifest.version)
                       target
-                      (compiler_load.compiler-pkg-dependency-cfgs
+                      (compiler_load.compiler-load-package-dependency-source-options
+                        load-state
                         (& manifest.settings)
-                        target
-                        (compiler_load.compiler-load-session-package-profile
-                          load-state)
-                        cfgs
-                        (compiler_load.compiler-load-session-graph-debug-disabled?
-                          load-state))
+                        (& dep-dir)
+                        (& (svec.new))
+                        cfgs)
                       require-archive)
                       [(Err msg) (return (ResultTliPackageCatalogOpen.Err msg))]
                       [(Ok) unit])])])))))

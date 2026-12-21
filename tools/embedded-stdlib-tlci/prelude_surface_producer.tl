@@ -169,7 +169,8 @@
         (& expanded)
         (& expanded-paths)
         ""
-        pools)
+        pools
+        (tc.tc-spec-comptime-checker job-state pools))
         [(Err diag)
           (prelude-surface-facts-error
             "prelude surface specialization failed: "

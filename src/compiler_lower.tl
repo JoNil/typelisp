@@ -7460,6 +7460,30 @@
     source-module-id
     (ast.ast-decl-path-list-owner-id paths index source-module-id)))
 
+;; A lib compile's instance of a source stdlib template keeps its template's
+;; module but takes a package's path row (#12342): that package module owns it.
+(define (lower-decl-archive-owner-id
+  [lower-state : CompilerLowerState]
+  [paths : (& paths ast.AstDeclPathList)]
+  [index : i64]
+  [decl-path : (& str)]
+  [logical-module-id : i64]
+  [name : i64]) : i64
+  (let
+    [owner-id : i64
+      (ast.ast-decl-path-list-owner-id paths index logical-module-id)]
+    (if (and
+      (compiler-lower-state-module-ownership-enabled lower-state)
+      (spec.spec-specialization-instance-id? name)
+      (not (load.compiler-load-stdlib-import? decl-path))
+      (load.compiler-load-stdlib-provider-path?
+        (&
+          (ci.intern-syntax-name-text-or
+            (ast.ast-decl-path-list-provenance-id paths index -1)
+            ""))))
+      owner-id
+      logical-module-id)))
+
 ;; Mixed AST/name fields may carry ordinary intern-pool IDs or table-backed
 ;; macro-hygiene identities. Lowering owns the explicit source/structural-name
 ;; session needed to render either domain without treating an opaque handle as
@@ -11510,6 +11534,38 @@
     cbi.compiler-builtin-id-fix-empty
     (lower_i64_i64_map.with-capacity 8192)))
 
+;; Whether a dependency archive links SYMBOL from the entry's stdlib (#11970).
+(define (lower-provider-root? [symbol : i64]) : bool
+  (let
+    [roots : svec.Vec (load.compiler-load-provider-roots)]
+    (any? [root (& roots)]
+      (string.eq root (& (ir.compiler-ir-symbol-text symbol))))))
+
+;; Push the extern that provides SYMBOL, of TY and STORAGE, to such an archive.
+(define (lower-push-provided-extern!
+  [externs : (&mut ir.CompilerIrExternBuilder)]
+  [symbol : i64]
+  [ty : ast.AstType]
+  [storage : ir.CompilerIrGlobalStorage]
+  [cold? : bool]) : unit
+  (ir.compiler-ir-extern-builder-push!
+    externs
+    (ir.CompilerIrExtern.Extern
+      symbol
+      symbol
+      (ir.compiler-ir-symbol-text symbol)
+      ty
+      (ast.AstExternAbi.TypeLisp)
+      (ci.intern
+        (tli_hydrate.tli-hydrate-archive-user-symbol
+          (& (ir.compiler-ir-symbol-text symbol))))
+      (ast.ast-extern-link-input-list-new)
+      true
+      (ir.CompilerIrReturnStorage.None)
+      false
+      storage
+      cold?)))
+
 (define (lower-reach-add-logical!
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
   [state : (&mut state LowerReachState)]
@@ -14046,6 +14102,7 @@
               entry-path
               name-cache)]
           [main-id : i64 (lower-entry-main-logical-id all-functions)]
+          [provider-roots : svec.Vec (load.compiler-load-provider-roots)]
           [result : LowerPrunedModeResult
             (if (>= main-id 0)
               (begin
@@ -14076,6 +14133,15 @@
                     (& all-functions)
                     (&mut reach-state)
                     main-id)
+                  (for [symbol (& provider-roots)]
+                    (lower-reach-add-logical!
+                      (& all-functions)
+                      (&mut reach-state)
+                      (csym.compiler-symbol-module-key-id-by-id
+                        (ci.intern
+                          (load.compiler-load-provider-symbol-part symbol 1))
+                        (ci.intern
+                          (load.compiler-load-provider-symbol-part symbol 2)))))
                   (lower-reach-add-export-roots-in-module!
                     decls
                     cbi.compiler-builtin-id-fix-empty
@@ -32952,80 +33018,69 @@
     [(Break) (lower-loop-control-form scope state origin "break")]
     [(Continue) (lower-loop-control-form scope state origin "continue")]
     [(Comptime inner-box)
-      (let
-        [inner : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx inner-box)]
-        [ctfe-env : ctfe.CtfeEnv
-          (tc_core.tc-ctfe-env-for-comptime scope.ctx (& inner))]
-        (set!
-          ctfe-env.int-kinds
-          (tc_core.tc-ctfe-comptime-check
-            scope.ctx
-            scope.type-env
-            inner-box
-            (ast.AstMaybeType.Some expr-ty)).kinds)
-        (match (ctfe.compiler-ctfe-eval-id-at-type
-          inner-box
-          (& ctfe-env)
-          (ctfe.ctfe-fuel-limit)
-          (& expr-ty))
-          [(Ok value _)
-            (match (& value)
-              [(Type ty)
-                (Err
-                  (lower-err-at-id
-                    scope.ctx
-                    origin
-                    (str_cat.str-cat
-                      "type value "
-                      (tc_core.tc-type-render
-                        (lower-resolve-type-borrowed scope.ctx ty))
-                      " is compile-time only")))]
-              [(or (String _ _) (Name _ _) (Expr _ _) (ExprList _)
-                   (ExprClause _) (ExprClauseList _) (ExprBindingClause _)
-                   (ExprBindingClauseList _) (Pattern _) (PatternList _)
-                   (MatchArm _) (MatchArmList _) (LetBinding _)
-                   (LetBindingList _) (TypeInfo _) (TypeInfoBox _)
-                   (TypeInfoList _) (TypeField _ _) (TypeFieldList _)
-                   (TypeVariantPayload _) (TypeVariantPayloadList _)
-                   (TypeVariant _ _) (TypeVariantList _))
-                (Err
-                  (lower-err-at-id
-                    scope.ctx
-                    origin
-                    (str_cat.str-cat
-                      (match (& value)
-                        [(or (String _ _) (Name _ _)) "String"]
-                        [(Expr _ _) "Expr"]
-                        [(ExprList _) "ExprList"]
-                        [(ExprClause _) "ExprClause"]
-                        [(ExprClauseList _) "ExprClauseList"]
-                        [(ExprBindingClause _) "ExprBindingClause"]
-                        [(ExprBindingClauseList _) "ExprBindingClauseList"]
-                        [(Pattern _) "Pattern"]
-                        [(PatternList _) "PatternList"]
-                        [(MatchArm _) "MatchArm"]
-                        [(MatchArmList _) "MatchArmList"]
-                        [(LetBinding _) "LetBinding"]
-                        [(LetBindingList _) "LetBindingList"]
-                        [(TypeInfo _) "TypeInfo"]
-                        [(TypeInfoBox _) "TypeInfo box"]
-                        [(TypeInfoList _) "TypeInfoList"]
-                        [(TypeField _ _) "TypeField"]
-                        [(TypeFieldList _) "TypeFieldList"]
-                        [(TypeVariantPayload _) "TypeVariantPayload"]
-                        [(TypeVariantPayloadList _) "TypeVariantPayloadList"]
-                        [(TypeVariant _ _) "TypeVariant"]
-                        [_ "TypeVariantList"])
-                      " value is compile-time only")))]
-              [_
-                (lower-materialize
-                  state
-                  (lower-literal-value-with-type
-                    (tc_core.tc-context-source-names scope.ctx)
-                    (& (ctfe.ctfe-value-to-literal-for-type (& value) expr-ty))
-                    expr-ty)
-                  expr-ty)])]
-          [(Err diag) (Err diag)]))]
+      (match (tc_core.tc-ctfe-comptime-eval
+        scope.ctx
+        scope.type-env
+        inner-box
+        (ast.AstMaybeType.Some expr-ty))
+        [(Ok value _)
+          (match (& value)
+            [(Type ty)
+              (Err
+                (lower-err-at-id
+                  scope.ctx
+                  origin
+                  (str_cat.str-cat
+                    "type value "
+                    (tc_core.tc-type-render
+                      (lower-resolve-type-borrowed scope.ctx ty))
+                    " is compile-time only")))]
+            [(or (String _ _) (Name _ _) (Expr _ _) (ExprList _) (ExprClause _)
+                 (ExprClauseList _) (ExprBindingClause _)
+                 (ExprBindingClauseList _) (Pattern _) (PatternList _)
+                 (MatchArm _) (MatchArmList _) (LetBinding _) (LetBindingList _)
+                 (TypeInfo _) (TypeInfoBox _) (TypeInfoList _) (TypeField _ _)
+                 (TypeFieldList _) (TypeVariantPayload _)
+                 (TypeVariantPayloadList _) (TypeVariant _ _)
+                 (TypeVariantList _))
+              (Err
+                (lower-err-at-id
+                  scope.ctx
+                  origin
+                  (str_cat.str-cat
+                    (match (& value)
+                      [(or (String _ _) (Name _ _)) "String"]
+                      [(Expr _ _) "Expr"]
+                      [(ExprList _) "ExprList"]
+                      [(ExprClause _) "ExprClause"]
+                      [(ExprClauseList _) "ExprClauseList"]
+                      [(ExprBindingClause _) "ExprBindingClause"]
+                      [(ExprBindingClauseList _) "ExprBindingClauseList"]
+                      [(Pattern _) "Pattern"]
+                      [(PatternList _) "PatternList"]
+                      [(MatchArm _) "MatchArm"]
+                      [(MatchArmList _) "MatchArmList"]
+                      [(LetBinding _) "LetBinding"]
+                      [(LetBindingList _) "LetBindingList"]
+                      [(TypeInfo _) "TypeInfo"]
+                      [(TypeInfoBox _) "TypeInfo box"]
+                      [(TypeInfoList _) "TypeInfoList"]
+                      [(TypeField _ _) "TypeField"]
+                      [(TypeFieldList _) "TypeFieldList"]
+                      [(TypeVariantPayload _) "TypeVariantPayload"]
+                      [(TypeVariantPayloadList _) "TypeVariantPayloadList"]
+                      [(TypeVariant _ _) "TypeVariant"]
+                      [_ "TypeVariantList"])
+                    " value is compile-time only")))]
+            [_
+              (lower-materialize
+                state
+                (lower-literal-value-with-type
+                  (tc_core.tc-context-source-names scope.ctx)
+                  (& (ctfe.ctfe-value-to-literal-for-type (& value) expr-ty))
+                  expr-ty)
+                expr-ty)])]
+        [(Err diag) (Err diag)])]
     [(or (Quote _) (Quasiquote _))
       (Err (lower-err-at-id scope.ctx origin "Expr value is compile-time only"))]
     [(Unquote _)
@@ -40357,38 +40412,6 @@
         (deref result-ty)
         origin)]))
 
-;; Typecheck claims array-like receivers of bare length even when a callable
-;; with that spelling is visible. Other receivers keep the ordinary dispatch.
-(define (lower-shadowed-array-length-call?
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [name-id : i64]
-  [args : (& args ast.AstExprList)]) : bool
-  (and
-    (lower-bare-length-call? name-id args.len)
-    (not
-      (lower-builtin-call-available-id?
-        (LowerExprScope ctx env type-env)
-        name-id))
-    (lower-array-length-receiver-call? ctx type-env args)))
-
-;; Whether a one-operand call passes an array-length receiver.
-(define (lower-array-length-receiver-call?
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [args : (& args ast.AstExprList)]) : bool
-  (and
-    (= args.len 1)
-    (match (lower-query-with-visible-lifetimes
-      type-env
-      (tc_core.tc-expr-id ctx type-env (ast.ast-expr-list-get args 0 0)))
-      [(Ok ty)
-        (match (tc_core.tc-array-length-receiver ctx ty)
-          [(Ok _) true]
-          [(Err _) false])]
-      [(Err _) false])))
-
 (define (lower-call
   [scope : LowerExprScope]
   [state : LowerState]
@@ -40438,18 +40461,6 @@
                         origin)]))]
               [(Err message) (Err (lower-err-at-id scope.ctx func-id message))])])]
       [(Var raw-name)
-        (when
-          (lower-shadowed-array-length-call?
-            scope.ctx
-            scope.env
-            scope.type-env
-            raw-name
-            (& args))
-          (return
-            (lower-array-length-load
-              scope
-              state
-              (ast.ast-expr-list-get (& args) 0 0))))
         ;; Builtins reached from a macro expansion arrive hygiene-renamed
         ;; (`__tl_macro_global$string.string-length`); strip the prefix so the builtin
         ;; dispatch below (length/string-length inline loads, etc.) fires just as it
@@ -40681,9 +40692,8 @@
                             (& result-ty)
                             origin)]
                         ;; A head bound to anything but the builtin's own stdlib
-                        ;; helper calls that binding, as typecheck decided. Bare
-                        ;; `length` still claims an array receiver, and public
-                        ;; stdlib targets are matched by identity below.
+                        ;; helper calls that binding, as typecheck decided.
+                        ;; Public stdlib targets are matched by identity below.
                         [(and
                             (not
                               (tc_core.tc-call-head-builtin?
@@ -40691,15 +40701,7 @@
                                 head
                                 source-id))
                             (not (lower-float-bitcast-public-target? name))
-                            (not (lower-string-concat-public-target? name))
-                            (not
-                              (and
-                                (cbi.compiler-builtin-lower-length-call-id?
-                                  name-id)
-                                (lower-array-length-receiver-call?
-                                  scope.ctx
-                                  scope.type-env
-                                  (& args)))))
+                            (not (lower-string-concat-public-target? name)))
                           (lower-call-ordinary
                             scope
                             state
@@ -53735,29 +53737,35 @@
   [mode : CompilerLowerMode]
   [target-ty : (& target-ty ast.AstType)]
   [dst-elem : (& dst-elem ast.AstType)]
-  [value : ast.AstExpr]) : LowerMaybeVectorMapValue
-  (match (ast.ast-expr-unspan-owned-with-segment-bases
-    (tc_core.tc-context-expr-bases ctx)
-    value)
-    [(Ann inner-box _)
-      (lower-simple-vector-map-casted-literal
-        ctx
-        mode
-        target-ty
-        dst-elem
-        (lower-context-expr-get ctx inner-box))]
-    [(Literal lit)
-      (if (and
-        (> (lower-simd-lanes-for-elem-type mode target-ty) 0)
-        (tc_core.tc-type-eq (deref target-ty) (deref dst-elem)))
-        (Some
-          (Uniform
-            (lower-literal-value-with-type
-              (tc_core.tc-context-source-names ctx)
-              lit
-              target-ty)))
-        (No))]
-    [_ (No)]))
+  [inner-id : i64]) : LowerMaybeVectorMapValue
+  (unless
+    (and
+      (> (lower-simd-lanes-for-elem-type mode target-ty) 0)
+      (tc_core.tc-type-eq (deref target-ty) (deref dst-elem)))
+    (return (No)))
+  (let
+    [bases : i64 (tc_core.tc-context-expr-bases ctx)]
+    [inner : ast.AstExpr
+      (ast.ast-expr-segment-bases-get-unspanned bases inner-id)]
+    ;; Preserve the source precision before looking through its annotations.
+    [from-ty : ast.AstType
+      (lower-static-cast-source-type ctx (& inner) target-ty)]
+    (while true
+      (match (& inner)
+        [(Ann next _)
+          (set! inner (ast.ast-expr-segment-bases-get-unspanned bases next))]
+        [(Literal lit)
+          (let
+            [value : ir.CompilerIrValue
+              (lower-literal-value-with-type
+                (tc_core.tc-context-source-names ctx)
+                lit
+                (& from-ty))]
+            (return
+              (Some
+                (Uniform (lower-static-cast-value value (& from-ty) target-ty)))))]
+        [_ (return (No))]))
+    (No)))
 
 (define (lower-simple-vector-map-lane-array-value
   [ctx : tc_core.TcContext]
@@ -54338,7 +54346,7 @@
             mode
             (& target-ty)
             dst-elem
-            (lower-clone-ast-expr (& inner)))
+            inner-box)
             [(Some plan) (Some plan)]
             [(No)
               (if (tc_core.tc-type-eq (deref (& target-ty)) (deref dst-elem))
@@ -63209,9 +63217,7 @@
 
 ;; Masked SPMD lowering has no vector conversion, so a cast may reach its
 ;; operand only when lanes need no conversion: a cast between identical numeric
-;; lanes, or a casted numeric literal, a constant that keeps its existing
-;; lowering (#7306 leaves literals unchanged). An integer literal cast to a
-;; float lane is not converted here and fails closed in the backend (#8568).
+;; lanes, or a bare numeric literal converted before the splat.
 ;; Every other cast is rejected at `origin-id` here, whatever a caller's census
 ;; admitted: lowering its operand would load lanes in the source domain and
 ;; store the same bits in the destination domain (#7306).
@@ -63235,31 +63241,11 @@
         (match (lower-simple-vector-map-casted-literal
           ctx
           (lower-state-mode state)
-          (& (deref (& ty)))
-          (& (deref (& ty)))
-          inner)
+          (& ty)
+          (& ty)
+          inner-id)
           [(Some (Uniform value))
-            ;; A literal in the other numeric representation needs the same
-            ;; conversion as a scalar cast before its result can be splatted.
-            (if (!=
-              (match (& ty)
-                [(or (F32) (F64)) true]
-                [_ false])
-              (match (& value)
-                [(F64 _) true]
-                [_ false]))
-              (match (try
-                (lower-expr-id
-                  (LowerExprScope
-                    ctx
-                    (lower-mctx-env m)
-                    (lower-mctx-type-env m))
-                  state
-                  origin-id))
-                [(Expr after converted result-ty)
-                  (Ok
-                    (lower-emit-splat after (& converted) lanes (& result-ty)))])
-              (Ok (lower-emit-masked-preheader-splat state value lanes ty)))]
+            (Ok (lower-emit-masked-preheader-splat state value lanes ty))]
           [_
             (lower-avx512-masked-unsupported ctx origin-id "this literal cast")]))
       (match (lower-masked-spmd-numeric-expr-type
@@ -72211,13 +72197,6 @@
         (let
           [unshadowed : bool (lower-tail-call-var-unshadowed? scope.env name)]
           (cond
-            [(lower-shadowed-array-length-call?
-                scope.ctx
-                scope.env
-                scope.type-env
-                name
-                (& args))
-              (lower-return-expr scope state origin-id ret-ty sret-var)]
             [(and
                 unshadowed
                 (lower-comptime-error-call-id? (lower-state-owner state) name))
@@ -73634,13 +73613,6 @@
             [_ unit]))
         false)]))
 
-(define (lower-source-keep-all-decls?
-  [load-state : (& load.CompilerLoadSessionState)]) : bool
-  (>
-    (array-length
-      (load.compiler-load-session-state-tli-source-stdlib-needed load-state))
-    0))
-
 (define (lower-reachable-unsupported-callable-reference-parameter?
   [entry-path : (& str)]
   [ctx : tc_core.TcContext]
@@ -73680,7 +73652,6 @@
         (lower-program-has-unsupported-callable-reference-parameter? ctx kept)])))
 
 (define (lower-checked-program-has-unsupported-callable-reference-parameter?
-  [load-state : (& load.CompilerLoadSessionState)]
   [entry-path : (& str)]
   [ctx : tc_core.TcContext]
   [paths : ast.AstDeclPathList]) : bool
@@ -73696,14 +73667,12 @@
           (lower-program-has-unsupported-callable-reference-parameter?
             ctx
             (& program))
-          (or
-            (lower-source-keep-all-decls? load-state)
-            (lower-reachable-unsupported-callable-reference-parameter?
-              entry-path
-              ctx
-              pools
-              program
-              paths)))]
+          (lower-reachable-unsupported-callable-reference-parameter?
+            entry-path
+            ctx
+            pools
+            program
+            paths))]
       (unsafe
         (ast.ast-pool-selection-restore! saved))
       unsupported?)))
@@ -73906,6 +73875,18 @@
     (tc_core.tc-persistent-shadow-tracking-restore! saved-shadow)
     result))
 
+(define (lower-static-cast-source-type
+  [ctx : tc_core.TcContext]
+  [inner : (& ast.AstExpr)]
+  [to-ty : (& ast.AstType)]) : ast.AstType
+  (match inner
+    [(or (Ann _ ty-id) (Cast _ ty-id))
+      (lower-static-data-type ctx (tc_core.tc-context-type-get ctx ty-id))]
+    ;; `lower-cast-source-expr` casts an integer literal from i64.
+    [(Literal (Int _ _)) (I64)]
+    [(Literal lit) (tc_core.tc-literal-type lit)]
+    [_ (deref to-ty)]))
+
 (define (lower-global-value-ref
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
@@ -73933,15 +73914,7 @@
               ctx
               (tc_core.tc-context-type-get ctx cast-ty-id))]
           [from-ty : ast.AstType
-            (match (& inner)
-              [(or (Ann _ ty-id) (Cast _ ty-id))
-                (lower-static-data-type
-                  ctx
-                  (tc_core.tc-context-type-get ctx ty-id))]
-              ;; `lower-cast-source-expr` casts an integer literal from i64.
-              [(Literal (Int _ _)) (I64)]
-              [(Literal lit) (tc_core.tc-literal-type lit)]
-              [_ (deref (& to-ty))])]
+            (lower-static-cast-source-type ctx (& inner) (& to-ty))]
           (match (lower-global-value-ref ctx mode names (& inner) from-ty)
             [(Ok value)
               (Ok (lower-static-cast-value value (& from-ty) (& to-ty)))]
@@ -78188,6 +78161,20 @@
                                         (deref (& global-ty))
                                         value
                                         (Word))]))
+                                (when
+                                  (lower-provider-root? global-symbol)
+                                  (match (&
+                                    (array-ref
+                                      cur-globals.slots
+                                      (- cur-globals.len 1)))
+                                    [(Global _ cell-ty _ storage)
+                                      (lower-push-provided-extern!
+                                        (&mut cur-externs)
+                                        global-symbol
+                                        cell-ty
+                                        (ir.compiler-ir-global-storage-clone
+                                          storage)
+                                        false)]))
                                 (lower-module-ownership-record-global-id!
                                   lower-state
                                   global-symbol
@@ -78249,6 +78236,14 @@
                               logical-id
                               name
                               (& logical-name))]
+                          [archive-owner-id : i64
+                            (lower-decl-archive-owner-id
+                              lower-state
+                              (& paths)
+                              cursor.index
+                              (& decl-path)
+                              logical-module-id
+                              name)]
                           (begin
                             (cfg
                               compile-profile
@@ -78420,20 +78415,38 @@
                                             lower-state
                                             "function"
                                             logical-name))
+                                        (when
+                                          (lower-provider-root? function-symbol)
+                                          (lower-push-provided-extern!
+                                            (&mut cur-externs)
+                                            function-symbol
+                                            (ast.ast-ty-func
+                                              (tc_core.tc-type-list-without-regions
+                                                (tc_core.tc-param-type-list
+                                                  decl-ctx
+                                                  params))
+                                              (&
+                                                (tc_core.tc-type-without-regions
+                                                  (tc_core.tc-resolve-type
+                                                    decl-ctx
+                                                    ret))))
+                                            (ir.CompilerIrGlobalStorage.Word)
+                                            (ast.ast-decl-meta-cold?
+                                              (& decl-meta))))
                                         (lower-module-ownership-record-functions!
                                           lower-state
                                           (& lowered-functions)
-                                          logical-module-id)
+                                          archive-owner-id)
                                         (lower-module-ownership-record-functions!
                                           lower-state
                                           (& callable-functions)
-                                          logical-module-id)
+                                          archive-owner-id)
                                         (when
                                           (> wrapper-fns.len 0)
                                           (lower-module-ownership-record-functions!
                                             lower-state
                                             (& wrapper-fns)
-                                            logical-module-id))
+                                            archive-owner-id))
                                         (ir.compiler-ir-function-builder-append-seq!
                                           (&mut cur-functions)
                                           lowered-functions)
@@ -80110,13 +80123,15 @@
               entry-path
               driver.pools
               (& (__tl-box-place intern-box))
-              (compiler-lower-state-profile driver.lower-state))
+              (compiler-lower-state-profile driver.lower-state)
+              (tc_core.tc-spec-comptime-checker driver.job-state driver.pools))
             (spec.compiler-specialize-program-with-paths-and-pools-and-intern-state
               (& program)
               (& paths)
               entry-path
               driver.pools
-              (& (__tl-box-place intern-box))))
+              (& (__tl-box-place intern-box))
+              (tc_core.tc-spec-comptime-checker driver.job-state driver.pools)))
           (Ok program paths))]
       [_install-after-spec : unit
         (begin
@@ -80139,42 +80154,38 @@
                   (arena.tl_arena_make)
                   0)]
               [reach-keep-plan : LowerDeclKeepPlan
-                (if (lower-source-keep-all-decls? (& driver.load-state))
-                  (lower-decl-keep-plan-all
-                    (match (& specialized)
-                      [(Program decls) (ast.ast-decl-list-len decls)]))
-                  (if needs-specialization
-                    (let
-                      [enclosing : i64 (arena.tl_arena_current)]
-                      [_enter : unit
-                        (unsafe
-                          (arena.tl_arena_set prune-names-arena))]
-                      [built : LowerNameEnv
-                        (match (& specialized)
-                          [(Program decls)
-                            (lower-name-env-from-decls-with-state
-                              driver.lower-state
-                              decls
-                              specialized-paths
-                              entry-path
-                              Nil)])]
-                      [_leave : unit
-                        (unsafe
-                          (arena.tl_arena_set enclosing))]
-                      (lower-driver-prune-keep-plan-in-scratch
-                        driver.lower-state
-                        driver.pools
-                        entry-path
-                        (& specialized)
-                        (& specialized-paths)
-                        (& built)))
+                (if needs-specialization
+                  (let
+                    [enclosing : i64 (arena.tl_arena_current)]
+                    [_enter : unit
+                      (unsafe
+                        (arena.tl_arena_set prune-names-arena))]
+                    [built : LowerNameEnv
+                      (match (& specialized)
+                        [(Program decls)
+                          (lower-name-env-from-decls-with-state
+                            driver.lower-state
+                            decls
+                            specialized-paths
+                            entry-path
+                            Nil)])]
+                    [_leave : unit
+                      (unsafe
+                        (arena.tl_arena_set enclosing))]
                     (lower-driver-prune-keep-plan-in-scratch
                       driver.lower-state
                       driver.pools
                       entry-path
                       (& specialized)
                       (& specialized-paths)
-                      (& names))))]
+                      (& built)))
+                  (lower-driver-prune-keep-plan-in-scratch
+                    driver.lower-state
+                    driver.pools
+                    entry-path
+                    (& specialized)
+                    (& specialized-paths)
+                    (& names)))]
               (unless
                 (= prune-names-arena 0)
                 (unsafe
@@ -80528,7 +80539,11 @@
               (match (tc_core.macro-expand-program generated)
                 [(Err diag) (Err diag)]
                 [(Ok expanded _)
-                  (match (spec.compiler-specialize-program (& expanded))
+                  (match (spec.compiler-specialize-program
+                    (& expanded)
+                    (tc_core.tc-spec-comptime-checker
+                      (tc_core.tc-serial-job-state)
+                      (ast.ast-node-pool-context-capture-active)))
                     [(Err diag) (Err diag)]
                     [(Ok specialized)
                       (let
