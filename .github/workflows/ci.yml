@@ -257,6 +257,16 @@ jobs:
           TYPELISP_SELF_COMPILE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: scripts/ci-verify.sh --gates "$LANE_GATES" --jobs 4 --memory-mib 14336
 
+      - name: Measure git checkout costs
+        if: matrix.host_checks && contains(github.event.pull_request.body, '[measure-git-checkout]')
+        shell: bash
+        run: |
+          compiler=$(tr -d '\r' < target/ci-verify-stage2.path)
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            compiler=$(cygpath -w "$compiler")
+          fi
+          pwsh -NoProfile -File scripts/measure-git-checkout.ps1 -Compiler "$compiler"
+
       # scripts/ci-gates.d/ci-compiler-artifact-envelope-self-tests.tsv.
       - name: Upload compiler envelope fixture evidence
         if: always() && contains(format(',{0},', steps.plan.outputs.gates), ',ci-compiler-artifact-envelope-self-tests,')

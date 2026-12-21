@@ -4,6 +4,32 @@ The `scripts/` directory contains CI entry points, focused verification gates,
 bootstrap helpers, benchmarks, and optional local diagnostics. A filename
 prefix alone does not determine whether a script is required by CI.
 
+## Optional git-checkout cost benchmark
+
+`scripts/measure-git-checkout.ps1` is an opt-in, serial, scratch-only paired Linux/Windows benchmark; run it from a
+checkout, or tag a PR body `[measure-git-checkout]` for the optional hosted CI step:
+
+```sh
+pwsh -NoProfile -File scripts/measure-git-checkout.ps1 -Compiler <typelisp-path>
+```
+
+It builds the loopback fixture server and allocation probe, alternates deterministic native cold/hit and optional
+host-Git clone arms (host Git is fixture/reference only; native runs with empty `PATH`), uses fresh projects for
+allocation, removes `target/exp/gcm/<run>`, and emits JSON `git-checkout-measure` rows plus `git-checkout-verify`.
+`-SkipHostReference` omits host; `-TimeoutSeconds` kills timed-out process trees.
+
+Scopes: `wall_ms_median` includes wrappers. Linux `peak_memory_bytes_median` is GNU time `%M` wait4 max RSS including
+the largest reaped child (`gnu_time_wait4_max_rss_including_largest_reaped_child`, bytes; GNU time path resolved before
+PATH isolation, `/usr/bin/time` or `$HOME/.local/bin/time`); Windows samples `PeakWorkingSet64` while alive
+(`windows_direct_child_peak_working_set_sampled_while_alive`; `peak_memory_samples` counts observations, median is null
+if none). `platform_peak_memory_bytes` separately requires Linux cgroup-v2 peak or Windows Job Object peak commit
+(`linux_cgroup_v2_memory_peak` / `windows_job_object_peak_commit`). `native-profile` rows report `fetch-run-from`
+runtime allocation totals/peak live bytes (excluding startup and event serialization). Native
+`pack_received_bytes_median` and host `pack_file_bytes_median` are receipt/file bytes (not wire bytes); host
+`object_logical_bytes` sums `git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectsize)'`. Verification
+requires matching checkout content, inventory bytes/SHA-256, event/object/pack counts, no native `git-invocation`, and
+zero warm-hit requests; no timing threshold.
+
 ## What is a CI gate?
 
 The workflow files are authoritative:
