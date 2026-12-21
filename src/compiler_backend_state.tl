@@ -209,7 +209,7 @@
   compile-profile
   (define (compiler-backend-profile-function-name
     [backend-state : CompilerBackendState]
-    [func : compiler_ir_types.CompilerIrFunction]) : String
+    [func : (& compiler_ir_types.CompilerIrFunction)]) : String
     (match func
       [(Function name _ _ _ _ _ _)
         (compiler-backend-symbol-text-state backend-state name)])))
@@ -2960,23 +2960,26 @@
 ;; stream. This context is the family-sized handoff that can become a field of
 ;; the per-job backend state tracked by #4963.
 (defstruct CompilerBackendEmissionContext
+  (:lifetimes ctx_l)
   (type-segment-bases i64)
   (target-policy CompilerBackendTargetPolicy)
-  (function String)
+  (function (& ctx_l str))
   (source-function i64)
-  (blocks compiler_ir_types.CompilerIrBlockList)
+  (blocks (& ctx_l compiler_ir_types.CompilerIrBlockList))
   (current-label i64)
   (assignments compiler_regalloc.CompilerRegAssignmentTable)
   (vars i64)
   (types compiler_regalloc.CompilerRegVarTypes)
   (ret-ty compiler_ast_types.AstType)
   (plan CompilerBackendRuntimePlan)
-  (functions compiler_ir_types.CompilerIrFunctionSeq)
-  (externs compiler_ir_types.CompilerIrExternSeq)
+  (functions (& ctx_l compiler_ir_types.CompilerIrFunctionSeq))
+  (externs (& ctx_l compiler_ir_types.CompilerIrExternSeq))
   (program-index CompilerBackendProgramIndex)
+  ;; This function's instruction spans; `program-spans` keeps the entries.
   (spans compiler_ir_types.CompilerSourceSpans)
-  (span-index CompilerBackendSourceSpanIndex)
-  (func-diag compiler_diagnostic.CompilerDiagnostic)
+  (program-spans (& ctx_l compiler_ir_types.CompilerSourceSpans))
+  (span-index (& ctx_l CompilerBackendSourceSpanIndex))
+  (func-diag (& ctx_l compiler_diagnostic.CompilerDiagnostic))
   (backend-state CompilerBackendState)
   (function-state CompilerBackendFunctionState))
 
@@ -5179,19 +5182,32 @@
               unit))
           (Links heads next)))]))
 
+;; `function`'s instruction spans. The program's entries and SPMD decisions stay
+;; in `spans`; emission borrows it beside this table as `program-spans`.
 (define (compiler-backend-function-source-spans
-  [spans : compiler_ir_types.CompilerSourceSpans]
+  [spans : (& spans compiler_ir_types.CompilerSourceSpans)]
   [index : (& index CompilerBackendSourceSpanIndex)]
   [function : i64]) : compiler_ir_types.CompilerSourceSpans
-  (match index.instructions
-    [(None) spans]
-    [(Links _ _)
-      (let
-        [local : compiler_ir_types.CompilerSourceSpansInstrEntryList
-          (compiler-backend-function-instr-spans (& spans) index function)]
-        [count : i64 local.len]
-        (match spans
-          [(Spans entries _ _ spmd) (Spans entries local count spmd)]))]))
+  (match spans
+    [(Spans _ instr-entries instr-count _)
+      (match index.instructions
+        [(None)
+          (Spans
+            (compiler_ir_types.compiler-source-spans-entry-list-empty)
+            (compiler_ir_types.compiler-source-spans-instr-entry-list-empty
+              instr-entries.debug?)
+            instr-count
+            (compiler_ir_types.compiler-spmd-decisions-empty))]
+        [(Links _ _)
+          (let
+            [local : compiler_ir_types.CompilerSourceSpansInstrEntryList
+              (compiler-backend-function-instr-spans spans index function)]
+            [count : i64 local.len]
+            (Spans
+              (compiler_ir_types.compiler-source-spans-entry-list-empty)
+              local
+              count
+              (compiler_ir_types.compiler-spmd-decisions-empty)))])]))
 
 ;; Whether `index` carries per-function instruction span links. `(None)` only
 ;; occurs when the indexed table had zero instruction entries.

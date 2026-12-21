@@ -3395,7 +3395,7 @@
         function))))
 
 (define (compiler-backend-debug-instr-location
-  [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
+  [ctx : (& ctx (be_state.CompilerBackendEmissionContext ctx_l))]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : String
   (match ctx
     [(fields backend-state target-policy program-index source-function)
@@ -3411,15 +3411,13 @@
               program-index
               source-function
               (&
-                (compiler-backend-debug-position
-                  (& ctx.span-index)
-                  (Some location))))]
+                (compiler-backend-debug-position ctx.span-index (Some location))))]
           [(No)
             (compiler-backend-debug-function-location
               target-policy.target
               program-index
-              (& ctx.span-index)
-              (& ctx.spans)
+              ctx.span-index
+              ctx.program-spans
               source-function)]))]))
 
 (define (compiler-backend-debug-trailer
@@ -3914,7 +3912,7 @@
 (define (compiler-backend-backtrace-function-entry
   [target : be_state.CompilerBackendTarget]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [spans : compiler_ir_types.CompilerSourceSpans]
+  [spans : (& compiler_ir_types.CompilerSourceSpans)]
   [name : i64]
   [symbol : String]) : String
   (if (not
@@ -3934,7 +3932,7 @@
           [column : i64 0]
           [_location : unit
             (match (compiler_ir_types.compiler-source-spans-lookup-location
-              (& spans)
+              spans
               (compiler_ir_types.compiler-ir-symbol-typed-id name))
               [(No) unit]
               [(Some location)
@@ -4052,7 +4050,7 @@
     [_ unit]))
 
 (define (compiler-backend-runtime-abort-site-install-candidate!
-  [ctx : (& be_state.CompilerBackendEmissionContext)]
+  [ctx : (& (be_state.CompilerBackendEmissionContext ctx_l))]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
   (match ctx
     [(fields function-state)
@@ -4113,7 +4111,7 @@
           path-id)))))
 
 (define (compiler-backend-runtime-abort-site-locate!
-  [ctx : (& be_state.CompilerBackendEmissionContext)]
+  [ctx : (& (be_state.CompilerBackendEmissionContext ctx_l))]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
   (match ctx
     [(fields function-state program-index source-function spans target-policy)
