@@ -52,12 +52,8 @@
   160)
 (define compiler-backend-sweep-dropped-bytes-cap-metric : i64
   161)
-(define compiler-backend-peephole-rmw-folded-metric : i64
-  162)
-(define compiler-backend-peephole-rmw-refused-metric : i64
-  163)
 (define compiler-backend-census-metric-end : i64
-  164)
+  162)
 
 ;; Raw active-arena bytes for the assembly-text builder below -- the same
 ;; allocator `stdlib.string`'s concat helpers use for every String they build.
@@ -538,20 +534,15 @@
 ;; `live` is the parallel deletion mask (1 = emit, 0 = swept). Marking is O(1), the arrays are
 ;; never rebuilt, and deadness stays OUT of the packed word because array-set!
 ;; rewrites a whole element.
-;; `rmw-cands` holds the RMW-2 candidate spans the walk recognized, as the
-;; record index of each window's middle (ALU) line, in emission order. It is
-;; empty for a group with no foldable op at all. `abort-cands` and
-;; `close-cands` are COLD-1's: the record index of every noreturn abort call
-;; and of every line that closes a function (`.size`, `.cfi_endproc`,
-;; `.seh_endproc`, `.globl`, the debug and backtrace end labels), in emission
-;; order. `edge-cands` are COLD-EDGE's: the record index of every
-;; `_branch_cold_true:` / `_branch_cold_false:` edge-block label.
+;; `abort-cands` and `close-cands` are COLD-1's: the record index of every
+;; noreturn abort call and of every line that closes a function (`.size`,
+;; `.cfi_endproc`, `.seh_endproc`, `.globl`, the debug and backtrace end
+;; labels), in emission order. `edge-cands` are COLD-EDGE's: the record index
+;; of every `_branch_cold_true:` / `_branch_cold_false:` edge-block label.
 (defstruct CompilerBackendPeepholeLineVec
   (lines (__tl_dyn-array CompilerBackendPeepholeLineRecord))
   (live (__tl_dyn-array i64))
   (len i64)
-  (rmw-cands (__tl_dyn-array i64))
-  (rmw-cand-len i64)
   (abort-cands (__tl_dyn-array i64))
   (abort-cand-len i64)
   (close-cands (__tl_dyn-array i64))
@@ -560,9 +551,6 @@
   (edge-cand-len i64)
   (probe-cands (__tl_dyn-array i64))
   (probe-cand-len i64)
-  ;; Record indices of simple stack LEAs, in emission order.
-  (stack-lea-cands (__tl_dyn-array i64))
-  (stack-lea-cand-len i64)
   ;; Function boundary indices retained for the live-record IPRA fold.
   (sweep-boundaries (__tl_dyn-array i64))
   (sweep-boundary-len i64))

@@ -666,8 +666,7 @@ tl_region_reset:
 .L_tl_region_reset_invalid:
     jmp tl_region_abort
 .L_tl_region_reset_found:
-    movq %r12, %r9
-    movq 56(%r9), %r9
+    movq 56(%r12), %r9
 .L_tl_region_reset_drop_newer:
     cmpq %r8, %r9
     je .L_tl_region_reset_restore

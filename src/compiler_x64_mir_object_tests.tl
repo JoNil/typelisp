@@ -5035,3 +5035,33 @@ sib_empty_base:
       (match (mir_obj.mir-object-unit-assemble (& ou) false)
         [(Ok _) (test.assert-true false "Win64 TLS flag on ELF must fail")]
         [(Err _) unit]))))
+
+;; C392: an open abort thunk's COMDAT name spells each body instruction in
+;; fixed-width hex, so even an INT64_MIN constant names a valid symbol.
+(test
+  mir-abort-thunk-name-spells-any-constant
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-ri
+      8
+      0
+      2
+      0
+      0
+      0
+      0
+      (- (- 0 9223372036854775807) 1))
+    (let
+      [name
+        (mir_shrink.abort-thunk-name "tl_abort_thunk.o.at" (& b.instrs) 0 1)]
+      (test.assert-true
+        (string.eq
+          (& name)
+          "tl_abort_thunk.o.at.01080002000000008000000000000000")
+        "INT64_MIN staging constant spells as unsigned hex")
+      (test.assert-true
+        (not (string.contains (& name) "-"))
+        "abort thunk names carry no sign"))))

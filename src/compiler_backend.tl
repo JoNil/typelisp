@@ -25016,8 +25016,6 @@
 ;; program has no `is_cold` functions or externs.
 (define compiler-backend-program-has-cold? : bool
   false)
-(define compiler-backend-emitting-cold-fn? : bool
-  false)
 (define compiler-backend-cold-callees : (__tl_dyn-array
     backend_label_i64_map.Map)
   (__tl_make-array (backend_label_i64_map.with-capacity 0)))
@@ -25914,9 +25912,6 @@
                   (be_state.compiler-backend-global-array-element-shared-view
                     functions.slots
                     index)]
-                [fn-cold? : bool
-                  (match (& func)
-                    [(Function _ _ _ _ _ _ cold?) cold?])]
                 [caller-arena : arena.Arena (arena.current)]
                 (when
                   mir-leaf-active?
@@ -25965,11 +25960,6 @@
                               (when fc? (set! scc-acc.fail-closed? true))))))
                       (continue)]
                     [(None) unit]))
-                (when
-                  (and streaming? fn-cold?)
-                  (compiler-backend-assembly-stream-flush-batch!
-                    backend-state
-                    stream))
                 (let
                   [emitted
                     (begin
@@ -26019,13 +26009,6 @@
                             head
                             backend-state
                             stream)
-                          (when
-                            fn-cold?
-                            (set! compiler-backend-emitting-cold-fn? true)
-                            (compiler-backend-assembly-stream-flush-batch!
-                              backend-state
-                              stream)
-                            (set! compiler-backend-emitting-cold-fn? false))
                           (compiler-backend-assembly-stream-rewind-raw! stream)
                           (unsafe
                             (arena.set! caller-arena))
@@ -26046,17 +26029,7 @@
                                   si
                                   (__tl_array-data emitted-known)
                                   (__tl_array-data emitted-gp)
-                                  (__tl_array-data emitted-xmm))))
-                            ;; Non-streaming PIC defers zero-coalesce until after
-                            ;; emit-function-seq-into: guard zero-stores on XMM.
-                            (when
-                              (and
-                                (be_state.compiler-backend-state-tail-merging-enabled?
-                                  backend-state)
-                                (be_operand.compiler-backend-string-contains?
-                                  (& head)
-                                  " $0, "))
-                              (set! scc-acc.xmm (bit-or scc-acc.xmm full-xmm))))
+                                  (__tl_array-data emitted-xmm)))))
                           (set! buf (text_buf.append buf head))))]
                     [(Err message)
                       (when
@@ -27418,22 +27391,6 @@ tl_shared_object_init:
           stream
           chunks
           true)]
-      ;; Frame deaths are final before RMW can hide a store in a folded op.
-      [_folded : unit
-        (be_peephole.compiler-backend-peephole-rmw-fold-candidates!
-          backend-state
-          stream
-          (be_state.compiler-backend-global-shared-view records))]
-      [_compact : unit
-        (be_peephole.compiler-backend-peephole-compact-stack-addresses!
-          (&mut records))]
-      [_compact-opt2 : unit
-        (when
-          (be_state.compiler-backend-state-tail-merging-enabled? backend-state)
-          (be_peephole.compiler-backend-peephole-compact-records!
-            backend-state
-            (&mut records)
-            compiler-backend-emitting-cold-fn?))]
       [scratch-arena : arena.Arena (arena.current)]
       [debug? : bool
         (be_state.compiler-backend-state-debug-info? backend-state)]
@@ -27474,8 +27431,6 @@ tl_shared_object_init:
                       (be_peephole.compiler-backend-peephole-records-render
                         records
                         stream
-                        (be_state.compiler-backend-state-tail-merging-enabled?
-                          backend-state)
                         debug?
                         (be_state.compiler-backend-state-emission-target-policy
                           backend-state).windows)
@@ -27483,8 +27438,6 @@ tl_shared_object_init:
                   (be_peephole.compiler-backend-peephole-records-render
                     records
                     stream
-                    (be_state.compiler-backend-state-tail-merging-enabled?
-                      backend-state)
                     debug?
                     (be_state.compiler-backend-state-emission-target-policy
                       backend-state).windows))]
@@ -27778,25 +27731,6 @@ tl_shared_object_init:
         stream
         (be_state.compiler-backend-global-shared-view asm)
         drop-fallthrough?)]
-    [_folded : unit
-      (be_peephole.compiler-backend-peephole-rmw-fold-candidates!
-        backend-state
-        stream
-        (be_state.compiler-backend-global-shared-view records))]
-    [_compact : unit
-      (when
-        probe-final?
-        (be_peephole.compiler-backend-peephole-compact-stack-addresses!
-          (&mut records)))]
-    [_compact-opt2 : unit
-      (when
-        (and
-          probe-final?
-          (be_state.compiler-backend-state-tail-merging-enabled? backend-state))
-        (be_peephole.compiler-backend-peephole-compact-records!
-          backend-state
-          (&mut records)
-          compiler-backend-emitting-cold-fn?))]
     [_probed : unit
       (when
         probe-final?
@@ -27808,11 +27742,7 @@ tl_shared_object_init:
         (be_peephole.compiler-backend-peephole-records-buffer
           (text_buf_borrowed.empty-like (& asm))
           records
-          asm
-          (and
-            probe-final?
-            (be_state.compiler-backend-state-tail-merging-enabled?
-              backend-state))))]
+          asm))]
     (compiler-backend-peephole-records-retire! stream)
     (compiler-backend-sweep-reset! backend-state stream)
     buf))
@@ -28415,7 +28345,9 @@ tl_shared_object_init:
 ;; one body (runtime_prune.fold-identical-functions).
 ;; Typed MIR functions are encoded after the closed-image text passes, so
 ;; they fold their identical bodies on their own (compiler_x64_mir_shrink), in
-;; every complete native link without debug info, -O1 included.
+;; every complete native link without debug info, -O1 included. First, in
+;; every compile, located abort calls share their argument staging through
+;; abort thunks (mir_shrink.outline-abort-thunks!).
 (define (compiler-backend-fold-mir-functions!
   [backend-state : be_state.CompilerBackendState]
   [export-hashes : (& (__tl_dyn-array i64))]
@@ -28438,6 +28370,9 @@ tl_shared_object_init:
       ([shrink-arena (arena.make) arena.destroy-safe!])
       (in-arena
         shrink-arena
+        (when
+          (and (!= sink 0) (mir_shrink.outline-abort-thunks! sink true))
+          unit)
         (when
           (be_state.compiler-backend-state-closed-link? backend-state)
           (mir_shrink.fold-identical-functions! sink export-hashes)

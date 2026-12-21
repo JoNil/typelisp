@@ -756,9 +756,9 @@ __tl_null_arena:
 ;; %r9 and the unrounded byte count in %rdx. `zero-size-takes-slot` mirrors a
 ;; `tl_alloc` that rounds a zero-byte request up to one slot. The fill uses only
 ;; SysV/Win64 volatile registers (%rcx, %r8, %xmm0) and never clobbers %rdi;
-;; `<64 B` uses exact overlapping 8B/4B/2B/1B immediate-zero stores to avoid
-;; 16B STLF stalls on 8B-read structs while minimizing Ir, and `>=64 B` uses
-;; 128B-unrolled SSE2 `movups` with an overlapping 64B tail.
+;; `<=16 B` uses exact overlapping 8B/4B/2B/1B immediate-zero stores, `17-63 B`
+;; overlapping 16B `movups` of a zeroed %xmm0, and `>=64 B` 128B-unrolled SSE2
+;; `movups` with an overlapping 64B tail.
 (define (compiler-backend-runtime-alloc-zeroed-function
   [current-arena-load : (& current-arena-load str)]
   [usable-end-offset : (& usable-end-offset str)]
@@ -821,22 +821,16 @@ __tl_null_arena:
     movq $0, -8(%rax,%rdx)
     ret
 .L_tl_alloc_zeroed_gt16:
+    pxor %xmm0, %xmm0
+    movups %xmm0, (%rax)
     cmpq $32, %rdx
     ja .L_tl_alloc_zeroed_gt32
-    movq $0, (%rax)
-    movq $0, 8(%rax)
-    movq $0, -16(%rax,%rdx)
-    movq $0, -8(%rax,%rdx)
+    movups %xmm0, -16(%rax,%rdx)
     ret
 .L_tl_alloc_zeroed_gt32:
-    movq $0, (%rax)
-    movq $0, 8(%rax)
-    movq $0, 16(%rax)
-    movq $0, 24(%rax)
-    movq $0, -32(%rax,%rdx)
-    movq $0, -24(%rax,%rdx)
-    movq $0, -16(%rax,%rdx)
-    movq $0, -8(%rax,%rdx)
+    movups %xmm0, 16(%rax)
+    movups %xmm0, -32(%rax,%rdx)
+    movups %xmm0, -16(%rax,%rdx)
     ret
 .L_tl_alloc_zeroed_lt8:
     cmpq $4, %rdx
