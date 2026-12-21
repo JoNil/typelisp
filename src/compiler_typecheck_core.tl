@@ -88209,6 +88209,189 @@
                   (ptr-read (int->ptr (cast p : u64) : (Ptr TcCtfeCheck)))))
               done))]))))
 
+;; Comptime body ID checked in ENV at EXPECTED and evaluated from those facts:
+;; the entry lowering's comptime forms and specialization's arguments share.
+(define (tc-ctfe-comptime-eval
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]
+  [expected : ast.AstMaybeType]) : ctfe_support.ResultCtfe
+  (tc-ctfe-comptime-eval-check
+    ctx
+    id
+    expected
+    (tc-ctfe-comptime-check ctx env id expected)))
+
+;; Comptime body ID evaluated from CHECK, its check at EXPECTED.
+(define (tc-ctfe-comptime-eval-check
+  [ctx : TcContext]
+  [id : i64]
+  [expected : ast.AstMaybeType]
+  [check : TcCtfeCheck]) : ctfe_support.ResultCtfe
+  (let
+    [ctfe-env : ctfe_support.CtfeEnv
+      (tc-ctfe-env-for-comptime ctx (& (tc-context-expr-get ctx id)))]
+    (match check.ty
+      [(No) (Err (tc-diag-at-expr-id ctx id (string.copy (& check.err))))]
+      [(Some _)
+        (set! ctfe-env.int-kinds check.kinds)
+        (ctfe_support.compiler-ctfe-eval-id-in-context
+          id
+          (& ctfe-env)
+          (ctfe_support.ctfe-fuel-limit)
+          (& expected))])))
+
+;; MESSAGE as a diagnostic, at expression ID unless it carries a location.
+(define (tc-diag-at-expr-id [ctx : TcContext] [id : i64] [message : String]) : (Box
+    cdiag.CompilerDiagnostic)
+  (box
+    (tc-diag-at-start
+      (tc-locate-error-at-expr-id (tc-context-pools-ref (& ctx)) id message))))
+
+;; Specialization's comptime arguments, checked as their runtime twins (#12106).
+(define (tc-spec-comptime-checker
+  [job-state : TcJobState]
+  [pools : ast.AstNodePoolContext]) : spec.SpecComptimeChecker
+  (spec.SpecComptimeChecker
+    (lambda ([program : (& ast.AstProgram)] [paths : (& ast.AstDeclPathList)]) : spec.ResultSpecComptimeEval
+      (tc-spec-in-pools
+        pools
+        (tc-spec-comptime-start job-state pools program paths)))))
+
+;; BODY with POOLS installed, as the checker reads them; specialization may run
+;; on owner pools no one installed. The ambient selection is then restored.
+(defmacro (tc-spec-in-pools [pools : Expr] [body : Expr]) : Expr
+  `(let
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    (unsafe
+      (ast.ast-node-pool-context-install! ,pools))
+    (let
+      [result ,body]
+      (unsafe
+        (ast.ast-pool-selection-restore! saved))
+      result)))
+
+(define (tc-spec-comptime-start
+  [job-state : TcJobState]
+  [pools : ast.AstNodePoolContext]
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]) : spec.ResultSpecComptimeEval
+  (let
+    [symbols : csym.CompilerSymbols
+      (match (csym.build-compiler-symbols-diagnostic-with-paths program paths)
+        [(Ok symbols) symbols]
+        [(Err diag) (return (Err diag))])]
+    [registries : csym.CompilerRegistries
+      (match (csym.build-compiler-registries-diagnostic-with-symbols-and-paths
+        program
+        (& symbols)
+        paths)
+        [(Ok registries) registries]
+        [(Err diag) (return (Err diag))])]
+    [source-names : ci.InternSourceNameSessionHandle
+      (tc-macro-state-source-names (tc-job-state-macro-state job-state))]
+    [ctx : TcContext
+      (tc-context-new-with-source-names-and-body-state
+        (deref program)
+        symbols
+        registries
+        ""
+        cbi.compiler-builtin-id-fix-empty
+        pools
+        source-names
+        (tc-body-state-new-with-job-state-and-source-names
+          job-state
+          source-names)
+        (TcSemanticObserver 0))]
+    [binding : TcTypeWalkBinding (tc-type-walk-bind! job-state)]
+    [top : ResultTcEnv (tc-build-top-env ctx program)]
+    (tc-type-walk-restore! binding)
+    (match top
+      [(Ok top-env)
+        ;; Each module's environment is built once, in the job's persistent
+        ;; module-environment cache, against this program's top environment.
+        (tc-hygiene-reset-active-top-env! (tc-context-macro-state ctx) top-env)
+        (Ok
+          (lambda ([decl-paths : (& ast.AstDeclPathList)]
+            [arg : spec.SpecComptimeArg]) : ctfe_support.ResultCtfe
+            (tc-spec-in-pools
+              (tc-context-pools ctx)
+              (tc-spec-comptime-arg-eval ctx decl-paths arg))))]
+      [(Err message) (Err (box (tc-diag-at-start message)))])))
+
+;; ARG checked and evaluated in its module's scope; it cannot capture a local.
+(define (tc-spec-comptime-arg-eval
+  [ctx : TcContext]
+  [paths : (& paths ast.AstDeclPathList)]
+  [arg : spec.SpecComptimeArg]) : ctfe_support.ResultCtfe
+  (let
+    [module : String (tc-env-key-name-text arg.module)]
+    [mctx : TcContext (tc-context-with-module-id ctx (& module) arg.module)]
+    ;; The provider of the declaration's source, as its check sets it.
+    (tc-context-set-decl-path-provenance! mctx paths arg.decl)
+    (for [index (iterator.range 0 (array-length arg.locals))]
+      (let
+        [name : String (tc-env-key-name-text (array-ref arg.locals index))]
+        (when
+          (tc-expr-uses-free-name?
+            (tc-context-expr-bases mctx)
+            (& (tc-context-expr-get mctx arg.expr))
+            (string.copy (& name))
+            (Nil))
+          (return
+            (ctfe_support.ctfe-eval-error-id
+              (& (tc-context-pools mctx))
+              arg.expr
+              (str_cat.str-cat
+                "compile-time evaluation cannot reference runtime variable '"
+                name
+                "'"))))))
+    ;; The written types obey the source policy, as in a checked declaration.
+    (match (tc-source-expr-id-policy-ok
+      mctx
+      (tc-context-expr-bases mctx)
+      arg.expr)
+      [(Err message) (return (Err (tc-diag-at-expr-id mctx arg.expr message)))]
+      [(Ok) unit])
+    (match (tc-hygiene-definition-env-id-inner ctx module arg.module)
+      [(Ok module-env)
+        (let
+          ;; A body's environment, as `tc-check-decl-with-global-env` checks it.
+          [env : TcTypeEnv (tc-hygiene-global-env module-env)]
+          [job : TcJobState (tc-context-job-state mctx)]
+          [binding : TcTypeWalkBinding (tc-type-walk-bind! job)]
+          [check : TcCtfeCheck (tc-ctfe-comptime-check mctx env arg.expr (No))]
+          ;; The argument has its parameter's type exactly.
+          [mismatch : String
+            (match check.ty
+              [(Some ty)
+                (match arg.expected
+                  [(Some want)
+                    (if (tc-type-eq
+                      (tc-resolve-type-ref mctx (& want))
+                      (tc-resolve-type-ref mctx (& ty)))
+                      ""
+                      (str_cat.str-cat
+                        arg.what
+                        " has type "
+                        (tc-type-render ty)
+                        ", expected "
+                        (tc-type-render want)))]
+                  [(No) ""])]
+              [(No) ""])]
+          [result : ctfe_support.ResultCtfe
+            (if (= (string.string-length (& mismatch)) 0)
+              (tc-ctfe-comptime-eval-check mctx arg.expr (No) check)
+              (Err
+                (box
+                  (spec.spec-diagnostic-at-expr
+                    (SpecializationArgument)
+                    (& (tc-context-expr-get mctx arg.expr))
+                    mismatch))))]
+          (tc-type-walk-restore! binding)
+          result)]
+      [(Err message) (Err (box (tc-diag-at-start message)))])))
+
 ;; CTFE base environment (reflection + layout metadata). This is invariant across
 ;; a single compile (same program/symbols/registries), but is requested up to ~8
 ;; times per compile -- once in macro expansion plus once per comptime evaluation

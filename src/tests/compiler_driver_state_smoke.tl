@@ -226,7 +226,8 @@
                 (& serial-program)
                 (& paths)
                 "specialize-smoke.tl"
-                serial-pools)]
+                serial-pools
+                (spec_tests.spec-test-checker))]
             (unsafe
               (ast.ast-node-pool-context-install! owned-pools))
             (match (driver-state-specialize-parse-program incompatible?)
@@ -290,7 +291,8 @@
                         (& paths)
                         "specialize-smoke.tl"
                         owned-pools
-                        (& state-a))]
+                        (& state-a)
+                        (spec_tests.spec-test-checker))]
                     [after-expr-len : i64
                       (ast.ast-node-pool-context-expr-len decoy-pools)]
                     [after-type-len : i64

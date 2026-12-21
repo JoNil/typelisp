@@ -2,6 +2,7 @@
 ;; together (#7534). It reports what the former type-then-value passes did and
 ;; rebuilds each expression row once.
 (import compiler_specialize as spec)
+(import compiler_typecheck_core as tc_core)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
@@ -10,10 +11,15 @@
 (import stdlib.string)
 (import stdlib.test)
 
+(define (spec-test-checker) : spec.SpecComptimeChecker
+  (tc_core.tc-spec-comptime-checker
+    (tc_core.tc-serial-job-state)
+    (ast.ast-node-pool-context-capture-active)))
+
 (define (specialize-rejects-with? [source : String] [message : String]) : bool
   (match (parser.parse-ast-source (& source))
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Err boxed-diag)
           (let
             [diag (& (deref boxed-diag))]
@@ -92,11 +98,12 @@
         "cannot assign to comptime parameter 'n'")
       "a binder shadows the type parameter, so the value failure stands")))
 
+;; Whether ID is the literal 5 at its parameter's declared type.
 (define (literal-five? [owner : (& owner spec.SpecOwnerContext)] [id : i64]) : bool
   (match (spec.spec-owner-expr-get owner id)
-    [(Literal literal)
-      (match literal
-        [(Int n _) (= n 5)]
+    [(Ann inner _)
+      (match (spec.spec-owner-expr-get owner inner)
+        [(Literal (Int n _)) (= n 5)]
         [_ false])]
     [_ false]))
 
@@ -183,6 +190,7 @@
           (spec.spec-value-subst-cons
             cbi.compiler-builtin-id-fix-x
             (I64 5)
+            (I64)
             (spec.spec-value-subst-new)))]
       [rows-before-walk : i64 (ast.ast-node-pool-context-expr-len pools)]
       (match (spec.spec-substitute-expr-with-owner (& owner) (& body) (& subs))
@@ -193,6 +201,7 @@
               "the body is rewritten with both bindings")
             (test.assert-i64-eq
               (- (ast.ast-node-pool-context-expr-len pools) rows-before-walk)
-              body-rows
+              ;; Each of the three substituted `x` adds its annotation row.
+              (+ body-rows 3)
               "one expression row per body row, not one per pass"))]
         [_ (test.assert-true false "substitution succeeds")]))))
