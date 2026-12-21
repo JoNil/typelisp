@@ -1192,7 +1192,14 @@
   ;; `instr-shape-ok?` already accepted the kind, operator and placement.
   (match ins
     [(Mov d s ty)
-      (and (var-ok? d vars) (sval-ok? s vars) (!= (ty-of bases pi ty false) 0))]
+      (and
+        (var-ok? d vars)
+        (sval-ok? s vars)
+        (or
+          (!= (ty-of bases pi ty false) 0)
+          (match ty
+            [(Unit) true]
+            [_ false])))]
     [(Pack d ws _)
       (and
         (var-ok? d vars)
@@ -1347,7 +1354,7 @@
         (var-ok? d vars)
         (tok? bases pi (& (ir-ty fty)))
         (tok? bases pi (& (ir-ty tty)))
-        (val-ok? s vars))]
+        (sval-ok? s vars))]
     [(Bitcast d s fty tty)
       (let
         [ft : i64 (ty-of bases pi (& (ir-ty fty)) false)]
@@ -2658,7 +2665,21 @@
                       d
                       (ty-of bases pi ty false))
                     (set! ok false))]
-                [(or (Mov d s ty) (UnOp d _ s ty) (Load d s ty))
+                [(Mov d s ty)
+                  (mark-val! (&mut refs) (&mut uses) s)
+                  (unless
+                    (match ty
+                      [(Unit) true]
+                      [_ false])
+                    (unless
+                      (note-def!
+                        (&mut refs)
+                        (&mut written)
+                        (&mut tys)
+                        d
+                        (ty-of bases pi ty false))
+                      (set! ok false)))]
+                [(or (UnOp d _ s ty) (Load d s ty))
                   (mark-val! (&mut refs) (&mut uses) s)
                   (unless
                     (note-def!
@@ -12488,6 +12509,11 @@
                 (rsp-store-r! b ctx.s1 (array-ref ctx.slots dst))
                 (+ ii 1)))]))]
     [(Mov dst src ty)
+      (when
+        (match ty
+          [(Unit) true]
+          [_ false])
+        (return (+ ii 1)))
       (let
         [dr : i64 (array-ref ctx.regs dst)]
         [t : i64 (cty ctx pi ty)]
@@ -17558,6 +17584,7 @@
             (bt-end di tk)
             base-hi)]
         [nxt : i64 -2]
+        [rej : bool false]
         [i0 : i64 b.instrs.len]
         [r0 : i64 b.rows.len]
         [k0 : i64 b.thunk-keys.len]
@@ -17596,11 +17623,12 @@
             (not bare?)
             (> nxt hi)
             (!= (busy-at busy dbi ii nxt) (busy-at busy dbi ii hi)))
-          (set! nxt -1))
+          (set! nxt -1)
+          (set! rej true))
         ;; Narrow an over-wide fusion window to exact single-instruction liveness
         ;; before asking for an emergency scratch slot.
         (when
-          (and (< nxt 0) per-ins? (not bare?) (> hi (+ ii 1)))
+          (and (< nxt 0) per-ins? (not bare?) (or (> hi (+ ii 1)) rej))
           (set! b.instrs.len i0)
           (set! b.rows.len r0)
           (set! b.thunk-keys.len k0)

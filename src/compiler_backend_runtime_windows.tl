@@ -1385,8 +1385,7 @@ tl_region_reset:
     sub $32, %rsp
     call tl_region_abort
 .L_tl_region_reset_win_found:
-    movq %r11, %r14
-    movq 56(%r14), %r14
+    movq 56(%r11), %r14
 .L_tl_region_reset_win_drop:
     cmpq %r13, %r14
     je .L_tl_region_reset_win_restore
