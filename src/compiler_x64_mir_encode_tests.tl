@@ -674,3 +674,210 @@
       accepted
       (* 4 (+ 14 (+ 35 (+ 5 1))))
       "vector forms accepted")))
+
+(define (vex-form!
+  [scratch : arena.Arena]
+  [accepted : (&mut i64)]
+  [cc : i64]
+  [d : i64]
+  [s1 : i64]
+  [s2 : i64]
+  [scale : i64]
+  [flags : i64]
+  [imm : i64]) : String
+  (check-form!
+    (mir_obj.MirInstr
+      (cast mir_obj.mir-op-fp : u8)
+      (cast mir_obj.mir-fp-vex-width : u8)
+      (cast cc : u8)
+      (cast d : u8)
+      (cast s1 : u8)
+      (cast s2 : u8)
+      (cast scale : u8)
+      (cast flags : u8)
+      imm)
+    scratch
+    accepted))
+
+(test
+  x64-mir-fp-avx2-vex-forms-match-text-encoder
+  ;; C392 PR10a: every VEX `mir-fp-vop` operation (YMM and the VEX.128 XMM
+  ;; form, register and memory operands with VEX.vvvv in `scale`), the VEX
+  ;; shifts / `vpshufd` / `vextracti128`, the 256-bit load/store/move in both
+  ;; domains and `vmovq`, low and extended registers, byte-exact against the
+  ;; text encoder.
+  (let
+    [scratch (arena.make)]
+    [triples : (Array (Array i64 3) 4)
+      (array (array 2 7 3) (array 9 0 13) (array 13 14 8) (array 6 6 6))]
+    [accepted : i64 0]
+    [report : String ""]
+    (for [p (iterator.range 0 4)]
+      (let
+        [d : i64 (array-ref (array-ref triples p) 0)]
+        [a : i64 (array-ref (array-ref triples p) 1)]
+        [c : i64 (array-ref (array-ref triples p) 2)]
+        [base : i64
+          (if (= a 4)
+            5
+            a)]
+        (for [k (iterator.range 0 mir_obj.mir-vop-vex-count)]
+          (for [l0 (array (cast 0 : i64) mir_obj.mir-vex-l0-flag)]
+            (let
+              [fl : i64 (+ k l0)]
+              [mfl : i64 (+ k (+ l0 mir_obj.mir-vop-mem-flag))]
+              ;; Register form, `disp(base,idx,4)` and `disp(base)` with
+              ;; VEX.vvvv = `c`.
+              [r1 : String
+                (vex-form!
+                  scratch
+                  (&mut accepted)
+                  mir_obj.mir-fp-vop
+                  d
+                  a
+                  c
+                  0
+                  fl
+                  0)]
+              [r2 : String
+                (vex-form!
+                  scratch
+                  (&mut accepted)
+                  mir_obj.mir-fp-vop
+                  d
+                  base
+                  c
+                  (+ 2 (* 8 c))
+                  mfl
+                  96)]
+              [r3 : String
+                (vex-form!
+                  scratch
+                  (&mut accepted)
+                  mir_obj.mir-fp-vop
+                  d
+                  base
+                  mir_obj.mir-no-reg
+                  (* 8 c)
+                  mfl
+                  -8)]
+              (set! report (str_cat.str-cat report r1 r2 r3)))))
+        (for [k (iterator.range 0 mir_obj.mir-vimm-vex-count)]
+          (for [l0 (array (cast 0 : i64) mir_obj.mir-vex-l0-flag)]
+            (let
+              [r : String
+                (vex-form!
+                  scratch
+                  (&mut accepted)
+                  mir_obj.mir-fp-vimm
+                  d
+                  a
+                  c
+                  0
+                  (+ k l0)
+                  (if (= k mir_obj.mir-vimm-pshufd)
+                    177
+                    32))]
+              (set! report (str_cat.str-cat report r)))))
+        (for [fl
+          (array mir_obj.mir-fp-vec-int-flag mir_obj.mir-fp-vec-float-flag)]
+          (let
+            [r1 : String
+              (vex-form!
+                scratch
+                (&mut accepted)
+                mir_obj.mir-fp-load
+                d
+                base
+                c
+                3
+                fl
+                64)]
+            [r2 : String
+              (vex-form!
+                scratch
+                (&mut accepted)
+                mir_obj.mir-fp-store
+                c
+                base
+                d
+                2
+                fl
+                -32)]
+            [r3 : String
+              (vex-form!
+                scratch
+                (&mut accepted)
+                mir_obj.mir-fp-mov
+                d
+                a
+                0
+                0
+                fl
+                0)]
+            (set! report (str_cat.str-cat report r1 r2 r3))))
+        (for [cc (array mir_obj.mir-fp-g2x mir_obj.mir-fp-x2g)]
+          (let
+            [r : String
+              (check-form!
+                (mir_obj.MirInstr
+                  (cast mir_obj.mir-op-fp : u8)
+                  8
+                  (cast cc : u8)
+                  (cast d : u8)
+                  (cast a : u8)
+                  0
+                  0
+                  (cast mir_obj.mir-fp-vex-movq-flag : u8)
+                  0)
+                scratch
+                (&mut accepted))]
+            (set! report (str_cat.str-cat report r))))))
+    (arena.destroy-safe! scratch)
+    (test.assert-i64-eq (string.string-length (& report)) 0 report)
+    (test.assert-true (> accepted 200) "VEX forms accepted")))
+
+(test
+  x64-mir-vex-written-xmm-for-ipra
+  ;; C392 PR10a: `vzeroupper` keeps every XMM low half and a masked store
+  ;; writes memory only, so neither records an XMM clobber; a YMM op records
+  ;; its destination's XMM index.
+  (let
+    [op (cast mir_obj.mir-op-fp : u8)]
+    [w (cast mir_obj.mir-fp-vex-width : u8)]
+    [vop (cast mir_obj.mir-fp-vop : u8)]
+    (test.assert-i64-eq
+      (mir_obj.mir-instr-written-xmm
+        (mir_obj.MirInstr
+          op
+          w
+          vop
+          0
+          0
+          0
+          0
+          (cast mir_obj.mir-vop-vzeroupper : u8)
+          0))
+      -1
+      "vzeroupper writes no XMM")
+    (test.assert-i64-eq
+      (mir_obj.mir-instr-written-xmm
+        (mir_obj.MirInstr
+          op
+          w
+          vop
+          7
+          3
+          (cast mir_obj.mir-no-reg : u8)
+          (cast (* 8 6) : u8)
+          (cast
+            (+ mir_obj.mir-vop-vpmaskmovq-store mir_obj.mir-vop-mem-flag)
+            : u8)
+          0))
+      -1
+      "vpmaskmovq store writes no XMM")
+    (test.assert-i64-eq
+      (mir_obj.mir-instr-written-xmm
+        (mir_obj.MirInstr op w vop 5 2 3 0 (cast mir_obj.mir-vop-paddq : u8) 0))
+      5
+      "vpaddq writes its destination")))

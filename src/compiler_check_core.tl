@@ -939,6 +939,10 @@
           (cdiag.compiler-diagnostic-list-box-single diag)
           (compiler-check-advisories-for-job job-state))]
       [(Ok)
+        (compiler_load.compiler-load-module-views-begin!
+          (& manifest-dir)
+          (& stdlib-roots)
+          (& cfgs))
         (let
           [result : ResultCompilerCheck
             (match (compiler_load.compiler-load-package-core-macro-prelude-with-roots-cfg

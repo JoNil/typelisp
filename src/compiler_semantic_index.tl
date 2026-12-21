@@ -6652,6 +6652,10 @@
             (& stdlib-roots)
             cfgs)]
         [(Package manifest-dir deps _ _ _ _)
+          (cload.compiler-load-module-views-begin!
+            manifest-dir
+            (& stdlib-roots)
+            (& cfgs))
           (cload.compiler-load-package-core-macro-prelude-with-roots-cfg
             seen
             (& stdlib-roots)

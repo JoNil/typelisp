@@ -2939,6 +2939,7 @@
       (no-vars)
       (no-vars)
       (no-vars)
+      (no-vars)
       (lmap.with-capacity 1)
       8
       0
@@ -16548,6 +16549,7 @@ exit:
           (no-vars)
           (no-vars)
           (no-vars)
+          (no-vars)
           (lmap.with-capacity 1)
           8
           0
@@ -16681,6 +16683,7 @@ exit:
           (__tl_make-array ir.CompilerIrValue 8)
           (no-vars)
           tys
+          (no-vars)
           (no-vars)
           (no-vars)
           (no-vars)
@@ -17071,6 +17074,7 @@ b:
           (__tl_make-array ir.CompilerIrValue 4)
           (no-vars)
           tys
+          (no-vars)
           (no-vars)
           (no-vars)
           (no-vars)
@@ -20959,10 +20963,18 @@ _tl_start:
 (define (spmd-vector-unit
   [src : (& str)]
   [target : be_state.CompilerBackendTarget]) : mir_obj.MirObjectUnit
+  (spmd-vector-unit-mode src target (be_state.CompilerBackendMode.Sse2)))
+
+(define (spmd-vector-unit-mode
+  [src : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [mode : be_state.CompilerBackendMode]) : mir_obj.MirObjectUnit
   (match (let
     [request : lower.CompilerLowerRequest
       (lower.compiler-lower-request
-        (backend.compiler-backend-lower-mode-for-target target (Sse2)))]
+        (backend.compiler-backend-lower-mode-for-target
+          target
+          (be_state.clone-compiler-backend-mode (& mode))))]
     (set! request.executable true)
     (lower.lower-compiler-source-with-request
       "<source>"
@@ -20984,7 +20996,7 @@ _tl_start:
                   (ast.ast-node-pool-reader-context-current)
                   opt-prog
                   target
-                  (be_state.CompilerBackendMode.Sse2)
+                  mode
                   opt-spans
                   true
                   false
@@ -21357,3 +21369,204 @@ c392_exit:
       (run-unit-linux "c392_f32x4_nan" u (& stub) (& fns))
       42
       "packed f32 div/sqrt/sub keep the scalar NaN lane results")))
+
+;; C392 PR10a: the AVX2 forms of the SPMD vector program (i64x4 / f32x8 VEX
+;; ops, the pmuludq multiply, reduce-sum, the tail mask with vpmaskmovq /
+;; vmaskmovps, a lane prefix scan) plus a kernel that calls out after its loop
+;; lower through typed MIR on Linux and Win64 with zero fallbacks and still add
+;; no MIR opcode; Linux runs them against their scalar loops.
+(define (avx2-vector-program-source) : String
+  "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(unsafe
+  (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
+    (:export-symbol \"tl_oob_abort_at\") : never
+    (stub-exit 99)))
+(define (stub-oob) (:export-symbol \"tl_oob_abort\") : never
+  (stub-exit 98))
+(define (vk-i64 [a : (& (Slice i64))] [b : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : unit
+  (foreach ([i : i64 0 37])
+    (set! (array-ref out i) (+ (* (array-ref a i) (array-ref b i)) (- (array-ref a i) r)))))
+(define (vk-sum [a : (& (Slice i64))] [r : i64]) : i64
+  (spmd-reduce sum ([i : i64 0 37]) 0 (+ (array-ref a i) r)))
+(define (vk-f32 [a : (& (Slice f32))] [out : (&mut (Slice f32))] [k : f32]) : unit
+  (let [w : f32 (ann 0.5 : f32)]
+    (foreach ([i : i64 0 37])
+      (set! (array-ref out i) (+ (* w (array-ref a i)) (- (array-ref a i) (* (array-ref a i) k)))))))
+(define (note [x : i64]) (:cold) : i64
+  (+ x 1))
+(define (vk-call [a : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : i64
+  (foreach ([i : i64 0 37])
+    (set! (array-ref out i) (+ (array-ref a i) r)))
+  (* (note (array-ref out 3)) 2))
+(define (vk-scan [a : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : unit
+  (spmd-scan sum ([i : i64 0 37] [prefix : i64 r]) (array-ref a i)
+    (set! (array-ref out i) prefix)))
+(define (main) : i64
+  (let [a : (Array i64 40) (make-array i64 40)]
+       [b : (Array i64 40) (make-array i64 40)]
+       [o : (Array i64 40) (make-array i64 40)]
+       [c : (Array i64 40) (make-array i64 40)]
+       [p : (Array i64 40) (make-array i64 40)]
+       [fa : (Array f32 40) (make-array f32 40)]
+       [fo : (Array f32 40) (make-array f32 40)]
+       [bad : i64 0]
+       [i : i64 0]
+    (while (< i 40)
+      (set! (array-ref a i) (- (* i 3000000017) 77))
+      (set! (array-ref b i) (+ (* i i) 0x100000007))
+      (set! (array-ref fa i) (* (cast (+ i 1) : f32) (ann 0.75 : f32)))
+      (set! (array-ref c i) 7)
+      (set! (array-ref p i) 9)
+      (set! i (+ i 1)))
+    (vk-i64 (& a) (& b) (&mut o) 5)
+    (vk-f32 (& fa) (&mut fo) (ann 1.25 : f32))
+    (when (!= (vk-call (& a) (&mut c) 11) (* (+ (+ (array-ref a 3) 11) 1) 2))
+      (set! bad (+ bad 8)))
+    (vk-scan (& a) (&mut p) 13)
+    (set! i 0)
+    (let [run : i64 13]
+      (while (< i 37)
+        (let [x : i64 (array-ref a i)] [y : i64 (array-ref b i)] [fx : f32 (array-ref fa i)]
+          (when (!= (array-ref o i) (+ (* x y) (- x 5))) (set! bad (+ bad 1)))
+          (when (!= (array-ref fo i) (+ (* (ann 0.5 : f32) fx) (- fx (* fx (ann 1.25 : f32)))))
+            (set! bad (+ bad 2)))
+          (when (!= (array-ref c i) (+ x 11)) (set! bad (+ bad 16)))
+          (set! run (+ run x))
+          (when (!= (array-ref p i) run) (set! bad (+ bad 32))))
+        (set! i (+ i 1))))
+    (when (!= (array-ref c 37) 7) (set! bad (+ bad 64)))
+    (when (!= (array-ref p 37) 9) (set! bad (+ bad 64)))
+    (let [s : i64 (vk-sum (& a) 3)] [t : i64 0]
+      (set! i 0)
+      (while (< i 37) (set! t (+ t (+ (array-ref a i) 3))) (set! i (+ i 1)))
+      (when (!= s t) (set! bad (+ bad 4))))
+    (if (= bad 0) 42 (bit-and bad 127))))
+")
+
+;; Whether every non-abort `call` in function `name` of `printed` directly
+;; follows a `vzeroupper` and every `ret` follows one with no YMM register
+;; named since, with at least one of each.
+(define (vzeroupper-duty-ok? [printed : (& str)] [name : (& str)]) : bool
+  (let
+    [n : i64 (string.string-length printed)]
+    [pos : i64 0]
+    [inside : bool false]
+    [prev-vz : bool false]
+    [clean : bool true]
+    [calls : i64 0]
+    [rets : i64 0]
+    [ok : bool true]
+    (while (< pos n)
+      (let
+        [nl : i64 (string.index-of-byte printed pos (cast 10 : u8))]
+        [end : i64
+          (if (< nl 0)
+            n
+            nl)]
+        [line : String (string.substring printed pos (- end pos))]
+        (set! pos (+ end 1))
+        (cond
+          [(and
+              (> (string.string-length (& line)) 0)
+              (not (string.contains (& line) " "))
+              (not (string.contains (& line) ".L"))
+              (string.contains (& line) ":"))
+            (set! inside (string.contains (& line) name))]
+          [(not inside) unit]
+          [(string.contains (& line) "vzeroupper")
+            (set! prev-vz true)
+            (set! clean true)]
+          [else
+            (when (string.contains (& line) "%ymm") (set! clean false))
+            (when
+              (and
+                (string.contains (& line) "    call ")
+                (not (string.contains (& line) "abort")))
+              (+= calls 1)
+              (unless prev-vz (set! ok false)))
+            (when
+              (string.eq (& line) "    ret")
+              (+= rets 1)
+              (unless clean (set! ok false)))
+            (unless
+              (string.is-string-prefix-at (& line) "." 0)
+              (set! prev-vz false))])))
+    (and ok (> calls 0) (> rets 0))))
+
+(test
+  mir-avx2-spmd-vector-kernels-lower-and-run
+  (test.assert-i64-eq
+    mir_obj.mir-op-count
+    63
+    "AVX2 vectors add zero MIR opcodes")
+  (let
+    [src (avx2-vector-program-source)]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u
+          (spmd-vector-unit-mode
+            (& src)
+            target
+            (be_state.CompilerBackendMode.Avx2))]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-i64-eq
+          u.fn-fallbacks.len
+          0
+          "AVX2 vector program has zero MIR fallbacks")
+        (for [f (array "vk_i64" "vk_sum" "vk_f32" "vk_call" "vk_scan")]
+          (test.assert-true
+            (>= (unit-fn-frame (& u) f) 0)
+            (str_cat.str-cat f " lowers through MIR")))
+        (for [m
+          (array
+            "vmovdqu"
+            "vpbroadcastq"
+            "vpaddq"
+            "vpsubq"
+            "vpmuludq"
+            "vpsrlq $32, %ymm"
+            "vpsllq $32, %ymm"
+            "vextracti128 $1, %ymm"
+            "vpmaskmovq"
+            "vmaskmovps"
+            "vbroadcastss"
+            "vmulps"
+            "vaddps"
+            "vsubps"
+            "vpslldq $8, %ymm"
+            "vperm2i128 $8, %ymm"
+            "vpermq $255, %ymm"
+            "vzeroupper")]
+          (test.assert-true
+            (string.contains (& printed) m)
+            (str_cat.str-cat "AVX2 vector MIR prints " m)))
+        (test.assert-true
+          (vzeroupper-duty-ok? (& printed) "vk_call")
+          "vk_call clears the YMM upper halves before its call and its ret")
+        ;; Win64: the YMM homes XMM6+ save their low halves (callee-saved)
+        ;; in the prologue, restored after the epilogue's vzeroupper.
+        (when
+          (be_state.compiler-backend-target-coff? target)
+          (test.assert-true
+            (string.contains (& printed) "movups %xmm6, ")
+            "Win64 AVX2 kernel saves XMM6")
+          (test.assert-true
+            (string.contains (& printed) "vzeroupper\n    movups ")
+            "Win64 AVX2 kernel restores XMM6+ after vzeroupper"))
+        (match (mir_print.mir-object-unit-verify-print-parity
+          (& u)
+          false
+          (& obj.bytes))
+          [(Ok _) unit]
+          [(Err msg) (io.panic msg)])
+        (unless
+          (be_state.compiler-backend-target-coff? target)
+          (test.assert-true
+            (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
+            "AVX2 vector kernels match their scalar loops"))))))
