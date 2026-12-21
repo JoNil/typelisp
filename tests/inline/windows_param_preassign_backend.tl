@@ -190,23 +190,21 @@
       [(Ok asm)
         (and
           (be_operand.compiler-backend-string-contains?
-            (be_state.compiler-backend-global-shared-view asm)
+            (& asm)
             "_tl_win_param_preassign:\n")
           (not
-            (be_operand.compiler-backend-string-contains?
-              (be_state.compiler-backend-global-shared-view asm)
-              "_tl_f0:\n"))
+            (be_operand.compiler-backend-string-contains? (& asm) "_tl_f0:\n"))
           ;; Params a/b/d keep their incoming Win64 arg-register homes
           ;; (%rcx/%rdx/%r9) and are stored to their globals directly --
           ;; no stack spill.
           (be_operand.compiler-backend-string-contains?
-            (be_state.compiler-backend-global-shared-view asm)
+            (& asm)
             "    movq %rcx, _tl_win_pa(%rip)\n")
           (be_operand.compiler-backend-string-contains?
-            (be_state.compiler-backend-global-shared-view asm)
+            (& asm)
             "    movq %rdx, _tl_win_pb(%rip)\n")
           (be_operand.compiler-backend-string-contains?
-            (be_state.compiler-backend-global-shared-view asm)
+            (& asm)
             "    movq %r9, _tl_win_pd(%rip)\n")
           ;; Param c arrives in %r8, which doubles as the backend's fixed
           ;; emit scratch register, so it cannot stay there: it is
@@ -216,21 +214,21 @@
           ;; this leaf function relocates c to caller-saved %rax (first in
           ;; the Win64 greedy volatile pool) instead of pushing %r12.
           (be_operand.compiler-backend-string-contains?
-            (be_state.compiler-backend-global-shared-view asm)
+            (& asm)
             "    movq %r8, %rax\n")
           (be_operand.compiler-backend-string-contains?
-            (be_state.compiler-backend-global-shared-view asm)
+            (& asm)
             "    movq %rax, _tl_win_pc(%rip)\n")
           (not
             (be_operand.compiler-backend-string-contains?
-              (be_state.compiler-backend-global-shared-view asm)
+              (& asm)
               "    movq %r8, _tl_win_pc(%rip)\n"))
           ;; The entry-copy schedule constraint, directly: c's home may never
           ;; be the incoming argument register of a LATER parameter, because
           ;; d's entry copy has not run yet when c's is emitted.
           (not
             (be_operand.compiler-backend-string-contains?
-              (be_state.compiler-backend-global-shared-view asm)
+              (& asm)
               "    movq %r8, %r9\n")))]
       [(Err _) false])))
 

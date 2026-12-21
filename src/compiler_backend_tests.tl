@@ -13455,7 +13455,7 @@ f:
     [line : be_state.CompilerBackendPeepholeLine
       (be_peephole.compiler-backend-peephole-parse-line
         context
-        source
+        (& source)
         0
         end
         false
