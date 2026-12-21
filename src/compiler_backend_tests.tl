@@ -12600,7 +12600,7 @@ g:
         (& ctx-functions)
         (& ctx-externs)
         program-index
-        (ir.compiler-source-spans-empty)
+        (& ctx-program-spans)
         (& ctx-program-spans)
         (& ctx-span-index)
         (& ctx-func-diag)
@@ -12745,7 +12745,7 @@ g:
             (& ctx-functions)
             (& ctx-externs)
             program-index
-            (ir.compiler-source-spans-empty)
+            (& ctx-program-spans)
             (& ctx-program-spans)
             (& ctx-span-index)
             (& ctx-func-diag)
@@ -14730,7 +14730,7 @@ f:
         (& ctx-functions)
         (& ctx-externs)
         program-index
-        (ir.compiler-source-spans-empty)
+        (& ctx-program-spans)
         (& ctx-program-spans)
         (& ctx-span-index)
         (& ctx-func-diag)
@@ -14886,7 +14886,7 @@ f:
             (& ctx-functions)
             (& ctx-externs)
             program-index
-            (ir.compiler-source-spans-empty)
+            (& ctx-program-spans)
             (& ctx-program-spans)
             (& ctx-span-index)
             (& ctx-func-diag)
@@ -23961,7 +23961,7 @@ entry:
             (& ctx-functions)
             (& ctx-externs)
             program-index
-            (ir.compiler-source-spans-empty)
+            (& ctx-program-spans)
             (& ctx-program-spans)
             (& ctx-span-index)
             (& ctx-func-diag)
@@ -24192,7 +24192,7 @@ entry:
           (& ctx-functions)
           (& ctx-externs)
           program-index
-          (ir.compiler-source-spans-empty)
+          (& ctx-program-spans)
           (& ctx-program-spans)
           (& ctx-span-index)
           (& ctx-func-diag)
@@ -42470,7 +42470,7 @@ entry:
     [bounds : (__tl_dyn-array i64)
       (be_scalar.compiler-backend-shift-count-bounds
         13
-        (irt.params "x=%0:i64")
+        (& (irt.params "x=%0:i64"))
         (&
           (irt.blocks
             "entry:
@@ -48565,7 +48565,7 @@ entry:
                   (& ctx-functions)
                   (& ctx-externs)
                   index
-                  (ir.compiler-source-spans-empty)
+                  (& ctx-program-spans)
                   (& ctx-program-spans)
                   (& ctx-span-index)
                   (& ctx-func-diag)
