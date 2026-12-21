@@ -40361,23 +40361,29 @@
   [type-env : tc_core.TcTypeEnv]
   [name-id : i64]
   [args : (& args ast.AstExprList)]) : bool
-  (if (and
+  (and
     (lower-bare-length-call? name-id args.len)
     (not
       (lower-builtin-call-available-id?
         (LowerExprScope ctx env type-env)
-        name-id)))
-    (let
-      [operand : i64 (ast.ast-expr-list-get args 0 0)]
-      (match (lower-query-with-visible-lifetimes
-        type-env
-        (tc_core.tc-expr-id ctx type-env operand))
-        [(Ok ty)
-          (match (tc_core.tc-array-length-receiver ctx ty)
-            [(Ok _) true]
-            [(Err _) false])]
-        [(Err _) false]))
-    false))
+        name-id))
+    (lower-array-length-receiver-call? ctx type-env args)))
+
+;; Whether a one-operand call passes an array-length receiver.
+(define (lower-array-length-receiver-call?
+  [ctx : tc_core.TcContext]
+  [type-env : tc_core.TcTypeEnv]
+  [args : (& args ast.AstExprList)]) : bool
+  (and
+    (= args.len 1)
+    (match (lower-query-with-visible-lifetimes
+      type-env
+      (tc_core.tc-expr-id ctx type-env (ast.ast-expr-list-get args 0 0)))
+      [(Ok ty)
+        (match (tc_core.tc-array-length-receiver ctx ty)
+          [(Ok _) true]
+          [(Err _) false])]
+      [(Err _) false])))
 
 (define (lower-call
   [scope : LowerExprScope]
@@ -40623,6 +40629,12 @@
                           (lower-state-owner state)
                           scope.ctx
                           lookup-name-id)]
+                      ;; Typecheck classified the call from this binding.
+                      [head : i64
+                        (tc_core.tc-call-head-binding
+                          scope.ctx
+                          scope.type-env
+                          raw-name)]
                       (cond
                         [(> (string.string-length atomic-symbol) 0)
                           (lower-atomic-call
@@ -40660,6 +40672,38 @@
                             func-id
                             func
                             hygiene-name
+                            (LowerCallNames raw-name lookup-name-id)
+                            args
+                            (& result-ty)
+                            origin)]
+                        ;; A head bound to anything but the builtin's own stdlib
+                        ;; helper calls that binding, as typecheck decided. Bare
+                        ;; `length` still claims an array receiver, and public
+                        ;; stdlib targets are matched by identity below.
+                        [(and
+                            (not
+                              (tc_core.tc-call-head-builtin?
+                                scope.ctx
+                                head
+                                source-id))
+                            (not (lower-float-bitcast-public-target? name))
+                            (not (lower-string-concat-public-target? name))
+                            (not
+                              (and
+                                (cbi.compiler-builtin-lower-length-call-id?
+                                  name-id)
+                                (lower-array-length-receiver-call?
+                                  scope.ctx
+                                  scope.type-env
+                                  (& args)))))
+                          (lower-call-ordinary
+                            scope
+                            state
+                            func-id
+                            func
+                            (if hygiene-global
+                              hygiene-name
+                              name)
                             (LowerCallNames raw-name lookup-name-id)
                             args
                             (& result-ty)
@@ -40823,7 +40867,8 @@
                                 scope.ctx
                                 scope.type-env
                                 raw-name
-                                source-id)
+                                source-id
+                                head)
                               0))
                           (lower-cpu-query-call
                             scope
@@ -40839,9 +40884,9 @@
                             (>=
                               (tc_core.tc-process-syscall-kind
                                 scope.ctx
-                                scope.type-env
                                 raw-name
-                                source-id)
+                                source-id
+                                head)
                               0))
                           (lower-process-syscall-call
                             scope
