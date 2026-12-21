@@ -1,0 +1,7 @@
+# Native integration cases: an inferred global initializer resolves names in its
+# module's scope, as an annotated one does (#12280).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c431_inferred_globals|all|0,1,2|tests/integration/c431_inferred_globals/main.tl|42|-|-|defs.tl selected.tl star.tl|-
+c431_inferred_globals_cycle_left|all|0,2|tests/integration/c431_inferred_globals/cycle_left_first.tl|42|-|-|cycle_left.tl cycle_right.tl|-
+c431_inferred_globals_cycle_right|all|0,2|tests/integration/c431_inferred_globals/cycle_right_first.tl|42|-|-|cycle_left.tl cycle_right.tl|-

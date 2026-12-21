@@ -3782,6 +3782,12 @@ later mutation of the original, and never holds the original's address. A
 function name used as a function value is the exception: it initializes the
 global statically with that function's closure descriptor.
 
+A global without an annotation takes its type from its initializer, which
+sees the same functions, globals and constructors as an annotated one: those
+its module declares, in any order, and those it imports. Globals whose
+initializers only name each other have no type and are rejected. An
+initializer that calls a macro currently needs the annotation.
+
 Global initializers are typechecked like ordinary expressions but must be
 closed over top-level declarations that are safe to evaluate during global
 initialization. Unsupported initializer forms are diagnosed rather than treated

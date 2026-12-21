@@ -1,0 +1,5 @@
+# Safety corpus cases: names an inferred global initializer may not use (#12280).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c431_inferred_global_cycle_reject|check-fail|tests/safety/c431_inferred_global_cycle_reject.tl|tests/safety/c431_inferred_global_cycle_reject.tl:3:3|error[E0201]: typecheck: unbound name second
+c431_inferred_global_move_reject|check-fail|tests/safety/c431_inferred_global_move_reject.tl|tests/safety/c431_inferred_global_move_reject.tl:6:3|error[E0208]: typecheck: cannot move out of global `name`
