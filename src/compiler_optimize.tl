@@ -11662,26 +11662,22 @@
   (No)
   (Some (& blocks ir.CompilerIrBlock)))
 
-;; The block at CFG id `id`, for a caller that knows `id` names one. Only the
-;; `cfg test` build reads `_index`: it checks that `blocks` is the list the
-;; index numbers.
+;; The block at CFG id `id`, for a caller that knows `id` names one. The label
+;; check confirms that `blocks` is the list the index numbers.
 (define (opt-cfg-index-block-at
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [_index : (& OptCfgIndex)]
+  [index : (& OptCfgIndex)]
   [id : i64]) : (& blocks ir.CompilerIrBlock)
   (match blocks
     [(Array seq)
       (let
         [block (ir.compiler-ir-block-seq-borrow seq id)]
-        (cfg
-          test
-          (match block
-            [(Block label _)
-              (when
-                (!= label (array-ref _index.labels id))
-                (opt-rewrite-ice!
-                  "optimizer: internal error: a CFG index lookup read a block list the index does not number"))])
-          unit)
+        (match block
+          [(Block label _)
+            (when
+              (!= label (array-ref index.labels id))
+              (opt-rewrite-ice!
+                "optimizer: internal error: a CFG index lookup read a block list the index does not number"))])
         block)]))
 
 (define (opt-cfg-index-block-in
@@ -20111,8 +20107,7 @@
     (for [i (iterator.range 0 n)]
       (set!
         (array-ref slots i)
-        (ir.clone-compiler-ir-block
-          (ir.compiler-ir-block-seq-borrow seq (cast (array-ref ids i) : i64)))))
+        (ir.compiler-ir-block-seq-ref seq (cast (array-ref ids i) : i64))))
     (Array (ir.CompilerIrBlockSeq slots n))))
 
 (define (opt-loop-body-build
@@ -20932,10 +20927,9 @@
                 (owned_view.compiler-owned-cell-set!
                   body-seq.slots
                   i
-                  (ir.clone-compiler-ir-block
-                    (ir.compiler-ir-block-seq-borrow
-                      seq
-                      (cast (array-ref body.member-ids i) : i64))))))])])))
+                  (ir.compiler-ir-block-seq-ref
+                    seq
+                    (cast (array-ref body.member-ids i) : i64)))))])])))
 
 (defenum OptCfgNaturalLoops
   (:lifetimes context)
@@ -100875,7 +100869,7 @@
           (set! (array-ref st.lca var) a))])))
 
 (define (opt-cell-read-rewrite-block
-  [st : (& st OptCellReadSink)]
+  [st : (&mut st OptCellReadSink)]
   [index : (& index OptCfgIndex)]
   [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
   (match block
@@ -100897,7 +100891,9 @@
                 (= (array-ref st.lca var) id)
                 (ir.compiler-ir-instr-builder-push!
                   (&mut out)
-                  (ir.clone-compiler-ir-instr (& (array-ref st.moved var)))))))
+                  (replace!
+                    (array-ref st.moved var)
+                    (Jump (ir.compiler-ir-label-none)))))))
           (let
             [instr (ir.compiler-ir-instr-seq-borrow instrs pos)]
             (unless
@@ -101145,7 +101141,7 @@
                   (opt-blocks-map
                     blocks
                     opt-cell-read-rewrite-block
-                    (& st)
+                    (&mut st)
                     index)
                   true))
               (Result blocks false))))))))
