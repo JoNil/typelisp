@@ -293,15 +293,6 @@
     (set! (array-ref seq.slots index) phi-copy)
     (set! seq.len (+ index 1))))
 
-(defmacro (compiler-backend-global-shared-view [place : Expr]) : Expr
-  `(owned_view.compiler-owned-shared-view ,place))
-
-(defmacro (compiler-backend-global-array-element-shared-view
-  [items : Expr]
-  [index : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
-
 (defenum CompilerBackendMaybePhiCopy
   (No)
   (Some CompilerBackendPhiCopy))

@@ -40357,38 +40357,6 @@
         (deref result-ty)
         origin)]))
 
-;; Typecheck claims array-like receivers of bare length even when a callable
-;; with that spelling is visible. Other receivers keep the ordinary dispatch.
-(define (lower-shadowed-array-length-call?
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [name-id : i64]
-  [args : (& args ast.AstExprList)]) : bool
-  (and
-    (lower-bare-length-call? name-id args.len)
-    (not
-      (lower-builtin-call-available-id?
-        (LowerExprScope ctx env type-env)
-        name-id))
-    (lower-array-length-receiver-call? ctx type-env args)))
-
-;; Whether a one-operand call passes an array-length receiver.
-(define (lower-array-length-receiver-call?
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [args : (& args ast.AstExprList)]) : bool
-  (and
-    (= args.len 1)
-    (match (lower-query-with-visible-lifetimes
-      type-env
-      (tc_core.tc-expr-id ctx type-env (ast.ast-expr-list-get args 0 0)))
-      [(Ok ty)
-        (match (tc_core.tc-array-length-receiver ctx ty)
-          [(Ok _) true]
-          [(Err _) false])]
-      [(Err _) false])))
-
 (define (lower-call
   [scope : LowerExprScope]
   [state : LowerState]
@@ -40438,18 +40406,6 @@
                         origin)]))]
               [(Err message) (Err (lower-err-at-id scope.ctx func-id message))])])]
       [(Var raw-name)
-        (when
-          (lower-shadowed-array-length-call?
-            scope.ctx
-            scope.env
-            scope.type-env
-            raw-name
-            (& args))
-          (return
-            (lower-array-length-load
-              scope
-              state
-              (ast.ast-expr-list-get (& args) 0 0))))
         ;; Builtins reached from a macro expansion arrive hygiene-renamed
         ;; (`__tl_macro_global$string.string-length`); strip the prefix so the builtin
         ;; dispatch below (length/string-length inline loads, etc.) fires just as it
@@ -40681,9 +40637,8 @@
                             (& result-ty)
                             origin)]
                         ;; A head bound to anything but the builtin's own stdlib
-                        ;; helper calls that binding, as typecheck decided. Bare
-                        ;; `length` still claims an array receiver, and public
-                        ;; stdlib targets are matched by identity below.
+                        ;; helper calls that binding, as typecheck decided.
+                        ;; Public stdlib targets are matched by identity below.
                         [(and
                             (not
                               (tc_core.tc-call-head-builtin?
@@ -40691,15 +40646,7 @@
                                 head
                                 source-id))
                             (not (lower-float-bitcast-public-target? name))
-                            (not (lower-string-concat-public-target? name))
-                            (not
-                              (and
-                                (cbi.compiler-builtin-lower-length-call-id?
-                                  name-id)
-                                (lower-array-length-receiver-call?
-                                  scope.ctx
-                                  scope.type-env
-                                  (& args)))))
+                            (not (lower-string-concat-public-target? name)))
                           (lower-call-ordinary
                             scope
                             state
@@ -72211,13 +72158,6 @@
         (let
           [unshadowed : bool (lower-tail-call-var-unshadowed? scope.env name)]
           (cond
-            [(lower-shadowed-array-length-call?
-                scope.ctx
-                scope.env
-                scope.type-env
-                name
-                (& args))
-              (lower-return-expr scope state origin-id ret-ty sret-var)]
             [(and
                 unshadowed
                 (lower-comptime-error-call-id? (lower-state-owner state) name))
