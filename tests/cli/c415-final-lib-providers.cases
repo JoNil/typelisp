@@ -216,9 +216,17 @@ run build --manifest-path "{{dir}}/x_stdlib-providers.d/lib/typelisp.pkg" --targ
 exit 1
 stderr contains error[E0404]:
 stderr contains library archive cannot initialize stdlib global
+step root-prebuilt
+run build --manifest-path "{{dir}}/x_stdlib-providers.d/lib/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 1
+stderr contains error[E0404]:
+stderr contains library archive cannot initialize stdlib global
 step app
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 exit 83
 step app-fresh
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 stdout contains Fresh {{dir}}/x_stdlib-providers.d/lib/target/dev/libc415init.a
+step app-prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 83
