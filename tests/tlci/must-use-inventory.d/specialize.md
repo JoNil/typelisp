@@ -1,6 +1,6 @@
 ## Specialization and generated-program normalization (#7592)
 
-Mark 15 declarations in `src/compiler_specialize.tl` at `5798129062`. Each
+Mark 16 declarations in `src/compiler_specialize.tl` at `5798129062`. Each
 carries a boxed diagnostic `Err` from specialization, substitution or
 generated-program normalization. Its `Ok` carries a rewritten program,
 declaration list, path list, substitution, argument list or generation
@@ -10,11 +10,12 @@ named 28 carriers; 13 of them no longer exist (`ResultSpecExpr`,
 `ResultSpecLetBindingListBuild`, `ResultSpecMatchArmList`,
 `ResultSpecMatchArmListBuild`, `ResultSpecEnsure`, `ResultSpecSubExprList`,
 `ResultSpecSubExprListBuild`, `ResultSpecSubLetBindingListBuild`,
-`ResultSpecSubMatchArmListBuild` and `ResultGenDecls`), and no new carrier has
-been added. Every existing consumer already matches, binds, returns or passes
-its value, so no call site changes.
+`ResultSpecSubMatchArmListBuild` and `ResultGenDecls`). One carrier was added
+since: `ResultSpecComptimeEval` (#12106), whose `Ok` is the checker's evaluator
+of comptime arguments. Every consumer matches, binds, returns or passes its
+value.
 
-The pool adapters (`compiler-specialize-program-with-pools`,
+The pool adapters (`compiler-specialize-program`,
 `compiler-specialize-program-with-paths-and-pools`,
 `gen-normalize-program-with-pools`) bind the result, restore the previous
 ambient pool selection and reinstall the interner state on both `Ok` and
@@ -30,7 +31,7 @@ listed declaration loses or gains `(:must-use)` or disappears.
 
 | Role | Count | Declarations | Rationale |
 | --- | ---: | --- | --- |
-| Specialization | 7 | `ResultSpecProgram`, `ResultSpecProgramWithPaths`, `ResultSpecDecls`, `ResultSpecDeclsWithPaths`, `ResultSpecDecl`, `ResultSpecArgs`, `ResultSpecBuild` | Preserve the first diagnostic and keep declaration/path alignment; a rewritten program or instance is used only from `Ok`. |
+| Specialization | 8 | `ResultSpecProgram`, `ResultSpecProgramWithPaths`, `ResultSpecDecls`, `ResultSpecDeclsWithPaths`, `ResultSpecDecl`, `ResultSpecArgs`, `ResultSpecBuild`, `ResultSpecComptimeEval` | Preserve the first diagnostic and keep declaration/path alignment; a rewritten program or instance is used only from `Ok`. |
 | Substitution | 3 | `ResultSpecSubExpr`, `ResultSpecSubLetBindingList`, `ResultSpecSubMatchArmList` | Preserve value and type substitution failures, including `with-resource` rewrites. |
 | Generation | 5 | `ResultGenKey`, `ResultGenDecl`, `ResultGenProgram`, `ResultGenDeclsWithPaths`, `ResultGenProgramWithPaths` | Preserve generated-key and normalization errors and the threaded `GenRegistry`. |
 

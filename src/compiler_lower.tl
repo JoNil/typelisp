@@ -32952,80 +32952,69 @@
     [(Break) (lower-loop-control-form scope state origin "break")]
     [(Continue) (lower-loop-control-form scope state origin "continue")]
     [(Comptime inner-box)
-      (let
-        [inner : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx inner-box)]
-        [ctfe-env : ctfe.CtfeEnv
-          (tc_core.tc-ctfe-env-for-comptime scope.ctx (& inner))]
-        (set!
-          ctfe-env.int-kinds
-          (tc_core.tc-ctfe-comptime-check
-            scope.ctx
-            scope.type-env
-            inner-box
-            (ast.AstMaybeType.Some expr-ty)).kinds)
-        (match (ctfe.compiler-ctfe-eval-id-at-type
-          inner-box
-          (& ctfe-env)
-          (ctfe.ctfe-fuel-limit)
-          (& expr-ty))
-          [(Ok value _)
-            (match (& value)
-              [(Type ty)
-                (Err
-                  (lower-err-at-id
-                    scope.ctx
-                    origin
-                    (str_cat.str-cat
-                      "type value "
-                      (tc_core.tc-type-render
-                        (lower-resolve-type-borrowed scope.ctx ty))
-                      " is compile-time only")))]
-              [(or (String _ _) (Name _ _) (Expr _ _) (ExprList _)
-                   (ExprClause _) (ExprClauseList _) (ExprBindingClause _)
-                   (ExprBindingClauseList _) (Pattern _) (PatternList _)
-                   (MatchArm _) (MatchArmList _) (LetBinding _)
-                   (LetBindingList _) (TypeInfo _) (TypeInfoBox _)
-                   (TypeInfoList _) (TypeField _ _) (TypeFieldList _)
-                   (TypeVariantPayload _) (TypeVariantPayloadList _)
-                   (TypeVariant _ _) (TypeVariantList _))
-                (Err
-                  (lower-err-at-id
-                    scope.ctx
-                    origin
-                    (str_cat.str-cat
-                      (match (& value)
-                        [(or (String _ _) (Name _ _)) "String"]
-                        [(Expr _ _) "Expr"]
-                        [(ExprList _) "ExprList"]
-                        [(ExprClause _) "ExprClause"]
-                        [(ExprClauseList _) "ExprClauseList"]
-                        [(ExprBindingClause _) "ExprBindingClause"]
-                        [(ExprBindingClauseList _) "ExprBindingClauseList"]
-                        [(Pattern _) "Pattern"]
-                        [(PatternList _) "PatternList"]
-                        [(MatchArm _) "MatchArm"]
-                        [(MatchArmList _) "MatchArmList"]
-                        [(LetBinding _) "LetBinding"]
-                        [(LetBindingList _) "LetBindingList"]
-                        [(TypeInfo _) "TypeInfo"]
-                        [(TypeInfoBox _) "TypeInfo box"]
-                        [(TypeInfoList _) "TypeInfoList"]
-                        [(TypeField _ _) "TypeField"]
-                        [(TypeFieldList _) "TypeFieldList"]
-                        [(TypeVariantPayload _) "TypeVariantPayload"]
-                        [(TypeVariantPayloadList _) "TypeVariantPayloadList"]
-                        [(TypeVariant _ _) "TypeVariant"]
-                        [_ "TypeVariantList"])
-                      " value is compile-time only")))]
-              [_
-                (lower-materialize
-                  state
-                  (lower-literal-value-with-type
-                    (tc_core.tc-context-source-names scope.ctx)
-                    (& (ctfe.ctfe-value-to-literal-for-type (& value) expr-ty))
-                    expr-ty)
-                  expr-ty)])]
-          [(Err diag) (Err diag)]))]
+      (match (tc_core.tc-ctfe-comptime-eval
+        scope.ctx
+        scope.type-env
+        inner-box
+        (ast.AstMaybeType.Some expr-ty))
+        [(Ok value _)
+          (match (& value)
+            [(Type ty)
+              (Err
+                (lower-err-at-id
+                  scope.ctx
+                  origin
+                  (str_cat.str-cat
+                    "type value "
+                    (tc_core.tc-type-render
+                      (lower-resolve-type-borrowed scope.ctx ty))
+                    " is compile-time only")))]
+            [(or (String _ _) (Name _ _) (Expr _ _) (ExprList _) (ExprClause _)
+                 (ExprClauseList _) (ExprBindingClause _)
+                 (ExprBindingClauseList _) (Pattern _) (PatternList _)
+                 (MatchArm _) (MatchArmList _) (LetBinding _) (LetBindingList _)
+                 (TypeInfo _) (TypeInfoBox _) (TypeInfoList _) (TypeField _ _)
+                 (TypeFieldList _) (TypeVariantPayload _)
+                 (TypeVariantPayloadList _) (TypeVariant _ _)
+                 (TypeVariantList _))
+              (Err
+                (lower-err-at-id
+                  scope.ctx
+                  origin
+                  (str_cat.str-cat
+                    (match (& value)
+                      [(or (String _ _) (Name _ _)) "String"]
+                      [(Expr _ _) "Expr"]
+                      [(ExprList _) "ExprList"]
+                      [(ExprClause _) "ExprClause"]
+                      [(ExprClauseList _) "ExprClauseList"]
+                      [(ExprBindingClause _) "ExprBindingClause"]
+                      [(ExprBindingClauseList _) "ExprBindingClauseList"]
+                      [(Pattern _) "Pattern"]
+                      [(PatternList _) "PatternList"]
+                      [(MatchArm _) "MatchArm"]
+                      [(MatchArmList _) "MatchArmList"]
+                      [(LetBinding _) "LetBinding"]
+                      [(LetBindingList _) "LetBindingList"]
+                      [(TypeInfo _) "TypeInfo"]
+                      [(TypeInfoBox _) "TypeInfo box"]
+                      [(TypeInfoList _) "TypeInfoList"]
+                      [(TypeField _ _) "TypeField"]
+                      [(TypeFieldList _) "TypeFieldList"]
+                      [(TypeVariantPayload _) "TypeVariantPayload"]
+                      [(TypeVariantPayloadList _) "TypeVariantPayloadList"]
+                      [(TypeVariant _ _) "TypeVariant"]
+                      [_ "TypeVariantList"])
+                    " value is compile-time only")))]
+            [_
+              (lower-materialize
+                state
+                (lower-literal-value-with-type
+                  (tc_core.tc-context-source-names scope.ctx)
+                  (& (ctfe.ctfe-value-to-literal-for-type (& value) expr-ty))
+                  expr-ty)
+                expr-ty)])]
+        [(Err diag) (Err diag)])]
     [(or (Quote _) (Quasiquote _))
       (Err (lower-err-at-id scope.ctx origin "Expr value is compile-time only"))]
     [(Unquote _)
@@ -80050,13 +80039,15 @@
               entry-path
               driver.pools
               (& (__tl-box-place intern-box))
-              (compiler-lower-state-profile driver.lower-state))
+              (compiler-lower-state-profile driver.lower-state)
+              (tc_core.tc-spec-comptime-checker driver.job-state driver.pools))
             (spec.compiler-specialize-program-with-paths-and-pools-and-intern-state
               (& program)
               (& paths)
               entry-path
               driver.pools
-              (& (__tl-box-place intern-box))))
+              (& (__tl-box-place intern-box))
+              (tc_core.tc-spec-comptime-checker driver.job-state driver.pools)))
           (Ok program paths))]
       [_install-after-spec : unit
         (begin
@@ -80468,7 +80459,11 @@
               (match (tc_core.macro-expand-program generated)
                 [(Err diag) (Err diag)]
                 [(Ok expanded _)
-                  (match (spec.compiler-specialize-program (& expanded))
+                  (match (spec.compiler-specialize-program
+                    (& expanded)
+                    (tc_core.tc-spec-comptime-checker
+                      (tc_core.tc-serial-job-state)
+                      (ast.ast-node-pool-context-capture-active)))
                     [(Err diag) (Err diag)]
                     [(Ok specialized)
                       (let

@@ -29,6 +29,7 @@
         (SpecializeMustUseDecision "ResultSpecDecl" true)
         (SpecializeMustUseDecision "ResultSpecArgs" true)
         (SpecializeMustUseDecision "ResultSpecBuild" true)
+        (SpecializeMustUseDecision "ResultSpecComptimeEval" true)
         (SpecializeMustUseDecision "ResultSpecSubExpr" true)
         (SpecializeMustUseDecision "ResultSpecSubLetBindingList" true)
         (SpecializeMustUseDecision "ResultSpecSubMatchArmList" true)
