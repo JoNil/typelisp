@@ -1911,6 +1911,9 @@
       (ir.compiler-ir-instr-rewrite-finish rw instr)]))
 
 (define (ipa-remap-blocks-vars
+  [spans : (&mut ir.CompilerSourceSpans)]
+  [source : ir.CompilerIrSymbolId]
+  [target : ir.CompilerIrSymbolId]
   [vmap : (& (__tl_dyn-array i64))]
   [old-vars : i64]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
@@ -1929,8 +1932,7 @@
                 (for [i (iterator.range 0 instrs.len)]
                   (let
                     [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
-                    (ir.compiler-ir-instr-builder-push!
-                      (&mut out)
+                    [cloned : ir.CompilerIrInstr
                       (match instr
                         [(AddrOf dst src words)
                           (ir.CompilerIrInstr.AddrOf
@@ -1972,7 +1974,27 @@
                                       (ir.CompilerIrValue.Var rep)))))))
                           (ir.compiler-ir-instr-rewrite-finish
                             (&mut rw)
-                            (ir.clone-compiler-ir-instr instr))]))))
+                            (ir.clone-compiler-ir-instr instr))])]
+                    ;; Even an unchanged bounds label now belongs to a new
+                    ;; symbol. Use the actual rewritten destination for values.
+                    (when
+                      (or
+                        (ir.compiler-source-spans-debug? spans)
+                        (match instr
+                          [(or (BoundsCheck _ _ _) (Call _ _ _ _)) true]
+                          [(BinOp _ op _ _ _)
+                            (ir.compiler-ir-binop-may-fault? op)]
+                          [_ false]))
+                      (match (ir.compiler-source-spans-instr-key source instr)
+                        [(Some src)
+                          (match (ir.compiler-source-spans-instr-key
+                            target
+                            (& cloned))
+                            [(Some dst)
+                              (ir.compiler-source-spans-transfer! spans src dst)]
+                            [(No) unit])]
+                        [(No) unit]))
+                    (ir.compiler-ir-instr-builder-push! (&mut out) cloned)))
                 (ir.compiler-ir-block-builder-push!
                   (&mut out-blocks)
                   (ir.CompilerIrBlock.Block
@@ -2499,6 +2521,7 @@
     (ir.CompilerIrBlock.Block lbl (ir.compiler-ir-instr-builder-to-seq out))))
 
 (define (ipa-build-packed-clone
+  [spans : (&mut ir.CompilerSourceSpans)]
   [pools : ast.AstNodePoolContext]
   [bases : i64]
   [functions : (& functions ir.CompilerIrFunctionSeq)]
@@ -2507,7 +2530,7 @@
   [build-cfg-loops : (-> (& ir.CompilerIrBlockList) IpaCfgLoops)]
   [f : i64]) : ir.CompilerIrFunction
   (match (ir.compiler-ir-function-seq-borrow functions f)
-    [(Function _ params ret orig-vars blocks _ cold?)
+    [(Function name params ret orig-vars blocks _ cold?)
       (let
         [mask : i64 (array-ref plan.fn-mask f)]
         [scc-id : i64 (array-ref plan.fn-scc f)]
@@ -2552,7 +2575,13 @@
         [new-params : ir.CompilerIrParamSeq
           (ir.compiler-ir-param-builder-to-seq pb)]
         [remapped : ir.CompilerIrBlockList
-          (ipa-remap-blocks-vars (& vmap) orig-vars blocks)]
+          (ipa-remap-blocks-vars
+            spans
+            (ir.compiler-ir-symbol-typed-id name)
+            (ir.compiler-ir-symbol-typed-id (array-ref plan.fn-clone-sym f))
+            (& vmap)
+            orig-vars
+            blocks)]
         [step1 : ir.CompilerIrBlockList
           (if (>= scc-id 0)
             (ipa-rewrite-intra-scc-blocks fn-id-to-idx plan scc-id 0 remapped)
@@ -3216,6 +3245,7 @@
 ;; Top-level entry point
 ;; ---------------------------------------------------------------------------
 (define (opt-ipa-arg-pack-program
+  [spans : (&mut ir.CompilerSourceSpans)]
   [pools : ast.AstNodePoolContext]
   [bases : i64]
   [globals : (& ir.CompilerIrGlobalSeq)]
@@ -3454,6 +3484,7 @@
                       (& plan)
                       build-cfg-loops
                       (ipa-build-packed-clone
+                        spans
                         pools
                         bases
                         (& functions)
@@ -3484,6 +3515,7 @@
                     (array-ref loop-clones f)
                     (Rewritten
                       (ipa-build-packed-clone
+                        spans
                         pools
                         bases
                         (& step1-fns)

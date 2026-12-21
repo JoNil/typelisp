@@ -21,10 +21,10 @@ short_circuit|all|-|tests/integration/short_circuit.tl|42|-|-|-|-
 loop_rewrite_shift_flag_exit_trap|all|0,1,2|tests/integration/loop_rewrite_shift_trap.tl|129|-|0 10|-|stage-stdlib+expected-stderr:tl: $SRC:28:11: shift count out of range: count=70 width=64\n
 loop_rewrite_shift_flag_exit_ok|all|2|tests/integration/loop_rewrite_shift_trap.tl|42|-|0 9|-|stage-stdlib
 loop_rewrite_shift_fill_trap|all|0,1|tests/integration/loop_rewrite_shift_trap.tl|129|-|1 10|-|stage-stdlib+expected-stderr:tl: $SRC:39:11: shift count out of range: count=70 width=64\n
-loop_rewrite_shift_fill_trap_opt2|all|2|tests/integration/loop_rewrite_shift_trap.tl|129|-|1 10|-|stage-stdlib+expected-stderr:tl: shift count out of range\n
+loop_rewrite_shift_fill_trap_opt2|all|2|tests/integration/loop_rewrite_shift_trap.tl|129|-|1 10|-|stage-stdlib+expected-stderr:tl: $SRC:39:11: shift count out of range: count=70 width=64\n
 loop_rewrite_shift_fill_ok|all|2|tests/integration/loop_rewrite_shift_trap.tl|42|-|1 9|-|stage-stdlib
 loop_rewrite_shift_copy_trap|all|0,1|tests/integration/loop_rewrite_shift_trap.tl|129|-|2 10|-|stage-stdlib+expected-stderr:tl: $SRC:53:11: shift count out of range: count=70 width=64\n
-loop_rewrite_shift_copy_trap_opt2|all|2|tests/integration/loop_rewrite_shift_trap.tl|129|-|2 10|-|stage-stdlib+expected-stderr:tl: shift count out of range\n
+loop_rewrite_shift_copy_trap_opt2|all|2|tests/integration/loop_rewrite_shift_trap.tl|129|-|2 10|-|stage-stdlib+expected-stderr:tl: $SRC:53:11: shift count out of range: count=70 width=64\n
 loop_rewrite_shift_copy_ok|all|2|tests/integration/loop_rewrite_shift_trap.tl|42|-|2 9|-|stage-stdlib
 or_pattern_match|all|-,0,2|tests/integration/or_pattern_match.tl|42|-|-|stdlib/string.tl|-
 or_pattern_dispatch|all|-,0,2|tests/integration/or_pattern_dispatch.tl|42|-|-|-|-

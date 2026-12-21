@@ -1,0 +1,11 @@
+# The eighth iteration runs in a later copy of the versioned, unrolled loop.
+trap_clone_loop_div|all|0,2|tests/integration/trap_clone_loop.tl|135|-|192 7 0|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:7:6: integer division or remainder error: dividend=199 divisor=0\n
+trap_clone_loop_overflow|all|0,2|tests/integration/trap_clone_loop.tl|135|-|9223372036854775801 8 0|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:7:6: integer division or remainder error: dividend=-9223372036854775808 divisor=-1\n
+trap_clone_loop_bounds|all|0,2|tests/integration/trap_clone_loop.tl|134|-|0 -1 4|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:20:32: array index out of bounds: index=4 length=4\n
+trap_clone_loop_ok|all|0,2|tests/integration/trap_clone_loop.tl|42|-|0 -1 1|stdlib/io.tl stdlib/string.tl|-
+# Distinguish two nearby arithmetic sites in the same packed recursive function.
+trap_clone_pack_div|all|0,2|tests/integration/trap_clone_pack.tl|135|-|1 1 0|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:19:12: integer division or remainder error: dividend=42 divisor=0\n
+trap_clone_pack_rem|all|0,2|tests/integration/trap_clone_pack.tl|135|-|0 1 1|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:20:12: integer division or remainder error: dividend=24 divisor=0\n
+trap_clone_pack_shift|all|0,2|tests/integration/trap_clone_pack.tl|129|-|1 64 1|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:17:15: shift count out of range: count=64 width=64\n
+trap_clone_pack_bounds|all|0,2|tests/integration/trap_clone_pack.tl|134|-|4 0 1|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:16:38: array index out of bounds: index=4 length=4\n
+trap_clone_pack_ok|all|0,2|tests/integration/trap_clone_pack.tl|42|-|1 1 1|stdlib/io.tl stdlib/string.tl|-

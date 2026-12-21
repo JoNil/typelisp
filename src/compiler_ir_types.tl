@@ -11667,6 +11667,28 @@
   [span : ast.AstSourceSpan]) : CompilerSourceSpans
   (compiler-source-spans-insert-instr-located spans function instr 0 span))
 
+;; Apply clone edits in creation order. The original key may itself have
+;; come from an earlier clone, even if neither instruction survives pruning.
+(define (compiler-source-spans-transfer!
+  [spans : (&mut CompilerSourceSpans)]
+  [source : CompilerSourceSpansInstrKey]
+  [target : CompilerSourceSpansInstrKey]) : unit
+  (let
+    [location
+      (match (& (deref spans))
+        [(Spans _ entries _ _)
+          (compiler-source-spans-instr-entry-list-lookup entries source)])]
+    (match location
+      [(Some (CompilerSourceLocation path-id span))
+        (set!
+          (deref spans)
+          (compiler-source-spans-insert-instr-entry-located
+            (replace! (deref spans) (compiler-source-spans-empty))
+            target
+            path-id
+            span))]
+      [(No) unit])))
+
 (defenum CompilerSourceSpansMaybeInstrKey
   (No)
   (Some CompilerSourceSpansInstrKey))
