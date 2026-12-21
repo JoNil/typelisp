@@ -2204,6 +2204,20 @@
               size
               dst-disp)))))))
 
+(define (compiler-backend-var-value-seq [count : i64] [idx : i64]) : compiler_ir_types.CompilerIrValueSeq
+  (let
+    [remaining : i64
+      (if (< idx count)
+        (- count idx)
+        0)]
+    [slots : (__tl_dyn-array compiler_ir_types.CompilerIrValue)
+      (__tl_make-array compiler_ir_types.CompilerIrValue remaining)]
+    (for [offset (iterator.range 0 remaining)]
+      (set!
+        (array-ref slots offset)
+        (compiler_ir_types.CompilerIrValue.Var (+ idx offset))))
+    (compiler_ir_types.CompilerIrValueSeq slots remaining)))
+
 (define (compiler-backend-remap-group-vars
   [groups : compiler_liveness.CompilerLiveI64Set]
   [remap : (& (__tl_dyn-array i64))]) : compiler_liveness.CompilerLiveI64Set
@@ -25553,6 +25567,33 @@
     (arena.destroy-safe! scratch)
     result))
 
+(define (compiler-backend-closure-adapter-outgoing-frame-space
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
+  [param-types : (& compiler_ast_types.AstTypeList)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : i64
+  (be_operand.compiler-backend-round-up-16
+    (match target
+      ;; The adapter's forwarded call does not dip on Linux -> reserve
+      ;; its actual outgoing space in the adapter frame.
+      [(be_state.CompilerBackendTarget.Linux)
+        (be_calls.compiler-backend-call-stack-arg-layout-space
+          type-segment-bases
+          target
+          convention
+          args
+          param-types
+          false
+          program-index)]
+      ;; Two positions per forwarded argument: Win64 passes wider aggregates by
+      ;; reference, so a register group is the widest.
+      [(be_state.CompilerBackendTarget.Windows)
+        (+
+          (be_facts.compiler-backend-outgoing-shadow-space target convention)
+          (* 16 (compiler_ir_types.compiler-ir-call-args-count args)))])))
+
 ;; Where a closure entry adapter forwards each argument word. The Internal
 ;; closure call delivers a visible argument one ABI position after the hidden
 ;; environment (register position 0), and the target expects it at its own
@@ -26112,11 +26153,179 @@
               plan
               program-index))]
         (Ok (str_cat.str-cat section body)))
-      (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-at-start
-            ""
-            "backend: closure entry adapter arguments are not register-movable"))))))
+      (compiler-backend-emit-closure-entry-adapter-spilled
+        type-segment-bases
+        target
+        name
+        param-types
+        ret-type
+        plan
+        program-index))))
+
+;; An adapter with an aggregate passed in memory or by reference: its
+;; parameters are spilled to frame slots and the call arguments marshalled from
+;; them.
+(define (compiler-backend-emit-closure-entry-adapter-spilled
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [name : i64]
+  [param-types : compiler_ast_types.AstTypeList]
+  [ret-type : (& compiler_ast_types.AstType)]
+  [plan : be_state.CompilerBackendRuntimePlan]
+  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
+  (let
+    [params : compiler_ir_types.CompilerIrParamSeq
+      (be_calls.compiler-backend-param-list-from-types
+        type-segment-bases
+        param-types
+        0)]
+    [vars : i64 (be_facts.compiler-backend-type-list-count param-types)]
+    [args : compiler_ir_types.CompilerIrCallArgs
+      (compiler_ir_types.compiler-ir-call-args-from-seq
+        (&
+          (compiler-backend-var-value-seq
+            (be_facts.compiler-backend-type-list-count param-types)
+            0)))]
+    [extern-call-info : i64
+      (be_operand.compiler-backend-index-extern-call-info program-index name)]
+    ;; The adapter is entered as an Internal closure, then forwards with its
+    ;; target's own convention: a C extern target receives a Platform call.
+    ;; `lower-c-extern-function-value` wraps an extern with an aggregate or a
+    ;; narrow integer argument instead.
+    [convention : compiler_abi.CompilerCallConvention
+      (compiler_regalloc.compiler-reg-direct-call-convention name)]
+    ;; Group params spill word1 at -(8*(vars+rank+1))(%rbp) in the compact map
+    ;; (no exposed group here), so the frame must cover one word per group
+    ;; param (no red zone on Windows -- the outgoing stack-arg area would
+    ;; clobber them otherwise). The region is sized from the very set the
+    ;; param spills index, so it is installed before the frame is computed.
+    [groups : compiler_liveness.CompilerLiveI64Set
+      (be_calls.compiler-backend-type-list-group-vars
+        type-segment-bases
+        param-types
+        program-index)]
+    [_groups : unit
+      (begin
+        (be_facts.compiler-backend-current-slot-vars-set!
+          program-index.backend-state
+          (be_facts.compiler-backend-type-list-count param-types))
+        (be_facts.compiler-backend-group-vars-enable!
+          program-index.backend-state
+          groups
+          (compiler_liveness.compiler-live-set-empty)
+          (compiler_regalloc.compiler-reg-assignment-table-empty)))]
+    [frame : i64
+      (+
+        (be_facts.compiler-backend-frame-size
+          (be_scalar.compiler-backend-frame-slots-with-groups
+            vars
+            (compiler_regalloc.compiler-reg-assignment-table-empty)
+            program-index.backend-state))
+        (compiler-backend-closure-adapter-outgoing-frame-space
+          type-segment-bases
+          target
+          convention
+          args
+          param-types
+          program-index))]
+    [call-space : i64
+      (be_operand.compiler-backend-call-arg-space
+        target
+        args
+        param-types
+        false
+        program-index)]
+    [diag : compiler_diagnostic.CompilerDiagnostic
+      (compiler_diagnostic.compiler-diagnostic-at-start "" "")]
+    [spills
+      (try
+        (compiler-backend-emit-param-spills
+          type-segment-bases
+          target
+          (compiler_regalloc.compiler-reg-assignment-table-empty)
+          params
+          1
+          0
+          1
+          0
+          false
+          program-index
+          vars
+          program-index.backend-state))]
+    [args-asm
+      (try
+        (be_calls.compiler-backend-emit-call-args
+          type-segment-bases
+          target
+          convention
+          (compiler_regalloc.compiler-reg-assignment-table-empty)
+          args
+          param-types
+          false
+          0
+          0
+          0
+          0
+          0
+          diag
+          program-index
+          vars
+          program-index.backend-state))]
+    [entry : String
+      (be_facts.compiler-backend-closure-entry-label
+        (be_state.compiler-backend-symbol-text-index program-index name))]
+    (Ok
+      (str_cat.str-cat
+        (if (be_state.compiler-backend-state-function-sections?
+          program-index.backend-state
+          target)
+          (be_operand.compiler-backend-shared-function-section target (& entry))
+          "")
+        (be_scalar.compiler-backend-emit-function-entry
+          (be_state.compiler-backend-state-emission-target-policy
+            program-index.backend-state)
+          entry
+          frame
+          (compiler_regalloc.compiler-reg-assignment-table-empty)
+          vars
+          false
+          program-index.backend-state)
+        ;; Adapters rebase frame references but keep the rbp prologue.
+        ;; After the pop, rbp belongs to the caller again.
+        (be_peephole.compiler-backend-rsp-rebase
+          (str_cat.str-cat
+            spills
+            (be_operand.compiler-backend-emit-call-space-sub call-space)
+            args-asm
+            (be_calls.compiler-backend-varargs-pre-call
+              type-segment-bases
+              target
+              extern-call-info
+              param-types)
+            "    call "
+            (be_operand.compiler-backend-call-symbol-index
+              name
+              plan
+              program-index)
+            "\n"
+            (be_calls.compiler-backend-call-result-normalize
+              (be_operand.compiler-backend-extern-call-info-c-abi?
+                extern-call-info)
+              "%rax"
+              ret-type)
+            (be_operand.compiler-backend-emit-call-space-add call-space)
+            "    movq %rbp, %rsp\n    popq %rbp\n"
+            (if (and
+              (be_state.compiler-backend-state-debug-info?
+                program-index.backend-state)
+              (be_state.compiler-backend-target-elf? target))
+              "    .cfi_def_cfa_register %rsp\n    .cfi_def_cfa_offset 8\n    ret\n    .cfi_endproc\n"
+              "    ret\n")
+            (compiler-backend-emit-windows-seh-endproc target)
+            "\n")
+          frame
+          false
+          program-index.backend-state)))))
 
 ;; Closure entry adapters are emitted functions too: their argument shuffles can
 ;; scavenge and therefore must finish emergency wrapping before their scratch
