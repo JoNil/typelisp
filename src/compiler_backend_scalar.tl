@@ -11302,6 +11302,42 @@
         (match (& op)
           [(or (Add) (Sub)) true]
           [_ false]))]
+    ;; In-place 64-bit RMW directly on a spilled slot when lhs and dst share
+    ;; the same frame slot (e.g. a spilled loop counter `i = i + 1`).
+    [rmw-op? : bool
+      (match (& op)
+        [(or (Add) (Sub) (BitAnd) (BitOr) (BitXor)) true]
+        [_ false])]
+    [dst-slot : String
+      (if (and
+        rmw-op?
+        (string.eq lhs-reg "")
+        (not (be_operand.compiler-backend-float-type? result-ty))
+        (=
+          (be_operand.compiler-backend-type-size type-segment-bases operand-ty)
+          8)
+        (=
+          (be_operand.compiler-backend-type-size type-segment-bases result-ty)
+          8))
+        (be_operand.compiler-backend-value-stack-address
+          assignments
+          (& (compiler_ir_types.CompilerIrValue.Var dst))
+          backend-state)
+        "")]
+    (when
+      (and
+        (not (string.eq (& dst-slot) ""))
+        (string.eq
+          (& dst-slot)
+          (&
+            (be_operand.compiler-backend-value-stack-address
+              assignments
+              (& lhs)
+              backend-state))))
+      (return
+        (if zero-addsub?
+          (Ok "")
+          (Ok (asm2 (str_cat.str-cat "    " mnem "q ") imm (& dst-slot))))))
     (match (if (not (string.eq lhs-reg ""))
       (match (compiler-backend-binop-bitand-zeroext-asm
         (& op)
@@ -15429,23 +15465,21 @@
                 (be_operand.compiler-backend-type-size
                   type-segment-bases
                   elem-ty)]
-              (if (and
-                (not (string.eq offset-home ""))
-                ;; BE-2/BE-4: a %rbp base is spelled at every SIB scale
-                ;; (swapped into the index slot at scale 1, outright above
-                ;; it), so the one-leaq form is the whole gep where the staged
-                ;; path copied %rbp first.
-                (compiler-backend-gep-sib-scale? scale))
-                (Ok
-                  (asm2
-                    "    leaq "
-                    (&
-                      (compiler-backend-gep-index-address-disp
-                        gep-disp
-                        base-reg
-                        scale
-                        offset-home))
-                    dst-home))
+              ;; BE-2/BE-4: a %rbp base is spelled at every SIB scale
+              ;; (swapped into the index slot at scale 1, outright above it),
+              ;; so the one-leaq form is the whole gep where the staged path
+              ;; copied %rbp first. A non-SIB scale, or base and index both
+              ;; homed in %rbp, has no spelling ("") and stays staged.
+              [sib : String
+                (if (string.eq offset-home "")
+                  ""
+                  (compiler-backend-gep-index-address-disp
+                    gep-disp
+                    base-reg
+                    scale
+                    offset-home))]
+              (if (not (string.eq sib ""))
+                (Ok (asm2 "    leaq " (& sib) dst-home))
                 (compiler-backend-emit-gep-staged
                   type-segment-bases
                   assignments
@@ -15589,6 +15623,14 @@
             (and
               (not (string.eq offset-home ""))
               (compiler-backend-gep-sib-scale? scale))]
+          [base-reg : String
+            (if direct-index?
+              (be_facts.compiler-backend-address-base-filter-direct
+                (be_operand.compiler-backend-value-scalar-register
+                  backend-state
+                  assignments
+                  base))
+              "")]
           [use-dst-home? : bool
             (and
               (not (string.eq dst-home ""))
@@ -15607,53 +15649,77 @@
                 3
                 "%r10"
                 backend-state))]
-          ;; result-reg is never offset-home (use-dst-home? refuses it, and the
-          ;; scavenge excludes it), so loading the base cannot disturb the index
-          ;; this path is about to read.
-          [scav-idx : String
-            (if direct-index?
-              offset-home
-              (be_operand.compiler-backend-scavenge-reg
-                dst
-                (be_operand.compiler-backend-three-exclude
-                  (compiler-backend-register-spelling result-reg)
-                  avoid1
-                  avoid2)
-                3
-                "%r8"
-                backend-state))]
-          [base-asm
-            (try
-              (be_operand.compiler-backend-emit-load-value
-                assignments
-                base
-                (compiler-backend-register-spelling result-reg)
-                backend-state))]
-          [offset-asm
-            (try
-              (if direct-index?
-                (be_state.ResultCompilerBackend.Ok "")
-                (be_operand.compiler-backend-emit-load-value
-                  assignments
-                  offset
-                  (compiler-backend-register-spelling scav-idx)
-                  backend-state)))]
-          (Ok
-            (str_cat.str-cat
-              base-asm
-              offset-asm
-              (compiler-backend-gep-index-base-asm-disp
+          ;; When both base and index are register-homed at a SIB scale, emit
+          ;; one `leaq disp(base,idx,s), result-reg` directly instead of staging
+          ;; `base` through `result-reg` first. Base and index both homed in
+          ;; %rbp have no SIB spelling ("") and stay on the staged path.
+          [direct-sib : String
+            (if (string.eq (& base-reg) "")
+              ""
+              (compiler-backend-gep-index-address-disp
                 gep-disp
-                result-reg
+                base-reg
                 scale
-                scav-idx)
-              (if use-dst-home?
-                ""
-                (be_operand.compiler-backend-emit-store-var
-                  assignments
-                  dst
-                  result-reg
-                  backend-state)))))])))
+                offset-home))]
+          (if (not (string.eq (& direct-sib) ""))
+            (Ok
+              (str_cat.str-cat
+                (asm2 "    leaq " (& direct-sib) result-reg)
+                (if use-dst-home?
+                  ""
+                  (be_operand.compiler-backend-emit-store-var
+                    assignments
+                    dst
+                    result-reg
+                    backend-state))))
+            ;; result-reg is never offset-home (use-dst-home? refuses it, and the
+            ;; scavenge excludes it), so loading the base cannot disturb the index
+            ;; this path is about to read.
+            (let
+              [scav-idx : String
+                (if direct-index?
+                  offset-home
+                  (be_operand.compiler-backend-scavenge-reg
+                    dst
+                    (be_operand.compiler-backend-three-exclude
+                      (compiler-backend-register-spelling result-reg)
+                      avoid1
+                      avoid2)
+                    3
+                    "%r8"
+                    backend-state))]
+              [base-asm
+                (try
+                  (be_operand.compiler-backend-emit-load-value
+                    assignments
+                    base
+                    (compiler-backend-register-spelling result-reg)
+                    backend-state))]
+              [offset-asm
+                (try
+                  (if direct-index?
+                    (be_state.ResultCompilerBackend.Ok "")
+                    (be_operand.compiler-backend-emit-load-value
+                      assignments
+                      offset
+                      (compiler-backend-register-spelling scav-idx)
+                      backend-state)))]
+              (Ok
+                (str_cat.str-cat
+                  base-asm
+                  offset-asm
+                  (compiler-backend-gep-index-base-asm-disp
+                    gep-disp
+                    result-reg
+                    scale
+                    scav-idx)
+                  (if use-dst-home?
+                    ""
+                    (be_operand.compiler-backend-emit-store-var
+                      assignments
+                      dst
+                      result-reg
+                      backend-state)))))))])))
 
 (define (compiler-backend-emit-gep-staged
   [type-segment-bases : i64]

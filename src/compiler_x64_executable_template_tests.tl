@@ -16,11 +16,11 @@
     [speed (catalog.compiler-x64-template-registry-gate (LinuxRuntimeAlloc))]
     (test.assert-i64-eq
       speed.expected-rendered-size
-      11789
+      11670
       "full allocator size")
     (test.assert-i64-eq
       speed.expected-rendered-hash
-      1350704256
+      404513486
       "full allocator hash")
     ;; Each render checks its complete payload against the selected identity.
     (for [mode (iterator.range 0 8)]
