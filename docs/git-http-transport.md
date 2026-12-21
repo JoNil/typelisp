@@ -133,10 +133,24 @@ fetch and fresh connections, and is never reset per response.
   and per-response payload caps remain unchanged. The same request's
   pack/object limits still bound 64 MiB pack bytes, 128 MiB inflated bytes and
   128 MiB pack object bytes, and the 16 MiB default object ceiling applies to
-  commit/tag verification lookup (`resolve-commit`), not to every blob. The
-  package idle budget (600 seconds without new monotonic wire
-  bytes) and redirect refusal still apply as described in
-  [packages](packages.md).
+  commit/tag verification lookup (`resolve-commit`), not to every blob.
+  Redirect refusal still applies, as described in [packages](packages.md).
+- A package checkout times out after 600 seconds of inactivity. Only these
+  renew the deadline:
+  - each successful connection, including a fresh one for a later request;
+  - a readiness wait that reports a higher cumulative wire-byte total
+    (`git-http-wire-bytes`, above) than any earlier wait;
+  - each completed acquisition phase of the exchange: refs resolved,
+    negotiation agreed, pack received and pack verified;
+  - progress through the tree while planning and staging: an object found,
+    a blob verified, a directory created or a file finished.
+
+  Polling alone does not renew it: a wait that brings no new bytes, including
+  after `HttpExchangeAdvance`, and a cancellation check leave the deadline
+  unchanged. Sideband progress text past the session's `max-progress-bytes`
+  is suppressed, but its bytes are not exempt from the cumulative
+  response-body budget. They also raise the wire total, so that budget is
+  what stops a server that keeps sending them.
 - Inactive ref listing keeps its standalone limits: it bounds the discovery
   and ls-refs payloads by the link's `max-discovery-bytes`/
   `max-response-bytes` (32 MiB each in its configuration) and uses the default
