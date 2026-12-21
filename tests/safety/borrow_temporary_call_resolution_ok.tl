@@ -26,6 +26,6 @@
     (unless (= (string-length (& (word))) 17) (return 2))
     (unless (= (f (& (word))) 17) (return 3))
     (unless (= (length (& p)) 42) (return 4))
-    (unless (= (length (& xs)) 3) (return 5))
+    (unless (= (array-length (& xs)) 3) (return 5))
     (unless (= (first-char (word)) '#') (return 6))
     (length (& (Point stdlib)))))
