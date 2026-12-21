@@ -2829,7 +2829,7 @@
           (unless
             (string.contains (& modules) (& module))
             (set! modules (str_cat.str-cat modules (string.copy (& module))))
-            (compiler-load-tli-displace-unless-built-from!
+            (compiler-load-tli-displace-unless-embedded!
               state
               (& symbol)
               (& view.stdlib-roots))
@@ -2842,12 +2842,11 @@
       (unsafe
         (ptr-write! p providers)))))
 
-;: Serve the module of the provider SYMBOL from source unless the bytes of
-;: the file a dependency's own stdlib ROOTS hold for it are the catalog's copy
-;: (#12393): the embedded module the catalog record was built from. The
-;: module then reads as on the source route, where the end-of-load scan
-;: compares each view of it.
-(define (compiler-load-tli-displace-unless-built-from!
+;: Serve the module of the provider SYMBOL from source unless the file a
+;: dependency's own stdlib ROOTS hold for it is byte-identical to the embedded
+;: module the catalog was built from (#12393). The module then reads as on the
+;: source route, where the end-of-load scan compares each view of it.
+(define (compiler-load-tli-displace-unless-embedded!
   [state : (& CompilerLoadSessionState)]
   [symbol : (& str)]
   [roots : (& svec.Vec)]) : unit
@@ -2866,6 +2865,17 @@
       (& suffix)
       roots)
       [(RootFound path)
+        (when
+          (match (compiler-load-try-read-file-text (& path))
+            [(OkIoString text)
+              (match (ces.compiler-embedded-stdlib-lookup-view
+                (string.copy (& suffix))
+                true)
+                [(CompilerEmbeddedStdlibSomeSource canonical)
+                  (string.eq (& text) (& canonical))]
+                [_ false])]
+            [(ErrIoString _) false])
+          (return unit))
         (let
           [p : (MutPtr tli_hydrate.TliMultiCatalog)
             (unsafe
@@ -2882,35 +2892,11 @@
           [multi : tli_hydrate.TliMultiCatalog
             (unsafe
               (ptr-read p))]
-          (unless
-            (and
-              (match (compiler-load-try-read-file-text (& path))
-                [(OkIoString text)
-                  (match (ces.compiler-embedded-stdlib-lookup-view
-                    (string.copy (& suffix))
-                    true)
-                    [(CompilerEmbeddedStdlibSomeSource canonical)
-                      (string.eq (& text) (& canonical))]
-                    [_ false])]
-                [(ErrIoString _) false])
-              ;; The sysroot hashes the embedded view of each module.
-              (match (ces.compiler-embedded-stdlib-lookup
-                (string.copy (& suffix)))
-                [(CompilerEmbeddedStdlibSomeSource view)
-                  (match (manifest_sha256.digest
-                    (byte_buf.str-as-bytes (& view)))
-                    [(Sha256FinalizeOk digest)
-                      (tli_hydrate.tli-multi-catalog-module-built-from?
-                        (&mut multi)
-                        (& module)
-                        (& (manifest_sha256.digest-bytes (& digest))))]
-                    [(Sha256FinalizeErr _) false])]
-                [_ false]))
-            (tli_hydrate.tli-multi-catalog-displace-module!
-              (&mut multi)
-              (& module))
-            (unsafe
-              (ptr-write! p multi))))]
+          (tli_hydrate.tli-multi-catalog-displace-module!
+            (&mut multi)
+            (& module))
+          (unsafe
+            (ptr-write! p multi)))]
       [_ unit])))
 
 ;: The provider symbols the dependencies of the active session link against.

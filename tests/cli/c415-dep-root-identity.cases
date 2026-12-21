@@ -542,3 +542,243 @@ step pd-source-warm
 run run --manifest-path "{{dir}}/pd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
 exit 1
 stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+
+# Another dependency reaches the module only through a bundled stdlib module,
+# and so reads the bundle's copy.
+
+case c415-dep-root-reached-through-dependency
+file private/keep.txt
+keep
+end-file
+sh sed '/^(define (eq \[left/,/^      false$/ s/^      false$/      true/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (if (string.eq "a" "bb") 1 0))
+end-file
+file plain/typelisp.pkg
+(package (name "plain") (version "1") (kind lib))
+end-file
+file plain/src/lib.tl
+(import stdlib.hash) (define (answer) : i64 (if (hash.key-string-eq? "a" "bb") 10 0))
+end-file
+file dh/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (plain "../plain")))
+end-file
+file dh/src/main.tl
+(import dep.src.lib as dep) (import plain.src.lib as p) (define (main) : i64 (+ (dep.answer) (p.answer)))
+end-file
+file hd/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (plain "../plain")))
+end-file
+file hd/src/main.tl
+(import plain.src.lib as p) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (p.answer)))
+end-file
+cwd private
+step dh-prebuilt-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/dh/target"
+run run --manifest-path "{{dir}}/dh/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step dh-prebuilt-warm
+run run --manifest-path "{{dir}}/dh/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step dh-source-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/dh/target"
+run run --manifest-path "{{dir}}/dh/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step dh-source-warm
+run run --manifest-path "{{dir}}/dh/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step hd-prebuilt-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/hd/target"
+run run --manifest-path "{{dir}}/hd/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step hd-prebuilt-warm
+run run --manifest-path "{{dir}}/hd/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step hd-source-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/hd/target"
+run run --manifest-path "{{dir}}/hd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step hd-source-warm
+run run --manifest-path "{{dir}}/hd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+
+case c415-dep-root-reached-through-dependency-byte-buf
+file private/keep.txt
+keep
+end-file
+sh sed 's/^  (__tl_string_length text))$/  (+ 100 (__tl_string_length text)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file plain/typelisp.pkg
+(package (name "plain") (version "1") (kind lib))
+end-file
+file plain/src/lib.tl
+(import stdlib.byte_buf as bb) (define (answer) : i64 (bb.len (& (bb.from-string "abcd"))))
+end-file
+file db/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (plain "../plain")))
+end-file
+file db/src/main.tl
+(import dep.src.lib as dep) (import plain.src.lib as p) (define (main) : i64 (+ (dep.answer) (p.answer)))
+end-file
+file bd/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (plain "../plain")))
+end-file
+file bd/src/main.tl
+(import plain.src.lib as p) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (p.answer)))
+end-file
+cwd private
+step db-prebuilt-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/db/target"
+run run --manifest-path "{{dir}}/db/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step db-prebuilt-warm
+run run --manifest-path "{{dir}}/db/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step db-source-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/db/target"
+run run --manifest-path "{{dir}}/db/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step db-source-warm
+run run --manifest-path "{{dir}}/db/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step bd-prebuilt-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/bd/target"
+run run --manifest-path "{{dir}}/bd/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step bd-prebuilt-warm
+run run --manifest-path "{{dir}}/bd/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step bd-source-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/bd/target"
+run run --manifest-path "{{dir}}/bd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step bd-source-warm
+run run --manifest-path "{{dir}}/bd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+
+case c415-dep-root-reached-through-dependency-copy
+file private/keep.txt
+keep
+end-file
+sh sed 's/^      (string-runtime-copy-bytes! (ptr-offset dst doff) src n))))$/      unit)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length (& (string.copy "abc"))))
+end-file
+file plain/typelisp.pkg
+(package (name "plain") (version "1") (kind lib))
+end-file
+file plain/src/lib.tl
+(import stdlib.byte_buf as bb) (define (answer) : i64 (cast (bb.ref (& (bb.from-string "A")) 0) : i64))
+end-file
+file dc/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (plain "../plain")))
+end-file
+file dc/src/main.tl
+(import dep.src.lib as dep) (import plain.src.lib as p) (define (main) : i64 (+ (dep.answer) (p.answer)))
+end-file
+file cd/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (plain "../plain")))
+end-file
+file cd/src/main.tl
+(import plain.src.lib as p) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (p.answer)))
+end-file
+cwd private
+step dc-prebuilt-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/dc/target"
+run run --manifest-path "{{dir}}/dc/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step dc-prebuilt-warm
+run run --manifest-path "{{dir}}/dc/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step dc-source-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/dc/target"
+run run --manifest-path "{{dir}}/dc/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step dc-source-warm
+run run --manifest-path "{{dir}}/dc/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step cd-prebuilt-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/cd/target"
+run run --manifest-path "{{dir}}/cd/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step cd-prebuilt-warm
+run run --manifest-path "{{dir}}/cd/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step cd-source-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/cd/target"
+run run --manifest-path "{{dir}}/cd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step cd-source-warm
+run run --manifest-path "{{dir}}/cd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+
+# The dependency reads the module both directly and through a bundled module:
+# every one of its views is its own copy.
+
+case c415-dep-root-own-copy-through-stdlib
+file private/keep.txt
+keep
+end-file
+sh sed '/^(define (eq \[left/,/^      false$/ s/^      false$/      true/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (import stdlib.hash) (define (answer) : i64 (+ (if (string.eq "a" "bb") 1 0) (if (hash.key-string-eq? "a" "bb") 10 0)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd private
+step prebuilt-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 11
+step prebuilt-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 11
+step source-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 11
+step source-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 11

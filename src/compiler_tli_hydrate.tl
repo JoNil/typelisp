@@ -3584,49 +3584,10 @@
         (string.copy module-name))]
     unit))
 
-;; Whether the catalog's MODULE-NAME was built from source whose SHA-256 is
-;; SOURCE (#12393). Decodes its record if no hydration has yet.
-(define (tli-multi-catalog-module-built-from?
-  [multi : (&mut TliMultiCatalog)]
-  [module-name : (& str)]
-  [source : (& (Array u8 32))]) : bool
-  (let
-    [gid : i64 (tli-multi-catalog-find-module multi module-name)]
-    (when (< gid 0) (return false))
-    (let
-      [b-idx : i64 (array-ref multi.gid-bundle.slots gid)]
-      [local : i64 (array-ref multi.gid-local.slots gid)]
-      (unless
-        (array-ref (array-ref multi.bundles.slots b-idx).record-decoded local)
-        (match (in-arena
-          (unsafe
-            (arena.from-raw-handle (array-ref multi.bundles.slots b-idx).arena))
-          (codec.tli-decode-record-at
-            (& (array-ref multi.bundles.slots b-idx).directory)
-            local
-            (array-ref (array-ref multi.bundles.slots b-idx).owned-bytes-cell 0)))
-          [(Err _) (return false)]
-          [(Ok record used)
-            (set!
-              (array-ref (array-ref multi.bundles.slots b-idx).records local)
-              record)
-            (set!
-              (array-ref
-                (array-ref multi.bundles.slots b-idx).record-decoded
-                local)
-              true)
-            (set!
-              (array-ref
-                (array-ref multi.bundles.slots b-idx).owned-bytes-cell
-                0)
-              used)]))
-      (codec.tli-digest-eq?
-        (&
-          (array-ref (array-ref multi.bundles.slots b-idx).records local).source-sha256)
-        source))))
-
-;; Serve MODULE-NAME from source for this session (#12393): lookups miss it,
-;; and a bundled module importing it reads it as a source provider.
+;; Serve MODULE-NAME from source for this session, and with it each bundled
+;; stdlib module that reaches it (#12393): lookups miss them, so every package
+;; reads them under its own view, as on the source route. A displaced module
+;; reports no imports, so each is displaced once.
 (define (tli-multi-catalog-displace-module!
   [multi : (&mut TliMultiCatalog)]
   [module-name : (& str)]) : unit
@@ -3636,7 +3597,30 @@
     (tli_str_map.insert-ref!
       (&mut multi.module-to-gid)
       (string.copy module-name)
-      tli-multi-displaced-gid)))
+      tli-multi-displaced-gid)
+    (let
+      [changed : bool true]
+      (while changed
+        (set! changed false)
+        (for [gid (iterator.range 0 (tli_i64_vec.len (& multi.gid-bundle)))]
+          (when
+            (= (array-ref multi.gid-bundle.slots gid) multi.stdlib-bundle-index)
+            (let
+              [name : String (tli-multi-catalog-module-name-at multi gid)]
+              [imports : tli_svec.Vec
+                (tli-multi-catalog-module-import-names multi (& name))]
+              (for [i (iterator.range 0 (tli_svec.len (& imports)))]
+                (when
+                  (=
+                    (tli-multi-catalog-find-module
+                      multi
+                      (& (array-ref imports.slots i)))
+                    tli-multi-displaced-gid)
+                  (tli_str_map.insert-ref!
+                    (&mut multi.module-to-gid)
+                    (string.copy (& name))
+                    tli-multi-displaced-gid)
+                  (set! changed true))))))))))
 
 (define tli-multi-displaced-gid : i64
   -2)
@@ -3900,14 +3884,12 @@
               [dep-gid : i64 (tli-multi-catalog-find-module multi (& imp-name))]
               (if (< dep-gid 0)
                 (if (and
+                  (not src-is-stdlib)
                   (tli-hydrate-string-starts-with? (& imp-name) "stdlib.")
                   (or
                     (= dep-gid tli-multi-displaced-gid)
-                    (and
-                      (not src-is-stdlib)
-                      (or
-                        (not multi.has-stdlib-bundle)
-                        (tli-hydrate-digest-zero? (& imp-sha))))))
+                    (not multi.has-stdlib-bundle)
+                    (tli-hydrate-digest-zero? (& imp-sha))))
                   (begin
                     ;; A package records the source providers it read (#11970).
                     (when
