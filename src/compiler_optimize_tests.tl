@@ -50250,8 +50250,8 @@ exit:
 
 (define (opt-pcd-join-test-run [variant : i64]) : ir.CompilerIrBlockList
   (let
-    [index : opt.OptCfgIndex
-      (opt.opt-cfg-index-build (& (opt-pcd-test-blocks)))]
+    [source : ir.CompilerIrBlockList (opt-pcd-test-blocks)]
+    [index : opt.OptCfgIndex (opt.opt-cfg-index-build (& source))]
     [builder : ir.CompilerIrBlockBuilder
       (ir.compiler-ir-block-builder-with-capacity 6)]
     (for [cursor (iterator.range 0 6)]
@@ -50263,7 +50263,8 @@ exit:
         (ir.compiler-ir-block-builder-push!
           (&mut builder)
           (opt-pcd-join-test-block
-            (ir.clone-compiler-ir-block (& (array-ref index.blocks at)))
+            (ir.clone-compiler-ir-block
+              (opt.opt-cfg-index-block-at (& source) (& index) at))
             variant))))
     (let
       [func
@@ -91931,8 +91932,8 @@ exit:
               [(Block label _) (= label target)])
             (set! found index)
             (break)))
-        (unless
-          (< found 0)
+        (if (< found 0)
+          (test.assert-true false "missing transaction fixture block")
           (match (ir.compiler-ir-block-seq-take! (&mut seq) found)
             [(Block label instrs)
               (ir.compiler-ir-instr-seq-set!
@@ -93548,7 +93549,8 @@ exit:
                                 [index (opt.opt-cfg-index-build blocks)]
                                 (match (opt.opt-loop-call-sum-build
                                   (opt.opt-function-frame (& input))
-                                  (&mut index)
+                                  blocks
+                                  (& index)
                                   site
                                   0
                                   (ir.compiler-ir-label "sum.exit")
@@ -101508,7 +101510,8 @@ i0.cont:
         (let
           [target-idx : opt.OptCfgIndex
             (opt.opt-cfg-index-build (& after-sccp))]
-          (match (opt.opt-cfg-index-find-block
+          (match (opt.opt-cfg-index-find-block-in
+            (& after-sccp)
             (& target-idx)
             (ir.compiler-ir-label "target"))
             [(No) (test.assert-true false "target block survives sccp")]
@@ -113035,7 +113038,7 @@ i0.cont:
     count))
 
 (define (opt-test-ctx-blocks-match-func?
-  [type-segment-bases : i64]
+  [_type-segment-bases : i64]
   [state : (& opt.OptPassState)]) : bool
   (match (& state.analysis)
     [(Empty) false]
@@ -113047,19 +113050,13 @@ i0.cont:
         (when
           (!= (opt.opt-cfg-index-block-count (& ctx.doms.index)) count)
           (return false))
+        ;; The index holds no blocks: it matches when it numbers this list.
         (for [id (iterator.range 0 count)]
-          (match (opt.opt-cfg-index-block (& ctx.doms.index) id)
-            [(No) (return false)]
-            [(Some idx-blk)
-              (let
-                [lhs : ir.CompilerIrBlockList
-                  (ir.compiler-ir-blocks (ir.clone-compiler-ir-block idx-blk))]
-                [rhs : ir.CompilerIrBlockList
-                  (ir.compiler-ir-blocks
-                    (ir.clone-compiler-ir-block (& (array-ref view id))))]
-                (unless
-                  (opt.opt-block-list-eq type-segment-bases (& lhs) (& rhs))
-                  (return false)))]))
+          (match (& (array-ref view id))
+            [(Block label _)
+              (unless
+                (= (opt.opt-cfg-index-label (& ctx.doms.index) id) label)
+                (return false))]))
         true)]))
 
 (define (opt-test-has-bool-branch? [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
@@ -113498,7 +113495,7 @@ i0.cont:
 (test
   opt-fwd-passes-clone-blocks-on-edit-and-sync-ctx
   ;; copy_fwd, nrvo, and slot_fwd join edits must clone seq.slots so
-  ;; opt-pass-with-immutable-blocks bumps body-gen, refreshes ctx.index.blocks,
+  ;; opt-pass-with-immutable-blocks bumps body-gen, refreshes ctx.index,
   ;; invalidates prior LICM no-op memos, and leaves input blocks unmutated.
   (let
     [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
@@ -113562,7 +113559,7 @@ i0.cont:
           "copy_fwd edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
-          "copy_fwd edit must keep ctx.index.blocks in sync with updated func")
+          "copy_fwd edit must keep ctx.index in sync with updated func")
         (let
           [expected-orig : ir.CompilerIrBlockList
             (opt-copy-fwd-test-blocks 0 false)]
@@ -113641,7 +113638,7 @@ i0.cont:
           "nrvo edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
-          "nrvo edit must keep ctx.index.blocks in sync with updated func")
+          "nrvo edit must keep ctx.index in sync with updated func")
         (let
           [expected-orig : ir.CompilerIrBlockList
             (opt-nrvo-test-blocks 0 false)]
@@ -113711,7 +113708,7 @@ i0.cont:
           "slot_fwd join edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
-          "slot_fwd join edit must keep ctx.index.blocks in sync with updated func")
+          "slot_fwd join edit must keep ctx.index in sync with updated func")
         (let
           [expected-orig : ir.CompilerIrBlockList
             (opt-slot-fwd-local-join-blocks 0 false)]
@@ -114111,9 +114108,10 @@ i0.cont:
           (opt.opt-cfg-natural-loops-ref (& loops-before)))
           [(slice l & _)
             (let
-              [bidx
-                (opt.opt-cfg-index-build (opt.opt-natural-loop-body-blocks l))]
-              (match (opt.opt-cfg-index-find-block
+              [body-list (opt.opt-natural-loop-body-blocks l)]
+              [bidx (opt.opt-cfg-index-build body-list)]
+              (match (opt.opt-cfg-index-find-block-in
+                body-list
                 (& bidx)
                 (ir.compiler-ir-label "body"))
                 [(Some opt-blk)
@@ -114156,9 +114154,10 @@ i0.cont:
           (opt.opt-cfg-natural-loops-ref (& loops-after)))
           [(slice l & _)
             (let
-              [bidx
-                (opt.opt-cfg-index-build (opt.opt-natural-loop-body-blocks l))]
-              (match (opt.opt-cfg-index-find-block
+              [body-list (opt.opt-natural-loop-body-blocks l)]
+              [bidx (opt.opt-cfg-index-build body-list)]
+              (match (opt.opt-cfg-index-find-block-in
+                body-list
                 (& bidx)
                 (ir.compiler-ir-label "body"))
                 [(Some opt-blk)
@@ -114182,7 +114181,7 @@ i0.cont:
       "CFG-preserving commit must force-refresh and bump refresh-epoch")
     (test.assert-true
       (opt-test-ctx-blocks-match-func? tsb (& s1))
-      "index.blocks must reflect post-DCE instructions after in-place mutation")
+      "the index must number the post-DCE blocks after in-place mutation")
     ;; Subsequent refresh on post-DCE blocks hits memo cleanly (cfg test checks match).
     (opt.opt-pass-with-ctx-mut
       s1
@@ -114207,7 +114206,7 @@ i0.cont:
 (test
   c316-pr4-licm-instruction-commit-preserves-context-topology
   ;; LICM commits via `opt-function-instruction-commit`, preserving the exact
-  ;; `OptCfgContext` (same idom storage) while refreshing `index.blocks` and
+  ;; `OptCfgContext` (same idom storage) while refreshing its index and
   ;; hoisting the loop-invariant computation into the existing preheader.
   (let
     [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
@@ -114266,7 +114265,8 @@ i0.cont:
           [pre-label : i64 (ir.compiler-ir-label "preheader")]
           [body-label : i64 (ir.compiler-ir-label "body")]
           [pre-len : i64
-            (match (opt.opt-cfg-index-find-block
+            (match (opt.opt-cfg-index-find-block-in
+              (opt.opt-function-blocks (& committed))
               (& next-ctx.doms.index)
               pre-label)
               [(Some opt-blk)
@@ -114274,7 +114274,8 @@ i0.cont:
                   [(ir.CompilerIrBlock.Block _ ins) ins.len])]
               [(No) -1])]
           [body-len : i64
-            (match (opt.opt-cfg-index-find-block
+            (match (opt.opt-cfg-index-find-block-in
+              (opt.opt-function-blocks (& committed))
               (& next-ctx.doms.index)
               body-label)
               [(Some opt-blk)
@@ -114288,7 +114289,7 @@ i0.cont:
             (>
               (opt.opt-cfg-index-refresh-epoch (& next-ctx.doms.index))
               before-epoch)
-            "LICM instruction commit must force-refresh index.blocks and bump epoch")
+            "LICM instruction commit must force-refresh the index and bump epoch")
           (test.assert-i64-eq
             pre-len
             2
@@ -114483,8 +114484,8 @@ i0.cont:
     "OptAnalysisCache must be 16 B with boxed OptCfgContext")
   (test.assert-i64-eq
     (comptime (size-of (type opt.OptCfgContext)))
-    312
-    "OptCfgContext must deduplicate OptCfgIndex to 312 B")
+    296
+    "OptCfgContext must deduplicate OptCfgIndex to 296 B")
   (test.assert-true
     (<= (comptime (size-of (type opt.OptPassState))) 280)
     "OptPassState must stay <= 280 B")

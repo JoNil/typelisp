@@ -10917,7 +10917,6 @@
         (set! opt-cfg-label-slot (__tl_make-array u64 size))))))
 
 (define (opt-cfg-label-table-begin!) : i64
-  (set! opt-cfg-index-need-blocks false)
   (opt-cfg-label-table-reserve! (ir.compiler-ir-label-count-value))
   (when
     (>= opt-cfg-label-generation 4294967295)
@@ -11037,11 +11036,13 @@
 ;; for free during its single pass over instructions: an unresolved target sets
 ;; `targets-known` to false, and a mid-block terminator records `label + 1` in
 ;; `post-terminator-state[0]` (0 means clean; -1 marks the cache dirty after
-;; `opt-cfg-index-refresh-blocks!` mutates `blocks` in place). Slots 1..4 of
+;; `opt-cfg-index-refresh-blocks!` sees the numbered list rewritten). Slots 1..4 of
 ;; `post-terminator-state` hold the refresh memo `(storage, count, valid?,
 ;; epoch)` so redundant consecutive refreshes early-out in O(1) while every
 ;; CFG-preserving commit force-refreshes and bumps `epoch` (invalidating cached
 ;; loop-body lists as well). The third check is `opt-cfg-index-labels-unique?`.
+;; The index holds no blocks: a reader borrows them from the list it numbers,
+;; through `opt-cfg-index-block-in` or `opt-cfg-index-block-at`.
 (defstruct OptCfgIndex
   (labels-unique bool)
   (labels (__tl_dyn-array i64))
@@ -11050,10 +11051,6 @@
   ;; `((label + 1) << 32) | (id + 1)` (zero is empty); out-of-range labels fall
   ;; back to `id + 1` (high 32 bits zero) checked against `labels[id]`.
   (id-map (__tl_dyn-array i64))
-  ;; Dense block values share CFG id order. Passes that reuse a topology
-  ;; context after replacing block values refresh this array once from their
-  ;; exact current list before indexed reads.
-  (blocks (__tl_dyn-array ir.CompilerIrBlock))
   (succs OptCfgCsr)
   (preds OptCfgCsr)
   (reachable (__tl_dyn-array bool))
@@ -11078,7 +11075,6 @@
 (define (opt-cfg-index-fill-labels-and-id-map!
   [blocks : (& ir.CompilerIrBlockList)]
   [labels : (&mut labels (__tl_dyn-array i64))]
-  [dense-blocks : (&mut dense-blocks (__tl_dyn-array ir.CompilerIrBlock))]
   [slots : (&mut slots (__tl_dyn-array i64))]) : bool
   (match blocks
     [(Array seq)
@@ -11091,10 +11087,6 @@
               (match (ir.compiler-ir-block-seq-borrow seq id)
                 [(Block block-label _) block-label])]
             (set! (array-ref labels id) label)
-            (set!
-              (array-ref dense-blocks id)
-              (ir.clone-compiler-ir-block
-                (ir.compiler-ir-block-seq-borrow seq id)))
             (unless
               (ir.compiler-ir-label-id-insert!
                 slots
@@ -11474,120 +11466,19 @@
       (set! size (* size 2)))
     size))
 
-;; Set false while the inliner's structural checks build throwaway CFG indexes
-;; (their consumers read only labels/CSR). Any context build restores full blocks
-;; for callers such as the global-cell scans that read block instructions.
-(define opt-cfg-index-need-blocks : bool
-  true)
-
-(define (opt-cfg-index-build-cfg-only
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [tail-only? : bool]) : OptCfgIndex
-  (let
-    [count : i64 (ir.compiler-ir-block-list-count blocks)]
-    [view (ir.compiler-ir-block-list-view blocks)]
-    [storage : u64 (opt-pass-block-storage blocks)]
-    [labels : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [id-map : (__tl_dyn-array i64)
-      (__tl_make-array i64 (opt-cfg-index-id-map-capacity count))]
-    [labels-unique : bool
-      (let
-        [mask : i64 (- (array-length id-map) 1)]
-        [unique : bool true]
-        (for [id (iterator.range 0 count)]
-          (let
-            [label : i64
-              (match (& (array-ref view id))
-                [(Block block-label _) block-label])]
-            (set! (array-ref labels id) label)
-            (unless
-              (ir.compiler-ir-label-id-insert!
-                (&mut id-map)
-                (& labels)
-                mask
-                label
-                id)
-              (set! unique false))))
-        unique)]
-    [dense-blocks : (__tl_dyn-array ir.CompilerIrBlock)
-      (__tl_make-array ir.CompilerIrBlock count)]
-    [reachable : (__tl_dyn-array bool) (__tl_make-array bool count)]
-    [rpo : (__tl_dyn-array i32) (__tl_make-array i32 count)]
-    [rpo-num : (__tl_dyn-array i32) (__tl_make-array i32 count)]
-    [reach-count : i64 0]
-    [targets-known : bool true]
-    [post-terminator-state : (__tl_dyn-array i64)
-      (__tl_make-array
-        (if tail-only?
-          -1
-          0)
-        (cast storage : i64)
-        count
-        1
-        1
-        (if (> count 0)
-          1
-          0))]
-    (opt-cfg-fill-i32! (&mut rpo-num) count (cast -1 : i32))
-    (let
-      [rows : OptCfgCsrRows
-        (opt-cfg-index-build-csr view (& labels) (& id-map) count tail-only?)]
-      [succ-csr : OptCfgCsr rows.succs]
-      [pred-csr : OptCfgCsr rows.preds]
-      (set! targets-known rows.targets-known)
-      (when
-        (and (not tail-only?) (>= rows.post-terminator-block 0))
-        (set!
-          (array-ref post-terminator-state 0)
-          (+ rows.post-terminator-block 1))
-        (set! (array-ref post-terminator-state 5) 0))
-      (if (> count 0)
-        (set!
-          reach-count
-          (opt-cfg-index-dfs-postorder!
-            succ-csr
-            (&mut reachable)
-            (&mut rpo)
-            0
-            0))
-        unit)
-      (opt-cfg-index-reverse-rpo! (&mut rpo) (&mut rpo-num) reach-count)
-      (OptCfgIndex
-        labels-unique
-        labels
-        id-map
-        dense-blocks
-        succ-csr
-        pred-csr
-        reachable
-        reach-count
-        rpo
-        rpo-num
-        targets-known
-        post-terminator-state
-        0))))
-
-(define (opt-cfg-index-build-full
+(define (opt-cfg-index-build-with-mode
   [blocks : (& ir.CompilerIrBlockList)]
   [tail-only? : bool]) : OptCfgIndex
-  (set! opt-cfg-index-need-blocks true)
   (let
     [count : i64 (ir.compiler-ir-block-list-count blocks)]
     ;; Full-write: `opt-cfg-index-fill-labels-and-id-map!` writes `0..count` of both.
     [labels : (__tl_dyn-array i64)
       (unsafe
         (__tl_make-array-uninit i64 count))]
-    [dense-blocks : (__tl_dyn-array ir.CompilerIrBlock)
-      (unsafe
-        (__tl_make-array-uninit ir.CompilerIrBlock count))]
     [id-map : (__tl_dyn-array i64)
       (__tl_make-array i64 (opt-cfg-index-id-map-capacity count))]
     [labels-unique : bool
-      (opt-cfg-index-fill-labels-and-id-map!
-        blocks
-        (&mut labels)
-        (&mut dense-blocks)
-        (&mut id-map))]
+      (opt-cfg-index-fill-labels-and-id-map! blocks (&mut labels) (&mut id-map))]
     [reachable : (__tl_dyn-array bool) (__tl_make-array bool count)]
     ;; Full-write: `rpo` bounded by `reach-count`; `rpo-num` filled with `-1` below.
     [rpo : (__tl_dyn-array i32)
@@ -11643,7 +11534,6 @@
         labels-unique
         labels
         id-map
-        dense-blocks
         succ-csr
         pred-csr
         reachable
@@ -11654,110 +11544,11 @@
         post-terminator-state
         0))))
 
-(define (opt-cfg-index-build-owned
-  [blocks : ir.CompilerIrBlockList]
-  [tail-only? : bool]) : OptCfgIndex
-  (let
-    [storage : u64 (opt-pass-block-storage (& blocks))]
-    (match blocks
-      [(Array seq)
-        (let
-          [count : i64 seq.len]
-          [labels : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-          [id-map : (__tl_dyn-array i64)
-            (__tl_make-array i64 (opt-cfg-index-id-map-capacity count))]
-          [labels-unique : bool
-            (let
-              [mask : i64 (- (array-length id-map) 1)]
-              [unique : bool true]
-              (for [id (iterator.range 0 count)]
-                (let
-                  [label : i64
-                    (match (ir.compiler-ir-block-seq-borrow seq id)
-                      [(Block block-label _) block-label])]
-                  (set! (array-ref labels id) label)
-                  (unless
-                    (ir.compiler-ir-label-id-insert!
-                      (&mut id-map)
-                      (& labels)
-                      mask
-                      label
-                      id)
-                    (set! unique false))))
-              unique)]
-          [reachable : (__tl_dyn-array bool) (__tl_make-array bool count)]
-          [rpo : (__tl_dyn-array i32) (__tl_make-array i32 count)]
-          [rpo-num : (__tl_dyn-array i32) (__tl_make-array i32 count)]
-          [reach-count : i64 0]
-          [targets-known : bool true]
-          [post-terminator-state : (__tl_dyn-array i64)
-            (__tl_make-array
-              (if tail-only?
-                -1
-                0)
-              (cast storage : i64)
-              count
-              1
-              1
-              (if (> count 0)
-                1
-                0))]
-          (opt-cfg-fill-i32! (&mut rpo-num) count (cast -1 : i32))
-          (let
-            [rows : OptCfgCsrRows
-              (opt-cfg-index-build-csr
-                (slice-view seq.slots 0 count)
-                (& labels)
-                (& id-map)
-                count
-                tail-only?)]
-            [succ-csr : OptCfgCsr rows.succs]
-            [pred-csr : OptCfgCsr rows.preds]
-            (set! targets-known rows.targets-known)
-            (when
-              (and (not tail-only?) (>= rows.post-terminator-block 0))
-              (set!
-                (array-ref post-terminator-state 0)
-                (+ rows.post-terminator-block 1))
-              (set! (array-ref post-terminator-state 5) 0))
-            (if (> count 0)
-              (set!
-                reach-count
-                (opt-cfg-index-dfs-postorder!
-                  succ-csr
-                  (&mut reachable)
-                  (&mut rpo)
-                  0
-                  0))
-              unit)
-            (opt-cfg-index-reverse-rpo! (&mut rpo) (&mut rpo-num) reach-count)
-            (OptCfgIndex
-              labels-unique
-              labels
-              id-map
-              seq.slots
-              succ-csr
-              pred-csr
-              reachable
-              reach-count
-              rpo
-              rpo-num
-              targets-known
-              post-terminator-state
-              0)))])))
-
-(define (opt-cfg-index-build-with-mode
-  [blocks : (& ir.CompilerIrBlockList)]
-  [tail-only? : bool]) : OptCfgIndex
-  (if opt-cfg-index-need-blocks
-    (opt-cfg-index-build-full blocks tail-only?)
-    (opt-cfg-index-build-cfg-only blocks tail-only?)))
-
 (define (opt-cfg-index-build [blocks : (& ir.CompilerIrBlockList)]) : OptCfgIndex
-  (opt-cfg-index-build-full blocks false))
+  (opt-cfg-index-build-with-mode blocks false))
 
 (define (opt-cfg-index-build-tail-only [blocks : (& ir.CompilerIrBlockList)]) : OptCfgIndex
-  (opt-cfg-index-build-full blocks true))
+  (opt-cfg-index-build-with-mode blocks true))
 
 (define (opt-cfg-index-block-count [index : (& index OptCfgIndex)]) : i64
   (array-length index.labels))
@@ -11788,26 +11579,6 @@
         (None)
         (Some id)))))
 
-(define (opt-cfg-index-refresh-block-seq!
-  [out : (&mut out (__tl_dyn-array ir.CompilerIrBlock))]
-  [blocks : (& ir.CompilerIrBlockSeq)]
-  [base : i64]) : i64
-  (let
-    [count : i64 (ir.compiler-ir-block-seq-count blocks)]
-    (for [slot (iterator.range 0 count)]
-      (set!
-        (array-ref out (+ base slot))
-        (ir.clone-compiler-ir-block
-          (ir.compiler-ir-block-seq-borrow blocks slot))))
-    (+ base count)))
-
-(define (opt-cfg-index-refresh-blocks-from!
-  [out : (&mut out (__tl_dyn-array ir.CompilerIrBlock))]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : i64]) : i64
-  (match blocks
-    [(Array seq) (opt-cfg-index-refresh-block-seq! out (& seq) index)]))
-
 (define (opt-cfg-index-refresh-epoch [index : (& OptCfgIndex)]) : i64
   (array-ref index.post-terminator-state 4))
 
@@ -11835,17 +11606,13 @@
             (!= count seq.len)
             (opt-rewrite-ice!
               "optimizer: internal error: opt-cfg-index-refresh-blocks! memo hit with mismatched block count"))
-          (let
-            [type-segment-bases : i64
-              (ast.ast-node-pool-reader-type-segment-bases)]
-            (for [i (iterator.range 0 count)]
-              (unless
-                (opt-block-eq
-                  type-segment-bases
-                  (& (array-ref index.blocks i))
-                  (ir.compiler-ir-block-seq-borrow seq i))
-                (opt-rewrite-ice!
-                  "optimizer: internal error: opt-cfg-index-refresh-blocks! memo hit on stale block slot")))))])))
+          (for [i (iterator.range 0 count)]
+            (match (ir.compiler-ir-block-seq-borrow seq i)
+              [(Block label _)
+                (when
+                  (!= label (array-ref index.labels i))
+                  (opt-rewrite-ice!
+                    "optimizer: internal error: opt-cfg-index-refresh-blocks! memo hit on stale block slot"))])))])))
 
 (define (opt-cfg-index-force-refresh-blocks!
   [index : (&mut index OptCfgIndex)]
@@ -11865,14 +11632,11 @@
       (+ (array-ref index.post-terminator-state 4) 1))
     (when
       (= count bcount)
-      (let
-        [_written : i64
-          (opt-cfg-index-refresh-blocks-from! (&mut index.blocks) blocks 0)]
-        (set!
-          (array-ref index.post-terminator-state 1)
-          (cast (opt-pass-block-storage blocks) : i64))
-        (set! (array-ref index.post-terminator-state 2) bcount)
-        (set! (array-ref index.post-terminator-state 3) 1)))))
+      (set!
+        (array-ref index.post-terminator-state 1)
+        (cast (opt-pass-block-storage blocks) : i64))
+      (set! (array-ref index.post-terminator-state 2) bcount)
+      (set! (array-ref index.post-terminator-state 3) 1))))
 
 (define (opt-cfg-index-refresh-blocks!
   [index : (&mut index OptCfgIndex)]
@@ -11897,18 +11661,6 @@
   (:lifetimes blocks)
   (No)
   (Some (& blocks ir.CompilerIrBlock)))
-
-(define (opt-cfg-index-block [index : (& index OptCfgIndex)] [id : i64]) : (OptBlockRef
-    index)
-  (if (and (>= id 0) (< id (opt-cfg-index-block-count index)))
-    (Some (& (array-ref index.blocks id)))
-    (No)))
-
-(define (opt-cfg-index-find-block [index : (& index OptCfgIndex)] [label : i64]) : (OptBlockRef
-    index)
-  (match (opt-cfg-index-id index label)
-    [(Some id) (opt-cfg-index-block index id)]
-    [(None) (No)]))
 
 ;; The block at CFG id `id`, for a caller that knows `id` names one. Only the
 ;; `cfg test` build reads `_index`: it checks that `blocks` is the list the
@@ -12440,7 +12192,7 @@
   [tail-only? : bool]) : OptCfgContext
   (opt-cfg-context-from-index
     blocks
-    (opt-cfg-index-build-full blocks tail-only?)))
+    (opt-cfg-index-build-with-mode blocks tail-only?)))
 
 (define (opt-cfg-context-build-borrowed [blocks : (& ir.CompilerIrBlockList)]) : OptCfgContext
   (opt-cfg-context-build-with-mode blocks false))
@@ -12967,14 +12719,16 @@
 
 ;; `opt-function-instruction-commit` for a pass that took `func`'s blocks and
 ;; rewrote them in place into `blocks`, logging every replaced original in
-;; `undo`. A verifier rejection restores those originals.
+;; `undo`. A verifier rejection restores those originals; under diagnostics a
+;; `strict?` pass whose restored input verifies is an internal error.
 (define (opt-function-instruction-commit-undo
   [pass : String]
   [func : ir.CompilerIrFunction]
   [context : (&mut OptCfgContext)]
   [blocks : ir.CompilerIrBlockList]
   [frame : i64]
-  [undo : OptBlockUndo]) : OptFunctionPassResult
+  [undo : OptBlockUndo]
+  [strict? : bool]) : OptFunctionPassResult
   (cfg
     test
     (unless
@@ -12996,7 +12750,7 @@
         (opt-function-blocks (& next)))]
     (match (opt-function-commit-verify (& pass) (& next) context false)
       [(Ok) (Result next true)]
-      [(Err _)
+      [(Err reason)
         (let
           [restored : ir.CompilerIrFunction
             (match next
@@ -13012,6 +12766,19 @@
           (opt-cfg-index-force-refresh-blocks!
             (&mut context.doms.index)
             (opt-function-blocks (& restored)))
+          (when
+            (and
+              strict?
+              (opt-verify-diagnostics-active?)
+              (opt-verify-ok?
+                (&
+                  (opt-verify-at
+                    (str_cat.str-cat "entry." (string.copy (& pass)))
+                    (opt-verify-post-at
+                      "entry"
+                      (opt-verify-function-with-context (& restored) context))))))
+            (opt-rewrite-ice!
+              (opt-rewrite-ice-message pass (& restored) reason)))
           (Result restored false))])))
 
 (define (opt-cfg-context-all-blocks-reachable?
@@ -13961,13 +13728,14 @@
   (Ok))
 
 (define (opt-verify-total-switch-trap-block?
+  [blocks : (& ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [label : i64]
   [trap-label : i64]
   [fuel : i64]) : bool
   (if (<= fuel 0)
     false
-    (match (opt-cfg-index-find-block index label)
+    (match (opt-cfg-index-find-block-in blocks index label)
       [(No) false]
       [(Some block)
         (match block
@@ -13989,6 +13757,7 @@
                     (and
                       (!= target label)
                       (opt-verify-total-switch-trap-block?
+                        blocks
                         index
                         target
                         trap-label
@@ -13996,6 +13765,7 @@
                   [_ false])))])])))
 
 (define (opt-verify-total-switch
+  [blocks : (& ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [base : i64]
   [cases : (& ir.CompilerIrSwitchCaseSeq)]
@@ -14010,6 +13780,7 @@
           (Err "optimizer verify: materialized total switch requires base 0")]
         [(not
             (opt-verify-total-switch-trap-block?
+              blocks
               index
               default-label
               trap-label
@@ -14218,6 +13989,7 @@
       (opt-verify-two
         (&
           (opt-verify-total-switch
+            proof.body
             (& doms.index)
             base
             cases
@@ -17414,6 +17186,7 @@
       [(None) unit])))
 
 (define (opt-ssa-edge-uses-new
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [pred-map : (& pred-map OptCfgIndex)]
   [facts : (& facts OptSsaFacts)]
@@ -17430,7 +17203,7 @@
           (abort.compiler-abort
             "tl: compiler_optimize.opt-ssa-edge-uses-new: unexpected SSA phi site record kind\n")]))
     (for [id (iterator.range 0 block-count)]
-      (match (opt-cfg-index-block index id)
+      (match (opt-cfg-index-block-in blocks index id)
         [(Some opt-blk)
           (match opt-blk
             [(Block _ instrs)
@@ -17473,7 +17246,7 @@
       (set! (array-ref uses.site-starts site-count) position)
       (for [id (iterator.range 0 block-count)]
         (set! (array-ref uses.block-phi-starts id) position)
-        (match (opt-cfg-index-block index id)
+        (match (opt-cfg-index-block-in blocks index id)
           [(Some opt-blk)
             (match opt-blk
               [(Block _ instrs)
@@ -17757,6 +17530,7 @@
   (child-next (__tl_dyn-array i64)))
 
 (define (opt-ssa-rename-tree-work
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [facts : (& OptSsaFacts)]
   [sites : (& OptSsaPhiSites)]
@@ -17772,7 +17546,7 @@
         [checkpoint : i64 (array-ref work.work-checkpoints pending)]
         (if (>= checkpoint 0)
           (opt-ssa-env-rollback! env checkpoint)
-          (match (opt-cfg-index-block index id)
+          (match (opt-cfg-index-block-in blocks index id)
             [(No) unit]
             [(Some block)
               ;; Leave the exit record below all children. Push children in
@@ -17796,6 +17570,7 @@
     state))
 
 (define (opt-ssa-rename-tree
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [context : (& context OptCfgContext)]
   [facts : (& facts OptSsaFacts)]
   [sites : (& sites OptSsaPhiSites)]
@@ -17833,6 +17608,7 @@
     (set! (array-ref work-ids 0) entry-id)
     (set! (array-ref work-checkpoints 0) -1)
     (opt-ssa-rename-tree-work
+      blocks
       (& context.doms.index)
       facts
       sites
@@ -17892,6 +17668,7 @@
         (let
           [state
             (opt-ssa-rename-tree
+              blocks
               context
               facts
               sites
@@ -17899,7 +17676,12 @@
               (&mut initial-env)
               (State
                 (opt-ssa-rename-blocks-with-capacity block-capacity)
-                (opt-ssa-edge-uses-new index (& context.doms.index) facts sites)
+                (opt-ssa-edge-uses-new
+                  blocks
+                  index
+                  (& context.doms.index)
+                  facts
+                  sites)
                 frame))]
           (opt-ssa-rename-missing-blocks
             index
@@ -17911,7 +17693,12 @@
       [(None)
         (State
           (opt-ssa-rename-blocks-with-capacity block-capacity)
-          (opt-ssa-edge-uses-new index (& context.doms.index) facts sites)
+          (opt-ssa-edge-uses-new
+            blocks
+            index
+            (& context.doms.index)
+            facts
+            sites)
           frame)])))
 
 ;; Dead-path phi input: a candidate var can reach a phi over an edge on which
@@ -19134,7 +18921,9 @@
                 [new-src : ir.CompilerIrValue (Var group)]
                 (set! (deref did?) (not (opt-value-eq (& src) (& new-src))))
                 (Word dst new-src index ty))])]
-        [_ (Word dst src index ty)])]
+        [_
+          (set! (deref did?) false)
+          (Word dst src index ty)])]
     [_
       (opt-normalize-narrow-instr-literal
         (opt-rewrite-instr
@@ -19409,21 +19198,19 @@
   [uses : (& uses (__tl_dyn-array i32))]
   [any-changed? : (&mut bool)]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (if (and
-    (= (array-length facts.buckets) 0)
-    (= (array-length pack-facts.buckets) 0))
-    (ir.compiler-ir-block-list-empty)
-    (let
-      [res : OptGlobalCopyPassResult
-        (opt-global-copy-blocks-cow
-          facts
-          pack-facts
-          doms
-          uses
-          true
-          (ir.clone-compiler-ir-block-list blocks))]
-      (when res.changed? (set! (deref any-changed?) true))
-      res.blocks)))
+  ;; The sweep rewrites the list it is given, and `blocks` is borrowed. Its one
+  ;; caller reaches it only with copies to forward.
+  (let
+    [res : OptGlobalCopyPassResult
+      (opt-global-copy-blocks-cow
+        facts
+        pack-facts
+        doms
+        uses
+        true
+        (ir.clone-compiler-ir-block-list blocks))]
+    (when res.changed? (set! (deref any-changed?) true))
+    res.blocks))
 
 (define (opt-global-key-uses-addr-taken?
   [addr-taken : (& addr-taken (__tl_dyn-array bool))]
@@ -22920,26 +22707,6 @@
           (ir.compiler-ir-block-builder-to-list out)
           next-var))]))
 
-;; A copy of `blocks` that `opt-loop-preheaders-apply-with-frame` may consume, for the
-;; callers that hold their function only by reference: a fresh block list and
-;; fresh instruction arrays for the blocks synthesis rebuilds. The other
-;; blocks are not rebuilt, so their instructions stay shared.
-(define (opt-loop-preheaders-owned-copy
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [_header : i64]
-  [_outside : OptLabelSet]) : ir.CompilerIrBlockList
-  (match blocks
-    [(Array seq)
-      (let
-        [out : ir.CompilerIrBlockBuilder
-          (ir.compiler-ir-block-builder-with-capacity seq.len)]
-        (for [index (iterator.range 0 seq.len)]
-          (ir.compiler-ir-block-builder-push!
-            (&mut out)
-            (ir.clone-compiler-ir-block
-              (ir.compiler-ir-block-seq-borrow seq index))))
-        (ir.compiler-ir-block-builder-to-list out))]))
-
 ;; The synthesis admission, as the clause code that decided it. The clauses run
 ;; in order: an empty outside set, then this pass's own existing-safe scan,
 ;; then the header's admission.
@@ -23037,7 +22804,7 @@
 
 ;; One preheader for a loop that has none, for the passes that hold their
 ;; blocks only by reference (gep_offset, bounds_group): they get synthesis on a
-;; copy of the blocks it rebuilds, with `frame` threaded for any preheader phis.
+;; copy of the blocks, with `frame` threaded for any preheader phis.
 (define (opt-loop-preheaders-synthesize-loop
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [context : (& context OptCfgContext)]
@@ -23053,7 +22820,7 @@
       (let
         [applied : OptLoopPreheadersApplyResult
           (opt-loop-preheaders-apply-with-frame
-            (opt-loop-preheaders-owned-copy blocks header outside)
+            (ir.clone-compiler-ir-block-list blocks)
             header
             outside
             preheader
@@ -23084,7 +22851,7 @@
               (opt-loop-preheaders-apply-with-frame
                 (if owned?
                   blocks
-                  (opt-loop-preheaders-owned-copy (& blocks) header outside))
+                  (ir.clone-compiler-ir-block-list (& blocks)))
                 header
                 outside
                 preheader
@@ -23135,10 +22902,7 @@
                     (opt-loop-preheaders-apply-with-frame
                       (if owned?
                         blocks
-                        (opt-loop-preheaders-owned-copy
-                          (& blocks)
-                          header
-                          outside))
+                        (ir.clone-compiler-ir-block-list (& blocks)))
                       header
                       outside
                       preheader
@@ -23264,10 +23028,11 @@
     [else (No)]))
 
 (define (opt-loop-rotation-header-shape
-  [index : (& index OptCfgIndex)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]
   [header : i64]
-  [body : OptLabelSet]) : (OptLoopRotationHeader index)
-  (match (opt-cfg-index-find-block index header)
+  [body : OptLabelSet]) : (OptLoopRotationHeader blocks)
+  (match (opt-cfg-index-find-block-in blocks index header)
     [(Some opt-blk)
       (match opt-blk
         [(Block _ instrs)
@@ -23281,8 +23046,13 @@
                   [(Branch _ true-label false-label)
                     (if (and
                       (opt-loop-rotation-header-prefix-ok? instrs 0 last)
-                      (not (opt-cfg-block-starts-with-phi? index true-label))
-                      (not (opt-cfg-block-starts-with-phi? index false-label))
+                      (not
+                        (opt-cfg-block-starts-with-phi? blocks index true-label))
+                      (not
+                        (opt-cfg-block-starts-with-phi?
+                          blocks
+                          index
+                          false-label))
                       (match (opt-loop-rotation-split-branch
                         body
                         header
@@ -23323,6 +23093,7 @@
 
 (define (opt-loop-rotation-entry-value
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [label : i64]
   [cond : (& cond ir.CompilerIrValue)]
@@ -23344,7 +23115,10 @@
               (if (and
                 (!= label (opt-cfg-index-label index 0))
                 (= (opt-label-count preds) 1))
-                (match (opt-cfg-index-find-block index (opt-label-ref preds 0))
+                (match (opt-cfg-index-find-block-in
+                  blocks
+                  index
+                  (opt-label-ref preds 0))
                   [(Some opt-blk)
                     (match opt-blk
                       [(Block _ pred-instrs)
@@ -23361,11 +23135,12 @@
 ;; The entry branch is replaced with the cloned guard. Its untaken edge can
 ;; disappear only if the other successor has no edge-indexed Phi inputs.
 (define (opt-loop-rotation-entry-compatible?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [label : i64]
   [header : i64]
   [normalize? : bool]) : bool
-  (match (opt-cfg-index-find-block index label)
+  (match (opt-cfg-index-find-block-in blocks index label)
     [(Some opt-blk)
       (match opt-blk
         [(Block _ instrs)
@@ -23380,6 +23155,7 @@
                     normalize?
                     (match (opt-loop-rotation-entry-value
                       instrs
+                      blocks
                       index
                       label
                       cond
@@ -23393,6 +23169,7 @@
                             header)
                           (not
                             (opt-cfg-block-starts-with-phi?
+                              blocks
                               index
                               (if known
                                 no
@@ -23494,11 +23271,13 @@
           (opt-cfg-index-reachable? (& context.doms.index) preheader)
           (not (opt-label-contains body preheader))
           (opt-loop-rotation-entry-compatible?
+            blocks
             (& context.doms.index)
             preheader
             header
             normalize?))
           (match (opt-loop-rotation-header-shape
+            blocks
             (& context.doms.index)
             header
             body)
@@ -33465,6 +33244,14 @@
             (set! (array-ref pressure 0).hot-total-valid? false))]))
     (Result cur changed?)))
 
+;; Provenance is the most expensive fixed cost in LICM: it walks the whole
+;; function twice and grows pointer/root maps before a loop has shown that it
+;; can move anything.  A real hoist chain must start with one instruction whose
+;; operands are already defined outside the loop (later candidates can depend
+;; on that first hoist), so this syntactic seed test has no false negatives.
+;; It is deliberately broader than opt-licm-candidate?: source stability,
+;; memory effects, global cleanliness, vector mode, and live-range policy stay
+;; with the full pass.  The cheap test only proves when that work cannot pay.
 (define (opt-licm-seed-value?
   [loop-defs : (& loop-defs (__tl_dyn-array i32))]
   [value : (& ir.CompilerIrValue)]) : bool
@@ -33718,7 +33505,8 @@
                         (&mut context)
                         hoisted-blocks
                         (array-ref frame-cell 0)
-                        undo)
+                        undo
+                        true)
                         [(Result committed _)
                           (OptFunctionCtxResult.Result committed context)]))]))))]))))
 
@@ -42602,10 +42390,12 @@
     (let
       [folded : ir.CompilerIrBlockList
         (opt-blocks-map blocks opt-cfg-fold-branches-block)]
-      [index : OptCfgIndex (opt-cfg-index-build-full (& folded) tail-only?)]
+      [index : OptCfgIndex
+        (opt-cfg-index-build-with-mode (& folded) tail-only?)]
       (opt-cfg-filter-clean-block-list (& index) folded))
     (let
-      [index : OptCfgIndex (opt-cfg-index-build-full (& blocks) tail-only?)]
+      [index : OptCfgIndex
+        (opt-cfg-index-build-with-mode (& blocks) tail-only?)]
       (opt-cfg-filter-clean-block-list (& index) blocks))))
 
 (define (opt-cfg-simplify-blocks [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
@@ -42665,38 +42455,41 @@
             (if folded?
               (Array (ir.CompilerIrBlockSeq folded-slots input.len))
               (Array input))]
-          [index : OptCfgIndex (opt-cfg-index-build-owned folded false)]
-          [count : i64 (opt-cfg-index-block-count (& index))]
+          [index : OptCfgIndex (opt-cfg-index-build (& folded))]
           [needs-clean? : bool
-            (opt-cfg-blocks-need-phi-clean?
-              (& index)
-              (slice-view index.blocks 0 count))]
-          (if (and (not needs-clean?) (= index.reach-count count))
-            (begin
-              (for [bi (iterator.range 0 count)]
-                (match (& (array-ref index.blocks bi))
-                  [(Block _ instrs) (opt-count-instr-seq-uses! used instrs)]))
-              (Array (ir.CompilerIrBlockSeq index.blocks count)))
-            (let
-              [out-slots : (__tl_dyn-array ir.CompilerIrBlock)
-                (__tl_make-array ir.CompilerIrBlock index.reach-count)]
-              [write : i64 0]
-              (for [read (iterator.range 0 count)]
-                (when
-                  (array-ref index.reachable read)
-                  (match (ir.compiler-ir-block-array-take!
-                    (&mut index.blocks)
-                    read)
-                    [(Block label instrs)
-                      (let
-                        [next : ir.CompilerIrInstrSeq
-                          (if needs-clean?
-                            (opt-cfg-clean-instr-seq (& index) label instrs)
-                            instrs)]
-                        (opt-count-instr-seq-uses! used (& next))
-                        (set! (array-ref out-slots write) (Block label next))
-                        (+= write 1))])))
-              (Array (ir.CompilerIrBlockSeq out-slots write))))))]))
+            (opt-cfg-blocks-need-phi-clean? (& index) (& folded))]
+          (match folded
+            [(Array seq)
+              (if (and (not needs-clean?) (= index.reach-count seq.len))
+                (begin
+                  (for [bi (iterator.range 0 seq.len)]
+                    (match (ir.compiler-ir-block-seq-borrow seq bi)
+                      [(Block _ instrs) (opt-count-instr-seq-uses! used instrs)]))
+                  (Array seq))
+                (let
+                  ;; Full-write: `index.reachable` has exactly `reach-count` true entries.
+                  [out-slots : (__tl_dyn-array ir.CompilerIrBlock)
+                    (unsafe
+                      (__tl_make-array-uninit
+                        ir.CompilerIrBlock
+                        index.reach-count))]
+                  [write : i64 0]
+                  (for [read (iterator.range 0 seq.len)]
+                    (when
+                      (array-ref index.reachable read)
+                      (match (ir.compiler-ir-block-seq-take! (&mut seq) read)
+                        [(Block label instrs)
+                          (let
+                            [next : ir.CompilerIrInstrSeq
+                              (if needs-clean?
+                                (opt-cfg-clean-instr-seq (& index) label instrs)
+                                instrs)]
+                            (opt-count-instr-seq-uses! used (& next))
+                            (set!
+                              (array-ref out-slots write)
+                              (Block label next))
+                            (+= write 1))])))
+                  (Array (ir.CompilerIrBlockSeq out-slots write))))])))]))
 
 (define (opt-cfg-phi-needs-clean?
   [index : (& index OptCfgIndex)]
@@ -42716,32 +42509,34 @@
 
 (define (opt-cfg-blocks-need-phi-clean?
   [index : (& index OptCfgIndex)]
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : bool
-  (for [bi (iterator.range 0 (array-length blocks))]
-    (when
-      (and (< bi (array-length index.reachable)) (array-ref index.reachable bi))
-      (match (& (array-ref blocks bi))
-        [(Block label instrs)
-          (let
-            [block-id : i64
-              (match (opt-cfg-index-id index label)
-                [(Some id) id]
-                [(None) (- 0 1)])]
-            (for [pos (iterator.range 0 instrs.len)]
-              (match (ir.compiler-ir-instr-seq-borrow instrs pos)
-                [(Phi dst inputs _)
-                  (when
-                    (opt-cfg-phi-needs-clean? index block-id dst inputs)
-                    (return true))]
-                [_ unit])))])))
+  [blocks : (& ir.CompilerIrBlockList)]) : bool
+  (match blocks
+    [(Array seq)
+      (for [bi (iterator.range 0 seq.len)]
+        (when
+          (and
+            (< bi (array-length index.reachable))
+            (array-ref index.reachable bi))
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block label instrs)
+              (let
+                [block-id : i64
+                  (match (opt-cfg-index-id index label)
+                    [(Some id) id]
+                    [(None) (- 0 1)])]
+                (for [pos (iterator.range 0 instrs.len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs pos)
+                    [(Phi dst inputs _)
+                      (when
+                        (opt-cfg-phi-needs-clean? index block-id dst inputs)
+                        (return true))]
+                    [_ unit])))])))])
   false)
 
 (define (opt-cfg-clean-reachable
   [blocks : ir.CompilerIrBlockList]
   [index : (&mut OptCfgIndex)]) : ir.CompilerIrBlockList
-  (if (opt-cfg-blocks-need-phi-clean?
-    index
-    (ir.compiler-ir-block-list-view (& blocks)))
+  (if (opt-cfg-blocks-need-phi-clean? index (& blocks))
     (let
       [out (opt-cfg-filter-clean-block-list index blocks)]
       (opt-cfg-index-force-refresh-blocks! index (& out))
@@ -42780,7 +42575,8 @@
               (if no-fold?
                 blocks
                 (opt-blocks-map blocks opt-cfg-fold-branches-block))]
-            [index : OptCfgIndex (opt-cfg-index-build-full (& work) tail-only?)]
+            [index : OptCfgIndex
+              (opt-cfg-index-build-with-mode (& work) tail-only?)]
             (if (= index.reach-count (opt-cfg-index-block-count (& index)))
               (let
                 [out (opt-cfg-clean-reachable work (&mut index))]
@@ -42937,6 +42733,7 @@
       (> (array-ref scratch var) 0))))
 
 (define (opt-cfg-merge-mergeable?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [scratch : (&mut scratch (__tl_dyn-array i32))]
   [entry-label : i64]
@@ -42961,7 +42758,7 @@
         (< pred-rpo 0)
         (<= rpo pred-rpo))
         false
-        (match (opt-cfg-index-find-block index label)
+        (match (opt-cfg-index-find-block-in blocks index label)
           [(No) false]
           [(Some block)
             (match block
@@ -42974,6 +42771,7 @@
                     (and
                       loops?
                       (opt-cfg-merge-loop-chain?
+                        blocks
                         index
                         entry-label
                         pred-label
@@ -43000,6 +42798,7 @@
 ;; is bounded by the block count, so a cycle of such blocks (unreachable code)
 ;; cannot hold it.
 (define (opt-cfg-merge-scalar-run-head
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [entry-label : i64]
   [label : i64]) : i64
@@ -43014,13 +42813,16 @@
           (set! done true)
           (let
             [pred : i64 (opt-label-ref preds 0)]
-            (match (opt-cfg-index-find-block index pred)
+            (match (opt-cfg-index-find-block-in blocks index pred)
               [(No) (set! done true)]
               [(Some block)
                 (match block
                   [(Block _ pred-instrs)
                     (if (= (opt-thread-jump-target pred-instrs) current)
-                      (if (match (opt-cfg-index-find-block index current)
+                      (if (match (opt-cfg-index-find-block-in
+                        blocks
+                        index
+                        current)
                         [(Some below)
                           (match below
                             [(Block _ below-instrs)
@@ -43053,6 +42855,7 @@
 ;; callee's) stays the multi-block versioner's, which prices its guard for the
 ;; loop as written.
 (define (opt-cfg-merge-loop-chain?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [entry-label : i64]
   [pred-label : i64]
@@ -43065,7 +42868,11 @@
         [(Branch _ then-label else-label)
           (let
             [head : i64
-              (opt-cfg-merge-scalar-run-head index entry-label pred-label)]
+              (opt-cfg-merge-scalar-run-head
+                blocks
+                index
+                entry-label
+                pred-label)]
             (and
               (not (= head entry-label))
               (not (= head (ir.compiler-ir-label-none)))
@@ -43120,6 +42927,7 @@
 
 ;; The block `label` absorbs, or `label-none`.
 (define (opt-cfg-merge-target
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [scratch : (&mut scratch (__tl_dyn-array i32))]
   [entry-label : i64]
@@ -43129,6 +42937,7 @@
   (let
     [target : i64 (opt-thread-jump-target instrs)]
     (if (opt-cfg-merge-mergeable?
+      blocks
       index
       scratch
       entry-label
@@ -43142,6 +42951,7 @@
 ;; Is `label` itself absorbed by its own predecessor? Only a block that is not
 ;; heads a merged run.
 (define (opt-cfg-merge-absorbed?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [scratch : (&mut scratch (__tl_dyn-array i32))]
   [entry-label : i64]
@@ -43153,12 +42963,13 @@
       false
       (let
         [pred-label : i64 (opt-label-ref preds 0)]
-        (match (opt-cfg-index-find-block index pred-label)
+        (match (opt-cfg-index-find-block-in blocks index pred-label)
           [(No) false]
           [(Some block)
             (match block
               [(Block _ pred-instrs)
                 (opt-cfg-merge-mergeable?
+                  blocks
                   index
                   scratch
                   entry-label
@@ -43168,6 +42979,7 @@
                   label)])])))))
 
 (define (opt-cfg-merge-block-candidate?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [scratch : (&mut scratch (__tl_dyn-array i32))]
   [entry-label : i64]
@@ -43177,7 +42989,14 @@
     [(Block label instrs)
       (not
         (=
-          (opt-cfg-merge-target index scratch entry-label loops? label instrs)
+          (opt-cfg-merge-target
+            blocks
+            index
+            scratch
+            entry-label
+            loops?
+            label
+            instrs)
           (ir.compiler-ir-label-none)))]))
 
 ;; One linear scan over the blocks the `cfg` stage just produced, reading the
@@ -43196,6 +43015,7 @@
         (for [slot (iterator.range 0 count)]
           (when
             (opt-cfg-merge-block-candidate?
+              blocks
               index
               scratch
               entry-label
@@ -43245,6 +43065,7 @@
             (ir.compiler-ir-instr-seq-borrow instrs pos)))))))
 
 (define (opt-cfg-merge-append-chain!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [scratch : (&mut scratch (__tl_dyn-array i32))]
   [redirect : (& redirect (__tl_dyn-array i64))]
@@ -43260,7 +43081,14 @@
     [target : i64
       (if (<= fuel 0)
         (ir.compiler-ir-label-none)
-        (opt-cfg-merge-target index scratch entry-label loops? label instrs))]
+        (opt-cfg-merge-target
+          blocks
+          index
+          scratch
+          entry-label
+          loops?
+          label
+          instrs))]
     (if (= target (ir.compiler-ir-label-none))
       (opt-cfg-merge-append-range! index redirect builder instrs count head?)
       (begin
@@ -43271,12 +43099,13 @@
           instrs
           (- count 1)
           head?)
-        (match (opt-cfg-index-find-block index target)
+        (match (opt-cfg-index-find-block-in blocks index target)
           [(No) unit]
           [(Some block)
             (match block
               [(Block _ next-instrs)
                 (opt-cfg-merge-append-chain!
+                  blocks
                   index
                   scratch
                   redirect
@@ -43289,6 +43118,7 @@
                   (- fuel 1))])])))))
 
 (define (opt-cfg-merge-chain-instrs
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [scratch : (&mut scratch (__tl_dyn-array i32))]
   [redirect : (& redirect (__tl_dyn-array i64))]
@@ -43302,6 +43132,7 @@
       (ir.compiler-ir-instr-builder-with-capacity
         (ir.compiler-ir-instr-seq-count instrs))]
     (opt-cfg-merge-append-chain!
+      blocks
       index
       scratch
       redirect
@@ -43347,6 +43178,7 @@
 
 ;; Walk the run that leaves `root-label` and record every block it absorbs.
 (define (opt-cfg-merge-mark-chain!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [scratch : (&mut scratch (__tl_dyn-array i32))]
   [entry-label : i64]
@@ -43360,19 +43192,27 @@
     [target : i64
       (if (<= fuel 0)
         (ir.compiler-ir-label-none)
-        (opt-cfg-merge-target index scratch entry-label loops? label instrs))]
+        (opt-cfg-merge-target
+          blocks
+          index
+          scratch
+          entry-label
+          loops?
+          label
+          instrs))]
     (if (= target (ir.compiler-ir-label-none))
       false
       (match (opt-cfg-index-id index target)
         [(None) false]
         [(Some id)
           (set! (array-ref redirect id) root-label)
-          (match (opt-cfg-index-find-block index target)
+          (match (opt-cfg-index-find-block-in blocks index target)
             [(No) unit]
             [(Some block)
               (match block
                 [(Block _ next-instrs)
                   (opt-cfg-merge-mark-chain!
+                    blocks
                     index
                     scratch
                     entry-label
@@ -43392,6 +43232,7 @@
     (set! (array-ref redirect id) (ir.compiler-ir-label-none))))
 
 (define (opt-cfg-merge-mark-all!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [scratch : (&mut scratch (__tl_dyn-array i32))]
   [entry-label : i64]
@@ -43405,14 +43246,22 @@
       (let
         [label : i64 (opt-cfg-index-label index id)]
         (when
-          (not (opt-cfg-merge-absorbed? index scratch entry-label loops? label))
-          (match (opt-cfg-index-block index id)
+          (not
+            (opt-cfg-merge-absorbed?
+              blocks
+              index
+              scratch
+              entry-label
+              loops?
+              label))
+          (match (opt-cfg-index-block-in blocks index id)
             [(No) unit]
             [(Some block)
               (match block
                 [(Block _ instrs)
                   (when
                     (opt-cfg-merge-mark-chain!
+                      blocks
                       index
                       scratch
                       entry-label
@@ -43430,6 +43279,7 @@
 ;; ascending id keeps the entry first and the layout the backend's fallthrough
 ;; rules read unchanged.
 (define (opt-cfg-merge-build-blocks
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [scratch : (&mut scratch (__tl_dyn-array i32))]
   [entry-label : i64]
@@ -43442,7 +43292,7 @@
     (for [id (iterator.range 0 count)]
       (when
         (= (array-ref redirect id) (ir.compiler-ir-label-none))
-        (match (opt-cfg-index-block index id)
+        (match (opt-cfg-index-block-in blocks index id)
           [(No) unit]
           [(Some block)
             (match block
@@ -43452,6 +43302,7 @@
                   (ir.CompilerIrBlock.Block
                     label
                     (opt-cfg-merge-chain-instrs
+                      blocks
                       index
                       scratch
                       redirect
@@ -43500,6 +43351,7 @@
         (opt-cfg-merge-fill-none! (&mut redirect) count)
         (if (not
           (opt-cfg-merge-mark-all!
+            blocks
             index
             (&mut scratch)
             entry-label
@@ -43509,6 +43361,7 @@
           (let
             [merged : ir.CompilerIrBlockList
               (opt-cfg-merge-build-blocks
+                blocks
                 index
                 (&mut scratch)
                 entry-label
@@ -43538,7 +43391,7 @@
   (if (<= fuel 0)
     (No)
     (let
-      [index : OptCfgIndex (opt-cfg-index-build-full blocks tail-only?)]
+      [index : OptCfgIndex (opt-cfg-index-build-with-mode blocks tail-only?)]
       (match (opt-cfg-merge-blocks-round-with-index
         blocks
         (& index)
@@ -43555,7 +43408,7 @@
             [(No) (Some next)]
             [(Some final) (Some final)])]))))
 
-;; `loops?` admits the two loop-shape merges (opt-cfg-merge-mergeable?). The
+;; `loops?` admits the two loop-shape merges (opt-cfg-merge-mergeable?blocks ). The
 ;; pipeline passes it outside the inliner's priced pipeline only: a loop the
 ;; merge makes one block is a loop the unroller then copies, and the checked
 ;; tier, which prices a candidate by the size of its optimized body, would read
@@ -44398,16 +44251,16 @@
   (opt-blocks-map-seq blocks opt-bool-branch-clone-instr-seq))
 
 (define (opt-cow-block!
-  [slots : (&mut (__tl_dyn-array ir.CompilerIrBlock))]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]
+  [work : (&mut (__tl_dyn-array ir.CompilerIrBlock))]
   [cloned : (&mut (__tl_dyn-array bool))]
   [id : i64]) : unit
-  (when
-    (and (> (array-length cloned) 0) (not (array-ref cloned id)))
-    (match (& (array-ref slots id))
-      [(Block b ins)
-        (set!
-          (array-ref slots id)
-          (Block b (ir.CompilerIrInstrSeq (opt-copy-instr-slots ins) ins.len)))])
+  (unless
+    (array-ref cloned id)
+    (set!
+      (array-ref work id)
+      (ir.clone-compiler-ir-block (opt-cfg-index-block-at blocks index id)))
     (set! (array-ref cloned id) true)))
 
 (define (opt-bool-branch-fuse-blocks-with-index
@@ -44867,11 +44720,12 @@
   found)
 
 (define (opt-thread-count-block-edge-uses
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [block-label : i64]
   [label : i64]
   [var : i64]) : i64
-  (match (opt-cfg-index-find-block index block-label)
+  (match (opt-cfg-index-find-block-in blocks index block-label)
     [(No) 0]
     [(Some block)
       (match block
@@ -44976,18 +44830,19 @@
   (No))
 
 (define (opt-thread-find-block
-  [index : (& index OptCfgIndex)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]
   [state : (& state OptThreadRoundState)]
-  [label : i64]) : (OptThreadBlockRef index state)
+  [label : i64]) : (OptThreadBlockRef blocks state)
   (if (= (array-length state.cow-cloned) 0)
-    (match (opt-cfg-index-find-block index label)
+    (match (opt-cfg-index-find-block-in blocks index label)
       [(Some blk) (FromIndex blk)]
       [(No) (No)])
     (match (opt-cfg-index-id index label)
       [(Some id)
         (if (array-ref state.cow-cloned id)
           (FromState (ir.compiler-ir-block-seq-borrow state.cow-blocks id))
-          (FromIndex (& (array-ref index.blocks id))))]
+          (FromIndex (opt-cfg-index-block-at blocks index id)))]
       [(None) (No)])))
 
 (define (opt-thread-pred-phi-jump?
@@ -45005,6 +44860,7 @@
           [_ false]))]))
 
 (define (opt-thread-cow-block-take!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [state : (&mut OptThreadRoundState)]
   [label : i64]) : OptMaybeBlock
@@ -45016,7 +44872,8 @@
             (array-ref state.cow-cloned id)
             (set!
               (array-ref state.cow-blocks.slots id)
-              (ir.clone-compiler-ir-block (& (array-ref index.blocks id))))
+              (ir.clone-compiler-ir-block
+                (opt-cfg-index-block-at blocks index id)))
             (set! (array-ref state.cow-cloned id) true))
           (Some (ir.compiler-ir-block-seq-take! (&mut state.cow-blocks) id)))
         (No))]
@@ -45101,6 +44958,7 @@
       (opt-thread-touch-chain! index state (& (deref rest)))]))
 
 (define (opt-thread-preds-touched?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [state : (& state OptThreadRoundState)]
   [label : i64]
@@ -45114,15 +44972,15 @@
         (when
           (and
             (> depth 0)
-            (match (opt-thread-find-block index state p)
+            (match (opt-thread-find-block blocks index state p)
               [(FromIndex pblock)
                 (and
                   (opt-thread-pred-phi-jump? pblock label)
-                  (opt-thread-preds-touched? index state p (- depth 1)))]
+                  (opt-thread-preds-touched? blocks index state p (- depth 1)))]
               [(FromState pblock)
                 (and
                   (opt-thread-pred-phi-jump? pblock label)
-                  (opt-thread-preds-touched? index state p (- depth 1)))]
+                  (opt-thread-preds-touched? blocks index state p (- depth 1)))]
               [(No) false]))
           (return true))))
     false))
@@ -45149,6 +45007,7 @@
     (when (> t2 (array-ref state.hi var)) (set! (array-ref state.hi var) t2))))
 
 (define (opt-thread-reach-ensure!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [state : (&mut state OptThreadRoundState)]
   [index : (& index OptCfgIndex)]
   [doms : (& doms OptDomInfo)]) : unit
@@ -45163,7 +45022,7 @@
     (set! state.lo (__tl_make-array i64 frame))
     (set! state.hi (__tl_make-array i64 frame))
     (for [id (iterator.range 0 n)]
-      (match (& (array-ref index.blocks id))
+      (match (opt-cfg-index-block-at blocks index id)
         [(Block _ instrs)
           (for [slot (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
             (let
@@ -45179,7 +45038,7 @@
                   (!= (array-ref state.def-block dst) (+ id 1))
                   (set! (array-ref state.def-block dst) -1)))))]))
     (for [id (iterator.range 0 n)]
-      (match (& (array-ref index.blocks id))
+      (match (opt-cfg-index-block-at blocks index id)
         [(Block _ instrs)
           (for [slot (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
             (let
@@ -45283,12 +45142,13 @@
 
 ;; The successor whose region holds every foreign reader of `var`, or `No`.
 (define (opt-thread-def-blocked
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
   [state : (&mut state OptThreadRoundState)]
   [spec : OptThreadMergeSpec]
   [var : i64]) : OptThreadBlocked
-  (opt-thread-reach-ensure! state index doms)
+  (opt-thread-reach-ensure! blocks state index doms)
   (let
     [none : i64 (ir.compiler-ir-label-none)]
     [blocked : i64 none]
@@ -45321,7 +45181,7 @@
               (set! blocked spec.false-label)]
             [else (return (No))])))
       (for [slot (iterator.range 0 (opt-cfg-index-block-count index))]
-        (match (& (array-ref index.blocks slot))
+        (match (opt-cfg-index-block-at blocks index slot)
           [(Block label instrs)
             (when
               (and
@@ -45350,6 +45210,7 @@
       (No))))
 
 (define (opt-thread-def-admissible
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
   [uses : (& uses (__tl_dyn-array i32))]
@@ -45361,6 +45222,7 @@
     [edge-uses : i64
       (+
         (opt-thread-count-block-edge-uses
+          blocks
           index
           spec.true-label
           spec.merge-label
@@ -45368,6 +45230,7 @@
         (if (= spec.true-label spec.false-label)
           0
           (opt-thread-count-block-edge-uses
+            blocks
             index
             spec.false-label
             spec.merge-label
@@ -45378,7 +45241,7 @@
       [(= (opt-bool-branch-use-count uses dst) (+ tail-uses edge-uses))
         (Some spec.blocked-label)]
       [else
-        (match (opt-thread-def-blocked index doms state spec dst)
+        (match (opt-thread-def-blocked blocks index doms state spec dst)
           [(No) (No)]
           [(Some owner)
             (if (or
@@ -45394,6 +45257,7 @@
 ;; Everything the merge defines -- its phis and the body Movs -- has to be
 ;; re-expressible at the redirected predecessor.
 (define (opt-thread-merge-defs-admissible?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
   [uses : (& uses (__tl_dyn-array i32))]
@@ -45420,6 +45284,7 @@
           (opt-addr-taken-var? (& opt-function-addr-taken.marks) dst))
           (return (No))
           (match (opt-thread-def-admissible
+            blocks
             index
             doms
             uses
@@ -45510,6 +45375,7 @@
 ;; Tail merge shapes with a phi prefix, pure Movs, one single-use defining
 ;; instruction (`UnOp Not (Var phi)` or compare `BinOp`), and the branch.
 (define (opt-thread-tail-shape
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [ctx : (OptThreadShapeCtx index doms uses instrs)]
   [type-segment-bases : i64]
   [state : (&mut state OptThreadRoundState)]) : OptThreadMerge
@@ -45534,6 +45400,7 @@
                   phi-var)]
               (if (and (= dst ctx.cond-var) (>= slot 0))
                 (match (opt-thread-merge-defs-admissible?
+                  blocks
                   ctx.index
                   ctx.doms
                   ctx.uses
@@ -45570,6 +45437,7 @@
                 (>= right-kind 0)
                 (> (+ left-kind right-kind) 0))
                 (match (opt-thread-merge-defs-admissible?
+                  blocks
                   ctx.index
                   ctx.doms
                   ctx.uses
@@ -45589,6 +45457,7 @@
           [_ (No)])))))
 
 (define (opt-thread-merge-shape
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [type-segment-bases : i64]
   [index : (& index OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
@@ -45628,6 +45497,7 @@
                   (> (- body-end phi-count) (opt-thread-max-body-instrs))
                   (not (opt-thread-body-movs? instrs phi-count body-end)))
                   (opt-thread-tail-shape
+                    blocks
                     (OptThreadShapeCtx
                       index
                       doms
@@ -45641,6 +45511,7 @@
                     type-segment-bases
                     state)
                   (match (opt-thread-merge-defs-admissible?
+                    blocks
                     index
                     doms
                     uses
@@ -45760,6 +45631,7 @@
 ;; The threaded edge skips the merge, and every forwarding block on the chain
 ;; between them, so a value has to be resolved through all of them in order.
 (define (opt-thread-translate-chain-next
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [cow-cloned : (& (__tl_dyn-array bool))]
   [cow-blocks : (& ir.CompilerIrBlockSeq)]
@@ -45772,6 +45644,7 @@
       (let
         [next-phi-count : i64 (opt-thread-phi-prefix-count next-instrs 0)]
         (opt-thread-translate-chain-value
+          blocks
           index
           cow-cloned
           cow-blocks
@@ -45783,6 +45656,7 @@
           carried))]))
 
 (define (opt-thread-translate-chain-value
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [cow-cloned : (& (__tl_dyn-array bool))]
   [cow-blocks : (& ir.CompilerIrBlockSeq)]
@@ -45818,14 +45692,16 @@
                 (= (array-length cow-cloned) 0)
                 (not (array-ref cow-cloned id)))
                 (opt-thread-translate-chain-next
+                  blocks
                   index
                   cow-cloned
                   cow-blocks
-                  (& (array-ref index.blocks id))
+                  (opt-cfg-index-block-at blocks index id)
                   (deref rest)
                   origin-label
                   (& carried))
                 (opt-thread-translate-chain-next
+                  blocks
                   index
                   cow-cloned
                   cow-blocks
@@ -45887,6 +45763,7 @@
                     [_ (No)])])])])]))
 
 (define (opt-thread-target-phis-repairable?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [cow-cloned : (& (__tl_dyn-array bool))]
   [cow-blocks : (& ir.CompilerIrBlockSeq)]
@@ -45901,6 +45778,7 @@
           (match (opt-thread-phi-input-value inputs edge.merge-label)
             [(Some carried)
               (match (opt-thread-translate-chain-value
+                blocks
                 index
                 cow-cloned
                 cow-blocks
@@ -45918,6 +45796,7 @@
   true)
 
 (define (opt-thread-repair-target-phis!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [cow-cloned : (& (__tl_dyn-array bool))]
   [cow-blocks : (& ir.CompilerIrBlockSeq)]
@@ -45933,6 +45812,7 @@
         (match (opt-thread-phi-input-value inputs edge.merge-label)
           [(Some carried)
             (match (opt-thread-translate-chain-value
+              blocks
               index
               cow-cloned
               cow-blocks
@@ -46062,6 +45942,7 @@
 ;; Retarget `origin`'s edge into the last block of `chain` straight onto
 ;; `target`, taking over the merge's `merge -> target` edge.
 (define (opt-thread-check-edge!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [uses : (&mut uses (__tl_dyn-array i32))]
   [state : (&mut state OptThreadRoundState)]
@@ -46082,6 +45963,7 @@
       (let
         [retarget
           (match (opt-thread-find-block
+            blocks
             index
             (& (deref state))
             edge.origin-label)
@@ -46106,6 +45988,7 @@
             (let
               [repairable? : bool
                 (match (opt-thread-find-block
+                  blocks
                   index
                   (& (deref state))
                   edge.target-label)
@@ -46113,6 +45996,7 @@
                     (match target-block
                       [(Block _ target-instrs)
                         (opt-thread-target-phis-repairable?
+                          blocks
                           index
                           (& state.cow-cloned)
                           (& state.cow-blocks)
@@ -46124,6 +46008,7 @@
                     (match target-block
                       [(Block _ target-instrs)
                         (opt-thread-target-phis-repairable?
+                          blocks
                           index
                           (& state.cow-cloned)
                           (& state.cow-blocks)
@@ -46138,6 +46023,7 @@
                   (when
                     apply?
                     (match (opt-thread-cow-block-take!
+                      blocks
                       index
                       state
                       edge.target-label)
@@ -46145,6 +46031,7 @@
                         (match matched-block
                           [(Block tlbl target-cow)
                             (opt-thread-repair-target-phis!
+                              blocks
                               index
                               (& state.cow-cloned)
                               (& state.cow-blocks)
@@ -46161,6 +46048,7 @@
                               (Block tlbl target-cow))])]
                       [(No) unit])
                     (match (opt-thread-cow-block-take!
+                      blocks
                       index
                       state
                       edge.origin-label)
@@ -46177,7 +46065,11 @@
                               edge.origin-label
                               (Block olbl o))])]
                       [(No) unit])
-                    (match (opt-thread-cow-block-take! index state via-label)
+                    (match (opt-thread-cow-block-take!
+                      blocks
+                      index
+                      state
+                      via-label)
                       [(Some matched-block)
                         (match matched-block
                           [(Block vlbl via-cow)
@@ -46197,6 +46089,7 @@
                   true)))])))))
 
 (define (opt-thread-apply-edge-budgeted!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [budget : (&mut budget (__tl_dyn-array i64))]
   [index : (& index OptCfgIndex)]
   [uses : (&mut uses (__tl_dyn-array i32))]
@@ -46209,7 +46102,15 @@
     (let
       [apply? : bool (= (array-length budget) 1)]
       [threaded : bool
-        (opt-thread-check-edge! index uses state chain merge-instrs edge apply?)]
+        (opt-thread-check-edge!
+          blocks
+          index
+          uses
+          state
+          chain
+          merge-instrs
+          edge
+          apply?)]
       (when
         threaded
         (if apply?
@@ -46219,6 +46120,7 @@
 
 ;; One phi input list, edge by edge.
 (define (opt-thread-scan-chain-inputs!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [budget : (&mut budget (__tl_dyn-array i64))]
   [type-segment-bases : i64]
   [index : (& index OptCfgIndex)]
@@ -46246,6 +46148,7 @@
                 (if (= target spec.blocked-label)
                   false
                   (opt-thread-apply-edge-budgeted!
+                    blocks
                     budget
                     index
                     uses
@@ -46270,7 +46173,11 @@
                 false
                 (let
                   [forward-maybe
-                    (match (opt-thread-find-block index (& (deref state)) label)
+                    (match (opt-thread-find-block
+                      blocks
+                      index
+                      (& (deref state))
+                      label)
                       [(FromIndex forward-block)
                         (opt-thread-forward-shape
                           type-segment-bases
@@ -46290,6 +46197,7 @@
                     [(No) false]
                     [(Some forward-inputs)
                       (opt-thread-scan-chain-inputs!
+                        blocks
                         budget
                         type-segment-bases
                         index
@@ -46328,6 +46236,7 @@
 
 ;; One merge's edges, predecessor by predecessor.
 (define (opt-thread-scan-preds!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [budget : (&mut budget (__tl_dyn-array i64))]
   [index : (& index OptCfgIndex)]
   [uses : (&mut uses (__tl_dyn-array i32))]
@@ -46346,7 +46255,11 @@
           (if (opt-thread-touched? index state pred-label)
             (No)
             (if mov?
-              (match (opt-thread-find-block index (& (deref state)) pred-label)
+              (match (opt-thread-find-block
+                blocks
+                index
+                (& (deref state))
+                pred-label)
                 [(FromIndex pred-block)
                   (match pred-block
                     [(Block _ pred-instrs)
@@ -46382,6 +46295,7 @@
                 (and
                   (not (= target spec.blocked-label))
                   (opt-thread-apply-edge-budgeted!
+                    blocks
                     budget
                     index
                     uses
@@ -46433,10 +46347,10 @@
 ;; above. Neither the mov scan (the predecessors define nothing) nor the JT-2
 ;; rail (the merge jumps into no separate link) reaches it. Each predecessor
 ;; edge is asked the rail's own question instead: the facts on its dominator
-;; chain (opt-thread-facts-collect!) decide `%c == true` or not, and a decided
+;; chain (opt-thread-facts-collect!blocks ) decide `%c == true` or not, and a decided
 ;; edge is redirected to the side it decided, dropping its phi inputs -- the
 ;; merge's definitions must be re-expressible there
-;; (opt-thread-merge-defs-admissible?), and an edge whose side is the one exit
+;; (opt-thread-merge-defs-admissible?blocks ), and an edge whose side is the one exit
 ;; that reads them stays. Nothing is cloned: the merge keeps the undecided
 ;; edges and the branch they still need.
 ;;
@@ -46448,6 +46362,7 @@
 ;; outer trip; the compare a latch re-tests is the loop-carried one the
 ;; allocator has already placed.
 (define (opt-thread-facts-preds-try!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [budget : (&mut budget (__tl_dyn-array i64))]
   [index : (& index OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
@@ -46476,6 +46391,7 @@
               false-label))
             false
             (match (opt-thread-merge-defs-admissible?
+              blocks
               index
               doms
               uses
@@ -46503,6 +46419,7 @@
                         (let
                           [origin : i64 (opt-label-ref preds i)]
                           (opt-thread-facts-collect!
+                            blocks
                             (&mut facts)
                             index
                             doms
@@ -46520,6 +46437,7 @@
                                   (and
                                     (not (= target blocked))
                                     (opt-thread-apply-edge-budgeted!
+                                      blocks
                                       budget
                                       index
                                       uses
@@ -46552,6 +46470,7 @@
         [_ false]))))
 
 (define (opt-thread-try-block!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [budget : (&mut budget (__tl_dyn-array i64))]
   [type-segment-bases : i64]
   [index : (& index OptCfgIndex)]
@@ -46574,6 +46493,7 @@
                   (opt-thread-touched? index state f))]
               [_ true])
             (opt-thread-preds-touched?
+              blocks
               index
               state
               merge-label
@@ -46581,6 +46501,7 @@
         (return false))
       (set! (array-ref budget 0) (opt-thread-pred-budget))
       (match (opt-thread-merge-shape
+        blocks
         type-segment-bases
         index
         doms
@@ -46593,6 +46514,7 @@
             (= state.cur-mark 1)
             (or
               (opt-thread-phi-chain-try!
+                blocks
                 budget
                 type-segment-bases
                 index
@@ -46602,6 +46524,7 @@
                 merge-label
                 instrs)
               (opt-thread-facts-preds-try!
+                blocks
                 budget
                 index
                 doms
@@ -46622,6 +46545,7 @@
             false-label)
           (if (< phi-slot 0)
             (opt-thread-scan-preds!
+              blocks
               budget
               index
               uses
@@ -46642,6 +46566,7 @@
             (match (ir.compiler-ir-instr-seq-borrow instrs phi-slot)
               [(Phi _ inputs _)
                 (opt-thread-scan-chain-inputs!
+                  blocks
                   budget
                   type-segment-bases
                   index
@@ -46661,6 +46586,7 @@
               [_ false]))]
         [(Compare phi-count blocked-label true-label false-label)
           (opt-thread-scan-preds!
+            blocks
             budget
             index
             uses
@@ -46685,24 +46611,26 @@
   [doms : (& doms OptDomInfo)]
   [uses : (&mut uses (__tl_dyn-array i32))]
   [state : (&mut state OptThreadRoundState)]
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [start : i64]) : i64
   (let
+    [view (ir.compiler-ir-block-list-view blocks)]
     [apply? : bool (= (array-length budget) 1)]
     [first-changed : i64 -1]
-    (for [i (iterator.range start (array-length blocks))]
+    (for [i (iterator.range start (array-length view))]
       (when
         (opt-thread-try-block!
+          blocks
           budget
           type-segment-bases
           index
           doms
           uses
           state
-          (& (array-ref blocks i)))
+          (& (array-ref view i)))
         (when (< first-changed 0) (set! first-changed i))
         (when (or (not apply?) (< state.cur-mark 0)) (return first-changed))
-        (match (& (array-ref blocks i))
+        (match (& (array-ref view i))
           [(Block lbl _)
             (let
               [succs : OptLabelSet (opt-cfg-index-successors index lbl)]
@@ -46853,7 +46781,7 @@
         (& context.doms)
         (&mut uses)
         (&mut state)
-        (ir.compiler-ir-block-list-view (& blocks))
+        (& blocks)
         0)]
     (when (< merge 0) (return (Result blocks false)))
     (opt-thread-round-cow-start! (&mut state) (& blocks))
@@ -46868,7 +46796,7 @@
             (& context.doms)
             (&mut uses)
             (&mut state)
-            (ir.compiler-ir-block-list-view (& blocks))
+            (& blocks)
             merge)
           0)]
       (Result (opt-thread-round-cow-finish! (&mut state) blocks) changed?))))
@@ -46956,7 +46884,7 @@
         (& context.doms)
         (&mut uses)
         (&mut state)
-        (ir.compiler-ir-block-list-view (& blocks))
+        (& blocks)
         0)]
     (when (< merge 0) (return (Result blocks false)))
     (opt-thread-round-cow-start! (&mut state) (& blocks))
@@ -46971,7 +46899,7 @@
             (& context.doms)
             (&mut uses)
             (&mut state)
-            (ir.compiler-ir-block-list-view (& blocks))
+            (& blocks)
             merge)
           0)]
       [next : ir.CompilerIrBlockList
@@ -47415,6 +47343,7 @@
 ;; Up the dominator chain from `child-label`: a dominator whose branch is the
 ;; only way into the child establishes its edge's fact everywhere below.
 (define (opt-thread-facts-collect-doms!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [facts : (&mut facts (__tl_dyn-array i64))]
   [index : (& index OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
@@ -47434,7 +47363,7 @@
               [parent-label : i64 (opt-cfg-index-label index parent-id)]
               (when
                 (opt-thread-sole-pred? index child-label parent-label)
-                (match (opt-cfg-index-find-block index parent-label)
+                (match (opt-cfg-index-find-block-in blocks index parent-label)
                   [(No) unit]
                   [(Some block)
                     (match block
@@ -47445,19 +47374,21 @@
 
 ;; Everything known on the edge `origin -> merge`.
 (define (opt-thread-facts-collect!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [facts : (&mut facts (__tl_dyn-array i64))]
   [index : (& index OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
   [origin-label : i64]
   [merge-label : i64]) : unit
   (opt-thread-facts-reset! facts)
-  (match (opt-cfg-index-find-block index origin-label)
+  (match (opt-cfg-index-find-block-in blocks index origin-label)
     [(No) unit]
     [(Some block)
       (match block
         [(Block _ instrs)
           (opt-thread-facts-from-branch! facts instrs merge-label)])])
   (opt-thread-facts-collect-doms!
+    blocks
     facts
     index
     doms
@@ -47618,6 +47549,7 @@
 
 ;; Is `label` a link entered from `from-label` alone and forward of it?
 (define (opt-thread-chain-link-block?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [uses : (& uses (__tl_dyn-array i32))]
   [from-label : i64]
@@ -47632,7 +47564,7 @@
         (<= rpo from-rpo)
         (not (opt-thread-sole-pred? index label from-label)))
         false
-        (match (opt-cfg-index-find-block index label)
+        (match (opt-cfg-index-find-block-in blocks index label)
           [(No) false]
           [(Some block)
             (match block
@@ -47650,6 +47582,7 @@
 ;; `exit-labels`/`exit-froms`; counts in `counts` (0 nodes, 1 exits). False
 ;; when the tree outgrows the fuel.
 (define (opt-thread-chain-collect!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [uses : (& uses (__tl_dyn-array i32))]
   [chain-labels : (&mut chain-labels (__tl_dyn-array i64))]
@@ -47660,7 +47593,7 @@
   [fuel : i64]) : bool
   (if (>= (array-ref counts 0) fuel)
     false
-    (match (opt-cfg-index-find-block index label)
+    (match (opt-cfg-index-find-block-in blocks index label)
       [(No) false]
       [(Some block)
         (match block
@@ -47672,6 +47605,7 @@
                 (set! (array-ref counts 0) (+ (array-ref counts 0) 1))
                 (and
                   (opt-thread-chain-collect-successor!
+                    blocks
                     index
                     uses
                     chain-labels
@@ -47682,6 +47616,7 @@
                     true-label
                     fuel)
                   (opt-thread-chain-collect-successor!
+                    blocks
                     index
                     uses
                     chain-labels
@@ -47693,6 +47628,7 @@
                     fuel))])])])))
 
 (define (opt-thread-chain-collect-successor!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [uses : (& uses (__tl_dyn-array i32))]
   [chain-labels : (&mut chain-labels (__tl_dyn-array i64))]
@@ -47702,8 +47638,9 @@
   [from-label : i64]
   [label : i64]
   [fuel : i64]) : bool
-  (if (opt-thread-chain-link-block? index uses from-label label)
+  (if (opt-thread-chain-link-block? blocks index uses from-label label)
     (opt-thread-chain-collect!
+      blocks
       index
       uses
       chain-labels
@@ -47755,9 +47692,10 @@
   (exit-count i64))
 
 (define (opt-thread-chain-blocked
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [ctx : (OptThreadChainCheck index doms merge-instrs chain-labels exit-labels)]
   [state : (&mut state OptThreadRoundState)]) : OptThreadBlocked
-  (opt-thread-reach-ensure! state ctx.index ctx.doms)
+  (opt-thread-reach-ensure! blocks state ctx.index ctx.doms)
   (let
     [block-count : i64 (opt-cfg-index-block-count ctx.index)]
     [blocked : i64 (ir.compiler-ir-label-none)]
@@ -47773,7 +47711,7 @@
               (opt-addr-taken-var? (& opt-function-addr-taken.marks) var))
             (return (No)))
           (for [slot (iterator.range 0 block-count)]
-            (match (& (array-ref ctx.index.blocks slot))
+            (match (opt-cfg-index-block-at blocks ctx.index slot)
               [(Block label instrs)
                 (when
                   (and
@@ -47828,6 +47766,7 @@
   (origin-label i64))
 
 (define (opt-thread-chain-exit
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [ctx : (OptThreadExitCtx index uses merge-instrs facts)]
   [start-from : i64]
   [start-label : i64]
@@ -47838,8 +47777,8 @@
     [left : i64 fuel]
     (while (and
       (> left 0)
-      (opt-thread-chain-link-block? ctx.index ctx.uses from-label label))
-      (match (opt-cfg-index-find-block ctx.index label)
+      (opt-thread-chain-link-block? blocks ctx.index ctx.uses from-label label))
+      (match (opt-cfg-index-find-block-in blocks ctx.index label)
         [(No) (return (No))]
         [(Some block)
           (match block
@@ -47873,6 +47812,7 @@
                             false-label)]
                         (unless
                           (opt-thread-chain-link-block?
+                            blocks
                             ctx.index
                             ctx.uses
                             label
@@ -47949,6 +47889,7 @@
     unit))
 
 (define (opt-thread-phi-chain-collapse-scan!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [type-segment-bases : i64]
   [index : (& index OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
@@ -47975,12 +47916,14 @@
                     [input (ir.compiler-ir-phi-input-seq-borrow inputs i)]
                     [origin : i64 input.label]
                     (opt-thread-facts-collect!
+                      blocks
                       facts
                       index
                       doms
                       origin
                       merge-label)
                     (match (opt-thread-chain-exit
+                      blocks
                       (OptThreadExitCtx
                         type-segment-bases
                         index
@@ -48031,6 +47974,7 @@
 ;; still holds runs to one exit -- through one link, or to an exit with no phi
 ;; -- the merge jumps there itself.
 (define (opt-thread-phi-chain-collapse!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [type-segment-bases : i64]
   [index : (& index OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
@@ -48046,9 +47990,10 @@
     [from : i64 (ir.compiler-ir-label-none)]
     [same-from? : bool true]
     [merge-ok? : bool
-      (match (opt-thread-find-block index (& (deref state)) merge-label)
+      (match (opt-thread-find-block blocks index (& (deref state)) merge-label)
         [(FromIndex mblock)
           (opt-thread-phi-chain-collapse-scan!
+            blocks
             type-segment-bases
             index
             doms
@@ -48063,6 +48008,7 @@
             (&mut same-from?))]
         [(FromState mblock)
           (opt-thread-phi-chain-collapse-scan!
+            blocks
             type-segment-bases
             index
             doms
@@ -48083,7 +48029,7 @@
       false
       (let
         [exit-state : i64
-          (match (opt-thread-find-block index (& (deref state)) exit)
+          (match (opt-thread-find-block blocks index (& (deref state)) exit)
             [(FromIndex eblock)
               (opt-thread-phi-chain-collapse-exit-state
                 eblock
@@ -48104,7 +48050,7 @@
               apply?
               (when
                 (= exit-state 1)
-                (match (opt-thread-cow-block-take! index state exit)
+                (match (opt-thread-cow-block-take! blocks index state exit)
                   [(Some matched-block)
                     (match matched-block
                       [(Block elbl exit-cow)
@@ -48119,7 +48065,7 @@
                           exit
                           (Block elbl exit-cow))])]
                   [(No) unit]))
-              (match (opt-thread-cow-block-take! index state merge-label)
+              (match (opt-thread-cow-block-take! blocks index state merge-label)
                 [(Some matched-block)
                   (match matched-block
                     [(Block mlbl m)
@@ -48142,6 +48088,7 @@
 
 ;; The JT-2 rail over one merge block: phis and a jump into a compare run.
 (define (opt-thread-phi-chain-try!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [budget : (&mut budget (__tl_dyn-array i64))]
   [type-segment-bases : i64]
   [index : (& index OptCfgIndex)]
@@ -48163,7 +48110,13 @@
         (if (or
           (= head-label (ir.compiler-ir-label-none))
           (< pred-count 2)
-          (not (opt-thread-chain-link-block? index uses merge-label head-label)))
+          (not
+            (opt-thread-chain-link-block?
+              blocks
+              index
+              uses
+              merge-label
+              head-label)))
           false
           (let
             [fuel : i64 (opt-thread-phi-chain-fuel)]
@@ -48176,6 +48129,7 @@
             [facts : (__tl_dyn-array i64) (opt-thread-facts-new)]
             (if (not
               (opt-thread-chain-collect!
+                blocks
                 index
                 uses
                 (&mut chain-labels)
@@ -48186,6 +48140,7 @@
                 fuel))
               false
               (match (opt-thread-chain-blocked
+                blocks
                 (OptThreadChainCheck
                   index
                   doms
@@ -48206,12 +48161,14 @@
                       (let
                         [origin : i64 (opt-label-ref preds i)]
                         (opt-thread-facts-collect!
+                          blocks
                           (&mut facts)
                           index
                           doms
                           origin
                           merge-label)
                         (match (opt-thread-chain-exit
+                          blocks
                           (OptThreadExitCtx
                             type-segment-bases
                             index
@@ -48227,13 +48184,17 @@
                           [(Some from-label exit-label)
                             (when
                               (not (= exit-label blocked))
-                              (match (opt-cfg-index-find-block index from-label)
+                              (match (opt-cfg-index-find-block-in
+                                blocks
+                                index
+                                from-label)
                                 [(No) unit]
                                 [(Some from-block)
                                   (match from-block
                                     [(Block _ from-instrs)
                                       (when
                                         (opt-thread-apply-edge-budgeted!
+                                          blocks
                                           budget
                                           index
                                           uses
@@ -48259,6 +48220,7 @@
                                         (set! changed true))])]))])))
                     (when
                       (opt-thread-phi-chain-collapse!
+                        blocks
                         type-segment-bases
                         index
                         doms
@@ -48372,9 +48334,13 @@
 
 ;; The entry block stays reachable as block 0 no matter what happens to its
 ;; predecessors, so straightening through it would strand it rather than remove
-;; it. Leave it out of the forwarding set.
+;; it. Leave it out of the forwarding set. The rewrite reads block `id` from
+;; `work` once `opt-cow-block!` copied it there (`cloned`), else from `blocks`.
 (define (opt-cfg-straighten-label-forward
+  [blocks : (& ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
+  [work : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [cloned : (& (__tl_dyn-array bool))]
   [entry-label : i64]
   [label : i64]) : i64
   (if (or
@@ -48383,11 +48349,15 @@
       opt-cfg-straighten-protect-on?
       (opt_i64_i64_map.contains? (& opt-cfg-straighten-protected) label)))
     (ir.compiler-ir-label-none)
-    (match (opt-cfg-index-find-block index label)
-      [(No) (ir.compiler-ir-label-none)]
-      [(Some block)
+    (match (opt-cfg-index-id index label)
+      [(None) (ir.compiler-ir-label-none)]
+      [(Some id)
         (let
-          [target : i64 (opt-cfg-straighten-block-forward block)]
+          [target : i64
+            (if (array-ref cloned id)
+              (opt-cfg-straighten-block-forward (& (array-ref work id)))
+              (opt-cfg-straighten-block-forward
+                (opt-cfg-index-block-at blocks index id)))]
           (if (opt-cfg-straighten-falls-through? index label target)
             (ir.compiler-ir-label-none)
             target))])))
@@ -48395,7 +48365,10 @@
 ;; Bounded by the block count, so a ring of trampolines -- unreachable in
 ;; practice but representable -- reports no chain instead of spinning.
 (define (opt-cfg-straighten-resolve
+  [blocks : (& ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
+  [work : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [cloned : (& (__tl_dyn-array bool))]
   [entry-label : i64]
   [label : i64]
   [via : i64]
@@ -48403,12 +48376,27 @@
   (if (<= fuel 0)
     (No)
     (let
-      [next : i64 (opt-cfg-straighten-label-forward index entry-label label)]
+      [next : i64
+        (opt-cfg-straighten-label-forward
+          blocks
+          index
+          work
+          cloned
+          entry-label
+          label)]
       (if (= next (ir.compiler-ir-label-none))
         (if (= via (ir.compiler-ir-label-none))
           (No)
           (Some label via))
-        (opt-cfg-straighten-resolve index entry-label next label (- fuel 1))))))
+        (opt-cfg-straighten-resolve
+          blocks
+          index
+          work
+          cloned
+          entry-label
+          next
+          label
+          (- fuel 1))))))
 
 (define (opt-cfg-straighten-cases-contain?
   [cases : (& cases ir.CompilerIrSwitchCaseSeq)]
@@ -48436,28 +48424,64 @@
 (define (opt-cfg-straighten-mark! [flag : (&mut flag (__tl_dyn-array i64))]) : unit
   (+= (array-ref flag 0) 1))
 
+;; Whether `edge` can move onto the target whose instructions are `ins`: 0 when
+;; its phis could not express the edge, 1 when it moves as is, and 2 when its
+;; phis need repair.
+(define (opt-cfg-straighten-target-verdict
+  [blocks : (& ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]
+  [edge : OptThreadEdgeSpec]
+  [target : (& ir.CompilerIrBlock)]) : i64
+  (match target
+    [(Block _ ins)
+      (cond
+        [(not
+            (opt-thread-target-phis-repairable?
+              blocks
+              index
+              (& (__tl_make-array bool 0))
+              (&
+                (ir.CompilerIrBlockSeq (__tl_make-array ir.CompilerIrBlock 0) 0))
+              ins
+              (& (ir.compiler-ir-instr-seq-empty))
+              (& (Nil))
+              edge))
+          0]
+        [(and
+            (> ins.len 0)
+            (match (ir.compiler-ir-instr-seq-borrow ins 0)
+              [(Phi _ _ _) true]
+              [_ false]))
+          2]
+        [else 1])]))
+
 ;; Retarget one successor edge, or hand back the label unchanged. `original` is
 ;; the terminator as it stood before this block was touched, and `accepted`
 ;; holds the labels its earlier edges have already been pointed at; a
 ;; destination named by either would make this block a duplicate predecessor of
 ;; that destination, which a phi input list cannot express.
 (defstruct OptStraightenCtx
-  (:lifetimes index original cloned)
-  (index (&mut index OptCfgIndex))
+  (:lifetimes blocks index original work cloned)
+  (blocks (& blocks ir.CompilerIrBlockList))
+  (index (& index OptCfgIndex))
   (entry-label i64)
   (pred-label i64)
   (original (& original ir.CompilerIrInstr))
   (fuel i64)
+  (work (&mut work (__tl_dyn-array ir.CompilerIrBlock)))
   (cloned (&mut cloned (__tl_dyn-array bool))))
 
 (define (opt-cfg-straighten-edge
-  [ctx : (&mut (OptStraightenCtx index original cloned))]
+  [ctx : (&mut (OptStraightenCtx blocks index original work cloned))]
   [uses : (&mut uses (__tl_dyn-array i32))]
   [accepted : OptLabelSet]
   [flag : (&mut flag (__tl_dyn-array i64))]
   [successor : i64]) : i64
   (match (opt-cfg-straighten-resolve
+    ctx.blocks
     ctx.index
+    ctx.work
+    ctx.cloned
     ctx.entry-label
     successor
     (ir.compiler-ir-label-none)
@@ -48475,54 +48499,49 @@
           [(Some tid)
             (let
               [edge (OptThreadEdgeSpec ctx.pred-label via target 0 0 0)]
-              [empty (ir.compiler-ir-instr-seq-empty)]
-              [no-cloned : (__tl_dyn-array bool) (__tl_make-array bool 0)]
-              [no-blocks : ir.CompilerIrBlockSeq
-                (ir.CompilerIrBlockSeq (__tl_make-array ir.CompilerIrBlock 0) 0)]
-              [ok? : bool
-                (match (& (array-ref ctx.index.blocks tid))
-                  [(Block _ ins)
-                    (opt-thread-target-phis-repairable?
-                      ctx.index
-                      (& no-cloned)
-                      (& no-blocks)
-                      ins
-                      (& empty)
-                      (& (Nil))
-                      edge)])]
-              (unless ok? (return successor))
+              [verdict : i64
+                (if (array-ref ctx.cloned tid)
+                  (opt-cfg-straighten-target-verdict
+                    ctx.blocks
+                    ctx.index
+                    edge
+                    (& (array-ref ctx.work tid)))
+                  (opt-cfg-straighten-target-verdict
+                    ctx.blocks
+                    ctx.index
+                    edge
+                    (opt-cfg-index-block-at ctx.blocks ctx.index tid)))]
+              (when (= verdict 0) (return successor))
               (when
-                (match (& (array-ref ctx.index.blocks tid))
-                  [(Block _ ins)
-                    (and
-                      (> ins.len 0)
-                      (match (ir.compiler-ir-instr-seq-borrow ins 0)
-                        [(Phi _ _ _) true]
-                        [_ false]))])
-                (opt-cow-block! (&mut ctx.index.blocks) ctx.cloned tid)
+                (= verdict 2)
+                (opt-cow-block! ctx.blocks ctx.index ctx.work ctx.cloned tid)
                 (match (replace!
-                  (array-ref ctx.index.blocks tid)
+                  (array-ref ctx.work tid)
                   (Block
                     (ir.compiler-ir-label-none)
                     (ir.compiler-ir-instr-seq-empty)))
                   [(Block tlbl ti)
                     (opt-thread-repair-target-phis!
+                      ctx.blocks
                       ctx.index
-                      (& no-cloned)
-                      (& no-blocks)
+                      (& (__tl_make-array bool 0))
+                      (&
+                        (ir.CompilerIrBlockSeq
+                          (__tl_make-array ir.CompilerIrBlock 0)
+                          0))
                       (&mut ti)
                       uses
                       (&mut (__tl_make-array i64 0))
-                      (& empty)
+                      (& (ir.compiler-ir-instr-seq-empty))
                       (& (Nil))
                       edge)
-                    (set! (array-ref ctx.index.blocks tid) (Block tlbl ti))]))
+                    (set! (array-ref ctx.work tid) (Block tlbl ti))]))
               (opt-cfg-straighten-mark! flag)
               target)]))]))
 
 ;; The default edge is decided first so the case walk can see it in `accepted`.
 (define (opt-cfg-straighten-switch
-  [ctx : (&mut (OptStraightenCtx index original cloned))]
+  [ctx : (&mut (OptStraightenCtx blocks index original work cloned))]
   [uses : (&mut uses (__tl_dyn-array i32))]
   [flag : (&mut flag (__tl_dyn-array i64))]
   [value : ir.CompilerIrValue]
@@ -48558,7 +48577,9 @@
       next-default)))
 
 (define (opt-cfg-straighten-terminator
-  [index : (&mut index OptCfgIndex)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [index : (& index OptCfgIndex)]
+  [work : (&mut work (__tl_dyn-array ir.CompilerIrBlock))]
   [cloned : (&mut cloned (__tl_dyn-array bool))]
   [uses : (&mut uses (__tl_dyn-array i32))]
   [entry-label : i64]
@@ -48567,7 +48588,16 @@
   [instr : (& ir.CompilerIrInstr)]
   [fuel : i64]) : ir.CompilerIrInstr
   (let
-    [ctx (OptStraightenCtx index entry-label pred-label instr fuel cloned)]
+    [ctx
+      (OptStraightenCtx
+        blocks
+        index
+        entry-label
+        pred-label
+        instr
+        fuel
+        work
+        cloned)]
     (match instr
       [(Jump target)
         (Jump (opt-cfg-straighten-edge (&mut ctx) uses (Nil) flag target))]
@@ -48593,35 +48623,54 @@
           default-label)]
       [_ (Jump (ir.compiler-ir-label-none))])))
 
+;; The terminator slot of `block` and a copy of its terminator; an empty block
+;; leaves both untouched.
+(define (opt-cfg-straighten-read-tail!
+  [block : (& ir.CompilerIrBlock)]
+  [slot : (&mut i64)]
+  [orig : (&mut ir.CompilerIrInstr)]) : unit
+  (match block
+    [(Block _ ins)
+      (when
+        (> ins.len 0)
+        (set! (deref slot) (- ins.len 1))
+        (set!
+          (deref orig)
+          (ir.clone-compiler-ir-instr
+            (ir.compiler-ir-instr-seq-borrow ins (- ins.len 1)))))]))
+
 (define (opt-cfg-straighten-round!
-  [index : (&mut index OptCfgIndex)]
-  [cloned : (&mut cloned (__tl_dyn-array bool))]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]
+  [work : (&mut (__tl_dyn-array ir.CompilerIrBlock))]
+  [cloned : (&mut (__tl_dyn-array bool))]
   [uses : (&mut uses (__tl_dyn-array i32))]
   [entry-label : i64]
   [flag : (&mut flag (__tl_dyn-array i64))]
   [fuel : i64]) : unit
-  (for [bid (iterator.range 0 (array-length index.blocks))]
+  (for [bid (iterator.range 0 (array-length work))]
     (let
       [before : i64 (array-ref flag 0)]
-      [label : i64 0]
+      [label : i64 (opt-cfg-index-label index bid)]
       [slot : i64 -1]
       [orig : ir.CompilerIrInstr (Jump (ir.compiler-ir-label-none))]
-      (match (& (array-ref index.blocks bid))
-        [(Block blabel ins)
-          (when
-            (> ins.len 0)
-            (set! label blabel)
-            (set! slot (- ins.len 1))
-            (set!
-              orig
-              (ir.clone-compiler-ir-instr
-                (ir.compiler-ir-instr-seq-borrow ins slot))))])
+      (if (array-ref cloned bid)
+        (opt-cfg-straighten-read-tail!
+          (& (array-ref work bid))
+          (&mut slot)
+          (&mut orig))
+        (opt-cfg-straighten-read-tail!
+          (opt-cfg-index-block-at blocks index bid)
+          (&mut slot)
+          (&mut orig)))
       (when
         (>= slot 0)
         (let
           [next
             (opt-cfg-straighten-terminator
+              blocks
               index
+              work
               cloned
               uses
               entry-label
@@ -48631,15 +48680,15 @@
               fuel)]
           (when
             (!= (array-ref flag 0) before)
-            (opt-cow-block! (&mut index.blocks) cloned bid)
+            (opt-cow-block! blocks index work cloned bid)
             (match (replace!
-              (array-ref index.blocks bid)
+              (array-ref work bid)
               (Block
                 (ir.compiler-ir-label-none)
                 (ir.compiler-ir-instr-seq-empty)))
               [(Block blbl c)
                 (ir.compiler-ir-instr-seq-set! (&mut c) slot next)
-                (set! (array-ref index.blocks bid) (Block blbl c))])))))))
+                (set! (array-ref work bid) (Block blbl c))])))))))
 
 ;; Also serves as "the label of the block after this one" when applied to a
 ;; list tail.
@@ -48682,9 +48731,10 @@
             (return true)))
         false)]))
 
-;; The rewrite mutates instruction sequences, so it works on a deep clone and
-;; hands back the untouched input list when it changes nothing. `blocks` may
-;; still be aliased by the pipeline head. The trailing `opt-cfg-simplify-blocks`
+;; The rewrite copies a block the first time it rewrites one
+;; (`opt-cow-block!`) and hands back the untouched input list when it changes
+;; nothing. `blocks` stays the caller's: a changed result clones the blocks the
+;; rewrite left alone, because the commit may still fall back to the input. The trailing `opt-cfg-simplify-blocks`
 ;; is what actually deletes the blocks this pass orphaned, and what drops the
 ;; phi inputs they leave behind: `opt-cfg-filter-clean-blocks` filters every phi
 ;; against the destination's REACHABLE predecessor set, so an input from a
@@ -48700,13 +48750,17 @@
       (if (not (opt-cfg-index-labels-unique? (& index)))
         (Result (ir.compiler-ir-block-list-empty) false)
         (let
-          [n : i64 (array-length index.blocks)]
+          [n : i64 (opt-cfg-index-block-count (& index))]
           [uses : (__tl_dyn-array i32)
             (opt-dce-copy-used (opt-use-cache-counts cache frame blocks))]
           [flag : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+          [work : (__tl_dyn-array ir.CompilerIrBlock)
+            (__tl_make-array ir.CompilerIrBlock n)]
           [cloned : (__tl_dyn-array bool) (__tl_make-array bool n)]
           (opt-cfg-straighten-round!
-            (&mut index)
+            blocks
+            (& index)
+            (&mut work)
             (&mut cloned)
             (&mut uses)
             (opt-cfg-straighten-head-label blocks)
@@ -48714,10 +48768,17 @@
             (+ n 1))
           (if (= (array-ref flag 0) 0)
             (Result (ir.compiler-ir-block-list-empty) false)
-            (Result
-              (opt-cfg-simplify-blocks
-                (Array (ir.CompilerIrBlockSeq index.blocks n)))
-              true)))))))
+            (begin
+              (for [bid (iterator.range 0 n)]
+                (unless
+                  (array-ref cloned bid)
+                  (set!
+                    (array-ref work bid)
+                    (ir.clone-compiler-ir-block
+                      (opt-cfg-index-block-at blocks (& index) bid)))))
+              (Result
+                (opt-cfg-simplify-blocks (Array (ir.CompilerIrBlockSeq work n)))
+                true))))))))
 
 ;; ST-2. The late threader retargets the jump of a jump-only arm whose phi
 ;; inputs decided its tree, so an arm that fell through when the pass above ran
@@ -48737,6 +48798,7 @@
   (opt_i64_i64_map.with-capacity 0))
 
 (define (opt-cfg-straighten-loop-boundary-fill!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [total : i64]
   [loops : (& loops (Slice OptNaturalLoop))]
@@ -48750,7 +48812,7 @@
         (let
           [label : i64 (opt-cfg-index-label index id)]
           [onto-header? : bool
-            (match (opt-cfg-index-block index id)
+            (match (opt-cfg-index-block-in blocks index id)
               [(No) false]
               [(Some block) (= (opt-cfg-straighten-block-forward block) header)])]
           (cond
@@ -48784,6 +48846,7 @@
           [loops-guard (opt-cfg-natural-loops-with-context blocks (& context))]
           [out : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
           (opt-cfg-straighten-loop-boundary-fill!
+            blocks
             (& context.doms.index)
             (opt-cfg-index-block-count (& context.doms.index))
             (opt_natural_loop_vec.view
@@ -49695,6 +49758,7 @@
 ;; The join a jump-only arm forwards to, when the arm is reached only from
 ;; `source`; `label-none` otherwise.
 (define (opt-join-select-arm
+  [seq : (& ir.CompilerIrBlockSeq)]
   [index : (& index OptCfgIndex)]
   [source : i64]
   [label : i64]) : i64
@@ -49713,16 +49777,13 @@
         (cast (array-ref index.preds.edges (opt-i32-at offsets id)) : i64)
         source))
       (ir.compiler-ir-label-none)
-      (match (opt-cfg-index-block index id)
-        [(Some opt-blk)
-          (match opt-blk
-            [(Block _ instrs)
-              (if (= instrs.len 1)
-                (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-                  [(Jump target) target]
-                  [_ (ir.compiler-ir-label-none)])
-                (ir.compiler-ir-label-none))])]
-        [(No) (ir.compiler-ir-label-none)]))))
+      (match (ir.compiler-ir-block-seq-borrow seq id)
+        [(Block _ instrs)
+          (if (= instrs.len 1)
+            (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+              [(Jump target) target]
+              [_ (ir.compiler-ir-label-none)])
+            (ir.compiler-ir-label-none))]))))
 
 ;; A compare operand the backend folds into the `cmp`: a load in the compare's
 ;; own block read only by the compare. A load in another block cannot fold.
@@ -50063,8 +50124,8 @@
       (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
         [(Branch (Var cond-var) yes no)
           (let
-            [yes-to : i64 (opt-join-select-arm index id yes)]
-            [no-to : i64 (opt-join-select-arm index id no)]
+            [yes-to : i64 (opt-join-select-arm seq index id yes)]
+            [no-to : i64 (opt-join-select-arm seq index id no)]
             [join : i64
               (cond
                 [(= yes no) (ir.compiler-ir-label-none)]
@@ -52479,9 +52540,10 @@
               true))))]))
 
 (define (opt-cfg-block-starts-with-phi?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [label : i64]) : bool
-  (match (opt-cfg-index-find-block index label)
+  (match (opt-cfg-index-find-block-in blocks index label)
     [(No) true]
     [(Some block)
       (match block
@@ -52493,13 +52555,14 @@
               [_ false]))])]))
 
 (define (opt-switch-targets-safe?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [items : (& OptSwitchCandidateList)]
   [default-label : i64]) : bool
   (when
     (or
       (opt-switch-candidate-has-label? items default-label)
-      (opt-cfg-block-starts-with-phi? index default-label))
+      (opt-cfg-block-starts-with-phi? blocks index default-label))
     (return false))
   (for [slot (iterator.range 0 (opt-switch-candidate-count items))]
     (match (opt-switch-candidate-ref items slot)
@@ -52507,7 +52570,7 @@
         (when
           (or
             (opt-switch-candidate-has-label? items arm-label)
-            (opt-cfg-block-starts-with-phi? index arm-label))
+            (opt-cfg-block-starts-with-phi? blocks index arm-label))
           (return false))]))
   true)
 
@@ -52607,6 +52670,7 @@
           (Dense slots len)))]))
 
 (define (opt-switch-finalize-chain
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [index-var : i64]
   [cmp-tag : i64]
@@ -52625,7 +52689,7 @@
       (if (and
         (>= count 4)
         (opt-switch-range-admissible? count min-tag max-tag)
-        (opt-switch-targets-safe? index items default-label))
+        (opt-switch-targets-safe? blocks index items default-label))
         (Some
           index-var
           cmp-tag
@@ -52660,6 +52724,7 @@
   (total-enum? bool))
 
 (define (opt-switch-collect-parsed
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [ctx : (OptSwitchCollectCtx blocks index doms defs uses copies)]
   [label : i64]
   [prev-label : i64]
@@ -52683,6 +52748,7 @@
           (= parsed.cmp-tag ctx.cmp-tag)))]
     (if (or (and (not first?) (!= resolved-index ctx.index-var)) (not tag-ok?))
       (opt-switch-finalize-chain
+        blocks
         ctx.index
         ctx.index-var
         ctx.cmp-tag
@@ -52715,6 +52781,7 @@
             (not first?)
             (not (opt-switch-single-pred-from? ctx.index label prev-label))))
           (opt-switch-finalize-chain
+            blocks
             ctx.index
             ctx.index-var
             ctx.cmp-tag
@@ -52727,10 +52794,11 @@
               label
               parsed.tag
               parsed.eq-var
-              (opt-switch-thread-arm ctx.index parsed.arm-label)
+              (opt-switch-thread-arm blocks ctx.index parsed.arm-label)
               parsed.next-label
               parsed.total-enum?)
             (opt-switch-collect-chain
+              blocks
               (OptSwitchCollectCtx
                 ctx.blocks
                 ctx.index
@@ -52778,26 +52846,31 @@
   8)
 
 (define (opt-switch-thread-arm-from
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [label : i64]
   [fuel : i64]) : i64
   (if (<= fuel 0)
     label
-    (match (opt-cfg-index-find-block index label)
+    (match (opt-cfg-index-find-block-in blocks index label)
       [(No) label]
       [(Some block)
         (let
           [target : i64 (opt-switch-block-sole-jump block)]
           (if (or
             (= target (ir.compiler-ir-label-none))
-            (opt-cfg-block-starts-with-phi? index target))
+            (opt-cfg-block-starts-with-phi? blocks index target))
             label
-            (opt-switch-thread-arm-from index target (- fuel 1))))])))
+            (opt-switch-thread-arm-from blocks index target (- fuel 1))))])))
 
-(define (opt-switch-thread-arm [index : (& index OptCfgIndex)] [label : i64]) : i64
-  (opt-switch-thread-arm-from index label (opt-switch-thread-arm-fuel)))
+(define (opt-switch-thread-arm
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [index : (& index OptCfgIndex)]
+  [label : i64]) : i64
+  (opt-switch-thread-arm-from blocks index label (opt-switch-thread-arm-fuel)))
 
 (define (opt-switch-collect-chain
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [ctx : (OptSwitchCollectCtx blocks index doms defs uses copies)]
   [label : i64]
   [prev-label : i64]
@@ -52805,9 +52878,10 @@
   [items : (&mut OptSwitchCandidateList)]) : OptMaybeSwitchChain
   (if (opt-label-contains seen label)
     (No)
-    (match (opt-cfg-index-find-block ctx.index label)
+    (match (opt-cfg-index-find-block-in blocks ctx.index label)
       [(No)
         (opt-switch-finalize-chain
+          blocks
           ctx.index
           ctx.index-var
           ctx.cmp-tag
@@ -52824,6 +52898,7 @@
               (match (opt-switch-parse-compare-block-tail block (& ctx))
                 [(No)
                   (opt-switch-finalize-chain
+                    blocks
                     ctx.index
                     ctx.index-var
                     ctx.cmp-tag
@@ -52851,6 +52926,7 @@
                             prefix
                             (Empty))]
                         (opt-switch-collect-parsed
+                          blocks
                           (OptSwitchCollectCtx
                             ctx.blocks
                             ctx.index
@@ -52895,6 +52971,7 @@
                     [saved-len : i64 (opt-switch-candidate-count items)]
                     [hopped : OptMaybeSwitchChain
                       (opt-switch-collect-chain
+                        blocks
                         ctx
                         hop
                         label
@@ -52904,6 +52981,7 @@
                       [(No)
                         (opt-switch-candidate-truncate! items saved-len)
                         (opt-switch-finalize-chain
+                          blocks
                           ctx.index
                           ctx.index-var
                           ctx.cmp-tag
@@ -52912,6 +52990,7 @@
                           ctx.head-prefix)]
                       [_ hopped]))
                   (opt-switch-finalize-chain
+                    blocks
                     ctx.index
                     ctx.index-var
                     ctx.cmp-tag
@@ -52927,6 +53006,7 @@
               next-label
               total-enum?)
             (opt-switch-collect-parsed
+              blocks
               ctx
               label
               prev-label
@@ -53103,6 +53183,7 @@
             (let
               [chain-items : OptSwitchCandidateList (Nil)]
               (match (opt-switch-collect-chain
+                blocks
                 (OptSwitchCollectCtx
                   blocks
                   index
@@ -53815,9 +53896,10 @@
 ;; the cheap sufficient form of that: link blocks only ever branch to the shared
 ;; true target, the next link, or a forwarding block on the way to either.
 (define (opt-bit-test-block-phi-free?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [label : i64]) : bool
-  (match (opt-cfg-index-find-block index label)
+  (match (opt-cfg-index-find-block-in blocks index label)
     [(No) false]
     [(Some block)
       (match block
@@ -53889,6 +53971,7 @@
 ;; lowering gives each side of an `and`/`or` -- where a chain link only follows
 ;; a block that holds nothing but its jump.
 (define (opt-bit-test-resolve-label
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [uses : (& uses (__tl_dyn-array i32))]
   [index : (& index OptCfgIndex)]
   [label : i64]
@@ -53896,7 +53979,7 @@
   [loose? : bool]) : i64
   (if (<= hops 0)
     label
-    (match (opt-cfg-index-find-block index label)
+    (match (opt-cfg-index-find-block-in blocks index label)
       [(No) label]
       [(Some block)
         (match block
@@ -53919,8 +54002,9 @@
                           (= count 1))]
                       (if (and
                         forward?
-                        (opt-bit-test-block-phi-free? index next))
+                        (opt-bit-test-block-phi-free? blocks index next))
                         (opt-bit-test-resolve-label
+                          blocks
                           uses
                           index
                           next
@@ -53943,6 +54027,7 @@
 ;; the upper-bound block and whose false edge is the chain's continuation; the
 ;; upper-bound block shares that continuation. Either bound may come first.
 (define (opt-bit-test-parse-range-link
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [uses : (& uses (__tl_dyn-array i32))]
   [index : (& index OptCfgIndex)]
   [facts : (& facts OptBitTestCompareFacts)]
@@ -53951,7 +54036,7 @@
   [bound : i64]
   [inner-label : i64]
   [next : i64]) : OptBitTestMaybeLink
-  (match (opt-cfg-index-find-block index inner-label)
+  (match (opt-cfg-index-find-block-in blocks index inner-label)
     [(No) (No)]
     [(Some block)
       (match (opt-bit-test-block-branch block false)
@@ -53963,6 +54048,7 @@
             [inner-bound : i64 (opt-bit-test-fact-bound facts inner-cond)]
             [inner-next : i64
               (opt-bit-test-resolve-label
+                blocks
                 uses
                 index
                 inner-no
@@ -53992,6 +54078,7 @@
                 hi
                 (opt-bit-test-ones (+ (- hi lo) 1))
                 (opt-bit-test-resolve-label
+                  blocks
                   uses
                   index
                   inner-yes
@@ -54001,6 +54088,7 @@
               (No)))])]))
 
 (define (opt-bit-test-parse-link
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [uses : (& uses (__tl_dyn-array i32))]
   [index : (& index OptCfgIndex)]
   [facts : (& facts OptBitTestCompareFacts)]
@@ -54008,7 +54096,7 @@
   [label : i64]
   [head? : bool]
   [total? : bool]) : OptBitTestMaybeLink
-  (match (opt-cfg-index-find-block index label)
+  (match (opt-cfg-index-find-block-in blocks index label)
     [(No) (No)]
     [(Some block)
       (match (opt-bit-test-block-branch block total?)
@@ -54020,6 +54108,7 @@
             [bound : i64 (opt-bit-test-fact-bound facts cond-var)]
             [true-label : i64
               (opt-bit-test-resolve-label
+                blocks
                 uses
                 index
                 yes
@@ -54027,6 +54116,7 @@
                 false)]
             [next : i64
               (opt-bit-test-resolve-label
+                blocks
                 uses
                 index
                 no
@@ -54040,6 +54130,7 @@
               (if (= kind 1)
                 (Some bound bound 1 true-label next)
                 (opt-bit-test-parse-range-link
+                  blocks
                   uses
                   index
                   facts
@@ -54090,6 +54181,7 @@
   (Some i64 i64))
 
 (define (opt-bit-test-collect-chain
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [uses : (& uses (__tl_dyn-array i32))]
   [index : (& index OptCfgIndex)]
   [facts : (& facts OptBitTestCompareFacts)]
@@ -54104,6 +54196,7 @@
     [walking? : bool true]
     (while (and walking? (< count limit))
       (match (opt-bit-test-parse-link
+        blocks
         uses
         index
         facts
@@ -54340,6 +54433,7 @@
 ;; beside it, a run of range links, and a chain too sparse for a table keep
 ;; the bit test.
 (define (opt-bit-test-run-inside-table-chain?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [uses : (& uses (__tl_dyn-array i32))]
   [index : (& index OptCfgIndex)]
   [facts : (& facts OptBitTestCompareFacts)]
@@ -54371,6 +54465,7 @@
         ;; Forward: equality links after the run's false edge.
         (while (and walking? (< steps (opt-bit-test-max-links)))
           (match (opt-bit-test-parse-link
+            blocks
             uses
             index
             facts
@@ -54401,6 +54496,7 @@
                 [pred : i64 (opt-label-ref preds 0)]
                 [pure : OptBitTestMaybeLink
                   (opt-bit-test-parse-link
+                    blocks
                     uses
                     index
                     facts
@@ -54412,6 +54508,7 @@
                   (match (& pure)
                     [(No)
                       (opt-bit-test-parse-link
+                        blocks
                         uses
                         index
                         facts
@@ -54550,6 +54647,7 @@
 
 ;; The `or` reading of the same two blocks, once an `and` reading has failed.
 (define (opt-bit-test-range-retry
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [uses : (& uses (__tl_dyn-array i32))]
   [index : (& index OptCfgIndex)]
   [facts : (& facts OptBitTestCompareFacts)]
@@ -54561,7 +54659,17 @@
   [flip? : bool]) : OptBitTestRangePair
   (if flip?
     (No)
-    (opt-bit-test-range-try uses index facts value-var kind bound yes no true)))
+    (opt-bit-test-range-try
+      blocks
+      uses
+      index
+      facts
+      value-var
+      kind
+      bound
+      yes
+      no
+      true)))
 
 ;; The pair as two tests of one value. `inner-label` is the block the head
 ;; continues to and `shared` the exit both blocks leave on: the `and` form
@@ -54569,6 +54677,7 @@
 ;; `or` form on the other side of both, which is the same pair with its kinds
 ;; negated.
 (define (opt-bit-test-range-try
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [uses : (& uses (__tl_dyn-array i32))]
   [index : (& index OptCfgIndex)]
   [facts : (& facts OptBitTestCompareFacts)]
@@ -54581,6 +54690,7 @@
   (let
     [inner-label : i64
       (opt-bit-test-resolve-label
+        blocks
         uses
         index
         (if flip?
@@ -54590,6 +54700,7 @@
         true)]
     [shared : i64
       (opt-bit-test-resolve-label
+        blocks
         uses
         index
         (if flip?
@@ -54602,7 +54713,7 @@
         (opt-bit-test-flip-kind kind)
         kind)]
     [found : OptBitTestRangePair
-      (match (opt-cfg-index-find-block index inner-label)
+      (match (opt-cfg-index-find-block-in blocks index inner-label)
         [(No) (No)]
         [(Some block)
           (match (opt-bit-test-block-branch block false)
@@ -54618,6 +54729,7 @@
                 [inner-bound : i64 (opt-bit-test-fact-bound facts inner-cond)]
                 [inner-shared : i64
                   (opt-bit-test-resolve-label
+                    blocks
                     uses
                     index
                     (if flip?
@@ -54627,6 +54739,7 @@
                     true)]
                 [in-range : i64
                   (opt-bit-test-resolve-label
+                    blocks
                     uses
                     index
                     (if flip?
@@ -54653,6 +54766,7 @@
     (match found
       [(No)
         (opt-bit-test-range-retry
+          blocks
           uses
           index
           facts
@@ -54669,6 +54783,7 @@
 ;; whole-window run emits, so this is a plan (of the range kind) rather than a
 ;; rewrite of its own.
 (define (opt-bit-test-plan-range!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [facts : (& facts OptBitTestCompareFacts)]
   [uses : (& uses (__tl_dyn-array i32))]
@@ -54690,6 +54805,7 @@
               (not (opt-bit-test-head-keeps-value? block head-cond value-var)))
               skip
               (match (opt-bit-test-range-try
+                blocks
                 uses
                 index
                 facts
@@ -54704,8 +54820,8 @@
                   (if (or
                     (= in-range head-label)
                     (= out-range head-label)
-                    (not (opt-bit-test-block-phi-free? index in-range))
-                    (not (opt-bit-test-block-phi-free? index out-range)))
+                    (not (opt-bit-test-block-phi-free? blocks index in-range))
+                    (not (opt-bit-test-block-phi-free? blocks index out-range)))
                     skip
                     (begin
                       (opt-bit-test-plans-add!
@@ -54723,6 +54839,7 @@
 ;; A classifier chain over one value, when its leading run is long enough to pay
 ;; for a mask. Returns `skip` with the chain's labels added when it plans.
 (define (opt-bit-test-plan-head!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [facts : (& facts OptBitTestCompareFacts)]
   [chain : (&mut chain OptBitTestChain)]
@@ -54739,6 +54856,7 @@
           (if (< value-var 0)
             skip
             (match (opt-bit-test-collect-chain
+              blocks
               uses
               index
               facts
@@ -54746,7 +54864,14 @@
               value-var
               head-label)
               [(No)
-                (opt-bit-test-plan-range! index facts uses plans skip block)]
+                (opt-bit-test-plan-range!
+                  blocks
+                  index
+                  facts
+                  uses
+                  plans
+                  skip
+                  block)]
               [(Some count true-label)
                 (let
                   [length : i64 (opt-bit-test-run-length chain count 0)]
@@ -54766,10 +54891,11 @@
                     (>= retired-links (opt-bit-test-min-links))
                     (= length best)
                     (!= true-label false-label)
-                    (opt-bit-test-block-phi-free? index true-label)
-                    (opt-bit-test-block-phi-free? index false-label)
+                    (opt-bit-test-block-phi-free? blocks index true-label)
+                    (opt-bit-test-block-phi-free? blocks index false-label)
                     (not
                       (opt-bit-test-run-inside-table-chain?
+                        blocks
                         uses
                         index
                         facts
@@ -54792,7 +54918,14 @@
                         true-label
                         false-label)
                       (opt-bit-test-skip-links chain length skip))
-                    (opt-bit-test-plan-range! index facts uses plans skip block)))]))))]))
+                    (opt-bit-test-plan-range!
+                      blocks
+                      index
+                      facts
+                      uses
+                      plans
+                      skip
+                      block)))]))))]))
 
 (define (opt-bit-test-plan-blocks!
   [index : (& index OptCfgIndex)]
@@ -54800,12 +54933,12 @@
   [chain : (&mut chain OptBitTestChain)]
   [plans : (&mut plans OptBitTestPlans)]
   [uses : (& uses (__tl_dyn-array i32))]
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [skip : OptLabelSet]) : unit
-  (for [block blocks]
+  (for [block (ir.compiler-ir-block-list-view blocks)]
     (set!
       skip
-      (opt-bit-test-plan-head! index facts chain plans uses skip block))))
+      (opt-bit-test-plan-head! blocks index facts chain plans uses skip block))))
 
 (define (opt-bit-test-candidate-label [head : i64] [suffix : i64]) : i64
   (ir.compiler-ir-label
@@ -55143,7 +55276,7 @@
               (&mut chain)
               (&mut plans)
               uses
-              (ir.compiler-ir-block-list-view blocks)
+              blocks
               (Nil))]
           [planned : i64 (opt-bit-test-plans-count plans)]
           (if (= planned 0)
@@ -55345,7 +55478,7 @@
 ;;
 ;; The block-local load-CSE step (opt-load-cse-dispatch-with-facts) walks the
 ;; reachable blocks in reverse postorder. A block starts from a copy of a
-;; dominator's exit state (opt-dom-load-source) when no block on a path from
+;; dominator's exit state (opt-dom-load-sourceblocks ) when no block on a path from
 ;; the dominator to it may write memory past what the walk replays
 ;; (opt-dom-load-region); the dominator itself is excluded, since its exit
 ;; state already accounts for its own instructions. A block that loads or writes
@@ -55465,12 +55598,13 @@
       top)))
 
 (define (opt-dom-load-block-facts?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [work : (& work (__tl_dyn-array i32))]
   [id : i64]) : bool
   (or
     (!= (opt-dom-wget work id) 0)
-    (match (opt-cfg-index-block index id)
+    (match (opt-cfg-index-block-in blocks index id)
       [(Some opt-blk)
         (match opt-blk
           [(Block _ instrs)
@@ -55482,6 +55616,7 @@
       [(No) false])))
 
 (define (opt-dom-load-source
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [idoms : (& idoms (__tl_dyn-array i32))]
   [work : (&mut work (__tl_dyn-array i32))]
@@ -55490,7 +55625,7 @@
   [id : i64]) : i64
   (let
     [count : i64 (opt-cfg-index-block-count index)]
-    [reads? : bool (opt-dom-load-block-facts? index (& (deref work)) id)]
+    [reads? : bool (opt-dom-load-block-facts? blocks index (& (deref work)) id)]
     [sbase : i64 (* 4 count)]
     [idom : i64 (opt-i32-at idoms id)]
     [s : i64 idom]
@@ -55521,7 +55656,7 @@
                   (!= s idom)
                   (= ps s)
                   (>= (opt-dom-wget (& (deref work)) (+ sbase s)) 0)
-                  (opt-dom-load-block-facts? index (& (deref work)) s))
+                  (opt-dom-load-block-facts? blocks index (& (deref work)) s))
                   (- 0 1)
                   ps))))
           (set! s (- 0 1)))))
@@ -55579,6 +55714,7 @@
 ;; Past a loop keep only facts the loop reads outside phis, or header slots of a
 ;; descriptor it reads: any other would stretch a live range across the loop.
 (define (opt-dom-load-keep-region-used!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [work : (& work (__tl_dyn-array i32))]
   [size : i64]
@@ -55595,7 +55731,10 @@
   (let
     [rbase : i64 (* 2 (opt-cfg-index-block-count index))]
     (for [at (iterator.range 0 size)]
-      (match (opt-cfg-index-block index (opt-dom-wget work (+ rbase at)))
+      (match (opt-cfg-index-block-in
+        blocks
+        index
+        (opt-dom-wget work (+ rbase at)))
         [(Some opt-blk)
           (match opt-blk
             [(Block _ instrs)
@@ -55662,6 +55801,7 @@
         (set! (array-ref work (+ rbase hole)) id)))))
 
 (define (opt-dom-load-replay!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [load : (& (OptLoadFacts headers sources calls cells))]
   [canon : (&mut canon (__tl_dyn-array i64))]
   [index : (& index OptCfgIndex)]
@@ -55678,7 +55818,7 @@
         [id : i64 (opt-dom-wget (& (deref work)) (+ rbase at))]
         (when
           (= (opt-dom-wget (& (deref work)) id) 1)
-          (match (opt-cfg-index-block index id)
+          (match (opt-cfg-index-block-in blocks index id)
             [(Some opt-blk)
               (match opt-blk
                 [(Block _ instrs)
@@ -56529,6 +56669,7 @@
               [src : i64
                 (if walk?
                   (opt-dom-load-source
+                    (& blocks)
                     index
                     (& context.doms.idom)
                     (&mut work)
@@ -56554,7 +56695,7 @@
               [id : i64 (opt-cfg-index-rpo-id index slot)]
               [src : i64 (opt-dom-wget (& work) (+ sbase id))]
               [needs-exit? : bool (> (opt-dom-wget (& work) (+ rbase id)) 0)]
-              (match (opt-cfg-index-block index id)
+              (match (opt-cfg-index-block-in (& blocks) index id)
                 [(Some opt-blk)
                   (match opt-blk
                     [(Block label instrs)
@@ -56636,6 +56777,7 @@
                                 id
                                 true)]
                             (opt-dom-load-replay!
+                              (& blocks)
                               (& load)
                               (&mut canon)
                               index
@@ -56646,6 +56788,7 @@
                             (when
                               (!= (opt-dom-wget (& work) (+ ibase id)) src)
                               (opt-dom-load-keep-region-used!
+                                (& blocks)
                                 index
                                 (& work)
                                 replay-size
@@ -57519,6 +57662,7 @@
 ;; defining comparison. Operands are resolved through the same copy map the
 ;; bounds facts use so both sides speak one spelling.
 (define (opt-dom-cmp-edge-fact!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cond : (& ir.CompilerIrValue)]
   [taken? : bool]
@@ -57526,7 +57670,11 @@
   [facts : (&mut OptDomCmpFacts)]) : unit
   (match cond
     [(Var var)
-      (match (opt-bounds-dom-def (& env.context.doms.index) (& env.defs) var)
+      (match (opt-bounds-dom-def
+        blocks
+        (& env.context.doms.index)
+        (& env.defs)
+        var)
         [(No) unit]
         [(Some instr _)
           (match instr
@@ -57587,16 +57735,17 @@
   (Some (& index ir.CompilerIrInstr) i64))
 
 (define (opt-bounds-dom-def
-  [index : (& index OptCfgIndex)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]
   [defs : (& (__tl_dyn-array i64))]
-  [var : i64]) : (OptBoundsDomDefRef index)
+  [var : i64]) : (OptBoundsDomDefRef blocks)
   (if (or (< var 0) (>= var (array-length defs)))
     (No)
     (let
       [packed : i64 (array-ref defs var)]
       (if (= packed 0)
         (No)
-        (match (& (array-ref index.blocks (- (shr packed 32) 1)))
+        (match (opt-cfg-index-block-at blocks index (- (shr packed 32) 1))
           [(Block label instrs)
             (OptBoundsDomDefRef.Some
               (ir.compiler-ir-instr-seq-borrow
@@ -57605,17 +57754,19 @@
               label)])))))
 
 (define (opt-bounds-dom-stable-def
-  [index : (& index OptCfgIndex)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]
   [defs : (& (__tl_dyn-array i64))]
   [sources : (& OptValueSources)]
-  [var : i64]) : (OptBoundsDomDefRef index)
+  [var : i64]) : (OptBoundsDomDefRef blocks)
   (if (opt-gvn-stable-var? sources var)
-    (opt-bounds-dom-def index defs var)
+    (opt-bounds-dom-def blocks index defs var)
     (No)))
 
 ;; A 64-bit reinterpret cast preserves bits, but a store through either
 ;; local's address can make the two values differ.
 (define (opt-bounds-dom-strip-int-cast
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [_type-segment-bases : i64]
   [index : (& OptCfgIndex)]
   [defs : (& (__tl_dyn-array i64))]
@@ -57624,7 +57775,7 @@
   [value : ir.CompilerIrValue]) : ir.CompilerIrValue
   (match (& value)
     [(Var var)
-      (match (opt-bounds-dom-stable-def index defs sources var)
+      (match (opt-bounds-dom-stable-def blocks index defs sources var)
         [(Some instr _)
           (match instr
             [(Cast _ source from to)
@@ -57796,6 +57947,7 @@
       (& (I64 (- 9223372036854775807 offset))))))
 
 (define (opt-bounds-dom-nonneg-at?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& cmp-facts OptDomCmpFacts)]
   [phis : (&mut phis OptNonnegPhis)]
@@ -57815,18 +57967,26 @@
         (opt-bounds-dom-checked-any? env at-id value)
         (and
           (> fuel 0)
-          (opt-bounds-dom-nonneg-def? env cmp-facts phis at-id var (- fuel 1)))
+          (opt-bounds-dom-nonneg-def?
+            blocks
+            env
+            cmp-facts
+            phis
+            at-id
+            var
+            (- fuel 1)))
         (opt-dom-cmp-decided-at? env at-id cmp-facts (& (Ge)) value (& (I64 0))))]
     [_ false]))
 
 (define (opt-bounds-dom-nonneg-def?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& cmp-facts OptDomCmpFacts)]
   [phis : (&mut phis OptNonnegPhis)]
   [at-id : i64]
   [var : i64]
   [fuel : i64]) : bool
-  (match (opt-bounds-dom-def (& env.context.doms.index) (& env.defs) var)
+  (match (opt-bounds-dom-def blocks (& env.context.doms.index) (& env.defs) var)
     [(No) false]
     [(Some instr _)
       (match instr
@@ -57860,6 +58020,7 @@
                                 from-id))
                               true
                               (opt-bounds-dom-nonneg-at?
+                                blocks
                                 env
                                 cmp-facts
                                 phis
@@ -57886,6 +58047,7 @@
                   (cond
                     [(= offset 0)
                       (opt-bounds-dom-nonneg-at?
+                        blocks
                         env
                         cmp-facts
                         phis
@@ -57900,6 +58062,7 @@
                           var
                           (opt-bounds-dom-var-fact-fenced))
                         (opt-bounds-dom-nonneg-at?
+                          blocks
                           env
                           cmp-facts
                           phis
@@ -57909,6 +58072,7 @@
         [_ false])]))
 
 (define (opt-bounds-dom-nonneg?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& cmp-facts OptDomCmpFacts)]
   [block-id : i64]
@@ -57916,6 +58080,7 @@
   (let
     [phis (opt-nonneg-phis-empty)]
     (opt-bounds-dom-nonneg-at?
+      blocks
       env
       cmp-facts
       (&mut phis)
@@ -57959,8 +58124,8 @@
   [lens : (&mut lens (__tl_dyn-array ir.CompilerIrValue))]
   [rows : (&mut rows (__tl_dyn-array i64))]
   [fill? : bool]
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : unit
-  (for [block blocks]
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : unit
+  (for [block (ir.compiler-ir-block-list-view blocks)]
     (match block
       [(Block label instrs)
         (match (opt-cfg-index-id index label)
@@ -57977,6 +58142,7 @@
                     (let
                       [clen : ir.CompilerIrValue
                         (opt-bounds-dom-strip-int-cast
+                          blocks
                           type-segment-bases
                           index
                           defs
@@ -57999,6 +58165,7 @@
                                 (Unit)))]
                           [_ unit])
                         (match (opt-bounds-dom-strip-int-cast
+                          blocks
                           type-segment-bases
                           index
                           defs
@@ -58042,7 +58209,7 @@
       (&mut empty-lens)
       (&mut empty-rows)
       false
-      (ir.compiler-ir-block-list-view blocks))
+      blocks)
     (for [slot (iterator.range 0 frame)]
       (set!
         (array-ref offsets (+ slot 1))
@@ -58065,7 +58232,7 @@
         (&mut lens)
         (&mut rows)
         true
-        (ir.compiler-ir-block-list-view blocks))
+        blocks)
       (OptBoundsDomChecks offsets lens rows))))
 
 (define (opt-bounds-dom-checked-any?
@@ -58189,11 +58356,16 @@
   (Some ir.CompilerIrValue ir.CompilerIrValue))
 
 (define (opt-bounds-dom-select-arms
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [value : (& value ir.CompilerIrValue)]) : OptBoundsDomArms
   (match value
     [(Var var)
-      (match (opt-bounds-dom-def (& env.context.doms.index) (& env.defs) var)
+      (match (opt-bounds-dom-def
+        blocks
+        (& env.context.doms.index)
+        (& env.defs)
+        var)
         [(No) (No)]
         [(Some instr _)
           (match instr
@@ -58213,6 +58385,7 @@
 ;; Do the facts in scope put `value` below `bound` at `at-id`, in the signed
 ;; domain the facts are recorded in? A `select` bound is split into its arms.
 (define (opt-bounds-dom-below-fact?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& cmp-facts OptDomCmpFacts)]
   [at-id : i64]
@@ -58221,11 +58394,12 @@
   [bound : (& bound ir.CompilerIrValue)]
   [depth : i64]) : bool
   (match (if (> depth 0)
-    (opt-bounds-dom-select-arms env bound)
+    (opt-bounds-dom-select-arms blocks env bound)
     (OptBoundsDomArms.No))
     [(Some on-true on-false)
       (and
         (opt-bounds-dom-below-fact?
+          blocks
           env
           cmp-facts
           at-id
@@ -58234,6 +58408,7 @@
           on-true
           (- depth 1))
         (opt-bounds-dom-below-fact?
+          blocks
           env
           cmp-facts
           at-id
@@ -58256,6 +58431,7 @@
 ;; A passed check of `value` against `bound` (or against both arms of a select
 ;; bound) holding at `at-id`.
 (define (opt-bounds-dom-checked-in-range?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [at-id : i64]
   [end? : bool]
@@ -58263,11 +58439,12 @@
   [bound : (& ir.CompilerIrValue)]
   [depth : i64]) : bool
   (match (if (> depth 0)
-    (opt-bounds-dom-select-arms env bound)
+    (opt-bounds-dom-select-arms blocks env bound)
     (OptBoundsDomArms.No))
     [(Some on-true on-false)
       (and
         (opt-bounds-dom-checked-in-range?
+          blocks
           env
           at-id
           end?
@@ -58275,6 +58452,7 @@
           (& on-true)
           (- depth 1))
         (opt-bounds-dom-checked-in-range?
+          blocks
           env
           at-id
           end?
@@ -58286,23 +58464,26 @@
 ;; `0 <= bound` -- what a container length always satisfies, and what makes a
 ;; literal-zero seed in range without any other fact.
 (define (opt-bounds-dom-bound-positive?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& cmp-facts OptDomCmpFacts)]
   [at-id : i64]
   [bound : (& ir.CompilerIrValue)]
   [depth : i64]) : bool
   (match (if (> depth 0)
-    (opt-bounds-dom-select-arms env bound)
+    (opt-bounds-dom-select-arms blocks env bound)
     (OptBoundsDomArms.No))
     [(Some on-true on-false)
       (and
         (opt-bounds-dom-bound-positive?
+          blocks
           env
           cmp-facts
           at-id
           (& on-true)
           (- depth 1))
         (opt-bounds-dom-bound-positive?
+          blocks
           env
           cmp-facts
           at-id
@@ -58312,6 +58493,7 @@
       (let
         [phis (opt-nonneg-phis-empty)]
         (opt-bounds-dom-nonneg-at?
+          blocks
           env
           cmp-facts
           (&mut phis)
@@ -58329,6 +58511,7 @@
 
 ;; Is `0 <= value < bound` (`<= bound` when not `strict?`) provable at `at-id`?
 (define (opt-bounds-dom-induct-in-range?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [phis : (&mut phis OptNonnegPhis)]
@@ -58342,6 +58525,7 @@
         (or
           ctx.below?
           (opt-bounds-dom-below-fact?
+            blocks
             env
             cmp-facts
             ctx.at-id
@@ -58356,17 +58540,31 @@
                 env.type-segment-bases
                 cmp-facts
                 bound)
-              (opt-bounds-dom-bound-positive? env cmp-facts ctx.at-id bound 2)))))]
+              (opt-bounds-dom-bound-positive?
+                blocks
+                env
+                cmp-facts
+                ctx.at-id
+                bound
+                2)))))]
     [(Var var)
       (or
         (opt-nonneg-phis-member? phis var)
-        (opt-bounds-dom-checked-in-range? env ctx.at-id ctx.end? value bound 2)
+        (opt-bounds-dom-checked-in-range?
+          blocks
+          env
+          ctx.at-id
+          ctx.end?
+          value
+          bound
+          2)
         (and
           (or
             ctx.nonneg?
             (let
               [empty-phis (opt-nonneg-phis-empty)]
               (opt-bounds-dom-nonneg-at?
+                blocks
                 env
                 cmp-facts
                 (&mut empty-phis)
@@ -58376,6 +58574,7 @@
           (or
             ctx.below?
             (opt-bounds-dom-below-fact?
+              blocks
               env
               cmp-facts
               ctx.at-id
@@ -58386,6 +58585,7 @@
         (and
           (> ctx.fuel 0)
           (opt-bounds-dom-induct-def?
+            blocks
             env
             cmp-facts
             phis
@@ -58403,13 +58603,14 @@
 ;; The value's own definition: a phi (every input discharged on its own edge) or
 ;; an affine step off one.
 (define (opt-bounds-dom-induct-def?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [phis : (&mut phis OptNonnegPhis)]
   [ctx : OptBoundsInductCtx]
   [var : i64]
   [bound : (& ir.CompilerIrValue)]) : bool
-  (match (opt-bounds-dom-def (& env.context.doms.index) (& env.defs) var)
+  (match (opt-bounds-dom-def blocks (& env.context.doms.index) (& env.defs) var)
     [(No) false]
     [(Some instr label)
       (match instr
@@ -58423,6 +58624,7 @@
               (let
                 [ok? : bool
                   (opt-bounds-dom-induct-inputs?
+                    blocks
                     env
                     cmp-facts
                     phis
@@ -58458,6 +58660,7 @@
                             base
                             (& (I64 (- 0 offset)))))
                         (opt-bounds-dom-induct-in-range?
+                          blocks
                           env
                           cmp-facts
                           phis
@@ -58472,6 +58675,7 @@
                           bound))]
                     [(= offset 0)
                       (opt-bounds-dom-induct-in-range?
+                        blocks
                         env
                         cmp-facts
                         phis
@@ -58484,6 +58688,7 @@
                         (= offset 1)
                         (or
                           (opt-bounds-dom-checked-in-range?
+                            blocks
                             env
                             ctx.at-id
                             ctx.end?
@@ -58494,6 +58699,7 @@
                             (let
                               [empty-phis (opt-nonneg-phis-empty)]
                               (opt-bounds-dom-nonneg-at?
+                                blocks
                                 env
                                 cmp-facts
                                 (&mut empty-phis)
@@ -58501,6 +58707,7 @@
                                 (& base)
                                 (opt-bounds-dom-nonneg-fuel)))
                             (opt-bounds-dom-below-fact?
+                              blocks
                               env
                               cmp-facts
                               ctx.at-id
@@ -58513,6 +58720,7 @@
 ;; One phi input, discharged at the block its edge leaves. An edge no execution
 ;; takes carries nothing.
 (define (opt-bounds-dom-induct-edge?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [phis : (&mut phis OptNonnegPhis)]
@@ -58533,6 +58741,7 @@
           (let
             [value : ir.CompilerIrValue
               (opt-bounds-dom-strip-int-cast
+                blocks
                 env.type-segment-bases
                 (& env.context.doms.index)
                 (& env.defs)
@@ -58544,6 +58753,7 @@
               (let
                 [edge-mark : i64 cmp-facts.len]
                 (opt-bounds-dom-induct-edge-facts!
+                  blocks
                   env
                   cmp-facts
                   from-id
@@ -58563,6 +58773,7 @@
                     (or
                       ctx.below?
                       (opt-bounds-dom-below-fact?
+                        blocks
                         env
                         cmp-facts
                         from-id
@@ -58572,6 +58783,7 @@
                         2))]
                   (set! cmp-facts.len edge-mark)
                   (opt-bounds-dom-induct-in-range?
+                    blocks
                     env
                     cmp-facts
                     phis
@@ -58586,11 +58798,12 @@
                     bound)))))))]))
 
 (define (opt-bounds-dom-induct-edge-facts!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [from-id : i64]
   [home-label : i64]) : unit
-  (match (opt-cfg-index-block env.context.doms.index from-id)
+  (match (opt-cfg-index-block-in blocks env.context.doms.index from-id)
     [(No) unit]
     [(Some block)
       (match block
@@ -58605,9 +58818,16 @@
                     (= true-label false-label)
                     (cond
                       [(= true-label home-label)
-                        (opt-dom-cmp-edge-fact! env cond true from-id cmp-facts)]
+                        (opt-dom-cmp-edge-fact!
+                          blocks
+                          env
+                          cond
+                          true
+                          from-id
+                          cmp-facts)]
                       [(= false-label home-label)
                         (opt-dom-cmp-edge-fact!
+                          blocks
                           env
                           cond
                           false
@@ -58617,6 +58837,7 @@
                 [_ unit])))])]))
 
 (define (opt-bounds-dom-induct-inputs?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [phis : (&mut OptNonnegPhis)]
@@ -58632,6 +58853,7 @@
           [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
           (unless
             (opt-bounds-dom-induct-edge?
+              blocks
               env
               cmp-facts
               phis
@@ -58644,6 +58866,7 @@
       true)))
 
 (define (opt-bounds-dom-difference-in-range?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [at-id : i64]
@@ -58651,7 +58874,11 @@
   [bound : (& ir.CompilerIrValue)]) : bool
   (match idx
     [(Var var)
-      (match (opt-bounds-dom-def (& env.context.doms.index) (& env.defs) var)
+      (match (opt-bounds-dom-def
+        blocks
+        (& env.context.doms.index)
+        (& env.defs)
+        var)
         [(Some instr _)
           (match instr
             [(BinOp _ op lhs rhs ty)
@@ -58669,6 +58896,7 @@
                     (match (& minuend)
                       [(Var mv)
                         (match (opt-bounds-dom-def
+                          blocks
                           (& env.context.doms.index)
                           (& env.defs)
                           mv)
@@ -58701,6 +58929,7 @@
                         (let
                           [phis (opt-nonneg-phis-empty)]
                           (opt-bounds-dom-nonneg-at?
+                            blocks
                             env
                             cmp-facts
                             (&mut phis)
@@ -58717,6 +58946,7 @@
                         (let
                           [phis (opt-nonneg-phis-empty)]
                           (opt-bounds-dom-induct-in-range?
+                            blocks
                             env
                             cmp-facts
                             (&mut phis)
@@ -58734,6 +58964,7 @@
     [_ false]))
 
 (define (opt-bounds-dom-inductive-in-range?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [at-id : i64]
@@ -58741,11 +58972,12 @@
   [idx : (& ir.CompilerIrValue)]
   [bound : (& ir.CompilerIrValue)]) : bool
   (and
-    (opt-bounds-dom-induct-candidate? env idx)
+    (opt-bounds-dom-induct-candidate? blocks env idx)
     (or
       (let
         [phis (opt-nonneg-phis-empty)]
         (opt-bounds-dom-induct-in-range?
+          blocks
           env
           cmp-facts
           (&mut phis)
@@ -58758,17 +58990,22 @@
             (opt-bounds-dom-induct-fuel))
           idx
           bound))
-      (opt-bounds-dom-difference-in-range? env cmp-facts at-id idx bound))))
+      (opt-bounds-dom-difference-in-range? blocks env cmp-facts at-id idx bound))))
 
 ;; Only a phi or an affine derivation can carry an induction, and every query
 ;; that reaches here has already failed the cheaper rules; this gate is what
 ;; keeps the walk off every other index.
 (define (opt-bounds-dom-induct-candidate?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [idx : (& idx ir.CompilerIrValue)]) : bool
   (match idx
     [(Var var)
-      (match (opt-bounds-dom-def (& env.context.doms.index) (& env.defs) var)
+      (match (opt-bounds-dom-def
+        blocks
+        (& env.context.doms.index)
+        (& env.defs)
+        var)
         [(No) false]
         [(Some instr _)
           (match instr
@@ -58789,6 +59026,7 @@
 ;; replaced by the bool it computes, exactly as every other verdict in this pass
 ;; does.
 (define (opt-bounds-dom-induct-verdict
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [block-id : i64]
   [cmp-facts : (&mut OptDomCmpFacts)]
@@ -58800,6 +59038,7 @@
     [strict? : bool (opt-binop-eq op (& (Lt)))]
     [idx : ir.CompilerIrValue
       (opt-bounds-dom-strip-int-cast
+        blocks
         env.type-segment-bases
         (& env.context.doms.index)
         (& env.defs)
@@ -58808,6 +59047,7 @@
         (deref lhs))]
     [bound : ir.CompilerIrValue
       (opt-bounds-dom-strip-int-cast
+        blocks
         env.type-segment-bases
         (& env.context.doms.index)
         (& env.defs)
@@ -58821,6 +59061,7 @@
       (opt-value-var? (& idx))
       (opt-value-var? (& bound))
       (opt-bounds-dom-inductive-in-range?
+        blocks
         env
         cmp-facts
         block-id
@@ -58862,13 +59103,18 @@
       [(No) false])))
 
 (define (opt-bounds-dom-symbolic-mask-in-range?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& OptDomCmpFacts)]
   [idx : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]) : bool
   (match idx
     [(Var var)
-      (match (opt-bounds-dom-def (& env.context.doms.index) (& env.defs) var)
+      (match (opt-bounds-dom-def
+        blocks
+        (& env.context.doms.index)
+        (& env.defs)
+        var)
         [(Some instr _)
           (match instr
             [(BinOp _ op lhs rhs ty)
@@ -58891,6 +59137,7 @@
     [_ false]))
 
 (define (opt-bounds-dom-guarded-in-range?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& OptDomCmpFacts)]
   [facts : (& facts OptBoundsFacts)]
@@ -58924,7 +59171,7 @@
       (or
         (opt-bounds-index-checked? facts raw-idx)
         (opt-bounds-index-checked? facts idx)
-        (opt-bounds-dom-nonneg? env cmp-facts block-id idx)))
+        (opt-bounds-dom-nonneg? blocks env cmp-facts block-id idx)))
     ;; Dominating unsigned `idx <u len` (from merged range checks).
     (match (opt-dom-cmp-lookup-chained
       env.type-segment-bases
@@ -59008,9 +59255,11 @@
 ;; this pass goes through, so a check operand and a dominating fact speak one
 ;; spelling.
 (define (opt-bounds-dom-canon
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [value : (& ir.CompilerIrValue)]) : ir.CompilerIrValue
   (opt-bounds-dom-strip-int-cast
+    blocks
     env.type-segment-bases
     (& env.context.doms.index)
     (& env.defs)
@@ -59028,6 +59277,7 @@
     (opt-gvn-value-stable? sources base)))
 
 (define (opt-bounds-dom-term
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [value : (& ir.CompilerIrValue)]) : OptBoundsDomTerm
   (let
@@ -59035,6 +59285,7 @@
     (match value
       [(Var var)
         (match (opt-bounds-dom-stable-def
+          blocks
           (& env.context.doms.index)
           (& env.defs)
           env.sources
@@ -59053,7 +59304,7 @@
                         (return self))
                       (let
                         [base : ir.CompilerIrValue
-                          (opt-bounds-dom-canon env (& raw-base))]
+                          (opt-bounds-dom-canon blocks env (& raw-base))]
                         (if (opt-bounds-dom-term-ok?
                           env.sources
                           (& base)
@@ -59064,6 +59315,7 @@
       [_ self])))
 
 (define (opt-bounds-dom-bracket-bits
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [fact : (& OptBoundsFact)]
   [base : (& ir.CompilerIrValue)]
@@ -59074,18 +59326,20 @@
     [(Stride _ _) acc]
     [(Fact fact-index fact-length)
       (if (not
-        (opt-value-eq (& (opt-bounds-dom-canon env (& fact-length))) len))
+        (opt-value-eq (& (opt-bounds-dom-canon blocks env (& fact-length))) len))
         acc
         (let
           [term : OptBoundsDomTerm
             (opt-bounds-dom-term
+              blocks
               env
-              (& (opt-bounds-dom-canon env (& fact-index))))]
+              (& (opt-bounds-dom-canon blocks env (& fact-index))))]
           (if (not (opt-value-eq (& term.base) base))
             acc
             (let
               [stride : i64
                 (opt-bounds-dom-stride-of
+                  blocks
                   (& env.context.doms.index)
                   (& env.defs)
                   env.sources
@@ -59126,6 +59380,7 @@
 ;; supplied by the length family only for a constant slots length.
 ;; The stride of `base` against `len`, or 0 when the argument does not apply.
 (define (opt-bounds-dom-stride-of
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [defs : (& defs (__tl_dyn-array i64))]
   [sources : (& sources OptValueSources)]
@@ -59135,7 +59390,7 @@
     [(I64 length)
       (match base
         [(Var var)
-          (match (opt-bounds-dom-stable-def index defs sources var)
+          (match (opt-bounds-dom-stable-def blocks index defs sources var)
             [(No) 0]
             [(Some instr _)
               (match instr
@@ -59162,6 +59417,7 @@
 ;; The bracket bits the facts in scope supply for `base + offset`: 1 for a passed
 ;; check at or below this offset, 2 for one at or above it.
 (define (opt-bounds-dom-bracket-mask
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [facts : (& OptBoundsFacts)]
   [base : (& ir.CompilerIrValue)]
@@ -59175,6 +59431,7 @@
       (set!
         mask
         (opt-bounds-dom-bracket-bits
+          blocks
           env
           (& (array-ref facts.slots i))
           base
@@ -59187,6 +59444,7 @@
 ;; The lower bracket: a passed check at or below this offset, or a nonnegative
 ;; base under a nonnegative offset.
 (define (opt-bounds-dom-run-lower-ok?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& cmp-facts OptDomCmpFacts)]
   [block-id : i64]
@@ -59196,11 +59454,12 @@
   (cond
     [(not (= (bit-and mask 1) 0)) true]
     [(< offset 0) false]
-    [else (opt-bounds-dom-nonneg? env cmp-facts block-id base)]))
+    [else (opt-bounds-dom-nonneg? blocks env cmp-facts block-id base)]))
 
 ;; Is this check implied by dominating checks of the same base and length
 ;; bracketing its offset?
 (define (opt-bounds-dom-run-in-range?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& cmp-facts OptDomCmpFacts)]
   [facts : (& OptBoundsFacts)]
@@ -59209,10 +59468,18 @@
   [len : (& ir.CompilerIrValue)]) : bool
   (let
     [mask : i64
-      (opt-bounds-dom-bracket-mask env facts (& term.base) len term.offset 0)]
+      (opt-bounds-dom-bracket-mask
+        blocks
+        env
+        facts
+        (& term.base)
+        len
+        term.offset
+        0)]
     (and
       (not (= (bit-and mask 2) 0))
       (opt-bounds-dom-run-lower-ok?
+        blocks
         env
         cmp-facts
         block-id
@@ -59371,15 +59638,20 @@
 ;; only for a run of three or more whose brackets are not already its first two
 ;; checks and whose index and length arithmetic can move.
 (define (opt-bounds-dom-run-from
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [start : i64]) : OptBoundsDomRun
   (match (ir.compiler-ir-instr-seq-borrow instrs start)
     [(BoundsCheck raw-index raw-length _)
       (let
-        [len : ir.CompilerIrValue (opt-bounds-dom-canon env (& raw-length))]
+        [len : ir.CompilerIrValue
+          (opt-bounds-dom-canon blocks env (& raw-length))]
         [head : OptBoundsDomTerm
-          (opt-bounds-dom-term env (& (opt-bounds-dom-canon env (& raw-index))))]
+          (opt-bounds-dom-term
+            blocks
+            env
+            (& (opt-bounds-dom-canon blocks env (& raw-index))))]
         [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
         [members : i64 1]
         [second-pos : i64 -1]
@@ -59396,11 +59668,12 @@
               [(BoundsCheck other-index other-length _)
                 (let
                   [other-len : ir.CompilerIrValue
-                    (opt-bounds-dom-canon env (& other-length))]
+                    (opt-bounds-dom-canon blocks env (& other-length))]
                   [other : OptBoundsDomTerm
                     (opt-bounds-dom-term
+                      blocks
                       env
-                      (& (opt-bounds-dom-canon env (& other-index))))]
+                      (& (opt-bounds-dom-canon blocks env (& other-index))))]
                   (if (and
                     (opt-value-eq (& other-len) (& len))
                     (opt-value-eq (& other.base) (& head.base)))
@@ -59436,10 +59709,11 @@
     [_ (No)]))
 
 (define (opt-bounds-dom-run-scan
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : OptBoundsDomRun
   (for [pos (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-    (match (opt-bounds-dom-run-from env instrs pos)
+    (match (opt-bounds-dom-run-from blocks env instrs pos)
       [(Some first min-pos max-pos) (return (Some first min-pos max-pos))]
       [(No) unit]))
   (No))
@@ -59541,18 +59815,19 @@
 ;; rewrites; each one leaves its run bracketed at the front, which the scan then
 ;; skips, so the loop makes progress and a block with no run pays one walk.
 (define (opt-bounds-dom-widen-instrs
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [fuel : i64]) : OptMaybeInstrSeq
   (if (<= fuel 0)
     (No)
-    (match (opt-bounds-dom-run-scan env instrs)
+    (match (opt-bounds-dom-run-scan blocks env instrs)
       [(No) (No)]
       [(Some first min-pos max-pos)
         (let
           [next : ir.CompilerIrInstrSeq
             (opt-bounds-dom-widen-run instrs first min-pos max-pos)]
-          (match (opt-bounds-dom-widen-instrs env (& next) (- fuel 1))
+          (match (opt-bounds-dom-widen-instrs blocks env (& next) (- fuel 1))
             [(Some final) (Some final)]
             [(No) (Some next)]))])))
 
@@ -60065,6 +60340,7 @@
 ;; Use the same wrapped-multiple proof for the passed word and the query.
 ;; Only a complete record can supply a fact about the other words.
 (define (opt-len-eq-stride-base
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& (OptBoundsDomEnv cfg))]
   [index : (& ir.CompilerIrValue)]
   [term : (& OptBoundsDomTerm)]
@@ -60074,6 +60350,7 @@
     (let
       [stride
         (opt-bounds-dom-stride-of
+          blocks
           (& env.context.doms.index)
           (& env.defs)
           env.sources
@@ -60199,6 +60476,7 @@
   (and (> n 0) (= (bit-and n (- n 1)) 0)))
 
 (define (opt-bounds-dom-unsigned-divmod
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& cmp-facts OptDomCmpFacts)]
   [block-id : i64]
@@ -60212,6 +60490,7 @@
         (opt-ir-type-eq-ast env.type-segment-bases ty (& (I64)))
         (be_div.compiler-backend-unsigned-divmod-profitable? divisor)
         (opt-bounds-dom-nonneg?
+          blocks
           env
           cmp-facts
           block-id
@@ -60227,6 +60506,7 @@
     [_ (No)]))
 
 (define (opt-bounds-dom-instrs-from!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [block-id : i64]
   [cmp-facts : (&mut OptDomCmpFacts)]
@@ -60257,6 +60537,7 @@
                 (opt-bounds-dom-slice-length-key slice-lengths (& clen))]
               [sidx : ir.CompilerIrValue
                 (opt-bounds-dom-strip-int-cast
+                  blocks
                   env.type-segment-bases
                   (& env.context.doms.index)
                   (& env.defs)
@@ -60265,6 +60546,7 @@
                   cidx)]
               [slen : ir.CompilerIrValue
                 (opt-bounds-dom-strip-int-cast
+                  blocks
                   env.type-segment-bases
                   (& env.context.doms.index)
                   (& env.defs)
@@ -60288,9 +60570,9 @@
                 (if (>= global 0)
                   (opt-len-eq-constant len-eq.table global)
                   -1)]
-              [term (opt-bounds-dom-term env (& sidx))]
+              [term (opt-bounds-dom-term blocks env (& sidx))]
               [base : i64
-                (opt-len-eq-stride-base env (& sidx) (& term) constant)]
+                (opt-len-eq-stride-base blocks env (& sidx) (& term) constant)]
               (if (or
                 known?
                 (and
@@ -60308,6 +60590,7 @@
                       constant
                       base)))
                 (opt-bounds-dom-run-in-range?
+                  blocks
                   env
                   cmp-facts
                   facts
@@ -60315,11 +60598,13 @@
                   (& term)
                   (& (opt-bounds-dom-slice-length-key slice-lengths (& slen))))
                 (opt-bounds-dom-symbolic-mask-in-range?
+                  blocks
                   env
                   cmp-facts
                   (& sidx)
                   (& slen))
                 (opt-bounds-dom-guarded-in-range?
+                  blocks
                   env
                   cmp-facts
                   facts
@@ -60330,6 +60615,7 @@
                   (& sidx)
                   (& slen))
                 (opt-bounds-dom-inductive-in-range?
+                  blocks
                   env
                   cmp-facts
                   block-id
@@ -60358,10 +60644,16 @@
                       (>= base 0)
                       (opt-bounds-facts-push! facts (Stride base constant)))))))]
           [_
-            (match (opt-bounds-dom-unsigned-divmod env cmp-facts block-id instr)
+            (match (opt-bounds-dom-unsigned-divmod
+              blocks
+              env
+              cmp-facts
+              block-id
+              instr)
               [(Some replacement) (set! replaced (Some replacement))]
               [(No)
                 (match (opt-bounds-dom-fold-compare
+                  blocks
                   env
                   block-id
                   cmp-facts
@@ -60409,15 +60701,20 @@
   (Some ir.CompilerIrValue))
 
 (define (opt-bounds-dom-phi-carrier
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
-  [value : (& value ir.CompilerIrValue)]) : (OptDomPhiCarrier cfg)
+  [value : (& value ir.CompilerIrValue)]) : (OptDomPhiCarrier blocks)
   (match value
     [(Var var)
       (if (not (opt-gvn-stable-var? env.sources var))
         (OptDomPhiCarrier.No)
         (let
-          [found : (OptBoundsDomDefRef cfg)
-            (opt-bounds-dom-def (& env.context.doms.index) (& env.defs) var)]
+          [found : (OptBoundsDomDefRef blocks)
+            (opt-bounds-dom-def
+              blocks
+              (& env.context.doms.index)
+              (& env.defs)
+              var)]
           (match found
             [(Some instr label)
               (match instr
@@ -60471,6 +60768,7 @@
         only))))
 
 (define (opt-bounds-dom-edge-cmp-verdict
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [pred-id : i64]
@@ -60484,7 +60782,7 @@
     (No)
     (let
       [direct : OptDomCmpLookup
-        (match (opt-cfg-index-block env.context.doms.index pred-id)
+        (match (opt-cfg-index-block-in blocks env.context.doms.index pred-id)
           [(Some opt-blk)
             (match opt-blk
               [(Block _ instrs)
@@ -60503,6 +60801,7 @@
                           (let
                             [mark : i64 cmp-facts.len]
                             (opt-dom-cmp-edge-fact!
+                              blocks
                               env
                               cond
                               (= true-label to-label)
@@ -60532,6 +60831,7 @@
             (if (< up 0)
               (No)
               (opt-bounds-dom-edge-cmp-verdict
+                blocks
                 env
                 cmp-facts
                 up
@@ -60543,6 +60843,7 @@
                 (- fuel 1))))]))))
 
 (define (opt-bounds-dom-phi-carried-verdict
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [block-id : i64]
@@ -60552,8 +60853,10 @@
   [ty : (& ast.AstType)]) : OptDomCmpLookup
   (let
     [query : i64 (opt-dom-cmp-op-mask op)]
-    [carrier-lhs : (OptDomPhiCarrier cfg) (opt-bounds-dom-phi-carrier env lhs)]
-    [carrier-rhs : (OptDomPhiCarrier cfg) (opt-bounds-dom-phi-carrier env rhs)]
+    [carrier-lhs : (OptDomPhiCarrier blocks)
+      (opt-bounds-dom-phi-carrier blocks env lhs)]
+    [carrier-rhs : (OptDomPhiCarrier blocks)
+      (opt-bounds-dom-phi-carrier blocks env rhs)]
     [home-label : i64
       (match (& carrier-lhs)
         [(OptDomPhiCarrier.Some _ ll)
@@ -60624,6 +60927,7 @@
                                       (opt-gvn-value-stable? env.sources crhs))
                                     (return (No)))
                                   (match (opt-bounds-dom-edge-cmp-verdict
+                                    blocks
                                     env
                                     cmp-facts
                                     pred
@@ -60649,6 +60953,7 @@
 
 ;; Fold `x >= 0` / `x < 0` / `x == -1` when `x` is proved non-negative.
 (define (opt-bounds-dom-nonneg-literal-verdict
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& cmp-facts OptDomCmpFacts)]
   [block-id : i64]
@@ -60663,7 +60968,8 @@
       [(Some var literal _)
         (if (or
           (> literal 0)
-          (not (opt-bounds-dom-nonneg? env cmp-facts block-id (& (Var var)))))
+          (not
+            (opt-bounds-dom-nonneg? blocks env cmp-facts block-id (& (Var var)))))
           (No)
           (opt-dom-cmp-fact-verdict
             env.type-segment-bases
@@ -60815,13 +61121,14 @@
 ;; so a `dst[i] = src[i]` loop would stay scalar instead of becoming one
 ;; `tl_mem_copy8_fwd`. Lift this only once copy/fill recognizes check-free loops.
 (define (opt-bounds-dom-nonneg-prepass-id!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (&mut env (OptBoundsDomEnv cfg))]
   [children : (& children OptCfgCsr)]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [id : i64]) : unit
   (when
     (and (>= id 0) (< id (opt-cfg-index-block-count env.context.doms.index)))
-    (match (opt-cfg-index-block env.context.doms.index id)
+    (match (opt-cfg-index-block-in blocks env.context.doms.index id)
       [(No) unit]
       [(Some opt-blk)
         (match opt-blk
@@ -60899,12 +61206,14 @@
                     [child-id : i64 (opt-i32-at edges edge)]
                     [child-mark : i64 cmp-facts.len]
                     (opt-bounds-dom-child-cmp-facts!
+                      blocks
                       env
                       cmp-facts
                       instrs
                       id
                       child-id)
                     (opt-bounds-dom-nonneg-prepass-id!
+                      blocks
                       env
                       children
                       cmp-facts
@@ -60913,6 +61222,7 @@
               (set! cmp-facts.len cmp-mark))])])))
 
 (define (opt-bounds-dom-nonneg-prepass!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (&mut env (OptBoundsDomEnv cfg))]
   [children : (& children OptCfgCsr)]) : unit
   (match (opt-cfg-index-id env.context.doms.index env.context.entry-label)
@@ -60926,6 +61236,7 @@
         (let
           [cmp-facts : OptDomCmpFacts (opt-dom-cmp-facts-empty)]
           (opt-bounds-dom-nonneg-prepass-id!
+            blocks
             env
             children
             (&mut cmp-facts)
@@ -60933,6 +61244,7 @@
 
 ;; Replace a comparison decided by dominating/joining/inductive facts with a Bool Mov.
 (define (opt-bounds-dom-fold-compare
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [block-id : i64]
   [cmp-facts : (&mut OptDomCmpFacts)]
@@ -60963,6 +61275,7 @@
               [(Some value) (Some value)]
               [(No)
                 (match (opt-bounds-dom-phi-carried-verdict
+                  blocks
                   env
                   cmp-facts
                   block-id
@@ -60973,6 +61286,7 @@
                   [(Some value) (Some value)]
                   [(No)
                     (match (opt-bounds-dom-nonneg-literal-verdict
+                      blocks
                       env
                       cmp-facts
                       block-id
@@ -60983,6 +61297,7 @@
                       [(Some value) (Some value)]
                       [(No)
                         (opt-bounds-dom-induct-verdict
+                          blocks
                           env
                           block-id
                           cmp-facts
@@ -61072,6 +61387,7 @@
       [_ (No)])))
 
 (define (opt-bounds-dom-sole-succ-cmp
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [id : i64]
   [label : i64]) : OptTailCmp
@@ -61086,7 +61402,7 @@
           (not (array-ref env.context.doms.index.reachable hid))
           (!= (opt-flag-facts-sole-pred env.context.doms.index hid) id))
         (return (No)))
-      (match (opt-cfg-index-block env.context.doms.index hid)
+      (match (opt-cfg-index-block-in blocks env.context.doms.index hid)
         [(Some opt-blk)
           (match opt-blk
             [(Block _ instrs)
@@ -61096,6 +61412,7 @@
         [_ (No)])]))
 
 (define (opt-bounds-dom-rel-mid-proved?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& OptDomCmpFacts)]
   [id : i64]
@@ -61113,6 +61430,7 @@
     [(Some decided) decided]
     [(No)
       (match (opt-bounds-dom-nonneg-literal-verdict
+        blocks
         env
         cmp-facts
         id
@@ -61138,6 +61456,7 @@
 
 ;; Is the upper bound provably non-negative where the merge is placed?
 (define (opt-bounds-dom-range-bound-nonneg?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (& OptDomCmpFacts)]
   [facts : (& facts OptBoundsFacts)]
@@ -61153,7 +61472,7 @@
           (opt-bounds-dom-var-fact-global-nonneg))]
       [_ false])
     (opt-nonneg-global? nonneg bound)
-    (opt-bounds-dom-nonneg? env cmp-facts block-id bound)
+    (opt-bounds-dom-nonneg? blocks env cmp-facts block-id bound)
     (opt-bounds-dom-len-positive? env.type-segment-bases cmp-facts bound)
     (opt-bounds-length-checked? facts bound)
     (match (opt-dom-cmp-lookup-chained
@@ -61168,11 +61487,12 @@
 
 ;; The target label of a phi-free 1-Jump forwarding block, or -1.
 (define (opt-bounds-dom-range-forward-label
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [label : i64]) : i64
   (match (opt-cfg-index-id index label)
     [(Some id)
-      (match (opt-cfg-index-block index id)
+      (match (opt-cfg-index-block-in blocks index id)
         [(Some opt-blk)
           (match opt-blk
             [(Block _ instrs)
@@ -61185,6 +61505,7 @@
     [(None) -1]))
 
 (define (opt-bounds-dom-range-block-phis-agree?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [label : i64]
   [left : i64]
@@ -61192,7 +61513,7 @@
   (match (opt-cfg-index-id index label)
     [(None) false]
     [(Some id)
-      (match (opt-cfg-index-block index id)
+      (match (opt-cfg-index-block-in blocks index id)
         [(No) false]
         [(Some opt-blk)
           (match opt-blk
@@ -61215,6 +61536,7 @@
 ;; Both false edges must land on the same destination (directly or via 1-Jump
 ;; forwarders) with agreeing phi inputs.
 (define (opt-bounds-dom-range-arms-agree?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [low-false : i64]
   [high-false : i64]
@@ -61222,28 +61544,33 @@
   [high-label : i64]) : bool
   (if (= low-false high-false)
     (opt-bounds-dom-range-block-phis-agree?
+      blocks
       index
       low-false
       low-label
       high-label)
     (let
-      [low-t : i64 (opt-bounds-dom-range-forward-label index low-false)]
-      [high-t : i64 (opt-bounds-dom-range-forward-label index high-false)]
+      [low-t : i64 (opt-bounds-dom-range-forward-label blocks index low-false)]
+      [high-t : i64
+        (opt-bounds-dom-range-forward-label blocks index high-false)]
       (cond
         [(and (>= low-t 0) (= low-t high-t))
           (opt-bounds-dom-range-block-phis-agree?
+            blocks
             index
             low-t
             low-false
             high-false)]
         [(and (>= low-t 0) (= low-t high-false))
           (opt-bounds-dom-range-block-phis-agree?
+            blocks
             index
             high-false
             low-false
             high-label)]
         [(and (>= high-t 0) (= high-t low-false))
           (opt-bounds-dom-range-block-phis-agree?
+            blocks
             index
             low-false
             low-label
@@ -61251,6 +61578,7 @@
         [else false]))))
 
 (define (opt-bounds-dom-range-merge-plan
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [state : (& state (OptRangeMergeState uses nonneg))]
   [cmp-facts : (& OptDomCmpFacts)]
@@ -61264,7 +61592,7 @@
       (match (opt-dom-cmp-var-lit (& low-lhs) (& low-rhs))
         [(No) (No)]
         [(Some low-var low-lit low-var-left?)
-          (match (opt-bounds-dom-sole-succ-cmp env id true-label)
+          (match (opt-bounds-dom-sole-succ-cmp blocks env id true-label)
             [(No) (No)]
             [(Some high-dst high-strict? high-idx bound high-ty _ high-false)
               (when
@@ -61272,6 +61600,7 @@
                   (not (opt-ir-type-eq env.type-segment-bases low-ty high-ty))
                   (not
                     (opt-bounds-dom-range-arms-agree?
+                      blocks
                       env.context.doms.index
                       false-label
                       high-false
@@ -61300,6 +61629,7 @@
                         (opt-gvn-value-stable? env.sources (& canon-bound))
                         (opt-nonneg-global? (& state.nonneg) (& canon-bound)))
                       (opt-bounds-dom-range-bound-nonneg?
+                        blocks
                         env
                         cmp-facts
                         facts
@@ -61341,6 +61671,7 @@
                         (not (opt-value-eq (& other) (& canon-idx)))
                         (opt-gvn-value-stable? env.sources (& other))
                         (opt-bounds-dom-rel-mid-proved?
+                          blocks
                           env
                           cmp-facts
                           id
@@ -61402,6 +61733,7 @@
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-bounds-dom-range-merge-block
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [state : (&mut state (OptRangeMergeState uses nonneg))]
   [cmp-facts : (& OptDomCmpFacts)]
@@ -61436,7 +61768,14 @@
                 (array-ref out pos)
                 (ir.CompilerIrInstr.Mov dst (Bool true) (Bool))))))
         (return (OptMaybeInstrSeq.Some (ir.CompilerIrInstrSeq out count)))))
-    (match (opt-bounds-dom-range-merge-plan env state cmp-facts facts id instrs)
+    (match (opt-bounds-dom-range-merge-plan
+      blocks
+      env
+      state
+      cmp-facts
+      facts
+      id
+      instrs)
       [(No) (OptMaybeInstrSeq.No)]
       [(DropMid low-dst)
         (let
@@ -61461,6 +61800,7 @@
             (& bound)))])))
 
 (define (opt-bounds-dom-rewrite-id-body
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [children : (& children OptCfgCsr)]
   [slice-lengths : (& slice-lengths OptBoundsDomVarRows)]
@@ -61476,6 +61816,7 @@
     [drop-edge? : bool false]
     [rewritten : OptMaybeInstrSeq
       (opt-bounds-dom-instrs-from!
+        blocks
         env
         id
         cmp-facts
@@ -61488,6 +61829,7 @@
       (match (& rewritten)
         [(Some rseq)
           (match (opt-bounds-dom-range-merge-block
+            blocks
             env
             range
             cmp-facts
@@ -61499,6 +61841,7 @@
             [(No) rewritten])]
         [(No)
           (opt-bounds-dom-range-merge-block
+            blocks
             env
             range
             cmp-facts
@@ -61516,8 +61859,15 @@
           [child-cmp-mark : i64 cmp-facts.len]
           (unless
             drop-edge?
-            (opt-bounds-dom-child-cmp-facts! env cmp-facts instrs id child-id))
+            (opt-bounds-dom-child-cmp-facts!
+              blocks
+              env
+              cmp-facts
+              instrs
+              id
+              child-id))
           (opt-bounds-dom-rewrite-id
+            blocks
             env
             children
             slice-lengths
@@ -61532,6 +61882,7 @@
     merged))
 
 (define (opt-bounds-dom-rewrite-id
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [children : (& children OptCfgCsr)]
   [slice-lengths : (& slice-lengths OptBoundsDomVarRows)]
@@ -61548,7 +61899,7 @@
       (and (>= id 0) (< id count))
       (let
         [label : i64 (array-ref env.context.doms.index.labels id)]
-        (match (opt-cfg-index-block env.context.doms.index id)
+        (match (opt-cfg-index-block-in blocks env.context.doms.index id)
           [(No) unit]
           [(Some block)
             (match block
@@ -61556,9 +61907,10 @@
                 (let
                   [facts-mark : i64 facts.len]
                   [cmp-mark : i64 cmp-facts.len]
-                  (match (opt-bounds-dom-widen-instrs env raw-instrs 4)
+                  (match (opt-bounds-dom-widen-instrs blocks env raw-instrs 4)
                     [(Some widened)
                       (match (opt-bounds-dom-rewrite-id-body
+                        blocks
                         env
                         children
                         slice-lengths
@@ -61583,6 +61935,7 @@
                             (OptGvnBlockResult.SomeBlock (Block label widened)))])]
                     [(No)
                       (match (opt-bounds-dom-rewrite-id-body
+                        blocks
                         env
                         children
                         slice-lengths
@@ -61611,6 +61964,7 @@
   (= (opt-bounds-dom-sole-entry-pred env child-id) parent-id))
 
 (define (opt-bounds-dom-edge-nonneg!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [child-id : i64]
@@ -61635,19 +61989,20 @@
       (cond
         [(and
             (= (bit-and mask 4) 0)
-            (opt-bounds-dom-nonneg? env cmp-facts child-id (& lhs)))
+            (opt-bounds-dom-nonneg? blocks env cmp-facts child-id (& lhs)))
           (opt-dom-cmp-facts-push!
             cmp-facts
             (Fact (Le) (I64 0) rhs (I64) true child-id))]
         [(and
             (= (bit-and mask 1) 0)
-            (opt-bounds-dom-nonneg? env cmp-facts child-id (& rhs)))
+            (opt-bounds-dom-nonneg? blocks env cmp-facts child-id (& rhs)))
           (opt-dom-cmp-facts-push!
             cmp-facts
             (Fact (Le) (I64 0) lhs (I64) true child-id))]
         [else unit]))))
 
 (define (opt-bounds-dom-child-cmp-facts!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [parent-instrs : (& parent-instrs ir.CompilerIrInstrSeq)]
@@ -61668,13 +62023,19 @@
             (cond
               [(= true-label false-label) unit]
               [(= child-label true-label)
-                (opt-dom-cmp-edge-fact! env cond true child-id cmp-facts)]
+                (opt-dom-cmp-edge-fact! blocks env cond true child-id cmp-facts)]
               [(= child-label false-label)
-                (opt-dom-cmp-edge-fact! env cond false child-id cmp-facts)]
+                (opt-dom-cmp-edge-fact!
+                  blocks
+                  env
+                  cond
+                  false
+                  child-id
+                  cmp-facts)]
               [else unit])
             (when
               (> cmp-facts.len before)
-              (opt-bounds-dom-edge-nonneg! env cmp-facts child-id before)))]
+              (opt-bounds-dom-edge-nonneg! blocks env cmp-facts child-id before)))]
         [_ unit]))))
 
 ;; The pass output plus the frame the range merge grew: its two casts are the
@@ -61732,6 +62093,7 @@
 ;; Walk idom from `start` to find whether a dominating single-pred branch arm
 ;; decides `var` (returns 1=true, 0=false, -1=unknown).
 (define (opt-flag-facts-lookup-idom
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
   [sources : (& sources OptValueSources)]
@@ -61747,7 +62109,7 @@
           [pred : i64 (opt-flag-facts-sole-pred index cur)]
           (when
             (>= pred 0)
-            (match (opt-cfg-index-block index pred)
+            (match (opt-cfg-index-block-in blocks index pred)
               [(Some opt-blk)
                 (match opt-blk
                   [(Block _ instrs)
@@ -61784,7 +62146,7 @@
     (match (opt-cfg-index-id index header)
       [(None) (No)]
       [(Some id)
-        (match (opt-cfg-index-block index id)
+        (match (opt-cfg-index-block-in blocks index id)
           [(No) (No)]
           [(Some opt-blk)
             (match opt-blk
@@ -61841,6 +62203,7 @@
                                                   id
                                                   from))
                                                 (opt-flag-facts-lookup-idom
+                                                  blocks
                                                   index
                                                   doms
                                                   sources
@@ -61926,7 +62289,6 @@
       (opt-cfg-index-block-count (& context.doms.index))
       (& context.doms.index.labels)
       (& context.doms.index.id-map)
-      (& context.doms.index.blocks)
       (& context.doms.index.reachable)
       (& context.doms.index.rpo-num)
       (& context.doms.tin)
@@ -62043,7 +62405,7 @@
       (if (or (not len-eq.on?) len-eq.late?)
         (__tl_make-array bool 0)
         (opt-len-eq-loop-blocks index doms))]
-    (opt-bounds-dom-nonneg-prepass! (&mut env) children)
+    (opt-bounds-dom-nonneg-prepass! (& blocks) (&mut env) children)
     (match (opt-cfg-index-id index context.entry-label)
       [(Some entry-id)
         (when
@@ -62052,6 +62414,7 @@
             [cmp-facts : OptDomCmpFacts (opt-dom-cmp-facts-empty)]
             [facts : OptBoundsFacts (opt-bounds-facts-empty)]
             (opt-bounds-dom-rewrite-id
+              (& blocks)
               (& env)
               (& children)
               (& slice-lengths)
@@ -64695,7 +65058,7 @@
         (match doms
           [(OptDomInfo index idom tin tout)
             (match index
-              [(OptCfgIndex _ labels id-map _ _ preds _ _ _ rpo-num _ _ _)
+              [(OptCfgIndex _ labels id-map _ preds _ _ _ rpo-num _ _ _)
                 (opt_ipa_pack.IpaCfgLoops
                   bcount
                   labels
@@ -70427,6 +70790,7 @@
 ;; selected branch edge dominates entry to this zero-seeded loop. A merge with
 ;; another reachable predecessor stops the walk; labels confer no authority.
 (define (opt-loop-call-edge-positive?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
   [pred-id : i64]
@@ -70440,7 +70804,7 @@
     (not (array-ref index.reachable pred-id)))
     false
     (let
-      [block (& (array-ref index.blocks pred-id))]
+      [block (opt-cfg-index-block-at blocks index pred-id)]
       [direct? : bool
         (match block
           [(ir.CompilerIrBlock.Block _ instrs)
@@ -70463,6 +70827,7 @@
       (or
         direct?
         (opt-loop-call-edge-positive?
+          blocks
           index
           defs
           (opt-flag-facts-sole-pred index pred-id)
@@ -70498,6 +70863,7 @@
           [(option_i64.None) false]
           [(option_i64.Some pred-id)
             (opt-loop-call-edge-positive?
+              blocks
               state.entry-index
               state.entry-defs
               pred-id
@@ -90395,7 +90761,7 @@
 ;; The retired conjunct becomes `mov true`, which the And chain's folding drops.
 ;;
 ;; ORDER. This runs after the versioner and the hoist. No later reader
-;; recovers the separate facts from the merged conjunct: bounds_dom (opt-bounds-dom-select-arms) splits a scalar select
+;; recovers the separate facts from the merged conjunct: bounds_dom (opt-bounds-dom-select-armsblocks ) splits a scalar select
 ;; only where the select is itself the bound being proven, so it does not read
 ;; `X <op> m` as `X <op> A` or `X <op> B`.
 (define (opt-bce-guard-min-leaf-cap) : i64
@@ -93976,12 +94342,14 @@
   (work (__tl_dyn-array i32))
   (stamp i64))
 
-(define (opt-phi-pre-load-mem-build [index : (& OptCfgIndex)]) : OptPhiPreLoadMem
+(define (opt-phi-pre-load-mem-build
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]) : OptPhiPreLoadMem
   (let
     [bcount : i64 (opt-cfg-index-block-count index)]
     [work : (__tl_dyn-array i32) (__tl_make-array i32 (* 3 bcount))]
     (for [id (iterator.range 0 bcount)]
-      (match (opt-cfg-index-block index id)
+      (match (opt-cfg-index-block-in blocks index id)
         [(Some opt-blk)
           (match opt-blk
             [(Block _ instrs)
@@ -93992,12 +94360,13 @@
 ;; Memory-clean check: no store/call/clear-all after `ld-idx` in `ld-block`, and
 ;; every block on paths from `ld-block` to `pred-id` has block-class 0.
 (define (opt-phi-pre-load-clean-to-pred?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [mem : (&mut OptPhiPreLoadMem)]
   [ld-block : i64]
   [ld-idx : i64]
   [pred-id : i64]) : bool
-  (match (opt-cfg-index-block index ld-block)
+  (match (opt-cfg-index-block-in blocks index ld-block)
     [(Some opt-blk)
       (match opt-blk
         [(Block _ instrs)
@@ -94032,6 +94401,7 @@
     true))
 
 (define (opt-phi-pre-find-avail-load
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [type-segment-bases : i64]
   [recipes : (& OptPhiPreRecipes)]
   [doms : (& OptDomInfo)]
@@ -94073,6 +94443,7 @@
               (& (array-ref recipes.load-tys i))
               load-ty)
             (opt-phi-pre-load-clean-to-pred?
+              blocks
               index
               mem
               lb
@@ -94222,7 +94593,7 @@
         (for [k (iterator.range 0 (opt-label-count body-labels))]
           (match (opt-cfg-index-id index (opt-label-ref body-labels k))
             [(Some bid)
-              (match (opt-cfg-index-block index bid)
+              (match (opt-cfg-index-block-in blocks index bid)
                 [(Some opt-blk)
                   (match opt-blk
                     [(Block _ instrs)
@@ -94445,10 +94816,11 @@
 
 ;; --- 1a: Phi-Translated GEP/Load PRE ----------------------------------------
 (define (opt-phi-pre-empty-forward-block?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [block-id : i64]
   [target-label : i64]) : bool
-  (match (opt-cfg-index-block index block-id)
+  (match (opt-cfg-index-block-in blocks index block-id)
     [(Some opt-blk)
       (match opt-blk
         [(Block _ instrs)
@@ -94489,13 +94861,14 @@
 ;; True when `block-id` ends in an explicit retargetable terminator targeting
 ;; `target-label` and the last block of the function ends in a terminator.
 (define (opt-phi-pre-block-can-split-edge?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [block-id : i64]
   [target-label : i64]) : bool
   (let
     [bcount : i64 (opt-cfg-index-block-count index)]
     (when (<= bcount 0) (return false))
-    (match (opt-cfg-index-block index (- bcount 1))
+    (match (opt-cfg-index-block-in blocks index (- bcount 1))
       [(Some opt-blk)
         (match opt-blk
           [(Block _ last-instrs)
@@ -94509,7 +94882,7 @@
                       (- last-instrs.len 1)))))
               (return false))])]
       [(No) (return false)])
-    (match (opt-cfg-index-block index block-id)
+    (match (opt-cfg-index-block-in blocks index block-id)
       [(Some opt-blk)
         (match opt-blk
           [(Block _ instrs)
@@ -94603,6 +94976,7 @@
   (bc-ok i64))
 
 (define (opt-phi-pre-scan-join-target
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [type-segment-bases : i64]
   [recipes : (& OptPhiPreRecipes)]
   [index : (& index OptCfgIndex)]
@@ -94630,7 +95004,7 @@
     [bc-ok : i64 -1]
     [seen-load? : bool false]
     (while (and (>= cur-id 0) (< steps 3))
-      (match (opt-cfg-index-block index cur-id)
+      (match (opt-cfg-index-block-in blocks index cur-id)
         [(No) (set! cur-id -1)]
         [(Some opt-blk)
           (match opt-blk
@@ -94821,6 +95195,7 @@
         (+= edges.ecount 1)))))
 
 (define (opt-phi-pre-record-edge!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [type-segment-bases : i64]
   [recipes : (& OptPhiPreRecipes)]
   [doms : (& OptDomInfo)]
@@ -94846,6 +95221,7 @@
     [al : i64
       (if (and want-load? (>= ap 0))
         (opt-phi-pre-find-avail-load
+          blocks
           type-segment-bases
           recipes
           doms
@@ -94868,6 +95244,7 @@
     cov?))
 
 (define (opt-phi-pre-collect-join-edges
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [type-segment-bases : i64]
   [recipes : (& OptPhiPreRecipes)]
   [doms : (& OptDomInfo)]
@@ -94907,6 +95284,7 @@
               [(Some pid)
                 (unless
                   (opt-phi-pre-record-edge!
+                    blocks
                     type-segment-bases
                     recipes
                     doms
@@ -94921,7 +95299,11 @@
                     false)
                   (if (and
                     (< edges.fwd-id 0)
-                    (opt-phi-pre-empty-forward-block? index pid join-label))
+                    (opt-phi-pre-empty-forward-block?
+                      blocks
+                      index
+                      pid
+                      join-label))
                     (begin
                       (set! edges.fwd-id pid)
                       (set! edges.fwd-lbl inp.label)
@@ -94936,6 +95318,7 @@
                             (let
                               [_ : bool
                                 (opt-phi-pre-record-edge!
+                                  blocks
                                   type-segment-bases
                                   recipes
                                   doms
@@ -95092,6 +95475,7 @@
     [doms (& context.doms)]
     [edges : OptPhiPreJoinEdges
       (opt-phi-pre-collect-join-edges
+        blocks
         type-segment-bases
         recipes
         doms
@@ -95142,7 +95526,11 @@
                 mat-pred-id))
             (or
               (not need-split?)
-              (opt-phi-pre-block-can-split-edge? index mat-pred-id mat-tgt-lbl)))
+              (opt-phi-pre-block-can-split-edge?
+                blocks
+                index
+                mat-pred-id
+                mat-tgt-lbl)))
           (return (opt-phi-pre-no-change frame))))
       (let
         [loops-guard (opt-cfg-natural-loops-with-context blocks context)]
@@ -95333,7 +95721,7 @@
   (let
     [index (& context.doms.index)]
     [doms (& context.doms)]
-    [mem : OptPhiPreLoadMem (opt-phi-pre-load-mem-build index)]
+    [mem : OptPhiPreLoadMem (opt-phi-pre-load-mem-build blocks index)]
     (for [slot (iterator.range 1 index.reach-count)]
       (let
         [join-id : i64 (opt-cfg-index-rpo-id index slot)]
@@ -95354,7 +95742,7 @@
                 (set! acyclic? false)))))
         (when
           acyclic?
-          (match (opt-cfg-index-block index join-id)
+          (match (opt-cfg-index-block-in blocks index join-id)
             [(No) unit]
             [(Some opt-blk)
               (match opt-blk
@@ -95371,6 +95759,7 @@
                           (let
                             [tgt : OptPhiPreJoinTarget
                               (opt-phi-pre-scan-join-target
+                                blocks
                                 type-segment-bases
                                 recipes
                                 index
@@ -95603,7 +95992,7 @@
         (match (opt-cfg-index-id index header-lbl)
           [(None) unit]
           [(Some header-id)
-            (match (opt-cfg-index-block index header-id)
+            (match (opt-cfg-index-block-in blocks index header-id)
               [(No) unit]
               [(Some opt-blk)
                 (match opt-blk
@@ -98567,9 +98956,10 @@
 ;; the range-check merge, bit tests and switch formation read; a definition
 ;; sunk into it would hide the chain from them.
 (define (opt-successor-sink-test-link?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [cfg : (& cfg OptCfgIndex)]
   [target : i64]) : bool
-  (match (opt-cfg-index-find-block cfg target)
+  (match (opt-cfg-index-find-block-in blocks cfg target)
     [(Some opt-blk)
       (match opt-blk
         [(Block _ instrs)
@@ -99439,6 +99829,7 @@
       (and (= (opt-label-count preds) 1) (opt-label-contains preds source)))))
 
 (define (opt-successor-sink-find-target-index
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [plan : (&mut plan (OptSuccessorSinkPlanCtx frame-cell uses context))]
   [cfg : (& cfg OptCfgIndex)]
   [loops : (& loops (Slice OptNaturalLoop))]
@@ -99459,7 +99850,7 @@
       (+= plan.edge-gen 1)
       (set! plan.targets-loaded? true)
       (for [ti (iterator.range 0 target-count)]
-        (match (opt-cfg-index-find-block cfg (array-ref targets ti))
+        (match (opt-cfg-index-find-block-in blocks cfg (array-ref targets ti))
           [(Some opt-blk)
             (match opt-blk
               [(Block _ instrs)
@@ -99500,7 +99891,7 @@
                 (<=
                   (opt-successor-sink-loop-depth cfg loops target)
                   source-depth))
-              (not (opt-successor-sink-test-link? cfg target))
+              (not (opt-successor-sink-test-link? blocks cfg target))
               (opt-successor-sink-reach-within? (& plan.reach) cfg target dst))
             (let
               [moved-uses : i64 0]
@@ -100026,6 +100417,7 @@
                           [_ false])]
                       [ti : i64
                         (opt-successor-sink-find-target-index
+                          blocks
                           plan
                           cfg
                           loop-view
@@ -100265,14 +100657,16 @@
                     (set! (array-ref leaves dst) 1))]
                 [_ (break)]))]))]))
 
-(define (opt-successor-sink-has-single-pred-edge? [cfg : (& cfg OptCfgIndex)]) : bool
+(define (opt-successor-sink-has-single-pred-edge?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [cfg : (& cfg OptCfgIndex)]) : bool
   (for [bi (iterator.range 0 (opt-cfg-index-block-count cfg))]
     (let
       [label : i64 (opt-cfg-index-label cfg bi)]
       [preds : OptLabelSet (opt-cfg-index-predecessors cfg label)]
       (when
         (and (= (opt-label-count preds) 1) (!= (opt-label-ref preds 0) label))
-        (match (opt-cfg-index-find-block cfg (opt-label-ref preds 0))
+        (match (opt-cfg-index-find-block-in blocks cfg (opt-label-ref preds 0))
           [(Some opt-blk)
             (match opt-blk
               [(Block _ pinstrs) (when (>= pinstrs.len 2) (return true))])]
@@ -100288,7 +100682,7 @@
   [context : (& context OptCfgContext)]
   [undo : (&mut undo OptBlockUndo)]) : OptBlockListPassResult
   (unless
-    (opt-successor-sink-has-single-pred-edge? (& context.doms.index))
+    (opt-successor-sink-has-single-pred-edge? (& ready) (& context.doms.index))
     (return (Result ready false)))
   (let
     [loops-guard (opt-cfg-natural-loops-with-context (& ready) context)]
@@ -100422,7 +100816,8 @@
                   context
                   next
                   next-frame
-                  undo))))]))))
+                  undo
+                  false))))]))))
 
 ;; --- global cell reads below their guard -------------------------------------
 ;;
@@ -100442,7 +100837,10 @@
   ;; -2 refused), then the chosen target.
   (lca (__tl_dyn-array i64))
   (cell (__tl_dyn-array i64))
-  (target-block (__tl_dyn-array bool)))
+  (target-block (__tl_dyn-array bool))
+  ;; A copy of each moved var's def, taken before the rewrite consumes the
+  ;; blocks that hold it.
+  (moved (__tl_dyn-array ir.CompilerIrInstr)))
 
 (define (opt-cell-read-instr-mask
   [mod-ref : (& mod-ref OptGlobalModRef)]
@@ -100500,17 +100898,9 @@
             (for [var (iterator.range 0 (array-length st.lca))]
               (when
                 (= (array-ref st.lca var) id)
-                (match (opt-cfg-index-block index (array-ref st.def-block var))
-                  [(Some opt-blk)
-                    (match opt-blk
-                      [(Block _ source)
-                        (ir.compiler-ir-instr-builder-push!
-                          (&mut out)
-                          (ir.clone-compiler-ir-instr
-                            (ir.compiler-ir-instr-seq-borrow
-                              source
-                              (array-ref st.def-pos var))))])]
-                  [(No) unit]))))
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut out)
+                  (ir.clone-compiler-ir-instr (& (array-ref st.moved var)))))))
           (let
             [instr (ir.compiler-ir-instr-seq-borrow instrs pos)]
             (unless
@@ -100619,7 +101009,8 @@
           (__tl_make-array i64 frame)
           (__tl_make-array i64 frame)
           (__tl_make-array i64 frame)
-          (__tl_make-array bool count))]
+          (__tl_make-array bool count)
+          (__tl_make-array ir.CompilerIrInstr 0))]
       [any? : bool false]
       [loop-view
         (opt_natural_loop_vec.view (opt-cfg-natural-loops-ref (& loops-guard)))]
@@ -100635,7 +101026,7 @@
         (set! (array-ref st.lca var) -1))
       ;; Candidates, and every block's write mask.
       (for [id (iterator.range 0 count)]
-        (match (opt-cfg-index-block index id)
+        (match (opt-cfg-index-block-in (& blocks) index id)
           [(Some opt-blk)
             (match opt-blk
               [(Block _ instrs)
@@ -100667,7 +101058,7 @@
         (begin
           ;; Readers.
           (for [id (iterator.range 0 count)]
-            (match (opt-cfg-index-block index id)
+            (match (opt-cfg-index-block-in (& blocks) index id)
               [(Some opt-blk)
                 (match opt-blk
                   [(Block _ instrs)
@@ -100693,7 +101084,7 @@
                         (>= t 0)
                         (!= t source)
                         (opt-dom-info-dominates-id? doms source t))
-                      (match (opt-cfg-index-block index source)
+                      (match (opt-cfg-index-block-in (& blocks) index source)
                         [(Some opt-blk)
                           (match opt-blk
                             [(Block _ instrs)
@@ -100737,9 +101128,29 @@
                         (set! moved? true))
                       (set! (array-ref st.lca var) -2))))))
             (if moved?
-              (Result
-                (opt-blocks-map blocks opt-cell-read-rewrite-block (& st) index)
-                true)
+              (begin
+                (set! st.moved (__tl_make-array ir.CompilerIrInstr frame))
+                (for [var (iterator.range 0 frame)]
+                  (when
+                    (>= (array-ref st.lca var) 0)
+                    (match (opt-cfg-index-block-at
+                      (& blocks)
+                      index
+                      (array-ref st.def-block var))
+                      [(Block _ source)
+                        (set!
+                          (array-ref st.moved var)
+                          (ir.clone-compiler-ir-instr
+                            (ir.compiler-ir-instr-seq-borrow
+                              source
+                              (array-ref st.def-pos var))))])))
+                (Result
+                  (opt-blocks-map
+                    blocks
+                    opt-cell-read-rewrite-block
+                    (& st)
+                    index)
+                  true))
               (Result blocks false))))))))
 
 ;; --- GS-1: uniform-phi substitution -----------------------------------------
@@ -106747,13 +107158,14 @@
       (- 0 1))))
 
 (define (opt-bounds-narrow-lt-at
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [type-segment-bases : i64]
   [index : (& index OptCfgIndex)]
   [id : i64]
   [want : i64]) : OptBoundsNarrowLt
   (if (or (< id 0) (>= id (opt-cfg-index-block-count index)))
     (No)
-    (match (& (array-ref index.blocks id))
+    (match (opt-cfg-index-block-at blocks index id)
       [(Block _ instrs) (opt-bounds-narrow-lt type-segment-bases instrs want)])))
 
 ;; The latch half of a site whose header check reads `iphi` with edges `seed`
@@ -106766,6 +107178,7 @@
   [site : OptBoundsNarrowSite]
   [entry-id : i64]) : OptBoundsNarrowMaybeSite
   (match (opt-bounds-narrow-lt-at
+    blocks
     type-segment-bases
     index
     (match (opt-cfg-index-id index site.latch)
@@ -106780,6 +107193,7 @@
         (= (opt-bool-branch-use-count uses cmp) 1)
         (opt-ubound-len-nonneg? type-segment-bases blocks (& site.len))
         (match (opt-bounds-narrow-lt-at
+          blocks
           type-segment-bases
           index
           entry-id
@@ -106822,7 +107236,7 @@
     (when
       (or (= pre-id latch-id) (= header-id pre-id) (< entry-id 0))
       (return (No)))
-    (match (& (array-ref index.blocks pre-id))
+    (match (opt-cfg-index-block-at blocks index pre-id)
       [(Block _ pre-instrs)
         (when
           (or
@@ -106833,7 +107247,7 @@
               [(Jump target) (!= target header)]
               [_ true]))
           (return (No)))])
-    (match (& (array-ref index.blocks header-id))
+    (match (opt-cfg-index-block-at blocks index header-id)
       [(Block _ header-instrs)
         (let
           [phi-count : i64 (opt-unroll-phi-prefix-count header-instrs 0)]
@@ -120202,9 +120616,13 @@
 ;; The successors of a conditional terminator, or none: a two-way branch with
 ;; distinct arms, or a switch.
 (define (opt-inline-block-conditional?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [id : i64]) : bool
-  (match (opt-cfg-index-find-block index (opt-cfg-index-label index id))
+  (match (opt-cfg-index-find-block-in
+    blocks
+    index
+    (opt-cfg-index-label index id))
     [(No) false]
     [(Some block)
       (match block
@@ -120246,6 +120664,7 @@
 ;; Count the deciding branches on the idom chain from `site` (exclusive) up to
 ;; `header` (inclusive); -1 when the chain does not reach the header.
 (define (opt-inline-loop-site-depth-walk
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [idom : (& idom (__tl_dyn-array i32))]
   [marks : (__tl_dyn-array bool)]
@@ -120260,7 +120679,7 @@
     [else
       (let
         [counted : i64
-          (if (opt-inline-block-conditional? index current)
+          (if (opt-inline-block-conditional? blocks index current)
             (let
               [edge : i64 (opt-i32-at index.succs.offsets current)]
               [end : i64 (opt-i32-at index.succs.offsets (+ current 1))]
@@ -120284,6 +120703,7 @@
         (if (= current header)
           (+ depth counted)
           (opt-inline-loop-site-depth-walk
+            blocks
             index
             idom
             marks
@@ -120302,6 +120722,7 @@
 ;; loop, or -1 when the block is in no loop or the walk does not reach the
 ;; header.
 (define (opt-inline-loop-site-depth
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [doms : (& doms OptDomInfo)]
   [loops : (& loops (Slice OptNaturalLoop))]
   [site-label : i64]) : i64
@@ -120324,6 +120745,7 @@
       [(= site header) 0]
       [else
         (opt-inline-loop-site-depth-walk
+          blocks
           (& doms.index)
           doms.idom
           (__tl_make-array bool count)
@@ -120364,6 +120786,7 @@
       (let
         [depth : i64
           (opt-inline-loop-site-depth
+            blocks
             (& context.doms)
             loops
             (array-ref labels i))]
@@ -132596,6 +133019,7 @@
         (unless (opt-fwd-doms-ok? (& sc)) (return func))
         (when
           (opt-cfg-block-starts-with-phi?
+            blocks
             (& (array-ref sc.doms 0).index)
             (opt-cfg-entry-label blocks))
           (return func))
@@ -139446,7 +139870,7 @@
       (+= depth (array-ref open i))
       (when
         (> depth 0)
-        (match (& (array-ref index.blocks i))
+        (match (opt-cfg-index-block-at blocks index i)
           [(Block _ instrs)
             (opt-global-cell-scan-seq! (&mut scan) (&mut uses) false instrs)])))
     scan))
@@ -139455,7 +139879,7 @@
 ;; its block, or in any block the block reaches (a block in a cycle reaches
 ;; itself). An untrusted CFG or an exhausted walk budget marks every store.
 (define (opt-global-observed-stores
-  [blocks : (& ir.CompilerIrBlockList)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [tail-only? : bool]) : OptSmallSymMap
   (let
     [index : OptCfgIndex (opt-cfg-index-build-with-mode blocks tail-only?)]
@@ -139469,7 +139893,7 @@
         4096
         0)]
     (for [id (iterator.range 0 count)]
-      (match (& (array-ref index.blocks id))
+      (match (opt-cfg-index-block-at blocks index id)
         [(Block _ instrs)
           (when
             (opt-global-block-stores? instrs)
@@ -139486,7 +139910,7 @@
                   [at : i64 (array-ref stack depth)]
                   (when
                     (or (!= at id) (array-ref seen id))
-                    (match (& (array-ref index.blocks at))
+                    (match (opt-cfg-index-block-at blocks index at)
                       [(Block _ reached)
                         (opt-global-cell-scan-seq!
                           (&mut later)
@@ -146967,17 +147391,19 @@
 
 (define (opt-loop-call-sum-build
   [frame : i64]
-  [index : (&mut index OptCfgIndex)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]
   [site : i64]
   [at : i64]
   [exit : i64]
   [plan : OptLoopCallSum]) : OptBlockRewriteResult
   (let
-    [block-count : i64 (array-length index.blocks)]
+    [block-count : i64 (opt-cfg-index-block-count index)]
     [out : ir.CompilerIrBlockBuilder
       (ir.compiler-ir-block-builder-with-capacity block-count)]
     (for [i (iterator.range 0 block-count)]
-      (match (ir.compiler-ir-block-array-take! (&mut index.blocks) i)
+      (match (ir.clone-compiler-ir-block
+        (opt-cfg-index-block-at blocks index i))
         [(Block label instrs)
           (if (= label site)
             (let
@@ -147057,7 +147483,7 @@
 (define (opt-loop-call-guarded-build
   [frame : i64]
   [blocks : (& ir.CompilerIrBlockList)]
-  [index : (&mut index OptCfgIndex)]
+  [index : (& OptCfgIndex)]
   [site : i64]
   [at : i64]
   [header : ir.CompilerIrBlock]
@@ -147074,7 +147500,7 @@
           (if replay?
             (opt-ubound-fresh-label blocks site "invariant_call_prefix" 0)
             resume)]
-        [block-count : i64 (array-length index.blocks)]
+        [block-count : i64 (opt-cfg-index-block-count index)]
         [out : ir.CompilerIrBlockBuilder
           (ir.compiler-ir-block-builder-with-capacity
             (+
@@ -147083,7 +147509,8 @@
                 3
                 2)))]
         (for [i (iterator.range 0 block-count)]
-          (match (ir.compiler-ir-block-array-take! (&mut index.blocks) i)
+          (match (ir.clone-compiler-ir-block
+            (opt-cfg-index-block-at blocks index i))
             [(Block label instrs)
               (if (= label site)
                 (let
@@ -147174,13 +147601,14 @@
   (Guard ir.CompilerIrBlock i64 bool))
 
 (define (opt-loop-call-guarded-try
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [entry-label : i64]
   [index : (& index OptCfgIndex)]
   [defs : (& defs (__tl_dyn-array i32))]
   [pre : i64]
   [site : i64]
   [at : i64]) : OptLoopCallGuardPlan
-  (match (opt-cfg-index-find-block index site)
+  (match (opt-cfg-index-find-block-in blocks index site)
     [(Some opt-blk)
       (match opt-blk
         [(Block _ instrs)
@@ -147216,7 +147644,7 @@
                     pre
                     site))
                 (return (No)))
-              (match (opt-cfg-index-find-block index head)
+              (match (opt-cfg-index-find-block-in blocks index head)
                 [(Some opt-blk)
                   (match opt-blk
                     [(Block label guard)
@@ -147249,7 +147677,7 @@
                             (return (No)))
                           ;; The new guard adds an exit predecessor. Leave existing
                           ;; explicit exit phis to the general lazy-cache rewrite.
-                          (match (opt-cfg-index-find-block index no)
+                          (match (opt-cfg-index-find-block-in blocks index no)
                             [(Some opt-blk)
                               (match opt-blk
                                 [(Block _ exit)
@@ -147281,11 +147709,11 @@
 (define (opt-loop-call-rewrite
   [frame : i64]
   [blocks : (& ir.CompilerIrBlockList)]
-  [cfg-index : (&mut cfg-index OptCfgIndex)]
+  [cfg-index : (& OptCfgIndex)]
   [pre : i64]
   [site : i64]
   [at : i64]) : OptBlockRewriteResult
-  (match (opt-cfg-index-find-block cfg-index site)
+  (match (opt-cfg-index-find-block-in blocks cfg-index site)
     [(No)
       (OptBlockRewriteResult.Result
         (ir.compiler-ir-block-list-empty)
@@ -147302,13 +147730,12 @@
                   (opt-ubound-fresh-label blocks site "cached_call_execute" 0)]
                 [resume : i64
                   (opt-ubound-fresh-label blocks site "cached_call_resume" 0)]
-                [block-count : i64 (array-length cfg-index.blocks)]
+                [block-count : i64 (opt-cfg-index-block-count cfg-index)]
                 [out : ir.CompilerIrBlockBuilder
                   (ir.compiler-ir-block-builder-with-capacity (+ block-count 2))]
                 (for [i (iterator.range 0 block-count)]
-                  (match (ir.compiler-ir-block-array-take!
-                    (&mut cfg-index.blocks)
-                    i)
+                  (match (ir.clone-compiler-ir-block
+                    (opt-cfg-index-block-at blocks cfg-index i))
                     [(Block label instrs)
                       (cond
                         [(= label pre)
@@ -147469,6 +147896,7 @@
                           (- instrs.len 1))
                           [(Jump _)
                             (match (opt-loop-call-guarded-try
+                              blocks
                               context.entry-label
                               context.doms.index
                               defs
@@ -147478,7 +147906,8 @@
                               [(Sum plan exit)
                                 (opt-loop-call-sum-build
                                   frame
-                                  (&mut context.doms.index)
+                                  blocks
+                                  (& context.doms.index)
                                   site
                                   at
                                   exit
@@ -147487,7 +147916,7 @@
                                 (opt-loop-call-guarded-build
                                   frame
                                   blocks
-                                  (&mut context.doms.index)
+                                  (& context.doms.index)
                                   site
                                   at
                                   header
@@ -147497,7 +147926,7 @@
                                 (opt-loop-call-rewrite
                                   frame
                                   blocks
-                                  (&mut context.doms.index)
+                                  (& context.doms.index)
                                   pre
                                   site
                                   at)])]
