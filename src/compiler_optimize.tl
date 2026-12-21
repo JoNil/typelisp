@@ -19081,9 +19081,8 @@
     ;; all non-phi uses, and late DCE retires the dead Word/Pack chain.
     [(or (VectorLoad _ _ _ _ _) (GatherLoad _) (VectorShuffle _)
          (TailMask _ _ _ _) (Pack _ _ _))
-      (begin
-        (set! (deref did?) false)
-        instr)]
+      (set! (deref did?) false)
+      instr]
     [(BinOp dst op lhs rhs ty)
       (let
         [resolved-lhs : ir.CompilerIrValue
@@ -19354,41 +19353,36 @@
             [block (ir.compiler-ir-block-seq-take! (&mut seq) bi)]
             (match block
               [(Block label instrs)
-                (let
-                  [bchanged? : bool false]
-                  (for [idx (iterator.range 0 instrs.len)]
+                (for [idx (iterator.range 0 instrs.len)]
+                  (let
+                    [probe (ir.compiler-ir-instr-seq-borrow instrs idx)]
+                    (unless
+                      (opt-global-copy-instr-candidate? facts pack-facts probe)
+                      (continue))
                     (let
-                      [probe (ir.compiler-ir-instr-seq-borrow instrs idx)]
-                      (unless
-                        (opt-global-copy-instr-candidate?
+                      [old (ir.compiler-ir-instr-seq-take! (&mut instrs) idx)]
+                      [did? : bool true]
+                      [emitted? : bool false]
+                      [deferred? : bool false]
+                      [rew : ir.CompilerIrInstr
+                        (opt-global-copy-subst-instr
+                          (&mut rw)
                           facts
                           pack-facts
-                          probe)
-                        (continue))
-                      (let
-                        [old (ir.compiler-ir-instr-seq-take! (&mut instrs) idx)]
-                        [did? : bool true]
-                        [emitted? : bool false]
-                        [deferred? : bool false]
-                        [rew : ir.CompilerIrInstr
-                          (opt-global-copy-subst-instr
-                            (&mut rw)
-                            facts
-                            pack-facts
-                            doms
-                            uses
-                            (& phi-uses)
-                            bi
-                            (+ idx 1)
-                            old
-                            (&mut did?)
-                            (&mut emitted?)
-                            (&mut deferred?))]
-                        (ir.compiler-ir-instr-seq-set! (&mut instrs) idx rew)
-                        (when did? (set! bchanged? true) (set! changed? true))
-                        (when emitted? (set! emitted-word-mov? true))
-                        (when deferred? (set! phi-deferred? true)))))
-                  (set! (array-ref seq.slots bi) (Block label instrs)))])))
+                          doms
+                          uses
+                          (& phi-uses)
+                          bi
+                          (+ idx 1)
+                          old
+                          (&mut did?)
+                          (&mut emitted?)
+                          (&mut deferred?))]
+                      (ir.compiler-ir-instr-seq-set! (&mut instrs) idx rew)
+                      (when did? (set! changed? true))
+                      (when emitted? (set! emitted-word-mov? true))
+                      (when deferred? (set! phi-deferred? true)))))
+                (set! (array-ref seq.slots bi) (Block label instrs))])))
         (if changed?
           (let
             [out : (__tl_dyn-array ir.CompilerIrBlock)
@@ -31272,22 +31266,21 @@
       [(Array seq)
         (let
           [body (ir.compiler-ir-block-list-view (& owned))]
-          (let
-            [base : i64 0]
-            (for [bi (iterator.range 0 seq.len)]
-              (match (ir.compiler-ir-block-seq-borrow seq bi)
-                [(Block label instrs)
-                  (opt-licm-filter-classify-seq!
-                    cfg
-                    need-deref?
-                    body
-                    instrs
-                    (= label header)
-                    (&mut hoisted)
-                    representations
-                    (&mut flags)
-                    base)
-                  (+= base (ir.compiler-ir-instr-seq-count instrs))]))))])
+          [base : i64 0]
+          (for [bi (iterator.range 0 seq.len)]
+            (match (ir.compiler-ir-block-seq-borrow seq bi)
+              [(Block label instrs)
+                (opt-licm-filter-classify-seq!
+                  cfg
+                  need-deref?
+                  body
+                  instrs
+                  (= label header)
+                  (&mut hoisted)
+                  representations
+                  (&mut flags)
+                  base)
+                (+= base (ir.compiler-ir-instr-seq-count instrs))])))])
     (when
       (deref need-deref?)
       (set! (deref blocks) owned)
