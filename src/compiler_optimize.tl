@@ -101950,6 +101950,14 @@
       (ir.clone-compiler-ir-instr (ir.compiler-ir-instr-seq-borrow ins i))
       slot)))
 
+(define (opt-fwd-move-block-seq [seq : (&mut seq ir.CompilerIrBlockSeq)]) : ir.CompilerIrBlockSeq
+  (let
+    [slots : (__tl_dyn-array ir.CompilerIrBlock)
+      (__tl_make-array ir.CompilerIrBlock seq.len)]
+    (for [i (iterator.range 0 seq.len)]
+      (set! (array-ref slots i) (ir.compiler-ir-block-seq-take! seq i)))
+    (ir.CompilerIrBlockSeq slots seq.len)))
+
 (define (opt-fwd-set-block!
   [seq : (&mut ir.CompilerIrBlockSeq)]
   [idx : i64]
@@ -103555,7 +103563,7 @@
                   [next : ir.CompilerIrBlockSeq
                     (if (deref changed?)
                       seq
-                      (ir.clone-compiler-ir-block-seq (& seq)))]
+                      (opt-fwd-move-block-seq (&mut seq)))]
                   (opt-slot-fwd-commit-join! (&mut next) jid sc (& hit))
                   (set! (deref changed?) true)
                   (set! cur (ir.CompilerIrBlockList.Array next))
@@ -105390,7 +105398,7 @@
               [(ir.CompilerIrBlockList.Array seq)
                 (let
                   [next : ir.CompilerIrBlockSeq
-                    (ir.clone-compiler-ir-block-seq (& seq))]
+                    (opt-fwd-move-block-seq (&mut seq))]
                   (set! cloned? true)
                   (opt-copy-fwd-commit-edits! (&mut next) (& edits) ed-n)
                   (ir.CompilerIrBlockList.Array next))])))]
@@ -105500,7 +105508,7 @@
                       [next : ir.CompilerIrBlockSeq
                         (if cloned?
                           seq
-                          (ir.clone-compiler-ir-block-seq (& seq)))]
+                          (opt-fwd-move-block-seq (&mut seq)))]
                       (set! cloned? true)
                       (cond
                         [(= hit-kind 3)
@@ -106000,7 +106008,7 @@
                       [next : ir.CompilerIrBlockSeq
                         (if cloned?
                           seq
-                          (ir.clone-compiler-ir-block-seq (& seq)))]
+                          (opt-fwd-move-block-seq (&mut seq)))]
                       (set! cloned? true)
                       (for [b (iterator.range 0 bc)]
                         (when
