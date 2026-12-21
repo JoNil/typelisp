@@ -12,7 +12,7 @@
 (import git_http_transport_core as gh)
 (import git_object_core as git)
 (import git_protocol_core as proto)
-(import package_dep_core as dep)
+(import package_git_remote as git_remote)
 (import stdlib.byte_buf)
 (cfg test (import stdlib.test))
 (import stdlib.clone)
@@ -252,9 +252,10 @@
 ;; manifest loader admits only `https://github.com/` remotes here.
 (define (repository-target [remote : (& str)] [mirror : (& str)]) : String
   (let
-    [start (- (string.string-length (& dep.package-dep-github-prefix)) 1)]
+    [start
+      (- (string.string-length (& git_remote.package-dep-github-prefix)) 1)]
     (cond
-      [(not (dep.github-remote? remote)) ""]
+      [(not (git_remote.github-remote? remote)) ""]
       [(string.eq mirror "") (string.copy remote)]
       [else
         (str_cat.str-cat

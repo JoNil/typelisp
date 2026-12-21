@@ -7,7 +7,6 @@
   (import stdlib.fs_rooted_linux as native))
 (import package_cache_inventory as proof)
 (import git_checkout_materialize_core as writer)
-(import git_checkout_materialize_tests as fixture)
 (import git_checkout_plan_core as plan)
 (import git_object_core as git)
 (import stdlib.str_cat_runtime as str_cat)
@@ -217,33 +216,65 @@
       (not
         (string.eq stage-root (cache.package-cache-entry-path root (& key-a)))))))
 
+;; The writer calls the lookup in a scratch arena. Decode the fixed SHA-1
+;; fixture into local storage, without importing the materializer test suite.
+(define (fixture-bytes [hex : (& str)]) : String
+  (let
+    [size (/ (string.string-length hex) 2)]
+    [data (byte_buf.from-array (__tl_make-array u8 size))]
+    (for [i (iterator.range 0 size)]
+      (let
+        [high (git.git-object-hex-digit (git.git-object-byte hex (* i 2)))]
+        [low (git.git-object-hex-digit (git.git-object-byte hex (+ (* i 2) 1)))]
+        (byte_buf.bytes-set!
+          (byte_buf.as-mut-bytes (&mut data))
+          i
+          (cast (+ (* high 16) low) : u8))))
+    (byte_buf.bytes-to-string (byte_buf.as-bytes (& data)))))
+
+(define (fixture-object
+  [hex : String]
+  [ceiling : i64]
+  [kind : git.GitObjectKind]
+  [body : (& str)]) : plan.SourceResult
+  (let
+    [size (/ (string.string-length body) 2)]
+    (if (> size ceiling)
+      (OverLimit)
+      (Object
+        (git.GitObjectRecord
+          (git.GitObjectId (Sha1) (fixture-bytes (& hex)) hex)
+          kind
+          (fixture-bytes body))
+        size))))
+
 ;; The transaction must receive creation evidence from the real writer,
 ;; including for the peer used by the relocation and winner tests.
 (define (package-object [hex : String] [ceiling : i64]) : plan.SourceResult
   (cond
     [(string.eq (& hex) "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0")
-      (fixture.fixture-object (& hex) ceiling (Blob) "68656c6c6f")]
+      (fixture-object hex ceiling (Blob) "68656c6c6f")]
     [(string.eq (& hex) "c21b2b64943bc265f7466fdf531d105376150bd2")
-      (fixture.fixture-object
-        (& hex)
+      (fixture-object
+        hex
         ceiling
         (Tree)
         "313030363434206c65616600b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0")]
     [(string.eq (& hex) "dc7768497192bea319b0e79bc584e02eb6841f2d")
-      (fixture.fixture-object
-        (& hex)
+      (fixture-object
+        hex
         ceiling
         (Blob)
         "287061636b61676520286e616d652022696e76656e746f72795f666978747572652229202876657273696f6e202231222920286b696e64207374617469636c696229290a")]
     [(string.eq (& hex) "1588cb5c17f5a41f720bc67daa296d638ec51ac6")
-      (fixture.fixture-object
-        (& hex)
+      (fixture-object
+        hex
         ceiling
         (Tree)
         "34303030302073726300c21b2b64943bc265f7466fdf531d105376150bd231303036343420747970656c6973702e706b6700dc7768497192bea319b0e79bc584e02eb6841f2d")]
     [(string.eq (& hex) "b921d026e0289e054b417ce7dcbab47c4985a484")
-      (fixture.fixture-object
-        (& hex)
+      (fixture-object
+        hex
         ceiling
         (Commit)
         "7472656520313538386362356331376635613431663732306263363764616132393664363338656335316163360a617574686f722046697874757265203c66697874757265406578616d706c652e696e76616c69643e20313030202b303030300a636f6d6d69747465722046697874757265203c66697874757265406578616d706c652e696e76616c69643e20313030202b303030300a0a666978747572650a")]
@@ -259,12 +290,14 @@
     [_
       (set!
         (array-ref refs 0)
-        (git.GitAdvertisedRef
+        (match (git.git-object-advertised-ref
+          (Sha1)
           "HEAD"
-          (fixture.oid (Sha1) (& key.commit))
-          false
+          (& key.commit)
           ""
-          (git.Absent)))]
+          "")
+          [(Ok ref) ref]
+          [(Err message) (io.panic message)]))]
     [commit
       (match (git.git-object-resolve-verified-commit
         (Sha1)
@@ -272,7 +305,9 @@
         (& refs)
         (& (git.GitObjectLimits 4096 10 0 0 1 0 1))
         (lambda ([hex : String]) : git.ResultGitObjectRecord
-          (fixture.resolve-lookup package-object hex))
+          (match (package-object hex 4096)
+            [(Object record _) (Ok record)]
+            [_ (Missing)]))
         digest)
         [(Ok verified) verified]
         [_ (io.panic "fixture commit")])]
@@ -638,16 +673,23 @@
     (cache.package-cache-write-file moved "unexpected" "extra")
     "change retained stage: "))
 
-(define (relocate-after-quarantine [phase : tx.Checkpoint]) : bool
-  (when
-    (cancel-rename-after-quarantine phase)
-    (set! repair-quarantine-started false)
-    (let
-      [parent (fs.dirname (& changed-path))]
-      [moved (fs.path-join (& parent) "relocated")]
-      [peer (fs.path-join (& parent) (& changed-name))]
-      (relocate-stage (& changed-path) (& moved) (& peer))))
-  false)
+;; Move immediately after admission on the retry, before the rename poll.
+;; Directory scans cannot run in the cancellation callback's scratch arenas.
+(define (relocate-after-quarantine
+  [candidate : (& str)]
+  [key : (& cache.PackageCacheKey)]
+  [checkout : (proof.Checkout dir)]) : tx.Admission
+  (let
+    [admission (transaction-admit candidate key checkout)]
+    (when
+      repair-quarantine-started
+      (set! repair-quarantine-started false)
+      (let
+        [parent (fs.dirname candidate)]
+        [moved (fs.path-join (& parent) "relocated")]
+        [peer (fs.path-join (& parent) (& changed-name))]
+        (relocate-stage candidate (& moved) (& peer))))
+    admission))
 
 (define (unexpected-admission
   [_candidate : (& str)]
@@ -681,7 +723,6 @@
       (set! repair-quarantine-started false)
       (when
         repair
-        (set! changed-path (string.copy (& path)))
         (set! changed-name (fs.basename (& other)))
         (package-cache-expect-ok
           (fs.try-mkdir (& entry))
@@ -695,10 +736,10 @@
         "relocation"
         key
         (if repair
-          relocate-after-quarantine
+          cancel-rename-after-quarantine
           tx.never-cancelled)
         (if repair
-          transaction-admit
+          relocate-after-quarantine
           unexpected-admission))
         [(Ok _) (io.panic "published relocated stage")]
         [(Err reason)

@@ -13,6 +13,7 @@
 (import (vector.vector lint_config.ConfigError core) as lint_config_errors)
 (import package_profile_core as pkg_profile)
 (import package_dep_core)
+(import package_git_remote as git_remote)
 (import package_git_refs as git_refs)
 (import package_git_events as git_events)
 (import git_acquire_core as acquire)
@@ -1624,8 +1625,7 @@
       (and
         (> hash 0)
         (not (string.contains (string.substring-view path 0 hash) "?"))
-        (package_dep_core.github-remote?
-          (& (package_dep_core.github-remote path hash)))))))
+        (git_remote.github-remote? (& (git_remote.github-remote path hash)))))))
 
 (define (build-package-dep-provenance
   [manifest-dir : (& str)]

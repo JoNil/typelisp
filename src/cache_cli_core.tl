@@ -8,6 +8,7 @@
 (import package_cache_inventory as inventory)
 (import package_cache_prune as prune)
 (import package_dep_core)
+(import package_git_remote as git_remote)
 (import package_lock_core as lock)
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha256)
@@ -137,7 +138,7 @@
       (cache.package-cache-pin-kind-name
         (lock.package-lock-pin-kind-copy (& entry.pin-kind)))]
     [remote : String
-      (if (package_dep_core.github-remote? (& entry.url))
+      (if (git_remote.github-remote? (& entry.url))
         (string.copy (& entry.url))
         "<redacted-remote>")]
     [remote-id : String

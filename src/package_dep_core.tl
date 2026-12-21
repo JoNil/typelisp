@@ -6,8 +6,8 @@
 ;; `package-dep-active?`. Lock projection reuses the same identity.
 (import stdlib.clone as clone_gen)
 (import stdlib.string)
-(import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
+(import package_git_remote as git_remote)
 (import compiler_intern as ci)
 (import read as reader)
 
@@ -66,8 +66,6 @@
   (Ok PackageDepSource)
   (Err String))
 
-(define package-dep-github-prefix : String
-  "https://github.com/")
 (define package-dep-linux-target : String
   "linux-x86_64")
 (define package-dep-windows-target : String
@@ -317,73 +315,25 @@
     false
     false))
 
-(define (github-part? [value : (& str)]) : bool
-  (when
-    (or (string.eq value "") (string.eq value ".") (string.eq value ".."))
-    (return false))
-  (for [i (iterator.range 0 (string.string-length value))]
-    (let
-      [c (string.string-ref value i)]
-      (unless
-        (or
-          (and (>= c 'A') (<= c 'Z'))
-          (and (>= c 'a') (<= c 'z'))
-          (and (>= c '0') (<= c '9'))
-          (= c '-')
-          (= c '_')
-          (= c '.'))
-        (return false))))
-  true)
-
-;; Only this spelling is used for discovery, acquisition, cache keys and
-;; lock rows. A configured origin is a transport choice, never an identity.
-(define (github-remote? [url : (& str)]) : bool
-  (unless
-    (string.is-string-prefix-at url (& package-dep-github-prefix) 0)
-    (return false))
-  (let
-    [start (string.string-length (& package-dep-github-prefix))]
-    [end (string.string-length url)]
-    [slash (string.index-of-byte url start (cast '/' : u8))]
-    (and
-      (> slash start)
-      (> end (+ slash 5))
-      (string.is-string-prefix-at url ".git" (- end 4))
-      (github-part? (string.substring-view url start (- slash start)))
-      (github-part? (string.substring-view url (+ slash 1) (- end (+ slash 5)))))))
-
-;; String sources can omit the suffix or include a query. Drop the whole
-;; query before either a request or a lock projection can observe it.
-(define (github-remote [location : (& str)] [hash : i64]) : String
-  (let
-    [query (string.index-of-byte location 0 (cast '?' : u8))]
-    [end
-      (if (and (>= query 0) (< query hash))
-        query
-        hash)]
-    [base (string.substring-view location 0 end)]
-    (if (and (>= end 4) (string.is-string-prefix-at base ".git" (- end 4)))
-      (string.copy base)
-      (str_cat.str-cat-scoped (string.copy base) ".git"))))
-
 ;: The single interpretation of a manifest dependency location. The loader
 ;: normalizes GitHub sources to `<remote>#<pin-kind>=<pin-value>`; every
 ;: other location is a package-relative path.
 (define (package-dep-source-from-location [location : (& str)]) : ResultPackageDepSource
   (unless
-    (string.is-string-prefix-at location package-dep-github-prefix 0)
+    (string.is-string-prefix-at location git_remote.package-dep-github-prefix 0)
     (return (Ok (PackageDepPath (string.copy location)))))
   (let
     [n : i64 (string.string-length location)]
     [hash : i64 (string.index-of-byte location 0 (cast '#' : u8))]
     (when (<= hash 0) (return (Err "has invalid normalized path")))
     (let
-      [remote (github-remote location hash)]
+      [remote (git_remote.github-remote location hash)]
       [pin : String (string.substring location (+ hash 1) (- n (+ hash 1)))]
       [pin-len : i64 (string.string-length pin)]
       [eq : i64 (string.index-of-byte (& pin) 0 (cast '=' : u8))]
       (cond
-        [(not (github-remote? (& remote))) (Err "has an invalid GitHub URL")]
+        [(not (git_remote.github-remote? (& remote)))
+          (Err "has an invalid GitHub URL")]
         [(<= eq 0) (Err "has invalid pin")]
         [(= eq (- pin-len 1)) (Err "has empty pin")]
         [else

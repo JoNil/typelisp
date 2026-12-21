@@ -6,7 +6,7 @@
 ;; lockfiles itself; build_cli_core.tl consumes these helpers for package build
 ;; cache reuse/refetch and lockfile integration.
 (import package_cache_inventory as inventory)
-(import package_dep_core as dep)
+(import package_git_remote as git_remote)
 (import git_checkout_inventory_core as codec)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
@@ -231,7 +231,7 @@
 
 (define (package-cache-valid-key? [key : (& PackageCacheKey)]) : bool
   (and
-    (dep.github-remote? (& key.url))
+    (git_remote.github-remote? (& key.url))
     (package-cache-canonical-commit? (& key.commit))))
 
 (define (package-cache-pin-kind-name [kind : PackageCachePinKind])
