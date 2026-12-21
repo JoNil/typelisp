@@ -14,9 +14,11 @@ pwsh -NoProfile -File scripts/measure-git-checkout.ps1 -Compiler <typelisp-path>
 ```
 
 It builds the loopback fixture server and allocation probe, alternates deterministic native cold/hit and optional
-host-Git clone arms (host Git is fixture/reference only; native runs with empty `PATH`), uses fresh projects for
-allocation, removes `target/exp/gcm/<run>`, and emits JSON `git-checkout-measure` rows plus `git-checkout-verify`.
-`-SkipHostReference` omits host; `-TimeoutSeconds` kills timed-out process trees.
+host-Git clone arms across small, many, 1 MiB large and small-sha256 fixtures (host Git is fixture/reference only;
+native runs with empty `PATH`), uses fresh projects for allocation, removes `target/exp/gcm/<run>`, and emits JSON
+`git-checkout-measure` rows plus `git-checkout-verify`. `-SkipHostReference` omits host and its probes;
+`-TimeoutSeconds` kills timed-out process trees. Inherited `GIT_*` environment variables are always stripped before
+explicit per-child overrides.
 
 Scopes: `wall_ms_median` includes wrappers. Linux `peak_memory_bytes_median` is GNU time `%M` wait4 max RSS including
 the largest reaped child (`gnu_time_wait4_max_rss_including_largest_reaped_child`, bytes; GNU time path resolved before
@@ -26,9 +28,15 @@ if none). `platform_peak_memory_bytes` separately requires Linux cgroup-v2 peak 
 (`linux_cgroup_v2_memory_peak` / `windows_job_object_peak_commit`). `native-profile` rows report `fetch-run-from`
 runtime allocation totals/peak live bytes (excluding startup and event serialization). Native
 `pack_received_bytes_median` and host `pack_file_bytes_median` are receipt/file bytes (not wire bytes); host
-`object_logical_bytes` sums `git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectsize)'`. Verification
-requires matching checkout content, inventory bytes/SHA-256, event/object/pack counts, no native `git-invocation`, and
-zero warm-hit requests; no timing threshold.
+`object_logical_bytes` sums `git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectsize)'`.
+With host reference enabled, each timed pair also requires equal native cold received pack bytes and host pack file
+bytes. Host-git rows report the actual `host_git_version` and `allocation_largest_observed_request_bytes` with scope
+`host_git_client_wrapper_guarded_single_request_limit_test_evidence_not_total_or_peak_live`. Those untimed fresh-clone
+probes inject `GIT_ALLOC_LIMIT` only into that child's filtered Git environment, start at 4096, allow at most 16
+attempts under a 1 GiB ceiling, step through Git C-locale guarded single-request reports, require clean zero-exit
+success at the observed limit and tight failure reporting it at limit-1; they are excluded from wall/RSS samples and
+warm-hit request checks. Verification requires matching checkout content, inventory bytes/SHA-256, event/object/pack
+counts, paired pack bytes, no native `git-invocation`, and zero warm-hit requests; no timing threshold.
 
 ## What is a CI gate?
 

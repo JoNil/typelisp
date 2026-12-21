@@ -83,6 +83,11 @@ $script:ServerProc = $null
 $script:ServerOutTask = $null
 $script:ServerErrTask = $null
 $AllocationPattern = 'git-checkout-alloc\|status=(-?\d+)\|alloc_total_delta=(-?\d+)\|alloc_live_delta=(-?\d+)\|alloc_peak_delta=(-?\d+)'
+$AllocationLimitPattern = 'attempting to allocate ([0-9]+) over limit ([0-9]+)'
+$AllocationProbeStartLimit = [int64]4096
+$AllocationProbeCeilingBytes = [int64]1073741824
+$AllocationProbeMaxAttempts = 16
+$script:HostGitVersion = ''
 
 function Assert-ScratchPath([string]$Path) {
   $full = [IO.Path]::GetFullPath($Path)
@@ -102,13 +107,11 @@ function Assert-ScratchPath([string]$Path) {
   return $full
 }
 
-function Get-CleanEnv([hashtable]$Overrides, [bool]$RemoveGit) {
+function Get-CleanEnv([hashtable]$Overrides) {
   $envMap = @{}
   foreach ($item in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
     $key = [string]$item.Key
-    $removePrefix = $key -match '^(?i)(TYPELISP_|PWD$|OLDPWD$|(http|https|all|no)_proxy$)'
-    $removeGit = $RemoveGit -and $key -match '^(?i)GIT_'
-    if ($removePrefix -or $removeGit) {
+    if ($key -match '^(?i)(TYPELISP_|GIT_|PWD$|OLDPWD$|(http|https|all|no)_proxy$)') {
       continue
     }
     $envMap[$key] = [string]$item.Value
@@ -172,7 +175,7 @@ function Get-GitEnv([bool]$AllowHttp) {
   if ($AllowHttp) {
     $envMap['GIT_ALLOW_PROTOCOL'] = 'http'
   }
-  return Get-CleanEnv $envMap $true
+  return Get-CleanEnv $envMap
 }
 
 function Check([bool]$Condition, [string]$Message) {
@@ -468,6 +471,19 @@ $Fixtures = @(
     inventory_sha256 = 'afa6f98363637561d01d1f50232f22cd05254340cb8d7b687ce7b0c6a74d7884'
   },
   @{
+    name = 'large'
+    format = 'sha1'
+    commit = '9d374ff56fc83781f68499e5059ac836915a3a16'
+    tree = 'e2767f8e52c1d88eb791cee4c799f295425b36dd'
+    files = 4
+    checkout_bytes = 1048722
+    objects = 9
+    object_bytes = 1049165
+    entries = 7
+    inventory_bytes = 372
+    inventory_sha256 = '50d25ce3857a686c3476e588b344d8c0998a2f1756b0fe376b139569e3c60ce2'
+  },
+  @{
     name = 'small-sha256'
     format = 'sha256'
     commit = 'b7f100caba07adb2368d30ce029297a7c4c20fedf26e203aec663ebd3e0128f4'
@@ -519,6 +535,10 @@ function New-Fixture([object]$Fixture) {
         )
       }
     }
+  } elseif ($Fixture.name -eq 'large') {
+    $payloadLine = "C407 fixture seed=20261221 compressible deterministic payload abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ`n"
+    $repeats = [int][math]::Ceiling(1048576 / $payloadLine.Length)
+    Write-Utf8 (Join-Path $repo 'assets/payload.txt') (($payloadLine * $repeats).Substring(0, 1048576))
   } else {
     Write-Utf8 (Join-Path $repo 'docs/readme.txt') (
       "C407 small fixture seed=20261221 deterministic text`n"
@@ -832,7 +852,7 @@ function Get-PlatformRef {
         $NativeExe
       ) + $fetchArgs
       $wrapperArgs += $cleanArgs
-      $wrapperEnv = Get-CleanEnv $baseEnv $true
+      $wrapperEnv = Get-CleanEnv $baseEnv
     } else {
       $wrapperArgs += @($Git) + (Get-CloneArgs $Fixture $Server.Origin $CloneDir)
       $wrapperEnv = Get-GitEnv $true
@@ -943,6 +963,7 @@ function Measure-NativePair {
   $cache = Get-NativeCacheInfo $Project $Fixture
   Check ($cache.Digest -eq $FixtureDigest -and $cache.InventorySha256 -eq $Fixture.inventory_sha256) "$($Fixture.name) hit cache identity"
   $Samples['native-cache-hit'].Add((New-NativeSample $warm $warmTerminal $cache))
+  return [int64]$terminal.PackReceivedBytes
 }
 
 function Measure-HostPair {
@@ -985,6 +1006,109 @@ function Measure-HostPair {
   }
   Check ($packFileBytes -gt 0) "$($Fixture.name) host pack bytes"
   $Samples['host-git'].Add((New-HostSample $hostResult $packFileBytes $objectCount $objectBytes $hostDigest))
+  return [int64]$packFileBytes
+}
+
+function Get-AllocationLimitRequest(
+  [string]$Text,
+  [int64]$ExpectedLimit,
+  [string]$Label,
+  [int64]$ExpectedRequest = 0
+) {
+  $found = [regex]::Matches($Text, $AllocationLimitPattern)
+  if ($found.Count -eq 0) {
+    $tail = $Text.Trim()
+    if ($tail.Length -gt 1200) {
+      $tail = $tail.Substring($tail.Length - 1200)
+    }
+    throw "$Label missing allocation-limit evidence at limit ${ExpectedLimit}: $tail"
+  }
+  [int64]$greatest = 0
+  foreach ($match in $found) {
+    [int64]$request = 0
+    [int64]$reportedLimit = 0
+    if (-not [int64]::TryParse($match.Groups[1].Value, [ref]$request) -or
+        -not [int64]::TryParse($match.Groups[2].Value, [ref]$reportedLimit)) {
+      throw "$Label allocation-limit report overflowed"
+    }
+    if ($reportedLimit -ne $ExpectedLimit) {
+      throw "$Label allocation-limit mismatch: injected $ExpectedLimit, reported $reportedLimit"
+    }
+    if ($request -le $ExpectedLimit) {
+      throw "$Label allocation request $request is not greater than limit $ExpectedLimit"
+    }
+    if ($request -gt $AllocationProbeCeilingBytes) {
+      throw "$Label allocation request $request exceeds ceiling $AllocationProbeCeilingBytes"
+    }
+    if ($ExpectedRequest -gt 0 -and $request -ne $ExpectedRequest) {
+      throw "$Label allocation request $request does not equal observed $ExpectedRequest"
+    }
+    if ($request -gt $greatest) {
+      $greatest = $request
+    }
+  }
+  return $greatest
+}
+
+function Get-HostAllocationEvidence(
+  [object]$Fixture,
+  [object]$Server,
+  [string]$FixtureDigest
+) {
+  [int64]$limit = $AllocationProbeStartLimit
+  [int]$attempts = 0
+  [bool]$sawLimitFailure = $false
+  while ($true) {
+    if ($attempts -ge $AllocationProbeMaxAttempts) {
+      throw "$($Fixture.name) host allocation probe did not converge within $AllocationProbeMaxAttempts attempts"
+    }
+    $attempts++
+    $clone = Assert-ScratchPath (Join-Path $Scratch "c/alloc-$($Fixture.name)-$attempts")
+    $envMap = Get-GitEnv $true
+    $envMap['GIT_ALLOC_LIMIT'] = [string]$limit
+    $label = "host-alloc-$($Fixture.name)-$limit"
+    $result = Invoke-Child $Git (Get-CloneArgs $Fixture $Server.Origin $clone) $RepoRoot $envMap $label $false $TimeoutMs
+    $found = [regex]::Matches($result.Stderr, $AllocationLimitPattern)
+    if ($result.ExitCode -eq 0) {
+      if ($found.Count -ne 0) {
+        throw "$($Fixture.name) host allocation probe exited zero with allocation error at limit $limit"
+      }
+      if (-not $sawLimitFailure) {
+        throw "$($Fixture.name) host allocation probe had no starting allocation-limit failure at limit $limit"
+      }
+      Check ((Invoke-Git @('-C', $clone, 'rev-parse', 'HEAD')) -eq $Fixture.commit) "$($Fixture.name) host allocation probe revision"
+      Check ((Get-ContentDigest $clone @('.git')) -eq $FixtureDigest) "$($Fixture.name) host allocation probe content"
+      [int64]$observed = $limit
+      if ($attempts -ge $AllocationProbeMaxAttempts) {
+        throw "$($Fixture.name) host allocation probe exceeded $AllocationProbeMaxAttempts attempts before tight check"
+      }
+      $attempts++
+      [int64]$tightLimit = $observed - 1
+      $tightClone = Assert-ScratchPath (Join-Path $Scratch "c/alloc-$($Fixture.name)-$attempts")
+      $tightEnv = Get-GitEnv $true
+      $tightEnv['GIT_ALLOC_LIMIT'] = [string]$tightLimit
+      $tightLabel = "host-alloc-$($Fixture.name)-$tightLimit"
+      $tight = Invoke-Child $Git (Get-CloneArgs $Fixture $Server.Origin $tightClone) $RepoRoot $tightEnv $tightLabel $false $TimeoutMs
+      if ($tight.ExitCode -eq 0) {
+        throw "$($Fixture.name) host allocation probe tight limit $tightLimit unexpectedly succeeded"
+      }
+      $null = Get-AllocationLimitRequest $tight.Stderr $tightLimit "$($Fixture.name) host allocation probe tight check" $observed
+      return [pscustomobject]@{
+        LargestRequestBytes = $observed
+        Attempts = $attempts
+        GitVersion = $script:HostGitVersion
+      }
+    }
+    if ($found.Count -eq 0) {
+      $tail = ($result.Stderr + "`n" + $result.Stdout).Trim()
+      if ($tail.Length -gt 1200) {
+        $tail = $tail.Substring($tail.Length - 1200)
+      }
+      throw "$($Fixture.name) host allocation probe unrelated failure at limit ${limit}: $tail"
+    }
+    $limit = Get-AllocationLimitRequest $result.Stderr $limit "$($Fixture.name) host allocation probe"
+    $sawLimitFailure = $true
+  }
 }
 
 function Measure-AllocationPair {
@@ -1055,7 +1179,8 @@ function Write-Measurement(
   [object]$Fixture,
   [hashtable]$Definition,
   [object[]]$Samples,
-  [object]$Platform
+  [object]$Platform,
+  [object]$HostAllocation
 ) {
   Check ($Samples.Count -eq $Repeats) "$($Fixture.name) $($Definition.Key) samples"
   foreach ($sample in $Samples) {
@@ -1109,7 +1234,9 @@ function Write-Measurement(
     allocation_total_bytes_median = $null
     allocation_live_delta_bytes_median = $null
     allocation_peak_live_bytes_median = $null
+    allocation_largest_observed_request_bytes = $null
     allocation_scope = $null
+    host_git_version = $null
     platform_peak_memory_bytes = [int64]$Platform.Bytes
     platform_peak_memory_scope = $Platform.Scope
   }
@@ -1124,6 +1251,10 @@ function Write-Measurement(
     $row.checkout_content_sha256 = $Samples[0].Digest
     $row.cache_entry_bytes_median = Get-Median @($Samples | ForEach-Object { $_.EntryBytes }) 0
   } elseif ($Definition.Kind -eq 'host') {
+    Check ($null -ne $HostAllocation) "$($Fixture.name) host allocation evidence"
+    $row.allocation_largest_observed_request_bytes = [int64]$HostAllocation.LargestRequestBytes
+    $row.allocation_scope = 'host_git_client_wrapper_guarded_single_request_limit_test_evidence_not_total_or_peak_live'
+    $row.host_git_version = $HostAllocation.GitVersion
     $row.pack_file_bytes_median = Get-Median @($Samples | ForEach-Object { $_.PackFileBytes }) 0
     $row.object_count = [int64]$Samples[0].ObjectCount
     $row.object_logical_bytes = [int64]$Samples[0].ObjectLogicalBytes
@@ -1146,6 +1277,8 @@ function Write-Measurement(
 $runError = $null
 $cleanupErrors = [Collections.Generic.List[string]]::new()
 try {
+  $script:HostGitVersion = Invoke-Git @('--version')
+  Check ($script:HostGitVersion -match '^git version ') 'host git version'
   $prepared = @($Fixtures | ForEach-Object { New-Fixture $_ })
   $buildEnv = Get-CleanEnv @{
     PATH = $env:PATH
@@ -1153,7 +1286,7 @@ try {
     TMPDIR = $Tmp
     LC_ALL = 'C'
     TZ = 'UTC'
-  } $true
+  }
 
   $refsExe = Join-Path $Scratch "bin/refs$Exe"
   $build = Invoke-Child $Compiler @(
@@ -1187,16 +1320,21 @@ try {
       $project = New-NativeProject (Join-Path $Scratch "p/nc-$($fixture.name)-$iteration") $fixture.name
       $clone = Assert-ScratchPath (Join-Path $Scratch "c/host-$($fixture.name)-$iteration")
 
+      $nativePack = $null
+      $hostPack = $null
       if ($iteration % 2 -eq 1) {
-        Measure-NativePair $fixture $server $project $Compiler $samples $fixtureDigest
+        $nativePack = Measure-NativePair $fixture $server $project $Compiler $samples $fixtureDigest
         if (-not $SkipHostReference) {
-          Measure-HostPair $fixture $server $clone $fixtureDigest $samples
+          $hostPack = Measure-HostPair $fixture $server $clone $fixtureDigest $samples
         }
       } else {
         if (-not $SkipHostReference) {
-          Measure-HostPair $fixture $server $clone $fixtureDigest $samples
+          $hostPack = Measure-HostPair $fixture $server $clone $fixtureDigest $samples
         }
-        Measure-NativePair $fixture $server $project $Compiler $samples $fixtureDigest
+        $nativePack = Measure-NativePair $fixture $server $project $Compiler $samples $fixtureDigest
+      }
+      if (-not $SkipHostReference) {
+        Check ($nativePack -eq $hostPack) "$($fixture.name) pair $iteration host pack file bytes $hostPack != native cold received bytes $nativePack"
       }
 
       $allocProject = New-NativeProject (Join-Path $Scratch "p/na-$($fixture.name)-$iteration") $fixture.name
@@ -1212,10 +1350,12 @@ try {
     $platform['native-profile-cold'] = Get-PlatformRef $fixture $server 'native' 'cold' $profileProject '' $probeExe $true 'native-profile-cold'
     $platform['native-profile-cache-hit'] = Get-PlatformRef $fixture $server 'native' 'hit' $profileProject '' $probeExe $true 'native-profile-cache-hit'
 
+    $hostAllocation = $null
     if (-not $SkipHostReference) {
       $platformClone = Assert-ScratchPath (Join-Path $Scratch "c/plat-$($fixture.name)")
       $platform['host-git'] = Get-PlatformRef $fixture $server 'host' 'cold' '' $platformClone '' $false 'host-git'
       Check ((Get-ContentDigest $platformClone @('.git')) -eq $fixtureDigest) "$($fixture.name) platform host content"
+      $hostAllocation = Get-HostAllocationEvidence $fixture $server $fixtureDigest
     }
 
     foreach ($definition in $TypeDefs) {
@@ -1223,7 +1363,7 @@ try {
         continue
       }
       $platformRef = $platform[$definition.Platform]
-      $row = Write-Measurement $fixture $definition $samples[$definition.Key].ToArray() $platformRef
+      $row = Write-Measurement $fixture $definition $samples[$definition.Key].ToArray() $platformRef $hostAllocation
       Write-Output ($row | ConvertTo-Json -Compress -Depth 4)
     }
   }
@@ -1234,6 +1374,7 @@ try {
     status = 'pass'
     checks = $script:Checks
     compiler_sha256 = Get-FileSha256 $Compiler
+    host_git_version = $script:HostGitVersion
     host_reference = (-not $SkipHostReference)
     fixtures = @($Fixtures | ForEach-Object { $_.name })
     inventory_sha256 = @{}
