@@ -23,8 +23,12 @@ explicit per-child overrides.
 Scopes: `wall_ms_median` includes wrappers. Linux `peak_memory_bytes_median` is GNU time `%M` wait4 max RSS including
 the largest reaped child (`gnu_time_wait4_max_rss_including_largest_reaped_child`, bytes; GNU time path resolved before
 PATH isolation, `/usr/bin/time` or `$HOME/.local/bin/time`); Windows samples `PeakWorkingSet64` while alive
-(`windows_direct_child_peak_working_set_sampled_while_alive`; `peak_memory_samples` counts observations, median is null
-if none). `platform_peak_memory_bytes` separately requires Linux cgroup-v2 peak or Windows Job Object peak commit
+(`windows_direct_child_peak_working_set_sampled_while_alive`; `peak_memory_samples` counts positive observations).
+Every reported arm needs at least one positive working-set value. An arm with none gets up to 3 extra untimed runs, which
+add only to the peak median and count. If it still has none, the script emits `git-checkout-verify` with `status`
+`incomplete` and exits 2. Job peak commit is never used in its place. `-DropWorkingSetSamples` is the negative control:
+it discards every working-set value, so the run must end that way. `platform_peak_memory_bytes` separately requires Linux
+cgroup-v2 peak or Windows Job Object peak commit
 (`linux_cgroup_v2_memory_peak` / `windows_job_object_peak_commit`). `native-profile` rows report `fetch-run-from`
 runtime allocation totals/peak live bytes (excluding startup and event serialization). Native
 `pack_received_bytes_median` and host `pack_file_bytes_median` are receipt/file bytes (not wire bytes); host

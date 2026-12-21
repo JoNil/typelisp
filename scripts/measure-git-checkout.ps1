@@ -5,7 +5,10 @@ param(
   [string]$Git = '',
   [int]$Repeats = 5,
   [int]$TimeoutSeconds = 600,
-  [switch]$SkipHostReference
+  [switch]$SkipHostReference,
+  # Negative control: discards every working-set observation. The run must end
+  # incomplete with a nonzero exit.
+  [switch]$DropWorkingSetSamples
 )
 
 Set-StrictMode -Version Latest
@@ -87,6 +90,8 @@ $AllocationLimitPattern = 'attempting to allocate ([0-9]+) over limit ([0-9]+)'
 $AllocationProbeStartLimit = [int64]4096
 $AllocationProbeCeilingBytes = [int64]1073741824
 $AllocationProbeMaxAttempts = 16
+# Extra untimed runs of an arm that has no positive working-set observation.
+$WorkingSetRetryLimit = 3
 $script:HostGitVersion = ''
 
 function Assert-ScratchPath([string]$Path) {
@@ -383,7 +388,7 @@ function Invoke-Child {
     if ($Measure -and $IsLinux) {
       $peak = Read-GnuTimePeak $timeReport $Label
     }
-    if ($peak -gt 0) {
+    if ($peak -gt 0 -and -not $DropWorkingSetSamples) {
       $observedPeak = [int64]$peak
     }
     return [pscustomobject]@{
@@ -1175,10 +1180,35 @@ $TypeDefs = @(
   }
 )
 
+$RequiredDefs = @($TypeDefs | Where-Object { -not ($SkipHostReference -and $_.Key -eq 'host-git') })
+
+function New-SampleSet {
+  $set = @{}
+  foreach ($definition in $TypeDefs) {
+    $set[$definition.Key] = [Collections.Generic.List[object]]::new()
+  }
+  return $set
+}
+
+function Add-WorkingSetPeaks([hashtable]$Peaks, [hashtable]$Samples) {
+  foreach ($key in @($Peaks.Keys)) {
+    foreach ($sample in $Samples[$key]) {
+      if ($null -ne $sample.Peak -and $sample.Peak -gt 0) {
+        $Peaks[$key].Add([int64]$sample.Peak)
+      }
+    }
+  }
+}
+
+function Get-MissingWorkingSetArms([hashtable]$Peaks) {
+  return @($RequiredDefs | ForEach-Object { $_.Key } | Where-Object { $Peaks[$_].Count -eq 0 })
+}
+
 function Write-Measurement(
   [object]$Fixture,
   [hashtable]$Definition,
   [object[]]$Samples,
+  [int64[]]$PeakValues,
   [object]$Platform,
   [object]$HostAllocation
 ) {
@@ -1191,16 +1221,7 @@ function Write-Measurement(
   }
   Check ($null -ne $Platform -and $Platform.Bytes -gt 0) "$($Fixture.name) $($Definition.Key) platform peak"
 
-  $peakValues = @(
-    $Samples |
-      Where-Object { $null -ne $_.Peak -and [int64]$_.Peak -gt 0 } |
-      ForEach-Object { $_.Peak }
-  )
-  $peakMedian = if ($peakValues.Count -gt 0) {
-    Get-Median $peakValues 0
-  } else {
-    $null
-  }
+  Check ($PeakValues.Count -gt 0) "$($Fixture.name) $($Definition.Key) working-set observation"
   $peakScope = if ($IsWindows) {
     'windows_direct_child_peak_working_set_sampled_while_alive'
   } else {
@@ -1219,9 +1240,9 @@ function Write-Measurement(
     mode = $Definition.Mode
     samples = $Samples.Count
     wall_ms_median = Get-Median $wallValues 3
-    peak_memory_bytes_median = $peakMedian
+    peak_memory_bytes_median = Get-Median $PeakValues 0
     peak_memory_scope = $peakScope
-    peak_memory_samples = $peakValues.Count
+    peak_memory_samples = $PeakValues.Count
     pack_received_bytes_median = $null
     pack_file_bytes_median = $null
     object_count = $null
@@ -1275,6 +1296,7 @@ function Write-Measurement(
 }
 
 $runError = $null
+$incomplete = $null
 $cleanupErrors = [Collections.Generic.List[string]]::new()
 try {
   $script:HostGitVersion = Invoke-Git @('--version')
@@ -1311,10 +1333,7 @@ try {
   foreach ($item in $prepared) {
     $fixture = $item.Fx
     $fixtureDigest = $item.Digest
-    $samples = @{}
-    foreach ($definition in $TypeDefs) {
-      $samples[$definition.Key] = [Collections.Generic.List[object]]::new()
-    }
+    $samples = New-SampleSet
 
     for ($iteration = 1; $iteration -le $Repeats; $iteration++) {
       $project = New-NativeProject (Join-Path $Scratch "p/nc-$($fixture.name)-$iteration") $fixture.name
@@ -1341,6 +1360,45 @@ try {
       Measure-AllocationPair $fixture $server $allocProject $probeExe $fixtureDigest $samples
     }
 
+    $peaks = @{}
+    foreach ($definition in $RequiredDefs) {
+      $peaks[$definition.Key] = [Collections.Generic.List[int64]]::new()
+    }
+    Add-WorkingSetPeaks $peaks $samples
+    for ($retry = 1; $retry -le $WorkingSetRetryLimit; $retry++) {
+      $missing = @(Get-MissingWorkingSetArms $peaks)
+      if ($missing.Count -eq 0) {
+        break
+      }
+      $extra = New-SampleSet
+      if ($missing -contains 'native-cold' -or $missing -contains 'native-cache-hit') {
+        $project = New-NativeProject (Join-Path $Scratch "p/rn-$($fixture.name)-$retry") $fixture.name
+        $null = Measure-NativePair $fixture $server $project $Compiler $extra $fixtureDigest
+      }
+      if ($missing -contains 'host-git') {
+        $clone = Assert-ScratchPath (Join-Path $Scratch "c/rss-$($fixture.name)-$retry")
+        $null = Measure-HostPair $fixture $server $clone $fixtureDigest $extra
+      }
+      if ($missing -contains 'native-profile-cold' -or $missing -contains 'native-profile-cache-hit') {
+        $project = New-NativeProject (Join-Path $Scratch "p/ra-$($fixture.name)-$retry") $fixture.name
+        Measure-AllocationPair $fixture $server $project $probeExe $fixtureDigest $extra
+      }
+      Add-WorkingSetPeaks $peaks $extra
+    }
+    $missing = @(Get-MissingWorkingSetArms $peaks)
+    if ($missing.Count -gt 0) {
+      $incomplete = [ordered]@{
+        schema = 1
+        record = 'git-checkout-verify'
+        status = 'incomplete'
+        reason = 'no_working_set_observation'
+        fixture = $fixture.name
+        arms = $missing
+        retries = $WorkingSetRetryLimit
+      }
+      break
+    }
+
     $platform = @{}
     $planProject = New-NativeProject (Join-Path $Scratch "p/plat-native-$($fixture.name)") $fixture.name
     $platform['native-cold'] = Get-PlatformRef $fixture $server 'native' 'cold' $planProject '' $Compiler $false 'native-cold'
@@ -1358,33 +1416,34 @@ try {
       $hostAllocation = Get-HostAllocationEvidence $fixture $server $fixtureDigest
     }
 
-    foreach ($definition in $TypeDefs) {
-      if ($definition.Key -eq 'host-git' -and $SkipHostReference) {
-        continue
-      }
+    foreach ($definition in $RequiredDefs) {
       $platformRef = $platform[$definition.Platform]
-      $row = Write-Measurement $fixture $definition $samples[$definition.Key].ToArray() $platformRef $hostAllocation
+      $row = Write-Measurement $fixture $definition $samples[$definition.Key].ToArray() $peaks[$definition.Key].ToArray() $platformRef $hostAllocation
       Write-Output ($row | ConvertTo-Json -Compress -Depth 4)
     }
   }
 
-  $verify = [ordered]@{
-    schema = 1
-    record = 'git-checkout-verify'
-    status = 'pass'
-    checks = $script:Checks
-    compiler_sha256 = Get-FileSha256 $Compiler
-    host_git_version = $script:HostGitVersion
-    host_reference = (-not $SkipHostReference)
-    fixtures = @($Fixtures | ForEach-Object { $_.name })
-    inventory_sha256 = @{}
-    checkout_content_sha256 = @{}
+  if ($null -ne $incomplete) {
+    Write-Output ($incomplete | ConvertTo-Json -Compress -Depth 4)
+  } else {
+    $verify = [ordered]@{
+      schema = 1
+      record = 'git-checkout-verify'
+      status = 'pass'
+      checks = $script:Checks
+      compiler_sha256 = Get-FileSha256 $Compiler
+      host_git_version = $script:HostGitVersion
+      host_reference = (-not $SkipHostReference)
+      fixtures = @($Fixtures | ForEach-Object { $_.name })
+      inventory_sha256 = @{}
+      checkout_content_sha256 = @{}
+    }
+    foreach ($item in $prepared) {
+      $verify.inventory_sha256[$item.Fx.name] = $item.Fx.inventory_sha256
+      $verify.checkout_content_sha256[$item.Fx.name] = $item.Digest
+    }
+    Write-Output ($verify | ConvertTo-Json -Compress -Depth 6)
   }
-  foreach ($item in $prepared) {
-    $verify.inventory_sha256[$item.Fx.name] = $item.Fx.inventory_sha256
-    $verify.checkout_content_sha256[$item.Fx.name] = $item.Digest
-  }
-  Write-Output ($verify | ConvertTo-Json -Compress -Depth 6)
 } catch {
   $runError = $_
 } finally {
@@ -1418,4 +1477,8 @@ if ($cleanupErrors.Count -gt 0 -or $null -ne $runError) {
     $parts += "cleanup failed: $($cleanupErrors -join '; ')"
   }
   throw ($parts -join ' | ')
+}
+if ($null -ne $incomplete) {
+  [Console]::Error.WriteLine("measurement incomplete: $($incomplete.fixture) has no working-set observation for $($incomplete.arms -join ', ') after $WorkingSetRetryLimit retries")
+  exit 2
 }
