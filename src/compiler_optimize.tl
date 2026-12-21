@@ -117209,9 +117209,6 @@
       representations)
     (opt-inline-shape-ok)))
 
-;; Bottom-up SCC order makes each callee final before lookup. Suppressed
-;; trials bypass the memo so neither a private verdict nor a lost trace can
-;; survive fallback to the original body.
 (defstruct OptInlineModRefScan
   (addr-taken? bool)
   (global-call-arg? bool))
@@ -117387,11 +117384,9 @@
 
 ;; `--trace-passes` observability for a body the shape gate turns down: one
 ;; line per CALLEE, naming the clause that refused it. It is emitted from the
-;; memo's fill below, which is the one place a callee's verdict is computed, so
-;; a callee with fifteen refused sites produces one line and not fifteen. The
-;; string is built inside the guard, so a compile without the flag pays one
-;; boolean test per newly memoised callee, and the checked tier's throwaway
-;; measurement runs are suppressed exactly as the pass tracer is.
+;; memo's first committed fill below. A callee with fifteen refused sites
+;; produces one line. The guard keeps string construction off the untraced
+;; path and suppresses throwaway measurements just like the pass tracer.
 (define (opt-inline-trace-shape-kind!
   [prefix : (& str)]
   [callee-name : i64]
@@ -117409,6 +117404,9 @@
 (define (opt-inline-trace-shape! [callee-name : i64] [reason : i64]) : unit
   (opt-inline-trace-shape-kind! "inline-shape|" callee-name reason))
 
+;; Ordinary callees are final in SCC order. Private bodies pass slot -1.
+;; A suppressed trial with tracing requested must leave the memo untouched
+;; so the committed walk still reports each refusal once.
 (define (opt-inline-multiblock-callee-ok-cached?
   [callee-slot : i64]
   [callee : (& ir.CompilerIrFunction)]
@@ -117419,7 +117417,7 @@
       (if (ir.compiler-ir-symbol-eq? cname caller-name)
         false
         (if (or
-          compiler-opt-debug-suppressed?
+          (and compiler-opt-debug-trace-passes compiler-opt-debug-suppressed?)
           (< callee-slot 0)
           (>=
             callee-slot
@@ -127435,6 +127433,7 @@
         s.cold?
         s.self-recursive?
         s.tailrec-converted?
+        (opt-arg-global-root-leaf? (ir.compiler-ir-symbol-text s.name-id))
         (opt-inline-checked-fixed-work-caller? s.name-id)))))
 
 ;; One loop weight at each end. Require a cache line of copies and either

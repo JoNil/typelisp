@@ -118669,3 +118669,89 @@ return %3"]
   (with-test-inline-mode (opt-inline-hot-check true "near" 0))
   (with-test-inline-mode (opt-inline-hot-check true "over" 2))
   (with-test-inline-mode (opt-inline-hot-check true "raw" 2)))
+
+;; A runtime entry can survive reachability even when all its explicit
+;; calls are gone. Use both module separators at opposite ends of this edge.
+(define (opt-inline-hot-runtime-root [driver? : bool]) : unit
+  (let
+    [owner : String
+      (if driver?
+        "runtime.tl::stdlib.string/substring"
+        "drive")]
+    [target : String
+      (if driver?
+        "payload"
+        "runtime.tl::int-to-string")]
+    [text (opt-inline-hot-program false "wide")]
+    ;; The wide fixture has one call and one definition of each symbol.
+    (for [_i (iterator.range 0 2)]
+      (set!
+        text
+        (if driver?
+          (string.replace text "drive" (string.copy (& owner)))
+          (string.replace text "payload" (string.copy (& target))))))
+    (opt.opt-inline-checked-set-active! true)
+    (match (irt.program text)
+      [(Program _ functions _ _)
+        (let
+          [result
+            (opt-test-inline-program-functions
+              (ast.ast-node-pool-reader-type-segment-bases)
+              functions
+              2)]
+          (test.assert-i64-eq
+            (opt-count-direct-call-name-function-seq (& result) owner target)
+            1
+            (if driver?
+              "runtime caller"
+              "runtime callee")))])))
+
+(test
+  inline-hot-runtime-roots
+  (with-test-inline-mode (opt-inline-hot-runtime-root false))
+  (with-test-inline-mode (opt-inline-hot-runtime-root true)))
+
+;; A suppressed, untraced trial can share the verdict for a final callee.
+;; Traced trials must leave the first visible refusal for the committed walk.
+(define (opt-inline-hot-trial-memo [trace? : bool] [slot : i64]) : i64
+  (let
+    [session (cis.InternStructuralSessionHandle 0)]
+    [outer (opt.compiler-opt-debug-enter! session trace? "" false)]
+    [trial (opt.compiler-opt-debug-enter! session false "" false)]
+    [callee
+      (irt.func
+        "function @tiny(x=%0:i64) -> i64 vars 1 {
+                       entry:
+                         return %0
+                       }")]
+    (set! trial.suppressed true)
+    (opt.compiler-opt-debug-leave! trial)
+    (opt.opt-inline-owned-state-publish! 1 (opt.opt-global-mod-ref-none))
+    (test.assert-true
+      (not
+        (opt.opt-inline-multiblock-callee-ok-cached?
+          slot
+          (& callee)
+          (opt-test-symbol "caller")
+          (& opt-test-representations)))
+      "tiny body belongs to the single-block tier")
+    (let
+      [cached
+        (array-ref
+          opt.compiler-opt-owned-state.inline-state.multiblock-ok-memo
+          0)]
+      (opt.opt-inline-owned-state-reset! true)
+      (opt.compiler-opt-debug-leave! outer)
+      cached)))
+
+(test
+  inline-hot-trial-memo
+  (test.assert-i64-eq
+    (opt-inline-hot-trial-memo false 0)
+    0
+    "ordinary verdict cached")
+  (test.assert-i64-eq (opt-inline-hot-trial-memo true 0) -1 "no lost trace")
+  (test.assert-i64-eq
+    (opt-inline-hot-trial-memo false -1)
+    -1
+    "no private verdict"))
