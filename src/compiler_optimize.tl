@@ -10917,6 +10917,7 @@
         (set! opt-cfg-label-slot (__tl_make-array u64 size))))))
 
 (define (opt-cfg-label-table-begin!) : i64
+  (set! opt-cfg-index-need-blocks false)
   (opt-cfg-label-table-reserve! (ir.compiler-ir-label-count-value))
   (when
     (>= opt-cfg-label-generation 4294967295)
@@ -11473,9 +11474,103 @@
       (set! size (* size 2)))
     size))
 
-(define (opt-cfg-index-build-with-mode
+;; Set false while the inliner's structural checks build throwaway CFG indexes
+;; (their consumers read only labels/CSR). Any context build restores full blocks
+;; for callers such as the global-cell scans that read block instructions.
+(define opt-cfg-index-need-blocks : bool
+  true)
+
+(define (opt-cfg-index-build-cfg-only
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [tail-only? : bool]) : OptCfgIndex
+  (let
+    [count : i64 (ir.compiler-ir-block-list-count blocks)]
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [storage : u64 (opt-pass-block-storage blocks)]
+    [labels : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [id-map : (__tl_dyn-array i64)
+      (__tl_make-array i64 (opt-cfg-index-id-map-capacity count))]
+    [labels-unique : bool
+      (let
+        [mask : i64 (- (array-length id-map) 1)]
+        [unique : bool true]
+        (for [id (iterator.range 0 count)]
+          (let
+            [label : i64
+              (match (& (array-ref view id))
+                [(Block block-label _) block-label])]
+            (set! (array-ref labels id) label)
+            (unless
+              (ir.compiler-ir-label-id-insert!
+                (&mut id-map)
+                (& labels)
+                mask
+                label
+                id)
+              (set! unique false))))
+        unique)]
+    [dense-blocks : (__tl_dyn-array ir.CompilerIrBlock)
+      (__tl_make-array ir.CompilerIrBlock count)]
+    [reachable : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    [rpo : (__tl_dyn-array i32) (__tl_make-array i32 count)]
+    [rpo-num : (__tl_dyn-array i32) (__tl_make-array i32 count)]
+    [reach-count : i64 0]
+    [targets-known : bool true]
+    [post-terminator-state : (__tl_dyn-array i64)
+      (__tl_make-array
+        (if tail-only?
+          -1
+          0)
+        (cast storage : i64)
+        count
+        1
+        1
+        (if (> count 0)
+          1
+          0))]
+    (opt-cfg-fill-i32! (&mut rpo-num) count (cast -1 : i32))
+    (let
+      [rows : OptCfgCsrRows
+        (opt-cfg-index-build-csr view (& labels) (& id-map) count tail-only?)]
+      [succ-csr : OptCfgCsr rows.succs]
+      [pred-csr : OptCfgCsr rows.preds]
+      (set! targets-known rows.targets-known)
+      (when
+        (and (not tail-only?) (>= rows.post-terminator-block 0))
+        (set!
+          (array-ref post-terminator-state 0)
+          (+ rows.post-terminator-block 1))
+        (set! (array-ref post-terminator-state 5) 0))
+      (if (> count 0)
+        (set!
+          reach-count
+          (opt-cfg-index-dfs-postorder!
+            succ-csr
+            (&mut reachable)
+            (&mut rpo)
+            0
+            0))
+        unit)
+      (opt-cfg-index-reverse-rpo! (&mut rpo) (&mut rpo-num) reach-count)
+      (OptCfgIndex
+        labels-unique
+        labels
+        id-map
+        dense-blocks
+        succ-csr
+        pred-csr
+        reachable
+        reach-count
+        rpo
+        rpo-num
+        targets-known
+        post-terminator-state
+        0))))
+
+(define (opt-cfg-index-build-full
   [blocks : (& ir.CompilerIrBlockList)]
   [tail-only? : bool]) : OptCfgIndex
+  (set! opt-cfg-index-need-blocks true)
   (let
     [count : i64 (ir.compiler-ir-block-list-count blocks)]
     ;; Full-write: `opt-cfg-index-fill-labels-and-id-map!` writes `0..count` of both.
@@ -11651,98 +11746,18 @@
               post-terminator-state
               0)))])))
 
-(define (opt-cfg-index-build-forward-doms
-  [blocks : (& blocks ir.CompilerIrBlockList)]
+(define (opt-cfg-index-build-with-mode
+  [blocks : (& ir.CompilerIrBlockList)]
   [tail-only? : bool]) : OptCfgIndex
-  (let
-    [count : i64 (ir.compiler-ir-block-list-count blocks)]
-    [view (ir.compiler-ir-block-list-view blocks)]
-    [storage : u64 (opt-pass-block-storage blocks)]
-    [labels : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [id-map : (__tl_dyn-array i64)
-      (__tl_make-array i64 (opt-cfg-index-id-map-capacity count))]
-    [labels-unique : bool
-      (let
-        [mask : i64 (- (array-length id-map) 1)]
-        [unique : bool true]
-        (for [id (iterator.range 0 count)]
-          (let
-            [label : i64
-              (match (& (array-ref view id))
-                [(Block block-label _) block-label])]
-            (set! (array-ref labels id) label)
-            (unless
-              (ir.compiler-ir-label-id-insert!
-                (&mut id-map)
-                (& labels)
-                mask
-                label
-                id)
-              (set! unique false))))
-        unique)]
-    [dense-blocks : (__tl_dyn-array ir.CompilerIrBlock)
-      (__tl_make-array ir.CompilerIrBlock count)]
-    [reachable : (__tl_dyn-array bool) (__tl_make-array bool count)]
-    [rpo : (__tl_dyn-array i32) (__tl_make-array i32 count)]
-    [rpo-num : (__tl_dyn-array i32) (__tl_make-array i32 count)]
-    [reach-count : i64 0]
-    [targets-known : bool true]
-    [post-terminator-state : (__tl_dyn-array i64)
-      (__tl_make-array
-        (if tail-only?
-          -1
-          0)
-        (cast storage : i64)
-        count
-        1
-        1
-        (if (> count 0)
-          1
-          0))]
-    (opt-cfg-fill-i32! (&mut rpo-num) count (cast -1 : i32))
-    (let
-      [rows : OptCfgCsrRows
-        (opt-cfg-index-build-csr view (& labels) (& id-map) count tail-only?)]
-      [succ-csr : OptCfgCsr rows.succs]
-      [pred-csr : OptCfgCsr rows.preds]
-      (set! targets-known rows.targets-known)
-      (when
-        (and (not tail-only?) (>= rows.post-terminator-block 0))
-        (set!
-          (array-ref post-terminator-state 0)
-          (+ rows.post-terminator-block 1))
-        (set! (array-ref post-terminator-state 5) 0))
-      (if (> count 0)
-        (set!
-          reach-count
-          (opt-cfg-index-dfs-postorder!
-            succ-csr
-            (&mut reachable)
-            (&mut rpo)
-            0
-            0))
-        unit)
-      (opt-cfg-index-reverse-rpo! (&mut rpo) (&mut rpo-num) reach-count)
-      (OptCfgIndex
-        labels-unique
-        labels
-        id-map
-        dense-blocks
-        succ-csr
-        pred-csr
-        reachable
-        reach-count
-        rpo
-        rpo-num
-        targets-known
-        post-terminator-state
-        0))))
+  (if opt-cfg-index-need-blocks
+    (opt-cfg-index-build-full blocks tail-only?)
+    (opt-cfg-index-build-cfg-only blocks tail-only?)))
 
 (define (opt-cfg-index-build [blocks : (& ir.CompilerIrBlockList)]) : OptCfgIndex
-  (opt-cfg-index-build-with-mode blocks false))
+  (opt-cfg-index-build-full blocks false))
 
 (define (opt-cfg-index-build-tail-only [blocks : (& ir.CompilerIrBlockList)]) : OptCfgIndex
-  (opt-cfg-index-build-with-mode blocks true))
+  (opt-cfg-index-build-full blocks true))
 
 (define (opt-cfg-index-block-count [index : (& index OptCfgIndex)]) : i64
   (array-length index.labels))
@@ -12425,7 +12440,7 @@
   [tail-only? : bool]) : OptCfgContext
   (opt-cfg-context-from-index
     blocks
-    (opt-cfg-index-build-with-mode blocks tail-only?)))
+    (opt-cfg-index-build-full blocks tail-only?)))
 
 (define (opt-cfg-context-build-borrowed [blocks : (& ir.CompilerIrBlockList)]) : OptCfgContext
   (opt-cfg-context-build-with-mode blocks false))
@@ -42594,12 +42609,10 @@
     (let
       [folded : ir.CompilerIrBlockList
         (opt-blocks-map blocks opt-cfg-fold-branches-block)]
-      [index : OptCfgIndex
-        (opt-cfg-index-build-with-mode (& folded) tail-only?)]
+      [index : OptCfgIndex (opt-cfg-index-build-full (& folded) tail-only?)]
       (opt-cfg-filter-clean-block-list (& index) folded))
     (let
-      [index : OptCfgIndex
-        (opt-cfg-index-build-with-mode (& blocks) tail-only?)]
+      [index : OptCfgIndex (opt-cfg-index-build-full (& blocks) tail-only?)]
       (opt-cfg-filter-clean-block-list (& index) blocks))))
 
 (define (opt-cfg-simplify-blocks [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
@@ -42774,8 +42787,7 @@
               (if no-fold?
                 blocks
                 (opt-blocks-map blocks opt-cfg-fold-branches-block))]
-            [index : OptCfgIndex
-              (opt-cfg-index-build-with-mode (& work) tail-only?)]
+            [index : OptCfgIndex (opt-cfg-index-build-full (& work) tail-only?)]
             (if (= index.reach-count (opt-cfg-index-block-count (& index)))
               (let
                 [out (opt-cfg-clean-reachable work (&mut index))]
@@ -43533,7 +43545,7 @@
   (if (<= fuel 0)
     (No)
     (let
-      [index : OptCfgIndex (opt-cfg-index-build-with-mode blocks tail-only?)]
+      [index : OptCfgIndex (opt-cfg-index-build-full blocks tail-only?)]
       (match (opt-cfg-merge-blocks-round-with-index
         blocks
         (& index)
@@ -101980,36 +101992,6 @@
             lbl
             (ir.compiler-ir-instr-builder-to-seq out))))]))
 
-(define (opt-ctor-adopt-run
-  [tsb : i64]
-  [frame : i64]
-  [params : (& ir.CompilerIrParamSeq)]
-  [cache : (&mut cache OptUseCache)]
-  [sc : (&mut OptFwdScratch)]
-  [cfg : (& cfg OptCfgIndex)]
-  [blocks : ir.CompilerIrBlockList]
-  [chg? : (&mut bool)]) : ir.CompilerIrBlockList
-  (let
-    [uses (opt-use-cache-counts cache frame (& blocks))]
-    (opt-fwd-scratch-sync! sc frame sc.sret (& blocks))
-    (when
-      (= (array-length sc.defs) 0)
-      (set! sc.defs (opt-used-array-new (+ frame 1)))
-      (opt-def-counts-params! (&mut sc.defs) params)
-      (opt-def-counts-blocks! (&mut sc.defs) (& blocks)))
-    (when
-      (= (array-length sc.once) 0)
-      (set! sc.once (opt-ctor-adopt-once-blocks cfg)))
-    (opt-blocks-map
-      blocks
-      opt-ctor-adopt-block
-      tsb
-      uses
-      (& sc.defs)
-      cfg
-      (& sc.once)
-      chg?)))
-
 (define (opt-ctor-adopt-function-blocks
   [tsb : i64]
   [frame : i64]
@@ -102023,61 +102005,31 @@
   (let
     [chg? : bool false]
     [next : ir.CompilerIrBlockList
-      (if ctx-valid?
-        (opt-ctor-adopt-run
-          tsb
-          frame
-          params
-          cache
-          sc
-          (& ctx.doms.index)
+      (let
+        [uses (opt-use-cache-counts cache frame (& blocks))]
+        [owned : OptMaybeCfgIndex
+          (if ctx-valid?
+            (No)
+            (Some (opt-cfg-index-build-with-mode (& blocks) sc.tail-only?)))]
+        [cfg (opt-cfg-index-pick (& owned) ctx)]
+        (opt-fwd-scratch-sync! sc frame sc.sret (& blocks))
+        (when
+          (= (array-length sc.defs) 0)
+          (set! sc.defs (opt-used-array-new (+ frame 1)))
+          (opt-def-counts-params! (&mut sc.defs) params)
+          (opt-def-counts-blocks! (&mut sc.defs) (& blocks)))
+        (when
+          (= (array-length sc.once) 0)
+          (set! sc.once (opt-ctor-adopt-once-blocks cfg)))
+        (opt-blocks-map
           blocks
-          (&mut chg?))
-        (let
-          [index : OptCfgIndex (opt-cfg-index-build-owned blocks sc.tail-only?)]
-          (match index
-            [(OptCfgIndex
-                labels-unique
-                labels
-                id-map
-                owned-blocks
-                succs
-                preds
-                reachable
-                reach-count
-                rpo
-                rpo-num
-                targets-known
-                post-terminator-state
-                generation)
-              (let
-                [count : i64 (array-length labels)]
-                [restored : ir.CompilerIrBlockList
-                  (Array (ir.CompilerIrBlockSeq owned-blocks count))]
-                [cfg : OptCfgIndex
-                  (OptCfgIndex
-                    labels-unique
-                    labels
-                    id-map
-                    (__tl_make-array ir.CompilerIrBlock 0)
-                    succs
-                    preds
-                    reachable
-                    reach-count
-                    rpo
-                    rpo-num
-                    targets-known
-                    post-terminator-state
-                    generation)]
-                (opt-ctor-adopt-run
-                  tsb
-                  frame
-                  params
-                  cache
-                  sc
-                  (& cfg)
-                  restored
-                  (&mut chg?)))])))]
+          opt-ctor-adopt-block
+          tsb
+          uses
+          (& sc.defs)
+          cfg
+          (& sc.once)
+          (&mut chg?)))]
     (when chg? (opt-use-cache-bump! cache) (set! sc.storage (cast 0 : u64)))
     next))
 
@@ -103036,7 +102988,7 @@
       sc.doms
       (__tl_make-array
         (opt-cfg-dominators-with
-          (opt-cfg-index-build-forward-doms blocks sc.tail-only?)
+          (opt-cfg-index-build-with-mode blocks sc.tail-only?)
           (opt-cfg-entry-label blocks)))))
   (when
     (and need-once? (= (array-length sc.once) 0))
