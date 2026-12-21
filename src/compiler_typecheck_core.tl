@@ -21558,7 +21558,7 @@
                     (cond
                       [array?
                         (cond
-                          [(not private-helper?) (Ok (I64))]
+                          [(and builtin? (not private-helper?)) (Ok (I64))]
                           [unshadowed?
                             (tc-builtin-argument-error
                               ctx
@@ -24115,30 +24115,11 @@
     (when
       (and (< declared 0) (not (tc-name-lexically-bound-id? env raw-name)))
       (return ResultTcUnit.Ok))
-    ;; Bare length still claims an array receiver before any visible callable.
     (when
-      (= info.name-id cbi.compiler-builtin-id-length)
-      (let
-        [operand : i64
-          (tc-call-temporary-borrow-operand-id-at
-            ctx
-            env
-            (ast.ast-expr-list-get args 0 0))]
-        ;; A context-dependent receiver (for example an empty array literal)
-        ;; could match the ordinary call only at the type of its parameter.
-        [receiver : ast.AstType
-          (match (tc-expr-id ctx env operand)
-            [(Ok ty) ty]
-            [(Err _)
-              (match (tc-type-strip-region
-                (try (tc-call-target-expr-id ctx env func-id)))
-                [(Func params _)
-                  (tc-type-strip-invalidate
-                    (tc-context-type-get ctx (ast.ty-node-list-get params 0)))]
-                [_ (Unit)])])]
-        (match (tc-array-length-receiver ctx receiver)
-          [(Ok _) (return ResultTcUnit.Ok)]
-          [_ unit])))
+      (and
+        (= info.name-id cbi.compiler-builtin-id-length)
+        (tc-call-head-builtin? ctx info.head cbi.compiler-builtin-id-length))
+      (return ResultTcUnit.Ok))
     (set! info.arm 0)
     (set! info.declared declared)
     (when
@@ -75399,9 +75380,7 @@
         -1
         (tc-call-head-key-binding ctx env raw-name key handle))]
     ;; Arms with no stdlib declaration admit only a head nothing claims; the
-    ;; string helper arms also admit the stdlib helper they implement. Bare
-    ;; `length` claims an array receiver before any visible callable, so
-    ;; its typing reads the head (`tc-infer-selected-builtin-at`).
+    ;; string helper arms also admit the stdlib helper they implement.
     [free? : bool (= head -1)]
     [builtin? : bool (tc-call-head-builtin? ctx head name-id)]
     (if (or
@@ -75460,6 +75439,7 @@
             [(!= slice-call-kind TcSliceViewCallKind.None) 4]
             ;; `length` can also name an ordinary function of another arity.
             [(and
+                builtin?
                 (cbi.compiler-builtin-typecheck-length-call-id? name-id)
                 (not (cbi.compiler-builtin-private-intrinsic-id? name-id))
                 (or

@@ -1,0 +1,16 @@
+# Length call head shadowing: any visible `length` binding shadows the builtin
+# for array, slice and string receivers alike (#12380).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c406_length_shadow_local|run-exit|tests/safety/c406_length_shadow_local.tl|42|-
+c406_length_shadow_parameter|run-exit|tests/safety/c406_length_shadow_parameter.tl|42|-
+c406_length_shadow_top_array|run-exit|tests/safety/c406_length_shadow_top_array.tl|42|-
+c406_length_shadow_top_slice|run-exit|tests/safety/c406_length_shadow_top_slice.tl|42|-
+c406_length_shadow_top_string|run-exit|tests/safety/c406_length_shadow_top_string.tl|42|-
+c406_length_shadow_selected_array|run-exit|tests/safety/c406_length_shadow_selected_array.tl|42|-
+c406_length_shadow_selected_slice|run-exit|tests/safety/c406_length_shadow_selected_slice.tl|42|-
+c406_length_shadow_selected_string|run-exit|tests/safety/c406_length_shadow_selected_string.tl|42|-
+c406_length_shadow_wildcard_array|run-exit|tests/safety/c406_length_shadow_wildcard_array.tl|42|-
+c406_length_shadow_wildcard_slice|run-exit|tests/safety/c406_length_shadow_wildcard_slice.tl|42|-
+c406_length_shadow_wildcard_string|run-exit|tests/safety/c406_length_shadow_wildcard_string.tl|42|-
+c406_length_shadow_repro|run-exit|tests/safety/c406_length_shadow_repro.tl|77|-
