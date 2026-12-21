@@ -87,6 +87,7 @@ cli_transcripts_files() {
                 tests/cli/public-c358-dep-arena-handle.cases \
                 tests/cli/public-c358-fnflow.cases \
                 tests/cli/public-c379-fnflow-pr3.cases \
+                tests/cli/public-c410-contracts.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \

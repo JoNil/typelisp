@@ -77,7 +77,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `14` and there is no compatibility reader, so a newer
+  `schema_version` is `15` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -87,7 +87,7 @@ rows and the 15,000,000-byte limit from
   `scripts/verify-compile-profile.sh` keeps its `<= 1 MiB` post-emission pool
   release and `<= 4 MiB` batch-live drift bounds.
 
-## `.tli` v14 wire format
+## `.tli` v15 wire format
 
 Bytes are packed in this order with no padding and no gaps: header, string
 pool, module directory, module records, compact IR. Offsets and lengths are
@@ -98,7 +98,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `14` |
+| `[4..8]` | `schema_version: u32` | `15` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -165,6 +165,8 @@ list<value> list<macro> list<dispatch>
 list<t:Func> arena_call_types list<list<u32>> arena_call_sets
 u32 assumed_call_set
 list<list<(s:global_symbol, u8 write_flags)>> global_write_sets
+list<s> contract_names
+list<list<u32>> callback_contracts
 [blob<surface_identity> blob<surface_ast>] ; when HAS_TEMPLATES
 ```
 
@@ -270,8 +272,6 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    requires `SPMD_LANE_SAFE` and records that a reachable intrinsic needs
    the ordinary active-lane call route.
    The remaining summary fields are
-   `u64 arena_arg_store_mask` (params 0..63),
-   `list<u32> arena_arg_store_extra` (params >= 64),
    `u32 arena_call_set` (`0` when the function reaches no arena-store call
    bucket by type, always under `ARENA_CALLS_ANY`; `k > 0` names row
    `k - 1` of the record's `arena_call_sets`),
@@ -320,11 +320,11 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    all-zero when absent).
    The ABI byte is wire identity, not `AstExternAbi`'s declaration order: `0`
    is the `TypeLisp` convention of
-   [#8485](https://github.com/JoNil-Botta/typelisp/issues/8485), and
-   `arena_arg_store_*` records the parameters that the function or a callee
-   may invoke inside an arena scope. When an external function value can run
-   inside such a scope, the mask also covers parameters the package may
-   store or return. A call result can supply an external function value.
+   [#8485](https://github.com/JoNil-Botta/typelisp/issues/8485).
+   The module's callback contracts describe which parameters the function
+   invokes and what it passes to them. The consumer instantiates those
+   contracts using the supplied values, including returned closures and
+   writes into borrowed storage.
    See [#8681](https://github.com/JoNil-Botta/typelisp/issues/8681),
    [#12001](https://github.com/JoNil/typelisp/issues/12001) and
    [#12076](https://github.com/JoNil/typelisp/issues/12076).
@@ -350,6 +350,39 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    spawn reads is one row of `global_write_sets`, sorted by symbol, and
    summaries with the same list share it; an empty row or a summary naming a missing row fails
    decoding.
+   `contract_names` alternates module and base names. Each even index
+   identifies one declaration, possibly a private helper or global.
+   Hydration resolves these pairs after collecting the records. Reading a
+   contract neither loads a provider nor requires the producer's expression
+   pool. The contract is independent of compact IR and of the spawn,
+   global-write and call-flow summaries.
+
+   Each `callback_contracts` entry contains consecutive five-word rows
+   `(tag, a, b, flags, owner)`. An operand is a backward word offset within
+   the program, in multiples of five. Zero as an operand carries no callback.
+   A body (1) or initializer (2) starts the program. Its owner is the name
+   index, `a` is arity, and `b` marks an exported entry. A lambda (3)
+   has arity `a`, exclusive end offset `b` and enclosing body offset
+   `owner`. Its operands may refer to enclosing bindings. The low four
+   flags denote ambient global storage, ambient argument storage,
+   explicit-arena storage and writable arguments or captures respectively.
+
+   Parameters (4) use zero-based positions without a word-size limit.
+   Their second operand is zero for a value, one for a value that may
+   contain a writable address, three for a pointer or mutable reference,
+   or twice the arity plus two for a function.
+   This excludes unrelated callback fields of incompatible arity.
+   Named functions (5), globals (6) and dispatch alternatives (14) use
+   name indices. Copy (7), join (8), address (9), write (10), result (11)
+   and argument (12) use one or two operands. A call (13) applies operand
+   `a` to the preceding `b` argument rows in order. Trailing empty
+   arguments may be omitted. Its flags contain the scoped and unsafe bits,
+   followed by the full arity plus one, or zero for an opaque call.
+   Unknown values (15) and exhausted analysis limits (16) cannot establish
+   safety. An empty array literal or null pointer (17) has no callable
+   element. Subsequent writes add their targets to the collection.
+   Invalid tags, indices, backward offsets, argument counts and
+   lambda ranges fail decoding.
 e) `values` (`TliValueDecl`): `s:name`, `s:module`, `s:link_symbol`,
    `t:value_type`, `u32 flags` (bit0 `COMPTIME`, bit1 `IS_UNSAFE`, bit2
    `HAS_GLOBAL_INIT`, bit3 `HAS_CONST_VALUE`), `u8 is_extern`,
@@ -375,7 +408,7 @@ g) `dispatches` (`TliDispatchDecl`): `s:name`, `s:module`, `s:link_symbol`,
    `u32 flags` (bit0 `UNSAFE`), `TliType signature`, then a `TliFnSummary`
    with the same encoding as a function's. A dispatch call runs one of its
    variants, so the summary is their join: `PURE` and `NEVER` only when every
-   variant has them, every other effect, arena-argument store and global
+   variant has them, every other effect and global
    write when any variant has it. `ARENA_CALLBACK` is the dispatch's own: set
    when the dispatch's value escapes, never joined from a variant. A dispatch summary never carries a compact
    body: `HAS_INLINE_IR`, `SPMD_INLINEABLE`, `SPMD_SCALAR` and `SPMD_LANE_SAFE` are rejected,

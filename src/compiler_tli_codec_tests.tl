@@ -135,7 +135,6 @@
     [params : (__tl_dyn-array tli.TliParam) (__tl_make-array tli.TliParam 66)]
     [inputs : (__tl_dyn-array tli.TliExternLinkInput)
       (__tl_make-array tli.TliExternLinkInput 3)]
-    [extra : (__tl_dyn-array i64) (__tl_make-array i64 2)]
     (for [i (iterator.range 0 66)]
       (set!
         (array-ref params i)
@@ -143,8 +142,6 @@
     (set! (array-ref inputs 0) (tli.TliExternLinkInput 2 "-lfixture"))
     (set! (array-ref inputs 1) (tli.TliExternLinkInput 0 "fixture"))
     (set! (array-ref inputs 2) (tli.TliExternLinkInput 1 "/fixture"))
-    (set! (array-ref extra 0) 64)
-    (set! (array-ref extra 1) 65)
     (tli.TliFnDecl
       "same-name"
       "fixture"
@@ -159,8 +156,6 @@
       (tli.TliType.Never)
       (tli.TliFnSummary
         440
-        -9223372036854775807
-        extra
         0
         0
         -1
@@ -276,8 +271,6 @@
           (box (tli.TliType.I64)))
         (tli.TliFnSummary
           4
-          3
-          (__tl_make-array i64 0)
           -1
           -1
           -1
@@ -302,8 +295,6 @@
           (box (tli.TliType.I64)))
         (tli.TliFnSummary
           16
-          0
-          (__tl_make-array i64 0)
           -1
           1
           -1
@@ -347,6 +338,32 @@
         sets)
       0
       (tli-test-write-sets reversed?)
+      (let
+        [code : (__tl_dyn-array i64)
+          (__tl_make-array
+            tli.demand-body
+            66
+            0
+            0
+            0
+            tli.demand-param
+            63
+            0
+            0
+            0
+            tli.demand-param
+            65
+            0
+            0
+            0
+            tli.demand-call
+            10
+            0
+            1
+            0)]
+        (tli.TliContracts
+          (__tl_make-array "fixture" "call")
+          (__tl_make-array code)))
       (tli.tli-template-payload-empty))))
 
 ;; Row 0 is written in either order; row 1 is a single write.
@@ -401,6 +418,7 @@
       (__tl_make-array (__tl_dyn-array i64) 0)
       -1
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+      (tli.tli-contracts-empty)
       (tli.tli-template-payload-empty))))
 
 (define (tli-test-bundle [reversed? : bool]) : tli.TliBundle
@@ -554,14 +572,17 @@
         fn.summary.effect-flags
         440
         "arena argument effect bit")
-      (test.assert-i64-eq
-        fn.summary.arena-arg-store-mask
-        -9223372036854775807
-        "arena mask supports bit 63")
-      (test.assert-i64-eq
-        (array-ref fn.summary.arena-arg-store-extra 1)
-        65
-        "large arena argument")
+      (let
+        [code (& (array-ref module.contracts.programs 0))]
+        (test.assert-i64-eq
+          (array-ref (deref code) 6)
+          63
+          "callback parameter 63")
+        (test.assert-i64-eq
+          (array-ref (deref code) 11)
+          65
+          "large callback parameter")
+        (test.assert-i64-eq (array-ref (deref code) 18) 1 "scoped invocation"))
       (test.assert-i64-eq fn.summary.arena-call-set 0 "arena call set row")
       (test.assert-i64-eq
         (array-length (array-ref module.arena-call-sets 0))
@@ -675,6 +696,32 @@
     (tli-test-invalid-bundle!
       (& (codec.tli-encode-bundle (& bundle)))
       (tli.TliDecodeError.OffsetOutOfRange))))
+
+(test
+  tli-rejects-malformed-callback-contracts
+  (for [k (iterator.range 0 10)]
+    (let
+      [bundle (tli-test-bundle false)]
+      (let
+        [p (&mut (array-ref (array-ref bundle.modules 0).contracts.programs 0))]
+        (cond
+          [(= k 0) (set! (array-ref (deref p) 4) 2)]
+          [(= k 1) (set! (array-ref (deref p) 11) 66)]
+          [(= k 2) (set! (array-ref (deref p) 16) 15)]
+          [(= k 3) (set! (array-ref (deref p) 17) 1)]
+          [(= k 4) (set! (array-ref (deref p) 5) tli.demand-lambda)]
+          [(= k 5) (set! (array-ref (deref p) 7) 5)]
+          [(= k 6) (set! (array-ref (deref p) 6) 65)]
+          [(= k 7) (set! (array-ref (deref p) 18) 3)]
+          [(= k 8) (set! (array-ref (deref p) 9) 1)]
+          [else
+            ;; A syntactically valid backward reference into a closed lambda.
+            (set! (array-ref (deref p) 5) tli.demand-lambda)
+            (set! (array-ref (deref p) 6) 66)
+            (set! (array-ref (deref p) 7) 15)]))
+      (tli-test-invalid-bundle!
+        (& (codec.tli-encode-bundle (& bundle)))
+        (tli.TliDecodeError.UnknownTag)))))
 
 (test
   tli-rejects-reserved-call-flow-bits
@@ -979,7 +1026,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v14-wire-tags-and-digests
+  tli-v15-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -988,8 +1035,8 @@
       (codec.tli-write-context-new
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
-    (test.assert-i64-eq (array-length wire) 427 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 14 "wire schema")
+    (test.assert-i64-eq (array-length wire) 435 "runtime-only exemplar length")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 15 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1002,7 +1049,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "3ba149d2165aa26d3e91fbd2ebadedf628e0bec5101a2cdf7acde25d001423b6"
+            "6d6e23b1fc2c3d06adef842836b6956ef3c08230269ca5eb268f960d0aaa9369"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1012,11 +1059,11 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "62825488af6b679ce634e1075900473f6ebdc5a17120439954e4d50f538b5755"
+              "8e3114fab231aa68b6bba1c47b265077bf182769a8a4f99050ecca0fc54974f8"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
-            "ccbd9d7300467c369892e1a9b0e3421e1a802ee35a008095f6d713be366b028f"
+            "717b08a6fbcabc413e93b652631423dd24f2faed266e04a2ecf4918c38b091e3"
             "independently computed module digest"))])
     (for [tag (iterator.range 0 (array-length types))]
       (let
@@ -1270,8 +1317,6 @@
         (tli.TliType.F64)
         (tli.TliFnSummary
           (+ 1 (+ tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))
-          0
-          (__tl_make-array i64 0)
           -1
           -1
           -1
@@ -1300,8 +1345,6 @@
         (tli.TliType.F64)
         (tli.TliFnSummary
           tli.tli-fn-has-inline-ir
-          0
-          (__tl_make-array i64 0)
           -1
           -1
           -1
@@ -1330,8 +1373,6 @@
         (tli.TliType.F64)
         (tli.TliFnSummary
           (+ 1 tli.tli-fn-spmd-inlineable)
-          0
-          (__tl_make-array i64 0)
           -1
           -1
           -1

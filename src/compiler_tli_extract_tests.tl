@@ -13,8 +13,11 @@
 (import compiler_typecheck_core as tc)
 (import sym_i64_env)
 (import stdlib.byte_buf)
+(import stdlib.hashmap)
+(import (hashmap.hashmap i64 i64) as ids)
 (import stdlib.io)
 (import stdlib.iterator)
+(import (vector.vector i64 core) as effect_words)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.vector)
@@ -204,7 +207,10 @@
         16
         "transitive arena global escape")
       (test.assert-i64-eq
-        scoped.summary.arena-arg-store-mask
+        (extract-contract-demands
+          (& row)
+          (& scoped.name)
+          (array-length scoped.params))
         1
         "arena-scoped parameter call")
       (test.assert-i64-eq
@@ -294,13 +300,25 @@
         (bit-and put.summary.effect-flags 288)
         256
         "ambient arena argument store has its own effect bit")
-      (test.assert-i64-eq caller.summary.arena-arg-store-mask 0 "plain caller")
       (test.assert-i64-eq
-        forward.summary.arena-arg-store-mask
+        (extract-contract-demands
+          (& row)
+          (& caller.name)
+          (array-length caller.params))
+        0
+        "plain caller")
+      (test.assert-i64-eq
+        (extract-contract-demands
+          (& row)
+          (& forward.name)
+          (array-length forward.params))
         2
         "callback forwarded to an arena-scoped call")
       (test.assert-i64-eq
-        wrap.summary.arena-arg-store-mask
+        (extract-contract-demands
+          (& row)
+          (& wrap.name)
+          (array-length wrap.params))
         2
         "direct call of parameter 1")
       (test.assert-i64-eq
@@ -378,12 +396,96 @@
         1
         "macro parameter preserved"))))
 
+;; Instantiate the decoded contract with one callback that stores, leaving
+;; every other parameter abstract. The mask is just test notation for the
+;; expected individual answers. No mask is written or read by the compiler.
+(define (extract-contract-demands
+  [row : (& row tli.TliModuleRecord)]
+  [name : (& str)]
+  [arity : i64]) : i64
+  (let
+    [table (& row.contracts)]
+    [selected : i64 -1]
+    [mask : i64 0]
+    (for [i (iterator.range 0 (/ (array-length table.names) 2))]
+      (when
+        (string.eq (& (array-ref table.names (+ (* 2 i) 1))) name)
+        (set! selected (+ i 1))))
+    (test.assert-true (> selected 0) (string.copy name))
+    (for [p (iterator.range 0 arity)]
+      (let
+        [programs
+          (__tl_make-array
+            effect_words.Vec
+            (+ 1 (/ (array-length table.names) 2)))]
+        [marker (effect_words.new)]
+        (for [tag (iterator.range 0 5)]
+          (effect_words.push-ref!
+            (&mut marker)
+            (cond
+              [(= tag 1) tli.demand-open-arity]
+              [(or (= tag 0) (= tag 3)) 1]
+              [else 0])))
+        (set! (array-ref programs 0) marker)
+        (for [i (iterator.range 0 (array-length table.programs))]
+          (let
+            [src (& (array-ref table.programs i))]
+            [index (+ 1 (/ (array-ref (deref src) 4) 2))]
+            [dest (effect_words.new)]
+            (for [j (iterator.range 0 (array-length (deref src)))]
+              (let
+                [word (array-ref (deref src) j)]
+                (when
+                  (and
+                    (= (% j 5) 1)
+                    (tli.tli-contract-reference?
+                      (array-ref (deref src) (- j 1))))
+                  (set! word (+ 1 (/ word 2))))
+                (when (= (% j 5) 4) (set! word -1))
+                (effect_words.push-ref! (&mut dest) word)))
+            (set! (array-ref programs index) dest)))
+        (test.assert-true
+          (> (array-ref programs selected).len 0)
+          (string.copy name))
+        (let
+          [f (tc.tc-demand-new programs)]
+          [args : i64 0]
+          (for [i (iterator.range 0 arity)]
+            (let
+              [value
+                (tc.tc-demand-cons!
+                  (&mut f)
+                  (if (= (+ p i 1) arity)
+                    3
+                    2)
+                  0)]
+              (set! args (tc.tc-demand-cons! (&mut f) value args))))
+          (let
+            [root (tc.tc-demand-frame! (&mut f) (+ selected 3) args)]
+            (tc.tc-demand-activate! (&mut f) root)
+            (tc.tc-demand-visit! (&mut f) root))
+          (tc.tc-demand-solve! (&mut f))
+          (test.assert-true (> f.budget 0) "demand analysis completed")
+          ;; An installer and an independent zero-argument caller need not
+          ;; share a frame. The scoped use records its requirement by target.
+          (when
+            (ids.contains? (& f.required) 3)
+            (set! mask (bit-or mask (shl 1 p))))
+          (for [i (iterator.range 0 f.frames.len)]
+            (when
+              (= (array-ref f.frames.slots i).failure 3)
+              (set! mask (bit-or mask (shl 1 p))))))))
+    mask))
+
 (define (extract-assert-arena-mask
   [row : (& row tli.TliModuleRecord)]
   [name : (& str)]
   [mask : i64]) : unit
   (test.assert-i64-eq
-    (extract-fixture-fn row name).summary.arena-arg-store-mask
+    (extract-contract-demands
+      row
+      name
+      (array-length (extract-fixture-fn row name).params))
     mask
     (string.copy name)))
 
@@ -397,11 +499,72 @@
       (when
         (string.eq (& entry.name) name)
         (test.assert-i64-eq
-          entry.summary.arena-arg-store-mask
+          (extract-contract-demands
+            row
+            name
+            (match (& entry.signature)
+              [(Func args _) (array-length (deref args))]
+              [_ 0]))
           mask
           (string.copy name))
         (return unit))))
   (test.assert-true false (string.copy name)))
+
+(test
+  tli-fnflow-missing-contracts-and-limits
+  ;; Declaration 1 has no contract. Even joining a known empty body into
+  ;; the possible targets cannot prove the missing function or global safe.
+  (for [k (iterator.range 0 4)]
+    (let
+      [rows (__tl_make-array effect_words.Vec 3)]
+      [caller (effect_words.new)]
+      [empty (effect_words.new)]
+      [words
+        (__tl_make-array
+          tli.demand-body
+          0
+          2
+          0
+          -1
+          (if (= k 0)
+            tli.demand-name
+            tli.demand-global)
+          1
+          0
+          0
+          -1
+          tli.demand-name
+          2
+          0
+          0
+          -1
+          tli.demand-join
+          5
+          10
+          0
+          -1
+          tli.demand-call
+          15
+          0
+          5
+          -1)]
+      (for [i (iterator.range 0 (array-length words))]
+        (effect_words.push-ref! (&mut caller) (array-ref words i))
+        (when (< i 5) (effect_words.push-ref! (&mut empty) (array-ref words i))))
+      (set! (array-ref rows 0) caller)
+      (set! (array-ref rows 2) empty)
+      (when
+        (= k 3)
+        (effect_words.set-ref! (&mut (array-ref rows 0)) 5 tli.demand-overflow))
+      (let
+        [f (tc.tc-demand-new rows)]
+        (when (= k 2) (set! f.budget 1))
+        (tc.tc-demand-solve! (&mut f))
+        (if (< k 2)
+          (test.assert-true
+            (and (> f.budget 0) (> f.bad 0))
+            "missing contract is unknown")
+          (test.assert-true (<= f.budget 0) "analysis limit propagates"))))))
 
 (test
   tli-fnflow-match
@@ -597,6 +760,7 @@
 (define (fire [n : i64]) : unit (with-arena phase (slot)))
 (define (save [f : (-> unit)]) : unit (set! slot f))
 (define (pass [f : (-> unit)]) : (-> unit) f)
+(define (save-pass [f : (-> unit)]) : unit (save (pass f)))
 (define (idle [f : (-> unit)]) : unit
   (let [h noop] (set! h (lambda () : unit (with-arena phase (f)))) (f)))
 (define (live [f : (-> unit)]) : unit
@@ -621,7 +785,8 @@
 (define (drop [f : (-> unit)]) : unit (with ([h noop ignore]) (set! h f)))
 ")]
     (extract-assert-arena-mask (& row) "save" 1)
-    (extract-assert-arena-mask (& row) "pass" 1)
+    (extract-assert-arena-mask (& row) "pass" 0)
+    (extract-assert-arena-mask (& row) "save-pass" 1)
     (extract-assert-arena-mask (& row) "idle" 0)
     (extract-assert-arena-mask (& row) "live" 1)
     (extract-assert-arena-mask (& row) "shadow" 2)
@@ -868,6 +1033,7 @@
 (define (reg [f : (-> unit)]) : unit (set! slot.f f))
 (define (make-runner) : (-> (-> unit) unit)
   (lambda ([cb : (-> unit)]) : unit (with-arena z (cb))))
+(define (fire) : unit (let [run (make-runner)] (run slot.f)))
 ")]
     (extract-assert-arena-mask (& lam-param) "reg" 1))
   (let
@@ -880,6 +1046,7 @@
 (define (reg [f : (-> unit)]) : unit (set! slot.f f))
 (unsafe (define (call-ptr [p : (Ptr (-> unit))]) : unit
   (with-arena z ((unsafe (ptr-read p))))))
+(define (fire) : unit (unsafe (call-ptr (ptr-cast (ptr-addr-of slot.f) : (Ptr (-> unit))))))
 ")]
     (extract-assert-arena-mask (& ptr-fn) "reg" 1)))
 
@@ -1176,8 +1343,11 @@
 (define (ptr-cb [p : (Ptr (-> unit))]) : unit
   (unsafe (with-arena z ((ptr-read p)))))
 (define (keep-cb [f : (-> unit)]) : (-> unit) f)
+(define (consume [f : (-> unit)]) : unit
+  (let [h (keep-cb f)] (ptr-cb (unsafe (ptr-cast (ptr-addr-of h) : (Ptr (-> unit)))))))
 ")]
-    (extract-assert-arena-mask (& ptr-row) "keep-cb" 1)
+    (extract-assert-arena-mask (& ptr-row) "keep-cb" 0)
+    (extract-assert-arena-mask (& ptr-row) "consume" 1)
     (test.assert-true
       (> (array-length ptr-row.arena-call-types) 0)
       "ptr-cb exports arena_call_types"))
@@ -1211,8 +1381,8 @@
     (extract-assert-arena-mask (& indirect-assumed) "run-lam" 1)
     (extract-assert-arena-mask (& indirect-assumed) "reg-slot" 1)
     (test.assert-true
-      (>= indirect-assumed.assumed-call-set 0)
-      "indirect helper/lambda arena calls export arena_assumed")
+      (= indirect-assumed.assumed-call-set -1)
+      "resolved helper and lambda requirements stay off unrelated signatures")
     (test.assert-true
       (> (array-length indirect-assumed.arena-call-types) 0)
       "indirect helper/lambda arena calls export arena_call_types")))
@@ -1748,8 +1918,8 @@
 
 (test
   tli-fnflow-r1-regressions
-  ;; Finding 1: unrelated arena-external call must not stop pass-1 propagation
-  ;; of per-decl `f.ext`, so multi-hop helpers still export their assumed bucket.
+  ;; Both chains must survive serialization even when unrelated calls
+  ;; precede the multi-hop helper. Exercise the returned setter itself.
   (let
     [f1 : tli.TliModuleRecord
       (extract-fixture-module-flags
@@ -1762,20 +1932,18 @@
 (define slot : Slot (Slot noop))
 (define slot2 : Slot2 (Slot2 noop1))
 (define (unrelated) : unit (with-arena z (slot2.g 1)))
+(define (install2 [g : (-> i64 unit)]) : unit (set! slot2.g g))
 (define (inner) : unit (slot.f))
 (define (outer) : unit (inner))
 (define (fire) : unit (with-arena z (outer)))
 (define (make-setter) : (-> (-> unit) unit)
   (lambda ([f : (-> unit)]) : unit (set! slot.f f)))
+(define (install [g : (-> unit)]) : unit (let [put (make-setter)] (put g)))
 "
         0)]
-    (test.assert-true (>= f1.assumed-call-set 0) "f1 exports assumed set")
-    (test.assert-i64-eq
-      (array-length (array-ref f1.arena-call-sets f1.assumed-call-set))
-      2
-      "f1 exports both slot2.g and outer->inner->slot.f buckets"))
-  ;; Finding 2: direct, multi-hop, and container helpers called under an arena
-  ;; export assumed buckets for external args without widening `(helper noop)`.
+    (extract-assert-arena-mask (& f1) "install" 1)
+    (extract-assert-arena-mask (& f1) "install2" 1))
+  ;; Direct, multi-hop and aggregate helpers all observe the installation.
   (let
     [f2 : tli.TliModuleRecord
       (extract-fixture-module-flags
@@ -1788,11 +1956,10 @@
 (define (fire) : unit (with-arena z (helper slot.f)))
 (define (make-setter) : (-> (-> unit) unit)
   (lambda ([f : (-> unit)]) : unit (set! slot.f f)))
+(define (install [g : (-> unit)]) : unit (let [put (make-setter)] (put g)))
 "
         0)]
-    (test.assert-true
-      (>= f2.assumed-call-set 0)
-      "f2 exports helper slot.f bucket"))
+    (extract-assert-arena-mask (& f2) "install" 1))
   (let
     [f2-multi : tli.TliModuleRecord
       (extract-fixture-module-flags
@@ -1806,11 +1973,10 @@
 (define (fire) : unit (with-arena z (helper2 slot.f)))
 (define (make-setter) : (-> (-> unit) unit)
   (lambda ([f : (-> unit)]) : unit (set! slot.f f)))
+(define (install [g : (-> unit)]) : unit (let [put (make-setter)] (put g)))
 "
         0)]
-    (test.assert-true
-      (>= f2-multi.assumed-call-set 0)
-      "f2 multi-hop helper exports slot.f bucket"))
+    (extract-assert-arena-mask (& f2-multi) "install" 1))
   (let
     [f2-slot : tli.TliModuleRecord
       (extract-fixture-module-flags
@@ -1823,11 +1989,10 @@
 (define (fire) : unit (with-arena z (helper-slot gslot)))
 (define (make-setter) : (-> (-> unit) unit)
   (lambda ([f : (-> unit)]) : unit (set! gslot.f f)))
+(define (install [g : (-> unit)]) : unit (let [put (make-setter)] (put g)))
 "
         0)]
-    (test.assert-true
-      (>= f2-slot.assumed-call-set 0)
-      "f2 container helper-slot exports gslot bucket"))
+    (extract-assert-arena-mask (& f2-slot) "install" 1))
   (let
     [f2-safe : tli.TliModuleRecord
       (extract-fixture-module-flags
@@ -1926,10 +2091,16 @@
     [copy-row (extract-fixture-fn (& row) "copy-path")]
     [run-row (extract-fixture-fn (& row) "run-fn")]
     (test.assert-i64-eq
-      copy-row.summary.arena-arg-store-mask
+      (extract-contract-demands
+        (& row)
+        (& copy-row.name)
+        (array-length copy-row.params))
       0
       "or-pattern scalar payload copied via string.copy stays 0")
     (test.assert-i64-eq
-      run-row.summary.arena-arg-store-mask
+      (extract-contract-demands
+        (& row)
+        (& run-row.name)
+        (array-length run-row.params))
       1
       "or-pattern callback payload called under arena sets bit 0")))

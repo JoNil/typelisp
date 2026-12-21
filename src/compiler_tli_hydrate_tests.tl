@@ -61,6 +61,7 @@
       (__tl_make-array (__tl_dyn-array i64) 0)
       -1
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+      (tli.tli-contracts-empty)
       (tli.tli-template-payload-empty))))
 
 (cfg
@@ -524,48 +525,53 @@
         (with-arena tli-job (tli-test-bad-closure (& wire) false))))))
 
 (test
-  tli-projects-arena-effect-mask-and-extra-indices
+  tli-projects-sparse-callback-parameters
   (let
-    [row : hydrate.TliHydratedFnSummaryRow
-      (hydrate.TliHydratedFnSummaryRow
-        0
-        (bit-or (shl 1 63) 1)
-        (__tl_make-array 64 80)
-        -1
-        (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
-        (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
-        (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
-        -1
-        (tli.tli-call-flow-opaque)
-        0
-        -1
-        (cast 0 : u8)
+    [record (tli-hydrate-fixture-module "fixture" "init" 1)]
+    [facts (hydrate.tli-hydrated-facts-new 1)]
+    [rows : (__tl_dyn-array i64)
+      (__tl_make-array
+        tli.demand-body
+        81
         0
         0
         0
-        (make-array u8 32)
-        false
-        false
-        -1
-        -1)]
-    (test.assert-true
-      (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) 0)
-      "first mask bit")
-    (test.assert-true
-      (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) 63)
-      "last mask bit")
-    (test.assert-true
-      (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) 64)
-      "first extra index")
-    (test.assert-true
-      (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) 80)
-      "higher extra index")
-    (test.assert-true
-      (not (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) 65))
-      "missing extra index")
-    (test.assert-true
-      (not (hydrate.tli-hydrated-fn-summary-arena-arg-store? (& row) -1))
-      "negative index")))
+        tli.demand-param
+        0
+        0
+        0
+        0
+        tli.demand-param
+        63
+        0
+        0
+        0
+        tli.demand-param
+        64
+        0
+        0
+        0
+        tli.demand-param
+        80
+        0
+        0
+        0)]
+    (set!
+      record.contracts
+      (tli.TliContracts
+        (__tl_make-array "fixture" "run")
+        (__tl_make-array rows)))
+    (hydrate.tli-hydrate-record-call-sets! (&mut facts) (& record))
+    (let
+      [code (& (array-ref facts.contracts.slots 0))]
+      (test.assert-i64-eq
+        (array-length (deref code))
+        25
+        "only four sparse parameters")
+      (test.assert-i64-eq (array-ref (deref code) 6) 0 "first parameter")
+      (test.assert-i64-eq (array-ref (deref code) 11) 63 "parameter 63")
+      (test.assert-i64-eq (array-ref (deref code) 16) 64 "parameter 64")
+      (test.assert-i64-eq (array-ref (deref code) 21) 80 "parameter 80"))))
 
 (test
   tli-projects-opaque-field-markers-independently-of-unsafe
@@ -687,8 +693,6 @@
         (tli.TliType.Unit)
         (tli.TliFnSummary
           0
-          0
-          (__tl_make-array i64 0)
           -1
           -1
           -1
@@ -1502,8 +1506,6 @@
         (tli.TliType.Unit)
         (tli.TliFnSummary
           tli.tli-fn-spmd-inlineable
-          0
-          (__tl_make-array i64 0)
           -1
           -1
           -1
@@ -1535,6 +1537,7 @@
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (tli.tli-contracts-empty)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref bodies 0)
@@ -1721,8 +1724,6 @@
         (tli.TliType.I64)
         (tli.TliFnSummary
           0
-          0
-          (__tl_make-array i64 0)
           -1
           -1
           -1
@@ -1755,6 +1756,7 @@
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (tli.tli-contracts-empty)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -1967,8 +1969,6 @@
           (tli.TliType.I64)
           (tli.TliFnSummary
             0
-            0
-            (__tl_make-array i64 0)
             -1
             -1
             -1
@@ -2002,8 +2002,6 @@
           (tli.TliType.I64)
           (tli.TliFnSummary
             0
-            0
-            (__tl_make-array i64 0)
             -1
             -1
             -1
@@ -2704,8 +2702,6 @@
         (tli.TliType.I64)
         (tli.TliFnSummary
           tli.tli-fn-has-inline-ir
-          0
-          (__tl_make-array i64 0)
           -1
           -1
           -1
@@ -2737,6 +2733,7 @@
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (tli.tli-contracts-empty)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref mods 1)
@@ -2757,6 +2754,7 @@
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (tli.tli-contracts-empty)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref ext-refs 0)

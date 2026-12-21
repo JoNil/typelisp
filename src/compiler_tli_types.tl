@@ -7,7 +7,46 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
+  15)
+
+;; Per-callable arena contract row tags, shared by checking and interface I/O.
+;; Foreign entries can accept a variable argument list.
+(define demand-open-arity : i64
+  4294967295)
+(define demand-body : i64
+  1)
+(define demand-init : i64
+  2)
+(define demand-lambda : i64
+  3)
+(define demand-param : i64
+  4)
+(define demand-name : i64
+  5)
+(define demand-global : i64
+  6)
+(define demand-copy : i64
+  7)
+(define demand-join : i64
+  8)
+(define demand-address : i64
+  9)
+(define demand-write : i64
+  10)
+(define demand-result : i64
+  11)
+(define demand-arg : i64
+  12)
+(define demand-call : i64
+  13)
+(define demand-forward : i64
   14)
+(define demand-unknown : i64
+  15)
+(define demand-overflow : i64
+  16)
+(define demand-empty : i64
+  17)
 (define tli-header-size : i64
   144)
 
@@ -320,8 +359,6 @@
 
 (defstruct TliFnSummary
   (effect-flags i64)
-  (arena-arg-store-mask i64)
-  (arena-arg-store-extra (__tl_dyn-array i64))
   ;; The module record's `arena-call-sets` row naming the arena-store call
   ;; buckets the function reaches, else -1.
   (arena-call-set i64)
@@ -417,6 +454,21 @@
 (define (tli-template-payload-empty) : TliTemplatePayload
   (TliTemplatePayload (__tl_make-array u8 0) (__tl_make-array u8 0)))
 
+;; Alternating module/base names identify declarations, including private
+;; ones. The fifth word of a header names its declaration. Diagnostic sites
+;; on interior rows belong to the producer and never cross this boundary.
+(defstruct TliContracts
+  (names (__tl_dyn-array String))
+  (programs (__tl_dyn-array (__tl_dyn-array i64))))
+
+(define (tli-contracts-empty) : TliContracts
+  (TliContracts
+    (__tl_make-array String 0)
+    (__tl_make-array (__tl_dyn-array i64) 0)))
+
+(define (tli-contract-reference? [op : i64]) : bool
+  (or (= op demand-name) (= op demand-global) (= op demand-forward)))
+
 (defstruct TliModuleRecord
   (name String)
   (source-path String)
@@ -442,6 +494,7 @@
   (assumed-call-set i64)
   ;; Each distinct non-empty list of globals a summary writes or reads, once.
   (global-write-sets (__tl_dyn-array (__tl_dyn-array TliGlobalWrite)))
+  (contracts TliContracts)
   (templates TliTemplatePayload))
 
 (defenum TliCompactValue

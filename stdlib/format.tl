@@ -6885,8 +6885,8 @@
           (__tl_format_bindings))))
     (comptime.comptime-error "format: template must be a string literal")))
 
-;: Low-level scalar renderer call. The caller must validate the renderer,
-;: live formatter cell and matching anchor storage before calling.
+;: The caller must validate the renderer for the active arena and supply
+;: its live formatter cell and matching anchor storage.
 (unsafe
   (define (arguments-renderer-call-at
     [renderer-address : i64]
@@ -6894,13 +6894,13 @@
     [anchors-address : i64]) : i64
     (let
       [call-addresses : (Array i64 2) (array formatter-address anchors-address)]
+      ;; The integer address erased the renderer's arena contract.
       [status : i64
-        ((unsafe
-            (ptr-read
+        (unsafe
+          ((ptr-read
               (int->ptr
                 (cast renderer-address : u64)
-                : (Ptr (-> (Ptr i64) i64)))))
-          (unsafe
+                : (Ptr (-> (Ptr i64) i64))))
             (ptr-cast (__tl_array-data call-addresses) : (Ptr i64))))]
       ;; The post-call reload keeps this caller-owned cell live across the
       ;; indirect call instead of allowing a tail call to discard its frame.

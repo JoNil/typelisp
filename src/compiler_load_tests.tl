@@ -4832,8 +4832,6 @@
         (tli.TliType.I64)
         (tli.TliFnSummary
           0
-          0
-          (__tl_make-array i64 0)
           -1
           -1
           -1
@@ -4880,8 +4878,6 @@
             (tli.TliType.I64)
             (tli.TliFnSummary
               0
-              0
-              (__tl_make-array i64 0)
               -1
               -1
               -1
@@ -4958,8 +4954,6 @@
         (tli.TliType.I64)
         (tli.TliFnSummary
           0
-          0
-          (__tl_make-array i64 0)
           -1
           -1
           -1

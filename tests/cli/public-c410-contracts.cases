@@ -1,0 +1,272 @@
+# The producer sources are siblings of the consumers, never on their import path.
+do none
+target -
+opt -
+
+case inferred-callback-contracts
+file left/root.tl
+(import sink)
+(define (main) : i64 0)
+end-file
+file left/sink.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (keep-chosen) : unit
+  (let [h (arena.current)] (in-arena h (set! saved (string.append "a" "b")))))
+(define (use-chosen [k : (-> (-> unit) unit)]) : unit (k keep-chosen))
+(define (apply [g : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k g))
+(define (feed [k : (-> (-> unit) unit)]) : unit (apply keep k))
+(define (get) : (-> (-> (-> unit) unit) unit) feed)
+(define (wrap [k : (-> (-> unit) unit)]) : (-> (-> unit) unit)
+  (lambda ([f : (-> unit)]) : unit (k f)))
+(define (make [g : (-> unit)]) : (-> unit)
+  (lambda () : unit (with-arena z (g))))
+(define (plain [g : (-> unit)]) : (-> unit)
+  (lambda () : unit (g)))
+(define (nested [g : (-> unit)]) : (-> (-> unit))
+  (lambda () : (-> unit) (lambda () : unit (with-arena z (g)))))
+(define slot : (-> unit) noop)
+(define (install [f : (-> unit)]) : unit (set! slot f))
+(define (fire) : unit (with-arena phase (slot)))
+end-file
+file right/root.tl
+(import runs)
+(define (main) : i64 0)
+end-file
+file right/runs.tl
+(import stdlib.arena)
+(define (plain [g : (-> unit)]) : unit (g))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(defstruct BoxR (f (-> (-> unit) unit)))
+(define (put [p : (&mut BoxR)]) : unit (set! p.f scoped))
+(define (get-put) : (-> (&mut BoxR) unit) put)
+end-file
+file app/alias.tl
+(import sink)
+(import runs)
+(define (main) : i64 (let [runner runs.scoped] (runner sink.keep)) 0)
+end-file
+file app/returned.tl
+(import sink)
+(import runs)
+(define (main) : i64 ((sink.get) runs.scoped) 0)
+end-file
+file app/mixed.tl
+(import sink)
+(import runs)
+(define (main) : i64
+  (sink.apply sink.keep runs.plain)
+  (sink.apply sink.noop runs.scoped)
+  ((sink.get) runs.plain)
+  ((sink.wrap runs.plain) sink.keep)
+  ((sink.wrap runs.scoped) sink.noop)
+  (sink.fire)
+  ((sink.make sink.noop))
+  ((sink.plain sink.keep))
+  (((sink.nested sink.noop)))
+  0)
+end-file
+file app/aliased-write.tl
+(import sink)
+(import runs)
+(define (main) : i64
+  (let [b (runs.BoxR runs.plain)]
+    ((runs.get-put) (&mut b))
+    (b.f sink.keep))
+  0)
+end-file
+file app/mutate.tl
+(import sink)
+(import runs)
+(define (go [r : (-> (-> unit) unit)]) : unit (set! r runs.scoped) (r sink.keep))
+(define (main) : i64 (go runs.plain) 0)
+end-file
+file app/install.tl
+(import sink)
+(define (main) : i64 (sink.install sink.keep) (sink.fire) 0)
+end-file
+file app/recursive.tl
+(import sink)
+(import runs)
+(define (loop [k : (-> (-> unit) unit)] [n : i64]) : unit
+  (if (= n 0) ((sink.wrap k) sink.keep) (loop k (- n 1))))
+(define (main) : i64 (loop runs.scoped 15) 0)
+end-file
+
+file app/immediate.tl
+(import sink)
+(define (main) : i64 ((sink.make sink.keep)) 0)
+end-file
+file app/bound.tl
+(import sink)
+(define (main) : i64 (let [c (sink.make sink.keep)] (c)) 0)
+end-file
+file app/nested.tl
+(import sink)
+(define (main) : i64 (((sink.nested sink.keep))) 0)
+end-file
+# Use the same calling expressions against source and against the wire rows.
+file left/source.tl
+(import sink)
+(import stdlib.arena)
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit unit)
+(define (main) : i64
+  (cfg chosen (sink.use-chosen scoped))
+  (sink.use-chosen skip)
+  (cfg immediate ((sink.make sink.keep)))
+  (cfg bound (let [c (sink.make sink.keep)] (c)))
+  (cfg nested (((sink.nested sink.keep))))
+  ((sink.make sink.noop))
+  ((sink.plain sink.keep))
+  0)
+end-file
+file app/chosen.tl
+(import sink)
+(import stdlib.arena)
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (main) : i64 (sink.use-chosen scoped) 0)
+end-file
+file app/skip.tl
+(import sink)
+(define (skip [g : (-> unit)]) : unit unit)
+(define (main) : i64 (sink.use-chosen skip) 0)
+end-file
+file local.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (keep-chosen) : unit
+  (let [h (arena.current)] (in-arena h (set! saved (string.append "a" "b")))))
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (skip [g : (-> unit)]) : unit unit)
+(define (use-r [r : (-> (-> unit) unit)] [dummy : (-> unit)]) : unit
+  (r (if true keep-chosen dummy)))
+(define (make [g : (-> unit)]) : (-> unit)
+  (lambda () : unit (with-arena z (g))))
+(define (plain [g : (-> unit)]) : (-> unit)
+  (lambda () : unit (g)))
+(define (nested [g : (-> unit)]) : (-> (-> unit))
+  (lambda () : (-> unit) (lambda () : unit (with-arena z (g)))))
+(defstruct Slot (fire (-> unit)))
+(define (main) : i64
+  (cfg chosen (use-r scoped noop))
+  (use-r skip noop)
+  (let [slots : (__tl_dyn-array Slot) (__tl_make-array)]
+    (__tl_array-push! slots (Slot noop))
+    (cfg stored (__tl_array-push! slots (Slot keep)))
+    (scoped (array-ref slots 0).fire))
+  (cfg immediate ((make keep)))
+  (cfg bound (let [c (make keep)] (c)))
+  (cfg nested (((nested keep))))
+  ((make noop))
+  ((plain keep))
+  (((nested noop)))
+  0)
+end-file
+step local-safe
+run check "{{dir}}/local.tl" --target {{host-target}}
+exit 0
+step local-stored
+run check "{{dir}}/local.tl" --cfg stored --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step local-chosen
+run check "{{dir}}/local.tl" --cfg chosen --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step local-immediate
+run check "{{dir}}/local.tl" --cfg immediate --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step local-bound
+run check "{{dir}}/local.tl" --cfg bound --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step local-nested
+run check "{{dir}}/local.tl" --cfg nested --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step source-safe
+run check "{{dir}}/left/source.tl" --target {{host-target}}
+exit 0
+step source-chosen
+run check "{{dir}}/left/source.tl" --cfg chosen --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step source-immediate
+run check "{{dir}}/left/source.tl" --cfg immediate --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step source-bound
+run check "{{dir}}/left/source.tl" --cfg bound --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step source-nested
+run check "{{dir}}/left/source.tl" --cfg nested --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step emit-left
+run compile "{{dir}}/left/root.tl" --target {{host-target}} --emit-tli -o "{{dir}}/left.tli"
+exit 0
+step emit-right
+run compile "{{dir}}/right/root.tl" --target {{host-target}} --emit-tli -o "{{dir}}/right.tli"
+exit 0
+step chosen-skip
+run compile "{{dir}}/app/skip.tl" --extra-tli "{{dir}}/left.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+step chosen-scoped
+run compile "{{dir}}/app/chosen.tl" --extra-tli "{{dir}}/left.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step alias-left
+run compile "{{dir}}/app/alias.tl" --extra-tli "{{dir}}/left.tli" --extra-tli "{{dir}}/right.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step returned-left
+run compile "{{dir}}/app/returned.tl" --extra-tli "{{dir}}/left.tli" --extra-tli "{{dir}}/right.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step returned-right
+run compile "{{dir}}/app/returned.tl" --extra-tli "{{dir}}/right.tli" --extra-tli "{{dir}}/left.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step mixed-left
+run compile "{{dir}}/app/mixed.tl" --extra-tli "{{dir}}/left.tli" --extra-tli "{{dir}}/right.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+step mixed-right
+run compile "{{dir}}/app/mixed.tl" --extra-tli "{{dir}}/right.tli" --extra-tli "{{dir}}/left.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+step aliased-write-left
+run compile "{{dir}}/app/aliased-write.tl" --extra-tli "{{dir}}/left.tli" --extra-tli "{{dir}}/right.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step mutate-left
+run compile "{{dir}}/app/mutate.tl" --extra-tli "{{dir}}/left.tli" --extra-tli "{{dir}}/right.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step install-left
+run compile "{{dir}}/app/install.tl" --extra-tli "{{dir}}/left.tli" --extra-tli "{{dir}}/right.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step recursive-left
+run compile "{{dir}}/app/recursive.tl" --extra-tli "{{dir}}/left.tli" --extra-tli "{{dir}}/right.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step immediate-closure
+run compile "{{dir}}/app/immediate.tl" --extra-tli "{{dir}}/left.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step bound-closure
+run compile "{{dir}}/app/bound.tl" --extra-tli "{{dir}}/left.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]
+step nested-closure
+run compile "{{dir}}/app/nested.tl" --extra-tli "{{dir}}/left.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit nonzero
+stderr contains error[E0205]

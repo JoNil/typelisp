@@ -7991,21 +7991,23 @@ function parameter, its result, that function's locals, and, inside an arena
 scope, all it may store. Inside an `in-arena` whose
 arena has no region (a bare handle that is neither a tracked owner nor
 branded), a fresh allocation lands in that arena, not the caller's; a value
-brought in from outside it still counts. A call through a function value,
-including a local binding that shadows a function of the same name, may reach
-any function or lambda of the same parameter types whose value is taken, and
-the function value itself counts as an argument, so a closure capturing a
-mutable reference is checked like one. A local bound to a lambda, directly or
-through other such locals, and never assigned or mutably borrowed reaches that
-lambda alone, and its call counts it as an argument only when it captures more
-than scalars and strings; a use that macro expansion copies into scopes where
+brought in from outside it still counts. A call through a function value follows
+the possible targets of that value, including aliases and shadowing locals.
+The function value itself counts as an argument, so a closure capturing a
+mutable reference is checked like one. Capturing only scalars, strings or
+arena handles gives a lambda no such writable capture. The check joins
+alternatives at branches and in mutable storage. Calls through fields
+inside an arena scope still check other address-taken functions of matching
+parameter types. A use that macro expansion copies into scopes where
 the name differs may reach any of them. Likewise an exemption that typing gives
 a store, such as a stored value whose type carries a region, holds only when
 every macro copy of the store has it (#11732).
 
 When a function calls its own function parameter inside an arena scope, the
 check applies at each call site that supplies the function value. It checks
-the supplied function as if called under a scoped arena. This includes
+the supplied function as if called under a scoped arena. A callback can
+choose that arena through `arena.current`, so a global store through a
+chosen handle counts too. This includes
 forwarding through a chain of declared functions, even mutually recursive
 ones, and passing the value inside the scope to a function that may call it
 (#12001, #12005). The check follows aliases, branches and values that can
@@ -8014,20 +8016,18 @@ stores or returns. Merely binding the capture to an unused local has no
 effect. A declared call can carry an argument into its result only when the
 callee may store or return it.
 
-A package interface records which parameters may run inside an arena. If
-the package can call a function value from outside its parameters under an
-arena, the interface also marks parameters it may store or return. A global,
-a field and a call result can supply such an external value (#12076).
-A dependency checks its own function values. Its interface names the types
-of the values those checks assumed would store nothing, so the consuming
-program checks its own functions and lambdas of those types again, as one
-package does (E0205 at the function, #11694).
-
-The check can miss a parameter passed outside an arena to a local or global
-bound to a function, or to another function parameter (#12028, #12037).
-It can also miss a dependency's closure called under the application's own
-arena (#12044). The compiler reports the result once it has checked the
-whole program. The exemption for a call inside `unsafe` covers that call
+A package interface records the callback calls of each function, including
+the arguments passed at each call and the arena scope in which it runs.
+The check substitutes the actual callback values at each use, including
+uses through returned functions, captured bindings, global slots and
+writable arguments (#12028, #12037, #12044). Separate calls to a shared
+forwarding function keep their argument combinations. Results or stores
+that can arise from multiple alternatives must satisfy every applicable
+requirement. The check also preserves the independent store assumptions
+of a dependency (#11694). It reports the result once it has checked the
+whole program. If the analysis exceeds its finite limits, the compiler
+reports E0205.
+The exemption for a call inside `unsafe` covers that call
 only. A function parameter passed in `(unsafe (scoped g))` is still followed,
 as in `(unsafe (with-arena z (g)))`.
 Calls outside every scoped arena are unaffected, so a helper that grows a

@@ -20559,8 +20559,6 @@
     ret
     (tli.TliFnSummary
       effect-flags
-      0
-      (__tl_make-array i64 0)
       -1
       -1
       -1
@@ -20835,6 +20833,26 @@
           tli.tli-compact-body-has-ir
           compact-body
           (tli.tli-spmd-expr-empty)))]
+    ;; This synthetic module has unary functions and two synthesized
+    ;; disposers. None calls a callback or retains arena allocations.
+    [count (+ (array-length fns) 2)]
+    [names (__tl_make-array String (* 2 count))]
+    [programs (__tl_make-array (__tl_dyn-array i64) count)]
+    [contracts
+      (begin
+        (for [i (iterator.range 0 count)]
+          (set! (array-ref names (* 2 i)) (string.copy (& mod-name)))
+          (set!
+            (array-ref names (+ (* 2 i) 1))
+            (cond
+              [(< i (array-length fns))
+                (string.copy (& (array-ref fns i).name))]
+              [(= i (array-length fns)) "used-cleanup"]
+              [else "unused-cleanup"]))
+          (set!
+            (array-ref programs i)
+            (__tl_make-array tli.demand-body 1 0 0 (* 2 i))))
+        (tli.TliContracts names programs))]
     [record : tli.TliModuleRecord
       (tli.TliModuleRecord
         mod-name
@@ -20858,6 +20876,7 @@
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        contracts
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -20901,6 +20920,7 @@
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (tli.tli-contracts-empty)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -23916,8 +23936,6 @@
     (tli.TliType.I64)
     (tli.TliFnSummary
       0
-      0
-      (__tl_make-array i64 0)
       -1
       -1
       -1
@@ -23986,6 +24004,7 @@
     (__tl_make-array (__tl_dyn-array i64) 0)
     -1
     (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+    (tli.tli-contracts-empty)
     (tli.tli-template-payload-empty)))
 
 (define (lower-test-hydrated-export-ownership-wire

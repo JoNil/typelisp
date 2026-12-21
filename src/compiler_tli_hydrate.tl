@@ -1101,8 +1101,6 @@
 
 (defstruct TliHydratedFnSummaryRow
   (effect-flags i64)
-  (arena-arg-store-mask i64)
-  (arena-arg-store-extra (__tl_dyn-array i64))
   ;; The facts' `arena-call-sets` slot of the summary's call set, else -1.
   (arena-call-set i64)
   (global-writes (__tl_dyn-array TliHydratedGlobalWrite))
@@ -1202,6 +1200,7 @@
   ;; type ids belong to the type pool installed at that point.
   (arena-call-types call_type_vec.Vec)
   (arena-call-sets archive_symbols_vec.Vec)
+  (contracts archive_symbols_vec.Vec)
   ;; The `arena-call-sets` slot of row 0 of the record being projected.
   (arena-call-set-base i64)
   ;; The slot of each projected record's `assumed-call-set`.
@@ -1233,6 +1232,7 @@
     (tli_i64_map.with-capacity 128)
     (layout_vec.new)
     (call_type_vec.new)
+    (archive_symbols_vec.new)
     (archive_symbols_vec.new)
     0
     (tli_i64_vec.new)
@@ -1275,19 +1275,6 @@
   [facts : (& facts TliHydratedFacts)]
   [index : i64]) : (& facts tli.TliType)
   (& (array-ref facts.arena-call-types.slots index)))
-
-(define (tli-hydrated-fn-summary-arena-arg-store?
-  [row : (& TliHydratedFnSummaryRow)]
-  [index : i64]) : bool
-  (cond
-    [(< index 0) false]
-    [(< index 64) (!= 0 (bit-and row.arena-arg-store-mask (shl 1 index)))]
-    [else
-      (for [slot (iterator.range 0 (array-length row.arena-arg-store-extra))]
-        (when
-          (= (array-ref row.arena-arg-store-extra slot) index)
-          (return true)))
-      false]))
 
 (define (tli-hydrated-facts-macro-slot
   [facts : (& TliHydratedFacts)]
@@ -2476,38 +2463,29 @@
   [program-shadowed : bool]
   [record-index : i64]
   [fn-index : i64]) : TliHydratedFnSummaryRow
-  (let
-    [extra-len : i64 (array-length summary.arena-arg-store-extra)]
-    [extra-copy : (__tl_dyn-array i64) (__tl_make-array i64 extra-len)]
-    (for [i (iterator.range 0 extra-len)]
-      (set!
-        (array-ref extra-copy i)
-        (array-ref summary.arena-arg-store-extra i)))
-    (TliHydratedFnSummaryRow
-      summary.effect-flags
-      summary.arena-arg-store-mask
-      extra-copy
-      (if (< summary.arena-call-set 0)
-        -1
-        (+ call-set-base summary.arena-call-set))
-      (tli-hydrate-copy-global-writes write-sets summary.global-write-set)
-      (tli-hydrate-copy-global-writes write-sets summary.spawn-write-set)
-      (tli-hydrate-copy-global-writes write-sets summary.spawn-read-set)
-      (if (< summary.spawn-call-set 0)
-        -1
-        (+ call-set-base summary.spawn-call-set))
-      summary.call-flow
-      link-symbol-id
-      summary.call-memory
-      summary.call-clean
-      summary.return-alias
-      summary.inline-ir-offset
-      summary.inline-ir-len
-      summary.inline-ir-sha256
-      is-extern
-      program-shadowed
-      record-index
-      fn-index)))
+  (TliHydratedFnSummaryRow
+    summary.effect-flags
+    (if (< summary.arena-call-set 0)
+      -1
+      (+ call-set-base summary.arena-call-set))
+    (tli-hydrate-copy-global-writes write-sets summary.global-write-set)
+    (tli-hydrate-copy-global-writes write-sets summary.spawn-write-set)
+    (tli-hydrate-copy-global-writes write-sets summary.spawn-read-set)
+    (if (< summary.spawn-call-set 0)
+      -1
+      (+ call-set-base summary.spawn-call-set))
+    summary.call-flow
+    link-symbol-id
+    summary.call-memory
+    summary.call-clean
+    summary.return-alias
+    summary.inline-ir-offset
+    summary.inline-ir-len
+    summary.inline-ir-sha256
+    is-extern
+    program-shadowed
+    record-index
+    fn-index))
 
 (define (tli-hydrate-project-dispatch!
   [facts : (&mut TliHydratedFacts)]
@@ -2874,6 +2852,38 @@
   [record : (& record tli.TliModuleRecord)]) : unit
   (let
     [type-base : i64 (call_type_vec.len (& facts.arena-call-types))]
+    ;; Keep canonical identities until all projected records are available.
+    ;; Installing checks never forces a provider or requests a companion.
+    (let
+      [table (& record.contracts)]
+      [ids (__tl_make-array i64 (array-length table.names))]
+      (for [i (iterator.range 0 (/ (array-length ids) 2))]
+        (let
+          [k (* i 2)]
+          (set!
+            (array-ref ids k)
+            (csym.compiler-symbol-module-key-id-by-id
+              (tli-hydrate-name (& (array-ref table.names k)))
+              (tli-hydrate-name (& (array-ref table.names (+ k 1))))))))
+      (for [i (iterator.range 0 (array-length table.programs))]
+        (let
+          [src (& (array-ref table.programs i))]
+          [copy (__tl_make-array i64 (array-length (deref src)))]
+          (for [j (iterator.range 0 (array-length copy))]
+            (let
+              [v (array-ref (deref src) j)]
+              (set!
+                (array-ref copy j)
+                (cond
+                  [(or
+                      (= j 4)
+                      (and
+                        (= (% j 5) 1)
+                        (tli.tli-contract-reference? (array-ref copy (- j 1)))))
+                    (array-ref ids v)]
+                  [(= (% j 5) 4) -1]
+                  [else v]))))
+          (archive_symbols_vec.push-ref! (&mut facts.contracts) copy))))
     (set!
       facts.arena-call-set-base
       (archive_symbols_vec.len (& facts.arena-call-sets)))
