@@ -170,7 +170,9 @@ setting on each node. `--debug` enables debug info.
 Cfgs and stdlib roots are additive. The compiler keeps the first occurrence
 in CLI, target-specific, then package-wide order. Relative manifest paths
 resolve from the declaring manifest directory. Relative CLI paths resolve from
-the invocation directory.
+the invocation directory. When any package in the graph has a stdlib root that
+overrides a bundled module, the whole graph builds as under
+`--no-prebuilt-stdlib`.
 
 A `stdlib.<name>` import resolves to one source for the whole load, whatever
 the importer and the import order. The order is the local stdlib tree, then
