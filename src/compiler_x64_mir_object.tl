@@ -265,6 +265,8 @@
   9)
 (define mir-fp-g2x : i64
   10)
+
+;; `dst` GP from XMM `src1`; width 4 with `mir-fp-vec-flag` is `pmovmskb`.
 (define mir-fp-x2g : i64
   11)
 (define mir-fp-logic : i64
@@ -290,7 +292,7 @@
 (define mir-fp-subop-count : i64
   19)
 
-;; `flags` of `mir-fp-load`, `mir-fp-store` and `mir-fp-mov` selecting the
+;; `flags` of `mir-fp-load`, `mir-fp-store`, `mir-fp-mov` and `mir-fp-x2g` selecting the
 ;; whole 128-bit register: width 4 is the float domain (`movups`/`movaps`),
 ;; width 8 the integer domain (`movdqu`/`movdqa`).
 (define mir-fp-vec-flag : i64
@@ -358,8 +360,12 @@
   3)
 (define mir-vimm-psrldq : i64
   4)
-(define mir-vimm-count : i64
+(define mir-vimm-pslld : i64
   5)
+(define mir-vimm-psrad : i64
+  6)
+(define mir-vimm-count : i64
+  7)
 
 ;; `(pp << 16) | (digit << 8) | opcode` of `mir-fp-vimm` operation `k`, with
 ;; digit 8 for a `/r` form, or -1.
@@ -370,6 +376,8 @@
     [(= k mir-vimm-psrlq) 0x10273]
     [(= k mir-vimm-psllq) 0x10673]
     [(= k mir-vimm-psrldq) 0x10373]
+    [(= k mir-vimm-pslld) 0x10672]
+    [(= k mir-vimm-psrad) 0x10472]
     [else -1]))
 
 ;; Unconditional local jump pseudo-cc for `mir-op-jcc-local`.
@@ -3232,9 +3240,12 @@
           (mir-code-pfx-rr! c 1 (= width 8) 1 0x6e dst src1)
           (set! c.valid false))]
       [(= cc mir-fp-x2g)
-        (if (and w48? (= flags 0))
-          (mir-code-pfx-rr! c 1 (= width 8) 1 0x7e src1 dst)
-          (set! c.valid false))]
+        (cond
+          [(and w48? (= flags 0))
+            (mir-code-pfx-rr! c 1 (= width 8) 1 0x7e src1 dst)]
+          [(and (= width 4) (= flags mir-fp-vec-flag))
+            (mir-code-pfx-rr! c 1 false 1 0xd7 dst src1)]
+          [else (set! c.valid false)])]
       [(= cc mir-fp-logic)
         (if (and w48? (or (= flags 0) (= flags 1)))
           (let
