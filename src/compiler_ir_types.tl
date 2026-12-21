@@ -7342,13 +7342,26 @@
 
 (define (compiler-ir-instr-builder-append-seq-range!
   [builder : (&mut builder CompilerIrInstrBuilder)]
+  [instrs : (&mut instrs CompilerIrInstrSeq)]
+  [start : i64]
+  [end : i64]) : unit
+  (for [index (iterator.range start end)]
+    (compiler-ir-instr-builder-push!
+      builder
+      (compiler-ir-instr-seq-take! instrs index))))
+
+;; Clones `[start, end)` of a borrowed sequence into `builder`. A caller that
+;; owns a source it no longer reads moves it with
+;; `compiler-ir-instr-builder-append-seq-range!` instead.
+(define (compiler-ir-instr-builder-clone-seq-range!
+  [builder : (&mut builder CompilerIrInstrBuilder)]
   [instrs : (& instrs CompilerIrInstrSeq)]
   [start : i64]
   [end : i64]) : unit
   (for [index (iterator.range start end)]
     (compiler-ir-instr-builder-push!
       builder
-      (compiler-ir-instr-seq-ref instrs index))))
+      (clone-compiler-ir-instr (compiler-ir-instr-seq-borrow instrs index)))))
 
 (compiler-ir-dense-builder
   CompilerIrBlock
@@ -7453,17 +7466,6 @@
           (compiler-ir-block-builder-push!
             builder
             (compiler-ir-block-seq-take! (&mut seq) index))))]))
-
-(define (compiler-ir-block-builder-append-slice!
-  [builder : (&mut builder CompilerIrBlockBuilder)]
-  [blocks : (& blocks (Slice CompilerIrBlock))]) : unit
-  (match blocks
-    [(slice) unit]
-    [(slice block & rest)
-      (compiler-ir-block-builder-push!
-        builder
-        (owned_view.compiler-owned-reference-shared-view block))
-      (compiler-ir-block-builder-append-slice! builder rest)]))
 
 ;; Moves a block out of an owned backing array, leaving an empty placeholder.
 (define (compiler-ir-block-array-take!
