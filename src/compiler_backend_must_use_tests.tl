@@ -137,7 +137,6 @@
         "compiler_backend"
         "compiler_backend_calls"
         "compiler_backend_div_magic"
-        "compiler_backend_frame"
         "compiler_backend_operands"
         "compiler_backend_peephole"
         "compiler_backend_program_data"

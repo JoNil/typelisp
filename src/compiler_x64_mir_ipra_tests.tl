@@ -1,9 +1,8 @@
-;; compiler_x64_mir_ipra_tests.tl - Unit tests for structured live-record IPRA.
+;; compiler_x64_mir_ipra_tests.tl - Unit tests for the IPRA clobber scanner and fold.
 (import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_backend_state as be_state)
 (import compiler_backend_scalar as be_scalar)
-(import compiler_backend_peephole as be_peephole)
 (import compiler_intern as ci)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
@@ -16,24 +15,13 @@
     [state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [_tm : unit
-      (be_state.compiler-backend-state-set-tail-merging-enabled! state true)]
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state state)]
-    [tb : text_buf.TextBuf
-      (text_buf.append
+    [text : String
+      (text_buf.render
         (text_buf.append
-          (text_buf.append (text_buf.empty) "    .globl _tl_fn\n_tl_fn:\n")
-          body-asm)
-        "    ret\n")]
-    [chunks : be_state.CompilerBackendPeepholeChunkArray
-      (be_peephole.compiler-backend-peephole-chunk-array tb)]
-    [records : be_state.CompilerBackendPeepholeLineVec
-      (be_peephole.compiler-backend-peephole-asm-once-records-chunks
-        state
-        stream
-        chunks
-        true)]
+          (text_buf.append
+            (text_buf.append (text_buf.empty) "    .globl _tl_fn\n_tl_fn:\n")
+            body-asm)
+          "    ret\n"))]
     [sym-map : backend_string_i64_map.Map
       (backend_string_i64_map.with-capacity 2)]
     [_ins : unit (backend_string_i64_map.insert-ref! (&mut sym-map) "_tl_fn" 0)]
@@ -77,15 +65,8 @@
           (unsafe
             (__tl_array-data emitted-xmm)))]
       (x64_ipra.mir-ipra-stream-fold-ctx-set-batch! ctx 0 1)
-      (x64_ipra.mir-ipra-fold-live-records! ctx (& records) state)
-      (and
-        (> records.len 2)
-        (!=
-          (unsafe
-            (deref (ptr-offset (__tl_array-data records.lines) 2)).tokens)
-          0)
-        (array-ref fn-seen 0)
-        (array-ref scc-fail 0)))))
+      (x64_ipra.mir-ipra-fold-text! ctx (& text) state)
+      (and (array-ref fn-seen 0) (array-ref scc-fail 0)))))
 
 (test
   mir-ipra-register-and-mnemonic-edge-cases
@@ -292,26 +273,13 @@
       "unknown copy-thunk index fails closed")))
 
 (test
-  mir-ipra-fold-live-records-waves
+  mir-ipra-fold-text-waves
   (let
     [state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [_tm : unit
-      (be_state.compiler-backend-state-set-tail-merging-enabled! state true)]
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state state)]
     [asm : String
       "    .globl _tl_leaf_a\n_tl_leaf_a:\n    .cfi_startproc\n    # comment; ignored\n    movl $7, %eax\n    movq %r9, -8(%rsp)\n    xorps %xmm3, %xmm3\n    ret\n    .cfi_endproc\n    .globl _tl_caller_b\n_tl_caller_b:\n    pushq %rbx\n    call _tl_leaf_a\n    addq %rdi, %r10\n    popq %rbx\n    ret\n"]
-    [chunks : be_state.CompilerBackendPeepholeChunkArray
-      (be_peephole.compiler-backend-peephole-chunk-array
-        (text_buf.append (text_buf.empty) asm))]
-    [records : be_state.CompilerBackendPeepholeLineVec
-      (be_peephole.compiler-backend-peephole-asm-once-records-chunks
-        state
-        stream
-        chunks
-        true)]
     [sym-map : backend_string_i64_map.Map
       (backend_string_i64_map.with-capacity 4)]
     [_ins0 : unit
@@ -359,9 +327,9 @@
             (__tl_array-data emitted-gp))
           (unsafe
             (__tl_array-data emitted-xmm)))]
-      ;; Wave 0: fold `_tl_leaf_a` from live peephole records.
+      ;; Wave 0: fold `_tl_leaf_a` from the final text.
       (x64_ipra.mir-ipra-stream-fold-ctx-set-batch! ctx 0 1)
-      (x64_ipra.mir-ipra-fold-live-records! ctx (& records) state)
+      (x64_ipra.mir-ipra-fold-text! ctx (& asm) state)
       (test.assert-true
         (and
           (array-ref fn-seen 0)
@@ -369,23 +337,23 @@
           (not (array-ref scc-fail 0))
           (= (array-ref scc-gp 0) 1)
           (= (array-ref scc-xmm 0) 8))
-        "live-record fold extracts exact _tl_leaf_a masks and skips out-of-batch functions")
+        "text fold extracts exact _tl_leaf_a masks and skips out-of-batch functions")
       ;; Publish `_tl_leaf_a` emitted clobbers, then fold wave 1 (`_tl_caller_b`).
       (set! (array-ref emitted-known 0) true)
       (set! (array-ref emitted-gp 0) (array-ref scc-gp 0))
       (set! (array-ref emitted-xmm 0) (array-ref scc-xmm 0))
       (x64_ipra.mir-ipra-stream-fold-ctx-set-batch! ctx 1 2)
-      (x64_ipra.mir-ipra-fold-live-records! ctx (& records) state)
+      (x64_ipra.mir-ipra-fold-text! ctx (& asm) state)
       (test.assert-true
         (and
           (array-ref fn-seen 1)
           (not (array-ref scc-fail 1))
           (= (array-ref scc-gp 1) (bit-or 1 (bit-or (shl 1 3) (shl 1 10))))
           (= (array-ref scc-xmm 1) 8))
-        "live-record fold unions callee clobbers + caller writes across waves"))))
+        "text fold unions callee clobbers + caller writes across waves"))))
 
 (test
-  mir-ipra-fold-live-records-soundness-fail-closed
+  mir-ipra-fold-text-soundness-fail-closed
   (test.assert-true
     (mir-ipra-test-fold-single-fn-fails?
       "    je .Lok; movq $1, %r8\n    movq %rdi, %rax\n.Lok:\n")

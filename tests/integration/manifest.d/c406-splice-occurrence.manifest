@@ -1,0 +1,3 @@
+# Native integration cases: each splice occurrence of a macro operand keeps its own checked CTFE facts (#12107, #12147).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+ctfe_splice_occurrences|all|0,1,2|tests/integration/ctfe_splice_occurrences.tl|42|-|-|stdlib/comptime.tl stdlib/io.tl stdlib/string.tl|-
