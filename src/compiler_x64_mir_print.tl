@@ -468,6 +468,8 @@
     [(= k mir_obj.mir-vimm-shufps) "shufps"]
     [(= k mir_obj.mir-vimm-psrlq) "psrlq"]
     [(= k mir_obj.mir-vimm-psllq) "psllq"]
+    [(= k mir_obj.mir-vimm-pslld) "pslld"]
+    [(= k mir_obj.mir-vimm-psrad) "psrad"]
     [else "psrldq"]))
 
 ;; Format one `mir-op-fp` instruction (sub-ops 0..18).
@@ -650,14 +652,17 @@
             (reg-name dst 16))
           "")]
       [(= cc mir_obj.mir-fp-x2g)
-        (if (and w48? (= flags 0))
-          (line2
-            (if (= width 4)
-              "movd"
-              "movq")
-            (reg-name src1 16)
-            (reg-name dst width))
-          "")]
+        (cond
+          [(and w48? (= flags 0))
+            (line2
+              (if (= width 4)
+                "movd"
+                "movq")
+              (reg-name src1 16)
+              (reg-name dst width))]
+          [(and (= width 4) (= flags mir_obj.mir-fp-vec-flag))
+            (line2 "pmovmskb" (reg-name src1 16) (reg-name dst 4))]
+          [else ""])]
       [(= cc mir_obj.mir-fp-logic)
         (if (and w48? (or (= flags 0) (= flags 1)))
           (line2

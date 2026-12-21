@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/closure_adapter_arity/*	stage2-regalloc-backend-asm-shape-gates	@corpus	The c392-direct-closure-adapters assembly-shape case builds this fixture.
