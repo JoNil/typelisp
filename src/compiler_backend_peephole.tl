@@ -2696,37 +2696,6 @@
       0
       (compiler-backend-rsp-rebase-parse-int data ks (- q 1)))))
 
-(define (compiler-backend-peephole-append-line
-  [buf : (text_buf_borrowed.TextBufBorrowed asm)]
-  [line : String]
-  [newline : bool]) : (text_buf_borrowed.TextBufBorrowed asm)
-  (if newline
-    (text_buf_borrowed.append-char
-      (text_buf_borrowed.append-owned buf line)
-      '\n')
-    (text_buf_borrowed.append-owned buf line)))
-
-(define (compiler-backend-peephole-append-line-range
-  [buf : (text_buf_borrowed.TextBufBorrowed asm)]
-  [asm : (& asm str)]
-  [start : i64]
-  [end : i64]
-  [newline : bool]) : (text_buf_borrowed.TextBufBorrowed asm)
-  (let
-    [slice-end : i64
-      (if newline
-        (+ end 1)
-        end)]
-    (if (> slice-end start)
-      (unsafe
-        ;; Line/record scanning bounds the optional newline extension by asm.
-        (text_buf_borrowed.append-slice-unchecked
-          buf
-          (& asm)
-          start
-          (- slice-end start)))
-      buf)))
-
 (define (compiler-backend-peephole-movq-prefix-len) : i64
   9)
 
@@ -13470,40 +13439,6 @@
     stream
     (compiler-backend-peephole-single-chunk-array asm)
     drop-fallthrough?))
-
-;; The single render of the group: append each surviving record's exact bytes
-;; plus its newline flag. Runs of adjacent surviving asm lines coalesce into
-;; one borrowed slice, so a group that the sweep did not touch renders as a
-;; single copy of its range.
-(define (compiler-backend-peephole-records-buffer
-  [out : (text_buf_borrowed.TextBufBorrowed asm)]
-  [v : be_state.CompilerBackendPeepholeLineVec]
-  [asm : (& asm str)]) : (text_buf_borrowed.TextBufBorrowed asm)
-  (let
-    [recs : (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord) v.lines]
-    [live : (__tl_dyn-array i64) v.live]
-    [count : i64 v.len]
-    [buf : (text_buf_borrowed.TextBufBorrowed asm) out]
-    (for [i (iterator.range 0 count)]
-      (when
-        (= (array-ref live i) 1)
-        (let
-          [rec : (& recs be_state.CompilerBackendPeepholeLineRecord)
-            (& (array-ref recs i))]
-          (set!
-            buf
-            (if (compiler-backend-peephole-record-owned? rec)
-              (compiler-backend-peephole-append-line
-                buf
-                (string.copy (& rec.src))
-                (compiler-backend-peephole-record-newline? rec))
-              (compiler-backend-peephole-append-line-range
-                buf
-                asm
-                (compiler-backend-peephole-record-start rec)
-                (compiler-backend-peephole-record-end rec)
-                (compiler-backend-peephole-record-newline? rec)))))))
-    buf))
 
 ;; Shared line classifiers used by COLD-1.
 (define (compiler-backend-outline-digit? [b : i64]) : bool

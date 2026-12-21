@@ -27709,7 +27709,7 @@ tl_shared_object_init:
   [stream : be_state.CompilerBackendStreamState]
   [asm : String]
   [drop-fallthrough? : bool]
-  [probe-final? : bool]) : text_buf.TextBuf
+  [probe-final? : bool]) : String
   ;; The streaming pass runs the complete rule set while each line pair and its
   ;; owner state are hot. Re-running it would parse and copy the whole assembly
   ;; again to remove only a small fraction of what the first pass removes. Keep
@@ -27737,15 +27737,11 @@ tl_shared_object_init:
         (be_peephole.compiler-backend-expand-stack-probes!
           backend-state
           (&mut records)))]
-    [buf : text_buf.TextBuf
-      (text_buf_borrowed.to-owned
-        (be_peephole.compiler-backend-peephole-records-buffer
-          (text_buf_borrowed.empty-like (& asm))
-          records
-          asm))]
+    [rendered : String
+      (be_peephole.compiler-backend-peephole-records-render-plain records)]
     (compiler-backend-peephole-records-retire! stream)
     (compiler-backend-sweep-reset! backend-state stream)
-    buf))
+    rendered))
 
 ;; Production entry: same whole-text pass with the fallthrough-`jmp` deletion
 ;; folded in, matching what the streaming emission walk applies per group.
@@ -27757,13 +27753,12 @@ tl_shared_object_init:
     [stream : be_state.CompilerBackendStreamState
       (be_state.compiler-backend-state-stream-state backend-state)]
     (compiler-backend-sweep-reset! backend-state stream)
-    (text_buf.render
-      (compiler-backend-peephole-asm-buffer-with-state
-        backend-state
-        stream
-        asm
-        true
-        false))))
+    (compiler-backend-peephole-asm-buffer-with-state
+      backend-state
+      stream
+      asm
+      true
+      false)))
 
 ;; PIC uses the whole-text finalizer rather than a streaming group flush.
 ;; Its production boundary must expand probes after the same analyses.
@@ -27783,13 +27778,7 @@ tl_shared_object_init:
     (be_state.compiler-backend-state-set-tail-merging-enabled!
       state
       merge-tails?)
-    (text_buf.render
-      (compiler-backend-peephole-asm-buffer-with-state
-        state
-        stream
-        asm
-        true
-        true))))
+    (compiler-backend-peephole-asm-buffer-with-state state stream asm true true)))
 
 (define (compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]

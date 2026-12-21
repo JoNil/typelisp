@@ -10588,13 +10588,12 @@ entry:
 (define (compiler-backend-peephole-test-session-asm
   [session : CompilerBackendPeepholeTestSession]
   [asm : String]) : String
-  (text_buf.render
-    (backend.compiler-backend-peephole-asm-buffer-with-state
-      session.backend-state
-      session.stream
-      asm
-      false
-      false)))
+  (backend.compiler-backend-peephole-asm-buffer-with-state
+    session.backend-state
+    session.stream
+    asm
+    false
+    false))
 
 (define (compiler-backend-peephole-test-session-win64!
   [session : CompilerBackendPeepholeTestSession]
@@ -12374,13 +12373,12 @@ g:
               [(Ok raw)
                 (let
                   [legacy : String
-                    (text_buf.render
-                      (backend.compiler-backend-peephole-asm-buffer-with-state
-                        legacy-state
-                        legacy-stream
-                        (text_buf.render raw)
-                        true
-                        true))]
+                    (backend.compiler-backend-peephole-asm-buffer-with-state
+                      legacy-state
+                      legacy-stream
+                      (text_buf.render raw)
+                      true
+                      true)]
                   (match (lower.lower-compiler-source src)
                     [(Ok second-program second-spans lower-owner)
                       (let
@@ -43924,11 +43922,7 @@ entry:
         (string.copy (& asm))
         false)]
     [result : String
-      (text_buf_borrowed.render
-        (be_peephole.compiler-backend-peephole-records-buffer
-          (text_buf_borrowed.empty-like (& asm))
-          records
-          asm))]
+      (be_peephole.compiler-backend-peephole-records-render-plain records)]
     (backend.compiler-backend-peephole-records-retire! stream)
     result))
 
@@ -43940,13 +43934,12 @@ entry:
     [stream : be_state.CompilerBackendStreamState
       (be_state.compiler-backend-state-stream-state state)]
     (backend.compiler-backend-sweep-reset! state stream)
-    (text_buf.render
-      (backend.compiler-backend-peephole-asm-buffer-with-state
-        state
-        stream
-        asm
-        false
-        false))))
+    (backend.compiler-backend-peephole-asm-buffer-with-state
+      state
+      stream
+      asm
+      false
+      false)))
 
 ;; Inline-by-value aggregates are the always-on default lowering, so
 ;; emitting "in inline-aggregates mode" is just the ordinary target emit. The
