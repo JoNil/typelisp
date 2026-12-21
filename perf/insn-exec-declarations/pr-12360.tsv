@@ -1,1 +1,0 @@
-benchmark/typelisp/ownership_worklist_dfa	+35914	deleting the legacy compact-records pass stops rewriting the runtime tl_alloc_zeroed 33-63 B fill from its documented 8B immediate stores into xorps/movups %xmm8 (which broke its own %rcx/%r8/%xmm0 clobber rule): +33,577 Ir local, +35,914 CI vs cb3eb86628
