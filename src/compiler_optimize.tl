@@ -34343,7 +34343,26 @@
     [(Nil) (Nil)]
     [(Dense handle len) (Dense handle len)]))
 
+;; Per-function edits live beside the body in tile scratch. Record the keys
+;; at the rename, roll back to the scan's mark on verifier refusal, and
+;; resolve them in order in the enclosing arena just before the tile retires.
+(defenum OptCloneSpan
+  (Value i64 i64)
+  (Bounds i64 i64))
+
+(import (vector.vector OptCloneSpan core) as opt_clone_span_vec)
+
+(defstruct OptCloneSpans
+  (debug? bool)
+  (rows opt_clone_span_vec.Vec))
+
+(define (opt-clone-spans-empty) : OptCloneSpans
+  (OptCloneSpans
+    false
+    (opt_clone_span_vec.Vec (__tl_make-array OptCloneSpan 0) 0)))
+
 (define (opt-licm-unswitch-clone-instrs
+  [edits : (&mut edits OptCloneSpans)]
   [shape : (& shape OptLicmUnswitchShape)]
   [label : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
@@ -34379,6 +34398,7 @@
               (ir.CompilerIrInstr.Jump
                 (opt-licm-unswitch-clone-label body-labels shape.false-label))])
           (opt-region-clone-instr-remapped
+            edits
             (&mut rw)
             remap
             (&
@@ -34392,6 +34412,7 @@
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-licm-unswitch-clone-blocks!
+  [edits : (&mut edits OptCloneSpans)]
   [out : (&mut out ir.CompilerIrBlockBuilder)]
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [shape : (& shape OptLicmUnswitchShape)]
@@ -34408,6 +34429,7 @@
             (ir.CompilerIrBlock.Block
               (opt-licm-unswitch-clone-label body-labels label)
               (opt-licm-unswitch-clone-instrs
+                edits
                 shape
                 label
                 (& instrs)
@@ -34623,6 +34645,7 @@
     cell))
 
 (define (opt-licm-unswitch-apply
+  [edits : (&mut edits OptCloneSpans)]
   [blocks : ir.CompilerIrBlockList]
   [shape : (& shape OptLicmUnswitchShape)]
   [params : (& ir.CompilerIrParamSeq)]
@@ -34671,6 +34694,7 @@
               (ir.compiler-ir-block-builder-with-capacity
                 (ir.compiler-ir-block-list-count (& shape.body-blocks)))]
             (opt-licm-unswitch-clone-blocks!
+              edits
               (&mut out)
               (ir.compiler-ir-block-list-view (& shape.body-blocks))
               shape
@@ -35031,6 +35055,7 @@
                       (array-ref cell 0)))])))]))))
 
 (define (opt-licm-unswitch-loops
+  [edits : (&mut edits OptCloneSpans)]
   [blocks : ir.CompilerIrBlockList]
   [context : (& context OptCfgContext)]
   [all-loops : (& all-loops opt_natural_loop_vec.Vec)]
@@ -35050,13 +35075,14 @@
             (opt-label-count shape.body-labels)
             (opt-licm-unswitch-clone-max-blocks))
             (opt-licm-predicate-apply current (& shape) frame context)
-            (opt-licm-unswitch-apply current (& shape) params frame))
+            (opt-licm-unswitch-apply edits current (& shape) params frame))
             [(Some next next-frame) (return (Result next next-frame true))]
             [(No next-blocks) (set! current next-blocks)])]
         [(No) unit]))
     (Result current frame false)))
 
 (define (opt-licm-unswitch-function-rewrite-result
+  [edits : (&mut edits OptCloneSpans)]
   [context : OptCfgContext]
   [verified? : bool]
   [func : ir.CompilerIrFunction]) : OptFunctionRewriteResult
@@ -35076,6 +35102,7 @@
       [loops (opt-cfg-natural-loops-ref (& loops-guard))]
       [plan : OptBlockRewriteResult
         (match (opt-licm-unswitch-loops
+          edits
           taken
           (& context)
           loops
@@ -35124,6 +35151,7 @@
 ;; bypass clone without rewriting those copies. `widened?` selects the live
 ;; pipeline's admission rails (opt-licm-unswitch-widened?).
 (define (opt-licm-unswitch-final
+  [edits : (&mut edits OptCloneSpans)]
   [_type-segment-bases : i64]
   [widened? : bool]
   [tail-only? : bool]
@@ -35142,10 +35170,13 @@
           ;; Off-pipeline entry: install the set for the function it rewrites.
           (opt-function-addr-taken-install! frame blocks)
           (opt-cfg-context-build-with-mode blocks tail-only?)])]
-    (match (opt-licm-unswitch-function-rewrite-result ctx false func)
+    [mark edits.rows.len]
+    (match (opt-licm-unswitch-function-rewrite-result edits ctx false func)
       [(Result next _ changed?)
         (if (not changed?)
-          next
+          (begin
+            (set! edits.rows.len mark)
+            next)
           (match next
             [(Function name params ret-ty frame next-blocks function-abi cold?)
               (let
@@ -64420,6 +64451,7 @@
     out))
 
 (define (opt-ipa-arg-pack-program
+  [spans : (&mut spans ir.CompilerSourceSpans)]
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
   [globals : (& ir.CompilerIrGlobalSeq)]
@@ -64428,6 +64460,7 @@
   [library-mode? : bool]
   [trace? : bool]) : ir.CompilerIrFunctionSeq
   (opt_ipa_pack.opt-ipa-arg-pack-program
+    spans
     pools
     type-segment-bases
     globals
@@ -67493,6 +67526,7 @@
 ;; One region instruction with its uses substituted and its labels renamed. Its
 ;; defs are kept.
 (define (opt-region-clone-instr
+  [edits : (&mut edits OptCloneSpans)]
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [remap : (& (__tl_dyn-array ir.CompilerIrValue))]
   [labels : (& OptCloneLabels)]
@@ -67507,29 +67541,75 @@
         (opt-unroll-subst-value remap (ir.compiler-ir-use-value (& use))))))
   (ir.compiler-ir-instr-rewrite-labels! rw instr)
   (for [index (iterator.range 0 rw.labels.len)]
-    (ir.compiler-ir-instr-rewrite-label!
-      rw
-      index
-      (opt-region-clone-label
-        remap
-        labels
-        (ir.compiler-ir-id-list-get (& rw.labels) index -1))))
+    (let
+      [src (ir.compiler-ir-id-list-get (& rw.labels) index -1)]
+      [dst (opt-region-clone-label remap labels src)]
+      (ir.compiler-ir-instr-rewrite-label!
+        rw
+        index
+        (match instr
+          [(BoundsCheck _ _ _) (opt-clone-bounds-label! edits src dst)]
+          [_ dst]))))
   ;; A clone owns its containers: rebuild even when nothing was renamed.
   (set! rw.changed? true)
   (ir.compiler-ir-instr-rewrite-finish rw (ir.clone-compiler-ir-instr instr)))
 
+(define (opt-clone-spans-commit!
+  [spans : (&mut ir.CompilerSourceSpans)]
+  [func : (& ir.CompilerIrFunction)]
+  [edits : (& OptCloneSpans)]) : unit
+  (when
+    (> edits.rows.len 0)
+    (let
+      [sym (ir.compiler-ir-symbol-typed-id (opt-function-name func))]
+      (for [i (iterator.range 0 edits.rows.len)]
+        (match (& (array-ref edits.rows.slots i))
+          [(Value src dst)
+            (ir.compiler-source-spans-transfer!
+              spans
+              (Value sym src)
+              (Value sym dst))]
+          [(Bounds src dst)
+            (ir.compiler-source-spans-transfer!
+              spans
+              (Bounds sym src)
+              (Bounds sym dst))])))))
+
+(define (opt-clone-bounds-label!
+  [edits : (&mut OptCloneSpans)]
+  [src : i64]
+  [dst : i64]) : i64
+  (unless
+    (= src dst)
+    (opt_clone_span_vec.push-ref! (&mut edits.rows) (Bounds src dst)))
+  dst)
+
+(define (opt-clone-value!
+  [edits : (&mut edits OptCloneSpans)]
+  [instr : (& ir.CompilerIrInstr)]
+  [src : i64]
+  [dst : i64]) : i64
+  (when
+    (and (!= src dst) (or edits.debug? (opt-runtime-abort-instr? instr)))
+    (opt_clone_span_vec.push-ref! (&mut edits.rows) (Value src dst)))
+  dst)
+
 ;; The same clone with its def renamed to the fresh id a pre-pass put in REMAP.
 (define (opt-region-clone-instr-remapped
+  [edits : (&mut edits OptCloneSpans)]
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [remap : (& (__tl_dyn-array ir.CompilerIrValue))]
   [labels : (& OptCloneLabels)]
   [instr : (& ir.CompilerIrInstr)]) : ir.CompilerIrInstr
   (let
-    [cloned : ir.CompilerIrInstr (opt-region-clone-instr rw remap labels instr)]
+    [cloned : ir.CompilerIrInstr
+      (opt-region-clone-instr edits rw remap labels instr)]
     [dst : i64 (ir.compiler-ir-instr-dst cloned)]
     (if (< dst 0)
       cloned
-      (ir.compiler-ir-instr-with-dst cloned (opt-bce-mb-remap-dst remap dst)))))
+      (ir.compiler-ir-instr-with-dst
+        cloned
+        (opt-clone-value! edits instr dst (opt-bce-mb-remap-dst remap dst))))))
 
 ;; SSA repair at a cloned region's exits: a phi outside the region that reads a
 ;; value on an edge out of it now also has the clone's copy of that edge. Each
@@ -67590,6 +67670,7 @@
 ;; and record it. A BoundsCheck continuation label gets the copy's suffix. Only
 ;; the kinds accepted by `opt-unroll-body-instr-ok?` reach this.
 (define (opt-unroll-clone-instr!
+  [edits : (&mut edits OptCloneSpans)]
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [remap : (&mut remap (__tl_dyn-array ir.CompilerIrValue))]
   [cell : (&mut cell (__tl_dyn-array i64))]
@@ -67598,6 +67679,7 @@
   (let
     [cloned : ir.CompilerIrInstr
       (opt-region-clone-instr
+        edits
         rw
         remap
         (&
@@ -67613,7 +67695,7 @@
       cloned
       (ir.compiler-ir-instr-with-dst
         cloned
-        (opt-unroll-clone-dst remap cell dst)))))
+        (opt-clone-value! edits instr dst (opt-unroll-clone-dst remap cell dst))))))
 
 (define (opt-unroll-alloc-ku-ids
   [count : i64]
@@ -67692,6 +67774,7 @@
   (iphi i64))
 
 (define (opt-unroll-push-copy-body!
+  [edits : (&mut edits OptCloneSpans)]
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [body : OptUnrollBody]
@@ -67711,8 +67794,8 @@
         (ir.compiler-ir-instr-builder-push!
           builder
           (if keep?
-            (opt-region-clone-instr rw remap (& (Keep)) instr)
-            (opt-unroll-clone-instr! rw remap cell copy instr)))))))
+            (opt-region-clone-instr edits rw remap (& (Keep)) instr)
+            (opt-unroll-clone-instr! edits rw remap cell copy instr)))))))
 
 ;; Four independent partial sums carried across an unrolled reduction loop.
 ;; Only the completed sum enters the remainder; joining happens once on exit.
@@ -67911,6 +67994,7 @@
 ;; see the pre-copy state. Counted groups begin at the fresh U phis, while
 ;; exact copies use literal counters and the original outside phi inputs.
 (define (opt-unroll-copies
+  [edits : (&mut edits OptCloneSpans)]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [plan : OptUnrollCopyPlan]
   [others : (& OptUnrollPhiList)]
@@ -67966,6 +68050,7 @@
             (owned_view.compiler-owned-element-view sums.partials partial)))
         ;; The cascade starts its suffixes after the first group.
         (opt-unroll-push-copy-body!
+          edits
           (&mut rw)
           instrs
           plan.body
@@ -68367,6 +68452,7 @@
   (chains (& chains ir.CompilerIrValueSeq)))
 
 (define (opt-unroll-build-cascade
+  [edits : (&mut edits OptCloneSpans)]
   [ctx
     : (OptUnrollCascadeCtx
       instrs
@@ -68396,6 +68482,7 @@
     [ku2-ids : (__tl_dyn-array i64) (opt-unroll-alloc-ku-ids other-count cell)]
     [copies2 : ir.CompilerIrInstrSeq
       (opt-unroll-copies
+        edits
         ctx.instrs
         (OptUnrollCopyPlan
           ctx.settings.body
@@ -69280,6 +69367,7 @@
           base))]))
 
 (define (opt-unroll-apply
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
@@ -69419,6 +69507,7 @@
             unrolled-label)]
         [copies : ir.CompilerIrInstrSeq
           (opt-unroll-copies
+            edits
             instrs
             (OptUnrollCopyPlan
               (OptUnrollBody phi-count last cond-index iphi)
@@ -69468,6 +69557,7 @@
           (if (< cascade-count 1)
             (No)
             (opt-unroll-build-cascade
+              edits
               (OptUnrollCascadeCtx
                 instrs
                 others
@@ -72846,6 +72936,7 @@
 ;; The loop block keeps its label and its predecessor edges; only its contents
 ;; become the straight-line trip copies ending in a jump to the old exit.
 (define (opt-unroll-const-body
+  [edits : (&mut edits OptCloneSpans)]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [shape : (& OptUnrollConstShape)]
   [skips : (& opt_dense_i64_vec.Vec)]
@@ -72853,6 +72944,7 @@
   [cell : (&mut cell (__tl_dyn-array i64))]
   [guarded? : bool]) : ir.CompilerIrInstrSeq
   (opt-unroll-copies
+    edits
     instrs
     (OptUnrollCopyPlan
       (OptUnrollBody
@@ -72887,6 +72979,7 @@
     (Block label (ir.compiler-ir-instr-builder-to-seq builder))))
 
 (define (opt-unroll-const-apply
+  [edits : (&mut edits OptCloneSpans)]
   [blocks : (& ir.CompilerIrBlockList)]
   [block : (& ir.CompilerIrBlock)]
   [shape : (& OptUnrollConstShape)]
@@ -72909,6 +73002,7 @@
               [fast-label : i64 (opt-clone-suffixed label "__bce_fast")]
               [copies : ir.CompilerIrInstrSeq
                 (opt-unroll-const-body
+                  edits
                   instrs
                   shape
                   (& skips)
@@ -72967,6 +73061,7 @@
               [empty-skips : opt_dense_i64_vec.Vec (opt_dense_i64_vec.new)]
               [copies : ir.CompilerIrInstrSeq
                 (opt-unroll-const-body
+                  edits
                   instrs
                   shape
                   (& empty-skips)
@@ -73471,6 +73566,7 @@
     found))
 
 (define (opt-unroll-simd-clone-instr
+  [edits : (&mut edits OptCloneSpans)]
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [type-segment-bases : i64]
   [remap : (&mut remap (__tl_dyn-array ir.CompilerIrValue))]
@@ -73485,7 +73581,7 @@
       ;; The source occurrence denotes the mutable value written by the
       ;; preceding gang, not a transient clone from an earlier instruction.
       (opt-unroll-remap-set remap dst (Var dst))
-      (opt-region-clone-instr rw remap (& (Keep)) instr)]
+      (opt-region-clone-instr edits rw remap (& (Keep)) instr)]
     [(None)
       (match instr
         [(VectorLoad dst base _ lanes ty)
@@ -73518,7 +73614,7 @@
             (opt-unroll-subst-value remap (deref (& payload.value)))
             payload.lanes
             (deref (& payload.ty)))]
-        [_ (opt-unroll-clone-instr! rw remap cell copy instr)])]))
+        [_ (opt-unroll-clone-instr! edits rw remap cell copy instr)])]))
 
 ;; Software-pipeline pure 128-bit SSE2 streaming map gangs (deferring each
 ;; gang's VectorStore by 4 gangs behind subsequent gang loads+binops). This
@@ -73561,6 +73657,7 @@
 
 ;; Emit sequential remapped copies for the selected group size.
 (define (opt-unroll-simd-copies
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [last : i64]
@@ -73585,6 +73682,7 @@
         (let
           [cloned : ir.CompilerIrInstr
             (opt-unroll-simd-clone-instr
+              edits
               (&mut rw)
               type-segment-bases
               remap
@@ -73668,6 +73766,7 @@
   (Some ir.CompilerIrBlockList i64))
 
 (define (opt-unroll-simd-apply
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [blocks : (& ir.CompilerIrBlockList)]
   [block : (& ir.CompilerIrBlock)]
@@ -73701,6 +73800,7 @@
           (opt-unroll-simd-group-vars! (&mut cell) (&mut group-bases) 0)]
         [copies : ir.CompilerIrInstrSeq
           (opt-unroll-simd-copies
+            edits
             type-segment-bases
             (& instrs)
             (- cond-index 2)
@@ -73824,6 +73924,7 @@
 ;; constant-trip arm is tried first: when it applies it strictly dominates the
 ;; guarded x16 rewrite (no guard, no remainder loop).
 (define (opt-unroll-blocks-scan
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [context : (& OptCfgContext)]
   [params : (& ir.CompilerIrParamSeq)]
@@ -73841,7 +73942,12 @@
               (unless
                 (opt-loop-block-tainted? block)
                 (return
-                  (opt-unroll-const-apply blocks block (& const-shape) frame)))]
+                  (opt-unroll-const-apply
+                    edits
+                    blocks
+                    block
+                    (& const-shape)
+                    frame)))]
             [(No)
               ;; A trace verdict describes scanning, before post-application verify.
               (opt-unroll-trace-begin!)
@@ -73866,6 +73972,7 @@
                         (opt-unroll-trace-loop! (& block) true)
                         (return
                           (opt-unroll-apply
+                            edits
                             type-segment-bases
                             params
                             blocks
@@ -73904,6 +74011,7 @@
   (not (opt-loop-block-tainted? block)))
 
 (define (opt-unroll-simd-blocks-scan
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [blocks : (& ir.CompilerIrBlockList)]
   [entry-label : i64]
@@ -73930,6 +74038,7 @@
                       (opt-unroll-simd-block-admitted? frame blocks block))
                     (return
                       (opt-unroll-simd-apply
+                        edits
                         type-segment-bases
                         blocks
                         block
@@ -73966,39 +74075,46 @@
   false)
 
 (define (opt-unroll-simd-function-with-context-result
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [context : OptCfgContext]
   [func : ir.CompilerIrFunction]
   [require-store? : bool]) : OptFunctionCtxResult
   (match (& func)
     [(Function _ _ _ frame blocks _ _)
-      (match (opt-unroll-simd-blocks-scan
-        type-segment-bases
-        blocks
-        (opt-cfg-entry-label blocks)
-        frame
-        require-store?)
-        [(Some next-blocks next-frame)
-          (let
-            [next-context : OptCfgContext
-              (opt-cfg-context-build-tail-only (& next-blocks))]
-            [next : ir.CompilerIrFunction
-              (opt-function-with-frame-blocks (& func) next-frame next-blocks)]
-            ;; Mutable SIMD IR is intentionally outside register-value SSA.
-            ;; Its
-            ;; verifier contract is therefore the final/backend structural
-            ;; contract; the exact local shape checks above establish the
-            ;; dataflow used by the rewrite.
-            (match (opt-verify-post
-              "unroll_simd"
-              (opt-verify-final-function-allowing-dead-phis
-                type-segment-bases
-                (& next)))
-              [(Ok) (Result next next-context)]
-              [(Err _) (Result func context)]))]
-        [(No) (Result func context)])]))
+      (let
+        [mark edits.rows.len]
+        (match (opt-unroll-simd-blocks-scan
+          edits
+          type-segment-bases
+          blocks
+          (opt-cfg-entry-label blocks)
+          frame
+          require-store?)
+          [(Some next-blocks next-frame)
+            (let
+              [next-context : OptCfgContext
+                (opt-cfg-context-build-tail-only (& next-blocks))]
+              [next : ir.CompilerIrFunction
+                (opt-function-with-frame-blocks (& func) next-frame next-blocks)]
+              ;; Mutable SIMD IR is intentionally outside register-value SSA.
+              ;; Its
+              ;; verifier contract is therefore the final/backend structural
+              ;; contract; the exact local shape checks above establish the
+              ;; dataflow used by the rewrite.
+              (match (opt-verify-post
+                "unroll_simd"
+                (opt-verify-final-function-allowing-dead-phis
+                  type-segment-bases
+                  (& next)))
+                [(Ok) (Result next next-context)]
+                [(Err _)
+                  (set! edits.rows.len mark)
+                  (Result func context)]))]
+          [(No) (Result func context)]))]))
 
 (define (opt-unroll-function-with-context-result
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [context : OptCfgContext]
   [verified? : bool]
@@ -74014,6 +74130,7 @@
         (cond
           [verified?
             (opt-unroll-function-verified-with-context-result
+              edits
               type-segment-bases
               context
               true
@@ -74021,6 +74138,7 @@
               representations)]
           [(opt-verify-entry? "unroll" (& func) (& context))
             (opt-unroll-function-verified-with-context-result
+              edits
               type-segment-bases
               context
               true
@@ -74045,6 +74163,7 @@
                           type-segment-bases
                           (& func))))))))
             (opt-unroll-simd-function-with-context-result
+              edits
               type-segment-bases
               context
               func
@@ -74062,20 +74181,23 @@
 ;; make a rewritten loop ineligible to its own shape scan, so later rounds
 ;; never re-process it.
 (define (opt-unroll-function-budget-result
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [context : OptCfgContext]
   [func : ir.CompilerIrFunction]
   [budget : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptFunctionCtxResult
   ;; `context` must be valid for `func`'s current blocks.
-  (if (<= budget 0)
-    (Result func context)
+  (when (<= budget 0) (return (Result func context)))
+  (let
+    [mark edits.rows.len]
     (match (& func)
       [(Function name params _ frame blocks _ _)
         ;; The name the tracer's lines carry, set exactly where the versioner
         ;; sets its own (opt-bce-trace-function!).
         (opt-unroll-trace-function! name)
         (match (opt-unroll-blocks-scan
+          edits
           type-segment-bases
           (& context)
           (& params)
@@ -74106,12 +74228,15 @@
                     (ResultCompilerOptimizeVerify.Ok)))
                   [(Ok)
                     (opt-unroll-function-budget-result
+                      edits
                       type-segment-bases
                       next-context
                       next
                       (- budget 1)
                       representations)]
-                  [(Err _) (Result func context)]))
+                  [(Err _)
+                    (set! edits.rows.len mark)
+                    (Result func context)]))
               ;; The original unroller's prescan and shape scanner only admit
               ;; a self-loop whose header is also its latch. A versioned
               ;; conditional body instead has a separate merge latch, so try
@@ -74123,6 +74248,7 @@
                   (opt-cfg-natural-loops-with-context blocks (& context))]
                 [loops (opt-cfg-natural-loops-ref (& loops-guard))]
                 (match (opt-unroll-mb-loops-scan
+                  edits
                   blocks
                   loops
                   (opt_natural_loop_vec.view loops)
@@ -74133,14 +74259,17 @@
                       "unroll_mb"
                       (opt-verify-post-at
                         "unroll_mb"
-                        (opt-function-ctx-commit
+                        (match (opt-function-rewrite-commit-verified
                           "unroll_mb"
-                          true
                           func
                           context
-                          (Result mb-blocks mb-frame mb-changed))))])))])])))
+                          (Result mb-blocks mb-frame mb-changed))
+                          [(Result next ctx changed?)
+                            (unless changed? (set! edits.rows.len mark))
+                            (OptFunctionCtxResult.Result next ctx)])))])))])])))
 
 (define (opt-unroll-function-verified-with-context-result
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [context : OptCfgContext]
   [verified? : bool]
@@ -74156,6 +74285,7 @@
         [(Function _ _ _ frame blocks _ _)
           (opt-loop-taint-install! frame blocks)])
       (opt-unroll-function-budget-result
+        edits
         type-segment-bases
         context
         func
@@ -74172,6 +74302,7 @@
       (let
         [_addr-taken : unit (opt-function-addr-taken-install! frame blocks)]
         (match (opt-unroll-function-with-context-result
+          (&mut (opt-clone-spans-empty))
           type-segment-bases
           (opt-cfg-context-build-borrowed blocks)
           false
@@ -87203,6 +87334,7 @@
 ;; proved non-failing and remapping the kept underivable ones (partial
 ;; versioning: the fast clone is not necessarily check-free).
 (define (opt-bce-mb-clone-instrs
+  [edits : (&mut edits OptCloneSpans)]
   [label : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [clone : (& (OptBceMbCloneInputs remap))]
@@ -87222,6 +87354,7 @@
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
           (opt-region-clone-instr-remapped
+            edits
             (&mut rw)
             clone.remap
             labels
@@ -87229,6 +87362,7 @@
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-bce-mb-clone-group
+  [edits : (&mut edits OptCloneSpans)]
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [clone : (& (OptBceMbCloneInputs remap))]
   [all-labels : OptLabelSet]
@@ -87260,7 +87394,13 @@
               (opt-bce-mb-counter-phi-first
                 (array-length blocks)
                 (opt-bce-mb-remap-dst clone.remap clone.iphi)
-                (opt-bce-mb-clone-instrs label (& instrs) clone (& labels) keep))))]))
+                (opt-bce-mb-clone-instrs
+                  edits
+                  label
+                  (& instrs)
+                  clone
+                  (& labels)
+                  keep))))]))
     (ir.compiler-ir-block-builder-to-list out)))
 
 ;; A one-block clone leads with its counter phi, then the other phis in their
@@ -87586,6 +87726,7 @@
 ;; phi-on-edge form, and `shape` carries the clone group (the natural loop
 ;; plus any forwarding stubs) as its body.
 (define (opt-bce-mb-apply-wired
+  [edits : (&mut edits OptCloneSpans)]
   [facts : (& (OptBceMbApplyFacts doms descriptor calls cells))]
   [blocks : ir.CompilerIrBlockList]
   [shape : (& OptBceMbShape)]
@@ -87658,6 +87799,7 @@
                     cell)]
                 [part-blocks : ir.CompilerIrBlockList
                   (opt-bce-mb-clone-group
+                    edits
                     (ir.compiler-ir-block-list-view (& shape.body-blocks))
                     (&
                       (OptBceMbCloneInputs
@@ -87672,6 +87814,7 @@
                 [no-keep : OptBceMbKeep (opt-bce-mb-keep-empty)]
                 [fast-blocks : ir.CompilerIrBlockList
                   (opt-bce-mb-clone-group
+                    edits
                     (ir.compiler-ir-block-list-view (& shape.body-blocks))
                     (&
                       (OptBceMbCloneInputs
@@ -87725,6 +87868,7 @@
               (let
                 [fast-blocks : ir.CompilerIrBlockList
                   (opt-bce-mb-clone-group
+                    edits
                     (ir.compiler-ir-block-list-view (& shape.body-blocks))
                     (&
                       (OptBceMbCloneInputs
@@ -87771,6 +87915,7 @@
 ;; wiring or the exit-phi widening pulled in. The escape test has already been
 ;; answered for this exact group by the caller.
 (define (opt-bce-mb-apply-group
+  [edits : (&mut edits OptCloneSpans)]
   [facts : (& (OptBceMbApplyFacts doms descriptor calls cells))]
   [wired-blocks : ir.CompilerIrBlockList]
   [shape : OptBceMbShape]
@@ -87802,6 +87947,7 @@
         shape.interval?
         shape.enclosing)]
     (opt-bce-mb-apply-wired
+      edits
       facts
       wired-blocks
       (& group-shape)
@@ -87823,6 +87969,7 @@
 ;; `blocks` is the function as the far-use repair left it; returning `(No)`
 ;; leaves the caller's original function untouched.
 (define (opt-bce-mb-apply-repaired
+  [edits : (&mut edits OptCloneSpans)]
   [doms : (& doms OptDomInfo)]
   [descriptor : (& descriptor (OptBceMbDescriptor calls cells))]
   [pred-map : (& pred-map OptCfgIndex)]
@@ -87847,6 +87994,7 @@
         body-labels))
       ;; No direct outside use: the original exit-phi-only scheme, unchanged.
       (opt-bce-mb-apply-wired
+        edits
         (& (OptBceMbApplyFacts doms descriptor stable?))
         blocks
         (& shape)
@@ -87904,6 +88052,7 @@
                 clone-labels))
               (opt-bce-mb-restore-hit
                 (opt-bce-mb-apply-group
+                  edits
                   (& (OptBceMbApplyFacts doms descriptor stable?))
                   wired-blocks
                   shape
@@ -87962,6 +88111,7 @@
                             saved-count))
                         (opt-bce-mb-restore-hit
                           (opt-bce-mb-apply-group
+                            edits
                             (& (OptBceMbApplyFacts doms descriptor stable?))
                             wired-blocks
                             shape
@@ -87973,6 +88123,7 @@
                           saved-count))))]))))))))
 
 (define (opt-bce-mb-apply
+  [edits : (&mut edits OptCloneSpans)]
   [descriptor : (& descriptor (OptBceMbDescriptor calls cells))]
   [pred-map : (& pred-map OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
@@ -87993,6 +88144,7 @@
       [(No) (opt-bce-trace-refuse-apply (opt-bce-reason-far-use) blocks)]
       [(Same)
         (opt-bce-mb-apply-repaired
+          edits
           doms
           descriptor
           pred-map
@@ -88002,6 +88154,7 @@
           frame)]
       [(Some repaired)
         (match (opt-bce-mb-apply-repaired
+          edits
           doms
           descriptor
           pred-map
@@ -88050,6 +88203,7 @@
 ;; `regions-only?` restricts a nested pass to REGION candidates (see the phase
 ;; order below); it is meaningless for the flat pass, which passes false.
 (define (opt-bce-mb-loops-scan-with
+  [edits : (&mut edits OptCloneSpans)]
   [scan : (& (OptBceMbLoopScan descriptor calls cells pred-map doms all-loops))]
   [blocks : ir.CompilerIrBlockList]
   [loops : (& loops (Slice OptNaturalLoop))]
@@ -88096,6 +88250,7 @@
                       current)]
                   [else
                     (opt-bce-mb-apply
+                      edits
                       scan.descriptor
                       scan.pred-map
                       scan.doms
@@ -88163,6 +88318,7 @@
   (>= phase 3))
 
 (define (opt-bce-mb-loops-scan-phased
+  [edits : (&mut edits OptCloneSpans)]
   [descriptor : (& (OptBceMbDescriptor calls cells))]
   [pred-map : (& pred-map OptCfgIndex)]
   [doms : (& doms OptDomInfo)]
@@ -88177,6 +88333,7 @@
     [current : ir.CompilerIrBlockList blocks]
     (for [phase (iterator.range 0 (opt-bce-mb-scan-phase-count))]
       (match (opt-bce-mb-loops-scan-with
+        edits
         (&
           (OptBceMbLoopScan
             descriptor
@@ -88887,12 +89044,7 @@
 ;; ONE of the two must rename its ok-label: two blocks may not define the same
 ;; assembly symbol. The preheader copy keeps the original spelling (it is the
 ;; first iteration's own check, in the position that iteration ran it), and the
-;; exit copy takes the shared clone suffix `opt-unroll-copy-suffix` mints, which
-;; is one of the spellings the span table's fallback strips
-;; (compiler-source-spans-bounds-clone-suffix-len). Without that the copy misses
-;; the span table and the backend silently degrades `tl_oob_abort_at` to the
-;; bare handler -- the abort would still fire on the same index, but it would
-;; stop reporting where.
+;; exit copy records its fresh label alongside the original check's key.
 ;;
 ;; A check at offset `k > 0` is re-issued on `index + k`, computed just ahead of
 ;; it into the id `opt-bce-tighten-offset-var` reserves for that check and use
@@ -88900,6 +89052,7 @@
 ;; add the original iteration ran on the same counter value, so the check sees
 ;; the index the original would have checked.
 (define (opt-bce-tighten-checks-at
+  [edits : (&mut edits OptCloneSpans)]
   [checks : (& checks ir.CompilerIrInstrSeq)]
   [offsets : (& offsets (__tl_dyn-array i64))]
   [index : (& ir.CompilerIrValue)]
@@ -88936,7 +89089,10 @@
                 at
                 length
                 (if copy?
-                  (opt-clone-suffixed ok-label (opt-unroll-copy-suffix 0))
+                  (opt-clone-bounds-label!
+                    edits
+                    ok-label
+                    (opt-clone-suffixed ok-label (opt-unroll-copy-suffix 0)))
                   ok-label))))]
         [_ unit]))
     (ir.compiler-ir-instr-builder-to-seq builder)))
@@ -89127,6 +89283,7 @@
 ;; The abort block: the removed checks, re-issued on the stepped counter, then a
 ;; jump the abort never reaches.
 (define (opt-bce-tighten-abort-instrs
+  [edits : (&mut edits OptCloneSpans)]
   [checks : (& ir.CompilerIrInstrSeq)]
   [offsets : (& offsets (__tl_dyn-array i64))]
   [inext : (& ir.CompilerIrValue)]
@@ -89135,7 +89292,7 @@
   [ty : (& ast.AstType)]) : ir.CompilerIrInstrSeq
   (let
     [at : ir.CompilerIrInstrSeq
-      (opt-bce-tighten-checks-at checks offsets inext true base 2 ty)]
+      (opt-bce-tighten-checks-at edits checks offsets inext true base 2 ty)]
     [count : i64 (ir.compiler-ir-instr-seq-count at)]
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity (+ count 1))]
@@ -89220,6 +89377,7 @@
   (ty ast.AstType))
 
 (define (opt-bce-tighten-rewrite-blocks!
+  [edits : (&mut edits OptCloneSpans)]
   [out : (&mut out ir.CompilerIrBlockBuilder)]
   [blocks : ir.CompilerIrBlockList]
   [edit : (& OptBceTightenEdit)]) : unit
@@ -89238,6 +89396,7 @@
                       (& instrs)
                       (&
                         (opt-bce-tighten-checks-at
+                          edits
                           (& edit.checks)
                           (& edit.offsets)
                           (& edit.seed)
@@ -89303,6 +89462,7 @@
                   (ir.CompilerIrBlock.Block
                     (opt-clone-suffixed edit.header "__pred_abort")
                     (opt-bce-tighten-abort-instrs
+                      edits
                       (& edit.checks)
                       (& edit.offsets)
                       (& edit.inext)
@@ -89428,6 +89588,7 @@
 ;; body runs another loop is walking a collection, and a flat innermost scan
 ;; is not.
 (define (opt-bce-predicate-loop
+  [edits : (&mut edits OptCloneSpans)]
   [blocks : ir.CompilerIrBlockList]
   [loops : (& opt_natural_loop_vec.Vec)]
   [loop : (& OptNaturalLoop)]
@@ -89592,6 +89753,7 @@
                                 (ir.compiler-ir-block-builder-with-capacity
                                   (ir.compiler-ir-block-list-count (& blocks)))]
                               (opt-bce-tighten-rewrite-blocks!
+                                edits
                                 (&mut out)
                                 blocks
                                 (&
@@ -89619,6 +89781,7 @@
 ;; costs nothing at all, so the restructuring form is only ever offered what the
 ;; move left behind.
 (define (opt-bce-hoist-loops-scan
+  [edits : (&mut edits OptCloneSpans)]
   [blocks : ir.CompilerIrBlockList]
   [all-loops : (& opt_natural_loop_vec.Vec)]
   [loops : (& loops (Slice OptNaturalLoop))]
@@ -89641,6 +89804,7 @@
                   (opt-natural-loop-body (& (array-ref loops i)))
                   header))))
           (match (opt-bce-predicate-loop
+            edits
             current
             all-loops
             (& (array-ref loops i))
@@ -89649,6 +89813,7 @@
             [(Some next next-frame) (return (Some next next-frame header))]
             [(No next-blocks)
               (match (opt-bce-predicate-loop
+                edits
                 next-blocks
                 all-loops
                 (& (array-ref loops i))
@@ -89661,6 +89826,7 @@
 ;; Budgeted application, like the versioner's: one loop per round, each rewrite
 ;; verified on its own, a refused loop retired for the rest of the invocation.
 (define (opt-bce-hoist-function-budget-result
+  [edits : (&mut edits OptCloneSpans)]
   [context : OptCfgContext]
   [func : ir.CompilerIrFunction]
   [budget : i64]
@@ -89678,7 +89844,9 @@
       [natural-loops-guard
         (opt-cfg-natural-loops-with-context (& blocks) (& context))]
       [natural-loops (opt-cfg-natural-loops-ref (& natural-loops-guard))]
+      [mark edits.rows.len]
       (match (opt-bce-hoist-loops-scan
+        edits
         blocks
         natural-loops
         (opt_natural_loop_vec.view natural-loops)
@@ -89692,30 +89860,29 @@
               (opt-cfg-context-rebuild (& context) (& next-blocks))]
             [next : ir.CompilerIrFunction
               (opt-function-replace-frame-blocks func next-frame next-blocks)]
-            (if (not verify?)
-              (opt-bce-hoist-function-budget-result
-                next-context
-                next
-                (- budget 1)
-                rejected)
-              (match (opt-bce-version-apply-verdict
+            (match (if verify?
+              (opt-bce-version-apply-verdict
                 "bce_hoist"
                 (ir.compiler-ir-label-none)
                 applied
                 (& next)
                 next-context)
-                [(Ok)
-                  (opt-bce-hoist-function-budget-result
-                    next-context
-                    next
-                    (- budget 1)
-                    rejected)]
-                [(Err _)
-                  (opt-bce-hoist-function-budget-result
-                    context
-                    saved
-                    budget
-                    (opt-label-add rejected applied))])))]))))
+              (ResultCompilerOptimizeVerify.Ok))
+              [(Ok)
+                (opt-bce-hoist-function-budget-result
+                  edits
+                  next-context
+                  next
+                  (- budget 1)
+                  rejected)]
+              [(Err _)
+                (set! edits.rows.len mark)
+                (opt-bce-hoist-function-budget-result
+                  edits
+                  context
+                  saved
+                  budget
+                  (opt-label-add rejected applied))]))]))))
 
 ;; The budgeted driver's post-application verdict. `reject-probe` is
 ;; `ir.compiler-ir-label-none` on every production path and no real label
@@ -89754,6 +89921,7 @@
 ;; `__bce_guard` / `__bce_fast` labels make a versioned loop ineligible to
 ;; every later scan, so later rounds never re-process it.
 (define (opt-bce-function-budget-result
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [direct-call-clean : (& calls OptSymMap)]
   [len-eq : (& cells OptGlobalCellSummary)]
@@ -89779,6 +89947,7 @@
         (ir.clone-compiler-ir-function (& func))
         (opt-empty-function))]
     [blocks : ir.CompilerIrBlockList (opt-function-take-blocks! (&mut func))]
+    [mark edits.rows.len]
     [hit : OptBceMbScanHit
       (begin
         (opt-bce-trace-function! name)
@@ -89800,6 +89969,7 @@
                 direct-call-clean
                 len-eq))]
           (opt-bce-mb-loops-scan-phased
+            edits
             (& descriptor)
             (& context.doms.index)
             (& context.doms)
@@ -89817,65 +89987,50 @@
             (opt-cfg-context-build-tail-only (& next-blocks))]
           [next : ir.CompilerIrFunction
             (opt-function-replace-frame-blocks func next-frame next-blocks)]
-          (if (not verify?)
-            (opt-bce-function-budget-result
-              type-segment-bases
-              direct-call-clean
-              len-eq
-              next-context
-              next
-              (-
-                self-budget
-                (if self?
-                  1
-                  0))
-              (-
-                multi-budget
-                (if self?
-                  0
-                  1))
-              rejected
-              reject-probe
-              representations)
-            (match (opt-bce-version-apply-verdict
+          (match (if verify?
+            (opt-bce-version-apply-verdict
               "bce_version"
               reject-probe
               applied
               (& next)
               (& next-context))
-              [(Ok)
-                (opt-bce-function-budget-result
-                  type-segment-bases
-                  direct-call-clean
-                  len-eq
-                  next-context
-                  next
-                  (-
-                    self-budget
-                    (if self?
-                      1
-                      0))
-                  (-
-                    multi-budget
-                    (if self?
-                      0
-                      1))
-                  rejected
-                  reject-probe
-                  representations)]
-              [(Err _)
-                (opt-bce-trace-verify-rejected! applied)
-                (opt-bce-function-budget-result
-                  type-segment-bases
-                  direct-call-clean
-                  len-eq
-                  context
-                  saved
+            (ResultCompilerOptimizeVerify.Ok))
+            [(Ok)
+              (opt-bce-function-budget-result
+                edits
+                type-segment-bases
+                direct-call-clean
+                len-eq
+                next-context
+                next
+                (-
                   self-budget
+                  (if self?
+                    1
+                    0))
+                (-
                   multi-budget
-                  (opt-label-add rejected applied)
-                  reject-probe
-                  representations)])))]
+                  (if self?
+                    0
+                    1))
+                rejected
+                reject-probe
+                representations)]
+            [(Err _)
+              (set! edits.rows.len mark)
+              (opt-bce-trace-verify-rejected! applied)
+              (opt-bce-function-budget-result
+                edits
+                type-segment-bases
+                direct-call-clean
+                len-eq
+                context
+                saved
+                self-budget
+                multi-budget
+                (opt-label-add rejected applied)
+                reject-probe
+                representations)]))]
       [(No blocks)
         (Result (opt-function-replace-frame-blocks func frame blocks) context)])))
 
@@ -90293,6 +90448,7 @@
                     [(Err _) (Result func context)])))])))]))
 
 (define (opt-bce-version-function-verified-with-context-result
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [direct-call-clean : (& OptSymMap)]
   [len-eq : (& OptGlobalCellSummary)]
@@ -90312,6 +90468,7 @@
       ;; loop it took has a check-free clone already, and a loop it refused
       ;; on size, calls or economics is exactly the shape this reaches.
       (match (opt-bce-function-budget-result
+        edits
         type-segment-bases
         direct-call-clean
         len-eq
@@ -90324,6 +90481,7 @@
         representations)
         [(Result versioned versioned-context)
           (match (opt-bce-hoist-function-budget-result
+            edits
             versioned-context
             versioned
             (opt-loop-apply-budget)
@@ -90339,6 +90497,7 @@
     (Result func context)))
 
 (define (opt-bce-version-function-with-context-result
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [direct-call-clean : (& OptSymMap)]
   [cells : (& OptGlobalCellSummary)]
@@ -90366,6 +90525,7 @@
       [(= status 0) (Result func context)]
       [(= status 1)
         (opt-bce-version-function-verified-with-context-result
+          edits
           type-segment-bases
           direct-call-clean
           cells
@@ -90376,6 +90536,7 @@
           representations)]
       [else
         (opt-bce-version-function-verified-with-context-result
+          edits
           type-segment-bases
           direct-call-clean
           (& opt-load-cse-no-cells)
@@ -90417,6 +90578,7 @@
         [context : OptCfgContext (opt-cfg-context-build-borrowed blocks)]
         [uses-cache : OptUseCache (opt-use-cache-new)]
         (match (opt-bce-version-function-with-context-result
+          (&mut (opt-clone-spans-empty))
           type-segment-bases
           direct-call-clean
           (& opt-load-cse-no-cells)
@@ -90852,6 +91014,7 @@
     [_ instr]))
 
 (define (opt-unroll-mb-clone-instr
+  [edits : (&mut edits OptCloneSpans)]
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [instr : (& ir.CompilerIrInstr)]
   [remap : (& (__tl_dyn-array ir.CompilerIrValue))]
@@ -90871,12 +91034,14 @@
           (I64 2)
           ty)
         (opt-region-clone-instr-remapped
+          edits
           rw
           remap
           (& (Body body-labels (opt-unroll-mb-copy-suffix copy)))
           instr))]
     [_
       (opt-region-clone-instr-remapped
+        edits
         rw
         remap
         (& (Body body-labels (opt-unroll-mb-copy-suffix copy)))
@@ -90908,6 +91073,7 @@
     shifted))
 
 (define (opt-unroll-mb-clone-instrs
+  [edits : (&mut edits OptCloneSpans)]
   [label : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [index : i64]
@@ -90963,6 +91129,7 @@
                     remap1
                     copy)
                   (opt-unroll-mb-clone-instr
+                    edits
                     (&mut rw)
                     (& instr)
                     remap
@@ -90999,6 +91166,7 @@
 (define (opt-unroll-mb-clone-blocks!
   [out : (&mut out ir.CompilerIrBlockBuilder)]
   [blocks : (& (Slice ir.CompilerIrBlock))]
+  [edits : (&mut edits OptCloneSpans)]
   [shape : (& OptUnrollMbShape)]
   [body-labels : OptLabelSet]
   [remap : (& (__tl_dyn-array ir.CompilerIrValue))]
@@ -91014,6 +91182,7 @@
           (Block
             (opt-unroll-mb-label body-labels label copy)
             (opt-unroll-mb-clone-instrs
+              edits
               label
               instrs
               0
@@ -91129,6 +91298,7 @@
                             (opt-unroll-mb-label body-labels shape.latch 1))))])))])))]))
 
 (define (opt-unroll-mb-apply
+  [edits : (&mut edits OptCloneSpans)]
   [blocks : (& ir.CompilerIrBlockList)]
   [body-blocks : (& ir.CompilerIrBlockList)]
   [shape : OptUnrollMbShape]
@@ -91193,6 +91363,7 @@
           (opt-blocks-build
             body-blocks
             opt-unroll-mb-clone-blocks!
+            edits
             (& shape)
             body-labels
             (& remap0)
@@ -91204,6 +91375,7 @@
           (opt-blocks-build
             body-blocks
             opt-unroll-mb-clone-blocks!
+            edits
             (& shape)
             body-labels
             (& remap1)
@@ -91230,6 +91402,7 @@
           true)))))
 
 (define (opt-unroll-mb-loops-scan
+  [edits : (&mut edits OptCloneSpans)]
   [blocks : (& ir.CompilerIrBlockList)]
   [_all-loops : (& opt_natural_loop_vec.Vec)]
   [loops : (& loops (Slice OptNaturalLoop))]
@@ -91246,8 +91419,15 @@
             (opt-label-add
               (opt-natural-loop-body loop)
               (opt-natural-loop-header loop)))
-            (opt-unroll-mb-loops-scan blocks _all-loops rest entry-label frame)
+            (opt-unroll-mb-loops-scan
+              edits
+              blocks
+              _all-loops
+              rest
+              entry-label
+              frame)
             (match (opt-unroll-mb-apply
+              edits
               blocks
               (opt-natural-loop-body-blocks loop)
               shape
@@ -91256,13 +91436,20 @@
                 (if changed
                   (Result next-blocks next-frame true)
                   (opt-unroll-mb-loops-scan
+                    edits
                     blocks
                     _all-loops
                     rest
                     entry-label
                     frame))]))]
         [(No)
-          (opt-unroll-mb-loops-scan blocks _all-loops rest entry-label frame)])]))
+          (opt-unroll-mb-loops-scan
+            edits
+            blocks
+            _all-loops
+            rest
+            entry-label
+            frame)])]))
 
 (define (opt-unroll-mb-blocks-have-fast-phi?
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : bool
@@ -106364,6 +106551,7 @@
 ;; phi of the two bounds behind `pre`'s branch; the exit edge splits into the
 ;; re-test and the trap.
 (define (opt-bounds-narrow-rewrite
+  [edits : (&mut OptCloneSpans)]
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [site : (& site OptBoundsNarrowSite)]
   [frame : i64]) : ir.CompilerIrBlockList
@@ -106455,7 +106643,7 @@
                         (BoundsCheck
                           (I64 site.seed)
                           (deref (& site.len))
-                          seed-ok)
+                          (opt-clone-bounds-label! edits site.ok seed-ok))
                         (Jump site.header)))))
                 (when
                   narrow-latch?
@@ -106484,6 +106672,7 @@
     (opt-cfg-reachable-block-order (ir.compiler-ir-block-builder-to-list out))))
 
 (define (opt-bounds-narrow-function-pass
+  [edits : (&mut OptCloneSpans)]
   [type-segment-bases : i64]
   [cache : (&mut cache OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionPassResult
@@ -106507,16 +106696,20 @@
       [(No) (Result func false)]
       [(Some found)
         (let
+          [mark edits.rows.len]
           [next-blocks : ir.CompilerIrBlockList
             (match (& func)
               [(Function _ _ _ _ blocks _ _)
-                (opt-bounds-narrow-rewrite blocks (& found) frame)])]
+                (opt-bounds-narrow-rewrite edits blocks (& found) frame)])]
           (opt-verify-at
             "bounds_narrow"
-            (opt-function-pass-commit
+            (match (opt-function-pass-commit
               "bounds_narrow"
               func
-              (Result next-blocks (+ frame 3) true))))])))
+              (Result next-blocks (+ frame 3) true))
+              [(Result next changed?)
+                (unless changed? (set! edits.rows.len mark))
+                (OptFunctionPassResult.Result next changed?)])))])))
 
 ;; --- same-block bounds-check group coalescing (bounds_group) ----------------
 ;;
@@ -110292,6 +110485,7 @@
 ;; exact-shape unroller runs here; its later pipeline position remains as a
 ;; fallback for functions whose SSA construction is intentionally rejected.
 (define (opt-pass-rotation
+  [edits : (&mut edits OptCloneSpans)]
   [pools : ast.AstNodePoolContext]
   [state : OptPassState]) : OptPassState
   (when
@@ -110312,6 +110506,7 @@
             [simd : OptFunctionCtxResult
               (if valid?
                 (opt-unroll-simd-function-with-context-result
+                  edits
                   state.type-segment-bases
                   ctx
                   rotated
@@ -110328,6 +110523,7 @@
               (replace! state.func (opt-empty-function))]
             [simd : OptFunctionCtxResult
               (opt-unroll-simd-function-with-context-result
+                edits
                 state.type-segment-bases
                 ctx
                 orig
@@ -110714,6 +110910,7 @@
     s))
 
 (define (opt-round-stage-1
+  [edits : (&mut edits OptCloneSpans)]
   [pools : ast.AstNodePoolContext]
   [summaries : (& OptProgramSummaries)]
   [size-opt? : bool]
@@ -110763,7 +110960,7 @@
       (if size-opt?
         s
         (if (= round-idx 0)
-          (opt-stage "rotation" (opt-pass-rotation pools s))
+          (opt-stage "rotation" (opt-pass-rotation edits pools s))
           (let
             [blocks (opt-pass-blocks s)]
             (if (or
@@ -110774,7 +110971,7 @@
               s
               (opt-stage
                 "rotation"
-                (opt-loop-only s (opt-pass-rotation pools s)))))))]
+                (opt-loop-only s (opt-pass-rotation edits pools s)))))))]
     ;; A multi-def register-group var becomes one word var per word, which the
     ;; SSA below renames (opt-group-split-function). A split hands SSA a stale
     ;; block table in the context. The split preserves block labels and
@@ -111160,6 +111357,7 @@
     s))
 
 (define (opt-round-stage-3
+  [edits : (&mut edits OptCloneSpans)]
   [summaries : (& OptProgramSummaries)]
   [size-opt? : bool]
   [round-idx : i64]
@@ -111310,6 +111508,7 @@
                   (opt-pass-move
                     s
                     (opt-bce-version-function-with-context-result
+                      edits
                       type-segment-bases
                       (& summaries.direct-call-clean)
                       (& summaries.global-cell)
@@ -111440,6 +111639,7 @@
                 (opt-pass-move
                   s
                   (opt-unroll-function-with-context-result
+                    edits
                     type-segment-bases
                     ctx
                     verified?
@@ -111554,6 +111754,7 @@
     s))
 
 (define (opt-round-stage-4
+  [edits : (&mut edits OptCloneSpans)]
   [summaries : (& OptProgramSummaries)]
   [size-opt? : bool]
   [round-idx : i64]
@@ -111757,6 +111958,7 @@
                   false
                   s
                   (opt-bounds-narrow-function-pass
+                    edits
                     type-segment-bases
                     (&mut s.uses)
                     func))))]))]
@@ -111806,11 +112008,21 @@
     (return (opt-pass-note-refused state)))
   (let
     [sz? summaries.optimize-for-size]
+    [edits (opt-clone-spans-empty)]
     [s (opt-round-stage-0 pools summaries sz? round-idx state representations)]
-    [s (opt-round-stage-1 pools summaries sz? round-idx s representations)]
+    [s
+      (opt-round-stage-1
+        (&mut edits)
+        pools
+        summaries
+        sz?
+        round-idx
+        s
+        representations)]
     [s (opt-round-stage-2 summaries sz? s representations)]
-    [s (opt-round-stage-3 summaries sz? round-idx s representations)]
-    (opt-round-stage-4 summaries sz? round-idx s)))
+    [s
+      (opt-round-stage-3 (&mut edits) summaries sz? round-idx s representations)]
+    (opt-round-stage-4 (&mut edits) summaries sz? round-idx s)))
 
 ;; Level 2 keeps the self-build path lightweight while preserving the explicit
 ;; optimized-level checks for local scalar cleanup, bounds checks, stack
@@ -112913,6 +113125,7 @@
                   (or changed-in? fold? swept-changed?))])]))]))
 
 (define (opt-final-stage-5a
+  [edits : (&mut edits OptCloneSpans)]
   [summaries : (& OptProgramSummaries)]
   [size-opt? : bool]
   [s : OptPassState]
@@ -112992,6 +113205,7 @@
               1
               s
               (opt-licm-unswitch-final
+                edits
                 type-segment-bases
                 (not s.priced?)
                 s.no-mid-term?
@@ -113165,7 +113379,13 @@
             range-scratch
             summaries
             representations)]
-        [s (opt-final-stage-5a summaries size-opt? s representations)]
+        [s
+          (opt-final-stage-5a
+            (&mut (opt-clone-spans-empty))
+            summaries
+            size-opt?
+            s
+            representations)]
         [s (opt-final-stage-5b summaries size-opt? false s)]
         (set! summaries.optimize-for-size saved-size-opt?)
         (Result s.func s.changed?)))))
@@ -113525,6 +113745,7 @@
 ;; in scratch and then cloning the whole function. The scratch path remains for
 ;; opt2/fixpoint.
 (define (optimize-function-seq-with-level-and-summaries
+  [spans : (&mut spans ir.CompilerSourceSpans)]
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
   [funcs : ir.CompilerIrFunctionSeq]
@@ -113540,6 +113761,7 @@
       [result : ir.CompilerIrFunctionSeq
         (if (= level 1)
           (optimize-function-seq-escaping-with-summaries
+            spans
             pools
             type-segment-bases
             funcs
@@ -113554,6 +113776,7 @@
             [range-scratch : arena.Arena (arena.make)]
             [out : ir.CompilerIrFunctionSeq
               (optimize-function-seq-escaping-with-summaries
+                spans
                 pools
                 type-segment-bases
                 funcs
@@ -113658,6 +113881,7 @@
 
 (defstruct OptTileSlot
   (state OptTileState)
+  (edits OptCloneSpans)
   (at OptFunctionAddrTaken)
   (bgen i64)
   (left i64)
@@ -113738,6 +113962,7 @@
                         (opt-pass-note-refused s)))]
                   [1
                     (opt-round-stage-1
+                      (&mut t.edits)
                       pools
                       sum
                       t.size-opt?
@@ -113745,13 +113970,28 @@
                       s
                       representations)]
                   [2 (opt-round-stage-2 sum t.size-opt? s representations)]
-                  [3 (opt-round-stage-3 sum t.size-opt? ri s representations)]
+                  [3
+                    (opt-round-stage-3
+                      (&mut t.edits)
+                      sum
+                      t.size-opt?
+                      ri
+                      s
+                      representations)]
                   [4
-                    (set! s (opt-round-stage-4 sum t.size-opt? ri s))
+                    (set!
+                      s
+                      (opt-round-stage-4 (&mut t.edits) sum t.size-opt? ri s))
                     (set! s (opt-round-converge t.bgen (&mut t.left) ri s))
                     (when (> t.left 0) (set! more? true))
                     s]
-                  [5 (opt-final-stage-5a sum t.size-opt? s representations)]
+                  [5
+                    (opt-final-stage-5a
+                      (&mut t.edits)
+                      sum
+                      t.size-opt?
+                      s
+                      representations)]
                   [_ (opt-final-stage-5b sum t.size-opt? speed? s)]))
               (opt-tile-swap-at! (&mut t.at) (&mut opt-function-addr-taken))
               (set! t.state (Live s))]
@@ -113760,6 +114000,7 @@
 
 ;; Tile consecutive O2/Os functions in `scratch`; Level 1 keeps its escape path.
 (define (optimize-function-seq-escaping-with-summaries
+  [spans : (&mut spans ir.CompilerSourceSpans)]
   [pools : ast.AstNodePoolContext]
   [bases : i64]
   [funcs : ir.CompilerIrFunctionSeq]
@@ -113844,6 +114085,10 @@
                             iters))
                         (set! t.size-opt? (or sz? c))])
                     (set! s.memos.range-scratch rscratch)
+                    (set! t.edits (opt-clone-spans-empty))
+                    (set!
+                      t.edits.debug?
+                      (ir.compiler-source-spans-debug? spans))
                     (set! t.state (Live s))
                     (set! t.at.stale? true)))
                 (while go?
@@ -113874,6 +114119,10 @@
                 (for [k (iterator.range 0 len)]
                   (match (& (array-ref ts k).state)
                     [(Live s)
+                      (opt-clone-spans-commit!
+                        spans
+                        (& s.func)
+                        (& (array-ref ts k).edits))
                       (ir.compiler-ir-function-builder-push!
                         (&mut out)
                         (ir.compiler-ir-clone-function pools (& s.func)))]
@@ -138937,40 +139186,20 @@
     [spans : ir.CompilerSourceSpans out]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     (for [index (iterator.range 0 count)]
-      (match (ir.compiler-ir-instr-seq-borrow instrs index)
-        [(BoundsCheck _ _ label)
-          (set!
-            spans
-            (opt-remap-span instr-entries spans (Bounds function label)))]
-        [(Call dst name _ _)
-          (when
-            (or debug? (opt_i64_i64_map.contains? abort-callees name))
-            (set!
-              spans
-              (opt-remap-span instr-entries spans (Value function dst))))]
-        [(BinOp dst op _ _ _)
-          (when
-            (or debug? (ir.compiler-ir-binop-may-fault? op))
-            (set!
-              spans
-              (opt-remap-span instr-entries spans (Value function dst))))]
-        [(Store name _ _)
-          (when
-            debug?
-            (set!
-              spans
-              (opt-remap-span instr-entries spans (Store function name))))]
-        [(or (CallIndirect _) (CallIndirectC _)) unit]
-        [_
-          (when
-            debug?
-            (match (opt-instr-def-var
-              (ir.compiler-ir-instr-seq-borrow instrs index))
-              [(Some dst)
-                (set!
-                  spans
-                  (opt-remap-span instr-entries spans (Value function dst)))]
-              [(None) unit]))]))
+      (let
+        [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+        (when
+          (match instr
+            [(BoundsCheck _ _ _) true]
+            [(Call _ name _ _)
+              (or debug? (opt_i64_i64_map.contains? abort-callees name))]
+            [(BinOp _ op _ _ _)
+              (or debug? (ir.compiler-ir-binop-may-fault? op))]
+            [(or (CallIndirect _) (CallIndirectC _)) false]
+            [_ debug?])
+          (match (ir.compiler-source-spans-instr-key function instr)
+            [(Some key) (set! spans (opt-remap-span instr-entries spans key))]
+            [(No) unit]))))
     spans))
 
 (define (opt-remap-spans-blocks
@@ -139339,7 +139568,9 @@
                     [inline-spans : ir.CompilerSourceSpans
                       (if (= carrier 0)
                         inline-arena-spans
-                        (ir.compiler-source-spans-escape (& inline-arena-spans)))]
+                        (ir.compiler-source-spans-index-instrs
+                          (ir.compiler-source-spans-escape
+                            (& inline-arena-spans))))]
                     [pruned : OptPrunedProgram
                       (opt-prune-unreachable-program
                         type-segment-bases
@@ -139423,6 +139654,7 @@
                               unit)]
                           [optimized-functions : ir.CompilerIrFunctionSeq
                             (optimize-function-seq-with-level-and-summaries
+                              (&mut inline-spans)
                               pools
                               type-segment-bases
                               optimizer-functions
@@ -139509,6 +139741,7 @@
                                     [packed-functions : ir.CompilerIrFunctionSeq
                                       (if (opt_level.opt-level-speed? level)
                                         (opt-ipa-arg-pack-program
+                                          (&mut inline-spans)
                                           pools
                                           type-segment-bases
                                           (& final-globals)

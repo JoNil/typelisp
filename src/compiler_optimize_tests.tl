@@ -32530,6 +32530,7 @@
     [empty-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
     [packed : ir.CompilerIrFunctionSeq
       (opt.opt-ipa-arg-pack-program
+        (&mut (ir.compiler-source-spans-empty))
         pools
         bases
         (& empty-globals)
@@ -32589,6 +32590,7 @@
     (ir.compiler-ir-function-builder-push! (&mut fb) f0)
     (ir.compiler-ir-function-builder-push! (&mut fb) f1)
     (opt.opt-ipa-arg-pack-program
+      (&mut (ir.compiler-source-spans-empty))
       pools
       bases
       (& empty-globals)
@@ -32829,6 +32831,7 @@
     [empty-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
     [packed : ir.CompilerIrFunctionSeq
       (opt.opt-ipa-arg-pack-program
+        (&mut (ir.compiler-source-spans-empty))
         pools
         bases
         (& empty-globals)
@@ -32988,6 +32991,7 @@
     [_ : unit (ir.compiler-ir-function-builder-push! (&mut fb) worker)]
     [packed : ir.CompilerIrFunctionSeq
       (opt.opt-ipa-arg-pack-program
+        (&mut (ir.compiler-source-spans-empty))
         pools
         bases
         (& empty-globals)
@@ -42917,6 +42921,7 @@
 
 (define (opt-licm-unswitch-test-run [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (opt.opt-licm-unswitch-final
+    (&mut (opt.opt-clone-spans-empty))
     (ast.ast-node-pool-reader-type-segment-bases)
     true
     false
@@ -42925,6 +42930,7 @@
 ;; The same final pass as the frozen priced pipeline runs it.
 (define (opt-licm-unswitch-test-run-priced [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (opt.opt-licm-unswitch-final
+    (&mut (opt.opt-clone-spans-empty))
     (ast.ast-node-pool-reader-type-segment-bases)
     false
     false
@@ -45129,6 +45135,7 @@
       (ir.clone-compiler-ir-block-list (opt.opt-function-blocks (& func)))]
     [type-bases (ast.ast-node-pool-reader-type-segment-bases)]
     (match (opt.opt-unroll-simd-function-with-context-result
+      (&mut (opt.opt-clone-spans-empty))
       type-bases
       (opt.opt-cfg-context-build (& blocks))
       func
@@ -45241,6 +45248,7 @@ exit:
 }")]
     [type-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     (match (opt.opt-unroll-simd-function-with-context-result
+      (&mut (opt.opt-clone-spans-empty))
       type-bases
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))
       func
@@ -45284,6 +45292,7 @@ exit:
 }")]
     [type-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     (match (opt.opt-unroll-simd-function-with-context-result
+      (&mut (opt.opt-clone-spans-empty))
       type-bases
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))
       func
@@ -46450,6 +46459,7 @@ exit:
       (opt-unroll-mutable-vector-test-function false)]
     [store-required-func : ir.CompilerIrFunction
       (match (opt.opt-unroll-simd-function-with-context-result
+        (&mut (opt.opt-clone-spans-empty))
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt.opt-cfg-context-build
           (opt.opt-function-blocks store-required-input))
@@ -50912,6 +50922,7 @@ exit:
 ;; names the loop to refuse; `ir.compiler-ir-label-none` refuses nothing and
 ;; reproduces `opt.opt-bce-version-function` exactly.
 (define (opt-bce-version-function-reject-probe
+  [edits : (&mut opt.OptCloneSpans)]
   [func : ir.CompilerIrFunction]
   [probe : i64]) : ir.CompilerIrFunction
   (let
@@ -50924,6 +50935,7 @@ exit:
     (match (opt.opt-verify-function-with-context (& func) (& context))
       [(Ok)
         (match (opt.opt-bce-function-budget-result
+          edits
           (- 0 1)
           (& (opt.opt-sym-map-empty))
           (& (opt.opt-global-cell-summary-empty))
@@ -50950,6 +50962,7 @@ exit:
       (let
         [_ : opt.OptBceMbScanHit
           (opt.opt-bce-mb-loops-scan-with
+            (&mut (opt.opt-clone-spans-empty))
             (&
               (opt.OptBceMbLoopScan
                 descriptor
@@ -51019,6 +51032,7 @@ exit:
       (opt.opt-function-addr-taken-install! frame blocks)
       (opt.opt-loop-taint-install! frame blocks)])
   (match (opt.opt-bce-hoist-function-budget-result
+    (&mut (opt.opt-clone-spans-empty))
     (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))
     func
     (opt.opt-loop-apply-budget)
@@ -51560,9 +51574,17 @@ exit:
     [loop-b : i64 (ir.compiler-ir-label "reject_loop_b")]
     [fast-a : i64 (ir.compiler-ir-label "reject_loop_a__bce_fast")]
     [fast-b : i64 (ir.compiler-ir-label "reject_loop_b__bce_fast")]
+    ;; Debug mode records even the arithmetic cloned by these two loops.
+    [all-edits (opt.opt-clone-spans-empty)]
+    [a-edits (opt.opt-clone-spans-empty)]
+    [b-edits (opt.opt-clone-spans-empty)]
+    [_a : unit (set! a-edits.debug? true)]
+    [_b : unit (set! b-edits.debug? true)]
+    [_all : unit (set! all-edits.debug? true)]
     ;; No probe: the driver behaves exactly as the production entry does.
     [both : ir.CompilerIrFunction
       (opt-bce-version-function-reject-probe
+        (&mut all-edits)
         (opt-bce-version-reject-test-function)
         none)]
     [both-out (opt.opt-function-blocks both)]
@@ -51576,12 +51598,14 @@ exit:
     ;; The FIRST loop's application is refused: the second must still version.
     [skip-a : ir.CompilerIrFunction
       (opt-bce-version-function-reject-probe
+        (&mut a-edits)
         (opt-bce-version-reject-test-function)
         loop-a)]
     [skip-a-out (opt.opt-function-blocks skip-a)]
     ;; ... and symmetrically for the second loop.
     [skip-b : ir.CompilerIrFunction
       (opt-bce-version-function-reject-probe
+        (&mut b-edits)
         (opt-bce-version-reject-test-function)
         loop-b)]
     [skip-b-out (opt.opt-function-blocks skip-b)]
@@ -51592,15 +51616,24 @@ exit:
       (let
         [func
           (opt-bce-version-function-reject-probe
+            (&mut (opt.opt-clone-spans-empty))
             (opt-bce-mb-test-nest-function 1 0)
             none)]
         (opt.opt-function-take-blocks! (&mut func)))]
     [nest-skip : ir.CompilerIrFunction
       (opt-bce-version-function-reject-probe
+        (&mut (opt.opt-clone-spans-empty))
         (opt-bce-mb-test-nest-function 1 0)
         (ir.compiler-ir-label "inner_header"))]
     [nest-skip-out (opt.opt-function-blocks nest-skip)]
     (cond
+      ;; Refusing a clone must discard only its span transfers, even when
+      ;; the next accepted loop reuses its destinations.
+      [(or
+          (= a-edits.rows.len 0)
+          (= b-edits.rows.len 0)
+          (!= all-edits.rows.len (+ a-edits.rows.len b-edits.rows.len)))
+        99]
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& both))))) 1]
       ;; entry + two guards + two fast clones + two slow loops + mid + done
       [(not (= (ir.compiler-ir-block-list-count both-out) 9)) 2]
@@ -83354,6 +83387,7 @@ done:
     [broken : ir.CompilerIrFunction (opt-loop-budget-unroll-function 2 true)]
     [stopped : ir.CompilerIrFunction
       (match (opt.opt-unroll-function-budget-result
+        (&mut (opt.opt-clone-spans-empty))
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt.opt-cfg-context-build (opt.opt-function-blocks broken))
         broken
@@ -84644,6 +84678,7 @@ done:
 
 (define (opt-bn-run [name : String] [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
   (opt.opt-bounds-narrow-function-pass
+    (&mut (opt.opt-clone-spans-empty))
     0
     (&mut (opt.opt-use-cache-new))
     (opt-bn-function name blocks)))
@@ -84773,6 +84808,7 @@ done:
     (unless
       (not
         (match (opt.opt-bounds-narrow-function-pass
+          (&mut (opt.opt-clone-spans-empty))
           0
           (&mut (opt.opt-use-cache-new))
           result)
@@ -84937,6 +84973,7 @@ done:
         (opt.opt-verify-ok? (& (opt.opt-verify-function (& before))))
         (return 1))
       (match (opt.opt-bounds-narrow-function-pass
+        (&mut (opt.opt-clone-spans-empty))
         0
         (&mut (opt.opt-use-cache-new))
         before)
@@ -85011,6 +85048,7 @@ done:
               (return 8))
             (when
               (match (opt.opt-bounds-narrow-function-pass
+                (&mut (opt.opt-clone-spans-empty))
                 0
                 (&mut (opt.opt-use-cache-new))
                 result)
@@ -85034,6 +85072,7 @@ done:
         (return (+ 10 case-id)))
       (when
         (match (opt.opt-bounds-narrow-function-pass
+          (&mut (opt.opt-clone-spans-empty))
           0
           (&mut (opt.opt-use-cache-new))
           function)
@@ -96972,6 +97011,7 @@ return
     [context (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
     [_result
       (opt.opt-unroll-function-verified-with-context-result
+        (&mut (opt.opt-clone-spans-empty))
         (ast.ast-node-pool-reader-type-segment-bases)
         context
         false
@@ -97020,6 +97060,7 @@ return
         (opt.opt-verify-at
           "rotation"
           (opt.opt-pass-rotation
+            (&mut (opt.opt-clone-spans-empty))
             (ast.ast-node-pool-reader-context-current)
             (opt.opt-pass-state
               (ast.ast-node-pool-reader-type-segment-bases)
@@ -98913,6 +98954,7 @@ i0.cont:
             (ir.compiler-ir-function-seq-take! (&mut fns) 0)]
           [uses : opt.OptUseCache (opt.opt-use-cache-new)]
           (match (opt.opt-bce-version-function-with-context-result
+            (&mut (opt.opt-clone-spans-empty))
             (ast.ast-node-pool-reader-type-segment-bases)
             (& (opt.opt-sym-map-empty))
             (& cells)
@@ -103389,6 +103431,7 @@ i0.cont:
             (& simd-with-dead-phi))))
       "allowing-dead-phis verifier accepts non-SSA SIMD function with dead phi")
     (match (opt.opt-unroll-function-with-context-result
+      (&mut (opt.opt-clone-spans-empty))
       bases
       (opt.opt-cfg-context-build
         (opt.opt-function-blocks (& simd-with-dead-phi)))
@@ -107436,6 +107479,7 @@ i0.cont:
     (match bn-step1-prog
       [(Program _ fns _ _)
         (match (opt.opt-bounds-narrow-function-pass
+          (&mut (opt.opt-clone-spans-empty))
           bases
           (&mut (opt.opt-use-cache-new))
           (ir.compiler-ir-function-seq-take! (&mut fns) 0))
@@ -107460,6 +107504,7 @@ i0.cont:
     (match bn-step2-prog
       [(Program _ fns _ _)
         (match (opt.opt-bounds-narrow-function-pass
+          (&mut (opt.opt-clone-spans-empty))
           bases
           (&mut (opt.opt-use-cache-new))
           (ir.compiler-ir-function-seq-take! (&mut fns) 0))
@@ -112423,6 +112468,7 @@ i0.cont:
     [_cf-push : unit (ir.compiler-ir-function-builder-push! (&mut cf-fb) cf-fn)]
     [cf-packed : ir.CompilerIrFunctionSeq
       (opt.opt-ipa-arg-pack-program
+        (&mut (ir.compiler-source-spans-empty))
         pools
         bases
         (& empty-globals)
@@ -112479,6 +112525,7 @@ i0.cont:
       (ir.compiler-ir-function-builder-push! (&mut loop-fb) loop-fn)]
     [loop-packed : ir.CompilerIrFunctionSeq
       (opt.opt-ipa-arg-pack-program
+        (&mut (ir.compiler-source-spans-empty))
         pools
         bases
         (& empty-globals)
@@ -117895,6 +117942,7 @@ return %3"]
         [in-serial (opt.opt-optimizer-input-new 0 0)]
         [tiled
           (opt.optimize-function-seq-with-level-and-summaries
+            (&mut (ir.compiler-source-spans-empty))
             pools
             bases
             (opt-test-tile-fixture-seq)
@@ -117907,6 +117955,7 @@ return %3"]
           (opt.compiler-opt-debug-enter! session false "__tile_bmax_1__" false)]
         [serial
           (opt.optimize-function-seq-with-level-and-summaries
+            (&mut (ir.compiler-source-spans-empty))
             pools
             bases
             (opt-test-tile-fixture-seq)
@@ -117988,6 +118037,7 @@ return %3"]
       [range-scratch : arena.Arena (arena.make)]
       [optimized
         (opt.optimize-function-seq-escaping-with-summaries
+          (&mut (ir.compiler-source-spans-empty))
           pools
           bases
           (ir.clone-compiler-ir-function-seq (& funcs))
