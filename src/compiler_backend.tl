@@ -28387,7 +28387,7 @@ tl_shared_object_init:
       (be_peephole.compiler-backend-peephole-asm-once-records
         backend-state
         stream
-        (be_state.compiler-backend-global-shared-view asm)
+        asm
         drop-fallthrough?)]
     [_probed : unit
       (when
