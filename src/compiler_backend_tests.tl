@@ -49,7 +49,6 @@
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
 (import stdlib.text_buf)
-(import stdlib.text_buf_borrowed)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
 (import stdlib.arena)
@@ -6701,7 +6700,6 @@ entry:
       (match (windows_asm.assemble-windows-x64 (& text))
         [(Ok bytes) bytes]
         [(Err message) (io.panic message)])]
-    [stream (be_state.compiler-backend-state-stream-state state)]
     (check-win64-push-frame
       (& obj)
       "_tl_keep"
@@ -23454,7 +23452,6 @@ entry:
       assignments
       2
       1
-      1
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
       [(Ok asm) (string.eq asm "    leaq -16(%rbp), %r12\n")]
@@ -39230,7 +39227,6 @@ entry:
             (when
               windows?
               (let
-                [stream (be_state.compiler-backend-state-stream-state state)]
                 [obj
                   (match (windows_asm.assemble-windows-x64 (& asm))
                     [(Ok bytes) bytes]
@@ -39855,8 +39851,9 @@ entry:
         (compiler-backend-win64-fpo-seh-prologue-ok?)
         (compiler-backend-win64-xmm-callee-save-homes-ok?)
         (compiler-backend-win64-framed-save-description-ok?))
-      (compiler-backend-emit-shapes-ok?)
-      (compiler-backend-stream-home-keeps-stable-root-ok?)
+      (and
+        (compiler-backend-emit-shapes-ok?)
+        (compiler-backend-stream-home-keeps-stable-root-ok?))
       (and
         (compiler-parallel-move-self-test?)
         (compiler-backend-phi-parallel-copy-ok?)
