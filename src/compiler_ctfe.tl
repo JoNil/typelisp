@@ -15070,6 +15070,22 @@
               (cfloat.compiler-float-format-f64
                 (cfloat.compiler-float-round-f32-as-f64 n))))]
         [_ (ctfe-value-to-literal value)])]
+    ;; A u64 at or above 2^63 is spelled as its unsigned value, which checks.
+    [(U64)
+      (match value
+        [(I64 n)
+          (if (< n 0)
+            (let
+              [q : u64 (/ (cast n : u64) (ann 10 : u64))]
+              [digit : u64 (- (cast n : u64) (* q (ann 10 : u64)))]
+              (ast.ast-lit-int-from-text
+                n
+                (&
+                  (str_cat.str-cat
+                    (string.int->string (cast q : i64))
+                    (string.int->string (cast digit : i64))))))
+            (ctfe-value-to-literal value))]
+        [_ (ctfe-value-to-literal value)])]
     [(Region _ inner)
       (ctfe-value-to-literal-for-type value (& (ast.ty-node-get inner)))]
     [_ (ctfe-value-to-literal value)]))

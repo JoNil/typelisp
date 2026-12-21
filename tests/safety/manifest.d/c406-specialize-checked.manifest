@@ -12,3 +12,7 @@ spec_checked_decl_length_reject|check-fail|tests/safety/spec_checked_decl_length
 spec_checked_local_reject|check-fail|tests/safety/spec_checked_local_reject.tl|tests/safety/spec_checked_local_reject.tl:6:6|error[E0506]: compile-time evaluation cannot reference runtime variable 'string-length'
 spec_checked_untaken_arm_reject|check-fail|tests/safety/spec_checked_untaken_arm_reject.tl|tests/safety/spec_checked_untaken_arm_reject.tl:11:5|error[E0206]: typecheck: if branches must match
 spec_checked_unknown_type_reject|check-fail|tests/safety/spec_checked_unknown_type_reject.tl|tests/safety/spec_checked_unknown_type_reject.tl:5:8|error[E0201]: typecheck: unknown type Pair
+spec_checked_for_owned_local_reject|check-fail|tests/safety/spec_checked_for_owned_local_reject.tl|tests/safety/spec_checked_for_owned_local_reject.tl:14:20|error[E0506]: compile-time evaluation cannot reference runtime variable 'string-length'
+spec_checked_for_owned_shadow|run-exit|tests/safety/spec_checked_for_owned_shadow.tl|42|-
+spec_checked_u64_high|run-exit|tests/safety/spec_checked_u64_high.tl|42|-
+spec_checked_arg_type_reject|check-fail|tests/safety/spec_checked_arg_type_reject.tl|tests/safety/spec_checked_arg_type_reject.tl:6:6|error[E0701]: comptime argument 'n' for function 'g' has type bool, expected i64

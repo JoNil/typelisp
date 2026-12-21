@@ -88216,8 +88216,19 @@
   [env : TcTypeEnv]
   [id : i64]
   [expected : ast.AstMaybeType]) : ctfe_support.ResultCtfe
+  (tc-ctfe-comptime-eval-check
+    ctx
+    id
+    expected
+    (tc-ctfe-comptime-check ctx env id expected)))
+
+;; Comptime body ID evaluated from CHECK, its check at EXPECTED.
+(define (tc-ctfe-comptime-eval-check
+  [ctx : TcContext]
+  [id : i64]
+  [expected : ast.AstMaybeType]
+  [check : TcCtfeCheck]) : ctfe_support.ResultCtfe
   (let
-    [check : TcCtfeCheck (tc-ctfe-comptime-check ctx env id expected)]
     [ctfe-env : ctfe_support.CtfeEnv
       (tc-ctfe-env-for-comptime ctx (& (tc-context-expr-get ctx id)))]
     (match check.ty
@@ -88297,18 +88308,20 @@
     (tc-type-walk-restore! binding)
     (match top
       [(Ok top-env)
+        ;; Each module's environment is built once, in the job's persistent
+        ;; module-environment cache, against this program's top environment.
+        (tc-hygiene-reset-active-top-env! (tc-context-macro-state ctx) top-env)
         (Ok
           (lambda ([decl-paths : (& ast.AstDeclPathList)]
             [arg : spec.SpecComptimeArg]) : ctfe_support.ResultCtfe
             (tc-spec-in-pools
               (tc-context-pools ctx)
-              (tc-spec-comptime-arg-eval ctx top-env decl-paths arg))))]
+              (tc-spec-comptime-arg-eval ctx decl-paths arg))))]
       [(Err message) (Err (box (tc-diag-at-start message)))])))
 
 ;; ARG checked and evaluated in its module's scope; it cannot capture a local.
 (define (tc-spec-comptime-arg-eval
   [ctx : TcContext]
-  [top-env : TcTypeEnv]
   [paths : (& paths ast.AstDeclPathList)]
   [arg : spec.SpecComptimeArg]) : ctfe_support.ResultCtfe
   (let
@@ -88340,43 +88353,41 @@
       arg.expr)
       [(Err message) (return (Err (tc-diag-at-expr-id mctx arg.expr message)))]
       [(Ok) unit])
-    (match (tc-module-local-env-cached-id
-      ctx
-      top-env
-      (& module)
-      arg.module
-      (tc-empty-module-local-env-cache))
-      [(Ok module-env _)
+    (match (tc-hygiene-definition-env-id-inner ctx module arg.module)
+      [(Ok module-env)
         (let
           ;; A body's environment, as `tc-check-decl-with-global-env` checks it.
           [env : TcTypeEnv (tc-hygiene-global-env module-env)]
           [job : TcJobState (tc-context-job-state mctx)]
           [binding : TcTypeWalkBinding (tc-type-walk-bind! job)]
-          [result : ctfe_support.ResultCtfe
-            (tc-ctfe-comptime-eval mctx env arg.expr (No))]
+          [check : TcCtfeCheck (tc-ctfe-comptime-check mctx env arg.expr (No))]
           ;; The argument has its parameter's type exactly.
-          (match (tc-ctfe-comptime-check mctx env arg.expr (No)).ty
-            [(Some ty)
-              (match arg.expected
-                [(Some want)
-                  (unless
-                    (tc-type-eq
+          [mismatch : String
+            (match check.ty
+              [(Some ty)
+                (match arg.expected
+                  [(Some want)
+                    (if (tc-type-eq
                       (tc-resolve-type-ref mctx (& want))
                       (tc-resolve-type-ref mctx (& ty)))
-                    (set!
-                      result
-                      (Err
-                        (box
-                          (spec.spec-diagnostic-at-expr
-                            (SpecializationArgument)
-                            (& (tc-context-expr-get mctx arg.expr))
-                            (str_cat.str-cat
-                              "comptime argument has type "
-                              (tc-type-render ty)
-                              ", expected "
-                              (tc-type-render want)))))))]
-                [(No) unit])]
-            [(No) unit])
+                      ""
+                      (str_cat.str-cat
+                        arg.what
+                        " has type "
+                        (tc-type-render ty)
+                        ", expected "
+                        (tc-type-render want)))]
+                  [(No) ""])]
+              [(No) ""])]
+          [result : ctfe_support.ResultCtfe
+            (if (= (string.string-length (& mismatch)) 0)
+              (tc-ctfe-comptime-eval-check mctx arg.expr (No) check)
+              (Err
+                (box
+                  (spec.spec-diagnostic-at-expr
+                    (SpecializationArgument)
+                    (& (tc-context-expr-get mctx arg.expr))
+                    mismatch))))]
           (tc-type-walk-restore! binding)
           result)]
       [(Err message) (Err (box (tc-diag-at-start message)))])))
