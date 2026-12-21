@@ -2,8 +2,7 @@
 ;; - Calling stdlib.runtime.atomic-i64-load-ptr emits the structural inline
 ;;   memory runtime helper `tl_atomic_i64_load_ptr`, which triggers
 ;;   `precheck:sym-runtime` at -O2 on both Linux ELF64 and Windows COFF64.
-;; - `call-fallback-control` performs a call, triggering `precheck:instr-shape`
-;;   at unframed -O0 while lowering via MIR at -O2.
+;; - `call-fallback-control` performs a call and lowers via MIR at -O0 and -O2.
 (import stdlib.runtime)
 
 (define (atomic-load-control [seed : i64]) : i64

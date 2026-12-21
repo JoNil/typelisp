@@ -46,8 +46,19 @@ in fn-globl _tl_by_value_aggregate_abi_abi_memory_array_roundtrip
 match ^[[:space:]]+movq[[:space:]]+%rdi,
 match ^[[:space:]]+(leaq|movq)[[:space:]]+[1-9][0-9]*\(%rsp\)
 count = 1 ^[[:space:]]+movups[[:space:]]+\([^)]*\),[[:space:]]*%xmm[0-9]+$
-count = 1 ^[[:space:]]+movups[[:space:]]+%xmm[0-9]+,[[:space:]]*\([^)]*\)$
-metric copy24-sequences = 1
+count = 1 ^[[:space:]]+movups[[:space:]]+%xmm[0-9]+,[[:space:]]*0?\([^)]*\)$
+# One correlated 24-byte copy: 16 bytes through an XMM, then the last word
+# (written out because MIR spells the zero displacement, `0(%reg)`).
+capture src ^[[:space:]]+movups[[:space:]]+\((%r[a-z0-9]+)\),[[:space:]]*%xmm[0-9]+$
+capture vec ^[[:space:]]+movups[[:space:]]+\(%r[a-z0-9]+\),[[:space:]]*(%xmm[0-9]+)$
+capture dst ^[[:space:]]+movups[[:space:]]+%xmm[0-9]+,[[:space:]]*0?\((%r[a-z0-9]+)\)$
+after ^[[:space:]]+movups[[:space:]]+\({{src}}\),[[:space:]]*{{vec}}$
+next-line ^[[:space:]]+movups[[:space:]]+{{vec}},[[:space:]]*0?\({{dst}}\)$
+capture word ^[[:space:]]+movq[[:space:]]+16\({{src}}\),[[:space:]]*(%r[a-z0-9]+)$
+after ^[[:space:]]+movups[[:space:]]+{{vec}},[[:space:]]*0?\({{dst}}\)$
+next-line ^[[:space:]]+movq[[:space:]]+16\({{src}}\),[[:space:]]*{{word}}$
+after ^[[:space:]]+movq[[:space:]]+16\({{src}}\),[[:space:]]*{{word}}$
+next-line ^[[:space:]]+movq[[:space:]]+{{word}},[[:space:]]*16\({{dst}}\)$
 match ^[[:space:]]+movq[[:space:]]+[^,]+,[[:space:]]*%rax$
 not-match ^[[:space:]]+call[[:space:]].*(clone|memcpy)
 
@@ -55,13 +66,25 @@ case windows
 target windows-x86_64
 not-empty
 not-match ^[[:space:]]+mov(s[sd]|ss|ups|dqa|dqu)[[:space:]]+%r[a-z0-9]+,[[:space:]]*%xmm[0-9]+$
-# Win64 memory array: caller sret in rcx, a private byref temporary in rdx.
+# Win64 memory array: caller sret in rcx, a private byref temporary in rdx,
+# which MIR addresses in place instead of first copying the pointer.
 in fn-globl _tl_by_value_aggregate_abi_abi_memory_array_roundtrip
 match ^[[:space:]]+movq[[:space:]]+%rcx,
-match ^[[:space:]]+movq[[:space:]]+%rdx,
+match ^[[:space:]]+mov[a-z]+[[:space:]]+[^,]*\(%rdx[,)]
 count = 1 ^[[:space:]]+movups[[:space:]]+\([^)]*\),[[:space:]]*%xmm[0-9]+$
-count = 1 ^[[:space:]]+movups[[:space:]]+%xmm[0-9]+,[[:space:]]*\([^)]*\)$
-metric copy24-sequences = 1
+count = 1 ^[[:space:]]+movups[[:space:]]+%xmm[0-9]+,[[:space:]]*0?\([^)]*\)$
+# One correlated 24-byte copy: 16 bytes through an XMM, then the last word
+# (written out because MIR spells the zero displacement, `0(%reg)`).
+capture src ^[[:space:]]+movups[[:space:]]+\((%r[a-z0-9]+)\),[[:space:]]*%xmm[0-9]+$
+capture vec ^[[:space:]]+movups[[:space:]]+\(%r[a-z0-9]+\),[[:space:]]*(%xmm[0-9]+)$
+capture dst ^[[:space:]]+movups[[:space:]]+%xmm[0-9]+,[[:space:]]*0?\((%r[a-z0-9]+)\)$
+after ^[[:space:]]+movups[[:space:]]+\({{src}}\),[[:space:]]*{{vec}}$
+next-line ^[[:space:]]+movups[[:space:]]+{{vec}},[[:space:]]*0?\({{dst}}\)$
+capture word ^[[:space:]]+movq[[:space:]]+16\({{src}}\),[[:space:]]*(%r[a-z0-9]+)$
+after ^[[:space:]]+movups[[:space:]]+{{vec}},[[:space:]]*0?\({{dst}}\)$
+next-line ^[[:space:]]+movq[[:space:]]+16\({{src}}\),[[:space:]]*{{word}}$
+after ^[[:space:]]+movq[[:space:]]+16\({{src}}\),[[:space:]]*{{word}}$
+next-line ^[[:space:]]+movq[[:space:]]+{{word}},[[:space:]]*16\({{dst}}\)$
 match ^[[:space:]]+movq[[:space:]]+[^,]+,[[:space:]]*%rax$
 not-match ^[[:space:]]+call[[:space:]].*(clone|memcpy)
 # Win64 8-byte arrays use integer value transport in rcx and rax.
@@ -71,16 +94,16 @@ match ^[[:space:]]+movq[[:space:]]+[^,]+,[[:space:]]*%rax$
 # Win64 16-byte arrays: sret rcx, byref temporary rdx, one 16-byte copy.
 in fn-globl _tl_by_value_aggregate_abi_abi_array_u8_16
 match ^[[:space:]]+movq[[:space:]]+%rcx,
-match ^[[:space:]]+movq[[:space:]]+%rdx,
+match ^[[:space:]]+mov[a-z]+[[:space:]]+[^,]*\(%rdx[,)]
 count = 1 ^[[:space:]]+movups[[:space:]]+\([^)]*\),[[:space:]]*%xmm[0-9]+$
-count = 1 ^[[:space:]]+movups[[:space:]]+%xmm[0-9]+,[[:space:]]*\([^)]*\)$
+count = 1 ^[[:space:]]+movups[[:space:]]+%xmm[0-9]+,[[:space:]]*0?\([^)]*\)$
 match ^[[:space:]]+movq[[:space:]]+[^,]+,[[:space:]]*%rax$
 # Three bytes are not a Win64 register return size: sret rcx, byref rdx, and
 # exactly a two-byte word plus the remaining byte. The 32-bit destinations
 # also clear the upper halves of their 64-bit registers.
 in fn-globl _tl_by_value_aggregate_abi_abi_array_u8_3
 match ^[[:space:]]+movq[[:space:]]+%rcx,
-match ^[[:space:]]+movq[[:space:]]+%rdx,
+match ^[[:space:]]+mov[a-z]+[[:space:]]+[^,]*\(%rdx[,)]
 count = 1 ^[[:space:]]+movzwl[[:space:]]+\([^)]*\),[[:space:]]*%(e[a-z]+|r[0-9]+d)$
 count = 1 ^[[:space:]]+movw[[:space:]]+%r[a-z0-9]+w,[[:space:]]*\([^)]*\)$
 count = 1 ^[[:space:]]+movzbl[[:space:]]+2\(%r[a-z0-9]+\),[[:space:]]*%(e[a-z]+|r[0-9]+d)$

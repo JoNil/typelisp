@@ -103,7 +103,7 @@ match # UWOP_SAVE_XMM128 %xmm6, [0-9]+$
 # opposite edge of the opt0/1 layout; both need the equality parity guards.
 case scalar-float-compare-branches
 source tests/integration/float_comparisons.tl
-opt 0 1 2
+opt 1 2
 in fn tl_inverse_mask_f64
 count >= 6 ^[[:space:]]+ucomisd[ ]
 count = 2 ^[[:space:]]+jp[ ]
@@ -113,6 +113,30 @@ not-match ^[[:space:]]+set[a-z]+[ ]
 in fn tl_inverse_mask_f32
 count >= 6 ^[[:space:]]+ucomiss[ ]
 count = 2 ^[[:space:]]+jp[ ]
+count >= 2 ^[[:space:]]+j(a|be)[ ]
+count >= 2 ^[[:space:]]+j(ae|b)[ ]
+not-match ^[[:space:]]+set[a-z]+[ ]
+
+# -O0 keeps the empty unit arms, and MIR duplicates the `!=` compare into the
+# `=` arm's jump: three parity guards, every equality compare still guarded.
+case scalar-float-compare-branches-opt0
+source tests/integration/float_comparisons.tl
+opt 0
+in fn tl_inverse_mask_f64
+count >= 6 ^[[:space:]]+ucomisd[ ]
+count = 3 ^[[:space:]]+jp[ ]
+count = 3 ^[[:space:]]+j(e|ne)[ ]
+after ^[[:space:]]+ucomisd[ ]
+next-line ^[[:space:]]+jp[ ]
+count >= 2 ^[[:space:]]+j(a|be)[ ]
+count >= 2 ^[[:space:]]+j(ae|b)[ ]
+not-match ^[[:space:]]+set[a-z]+[ ]
+in fn tl_inverse_mask_f32
+count >= 6 ^[[:space:]]+ucomiss[ ]
+count = 3 ^[[:space:]]+jp[ ]
+count = 3 ^[[:space:]]+j(e|ne)[ ]
+after ^[[:space:]]+ucomiss[ ]
+next-line ^[[:space:]]+jp[ ]
 count >= 2 ^[[:space:]]+j(a|be)[ ]
 count >= 2 ^[[:space:]]+j(ae|b)[ ]
 not-match ^[[:space:]]+set[a-z]+[ ]

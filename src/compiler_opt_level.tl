@@ -7,3 +7,8 @@
 
 (define (opt-level-speed? [level : i64]) : bool
   (= level 2))
+
+;; Every level emits through typed MIR except -O0 with debug info, whose DWARF
+;; parameter locations only the legacy text backend writes.
+(define (opt-level-mir-asm? [level : i64] [debug? : bool]) : bool
+  (or (>= level 1) (not debug?)))
