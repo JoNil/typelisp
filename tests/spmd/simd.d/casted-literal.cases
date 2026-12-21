@@ -1,0 +1,53 @@
+target -
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+
+# The masked bare-literal exception must not admit annotated conversions.
+file masked_annotated_literal.tl
+(define (fill [dst : (&mut (Slice f64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (when (!= i 1)
+      (set! (array-ref dst i) (cast (ann 16777217.0 : f32) : f64)))))
+(define (main) : i64
+  (let [dst (make-array f64 9)]
+    (fill (&mut dst) 9)
+    0))
+end-file
+
+case casted-literal-ir
+source tests/spmd/casted_literal.tl
+args --verify-ir
+exit 0
+if-mode sse2 avx2 avx512
+in fn _tl_casted_literal_fill
+contains addpd
+in fn _tl_casted_literal_letters
+contains paddq
+in fn _tl_casted_literal_masked
+contains foreach_mask_preheader
+end-if
+
+case casted-literal-controls-ir
+source tests/spmd/casted_literal_controls.tl
+args --verify-ir
+exit 0
+if-mode sse2 avx2 avx512
+in fn _tl_casted_literal_controls_controls
+contains addpd
+end-if
+
+case casted-literal-values
+source tests/spmd/{{each}}.tl
+each casted_literal casted_literal_controls
+do link-run
+exit 42
+in stderr
+empty
+
+case masked-annotated-literal
+source {{work}}/masked_annotated_literal.tl
+exit scalar=0 sse2=0 avx2=1 avx512=1
+if-mode avx2 avx512
+in stderr
+contains SPMD numeric conversion from f32 to f64 is unsupported in masked control context
+end-if
