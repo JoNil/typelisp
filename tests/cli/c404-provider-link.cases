@@ -1,0 +1,390 @@
+# A dependency archive links against the source stdlib providers its build
+# recorded in its runtime inputs; the consumer reloads each by path under the
+# dependency's view, checks its identity and emits it. One suffix under two
+# declared modules is two providers (#11970).
+do none
+target -
+opt 0 1 2 s
+
+case c404-link-conditional-module
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode"))
+end-file
+file source/stdlib/variant.tl
+(cfg dep-mode (module stdlib.priv))
+(cfg (not dep-mode) (module stdlib.pub))
+(define (choice) : i64 (cfg dep-mode 9 42))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+step ad-cold
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 51
+step ad-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 51
+step da-cold
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 51
+step da-warm
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 51
+
+# The same declared names from two packages' stdlib roots.
+case c404-link-two-roots
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (cfg "dep-mode") (stdlib-root "../private"))
+end-file
+file private/variant.tl
+(module stdlib.priv) (define (choice) : i64 9)
+end-file
+file public/variant.tl
+(module stdlib.pub) (define (choice) : i64 42)
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../public"))
+end-file
+file ad/src/main.tl
+(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../public"))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
+end-file
+step ad-cold
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 51
+step ad-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 51
+step da-cold
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 51
+step da-warm
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 51
+
+# A dependency's call into a source stdlib function the consumer does not call
+# itself stays linked at every optimization level (#11970).
+case c404-link-unused-by-app
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (f) : i64 (string.string-length (& (string.append "ab" "cde"))))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.string as direct) (import dep.src.lib as dep) (define (main) : i64 (dep.f))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.string as direct) (define (main) : i64 (dep.f))
+end-file
+step ad-cold
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 5
+step da-cold
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 5
+
+# Providers read the root package's debug, so a debug app and a default
+# dependency share stdlib.runtime, and the mirror.
+case c404-link-root-debug
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.runtime) (define (answer) : i64 (runtime.string-length "1234567"))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (profile dev (debug true)))
+end-file
+file ad/src/main.tl
+(import stdlib.runtime as direct) (import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (profile dev (debug true)))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.runtime as direct) (define (main) : i64 (dep.answer))
+end-file
+step ad-cold
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step ad-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step da-cold
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step da-warm
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+case c404-link-dependency-debug
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (profile dev (debug true)))
+end-file
+file dep/src/lib.tl
+(import stdlib.runtime) (define (answer) : i64 (runtime.string-length "1234567"))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.runtime as direct) (import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.runtime as direct) (define (main) : i64 (dep.answer))
+end-file
+step ad-cold
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step ad-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step da-cold
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step da-warm
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# A dependency's interface names a type from a source stdlib module whose code
+# it never calls; its module record still loads that module for the consumer.
+case c404-link-interface-only-module
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file source/stdlib/variant.tl
+(defstruct Box (v i64))
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (make) : variant.Box (variant.Box 33))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (let [b (dep.make)] b.v))
+end-file
+step check
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 0
+step run
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 33
+
+# A warm build keeps the providers its archive was published with; a changed
+# provider rebuilds the consumer, and a record that no longer matches the
+# archive is rebuilt rather than trusted.
+case c404-link-provider-change
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file source/stdlib/variant.tl
+(define (a) : i64 3)
+(define (b) : i64 4)
+end-file
+file dep/src/lib.tl
+(import stdlib.variant) (define (answer) : i64 (variant.a))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+step cold
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 3
+in file {{dir}}/dep/target/dev/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs
+contains source-provider 35:stdlib/variant.tl::stdlib.variant/a
+step warm-no-op
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 0
+stdout contains Fresh
+stdout not-contains Built
+step poisoned-record
+sh printf 'source-provider 35:stdlib/variant.tl::stdlib.variant/b\n' >> "{{dir}}/dep/target/dev/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs"
+sh printf '(import dep.src.lib as dep) (define (main) : i64 (+ 1 (dep.answer)))\n' > "{{dir}}/app/src/main.tl"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 4
+in file {{dir}}/dep/target/dev/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs
+not-contains stdlib.variant/b
+step malformed-record
+sh sed -i 's/^tli-output /source-provider 3:abc\ntli-output /' "{{dir}}/dep/target/dev/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs"
+sh printf '(import dep.src.lib as dep) (define (main) : i64 (+ 2 (dep.answer)))\n' > "{{dir}}/app/src/main.tl"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 5
+step changed-provider
+sh printf '(import stdlib.variant) (define (answer) : i64 (variant.b))\n' > "{{dir}}/dep/src/lib.tl"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+exit 6
+
+# An extra TLI has no runtime binding: its source stdlib imports resolve in the
+# consuming session, whose cfg fingerprint it matched, by module name. A
+# conditionally declared module has no such path.
+case c404-link-extra-tli-source-stdlib
+file source/stdlib/variant.tl
+(cfg dep-mode (module stdlib.priv))
+(define (choice) : i64 (cfg dep-mode 9 42))
+end-file
+file producer.tl
+(import stdlib.variant) (define (answer) : i64 (variant.choice))
+end-file
+file consumer.tl
+(import producer) (define (main) : i64 (producer.answer))
+end-file
+cwd {{dir}}
+step named-by-path
+run compile producer.tl --emit-tli --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" -o producer.tli
+exit 0
+run compile consumer.tl --extra-tli producer.tli --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" -o consumer.s
+exit 0
+step conditional-module
+run compile producer.tl --emit-tli --cfg dep-mode --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" -o producer.tli
+exit 0
+run compile consumer.tl --extra-tli producer.tli --cfg dep-mode --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" -o consumer.s
+exit nonzero
+stderr contains cannot read import stdlib/priv.tl
+
+# Every provider module a pass reloads keeps its own owner path: two
+# dependencies, or one using two modules, link each of them (#11970).
+case c404-link-two-dependencies
+opt 0 2
+file da/typelisp.pkg
+(package (name "da") (version "1") (kind lib))
+end-file
+file da/src/lib.tl
+(import stdlib.string) (define (f) : i64 (string.string-length (& (string.append "ab" "c"))))
+end-file
+file db/typelisp.pkg
+(package (name "db") (version "1") (kind lib))
+end-file
+file db/src/lib.tl
+(import stdlib.base64) (define (g) : i64 (base64.base64-value (cast 66 : u8)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (da "../da") (db "../db")))
+end-file
+file app/src/main.tl
+(import da.src.lib as a) (import db.src.lib as b) (define (main) : i64 (+ (a.f) (b.g)))
+end-file
+step run
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 4
+
+case c404-link-one-dependency-two-modules
+opt 0 2
+file source/stdlib/oth.tl
+(define (m) : i64 2)
+end-file
+file source/stdlib/rtg.tl
+(define (n) : i64 7)
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../source/stdlib"))
+end-file
+file dep/src/lib.tl
+(import stdlib.oth) (import stdlib.rtg) (define (f) : i64 (+ (rtg.n) (oth.m)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../source/stdlib"))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.f))
+end-file
+step run
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 9
+
+case c404-link-runtime-global-and-module
+opt 0 2
+file source/stdlib/rtg.tl
+(import stdlib.string)
+(define s : String (string.append "ab" "cdefg"))
+(define n : i64 (string.string-length (& s)))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../source/stdlib"))
+end-file
+file dep/src/lib.tl
+(import stdlib.rtg) (import stdlib.string) (define (f) : i64 (+ rtg.n (string.string-length "xy")))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../source/stdlib"))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.f))
+end-file
+step run
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 9
+
+# A dependency records the prebuilt stdlib modules it imports too, so a
+# consumer's modified copy of one is a conflict, not a silent substitute; a
+# byte-identical copy is the same module. The steps run outside any stdlib
+# tree, as the copies are the only ones the apps read.
+case c404-link-prebuilt-import-copy
+opt 0 2
+file app/stdlib/keep.txt
+keep
+end-file
+sh sed 's/^  (__tl_string_length text))$/  (+ 100 (__tl_string_length text)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/app/stdlib/string.tl"
+file exact/stdlib/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/string.tl" "{{dir}}/exact/stdlib/string.tl"
+file exact/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "stdlib"))
+end-file
+file exact/src/main.tl
+(import stdlib.string as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.string-length "ab")))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "stdlib"))
+end-file
+file app/src/main.tl
+(import stdlib.string as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.string-length "ab")))
+end-file
+cwd dep
+step modified
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit nonzero
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step exact
+run run --manifest-path "{{dir}}/exact/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 5

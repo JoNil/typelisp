@@ -5836,7 +5836,8 @@
   [manifest-dir : (& str)]
   [deps : (& compiler_load.CompilerPkgDeps)]
   [emit-entry : bool]
-  [cfgs : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
+  [cfgs : sym_i64_env.SymI64Env]
+  [root : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
   (let
     [loaded : compiler_load.ResultCompilerLoadWithPaths
       (events.compiler-phase
@@ -5852,7 +5853,8 @@
             manifest-dir
             deps
             emit-entry
-            cfgs)))]
+            cfgs
+            root)))]
     (compiler-driver-package-runtime-capture-frontend! scope)
     (match loaded
       [(Err diag)

@@ -422,7 +422,6 @@
         (begin
           (cfg compile-profile (compiler-check-profile-finish "typecheck"))
           (if (lower.lower-checked-program-has-unsupported-callable-reference-parameter?
-            (& (compiler_load.compiler-load-serial-test-session-state))
             path
             ctx
             checked-paths)

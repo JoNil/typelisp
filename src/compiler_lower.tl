@@ -11510,6 +11510,38 @@
     cbi.compiler-builtin-id-fix-empty
     (lower_i64_i64_map.with-capacity 8192)))
 
+;; Whether a dependency archive links SYMBOL from the entry's stdlib (#11970).
+(define (lower-provider-root? [symbol : i64]) : bool
+  (let
+    [roots : svec.Vec (load.compiler-load-provider-roots)]
+    (any? [root (& roots)]
+      (string.eq root (& (ir.compiler-ir-symbol-text symbol))))))
+
+;; Push the extern that provides SYMBOL, of TY and STORAGE, to such an archive.
+(define (lower-push-provided-extern!
+  [externs : (&mut ir.CompilerIrExternBuilder)]
+  [symbol : i64]
+  [ty : ast.AstType]
+  [storage : ir.CompilerIrGlobalStorage]
+  [cold? : bool]) : unit
+  (ir.compiler-ir-extern-builder-push!
+    externs
+    (ir.CompilerIrExtern.Extern
+      symbol
+      symbol
+      (ir.compiler-ir-symbol-text symbol)
+      ty
+      (ast.AstExternAbi.TypeLisp)
+      (ci.intern
+        (tli_hydrate.tli-hydrate-archive-user-symbol
+          (& (ir.compiler-ir-symbol-text symbol))))
+      (ast.ast-extern-link-input-list-new)
+      true
+      (ir.CompilerIrReturnStorage.None)
+      false
+      storage
+      cold?)))
+
 (define (lower-reach-add-logical!
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
   [state : (&mut state LowerReachState)]
@@ -14046,6 +14078,7 @@
               entry-path
               name-cache)]
           [main-id : i64 (lower-entry-main-logical-id all-functions)]
+          [provider-roots : svec.Vec (load.compiler-load-provider-roots)]
           [result : LowerPrunedModeResult
             (if (>= main-id 0)
               (begin
@@ -14076,6 +14109,15 @@
                     (& all-functions)
                     (&mut reach-state)
                     main-id)
+                  (for [symbol (& provider-roots)]
+                    (lower-reach-add-logical!
+                      (& all-functions)
+                      (&mut reach-state)
+                      (csym.compiler-symbol-module-key-id-by-id
+                        (ci.intern
+                          (load.compiler-load-provider-symbol-part symbol 1))
+                        (ci.intern
+                          (load.compiler-load-provider-symbol-part symbol 2)))))
                   (lower-reach-add-export-roots-in-module!
                     decls
                     cbi.compiler-builtin-id-fix-empty
@@ -73574,13 +73616,6 @@
             [_ unit]))
         false)]))
 
-(define (lower-source-keep-all-decls?
-  [load-state : (& load.CompilerLoadSessionState)]) : bool
-  (>
-    (array-length
-      (load.compiler-load-session-state-tli-source-stdlib-needed load-state))
-    0))
-
 (define (lower-reachable-unsupported-callable-reference-parameter?
   [entry-path : (& str)]
   [ctx : tc_core.TcContext]
@@ -73620,7 +73655,6 @@
         (lower-program-has-unsupported-callable-reference-parameter? ctx kept)])))
 
 (define (lower-checked-program-has-unsupported-callable-reference-parameter?
-  [load-state : (& load.CompilerLoadSessionState)]
   [entry-path : (& str)]
   [ctx : tc_core.TcContext]
   [paths : ast.AstDeclPathList]) : bool
@@ -73636,14 +73670,12 @@
           (lower-program-has-unsupported-callable-reference-parameter?
             ctx
             (& program))
-          (or
-            (lower-source-keep-all-decls? load-state)
-            (lower-reachable-unsupported-callable-reference-parameter?
-              entry-path
-              ctx
-              pools
-              program
-              paths)))]
+          (lower-reachable-unsupported-callable-reference-parameter?
+            entry-path
+            ctx
+            pools
+            program
+            paths))]
       (unsafe
         (ast.ast-pool-selection-restore! saved))
       unsupported?)))
@@ -78128,6 +78160,20 @@
                                         (deref (& global-ty))
                                         value
                                         (Word))]))
+                                (when
+                                  (lower-provider-root? global-symbol)
+                                  (match (&
+                                    (array-ref
+                                      cur-globals.slots
+                                      (- cur-globals.len 1)))
+                                    [(Global _ cell-ty _ storage)
+                                      (lower-push-provided-extern!
+                                        (&mut cur-externs)
+                                        global-symbol
+                                        cell-ty
+                                        (ir.compiler-ir-global-storage-clone
+                                          storage)
+                                        false)]))
                                 (lower-module-ownership-record-global-id!
                                   lower-state
                                   global-symbol
@@ -78360,6 +78406,24 @@
                                             lower-state
                                             "function"
                                             logical-name))
+                                        (when
+                                          (lower-provider-root? function-symbol)
+                                          (lower-push-provided-extern!
+                                            (&mut cur-externs)
+                                            function-symbol
+                                            (ast.ast-ty-func
+                                              (tc_core.tc-type-list-without-regions
+                                                (tc_core.tc-param-type-list
+                                                  decl-ctx
+                                                  params))
+                                              (&
+                                                (tc_core.tc-type-without-regions
+                                                  (tc_core.tc-resolve-type
+                                                    decl-ctx
+                                                    ret))))
+                                            (ir.CompilerIrGlobalStorage.Word)
+                                            (ast.ast-decl-meta-cold?
+                                              (& decl-meta))))
                                         (lower-module-ownership-record-functions!
                                           lower-state
                                           (& lowered-functions)
@@ -80079,42 +80143,38 @@
                   (arena.tl_arena_make)
                   0)]
               [reach-keep-plan : LowerDeclKeepPlan
-                (if (lower-source-keep-all-decls? (& driver.load-state))
-                  (lower-decl-keep-plan-all
-                    (match (& specialized)
-                      [(Program decls) (ast.ast-decl-list-len decls)]))
-                  (if needs-specialization
-                    (let
-                      [enclosing : i64 (arena.tl_arena_current)]
-                      [_enter : unit
-                        (unsafe
-                          (arena.tl_arena_set prune-names-arena))]
-                      [built : LowerNameEnv
-                        (match (& specialized)
-                          [(Program decls)
-                            (lower-name-env-from-decls-with-state
-                              driver.lower-state
-                              decls
-                              specialized-paths
-                              entry-path
-                              Nil)])]
-                      [_leave : unit
-                        (unsafe
-                          (arena.tl_arena_set enclosing))]
-                      (lower-driver-prune-keep-plan-in-scratch
-                        driver.lower-state
-                        driver.pools
-                        entry-path
-                        (& specialized)
-                        (& specialized-paths)
-                        (& built)))
+                (if needs-specialization
+                  (let
+                    [enclosing : i64 (arena.tl_arena_current)]
+                    [_enter : unit
+                      (unsafe
+                        (arena.tl_arena_set prune-names-arena))]
+                    [built : LowerNameEnv
+                      (match (& specialized)
+                        [(Program decls)
+                          (lower-name-env-from-decls-with-state
+                            driver.lower-state
+                            decls
+                            specialized-paths
+                            entry-path
+                            Nil)])]
+                    [_leave : unit
+                      (unsafe
+                        (arena.tl_arena_set enclosing))]
                     (lower-driver-prune-keep-plan-in-scratch
                       driver.lower-state
                       driver.pools
                       entry-path
                       (& specialized)
                       (& specialized-paths)
-                      (& names))))]
+                      (& built)))
+                  (lower-driver-prune-keep-plan-in-scratch
+                    driver.lower-state
+                    driver.pools
+                    entry-path
+                    (& specialized)
+                    (& specialized-paths)
+                    (& names)))]
               (unless
                 (= prune-names-arena 0)
                 (unsafe
