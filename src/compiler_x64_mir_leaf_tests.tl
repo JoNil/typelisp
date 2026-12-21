@@ -20033,7 +20033,7 @@ entry:
 ;; and Windows open COFF) lower located bounds/div/shift/panic aborts (via
 ;; `tl_abort_thunk.{o,d,s,p}.at`) and dense switches through typed MIR with
 ;; zero new MIR opcodes (`mir-op-count == 63`). A call may name its entry's
-;; staging thunk (`tl_abort_thunk.o.at.<moves>`, mir_shrink.fold-abort-staging!).
+;; setup thunk (`tl_abort_thunk.o.at.<body>`, mir_shrink.outline-abort-thunks!).
 (test
   mir-fsec-located-abort-and-switch-elf-and-coff
   (test.assert-i64-eq

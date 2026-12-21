@@ -18259,6 +18259,7 @@
     (set!
       b.readable-symbol
       (bsc.compiler-backend-function-readable-symbol pi ctx.fname))
+    (set! b.crypto? ctx.crypto?)
     (let
       [sink-handle : mo.MirDataSinkHandle
         (mo.mir-data-sink-from-address

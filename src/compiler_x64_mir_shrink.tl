@@ -12,15 +12,15 @@
 ;;   jumps into an earlier copy.
 ;; - argument entries (ELF): the calls of one function that all copy the same
 ;;   preserved register to the same argument register take an entry that does;
-;; - abort staging thunks: the argument copies shared by located abort calls
-;;   move into the abort thunk they call;
+;; - abort thunks: argument setups that located abort calls share move into
+;;   a thunk that runs them and jumps to the handler;
 ;; compiler_x64_mir_object applies the fold and tail plans while encoding.
-(import compiler_abi as abi)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_outline_miner as miner)
 (import compiler_x64_mir_object as mir_obj)
 (import stdlib.hashmap)
 (import stdlib.iterator)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.vector)
 (import (hashmap.hashmap i64 i64) as shrink_map)
@@ -730,11 +730,12 @@
 (define (outline-unit-check?
   [instrs : (& mir_instrs.Vec)]
   [fu : (& mir_obj.MirFunctionUnit)]
-  [framed? : bool]) : bool
+  [framed? : bool]
+  [sections? : bool]) : bool
   (let
     [end : i64 (+ fu.instr-start fu.instr-len)]
     (and
-      (not fu.function-section)
+      (or sections? (not fu.function-section))
       (< fu.debug-fn 0)
       (not
         (any? [k (iterator.range fu.instr-start end)]
@@ -773,7 +774,7 @@
 (define (outline-unit?
   [instrs : (& mir_instrs.Vec)]
   [fu : (& mir_obj.MirFunctionUnit)]) : bool
-  (outline-unit-check? instrs fu false))
+  (outline-unit-check? instrs fu false false))
 
 ;; First block of an aligned ELF framed region (`(8*pushes + sub) % 16 == 8`),
 ;; or -1 for a frameless or unaligned leaf. `prolog-start-b` receives the block
@@ -941,7 +942,11 @@
           (and
             (< fu.helper 0)
             (or (= view.fold.len 0) (< (array-ref view.fold.slots f) 0))
-            (outline-unit-check? (& view.instrs) fu (and size? (not wrap?)))
+            (outline-unit-check?
+              (& view.instrs)
+              fu
+              (and size? (not wrap?))
+              false)
             (if size?
               (not (runtime-or-crypto-symbol? (& fu.symbol)))
               fu.cold?))
@@ -1086,12 +1091,130 @@
         true)
       false)))
 
+;; Which plain located abort entry `tl_abort_thunk.<k>.at` (k = o, d, s, p)
+;; `sym` names, or -1.
+(define (abort-entry-index [sym : (& str)]) : i64
+  (cond
+    [(string.eq sym "tl_abort_thunk.o.at") 0]
+    [(string.eq sym "tl_abort_thunk.d.at") 1]
+    [(string.eq sym "tl_abort_thunk.s.at") 2]
+    [(string.eq sym "tl_abort_thunk.p.at") 3]
+    [else -1]))
+
+;; The handler a plain located abort entry jumps to, or "".
+(define (abort-thunk-target [sym : (& str)]) : String
+  (let
+    [e : i64 (abort-entry-index sym)]
+    (cond
+      [(= e 0) "tl_site_tl_oob_abort_at"]
+      [(= e 1) "tl_site_tl_div_abort_at"]
+      [(= e 2) "tl_site_tl_shift_abort_at"]
+      [(= e 3) "tl_site_tl_panic_at"]
+      [else ""])))
+
+;; The COMDAT name of the thunk that runs `len` instructions of `body` from
+;; `from` and then jumps to the handler of `entry`: `entry`, then for each
+;; instruction `.`, its eight byte fields and its `imm` in fixed-width hex.
+;; Equal names mean equal bodies in every object, and any constant spells
+;; (there is no sign).
+(define (abort-thunk-name
+  [entry : (& str)]
+  [body : (& mir_instrs.Vec)]
+  [from : i64]
+  [len : i64]) : String
+  (let
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 (+ (* len 33) 1))]
+    [n : i64 0]
+    (for [q (iterator.range from (+ from len))]
+      (let
+        [ins : mir_obj.MirInstr (array-ref body.slots q)]
+        [head : i64
+          (bit-or
+            (bit-or
+              (bit-or
+                (shl (cast ins.op : i64) 56)
+                (shl (cast ins.width : i64) 48))
+              (bit-or
+                (shl (cast ins.cc : i64) 40)
+                (shl (cast ins.dst : i64) 32)))
+            (bit-or
+              (bit-or
+                (shl (cast ins.src1 : i64) 24)
+                (shl (cast ins.src2 : i64) 16))
+              (bit-or (shl (cast ins.scale : i64) 8) (cast ins.flags : i64))))]
+        (set! (array-ref out n) 46)
+        (+= n 1)
+        (for [word (array head ins.imm)]
+          (for [d (iterator.range 0 16)]
+            (let
+              [v : i64 (bit-and (shr word (* 4 (- 15 d))) 15)]
+              (set!
+                (array-ref out n)
+                (cast
+                  (if (< v 10)
+                    (+ v 48)
+                    (+ v 87))
+                  : u8))
+              (+= n 1))))))
+    (str_cat.str-cat
+      (string.copy entry)
+      (unsafe
+        (string-from-bytes (ptr-cast (__tl_array-data out) : (Ptr u8)) n)))))
+
+;; Drop each plain `tl_abort_thunk.<k>.at` unit that no instruction of the
+;; other units names any more. Its instructions go with the next
+;; `drop-instrs!`. The sink's `abort-thunks` map keeps stale indices for it
+;; and for the units behind it: its lookups recheck the name and fall back to
+;; a scan.
+(define (drop-unnamed-abort-entries!
+  [instrs : (& mir_instrs.Vec)]
+  [syms : (& mir_strings.Vec)]
+  [units : (&mut mir_fn_units.Vec)]) : unit
+  (let
+    [named : (__tl_dyn-array bool) (__tl_make-array bool 4)]
+    (for [f (iterator.range 0 units.len)]
+      (let
+        [fu (& (array-ref units.slots f))]
+        (when
+          (< (abort-entry-index (& fu.symbol)) 0)
+          (for [k
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [si : i64 (mir_obj.mir-instr-sym (& (array-ref instrs.slots k)))]
+              (when
+                (and (>= si 0) (< si syms.len))
+                (let
+                  [e : i64 (abort-entry-index (& (array-ref syms.slots si)))]
+                  (when (>= e 0) (set! (array-ref named e) true)))))))))
+    (let
+      [wp : i64 0]
+      (for [f (iterator.range 0 units.len)]
+        (let
+          [e : i64 (abort-entry-index (& (array-ref units.slots f).symbol))]
+          (unless
+            (and (>= e 0) (not (array-ref named e)))
+            (when
+              (!= wp f)
+              (unsafe
+                (ptr-write!
+                  (ptr-offset (__tl_array-data units.slots) wp)
+                  (ptr-read (ptr-offset (__tl_array-data units.slots) f)))))
+            (+= wp 1))))
+      (set! units.len wp))))
+
 ;; Share repeated straight-line argument setups ahead of located abort calls
-;; (`.L_tl_abort_*`, flagged 1) at -Os. Each profitable setup becomes a leaf
-;; thunk (`tl_mir_athunk_N`, no `.pdata`) ending in `jmp .L_tl_abort_*`, and
-;; each caller replaces `<setup>; call .L_tl_abort_*` with a flagged
-;; `call tl_mir_athunk_N`, keeping the caller's return PC and abort row intact.
-(define (outline-abort-thunks! [sink-address : i64]) : bool
+;; (flagged 1). Each profitable setup becomes a leaf thunk (no `.pdata`) that
+;; ends in the handler jump, and each caller replaces `<setup>; call <entry>`
+;; with a flagged call of the thunk, keeping the caller's return PC and abort
+;; row intact. A closed -Os image does this for `.L_tl_abort_*` with private
+;; `tl_mir_athunk_N` thunks. With `open?`, every compile does it for the
+;; `tl_abort_thunk.<k>.at` entries of COMDAT functions (open COFF, library
+;; objects, C392), with COMDAT thunks named for their bodies
+;; (`abort-thunk-name`) that jump to the handler; frameless leaves take part as
+;; well (their %rsp-relative operands lie above %rsp, `outline-unit-check?`),
+;; crypto units and symbol operands do not, and a plain entry no call names any
+;; more goes.
+(define (outline-abort-thunks! [sink-address : i64] [open? : bool]) : bool
   (let
     [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
     [view : MirShrinkView (shrink-view ptr)]
@@ -1122,12 +1245,12 @@
           (and
             (< fu.helper 0)
             (or (= view.fold.len 0) (< (array-ref view.fold.slots f) 0))
-            (outline-unit-check? (& view.instrs) fu true)
+            (not fu.crypto?)
             (not (runtime-or-crypto-symbol? (& fu.symbol))))
           (let
             [prolog-start-b : i64 -1]
             [prolog-end : i64 fu.instr-start]
-            [start-b : i64
+            [framed-b : i64
               (if coff?
                 (if (coff-framed-unit? fu)
                   (begin
@@ -1145,8 +1268,19 @@
                   fu
                   (&mut prolog-start-b)
                   (&mut prolog-end)))]
+            ;; An open frameless leaf (no ELF prologue, no Win64 frame).
+            [start-b : i64
+              (if (and
+                open?
+                (< framed-b 0)
+                (< prolog-start-b 0)
+                (or (not coff?) (< fu.seh-push-count 0)))
+                0
+                framed-b)]
             (when
-              (>= start-b 0)
+              (and
+                (>= start-b 0)
+                (outline-unit-check? (& view.instrs) fu (>= framed-b 0) open?))
               (for [b (iterator.range start-b fu.block-count)]
                 (let
                   [blo : i64 (array-ref view.blocks.slots (+ fu.block-start b))]
@@ -1168,10 +1302,15 @@
                           (or
                             (= view.tail.len 0)
                             (= (array-ref view.tail.slots c) 0))
-                          (string.is-string-prefix-at
-                            (& (array-ref view.syms.slots cins.imm))
-                            ".L_tl_abort_"
-                            0))
+                          (if open?
+                            (>=
+                              (abort-entry-index
+                                (& (array-ref view.syms.slots cins.imm)))
+                              0)
+                            (string.is-string-prefix-at
+                              (& (array-ref view.syms.slots cins.imm))
+                              ".L_tl_abort_"
+                              0)))
                         (let
                           [node : i64
                             (let
@@ -1219,7 +1358,11 @@
                                 (or
                                   (epilogue-op? ins)
                                   (inside-epilogue? (& view.instrs) klo k)
-                                  (not (outlinable? ins)))
+                                  (not (outlinable? ins))
+                                  ;; A COMDAT body names no object-local symbol.
+                                  (and
+                                    open?
+                                    (>= (mir_obj.mir-instr-sym (& ins)) 0)))
                                 (break))
                               (let
                                 [sz : i64 (tail-bytes (&mut code) ins)]
@@ -1328,6 +1471,9 @@
         [bodies : mir_instrs.Vec (mir_instrs.with-capacity 1024)]
         [thunk-sym : (__tl_dyn-array i64) (__tl_make-array i64 thunk-nodes.len)]
         [gone : (__tl_dyn-array bool) (none-gone instrs.len)]
+        ;; Open thunk names and handlers, for after the write-back.
+        [open-names : mir_strings.Vec (mir_strings.new)]
+        [open-targets : mir_strings.Vec (mir_strings.new)]
         ;; Snapshot rebased thunk bodies before overwriting callers.
         (for [t (iterator.range 0 thunk-nodes.len)]
           (let
@@ -1340,14 +1486,37 @@
                 (in-helper (array-ref instrs.slots (+ st q)))))))
         (in-arena
           (mir_obj.mir-data-sink-home-arena ptr)
-          (for [t (iterator.range 0 thunk-nodes.len)]
-            (set! (array-ref thunk-sym t) syms.len)
-            (mir_strings.push-ref!
-              (&mut syms)
-              (string.concat3-borrowed
-                "tl_mir_athunk_"
-                (& (string.int->string t))
-                ""))))
+          (let
+            [from : i64 0]
+            (for [t (iterator.range 0 thunk-nodes.len)]
+              (let
+                [n : i64 (array-ref thunk-nodes.slots t)]
+                [len : i64 (array-ref node-len.slots n)]
+                (set! (array-ref thunk-sym t) syms.len)
+                (mir_strings.push-ref!
+                  (&mut syms)
+                  (if open?
+                    (abort-thunk-name
+                      (&
+                        (array-ref syms.slots (array-ref node-handler.slots n)))
+                      (& bodies)
+                      from
+                      len)
+                    (string.concat3-borrowed
+                      "tl_mir_athunk_"
+                      (& (string.int->string t))
+                      "")))
+                (when
+                  open?
+                  (mir_strings.push-ref!
+                    (&mut open-names)
+                    (string.copy (& (array-ref syms.slots (- syms.len 1)))))
+                  (mir_strings.push-ref!
+                    (&mut open-targets)
+                    (abort-thunk-target
+                      (&
+                        (array-ref syms.slots (array-ref node-handler.slots n))))))
+                (+= from len)))))
         (for [i (iterator.range 0 site-call.len)]
           (let
             [n : i64 (array-ref chosen i)]
@@ -1365,56 +1534,79 @@
                     (set!
                       (array-ref instrs.slots c).imm
                       (array-ref thunk-sym t))))))))
+        (when
+          open?
+          (drop-unnamed-abort-entries! (& instrs) (& syms) (&mut units)))
         (drop-instrs! (&mut instrs) (&mut blocks) (&mut units) (& gone))
-        (in-arena
-          (mir_obj.mir-data-sink-home-arena ptr)
-          (let
-            [from : i64 0]
-            (for [t (iterator.range 0 thunk-nodes.len)]
-              (let
-                [n : i64 (array-ref thunk-nodes.slots t)]
-                [len : i64 (array-ref node-len.slots n)]
-                [handler : i64 (array-ref node-handler.slots n)]
-                (mir_i64s.push-ref! (&mut blocks) instrs.len)
-                (when (> fold.len 0) (mir_i64s.push-ref! (&mut fold) -1))
-                (mir_fn_units.push-ref!
-                  (&mut units)
-                  (mir_obj.MirFunctionUnit
-                    (string.copy
-                      (& (array-ref syms.slots (array-ref thunk-sym t))))
-                    ""
-                    -1
-                    false
-                    true
-                    1
-                    instrs.len
-                    (+ len 1)
-                    (- blocks.len 1)
-                    1
-                    -1
-                    0
-                    0
-                    0
-                    0
-                    0
-                    -1
-                    ""
-                    0
-                    false))
-                (for [q (iterator.range from (+ from len))]
+        (unless
+          open?
+          (in-arena
+            (mir_obj.mir-data-sink-home-arena ptr)
+            (let
+              [from : i64 0]
+              (for [t (iterator.range 0 thunk-nodes.len)]
+                (let
+                  [n : i64 (array-ref thunk-nodes.slots t)]
+                  [len : i64 (array-ref node-len.slots n)]
+                  [handler : i64 (array-ref node-handler.slots n)]
+                  (mir_i64s.push-ref! (&mut blocks) instrs.len)
+                  (when (> fold.len 0) (mir_i64s.push-ref! (&mut fold) -1))
+                  (mir_fn_units.push-ref!
+                    (&mut units)
+                    (mir_obj.MirFunctionUnit
+                      (string.copy
+                        (& (array-ref syms.slots (array-ref thunk-sym t))))
+                      ""
+                      -1
+                      false
+                      true
+                      1
+                      instrs.len
+                      (+ len 1)
+                      (- blocks.len 1)
+                      1
+                      -1
+                      0
+                      0
+                      0
+                      0
+                      0
+                      -1
+                      ""
+                      0
+                      false
+                      false))
+                  (for [q (iterator.range from (+ from len))]
+                    (mir_instrs.push-ref!
+                      (&mut instrs)
+                      (array-ref bodies.slots q)))
+                  (+= from len)
                   (mir_instrs.push-ref!
                     (&mut instrs)
-                    (array-ref bodies.slots q)))
-                (+= from len)
-                (mir_instrs.push-ref!
-                  (&mut instrs)
-                  (mir_obj.mir-branch mir_obj.mir-op-jmp-sym 0 handler))))))
+                    (mir_obj.mir-branch mir_obj.mir-op-jmp-sym 0 handler)))))))
         (unsafe
           (set! (deref ptr).fn-instrs instrs)
           (set! (deref ptr).fn-block-starts blocks)
           (set! (deref ptr).fn-syms syms)
           (set! (deref ptr).fn-units units)
           (set! (deref ptr).fn-fold fold))
+        ;; Open thunks are COMDAT functions of their own, deduplicated by name.
+        (when
+          open?
+          (let
+            [from : i64 0]
+            (for [t (iterator.range 0 thunk-nodes.len)]
+              (let
+                [n : i64 (array-ref thunk-nodes.slots t)]
+                [len : i64 (array-ref node-len.slots n)]
+                (mir_obj.mir-data-sink-ensure-abort-staging-thunk!
+                  (mir_obj.mir-data-sink-from-address sink-address)
+                  (& (array-ref open-names.slots t))
+                  (& (array-ref open-targets.slots t))
+                  (& bodies)
+                  from
+                  len)
+                (+= from len)))))
         true))))
 
 ;; Outline repeated straight-line runs. Each helper is a MIR
@@ -1435,7 +1627,7 @@
         unit)
       (begin
         (when
-          (outline-abort-thunks! sink-address)
+          (outline-abort-thunks! sink-address false)
           (unsafe
             (set! (deref ptr).fn-tail.len 0))
           (merge-tails! sink-address true true))
@@ -1561,6 +1753,7 @@
                 -1
                 ""
                 0
+                false
                 false))
             (for [q (iterator.range from (+ from len))]
               (mir_instrs.push-ref! (&mut instrs) (array-ref bodies.slots q)))
@@ -1907,256 +2100,3 @@
             (&mut counts)
             (&mut best)
             (&mut defined)))))))
-
-;; Abort staging thunks. A located abort `call tl_abort_thunk.<k>.at` never
-;; returns, and its return address (the abort row's pc) stays in the caller,
-;; so the copies and constants that stage its arguments right before it may as
-;; well run after it. A run that two calls share moves into a COMDAT thunk
-;; named for it, which ends in the handler jump; other runs stay inline. A run
-;; only writes caller-saved registers and never reads %rsp, which is one word
-;; lower in the thunk: the thunk is a frameless unwind leaf (no Win64 `.pdata`),
-;; reads no memory, and only the call itself writes below %rsp, as before.
-;; Debug builds, whose line rows name instructions, and crypto functions keep
-;; their runs. A plain `.at` thunk no call names any more goes.
-(define (abort-thunk-target [sym : (& str)]) : String
-  (cond
-    [(string.eq sym "tl_abort_thunk.o.at") "tl_site_tl_oob_abort_at"]
-    [(string.eq sym "tl_abort_thunk.d.at") "tl_site_tl_div_abort_at"]
-    [(string.eq sym "tl_abort_thunk.s.at") "tl_site_tl_shift_abort_at"]
-    [(string.eq sym "tl_abort_thunk.p.at") "tl_site_tl_panic_at"]
-    [else ""]))
-
-;; Whether `ins` sets a caller-saved register (Win64 when `coff`, else SysV)
-;; to a constant or to a general register other than %rsp.
-(define (abort-staging-move? [ins : mir_obj.MirInstr] [coff : bool]) : bool
-  (let
-    [op : i64 (cast ins.op : i64)]
-    [dst : i64 (cast ins.dst : i64)]
-    [src : i64 (cast ins.src1 : i64)]
-    (and
-      (< dst 16)
-      (!=
-        (bit-and
-          (shl 1 dst)
-          (if coff
-            0x0f07
-            0x0fc7))
-        0)
-      (< src 16)
-      (or
-        (= op mir_obj.mir-op-mov-ri)
-        (and
-          (= op mir_obj.mir-op-mov-rr)
-          (!= src 4)
-          (or (= (cast ins.width : i64) 4) (= (cast ins.width : i64) 8)))))))
-
-;; The register name of `reg` without its `%`.
-(define (abort-staging-reg [reg : i64]) : String
-  (let
-    [name : String (abi.compiler-abi-register-spelling reg)]
-    (string.substring (& name) 1 (- (string.string-length (& name)) 1))))
-
-;; `name` plus `.<w><src>_<dst>` for a copy, `.I<imm>_<dst>` (`m<abs>` below
-;; 0) for a constant.
-(define (abort-staging-name [name : (& str)] [ins : mir_obj.MirInstr]) : String
-  (let
-    [dst : String (abort-staging-reg (cast ins.dst : i64))]
-    (if (= (cast ins.op : i64) mir_obj.mir-op-mov-ri)
-      (string.concat5-borrowed
-        name
-        (if (< ins.imm 0)
-          ".Im"
-          ".I")
-        (&
-          (string.int->string
-            (if (< ins.imm 0)
-              (- 0 ins.imm)
-              ins.imm)))
-        "_"
-        (& dst))
-      (string.concat5-borrowed
-        name
-        (if (= (cast ins.width : i64) 4)
-          ".l"
-          ".q")
-        (& (abort-staging-reg (cast ins.src1 : i64)))
-        "_"
-        (& dst)))))
-
-(define (fold-abort-staging! [sink-address : i64] [debug? : bool]) : unit
-  (when (= sink-address 0) (return unit))
-  (let
-    [ptr : (MutPtr mir_obj.MirDataSinkData) (sink-ptr sink-address)]
-    [handle : mir_obj.MirDataSinkHandle
-      (mir_obj.mir-data-sink-from-address sink-address)]
-    [view : MirShrinkView (shrink-view ptr)]
-    [n : i64 view.instrs.len]
-    ;; Per staged call: its index, its run's first and its thunk name.
-    [calls : mir_i64s.Vec (mir_i64s.new)]
-    [firsts : mir_i64s.Vec (mir_i64s.new)]
-    [names : mir_strings.Vec (mir_strings.new)]
-    [uses : symbol_map.Map (symbol_map.with-capacity 16)]
-    (for [f (iterator.range 0 view.units.len)]
-      (let
-        [fu (& (array-ref view.units.slots f))]
-        [fold? : bool
-          (not
-            (or
-              debug?
-              (string.is-string-prefix-at (& fu.symbol) "tl_abort_thunk." 0)
-              (crypto-symbol? (& fu.symbol))))]
-        ;; The SEH block's prologue stays whole.
-        [seh-blk : i64
-          (if (and (>= fu.seh-at 0) (< fu.seh-at fu.block-count))
-            (+ fu.block-start fu.seh-at)
-            -1)]
-        [b : i64 fu.block-start]
-        [start : i64 fu.instr-start]
-        (for [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
-          (while (and
-            (< b (+ fu.block-start fu.block-count))
-            (<= (array-ref view.blocks.slots b) k))
-            (set!
-              start
-              (+
-                (array-ref view.blocks.slots b)
-                (if (= b seh-blk)
-                  fu.seh-prolog-end
-                  0)))
-            (+= b 1))
-          (let
-            [ins : mir_obj.MirInstr (array-ref view.instrs.slots k)]
-            (when
-              (and
-                (= (cast ins.op : i64) mir_obj.mir-op-call-sym)
-                (>= ins.imm 0)
-                (< ins.imm view.syms.len)
-                (>
-                  (string.string-length
-                    (&
-                      (abort-thunk-target
-                        (& (array-ref view.syms.slots ins.imm)))))
-                  0))
-              (let
-                [j : i64 k]
-                [name : String
-                  (string.copy (& (array-ref view.syms.slots ins.imm)))]
-                (when
-                  fold?
-                  (while (and
-                    (> j start)
-                    (abort-staging-move?
-                      (array-ref view.instrs.slots (- j 1))
-                      view.coff))
-                    (-= j 1))
-                  (for [i (iterator.range j k)]
-                    (set!
-                      name
-                      (abort-staging-name
-                        (& name)
-                        (array-ref view.instrs.slots i)))))
-                (mir_i64s.push-ref! (&mut calls) k)
-                (mir_i64s.push-ref! (&mut firsts) j)
-                (symbol_map.insert-ref!
-                  (&mut uses)
-                  (string.copy (& name))
-                  (+
-                    (symbol_map.lookup-value-or
-                      (symbol_map.get-borrowed (& uses) (& name))
-                      0)
-                    1))
-                (mir_strings.push-ref! (&mut names) name)))))))
-    (when (= calls.len 0) (return unit))
-    (let
-      [gone : (__tl_dyn-array bool) (__tl_make-array bool n)]
-      ;; Each thunk once: its name, entry and run (copied into `moves`).
-      [made : symbol_map.Map (symbol_map.with-capacity 16)]
-      [made-names : mir_strings.Vec (mir_strings.new)]
-      [made-entries : mir_strings.Vec (mir_strings.new)]
-      [made-at : mir_i64s.Vec (mir_i64s.new)]
-      [moves : mir_instrs.Vec (mir_instrs.new)]
-      ;; Plain entries some call still names.
-      [kept : symbol_map.Map (symbol_map.with-capacity 4)]
-      [dropped : i64 0]
-      (for [s (iterator.range 0 calls.len)]
-        (let
-          [k : i64 (array-ref calls.slots s)]
-          [j : i64 (array-ref firsts.slots s)]
-          [entry
-            (& (array-ref view.syms.slots (array-ref view.instrs.slots k).imm))]
-          [name (& (array-ref names.slots s))]
-          (if (and
-            (< j k)
-            (>=
-              (symbol_map.lookup-value-or
-                (symbol_map.get-borrowed (& uses) name)
-                0)
-              2))
-            (let
-              [sym-idx : i64
-                (symbol_map.lookup-value-or
-                  (symbol_map.get-borrowed (& made) name)
-                  -1)]
-              (when
-                (< sym-idx 0)
-                (set! sym-idx view.syms.len)
-                (symbol_map.insert-ref! (&mut made) (string.copy name) sym-idx)
-                (mir_strings.push-ref! (&mut made-names) (string.copy name))
-                (mir_strings.push-ref! (&mut made-entries) (string.copy entry))
-                (mir_i64s.push-ref! (&mut made-at) moves.len)
-                (for [i (iterator.range j k)]
-                  (mir_instrs.push-ref!
-                    (&mut moves)
-                    (array-ref view.instrs.slots i)))
-                (mir_i64s.push-ref! (&mut made-at) moves.len)
-                (in-arena
-                  (mir_obj.mir-data-sink-home-arena ptr)
-                  (mir_strings.push-ref! (&mut view.syms) (string.copy name))))
-              (for [i (iterator.range j k)]
-                (set! (array-ref gone i) true))
-              (+= dropped (- k j))
-              (set! (array-ref view.instrs.slots k).imm sym-idx))
-            (symbol_map.insert-ref! (&mut kept) (string.copy entry) 1))))
-      (when (= dropped 0) (return unit))
-      ;; A plain entry no call names any more goes; its instructions with it.
-      (let
-        [wp : i64 0]
-        (for [f (iterator.range 0 view.units.len)]
-          (let
-            [sym (& (array-ref view.units.slots f).symbol)]
-            (unless
-              (and
-                (> (string.string-length (& (abort-thunk-target sym))) 0)
-                (=
-                  (symbol_map.lookup-value-or
-                    (symbol_map.get-borrowed (& kept) sym)
-                    0)
-                  0))
-              (when
-                (!= wp f)
-                (unsafe
-                  (ptr-write!
-                    (ptr-offset (__tl_array-data view.units.slots) wp)
-                    (ptr-read (ptr-offset (__tl_array-data view.units.slots) f)))))
-              (+= wp 1))))
-        (set! view.units.len wp))
-      (drop-instrs!
-        (&mut view.instrs)
-        (&mut view.blocks)
-        (&mut view.units)
-        (& gone))
-      (unsafe
-        (set! (deref ptr).fn-instrs view.instrs)
-        (set! (deref ptr).fn-block-starts view.blocks)
-        (set! (deref ptr).fn-syms view.syms)
-        (set! (deref ptr).fn-units view.units))
-      (for [t (iterator.range 0 made-names.len)]
-        (let
-          [lo : i64 (array-ref made-at.slots (* t 2))]
-          (mir_obj.mir-data-sink-ensure-abort-staging-thunk!
-            handle
-            (& (array-ref made-names.slots t))
-            (& (abort-thunk-target (& (array-ref made-entries.slots t))))
-            (& moves)
-            lo
-            (- (array-ref made-at.slots (+ (* t 2) 1)) lo)))))))

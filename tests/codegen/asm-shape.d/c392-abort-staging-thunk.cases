@@ -1,9 +1,10 @@
-# C392: typed MIR folds the register copies and constants that stage a
-# located abort's arguments, when two calls share them, into the COMDAT abort
-# thunk they call (gate stage2-regalloc-backend-asm-shape-gates). The thunk
-# writes caller-saved registers only, reads no memory and no %rsp, and jumps
-# to the handler: a frameless leaf needing no Win64 `.pdata`. The call keeps
-# its return address, so the abort row stays in the caller.
+# C392: in COMDAT (open COFF, library-object) compiles, typed MIR moves an
+# argument setup that located abort calls share, when it saves bytes, into a
+# COMDAT thunk named for its body that runs it and jumps to the handler
+# (mir_shrink.outline-abort-thunks!, gate stage2-regalloc-backend-asm-shape-gates).
+# The thunk keeps %rsp, so it is an unwind leaf with no Win64 `.pdata`; the call
+# keeps its return address, so the abort row stays in the caller. A plain
+# `tl_abort_thunk.o.at` no call names any more is dropped.
 
 args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
 
@@ -26,6 +27,8 @@ capture thunk ^[[:space:]]+call (tl_abort_thunk[.]o[.]at[.][A-Za-z0-9_.]+)$
 match ^[.]section [.]text[.]{{thunk}},"axG",@progbits,{{thunk}},comdat$
 match ^[.]hidden {{thunk}}$
 match ^[[:space:]]+[.]tl_abort_row lib_get2, .*, tl_oob_abort_at$
+not-match ^[[:space:]]+call tl_abort_thunk[.]o[.]at$
+not-match ^tl_abort_thunk[.]o[.]at:$
 in fn {{thunk}}
 match ^[[:space:]]+mov[lq] [$%][a-z0-9]+, %[a-z0-9]+$
 match ^[[:space:]]+jmp tl_site_tl_oob_abort_at$
@@ -44,6 +47,8 @@ count >= 2 ^[[:space:]]+call tl_abort_thunk[.]o[.]at[.][A-Za-z0-9_.]+$
 capture thunk ^[[:space:]]+call (tl_abort_thunk[.]o[.]at[.][A-Za-z0-9_.]+)$
 match ^[.]section [.]text,"xr",discard,{{thunk}}$
 not-contains associative,{{thunk}}
+not-match ^[[:space:]]+call tl_abort_thunk[.]o[.]at$
+not-match ^tl_abort_thunk[.]o[.]at:$
 in fn {{thunk}}
 match ^[[:space:]]+mov[lq] [$%][a-z0-9]+, %[a-z0-9]+$
 match ^[[:space:]]+jmp tl_site_tl_oob_abort_at$

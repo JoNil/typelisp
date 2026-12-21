@@ -367,7 +367,9 @@
   ;; calls that take it, or no name.
   (entry String)
   (entry-move i64)
-  (optional bool))
+  (optional bool)
+  ;; Constant-time (crypto) code: size passes leave its shape alone.
+  (crypto? bool))
 
 (import (vector.vector MirFunctionUnit core) as mir_fn_units)
 
@@ -918,7 +920,8 @@
   (locs mir_i64s.Vec)
   (debug-fn i64)
   (optional bool)
-  (readable-symbol String))
+  (readable-symbol String)
+  (crypto? bool))
 
 (define (mir-fn-builder-new) : MirFnBuilder
   (mir-fn-builder-with-capacity 4))
@@ -942,7 +945,8 @@
     (mir_i64s.new)
     -1
     false
-    ""))
+    ""
+    false))
 
 ;; Queue a copy thunk for registration when the function commits.
 (define (mir-fn-builder-add-thunk!
@@ -1622,7 +1626,8 @@
               b.debug-fn
               ""
               0
-              b.optional))
+              b.optional
+              b.crypto?))
           (when
             (>= b.debug-fn 0)
             (mir_dbg.mir-debug-sink-set-fn-locs!
