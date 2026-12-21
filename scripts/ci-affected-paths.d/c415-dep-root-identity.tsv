@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c415-dep-root-identity.cases	stage2-c415-dep-root-identity	@corpus	Dependency stdlib-root copy identity cases.

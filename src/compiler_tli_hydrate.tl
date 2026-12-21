@@ -3584,6 +3584,63 @@
         (string.copy module-name))]
     unit))
 
+;; Whether the catalog's MODULE-NAME was built from source whose SHA-256 is
+;; SOURCE (#12393). Decodes its record if no hydration has yet.
+(define (tli-multi-catalog-module-built-from?
+  [multi : (&mut TliMultiCatalog)]
+  [module-name : (& str)]
+  [source : (& (Array u8 32))]) : bool
+  (let
+    [gid : i64 (tli-multi-catalog-find-module multi module-name)]
+    (when (< gid 0) (return false))
+    (let
+      [b-idx : i64 (array-ref multi.gid-bundle.slots gid)]
+      [local : i64 (array-ref multi.gid-local.slots gid)]
+      (unless
+        (array-ref (array-ref multi.bundles.slots b-idx).record-decoded local)
+        (match (in-arena
+          (unsafe
+            (arena.from-raw-handle (array-ref multi.bundles.slots b-idx).arena))
+          (codec.tli-decode-record-at
+            (& (array-ref multi.bundles.slots b-idx).directory)
+            local
+            (array-ref (array-ref multi.bundles.slots b-idx).owned-bytes-cell 0)))
+          [(Err _) (return false)]
+          [(Ok record used)
+            (set!
+              (array-ref (array-ref multi.bundles.slots b-idx).records local)
+              record)
+            (set!
+              (array-ref
+                (array-ref multi.bundles.slots b-idx).record-decoded
+                local)
+              true)
+            (set!
+              (array-ref
+                (array-ref multi.bundles.slots b-idx).owned-bytes-cell
+                0)
+              used)]))
+      (codec.tli-digest-eq?
+        (&
+          (array-ref (array-ref multi.bundles.slots b-idx).records local).source-sha256)
+        source))))
+
+;; Serve MODULE-NAME from source for this session (#12393): lookups miss it,
+;; and a bundled module importing it reads it as a source provider.
+(define (tli-multi-catalog-displace-module!
+  [multi : (&mut TliMultiCatalog)]
+  [module-name : (& str)]) : unit
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle multi.root-arena))
+    (tli_str_map.insert-ref!
+      (&mut multi.module-to-gid)
+      (string.copy module-name)
+      tli-multi-displaced-gid)))
+
+(define tli-multi-displaced-gid : i64
+  -2)
+
 (define (tli-multi-catalog-module-name-at
   [multi : (& TliMultiCatalog)]
   [gid : i64]) : String
@@ -3843,11 +3900,14 @@
               [dep-gid : i64 (tli-multi-catalog-find-module multi (& imp-name))]
               (if (< dep-gid 0)
                 (if (and
-                  (not src-is-stdlib)
                   (tli-hydrate-string-starts-with? (& imp-name) "stdlib.")
                   (or
-                    (not multi.has-stdlib-bundle)
-                    (tli-hydrate-digest-zero? (& imp-sha))))
+                    (= dep-gid tli-multi-displaced-gid)
+                    (and
+                      (not src-is-stdlib)
+                      (or
+                        (not multi.has-stdlib-bundle)
+                        (tli-hydrate-digest-zero? (& imp-sha))))))
                   (begin
                     ;; A package records the source providers it read (#11970).
                     (when

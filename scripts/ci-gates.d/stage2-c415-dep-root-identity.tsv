@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-c415-dep-root-identity	4	all	stage2 dependency stdlib-root copy identity	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/c415-dep-root-identity.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that a dependency's own stdlib-root copy of a module the prebuilt stdlib also provides gives the source route's result on both routes, in both import orders, cold and warm, at O0 to Os.
