@@ -12,11 +12,11 @@
 (import git_http_transport_core as gh)
 (import git_object_core as git)
 (import git_protocol_core as proto)
-(import package_dep_core as dep)
+(import package_git_remote as git_remote)
 (import stdlib.byte_buf)
 (cfg test (import stdlib.test))
 (import stdlib.clone)
-(import stdlib.fs_rooted as rooted)
+(cfg test (import stdlib.fs_rooted as rooted))
 (import stdlib.net)
 (import stdlib.net.http_connector as connector)
 (import stdlib.net.http_exchange as exchange)
@@ -252,14 +252,10 @@
 ;; manifest loader admits only `https://github.com/` remotes here.
 (define (repository-target [remote : (& str)] [mirror : (& str)]) : String
   (let
-    [start (- (string.string-length (& dep.package-dep-github-prefix)) 1)]
+    [start
+      (- (string.string-length (& git_remote.package-dep-github-prefix)) 1)]
     (cond
-      [(not
-          (string.is-string-prefix-at
-            remote
-            (& dep.package-dep-github-prefix)
-            0))
-        ""]
+      [(not (git_remote.github-remote? remote)) ""]
       [(string.eq mirror "") (string.copy remote)]
       [else
         (str_cat.str-cat
@@ -439,7 +435,8 @@
     [(Remote) (Remote)]
     [(or (Unborn) (SymbolicRef)) (MissingRef)]
     [(InvalidPin) (InvalidPin)]
-    [(or (InvalidLimits) (WireLimit) (RequestLimit) (Protocol (RefLimit)))
+    [(or (Materialize (PinLimit)) (InvalidLimits) (WireLimit) (RequestLimit)
+         (Protocol (RefLimit)))
       (Limit)]
     [(or (Plan _) (Materialize (Blob _ _))) (Tree)]
     [(Materialize _) (Write)]
@@ -566,7 +563,7 @@
   [mirror : (& str)]
   [kind : acquire.RefKind]
   [value : (& str)]
-  [stage : (& rooted.Directory)]
+  [stage : (materialize.Target live)]
   [poll : (-> materialize.Poll bool)]
   [report : (&mut acquire.Report)]
   [observe : (-> acquire.Event unit)]) : ResultCheckout
@@ -610,7 +607,7 @@
   [snapshot : (& SystemDns)]
   [repository : url.HttpUrl]
   [pin : git.GitRevSelector]
-  [stage : (& rooted.Directory)]
+  [stage : (materialize.Target live)]
   [poll : (-> materialize.Poll (Tuple bool i64))]
   [open-sockets : (-> CheckoutSockets)]
   [report : (&mut acquire.Report)]

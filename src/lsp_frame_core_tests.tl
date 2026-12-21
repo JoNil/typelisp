@@ -3411,7 +3411,7 @@
     [root : i64 (arena.tl_arena_current)]
     [floor : (Array i64 8) (make-array i64 8)]
     [source : String
-      "(define a : i64 (comptime (let [x (+ 1 (shr (bit-not 0) (ann 3 : u8)))] (cast (+ x (comptime (+ (let [y 2] y) 3))) : i64))))\n(define b : i64 (comptime (match 0 [0 (ann 1 : u32)] [_ (bit-not 0)])))\n(define c : i64 (comptime (match 0 [0 (ann (+ 1 (+ 2 3)) : u32)] [_ (bit-not 0)])))\n(define (main) : i64 (+ a (+ b c)))"]
+      "(define a : i64 (comptime (let [x (+ 1 (shr (bit-not (ann 0 : i64)) (ann 3 : u8)))] (cast (+ x (comptime (+ (let [y 2] y) 3))) : i64))))\n(define b : i64 (comptime (cast (match 0 [0 (ann 1 : u32)] [_ (bit-not (ann 0 : u32))]) : i64)))\n(define c : i64 (comptime (cast (match 0 [0 (ann (+ 1 (+ 2 3)) : u32)] [_ (bit-not (ann 0 : u32))]) : i64)))\n(define (main) : i64 (+ a (+ b c)))"]
     (for [version (iterator.range 1 9)]
       (in-arena
         transport

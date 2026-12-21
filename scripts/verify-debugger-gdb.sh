@@ -195,8 +195,10 @@ awk '
     env && /DW_AT_location/ { located++ }
     END { exit !(names == 2 && artificial == 1 && located == 1) }
 ' "$WORK/guards.info" || fail "expected one artificial environment and one located source __tl_env parameter"
-# Finish the noncapturing lambda into its unlabelled adapter. Step over
-# mov and pop to inspect the actual ret before it consumes main's address.
+# The noncapturing lambda is entered through its unlabelled closure entry
+# adapter, which forwards the argument registers and tail-jumps to it without
+# touching %rsp. The lambda therefore sees main as its caller, and finishing it
+# returns straight past main's indirect call.
 gdb -nx -q -batch \
     -ex 'set backtrace past-main on' \
     -ex "break 'guards.tl::constant'" \
@@ -205,18 +207,15 @@ gdb -nx -q -batch \
     -ex "break 'guards.tl::probe'" \
     -ex run -ex 'info args' \
     -ex continue -ex 'info args' \
-    -ex continue -ex 'info args' \
-    -ex finish -ex 'set $after = $pc' -ex 'stepi 2' -ex 'x/i $pc' \
-    -ex 'printf "adapter %016lx %016lx\n", $after, $pc' -ex 'bt 3' \
+    -ex continue -ex 'info args' -ex 'bt 3' \
+    -ex finish -ex 'bt 2' \
     -ex continue -ex 'info args' -ex next -ex 'info args' \
     -ex continue \
     --args "$WORK/guards" > "$WORK/guards.txt" 2>&1
-grep -Eq '^=> .*:[[:space:]]+retq?[[:space:]]*$' "$WORK/guards.txt" || fail "missing adapter ret"
-awk '/^adapter / { print $2, $3 }' "$WORK/guards.txt" > "$WORK/guards.pcs"
-read -r after ret < "$WORK/guards.pcs" || fail "missing adapter PCs"
-check_return_cfa "$WORK/guards" "$after" "$ret"
-grep -Eq '^#1 .* main \(' "$WORK/guards.txt" || fail "lost main at adapter ret"
-grep -Eq '^#2 .* _tl_start \(' "$WORK/guards.txt" || fail "lost _tl_start at adapter ret"
+grep -Eq '^#1 .* main \(' "$WORK/guards.txt" || fail "lost main below the adapter-entered lambda"
+grep -Eq '^#2 .* _tl_start \(' "$WORK/guards.txt" || fail "lost _tl_start below the adapter-entered lambda"
+grep -Eq '^#0 .* main \(' "$WORK/guards.txt" || fail "the adapter-entered lambda did not return to main"
+grep -Eq '^#1 .* _tl_start \(' "$WORK/guards.txt" || fail "lost _tl_start after the adapter-entered lambda returned"
 grep -Fx '_unused = 712345' "$WORK/guards.txt"
 grep -Fx 'delta = 10' "$WORK/guards.txt"
 grep -Fx '__tl_env = <optimized out>' "$WORK/guards.txt"

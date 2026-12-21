@@ -184,7 +184,7 @@ attempt() {
     else
         jq -es --arg reason "$3" --argjson length "$4" -f "$root/failure.jq" "$root/out" >/dev/null || { echo "$1"; cat "$root/out"; exit 1; }
     fi
-    if grep -Eq 'https?://|127\.0\.0\.1' "$root/out"; then cat "$root/out"; exit 1; fi
+    if grep -Eq 'https?://|127\.0\.0\.1|_staging|dep-[0-9]+-[0-9]+' "$root/out"; then cat "$root/out"; exit 1; fi
     test -z "$(find "$cache/git" -mindepth 1 -maxdepth 1 ! -name "*.lock" ! -name "*.lease" -print -quit 2> /dev/null)"
     test -z "$(find "$cache/_staging" -mindepth 1 -print -quit 2> /dev/null)"
     test ! -f "$root/p/typelisp.lock"
@@ -230,14 +230,14 @@ printf 'HTTP/1.1 401 private\r\nX-Private: https://private@example.invalid\r\nCo
 attempt authentication '' authentication 2
 rm "$root/FETCH"
 if [ "$6" = linux-x86_64 ]; then
-    for fault in cancel publication cleanup; do
+    for fault in cancel swapped-file swapped-dir publication cleanup; do
         rm -f "$root/fetch-paused"
         : > "$root/fetch-pause"
         env PATH="" XDG_CONFIG_HOME="$cfg" "$compiler" fetch --message-format json --manifest-path "$root/p/typelisp.pkg" > "$root/$fault.out" & child=$!
         wait_paused
         case "$fault" in
             cancel) kill -TERM "$child" ;;
-            publication)
+            publication|swapped-file|swapped-dir)
                 # The exact miss released this guard. Hold it across the
                 # second acquisition until the interrupted writer exits.
                 guard=$(find "$cache/git" -name '*.lock')
@@ -250,14 +250,26 @@ if [ "$6" = linux-x86_64 ]; then
                 mkdir "$stage" ;;
         esac
         rm "$root/fetch-pause"
-        if [ "$fault" = publication ]; then
+        if [ "$fault" = publication ] || [ "$fault" = swapped-file ] || [ "$fault" = swapped-dir ]; then
             tries=0
             until [ -s "$stage/.typelisp-cache-complete" ] && grep -q '^State:.*S ' "/proc/$child/status"; do
                 kill -0 "$child" || exit 1
                 tries=$((tries + 1)); [ "$tries" -lt 600 ] || exit 1
                 sleep 0.02
             done
-            kill -TERM "$child"
+            # Materialization and proof creation are over. Change only the
+            # object behind a name, preserving every file byte and mode.
+            case "$fault" in
+                swapped-file)
+                    cp -p "$stage/src/lib.tl" "$stage/copy"
+                    mv "$stage/copy" "$stage/src/lib.tl" ;;
+                swapped-dir)
+                    mv "$stage/src" "$root/old-src"
+                    mkdir "$stage/src"
+                    mv "$root/old-src/"* "$stage/src/" ;;
+                publication) kill -TERM "$child" ;;
+            esac
+            if [ "$fault" != publication ]; then exec 9>&-; fi
             tries=0
             while kill -0 "$child" 2>/dev/null; do
                 tries=$((tries + 1)); [ "$tries" -lt 600 ] || { exec 9>&-; exit 1; }
@@ -267,7 +279,13 @@ if [ "$6" = linux-x86_64 ]; then
         fi
         status=0; wait "$child" || status=$?
         test "$status" = 1 && test ! -f "$root/p/typelisp.lock" || exit 1
-        if [ "$fault" != cleanup ]; then
+        if grep -Eq '_staging|dep-[0-9]+-[0-9]+' "$root/$fault.out"; then cat "$root/$fault.out"; exit 1; fi
+        if [ "$fault" = swapped-file ] || [ "$fault" = swapped-dir ]; then
+            jq -es --arg reason publication --argjson length 8 -f "$root/failure.jq" "$root/$fault.out" >/dev/null
+            grep -q 'entry identity mismatch' "$root/$fault.out"
+            test ! -e "${guard%.lock}"
+            test -z "$(find "$cache/_staging" -mindepth 1 -print -quit)"
+        elif [ "$fault" != cleanup ]; then
             length=2
             if [ "$fault" = publication ]; then
                 length=8
@@ -303,6 +321,24 @@ sh CCV_missing=$(printf '%s' "{{first}}" | tr 0-9a-f 1-9a-f0)
 exec sh "{{dir}}/faults" "{{dir}}" "{{native-dir}}" "{{compiler}}" "{{missing}}" "{{first}}" "{{host-target}}"
 stdout empty
 stderr empty
+step malformed-fetched-manifest
+sh printf '(package (name "broken")\n' > "{{dir}}/d/typelisp.pkg" && git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -am malformed
+sh CCV_malformed=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x m/typelisp.pkg
+(package (name "pins") (version "1") (kind bin)
+  (dependencies (fixed (github "a/b" (rev "{{malformed}}")))))
+end-file
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/m/typelisp.pkg" --message-format json > "{{dir}}/manifest.events"
+exit 1
+stderr empty
+sh cd "{{dir}}" && jq -es --arg reason admission --argjson length 8 -f failure.jq manifest.events >/dev/null
+sh jq -es 'any(.[]; .kind == "diagnostic" and .code == "E0402" and .category == "package" and .primary.path == "typelisp.pkg" and .primary.start.line == 1 and .primary.start.byte_offset == 0)' "{{dir}}/manifest.events" >/dev/null
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/m/typelisp.pkg" > "{{dir}}/manifest.human" 2>&1
+exit 1
+sh grep -Fq '1 | (package (name "broken")' "{{dir}}/manifest.human"
+sh grep -q 'typelisp.pkg' "{{dir}}/manifest.human" && ! grep -Eq '_staging|dep-[0-9]+-[0-9]+' "{{dir}}/manifest.human" "{{dir}}/manifest.events"
+test ! -e "{{dir}}/m/typelisp.lock"
+sh test -z "$(find "{{dir}}/m/target/typelisp/cache/packages/v2" -mindepth 2 -type d -print -quit)"
 sh kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 step connection-refused

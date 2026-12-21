@@ -564,9 +564,9 @@
 
 (test
   x64-mir-fp-sse2-vector-subops-match-text-encoder
-  ;; C392: every `mir-fp-vop` / `mir-fp-vimm` operation and the 128-bit
-  ;; (`mir-fp-vec-flag`) load/store/move forms, low and extended registers,
-  ;; byte-exact against the text encoder.
+  ;; C392: every `mir-fp-vop` / `mir-fp-vimm` operation, the 128-bit
+  ;; (`mir-fp-vec-flag`) load/store/move forms and `pmovmskb`, low and
+  ;; extended registers, byte-exact against the text encoder.
   (let
     [scratch (arena.make)]
     [op (cast mir_obj.mir-op-fp : u8)]
@@ -646,8 +646,31 @@
               (when
                 (> (string.string-length (& failure)) 0)
                 (+= failures 1)
-                (set! report (str_cat.str-cat report failure))))))))
+                (set! report (str_cat.str-cat report failure))))))
+        (let
+          [failure
+            (check-form!
+              (mir_obj.MirInstr
+                op
+                4
+                (cast mir_obj.mir-fp-x2g : u8)
+                (cast d : u8)
+                (cast s : u8)
+                0
+                0
+                (cast mir_obj.mir-fp-vec-flag : u8)
+                0)
+              scratch
+              (&mut accepted))]
+          (when
+            (> (string.string-length (& failure)) 0)
+            (+= failures 1)
+            (set! report (str_cat.str-cat report failure))))))
     (arena.destroy-safe! scratch)
     (test.assert-i64-eq failures 0 report)
-    ;; 14 vops + 5x5 vimms + 5 vector moves (no f32 `movdqa`) per pair.
-    (test.assert-i64-eq accepted (* 4 (+ 14 (+ 25 5))) "vector forms accepted")))
+    ;; 14 vops + 7x5 vimms + 5 vector moves (no f32 `movdqa`) + `pmovmskb`
+    ;; per pair.
+    (test.assert-i64-eq
+      accepted
+      (* 4 (+ 14 (+ 35 (+ 5 1))))
+      "vector forms accepted")))

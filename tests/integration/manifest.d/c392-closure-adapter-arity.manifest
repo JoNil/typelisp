@@ -1,0 +1,5 @@
+# Named functions called as function values enter through closure entry
+# adapters: 0..8 integer, narrow, float, group and memory arguments, with
+# arguments arriving or leaving on the stack (C392).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+closure_adapter_arity|all|0,1,2|tests/integration/closure_adapter_arity/arity.tl|0|5801\n96829\n|-|stdlib/io.tl|-

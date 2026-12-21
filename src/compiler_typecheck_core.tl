@@ -20642,22 +20642,37 @@
   [env : TcTypeEnv]
   [name : i64]) : i64
   (let
-    [key : i64
-      (if (tc-declared-name-unresolved? ctx env name)
-        -1
-        (match (tc-source-name-lookup-key-with-field-check-lookup
-          ctx
-          env
-          (tc-hygiene-name-text-id-for-session
-            (tc-context-structural-session ctx)
-            name)
-          name
-          false)
-          [(TcNameLookup.Err _) -1]
-          [(TcNameLookup.Ok _ key) key]))]
-    (if (< key 0)
-      -1
-      (tc-declared-symbol-index ctx name key))))
+    [key : i64 (tc-call-head-key ctx env name)]
+    (tc-declared-handle-index (tc-call-head-key-handle ctx name key))))
+
+;; The source lookup key of call head NAME in the current module, -1 when the
+;; lookup fails, or -2 for a lexical local or an unqualified import two modules
+;; provide. A self-qualified name (`module.name` inside `module`) resolves
+;; through the source lookup's key.
+(define (tc-call-head-key [ctx : TcContext] [env : TcTypeEnv] [name : i64]) : i64
+  (if (tc-declared-name-unresolved? ctx env name)
+    -2
+    (match (tc-source-name-lookup-key-with-field-check-lookup
+      ctx
+      env
+      (tc-hygiene-name-text-id-for-session
+        (tc-context-structural-session ctx)
+        name)
+      name
+      false)
+      [(TcNameLookup.Err _) -1]
+      [(TcNameLookup.Ok _ key) key])))
+
+;; The symbol handle of the declaration call head NAME with lookup KEY
+;; (`tc-call-head-key`) names, a missing handle, or -2 for a local.
+(define (tc-call-head-key-handle [ctx : TcContext] [name : i64] [key : i64]) : i64
+  (cond
+    [(= key -2) -2]
+    [(< key 0) (csym.compiler-symbols-missing-handle)]
+    ;; An entry-module binding a named module cannot see resolves to KEY alone.
+    [(and (!= key name) (tc-entry-hidden-filter-hit? name))
+      (tc-callee-symbol-handle ctx key)]
+    [else (tc-declared-symbol-handle ctx name key)]))
 
 ;; The symbol index of the function definition or extern the declared-name key
 ;; `key` denotes for `name`, or -1, once the key is known
@@ -20666,23 +20681,29 @@
 (define (tc-declared-symbol-index [ctx : TcContext] [name : i64] [key : i64]) : i64
   (if (< key 0)
     -1
-    (let
-      [moved : i64 (tc-move-value-symbol-handle-id ctx name)]
-      [handle : i64
-        (if (csym.compiler-symbols-handle-found? moved)
-          moved
-          (tc-callee-symbol-handle ctx key))]
-      (if (and
-        (csym.compiler-symbols-handle-found? handle)
-        (or
-          (=
-            (csym.compiler-symbol-handle-kind handle)
-            (csym.compiler-symbol-kind-function-define))
-          (=
-            (csym.compiler-symbol-handle-kind handle)
-            (csym.compiler-symbol-kind-extern))))
-        (csym.compiler-symbol-handle-index handle)
-        -1))))
+    (tc-declared-handle-index (tc-declared-symbol-handle ctx name key))))
+
+;; The value symbol handle `key` denotes for `name`.
+(define (tc-declared-symbol-handle [ctx : TcContext] [name : i64] [key : i64]) : i64
+  (let
+    [moved : i64 (tc-move-value-symbol-handle-id ctx name)]
+    (if (csym.compiler-symbols-handle-found? moved)
+      moved
+      (tc-callee-symbol-handle ctx key))))
+
+;; The symbol index of HANDLE when it is a function definition or extern, or -1.
+(define (tc-declared-handle-index [handle : i64]) : i64
+  (if (and
+    (csym.compiler-symbols-handle-found? handle)
+    (or
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-function-define))
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-extern))))
+    (csym.compiler-symbol-handle-index handle)
+    -1))
 
 ;; True for the types a safe arena end can have: it is a function, so a value
 ;; of any other type denotes no end.
@@ -21528,8 +21549,12 @@
                         [(Err _) false])]
                     [private-helper? : bool
                       (cbi.compiler-builtin-typecheck-string-length-id? name-id)]
+                    [builtin? : bool
+                      (tc-call-head-builtin? ctx info.head name-id)]
                     [unshadowed? : bool
-                      (tc-default-builtin-unshadowed-id? env name-id)]
+                      (and
+                        (= info.head -1)
+                        (cbi.compiler-builtin-typecheck-region-arg-id? name-id))]
                     (cond
                       [array?
                         (cond
@@ -21552,19 +21577,23 @@
                               args
                               (ast.AstMaybeType.Some arg-ty))])]
                       [array-only?
+                        ;; The reflection query on a type value, which a
+                        ;; comptime body or a macro typing its helpers allows.
                         (if (and
                           (tc-type-eq (tc-type-strip-region arg-ty) (Expr))
-                          (tc-source-value-bound-id? ctx env name-id))
+                          (or (tc-ctfe-query-allowed? ctx) (!= info.head -1)))
                           (Ok (I64))
                           (Err
                             "typecheck: array-length requires fixed array, private dynamic array, or borrowed Slice"))]
                       [(or
                           unshadowed?
-                          (tc-string-length-helper-call-id?
-                            ctx
-                            env
-                            name-id
-                            name-id))
+                          (and
+                            builtin?
+                            (tc-string-length-helper-call-id?
+                              ctx
+                              env
+                              name-id
+                              name-id)))
                         (cond
                           [(tc-length-handle-type? (& arg-ty)) (Ok (I64))]
                           [private-helper?
@@ -24067,7 +24096,7 @@
           (or
             (< declared 0)
             (and
-              (not (tc-source-value-bound-id? ctx env raw-name))
+              (tc-call-head-builtin? ctx info.head base)
               (=
                 (tc-qualified-name-module-id
                   (tc-tli-hydrated-decl-canonical-id ctx declared))
@@ -24186,6 +24215,7 @@
           -1
           -1
           -1
+          -1
           0
           (tc-arena-owner-kind-none)
           TcSliceViewCallKind.None))]
@@ -24200,26 +24230,43 @@
         [(Err message) (return (TcSelectedResult.Err message sink))]
         [(Ok) unit])]
     [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
-    (match (tc-selected-call-target
-      ctx
-      env
-      func-id
-      (tc-context-expr-get ctx func-id)
-      raw-name
-      (& info))
+    [target : TcSelectedCallTarget
+      (tc-selected-call-target
+        ctx
+        env
+        func-id
+        (tc-context-expr-get ctx func-id)
+        raw-name
+        (& info))]
+    (tc-ctfe-call-target-record! ctx env func-id raw-name (& info) (& target))
+    (match target
       [(TcSelectedCallTarget.Err message) (TcSelectedResult.Err message sink)]
       [(TcSelectedCallTarget.Builtin)
-        (tc-infer-selected-builtin
-          ctx
-          env
-          func
-          func-id
-          (& info)
-          args
-          syntax
-          expected
-          source
-          sink)]
+        (let
+          [result
+            (tc-infer-selected-builtin
+              ctx
+              env
+              func
+              func-id
+              (& info)
+              args
+              syntax
+              expected
+              source
+              sink)]
+          (when
+            (tc-length-arm? info.arm)
+            (tc-ctfe-callee-record!
+              ctx
+              env
+              func-id
+              raw-name
+              -1
+              (if (>= info.lookup-id 0)
+                info.lookup-id
+                raw-name)))
+          result)]
       [(TcSelectedCallTarget.ArenaForm)
         (tc-infer-selected-arena-call
           ctx
@@ -24250,6 +24297,235 @@
           source
           sink)])))
 
+;; Whether symbol INDEX is declared by the stdlib.
+(define (tc-stdlib-provided? [ctx : TcContext] [index : i64]) : bool
+  (=
+    (tc-provider-id-for-provenance
+      ctx
+      (csym.compiler-symbols-provenance-id-at-index-or
+        (tc-context-symbols ctx)
+        index
+        -1))
+    (cload.compiler-load-provider-stdlib)))
+
+;; Whether symbol INDEX is declared by a stdlib module whose functions the
+;; evaluator implements as compile-time helpers, matched by its full name.
+(define (tc-ctfe-helper-declaration? [ctx : TcContext] [index : i64]) : bool
+  (and
+    (tc-stdlib-provided? ctx index)
+    (tc-helper-module-declaration? ctx index)))
+
+;; Whether symbol INDEX is declared by a module named like a stdlib module whose
+;; functions builtins implement.
+(define (tc-helper-module-declaration? [ctx : TcContext] [index : i64]) : bool
+  (let
+    [module : String
+      (tc-env-key-name-text
+        (csym.compiler-symbols-owner-module-id-at-index-or
+          (tc-context-symbols ctx)
+          index
+          -1))]
+    (or
+      (string.eq module "stdlib.string")
+      (string.eq module "stdlib.comptime")
+      (string.eq module "stdlib.runtime"))))
+
+;; The binding the call head NAME denotes in the current module, resolved once
+;; as the runtime call resolves it: -2 for a lexical local or an unqualified
+;; import two modules provide; the symbol index of the module-level function,
+;; value, extern or constructor it names, declared here or reached through a
+;; selected, aliased or wildcard import; or -1 when nothing claims it. A macro
+;; template's runtime identity names the builtin itself, so it is -1.
+(define (tc-call-head-binding [ctx : TcContext] [env : TcTypeEnv] [name : i64]) : i64
+  (if (or
+    tc-builtin-classify-unshadowed?
+    (< name 0)
+    (tc-runtime-identity-head? (tc-context-structural-session ctx) name))
+    -1
+    (let
+      [key : i64 (tc-call-head-key ctx env name)]
+      (tc-call-head-key-binding
+        ctx
+        env
+        name
+        key
+        (tc-call-head-key-handle ctx name key)))))
+
+;; The call head binding (`tc-call-head-binding`) of NAME with lookup KEY and
+;; symbol HANDLE. A name no binding claims is looked up by its spelling, which
+;; finds no binding of the runtime call; nor does a macro template's name that
+;; its definition site resolved to the runtime or `stdlib.string`
+;; (`macro-hygiene-global-user-binding-id?`). A macro transformer's
+;; environment binds each macro helper (`tc-macro-helper-env`), which is the
+;; builtin there.
+(define (tc-call-head-key-binding
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [key : i64]
+  [handle : i64]) : i64
+  (cond
+    [(= handle -2)
+      (if (and
+        (tc-macro-walk-field
+          (tc-context-macro-state ctx)
+          defmacro-transformer-active)
+        (let
+          [found : ast.AstMaybeType ast.AstMaybeType.No]
+          [_scanned : TcTypeEnv
+            (tc-macro-helper-scan (TcTypeEnv 0 -1 0) name (&mut found))]
+          (match found
+            [(Some _) true]
+            [(No) false])))
+        -1
+        -2)]
+    [(not (csym.compiler-symbols-handle-found? handle)) -1]
+    [(if (macro-hygiene-global-id? (tc-context-structural-session ctx) name)
+        (not
+          (macro-hygiene-global-user-binding-id?
+            (tc-context-structural-session ctx)
+            name))
+        (and (= key name) (not (tc-source-name-bound-exact-id? env name))))
+      -1]
+    [else (csym.compiler-symbol-handle-index handle)]))
+
+;; Whether call head binding HEAD (`tc-call-head-binding`) is the user's: a
+;; local, or a declaration other than a stdlib helper, which comptime calls by
+;; its full name.
+(define (tc-call-head-user? [ctx : TcContext] [head : i64]) : bool
+  (or
+    (= head -2)
+    (and (>= head 0) (not (tc-ctfe-helper-declaration? ctx head)))))
+
+;; Whether a builtin spelled NAME may claim call head binding HEAD: nothing
+;; claims the head, or it is the stdlib helper of that name, which the builtin
+;; implements.
+(define (tc-call-head-builtin? [ctx : TcContext] [head : i64] [name : i64]) : bool
+  (or
+    (= head -1)
+    (and
+      (>= head 0)
+      (tc-helper-module-declaration? ctx head)
+      (=
+        (ctfe_support.ctfe-comptime-helper-leaf-id
+          (csym.compiler-symbols-decl-name-id-at-index
+            (tc-context-symbols ctx)
+            head))
+        (ctfe_support.ctfe-comptime-helper-leaf-id name)))))
+
+;; The builtin arms of `string-length` and `length`.
+(define (tc-length-arm? [arm : i64]) : bool
+  (or (= arm 2) (= arm 5)))
+
+;; Inside a comptime check, record which target the call at FUNC-ID selected
+;; so the evaluator follows the checker instead of the spelling. A head the
+;; user binds (`info.head`, `tc-call-head-user?`) is never a builtin or helper,
+;; as at runtime. Constructors are declarations; arena forms and computed
+;; callees record none, and the evaluator calls nothing for them. The
+;; string-length arms decide while typing the receiver whether the call is the
+;; intrinsic or reaches a stdlib `length` (`tc-call-length-fallback`), so they
+;; record after that.
+(define (tc-ctfe-call-target-record!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [raw-name : i64]
+  [info : (& info TcCallBuiltinName)]
+  [target : (& target TcSelectedCallTarget)]) : unit
+  (let
+    [canonical : i64
+      (if (>= info.lookup-id 0)
+        info.lookup-id
+        raw-name)]
+    (when
+      (and
+        (>= raw-name 0)
+        (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0))
+      (when
+        (tc-call-head-user? ctx info.head)
+        (return
+          (tc-ctfe-callee-record!
+            ctx
+            env
+            func-id
+            raw-name
+            (if (< info.head 0)
+              -1
+              info.head)
+            -1))))
+    (match target
+      [(TcSelectedCallTarget.Builtin)
+        (unless
+          (tc-length-arm? info.arm)
+          (tc-ctfe-callee-record! ctx env func-id raw-name -1 canonical))]
+      [(TcSelectedCallTarget.Signature _ _ constructor?)
+        (tc-ctfe-callee-record!
+          ctx
+          env
+          func-id
+          raw-name
+          (if constructor?
+            -1
+            info.declared)
+          (if constructor?
+            -1
+            canonical))]
+      [_ unit])))
+
+;; Record that FUNC-ID calls RAW-NAME: a runtime local; a declaration (DECLARED,
+;; or any call when CANONICAL is negative) unless it is a stdlib helper, which
+;; is recorded by its full qualified name; or else the builtin CANONICAL.
+(define (tc-ctfe-callee-record!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [raw-name : i64]
+  [declared : i64]
+  [canonical : i64]) : unit
+  (let
+    [kinds : i64 (tc-context-shared-field ctx ctfe-int-kinds i64)]
+    ;; The first record of a check wins: typing the callee may already have
+    ;; found the compile-time helper (`tc-ctfe-helper-callee`).
+    (when
+      (and
+        (!= kinds 0)
+        (>= raw-name 0)
+        (< (ctfe_support.ctfe-call-target kinds func-id) 0)
+        (not
+          (tc-macro-walk-field
+            (tc-context-macro-state ctx)
+            defmacro-transformer-active)))
+      (cond
+        [(and (< declared 0) (tc-name-lexically-bound-id? env raw-name))
+          (ctfe_support.ctfe-call-target-record!
+            kinds
+            func-id
+            (ctfe_support.ctfe-call-target-local)
+            0)]
+        [(or
+            (< canonical 0)
+            (and
+              (>= declared 0)
+              (not (tc-ctfe-helper-declaration? ctx declared))))
+          (ctfe_support.ctfe-call-target-record!
+            kinds
+            func-id
+            (ctfe_support.ctfe-call-target-declaration)
+            0)]
+        [else
+          (ctfe_support.ctfe-call-target-record!
+            kinds
+            func-id
+            (ctfe_support.ctfe-call-target-builtin)
+            (let
+              [id : i64
+                (if (>= declared 0)
+                  (tc-tli-hydrated-decl-canonical-id ctx declared)
+                  canonical)]
+              (if (ci.intern-renderable-id? id)
+                id
+                (ci.intern (tc-env-key-name-text id)))))]))))
+
 ;; The length intrinsic can hand an already checked receiver to an ordinary call.
 (define (tc-call-length-fallback
   [ctx : TcContext]
@@ -24261,6 +24537,23 @@
   [first : ast.AstMaybeType]) : ResultTcType
   (let
     [ty (try (tc-call-target-expr-id ctx env func-id))]
+    [raw-name : i64
+      (macro-expression-probe-name-id
+        ctx
+        env
+        (tc-expr-var-name-id (tc-context-expr-segment-bases ctx) (& func)))]
+    ;; Not the intrinsic: the call reaches the binding the name denotes (KEY
+    ;; when a declaration), unless typing the callee found the compile-time
+    ;; helper itself.
+    (tc-ctfe-callee-record!
+      ctx
+      env
+      func-id
+      raw-name
+      key
+      (if (< key 0)
+        -1
+        raw-name))
     (tc-selected-project
       (tc-infer-selected-call-signature
         ctx
@@ -43712,8 +44005,10 @@
 ;; id, `a` also its comptime helper aliases), then one type per parameter and
 ;; the result type, each one character of `tc-macro-helper-type-codes`. A table
 ;; instead of one binding call per row keeps this cold, cached setup small.
-(define tc-macro-helper-slots : (Array i64 135)
+(define tc-macro-helper-slots : (Array i64 137)
   (array
+    (cbi.compiler-builtin-ctfe-slot "expr-string?")
+    (cbi.compiler-builtin-ctfe-slot "expr-string-value")
     (cbi.compiler-builtin-ctfe-slot "string-append")
     (cbi.compiler-builtin-ctfe-slot "string-append")
     (cbi.compiler-builtin-ctfe-slot "string-concat")
@@ -43850,7 +44145,7 @@
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")))
 (define tc-macro-helper-signatures : String
-  "isss|asss|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|aesex|asse|asse|aeeb|aeee|iee|aee|asn|isn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
+  "aeb|aes|isss|asss|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|aesex|asse|asse|aeeb|aeee|iee|aee|asn|isn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
 
 ;; e Expr, x ExprList, s String, i i64, b bool, c char, n Never, C clause,
 ;; D clause list, B binding clause, F binding clause list, p pattern,
@@ -43884,7 +44179,7 @@
   [found : (&mut ast.AstMaybeType)]) : TcTypeEnv
   (let
     [pos : i64 0]
-    (for [row (iterator.range 0 134)]
+    (for [row (iterator.range 0 136)]
       (let
         [end (+ pos 1)]
         [id
@@ -50592,25 +50887,35 @@
   (if (and
     source-match
     (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? source-id))
-    (or
-      (tc-context-is-stdlib-string? ctx)
-      (tc-context-imports-stdlib-string? ctx)
-      (match (tc-lookup-id env base-id)
-        [(Ok ty) (tc-stdlib-string-helper-wrapper-type? base ty)]
-        [(Err _) false])
-      (let
-        [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-        [handle : i64
-          (csym.compiler-symbols-lookup-value-id-or
-            symbols
-            base-id
-            (csym.compiler-symbols-missing-handle))]
-        (tc-stdlib-string-helper-declaration-wrapper? ctx symbols handle base))
-      (tc-stdlib-string-qualified-helper-id?
-        (tc-context-structural-session ctx)
-        lookup-id
-        base-id
-        base))
+    (let
+      ;; An entry-module binding of the base hides it from a named module,
+      ;; which still sees the runtime prelude's helper.
+      [key : i64 (tc-entry-hidden-source-key-id ctx env base-id)]
+      (or
+        (tc-context-is-stdlib-string? ctx)
+        (tc-context-imports-stdlib-string? ctx)
+        (match (tc-lookup-id env key)
+          [(Ok ty) (tc-stdlib-string-helper-wrapper-type? base ty)]
+          [(Err _) false])
+        (let
+          [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+          [handle : i64
+            (if (= key base-id)
+              (csym.compiler-symbols-lookup-value-id-or
+                symbols
+                base-id
+                (csym.compiler-symbols-missing-handle))
+              (csym.compiler-symbols-lookup-value-in-module-id-or
+                symbols
+                cbi.compiler-builtin-id-runtime-module
+                base-id
+                (csym.compiler-symbols-missing-handle)))]
+          (tc-stdlib-string-helper-declaration-wrapper? ctx symbols handle base))
+        (tc-stdlib-string-qualified-helper-id?
+          (tc-context-structural-session ctx)
+          lookup-id
+          base-id
+          base)))
     (tc-stdlib-string-qualified-helper-id?
       (tc-context-structural-session ctx)
       lookup-id
@@ -65909,11 +66214,22 @@
   (let
     [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
     [check : TcCtfeCheck (tc-ctfe-comptime-check ctx env inner-id expected)]
+    [_checked : unit
+      (when
+        (and
+          (match check.ty
+            [(No) true]
+            [(Some _) false])
+          (not
+            (tc-macro-walk-field
+              (tc-context-macro-state ctx)
+              defmacro-transformer-active)))
+        (return (Err (string.copy (& check.err)))))]
     [ctfe-env : ctfe_support.CtfeEnv
       (if (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
         (return
           (match check.ty
-            [(No) (Err "typecheck: nested comptime body failed check")]
+            [(No) (Err (string.copy (& check.err)))]
             [(Some ty)
               (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
                 [(F64) (tc-infer-comptime-value-type ctx (F64 0.0) expected)]
@@ -66601,11 +66917,6 @@
               (tc-name-bound-id? env name-id)
               (tc-top-level-value-owned-by-module-id? ctx module-id name-id))))))))
 
-;; Source-level builtin dispatch observes module-local declaration
-;; copies through `tc-name-bound-id?`. Dotted modules keep the authoritative
-;; declaration under its qualified top-env key instead, so consult symbol
-;; ownership when the exact environment lookup misses. Lexical and imported
-;; bindings remain the first, cheap test.
 ;; True while a call head carrying the runtime identity is classified: it already
 ;; means the builtin, so no binding of the caller can shadow its spelling. The
 ;; job's scoped local stack is visible from any environment, hence a flag and not
@@ -66619,24 +66930,6 @@
 ;; `stdlib.runtime` MacroGlobal never grants private-intrinsic admission.
 (define tc-builtin-classify-runtime-private-intrinsic? : bool
   false)
-
-(define (tc-source-value-bound-id?
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [name-id : i64]) : bool
-  (and
-    (not tc-builtin-classify-unshadowed?)
-    (or
-      (tc-name-bound-id?
-        env
-        (if (tc-entry-hidden-filter-hit? name-id)
-          (tc-entry-hidden-source-key-id ctx env name-id)
-          name-id))
-      (let
-        [module-id : i64 (tc-context-type-module-id ctx)]
-        (and
-          (not (csym.compiler-symbol-root-module-id? module-id))
-          (tc-top-level-value-owned-by-module-id? ctx module-id name-id))))))
 
 (define (tc-default-binding-unshadowed-id? [env : TcTypeEnv] [name-id : i64]) : bool
   (or
@@ -73852,7 +74145,53 @@
               (tc-body-type-fact-record! (tc-context-body-state ctx) func-id ty)]
             [(Err _) unit])
           result)
-        (Err message))]))
+        (tc-ctfe-helper-callee ctx env func-id message))]))
+
+;; Inside a comptime body a callee no binding or declaration claims may be a
+;; compile-time helper; otherwise the callee's typing error MESSAGE stands. A
+;; name qualified by a module other than the stdlib's denotes that module's
+;; function, so it stays unbound here as at runtime.
+(define (tc-ctfe-helper-callee
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [message : String]) : ResultTcType
+  (let
+    [name : i64
+      (tc-expr-var-name-id
+        (tc-context-expr-segment-bases ctx)
+        (& (tc-context-expr-get ctx func-id)))]
+    [helper : i64
+      (if (< name 0)
+        -1
+        (ctfe_support.ctfe-comptime-helper-call-name-id name))]
+    [found : ast.AstMaybeType ast.AstMaybeType.No]
+    (when
+      (and
+        (>= name 0)
+        (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
+        (not (tc-name-lexically-bound-id? env name))
+        (or
+          (< (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0)
+          (let
+            [text : String
+              (tc-hygiene-name-text-id-for-session
+                (tc-context-structural-session ctx)
+                name)]
+            (or
+              (ctfe_support.ctfe-string-prefix? (& text) "stdlib")
+              (ctfe_support.ctfe-string-prefix? (& text) "comptime.")
+              (ctfe_support.ctfe-string-prefix? (& text) "string.")))))
+      (let
+        [_scanned : TcTypeEnv
+          (tc-macro-helper-scan (TcTypeEnv 0 -1 0) helper (&mut found))]
+        unit))
+    (match found
+      [(Some ty)
+        (tc-body-type-fact-record! (tc-context-body-state ctx) func-id ty)
+        (tc-ctfe-callee-record! ctx env func-id name -1 name)
+        (Ok ty)]
+      [(No) (Err message)])))
 
 (define (tc-call-c-function-signature
   [ctx : TcContext]
@@ -74465,7 +74804,7 @@
     [kind : TcSliceViewCallKind (tc-slice-view-spelling-kind name)]
     (if (or
       (= kind TcSliceViewCallKind.None)
-      (tc-source-value-bound-id? ctx env name-id))
+      (!= (tc-call-head-binding ctx env name-id) -1))
       (None)
       kind)))
 
@@ -74722,6 +75061,9 @@
   ;; The definition or extern the head denotes, or -1: the arena arm below and
   ;; the call target dispatch both read it, so a call resolves it once.
   (declared i64)
+  ;; The binding the head denotes (`tc-call-head-binding`): every builtin arm
+  ;; and the comptime call target read it, so they agree with the runtime call.
+  (head i64)
   ;; The builtin arm this call takes; zero is the ordinary call path.
   (arm i64)
   (arena-owner-kind i64)
@@ -74789,24 +75131,16 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [raw-name : i64]
-  [name-id : i64]) : i64
+  [name-id : i64]
+  [head : i64]) : i64
   (let
     [kind : i64 (tc-cpu-query-spelling-kind name-id)]
     (cond
       [(< kind 0) -1]
       [(tc-runtime-identity-head? (tc-context-structural-session ctx) raw-name)
         kind]
-      [(and
-          (not
-            (csym.compiler-symbol-root-module-id? (tc-context-module-id ctx)))
-          (tc-source-name-bound-exact-id?
-            env
-            (tc-module-name-id-by-id (tc-context-module-id ctx) name-id)))
-        -1]
-      [(< kind 4)
-        (if (tc-source-value-bound-id? ctx env name-id)
-          -1
-          kind)]
+      [(!= head -1) -1]
+      [(< kind 4) kind]
       [(tc-default-cpu-query-unshadowed? ctx env name-id) kind]
       [else -1])))
 
@@ -74828,27 +75162,25 @@
         -1
         (begin
           (cbi.compiler-builtin-refresh!)
-          (tc-cpu-query-kind ctx env raw-name name-id))))))
+          (tc-cpu-query-kind
+            ctx
+            env
+            raw-name
+            name-id
+            (tc-call-head-binding ctx env raw-name)))))))
 
 (define (tc-process-syscall-kind
   [ctx : TcContext]
-  [env : TcTypeEnv]
   [raw-name : i64]
-  [name-id : i64]) : i64
+  [name-id : i64]
+  [head : i64]) : i64
   (let
     [kind : i64 (tc-process-syscall-spelling-kind name-id)]
     (cond
       [(< kind 0) -1]
       [(tc-runtime-identity-head? (tc-context-structural-session ctx) raw-name)
         kind]
-      [(and
-          (not
-            (csym.compiler-symbol-root-module-id? (tc-context-module-id ctx)))
-          (tc-source-name-bound-exact-id?
-            env
-            (tc-module-name-id-by-id (tc-context-module-id ctx) name-id)))
-        -1]
-      [(tc-source-value-bound-id? ctx env name-id) -1]
+      [(!= head -1) -1]
       [else kind])))
 
 (define (tc-process-syscall-head-kind
@@ -74869,7 +75201,11 @@
         -1
         (begin
           (cbi.compiler-builtin-refresh!)
-          (tc-process-syscall-kind ctx env raw-name name-id))))))
+          (tc-process-syscall-kind
+            ctx
+            raw-name
+            name-id
+            (tc-call-head-binding ctx env raw-name)))))))
 
 (define (tc-cpuid-head? [ctx : TcContext] [env : TcTypeEnv] [raw-name : i64]) : bool
   (if (< raw-name 0)
@@ -75055,6 +75391,19 @@
                 lookup-id]
               [(Err _) source-id])]
           [else source-id]))]
+    ;; Resolved once: every arm below and the comptime call target read it.
+    [key : i64 (tc-call-head-key ctx env raw-name)]
+    [handle : i64 (tc-call-head-key-handle ctx raw-name key)]
+    [head : i64
+      (if runtime-head?
+        -1
+        (tc-call-head-key-binding ctx env raw-name key handle))]
+    ;; Arms with no stdlib declaration admit only a head nothing claims; the
+    ;; string helper arms also admit the stdlib helper they implement. Bare
+    ;; `length` claims an array receiver before any visible callable, so
+    ;; its typing reads the head (`tc-infer-selected-builtin-at`).
+    [free? : bool (= head -1)]
+    [builtin? : bool (tc-call-head-builtin? ctx head name-id)]
     (if (or
       (< name-id 0)
       (csym.compiler-composite-triple-key-id? lookup-id)
@@ -75065,7 +75414,7 @@
         (>= (tc-expression-variant-handle ctx raw-name -1) 0)))
       (let
         ;; No name test classifies this head, so the declaration decides it.
-        [declared : i64 (tc-selected-call-declared-function ctx env raw-name)]
+        [declared : i64 (tc-declared-handle-index handle)]
         ;; Decided from the definition the head resolves to, so a macro-hygiene
         ;; name of a safe arena operation dispatches as the operation (#9041).
         [arena-arm : i64
@@ -75082,6 +75431,7 @@
           name-id
           lookup-id
           declared
+          head
           arena-arm
           (tc-arena-owner-kind-none)
           TcSliceViewCallKind.None))
@@ -75096,14 +75446,16 @@
               0
               arg-count))]
         [slice-call-kind : TcSliceViewCallKind
-          (tc-slice-view-call-kind-name ctx env name-id name)]
+          (if free?
+            (tc-slice-view-spelling-kind name)
+            TcSliceViewCallKind.None)]
         [arm : i64
           (cond
+            [(and free? (tc-layout-query-name? name)) 1]
             [(and
-                (tc-layout-query-name? name)
-                (not (tc-source-value-bound-id? ctx env name-id)))
-              1]
-            [(tc-string-length-helper-call-id? ctx env name-id lookup-id) 2]
+                builtin?
+                (tc-string-length-helper-call-id? ctx env name-id lookup-id))
+              2]
             [(tc-slice-call-split? slice-call-kind) 3]
             [(!= slice-call-kind TcSliceViewCallKind.None) 4]
             ;; `length` can also name an ordinary function of another arity.
@@ -75119,23 +75471,32 @@
                 (cbi.compiler-builtin-typecheck-string-ref-call-id? name-id)
                 (tc-private-intrinsic-unshadowed-id? ctx env name-id))
               6]
-            [(tc-string-ref-helper-call-id? ctx env name-id lookup-id) 7]
             [(and
-                (cbi.compiler-builtin-typecheck-atomic-pointer-name? (& name))
-                (not (tc-source-value-bound-id? ctx env name-id)))
+                builtin?
+                (tc-string-ref-helper-call-id? ctx env name-id lookup-id))
+              7]
+            [(and
+                free?
+                (cbi.compiler-builtin-typecheck-atomic-pointer-name? (& name)))
               8]
             [(!= arena-owner-kind (tc-arena-owner-kind-none)) 9]
             [(and
-                (cbi.compiler-builtin-typecheck-tls-current-arena-id? name-id)
-                (not (tc-source-value-bound-id? ctx env name-id)))
+                free?
+                (cbi.compiler-builtin-typecheck-tls-current-arena-id? name-id))
               13]
             [(and
                 (cbi.compiler-builtin-typecheck-borrowed-string-id? name-id)
                 (tc-private-intrinsic-unshadowed-id? ctx env name-id)
                 (tc-default-builtin-unshadowed-id? env name-id))
               14]
-            [(tc-string-eq-helper-call-id? ctx env name-id lookup-id) 15]
-            [(tc-string-copy-helper-call-id? ctx env name-id lookup-id) 16]
+            [(and
+                builtin?
+                (tc-string-eq-helper-call-id? ctx env name-id lookup-id))
+              15]
+            [(and
+                builtin?
+                (tc-string-copy-helper-call-id? ctx env name-id lookup-id))
+              16]
             [(and
                 (cbi.compiler-builtin-typecheck-string-to-int-id? lookup-id)
                 (tc-private-intrinsic-unshadowed-id? ctx env lookup-id))
@@ -75148,23 +75509,26 @@
                   ;; Macro transformer checking installs the bare helper ID in its private
                   ;; environment. Runtime checking does not, even when a qualified wrapper
                   ;; declaration is visible through an imported module.
-                  (not (tc-source-value-bound-id? ctx env helper-id))
+                  (not
+                    (tc-name-bound-id?
+                      env
+                      (tc-entry-hidden-source-key-id ctx env helper-id)))
                   (or
-                    (not (tc-source-value-bound-id? ctx env name-id))
-                    ;; A real stdlib.comptime wrapper is source-bound, but its qualified
+                    free?
+                    ;; A real stdlib.comptime wrapper is a declaration, but its qualified
                     ;; spelling still denotes the compile-time primitive. Preserve local
                     ;; bare shadowing and unrelated `other.type-expr` functions. The
                     ;; spelling is only needed here, so it is computed here: every call
                     ;; expression passes through this test, and the lookup copies the name.
-                    (not
-                      (string.eq
-                        (ctfe_support.ctfe-comptime-helper-lookup-name
-                          (string.copy (& name)))
-                        name)))))
+                    (and
+                      builtin?
+                      (not
+                        (string.eq
+                          (ctfe_support.ctfe-comptime-helper-lookup-name
+                            (string.copy (& name)))
+                          name))))))
               18]
-            [(and
-                (ctfe_support.ctfe-builtin-module-value-id? name-id)
-                (not (tc-source-value-bound-id? ctx env name-id)))
+            [(and free? (ctfe_support.ctfe-builtin-module-value-id? name-id))
               19]
             [(and
                 (cbi.compiler-builtin-typecheck-float-sqrt-id? name-id)
@@ -75174,34 +75538,30 @@
                 (cbi.compiler-builtin-typecheck-float-bitcast-id? name-id)
                 (tc-private-intrinsic-unshadowed-id? ctx env name-id))
               21]
-            [(and
-                (cbi.compiler-builtin-c-fn-check-id? name-id)
-                (not (tc-source-value-bound-id? ctx env name-id)))
-              22]
+            [(and free? (cbi.compiler-builtin-c-fn-check-id? name-id)) 22]
             [(and
                 (= name-id cbi.compiler-builtin-id-tl-private-float-mul-add)
                 (tc-private-intrinsic-unshadowed-id? ctx env name-id))
               23]
             [(>= (tc-cpu-query-spelling-kind name-id) 0)
               (let
-                [cpu-kind : i64 (tc-cpu-query-kind ctx env raw-name name-id)]
+                [cpu-kind : i64
+                  (tc-cpu-query-kind ctx env raw-name name-id head)]
                 (if (>= cpu-kind 0)
                   (+ 24 cpu-kind)
                   0))]
             [(>= (tc-process-syscall-spelling-kind name-id) 0)
               (let
                 [ps-kind : i64
-                  (tc-process-syscall-kind ctx env raw-name name-id)]
+                  (tc-process-syscall-kind ctx raw-name name-id head)]
                 (if (>= ps-kind 0)
                   (+ 29 ps-kind)
                   0))]
             [else 0])]
         ;; An unclassified name may denote a safe arena operation. An arena
-        ;; constructor also needs its declaration for the published call.
-        [declared : i64
-          (if (or (= arm 0) (= arm 9))
-            (tc-selected-call-declared-function ctx env raw-name)
-            -1)]
+        ;; constructor also needs its declaration for the published call, and
+        ;; a length call that falls back to it (`tc-call-length-fallback`).
+        [declared : i64 (tc-declared-handle-index handle)]
         [arena-arm : i64
           (if (= arm 0)
             (tc-arena-safe-call-arm
@@ -75218,6 +75578,7 @@
           name-id
           lookup-id
           declared
+          head
           (if (> arena-arm 0)
             arena-arm
             arm)
@@ -75249,12 +75610,15 @@
             (< raw-name (ptr-read (ptr-offset w 2)))
             (not (tc-builtin-filter-may-contain? w raw-name))))))
       (let
-        [d (tc-selected-call-declared-function ctx env raw-name)]
+        [key : i64 (tc-call-head-key ctx env raw-name)]
+        [handle : i64 (tc-call-head-key-handle ctx raw-name key)]
+        [d (tc-declared-handle-index handle)]
         (TcCallBuiltinName
           (ci.intern-str raw-name)
           raw-name
           raw-name
           d
+          (tc-call-head-key-binding ctx env raw-name key handle)
           (tc-arena-safe-call-arm (tc-arena-safe-call-kind-declared ctx d))
           (tc-arena-owner-kind-none)
           TcSliceViewCallKind.None))
@@ -87698,11 +88062,14 @@
       (ctfe_support.ctfe-env-with-type-literals env resolutions))))
 
 ;; Cached check of a comptime body at WANT and linked checks at other types.
+;; An ill-typed body has no TY but the checker's diagnostic ERR; such a check
+;; is never cached.
 (defstruct TcCtfeCheck
   (want ast.AstType)
   (kinds i64)
   (ty ast.AstMaybeType)
-  (next i64))
+  (next i64)
+  (err String))
 
 (define (tc-ctfe-probe! [ctx : TcContext] [mark : i64] [commit? : bool]) : i64
   (ctfe_support.ctfe-kinds-probe!
@@ -87717,7 +88084,75 @@
       defmacro-transformer-active)
     (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)))
 
+;; Type comptime body ID in ENV at EXPECTED, recording its facts into KINDS.
+(define (tc-ctfe-comptime-query
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]
+  [expected : ast.AstMaybeType]
+  [kinds : i64]) : ResultTcType
+  (let
+    [koff (comptime (offset-of (type TcContextShared) ctfe-int-kinds))]
+    [enc (tc-context-shared-field ctx ctfe-int-kinds i64)]
+    (tc-context-shared-i64-set! ctx.shared koff kinds)
+    (let
+      [result : ResultTcType
+        (tc-selected-speculative-query
+          ctx
+          (tc-selected-query-id ctx env id expected))]
+      (tc-context-shared-i64-set! ctx.shared koff enc)
+      result)))
+
+;; A fresh facts map for a comptime check. Outside macro transformers the
+;; checker records every call's target in it (`tc-ctfe-call-target-record!`).
+(define (tc-ctfe-facts-new [ctx : TcContext]) : i64
+  (let
+    [kinds : i64
+      (ctfe_support.ctfe-kinds-new
+        (tc-context-shared-field ctx owner-arena i64)
+        -1)]
+    (unless
+      (tc-macro-walk-field
+        (tc-context-macro-state ctx)
+        defmacro-transformer-active)
+      (ctfe_support.ctfe-call-targets-checked! kinds))
+    kinds))
+
+;; Type comptime body ID into a fresh facts map stored in KINDS. Without an
+;; EXPECTED type the body is first checked at i64, the type of a comptime
+;; integer, and then as written.
+(define (tc-ctfe-comptime-run
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]
+  [expected : ast.AstMaybeType]
+  [kinds : (&mut kinds i64)]) : ResultTcType
+  (let
+    [none? : bool
+      (match expected
+        [(No) true]
+        [(Some _) false])]
+    (set! (deref kinds) (tc-ctfe-facts-new ctx))
+    (match (tc-ctfe-comptime-query
+      ctx
+      env
+      id
+      (if none?
+        (Some (I64))
+        expected)
+      (deref kinds))
+      [(Ok ty) (Ok ty)]
+      [(Err message)
+        (if none?
+          (begin
+            (set! (deref kinds) (tc-ctfe-facts-new ctx))
+            (tc-ctfe-comptime-query ctx env id expected (deref kinds)))
+          (Err message))])))
+
 ;; Check comptime body ID once per expected type into TcContextShared's arena.
+;; The body is checked in ENV, its real lexical and module scope, exactly as
+;; its runtime twin would be, so the checked facts (scalar kinds and selected
+;; call targets) are the ones the program means. An ill-typed body is an error.
 (define (tc-ctfe-comptime-check
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -87734,12 +88169,10 @@
         [(No) (No)])]
     [owner (tc-context-shared-field ctx owner-arena i64)]
     [enc (tc-context-shared-field ctx ctfe-int-kinds i64)]
-    [koff (comptime (offset-of (type TcContextShared) ctfe-int-kinds))]
     [mac?
       (tc-macro-walk-field
         (tc-context-macro-state ctx)
         defmacro-transformer-active)]
-    [iso? (and (not mac?) (= enc 0))]
     [local?
       (or
         (>= env.head 0)
@@ -87748,7 +88181,7 @@
           (>
             (tc-type-env-scoped-runtime-current env).sidecar.stack.slot-count
             0)))]
-    [cache? (and (not mac?) (or iso? (not local?)))]
+    [cache? (not (or mac? local?))]
     [checks
       (if cache?
         (tc-context-shared-field ctx ctfe-checks i64)
@@ -87774,55 +88207,27 @@
               (return cur)))
           (set! p cur.next))))
     (let
-      [cenv env]
-      [_c (when iso? (set! cenv (TcTypeEnv env.store -1 env.abi-pad)))]
-      [saved
-        (if iso?
-          (tc-type-env-scoped-runtime-enter!
-            (tc-type-env-scoped-carrier-from-env cenv))
-          (tc-type-env-scoped-runtime-save env))]
       [kinds : i64 0]
-      [ty : ast.AstMaybeType (No)]
-      [exp : ast.AstMaybeType (Some want)]
-      [pass : i64 0]
-      (tc-selected-speculative-query
-        ctx
-        (while (and (= kinds 0) (< pass 3))
-          (set! kinds (ctfe_support.ctfe-kinds-new owner -1))
-          (tc-context-shared-i64-set! ctx.shared koff kinds)
-          (match (tc-selected-query-id ctx cenv id exp)
-            [(Ok t) (set! ty (Some t))]
-            [(Err _)
-              (set! kinds 0)
-              (+= pass 1)
-              (cond
-                [(= pass 1) (set! exp (No))]
-                [(= pass 2)
-                  (let
-                    [w (tc-ctfe-env ctx)]
-                    [_w (set! w.int-kinds checks)]
-                    [k (ctfe_support.ctfe-int-static-kind id w false)]
-                    [kt (ctfe_support.ctfe-int-kind-type k)]
-                    (ctfe_support.ctfe-kinds-put! checks (- (shl -1 62) id) k)
-                    (when (> k 0) (set! ty (Some kt)))
-                    (if (ctfe_support.ctfe-int-typed-kind? k)
-                      (set! exp (Some kt))
-                      (set! pass 3)))]
-                [else unit])])))
-      (when iso? (tc-type-env-scoped-runtime-restore! saved))
-      (tc-context-shared-i64-set! ctx.shared koff enc)
-      (let
-        [done
-          (TcCtfeCheck want kinds ty (ctfe_support.ctfe-kinds-get checks id 0))]
-        (when
-          cache?
-          (unsafe
-            (let
-              [b (in-arena (arena.from-raw-handle owner) (box done))]
-              [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
-              (ctfe_support.ctfe-kinds-put! checks id p))))
-        (ctfe_support.ctfe-kinds-sub! enc id (& nexp) kinds local?)
-        done))))
+      (match (tc-ctfe-comptime-run ctx env id expected (&mut kinds))
+        [(Err message) (TcCtfeCheck want 0 (No) 0 message)]
+        [(Ok t)
+          (let
+            [done
+              (TcCtfeCheck
+                want
+                kinds
+                (Some t)
+                (ctfe_support.ctfe-kinds-get checks id 0)
+                "")]
+            (ctfe_support.ctfe-kinds-sub! enc id (& nexp) kinds local?)
+            (if cache?
+              (unsafe
+                (let
+                  [b (in-arena (arena.from-raw-handle owner) (box done))]
+                  [p (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))]
+                  (ctfe_support.ctfe-kinds-put! checks id p)
+                  (ptr-read (int->ptr (cast p : u64) : (Ptr TcCtfeCheck)))))
+              done))]))))
 
 ;; CTFE base environment (reflection + layout metadata). This is invariant across
 ;; a single compile (same program/symbols/registries), but is requested up to ~8

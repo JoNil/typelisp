@@ -549,9 +549,11 @@
       16777216
       (cast
         (comptime
-          (if false
-            (ann 1.0 : f32)
-            (+ (+ 16777216.0 0.75) 0.75)))
+          (ann
+            (if false
+              (ann 1.0 : f32)
+              (+ (+ 16777216.0 0.75) 0.75))
+            : f32))
         : i64)
       (cast
         (ann
@@ -584,9 +586,13 @@
           (twice
             (ann
               (comptime
-                (if false
-                  (ann 0 : i8)
-                  (+ 127 1)))
+                (cast
+                  (ann
+                    (if false
+                      (ann 0 : i8)
+                      (+ 127 1))
+                    : i8)
+                  : i64))
               : i64))))
       (let
         [_unused 1]
@@ -599,20 +605,8 @@
               : i8)
             : i64))))
     ;; Known layout-query calls keep i64 static kind when joined with shift.
-    (check-pair
-      "layout query size-of keeps i64 kind"
-      2147483648
-      (comptime
-        (let
-          [_unused 1]
-          (if false
-            (size-of (type i64))
-            (shl 1 31))))
-      (let
-        [_unused 1]
-        (if false
-          (comptime (size-of (type i64)))
-          (shl 1 31))))
+    ;; This file declares its own `size-of`, which shadows the layout query
+    ;; inside comptime as at run time; ctfe_checked_types covers `size-of`.
     (check-pair
       "layout query align-of keeps i64 kind"
       2147483648
@@ -894,9 +888,11 @@
       16777216
       (cast
         (comptime
-          (if false
-            (comptime (ann 1.0 : f32))
-            (+ (+ 16777216.0 0.75) 0.75)))
+          (ann
+            (if false
+              (comptime (ann 1.0 : f32))
+              (+ (+ 16777216.0 0.75) 0.75))
+            : f32))
         : i64)
       (cast
         (ann

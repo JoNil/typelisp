@@ -2938,6 +2938,7 @@
       (no-vars)
       (no-vars)
       (no-vars)
+      (no-vars)
       (lmap.with-capacity 1)
       8
       0
@@ -6126,6 +6127,21 @@ entry:
   [lvl : i64]
   [closed? : bool]
   [debug? : bool]) : mir_obj.MirObjectUnit
+  (ir-mode-unit
+    text
+    target
+    lvl
+    closed?
+    debug?
+    (be_state.CompilerBackendMode.Scalar)))
+
+(define (ir-mode-unit
+  [text : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [lvl : i64]
+  [closed? : bool]
+  [debug? : bool]
+  [mode : be_state.CompilerBackendMode]) : mir_obj.MirObjectUnit
   (let
     [st
       (be_state.compiler-backend-state-new
@@ -6139,7 +6155,7 @@ entry:
       (ast.ast-node-pool-reader-context-current)
       prog
       target
-      (be_state.CompilerBackendMode.Scalar)
+      mode
       (ir.compiler-source-spans-empty-with-debug debug?)
       false
       false
@@ -16557,6 +16573,7 @@ exit:
           (no-vars)
           (no-vars)
           (no-vars)
+          (no-vars)
           (lmap.with-capacity 1)
           8
           0
@@ -16690,6 +16707,7 @@ exit:
           (__tl_make-array ir.CompilerIrValue 8)
           (no-vars)
           tys
+          (no-vars)
           (no-vars)
           (no-vars)
           (no-vars)
@@ -17079,6 +17097,7 @@ b:
           (__tl_make-array ir.CompilerIrValue 4)
           (no-vars)
           tys
+          (no-vars)
           (no-vars)
           (no-vars)
           (no-vars)
@@ -19392,8 +19411,19 @@ entry:
   [stub : (& str)]
   [must-be-mir : (& (__tl_dyn-array String))]
   [lvl : i64]) : i64
+  (run-unit-linux
+    stem
+    (ir-unit text (be_state.CompilerBackendTarget.Linux) lvl true)
+    stub
+    must-be-mir))
+
+(define (run-unit-linux
+  [stem : (& str)]
+  [unit0 : mir_obj.MirObjectUnit]
+  [stub : (& str)]
+  [must-be-mir : (& (__tl_dyn-array String))]) : i64
   (let
-    [u (ir-unit text (be_state.CompilerBackendTarget.Linux) lvl true)]
+    [u : mir_obj.MirObjectUnit unit0]
     (for [i (iterator.range 0 (array-length must-be-mir))]
       (let
         [fn-name (& (array-ref must-be-mir i))]
@@ -21046,3 +21076,301 @@ _tl_start:
   (if (cfg linux true false)
     (string.copy want)
     ""))
+
+;; C392: SSE2 i64x2 masked kernels -- sign-bit plan compares (bits 0, 2 and
+;; 33, both polarities) with select-add/sub factoring, a plain lane compare,
+;; and the 37-lane trip's tail mask, mask and, and predicated load/store --
+;; lower through typed MIR at -O2 and run like their scalar loops, leaving the
+;; elements past the trip untouched.
+(define (spmd-mask-program-source) : String
+  "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(unsafe
+  (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
+    (:export-symbol \"tl_oob_abort_at\") : never
+    (stub-exit 99)))
+(define (stub-oob) (:export-symbol \"tl_oob_abort\") : never
+  (stub-exit 98))
+(define (mk-odd [a : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : unit
+  (foreach ([i : i64 0 37])
+    (set! (array-ref out i)
+      (if (= (bit-and (array-ref a i) 1) 1) (+ (array-ref a i) r) (- (array-ref a i) r)))))
+(define (mk-zero [a : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : unit
+  (foreach ([i : i64 0 37])
+    (set! (array-ref out i)
+      (if (= (bit-and (array-ref a i) 4) 0) (- (array-ref a i) r) (+ (array-ref a i) r)))))
+(define (mk-hi [a : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : unit
+  (foreach ([i : i64 0 37])
+    (set! (array-ref out i)
+      (if (= (bit-and (array-ref a i) 0x200000000) 0x200000000) (array-ref a i) r))))
+(define (mk-eq [a : (& (Slice i64))] [b : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : unit
+  (foreach ([i : i64 0 37])
+    (set! (array-ref out i) (if (= (array-ref a i) (array-ref b i)) r (array-ref b i)))))
+(define (want [k : i64] [x : i64] [y : i64]) : i64
+  (if (= k 0) (if (= (bit-and x 1) 1) (+ x 5) (- x 5))
+    (if (= k 1) (if (= (bit-and x 4) 0) (- x 5) (+ x 5))
+      (if (= k 2) (if (= (bit-and x 0x200000000) 0x200000000) x 5)
+        (if (= x y) 5 y)))))
+(define (main) : i64
+  (let [a : (Array i64 40) (make-array i64 40)]
+       [b : (Array i64 40) (make-array i64 40)]
+       [o : (Array i64 40) (make-array i64 40)]
+       [bad : i64 0]
+       [i : i64 0]
+       [k : i64 0]
+    (while (< i 40)
+      (set! (array-ref a i) (- (* i 3000000017) 77))
+      (set! (array-ref b i)
+        (if (= (% i 3) 0) (array-ref a i)
+          (if (= (% i 3) 1) (+ (array-ref a i) 0x100000000) (+ (array-ref a i) 1))))
+      (set! i (+ i 1)))
+    (while (< k 4)
+      (set! i 0)
+      (while (< i 40) (set! (array-ref o i) -555) (set! i (+ i 1)))
+      (if (= k 0) (mk-odd (& a) (&mut o) 5)
+        (if (= k 1) (mk-zero (& a) (&mut o) 5)
+          (if (= k 2) (mk-hi (& a) (&mut o) 5) (mk-eq (& a) (& b) (&mut o) 5))))
+      (set! i 0)
+      (while (< i 40)
+        (if (!= (array-ref o i)
+              (if (>= i 37) -555 (want k (array-ref a i) (array-ref b i))))
+          (set! bad (bit-or bad (shl 1 k)))
+          unit)
+        (set! i (+ i 1)))
+      (set! k (+ k 1)))
+    (if (= bad 0) 42 bad)))
+")
+
+(test
+  mir-sse2-spmd-mask-kernels-lower-and-run
+  (let
+    [src (spmd-mask-program-source)]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (spmd-vector-unit (& src) target)]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-i64-eq
+          u.fn-fallbacks.len
+          0
+          "SSE2 mask program has zero MIR fallbacks")
+        (for [f (array "mk_odd" "mk_zero" "mk_hi" "mk_eq")]
+          (test.assert-true
+            (>= (unit-fn-frame (& u) f) 0)
+            (str_cat.str-cat f " lowers through MIR")))
+        (for [m
+          (array
+            "pshufd $160"
+            "pshufd $245"
+            "pslld $31"
+            "pslld $29"
+            "pslld $30"
+            "psrad $31"
+            "pcmpeqd"
+            "pshufd $177"
+            "pandn"
+            "por"
+            "pmovmskb"
+            "cmova"
+            ".L_tl_tail_mask_bytes")]
+          (test.assert-true
+            (string.contains (& printed) m)
+            (str_cat.str-cat "SSE2 mask MIR prints " m)))
+        (match (mir_print.mir-object-unit-verify-print-parity
+          (& u)
+          false
+          (& obj.bytes))
+          [(Ok _) unit]
+          [(Err msg) (io.panic msg)])
+        (unless
+          (be_state.compiler-backend-target-coff? target)
+          (test.assert-true
+            (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
+            "SSE2 mask kernels match their scalar loops"))))))
+
+;; C392: a Win64 SSE2 kernel homing vectors in callee-saved XMM6..13 saves each
+;; at `xmm-save-off + 16i(%rsp)` in XMM order, restores it from that %rsp slot
+;; on every exit, and its UWOP_SAVE_XMM128 code names the same slot.
+(test
+  mir-win64-vector-xmm-saves-match-unwind
+  (let
+    [src
+      "(define (many [a : (& (Slice i64))] [out : (&mut (Slice i64))] [p1 : i64] [p2 : i64] [p3 : i64] [p4 : i64] [p5 : i64] [p6 : i64] [p7 : i64] [p8 : i64] [p9 : i64] [p10 : i64] [p11 : i64]) : unit
+  (foreach ([i : i64 0 64])
+    (set! (array-ref out i)
+      (+ (* (+ (* (+ (* (+ (* (+ (* (+ (array-ref a i) p1) p2) p3) p4) p5) p6) p7) p8) p9) p10) p11))))
+(define (main) : i64
+  (let [a : (Array i64 64) (make-array i64 64)] [o : (Array i64 64) (make-array i64 64)]
+    (many (& a) (&mut o) 1 2 3 4 5 6 7 8 9 10 11)
+    (array-ref o 3)))
+"]
+    [u (spmd-vector-unit (& src) (be_state.CompilerBackendTarget.Windows))]
+    [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+    [printed (mir_print.mir-object-unit-print-asm (& u))]
+    [slot : (Array i64 16) (make-array i64 16)]
+    [first : i64 -1]
+    [saves : i64 0]
+    [restores : i64 0]
+    (test.assert-true
+      (>= (unit-fn-frame (& u) "many") 0)
+      "Win64 XMM-heavy vector kernel lowers through MIR")
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots fi))]
+        (when
+          (string.contains (& fu.symbol) "many")
+          (for [ii
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+              [op : i64 (cast ins.op : i64)]
+              (cond
+                [(= op mir_obj.mir-op-store-xmm)
+                  (let
+                    [x : i64 (cast ins.src2 : i64)]
+                    (when (< first 0) (set! first ins.imm))
+                    (test.assert-i64-eq
+                      (cast ins.src1 : i64)
+                      mir_leaf.r-rsp
+                      "Win64 XMM save is %rsp-based")
+                    (test.assert-i64-eq
+                      x
+                      (+ 6 saves)
+                      "Win64 saves XMM6.. in order")
+                    (test.assert-i64-eq
+                      ins.imm
+                      (+ first (* 16 saves))
+                      "Win64 XMM save sits at xmm-save-off + 16i")
+                    (set! (array-ref slot x) (+ ins.imm 1))
+                    (+= saves 1))]
+                [(= op mir_obj.mir-op-load-xmm)
+                  (let
+                    [x : i64 (cast ins.dst : i64)]
+                    (test.assert-i64-eq
+                      (cast ins.src1 : i64)
+                      mir_leaf.r-rsp
+                      "Win64 XMM restore is %rsp-based")
+                    (test.assert-i64-eq
+                      (+ ins.imm 1)
+                      (array-ref slot x)
+                      "Win64 XMM restore reads its save slot")
+                    (+= restores 1))]
+                [else unit]))))))
+    (test.assert-i64-eq saves 8 "Win64 kernel saves XMM6..13")
+    (test.assert-true
+      (and (> restores 0) (= (% restores 8) 0))
+      "every Win64 exit restores XMM6..13")
+    (for [k (iterator.range 0 8)]
+      (test.assert-true
+        (string.contains
+          (& printed)
+          (str_cat.str-cat
+            "UWOP_SAVE_XMM128 %xmm"
+            (string.int->string (+ 6 k))
+            ", "
+            (string.int->string (+ first (* 16 k)))))
+        "Win64 UWOP_SAVE_XMM128 names the save slot"))
+    (match (mir_print.mir-object-unit-verify-print-parity
+      (& u)
+      false
+      (& obj.bytes))
+      [(Ok _) unit]
+      [(Err msg) (io.panic msg)])))
+
+;; C392: packed f32 `sqrtps`/`divps` and a `subps` whose result takes its
+;; dying right operand's register (so it computes into XMM0) run on NaN lanes,
+;; keeping the left operand's payload as the scalar ops do.
+(test
+  mir-sse2-f32x4-div-sqrt-sub-nan-lanes-run
+  (let
+    [text
+      "function @c392_fdiv(a=%0:u64, b=%1:u64, o=%2:u64) -> unit vars 8 {
+entry:
+  %3 = vector_load %0, 0 lanes 4 : f32
+  %4 = vector_load %1, 0 lanes 4 : f32
+  %5 = vector_sqrt %3 lanes 4 : f32
+  %6 = vector_div %5, %4 lanes 4 : f32
+  vector_store %2, 0, %6 lanes 4 : f32
+  return
+}
+function @c392_fsub(a=%0:u64, b=%1:u64, o=%2:u64) -> unit vars 8 {
+entry:
+  %3 = vector_load %0, 0 lanes 4 : f32
+  %4 = vector_load %1, 0 lanes 4 : f32
+  %5 = vector_mul %4, %4 lanes 4 : f32
+  %6 = vector_sub %3, %5 lanes 4 : f32
+  vector_store %2, 0, %6 lanes 4 : f32
+  vector_store %2, 4, %3 lanes 4 : f32
+  return
+}"]
+    ;; a = [4, NaN 0x7fc0aaaa, 9, NaN 0x7fc0aaaa], b = [2, NaN 0xffc05555,
+    ;; NaN 0x7fc01234, 3]: sqrt(a) / b = [1, a1, b2, a3] and
+    ;; a - b * b = [0, a1, b2, a3], then a itself.
+    [stub
+      ".data
+c392_a:
+    .quad 0x7fc0aaaa40800000, 0x7fc0aaaa41100000
+c392_b:
+    .quad 0xffc0555540000000, 0x404000007fc01234
+c392_o:
+    .quad 0, 0, 0, 0
+.text
+.globl _tl_start
+_tl_start:
+    leaq c392_a(%rip), %rdi
+    leaq c392_b(%rip), %rsi
+    leaq c392_o(%rip), %rdx
+    call _tl_c392_fdiv
+    movl $1, %edi
+    movabsq $0x7fc0aaaa3f800000, %rax
+    cmpq c392_o(%rip), %rax
+    jne c392_exit
+    movabsq $0x7fc0aaaa7fc01234, %rax
+    cmpq c392_o+8(%rip), %rax
+    jne c392_exit
+    leaq c392_a(%rip), %rdi
+    leaq c392_b(%rip), %rsi
+    leaq c392_o(%rip), %rdx
+    call _tl_c392_fsub
+    movl $2, %edi
+    movabsq $0x7fc0aaaa00000000, %rax
+    cmpq c392_o(%rip), %rax
+    jne c392_exit
+    movabsq $0x7fc0aaaa7fc01234, %rax
+    cmpq c392_o+8(%rip), %rax
+    jne c392_exit
+    movabsq $0x7fc0aaaa40800000, %rax
+    cmpq c392_o+16(%rip), %rax
+    jne c392_exit
+    movl $42, %edi
+c392_exit:
+    movl $60, %eax
+    syscall
+"]
+    [fns (__tl_make-array String 2)]
+    [u
+      (ir-mode-unit
+        (& text)
+        (be_state.CompilerBackendTarget.Linux)
+        2
+        true
+        false
+        (be_state.CompilerBackendMode.Sse2))]
+    [printed (mir_print.mir-object-unit-print-asm (& u))]
+    (set! (array-ref fns 0) "_tl_c392_fdiv")
+    (set! (array-ref fns 1) "_tl_c392_fsub")
+    (for [m (array "sqrtps" "divps" "mulps")]
+      (test.assert-true
+        (string.contains (& printed) m)
+        (str_cat.str-cat "SSE2 f32x4 MIR prints " m)))
+    (test.assert-true
+      (string.contains (& printed) ", %xmm0\n    subps %xmm")
+      "the dying-rhs subps computes in XMM0 from its left operand")
+    (test.assert-i64-eq
+      (run-unit-linux "c392_f32x4_nan" u (& stub) (& fns))
+      42
+      "packed f32 div/sqrt/sub keep the scalar NaN lane results")))

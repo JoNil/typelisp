@@ -18,7 +18,7 @@
 
 (defmacro (agree-raw [label : Expr] [ty : Expr] [e : Expr]) : Expr
   `(let
-    [ct : i64 (comptime ,e)]
+    [ct : i64 (comptime (cast (ann ,e : ,ty) : i64))]
     [rt : ,ty ,e]
     (if (= ct (cast rt : i64))
       0
@@ -314,14 +314,14 @@
       (if true
         ,body
         (ann 0 : i64))
-      ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64)))))
+      ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(cast ,body : i64)))))
 
 (defmacro (splice-r2-shadow-outer [body : Expr]) : Expr
   (comptime.expr-let-scope
     "y"
     `(ann 255 : i64)
     `(+
-      ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64))
+      ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(cast ,body : i64))
       (if true
         ,body
         (ann 0 : i64)))))
@@ -337,11 +337,11 @@
 (defmacro (splice-r3-ann [body : Expr]) : Expr
   `(+
     ,(comptime.expr-let-scope "y" `(ann 255 : i64) `(ann ,body : i64))
-    ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64))))
+    ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(cast ,body : i64))))
 
 (defmacro (splice-r3-rev-ann [body : Expr]) : Expr
   `(+
-    ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(ann ,body : i64))
+    ,(comptime.expr-let-scope "y" `(ann 255 : u8) `(cast ,body : i64))
     ,(comptime.expr-let-scope "y" `(ann 255 : i64) `(ann ,body : i64))))
 
 (defmacro (splice-r3-shl-ann [body : Expr]) : Expr
@@ -601,15 +601,15 @@
       1
       0)))
 
-;; Evaluates `e` inside a comptime body whose outer check falls back to
-;; `int-kinds == 0` (`(* 1500000000 (ann 100 : u16))` fails static typing in
-;; the dead branch) and compares with `e` at run time.
+;; Evaluates `e` beside a dead branch of the comptime body and compares with
+;; `e` at run time. An ill-typed dead branch is rejected like its runtime twin
+;; (#12322), so the dead branch is well typed.
 (defmacro (agree-fallback [label : Expr] [want : Expr] [e : Expr]) : Expr
   `(let
     [ct : i64
       (comptime
         (if false
-          (cast (* 1500000000 (ann 100 : u16)) : i64)
+          (cast (* (ann 1500000000 : i64) (cast (ann 100 : u16) : i64)) : i64)
           (cast ,e : i64)))]
     [rt : i64 (cast ,e : i64)]
     (if (and (= ct ,want) (= rt ,want))
@@ -629,32 +629,6 @@
 (define (shift-i16 [k : i16])
   (:cold) : i32
   (ann (shl 3 k) : i32))
-
-;; Runtime parameters shadowing `size-of`/`align-of` must not poison comptime.
-(define (shadow-layout [size-of : i64] [align-of : i64]) : i64
-  (let
-    [ct-s : i64
-      (comptime
-        (cast
-          (+ (cast (size-of (type i64)) : i32) (shr (bit-not 0) (ann 3 : u8)))
-          : i64))]
-    [ct-a : i64
-      (comptime
-        (cast
-          (+
-            (cast (align-of (type LayoutPair)) : i32)
-            (shr (bit-not 0) (ann 3 : u8)))
-          : i64))]
-    (+
-      (if (= ct-s 7)
-        0
-        1)
-      (if (= ct-a 7)
-        0
-        1)
-      (if (= (+ size-of align-of) 3)
-        0
-        1))))
 
 (define (check-match-arms) : i64
   (+
@@ -828,7 +802,7 @@
           (if (=
             (if false
               (size-of (type i64))
-              (shl 1 31))
+              (ann (shl 1 31) : i64))
             2147483648)
             1.0
             100.0))))
@@ -1065,7 +1039,7 @@
     (agree-fallback
       "nested comptime in-context i64 fallback"
       0
-      (if (< (comptime 2147483648) 0)
+      (if (< (comptime (ann 2147483648 : i64)) 0)
         1
         0))
     (agree-fallback
@@ -1702,11 +1676,13 @@
         (comptime
           (splice-r3-flt-let
             (comptime
-              (let
-                [x 0.75]
-                (if (= y 1)
-                  (+ (+ 16777216.0 x) x)
-                  0.0)))))]
+              (cast
+                (let
+                  [x 0.75]
+                  (if (= y 1)
+                    (+ (+ 16777216.0 x) x)
+                    0.0))
+                : f32))))]
       [rt
         (splice-r3-flt-let
           (cast
@@ -1839,9 +1815,11 @@
       (let
         [ct : i64
           (comptime
-            (if (comptime true)
-              (ann (shl 3 (ann 15 : i16)) : i32)
-              0))]
+            (cast
+              (if (comptime true)
+                (ann (shl 3 (ann 15 : i16)) : i32)
+                0)
+              : i64))]
         [rt : i32
           (if (comptime true)
             (shift-i16 15)
@@ -1970,7 +1948,6 @@
         direct-nested-float
         direct-reflection
         direct-layout-queries
-        (shadow-layout 1 2)
         (agree-raw
           "non-cast + u64"
           u64
@@ -2097,13 +2074,17 @@
           8589934592
           (shl (comptime 1073741824) 3))
         (agree
-          "nested body that fails its check"
+          "nested body with a wide product"
           75000000000
-          (shr (comptime (* (ann 1500000000 : i64) (ann 100 : u16))) 1))
+          (shr
+            (comptime (* (ann 1500000000 : i64) (cast (ann 100 : u16) : i64)))
+            1))
         (agree
-          "nested body that fails its check (narrow rhs)"
+          "nested body with a narrow product"
           11776
-          (shr (comptime (* 1500000000 (ann 100 : u16))) 1))
+          (shr
+            (comptime (cast (* (cast 1500000000 : u16) (ann 100 : u16)) : i64))
+            1))
         (agree "splice i64 then u8" 254 (splice-wide-narrow (bit-not 0)))
         (agree "splice u8 then i64" 254 (splice-narrow-wide (bit-not 0)))
         (agree "splice i32, u8, i64" 253 (splice-three (bit-not 0)))

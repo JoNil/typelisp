@@ -167,7 +167,7 @@
           (& ctx-functions)
           (& ctx-externs)
           p
-          (ir.compiler-source-spans-empty)
+          (& ctx-program-spans)
           (& ctx-program-spans)
           (& ctx-span-index)
           (& ctx-func-diag)

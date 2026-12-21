@@ -1,0 +1,30 @@
+# Closure entry adapters move each argument from its Internal closure register
+# straight to the target's and jump to the target (C392): no frame, no spill or
+# reload, no call, and on Win64 no unwind record. A stack argument shifts down
+# one slot in the caller's area. An adapter that must place a register argument
+# below its caller's stack words keeps a frame, but still reloads nothing.
+
+args --stdlib-root {{root}}/stdlib
+source tests/integration/closure_adapter_arity/arity.tl
+opt 2
+
+case closure-adapter-tail-linux
+target linux-x86_64
+in asm
+narrow ranges:^\.L_tl_fn_entry_arity_.*colona8:$~^[[:space:]]+jmp _tl_arity_a8$
+match ^[[:space:]]+movq %r9, %r8$
+match ^[[:space:]]+movq 8\(%rsp\), %r9$
+match ^[[:space:]]+movq %r11, 16\(%rsp\)$
+not-match ^[[:space:]]+(pushq|popq|subq|call|ret)
+in asm
+narrow ranges:^\.L_tl_fn_entry_arity_.*colongsplit:$~^[[:space:]]+call _tl_arity_gsplit$
+match ^[[:space:]]+movq %r9, 0\(%rsp\)$
+not-match ^[[:space:]]+mov[a-z]* -?[0-9]+\(%rsp\), %
+
+case closure-adapter-tail-win64
+target windows-x86_64
+in asm
+narrow ranges:^\.L_tl_fn_entry_arity_.*colona7:$~^[[:space:]]+jmp _tl_arity_a7$
+match ^[[:space:]]+movsd %xmm2, %xmm1$
+match ^[[:space:]]+movsd 8\(%rsp\), %xmm5$
+not-match ^[[:space:]]+(pushq|popq|subq|call|ret|\.seh_)
