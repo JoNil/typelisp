@@ -128592,7 +128592,10 @@
           provided
           (match (opt-function-index-slot-id index name-id)
             [(Some slot) (opt-reach-add-function-slot state slot)]
-            [(None) (opt-reach-add-function index state name-id)]))])))
+            [(None)
+              (opt-reach-add-function index state name-id)
+              ;; A provided global is data a linked archive reads.
+              (opt-reach-add-read-global state name-id)]))])))
 
 ;; Return the byte offset just past the last '/' or ':' separator in `name`
 ;; (0 when there is none). Scanning backward from the end stops at the final

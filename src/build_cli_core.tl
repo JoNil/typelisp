@@ -6684,7 +6684,7 @@
   [extra-v3 : String])
   (:cold) : String
   (str_cat.str-cat
-    "typelisp-package-runtime-inputs-v3\n"
+    "typelisp-package-runtime-inputs-v4\n"
     (build-package-transcript-field "producer" producer-identity)
     (build-package-transcript-field
       "target"
@@ -6870,8 +6870,15 @@
       (let
         [archive-bytes (byte_buf.as-bytes (& contents))]
         [digest (build-package-content-digest archive-bytes)]
+        [old : String
+          (match (load.compiler-load-try-read-file-text fingerprint-path)
+            [(OkIoString text) text]
+            [(ErrIoString _) (return (Stale))])]
         (match (build-package-lib-output-fingerprint
-          input-transcript
+          ;; A retained archive keeps the providers it was built with.
+          (str_cat.str-cat
+            input-transcript
+            (load.compiler-load-provider-fields (& old)))
           tli-path
           asm-path
           digest
@@ -6886,10 +6893,7 @@
                   (build-package-lib-member-transcript (& members)))]
               (if (and
                 (> (cli_svec.len (& members)) 0)
-                (=
-                  (fs.file-size fingerprint-path)
-                  (string.string-length (& expected)))
-                (build-package-file-text-eq? fingerprint-path (& expected)))
+                (string.eq (& old) (& expected)))
                 (Fresh digest members)
                 (Stale)))]))]))
 
@@ -9035,7 +9039,9 @@
         (build-package-lib-publish-staged!
           request
           stage
-          input-transcript
+          (str_cat.str-cat
+            input-transcript
+            (string.copy (& emitted.provider-records)))
           (& fingerprint-path)
           (& members)
           tlci-text
@@ -9541,6 +9547,8 @@
     (announce bool)
     (graph-cfgs cfg_core.CompilerCfgSnapshot)
     (graph-roots cli_svec.Vec)
+    ;; The graph root's debug, which its stdlib providers read (#11970).
+    (root-debug bool)
     (invocation cli_option.CompilerInvocationPaths)
     (interface-only bool)
     (validation-deps load.CompilerPkgDeps)
@@ -9994,6 +10002,10 @@
               (&mut scope.state.load-session)
               (source_overlay.compiler-source-overlay-empty
                 (string.copy (& request.invocation.cwd)))))]
+        [load-cfgs : sym_i64_env.SymI64Env
+          (compiler_check_core.compiler-check-observer-cfgs
+            (& session.state)
+            cfgs)]
         [loaded : load.ResultCompilerLoadWithPaths
           (compiler_driver_core.compiler-driver-package-runtime-load-entry
             (&mut scope)
@@ -10003,9 +10015,13 @@
             (& request.manifest-dir)
             (& request.manifest.deps)
             request.emit-entry
-            (compiler_check_core.compiler-check-observer-cfgs
-              (& session.state)
-              cfgs))]
+            load-cfgs
+            ;; Its stdlib providers read the graph root's debug (#11970).
+            (if request.root-debug
+              (cfg_core.compiler-cfg-enable load-cfgs "compiler-backtrace")
+              (cfg_core.compiler-cfg-remove-id
+                load-cfgs
+                (ci.intern "compiler-backtrace"))))]
         [input-transcript : String
           (if capture-inputs
             (let
@@ -10456,7 +10472,11 @@
                 (& manifest-dir)
                 (& manifest)
                 profile
-                (build-package-runtime-cfg-digest compile-cfgs)
+                (str_cat.str-cat
+                  (build-package-runtime-cfg-digest compile-cfgs)
+                  (if graph-options.debug
+                    " root-debug"
+                    ""))
                 (& resolved.stdlib-bindings)
                 (& lib-sources))
                 [(Err message)
@@ -10530,6 +10550,7 @@
                       (& graph-options.cfgs)
                       (and graph-options.has-debug graph-options.debug)))
                   (cli_svec.clone-vec (& graph-options.stdlib-roots))
+                  graph-options.debug
                   invocation
                   interface-only
                   validation-deps
@@ -11607,6 +11628,14 @@
   (set!
     options.target
     (load.compiler-pkg-graph-target (& manifest.settings) (& options)))
+  ;; Every node reads the root package's resolved debug (#11970).
+  (unless
+    options.has-debug
+    (set!
+      options.debug
+      (match options.profile
+        [(Dev) manifest.settings.dev.debug]
+        [(Release) manifest.settings.release.debug])))
   ;; Seal a selected toolchain profile once for the graph and its workers;
   ;; a rejection stays in the bindings and stops the build before any tool.
   (let
