@@ -114173,7 +114173,21 @@
   (here i64)
   (peak i64))
 
+;; Only the unique caller can consume these private bodies. Keep its original
+;; callees until the caller passes the post-SSA budget and completeness check.
+(defenum OptInlineSaved
+  (Empty)
+  (Saved i64 (Box ir.CompilerIrFunction) (Box OptInlineSaved)))
+
+(defstruct OptInlineHot
+  (clean? bool)
+  (charge i64)
+  (saved OptInlineSaved))
+
 (defstruct OptInlineCensus
+  (hot (__tl_dyn-array OptInlineHot))
+  (retained (__tl_dyn-array bool))
+  (pinned (__tl_dyn-array bool))
   (refs (__tl_dyn-array OptInlineRefs))
   (addrtaken (__tl_dyn-array bool))
   (optimize-for-size bool))
@@ -114640,7 +114654,7 @@
   [index : (&mut index OptFunctionIndex)]
   [graph : (& graph OptCallGraph)]
   [globals : (& globals ir.CompilerIrGlobalSeq)]
-  [externs : (& externs ir.CompilerIrExternSeq)]) : unit
+  [externs : (& externs ir.CompilerIrExternSeq)]) : (__tl_dyn-array bool)
   (let
     [count : i64 (opt-function-index-count index)]
     [has-main? : bool false]
@@ -114688,7 +114702,7 @@
               index
               (&mut pinned)
               (&mut uses)))]))
-    (unless has-main? (return unit))
+    (unless has-main? (return (__tl_make-array bool 0)))
     (for [position (iterator.range 0 globals.len)]
       (match (ir.compiler-ir-global-seq-borrow globals position)
         [(Global _ _ value _) (opt-cold-infer-pin! index (&mut pinned) value)]))
@@ -114776,7 +114790,8 @@
           [(Function name params ret frame blocks abi _)
             (set!
               (array-ref index.values slot)
-              (Function name params ret frame blocks abi true))])))))
+              (Function name params ret frame blocks abi true))])))
+    pinned))
 
 (define (opt-infer-cold-functions
   [globals : (& globals ir.CompilerIrGlobalSeq)]
@@ -114944,12 +114959,7 @@
           [(None) unit])]
       [_ unit]))
   (let
-    [callee : i64
-      (match instr
-        [(or (Call _ name _ _) (TailCall name _ _)) name]
-        [(CallCAbiStoreResult payload) (deref payload).name]
-        [(SpmdCall payload) (deref payload).callee]
-        [_ -1])]
+    [callee : i64 (opt-inline-synth-call-callee instr)]
     (when
       (>= callee 0)
       (match (opt-function-index-slot index callee)
@@ -114972,6 +114982,9 @@
     [count : i64 (opt-function-index-count index)]
     [census : OptInlineCensus
       (OptInlineCensus
+        (__tl_make-array OptInlineHot count)
+        (__tl_make-array bool count)
+        (__tl_make-array bool 0)
         (__tl_make-array OptInlineRefs count)
         (__tl_make-array bool count)
         false)]
@@ -115319,7 +115332,7 @@
 ;; component's members push to EACH OTHER for a bounded number of rounds -- which
 ;; is where a recursive descent's own repetition is counted -- and only then push
 ;; outside, once per member, so a callee below the component is credited its
-;; caller's finished count and no more. Both walks take an SCC's members in slot
+;; caller's finished count and no more. Both walks take an SCC's members in symbol
 ;; order, so the result is a function of the program text alone.
 ;;
 ;; Every arithmetic step saturates at opt-inline-synth-cap. A depth-2 weight
@@ -115585,7 +115598,7 @@
         (array-ref slot-order position)
         false))))
 
-;; Build the counts for one program. `slot-order` is opt-inline-slot-order's
+;; Build the counts for one program. `slot-order` is opt-inline-slot-order-canonical's
 ;; array -- every slot grouped by SCC, the groups in the bottom-up order -- so
 ;; the groups are contiguous and walking them from the last one back is the
 ;; top-down order the propagation needs.
@@ -117196,13 +117209,9 @@
       representations)
     (opt-inline-shape-ok)))
 
-;; Per-callee memo for the multiblock admission verdict, keyed by dense index
-;; slot. SCC processing is bottom-up (Tarjan pops a callee's component before
-;; any caller's), and same-SCC calls are rejected before this lookup runs, so
-;; whenever a caller examines a callee here the callee's body is final for the
-;; rest of the pass and the cached verdict cannot go stale. A -1 slot means
-;; "not yet computed". The verdict cached here is caller-independent; the
-;; self-call check stays outside in opt-inline-multiblock-callee-ok-cached?.
+;; Bottom-up SCC order makes each callee final before lookup. Suppressed
+;; trials bypass the memo so neither a private verdict nor a lost trace can
+;; survive fallback to the original body.
 (defstruct OptInlineModRefScan
   (addr-taken? bool)
   (global-call-arg? bool))
@@ -117410,6 +117419,7 @@
       (if (ir.compiler-ir-symbol-eq? cname caller-name)
         false
         (if (or
+          compiler-opt-debug-suppressed?
           (< callee-slot 0)
           (>=
             callee-slot
@@ -118652,32 +118662,12 @@
   false)
 (define opt-inline-program-cold-callees : (__tl_dyn-array opt_i64_i64_map.Map)
   (__tl_make-array (opt_i64_i64_map.with-capacity 0)))
-(define opt-inline-cold-retained-all? : bool
-  false)
-(define opt-inline-cold-retained-has-exports? : bool
-  false)
-(define opt-inline-cold-retained : (__tl_dyn-array opt_i64_i64_map.Map)
-  (__tl_make-array (opt_i64_i64_map.with-capacity 0)))
 (define opt-inline-caller-cold? : bool
   false)
 (define opt-inline-caller-cold-blocks-ready? : bool
   false)
 (define opt-inline-caller-cold-blocks : (__tl_dyn-array opt_i64_i64_map.Map)
   (__tl_make-array (opt_i64_i64_map.with-capacity 0)))
-
-(define (opt-inline-cold-site-retained?
-  [index : (& OptFunctionIndex)]
-  [callee-name : i64]) : bool
-  (cond
-    [opt-inline-cold-retained-all? true]
-    [(not opt-inline-cold-retained-has-exports?) false]
-    [else
-      (match (opt-function-index-slot index callee-name)
-        [(Some slot)
-          (opt_i64_i64_map.contains?
-            (& (array-ref opt-inline-cold-retained 0))
-            slot)]
-        [(None) false])]))
 
 (define (opt-function-index-defines?
   [index : (& OptFunctionIndex)]
@@ -118720,42 +118710,6 @@
                 (opt_i64_i64_map.insert-ref! (&mut out) name 1))]))
         out))))
 
-(define (opt-inline-cold-retained-install!
-  [index : (& OptFunctionIndex)]
-  [externs : (& ir.CompilerIrExternSeq)]) : unit
-  (if (not (opt-function-index-defines? index "main"))
-    (begin
-      (set! opt-inline-cold-retained-all? true)
-      (set! opt-inline-cold-retained-has-exports? false))
-    (let
-      [ecount : i64 (ir.compiler-ir-extern-seq-count externs)]
-      [found : i64 0]
-      (for [i (iterator.range 0 ecount)]
-        (match (ir.compiler-ir-extern-seq-borrow externs i)
-          [(Extern name-id _ _ _ _ _ _ provided _ _ _ _)
-            (when
-              provided
-              (match (opt-function-index-slot-id index name-id)
-                [(Some _) (+= found 1)]
-                [(None) unit]))]))
-      (set! opt-inline-cold-retained-all? false)
-      (if (= found 0)
-        (set! opt-inline-cold-retained-has-exports? false)
-        (let
-          [out : opt_i64_i64_map.Map
-            (opt_i64_i64_map.with-capacity (+ (* found 2) 1))]
-          (for [i (iterator.range 0 ecount)]
-            (match (ir.compiler-ir-extern-seq-borrow externs i)
-              [(Extern name-id _ _ _ _ _ _ provided _ _ _ _)
-                (when
-                  provided
-                  (match (opt-function-index-slot-id index name-id)
-                    [(Some slot)
-                      (opt_i64_i64_map.insert-ref! (&mut out) slot 1)]
-                    [(None) unit]))]))
-          (set! (array-ref opt-inline-cold-retained 0) out)
-          (set! opt-inline-cold-retained-has-exports? true))))))
-
 (define (opt-inline-caller-is-cold?
   [index : (& OptFunctionIndex)]
   [caller : i64]) : bool
@@ -118783,11 +118737,9 @@
         (& (array-ref opt-inline-caller-cold-blocks 0))
         opt-inline-current-block-label)]))
 
-;; The site's own location moved onto an instruction the rewrite mints in the
-;; caller. Located in both build modes for the same reason the clone walk is:
-;; a `stdlib.io/panic` call is an abort site, and an entry carrying path id 0
-;; leaves the backend with nothing to point at.
+;; A caller that spent the hot budget must not itself be copied further up.
 (define (opt-inline-lookup-slot
+  [census : (& OptInlineCensus)]
   [index : (& OptFunctionIndex)]
   [cname : i64]
   [caller : i64]
@@ -118798,6 +118750,7 @@
   (match (opt-function-index-slot index cname)
     [(Some slot)
       (if (or
+        (> (array-ref census.hot slot).charge 0)
         (and
           (>= caller-scc 0)
           (= (array-ref scc-result.scc-of slot) caller-scc))
@@ -118807,7 +118760,9 @@
         (None)
         (if (if multiblock?
           (opt-inline-multiblock-callee-ok-cached?
-            slot
+            (if (array-ref census.hot slot).clean?
+              -1
+              slot)
             (& (array-ref index.values slot))
             caller
             representations)
@@ -123865,7 +123820,7 @@
               inputs.census
               ctx.func-name
               callee-name)
-            (not (opt-inline-cold-site-retained? inputs.index callee-name)))
+            (not (array-ref inputs.census.retained slot)))
           (and
             (< body-cost (opt-inline-cost-call-bonus))
             (= summary.call-count 0)
@@ -124011,6 +123966,7 @@
   [builder : (&mut ir.CompilerIrInstrBuilder)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
   (match (opt-inline-lookup-slot
+    inputs.census
     inputs.index
     site.callee
     ctx.func-name
@@ -124446,6 +124402,27 @@
               (if summary.has-sret?
                 (opt-exclusive-sret-index callee)
                 -1)]
+            [hot? (array-ref census.hot callee-slot).clean?]
+            [_hot-site : unit
+              (when
+                hot?
+                (let
+                  [from (array-ref census.refs callee-slot).caller]
+                  (unless
+                    (and
+                      (= opt-inline-checked-generation 1)
+                      (> summary.version 0)
+                      (> absorb-class 0)
+                      (not tail-site?)
+                      (not summary.has-tail-call?)
+                      (not summary.mutates-param?)
+                      (=
+                        (array-ref opt-inline-callee-summaries from).name-id
+                        site-ctx.func-name)
+                      (not (opt-inline-current-site-cold? site-ctx.caller-body))
+                      (opt-inline-bounds-loop-site-in-loop?
+                        site-ctx.caller-body))
+                    (return (NoSitePlan)))))]
             [_sret-alias : unit
               (if (opt-inline-sret-arg-alias-hazard? cargs sret-index)
                 (return (NoSitePlan))
@@ -124474,7 +124451,7 @@
                   (opt-inline-current-site-cold? site-ctx.caller-body))
                 (if (and
                   (not tail-site?)
-                  (not (opt-inline-cold-site-retained? index callee-name))
+                  (not (array-ref census.retained callee-slot))
                   (or
                     (< staging.sret-index 0)
                     (not (opt-inline-checked-fixed-work-caller? callee-name)))
@@ -124579,11 +124556,13 @@
                 (& admit)
                 (& cblocks))]
             [single-site-absorb? : bool
-              (opt-inline-single-site-absorb-ok?
-                index
-                (& admit)
-                (& staging)
-                (& cblocks))]
+              (or
+                hot?
+                (opt-inline-single-site-absorb-ok?
+                  index
+                  (& admit)
+                  (& staging)
+                  cblocks))]
             [large-scale? : bool (>= (opt-inline-static-icache-scale) 4)]
             [bounds-ok? : bool
               (or
@@ -125031,6 +125010,7 @@
   (when
     (or (not tail-site?) (= pos (- icount 1)))
     (match (opt-inline-lookup-slot
+      inputs.census
       inputs.index
       cname
       st.func-name
@@ -126061,6 +126041,7 @@
   [out-spans : ir.CompilerSourceSpans]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptInlineMaybeSpanBlockRewrite
   (match (opt-inline-lookup-slot
+    inputs.census
     inputs.index
     site.callee
     ctx.func-name
@@ -126700,44 +126681,18 @@
     [count : i64 (opt-function-index-count index)]
     (ir.CompilerIrFunctionSeq index.values count)))
 
-(define (opt-inline-slot-order [scc-result : (& scc-result OptSccResult)]) : (__tl_dyn-array
-    i64)
-  (let
-    [order (& scc-result.order)]
-    [scc-of (& scc-result.scc-of)]
-    [slot-count : i64 (array-length scc-of)]
-    [scc-count : i64 (array-length order)]
-    [counts : (__tl_dyn-array i64) (__tl_make-array i64 scc-count)]
-    [starts : (__tl_dyn-array i64) (__tl_make-array i64 scc-count)]
-    [next : (__tl_dyn-array i64) (__tl_make-array i64 scc-count)]
-    [slots : (__tl_dyn-array i64) (__tl_make-array i64 slot-count)]
-    [offset : i64 0]
-    (for [slot (iterator.range 0 slot-count)]
-      (let
-        [scc-id : i64 (array-ref scc-of slot)]
-        (set! (array-ref counts scc-id) (+ (array-ref counts scc-id) 1))))
-    (for [order-index (iterator.range 0 scc-count)]
-      (let
-        [scc-id : i64 (array-ref order order-index)]
-        (set! (array-ref starts scc-id) offset)
-        (set! (array-ref next scc-id) offset)
-        (+= offset (array-ref counts scc-id))))
-    (for [slot (iterator.range 0 slot-count)]
-      (let
-        [scc-id : i64 (array-ref scc-of slot)]
-        [slot-index : i64 (array-ref next scc-id)]
-        (set! (array-ref slots slot-index) slot)
-        (set! (array-ref next scc-id) (+ slot-index 1))))
-    slots))
-
 ;; Canonical bottom-up SCC slot order: sorts members inside every multi-node
 ;; SCC by canonical symbol text so shuffled function declaration order produces
 ;; identical synth counts and identical inline decisions.
 (define (opt-inline-slot-order-canonical
   [index : (& index OptFunctionIndex)]
-  [scc-result : (& scc-result OptSccResult)]) : (__tl_dyn-array i64)
+  [scc-result : (& scc-result OptSccResult)]
+  [pins : (&mut (__tl_dyn-array bool))]) : (__tl_dyn-array i64)
   (let
-    [slots : (__tl_dyn-array i64) (opt-inline-slot-order scc-result)]
+    [slots
+      (opt-scc-copy-order
+        (& scc-result.members)
+        (array-length scc-result.members))]
     [scc-of (& scc-result.scc-of)]
     [count : i64 (array-length slots)]
     [start : i64 0]
@@ -126751,6 +126706,10 @@
           (+= end 1))
         (when
           (> (- end start) 1)
+          (when
+            (> (array-length pins) 0)
+            (for [i (iterator.range start end)]
+              (set! (array-ref (deref pins) (array-ref slots i)) true)))
           (for [i (iterator.range (+ start 1) end)]
             (let
               [key : i64 (array-ref slots i)]
@@ -127104,7 +127063,7 @@
   [input : (&mut input OptOptimizerInput)]
   [type-segment-bases : i64]
   [index : (&mut OptFunctionIndex)]
-  [census : (& OptInlineCensus)]
+  [census : (&mut OptInlineCensus)]
   [scc-result : (& OptSccResult)]
   [slot-order : (& (__tl_dyn-array i64))]
   [spans : ir.CompilerSourceSpans]
@@ -127121,47 +127080,63 @@
     (for [index-pos (iterator.range 0 slot-count)]
       (let
         [slot : i64 (array-ref slot-order index-pos)]
-        [caller-scc : i64 (array-ref scc-result.scc-of slot)]
-        [phase : arena.ArenaPhase (arena.phase scratch)]
+        [phase (arena.phase scratch)]
         (match (in-arena
           scratch
           (unsafe
-            ;; unsafe: per-walk caller & addr-taken globals are cleared before the scratch rewind
-            (let
-              [blocks : ir.CompilerIrBlockList
-                (opt-function-take-blocks! (&mut (array-ref index.values slot)))]
-              (opt-inline-post-clean
-                pools
-                type-segment-bases
-                census
-                slot
-                (opt-inline-function-with-spans
+            ;; unsafe: per-walk views are cleared before scratch rewind
+            (opt-inline-caller
+              pools
+              type-segment-bases
+              index
+              census
+              slot
+              scc-result
+              (& current-spans)
+              representations
+              true)))
+          [(or (Rewritten function added) (Unchanged function added))
+            (match (in-arena
+              scratch
+              (unsafe
+                ;; unsafe: the cleaned body is cloned before rewind
+                (opt-inline-post-clean
+                  pools
                   type-segment-bases
-                  (& (array-ref index.values slot))
-                  blocks
-                  (OptInlineSpanInputs
-                    index
-                    census
-                    scc-result
-                    (& current-spans))
-                  caller-scc
-                  (ir.compiler-source-spans-empty)
-                  representations)))))
-          [(Rewritten function added-spans)
-            (set!
-              (array-ref index.values slot)
-              (opt-optimizer-input-place pools input slot (& function)))
+                  index
+                  census
+                  slot
+                  (& function))))
+              [(Unchanged)
+                (set!
+                  (array-ref index.values slot)
+                  (opt-optimizer-input-place pools input slot (& function)))]
+              [(Cleaned next)
+                (if (= (opt-inline-static-icache-scale) 0)
+                  (let
+                    [to (array-ref census.refs slot).caller]
+                    [copies (array-ref census.refs slot).total]
+                    [n
+                      (+
+                        (opt-function-frame (& next))
+                        (opt-blocks-instr-count (opt-function-blocks (& next))))]
+                    [original
+                      (opt-optimizer-input-place pools input slot (& function))]
+                    [old (replace! (array-ref census.hot to).saved (Empty))]
+                    (set!
+                      (array-ref census.hot to).saved
+                      (Saved slot (box original) (box old)))
+                    (set! (array-ref census.hot slot).clean? true)
+                    (+= (array-ref census.hot to).charge (* copies n))
+                    (set!
+                      (array-ref index.values slot)
+                      (ir.compiler-ir-clone-function pools (& next))))
+                  (set!
+                    (array-ref index.values slot)
+                    (opt-optimizer-input-place pools input slot (& next))))])
             (set!
               current-spans
-              (opt-inline-append-spans current-spans (& added-spans)))]
-          [(Unchanged function added-spans)
-            (let
-              [placed : ir.CompilerIrFunction
-                (opt-optimizer-input-place pools input slot (& function))]
-              (set! (array-ref index.values slot) placed))
-            (set!
-              current-spans
-              (opt-inline-append-spans current-spans (& added-spans)))])
+              (opt-inline-append-spans current-spans (& added)))])
         (when
           opt-inline-caller-rewrote?
           (in-arena
@@ -127180,10 +127155,10 @@
 
 ;; A retained body cannot be absorbed for size. Treat library and export
 ;; roots as having an external reference when pricing a single-site call.
-(define (opt-inline-size-retained-functions!
+(define (opt-inline-retained!
   [index : (& OptFunctionIndex)]
   [externs : (& ir.CompilerIrExternSeq)]
-  [census : (&mut census OptInlineCensus)]) : unit
+  [retained : (&mut (__tl_dyn-array bool))]) : unit
   (if (opt-function-index-defines? index "main")
     (for [i (iterator.range 0 (ir.compiler-ir-extern-seq-count externs))]
       (match (ir.compiler-ir-extern-seq-borrow externs i)
@@ -127191,10 +127166,10 @@
           (when
             provided
             (match (opt-function-index-slot-id index name-id)
-              [(Some slot) (set! (array-ref census.addrtaken slot) true)]
+              [(Some slot) (set! (array-ref retained slot) true)]
               [(None) unit]))]))
     (for [slot (iterator.range 0 (opt-function-index-count index))]
-      (set! (array-ref census.addrtaken slot) true))))
+      (set! (array-ref retained slot) true))))
 
 ;; Pre-inline micro-cleanup for small non-cold callees on large programs
 ;; (icache-scale >= 4): runs cheap local fold, constructor/slot forwarding,
@@ -127227,47 +127202,40 @@
           (opt_i64_i64_map.insert-ref! (&mut slots) name i)]))
     slots))
 
-(define (opt-inline-pre-cleanup-scan-fn!
-  [func : (& ir.CompilerIrFunction)]
+(define (opt-inline-pre-cleanup-note!
   [slots : (& opt_i64_i64_map.Map)]
-  [count : i64]
-  [total-instrs : (&mut i64)]
-  [called : (&mut (__tl_dyn-array bool))]) : unit
-  (match func
-    [(Function _ _ _ _ blocks _ _)
-      (match (& blocks)
-        [(Array bseq)
-          (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count bseq))]
-            (match (ir.compiler-ir-block-seq-borrow bseq bi)
-              [(Block _ iseq)
-                (for [ii
-                  (iterator.range 0 (ir.compiler-ir-instr-seq-count iseq))]
-                  (match (ir.compiler-ir-instr-seq-borrow iseq ii)
-                    [(Return _) unit]
-                    [(or (Call _ cname _ _) (TailCall cname _ _))
-                      (+= (deref total-instrs) 1)
-                      (let
-                        [slot : i64
-                          (opt_i64_i64_map.get-value-or slots cname -1)]
-                        (when
-                          (and (>= slot 0) (< slot count))
-                          (set! (array-ref (deref called) slot) true)))]
-                    [_ (+= (deref total-instrs) 1)]))]))])]))
+  [scan : (&mut OptInlinePreCleanupScan)]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (match instr
+    [(Return _) (return unit)]
+    [(or (Call _ name _ _) (TailCall name _ _))
+      (let
+        [slot (opt_i64_i64_map.get-value-or slots name -1)]
+        (when
+          (and (>= slot 0) (< slot (array-length scan.called)))
+          (set! (array-ref scan.called slot) true)))]
+    [_ unit])
+  (+= scan.total-instrs 1))
 
-(define (opt-inline-pre-cleanup-scan [functions : (& ir.CompilerIrFunctionSeq)]) : OptInlinePreCleanupScan
+(define (opt-inline-pre-cleanup-scan!
+  [functions : (&mut ir.CompilerIrFunctionSeq)]
+  [bases : i64]
+  [fuse? : bool]
+  [scratch : arena.Arena]
+  [scan : (&mut OptInlinePreCleanupScan)]) : unit
   (let
-    [total-instrs : i64 0]
-    [count : i64 functions.len]
-    [called : (__tl_dyn-array bool) (__tl_make-array bool count)]
-    [slots : opt_i64_i64_map.Map (opt-inline-pre-cleanup-build-slots functions)]
-    (for [i (iterator.range 0 count)]
-      (opt-inline-pre-cleanup-scan-fn!
-        (& (array-ref functions.slots i))
+    [slots (in-arena scratch (opt-inline-pre-cleanup-build-slots functions))]
+    (for [i (iterator.range 0 functions.len)]
+      (when
+        fuse?
+        (opt-devirt-known-function-function!
+          (&mut (array-ref functions.slots i)))
+        (opt-tailrec-function-at! bases functions i))
+      (opt-blocks-visit
+        (opt-function-blocks (& (array-ref functions.slots i)))
+        opt-inline-pre-cleanup-note!
         (& slots)
-        count
-        (&mut total-instrs)
-        (&mut called)))
-    (OptInlinePreCleanupScan total-instrs called)))
+        scan))))
 
 (defstruct OptInlinePreCleanupPlan
   (eligible? bool)
@@ -127382,128 +127350,336 @@
   [called? : bool]
   [post-inline? : bool]
   [func : (& ir.CompilerIrFunction)]) : OptInlinePreCleanupPlan
-  (match func
-    [(Function _ orig-params _ _ orig-blocks _ cold?)
-      (let
-        [orig-block-count : i64 (ir.compiler-ir-block-list-count orig-blocks)]
-        (when
+  (let
+    [blocks (opt-function-blocks func)]
+    [count (ir.compiler-ir-block-list-count blocks)]
+    [skip (OptInlinePreCleanupPlan false 0 0 false false)]
+    (when
+      (or
+        (opt-function-is-cold? func)
+        (<= count 0)
+        (>
+          count
+          (if post-inline?
+            8
+            6))
+        (and (not post-inline?) (not called?)))
+      (return skip))
+    (let
+      [pre (opt-inline-footprint blocks)]
+      [alloc? (and (> pre.alloc 0) (or post-inline? (<= count 2)))]
+      [fold?
+        (and
+          (>= count 2)
           (or
-            cold?
-            (<= orig-block-count 0)
-            (>
-              orig-block-count
-              (if post-inline?
-                8
-                6))
-            (and (not post-inline?) (not called?)))
-          (return (OptInlinePreCleanupPlan false 0 0 false false)))
-        (let
-          [orig-instr-count : i64 0]
-          [has-alloc? : bool false]
-          [has-foldable? : bool false]
-          (match orig-blocks
-            [(Array seq)
-              (for [bi (iterator.range 0 orig-block-count)]
-                (match (ir.compiler-ir-block-seq-borrow seq bi)
-                  [(Block _ iseq)
-                    (for [ii
-                      (iterator.range 0 (ir.compiler-ir-instr-seq-count iseq))]
-                      (match (ir.compiler-ir-instr-seq-borrow iseq ii)
-                        [(Return _) unit]
-                        [(Alloc _ _)
-                          (+= orig-instr-count 1)
-                          (set! has-alloc? true)]
-                        [_
-                          (+= orig-instr-count 1)
-                          (when
-                            (opt-cfg-foldable-branch-instr?
-                              (ir.compiler-ir-instr-seq-borrow iseq ii))
-                            (set! has-foldable? true))]))]))])
-          (when
-            (or
-              (<= orig-instr-count 0)
-              (>
-                orig-instr-count
-                (if post-inline?
-                  32
-                  20)))
-            (return (OptInlinePreCleanupPlan false 0 0 false false)))
-          (let
-            [np : i64 (opt-inline-param-count orig-params)]
-            [had-alloc? : bool
-              (and (or post-inline? (<= orig-block-count 2)) has-alloc?)]
-            [const-fold? : bool
-              (and
-                (>= orig-block-count 2)
-                (or
-                  post-inline?
-                  (and (<= orig-instr-count 16) (or (= np 0) has-foldable?))))]
-            (when
-              (or
-                (and (not had-alloc?) (not const-fold?))
-                (and
-                  (> orig-block-count 1)
-                  (not
-                    (opt-inline-tiny-predicate-acyclic-reclaiming? orig-blocks))))
-              (return (OptInlinePreCleanupPlan false 0 0 false false)))
-            (OptInlinePreCleanupPlan
-              true
-              orig-block-count
-              orig-instr-count
-              had-alloc?
-              const-fold?))))]))
+            post-inline?
+            (and
+              (<= pre.cost 16)
+              (or pre.foldable? (= (opt-function-params func).len 0)))))]
+      (if (and
+        (> pre.cost 0)
+        (<=
+          pre.cost
+          (if post-inline?
+            32
+            20))
+        (or alloc? fold?)
+        (or (= count 1) (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
+        (OptInlinePreCleanupPlan true count pre.cost alloc? fold?)
+        skip))))
 
-;; Mid-scale (icache-scale 4..7) speed builds re-clean a still-called callee
-;; the inliner rewrote, so its callers see the folded body.
-(define (opt-inline-post-clean
+(defstruct OptInlineFootprint
+  (cost i64)
+  (alloc i64)
+  (bytes i64)
+  (foldable? bool))
+
+(define (opt-inline-footprint-note!
+  [c : (&mut OptInlineFootprint)]
+  [ins : (& ir.CompilerIrInstr)]) : unit
+  (match ins
+    [(Return _) (return unit)]
+    [(Alloc _ _) (+= c.alloc 1)]
+    [(CopyBytes _ _ n) (+= c.bytes n)]
+    [_ (when (opt-cfg-foldable-branch-instr? ins) (set! c.foldable? true))])
+  (+= c.cost 1))
+
+(define (opt-inline-footprint [blocks : (& ir.CompilerIrBlockList)]) : OptInlineFootprint
+  (let
+    [out (OptInlineFootprint 0 0 0 false)]
+    (opt-blocks-visit blocks opt-inline-footprint-note! (&mut out))
+    out))
+
+;; Generation one still sees the unique original caller. Count its direct
+;; uses in one block. The ordinary planner checks arity and aliasing at each
+;; actual site. A single missed use rejects the trial.
+(define (opt-inline-hot-uses?
+  [name : i64]
+  [refs : i64]
+  [seq : (& ir.CompilerIrInstrSeq)]) : bool
+  (let
+    [n : i64 0]
+    (for [i (iterator.range 0 seq.len)]
+      (match (ir.compiler-ir-instr-seq-borrow seq i)
+        [(Call _ callee _ _) (when (= name callee) (+= n 1))]
+        [_ unit]))
+    (= n refs)))
+
+(define (opt-inline-hot-blocked? [census : (& OptInlineCensus)] [slot : i64]) : bool
+  (or
+    (array-ref census.pinned slot)
+    (opt-inline-census-address-taken-slot? census slot)
+    (let
+      [s (& (array-ref opt-inline-callee-summaries slot))]
+      (or
+        s.cold?
+        s.self-recursive?
+        s.tailrec-converted?
+        (opt-inline-checked-fixed-work-caller? s.name-id)))))
+
+;; One loop weight at each end. Require a cache line of copies and either
+;; integer stack arguments or an exclusive result place. Cleanup must retire
+;; at least one in six executable instructions, not just frame declarations.
+;; Quarter the ordinary 1024 instruction cap for each duplicated body.
+;; Keep live intervals within one register file and reserve half the final
+;; block budget for the caller, continuations and ordinary imports.
+(define (opt-inline-hot-clean
   [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
+  [bases : i64]
+  [index : (& OptFunctionIndex)]
   [census : (& OptInlineCensus)]
   [slot : i64]
-  [result : OptInlineMaybeFunctionSpans]) : OptInlineMaybeFunctionSpans
-  (match result
-    [(Unchanged func spans) (Unchanged func spans)]
-    [(Rewritten func spans)
-      (when
-        (and
-          opt-inline-caller-rewrote?
-          (>= (opt-inline-static-icache-scale) 4)
-          (< (opt-inline-static-icache-scale) 8)
-          (not opt-inline-callee-summaries-size-mode?)
-          (> (opt-inline-census-refcount-slot census slot) 0))
+  [func : (& ir.CompilerIrFunction)]) : OptInlinePreCleanupResult
+  (let
+    [r (& (array-ref census.refs slot))]
+    [p (opt-function-params func)]
+    [np : i64 p.len]
+    [sret : i64 (opt-exclusive-sret-index func)]
+    [bl (opt-function-blocks func)]
+    [bc (ir.compiler-ir-block-list-count bl)]
+    (unless
+      (and
+        (<= r.total (opt-inline-dup-max-refcount))
+        (= r.here r.total)
+        (>= r.weighted (* r.total (opt-inline-census-depth-base)))
+        (>= (opt-inline-synth-at r.caller) (opt-inline-census-depth-base))
+        (or
+          (>= sret 0)
+          (and
+            (>= np 8)
+            (let
+              [ints : i64 0]
+              (for [i (iterator.range 0 np)]
+                (match (ir.compiler-ir-param-seq-borrow p i)
+                  [(Param _ ty _) (when (opt-integer-type? ty) (+= ints 1))]))
+              (> ints 6))))
+        (> bc 1)
+        (<= (* r.total bc) 256)
+        (<= (opt-function-frame func) 2048)
+        (not (array-ref opt-inline-callee-summaries slot).mutates-param?)
+        (not (opt-inline-hot-blocked? census slot))
+        (not (opt-inline-hot-blocked? census r.caller))
         (let
-          [prev-suppressed? : bool compiler-opt-debug-suppressed?]
-          (set! compiler-opt-debug-suppressed? true)
-          (let
-            [cleanup : OptInlinePreCleanupResult
-              (opt-inline-pre-cleanup-function
-                pools
-                type-segment-bases
-                true
-                true
-                (& func))]
-            (set! compiler-opt-debug-suppressed? prev-suppressed?)
-            (opt-function-addr-taken-invalidate!)
-            (match cleanup
-              [(Cleaned cleaned) (return (Rewritten cleaned spans))]
-              [(Unchanged) unit]))))
-      (Rewritten func spans)]))
+          [caller (& (array-ref opt-inline-callee-summaries r.caller))]
+          (and
+            (<= caller.instr-count 512)
+            (<= caller.var-count 512)
+            (<= caller.block-count 64))))
+      (return (Unchanged)))
+    (let
+      [pre (opt-inline-footprint bl)]
+      (unless
+        (and
+          (>= pre.bytes 64)
+          (<= pre.cost 2048)
+          (opt-blocks-any-seq?
+            (opt-function-blocks (& (array-ref index.values r.caller)))
+            opt-inline-hot-uses?
+            (opt-function-name func)
+            r.total))
+        (return (Unchanged)))
+      (let
+        [plan (OptInlinePreCleanupPlan true bc pre.cost (> pre.alloc 0) true)]
+        (match (opt-inline-pre-cleanup-run-function pools bases func (& plan))
+          [(Cleaned next)
+            (let
+              [b (opt-function-blocks (& next))]
+              [post (opt-inline-footprint b)]
+              [work (- post.cost post.alloc)]
+              [vars (opt-function-frame (& next))]
+              (when
+                (and
+                  (<= (* 6 work) (* 5 (- pre.cost pre.alloc)))
+                  (> (ir.compiler-ir-block-list-count b) 1)
+                  (<= work 1024)
+                  (<= post.alloc 512)
+                  (<= vars 2048)
+                  (or
+                    (and (< post.bytes pre.bytes) (< post.alloc pre.alloc))
+                    (>= sret 0))
+                  (or (= r.total 1) (and (<= post.cost 256) (<= bc 64)))
+                  (<=
+                    (opt-inline-compute-live-pressure vars np b false).peak-live
+                    16))
+                (return (Cleaned next))))]
+          [(Unchanged) unit]))
+      (Unchanged))))
+
+(define (opt-inline-hot-missed?
+  [index : (& OptFunctionIndex)]
+  [census : (& OptInlineCensus)]
+  [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(Call _ callee _ _)
+      (match (opt-function-index-slot index callee)
+        [(Some i) (array-ref census.hot i).clean?]
+        [(None) false])]
+    [_ false]))
+
+;; Check the actual result including ordinary imports and SSA temporaries.
+(define (opt-inline-hot-fits?
+  [index : (& OptFunctionIndex)]
+  [census : (& OptInlineCensus)]
+  [result : (& OptInlineMaybeFunctionSpans)]) : bool
+  (match result
+    [(Unchanged _ _) false]
+    [(Rewritten func _)
+      (let
+        [b (opt-function-blocks func)]
+        (and
+          (<= (opt-function-frame func) 3072)
+          (<= (ir.compiler-ir-block-list-count b) 512)
+          (<= (opt-blocks-instr-count b) 2560)
+          ;; Vector stores may have deferred SSA construction.
+          (not
+            (opt-unroll-simd-blocks-have-store?
+              (ir.compiler-ir-block-list-view b)))
+          (not (opt-blocks-any? b opt-inline-hot-missed? index census))))]))
+
+;; Keep mid-scale cleanup unconditional on a hit. In compact speed builds
+;; only publish the smaller body for its one pending caller.
+(define (opt-inline-post-clean
+  [pools : ast.AstNodePoolContext]
+  [bases : i64]
+  [index : (& OptFunctionIndex)]
+  [census : (& OptInlineCensus)]
+  [slot : i64]
+  [func : (& ir.CompilerIrFunction)]) : OptInlinePreCleanupResult
+  (let
+    [scale (opt-inline-static-icache-scale)]
+    [hot? (= scale 0)]
+    (unless
+      (and
+        opt-inline-caller-rewrote?
+        (not census.optimize-for-size)
+        (> (opt-inline-census-refcount-slot census slot) 0)
+        (if hot?
+          (and
+            opt-inline-checked-active?
+            (< slot (array-length census.pinned))
+            (= (array-ref census.hot slot).charge 0))
+          (and (>= scale 4) (< scale 8))))
+      (return (Unchanged)))
+    (let
+      [prev compiler-opt-debug-suppressed?]
+      (set! compiler-opt-debug-suppressed? true)
+      (let
+        [out
+          (if hot?
+            (opt-inline-hot-clean pools bases index census slot func)
+            (opt-inline-pre-cleanup-function pools bases true true func))]
+        (set! compiler-opt-debug-suppressed? prev)
+        (opt-function-addr-taken-invalidate!)
+        out))))
+
+;; Both outcomes retire every private body. Each saved callee is a rewritten
+;; non-tailrec singleton at version one. Only the successful owner stays
+;; protected from duplication further up the call graph.
+(define (opt-inline-restore!
+  [index : (&mut OptFunctionIndex)]
+  [census : (&mut OptInlineCensus)]
+  [slot : i64]
+  [accepted? : bool]) : unit
+  (let
+    [saved (replace! (array-ref census.hot slot).saved (Empty))]
+    (unless accepted? (set! (array-ref census.hot slot).charge 0))
+    (while true
+      (match saved
+        [(Empty) (return unit)]
+        [(Saved i old rest)
+          (set!
+            (array-ref opt-inline-callee-summaries i)
+            (opt-inline-callee-summary-compute (& (deref old)) false 1))
+          (set! (array-ref index.values i) (deref old))
+          (set! (array-ref census.hot i).clean? false)
+          (set! saved (deref rest))]))))
+
+;; Reserve 4096 for copied instructions and vars. Allow another 512 of
+;; each for the caller and 512 SSA vars. Only a traced success needs replay.
+(define (opt-inline-caller
+  [pools : ast.AstNodePoolContext]
+  [bases : i64]
+  [index : (&mut OptFunctionIndex)]
+  [census : (&mut OptInlineCensus)]
+  [slot : i64]
+  [scc : (& OptSccResult)]
+  [spans : (& ir.CompilerSourceSpans)]
+  [representations : (& ir.CompilerIrRepresentationIndex)]
+  [dry? : bool]) : OptInlineMaybeFunctionSpans
+  (let
+    [charge (array-ref census.hot slot).charge]
+    [trial? (and dry? (> charge 0) (<= charge 4096))]
+    [trace? (opt-inline-trace-enabled?)]
+    [prev compiler-opt-debug-suppressed?]
+    (when (> charge 4096) (opt-inline-restore! index census slot false))
+    (when trial? (set! compiler-opt-debug-suppressed? true))
+    (let
+      [blocks
+        (if trial?
+          (ir.compiler-ir-clone-block-list
+            pools
+            (opt-function-blocks (& (array-ref index.values slot))))
+          (opt-function-take-blocks! (&mut (array-ref index.values slot))))]
+      [out
+        (opt-inline-function-with-spans
+          bases
+          (& (array-ref index.values slot))
+          blocks
+          (OptInlineSpanInputs index census scc spans)
+          (array-ref scc.scc-of slot)
+          (ir.compiler-source-spans-empty)
+          representations)]
+      [fits? (or (not trial?) (opt-inline-hot-fits? index census (& out)))]
+      (set! compiler-opt-debug-suppressed? prev)
+      (when
+        (and fits? (not (and trial? trace?)))
+        (when
+          (> (array-ref census.hot slot).charge 0)
+          (opt-inline-restore! index census slot true))
+        (return out))
+      (unless fits? (opt-inline-restore! index census slot false))
+      (opt-inline-caller-walk-unpublish!)
+      (opt-inline-caller
+        pools
+        bases
+        index
+        census
+        slot
+        scc
+        spans
+        representations
+        false))))
 
 (define (opt-inline-pre-cleanup-function
   [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
+  [bases : i64]
   [called? : bool]
   [post-inline? : bool]
   [func : (& ir.CompilerIrFunction)]) : OptInlinePreCleanupResult
   (let
-    [plan : OptInlinePreCleanupPlan
-      (opt-inline-pre-cleanup-plan called? post-inline? func)]
+    [plan (opt-inline-pre-cleanup-plan called? post-inline? func)]
     (if plan.eligible?
-      (opt-inline-pre-cleanup-run-function
-        pools
-        type-segment-bases
-        func
-        (& plan))
+      (opt-inline-pre-cleanup-run-function pools bases func (& plan))
       (OptInlinePreCleanupResult.Unchanged))))
 
 (define (opt-inline-pre-cleanup-program!
@@ -127517,38 +127693,28 @@
     [size-opt? : bool (opt_level.opt-level-size? level)]
     [count : i64 functions.len]
     (when
+      fuse-prepass?
+      (set! opt-inline-tailrec-converted (__tl_make-array bool count)))
+    (when
       (or (and (not speed?) (not size-opt?)) (<= count 0))
-      (when
-        fuse-prepass?
-        (set! opt-inline-tailrec-converted (__tl_make-array bool count)))
       (return functions))
     (let
       [scratch : arena.Arena (arena.make)]
-      [total-instrs : i64 0]
-      [called : (__tl_dyn-array bool)
-        (in-arena scratch (__tl_make-array bool count))]
-      [slots : opt_i64_i64_map.Map
-        (in-arena scratch (opt-inline-pre-cleanup-build-slots (& functions)))]
-      (when
+      [scan
+        (in-arena
+          scratch
+          (OptInlinePreCleanupScan 0 (__tl_make-array bool count)))]
+      (opt-inline-pre-cleanup-scan!
+        (&mut functions)
+        type-segment-bases
         fuse-prepass?
-        (set! opt-inline-tailrec-converted (__tl_make-array bool count)))
-      (for [i (iterator.range 0 count)]
-        (when
-          fuse-prepass?
-          (opt-devirt-known-function-function!
-            (&mut (array-ref functions.slots i)))
-          (opt-tailrec-function-at! type-segment-bases (&mut functions) i))
-        (opt-inline-pre-cleanup-scan-fn!
-          (& (array-ref functions.slots i))
-          (& slots)
-          count
-          (&mut total-instrs)
-          (&mut called)))
+        scratch
+        (&mut scan))
       (when
         fuse-prepass?
         (opt-tailrec-observe-if-debug! type-segment-bases (& functions)))
       (when
-        (and speed? (< total-instrs 262144))
+        (and speed? (< scan.total-instrs 262144))
         (arena.destroy-safe! scratch)
         (return functions))
       (let
@@ -127558,7 +127724,7 @@
           (let
             [plan : OptInlinePreCleanupPlan
               (opt-inline-pre-cleanup-plan
-                (array-ref called i)
+                (array-ref scan.called i)
                 false
                 (& (array-ref functions.slots i)))]
             (when
@@ -127662,23 +127828,25 @@
                     (if has-extra-edges?
                       (opt-scc-compute (& graph))
                       direct-scc)]
-                  [_infer-cold : unit
-                    (when
-                      (opt_level.opt-level-speed? level)
+                  [pins : (__tl_dyn-array bool)
+                    (if (opt_level.opt-level-speed? level)
                       (opt-cold-infer-index!
                         (&mut index)
                         (& graph)
                         globals
-                        externs))]
+                        externs)
+                      (__tl_make-array bool 0))]
                   [census : OptInlineCensus (opt-inline-census-build (& index))]
+                  [_pin : unit
+                    (unless opt-inline-library-mode? (set! census.pinned pins))]
                   [_size : unit
                     (when
                       (opt_level.opt-level-size? level)
                       (set! census.optimize-for-size true)
-                      (opt-inline-size-retained-functions!
+                      (opt-inline-retained!
                         (& index)
                         externs
-                        (&mut census)))]
+                        (&mut census.addrtaken)))]
                   [_cold-callees : unit
                     (let
                       [cold-map : opt_i64_i64_map.Map
@@ -127691,9 +127859,10 @@
                             cold-map)
                           (unless
                             (opt_level.opt-level-size? level)
-                            (opt-inline-cold-retained-install!
+                            (opt-inline-retained!
                               (& index)
-                              externs)))
+                              externs
+                              (&mut census.retained))))
                         (set! opt-inline-program-has-cold? false)))]
                   (match index
                     [(OptFunctionIndex inames ivalues ileaf)
@@ -127725,7 +127894,8 @@
                               [slot-order : (__tl_dyn-array i64)
                                 (opt-inline-slot-order-canonical
                                   (& index)
-                                  (& scc-result))]
+                                  (& scc-result)
+                                  (&mut census.pinned))]
                               [_synth : unit
                                 (when
                                   (opt_level.opt-level-speed? level)
@@ -127745,7 +127915,7 @@
                                   input
                                   type-segment-bases
                                   (&mut index)
-                                  (& census)
+                                  (&mut census)
                                   (& scc-result)
                                   (& slot-order)
                                   (ir.compiler-source-spans-index-instrs spans)
@@ -127759,16 +127929,7 @@
                                 (set! opt-inline-program-has-cold? false)
                                 (set!
                                   (array-ref opt-inline-program-cold-callees 0)
-                                  (opt_i64_i64_map.with-capacity 0))
-                                (set! opt-inline-cold-retained-all? false)
-                                (when
-                                  opt-inline-cold-retained-has-exports?
-                                  (set!
-                                    opt-inline-cold-retained-has-exports?
-                                    false)
-                                  (set!
-                                    (array-ref opt-inline-cold-retained 0)
-                                    (opt_i64_i64_map.with-capacity 0))))
+                                  (opt_i64_i64_map.with-capacity 0)))
                               (opt-inline-synth-reset!)
                               (opt-inline-owned-state-reset! true)
                               (opt-pure-call-inline-memory-reset!)
