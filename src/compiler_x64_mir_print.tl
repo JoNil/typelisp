@@ -444,7 +444,33 @@
     [signed (line2 "movsbq" mem (reg-name dst 8))]
     [else (line2 "movzbl" mem (reg-name dst 4))]))
 
-;; Format one `mir-op-fp` instruction (sub-ops 0..16).
+;; Mnemonics of `mir-fp-vop` / `mir-fp-vimm` operations.
+(define (vop-name [k : i64]) : String
+  (cond
+    [(= k mir_obj.mir-vop-paddq) "paddq"]
+    [(= k mir_obj.mir-vop-psubq) "psubq"]
+    [(= k mir_obj.mir-vop-pmuludq) "pmuludq"]
+    [(= k mir_obj.mir-vop-pand) "pand"]
+    [(= k mir_obj.mir-vop-pandn) "pandn"]
+    [(= k mir_obj.mir-vop-por) "por"]
+    [(= k mir_obj.mir-vop-pxor) "pxor"]
+    [(= k mir_obj.mir-vop-pcmpeqd) "pcmpeqd"]
+    [(= k mir_obj.mir-vop-punpcklqdq) "punpcklqdq"]
+    [(= k mir_obj.mir-vop-addps) "addps"]
+    [(= k mir_obj.mir-vop-subps) "subps"]
+    [(= k mir_obj.mir-vop-mulps) "mulps"]
+    [(= k mir_obj.mir-vop-divps) "divps"]
+    [else "sqrtps"]))
+
+(define (vimm-name [k : i64]) : String
+  (cond
+    [(= k mir_obj.mir-vimm-pshufd) "pshufd"]
+    [(= k mir_obj.mir-vimm-shufps) "shufps"]
+    [(= k mir_obj.mir-vimm-psrlq) "psrlq"]
+    [(= k mir_obj.mir-vimm-psllq) "psllq"]
+    [else "psrldq"]))
+
+;; Format one `mir-op-fp` instruction (sub-ops 0..18).
 (define (format-fp-instr
   [width : i64]
   [cc : i64]
@@ -468,16 +494,22 @@
         "pd")]
     (cond
       [(= cc mir_obj.mir-fp-load)
-        (if (and w48? (= flags 0))
+        (if (and w48? (or (= flags 0) (= flags mir_obj.mir-fp-vec-flag)))
           (line2
-            (str_cat.str-cat "mov" (& ss))
+            (cond
+              [(= flags 0) (str_cat.str-cat "mov" (& ss))]
+              [(= width 4) "movups"]
+              [else "movdqu"])
             (mem-text src1 src2 scale imm sym-name rip-disp)
             (reg-name dst 16))
           "")]
       [(= cc mir_obj.mir-fp-store)
-        (if (and w48? (= flags 0))
+        (if (and w48? (or (= flags 0) (= flags mir_obj.mir-fp-vec-flag)))
           (line2
-            (str_cat.str-cat "mov" (& ss))
+            (cond
+              [(= flags 0) (str_cat.str-cat "mov" (& ss))]
+              [(= width 4) "movups"]
+              [else "movdqu"])
             (reg-name src2 16)
             (mem-text-ext src1 dst scale imm sym-name rip-disp true false))
           "")]
@@ -493,7 +525,36 @@
               (str_cat.str-cat "mov" (& ss))
               (reg-name src1 16)
               (reg-name dst 16))]
+          [(and (= width 8) (= flags mir_obj.mir-fp-vec-flag))
+            (line2 "movdqa" (reg-name src1 16) (reg-name dst 16))]
           [else ""])]
+      [(= cc mir_obj.mir-fp-vop)
+        (if (and (or w48? (= width 16)) (>= (mir_obj.mir-fp-vop-code flags) 0))
+          (line2 (vop-name flags) (reg-name src1 16) (reg-name dst 16))
+          "")]
+      [(= cc mir_obj.mir-fp-vimm)
+        (let
+          [code : i64 (mir_obj.mir-fp-vimm-code flags)]
+          (cond
+            [(or (not (or w48? (= width 16))) (< code 0) (< imm 0) (> imm 255))
+              ""]
+            [(= (bit-and (shr code 8) 0xff) 8)
+              (let
+                [r1 : String (reg-name src1 16)]
+                [r0 : String (reg-name dst 16)]
+                (if (or
+                  (= (string.string-length (& r1)) 0)
+                  (= (string.string-length (& r0)) 0))
+                  ""
+                  (str_cat.str-cat
+                    (vimm-name flags)
+                    " "
+                    (imm-text imm)
+                    ", "
+                    r1
+                    ", "
+                    r0)))]
+            [else (line2 (vimm-name flags) (imm-text imm) (reg-name dst 16))]))]
       [(= cc mir_obj.mir-fp-arith)
         (if (and w48? (= (bit-and flags (bit-not 7)) 0))
           (let

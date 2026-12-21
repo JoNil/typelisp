@@ -277,8 +277,100 @@
   15)
 (define mir-fp-bts-ri : i64
   16)
-(define mir-fp-subop-count : i64
+
+;; 128-bit packed SSE2 register op `dst = dst op src1`; `flags` indexes
+;; `mir-fp-vop-code`.
+(define mir-fp-vop : i64
   17)
+
+;; 128-bit packed SSE2 immediate op; `flags` indexes `mir-fp-vimm-code`.
+;; Shuffles write `dst` from `src1`, shifts shift `dst` (`src1` = `dst`).
+(define mir-fp-vimm : i64
+  18)
+(define mir-fp-subop-count : i64
+  19)
+
+;; `flags` of `mir-fp-load`, `mir-fp-store` and `mir-fp-mov` selecting the
+;; whole 128-bit register: width 4 is the float domain (`movups`/`movaps`),
+;; width 8 the integer domain (`movdqu`/`movdqa`).
+(define mir-fp-vec-flag : i64
+  2)
+
+;; `mir-fp-vop` operations.
+(define mir-vop-paddq : i64
+  0)
+(define mir-vop-psubq : i64
+  1)
+(define mir-vop-pmuludq : i64
+  2)
+(define mir-vop-pand : i64
+  3)
+(define mir-vop-pandn : i64
+  4)
+(define mir-vop-por : i64
+  5)
+(define mir-vop-pxor : i64
+  6)
+(define mir-vop-pcmpeqd : i64
+  7)
+(define mir-vop-punpcklqdq : i64
+  8)
+(define mir-vop-addps : i64
+  9)
+(define mir-vop-subps : i64
+  10)
+(define mir-vop-mulps : i64
+  11)
+(define mir-vop-divps : i64
+  12)
+(define mir-vop-sqrtps : i64
+  13)
+(define mir-vop-count : i64
+  14)
+
+;; `(pp << 8) | opcode` of 0F-map `mir-fp-vop` operation `k`, or -1.
+(define (mir-fp-vop-code [k : i64]) : i64
+  (cond
+    [(= k mir-vop-paddq) 0x1d4]
+    [(= k mir-vop-psubq) 0x1fb]
+    [(= k mir-vop-pmuludq) 0x1f4]
+    [(= k mir-vop-pand) 0x1db]
+    [(= k mir-vop-pandn) 0x1df]
+    [(= k mir-vop-por) 0x1eb]
+    [(= k mir-vop-pxor) 0x1ef]
+    [(= k mir-vop-pcmpeqd) 0x176]
+    [(= k mir-vop-punpcklqdq) 0x16c]
+    [(= k mir-vop-addps) 0x58]
+    [(= k mir-vop-subps) 0x5c]
+    [(= k mir-vop-mulps) 0x59]
+    [(= k mir-vop-divps) 0x5e]
+    [(= k mir-vop-sqrtps) 0x51]
+    [else -1]))
+
+;; `mir-fp-vimm` operations.
+(define mir-vimm-pshufd : i64
+  0)
+(define mir-vimm-shufps : i64
+  1)
+(define mir-vimm-psrlq : i64
+  2)
+(define mir-vimm-psllq : i64
+  3)
+(define mir-vimm-psrldq : i64
+  4)
+(define mir-vimm-count : i64
+  5)
+
+;; `(pp << 16) | (digit << 8) | opcode` of `mir-fp-vimm` operation `k`, with
+;; digit 8 for a `/r` form, or -1.
+(define (mir-fp-vimm-code [k : i64]) : i64
+  (cond
+    [(= k mir-vimm-pshufd) 0x10870]
+    [(= k mir-vimm-shufps) 0x8c6]
+    [(= k mir-vimm-psrlq) 0x10273]
+    [(= k mir-vimm-psllq) 0x10673]
+    [(= k mir-vimm-psrldq) 0x10373]
+    [else -1]))
 
 ;; Unconditional local jump pseudo-cc for `mir-op-jcc-local`.
 (define mir-cc-jmp-local : i64
@@ -3018,20 +3110,70 @@
         1)]
     (cond
       [(= cc mir-fp-load)
-        (if (and w48? (= flags 0))
-          (mir-code-pfx-mem! c ss-pp false 1 0x10 dst src1 src2 scale imm)
-          (set! c.valid false))]
+        (cond
+          [(and w48? (= flags 0))
+            (mir-code-pfx-mem! c ss-pp false 1 0x10 dst src1 src2 scale imm)]
+          [(and w48? (= flags mir-fp-vec-flag))
+            (if (= width 4)
+              (mir-code-pfx-mem! c 0 false 1 0x10 dst src1 src2 scale imm)
+              (mir-code-pfx-mem! c 2 false 1 0x6f dst src1 src2 scale imm))]
+          [else (set! c.valid false)])]
       [(= cc mir-fp-store)
-        (if (and w48? (= flags 0))
-          (mir-code-pfx-mem! c ss-pp false 1 0x11 src2 src1 dst scale imm)
-          (set! c.valid false))]
+        (cond
+          [(and w48? (= flags 0))
+            (mir-code-pfx-mem! c ss-pp false 1 0x11 src2 src1 dst scale imm)]
+          [(and w48? (= flags mir-fp-vec-flag))
+            (if (= width 4)
+              (mir-code-pfx-mem! c 0 false 1 0x11 src2 src1 dst scale imm)
+              (mir-code-pfx-mem! c 2 false 1 0x7f src2 src1 dst scale imm))]
+          [else (set! c.valid false)])]
       [(= cc mir-fp-mov)
         (cond
           [(and w48? (= flags 0))
             (mir-code-pfx-rr! c ps-pp false 1 0x28 dst src1)]
           [(and w48? (= flags 1))
             (mir-code-pfx-rr! c ss-pp false 1 0x10 dst src1)]
+          [(and (= width 8) (= flags mir-fp-vec-flag))
+            (mir-code-pfx-rr! c 1 false 1 0x6f dst src1)]
           [else (set! c.valid false)])]
+      [(= cc mir-fp-vop)
+        (let
+          [code : i64 (mir-fp-vop-code flags)]
+          (if (and (or w48? (= width 16)) (>= code 0))
+            (mir-code-pfx-rr!
+              c
+              (shr code 8)
+              false
+              1
+              (bit-and code 0xff)
+              dst
+              src1)
+            (set! c.valid false)))]
+      [(= cc mir-fp-vimm)
+        (let
+          [code : i64 (mir-fp-vimm-code flags)]
+          [digit : i64 (bit-and (shr code 8) 0xff)]
+          (if (and (or w48? (= width 16)) (>= code 0) (>= imm 0) (<= imm 255))
+            (begin
+              (if (= digit 8)
+                (mir-code-pfx-rr!
+                  c
+                  (shr code 16)
+                  false
+                  1
+                  (bit-and code 0xff)
+                  dst
+                  src1)
+                (mir-code-pfx-rr!
+                  c
+                  (shr code 16)
+                  false
+                  1
+                  (bit-and code 0xff)
+                  digit
+                  dst))
+              (mir-code-field! c imm 1 false))
+            (set! c.valid false)))]
       [(= cc mir-fp-arith)
         (if (and w48? (= (bit-and flags (bit-not 7)) 0))
           (let

@@ -25926,6 +25926,7 @@
                     type-segment-bases
                     target
                     (be_state.compiler-backend-mode-avx2? mode)
+                    (be_state.compiler-backend-mode-sse2? mode)
                     plan
                     program-index
                     (& func)

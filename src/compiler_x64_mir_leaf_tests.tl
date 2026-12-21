@@ -9426,7 +9426,7 @@ entry:
     (when (>= shape 2) (mir_obj.mir-fn-builder-begin-block! (&mut b)))
     (push-ins! (&mut b) mir_obj.mir-op-load 8 10 rsp none 72)
     (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
-    (mir_leaf.reuse-bases! (&mut b) keep false)
+    (mir_leaf.reuse-bases! (&mut b) keep false 0)
     (let
       [n : i64 b.instrs.len]
       [ahead : mir_obj.MirInstr (array-ref b.instrs.slots (- n 4))]
@@ -9637,7 +9637,7 @@ entry:
         mir_leaf.r-rsp
         none
         (+ 4096 (* 8 (% k 64)))))
-    (mir_leaf.reuse-bases! (&mut b) 0 false)
+    (mir_leaf.reuse-bases! (&mut b) 0 false 0)
     (for [k (iterator.range 0 n)]
       (let
         [ins : mir_obj.MirInstr (array-ref b.instrs.slots (+ 8 k))]
@@ -20891,3 +20891,159 @@ _tl_start:
         (run-ir-o1-linux "unit_mov_used" (& text) (& stub) (& fns))
         42
         "used Unit Mov fixture executes safely as MIR at -O1"))))
+
+;; C392: SSE2 SPMD kernels (i64x2 splat/load/store/add/sub/mul/reduce-sum and
+;; f32x4 splat/add/sub/mul) lower through typed MIR at -O2, with 128-bit XMM
+;; homes from the SIMD plan and no new MIR opcode, and run like the scalar
+;; loops they replace.
+(define (spmd-vector-program-source) : String
+  "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(unsafe
+  (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
+    (:export-symbol \"tl_oob_abort_at\") : never
+    (stub-exit 99)))
+(define (stub-oob) (:export-symbol \"tl_oob_abort\") : never
+  (stub-exit 98))
+(define (vk-i64 [a : (& (Slice i64))] [b : (& (Slice i64))] [out : (&mut (Slice i64))] [r : i64]) : unit
+  (foreach ([i : i64 0 37])
+    (set! (array-ref out i) (+ (* (array-ref a i) (array-ref b i)) (- (array-ref a i) r)))))
+(define (vk-sum [a : (& (Slice i64))] [r : i64]) : i64
+  (spmd-reduce sum ([i : i64 0 37]) 0 (+ (array-ref a i) r)))
+(define (vk-f32 [a : (& (Slice f32))] [out : (&mut (Slice f32))] [k : f32]) : unit
+  (let [w : f32 (ann 0.5 : f32)]
+    (foreach ([i : i64 0 37])
+      (set! (array-ref out i) (+ (* w (array-ref a i)) (- (array-ref a i) (* (array-ref a i) k)))))))
+(define (main) : i64
+  (let [a : (Array i64 40) (make-array i64 40)]
+       [b : (Array i64 40) (make-array i64 40)]
+       [o : (Array i64 40) (make-array i64 40)]
+       [fa : (Array f32 40) (make-array f32 40)]
+       [fo : (Array f32 40) (make-array f32 40)]
+       [bad : i64 0]
+       [i : i64 0]
+    (while (< i 40)
+      (set! (array-ref a i) (- (* i 3000000017) 77))
+      (set! (array-ref b i) (+ (* i i) 0x100000007))
+      (set! (array-ref fa i) (* (cast (+ i 1) : f32) (ann 0.75 : f32)))
+      (set! i (+ i 1)))
+    (vk-i64 (& a) (& b) (&mut o) 5)
+    (vk-f32 (& fa) (&mut fo) (ann 1.25 : f32))
+    (set! i 0)
+    (while (< i 37)
+      (let [x : i64 (array-ref a i)] [y : i64 (array-ref b i)] [fx : f32 (array-ref fa i)]
+        (when (!= (array-ref o i) (+ (* x y) (- x 5))) (set! bad (+ bad 1)))
+        (when (!= (array-ref fo i) (+ (* (ann 0.5 : f32) fx) (- fx (* fx (ann 1.25 : f32)))))
+          (set! bad (+ bad 2))))
+      (set! i (+ i 1)))
+    (let [s : i64 (vk-sum (& a) 3)] [t : i64 0]
+      (set! i 0)
+      (while (< i 37) (set! t (+ t (+ (array-ref a i) 3))) (set! i (+ i 1)))
+      (when (!= s t) (set! bad (+ bad 4))))
+    (if (= bad 0) 42 (bit-and bad 127))))
+")
+
+(define (spmd-vector-unit
+  [src : (& str)]
+  [target : be_state.CompilerBackendTarget]) : mir_obj.MirObjectUnit
+  (match (let
+    [request : lower.CompilerLowerRequest
+      (lower.compiler-lower-request
+        (backend.compiler-backend-lower-mode-for-target target (Sse2)))]
+    (set! request.executable true)
+    (lower.lower-compiler-source-with-request
+      "<source>"
+      (string.copy src)
+      (& request)))
+    [(Ok prog spans owner)
+      (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
+        [(Program opt-prog opt-spans)
+          (let
+            [st
+              (be_state.compiler-backend-state-new
+                (ci.intern-compat-state-capture-active))]
+            (be_state.compiler-backend-state-set-opt-level! st 2)
+            (be_state.compiler-backend-state-set-closed-link! st true)
+            (let
+              [u
+                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  st
+                  (ast.ast-node-pool-reader-context-current)
+                  opt-prog
+                  target
+                  (be_state.CompilerBackendMode.Sse2)
+                  opt-spans
+                  true
+                  false
+                  (profile_state.compiler-profile-state-new))
+                  [(Ok u) u]
+                  [(Err d) (io.panic (deref d).message)])]
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas owner))
+              u))])]
+    [(Err d) (io.panic (deref d).message)]))
+
+(test
+  mir-sse2-spmd-vector-kernels-lower-and-run
+  (test.assert-i64-eq
+    mir_obj.mir-op-count
+    63
+    "SSE2 vectors add zero MIR opcodes")
+  (let
+    [src (spmd-vector-program-source)]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (spmd-vector-unit (& src) target)]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-i64-eq
+          u.fn-fallbacks.len
+          0
+          "SSE2 vector program has zero MIR fallbacks")
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "vk_i64") 0)
+          "vk_i64 lowers through MIR")
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "vk_sum") 0)
+          "vk_sum lowers through MIR")
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "vk_f32") 0)
+          "vk_f32 lowers through MIR")
+        (for [m
+          (array
+            "movdqu"
+            "punpcklqdq"
+            "paddq"
+            "psubq"
+            "pmuludq"
+            "psrlq $32"
+            "psllq $32"
+            "psrldq $8"
+            "movups"
+            "shufps $0"
+            "mulps"
+            "addps"
+            "subps")]
+          (test.assert-true
+            (string.contains (& printed) m)
+            (str_cat.str-cat "SSE2 vector MIR prints " m)))
+        (match (mir_print.mir-object-unit-verify-print-parity
+          (& u)
+          false
+          (& obj.bytes))
+          [(Ok _) unit]
+          [(Err msg) (io.panic msg)])
+        (unless
+          (be_state.compiler-backend-target-coff? target)
+          (test.assert-true
+            (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
+            "SSE2 vector kernels match their scalar loops"))))))
+
+(define (pick-run [want : (& str)]) : String
+  (if (cfg linux true false)
+    (string.copy want)
+    ""))
