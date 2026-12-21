@@ -1543,15 +1543,27 @@
       [(Some k) (< k 32)]
       [(None) false])))
 
-;; Notes in `hit` whether a control edge, BoundsCheck success label or phi
-;; predecessor names `want`.
-(define (hit-label! [hit : (&mut bool)] [want : i64] [label : i64]) : unit
-  (when (= label want) (set! (deref hit) true)))
+;; Notes `label` in `refs`.
+(define (note-label! [refs : (&mut lmap.Map)] [label : i64]) : unit
+  (lmap.insert-ref! refs label 0))
 
-;; Whether no instruction of `seq` names block label `want`.
-(define (label-unreferenced? [seq : (& fn ir.CompilerIrBlockSeq)] [want : i64]) : bool
+;; -O0 IR keeps an empty block after an if/match whose arms all leave the
+;; function. With every other block ending in a terminator, one no control
+;; edge, BoundsCheck success label or phi predecessor names is unreachable,
+;; and the stack-only (non -O2) MIR path drops it. Whether every empty block
+;; of `seq` is such a block.
+(define (empty-blocks-droppable?
+  [st : bs.CompilerBackendState]
+  [seq : (& fn ir.CompilerIrBlockSeq)]) : bool
+  (when (= (empty-block-count seq) 0) (return true))
+  (when
+    (or
+      (bs.compiler-backend-state-scalar-registers-enabled? st)
+      (match (& (array-ref seq.slots 0))
+        [(Block _ ins) (<= ins.len 0)]))
+    (return false))
   (let
-    [hit : bool false]
+    [refs : lmap.Map (lmap.with-capacity seq.len)]
     (for [b (it.range 0 seq.len)]
       (match (& (array-ref seq.slots b))
         [(Block _ ins)
@@ -1559,34 +1571,24 @@
             (let
               [instr : (& fn ir.CompilerIrInstr) (& (array-ref ins.slots i))]
               (match instr
-                [(BoundsCheck _ _ ok) (hit-label! (&mut hit) want ok)]
+                [(BoundsCheck _ _ ok) (note-label! (&mut refs) ok)]
                 [(Phi _ inputs _)
                   (for [k
                     (it.range 0 (ir.compiler-ir-phi-input-seq-count inputs))]
-                    (hit-label!
-                      (&mut hit)
-                      want
+                    (note-label!
+                      (&mut refs)
                       (array-ref inputs.slots (+ (cast inputs.start : i64) k)).label))]
                 [_
                   (ir.compiler-ir-instr-visit-successors
                     instr
-                    hit-label!
-                    (&mut hit)
-                    want)])))]))
-    (not hit)))
-
-;; -O0 IR keeps an empty block after an if/match whose arms all leave the
-;; function. With every other block ending in a terminator, one no instruction
-;; names is unreachable, and the stack-only (non -O2) MIR path drops it.
-(define (droppable-empty-block?
-  [st : bs.CompilerBackendState]
-  [seq : (& fn ir.CompilerIrBlockSeq)]
-  [b : i64]
-  [label : i64]) : bool
-  (and
-    (> b 0)
-    (not (bs.compiler-backend-state-scalar-registers-enabled? st))
-    (label-unreferenced? seq label)))
+                    note-label!
+                    (&mut refs))])))]))
+    (all? [b (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots b))
+        [(Block lbl ins)
+          (or
+            (> ins.len 0)
+            (< (lmap.lookup-value-or (lmap.get-borrowed (& refs) lbl) -1) 0))]))))
 
 ;; The blocks of `seq` with no instruction.
 (define (empty-block-count [seq : (& ir.CompilerIrBlockSeq)]) : i64
@@ -1597,7 +1599,7 @@
         [(Block _ ins) (when (<= ins.len 0) (+= n 1))]))
     n))
 
-;; `blocks` without the empty blocks `droppable-empty-block?` accepts: each
+;; `blocks` without the empty blocks `empty-blocks-droppable?` accepts: each
 ;; is unreachable once precheck passed.
 (define (drop-empty-blocks [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (match blocks
@@ -1618,6 +1620,136 @@
                   (ir.clone-compiler-ir-block (& (array-ref seq.slots b))))
                 (+= at 1))]))
         (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq slots kept)))]))
+
+;; -O0 IR keeps each literal operand in a temp (`%1 = mov 32`, `%2 = div %0,
+;; %1`). A temp defined once, by such a move, and never addressed holds its
+;; literal: `literal-temps` gives it, else -1 (a negative literal reads as
+;; absent, which only skips forwarding it).
+(define (literal-temps [seq : (& fn ir.CompilerIrBlockSeq)] [vars : i64]) : (__tl_dyn-array
+    i64)
+  (let
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [lit : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    (for [v (it.range 0 vars)]
+      (set! (array-ref lit v) -1))
+    (for [b (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots b))
+        [(Block _ ins)
+          (for [i (it.range 0 ins.len)]
+            (let
+              [instr : (& fn ir.CompilerIrInstr) (& (array-ref ins.slots i))]
+              [d : i64 (ir.compiler-ir-instr-dst instr)]
+              (when (var-ok? d vars) (+= (array-ref defs d) 1))
+              (match instr
+                [(Mov md (I64 n) _)
+                  (when (var-ok? md vars) (set! (array-ref lit md) n))]
+                [(AddrOf _ src sw)
+                  (for [k (it.range 0 (pick (> sw 0) sw 1))]
+                    (when
+                      (var-ok? (- src k) vars)
+                      (set! (array-ref defs (- src k)) 2)))]
+                [_ unit])))]))
+    (for [v (it.range 0 vars)]
+      (when (!= (array-ref defs v) 1) (set! (array-ref lit v) -1)))
+    lit))
+
+;; The literal temp an integer division or remainder `instr` of block `b`
+;; divides by, when its move came earlier in that block (`seen` holds b + 1
+;; for the temps moved so far in it), else -1.
+(define (literal-divisor
+  [bases : i64]
+  [pi : bs.CompilerBackendProgramIndex]
+  [lit : (& (__tl_dyn-array i64))]
+  [seen : (& (__tl_dyn-array i64))]
+  [b : i64]
+  [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(BinOp _ op _ (Var v) ty)
+      (if (and
+        (> (divmod-kind op) 0)
+        (var-ok? v (array-length (deref lit)))
+        (>= (array-ref (deref lit) v) 0)
+        (= (array-ref (deref seen) v) (+ b 1))
+        (not (ty-f? (ty-of bases pi (& (ir-ty ty)) false))))
+        v
+        -1)]
+    [_ -1]))
+
+;; `seq` with each literal divisor forwarded into its -O0 division, as -O1
+;; constant folding leaves it, so the constant-divisor lowering emits no
+;; `idivq` or division trap; empty when there is none.
+(define (forward-literal-divisors
+  [bases : i64]
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& fn ir.CompilerIrBlockSeq)]
+  [vars : i64]) : ir.CompilerIrBlockList
+  (let
+    [lit : (__tl_dyn-array i64) (literal-temps seq vars)]
+    [seen : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [hits : (__tl_dyn-array bool) (__tl_make-array bool seq.len)]
+    [any? : bool false]
+    (for [b (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots b))
+        [(Block _ ins)
+          (for [i (it.range 0 ins.len)]
+            (let
+              [instr : (& fn ir.CompilerIrInstr) (& (array-ref ins.slots i))]
+              (when
+                (>= (literal-divisor bases pi (& lit) (& seen) b instr) 0)
+                (set! (array-ref hits b) true)
+                (set! any? true))
+              (match instr
+                [(Mov md (I64 _) _)
+                  (when (var-ok? md vars) (set! (array-ref seen md) (+ b 1)))]
+                [_ unit])))]))
+    (unless any? (return (empty-blocks)))
+    (for [v (it.range 0 vars)]
+      (set! (array-ref seen v) 0))
+    (let
+      [slots : (__tl_dyn-array ir.CompilerIrBlock)
+        (unsafe
+          (__tl_make-array-uninit ir.CompilerIrBlock seq.len))]
+      (for [b (it.range 0 seq.len)]
+        (set!
+          (array-ref slots b)
+          (match (ir.clone-compiler-ir-block (& (array-ref seq.slots b)))
+            [(Block lbl ins)
+              (when
+                (array-ref hits b)
+                (for [i (it.range 0 ins.len)]
+                  (let
+                    [v : i64
+                      (literal-divisor
+                        bases
+                        pi
+                        (& lit)
+                        (& seen)
+                        b
+                        (& (array-ref ins.slots i)))]
+                    (when
+                      (>= v 0)
+                      (set!
+                        (array-ref ins.slots i)
+                        (match (ir.compiler-ir-instr-seq-take! (&mut ins) i)
+                          [(BinOp d op l _ ty)
+                            (ir.CompilerIrInstr.BinOp
+                              d
+                              op
+                              l
+                              (ir.CompilerIrValue.I64 (array-ref lit v))
+                              ty)]
+                          ;; Unreached: `literal-divisor` matched a BinOp.
+                          [_
+                            (ir.CompilerIrInstr.Jump
+                              (ir.compiler-ir-label-none))])))
+                    (match (& (array-ref ins.slots i))
+                      [(Mov md (I64 _) _)
+                        (when
+                          (var-ok? md vars)
+                          (set! (array-ref seen md) (+ b 1)))]
+                      [_ unit]))))
+              (ir.CompilerIrBlock.Block lbl ins)])))
+      (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq slots seq.len)))))
 
 ;; A literal or function descriptor address, never a vector access base.
 (define (lit-val? [v : (& ir.CompilerIrValue)]) : bool
@@ -2120,14 +2252,12 @@
                       (= (ty-of bases pi pty false) 0)
                       (not (var-ok? pid vars)))
                     (return fb-precheck-param-type))]))
+            (unless
+              (empty-blocks-droppable? st seq)
+              (return fb-precheck-empty-or-phi))
             (for [b (it.range 0 seq.len)]
               (match (& (array-ref seq.slots b))
-                [(Block blbl ins)
-                  (when
-                    (and
-                      (<= ins.len 0)
-                      (not (droppable-empty-block? st seq b blbl)))
-                    (return fb-precheck-empty-or-phi))
+                [(Block _ ins)
                   (let
                     [seen-non-phi : bool false]
                     (for [i (it.range 0 ins.len)]
@@ -15921,7 +16051,6 @@
   [b : (&mut mo.MirFnBuilder)]
   [start : i64]
   [scan-start : i64]
-  [framed? : bool]
   [used-xmm : i64]
   [win? : bool]
   [tails : (&mut TailEnds)]) : unit
@@ -15931,7 +16060,7 @@
   ;; %rsp holds still in between. When the next load overwrote the holder
   ;; through it, the slot is reloaded once into this reload's register instead,
   ;; if nothing in between touches that register.
-  (for [i (it.range start (pick framed? b.instrs.len 0))]
+  (for [i (it.range start b.instrs.len)]
     (let
       [ld : mo.MirInstr (array-ref b.instrs.slots i)]
       [d : i64 (cast ld.dst : i64)]
@@ -16042,7 +16171,7 @@
                     (reg-bit (cast h.src2 : i64)))))
               (-= p 1)]
             [else (break)])))))
-  (when framed? (rename-dead-copies! b start))
+  (rename-dead-copies! b start)
   (let
     [end : i64 b.instrs.len]
     [wp : i64 start]
@@ -16070,7 +16199,7 @@
         [op : i64 (cast ins.op : i64)]
         [d : i64 (cast ins.dst : i64)]
         [s1 : i64 (cast ins.src1 : i64)]
-        [copy? : bool (and framed? (= op mo.mir-op-mov-rr) (= w 8))]
+        [copy? : bool (and (= op mo.mir-op-mov-rr) (= w 8))]
         [pair : i64
           (if copy?
             (bit-or (shl 1 d) (shl 1 s1))
@@ -16401,11 +16530,9 @@
                   (= op mo.mir-op-sys)))
               (set! xmm-zero? false))
             (when
-              (and
-                framed?
-                (or
-                  (= (cast ins.op : i64) mo.mir-op-ret)
-                  (= (cast ins.op : i64) mo.mir-op-jmp-sym)))
+              (or
+                (= (cast ins.op : i64) mo.mir-op-ret)
+                (= (cast ins.op : i64) mo.mir-op-jmp-sym))
               (tail_ends.push-ref! (&mut tails.at) wp)
               (tail_ends.push-ref! (&mut tails.lo) start))
             (when (!= wp i) (set! (array-ref b.instrs.slots wp) ins))
@@ -16418,9 +16545,8 @@
   [b : (&mut mo.MirFnBuilder)]
   [start : i64]
   [scan-start : i64]
-  [framed? : bool]
   [tails : (&mut TailEnds)]) : unit
-  (compact-block-xmm! b start scan-start framed? 0 false tails))
+  (compact-block-xmm! b start scan-start 0 false tails))
 
 ;; Linux: a callee-saved register the body never names (an unused scratch)
 ;; needs no push/pop; its 8 bytes fold into the existing rsp adjustment, so
@@ -19303,7 +19429,6 @@
               b
               blk-start
               scan-start
-              true
               ctx.used-xmm
               ctx.win?
               (&mut tails))
@@ -19398,7 +19523,6 @@
               b
               tstart
               tstart
-              true
               ctx.used-xmm
               ctx.win?
               (&mut tails))
@@ -21008,6 +21132,30 @@
                               [(Array s) (> s.len 0)])
                               (drop-empty-blocks (& wp.blocks))
                               (drop-empty-blocks orig-blocks))))
+                        (when
+                          (and
+                            (not o2?)
+                            (bs.compiler-backend-state-unoptimized? st))
+                          (let
+                            [fwd : ir.CompilerIrBlockList
+                              (if (match (& wp.blocks)
+                                [(Array s) (> s.len 0)])
+                                (match (& wp.blocks)
+                                  [(Array s)
+                                    (forward-literal-divisors
+                                      bases
+                                      pi
+                                      s
+                                      orig-vars)])
+                                (forward-literal-divisors
+                                  bases
+                                  pi
+                                  seq
+                                  orig-vars))]
+                            (when
+                              (match (& fwd)
+                                [(Array s) (> s.len 0)])
+                              (set! wp.blocks fwd))))
                         (when
                           (and
                             (not o2?)
