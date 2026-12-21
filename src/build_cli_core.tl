@@ -90,6 +90,9 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_tli_codec as tli_codec))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_specialize as spec))
 (import compiler_tli_extract as tli_extract)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -8678,6 +8681,75 @@
     (Emitted tli_extract.TliPartitionedEmitResult)
     (Failed String)))
 
+;; A lib compile owns its instances of source stdlib templates: each takes the
+;; path row of the first declaration a module of BUNDLE owns, so its archive
+;; defines it under a package symbol unlike any importer's instance (#12342).
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-instance-paths
+    [decls : (& ast.AstDeclList)]
+    [paths : ast.AstDeclPathList]
+    [bundle : (& tli.TliBundle)])
+    (:cold) : ast.AstDeclPathList
+    (let
+      [len : i64 (ast.ast-decl-path-list-len (& paths))]
+      [instances : (__tl_dyn-array bool) (__tl_make-array bool len)]
+      [found : bool false]
+      [consumer : i64 -1]
+      (for [index
+        (iterator.range
+          0
+          (if (< len (ast.ast-decl-list-len decls))
+            len
+            (ast.ast-decl-list-len decls)))]
+        (match (ast.ast-decl-unwrapped-ref
+          (ast.ast-decl-list-ref-borrowed decls index))
+          [(DefFn _ name _ _ _ _)
+            (when
+              (and
+                (spec.spec-specialization-instance-id? name)
+                (load.compiler-load-stdlib-import?
+                  (& (ast.ast-decl-path-list-get (& paths) index ""))))
+              (set! (array-ref instances index) true)
+              (set! found true))]
+          [_ unit]))
+      (unless found (return paths))
+      (for [index (iterator.range 0 len)]
+        (let
+          [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+          (when
+            (and
+              (< consumer 0)
+              (not (load.compiler-load-stdlib-import? (& path))))
+            (let
+              [module : String
+                (load.compiler-load-canonical-module-id-from-path (& path))]
+              (for [m (iterator.range 0 (array-length bundle.modules))]
+                (when
+                  (string.eq (& (array-ref bundle.modules m).name) (& module))
+                  (set! consumer index)))))))
+      (when (< consumer 0) (return paths))
+      (let
+        [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity len)]
+        (for [index (iterator.range 0 len)]
+          (let
+            [row : i64
+              (if (array-ref instances index)
+                consumer
+                index)]
+            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+              (&mut out)
+              (ast.ast-decl-path-list-get (& paths) row "")
+              (ast.ast-decl-path-list-owner-id
+                (& paths)
+                row
+                cbi.compiler-builtin-id-fix-empty)
+              (ast.ast-decl-path-list-provenance-id
+                (& paths)
+                index
+                cbi.compiler-builtin-id-fix-empty))))
+        out))))
+
 ;; Lower the checked library and emit its module objects. Lowering arenas are
 ;; released here on every path; a failure is rendered while the package
 ;; frontend is still live.
@@ -8698,6 +8770,13 @@
     (let
       [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
       [checked-program : ast.AstProgram (tc_core.tc-context-program ctx)]
+      [checked-paths : ast.AstDeclPathList
+        (match (& checked-program)
+          [(ast.AstProgram.Program decls-box)
+            (build-package-lib-instance-paths
+              (& (deref decls-box))
+              checked-paths
+              (& (deref bundle)))])]
       [lower-state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
       [lower-mode : lower.CompilerLowerMode
         (compiler_driver_core.compiler-driver-lower-mode-for-target target mode)]
