@@ -1116,8 +1116,8 @@ f2:
                         (> mir-out.debug.dwarf-members.len 0)
                         "Linux unoptimized MirDebugUnit must record DWARF members"))))
                 ;; Optimized debug functions run on MIR, each with its own
-                ;; record (Win64 <=4-word C-entry leaf stubs carry none, as in
-                ;; legacy).
+                ;; record (Win64 <=4-word C-entry leaf stubs and synthetic
+                ;; COMDAT abort jump thunks carry none, as in legacy).
                 (unless
                   unoptimized?
                   (let
@@ -1126,24 +1126,29 @@ f2:
                       (let
                         [fu (& (array-ref mir-out.fn-units.slots k))]
                         (unless
-                          (and
-                            coff?
-                            (< fu.seh-push-count 0)
-                            (= fu.instr-len 2)
-                            (=
-                              (cast
-                                (array-ref
-                                  mir-out.fn-instrs.slots
-                                  fu.instr-start).op
-                                : i64)
-                              mir_obj.mir-op-lea-sym)
-                            (=
-                              (cast
-                                (array-ref
-                                  mir-out.fn-instrs.slots
-                                  (+ fu.instr-start 1)).op
-                                : i64)
-                              mir_obj.mir-op-jmp-sym))
+                          (or
+                            (string.is-string-prefix-at
+                              (& fu.symbol)
+                              "tl_abort_thunk."
+                              0)
+                            (and
+                              coff?
+                              (< fu.seh-push-count 0)
+                              (= fu.instr-len 2)
+                              (=
+                                (cast
+                                  (array-ref
+                                    mir-out.fn-instrs.slots
+                                    fu.instr-start).op
+                                  : i64)
+                                mir_obj.mir-op-lea-sym)
+                              (=
+                                (cast
+                                  (array-ref
+                                    mir-out.fn-instrs.slots
+                                    (+ fu.instr-start 1)).op
+                                  : i64)
+                                mir_obj.mir-op-jmp-sym)))
                           (+= expected-dbg 1))))
                     (test.assert-i64-eq
                       mir-out.debug.fns.len
@@ -1270,9 +1275,9 @@ f2:
 (define (caller [x : i64]) (:cold) : i64 (+ (pick x x x x x x x) x))
 (define (main) : i64 (caller 3))
 "]
-    ;; -O1: all but main lower through MIR; `checked` ends in a noreturn call.
-    ;; `shifted` guards both counts with a cold abort stub; a COFF object gives
-    ;; each function its own section, where one with an abort row stays legacy.
+    ;; -O1: all functions including `shifted` (and its COFF COMDAT abort jump
+    ;; thunk `tl_abort_thunk.s.at`) lower through MIR; `checked` ends in a
+    ;; noreturn call.
     [o1-src
       "(import stdlib.core_macros)
 (defstruct Pair
@@ -1347,7 +1352,7 @@ f2:
       (& o1-src)
       (be_state.CompilerBackendTarget.Windows)
       1
-      37
+      39
       "")
     (emit-debug-source-parity!
       (& stack-src)
