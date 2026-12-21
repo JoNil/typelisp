@@ -234,6 +234,8 @@
   -1)
 (define gh-interrupt : exchange.HttpExchangeControl
   (exchange.HttpExchangeCancel))
+(define gh-wire-max : i64
+  0)
 
 (define (gh-reset [first : String] [second : String] [split : i64]) : unit
   (set! gh-input-1 first)
@@ -255,7 +257,8 @@
   (set! gh-interrupt-at -1)
   (set! gh-gate -1)
   (set! gh-gate-sent 0)
-  (set! gh-gate-sent-2 -1))
+  (set! gh-gate-sent-2 -1)
+  (set! gh-wire-max 0))
 
 ;: Withhold `second` on connection 1 until `sent` request bytes arrived.
 (define (gh-reset-two
@@ -487,7 +490,11 @@
   (gh-require (< gh-steps 20000) "the fetch makes progress")
   (match step
     [(GitHttpWait _ transport)
-      (gh-drive (gh.git-http-step transport (gh-control)))]
+      (let
+        [wire : i64 (gh.git-http-wire-bytes (& transport))]
+        (gh-require (>= wire gh-wire-max) "wire progress is monotonic")
+        (set! gh-wire-max wire)
+        (gh-drive (gh.git-http-step transport (gh-control))))]
     [(GitHttpNeedConnection transport)
       (set! gh-connects (+ gh-connects 1))
       (gh-drive (gh.git-http-connect transport (gh-connection 2)))]
@@ -559,8 +566,7 @@
     (proto.git-protocol-default-limits)
     1))
 
-;: Fetch `refs/heads/main` after listing `HEAD` and `refs/heads/`.
-(define (gh-fetch-ls) : String
+(define (gh-fetch-ls-with [limits : gh.GitHttpLimits]) : String
   (match (gh.git-http-endpoint (& (gh-url "http://example.test/repo.git")))
     [(Err) (io.panic "endpoint")]
     [(Ok endpoint)
@@ -575,8 +581,12 @@
               (proto.GitLsRefsOptions prefixes true 65536)
               (proto.GitFetchOptions true true false)
               (proto.git-protocol-default-limits))
-            (gh.git-http-default-limits)
+            limits
             (gh-connection 1))))]))
+
+;: Fetch `refs/heads/main` after listing `HEAD` and `refs/heads/`.
+(define (gh-fetch-ls) : String
+  (gh-fetch-ls-with (gh.git-http-default-limits)))
 
 ;; --- HTTP responses ----------------------------------------------------------
 (define (gh-chunks [payload : (& payload str)] [size : i64]) : String
@@ -642,6 +652,13 @@
     (string.copy (& gh-result-type))
     (string.copy payload)
     chunked))
+
+(define (gh-chunk-frames-result [frames : String]) : String
+  (str_cat.str-cat
+    "HTTP/1.1 200 OK\r\n"
+    (string.copy (& gh-result-type))
+    "Transfer-Encoding: chunked\r\n\r\n"
+    frames))
 
 (define gh-get-request : String
   "GET /repo.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: example.test\r\nGit-Protocol: version=2\r\n\r\n")
@@ -828,9 +845,16 @@
 ;; --- failures ----------------------------------------------------------------
 ;: The outcome of a fetch whose discovery response is `first` and whose
 ;: upload-pack response (released once the v2 POST arrived) is `second`.
-(define (gh-outcome [first : String] [second : String] [split : i64]) : String
+(define (gh-outcome-with
+  [limits : gh.GitHttpLimits]
+  [first : String]
+  [second : String]
+  [split : i64]) : String
   (gh-reset-two first second split (gh-exchanged true))
-  (gh-fetch))
+  (gh-fetch-with limits (proto.git-protocol-default-limits) 1))
+
+(define (gh-outcome [first : String] [second : String] [split : i64]) : String
+  (gh-outcome-with (gh.git-http-default-limits) first second split))
 
 (define (gh-discovery-only [label : String]) : unit
   (gh-is
@@ -1061,13 +1085,24 @@
     "TrailingResponse"
     "v0 trailing advertisement"))
 
-(define (gh-limits [request : i64] [discovery : i64] [response : i64]) : gh.GitHttpLimits
+(define (gh-body-limits
+  [request : i64]
+  [discovery : i64]
+  [response : i64]
+  [wire : i64]) : gh.GitHttpLimits
   (gh.GitHttpLimits
     (exchange.default-exchange-limits)
     (encode.default-request-body-limits)
     request
     discovery
-    response))
+    response
+    wire))
+
+(define (gh-limits [request : i64] [discovery : i64] [response : i64]) : gh.GitHttpLimits
+  (gh-body-limits request discovery response 4294967296))
+
+(define (gh-chunked-wire [payload : (& payload str)]) : i64
+  (string.string-length (& (gh-chunks payload 97))))
 
 (define (gh-limited [limits : gh.GitHttpLimits] [chunked : bool]) : String
   (gh-v2-script chunked 64)
@@ -1120,7 +1155,162 @@
     "invalid limits")
   (gh-require
     (and (= gh-closed-1 1) (= (string.string-length (& gh-sent-1)) 0))
-    "invalid limits close the connection before any write"))
+    "invalid limits close the connection before any write")
+  (gh-v2-script false 64)
+  (gh-is
+    (gh-fetch-with
+      (gh-body-limits 1048576 4096 4096 0)
+      (proto.git-protocol-default-limits)
+      1)
+    "InvalidLimits"
+    "invalid cumulative body wire limit")
+  (gh-require
+    (and (= gh-closed-1 1) (= (string.string-length (& gh-sent-1)) 0))
+    "invalid cumulative limit closes before any write"))
+
+(test
+  git-http-cumulative-body-wire-limit
+  (let
+    [fixed : i64
+      (+
+        (string.string-length (& gh-v2-refs))
+        (string.string-length (& gh-v2-fetch)))]
+    [chunked : i64
+      (+ (gh-chunked-wire (& gh-v2-refs)) (gh-chunked-wire (& gh-v2-fetch)))]
+    (gh-is
+      (gh-limited (gh-body-limits 1048576 4096 4096 fixed) false)
+      "v2 deepen ofs-delta closed"
+      "exact fixed cumulative body wire")
+    (gh-require
+      (and (= gh-closed-1 1) (= gh-connects 0))
+      "exact fixed cumulative limit closes once")
+    (gh-is
+      (gh-limited (gh-body-limits 1048576 4096 4096 (- fixed 1)) false)
+      "BodyLimit:upload-pack"
+      "declared length over remaining cumulative body wire")
+    (gh-require
+      (and (= gh-closed-1 1) (= gh-connects 0))
+      "fixed cumulative limit closes once")
+    (gh-is
+      (gh-limited (gh-body-limits 1048576 4096 4096 chunked) true)
+      "v2 deepen ofs-delta closed"
+      "exact chunked cumulative body wire")
+    (gh-require
+      (and (= gh-closed-1 1) (= gh-connects 0))
+      "exact chunked cumulative limit closes once")
+    (gh-is
+      (gh-limited (gh-body-limits 1048576 4096 4096 (- chunked 1)) true)
+      "BodyLimit:upload-pack"
+      "chunked final framing over cumulative body wire")
+    (gh-require
+      (and (= gh-closed-1 1) (= gh-connects 0))
+      "chunked cumulative limit closes reusable disposition once")))
+
+(test
+  git-http-cumulative-wire-crosses-listing-and-reconnect
+  (let
+    [advert : i64 (string.string-length (& gh-v2-refs))]
+    [listing : i64 (string.string-length (& gh-ls-refs))]
+    [fetch : i64 (string.string-length (& gh-v2-fetch))]
+    [total : i64 (+ (+ advert listing) fetch)]
+    (gh-ls-script
+      (gh-result (& gh-ls-refs) false)
+      (gh-result (& gh-v2-fetch) false)
+      7)
+    (gh-is
+      (gh-fetch-ls-with (gh-body-limits 1048576 4096 4096 total))
+      "v2 deepen ofs-delta closed"
+      "exact listing reconnect cumulative wire")
+    (gh-is
+      (string.copy (& gh-refs-out))
+      (gh-main-refs)
+      "listed refs at exact wire")
+    (gh-require
+      (and (= gh-connects 1) (= gh-closed-1 1) (= gh-closed-2 1))
+      "exact listing reconnect closes both connections once")
+    (gh-ls-script
+      (gh-result (& gh-ls-refs) false)
+      (gh-result (& gh-v2-fetch) false)
+      7)
+    (gh-is
+      (gh-fetch-ls-with (gh-body-limits 1048576 4096 4096 (- total 1)))
+      "BodyLimit:upload-pack"
+      "one byte under listing reconnect cumulative wire")
+    (gh-require
+      (and (= gh-connects 1) (= gh-closed-1 1) (= gh-closed-2 1))
+      "listing reconnect limit closes both connections once")
+    (gh-ls-script
+      (gh-result (& gh-ls-refs) false)
+      (gh-result (& gh-v2-fetch) false)
+      7)
+    (gh-is
+      (gh-fetch-ls-with
+        (gh-body-limits 1048576 4096 4096 (- (+ advert listing) 1)))
+      "BodyLimit:upload-pack"
+      "listing completion over cumulative wire")
+    (gh-require
+      (string.eq (& gh-refs-out) "")
+      "no refs before listing body completion budget")
+    (gh-require
+      (= (string.string-length (& gh-sent-2)) 0)
+      "no fetch POST after listing budget failure")
+    (gh-require
+      (and (= gh-connects 0) (= gh-closed-1 1))
+      "listing budget failure closes its connection once")))
+
+(test
+  git-http-body-wire-limit-checks-pending-data-complete
+  (let
+    [advert : i64 (string.string-length (& gh-v2-refs))]
+    (gh-is
+      (gh-outcome-with
+        (gh-body-limits 1048576 4096 4096 (+ advert 3))
+        (gh-good-advert)
+        (gh-chunk-frames-result "61\r\n")
+        65536)
+      "BodyLimit:upload-pack"
+      "chunk framing over budget at pending")
+    (gh-require
+      (and (= gh-closed-1 1) (= gh-connects 0))
+      "pending budget failure closes once")
+    (gh-is
+      (gh-outcome-with
+        (gh-body-limits 1048576 4096 4096 (+ advert 7))
+        (gh-good-advert)
+        (gh-chunk-frames-result "5\r\nhello\r\n")
+        65536)
+      "BodyLimit:upload-pack"
+      "decoded data over cumulative wire budget")
+    (gh-require
+      (and (= gh-closed-1 1) (= gh-connects 0))
+      "data budget failure closes once")
+    (let
+      [result-wire : i64 (gh-chunked-wire (& gh-v2-fetch))]
+      (gh-is
+        (gh-outcome-with
+          (gh-body-limits 1048576 4096 4096 (+ advert (- result-wire 1)))
+          (gh-good-advert)
+          (gh-result (& gh-v2-fetch) true)
+          65536)
+        "BodyLimit:upload-pack"
+        "final chunk framing over budget at completion")
+      (gh-require
+        (and (= gh-closed-1 1) (= gh-connects 0))
+        "complete budget failure closes reusable disposition once"))
+    (gh-is
+      (gh-outcome-with
+        (gh-body-limits 1048576 4096 4096 (+ advert 509))
+        (gh-good-advert)
+        (str_cat.str-cat
+          "HTTP/1.1 200 OK\r\n"
+          (string.copy (& gh-result-type))
+          "Content-Length: 100663296\r\n\r\n")
+        65536)
+      "BodyLimit:upload-pack"
+      "declared length over remaining cumulative budget")
+    (gh-require
+      (and (= gh-closed-1 1) (= gh-connects 0))
+      "declared length budget failure closes once")))
 
 (define (gh-prefix [text : (& text str)] [count : i64]) : String
   (string.substring text 0 count))

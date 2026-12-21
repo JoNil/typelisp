@@ -48,6 +48,8 @@ response left its connection open, the next request reuses it.
 Each response body is fed to the session as it arrives. Pack bytes leave as
 `GitHttpPack` events, one per sideband packet, so the pack is never buffered
 whole. Bytes after the session's terminal flush are a protocol error.
+Response-body wire bytes, including chunk framing and trailers, are charged to
+one cumulative budget for the whole session as the exchange consumes them.
 
 ## Driving
 
@@ -75,6 +77,10 @@ completed exchanges and the current HTTP exchange. A completed exchange's
 final counters are included before the next request starts or a fresh
 connection is requested. Only increases indicate transfer progress. An
 `HttpExchangeAdvance` can also mean that the session has buffered work to do.
+This progress counter is not the response-body budget: it includes request
+heads, request bodies and response heads. The cumulative body budget charges
+only `response-body-consumed`, retains its remaining balance across ls-refs,
+fetch and fresh connections, and is never reset per response.
 
 ## Version 1 policy
 
@@ -88,17 +94,53 @@ connection is requested. Only increases indicate transfer progress. An
   list is bounded by the session's `max-refs` and by
   `GitLsRefsOptions.max-bytes` of response payload. Both bounds are checked
   per packet, before the flush.
-- Bounds (`GitHttpLimits`):
-  - The exchange limits bound heads, chunks and each I/O call.
-  - `max-request-bytes` bounds the POST body. A want list longer than the
-    session's `max-refs` also fails, before any POST byte is written.
-  - `max-discovery-bytes` and `max-response-bytes` bound the two response
-    bodies, whether their length is declared or counted.
+- Bounds (`GitHttpLimits`, integer byte counts, all positive):
+  - The exchange limits bound heads, chunks and each I/O call. The adapter
+    allocates one `io-bytes` decode buffer per session (16 KiB default), the
+    exchange allocates one receive buffer of that size per open request, and a
+    POST holds one request string and upload framing buffer bounded by
+    `max-request-bytes` and the upload limits. Declared lengths and the
+    cumulative budget do not reserve memory; response bodies stream through
+    the session, and the coordinator's pack/object limits bound retained pack
+    and object storage.
+  - `max-request-bytes` (default 1 MiB) bounds each POST body. A want list
+    longer than the session's `max-refs` also fails, before any POST byte is
+    written.
+  - `max-discovery-bytes` (default 32 MiB) and `max-response-bytes` (default
+    4 GiB) bound each discovery and upload-pack response payload separately,
+    whether its length is declared or counted.
+  - `max-body-wire-bytes` (default 4 GiB) bounds the cumulative response-body
+    wire bytes of the whole session, including chunk framing and trailers. It
+    excludes request heads, request bodies and response heads. A declared
+    length above the remaining balance is rejected before consuming body
+    bytes; otherwise pending, data and complete steps check the exchange
+    snapshot and terminal counts before any protocol feed or success. The
+    balance is subtracted once on completion. Exceeding either a payload cap
+    or this budget fails as `GitHttpBodyLimit` for that request and abandons
+    or closes its connection once, including a reusable disposition.
   - The session's own limits bound refs, capabilities and remote text.
+- Package checkouts (`git_acquire_http_core.fetch`) keep the stricter link and
+  `acquire.Request.limits` bounds: each POST is bounded by the smaller
+  `max-request-bytes` (4 KiB default from `acquire.default-limits` versus the
+  1 MiB link default), and cumulative response-body wire bytes by the smaller
+  of the link `max-body-wire-bytes` and the coordinator `max-wire-bytes`
+  (96 MiB default versus the 4 GiB link default). The link's per-discovery
+  and per-response payload caps remain unchanged. The same request's
+  pack/object limits still bound 64 MiB pack bytes, 128 MiB inflated bytes and
+  128 MiB pack object bytes, and the verified object ceiling is 16 MiB by
+  default. The package idle budget (600 seconds without new monotonic wire
+  bytes) and redirect refusal still apply as described in
+  [packages](packages.md).
+- Inactive ref listing keeps its standalone limits: it bounds the discovery
+  and ls-refs payloads by the link's `max-discovery-bytes`/
+  `max-response-bytes` (32 MiB each in its configuration) and uses the default
+  4 GiB cumulative body budget; it sends no fetch POST.
 - Errors (`GitHttpError`) say which request failed and why. They carry
   status codes and categories but never a URL, header or response byte.
   The exception is `GitHttpRemoteFailed`: remote `ERR` text that the session
   has sanitized and cut to `max-text-bytes`.
+- `GitHttpBodyLimit` maps to the coordinator's typed `WireLimit`, which stops
+  before any stage checkout result or cache publication.
 
 ## Fixtures
 

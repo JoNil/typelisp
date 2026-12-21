@@ -152,14 +152,19 @@
 
 ;; --- limits ------------------------------------------------------------------
 ;: `exchange` bounds each HTTP head, chunk and I/O call; `upload` frames the
-;: POST body. `max-request-bytes` bounds the POST body, and the two body caps
-;: bound the advertisement and the whole fetch response.
+;; POST body. `max-request-bytes` bounds each POST body. `max-discovery-bytes`
+;; and `max-response-bytes` bound the discovery and upload-pack response
+;; payloads separately. `max-body-wire-bytes` bounds the cumulative response
+;; body wire bytes across every response of one session, including chunk
+;; framing and trailers, and excludes request heads, request bodies and
+;; response heads.
 (defstruct GitHttpLimits
   (exchange exchange.HttpExchangeLimits)
   (upload encode.HttpRequestBodyLimits)
   (max-request-bytes i64)
   (max-discovery-bytes i64)
-  (max-response-bytes i64))
+  (max-response-bytes i64)
+  (max-body-wire-bytes i64))
 
 (define (git-http-default-limits) : GitHttpLimits
   (GitHttpLimits
@@ -167,6 +172,7 @@
     (encode.default-request-body-limits)
     1048576
     33554432
+    4294967296
     4294967296))
 
 ;; --- transport ---------------------------------------------------------------
@@ -202,7 +208,8 @@
   (request String)
   (received i64)
   (prefix String)
-  (completed-wire i64))
+  (completed-wire i64)
+  (body-remaining i64))
 
 ;: One fetch. Dropping it closes its connection.
 (defstruct GitHttpTransport
@@ -236,7 +243,8 @@
     (encode.request-body-limits-valid? (& limits.upload))
     (> limits.max-request-bytes 0)
     (> limits.max-discovery-bytes 0)
-    (> limits.max-response-bytes 0)))
+    (> limits.max-response-bytes 0)
+    (> limits.max-body-wire-bytes 0)))
 
 (define (git-http-wait
   [interest : exchange.HttpExchangeInterest]
@@ -275,7 +283,8 @@
         ""
         0
         ""
-        0)
+        0
+        limits.max-body-wire-bytes)
       (GitHttpIdle connection))))
 
 ;: The fetch's session, for its validated advertisement and planned facts.
@@ -511,7 +520,7 @@
       [else
         (match (exchange.exchange-body-snapshot response).remaining
           [(HttpBodyKnownRemaining length)
-            (if (> length limit)
+            (if (or (> length limit) (> length state.body-remaining))
               (GitHttpReject (GitHttpBodyLimit kind))
               (GitHttpAccept))]
           [(HttpBodyUnknownRemaining) (GitHttpAccept)])])))
@@ -626,6 +635,13 @@
       [(and (= service 2) (= v2 2)) 2]
       [else 0])))
 
+(define (git-http-body-wire-over?
+  [state : (& state GitHttpState)]
+  [response : (& response exchange.HttpExchangeBody)]) : bool
+  (>
+    (exchange.exchange-body-snapshot response).counts.response-body-consumed
+    state.body-remaining))
+
 ;: Feed `count` body bytes from the I/O buffer to the session.
 (define (git-http-data
   [state : GitHttpState]
@@ -633,13 +649,14 @@
   [count : i64]) : GitHttpStep
   (let
     [kind : GitHttpRequestKind (git-http-kind (& state))]
+    [limit : i64 (git-http-body-limit (& state))]
     [error : GitHttpError (GitHttpInvalidLimits)]
     [failed : bool true]
-    (set! state.received (+ state.received count))
     (cond
       [(or (<= count 0) (> count (byte_buf.len (& state.buffer))))
         (set! error (GitHttpFaulted kind (GitHttpFaultIo)))]
-      [(> state.received (git-http-body-limit (& state)))
+      [(> count (- limit state.received)) (set! error (GitHttpBodyLimit kind))]
+      [(git-http-body-wire-over? (& state) (& response))
         (set! error (GitHttpBodyLimit kind))]
       [(match (& state.after-body)
           [(Reading) false]
@@ -650,6 +667,7 @@
       failed
       (exchange.exchange-abandon-body response)
       (return (GitHttpFailed error)))
+    (set! state.received (+ state.received count))
     (let
       [chunk : String
         (byte_buf.bytes-to-string
@@ -740,13 +758,25 @@
         (byte_buf.as-mut-bytes (&mut state.buffer)))]
     (match step
       [(HttpExchangeBodyPending interest next)
-        (git-http-wait interest state (GitHttpBody next))]
+        (if (git-http-body-wire-over? (& state) (& next))
+          (begin
+            (exchange.exchange-abandon-body next)
+            (GitHttpFailed (GitHttpBodyLimit (git-http-kind (& state)))))
+          (git-http-wait interest state (GitHttpBody next)))]
       [(HttpExchangeBodyData count next) (git-http-data state next count)]
       [(HttpExchangeBodyComplete _ _ counts disposition)
-        (set!
-          state.completed-wire
-          (+ state.completed-wire (git-http-wire-counts (& counts))))
-        (git-http-end state disposition)]
+        (if (> counts.response-body-consumed state.body-remaining)
+          (begin
+            (exchange.exchange-drop-disposition disposition)
+            (GitHttpFailed (GitHttpBodyLimit (git-http-kind (& state)))))
+          (begin
+            (set!
+              state.body-remaining
+              (- state.body-remaining counts.response-body-consumed))
+            (set!
+              state.completed-wire
+              (+ state.completed-wire (git-http-wire-counts (& counts))))
+            (git-http-end state disposition)))]
       [(HttpExchangeBodyFailed error)
         (GitHttpFailed
           (git-http-exchange-error (git-http-kind (& state)) error))])))

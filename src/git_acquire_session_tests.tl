@@ -32,6 +32,20 @@
 ;; arrived and then closes, so each request needs a fresh connection.
 (define responses : (Array String 3)
   (make-array String 3))
+(define http-transcript : (Array String 3)
+  (make-array String 3))
+(define progress-transcript : (Array String 3)
+  (make-array String 3))
+(define progress-outbound : (Array String 2)
+  (make-array String 2))
+(define progress-round : i64
+  0)
+(define progress-offset : i64
+  0)
+(define progress-rounds : i64
+  2)
+(define progress-mode : bool
+  false)
 
 ;; Request bytes, recorded without allocating from inside the exchange.
 (define sent : (Array u8 16384)
@@ -54,8 +68,55 @@
   "200 OK")
 (define extra-header : String
   "")
+(define chunked-response : bool
+  false)
+(define last-wire : i64
+  -1)
+(define max-wire : i64
+  0)
 (define refuse : bool
   false)
+(define link-limits : gh.GitHttpLimits
+  (gh.git-http-default-limits))
+
+(define (http-hex [value : i64]) : String
+  (let
+    [digits : String "0123456789abcdef"]
+    [out : String ""]
+    (while true
+      (set!
+        out
+        (str_cat.str-cat (string.substring (& digits) (% value 16) 1) out))
+      (set! value (/ value 16))
+      (when (= value 0) (return out)))
+    out))
+
+(define (http-chunked-body [payload : (& str)]) : String
+  (let
+    [out : String ""]
+    [count : i64 (string.string-length payload)]
+    [at : i64 0]
+    (while (< at count)
+      (let
+        [take : i64
+          (if (< (- count at) 97)
+            (- count at)
+            97)]
+        (set!
+          out
+          (str_cat.str-cat
+            out
+            (http-hex take)
+            "\r\n"
+            (string.substring payload at take)
+            "\r\n"))
+        (set! at (+ at take))))
+    (str_cat.str-cat out "0\r\n\r\n")))
+
+(define (http-chunked-length [payload : (& str)]) : i64
+  (let
+    [body : String (http-chunked-body payload)]
+    (string.string-length (& body))))
 
 (define (response [kind : (& str)] [payload : (& str)]) : String
   (str_cat.str-cat
@@ -65,27 +126,42 @@
     (string.copy kind)
     "\r\n"
     (string.copy (& extra-header))
-    "Connection: close\r\nContent-Length: "
-    (string.int->string (string.string-length payload))
-    "\r\n\r\n"
-    (string.copy payload)))
+    "Connection: close\r\n"
+    (if chunked-response
+      (str_cat.str-cat
+        "Transfer-Encoding: chunked\r\n\r\n"
+        (http-chunked-body payload))
+      (str_cat.str-cat
+        "Content-Length: "
+        (string.int->string (string.string-length payload))
+        "\r\n\r\n"
+        (string.copy payload)))))
 
 ;; Answer with the transcripts `suite.v2` scripted last.
 (define (respond!) : unit
   (set!
     (array-ref responses 0)
-    (response "advertisement" (& (array-ref suite.transcript 0))))
+    (response "advertisement" (& (array-ref http-transcript 0))))
   (set!
     (array-ref responses 1)
-    (response "result" (& (array-ref suite.transcript 1))))
+    (response "result" (& (array-ref http-transcript 1))))
   (set!
     (array-ref responses 2)
-    (response "result" (& (array-ref suite.transcript 2)))))
+    (response "result" (& (array-ref http-transcript 2)))))
 
 ;; Serve the transcripts `suite.v2` scripted last with 200 responses.
 (define (serve!) : unit
   (set! status-line "200 OK")
   (set! extra-header "")
+  (set! chunked-response false)
+  (set! link-limits (gh.git-http-default-limits))
+  (set! last-wire -1)
+  (set! max-wire 0)
+  (set! progress-mode false)
+  (for [i (iterator.range 0 3)]
+    (set!
+      (array-ref http-transcript i)
+      (string.copy (& (array-ref suite.transcript i)))))
   (respond!)
   (set! sent-size 0)
   (for [i (iterator.range 0 3)]
@@ -177,7 +253,10 @@
             http-close
             (body.HttpBodyPlainTransport)))))))
 
-(define (http-wait [_interest : exchange.HttpExchangeInterest] [_wire : i64]) : exchange.HttpExchangeControl
+(define (http-wait [_interest : exchange.HttpExchangeInterest] [wire : i64]) : exchange.HttpExchangeControl
+  (fixture.require (>= wire last-wire) "HTTP wire progress is monotonic")
+  (set! last-wire wire)
+  (when (> wire max-wire) (set! max-wire wire))
   (+= waits 1)
   (if (< waits 100000)
     (exchange.HttpExchangeContinue)
@@ -186,6 +265,50 @@
 (define (keep-going) : bool
   true)
 
+(define (progress-read-from [wire : (& str)] [max-bytes : i64]) : acquire.Input
+  (let
+    [remaining (- (string.string-length wire) progress-offset)]
+    (cond
+      [(= remaining 0)
+        (if (= progress-round progress-rounds)
+          (End)
+          (ReadFailed))]
+      [else
+        (let
+          [size
+            (if (< remaining 7)
+              remaining
+              (if (< max-bytes 7)
+                max-bytes
+                7))]
+          [chunk (string.substring wire progress-offset size)]
+          (+= progress-offset size)
+          (Chunk chunk))])))
+
+(define (progress-read [max-bytes : i64]) : acquire.Input
+  (progress-read-from
+    (& (array-ref progress-transcript progress-round))
+    max-bytes))
+
+(define (progress-write [request : (& str)]) : bool
+  (fixture.require
+    (< progress-round progress-rounds)
+    "unexpected progress request")
+  (fixture.require
+    (=
+      progress-offset
+      (string.string-length (& (array-ref progress-transcript progress-round))))
+    "progress request preceded response boundary")
+  (fixture.require
+    (string.eq request (& (array-ref progress-outbound progress-round)))
+    "unexpected progress request bytes")
+  (+= progress-round 1)
+  (set! progress-offset 0)
+  true)
+
+(define progress-script : acquire.Wire
+  (acquire.Wire progress-read progress-write keep-going))
+
 (define (link) : http.Link
   (http.Link
     (match (url.parse-http-url
@@ -193,10 +316,14 @@
       (url.default-url-limits))
       [(HttpUrlOk value) value]
       [(HttpUrlErr _) (io.panic "fixture URL")])
-    (gh.git-http-default-limits)
+    link-limits
     http-connect
     http-wait
     keep-going))
+
+(define (use-chunked!) : unit
+  (set! chunked-response true)
+  (respond!))
 
 ;; --- runs --------------------------------------------------------------------
 (defenum Transport
@@ -206,19 +333,40 @@
 (define (request [pin : (& git.GitRevSelector)]) : acquire.Request
   (acquire.Request (suite.copy-pin pin) (acquire.Any) (acquire.default-limits)))
 
+(define (request-with [pin : (& git.GitRevSelector)] [limits : acquire.Limits]) : acquire.Request
+  (acquire.Request (suite.copy-pin pin) (acquire.Any) limits))
+
+(define (fetched-request
+  [transport : (& Transport)]
+  [request : acquire.Request]
+  [report : (&mut acquire.Report)]) : acquire.ResultVerified
+  (suite.clear-events)
+  (match transport
+    [(Pkt)
+      (if progress-mode
+        (acquire.acquire request (& progress-script) report suite.record)
+        (acquire.acquire request (& suite.script) report suite.record))]
+    [(Http) (http.fetch (link) request report suite.record)]))
+
 (define (fetched
   [transport : (& Transport)]
   [pin : (& git.GitRevSelector)]
   [report : (&mut acquire.Report)]) : acquire.ResultVerified
-  (suite.clear-events)
-  (match transport
-    [(Pkt) (acquire.acquire (request pin) (& suite.script) report suite.record)]
-    [(Http) (http.fetch (link) (request pin) report suite.record)]))
+  (fetched-request transport (request pin) report))
 
-;; Run one acquisition into a fresh stage under `path`.
-(define (stage-run
+(define (result-with
   [transport : (& Transport)]
   [pin : (& git.GitRevSelector)]
+  [limits : acquire.Limits]) : acquire.ResultVerified
+  (let
+    [report (acquire.new-report)]
+    (fetched-request transport (request-with pin limits) (&mut report))))
+
+;; Run one acquisition into a fresh stage under `path`.
+(define (stage-run-with
+  [transport : (& Transport)]
+  [pin : (& git.GitRevSelector)]
+  [fetch-limits : acquire.Limits]
   [limits : plan.Limits]
   [cancel : (-> materialize.Poll bool)]
   [path : (& str)]) : acquire.ResultAcquired
@@ -234,7 +382,11 @@
         "create stage")
       (let
         [report (acquire.new-report)]
-        [source (fetched transport pin (&mut report))]
+        [source
+          (fetched-request
+            transport
+            (request-with pin fetch-limits)
+            (&mut report))]
         [result
           (acquire.fetch-checkout!
             source
@@ -251,6 +403,14 @@
           (rooted.ok? (rooted.close-directory! (&mut root)))
           "close stage parent")
         result))))
+
+(define (stage-run
+  [transport : (& Transport)]
+  [pin : (& git.GitRevSelector)]
+  [limits : plan.Limits]
+  [cancel : (-> materialize.Poll bool)]
+  [path : (& str)]) : acquire.ResultAcquired
+  (stage-run-with transport pin (acquire.default-limits) limits cancel path))
 
 (define (never [_at : materialize.Poll]) : bool
   false)
@@ -338,6 +498,48 @@
     [(= kind 1) (git.GitRevSelector.Tag "refs/tags/outer")]
     [else (git.ExactId (suite.commit-id wide))]))
 
+(define (script-progress! [wide : bool] [kind : i64] [body : (& str)]) : unit
+  (script! wide kind body)
+  (for [i (iterator.range 0 3)]
+    (set!
+      (array-ref progress-transcript i)
+      (string.copy (& (array-ref suite.transcript i)))))
+  (for [i (iterator.range 0 2)]
+    (set!
+      (array-ref progress-outbound i)
+      (string.copy (& (array-ref suite.outbound i)))))
+  (let
+    [final : String (string.copy (& (array-ref progress-transcript 2)))]
+    (set!
+      (array-ref progress-transcript 2)
+      (str_cat.str-cat
+        (string.substring (& final) 0 (- (string.string-length (& final)) 4))
+        (wire_fixture.gp-band 2 "Enumerating objects: 3, done.\n")
+        "0000")))
+  (for [i (iterator.range 0 3)]
+    (set!
+      (array-ref http-transcript i)
+      (string.copy (& (array-ref progress-transcript i)))))
+  (set! progress-round 0)
+  (set! progress-offset 0)
+  (set! progress-rounds 2)
+  (set! progress-mode true)
+  (respond!))
+
+(define (transcript-total) : i64
+  (+
+    (+
+      (string.string-length (& (array-ref http-transcript 0)))
+      (string.string-length (& (array-ref http-transcript 1))))
+    (string.string-length (& (array-ref http-transcript 2)))))
+
+(define (chunked-total) : i64
+  (+
+    (+
+      (http-chunked-length (& (array-ref http-transcript 0)))
+      (http-chunked-length (& (array-ref http-transcript 1))))
+    (http-chunked-length (& (array-ref http-transcript 2)))))
+
 (define (script! [wide : bool] [kind : i64] [body : (& str)]) : unit
   (let
     [id (suite.commit-id wide)]
@@ -399,15 +601,17 @@
             (ends-with? (& (request-text 2)) (& (array-ref suite.outbound 1))))
           "HTTP requests")))))
 
-;; Stage over HTTP and require a failure that left the stage empty.
-(define (fails
+;; Stage over any transport and require a failure that left the stage empty.
+(define (fails-on
+  [transport : (& Transport)]
   [pin : (& git.GitRevSelector)]
+  [fetch-limits : acquire.Limits]
   [limits : plan.Limits]
   [cancel : (-> materialize.Poll bool)]) : acquire.Failure
   (let
     [path (fixture.temp "." "git-acquire-session-fail")]
     [stage (fixture.child (& path) "stage")]
-    (match (stage-run (& (Http)) pin limits cancel (& path))
+    (match (stage-run-with transport pin fetch-limits limits cancel (& path))
       [(Ok _)
         (io.panic
           (str_cat.str-cat
@@ -421,6 +625,12 @@
         (fixture.require-io (fs.try-remove-dir (& stage)))
         (fixture.require-io (fs.try-remove-dir (& path)))
         failure])))
+
+(define (fails
+  [pin : (& git.GitRevSelector)]
+  [limits : plan.Limits]
+  [cancel : (-> materialize.Poll bool)]) : acquire.Failure
+  (fails-on (& (Http)) pin (acquire.default-limits) limits cancel))
 
 (define (stopped-in
   [failure : (& acquire.Failure)]
@@ -575,6 +785,248 @@
       (stopped-in (& failure) 4 "cancelled checkout phase")
       (suite.require-events 1234 4 "events before cancellation"))))
 
+(define (wire-limits [wire : i64]) : acquire.Limits
+  (let
+    [limits (acquire.default-limits)]
+    (set! limits.max-wire-bytes wire)
+    limits))
+
+(define (expect-wire-success
+  [transport : (& Transport)]
+  [pin : (& git.GitRevSelector)]
+  [limits : acquire.Limits]
+  [message : String]) : unit
+  (match (result-with transport pin limits)
+    [(Ok _) unit]
+    [(Err _) (io.panic (string.copy (& message)))])
+  (suite.require-events 1234 4 message))
+
+(define (expect-wire-failure
+  [transport : (& Transport)]
+  [pin : (& git.GitRevSelector)]
+  [limits : acquire.Limits]
+  [phase : i64]
+  [events : i64]
+  [count : i64]
+  [message : String]) : unit
+  (let
+    [failure (fails-on transport pin limits (plan.v1-limits) never)]
+    (match failure.error
+      [(WireLimit) unit]
+      [_ (io.panic (string.copy (& message)))])
+    (stopped-in (& failure) phase (string.copy (& message)))
+    (suite.require-events events count message)))
+
+;; Exact and one-byte-over cumulative response-body wire budgets govern both
+;; transports, including progress traffic, chunk framing and reconnects.
+(define (cumulative-wire-limits) : unit
+  (let
+    [pin (pin-for false 0)]
+    [body (suite.full-pack false)]
+    (script-progress! false 0 (& body))
+    (let
+      [wire : i64 (transcript-total)]
+      [chunked : i64 (chunked-total)]
+      (expect-wire-success
+        (& (Pkt))
+        (& pin)
+        (wire-limits wire)
+        "packet exact cumulative wire limit")
+      (script-progress! false 0 (& body))
+      (expect-wire-failure
+        (& (Pkt))
+        (& pin)
+        (wire-limits (- wire 1))
+        2
+        12
+        2
+        "packet one-byte-over cumulative wire limit")
+      (script-progress! false 0 (& body))
+      (expect-wire-success
+        (& (Http))
+        (& pin)
+        (wire-limits wire)
+        "HTTP fixed exact cumulative wire limit")
+      (fixture.require
+        (and (= connects 3) (= closes 3) (> max-wire 0))
+        "HTTP fixed exact closes and counts wire progress")
+      (script-progress! false 0 (& body))
+      (expect-wire-failure
+        (& (Http))
+        (& pin)
+        (wire-limits (- wire 1))
+        2
+        12
+        2
+        "HTTP fixed one-byte-over cumulative wire limit")
+      (fixture.require
+        (and (= connects 3) (= closes 3))
+        "HTTP fixed limit closes every connection once")
+      (script-progress! false 0 (& body))
+      (use-chunked!)
+      (expect-wire-success
+        (& (Http))
+        (& pin)
+        (wire-limits chunked)
+        "HTTP chunked exact cumulative wire limit")
+      (fixture.require
+        (and (= connects 3) (= closes 3) (> max-wire chunked))
+        "HTTP chunked exact closes and counts body wire progress")
+      (script-progress! false 0 (& body))
+      (use-chunked!)
+      (expect-wire-failure
+        (& (Http))
+        (& pin)
+        (wire-limits (- chunked 1))
+        2
+        12
+        2
+        "HTTP chunked one-byte-over cumulative wire limit including final framing")
+      (fixture.require
+        (and (= connects 3) (= closes 3))
+        "HTTP chunked limit closes every connection once"))))
+
+;; Tighter link and request bounds still win over the other side of the
+;; intersection.
+(define (tighter-caps) : unit
+  (let
+    [pin (pin-for false 0)]
+    [body (suite.full-pack false)]
+    (script! false 0 (& body))
+    (set! link-limits (gh.git-http-default-limits))
+    (set! link-limits.max-discovery-bytes 50)
+    (let
+      [failure
+        (fails-on
+          (& (Http))
+          (& pin)
+          (acquire.default-limits)
+          (plan.v1-limits)
+          never)]
+      (match failure.error
+        [(WireLimit) unit]
+        [_ (io.panic "tighter discovery payload cap lost")])
+      (stopped-in (& failure) 0 "tighter discovery payload phase")
+      (fixture.require
+        (and (= connects 1) (= closes 1))
+        "tighter discovery cap closes once")
+      (suite.require-events 0 0 "events after tighter discovery cap"))
+    (script! false 0 (& body))
+    (set! link-limits (gh.git-http-default-limits))
+    (set! link-limits.max-response-bytes 200)
+    (expect-wire-failure
+      (& (Http))
+      (& pin)
+      (acquire.default-limits)
+      2
+      12
+      2
+      "tighter response payload cap lost")
+    (fixture.require
+      (and (= connects 3) (= closes 3))
+      "tighter response cap closes every connection once")
+    (script! false 0 (& body))
+    (set! link-limits (gh.git-http-default-limits))
+    (set! link-limits.max-request-bytes 10)
+    (let
+      [failure
+        (fails-on
+          (& (Http))
+          (& pin)
+          (acquire.default-limits)
+          (plan.v1-limits)
+          never)]
+      (match failure.error
+        [(RequestLimit) unit]
+        [_ (io.panic "tighter link request cap lost")])
+      (fixture.require
+        (and (= connects 1) (= closes 1))
+        "tighter link request cap closes once"))
+    (script! false 0 (& body))
+    (let
+      [limits (acquire.default-limits)]
+      (set! limits.max-request-bytes 10)
+      (let
+        [failure (fails-on (& (Http)) (& pin) limits (plan.v1-limits) never)]
+        (match failure.error
+          [(RequestLimit) unit]
+          [_ (io.panic "tighter request cap lost on HTTP")])
+        (fixture.require
+          (and (= connects 1) (= closes 1))
+          "tighter request cap closes once")))
+    (script! false 0 (& body))
+    (let
+      [limits (acquire.default-limits)]
+      (set! limits.max-request-bytes 10)
+      (let
+        [failure (fails-on (& (Pkt)) (& pin) limits (plan.v1-limits) never)]
+        (match failure.error
+          [(RequestLimit) unit]
+          [_ (io.panic "tighter request cap lost on pkt")])))
+    (script! false 0 (& body))
+    (let
+      [wire : i64 (transcript-total)]
+      (set! link-limits (gh.git-http-default-limits))
+      (set! link-limits.max-body-wire-bytes wire)
+      (expect-wire-success
+        (& (Http))
+        (& pin)
+        (acquire.default-limits)
+        "tighter link cumulative wire cap exact")
+      (script! false 0 (& body))
+      (set! link-limits (gh.git-http-default-limits))
+      (set! link-limits.max-body-wire-bytes (- wire 1))
+      (expect-wire-failure
+        (& (Http))
+        (& pin)
+        (acquire.default-limits)
+        2
+        12
+        2
+        "tighter link cumulative wire cap lost"))))
+
+;; Checkout resource bounds remain enforced around the HTTP boundary.
+(define (checkout-bounds) : unit
+  (let
+    [pin (pin-for false 0)]
+    [body (suite.full-pack false)]
+    (script! false 0 (& body))
+    (let
+      [limits (acquire.default-limits)]
+      (set! limits.pack.max-pack-bytes 200)
+      (match (fails-on (& (Http)) (& pin) limits (plan.v1-limits) never).error
+        [(Pack _) unit]
+        [_ (io.panic "pack byte bound lost")]))
+    (script! false 0 (& body))
+    (let
+      [limits (acquire.default-limits)]
+      (set! limits.pack.max-inflated-bytes 5)
+      (match (fails-on (& (Http)) (& pin) limits (plan.v1-limits) never).error
+        [(Pack (InflatedLimit)) unit]
+        [_ (io.panic "pack inflated bound lost")]))
+    (script! false 0 (& body))
+    (let
+      [limits (acquire.default-limits)]
+      (set! limits.pack.max-object-bytes-total 5)
+      (match (fails-on (& (Http)) (& pin) limits (plan.v1-limits) never).error
+        [(Pack (ObjectLimit)) unit]
+        [_ (io.panic "pack object bound lost")]))
+    (script! false 0 (& body))
+    (let
+      [limits (acquire.default-limits)]
+      (set! limits.objects.max-object-bytes 1)
+      (match (fails-on (& (Http)) (& pin) limits (plan.v1-limits) never).error
+        [(ObjectVerification) unit]
+        [_ (io.panic "verified object bound lost")]))
+    ;; Redirects fail closed, as the transport and discovery fixtures cover.
+    (script! false 0 (& body))
+    (set! status-line "302 Found")
+    (set! extra-header "Location: http://example.test/elsewhere.git\r\n")
+    (respond!)
+    (match (fails (& pin) (plan.v1-limits) never).error
+      [(Transport (Redirect)) unit]
+      [_ (io.panic "HTTP redirect bound lost")])))
+
 ;; Remote text and credentials never reach a coordinator error.
 (define (faults) : unit
   (match (http.fault (gh.GitHttpRemoteFailed "fatal: token=secret"))
@@ -596,5 +1048,8 @@
     (agree true kind))
   (failures)
   (lookup-failures)
+  (cumulative-wire-limits)
+  (tighter-caps)
+  (checkout-bounds)
   (faults)
   42)

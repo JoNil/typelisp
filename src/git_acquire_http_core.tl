@@ -5,6 +5,7 @@
 (import git_acquire_core as acquire)
 (import git_http_transport_core as gh)
 (import git_protocol_core as proto)
+(import stdlib.clone)
 (import stdlib.net.http_exchange as exchange)
 (import stdlib.net.url)
 
@@ -145,6 +146,26 @@
     (gh.git-http-drop-step step)
     (Err (Cancelled))))
 
+;; Keep the stricter link and request bounds: each POST is bounded by both
+;; `max-request-bytes`, and cumulative response-body wire bytes by the link's
+;; own cap and the coordinator's `max-wire-bytes`.
+(define (fetch-limits
+  [link : (& link gh.GitHttpLimits)]
+  [request : (& request acquire.Request)]) : gh.GitHttpLimits
+  (let
+    [asked : (& request acquire.Limits) (& request.limits)]
+    (gh.GitHttpLimits
+      (clone.deep link.exchange)
+      (clone.deep link.upload)
+      (if (< link.max-request-bytes asked.max-request-bytes)
+        link.max-request-bytes
+        asked.max-request-bytes)
+      link.max-discovery-bytes
+      link.max-response-bytes
+      (if (< link.max-body-wire-bytes asked.max-wire-bytes)
+        link.max-body-wire-bytes
+        asked.max-wire-bytes))))
+
 ;; One fresh fetch: discovery, the ls-refs listing and the exact-want fetch.
 (define (fetch
   [link : Link]
@@ -157,10 +178,11 @@
       (match (gh.git-http-endpoint (& link.repository))
         [(Ok endpoint) endpoint]
         [(Err) (return (Err (Transport (Refused))))])]
+    [limits : gh.GitHttpLimits (fetch-limits (& link.limits) (& request))]
     [step : gh.GitHttpStep
       (match (link.connect)
         [(Open connection)
-          (gh.git-http-start endpoint session link.limits connection)]
+          (gh.git-http-start endpoint session limits connection)]
         [(Unavailable) (return (Err (Transport (Refused))))])]
     (while true
       (match step
