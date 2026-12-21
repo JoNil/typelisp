@@ -21588,3 +21588,92 @@ c392_exit:
           (test.assert-true
             (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
             "AVX2 vector kernels match their scalar loops"))))))
+
+;; C392 PR10b: the AVX-512 forms of the SPMD vector program (i64x8 / f32x16
+;; EVEX ops, `vpmullq`, reduce-sum, the opmask tail mask with masked moves, a
+;; lane prefix scan with its carry) and of the masked kernels (`vpcmpq` into
+;; an opmask, `kandw`, opmask-merged selects) lower through typed MIR on Linux
+;; and Win64 with zero fallbacks, no new MIR opcode and, as the text backend,
+;; no `vzeroupper`; Win64 saves the low halves of the XMM6+ homes. Linux runs
+;; them against their scalar loops.
+(test
+  mir-avx512-spmd-vector-kernels-lower-and-run
+  (test.assert-i64-eq
+    mir_obj.mir-op-count
+    63
+    "AVX-512 vectors add zero MIR opcodes")
+  (for [prog (array (avx2-vector-program-source) (spmd-mask-program-source))]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u
+          (spmd-vector-unit-mode
+            (& prog)
+            target
+            (be_state.CompilerBackendMode.Avx512))]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        [masked? : bool (string.contains (& prog) "mk-odd")]
+        (test.assert-i64-eq
+          u.fn-fallbacks.len
+          0
+          "AVX-512 vector program has zero MIR fallbacks")
+        (for [f
+          (if masked?
+            (array "mk_odd" "mk_zero" "mk_hi" "mk_eq" "mk_eq")
+            (array "vk_i64" "vk_sum" "vk_f32" "vk_call" "vk_scan"))]
+          (test.assert-true
+            (>= (unit-fn-frame (& u) f) 0)
+            (str_cat.str-cat f " lowers through MIR")))
+        (for [m
+          (if masked?
+            (array
+              "vpcmpq $0, %zmm"
+              "kandw %k"
+              "{%k1}{z}"
+              "pmovmskb %xmm0"
+              "kmovw %"
+              "vpandq"
+              "vmovdqu64 %zmm"
+              "vpbroadcastq %r"
+              "vmovdqu64 (%"
+              "%zmm6{%k"
+              "cmova"
+              ".L_tl_tail_mask_bytes")
+            (array
+              "vmovdqu64"
+              "vpbroadcastq %r"
+              "vpaddq"
+              "vpsubq"
+              "vpmullq"
+              "vextracti64x4 $1, %zmm"
+              "valignq $7, %zmm"
+              "vmovups"
+              "vbroadcastss %xmm"
+              "vmulps"
+              "vaddps"
+              "vsubps"))]
+          (test.assert-true
+            (string.contains (& printed) m)
+            (str_cat.str-cat "AVX-512 vector MIR prints " m)))
+        (test.assert-false
+          (string.contains (& printed) "vzeroupper")
+          "AVX-512 MIR clears no upper state, as the text backend")
+        (when
+          (and (be_state.compiler-backend-target-coff? target) (not masked?))
+          (test.assert-true
+            (string.contains (& printed) "movups %xmm6, ")
+            "Win64 AVX-512 kernel saves the low half of XMM6"))
+        (match (mir_print.mir-object-unit-verify-print-parity
+          (& u)
+          false
+          (& obj.bytes))
+          [(Ok _) unit]
+          [(Err msg) (io.panic msg)])
+        (unless
+          (be_state.compiler-backend-target-coff? target)
+          (test.assert-true
+            (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
+            "AVX-512 vector kernels match their scalar loops"))))))
