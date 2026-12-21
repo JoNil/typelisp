@@ -2696,37 +2696,6 @@
       0
       (compiler-backend-rsp-rebase-parse-int data ks (- q 1)))))
 
-(define (compiler-backend-peephole-append-line
-  [buf : (text_buf_borrowed.TextBufBorrowed asm)]
-  [line : String]
-  [newline : bool]) : (text_buf_borrowed.TextBufBorrowed asm)
-  (if newline
-    (text_buf_borrowed.append-char
-      (text_buf_borrowed.append-owned buf line)
-      '\n')
-    (text_buf_borrowed.append-owned buf line)))
-
-(define (compiler-backend-peephole-append-line-range
-  [buf : (text_buf_borrowed.TextBufBorrowed asm)]
-  [asm : (& asm str)]
-  [start : i64]
-  [end : i64]
-  [newline : bool]) : (text_buf_borrowed.TextBufBorrowed asm)
-  (let
-    [slice-end : i64
-      (if newline
-        (+ end 1)
-        end)]
-    (if (> slice-end start)
-      (unsafe
-        ;; Line/record scanning bounds the optional newline extension by asm.
-        (text_buf_borrowed.append-slice-unchecked
-          buf
-          (& asm)
-          start
-          (- slice-end start)))
-      buf)))
-
 (define (compiler-backend-peephole-movq-prefix-len) : i64
   9)
 
@@ -11604,10 +11573,6 @@
           (text_buf_borrowed.copy-byte-range-into data from (- n from) dst pos)
           (string-from-bytes (ptr-cast dst : (Ptr u8)) total))))))
 
-(define (compiler-backend-align-flags-at [flags : (MutPtr i64)] [line : i64]) : i64
-  (unsafe
-    (ptr-read (ptr-offset flags line))))
-
 (defstruct LayoutLineOffsets
   (starts (__tl_dyn-array i64))
   (lines i64))
@@ -11887,18 +11852,8 @@
   128)
 (define compiler-backend-layout-flag-blank : i64
   256)
-
-;; Prediction codes stored per branch line.
-(define compiler-backend-layout-predict-unknown : i64
-  0)
-(define compiler-backend-layout-predict-cold : i64
-  1)
-(define compiler-backend-layout-predict-hot : i64
-  2)
 (define compiler-backend-layout-mode-dup : i64
   1)
-(define compiler-backend-layout-mode-sink : i64
-  2)
 
 ;; Size-optimized duplication: a copy may carry only its terminating `jmp`.
 (define compiler-backend-layout-mode-size : i64
@@ -11906,7 +11861,7 @@
 
 ;; Production layout: both mechanisms.
 (define compiler-backend-layout-mode : i64
-  3)
+  1)
 
 ;; Emitted instructions copied at one duplication site. Three is LLVM's
 ;; post-allocation tail-duplication budget; four admits the two-block
@@ -11924,25 +11879,6 @@
   (if (has-bits? mode compiler-backend-layout-mode-size)
     compiler-backend-layout-dup-size-run-cap
     compiler-backend-layout-dup-run-cap))
-
-;; Lines in an out-of-lined region. A cold arm longer than this is a whole
-;; slow-path loop version, and moving it stops paying for the index it costs.
-(define compiler-backend-layout-region-line-cap : i64
-  256)
-
-;; Instructions in a sentinel arm.
-(define compiler-backend-layout-sentinel-arm-cap : i64
-  2)
-
-;; Predicted-cold entries an arm needs before the opcode heuristics alone are
-;; taken as evidence. One opcode-predicted branch is a coin flip weighted about
-;; two to one (Ball & Larus measured the opcode heuristics at roughly 60-70%),
-;; and paying a jump on the arm that keeps executing costs exactly what the
-;; other arm saves. Two clauses bailing to the SAME arm is the guard shape --
-;; the `and`-lowered clauses of a bounds or range check. At one entry the rule
-;; loses on lone `x < 0` / `x == c` tests that are true on every trip.
-(define compiler-backend-layout-guard-chain-entries : i64
-  2)
 
 ;; Per-line index of one emitted assembly text, shared by the standalone entry
 ;; and by the streaming peephole's record walk. Two words per line:
@@ -12121,51 +12057,6 @@
   [s : i64]
   [e : i64]) : bool
   (and (>= (- e s) 2) (= (asm-byte data s) 46) (= (asm-byte data (+ s 1)) 76)))
-
-;; `movq $c, %reg` / `movl $c, %reg` / `movabsq $c, %reg` / `xorl %r, %r`: an
-;; instruction whose whole effect is to place a numeric literal in a register.
-;; A local address load should keep its layout whether it uses LEA or MOV.
-;; Asked only of the handful of lines inside a candidate arm.
-(define (compiler-backend-layout-const-line?
-  [data : (Ptr u8)]
-  [s : i64]
-  [e : i64]) : bool
-  (let
-    [t : i64 (compiler-backend-layout-skip-spaces data s e)]
-    [tend : i64 0]
-    (set! tend (compiler-backend-layout-token-end data t e))
-    (let
-      [ops : i64 (compiler-backend-layout-skip-spaces data tend e)]
-      [comma : i64
-        (be_operand.compiler-backend-peephole-scan-byte-range data tend e 44)]
-      (if (or (>= comma e) (>= ops e))
-        false
-        (let
-          [rhs : i64 (compiler-backend-layout-skip-spaces data (+ comma 1) e)]
-          (if (>= rhs e)
-            false
-            (if (asm-any? asm-eq? data t tend "movq" "movl" "movabsq")
-              (and
-                (= (asm-byte data ops) 36)
-                (not (= (asm-byte data (+ ops 1)) 46))
-                (= (asm-byte data rhs) 37)
-                (>=
-                  (be_operand.compiler-backend-peephole-scan-byte-range
-                    data
-                    rhs
-                    e
-                    40)
-                  e))
-              (and
-                (asm-any? asm-eq? data t tend "xorl" "xorq")
-                (= (asm-byte data ops) 37)
-                (be_operand.compiler-backend-peephole-ranges-eq?
-                  data
-                  ops
-                  comma
-                  data
-                  rhs
-                  e)))))))))
 
 ;; Is this `call` line one of the runtime's noreturn aborts? Asked only of the
 ;; line behind a duplication site.
@@ -12689,613 +12580,6 @@
               -1))))))
   unit)
 
-;; The flag setter a branch reads: 0 none, 1 a comparison against zero
-;; (`testq r, r` or `cmpq $0, r`), 2 a comparison against a non-zero literal.
-(define (compiler-backend-layout-flag-setter-kind
-  [data : (Ptr u8)]
-  [starts : (MutPtr i64)]
-  [flags : (MutPtr i64)]
-  [i : i64]) : i64
-  (let
-    [j : i64 (- i 1)]
-    [kind : i64 0]
-    [done : bool false]
-    (while (and (not done) (>= j 0))
-      (if (not
-        (has-bits?
-          (layout-at flags j)
-          (bit-or
-            compiler-backend-layout-flag-label
-            compiler-backend-layout-flag-blank)))
-        (set! done true)
-        (-= j 1)))
-    (when
-      (>= j 0)
-      (when
-        (= (layout-at flags j) 0)
-        (let
-          [s : i64 (layout-at starts j)]
-          [e : i64 (- (layout-at starts (+ j 1)) 1)]
-          [t : i64 (compiler-backend-layout-skip-spaces data s e)]
-          [tend : i64 (compiler-backend-layout-token-end data t e)]
-          [ops : i64 (compiler-backend-layout-skip-spaces data tend e)]
-          [comma : i64
-            (be_operand.compiler-backend-peephole-scan-byte-range
-              data
-              tend
-              e
-              44)]
-          (when
-            (< comma e)
-            (let
-              [rhs : i64
-                (compiler-backend-layout-skip-spaces data (+ comma 1) e)]
-              [b0 : i64 (asm-byte data t)]
-              (cond
-                [(and
-                    (= b0 116)
-                    (asm-any? asm-eq? data t tend "testq" "testl" "test")
-                    (= (asm-byte data ops) 37)
-                    (be_operand.compiler-backend-peephole-ranges-eq?
-                      data
-                      ops
-                      comma
-                      data
-                      rhs
-                      e))
-                  (set! kind 1)]
-                [(and
-                    (= b0 99)
-                    (asm-any? asm-eq? data t tend "cmpq" "cmpl" "cmp")
-                    (= (asm-byte data ops) 36))
-                  (set!
-                    kind
-                    (if (and
-                      (= (- comma ops) 2)
-                      (= (asm-byte data (+ ops 1)) 48))
-                      1
-                      2))]
-                [else unit]))))))
-    kind))
-
-;; Ball-Larus opcode prediction for one conditional branch, or "unknown". The
-;; condition code is read as bytes: one for `l` `g` `s` `e` `z`, two for `le`
-;; `ge` `ns` `ne` `nz`. Everything else -- the unsigned codes, the flag codes --
-;; predicts nothing.
-(define (compiler-backend-layout-opcode-prediction
-  [data : (Ptr u8)]
-  [starts : (MutPtr i64)]
-  [flags : (MutPtr i64)]
-  [i : i64]) : i64
-  (let
-    [kind : i64 (compiler-backend-layout-flag-setter-kind data starts flags i)]
-    (if (= kind 0)
-      compiler-backend-layout-predict-unknown
-      (let
-        [s : i64 (layout-at starts i)]
-        [e : i64 (- (layout-at starts (+ i 1)) 1)]
-        [t : i64 (compiler-backend-layout-skip-spaces data s e)]
-        [tend : i64 (compiler-backend-layout-token-end data t e)]
-        [n : i64 (- (- tend t) 1)]
-        [c0 : i64 (asm-byte data (+ t 1))]
-        [c1 : i64
-          (if (>= n 2)
-            (asm-byte data (+ t 2))
-            0)]
-        (cond
-          [(and (= n 1) (or (= c0 101) (= c0 122)))
-            compiler-backend-layout-predict-cold]
-          [(and (= n 2) (= c0 110) (or (= c1 101) (= c1 122)))
-            compiler-backend-layout-predict-hot]
-          [(not (= kind 1)) compiler-backend-layout-predict-unknown]
-          [(and (= n 1) (or (= c0 108) (= c0 115)))
-            compiler-backend-layout-predict-cold]
-          [(and (= n 2) (= c0 108) (= c1 101))
-            compiler-backend-layout-predict-cold]
-          [(and (= n 1) (= c0 103)) compiler-backend-layout-predict-hot]
-          [(and (= n 2) (= c0 103) (= c1 101))
-            compiler-backend-layout-predict-hot]
-          [(and (= n 2) (= c0 110) (= c1 115))
-            compiler-backend-layout-predict-hot]
-          [else compiler-backend-layout-predict-unknown])))))
-
-;; Per-branch prediction and the per-label reference tally, in one walk of the
-;; flow list. The guard chain is applied in emission order: a branch the opcode
-;; set cannot call inherits COLD when it bails to the same label the previous
-;; predicted-cold branch bailed to. The chain breaks at any unconditional
-;; transfer and at any branch naming a different label. `refs` holds four
-;; counters per LABEL line (all / unconditional / predicted-cold /
-;; predicted-hot), so a region's entry set is a sum over its own label lines
-;; instead of a scan; tallying in this same walk is exact because the only
-;; prediction a branch's tally reads is its own.
-(define (compiler-backend-layout-predict-and-tally!
-  [data : (Ptr u8)]
-  [starts : (MutPtr i64)]
-  [flags : (MutPtr i64)]
-  [target : (MutPtr i64)]
-  [pred : (MutPtr i64)]
-  [refs : (MutPtr i64)]
-  [flow : (MutPtr i64)]
-  [flow-count : i64]) : unit
-  (let
-    [chain : i64 -1]
-    (for [k (iterator.range 0 flow-count)]
-      (let
-        [i : i64 (layout-at flow k)]
-        [line-flags : i64 (layout-at flags i)]
-        (cond
-          [(has-bits? line-flags compiler-backend-layout-flag-jcc)
-            (let
-              [to : i64 (layout-at target i)]
-              [base : i64
-                (compiler-backend-layout-opcode-prediction data starts flags i)]
-              [final : i64 0]
-              (set!
-                final
-                (if (and
-                  (= base compiler-backend-layout-predict-unknown)
-                  (>= to 0)
-                  (= to chain))
-                  compiler-backend-layout-predict-cold
-                  base))
-              (layout-set! pred i final)
-              (if (= final compiler-backend-layout-predict-cold)
-                (set! chain to)
-                (unless (= to chain) (set! chain -1)))
-              (when
-                (>= to 0)
-                (let
-                  [cell : i64
-                    (*
-                      4
-                      (shr
-                        (layout-at flags to)
-                        compiler-backend-layout-flag-ops-shift))]
-                  [slot : i64
-                    (cond
-                      [(= final compiler-backend-layout-predict-cold) 2]
-                      [(= final compiler-backend-layout-predict-hot) 3]
-                      [else 0])]
-                  (layout-set! refs cell (+ (layout-at refs cell) 1))
-                  (when
-                    (> slot 0)
-                    (layout-set!
-                      refs
-                      (+ cell slot)
-                      (+ (layout-at refs (+ cell slot)) 1)))
-                  unit)))]
-          [(has-bits? line-flags compiler-backend-layout-flag-jmp)
-            (let
-              [to : i64 (layout-at target i)]
-              (set! chain -1)
-              (when
-                (>= to 0)
-                (let
-                  [cell : i64
-                    (*
-                      4
-                      (shr
-                        (layout-at flags to)
-                        compiler-backend-layout-flag-ops-shift))]
-                  (layout-set! refs cell (+ (layout-at refs cell) 1))
-                  (layout-set!
-                    refs
-                    (+ cell 1)
-                    (+ (layout-at refs (+ cell 1)) 1))
-                  unit)))]
-          [else (set! chain -1)])))
-    unit))
-
-;; Everything the selector needs to know about the region [rs, re) -- the lines
-;; between a `jmp T` and the definition of `T` -- packed into one word by one
-;; walk, because this runs for every forward `jmp` in every function:
-;;   bit 0   the shape is a candidate at all: the region starts at a label,
-;;           carries at least one real line, stays under the line cap and holds
-;;           no function- or object-delimiting directive;
-;;   bit 1   a jump must follow the region where it lands. Only a region whose
-;;           LAST line is itself an unconditional transfer needs none: a region
-;;           ending in label definitions needs one even when the instruction
-;;           before those labels is a `jmp`, because the labels are entry points
-;;           of their own and where they stood they fell into the join;
-;;   bit 2   the sentinel shape: the region is nothing but one or two literal
-;;           materialisations.
-(define compiler-backend-layout-region-shape-ok : i64
-  1)
-(define compiler-backend-layout-region-needs-jump : i64
-  2)
-(define compiler-backend-layout-region-sentinel : i64
-  4)
-
-(define (compiler-backend-layout-region-scan
-  [data : (Ptr u8)]
-  [starts : (MutPtr i64)]
-  [flags : (MutPtr i64)]
-  [rs : i64]
-  [re : i64]) : i64
-  (if (or
-    (>= rs re)
-    (> (- re rs) compiler-backend-layout-region-line-cap)
-    (not (has-bits? (layout-at flags rs) compiler-backend-layout-flag-label)))
-    0
-    (let
-      [skip-bits : i64
-        (bit-or
-          compiler-backend-layout-flag-label
-          compiler-backend-layout-flag-blank)]
-      [stop-bits : i64
-        (bit-or
-          compiler-backend-layout-flag-jmp
-          compiler-backend-layout-flag-ret)]
-      [body : i64 0]
-      [barrier : bool false]
-      [only-const : bool true]
-      (for [k (iterator.range rs re)]
-        (let
-          [line-flags : i64 (layout-at flags k)]
-          (unless
-            (not (has-bits? line-flags compiler-backend-layout-flag-barrier))
-            (set! barrier true))
-          (when
-            (not (has-bits? line-flags skip-bits))
-            (+= body 1)
-            (when
-              (and
-                only-const
-                (<= body compiler-backend-layout-sentinel-arm-cap))
-              (unless
-                (compiler-backend-layout-const-line?
-                  data
-                  (layout-at starts k)
-                  (- (layout-at starts (+ k 1)) 1))
-                (set! only-const false))))))
-      (if (or barrier (= body 0))
-        0
-        (bit-or
-          compiler-backend-layout-region-shape-ok
-          (bit-or
-            (if (not (has-bits? (layout-at flags (- re 1)) stop-bits))
-              compiler-backend-layout-region-needs-jump
-              0)
-            (if (and
-              only-const
-              (<= body compiler-backend-layout-sentinel-arm-cap))
-              compiler-backend-layout-region-sentinel
-              0)))))))
-
-;; Is every branch into the region predicted NOT-TAKEN? Counted as a sum over
-;; the region's own label lines minus the branches that stay inside it: an
-;; internal back edge is not an entry. The opcode heuristics carry the arm only
-;; in the guard shape -- at least `guard-chain-entries` clauses bailing to it,
-;; every one of them predicted NOT-TAKEN. `sentinel?` swaps that in for the
-;; constant-arm heuristic, which needs only that nothing entering the arm is
-;; predicted TAKEN and that no unconditional jump names it.
-(define (compiler-backend-layout-region-cold?
-  [flags : (MutPtr i64)]
-  [target : (MutPtr i64)]
-  [pred : (MutPtr i64)]
-  [refs : (MutPtr i64)]
-  [rs : i64]
-  [re : i64]
-  [sentinel? : bool]) : bool
-  (let
-    [branch-bits : i64
-      (bit-or compiler-backend-layout-flag-jmp compiler-backend-layout-flag-jcc)]
-    [total : i64 0]
-    [uncond : i64 0]
-    [cold : i64 0]
-    [hot : i64 0]
-    (for [k (iterator.range rs re)]
-      (let
-        [line-flags : i64 (layout-at flags k)]
-        (unless
-          (not (has-bits? line-flags compiler-backend-layout-flag-label))
-          (let
-            [cell : i64
-              (* 4 (shr line-flags compiler-backend-layout-flag-ops-shift))]
-            (+= total (layout-at refs cell))
-            (+= uncond (layout-at refs (+ cell 1)))
-            (+= cold (layout-at refs (+ cell 2)))
-            (+= hot (layout-at refs (+ cell 3)))
-            unit))
-        (unless
-          (not (has-bits? line-flags branch-bits))
-          (let
-            [to : i64 (layout-at target k)]
-            (when
-              (and (>= to rs) (< to re))
-              (-= total 1)
-              (cond
-                [(has-bits? line-flags compiler-backend-layout-flag-jmp)
-                  (-= uncond 1)]
-                [(= (layout-at pred k) compiler-backend-layout-predict-cold)
-                  (-= cold 1)]
-                [(= (layout-at pred k) compiler-backend-layout-predict-hot)
-                  (-= hot 1)]
-                [else unit]))))))
-    (and
-      (> total 0)
-      (= uncond 0)
-      (if sentinel?
-        (= hot 0)
-        (and
-          (= cold total)
-          (>= cold compiler-backend-layout-guard-chain-entries))))))
-
-;; Choose the regions to lay out of line, walking the flow list rather than
-;; every line. Accepted regions never overlap: a candidate whose `jmp` sits
-;; inside one already taken is skipped, so each line moves at most once. An
-;; accepted region is re-inserted at the first delimiting directive at or after
-;; its join -- the first debug end label or closing directive of the function the join
-;; belongs to -- found by advancing one cursor along the same flow list, which
-;; is sound because the accepted joins only ever move forward. Returns the
-;; number selected.
-;; Collect the regions whose SHAPE admits out-of-lining: a forward `jmp` whose
-;; target block starts right behind it, holds a real line, stays under the line
-;; cap and carries no delimiting directive. Nothing here needs a prediction, so
-;; a function without a single candidate never pays for one -- which is what
-;; this phase is separated out for. The non-overlap guard is NOT applied here:
-;; it turns on acceptance, which the second phase decides, and scanning a region
-;; the guard will later drop costs a walk and changes no answer.
-(define (compiler-backend-layout-collect-sink-shapes!
-  [data : (Ptr u8)]
-  [starts : (MutPtr i64)]
-  [flags : (MutPtr i64)]
-  [target : (MutPtr i64)]
-  [flow : (MutPtr i64)]
-  [flow-count : i64]
-  [cand-p : (MutPtr i64)]
-  [cand-q : (MutPtr i64)]
-  [cand-shape : (MutPtr i64)]) : i64
-  (let
-    [count : i64 0]
-    (for [k (iterator.range 0 flow-count)]
-      (let
-        [i : i64 (layout-at flow k)]
-        (unless
-          (not (has-bits? (layout-at flags i) compiler-backend-layout-flag-jmp))
-          (let
-            [q : i64 (layout-at target i)]
-            [rs : i64 (+ i 1)]
-            (when
-              (> q rs)
-              (let
-                [shape : i64
-                  (compiler-backend-layout-region-scan data starts flags rs q)]
-                (unless
-                  (not
-                    (has-bits? shape compiler-backend-layout-region-shape-ok))
-                  (layout-set! cand-p count i)
-                  (layout-set! cand-q count q)
-                  (layout-set! cand-shape count shape)
-                  (+= count 1))))))))
-    count))
-
-;; Emitted lines (labels and blanks aside) in a sunk region that is placed at
-;; the nearest island rather than the function end. A slow-path stub (`call`)
-;; or a sentinel arm (one or two constant moves) fits. A longer cold region
-;; keeps the function end, so it does not lengthen the hot branches that would
-;; span it.
-(define compiler-backend-layout-island-line-cap : i64
-  2)
-
-(define (compiler-backend-layout-region-small?
-  [flags : (MutPtr i64)]
-  [rs : i64]
-  [q : i64]) : bool
-  (let
-    [skip-bits : i64
-      (bit-or
-        compiler-backend-layout-flag-label
-        compiler-backend-layout-flag-blank)]
-    [count : i64 0]
-    [i : i64 rs]
-    (while (and (< i q) (<= count compiler-backend-layout-island-line-cap))
-      (when (not (has-bits? (layout-at flags i) skip-bits)) (+= count 1))
-      (+= i 1))
-    (<= count compiler-backend-layout-island-line-cap)))
-
-;; Does the `jmp` on line `u` reach the label run that starts at line `t`? The
-;; fallthrough peephole deletes such a `jmp`; a region placed between the two
-;; would keep it.
-(define (compiler-backend-layout-jmp-into-labels?
-  [flags : (MutPtr i64)]
-  [target : (MutPtr i64)]
-  [lines : i64]
-  [u : i64]
-  [t : i64]) : bool
-  (let
-    [dest : i64 (layout-at target u)]
-    [i : i64 t]
-    [found : bool false]
-    (while (and
-      (not found)
-      (< i lines)
-      (has-bits?
-        (layout-at flags i)
-        (bit-or
-          compiler-backend-layout-flag-label
-          compiler-backend-layout-flag-blank)))
-      (when (= i dest) (set! found true))
-      (+= i 1))
-    found))
-
-;; ISLAND PLACEMENT. A small sunk region goes in front of the first label after
-;; its join that control cannot fall into: the line emitted before it is an
-;; unconditional `jmp` (not one into that label run) or a `ret`, counted as the
-;; text reads once every sunk region has left. Every branch into the region and
-;; its jump back then spans a few blocks instead of the rest of the function,
-;; which keeps most of them in the short encoding. No island before the
-;; function end leaves the region there. `sink-class` records the choice: 1 for
-;; an island, 0 for the function end. Islands only move forward with the
-;; sinks, and so do function ends, so each class is placed by its own cursor.
-(define (compiler-backend-layout-place-islands!
-  [flags : (MutPtr i64)]
-  [target : (MutPtr i64)]
-  [lines : i64]
-  [sinks : i64]
-  [sink-p : (MutPtr i64)]
-  [sink-q : (MutPtr i64)]
-  [sink-tail : (MutPtr i64)]
-  [sink-class : (MutPtr i64)]
-  [dups : i64]
-  [dup-p : (MutPtr i64)]
-  [dup-to : (MutPtr i64)]) : unit
-  (let
-    [dup-start : i64 0]
-    (for [k (iterator.range 0 sinks)]
-      (let
-        [p : i64 (layout-at sink-p k)]
-        [q : i64 (layout-at sink-q k)]
-        [tail : i64 (layout-at sink-tail k)]
-        (layout-set! sink-class k 0)
-        (when
-          (compiler-backend-layout-region-small? flags (+ p 1) q)
-          (let
-            ;; `prev` is the last line the text emits before line `i`, labels
-            ;; and blanks aside, or -1 when that is a label (a label run is
-            ;; one island). A `jmp` that is a duplication site is emitted as
-            ;; its copied run, so the run's terminating `jmp` (`dup-to`) is
-            ;; the one that must not reach the label run.
-            [prev : i64 -1]
-            [j : i64 (+ k 1)]
-            [d : i64
-              (begin
-                (while (and
-                  (< dup-start dups)
-                  (< (layout-at dup-p dup-start) q))
-                  (+= dup-start 1))
-                dup-start)]
-            [i : i64 (+ q 1)]
-            [done : bool false]
-            (while (and (not done) (< i tail))
-              (if (and (< j sinks) (= i (layout-at sink-p j)))
-                ;; A later sunk region leaves together with its `jmp`.
-                (begin
-                  (set! i (layout-at sink-q j))
-                  (+= j 1))
-                (let
-                  [line-flags : i64 (layout-at flags i)]
-                  (cond
-                    [(has-bits? line-flags compiler-backend-layout-flag-label)
-                      (when
-                        (and
-                          (>= prev 0)
-                          (or
-                            (has-bits?
-                              (compiler-backend-align-flags-at flags prev)
-                              compiler-backend-layout-flag-ret)
-                            (and
-                              (has-bits?
-                                (layout-at flags prev)
-                                compiler-backend-layout-flag-jmp)
-                              (not
-                                (compiler-backend-layout-jmp-into-labels?
-                                  flags
-                                  target
-                                  lines
-                                  (begin
-                                    (while (and
-                                      (< d dups)
-                                      (< (layout-at dup-p d) prev))
-                                      (+= d 1))
-                                    (if (and
-                                      (< d dups)
-                                      (= (layout-at dup-p d) prev))
-                                      (layout-at dup-to d)
-                                      prev))
-                                  i)))))
-                        (layout-set! sink-tail k i)
-                        (layout-set! sink-class k 1)
-                        (set! done true))
-                      (set! prev -1)]
-                    [(has-bits? line-flags compiler-backend-layout-flag-blank)
-                      unit]
-                    [else (set! prev i)])
-                  (+= i 1))))))))))
-
-;; Choose the regions to lay out of line from the shape candidates, in emission
-;; order. Accepted regions never overlap: a candidate whose `jmp` sits inside
-;; one already taken is skipped, so each line moves at most once. An accepted
-;; region is re-inserted at the first delimiting directive at or after its join
-;; -- the first debug end label or closing directive of the function the join belongs to
-;; -- found by advancing one cursor along the flow list, which is sound because
-;; the accepted joins only ever move forward. The candidate arrays are compacted
-;; in place: the write index never runs ahead of the read index. Returns the
-;; number selected.
-(define (compiler-backend-layout-select-sinks!
-  [flags : (MutPtr i64)]
-  [target : (MutPtr i64)]
-  [pred : (MutPtr i64)]
-  [refs : (MutPtr i64)]
-  [flow : (MutPtr i64)]
-  [flow-count : i64]
-  [lines : i64]
-  [candidates : i64]
-  [sink-p : (MutPtr i64)]
-  [sink-q : (MutPtr i64)]
-  [cand-shape : (MutPtr i64)]
-  [sink-tail : (MutPtr i64)]
-  [sink-jump : (MutPtr i64)]) : i64
-  (let
-    [count : i64 0]
-    [guard : i64 0]
-    [tail-cursor : i64 0]
-    (for [k (iterator.range 0 candidates)]
-      (let
-        [i : i64 (layout-at sink-p k)]
-        [q : i64 (layout-at sink-q k)]
-        [shape : i64 (layout-at cand-shape k)]
-        [rs : i64 (+ i 1)]
-        (when
-          (and
-            (>= i guard)
-            (or
-              (compiler-backend-layout-region-cold?
-                flags
-                target
-                pred
-                refs
-                rs
-                q
-                false)
-              (and
-                (has-bits? shape compiler-backend-layout-region-sentinel)
-                (compiler-backend-layout-region-cold?
-                  flags
-                  target
-                  pred
-                  refs
-                  rs
-                  q
-                  true))))
-          (while (and
-            (< tail-cursor flow-count)
-            (or
-              (< (layout-at flow tail-cursor) q)
-              (not
-                (has-bits?
-                  (layout-at flags (layout-at flow tail-cursor))
-                  compiler-backend-layout-flag-barrier))))
-            (+= tail-cursor 1))
-          (layout-set! sink-p count i)
-          (layout-set! sink-q count q)
-          (layout-set!
-            sink-tail
-            count
-            (if (< tail-cursor flow-count)
-              (layout-at flow tail-cursor)
-              lines))
-          (layout-set!
-            sink-jump
-            count
-            (if (not
-              (has-bits? shape compiler-backend-layout-region-needs-jump))
-              0
-              1))
-          (+= count 1)
-          (set! guard q))))
-    count))
-
 ;; The straight-line run a `jmp L` may absorb: the instructions from L onward,
 ;; label definitions skipped (the copy defines none), up to and including the
 ;; first unconditional `jmp`. Returns that terminator's line, or -1 when the run
@@ -13400,91 +12684,39 @@
   [flow : (MutPtr i64)]
   [flow-count : i64]
   [lines : i64]
-  [sink-p : (MutPtr i64)]
-  [sink-q : (MutPtr i64)]
-  [sinks : i64]
   [dup-p : (MutPtr i64)]
   [dup-from : (MutPtr i64)]
   [dup-to : (MutPtr i64)]
   [cap : i64]) : i64
   (let
     [count : i64 0]
-    [cursor : i64 0]
     (for [k (iterator.range 0 flow-count)]
       (let
         [i : i64 (layout-at flow k)]
         (unless
           (not (has-bits? (layout-at flags i) compiler-backend-layout-flag-jmp))
-          (while (and (< cursor sinks) (< (layout-at sink-q cursor) i))
-            (+= cursor 1))
-          (unless
-            (and
-              (< cursor sinks)
-              (>= i (layout-at sink-p cursor))
-              (< i (layout-at sink-q cursor)))
-            (let
-              [label : i64 (layout-at target i)]
-              (when
-                (>= label 0)
-                (let
-                  [term : i64
-                    (compiler-backend-layout-dup-run-end
-                      flags
-                      lines
-                      i
-                      label
-                      cap)]
-                  (when
-                    (and
-                      (>= term 0)
-                      (not
-                        (compiler-backend-layout-fallthrough-target?
-                          flags
-                          i
-                          label))
-                      (not
-                        (compiler-backend-layout-after-abort?
-                          data
-                          starts
-                          flags
-                          i)))
-                    (layout-set! dup-p count i)
-                    (layout-set! dup-from count (+ label 1))
-                    (layout-set! dup-to count term)
-                    (+= count 1)))))))))
+          (let
+            [label : i64 (layout-at target i)]
+            (when
+              (>= label 0)
+              (let
+                [term : i64
+                  (compiler-backend-layout-dup-run-end flags lines i label cap)]
+                (when
+                  (and
+                    (>= term 0)
+                    (not
+                      (compiler-backend-layout-fallthrough-target?
+                        flags
+                        i
+                        label))
+                    (not
+                      (compiler-backend-layout-after-abort? data starts flags i)))
+                  (layout-set! dup-p count i)
+                  (layout-set! dup-from count (+ label 1))
+                  (layout-set! dup-to count term)
+                  (+= count 1))))))))
     count))
-
-;; Append sunk region `k` to the plan at `len`: its lines after the `jmp`, then
-;; the `jmp` itself when the region needs a jump back to its join. Returns the
-;; new length.
-(define (compiler-backend-layout-plan-region!
-  [sink-p : (MutPtr i64)]
-  [sink-q : (MutPtr i64)]
-  [sink-jump : (MutPtr i64)]
-  [k : i64]
-  [plan : (MutPtr i64)]
-  [len : i64]) : i64
-  (let
-    [p : i64 (layout-at sink-p k)]
-    [q : i64 (layout-at sink-q k)]
-    [out : i64 len]
-    (for [line (iterator.range (+ p 1) q)]
-      (layout-set! plan out line)
-      (+= out 1))
-    (when (= (layout-at sink-jump k) 1) (layout-set! plan out p) (+= out 1))
-    out))
-
-;; The next sink at or after `k` whose `sink-class` is `class`, or `sinks`.
-(define (compiler-backend-layout-next-of-class
-  [sink-class : (MutPtr i64)]
-  [sinks : i64]
-  [k : i64]
-  [class : i64]) : i64
-  (let
-    [i : i64 k]
-    (while (and (< i sinks) (not (= (layout-at sink-class i) class)))
-      (+= i 1))
-    i))
 
 ;; The output as a sequence of source lines: every entry names a line of the
 ;; input, so a duplicated run is that run's lines listed twice and an
@@ -13498,12 +12730,6 @@
 (define (compiler-backend-layout-build-plan
   [flags : (MutPtr i64)]
   [lines : i64]
-  [sink-p : (MutPtr i64)]
-  [sink-q : (MutPtr i64)]
-  [sink-tail : (MutPtr i64)]
-  [sink-jump : (MutPtr i64)]
-  [sink-class : (MutPtr i64)]
-  [sinks : i64]
   [dup-p : (MutPtr i64)]
   [dup-from : (MutPtr i64)]
   [dup-to : (MutPtr i64)]
@@ -13515,50 +12741,10 @@
         compiler-backend-layout-flag-label
         compiler-backend-layout-flag-blank)]
     [len : i64 0]
-    [skipped : i64 0]
-    [island : i64 (compiler-backend-layout-next-of-class sink-class sinks 0 1)]
-    [ending : i64 (compiler-backend-layout-next-of-class sink-class sinks 0 0)]
     [di : i64 0]
     [i : i64 0]
     (while (< i lines)
-      (while (and (< island skipped) (= (layout-at sink-tail island) i))
-        (set!
-          len
-          (compiler-backend-layout-plan-region!
-            sink-p
-            sink-q
-            sink-jump
-            island
-            plan
-            len))
-        (set!
-          island
-          (compiler-backend-layout-next-of-class
-            sink-class
-            sinks
-            (+ island 1)
-            1)))
-      (while (and (< ending skipped) (= (layout-at sink-tail ending) i))
-        (set!
-          len
-          (compiler-backend-layout-plan-region!
-            sink-p
-            sink-q
-            sink-jump
-            ending
-            plan
-            len))
-        (set!
-          ending
-          (compiler-backend-layout-next-of-class
-            sink-class
-            sinks
-            (+ ending 1)
-            0)))
       (cond
-        [(and (< skipped sinks) (= i (layout-at sink-p skipped)))
-          (set! i (layout-at sink-q skipped))
-          (+= skipped 1)]
         [(and (< di dups) (= i (layout-at dup-p di)))
           (let
             [stop : i64 (layout-at dup-to di)]
@@ -13573,28 +12759,6 @@
           (layout-set! plan len i)
           (+= len 1)
           (+= i 1)]))
-    ;; Regions whose tail is the end of the text, in emission order. Each
-    ;; cursor stops only at its own class, so a sink is unplaced exactly when
-    ;; it lies at or after its class's cursor.
-    (for [k
-      (iterator.range
-        (if (< island ending)
-          island
-          ending)
-        sinks)]
-      (when
-        (if (= (layout-at sink-class k) 1)
-          (>= k island)
-          (>= k ending))
-        (set!
-          len
-          (compiler-backend-layout-plan-region!
-            sink-p
-            sink-q
-            sink-jump
-            k
-            plan
-            len))))
     len))
 
 ;; The analysis proper. Everything here is scratch except the two words the plan
@@ -13661,45 +12825,21 @@
               (compiler-backend-layout-table-capacity label-count)]
             [table : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 table-cap))]
             [target : (__tl_dyn-array i64) (__tl_make-array i64 lines)]
-            [pred : (__tl_dyn-array i64) (__tl_make-array i64 lines)]
-            [refs : (__tl_dyn-array i64)
-              (__tl_make-array i64 (* 4 (+ label-count 1)))]
-            ;; One allocation for the eight per-`jmp` site columns.
-            [sites : (__tl_dyn-array i64) (__tl_make-array i64 (* 8 jumps))]
+            ;; One allocation for the three per-`jmp` duplication columns.
+            [sites : (__tl_dyn-array i64) (__tl_make-array i64 (* 3 jumps))]
             [sites-raw : (MutPtr i64)
               (unsafe
                 (__tl_array-data sites))]
-            [sink-p-raw : (MutPtr i64) sites-raw]
-            [sink-q-raw : (MutPtr i64)
-              (unsafe
-                (ptr-offset sites-raw jumps))]
-            [cand-shape-raw : (MutPtr i64)
-              (unsafe
-                (ptr-offset sites-raw (* 2 jumps)))]
-            [sink-tail-raw : (MutPtr i64)
-              (unsafe
-                (ptr-offset sites-raw (* 3 jumps)))]
-            [sink-jump-raw : (MutPtr i64)
-              (unsafe
-                (ptr-offset sites-raw (* 4 jumps)))]
-            [dup-p-raw : (MutPtr i64)
-              (unsafe
-                (ptr-offset sites-raw (* 5 jumps)))]
+            [dup-p-raw : (MutPtr i64) sites-raw]
             [dup-from-raw : (MutPtr i64)
               (unsafe
-                (ptr-offset sites-raw (* 6 jumps)))]
+                (ptr-offset sites-raw jumps))]
             [dup-to-raw : (MutPtr i64)
               (unsafe
-                (ptr-offset sites-raw (* 7 jumps)))]
+                (ptr-offset sites-raw (* 2 jumps)))]
             [target-raw : (MutPtr i64)
               (unsafe
                 (__tl_array-data target))]
-            [pred-raw : (MutPtr i64)
-              (unsafe
-                (__tl_array-data pred))]
-            [refs-raw : (MutPtr i64)
-              (unsafe
-                (__tl_array-data refs))]
             [table-raw : (MutPtr i64)
               (unsafe
                 (__tl_array-data table))]
@@ -13723,64 +12863,6 @@
                 target-raw
                 table-raw
                 table-cap)]
-            [candidates : i64
-              (if (has-bits? mode compiler-backend-layout-mode-sink)
-                (compiler-backend-layout-collect-sink-shapes!
-                  data
-                  starts-raw
-                  flags-raw
-                  target-raw
-                  flow-raw
-                  flow-count
-                  sink-p-raw
-                  sink-q-raw
-                  cand-shape-raw)
-                0)]
-            ;; The prediction and the conditional branches' targets feed
-            ;; nothing but the coldness test, so a function whose shapes all
-            ;; failed never runs either.
-            [_resolve-jcc : unit
-              (when
-                (> candidates 0)
-                (compiler-backend-layout-resolve-targets!
-                  data
-                  starts-raw
-                  flags-raw
-                  flow-raw
-                  flow-count
-                  compiler-backend-layout-flag-jcc
-                  target-raw
-                  table-raw
-                  table-cap))]
-            [_predict : unit
-              (when
-                (> candidates 0)
-                (compiler-backend-layout-predict-and-tally!
-                  data
-                  starts-raw
-                  flags-raw
-                  target-raw
-                  pred-raw
-                  refs-raw
-                  flow-raw
-                  flow-count))]
-            [sinks : i64
-              (if (> candidates 0)
-                (compiler-backend-layout-select-sinks!
-                  flags-raw
-                  target-raw
-                  pred-raw
-                  refs-raw
-                  flow-raw
-                  flow-count
-                  lines
-                  candidates
-                  sink-p-raw
-                  sink-q-raw
-                  cand-shape-raw
-                  sink-tail-raw
-                  sink-jump-raw)
-                0)]
             [dups : i64
               (if (has-bits? mode compiler-backend-layout-mode-dup)
                 (compiler-backend-layout-select-dups!
@@ -13791,52 +12873,22 @@
                   flow-raw
                   flow-count
                   lines
-                  sink-p-raw
-                  sink-q-raw
-                  sinks
                   dup-p-raw
                   dup-from-raw
                   dup-to-raw
                   (compiler-backend-layout-dup-cap mode))
                 0)]
-            ;; `cand-shape` is spent once the sinks are chosen; it carries each
-            ;; sink's placement class from here on. Islands are chosen last
-            ;; because a duplication site changes which `jmp` precedes one.
-            [sink-class-raw : (MutPtr i64) cand-shape-raw]
-            [_islands : unit
-              (compiler-backend-layout-place-islands!
-                flags-raw
-                target-raw
-                lines
-                sinks
-                sink-p-raw
-                sink-q-raw
-                sink-tail-raw
-                sink-class-raw
-                dups
-                dup-p-raw
-                dup-to-raw)]
-            (if (and (= sinks 0) (= dups 0))
+            (if (= dups 0)
               (CompilerBackendLayoutPlan starts (__tl_make-array i64 0) lines 0)
               (let
                 [plan : (__tl_dyn-array i64)
                   (__tl_make-array
                     i64
-                    (+
-                      lines
-                      (+
-                        (* dups compiler-backend-layout-dup-run-cap)
-                        (+ sinks 4))))]
+                    (+ lines (* dups compiler-backend-layout-dup-run-cap)))]
                 [len : i64
                   (compiler-backend-layout-build-plan
                     flags-raw
                     lines
-                    sink-p-raw
-                    sink-q-raw
-                    sink-tail-raw
-                    sink-jump-raw
-                    sink-class-raw
-                    sinks
                     dup-p-raw
                     dup-from-raw
                     dup-to-raw
@@ -14387,40 +13439,6 @@
     stream
     (compiler-backend-peephole-single-chunk-array asm)
     drop-fallthrough?))
-
-;; The single render of the group: append each surviving record's exact bytes
-;; plus its newline flag. Runs of adjacent surviving asm lines coalesce into
-;; one borrowed slice, so a group that the sweep did not touch renders as a
-;; single copy of its range.
-(define (compiler-backend-peephole-records-buffer
-  [out : (text_buf_borrowed.TextBufBorrowed asm)]
-  [v : be_state.CompilerBackendPeepholeLineVec]
-  [asm : (& asm str)]) : (text_buf_borrowed.TextBufBorrowed asm)
-  (let
-    [recs : (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord) v.lines]
-    [live : (__tl_dyn-array i64) v.live]
-    [count : i64 v.len]
-    [buf : (text_buf_borrowed.TextBufBorrowed asm) out]
-    (for [i (iterator.range 0 count)]
-      (when
-        (= (array-ref live i) 1)
-        (let
-          [rec : be_state.CompilerBackendPeepholeLineRecord
-            (be_state.compiler-backend-global-array-element-shared-view recs i)]
-          (set!
-            buf
-            (if (compiler-backend-peephole-record-owned? rec)
-              (compiler-backend-peephole-append-line
-                buf
-                (be_state.compiler-backend-global-shared-view rec.src)
-                (compiler-backend-peephole-record-newline? rec))
-              (compiler-backend-peephole-append-line-range
-                buf
-                asm
-                (compiler-backend-peephole-record-start rec)
-                (compiler-backend-peephole-record-end rec)
-                (compiler-backend-peephole-record-newline? rec)))))))
-    buf))
 
 ;; Shared line classifiers used by COLD-1.
 (define (compiler-backend-outline-digit? [b : i64]) : bool

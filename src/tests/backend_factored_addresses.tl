@@ -141,6 +141,13 @@
             (ir.clone-compiler-ir-instr-seq (& instrs))))]
       [uses (backend.compiler-backend-function-use-counts 6 blocks)]
       [_install-uses (fixtures.set-state-fuse-use-counts! b uses)]
+      [ctx-functions (ir.compiler-ir-function-seq-empty)]
+      [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+      [ctx-program-spans (ir.compiler-source-spans-empty)]
+      [ctx-span-index
+        (fixtures.compiler-backend-source-span-index-build
+          (ir.compiler-source-spans-empty))]
+      [ctx-func-diag (diagnostic.compiler-diagnostic-at-start "" "")]
       [ctx
         (be_state.CompilerBackendEmissionContext
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -150,20 +157,20 @@
               (Linux)))
           "_tl_test"
           (ci.intern "test")
-          blocks
+          (& blocks)
           0
           assignments
           6
           (reg.compiler-reg-var-types-empty)
           (I64)
           (fixtures.compiler-backend-runtime-helper-full-plan)
-          (ir.compiler-ir-function-seq-empty)
-          (ir.compiler-ir-extern-seq-empty)
+          (& ctx-functions)
+          (& ctx-externs)
           p
           (ir.compiler-source-spans-empty)
-          (fixtures.compiler-backend-source-span-index-build
-            (ir.compiler-source-spans-empty))
-          (diagnostic.compiler-diagnostic-at-start "" "")
+          (& ctx-program-spans)
+          (& ctx-span-index)
+          (& ctx-func-diag)
           b
           (be_state.compiler-backend-state-function-state b))]
       [accepted : bool

@@ -329,7 +329,7 @@
 ;; The emit spine takes an `(instrs, index)` cursor over a block's contiguous
 ;; sequence, the same shape `compiler-backend-emit-block` hands it.
 (define (compiler-backend-test-emit-instrs-text
-  [ctx : be_state.CompilerBackendEmissionContext]
+  [ctx : (be_state.CompilerBackendEmissionContext ctx_l)]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instrs : ir.CompilerIrInstrSeq]) : be_state.ResultCompilerBackend
   (let
@@ -10588,13 +10588,12 @@ entry:
 (define (compiler-backend-peephole-test-session-asm
   [session : CompilerBackendPeepholeTestSession]
   [asm : String]) : String
-  (text_buf.render
-    (backend.compiler-backend-peephole-asm-buffer-with-state
-      session.backend-state
-      session.stream
-      asm
-      false
-      false)))
+  (backend.compiler-backend-peephole-asm-buffer-with-state
+    session.backend-state
+    session.stream
+    asm
+    false
+    false))
 
 (define (compiler-backend-peephole-test-session-win64!
   [session : CompilerBackendPeepholeTestSession]
@@ -12374,13 +12373,12 @@ g:
               [(Ok raw)
                 (let
                   [legacy : String
-                    (text_buf.render
-                      (backend.compiler-backend-peephole-asm-buffer-with-state
-                        legacy-state
-                        legacy-stream
-                        (text_buf.render raw)
-                        true
-                        true))]
+                    (backend.compiler-backend-peephole-asm-buffer-with-state
+                      legacy-state
+                      legacy-stream
+                      (text_buf.render raw)
+                      true
+                      true)]
                   (match (lower.lower-compiler-source src)
                     [(Ok second-program second-spans lower-owner)
                       (let
@@ -12576,6 +12574,13 @@ g:
         (set-state-emit-current-count! program-index.backend-state instr-count)
         (set-state-emit-current-site! program-index.backend-state 0)
         (set-state-fuse-use-counts! program-index.backend-state use-counts))]
+    [ctx-functions (ir.compiler-ir-function-seq-empty)]
+    [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+    [ctx-program-spans (ir.compiler-source-spans-empty)]
+    [ctx-span-index
+      (compiler-backend-source-span-index-build
+        (ir.compiler-source-spans-empty))]
+    [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
     (compiler-backend-test-emit-instrs-text
       (be_state.CompilerBackendEmissionContext
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -12583,20 +12588,20 @@ g:
           be_state.CompilerBackendTarget.Linux)
         "_tl_test"
         (ci.intern "test")
-        blocks
+        (& blocks)
         (ir.compiler-ir-label "entry")
         (regalloc.compiler-reg-assignment-table-empty)
         vars
         (regalloc.compiler-reg-var-types-empty)
         (I64)
         runtime-plan
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& ctx-functions)
+        (& ctx-externs)
         program-index
         (ir.compiler-source-spans-empty)
-        (compiler-backend-source-span-index-build
-          (ir.compiler-source-spans-empty))
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& ctx-program-spans)
+        (& ctx-span-index)
+        (& ctx-func-diag)
         program-index.backend-state
         (be_state.compiler-backend-state-function-state
           program-index.backend-state))
@@ -12712,32 +12717,40 @@ g:
     [_install-use-counts : unit
       (set-state-fuse-use-counts! backend-state use-counts)]
     (asm-ok?
-      (compiler-backend-test-emit-instrs-text
-        (be_state.CompilerBackendEmissionContext
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (be_state.compiler-backend-target-policy-new
-            be_state.CompilerBackendTarget.Linux)
-          "_tl_test"
-          test-id
-          blocks
-          (ir.compiler-ir-label "entry")
-          (regalloc.compiler-reg-assignment-table-empty)
-          compiler-backend-long-block-instr-count
-          (regalloc.compiler-reg-var-types-empty)
-          (I64)
-          (compiler-backend-runtime-helper-full-plan)
-          (ir.compiler-ir-function-seq-empty)
-          (ir.compiler-ir-extern-seq-empty)
-          program-index
-          (ir.compiler-source-spans-empty)
+      (let
+        [ctx-functions (ir.compiler-ir-function-seq-empty)]
+        [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+        [ctx-program-spans (ir.compiler-source-spans-empty)]
+        [ctx-span-index
           (be_state.compiler-backend-source-span-index-build-with-backend-state
             backend-state
-            (& (ir.compiler-source-spans-empty)))
-          (cdiag.compiler-diagnostic-at-start "" "")
-          backend-state
-          (be_state.compiler-backend-state-function-state backend-state))
-        (No)
-        instrs)
+            (& (ir.compiler-source-spans-empty)))]
+        [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
+        (compiler-backend-test-emit-instrs-text
+          (be_state.CompilerBackendEmissionContext
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (be_state.compiler-backend-target-policy-new
+              be_state.CompilerBackendTarget.Linux)
+            "_tl_test"
+            test-id
+            (& blocks)
+            (ir.compiler-ir-label "entry")
+            (regalloc.compiler-reg-assignment-table-empty)
+            compiler-backend-long-block-instr-count
+            (regalloc.compiler-reg-var-types-empty)
+            (I64)
+            (compiler-backend-runtime-helper-full-plan)
+            (& ctx-functions)
+            (& ctx-externs)
+            program-index
+            (ir.compiler-source-spans-empty)
+            (& ctx-program-spans)
+            (& ctx-span-index)
+            (& ctx-func-diag)
+            backend-state
+            (be_state.compiler-backend-state-function-state backend-state))
+          (No)
+          instrs))
       (has "    movl $4095, %eax\n" "    ret\n"))))
 
 (define (compiler-backend-binop-operand-folding-ok?) : bool
@@ -13558,556 +13571,8 @@ f:
 ")
       "bare ret acts as a return barrier blocking tail duplication into following dead label")))
 
-;; PREDICTED-COLD ARM OUT-OF-LINING, one case per prediction rule.
-(define (compiler-backend-layout-cold-arm-ok?) : bool
-  (and
-    ;; RANGE CHECK: `i < 0` predicted false, and the `i >= n` clause bailing to
-    ;; the same arm inherits that prediction. The arm moves behind the body and
-    ;; the hot arm falls into the join.
-    (compiler-backend-layout-case?
-      be_peephole.compiler-backend-layout-mode-sink
-      ".globl g
-    .type g,@function
-g:
-.Lf1_entry:
-    testq %rdi, %rdi
-    jl .Lf1_if_else.7
-.Lf1_if_then.0:
-    cmpq %r9, %rdi
-    jge .Lf1_if_else.7
-.Lf1_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-    jmp .Lf1_cont
-.Lf1_if_else.7:
-    movq $-1, %rcx
-    addq $3, %rcx
-    subq $1, %rcx
-.Lf1_cont:
-    cmpq $40, %rcx
-    ret
-    .size g, . - g
-"
-      ".globl g
-    .type g,@function
-g:
-.Lf1_entry:
-    testq %rdi, %rdi
-    jl .Lf1_if_else.7
-.Lf1_if_then.0:
-    cmpq %r9, %rdi
-    jge .Lf1_if_else.7
-.Lf1_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-.Lf1_cont:
-    cmpq $40, %rcx
-    ret
-.Lf1_if_else.7:
-    movq $-1, %rcx
-    addq $3, %rcx
-    subq $1, %rcx
-    jmp .Lf1_cont
-    .size g, . - g
-")
-    ;; SENTINEL ARM: one lone `i >= n` says nothing on its own, but an arm that
-    ;; is nothing except a literal is the failure arm of a checked read.
-    (compiler-backend-layout-case?
-      be_peephole.compiler-backend-layout-mode-sink
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    cmpq %r9, %rdi
-    jge .Lf0_if_else.7
-.Lf0_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-    jmp .Lf0_cont
-.Lf0_if_else.7:
-    movq $-1, %rcx
-.Lf0_cont:
-    cmpq $40, %rcx
-    ret
-    .size f, . - f
-"
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    cmpq %r9, %rdi
-    jge .Lf0_if_else.7
-.Lf0_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-.Lf0_cont:
-    cmpq $40, %rcx
-    ret
-.Lf0_if_else.7:
-    movq $-1, %rcx
-    jmp .Lf0_cont
-    .size f, . - f
-")
-    ;; EQUALITY WITH A CONSTANT predicted false, twice over: the guard shape the
-    ;; opcode heuristics are trusted in.
-    (compiler-backend-layout-case?
-      be_peephole.compiler-backend-layout-mode-sink
-      ".globl h
-    .type h,@function
-h:
-.Lf2_entry:
-    cmpq $40, %rcx
-    je .Lf2_else
-.Lf2_a:
-    cmpq $41, %rcx
-    je .Lf2_else
-.Lf2_then:
-    movq %rdx, %rax
-    imulq %rsi, %rax
-    jmp .Lf2_cont
-.Lf2_else:
-    subq %rdx, %rax
-    addq %rsi, %rax
-.Lf2_cont:
-    ret
-    .size h, . - h
-"
-      ".globl h
-    .type h,@function
-h:
-.Lf2_entry:
-    cmpq $40, %rcx
-    je .Lf2_else
-.Lf2_a:
-    cmpq $41, %rcx
-    je .Lf2_else
-.Lf2_then:
-    movq %rdx, %rax
-    imulq %rsi, %rax
-.Lf2_cont:
-    ret
-.Lf2_else:
-    subq %rdx, %rax
-    addq %rsi, %rax
-    jmp .Lf2_cont
-    .size h, . - h
-")
-    ;; `x != c` is predicted TRUE, so the arm it names is the HOT one and stays.
-    (compiler-backend-layout-unchanged?
-      be_peephole.compiler-backend-layout-mode-sink
-      ".globl h
-    .type h,@function
-h:
-.Lf2_entry:
-    cmpq $40, %rcx
-    jne .Lf2_else
-.Lf2_a:
-    cmpq $41, %rcx
-    jne .Lf2_else
-.Lf2_then:
-    movq %rdx, %rax
-    imulq %rsi, %rax
-    jmp .Lf2_cont
-.Lf2_else:
-    subq %rdx, %rax
-    addq %rsi, %rax
-.Lf2_cont:
-    ret
-    .size h, . - h
-")
-    ;; ONE opcode-predicted clause is not the guard shape: a lone `x < 0` over a
-    ;; real arm is a coin flip, and paying a jump on a coin flip is not a win.
-    (compiler-backend-layout-unchanged?
-      be_peephole.compiler-backend-layout-mode-sink
-      ".globl h
-    .type h,@function
-h:
-.Lf2_entry:
-    testq %rax, %rax
-    jl .Lf2_else
-.Lf2_then:
-    movq %rdx, %rcx
-    imulq %rsi, %rcx
-    jmp .Lf2_cont
-.Lf2_else:
-    subq %rdx, %rcx
-    addq %rsi, %rcx
-.Lf2_cont:
-    ret
-    .size h, . - h
-")
-    ;; NO PREDICTION AT ALL: two register operands the opcode set says nothing
-    ;; about. IR order is kept.
-    (compiler-backend-layout-unchanged?
-      be_peephole.compiler-backend-layout-mode-sink
-      ".globl h
-    .type h,@function
-h:
-.Lf2_entry:
-    cmpq %r9, %rdi
-    jge .Lf2_if_else.7
-.Lf2_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-    jmp .Lf2_cont
-.Lf2_if_else.7:
-    subq %rdx, %rcx
-    imulq %rsi, %rcx
-.Lf2_cont:
-    cmpq $40, %rcx
-    ret
-    .size h, . - h
-")
-    ;; An unconditional jump into the arm is an entry no heuristic predicted:
-    ;; the arm keeps its place.
-    (compiler-backend-layout-unchanged?
-      be_peephole.compiler-backend-layout-mode-sink
-      ".globl g
-    .type g,@function
-g:
-.Lf1_entry:
-    testq %rdi, %rdi
-    jl .Lf1_if_else.7
-.Lf1_if_then.0:
-    cmpq %r9, %rdi
-    jge .Lf1_if_else.7
-.Lf1_if_then.5:
-    testq %rsi, %rsi
-    jne .Lf1_if_then.6
-.Lf1_if_then.5b:
-    jmp .Lf1_if_else.7
-.Lf1_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-    jmp .Lf1_cont
-.Lf1_if_else.7:
-    movq $-1, %rcx
-    addq $3, %rcx
-.Lf1_cont:
-    cmpq $40, %rcx
-    ret
-    .size g, . - g
-")
-    ;; An arm whose last line is a LABEL still needs the jump behind it: those
-    ;; labels are entry points of their own and fell straight into the join.
-    ;; Two lines long, the arm takes the island behind the first `ret`.
-    (compiler-backend-layout-case?
-      be_peephole.compiler-backend-layout-mode-sink
-      ".globl g
-    .type g,@function
-g:
-.Lf1_entry:
-    testq %rax, %rax
-    jl .Lf1_else
-.Lf1_a:
-    cmpq %rsi, %rax
-    jge .Lf1_else
-.Lf1_then:
-    movq %rdx, %rcx
-    jmp .Lf1_join
-.Lf1_else:
-    xorl %ecx, %ecx
-    jmp .Lf1_other
-.Lf1_alias:
-.Lf1_join:
-    movq %rcx, %rax
-    ret
-.Lf1_other:
-    movq $7, %rax
-    ret
-    .size g, . - g
-"
-      ".globl g
-    .type g,@function
-g:
-.Lf1_entry:
-    testq %rax, %rax
-    jl .Lf1_else
-.Lf1_a:
-    cmpq %rsi, %rax
-    jge .Lf1_else
-.Lf1_then:
-    movq %rdx, %rcx
-.Lf1_join:
-    movq %rcx, %rax
-    ret
-.Lf1_else:
-    xorl %ecx, %ecx
-    jmp .Lf1_other
-.Lf1_alias:
-    jmp .Lf1_join
-.Lf1_other:
-    movq $7, %rax
-    ret
-    .size g, . - g
-")))
-
-;; ISLAND PLACEMENT: a sunk arm of at most two emitted lines goes in front of
-;; the first label after its join that control cannot fall into, so its
-;; branches stay short; anything else keeps the function end.
-(define (compiler-backend-layout-island-ok?) : bool
-  (and
-    ;; The sentinel arm lands behind the `jmp .Lf0_exit` that ends the next
-    ;; block, in front of `.Lf0_other`.
-    (compiler-backend-layout-case?
-      be_peephole.compiler-backend-layout-mode-sink
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    cmpq %r9, %rdi
-    jge .Lf0_if_else.7
-.Lf0_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-    jmp .Lf0_cont
-.Lf0_if_else.7:
-    movq $-1, %rcx
-.Lf0_cont:
-    cmpq $40, %rcx
-    jne .Lf0_other
-    addq $1, %rcx
-    jmp .Lf0_exit
-.Lf0_other:
-    subq $1, %rcx
-.Lf0_exit:
-    ret
-    .size f, . - f
-"
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    cmpq %r9, %rdi
-    jge .Lf0_if_else.7
-.Lf0_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-.Lf0_cont:
-    cmpq $40, %rcx
-    jne .Lf0_other
-    addq $1, %rcx
-    jmp .Lf0_exit
-.Lf0_if_else.7:
-    movq $-1, %rcx
-    jmp .Lf0_cont
-.Lf0_other:
-    subq $1, %rcx
-.Lf0_exit:
-    ret
-    .size f, . - f
-")
-    ;; A `jmp` into the label run right behind it is a fallthrough the
-    ;; peephole deletes, not an island: the arm keeps the function end.
-    (compiler-backend-layout-case?
-      be_peephole.compiler-backend-layout-mode-sink
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    cmpq %r9, %rdi
-    jge .Lf0_if_else.7
-.Lf0_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-    jmp .Lf0_cont
-.Lf0_if_else.7:
-    movq $-1, %rcx
-.Lf0_cont:
-    addq $1, %rcx
-    jmp .Lf0_next
-.Lf0_alias:
-.Lf0_next:
-    ret
-    .size f, . - f
-"
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    cmpq %r9, %rdi
-    jge .Lf0_if_else.7
-.Lf0_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-.Lf0_cont:
-    addq $1, %rcx
-    jmp .Lf0_next
-.Lf0_alias:
-.Lf0_next:
-    ret
-.Lf0_if_else.7:
-    movq $-1, %rcx
-    jmp .Lf0_cont
-    .size f, . - f
-")
-    ;; A three-line arm keeps the function end even with an island in reach,
-    ;; so a longer cold region never lengthens the hot branches across it.
-    (compiler-backend-layout-case?
-      be_peephole.compiler-backend-layout-mode-sink
-      ".globl g
-    .type g,@function
-g:
-.Lf1_entry:
-    testq %rdi, %rdi
-    jl .Lf1_if_else.7
-.Lf1_if_then.0:
-    cmpq %r9, %rdi
-    jge .Lf1_if_else.7
-.Lf1_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-    jmp .Lf1_cont
-.Lf1_if_else.7:
-    movq $-1, %rcx
-    addq $3, %rcx
-    subq $1, %rcx
-.Lf1_cont:
-    cmpq $40, %rcx
-    jne .Lf1_other
-    jmp .Lf1_exit
-.Lf1_other:
-    subq $1, %rcx
-.Lf1_exit:
-    ret
-    .size g, . - g
-"
-      ".globl g
-    .type g,@function
-g:
-.Lf1_entry:
-    testq %rdi, %rdi
-    jl .Lf1_if_else.7
-.Lf1_if_then.0:
-    cmpq %r9, %rdi
-    jge .Lf1_if_else.7
-.Lf1_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-.Lf1_cont:
-    cmpq $40, %rcx
-    jne .Lf1_other
-    jmp .Lf1_exit
-.Lf1_other:
-    subq $1, %rcx
-.Lf1_exit:
-    ret
-.Lf1_if_else.7:
-    movq $-1, %rcx
-    addq $3, %rcx
-    subq $1, %rcx
-    jmp .Lf1_cont
-    .size g, . - g
-")
-    ;; With both mechanisms, `jmp .Lf0_park` is a duplication site whose copied
-    ;; run ends in `jmp .Lf0_exit`, the label right behind it. That is no island,
-    ;; so the arm takes the next one, after `ret`.
-    (compiler-backend-layout-case?
-      be_peephole.compiler-backend-layout-mode
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    cmpq %r9, %rdi
-    jge .Lf0_if_else.7
-.Lf0_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-    jmp .Lf0_cont
-.Lf0_if_else.7:
-    movq $-1, %rcx
-.Lf0_cont:
-    cmpq $40, %rcx
-    jmp .Lf0_park
-.Lf0_exit:
-    ret
-.Lf0_park:
-    movq %rax, %rdi
-    jmp .Lf0_exit
-    .size f, . - f
-"
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    cmpq %r9, %rdi
-    jge .Lf0_if_else.7
-.Lf0_if_then.6:
-    movzbq (%rax,%rdi,1), %rcx
-.Lf0_cont:
-    cmpq $40, %rcx
-    movq %rax, %rdi
-    jmp .Lf0_exit
-.Lf0_exit:
-    ret
-.Lf0_if_else.7:
-    movq $-1, %rcx
-    jmp .Lf0_cont
-.Lf0_park:
-    movq %rax, %rdi
-    jmp .Lf0_exit
-    .size f, . - f
-")))
-
-(define (compiler-backend-layout-debug-end-case? [closing : String]) : bool
-  (compiler-backend-layout-case?
-    be_peephole.compiler-backend-layout-mode-sink
-    (str_cat.str-cat
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    testq %rdi, %rdi
-    jl .Lf0_else
-.Lf0_check:
-    cmpq %r9, %rdi
-    jge .Lf0_else
-.Lf0_then:
-    movzbq (%rax,%rdi,1), %rcx
-    jmp .Lf0_cont
-.Lf0_else:
-    movq $-1, %rcx
-    addq $3, %rcx
-    subq $1, %rcx
-.Lf0_cont:
-    cmpq $40, %rcx
-    ret
-"
-      closing
-      "    .size f, . - f\n")
-    (str_cat.str-cat
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    testq %rdi, %rdi
-    jl .Lf0_else
-.Lf0_check:
-    cmpq %r9, %rdi
-    jge .Lf0_else
-.Lf0_then:
-    movzbq (%rax,%rdi,1), %rcx
-.Lf0_cont:
-    cmpq $40, %rcx
-    ret
-.Lf0_else:
-    movq $-1, %rcx
-    addq $3, %rcx
-    subq $1, %rcx
-    jmp .Lf0_cont
-"
-      closing
-      "    .size f, . - f\n")))
-
-(define (compiler-backend-layout-debug-ends-ok?) : bool
-  (and
-    (compiler-backend-layout-debug-end-case? "    .cfi_endproc\n")
-    (compiler-backend-layout-debug-end-case?
-      ".L_tl_backtrace_function_end_0:\n")
-    (compiler-backend-layout-debug-end-case?
-      ".L_tl_backtrace_function_end_0:\n    .cfi_endproc\n")
-    (compiler-backend-layout-debug-end-case?
-      ".Lcv_func_end_0:\n.L_tl_backtrace_function_end_0:\n    .seh_endproc\n")))
-
-(test
-  backend-layout-keeps-debug-ends-after-cold-blocks
-  (unless
-    (compiler-backend-layout-debug-ends-ok?)
-    (io.panic "cold layout moved instructions beyond a debug function end")))
-
 (define (compiler-backend-layout-ok?) : bool
-  (and
-    (compiler-backend-layout-tail-duplication-ok?)
-    (compiler-backend-layout-cold-arm-ok?)
-    (compiler-backend-layout-debug-ends-ok?)
-    (compiler-backend-layout-island-ok?)))
+  (compiler-backend-layout-tail-duplication-ok?))
 
 (define (compiler-backend-peephole-ok?) : bool
   (and
@@ -15238,6 +14703,14 @@ f:
     [backend-state : be_state.CompilerBackendState program-index.backend-state]
     [_install-use-counts : unit
       (set-state-fuse-use-counts! backend-state use-counts)]
+    [ctx-functions (ir.compiler-ir-function-seq-empty)]
+    [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+    [ctx-program-spans (ir.compiler-source-spans-empty)]
+    [ctx-span-index
+      (be_state.compiler-backend-source-span-index-build-with-backend-state
+        backend-state
+        (& (ir.compiler-source-spans-empty)))]
+    [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
     (compiler-backend-test-emit-instrs-text
       (be_state.CompilerBackendEmissionContext
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -15245,21 +14718,20 @@ f:
           be_state.CompilerBackendTarget.Linux)
         "_tl_test"
         test-id
-        blocks
+        (& blocks)
         (ir.compiler-ir-label "entry")
         assignments
         vars
         (regalloc.compiler-reg-var-types-empty)
         (I64)
         (compiler-backend-runtime-helper-full-plan)
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
+        (& ctx-functions)
+        (& ctx-externs)
         program-index
         (ir.compiler-source-spans-empty)
-        (be_state.compiler-backend-source-span-index-build-with-backend-state
-          backend-state
-          (& (ir.compiler-source-spans-empty)))
-        (cdiag.compiler-diagnostic-at-start "" "")
+        (& ctx-program-spans)
+        (& ctx-span-index)
+        (& ctx-func-diag)
         backend-state
         (be_state.compiler-backend-state-function-state backend-state))
       (No)
@@ -15386,32 +14858,40 @@ f:
     [_install-use-counts : unit
       (set-state-fuse-use-counts! backend-state use-counts)]
     (asm-ok?
-      (compiler-backend-test-emit-instrs-text
-        (be_state.CompilerBackendEmissionContext
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (be_state.compiler-backend-target-policy-new
-            be_state.CompilerBackendTarget.Linux)
-          "_tl_test"
-          test-id
-          blocks
-          (ir.compiler-ir-label "entry")
-          (compiler-backend-mov-phi-copy-assignments)
-          3
-          (regalloc.compiler-reg-var-types-empty)
-          (I64)
-          (compiler-backend-runtime-helper-full-plan)
-          (ir.compiler-ir-function-seq-empty)
-          (ir.compiler-ir-extern-seq-empty)
-          program-index
-          (ir.compiler-source-spans-empty)
+      (let
+        [ctx-functions (ir.compiler-ir-function-seq-empty)]
+        [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+        [ctx-program-spans (ir.compiler-source-spans-empty)]
+        [ctx-span-index
           (be_state.compiler-backend-source-span-index-build-with-backend-state
             backend-state
-            (& (ir.compiler-source-spans-empty)))
-          (cdiag.compiler-diagnostic-at-start "" "")
-          backend-state
-          (be_state.compiler-backend-state-function-state backend-state))
-        (No)
-        (compiler-backend-mov-phi-copy-entry-instrs))
+            (& (ir.compiler-source-spans-empty)))]
+        [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
+        (compiler-backend-test-emit-instrs-text
+          (be_state.CompilerBackendEmissionContext
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (be_state.compiler-backend-target-policy-new
+              be_state.CompilerBackendTarget.Linux)
+            "_tl_test"
+            test-id
+            (& blocks)
+            (ir.compiler-ir-label "entry")
+            (compiler-backend-mov-phi-copy-assignments)
+            3
+            (regalloc.compiler-reg-var-types-empty)
+            (I64)
+            (compiler-backend-runtime-helper-full-plan)
+            (& ctx-functions)
+            (& ctx-externs)
+            program-index
+            (ir.compiler-source-spans-empty)
+            (& ctx-program-spans)
+            (& ctx-span-index)
+            (& ctx-func-diag)
+            backend-state
+            (be_state.compiler-backend-state-function-state backend-state))
+          (No)
+          (compiler-backend-mov-phi-copy-entry-instrs)))
       (has "    movl $7, %r12d\n")
       (lacks "    movl $7, %r14d\n" "    movq %r14, %r12\n")
       (has "    jmp .L_tl_test_join\n"))))
@@ -24451,33 +23931,42 @@ entry:
         (set-state-emit-instrs-loop-active! backend-state false)
         (set-state-emit-instrs-next-index! backend-state -1)
         (set-state-identity-tail-forwarder-active! backend-state false))]
-    (match (backend.compiler-backend-emit-instr
-      (&
-        (be_state.CompilerBackendEmissionContext
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (be_state.compiler-backend-target-policy-new
-            be_state.CompilerBackendTarget.Linux)
-          "_tl_test"
-          test-id
-          (ir.compiler-ir-block-list-empty)
-          (ir.compiler-ir-label "entry")
-          (regalloc.compiler-reg-assignment-table-empty)
-          vars
-          (regalloc.compiler-reg-var-types-empty)
-          (I64)
-          (compiler-backend-test-runtime-plan-for-instr instr vars)
-          (ir.compiler-ir-function-seq-empty)
-          (ir.compiler-ir-extern-seq-empty)
-          program-index
-          (ir.compiler-source-spans-empty)
-          (be_state.compiler-backend-source-span-index-build-with-backend-state
-            backend-state
-            (& (ir.compiler-source-spans-empty)))
-          (cdiag.compiler-diagnostic-at-start "" "")
+    (match (let
+      [ctx-blocks (ir.compiler-ir-block-list-empty)]
+      [ctx-functions (ir.compiler-ir-function-seq-empty)]
+      [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+      [ctx-program-spans (ir.compiler-source-spans-empty)]
+      [ctx-span-index
+        (be_state.compiler-backend-source-span-index-build-with-backend-state
           backend-state
-          (be_state.compiler-backend-state-function-state backend-state)))
-      (No)
-      (& instr))
+          (& (ir.compiler-source-spans-empty)))]
+      [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
+      (backend.compiler-backend-emit-instr
+        (&
+          (be_state.CompilerBackendEmissionContext
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (be_state.compiler-backend-target-policy-new
+              be_state.CompilerBackendTarget.Linux)
+            "_tl_test"
+            test-id
+            (& ctx-blocks)
+            (ir.compiler-ir-label "entry")
+            (regalloc.compiler-reg-assignment-table-empty)
+            vars
+            (regalloc.compiler-reg-var-types-empty)
+            (I64)
+            (compiler-backend-test-runtime-plan-for-instr instr vars)
+            (& ctx-functions)
+            (& ctx-externs)
+            program-index
+            (ir.compiler-source-spans-empty)
+            (& ctx-program-spans)
+            (& ctx-span-index)
+            (& ctx-func-diag)
+            backend-state
+            (be_state.compiler-backend-state-function-state backend-state)))
+        (No)
+        (& instr)))
       [(Ok asm)
         (let
           [hit : bool (asm-has? asm needle)]
@@ -24676,31 +24165,39 @@ entry:
         (& (__tl_make-array i64 0)))]
     [_install-use-counts : unit
       (set-state-fuse-use-counts! backend-state use-counts)]
-    (match (compiler-backend-test-emit-instrs-text
-      (be_state.CompilerBackendEmissionContext
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (be_state.compiler-backend-target-policy-new target)
-        "_tl_test"
-        test-id
-        blocks
-        (ir.compiler-ir-label "entry")
-        assignments
-        vars
-        (regalloc.compiler-reg-var-types-empty)
-        (I64)
-        runtime-plan
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
-        program-index
-        (ir.compiler-source-spans-empty)
+    (match (let
+      [ctx-functions (ir.compiler-ir-function-seq-empty)]
+      [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+      [ctx-program-spans (ir.compiler-source-spans-empty)]
+      [ctx-span-index
         (be_state.compiler-backend-source-span-index-build-with-backend-state
           backend-state
-          (& (ir.compiler-source-spans-empty)))
-        (cdiag.compiler-diagnostic-at-start "" "")
-        backend-state
-        (be_state.compiler-backend-state-function-state backend-state))
-      (No)
-      instrs)
+          (& (ir.compiler-source-spans-empty)))]
+      [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
+      (compiler-backend-test-emit-instrs-text
+        (be_state.CompilerBackendEmissionContext
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (be_state.compiler-backend-target-policy-new target)
+          "_tl_test"
+          test-id
+          (& blocks)
+          (ir.compiler-ir-label "entry")
+          assignments
+          vars
+          (regalloc.compiler-reg-var-types-empty)
+          (I64)
+          runtime-plan
+          (& ctx-functions)
+          (& ctx-externs)
+          program-index
+          (ir.compiler-source-spans-empty)
+          (& ctx-program-spans)
+          (& ctx-span-index)
+          (& ctx-func-diag)
+          backend-state
+          (be_state.compiler-backend-state-function-state backend-state))
+        (No)
+        instrs))
       [(Ok asm)
         (let
           [_restore : unit
@@ -44472,11 +43969,7 @@ entry:
         (string.copy (& asm))
         false)]
     [result : String
-      (text_buf_borrowed.render
-        (be_peephole.compiler-backend-peephole-records-buffer
-          (text_buf_borrowed.empty-like (& asm))
-          records
-          asm))]
+      (be_peephole.compiler-backend-peephole-records-render-plain records)]
     (backend.compiler-backend-peephole-records-retire! stream)
     result))
 
@@ -44488,13 +43981,12 @@ entry:
     [stream : be_state.CompilerBackendStreamState
       (be_state.compiler-backend-state-stream-state state)]
     (backend.compiler-backend-sweep-reset! state stream)
-    (text_buf.render
-      (backend.compiler-backend-peephole-asm-buffer-with-state
-        state
-        stream
-        asm
-        false
-        false))))
+    (backend.compiler-backend-peephole-asm-buffer-with-state
+      state
+      stream
+      asm
+      false
+      false)))
 
 ;; Inline-by-value aggregates are the always-on default lowering, so
 ;; emitting "in inline-aggregates mode" is just the ordinary target emit. The
@@ -49035,31 +48527,39 @@ entry:
     [result : be_state.ResultCompilerBackend
       (match func
         [(Function name _ _ _ blocks _ _)
-          (backend.compiler-backend-emit-instr
-            (&
-              (be_state.CompilerBackendEmissionContext
-                (ast.ast-node-pool-reader-type-segment-bases)
-                (be_state.compiler-backend-target-policy-new target)
-                "_tl_global_pair_store"
-                name
-                blocks
-                (ir.compiler-ir-label "entry")
-                assignments
-                1
-                (regalloc.compiler-reg-var-types-empty)
-                (I64)
-                (compiler-backend-runtime-helper-full-plan)
-                (ir.compiler-ir-function-seq-empty)
-                (ir.compiler-ir-extern-seq-empty)
-                index
-                (ir.compiler-source-spans-empty)
-                (compiler-backend-source-span-index-build
-                  (ir.compiler-source-spans-empty))
-                (cdiag.compiler-diagnostic-at-start "" "")
-                state
-                function-state))
-            (No)
-            (& store-instr))])]
+          (let
+            [ctx-functions (ir.compiler-ir-function-seq-empty)]
+            [ctx-externs (ir.compiler-ir-extern-seq-empty)]
+            [ctx-program-spans (ir.compiler-source-spans-empty)]
+            [ctx-span-index
+              (compiler-backend-source-span-index-build
+                (ir.compiler-source-spans-empty))]
+            [ctx-func-diag (cdiag.compiler-diagnostic-at-start "" "")]
+            (backend.compiler-backend-emit-instr
+              (&
+                (be_state.CompilerBackendEmissionContext
+                  (ast.ast-node-pool-reader-type-segment-bases)
+                  (be_state.compiler-backend-target-policy-new target)
+                  "_tl_global_pair_store"
+                  name
+                  (& blocks)
+                  (ir.compiler-ir-label "entry")
+                  assignments
+                  1
+                  (regalloc.compiler-reg-var-types-empty)
+                  (I64)
+                  (compiler-backend-runtime-helper-full-plan)
+                  (& ctx-functions)
+                  (& ctx-externs)
+                  index
+                  (ir.compiler-source-spans-empty)
+                  (& ctx-program-spans)
+                  (& ctx-span-index)
+                  (& ctx-func-diag)
+                  state
+                  function-state))
+              (No)
+              (& store-instr)))])]
     (be_facts.compiler-backend-group-vars-disable! state)
     (if pressure?
       (and

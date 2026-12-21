@@ -766,6 +766,7 @@
       (test.assert-true
         (=
           (match (opt.opt-bounds-narrow-function-pass
+            (&mut (opt.opt-clone-spans-empty))
             0
             (&mut (opt.opt-use-cache-new))
             func)
@@ -936,6 +937,7 @@
       [_addr-taken (install-addr-taken (& func))]
       [out
         (match (opt.opt-unroll-simd-function-with-context-result
+          (&mut (opt.opt-clone-spans-empty))
           (ast.ast-node-pool-reader-type-segment-bases)
           (opt.opt-cfg-context-build blocks)
           func
