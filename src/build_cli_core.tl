@@ -13,6 +13,7 @@
 (import (vector.vector lint_config.ConfigError core) as lint_config_errors)
 (import package_profile_core as pkg_profile)
 (import package_dep_core)
+(import package_git_remote as git_remote)
 (import package_git_refs as git_refs)
 (import package_git_events as git_events)
 (import git_acquire_core as acquire)
@@ -134,6 +135,7 @@
     String
     (Box compiler_diagnostic.CompilerDiagnostic))
   (PackageFailure (Box compiler_diagnostic.CompilerDiagnostic))
+  (CacheFailure (Box compiler_diagnostic.CompilerDiagnostic))
   (OperationalFailure String))
 
 (defenum ResultBuildPackageString
@@ -693,12 +695,20 @@
   [path : String]
   [message : String])
   (:cold) : BuildPackageFailure
-  (PackageFailure
-    (box
-      (compiler_diagnostic.compiler-diagnostic-package-at-start
-        kind
-        path
-        message))))
+  (let
+    [cache?
+      (match kind
+        [(or (CacheAdmission) (CacheIntegrity)) true]
+        [_ false])]
+    [diag
+      (box
+        (compiler_diagnostic.compiler-diagnostic-package-at-start
+          kind
+          path
+          message))]
+    (if cache?
+      (CacheFailure diag)
+      (PackageFailure diag))))
 
 (define (build-package-render-failure [failure : BuildPackageFailure])
   (:cold) : String
@@ -716,20 +726,44 @@
       (build_run_core.source-tool-dependency-error
         (& alias)
         (build-invalid-manifest-message (deref diag)))]
-    [(PackageFailure diag)
+    [(or (PackageFailure diag) (CacheFailure diag))
       (compiler_diagnostic.compiler-diagnostic-render-tool-source
         (& (deref diag)))]
     [(OperationalFailure message) message]))
+
+;; Cache paths are display labels. Only the authenticated manifest has
+;; source bytes. Never resolve these labels against the caller's directory.
+(define (build-package-cache-emit!
+  [diag : (& compiler_diagnostic.CompilerDiagnostic)]
+  [source : compiler_diagnostic.CompilerDiagnosticSource])
+  (:cold) : unit
+  (let
+    [sources (compiler_diagnostic.compiler-diagnostic-sources-new)]
+    [_
+      (compiler_diagnostic.compiler-diagnostic-sources-add!
+        (&mut sources)
+        (compiler_diagnostic.compiler-diagnostic-path diag)
+        source)]
+    (compiler_diagnostic.compiler-diagnostic-emit-from!
+      diag
+      ""
+      (&mut sources)
+      (lambda ([_path : (& callback-path str)]) : compiler_diagnostic.CompilerDiagnosticSource
+        (compiler_diagnostic.compiler-diagnostic-source-unavailable))
+      compiler_diagnostic.diagnostic-identity-path)))
 
 (define (build-package-print-failure [failure : BuildPackageFailure])
   (:cold) : unit
   (if (events.machine?)
     (match failure
       [(FetchedManifestFailure _ diag source)
-        (compiler_diagnostic.compiler-diagnostic-emit-indexed!
+        (build-package-cache-emit!
           (& (deref diag))
-          ""
-          (& (compiler_diagnostic.compiler-diagnostic-source-index source)))]
+          (compiler_diagnostic.compiler-diagnostic-source-index source))]
+      [(CacheFailure diag)
+        (build-package-cache-emit!
+          (& (deref diag))
+          (compiler_diagnostic.compiler-diagnostic-source-unavailable))]
       [(or (ManifestFailure diag) (DependencyManifestFailure _ diag)
            (PackageFailure diag))
         (compiler_driver_core.compiler-driver-emit-diagnostic! (& (deref diag)))]
@@ -1584,21 +1618,14 @@
   (:cold) : events.CacheRemote
   (unless (events.machine?) (return (events.CacheRemote "" false)))
   (let
-    [owner-start : i64 (string.string-length "https://github.com/")]
-    [hash : i64 (string.index-of-byte path 0 (cast '#' : u8))]
-    (unless (> hash owner-start) (return (events.CacheRemote "" false)))
-    (let
-      [remote : String (string.substring path 0 hash)]
-      [slash : i64 (build-string-index-from (& remote) '/' owner-start hash)]
-      [public? : bool
-        (and
-          (> slash owner-start)
-          (load.compiler-load-github-component-valid?
-            (string.substring-view (& remote) owner-start (- slash owner-start)))
-          (load.compiler-load-github-component-valid?
-            (string.substring-view (& remote) (+ slash 1) (- hash (+ slash 1)))))]
-      ;; Classify the original URL and carry the v2 checkout's path component.
-      (events.CacheRemote (fs.basename checkout) public?))))
+    [hash (string.index-of-byte path 0 (cast '#' : u8))]
+    ;; Preserve redaction for a declaration that included private URL data.
+    (events.CacheRemote
+      (fs.basename checkout)
+      (and
+        (> hash 0)
+        (not (string.contains (string.substring-view path 0 hash) "?"))
+        (git_remote.github-remote? (& (git_remote.github-remote path hash)))))))
 
 (define (build-package-dep-provenance
   [manifest-dir : (& str)]
@@ -2117,18 +2144,6 @@
     (& node.provenance)
     (& node.manifest)))
 
-(define (build-string-index-from
-  [s : (& s str)]
-  [needle : char]
-  [i : i64]
-  [n : i64])
-  (:cold) : i64
-  (let
-    [pos : i64 (string.index-of-byte s i (cast needle : u8))]
-    (if (and (>= pos 0) (< pos n))
-      pos
-      -1)))
-
 (defmacro (build-git-dep-error [alias : Expr] [message : Expr]) : Expr
   `(str_cat.str-cat
     "build: GitHub dependency `"
@@ -2527,7 +2542,7 @@
     (->
       String
       (& dependency BuildGitDependency)
-      (& stage rooted.Directory)
+      (git_checkout.Target stage)
       String
       (-> cache_tx.Checkpoint bool)
       (&mut attempt git_events.Attempt)
@@ -2558,7 +2573,7 @@
   [dns : (& git_refs.SystemDns)]
   [alias : (& label str)]
   [dep : (& BuildGitDependency)]
-  [stage : (& rooted.Directory)]
+  [stage : (git_checkout.Target live)]
   [cancel : (-> cache_tx.Checkpoint bool)]
   [attempt : (&mut git_events.Attempt)])
   (:cold) : git_refs.ResultCheckout
@@ -2598,7 +2613,7 @@
 (define (build-package-cache-checkout
   [alias : String]
   [dep : (& dependency BuildGitDependency)]
-  [stage : (& stage rooted.Directory)]
+  [stage : (git_checkout.Target stage)]
   [path : String]
   [cancel : (-> cache_tx.Checkpoint bool)]
   [attempt : (&mut attempt git_events.Attempt)])
@@ -2734,9 +2749,9 @@
   (when (string.eq (& cleanup) "") (return result))
   (set! attempt.cleanup-failed true)
   (match result
-    [(Err (PackageFailure diag))
+    [(Err (or (CacheFailure diag) (PackageFailure diag)))
       (Err
-        (PackageFailure
+        (CacheFailure
           (box
             (compiler_diagnostic.compiler-diagnostic-with-message
               (& (deref diag))
@@ -2744,6 +2759,18 @@
                 (compiler_diagnostic.compiler-diagnostic-message-ref
                   (& (deref diag)))
                 (& cleanup))))))]
+    [(Err (FetchedManifestFailure alias diag source))
+      (Err
+        (FetchedManifestFailure
+          alias
+          (box
+            (compiler_diagnostic.compiler-diagnostic-with-message
+              (& (deref diag))
+              (cache_tx.join-errors
+                (compiler_diagnostic.compiler-diagnostic-message-ref
+                  (& (deref diag)))
+                (& cleanup))))
+          source))]
     [(Err failure)
       (Err
         (OperationalFailure
@@ -2885,7 +2912,7 @@
         (populate
           (string.copy alias)
           dep
-          (cache_tx.stage-directory stage)
+          (cache_tx.stage-target stage)
           (string.copy (& path))
           cancel
           attempt))]
@@ -2983,6 +3010,167 @@
           [(Err message)
             (Err (build-package-cache-problem alias (& entry) message))])))))
 
+;; The loader normalizes the checkout while rooted I/O retains the
+;; original spelling. Match both, including mixed separators, without
+;; normalizing unrelated text in the diagnostic.
+(define (build-package-cache-stage-at?
+  [text : (& str)]
+  [at : i64]
+  [stage : (& str)])
+  (:cold) : bool
+  (let
+    [n (string.string-length stage)]
+    (when (or (= n 0) (> (+ at n) (string.string-length text))) (return false))
+    (for [i (iterator.range 0 n)]
+      (let
+        [a (string.string-ref text (+ at i))]
+        [b (string.string-ref stage i)]
+        (unless
+          (or (= a b) (and (fs.path-separator? a) (fs.path-separator? b)))
+          (return false))))
+    true))
+
+(define (build-package-cache-public-text
+  [text : (& str)]
+  [stage : (& str)]
+  [normalized : (& str)])
+  (:cold) : String
+  (let
+    [out (text_buf.empty)]
+    [end (string.string-length text)]
+    [at : i64 0]
+    [start : i64 0]
+    (while (< at end)
+      (let
+        [width
+          (cond
+            [(build-package-cache-stage-at? text at stage)
+              (string.string-length stage)]
+            [(build-package-cache-stage-at? text at normalized)
+              (string.string-length normalized)]
+            [else 0])]
+        (if (= width 0)
+          (+= at 1)
+          (begin
+            (set!
+              out
+              (text_buf.append out (string.substring text start (- at start))))
+            (set! out (text_buf.append out "<checkout>"))
+            (+= at width)
+            (set! start at)))))
+    (text_buf.render
+      (text_buf.append out (string.substring text start (- end start))))))
+
+(define (build-package-cache-public-label
+  [label : (& compiler_diagnostic.CompilerDiagnosticMaybeString)]
+  [stage : (& str)]
+  [normalized : (& str)])
+  (:cold) : compiler_diagnostic.CompilerDiagnosticMaybeString
+  (match label
+    [(CompilerDiagnosticSomeString text)
+      (CompilerDiagnosticSomeString
+        (build-package-cache-public-text text stage normalized))]
+    [CompilerDiagnosticNoString CompilerDiagnosticNoString]))
+
+(define (build-package-cache-public-path
+  [path : (& str)]
+  [stage : (& str)]
+  [normalized : (& str)])
+  (:cold) : String
+  (let
+    [public (build-package-cache-public-text path stage normalized)]
+    (if (or
+      (string.eq (& public) "<checkout>/typelisp.pkg")
+      (string.eq (& public) "<checkout>\\typelisp.pkg"))
+      "typelisp.pkg"
+      public)))
+
+;; Preserve the code, category, positions and fetched source while
+;; relocating every display path before human or machine rendering.
+(define (build-package-cache-public-diagnostic!
+  [diag : (&mut compiler_diagnostic.CompilerDiagnostic)]
+  [stage : (& str)])
+  (:cold) : unit
+  (let
+    [normalized (fs.path-normalize stage)]
+    (set!
+      diag.message
+      (build-package-cache-public-text (& diag.message) stage (& normalized)))
+    (set!
+      diag.primary.path
+      (build-package-cache-public-path
+        (& diag.primary.path)
+        stage
+        (& normalized)))
+    (set!
+      diag.help
+      (build-package-cache-public-label (& diag.help) stage (& normalized)))
+    (for [i (iterator.range 0 diag.secondary.len)]
+      (let
+        [item (&mut (array-ref diag.secondary.slots i))]
+        (set!
+          item.span.path
+          (build-package-cache-public-path
+            (& item.span.path)
+            stage
+            (& normalized)))
+        (set!
+          item.label
+          (build-package-cache-public-label (& item.label) stage (& normalized)))
+        (set!
+          item.macro-name
+          (build-package-cache-public-label
+            (& item.macro-name)
+            stage
+            (& normalized)))))
+    (for [i (iterator.range 0 diag.notes.len)]
+      (set!
+        (array-ref diag.notes.slots i)
+        (build-package-cache-public-text
+          (& (array-ref diag.notes.slots i))
+          stage
+          (& normalized))))
+    (for [i (iterator.range 0 diag.fixes.len)]
+      (let
+        [fix (&mut (array-ref diag.fixes.slots i))]
+        (set!
+          fix.title
+          (build-package-cache-public-text (& fix.title) stage (& normalized)))
+        (for [j (iterator.range 0 fix.edits.len)]
+          (let
+            [edit (&mut (array-ref fix.edits.slots j))]
+            (set!
+              edit.span.path
+              (build-package-cache-public-path
+                (& edit.span.path)
+                stage
+                (& normalized)))
+            (set!
+              edit.replacement
+              (build-package-cache-public-text
+                (& edit.replacement)
+                stage
+                (& normalized)))))))))
+
+(define (build-package-cache-public-result
+  [result : ResultBuildPackageString]
+  [stage : (& str)]) : ResultBuildPackageString
+  (match result
+    [(Err (FetchedManifestFailure alias diag source))
+      (build-package-cache-public-diagnostic! (&mut (deref diag)) stage)
+      (Err (FetchedManifestFailure alias diag source))]
+    [(Err (or (CacheFailure diag) (PackageFailure diag)))
+      (build-package-cache-public-diagnostic! (&mut (deref diag)) stage)
+      (Err (CacheFailure diag))]
+    [(Err (OperationalFailure message))
+      (Err
+        (OperationalFailure
+          (build-package-cache-public-text
+            (& message)
+            stage
+            (& (fs.path-normalize stage)))))]
+    [_ result]))
+
 (define (build-package-cache-run-stage
   [sources : (&mut package_cache_core.PackageSourceInputs)]
   [attempt : (&mut git_events.Attempt)]
@@ -2997,12 +3185,12 @@
   (match (cache_tx.begin-stage staging staging-path fetch.cancel)
     [(CleanupFailed message)
       (set! attempt.cleanup-failed true)
-      (Err (build-package-cache-problem alias staging-path message))]
+      (Err (build-package-cache-problem alias destination-path message))]
     [(Err message)
       (set!
         attempt.interrupted
         (build-package-publication-cancelled? fetch.mask))
-      (Err (build-package-cache-problem alias staging-path message))]
+      (Err (build-package-cache-problem alias destination-path message))]
     [(Ok claimed)
       (with
         ([stage claimed cache_tx.drop-stage])
@@ -3033,8 +3221,10 @@
           [cleanup : String (cache_tx.finish! (&mut stage) staging)]
           (build-package-cache-finish
             attempt
-            (cache_tx.stage-path (& stage))
-            result
+            destination-path
+            (build-package-cache-public-result
+              result
+              (cache_tx.stage-path (& stage)))
             cleanup)))]))
 
 (define (build-package-cache-populate
@@ -3056,7 +3246,7 @@
         fetch.cancel
         cache_tx.StagingParent
         alias
-        (& path))
+        destination-path)
         [(Ok _) unit]
         [(Err failure)
           (set! attempt.interrupted true)
@@ -3082,10 +3272,10 @@
               destination
               (& path)
               (& staging))
-            (Err (build-package-cache-problem alias (& path) error)))]
+            (Err (build-package-cache-problem alias destination-path error)))]
         (build-package-cache-finish
           attempt
-          (& path)
+          destination-path
           result
           (build-package-cache-parent-close (&mut staging)))))))
 

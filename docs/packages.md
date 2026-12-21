@@ -300,6 +300,14 @@ object and requests depth one when supported. A server may refuse an unadvertise
 TypeLisp then fails without retrying, weakening the request or falling back.
 The pack is verified as that commit before its tree is written.
 
+Discovery, acquisition, the lock and cache metadata use the same
+`https://github.com/owner/repo.git` identity. String sources can omit the
+`.git` suffix. Both clean spellings expose the same artifact paths on a cache
+hit. A query before the pin triggers path redaction in events and is discarded
+before acquisition. Owner and repository are single ASCII components
+containing letters, digits, dots, hyphens or underscores. Empty components,
+`.` and `..` are rejected. A configured mirror changes only the transport origin.
+
 An active checkout can take longer than ten minutes. It times out after
 600 seconds without progress across connection setup, transfer, verification
 and staging. Successful connections, transferred HTTP bytes, completed fetch
@@ -320,8 +328,26 @@ directory, and a root `.git` is rejected. Only a cache hit ignores a root
 `.git`, which entries published by host Git in older releases contain. TypeLisp exclusively creates the four proof
 files in the staging directory and checks their identities under the slot
 lock before publication. TypeLisp exclusively creates the tracked checkout
-files through the claimed stage directory and verifies them by name, content
-and mode through the same handle before publication. After publication, additional
+files and directories through the claimed stage directory. Admission checks
+each name against the object created under its original parent, as well as
+checking contents and mode. Replacing a file with identical bytes or moving
+the original children into a new directory fails admission.
+
+A new checkout can contain at most 4,096 entries, counting both directories
+and files. The transaction retains one handle per entry, in addition to the
+stage, proofs and bounded traversal state. A lower OS handle limit can stop
+a fetch earlier. Linux pins the inode and Windows holds the file open while
+checking the volume and file ID. This evidence lives only in the transaction
+and never changes the portable inventory. The writer owns the private stage
+exclusively, including the Linux directory creation and reopen interval.
+Writers serialize publication under the slot lock. They release child handles
+after the last identity check and before rename on both platforms. A failed
+check or release stops publication and the transaction attempts cleanup.
+Public diagnostics omit the private stage path. Manifest errors retain the
+fetched source for positions. Synthetic cache errors have no source offsets
+and never read a file named by a display label.
+
+After publication, additional
 files under the root `target/` directory are allowed as derived outputs.
 Tracked files there can serve as the manifest entry or as imported sources. The compiler
 checks the path and blob of every source or include it loads from the fetched

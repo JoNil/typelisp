@@ -2465,7 +2465,7 @@
                 program-index
                 ctx.vars
                 backend-state)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -2478,7 +2478,7 @@
                 src
                 storage-words
                 backend-state)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -2499,7 +2499,7 @@
                   (be-ir-ty elem-ty)
                   disp
                   backend-state))
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -2512,7 +2512,7 @@
                 src
                 ty
                 backend-state)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -2526,7 +2526,7 @@
                 ty
                 program-index
                 backend-state)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -2539,7 +2539,7 @@
                 src
                 size
                 backend-state)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -2552,7 +2552,7 @@
                 length
                 ok-label
                 backend-state)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -2569,7 +2569,7 @@
                 (be-ir-ty to-ty)
                 program-index
                 backend-state)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -2584,7 +2584,7 @@
                 (be-ir-ty to-ty)
                 program-index
                 backend-state)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -2602,7 +2602,7 @@
                 rhs
                 (be-ir-ty ty)
                 backend-state)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -2616,7 +2616,7 @@
                 src
                 ty
                 backend-state)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -2630,7 +2630,7 @@
                 (& fma.c)
                 (& fma.ty)
                 backend-state)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -3024,7 +3024,7 @@
                 (and
                   (>
                     (compiler_ir_types.compiler-source-spans-instr-count
-                      (& ctx.spans))
+                      ctx.spans)
                     0)
                   (be_scalar.compiler-backend-stdlib-io-panic-name?
                     backend-state
@@ -3211,7 +3211,7 @@
                       ty
                       program-index
                       backend-state)])
-                (& ctx.spans)
+                ctx.spans
                 ctx.source-function
                 source-instr
                 ctx.func-diag))]
@@ -3242,7 +3242,7 @@
                         ctx.current-label
                         copies)
                         (compiler-backend-instr-error-at-spans
-                          (& ctx.spans)
+                          ctx.spans
                           ctx.source-function
                           source-instr
                           ctx.func-diag
@@ -3286,7 +3286,7 @@
                                   "\n"))))))]
                     [(Err message)
                       (compiler-backend-instr-error-from-spans
-                        (& ctx.spans)
+                        ctx.spans
                         ctx.source-function
                         source-instr
                         ctx.func-diag
@@ -3294,7 +3294,7 @@
                   (Ok direct-return))]
               [(Err message)
                 (compiler-backend-instr-error-from-spans
-                  (& ctx.spans)
+                  ctx.spans
                   ctx.source-function
                   source-instr
                   ctx.func-diag
@@ -3315,7 +3315,7 @@
                 ctx.vars
                 ""
                 "")
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -3339,7 +3339,7 @@
                 ctx.vars
                 ctx.ret-ty
                 program-index)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -3404,7 +3404,7 @@
                 ctx.blocks
                 program-index
                 ctx.vars)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
@@ -3423,7 +3423,7 @@
                 ctx.blocks
                 program-index
                 ctx.vars)
-              (& ctx.spans)
+              ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]))]))
@@ -15096,7 +15096,7 @@
   [functions : (& ctx_l compiler_ir_types.CompilerIrFunctionSeq)]
   [externs : (& ctx_l compiler_ir_types.CompilerIrExternSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [spans : compiler_ir_types.CompilerSourceSpans]
+  [spans : (& ctx_l compiler_ir_types.CompilerSourceSpans)]
   [program-spans : (& ctx_l compiler_ir_types.CompilerSourceSpans)]
   [span-index : (& ctx_l be_state.CompilerBackendSourceSpanIndex)]
   [func-diag : (& ctx_l compiler_diagnostic.CompilerDiagnostic)]
@@ -22595,11 +22595,66 @@
         emit-vars
         (compiler_regalloc.compiler-reg-plan-assignments plan))]))
 
+;; Drops the emission facts installed for one attempt's body: address
+;; forwarding, register groups and const packs, fuse-need counts and the gep
+;; displacement table.
+(define (compiler-backend-emit-facts-disable!
+  [backend-state : be_state.CompilerBackendState]) : unit
+  (let
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    (be_state.compiler-backend-function-state-set-bool!
+      function-state
+      be_state.compiler-backend-function-bool-identity-tail-forwarder-active
+      false)
+    (compiler-backend-addr-of-forwarding-disable! backend-state)
+    (be_facts.compiler-backend-group-vars-disable! backend-state)
+    (compiler-backend-fuse-need-disable! backend-state)
+    (compiler-backend-gep-fold-disable! function-state)))
+
+;; Returns an abandoned direct-%rsp attempt to the state planned before its
+;; body, so the retry emits that body again: the facts the attempt installed
+;; itself are dropped, and the gep ordinals, instruction cursor, one-shot
+;; operand overrides and sweep address staging it consumed are rewound.
+(define (compiler-backend-emit-attempt-rewind!
+  [backend-state : be_state.CompilerBackendState]) : unit
+  (let
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    (be_peephole.compiler-backend-sweep-addr-begin! backend-state)
+    (be_state.compiler-backend-function-state-set-bool!
+      function-state
+      be_state.compiler-backend-function-bool-identity-tail-forwarder-active
+      false)
+    (compiler-backend-addr-of-forwarding-disable! backend-state)
+    (compiler-backend-fuse-need-disable! backend-state)
+    (be_state.compiler-backend-function-state-set-i64!
+      function-state
+      be_state.compiler-backend-function-i64-gep-fold-cursor
+      0)
+    (be_state.compiler-backend-function-state-set-bool!
+      function-state
+      be_state.compiler-backend-function-bool-gep-fold-drift
+      false)
+    (be_state.compiler-backend-function-state-set-emit-instr-post-base!
+      function-state
+      0)
+    (be_state.compiler-backend-function-state-set-i64!
+      function-state
+      be_state.compiler-backend-function-i64-rax-override-var
+      -1)
+    (be_state.compiler-backend-function-state-set-i64!
+      function-state
+      be_state.compiler-backend-function-i64-rax-forward-pending-var
+      -1)
+    (compiler-backend-emit-home-overrides-disable! function-state)))
+
 (define (compiler-backend-emit-function
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [mode : be_state.CompilerBackendMode]
   [func : (& compiler_ir_types.CompilerIrFunction)]
+  [raw-blocks : compiler_ir_types.CompilerIrBlockList]
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
@@ -22611,13 +22666,11 @@
   [crt-entry : bool]
   [allow-rbp : bool]
   [allow-direct-rsp : bool]) : be_state.ResultCompilerBackend
-  ;; Each attempt consumes a working copy of `func`: `ctx.functions` keeps the
-  ;; slot intact, and the direct-%rsp and %rbp-demote retries below re-run
-  ;; from it. -O0 emits every function here (~38k attempts on src/main.tl,
-  ;; 2.6% direct-%rsp retries), so the copy stays shallow until the retry
-  ;; loops the emission tail instead of recursing.
-  (match (owned_view.compiler-owned-reference-shared-view func)
-    [(Function name params ret-ty vars raw-blocks function-abi cold?)
+  ;; `raw-blocks` is the body, moved out of `func`'s program slot; the slot
+  ;; keeps the signature, whose params `ctx.functions` readers consult during
+  ;; and after emission. Planning consumes its own copy of the params.
+  (match func
+    [(Function name source-params ret-ty vars _ source-abi cold?)
       ;; The provenance fallback diagnostic for this function: backend
       ;; errors raised while emitting its body stamp this function's source span
       ;; (or `1:1` when none was recorded) rather than always `1:1`.
@@ -22640,6 +22693,16 @@
         [scalar-registers-enabled : bool
           (be_state.compiler-backend-state-scalar-registers-enabled?
             backend-state)]
+        [params : compiler_ir_types.CompilerIrParamSeq
+          (compiler_ir_types.clone-compiler-ir-param-seq source-params)]
+        [function-abi : compiler_ir_types.CompilerIrFunctionAbi
+          (compiler_ir_types.clone-compiler-ir-function-abi source-abi)]
+        ;; Only a plan that homes a value in %rbp can need the demote retry
+        ;; below, which re-runs the owned pipeline on this copy of the body.
+        [demote-blocks : compiler_ir_types.CompilerIrBlockList
+          (if (and allow-rbp scalar-registers-enabled)
+            (compiler_ir_types.clone-compiler-ir-block-list (& raw-blocks))
+            (compiler_ir_types.compiler-ir-block-list-empty))]
         [_compact-switch : unit
           (begin
             (be_state.compiler-backend-function-scratch-set-bool!
@@ -23511,1345 +23574,1365 @@
                   program-index
                   name)
                 line-table)))
+          ;; A direct-%rsp attempt that fails its verdict emits again from
+          ;; here with direct-%rsp off: everything planned above stands, and
+          ;; compiler-backend-emit-attempt-rewind! returns what it consumed.
           (let
-            [_phi-targets : unit
-              (be_facts.compiler-backend-function-state-install-phi-targets!
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state)
-                (be_facts.compiler-backend-phi-target-labels-for-blocks
-                  emit-blocks-list))]
-            ;; Must precede the parameter spills: those store incoming registers
-            ;; into frame slots, and their references have to count.
-            [_frame-slot-flag : unit
-              (compiler-backend-frame-slot-referenced-reset! function-state)]
-            ;; Copy thunks: the fact that decides whether a copy may become a
-            ;; `call` (see compiler-backend-function-bool-has-returning-call).
-            [_copy-thunk-call-ok : unit
-              (be_state.compiler-backend-function-state-set-bool!
-                function-state
-                be_state.compiler-backend-function-bool-has-returning-call
-                has-returning-call)]
-            [planned-outgoing-space : i64
-              (if has-outgoing-candidate
-                (be_calls.compiler-backend-outgoing-frame-space
-                  type-segment-bases
-                  target
-                  emit-blocks-list
-                  types
-                  program-index)
-                0)]
-            [_outgoing-reserve : unit
-              (be_facts.compiler-backend-outgoing-reserve-set!
-                program-index.backend-state
-                planned-outgoing-space)]
-            ;; The base the dynamic bottom-of-frame slots (cycle temps,
-            ;; emergency spill) count down from: the maximum callee-save
-            ;; area, and NOTHING else. Initialized before parameter spills so
-            ;; entry parallel-move XMM cycle breaks have a valid cycle-temp base
-            ;; and their slot usage is preserved in the final frame size.
-            [dynamic-frame-base : i64
-              (be_facts.compiler-backend-frame-size
-                (be_scalar.compiler-backend-frame-slots-emergency-max
-                  slot-vars
-                  assignments
-                  program-index.backend-state))]
-            ;; The SIMD staging region (#7497) sits directly below the
-            ;; base, above the cycle temps and emergency slots, which
-            ;; move down by its size. A function whose body stages
-            ;; nothing plans 0 bytes and keeps its layout.
-            [simd-scratch-bytes : i64
-              (be_scalar.compiler-backend-simd-scratch-census
-                emit-blocks-list
-                (be_state.compiler-backend-function-state-current-mode
-                  function-state))]
-            [dynamic-slot-base : i64 (+ dynamic-frame-base simd-scratch-bytes)]
-            [_emergency-init : unit
-              (begin
-                (be_scalar.compiler-backend-simd-scratch-plan!
-                  function-state
-                  simd-scratch-bytes
-                  dynamic-frame-base)
-                (be_state.compiler-backend-function-scratch-set-i64!
-                  function-state
-                  be_state.compiler-backend-scratch-i64-cycle-temp-used-count
-                  0)
-                (be_state.compiler-backend-function-scratch-set-i64!
-                  function-state
-                  be_state.compiler-backend-scratch-i64-cycle-temp-base-offset
-                  (- 0 (+ dynamic-slot-base 8)))
-                (be_state.compiler-backend-function-scratch-set-bool!
-                  function-state
-                  be_state.compiler-backend-scratch-bool-emergency-used
-                  false)
-                (be_state.compiler-backend-function-scratch-set-bool!
-                  function-state
-                  be_state.compiler-backend-scratch-bool-emergency-pending
-                  false)
-                (be_state.compiler-backend-function-scratch-set-bool!
-                  function-state
-                  be_state.compiler-backend-scratch-bool-emergency-restore-suppressed
-                  false)
-                (be_state.compiler-backend-function-scratch-set-i64!
-                  function-state
-                  be_state.compiler-backend-scratch-i64-emergency-used-count
-                  0)
-                (be_state.compiler-backend-function-scratch-set-i64!
-                  function-state
-                  be_state.compiler-backend-scratch-i64-emergency-pending-count
-                  0)
-                (be_state.compiler-backend-function-scratch-set-i64-array!
-                  function-state
-                  be_state.compiler-backend-scratch-i64-array-emergency-regs
-                  (__tl_make-array i64 0))
-                (be_state.compiler-backend-function-scratch-set-i64-array!
-                  function-state
-                  be_state.compiler-backend-scratch-i64-array-emergency-save-locs
-                  (__tl_make-array i64 0))
-                (be_state.compiler-backend-function-scratch-set-i64!
-                  function-state
-                  be_state.compiler-backend-scratch-i64-emergency-slot-offset
-                  (-
-                    0
-                    (+
-                      dynamic-slot-base
-                      (+
-                        (be_scalar.compiler-backend-cycle-temp-frame-extra
-                          (be_scalar.compiler-backend-cycle-temp-max-slots))
-                        (be_scalar.compiler-backend-emergency-slot-size)))))
-                (be_state.compiler-backend-function-state-set-i64!
-                  function-state
-                  be_state.compiler-backend-function-i64-frame-may-escape
-                  frame-may-escape-known))]
-            [debug-position
-              (be_scalar.compiler-backend-debug-function-position
-                program-index
-                span-index
-                spans
-                name)]
-            [dwarf-function
-              (be_scalar.compiler-backend-dwarf-function-directive
-                target
-                program-index
-                span-index
-                (& debug-position)
-                name)]
-            [is-main? : bool
-              (string.eq
-                (be_state.compiler-backend-symbol-text-index program-index name)
-                "main")]
-            [fpo-target : bool (or target-policy.linux target-policy.windows)]
-            [has-callee-mask? : bool
-              (and
-                fpo-target
-                (!=
-                  (be_state.compiler-backend-function-state-i64
-                    function-state
-                    be_state.compiler-backend-function-i64-emit-callee-mask)
-                  0))]
-            [push-regs : (__tl_dyn-array String)
-              (if has-callee-mask?
-                (be_peephole.compiler-backend-rsp-rebase-make-push-regs)
-                (unsafe
-                  (ptr-read
-                    (ptr-addr-of
-                      be_peephole.compiler-backend-rsp-rebase-no-push))))]
-            [push-count : i64
-              (if has-callee-mask?
-                (compiler-backend-fill-push-csr-regs!
-                  assignments
-                  (&mut push-regs)
-                  program-index.backend-state)
-                0)]
-            [fpo-attempt : bool
-              (and
-                (not
-                  (and
-                    (be_state.compiler-backend-state-debug-info?
-                      program-index.backend-state)
-                    target-policy.linux))
-                fpo-target
-                (or
-                  (not
-                    (and
-                      target-policy.windows
-                      (be_operand.compiler-backend-plan-uses-win64-xmm-callee-regs?
+            [direct-allowed : bool allow-direct-rsp]
+            [attempt : be_state.ResultCompilerBackend (Ok "")]
+            (while true
+              (set!
+                attempt
+                (let
+                  [_phi-targets : unit
+                    (be_facts.compiler-backend-function-state-install-phi-targets!
+                      (be_state.compiler-backend-state-function-state
+                        program-index.backend-state)
+                      (be_facts.compiler-backend-phi-target-labels-for-blocks
+                        emit-blocks-list))]
+                  ;; Must precede the parameter spills: those store incoming registers
+                  ;; into frame slots, and their references have to count.
+                  [_frame-slot-flag : unit
+                    (compiler-backend-frame-slot-referenced-reset!
+                      function-state)]
+                  ;; Copy thunks: the fact that decides whether a copy may become a
+                  ;; `call` (see compiler-backend-function-bool-has-returning-call).
+                  [_copy-thunk-call-ok : unit
+                    (be_state.compiler-backend-function-state-set-bool!
+                      function-state
+                      be_state.compiler-backend-function-bool-has-returning-call
+                      has-returning-call)]
+                  [planned-outgoing-space : i64
+                    (if has-outgoing-candidate
+                      (be_calls.compiler-backend-outgoing-frame-space
+                        type-segment-bases
+                        target
+                        emit-blocks-list
+                        types
+                        program-index)
+                      0)]
+                  [_outgoing-reserve : unit
+                    (be_facts.compiler-backend-outgoing-reserve-set!
+                      program-index.backend-state
+                      planned-outgoing-space)]
+                  ;; The base the dynamic bottom-of-frame slots (cycle temps,
+                  ;; emergency spill) count down from: the maximum callee-save
+                  ;; area, and NOTHING else. Initialized before parameter spills so
+                  ;; entry parallel-move XMM cycle breaks have a valid cycle-temp base
+                  ;; and their slot usage is preserved in the final frame size.
+                  [dynamic-frame-base : i64
+                    (be_facts.compiler-backend-frame-size
+                      (be_scalar.compiler-backend-frame-slots-emergency-max
+                        slot-vars
                         assignments
-                        program-index.backend-state)))
-                  (= (bit-and push-count 1) 1)))]
-            [anchor-size-opt? : bool
-              (or
-                (be_state.compiler-backend-state-optimize-for-size?
-                  backend-state)
-                cold?)]
-            [pred-base-slots : i64
-              (be_scalar.compiler-backend-frame-slots-with-groups
-                slot-vars
-                assignments
-                program-index.backend-state)]
-            [pred-frame : i64
-              (if (or
-                (> planned-outgoing-space 0)
-                has-returning-call
-                (and
-                  target-policy.windows
-                  (be_operand.compiler-backend-plan-uses-callee-regs?
-                    assignments
-                    program-index.backend-state))
-                (and
-                  (> pred-base-slots 0)
-                  (or (not scalar-registers-enabled) (> emit-params.len 0))))
-                (+
-                  (be_facts.compiler-backend-frame-size pred-base-slots)
-                  planned-outgoing-space)
-                0)]
-            [pred-rz : bool
-              (and
-                target-policy.red-zone
-                (not
-                  (be_state.compiler-backend-current-fn-win64? backend-state))
-                (> pred-frame 0)
-                (<= pred-frame 128)
-                (= planned-outgoing-space 0)
-                (not has-returning-call))]
-            [pred-bare : bool (and (= pred-frame 0) (not has-returning-call))]
-            [pred-sub-s : i64
-              (if (or pred-rz pred-bare)
-                0
-                (+ pred-frame 8))]
-            [pred-bias-neg : i64
-              (if pred-rz
-                0
-                pred-frame)]
-            [pred-bias-pos : i64 (- pred-sub-s 8)]
-            [pred-noff-floor : i64
-              (if pred-rz
-                -128
-                0)]
-            [pred-anchor-eligible? : bool
-              (and
-                scalar-registers-enabled
-                fpo-attempt
-                (not
-                  (be_state.compiler-backend-state-debug-info? backend-state))
-                (not pred-rz)
-                (not pred-bare)
-                (> pred-frame 0)
-                (not
-                  (be_operand.compiler-backend-plan-uses-reg?
-                    backend-state
-                    assignments
-                    compiler_abi.compiler-reg-id-rbp))
-                (not
-                  (string.is-string-prefix-at (& symbol) "_tl_stdlib_crypto_" 0))
-                (or anchor-size-opt? (>= pred-frame 1024)))]
-            [direct-rsp-eligible? : bool
-              (and
-                allow-direct-rsp
-                fpo-attempt
-                (= push-count 0)
-                (not identity-tail-forwarder?)
-                (not has-syscall)
-                (not is-main?)
-                (= simd-scratch-bytes 0)
-                ;; At -O2 a direct-%rsp retry re-runs scalar regalloc, so only
-                ;; enable direct-%rsp when frame>0 and non-red-zone are certain.
-                (or
-                  (not scalar-registers-enabled)
-                  (and
-                    (or (> planned-outgoing-space 0) has-returning-call)
-                    (> pred-frame 0)
-                    (or
-                      (> pred-frame 128)
-                      (> planned-outgoing-space 0)
-                      (not target-policy.red-zone)
-                      (be_state.compiler-backend-current-fn-win64?
-                        backend-state))))
-                (not
-                  (be_operand.compiler-backend-plan-uses-reg?
-                    backend-state
-                    assignments
-                    compiler_abi.compiler-reg-id-rbp))
-                (not pred-anchor-eligible?))]
-            [saved-abort-counter : i64
-              (if direct-rsp-eligible?
-                (be_state.compiler-backend-state-abort-site-counter
-                  backend-state)
-                0)]
-            [_direct-rsp-init : unit
-              (begin
-                (be_state.compiler-backend-function-state-set-bool!
-                  function-state
-                  be_state.compiler-backend-function-bool-direct-rsp-active
-                  direct-rsp-eligible?)
-                (be_state.compiler-backend-function-state-set-bool!
-                  function-state
-                  be_state.compiler-backend-function-bool-direct-rsp-tainted
-                  false)
-                (be_state.compiler-backend-function-state-set-bool!
-                  function-state
-                  be_state.compiler-backend-function-bool-direct-rsp-red-zone
-                  (and direct-rsp-eligible? pred-rz))
-                (when
-                  direct-rsp-eligible?
-                  (be_state.compiler-backend-function-state-set-i64!
-                    function-state
-                    be_state.compiler-backend-function-i64-direct-rsp-bias-neg
-                    pred-bias-neg)
-                  (be_state.compiler-backend-function-state-set-i64!
-                    function-state
-                    be_state.compiler-backend-function-i64-direct-rsp-bias-pos
-                    pred-bias-pos)
-                  (be_state.compiler-backend-function-state-set-i64!
-                    function-state
-                    be_state.compiler-backend-function-i64-direct-rsp-sub-s
-                    pred-sub-s)
-                  (be_state.compiler-backend-function-state-set-i64!
-                    function-state
-                    be_state.compiler-backend-function-i64-direct-rsp-noff-floor
-                    pred-noff-floor)))]
-            [spills
-              (try
-                (if identity-tail-forwarder?
-                  (be_state.ResultCompilerBackend.Ok "")
-                  (if (compiler-backend-spmd-private-function?
-                    program-index.backend-state
-                    name)
-                    (compiler-backend-emit-spmd-private-param-spills
-                      type-segment-bases
-                      target
-                      assignments
-                      emit-params
-                      slot-vars
-                      program-index.backend-state)
-                    (compiler-backend-emit-param-spills
-                      type-segment-bases
-                      target
-                      assignments
-                      emit-params
-                      0
-                      0
-                      0
-                      0
-                      (be_operand.compiler-backend-index-c-export?
-                        program-index
-                        name)
+                        program-index.backend-state))]
+                  ;; The SIMD staging region (#7497) sits directly below the
+                  ;; base, above the cycle temps and emergency slots, which
+                  ;; move down by its size. A function whose body stages
+                  ;; nothing plans 0 bytes and keeps its layout.
+                  [simd-scratch-bytes : i64
+                    (be_scalar.compiler-backend-simd-scratch-census
+                      emit-blocks-list
+                      (be_state.compiler-backend-function-state-current-mode
+                        function-state))]
+                  [dynamic-slot-base : i64
+                    (+ dynamic-frame-base simd-scratch-bytes)]
+                  [_emergency-init : unit
+                    (begin
+                      (be_scalar.compiler-backend-simd-scratch-plan!
+                        function-state
+                        simd-scratch-bytes
+                        dynamic-frame-base)
+                      (be_state.compiler-backend-function-scratch-set-i64!
+                        function-state
+                        be_state.compiler-backend-scratch-i64-cycle-temp-used-count
+                        0)
+                      (be_state.compiler-backend-function-scratch-set-i64!
+                        function-state
+                        be_state.compiler-backend-scratch-i64-cycle-temp-base-offset
+                        (- 0 (+ dynamic-slot-base 8)))
+                      (be_state.compiler-backend-function-scratch-set-bool!
+                        function-state
+                        be_state.compiler-backend-scratch-bool-emergency-used
+                        false)
+                      (be_state.compiler-backend-function-scratch-set-bool!
+                        function-state
+                        be_state.compiler-backend-scratch-bool-emergency-pending
+                        false)
+                      (be_state.compiler-backend-function-scratch-set-bool!
+                        function-state
+                        be_state.compiler-backend-scratch-bool-emergency-restore-suppressed
+                        false)
+                      (be_state.compiler-backend-function-scratch-set-i64!
+                        function-state
+                        be_state.compiler-backend-scratch-i64-emergency-used-count
+                        0)
+                      (be_state.compiler-backend-function-scratch-set-i64!
+                        function-state
+                        be_state.compiler-backend-scratch-i64-emergency-pending-count
+                        0)
+                      (be_state.compiler-backend-function-scratch-set-i64-array!
+                        function-state
+                        be_state.compiler-backend-scratch-i64-array-emergency-regs
+                        (__tl_make-array i64 0))
+                      (be_state.compiler-backend-function-scratch-set-i64-array!
+                        function-state
+                        be_state.compiler-backend-scratch-i64-array-emergency-save-locs
+                        (__tl_make-array i64 0))
+                      (be_state.compiler-backend-function-scratch-set-i64!
+                        function-state
+                        be_state.compiler-backend-scratch-i64-emergency-slot-offset
+                        (-
+                          0
+                          (+
+                            dynamic-slot-base
+                            (+
+                              (be_scalar.compiler-backend-cycle-temp-frame-extra
+                                (be_scalar.compiler-backend-cycle-temp-max-slots))
+                              (be_scalar.compiler-backend-emergency-slot-size)))))
+                      (be_state.compiler-backend-function-state-set-i64!
+                        function-state
+                        be_state.compiler-backend-function-i64-frame-may-escape
+                        frame-may-escape-known))]
+                  [debug-position
+                    (be_scalar.compiler-backend-debug-function-position
                       program-index
-                      slot-vars
-                      program-index.backend-state))))]
-            [dwarf-parameters
-              (cond
-                [(string.eq (& dwarf-function) "") ""]
-                [(and scalar-pipeline? (not identity-tail-forwarder?))
-                  (compiler-backend-dwarf-parameter-directives
-                    (& emit-params)
-                    (& emit-blocks-list)
-                    assignments
-                    slot-vars
-                    name
-                    backend-state)]
-                [else "    .tl_dwarf_home\n"])]
-            [direct-prefix-buf : String
-              (if (and
-                direct-rsp-eligible?
-                (> (string.string-length (& dwarf-parameters)) 0))
-                (str_cat.str-cat (& spills) (& dwarf-parameters))
-                "")]
-            [direct-suffix : String
-              (if direct-rsp-eligible?
-                (be_calls.compiler-backend-return-epilogue
-                  program-index.backend-state
-                  name
-                  assignments
-                  slot-vars
-                  emit-blocks-list)
-                "")]
-            [_addr-forward : unit
-              (compiler-backend-addr-of-forwarding-enable-with-remat!
-                program-index.backend-state
-                emit-vars
-                (& emit-params)
-                (& emit-blocks-list)
-                (& use-counts)
-                (& remat-addr-of-src))]
-            ;; #jump-forward: installed unconditionally (empty when the function
-            ;; has no jump-only block) so no previous function's table can leak
-            ;; into this one. Built after address forwarding is enabled: a phi
-            ;; copy whose source is a forwarded address is a `leaq` on the edge
-            ;; even when both vars share a home, so without those facts a block
-            ;; that has to emit it would look jump-only.
-            [_jump-forward : unit
-              (be_state.compiler-backend-function-state-set-i64-array!
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state)
-                be_state.compiler-backend-function-i64-array-jump-forward
-                (be_calls.compiler-backend-jump-forward-build
-                  program-index.backend-state
-                  assignments
-                  emit-blocks-list))]
-            [_non-nan-floats : unit
-              (be_simd.compiler-backend-non-nan-float-plan!
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state)
-                emit-vars
-                (& emit-params)
-                (& emit-blocks-list)
-                has-vector-float-binop)]
-            [_normalized-ext : unit
-              (be_state.compiler-backend-function-state-set-i64-array!
-                function-state
-                be_state.compiler-backend-function-i64-array-normalized-ext
-                (compiler_regalloc.compiler-reg-norm-ext
-                  (cond [plan-has-reg-home? emit-vars] [else 0])
-                  (& emit-params)
-                  (& emit-blocks-list)
-                  types))]
-            [_shift-count-bounds : unit
-              (be_state.compiler-backend-function-state-set-i64-array!
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state)
-                be_state.compiler-backend-function-i64-array-shift-count-bounds
-                (if has-var-shift
-                  (be_scalar.compiler-backend-shift-count-bounds
-                    emit-vars
-                    emit-params
-                    emit-blocks-list)
-                  (__tl_make-array i64 0)))]
-            [_shift-count-mask-free : unit
-              (be_state.compiler-backend-function-state-set-i64-array!
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state)
-                be_state.compiler-backend-function-i64-array-shift-count-mask-free
-                (if has-var-shift
-                  (be_scalar.compiler-backend-shift-count-mask-free
-                    emit-vars
-                    (& emit-blocks-list)
-                    (& use-counts))
-                  (__tl_make-array i64 0)))]
-            [_fuse-need : unit
-              (compiler-backend-fuse-need-enable!
-                program-index.backend-state
-                use-counts
-                fuse-free-counts)]
-            [_identity-tail-forwarder : unit
-              (be_state.compiler-backend-function-state-set-bool!
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state)
-                be_state.compiler-backend-function-bool-identity-tail-forwarder-active
-                identity-tail-forwarder?)]
-            ;; Frame retries share the function state. Only guards emitted by
-            ;; this attempt need a home area.
-            [_plain-abort-reset : unit
-              (begin
-                (be_state.compiler-backend-function-state-set-bool!
-                  function-state
-                  be_state.compiler-backend-function-bool-plain-abort
-                  false)
-                (be_state.compiler-backend-function-state-set-bool!
-                  function-state
-                  be_state.compiler-backend-function-bool-plain-bounds
-                  false))]
-            [blocks-result : be_state.ResultCompilerBackend
-              (compiler-backend-emit-blocks
-                type-segment-bases
-                (& label-scope)
-                name
-                (& emit-blocks-list)
-                assignments
-                slot-vars
-                types
-                ret-ty
-                plan
-                functions
-                externs
-                program-index
-                emit-spans
-                spans
-                span-index
-                (& func-diag)
-                (if direct-rsp-eligible?
-                  (if (> (string.string-length (& dwarf-parameters)) 0)
-                    (& direct-prefix-buf)
-                    (& spills))
-                  (& direct-prefix-buf))
-                (& direct-suffix))]
-            [_direct-rsp-off : unit
-              (begin
-                (be_state.compiler-backend-function-state-set-bool!
-                  function-state
-                  be_state.compiler-backend-function-bool-direct-rsp-active
-                  false)
-                (be_state.compiler-backend-function-state-set-bool!
-                  function-state
-                  be_state.compiler-backend-function-bool-direct-rsp-red-zone
-                  false))]
-            (match blocks-result
-              [(Ok body)
-                ;; GAP9 drift check: every Gep must have consumed its
-                ;; ordinal, and consumed it with a matching shape. Either
-                ;; half failing means a displacement could have been
-                ;; misapplied, so fail the compile loudly instead of
-                ;; emitting wrong addressing. The SIMD staging plan is
-                ;; checked the same way: the census must have sized the
-                ;; region to exactly what the body claimed.
-                (if (or
-                  (compiler-backend-gep-fold-audit-failed? function-state)
-                  (be_scalar.compiler-backend-simd-scratch-drift?
-                    function-state))
-                  (be_state.compiler-backend-instr-error
-                    func-diag
-                    (str_cat.str-cat
-                      (if (compiler-backend-gep-fold-audit-failed?
-                        function-state)
-                        "backend: gep displacement ordinal drift"
-                        (compiler-backend-simd-scratch-drift-message
-                          function-state))
-                      " in "
+                      span-index
+                      spans
+                      name)]
+                  [dwarf-function
+                    (be_scalar.compiler-backend-dwarf-function-directive
+                      target
+                      program-index
+                      span-index
+                      (& debug-position)
+                      name)]
+                  [is-main? : bool
+                    (string.eq
                       (be_state.compiler-backend-symbol-text-index
                         program-index
-                        name)))
-                  (let
-                    [bounds-tail : String
-                      (if (be_state.compiler-backend-function-state-bool?
-                        function-state
-                        be_state.compiler-backend-function-bool-plain-bounds)
-                        (str_cat.str-cat
-                          ".L"
-                          label-scope
-                          "_tl_bounds_fail:\n"
-                          (be_facts.compiler-backend-plain-abort-call
-                            backend-state
-                            "tl_oob_abort"))
-                        "")]
-                    ;; Abort calls share the outgoing area, but their home
-                    ;; space does not make otherwise unused local slots live.
-                    [outgoing-frame-space : i64
-                      (if (and
-                        (<
-                          planned-outgoing-space
-                          target-policy.outgoing-shadow-space)
-                        (be_state.compiler-backend-function-state-bool?
+                        name)
+                      "main")]
+                  [fpo-target : bool
+                    (or target-policy.linux target-policy.windows)]
+                  [has-callee-mask? : bool
+                    (and
+                      fpo-target
+                      (!=
+                        (be_state.compiler-backend-function-state-i64
                           function-state
-                          be_state.compiler-backend-function-bool-plain-abort))
-                        target-policy.outgoing-shadow-space
-                        planned-outgoing-space)]
-                    [dynamic-frame-extra : i64
-                      (+
-                        simd-scratch-bytes
-                        (be_scalar.compiler-backend-cycle-temp-frame-extra-needed
-                          (be_state.compiler-backend-function-scratch-i64
-                            function-state
-                            be_state.compiler-backend-scratch-i64-cycle-temp-used-count)
-                          (be_state.compiler-backend-function-scratch-bool?
-                            function-state
-                            be_state.compiler-backend-scratch-bool-emergency-used))
-                        (be_scalar.compiler-backend-emergency-frame-extra
-                          (be_state.compiler-backend-function-scratch-i64
-                            function-state
-                            be_state.compiler-backend-scratch-i64-emergency-used-count)))]
-                    [frame : i64
-                      (+
-                        (+
-                          (be_facts.compiler-backend-frame-size
-                            (+
-                              (if (or
-                                (be_state.compiler-backend-function-scratch-bool?
-                                  function-state
-                                  be_state.compiler-backend-scratch-bool-emergency-used)
-                                (>
-                                  (be_state.compiler-backend-function-scratch-i64
-                                    function-state
-                                    be_state.compiler-backend-scratch-i64-cycle-temp-used-count)
-                                  0)
-                                (> simd-scratch-bytes 0))
-                                ;; A dynamic bottom-of-frame slot was used:
-                                ;; reserve the max callee-save area so those
-                                ;; slots never overlap on-demand CSR saves.
-                                (be_scalar.compiler-backend-frame-slots-emergency-max
-                                  slot-vars
-                                  assignments
-                                  program-index.backend-state)
-                                ;; Nothing named a frame slot: the slot
-                                ;; region is dead. Leaf helpers stop paying
-                                ;; sub/add for a frame they never touch.
-                                ;; Outgoing stack args are %rsp-relative
-                                ;; and stay accounted separately below.
-                                ;; The call term asks about RETURNING calls
-                                ;; only: a tail transfer leaves through the
-                                ;; epilogue with the entry %rsp restored,
-                                ;; so it can no more use a slot region than
-                                ;; a leaf can. Its own stack argument space
-                                ;; is in outgoing-frame-space above.
-                                ;; Windows has no red zone: a function that
-                                ;; saves callee registers into the slot
-                                ;; region keeps it, so no save lands below
-                                ;; %rsp and every save is described at a
-                                ;; nonnegative offset from the allocation.
-                                (if (or
-                                  (be_state.compiler-backend-function-state-bool?
-                                    function-state
-                                    be_state.compiler-backend-function-bool-frame-slot-referenced)
-                                  (> planned-outgoing-space 0)
-                                  has-returning-call
-                                  (and
-                                    target-policy.windows
-                                    (be_operand.compiler-backend-plan-uses-callee-regs?
-                                      assignments
-                                      program-index.backend-state)))
-                                  (be_scalar.compiler-backend-frame-slots-with-groups
-                                    slot-vars
-                                    assignments
-                                    program-index.backend-state)
-                                  0))
-                              0))
-                          outgoing-frame-space)
-                        dynamic-frame-extra)]
-                    [_addr-forward-done : unit
-                      (begin
-                        (be_state.compiler-backend-function-state-set-bool!
-                          (be_state.compiler-backend-state-function-state
-                            program-index.backend-state)
-                          be_state.compiler-backend-function-bool-identity-tail-forwarder-active
-                          false)
-                        (compiler-backend-addr-of-forwarding-disable!
-                          program-index.backend-state)
-                        (be_facts.compiler-backend-group-vars-disable!
-                          program-index.backend-state)
-                        (compiler-backend-fuse-need-disable!
-                          program-index.backend-state)
-                        (compiler-backend-gep-fold-disable! function-state))]
-                    [saving-prologue-body : String
-                      (if direct-rsp-eligible?
-                        ""
-                        (str_cat.str-cat
-                          (be_scalar.compiler-backend-emit-save-callee-regs
-                            assignments
-                            slot-vars
-                            program-index.backend-state)
-                          (compiler-backend-emit-windows-main-argv-capture
-                            target
-                            (be_state.compiler-backend-symbol-text-index
-                              program-index
-                              name)
-                            emit-entry
-                            crt-entry)
-                          (compiler-backend-emit-linux-crt-main-argv-capture
-                            target
-                            (be_state.compiler-backend-symbol-text-index
-                              program-index
-                              name)
-                            crt-entry
-                            plan)
-                          (if (and
-                            is-main?
-                            (or
-                              target-policy.windows
-                              (and crt-entry target-policy.linux)))
-                            (be_data.compiler-backend-global-initializers
-                              type-segment-bases
-                              target
-                              globals
-                              program-index)
-                            "")
-                          spills
-                          dwarf-parameters))]
-                    [framed-body : String
-                      (if (or
-                        direct-rsp-eligible?
-                        (= (string.string-length (& saving-prologue-body)) 0))
-                        body
-                        (str_cat.str-cat saving-prologue-body body ""))]
-                    ;; Append the shared epilogue and the shared failure target.
-                    [post-prologue : String
-                      (let
-                        [ret-epi : String
-                          (if direct-rsp-eligible?
-                            ""
-                            (be_calls.compiler-backend-return-epilogue
-                              program-index.backend-state
-                              name
-                              assignments
-                              slot-vars
-                              emit-blocks-list))]
-                        (if (and
-                          (= (string.string-length (& ret-epi)) 0)
-                          (= (string.string-length (& bounds-tail)) 0))
-                          framed-body
-                          (str_cat.str-cat framed-body ret-epi bounds-tail)))]
-                    ;; RG-1: the callee-saved summary line, emitted where
-                    ;; the save set is final.
-                    [_trace-csr : unit
-                      (if (compiler_regalloc.compiler-reg-debug-trace-homes?)
-                        (be_scalar.compiler-backend-trace-csr-line!
-                          program-index.backend-state
-                          (be_state.compiler-backend-symbol-text-index
-                            program-index
-                            name)
-                          assignments
-                          csr-body-mask
-                          push-count)
-                        unit)]
-                    ;; Push rebase deletes the save/restore pairs. With no
-                    ;; other slots, keep just the outgoing area. Dynamic
-                    ;; extras include SIMD staging, cycle temps and emergency
-                    ;; spills. Direct %rsp emission requires zero pushes.
-                    [fpo-frame-full : i64
-                      (if (and
-                        fpo-attempt
-                        (> push-count 0)
-                        (not
-                          (be_state.compiler-backend-function-state-bool?
-                            function-state
-                            be_state.compiler-backend-function-bool-nonsave-frame-slot-referenced))
-                        (or
-                          (= outgoing-frame-space 0)
-                          (not
-                            (be_state.compiler-backend-state-debug-info?
-                              backend-state)))
-                        (= dynamic-frame-extra 0)
-                        (<
-                          (be_operand.compiler-backend-win64-xmm-callee-highest
-                            assignments
-                            program-index.backend-state)
-                          0))
-                        outgoing-frame-space
-                        frame)]
-                    ;; The alignment duty is only consulted for zero frames
-                    ;; (`fpo-bare-frame` / `rsp-rebase-push-sub`) and SysV
-                    ;; red-zone candidates (frame <= 128, outgoing == 0).
-                    [need-call-align? : bool
-                      (or
-                        (= frame 0)
-                        (= fpo-frame-full 0)
+                          be_state.compiler-backend-function-i64-emit-callee-mask)
+                        0))]
+                  [push-regs : (__tl_dyn-array String)
+                    (if has-callee-mask?
+                      (be_peephole.compiler-backend-rsp-rebase-make-push-regs)
+                      (unsafe
+                        (ptr-read
+                          (ptr-addr-of
+                            be_peephole.compiler-backend-rsp-rebase-no-push))))]
+                  [push-count : i64
+                    (if has-callee-mask?
+                      (compiler-backend-fill-push-csr-regs!
+                        assignments
+                        (&mut push-regs)
+                        program-index.backend-state)
+                      0)]
+                  [fpo-attempt : bool
+                    (and
+                      (not
                         (and
-                          target-policy.red-zone
-                          (not
-                            (be_state.compiler-backend-current-fn-win64?
-                              backend-state))
-                          (<= fpo-frame-full 128)
-                          (= outgoing-frame-space 0)))]
-                    [_call-align : unit
-                      (be_state.compiler-backend-function-state-set-bool!
-                        function-state
-                        be_state.compiler-backend-function-bool-call-align-needed
-                        (if need-call-align?
-                          (be_peephole.compiler-backend-text-has-call-needing-align?
-                            post-prologue
-                            (not target-policy.linux-syscall))
-                          true))]
-                    [_fpo-bare : unit
-                      (be_state.compiler-backend-function-state-set-bool!
-                        function-state
-                        be_state.compiler-backend-function-bool-fpo-bare-frame
-                        (and
-                          fpo-attempt
-                          (= push-count 0)
-                          (= frame 0)
-                          (not
-                            (be_state.compiler-backend-function-state-bool?
-                              function-state
-                              be_state.compiler-backend-function-bool-frame-slot-referenced))
-                          (not
-                            (be_state.compiler-backend-function-state-bool?
-                              function-state
-                              be_state.compiler-backend-function-bool-call-align-needed))))]
-                    ;; T1-6 (a): red-zone decision.
-                    [_red-zone : unit
-                      (be_peephole.compiler-backend-red-zone-decide!
-                        program-index.backend-state
-                        post-prologue
-                        fpo-attempt
-                        fpo-frame-full
-                        outgoing-frame-space
-                        false)]
-                    ;; Squeeze the save band only if the slot region remains.
-                    [squeeze-slots : i64
-                      (if (and
-                        fpo-attempt
-                        (> push-count 0)
-                        (> fpo-frame-full outgoing-frame-space)
-                        (<
-                          (be_operand.compiler-backend-win64-xmm-callee-highest
-                            assignments
-                            program-index.backend-state)
-                          0)
-                        (not
-                          (be_operand.compiler-backend-red-zone?
-                            program-index.backend-state)))
-                        (-
-                          (be_operand.compiler-backend-frame-slots
-                            slot-vars
-                            assignments
-                            program-index.backend-state)
-                          slot-vars)
-                        0)]
-                    [squeeze-attempt : i64 (bit-and (* 8 squeeze-slots) -16)]
-                    [anchor-pre-eligible? : bool
-                      (and
-                        scalar-registers-enabled
-                        fpo-attempt
-                        (not
                           (be_state.compiler-backend-state-debug-info?
-                            backend-state))
-                        (not
-                          (be_operand.compiler-backend-red-zone?
-                            program-index.backend-state))
-                        (not
-                          (be_state.compiler-backend-function-state-bool?
-                            function-state
-                            be_state.compiler-backend-function-bool-fpo-bare-frame))
-                        (not
-                          (be_operand.compiler-backend-plan-uses-reg?
-                            backend-state
-                            assignments
-                            compiler_abi.compiler-reg-id-rbp))
+                            program-index.backend-state)
+                          target-policy.linux))
+                      fpo-target
+                      (or
                         (not
                           (and
                             target-policy.windows
                             (be_operand.compiler-backend-plan-uses-win64-xmm-callee-regs?
                               assignments
                               program-index.backend-state)))
-                        (not
-                          (string.is-string-prefix-at
-                            (& symbol)
-                            "_tl_stdlib_crypto_"
-                            0))
+                        (= (bit-and push-count 1) 1)))]
+                  [anchor-size-opt? : bool
+                    (or
+                      (be_state.compiler-backend-state-optimize-for-size?
+                        backend-state)
+                      cold?)]
+                  [pred-base-slots : i64
+                    (be_scalar.compiler-backend-frame-slots-with-groups
+                      slot-vars
+                      assignments
+                      program-index.backend-state)]
+                  [pred-frame : i64
+                    (if (or
+                      (> planned-outgoing-space 0)
+                      has-returning-call
+                      (and
+                        target-policy.windows
+                        (be_operand.compiler-backend-plan-uses-callee-regs?
+                          assignments
+                          program-index.backend-state))
+                      (and
+                        (> pred-base-slots 0)
                         (or
-                          anchor-size-opt?
-                          (>= (- fpo-frame-full squeeze-attempt) 1024)))]
-                    [direct-rsp-verified? : bool
-                      (if (not direct-rsp-eligible?)
-                        false
+                          (not scalar-registers-enabled)
+                          (> emit-params.len 0))))
+                      (+
+                        (be_facts.compiler-backend-frame-size pred-base-slots)
+                        planned-outgoing-space)
+                      0)]
+                  [pred-rz : bool
+                    (and
+                      target-policy.red-zone
+                      (not
+                        (be_state.compiler-backend-current-fn-win64?
+                          backend-state))
+                      (> pred-frame 0)
+                      (<= pred-frame 128)
+                      (= planned-outgoing-space 0)
+                      (not has-returning-call))]
+                  [pred-bare : bool
+                    (and (= pred-frame 0) (not has-returning-call))]
+                  [pred-sub-s : i64
+                    (if (or pred-rz pred-bare)
+                      0
+                      (+ pred-frame 8))]
+                  [pred-bias-neg : i64
+                    (if pred-rz
+                      0
+                      pred-frame)]
+                  [pred-bias-pos : i64 (- pred-sub-s 8)]
+                  [pred-noff-floor : i64
+                    (if pred-rz
+                      -128
+                      0)]
+                  [pred-anchor-eligible? : bool
+                    (and
+                      scalar-registers-enabled
+                      fpo-attempt
+                      (not
+                        (be_state.compiler-backend-state-debug-info?
+                          backend-state))
+                      (not pred-rz)
+                      (not pred-bare)
+                      (> pred-frame 0)
+                      (not
+                        (be_operand.compiler-backend-plan-uses-reg?
+                          backend-state
+                          assignments
+                          compiler_abi.compiler-reg-id-rbp))
+                      (not
+                        (string.is-string-prefix-at
+                          (& symbol)
+                          "_tl_stdlib_crypto_"
+                          0))
+                      (or anchor-size-opt? (>= pred-frame 1024)))]
+                  [direct-rsp-eligible? : bool
+                    (and
+                      direct-allowed
+                      fpo-attempt
+                      (= push-count 0)
+                      (not identity-tail-forwarder?)
+                      (not has-syscall)
+                      (not is-main?)
+                      (= simd-scratch-bytes 0)
+                      ;; At -O2 a direct-%rsp retry re-runs scalar regalloc, so only
+                      ;; enable direct-%rsp when frame>0 and non-red-zone are certain.
+                      (or
+                        (not scalar-registers-enabled)
+                        (and
+                          (or (> planned-outgoing-space 0) has-returning-call)
+                          (> pred-frame 0)
+                          (or
+                            (> pred-frame 128)
+                            (> planned-outgoing-space 0)
+                            (not target-policy.red-zone)
+                            (be_state.compiler-backend-current-fn-win64?
+                              backend-state))))
+                      (not
+                        (be_operand.compiler-backend-plan-uses-reg?
+                          backend-state
+                          assignments
+                          compiler_abi.compiler-reg-id-rbp))
+                      (not pred-anchor-eligible?))]
+                  [saved-abort-counter : i64
+                    (if direct-rsp-eligible?
+                      (be_state.compiler-backend-state-abort-site-counter
+                        backend-state)
+                      0)]
+                  [_direct-rsp-init : unit
+                    (begin
+                      (be_state.compiler-backend-function-state-set-bool!
+                        function-state
+                        be_state.compiler-backend-function-bool-direct-rsp-active
+                        direct-rsp-eligible?)
+                      (be_state.compiler-backend-function-state-set-bool!
+                        function-state
+                        be_state.compiler-backend-function-bool-direct-rsp-tainted
+                        false)
+                      (be_state.compiler-backend-function-state-set-bool!
+                        function-state
+                        be_state.compiler-backend-function-bool-direct-rsp-red-zone
+                        (and direct-rsp-eligible? pred-rz))
+                      (when
+                        direct-rsp-eligible?
+                        (be_state.compiler-backend-function-state-set-i64!
+                          function-state
+                          be_state.compiler-backend-function-i64-direct-rsp-bias-neg
+                          pred-bias-neg)
+                        (be_state.compiler-backend-function-state-set-i64!
+                          function-state
+                          be_state.compiler-backend-function-i64-direct-rsp-bias-pos
+                          pred-bias-pos)
+                        (be_state.compiler-backend-function-state-set-i64!
+                          function-state
+                          be_state.compiler-backend-function-i64-direct-rsp-sub-s
+                          pred-sub-s)
+                        (be_state.compiler-backend-function-state-set-i64!
+                          function-state
+                          be_state.compiler-backend-function-i64-direct-rsp-noff-floor
+                          pred-noff-floor)))]
+                  [spills
+                    (try
+                      (if identity-tail-forwarder?
+                        (be_state.ResultCompilerBackend.Ok "")
+                        (if (compiler-backend-spmd-private-function?
+                          program-index.backend-state
+                          name)
+                          (compiler-backend-emit-spmd-private-param-spills
+                            type-segment-bases
+                            target
+                            assignments
+                            emit-params
+                            slot-vars
+                            program-index.backend-state)
+                          (compiler-backend-emit-param-spills
+                            type-segment-bases
+                            target
+                            assignments
+                            emit-params
+                            0
+                            0
+                            0
+                            0
+                            (be_operand.compiler-backend-index-c-export?
+                              program-index
+                              name)
+                            program-index
+                            slot-vars
+                            program-index.backend-state))))]
+                  [dwarf-parameters
+                    (cond
+                      [(string.eq (& dwarf-function) "") ""]
+                      [(and scalar-pipeline? (not identity-tail-forwarder?))
+                        (compiler-backend-dwarf-parameter-directives
+                          (& emit-params)
+                          (& emit-blocks-list)
+                          assignments
+                          slot-vars
+                          name
+                          backend-state)]
+                      [else "    .tl_dwarf_home\n"])]
+                  [direct-prefix-buf : String
+                    (if (and
+                      direct-rsp-eligible?
+                      (> (string.string-length (& dwarf-parameters)) 0))
+                      (str_cat.str-cat (& spills) (& dwarf-parameters))
+                      "")]
+                  [direct-suffix : String
+                    (if direct-rsp-eligible?
+                      (be_calls.compiler-backend-return-epilogue
+                        program-index.backend-state
+                        name
+                        assignments
+                        slot-vars
+                        emit-blocks-list)
+                      "")]
+                  [_addr-forward : unit
+                    (compiler-backend-addr-of-forwarding-enable-with-remat!
+                      program-index.backend-state
+                      emit-vars
+                      (& emit-params)
+                      (& emit-blocks-list)
+                      (& use-counts)
+                      (& remat-addr-of-src))]
+                  ;; #jump-forward: installed unconditionally (empty when the function
+                  ;; has no jump-only block) so no previous function's table can leak
+                  ;; into this one. Built after address forwarding is enabled: a phi
+                  ;; copy whose source is a forwarded address is a `leaq` on the edge
+                  ;; even when both vars share a home, so without those facts a block
+                  ;; that has to emit it would look jump-only.
+                  [_jump-forward : unit
+                    (be_state.compiler-backend-function-state-set-i64-array!
+                      (be_state.compiler-backend-state-function-state
+                        program-index.backend-state)
+                      be_state.compiler-backend-function-i64-array-jump-forward
+                      (be_calls.compiler-backend-jump-forward-build
+                        program-index.backend-state
+                        assignments
+                        emit-blocks-list))]
+                  [_non-nan-floats : unit
+                    (be_simd.compiler-backend-non-nan-float-plan!
+                      (be_state.compiler-backend-state-function-state
+                        program-index.backend-state)
+                      emit-vars
+                      (& emit-params)
+                      (& emit-blocks-list)
+                      has-vector-float-binop)]
+                  [_normalized-ext : unit
+                    (be_state.compiler-backend-function-state-set-i64-array!
+                      function-state
+                      be_state.compiler-backend-function-i64-array-normalized-ext
+                      (compiler_regalloc.compiler-reg-norm-ext
+                        (cond [plan-has-reg-home? emit-vars] [else 0])
+                        (& emit-params)
+                        (& emit-blocks-list)
+                        types))]
+                  [_shift-count-bounds : unit
+                    (be_state.compiler-backend-function-state-set-i64-array!
+                      (be_state.compiler-backend-state-function-state
+                        program-index.backend-state)
+                      be_state.compiler-backend-function-i64-array-shift-count-bounds
+                      (if has-var-shift
+                        (be_scalar.compiler-backend-shift-count-bounds
+                          emit-vars
+                          emit-params
+                          emit-blocks-list)
+                        (__tl_make-array i64 0)))]
+                  [_shift-count-mask-free : unit
+                    (be_state.compiler-backend-function-state-set-i64-array!
+                      (be_state.compiler-backend-state-function-state
+                        program-index.backend-state)
+                      be_state.compiler-backend-function-i64-array-shift-count-mask-free
+                      (if has-var-shift
+                        (be_scalar.compiler-backend-shift-count-mask-free
+                          emit-vars
+                          (& emit-blocks-list)
+                          (& use-counts))
+                        (__tl_make-array i64 0)))]
+                  [_fuse-need : unit
+                    (compiler-backend-fuse-need-enable!
+                      program-index.backend-state
+                      use-counts
+                      fuse-free-counts)]
+                  [_identity-tail-forwarder : unit
+                    (be_state.compiler-backend-function-state-set-bool!
+                      (be_state.compiler-backend-state-function-state
+                        program-index.backend-state)
+                      be_state.compiler-backend-function-bool-identity-tail-forwarder-active
+                      identity-tail-forwarder?)]
+                  ;; Frame retries share the function state. Only guards emitted by
+                  ;; this attempt need a home area.
+                  [_plain-abort-reset : unit
+                    (begin
+                      (be_state.compiler-backend-function-state-set-bool!
+                        function-state
+                        be_state.compiler-backend-function-bool-plain-abort
+                        false)
+                      (be_state.compiler-backend-function-state-set-bool!
+                        function-state
+                        be_state.compiler-backend-function-bool-plain-bounds
+                        false))]
+                  [blocks-result : be_state.ResultCompilerBackend
+                    (compiler-backend-emit-blocks
+                      type-segment-bases
+                      (& label-scope)
+                      name
+                      (& emit-blocks-list)
+                      assignments
+                      slot-vars
+                      types
+                      ret-ty
+                      plan
+                      functions
+                      externs
+                      program-index
+                      (& emit-spans)
+                      spans
+                      span-index
+                      (& func-diag)
+                      (if direct-rsp-eligible?
+                        (if (> (string.string-length (& dwarf-parameters)) 0)
+                          (& direct-prefix-buf)
+                          (& spills))
+                        (& direct-prefix-buf))
+                      (& direct-suffix))]
+                  [_direct-rsp-off : unit
+                    (begin
+                      (be_state.compiler-backend-function-state-set-bool!
+                        function-state
+                        be_state.compiler-backend-function-bool-direct-rsp-active
+                        false)
+                      (be_state.compiler-backend-function-state-set-bool!
+                        function-state
+                        be_state.compiler-backend-function-bool-direct-rsp-red-zone
+                        false))]
+                  (match blocks-result
+                    [(Ok body)
+                      ;; GAP9 drift check: every Gep must have consumed its
+                      ;; ordinal, and consumed it with a matching shape. Either
+                      ;; half failing means a displacement could have been
+                      ;; misapplied, so fail the compile loudly instead of
+                      ;; emitting wrong addressing. The SIMD staging plan is
+                      ;; checked the same way: the census must have sized the
+                      ;; region to exactly what the body claimed.
+                      (if (or
+                        (compiler-backend-gep-fold-audit-failed? function-state)
+                        (be_scalar.compiler-backend-simd-scratch-drift?
+                          function-state))
+                        (be_state.compiler-backend-instr-error
+                          func-diag
+                          (str_cat.str-cat
+                            (if (compiler-backend-gep-fold-audit-failed?
+                              function-state)
+                              "backend: gep displacement ordinal drift"
+                              (compiler-backend-simd-scratch-drift-message
+                                function-state))
+                            " in "
+                            (be_state.compiler-backend-symbol-text-index
+                              program-index
+                              name)))
                         (let
-                          [actual-rz? : bool
-                            (be_operand.compiler-backend-red-zone?
-                              program-index.backend-state)]
-                          [actual-guard : i64
-                            (be_state.compiler-backend-function-state-i64
+                          [bounds-tail : String
+                            (if (be_state.compiler-backend-function-state-bool?
                               function-state
-                              be_state.compiler-backend-function-i64-red-zone-guard)]
-                          [actual-sub-s : i64
-                            (be_operand.compiler-backend-rsp-rebase-push-sub
-                              program-index.backend-state
-                              frame
-                              0)]
-                          [actual-bias-neg : i64
-                            (if actual-rz?
-                              (- 0 actual-guard)
-                              frame)]
-                          [actual-bias-pos : i64 (- actual-sub-s 8)]
-                          (and
-                            (not
+                              be_state.compiler-backend-function-bool-plain-bounds)
+                              (str_cat.str-cat
+                                ".L"
+                                label-scope
+                                "_tl_bounds_fail:\n"
+                                (be_facts.compiler-backend-plain-abort-call
+                                  backend-state
+                                  "tl_oob_abort"))
+                              "")]
+                          ;; Abort calls share the outgoing area, but their home
+                          ;; space does not make otherwise unused local slots live.
+                          [outgoing-frame-space : i64
+                            (if (and
+                              (<
+                                planned-outgoing-space
+                                target-policy.outgoing-shadow-space)
                               (be_state.compiler-backend-function-state-bool?
                                 function-state
-                                be_state.compiler-backend-function-bool-direct-rsp-tainted))
-                            (= frame pred-frame)
-                            (= actual-rz? pred-rz)
-                            (= actual-sub-s pred-sub-s)
-                            (= actual-bias-neg pred-bias-neg)
-                            (= actual-bias-pos pred-bias-pos)
-                            (not anchor-pre-eligible?)
-                            ;; If we emitted `addq $sub-s, %rsp` (pred-rz=false)
-                            ;; but the text actually had no returning call, retry
-                            ;; so red-zone-decide! sees `leave` instead of `addq`.
-                            (not
+                                be_state.compiler-backend-function-bool-plain-abort))
+                              target-policy.outgoing-shadow-space
+                              planned-outgoing-space)]
+                          [dynamic-frame-extra : i64
+                            (+
+                              simd-scratch-bytes
+                              (be_scalar.compiler-backend-cycle-temp-frame-extra-needed
+                                (be_state.compiler-backend-function-scratch-i64
+                                  function-state
+                                  be_state.compiler-backend-scratch-i64-cycle-temp-used-count)
+                                (be_state.compiler-backend-function-scratch-bool?
+                                  function-state
+                                  be_state.compiler-backend-scratch-bool-emergency-used))
+                              (be_scalar.compiler-backend-emergency-frame-extra
+                                (be_state.compiler-backend-function-scratch-i64
+                                  function-state
+                                  be_state.compiler-backend-scratch-i64-emergency-used-count)))]
+                          [frame : i64
+                            (+
+                              (+
+                                (be_facts.compiler-backend-frame-size
+                                  (+
+                                    (if (or
+                                      (be_state.compiler-backend-function-scratch-bool?
+                                        function-state
+                                        be_state.compiler-backend-scratch-bool-emergency-used)
+                                      (>
+                                        (be_state.compiler-backend-function-scratch-i64
+                                          function-state
+                                          be_state.compiler-backend-scratch-i64-cycle-temp-used-count)
+                                        0)
+                                      (> simd-scratch-bytes 0))
+                                      ;; A dynamic bottom-of-frame slot was used:
+                                      ;; reserve the max callee-save area so those
+                                      ;; slots never overlap on-demand CSR saves.
+                                      (be_scalar.compiler-backend-frame-slots-emergency-max
+                                        slot-vars
+                                        assignments
+                                        program-index.backend-state)
+                                      ;; Nothing named a frame slot: the slot
+                                      ;; region is dead. Leaf helpers stop paying
+                                      ;; sub/add for a frame they never touch.
+                                      ;; Outgoing stack args are %rsp-relative
+                                      ;; and stay accounted separately below.
+                                      ;; The call term asks about RETURNING calls
+                                      ;; only: a tail transfer leaves through the
+                                      ;; epilogue with the entry %rsp restored,
+                                      ;; so it can no more use a slot region than
+                                      ;; a leaf can. Its own stack argument space
+                                      ;; is in outgoing-frame-space above.
+                                      ;; Windows has no red zone: a function that
+                                      ;; saves callee registers into the slot
+                                      ;; region keeps it, so no save lands below
+                                      ;; %rsp and every save is described at a
+                                      ;; nonnegative offset from the allocation.
+                                      (if (or
+                                        (be_state.compiler-backend-function-state-bool?
+                                          function-state
+                                          be_state.compiler-backend-function-bool-frame-slot-referenced)
+                                        (> planned-outgoing-space 0)
+                                        has-returning-call
+                                        (and
+                                          target-policy.windows
+                                          (be_operand.compiler-backend-plan-uses-callee-regs?
+                                            assignments
+                                            program-index.backend-state)))
+                                        (be_scalar.compiler-backend-frame-slots-with-groups
+                                          slot-vars
+                                          assignments
+                                          program-index.backend-state)
+                                        0))
+                                    0))
+                                outgoing-frame-space)
+                              dynamic-frame-extra)]
+                          ;; A direct-%rsp attempt emits nothing more before
+                          ;; its verdict and may re-run over these facts, so it
+                          ;; drops them only once it stands.
+                          [_addr-forward-done : unit
+                            (unless
+                              direct-rsp-eligible?
+                              (compiler-backend-emit-facts-disable!
+                                backend-state))]
+                          [saving-prologue-body : String
+                            (if direct-rsp-eligible?
+                              ""
+                              (str_cat.str-cat
+                                (be_scalar.compiler-backend-emit-save-callee-regs
+                                  assignments
+                                  slot-vars
+                                  program-index.backend-state)
+                                (compiler-backend-emit-windows-main-argv-capture
+                                  target
+                                  (be_state.compiler-backend-symbol-text-index
+                                    program-index
+                                    name)
+                                  emit-entry
+                                  crt-entry)
+                                (compiler-backend-emit-linux-crt-main-argv-capture
+                                  target
+                                  (be_state.compiler-backend-symbol-text-index
+                                    program-index
+                                    name)
+                                  crt-entry
+                                  plan)
+                                (if (and
+                                  is-main?
+                                  (or
+                                    target-policy.windows
+                                    (and crt-entry target-policy.linux)))
+                                  (be_data.compiler-backend-global-initializers
+                                    type-segment-bases
+                                    target
+                                    globals
+                                    program-index)
+                                  "")
+                                spills
+                                dwarf-parameters))]
+                          [framed-body : String
+                            (if (or
+                              direct-rsp-eligible?
+                              (=
+                                (string.string-length (& saving-prologue-body))
+                                0))
+                              body
+                              (str_cat.str-cat saving-prologue-body body ""))]
+                          ;; Append the shared epilogue and the shared failure target.
+                          [post-prologue : String
+                            (let
+                              [ret-epi : String
+                                (if direct-rsp-eligible?
+                                  ""
+                                  (be_calls.compiler-backend-return-epilogue
+                                    program-index.backend-state
+                                    name
+                                    assignments
+                                    slot-vars
+                                    emit-blocks-list))]
+                              (if (and
+                                (= (string.string-length (& ret-epi)) 0)
+                                (= (string.string-length (& bounds-tail)) 0))
+                                framed-body
+                                (str_cat.str-cat
+                                  framed-body
+                                  ret-epi
+                                  bounds-tail)))]
+                          ;; RG-1: the callee-saved summary line, emitted where
+                          ;; the save set is final.
+                          [_trace-csr : unit
+                            (if (compiler_regalloc.compiler-reg-debug-trace-homes?)
+                              (be_scalar.compiler-backend-trace-csr-line!
+                                program-index.backend-state
+                                (be_state.compiler-backend-symbol-text-index
+                                  program-index
+                                  name)
+                                assignments
+                                csr-body-mask
+                                push-count)
+                              unit)]
+                          ;; Push rebase deletes the save/restore pairs. With no
+                          ;; other slots, keep just the outgoing area. Dynamic
+                          ;; extras include SIMD staging, cycle temps and emergency
+                          ;; spills. Direct %rsp emission requires zero pushes.
+                          [fpo-frame-full : i64
+                            (if (and
+                              fpo-attempt
+                              (> push-count 0)
+                              (not
+                                (be_state.compiler-backend-function-state-bool?
+                                  function-state
+                                  be_state.compiler-backend-function-bool-nonsave-frame-slot-referenced))
+                              (or
+                                (= outgoing-frame-space 0)
+                                (not
+                                  (be_state.compiler-backend-state-debug-info?
+                                    backend-state)))
+                              (= dynamic-frame-extra 0)
+                              (<
+                                (be_operand.compiler-backend-win64-xmm-callee-highest
+                                  assignments
+                                  program-index.backend-state)
+                                0))
+                              outgoing-frame-space
+                              frame)]
+                          ;; The alignment duty is only consulted for zero frames
+                          ;; (`fpo-bare-frame` / `rsp-rebase-push-sub`) and SysV
+                          ;; red-zone candidates (frame <= 128, outgoing == 0).
+                          [need-call-align? : bool
+                            (or
+                              (= frame 0)
+                              (= fpo-frame-full 0)
                               (and
-                                (not pred-rz)
                                 target-policy.red-zone
                                 (not
                                   (be_state.compiler-backend-current-fn-win64?
                                     backend-state))
-                                (> frame 0)
-                                (<= frame 128)
-                                (= outgoing-frame-space 0)
+                                (<= fpo-frame-full 128)
+                                (= outgoing-frame-space 0)))]
+                          [_call-align : unit
+                            (be_state.compiler-backend-function-state-set-bool!
+                              function-state
+                              be_state.compiler-backend-function-bool-call-align-needed
+                              (if need-call-align?
+                                (be_peephole.compiler-backend-text-has-call-needing-align?
+                                  post-prologue
+                                  (not target-policy.linux-syscall))
+                                true))]
+                          [_fpo-bare : unit
+                            (be_state.compiler-backend-function-state-set-bool!
+                              function-state
+                              be_state.compiler-backend-function-bool-fpo-bare-frame
+                              (and
+                                fpo-attempt
+                                (= push-count 0)
+                                (= frame 0)
                                 (not
                                   (be_state.compiler-backend-function-state-bool?
                                     function-state
-                                    be_state.compiler-backend-function-bool-call-align-needed)))))))]
-                    [_direct-rsp-retry : unit
-                      (when
-                        (and direct-rsp-eligible? (not direct-rsp-verified?))
-                        ;; Direct-%rsp prediction missed or hit a body %rsp
-                        ;; motion: restore abort counter and re-emit cleanly
-                        ;; through the classic %rbp + rsp-rebase path.
-                        (be_state.compiler-backend-state-set-abort-site-counter!
-                          backend-state
-                          saved-abort-counter)
-                        (return
-                          (compiler-backend-emit-function
-                            type-segment-bases
-                            target
-                            mode
-                            func
-                            functions
-                            globals
-                            externs
-                            plan
-                            program-index
-                            spans
-                            span-index
-                            emit-entry
-                            crt-entry
-                            allow-rbp
-                            false)))]
-                    [anchor-probe-mode : i64
-                      (if anchor-pre-eligible?
-                        -1
-                        -2)]
-                    [rebase-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
-                      (if direct-rsp-verified?
-                        (begin
-                          (cfg
-                            test
-                            (begin
-                              (be_state.compiler-backend-metric-set!
-                                backend-state
-                                be_state.compiler-backend-rsp-rebase-last-ok-metric
-                                1)
-                              (be_state.compiler-backend-metric-add!
-                                backend-state
-                                be_state.compiler-backend-rsp-rebase-ok-metric
-                                1))
-                            unit)
-                          (be_peephole.CompilerBackendRspRebaseAnchoredResult
-                            ""
-                            true
-                            0
-                            (be_peephole.compiler-backend-rbp-anchor-plan-empty)))
-                        (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
-                          (& post-prologue)
-                          (- fpo-frame-full squeeze-attempt)
-                          fpo-attempt
-                          (& push-regs)
-                          push-count
-                          (& push-regs)
-                          push-count
-                          slot-vars
-                          squeeze-attempt
-                          anchor-probe-mode
-                          program-index.backend-state))]
-                    [frame-squeeze : i64
-                      (if rebase-result.ok
-                        squeeze-attempt
-                        0)]
-                    [fpo-frame : i64 (- fpo-frame-full frame-squeeze)]
-                    ;; RG-1 fix B. The first pass reported which
-                    ;; callee-saved registers the body actually names;
-                    ;; anything it saves but never names is a push and a
-                    ;; pop paid on every call for nothing. Re-run the pass
-                    ;; with those registers out of the PUSH set (the save
-                    ;; set is unchanged, so their save/restore movqs are
-                    ;; still deleted and their epilogue pops go with
-                    ;; them). Held back on a Win64 function that also
-                    ;; saves XMM callee registers: `fpo-attempt` admitted
-                    ;; it on the PARITY of the push count, and the
-                    ;; UWOP_SAVE_XMM128 offsets it implies are already
-                    ;; baked into the emitted body.
-                    [csr-trim-ok? : bool
-                      (and
-                        rebase-result.ok
-                        fpo-attempt
-                        (> push-count 0)
-                        (not
-                          (and
-                            target-policy.windows
-                            (be_operand.compiler-backend-plan-uses-win64-xmm-callee-regs?
-                              assignments
-                              program-index.backend-state))))]
-                    [trim-regs : (__tl_dyn-array String)
-                      (if csr-trim-ok?
-                        (be_peephole.compiler-backend-csr-trimmed-push-regs
-                          (& push-regs)
-                          rebase-result.csr-ref-mask
-                          program-index.backend-state)
-                        (unsafe
-                          (ptr-read
-                            (ptr-addr-of
-                              be_peephole.compiler-backend-rsp-rebase-no-push))))]
-                    [trim-count : i64
-                      (if csr-trim-ok?
-                        (compiler-backend-csr-push-reg-count (& trim-regs))
-                        push-count)]
-                    [trim-attempt? : bool (< trim-count push-count)]
-                    [trim-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
-                      (if trim-attempt?
-                        (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
-                          (& post-prologue)
-                          fpo-frame
-                          fpo-attempt
-                          (& trim-regs)
-                          trim-count
-                          (& push-regs)
-                          push-count
-                          slot-vars
-                          frame-squeeze
-                          anchor-probe-mode
-                          program-index.backend-state)
-                        (be_peephole.CompilerBackendRspRebaseAnchoredResult
-                          ""
-                          false
-                          0
-                          (be_peephole.compiler-backend-rbp-anchor-plan-empty)))]
-                    ;; A trimmed run that fails the audit changes nothing:
-                    ;; the untrimmed text is used and the function keeps
-                    ;; the frame it had.
-                    [use-trim? : bool (and trim-attempt? trim-result.ok)]
-                    [base-push-regs
-                      (if use-trim?
-                        (& trim-regs)
-                        (& push-regs))]
-                    [base-push-count : i64
-                      (if use-trim?
-                        trim-count
-                        push-count)]
-                    [base-rebased : String
-                      (if use-trim?
-                        trim-result.text
-                        (if rebase-result.ok
-                          rebase-result.text
-                          (string.copy (& post-prologue))))]
-                    [rebase-ok : bool rebase-result.ok]
-                    [fpo-ok : bool (and fpo-attempt rebase-ok)]
-                    ;; C60 biased %rbp frame anchor: when %rbp is already unused
-                    ;; in the body (zero regalloc changes, zero extra spills),
-                    ;; anchoring `%rbp = %rsp + A` (A in {0, 112, 128, 240})
-                    ;; removes the %rsp SIB byte (-1 B/access) and shifts
-                    ;; 128..248(%rsp) slots into disp8(%rbp) (-4 B/access).
-                    ;; Win64 encodes the same anchor via `UWOP_SET_FPREG`.
-                    [anchor-eligible? : bool
-                      (and
-                        anchor-pre-eligible?
-                        fpo-ok
-                        (> fpo-frame 0)
-                        (or anchor-size-opt? (>= fpo-frame 1024)))]
-                    [chosen-anchor : i64
-                      (if anchor-eligible?
-                        (be_peephole.compiler-backend-rsp-rebase-anchor-choose
-                          (if use-trim?
-                            (& trim-result.anchor-plan)
-                            (& rebase-result.anchor-plan))
-                          program-index.backend-state
-                          fpo-frame
-                          base-push-count
-                          (if anchor-size-opt?
-                            8
-                            32))
-                        -1)]
-                    [anchor-push-regs : (__tl_dyn-array String)
-                      (if (>= chosen-anchor 0)
-                        (be_peephole.compiler-backend-rsp-rebase-with-rbp-push
-                          base-push-regs)
-                        (unsafe
-                          (ptr-read
-                            (ptr-addr-of
-                              be_peephole.compiler-backend-rsp-rebase-no-push))))]
-                    [anchor-push-count : i64 (+ base-push-count 1)]
-                    [anchor-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
-                      (if (>= chosen-anchor 0)
-                        (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
-                          (& post-prologue)
-                          fpo-frame
-                          fpo-attempt
-                          (& anchor-push-regs)
-                          anchor-push-count
-                          (& push-regs)
-                          push-count
-                          slot-vars
-                          frame-squeeze
-                          chosen-anchor
-                          program-index.backend-state)
-                        (be_peephole.CompilerBackendRspRebaseAnchoredResult
-                          ""
-                          false
-                          0
-                          (be_peephole.compiler-backend-rbp-anchor-plan-empty)))]
-                    [use-anchor? : bool
-                      (and (>= chosen-anchor 0) anchor-result.ok)]
-                    [rbp-anchor : i64
-                      (if use-anchor?
-                        chosen-anchor
-                        -1)]
-                    [final-push-regs
-                      (if use-anchor?
-                        (& anchor-push-regs)
-                        base-push-regs)]
-                    [final-push-count : i64
-                      (if use-anchor?
-                        anchor-push-count
-                        base-push-count)]
-                    [rebased : String
-                      (if use-anchor?
-                        anchor-result.text
-                        base-rebased)]
-                    ;; A failed audit falls back to the rbp frame, whose
-                    ;; prologue moves %rsp again: retract the red-zone
-                    ;; fact so no later reader (prologue, sweep record)
-                    ;; describes a layout this function did not emit.
-                    [_red-zone-retract : unit
-                      (if fpo-ok
-                        unit
-                        (be_state.compiler-backend-function-state-set-bool!
-                          function-state
-                          be_state.compiler-backend-function-bool-red-zone
-                          false))]
-                    (if (and
-                      (not fpo-ok)
-                      (be_operand.compiler-backend-plan-uses-reg?
-                        backend-state
-                        assignments
-                        compiler_abi.compiler-reg-id-rbp))
-                      ;; DEMOTE: the FPO audit failed but the plan homes a
-                      ;; value in %rbp (which has no frame base to fall
-                      ;; back to) -- re-plan and re-emit without %rbp in
-                      ;; the pool. The retry cannot demote again
-                      ;; (allow-rbp=false => no %rbp homes).
-                      (begin
-                        (cfg
-                          test
-                          (be_state.compiler-backend-metric-add!
-                            backend-state
-                            be_state.compiler-backend-fpo-demote-metric
-                            1)
-                          unit)
-                        ;; DEMOTE retry: re-plan/re-emit without %rbp in the
-                        ;; pool (allow-rbp=false => no %rbp homes, so it
-                        ;; cannot demote again).
-                        (compiler-backend-emit-function
-                          type-segment-bases
-                          target
-                          mode
-                          func
-                          functions
-                          globals
-                          externs
-                          plan
-                          program-index
-                          spans
-                          span-index
-                          emit-entry
-                          crt-entry
-                          false
-                          false))
-                      (let
-                        [final-frame : i64
-                          (if fpo-ok
-                            fpo-frame
-                            frame)]
-                        [final-body : String
-                          (cond
-                            [direct-rsp-verified? post-prologue]
-                            [fpo-ok rebased]
-                            [fpo-attempt
-                              ;; FPO audit failed with no %rbp in the
-                              ;; plan: retain the stage-1 rbp frame.
-                              (be_peephole.compiler-backend-rsp-rebase
-                                post-prologue
-                                frame
-                                false
-                                program-index.backend-state)]
-                            [else rebased])]
-                        [windows-describe? : bool
-                          (be_scalar.compiler-backend-windows-framed-describe-saves?
-                            target-policy
-                            fpo-ok
-                            assignments
-                            (& final-body)
-                            program-index.backend-state)]
-                        [selected-prologue : String
-                          (if fpo-ok
-                            (if target-policy.seh-unwind
-                              (be_scalar.compiler-backend-emit-function-entry-fpo-windows-anchored
-                                target-policy
-                                backend-state
-                                (& symbol)
-                                final-frame
-                                assignments
-                                slot-vars
-                                final-push-regs
-                                final-push-count
-                                rbp-anchor)
-                              (if (> final-push-count 0)
-                                (be_scalar.compiler-backend-emit-function-entry-fpo-push-anchored
-                                  backend-state
-                                  (& symbol)
-                                  final-frame
-                                  final-push-regs
-                                  final-push-count
-                                  rbp-anchor)
-                                (be_scalar.compiler-backend-emit-function-entry-fpo
-                                  backend-state
-                                  (& symbol)
-                                  final-frame)))
-                            (be_scalar.compiler-backend-emit-function-entry
-                              target-policy
-                              (& symbol)
-                              final-frame
-                              assignments
-                              slot-vars
-                              windows-describe?
-                              program-index.backend-state))]
-                        [described-result : be_state.ResultCompilerBackend
-                          (if windows-describe?
-                            (be_scalar.compiler-backend-windows-framed-save-splice
-                              (& final-body)
-                              0
-                              assignments
-                              slot-vars
-                              frame
-                              (& symbol)
-                              func-diag
-                              program-index.backend-state)
-                            (Ok final-body))]
-                        (return
-                          (let
-                            [described-body (try described-result)]
-                            ;; Publish carry-safe labels transactionally:
-                            ;; FPO attempts may recursively retry this
-                            ;; function with different final blocks but
-                            ;; reuse its assembly label scope. An abandoned
-                            ;; attempt must not leave labels that make the
-                            ;; accepted body inherit an owner map across a
-                            ;; non-fallthrough edge.
-                            (be_peephole.compiler-backend-peephole-collect-carry-safe!
+                                    be_state.compiler-backend-function-bool-frame-slot-referenced))
+                                (not
+                                  (be_state.compiler-backend-function-state-bool?
+                                    function-state
+                                    be_state.compiler-backend-function-bool-call-align-needed))))]
+                          ;; T1-6 (a): red-zone decision.
+                          [_red-zone : unit
+                            (be_peephole.compiler-backend-red-zone-decide!
                               program-index.backend-state
-                              (be_state.compiler-backend-state-stream-state
-                                program-index.backend-state)
-                              (be_state.compiler-backend-state-function-state
-                                program-index.backend-state)
-                              label-scope
-                              emit-blocks-list)
-                            (compiler-backend-commit-frame-layout!
-                              program-index.backend-state
-                              target
-                              assignments
-                              symbol
-                              final-frame
-                              final-push-count
-                              slot-vars
+                              post-prologue
+                              fpo-attempt
+                              fpo-frame-full
                               outgoing-frame-space
-                              (if fpo-ok
-                                frame-squeeze
+                              false)]
+                          ;; Squeeze the save band only if the slot region remains.
+                          [squeeze-slots : i64
+                            (if (and
+                              fpo-attempt
+                              (> push-count 0)
+                              (> fpo-frame-full outgoing-frame-space)
+                              (<
+                                (be_operand.compiler-backend-win64-xmm-callee-highest
+                                  assignments
+                                  program-index.backend-state)
                                 0)
-                              fpo-ok
-                              rebase-ok
-                              use-anchor?)
-                            (let
-                              [cold-section? : bool
+                              (not
+                                (be_operand.compiler-backend-red-zone?
+                                  program-index.backend-state)))
+                              (-
+                                (be_operand.compiler-backend-frame-slots
+                                  slot-vars
+                                  assignments
+                                  program-index.backend-state)
+                                slot-vars)
+                              0)]
+                          [squeeze-attempt : i64
+                            (bit-and (* 8 squeeze-slots) -16)]
+                          [anchor-pre-eligible? : bool
+                            (and
+                              scalar-registers-enabled
+                              fpo-attempt
+                              (not
+                                (be_state.compiler-backend-state-debug-info?
+                                  backend-state))
+                              (not
+                                (be_operand.compiler-backend-red-zone?
+                                  program-index.backend-state))
+                              (not
+                                (be_state.compiler-backend-function-state-bool?
+                                  function-state
+                                  be_state.compiler-backend-function-bool-fpo-bare-frame))
+                              (not
+                                (be_operand.compiler-backend-plan-uses-reg?
+                                  backend-state
+                                  assignments
+                                  compiler_abi.compiler-reg-id-rbp))
+                              (not
                                 (and
-                                  cold?
-                                  target-policy.linux
-                                  (not target-policy.shared-object)
-                                  (be_state.compiler-backend-state-closed-executable?
-                                    program-index.backend-state)
-                                  (be_state.compiler-backend-state-absolute-switch-ok?
-                                    program-index.backend-state)
-                                  (not
-                                    (be_state.compiler-backend-state-function-sections?
-                                      program-index.backend-state
-                                      target))
-                                  (not
-                                    (be_state.compiler-backend-state-debug-info?
-                                      program-index.backend-state))
-                                  (not
-                                    (be_state.compiler-backend-state-optimize-for-size?
-                                      program-index.backend-state)))]
-                              (Ok
-                                (str_cat.str-cat
-                                  (be_scalar.compiler-backend-function-symbol-map-comment
-                                    program-index
-                                    name)
-                                  (if (be_state.compiler-backend-state-function-sections?
+                                  target-policy.windows
+                                  (be_operand.compiler-backend-plan-uses-win64-xmm-callee-regs?
+                                    assignments
+                                    program-index.backend-state)))
+                              (not
+                                (string.is-string-prefix-at
+                                  (& symbol)
+                                  "_tl_stdlib_crypto_"
+                                  0))
+                              (or
+                                anchor-size-opt?
+                                (>= (- fpo-frame-full squeeze-attempt) 1024)))]
+                          [direct-rsp-verified? : bool
+                            (if (not direct-rsp-eligible?)
+                              false
+                              (let
+                                [actual-rz? : bool
+                                  (be_operand.compiler-backend-red-zone?
+                                    program-index.backend-state)]
+                                [actual-guard : i64
+                                  (be_state.compiler-backend-function-state-i64
+                                    function-state
+                                    be_state.compiler-backend-function-i64-red-zone-guard)]
+                                [actual-sub-s : i64
+                                  (be_operand.compiler-backend-rsp-rebase-push-sub
                                     program-index.backend-state
-                                    target)
-                                    (be_operand.compiler-backend-function-section
-                                      target
-                                      (& symbol))
-                                    (if cold-section?
-                                      "    .section .text.cold,\"ax\",@progbits\n"
-                                      ""))
-                                  (if (and
-                                    (not cold-section?)
-                                    (be_state.compiler-backend-state-loop-align-enabled?
-                                      program-index.backend-state))
-                                    (runtime_prune.function-entry-align)
-                                    "")
-                                  ".globl "
-                                  symbol
-                                  "\n"
-                                  (be_scalar.compiler-backend-debug-location-directive
-                                    target
-                                    program-index
-                                    name
-                                    (& debug-position))
-                                  dwarf-function
-                                  ;; Immediately before the entry label:
-                                  ;; the ordinary prologue opens with
-                                  ;; `symbol:`.
-                                  (be_operand.compiler-backend-emit-function-type-directive
-                                    target
-                                    symbol)
-                                  selected-prologue
+                                    frame
+                                    0)]
+                                [actual-bias-neg : i64
+                                  (if actual-rz?
+                                    (- 0 actual-guard)
+                                    frame)]
+                                [actual-bias-pos : i64 (- actual-sub-s 8)]
+                                (and
+                                  (not
+                                    (be_state.compiler-backend-function-state-bool?
+                                      function-state
+                                      be_state.compiler-backend-function-bool-direct-rsp-tainted))
+                                  (= frame pred-frame)
+                                  (= actual-rz? pred-rz)
+                                  (= actual-sub-s pred-sub-s)
+                                  (= actual-bias-neg pred-bias-neg)
+                                  (= actual-bias-pos pred-bias-pos)
+                                  (not anchor-pre-eligible?)
+                                  ;; If we emitted `addq $sub-s, %rsp` (pred-rz=false)
+                                  ;; but the text actually had no returning call, retry
+                                  ;; so red-zone-decide! sees `leave` instead of `addq`.
+                                  (not
+                                    (and
+                                      (not pred-rz)
+                                      target-policy.red-zone
+                                      (not
+                                        (be_state.compiler-backend-current-fn-win64?
+                                          backend-state))
+                                      (> frame 0)
+                                      (<= frame 128)
+                                      (= outgoing-frame-space 0)
+                                      (not
+                                        (be_state.compiler-backend-function-state-bool?
+                                          function-state
+                                          be_state.compiler-backend-function-bool-call-align-needed)))))))]
+                          [_direct-rsp-retry : unit
+                            (when
+                              (and
+                                direct-rsp-eligible?
+                                (not direct-rsp-verified?))
+                              ;; Direct-%rsp prediction missed or hit a body %rsp
+                              ;; motion: restore abort counter and re-emit cleanly
+                              ;; through the classic %rbp + rsp-rebase path.
+                              (be_state.compiler-backend-state-set-abort-site-counter!
+                                backend-state
+                                saved-abort-counter)
+                              (compiler-backend-emit-attempt-rewind!
+                                backend-state)
+                              (set!
+                                use-counts
+                                (be_state.compiler-backend-function-state-take-i64-array!
+                                  function-state
+                                  be_state.compiler-backend-function-i64-array-fuse-use-counts))
+                              (set!
+                                fuse-free-counts
+                                (be_state.compiler-backend-function-state-take-i64-array!
+                                  function-state
+                                  be_state.compiler-backend-function-i64-array-fuse-free-counts))
+                              (set! direct-allowed false)
+                              (continue))]
+                          [_direct-rsp-facts-done : unit
+                            (when
+                              direct-rsp-eligible?
+                              (compiler-backend-emit-facts-disable!
+                                backend-state))]
+                          [anchor-probe-mode : i64
+                            (if anchor-pre-eligible?
+                              -1
+                              -2)]
+                          [rebase-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
+                            (if direct-rsp-verified?
+                              (begin
+                                (cfg
+                                  test
+                                  (begin
+                                    (be_state.compiler-backend-metric-set!
+                                      backend-state
+                                      be_state.compiler-backend-rsp-rebase-last-ok-metric
+                                      1)
+                                    (be_state.compiler-backend-metric-add!
+                                      backend-state
+                                      be_state.compiler-backend-rsp-rebase-ok-metric
+                                      1))
+                                  unit)
+                                (be_peephole.CompilerBackendRspRebaseAnchoredResult
                                   ""
-                                  ""
-                                  ;; The text is final here (prologue
-                                  ;; spliced, rsp rebased, FPO decided);
-                                  ;; the fallthrough-`jmp` deletion runs
-                                  ;; later, folded into the streaming
-                                  ;; records parse, over the same bytes.
-                                  described-body
-                                  (compiler-backend-debug-function-end-label
-                                    target
-                                    program-index
-                                    name)
-                                  (be_scalar.compiler-backend-backtrace-function-end-label
-                                    program-index
-                                    name)
-                                  (if (and
-                                    (be_state.compiler-backend-state-debug-info?
+                                  true
+                                  0
+                                  (be_peephole.compiler-backend-rbp-anchor-plan-empty)))
+                              (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+                                (& post-prologue)
+                                (- fpo-frame-full squeeze-attempt)
+                                fpo-attempt
+                                (& push-regs)
+                                push-count
+                                (& push-regs)
+                                push-count
+                                slot-vars
+                                squeeze-attempt
+                                anchor-probe-mode
+                                program-index.backend-state))]
+                          [frame-squeeze : i64
+                            (if rebase-result.ok
+                              squeeze-attempt
+                              0)]
+                          [fpo-frame : i64 (- fpo-frame-full frame-squeeze)]
+                          ;; RG-1 fix B. The first pass reported which
+                          ;; callee-saved registers the body actually names;
+                          ;; anything it saves but never names is a push and a
+                          ;; pop paid on every call for nothing. Re-run the pass
+                          ;; with those registers out of the PUSH set (the save
+                          ;; set is unchanged, so their save/restore movqs are
+                          ;; still deleted and their epilogue pops go with
+                          ;; them). Held back on a Win64 function that also
+                          ;; saves XMM callee registers: `fpo-attempt` admitted
+                          ;; it on the PARITY of the push count, and the
+                          ;; UWOP_SAVE_XMM128 offsets it implies are already
+                          ;; baked into the emitted body.
+                          [csr-trim-ok? : bool
+                            (and
+                              rebase-result.ok
+                              fpo-attempt
+                              (> push-count 0)
+                              (not
+                                (and
+                                  target-policy.windows
+                                  (be_operand.compiler-backend-plan-uses-win64-xmm-callee-regs?
+                                    assignments
+                                    program-index.backend-state))))]
+                          [trim-regs : (__tl_dyn-array String)
+                            (if csr-trim-ok?
+                              (be_peephole.compiler-backend-csr-trimmed-push-regs
+                                (& push-regs)
+                                rebase-result.csr-ref-mask
+                                program-index.backend-state)
+                              (unsafe
+                                (ptr-read
+                                  (ptr-addr-of
+                                    be_peephole.compiler-backend-rsp-rebase-no-push))))]
+                          [trim-count : i64
+                            (if csr-trim-ok?
+                              (compiler-backend-csr-push-reg-count
+                                (& trim-regs))
+                              push-count)]
+                          [trim-attempt? : bool (< trim-count push-count)]
+                          [trim-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
+                            (if trim-attempt?
+                              (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+                                (& post-prologue)
+                                fpo-frame
+                                fpo-attempt
+                                (& trim-regs)
+                                trim-count
+                                (& push-regs)
+                                push-count
+                                slot-vars
+                                frame-squeeze
+                                anchor-probe-mode
+                                program-index.backend-state)
+                              (be_peephole.CompilerBackendRspRebaseAnchoredResult
+                                ""
+                                false
+                                0
+                                (be_peephole.compiler-backend-rbp-anchor-plan-empty)))]
+                          ;; A trimmed run that fails the audit changes nothing:
+                          ;; the untrimmed text is used and the function keeps
+                          ;; the frame it had.
+                          [use-trim? : bool (and trim-attempt? trim-result.ok)]
+                          [base-push-regs
+                            (if use-trim?
+                              (& trim-regs)
+                              (& push-regs))]
+                          [base-push-count : i64
+                            (if use-trim?
+                              trim-count
+                              push-count)]
+                          [base-rebased : String
+                            (if use-trim?
+                              trim-result.text
+                              (if rebase-result.ok
+                                rebase-result.text
+                                (string.copy (& post-prologue))))]
+                          [rebase-ok : bool rebase-result.ok]
+                          [fpo-ok : bool (and fpo-attempt rebase-ok)]
+                          ;; C60 biased %rbp frame anchor: when %rbp is already unused
+                          ;; in the body (zero regalloc changes, zero extra spills),
+                          ;; anchoring `%rbp = %rsp + A` (A in {0, 112, 128, 240})
+                          ;; removes the %rsp SIB byte (-1 B/access) and shifts
+                          ;; 128..248(%rsp) slots into disp8(%rbp) (-4 B/access).
+                          ;; Win64 encodes the same anchor via `UWOP_SET_FPREG`.
+                          [anchor-eligible? : bool
+                            (and
+                              anchor-pre-eligible?
+                              fpo-ok
+                              (> fpo-frame 0)
+                              (or anchor-size-opt? (>= fpo-frame 1024)))]
+                          [chosen-anchor : i64
+                            (if anchor-eligible?
+                              (be_peephole.compiler-backend-rsp-rebase-anchor-choose
+                                (if use-trim?
+                                  (& trim-result.anchor-plan)
+                                  (& rebase-result.anchor-plan))
+                                program-index.backend-state
+                                fpo-frame
+                                base-push-count
+                                (if anchor-size-opt?
+                                  8
+                                  32))
+                              -1)]
+                          [anchor-push-regs : (__tl_dyn-array String)
+                            (if (>= chosen-anchor 0)
+                              (be_peephole.compiler-backend-rsp-rebase-with-rbp-push
+                                base-push-regs)
+                              (unsafe
+                                (ptr-read
+                                  (ptr-addr-of
+                                    be_peephole.compiler-backend-rsp-rebase-no-push))))]
+                          [anchor-push-count : i64 (+ base-push-count 1)]
+                          [anchor-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
+                            (if (>= chosen-anchor 0)
+                              (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+                                (& post-prologue)
+                                fpo-frame
+                                fpo-attempt
+                                (& anchor-push-regs)
+                                anchor-push-count
+                                (& push-regs)
+                                push-count
+                                slot-vars
+                                frame-squeeze
+                                chosen-anchor
+                                program-index.backend-state)
+                              (be_peephole.CompilerBackendRspRebaseAnchoredResult
+                                ""
+                                false
+                                0
+                                (be_peephole.compiler-backend-rbp-anchor-plan-empty)))]
+                          [use-anchor? : bool
+                            (and (>= chosen-anchor 0) anchor-result.ok)]
+                          [rbp-anchor : i64
+                            (if use-anchor?
+                              chosen-anchor
+                              -1)]
+                          [final-push-regs
+                            (if use-anchor?
+                              (& anchor-push-regs)
+                              base-push-regs)]
+                          [final-push-count : i64
+                            (if use-anchor?
+                              anchor-push-count
+                              base-push-count)]
+                          [rebased : String
+                            (if use-anchor?
+                              anchor-result.text
+                              base-rebased)]
+                          ;; A failed audit falls back to the rbp frame, whose
+                          ;; prologue moves %rsp again: retract the red-zone
+                          ;; fact so no later reader (prologue, sweep record)
+                          ;; describes a layout this function did not emit.
+                          [_red-zone-retract : unit
+                            (if fpo-ok
+                              unit
+                              (be_state.compiler-backend-function-state-set-bool!
+                                function-state
+                                be_state.compiler-backend-function-bool-red-zone
+                                false))]
+                          (if (and
+                            (not fpo-ok)
+                            (be_operand.compiler-backend-plan-uses-reg?
+                              backend-state
+                              assignments
+                              compiler_abi.compiler-reg-id-rbp))
+                            ;; DEMOTE: the FPO audit failed but the plan homes a
+                            ;; value in %rbp (which has no frame base to fall
+                            ;; back to) -- re-plan and re-emit without %rbp in
+                            ;; the pool. The retry cannot demote again
+                            ;; (allow-rbp=false => no %rbp homes).
+                            (begin
+                              (cfg
+                                test
+                                (be_state.compiler-backend-metric-add!
+                                  backend-state
+                                  be_state.compiler-backend-fpo-demote-metric
+                                  1)
+                                unit)
+                              ;; DEMOTE retry: re-plan/re-emit without %rbp in the
+                              ;; pool (allow-rbp=false => no %rbp homes, so it
+                              ;; cannot demote again).
+                              (compiler-backend-emit-function
+                                type-segment-bases
+                                target
+                                mode
+                                func
+                                (replace!
+                                  demote-blocks
+                                  (compiler_ir_types.compiler-ir-block-list-empty))
+                                functions
+                                globals
+                                externs
+                                plan
+                                program-index
+                                spans
+                                span-index
+                                emit-entry
+                                crt-entry
+                                false
+                                false))
+                            (let
+                              [final-frame : i64
+                                (if fpo-ok
+                                  fpo-frame
+                                  frame)]
+                              [final-body : String
+                                (cond
+                                  [direct-rsp-verified? post-prologue]
+                                  [fpo-ok rebased]
+                                  [fpo-attempt
+                                    ;; FPO audit failed with no %rbp in the
+                                    ;; plan: retain the stage-1 rbp frame.
+                                    (be_peephole.compiler-backend-rsp-rebase
+                                      post-prologue
+                                      frame
+                                      false
+                                      program-index.backend-state)]
+                                  [else rebased])]
+                              [windows-describe? : bool
+                                (be_scalar.compiler-backend-windows-framed-describe-saves?
+                                  target-policy
+                                  fpo-ok
+                                  assignments
+                                  (& final-body)
+                                  program-index.backend-state)]
+                              [selected-prologue : String
+                                (if fpo-ok
+                                  (if target-policy.seh-unwind
+                                    (be_scalar.compiler-backend-emit-function-entry-fpo-windows-anchored
+                                      target-policy
+                                      backend-state
+                                      (& symbol)
+                                      final-frame
+                                      assignments
+                                      slot-vars
+                                      final-push-regs
+                                      final-push-count
+                                      rbp-anchor)
+                                    (if (> final-push-count 0)
+                                      (be_scalar.compiler-backend-emit-function-entry-fpo-push-anchored
+                                        backend-state
+                                        (& symbol)
+                                        final-frame
+                                        final-push-regs
+                                        final-push-count
+                                        rbp-anchor)
+                                      (be_scalar.compiler-backend-emit-function-entry-fpo
+                                        backend-state
+                                        (& symbol)
+                                        final-frame)))
+                                  (be_scalar.compiler-backend-emit-function-entry
+                                    target-policy
+                                    (& symbol)
+                                    final-frame
+                                    assignments
+                                    slot-vars
+                                    windows-describe?
+                                    program-index.backend-state))]
+                              [described-result : be_state.ResultCompilerBackend
+                                (if windows-describe?
+                                  (be_scalar.compiler-backend-windows-framed-save-splice
+                                    (& final-body)
+                                    0
+                                    assignments
+                                    slot-vars
+                                    frame
+                                    (& symbol)
+                                    func-diag
+                                    program-index.backend-state)
+                                  (Ok final-body))]
+                              (return
+                                (let
+                                  [described-body (try described-result)]
+                                  ;; Publish carry-safe labels transactionally:
+                                  ;; FPO attempts may recursively retry this
+                                  ;; function with different final blocks but
+                                  ;; reuse its assembly label scope. An abandoned
+                                  ;; attempt must not leave labels that make the
+                                  ;; accepted body inherit an owner map across a
+                                  ;; non-fallthrough edge.
+                                  (be_peephole.compiler-backend-peephole-collect-carry-safe!
+                                    program-index.backend-state
+                                    (be_state.compiler-backend-state-stream-state
                                       program-index.backend-state)
-                                    target-policy.linux)
-                                    "    .cfi_endproc\n"
-                                    "")
-                                  (compiler-backend-emit-windows-seh-endproc
-                                    target)
-                                  ;; Closes the function at its last
-                                  ;; emitted byte, before the next
-                                  ;; function's `.globl`/`.type`.
-                                  (be_operand.compiler-backend-emit-function-size-directive
+                                    (be_state.compiler-backend-state-function-state
+                                      program-index.backend-state)
+                                    label-scope
+                                    emit-blocks-list)
+                                  (compiler-backend-commit-frame-layout!
+                                    program-index.backend-state
                                     target
-                                    symbol)
-                                  (if cold-section?
-                                    "    .text\n"
-                                    "")
-                                  c-entry
-                                  "\n"
-                                  (be_scalar.compiler-backend-debug-cv-line-table
-                                    target
-                                    program-index
-                                    name
-                                    (& symbol))
-                                  (be_scalar.compiler-backend-backtrace-function-entry
-                                    target
-                                    program-index
-                                    spans
-                                    name
-                                    symbol))))))))))]
-              [(Err message)
-                (let
-                  [_addr-forward-done : unit
-                    (begin
-                      (be_state.compiler-backend-function-state-set-bool!
-                        (be_state.compiler-backend-state-function-state
-                          program-index.backend-state)
-                        be_state.compiler-backend-function-bool-identity-tail-forwarder-active
-                        false)
-                      (compiler-backend-addr-of-forwarding-disable!
-                        program-index.backend-state)
-                      (be_facts.compiler-backend-group-vars-disable!
-                        program-index.backend-state)
-                      (compiler-backend-fuse-need-disable!
-                        program-index.backend-state)
-                      (compiler-backend-gep-fold-disable! function-state))]
-                  (Err message))]))))]))
+                                    assignments
+                                    symbol
+                                    final-frame
+                                    final-push-count
+                                    slot-vars
+                                    outgoing-frame-space
+                                    (if fpo-ok
+                                      frame-squeeze
+                                      0)
+                                    fpo-ok
+                                    rebase-ok
+                                    use-anchor?)
+                                  (let
+                                    [cold-section? : bool
+                                      (and
+                                        cold?
+                                        target-policy.linux
+                                        (not target-policy.shared-object)
+                                        (be_state.compiler-backend-state-closed-executable?
+                                          program-index.backend-state)
+                                        (be_state.compiler-backend-state-absolute-switch-ok?
+                                          program-index.backend-state)
+                                        (not
+                                          (be_state.compiler-backend-state-function-sections?
+                                            program-index.backend-state
+                                            target))
+                                        (not
+                                          (be_state.compiler-backend-state-debug-info?
+                                            program-index.backend-state))
+                                        (not
+                                          (be_state.compiler-backend-state-optimize-for-size?
+                                            program-index.backend-state)))]
+                                    (Ok
+                                      (str_cat.str-cat
+                                        (be_scalar.compiler-backend-function-symbol-map-comment
+                                          program-index
+                                          name)
+                                        (if (be_state.compiler-backend-state-function-sections?
+                                          program-index.backend-state
+                                          target)
+                                          (be_operand.compiler-backend-function-section
+                                            target
+                                            (& symbol))
+                                          (if cold-section?
+                                            "    .section .text.cold,\"ax\",@progbits\n"
+                                            ""))
+                                        (if (and
+                                          (not cold-section?)
+                                          (be_state.compiler-backend-state-loop-align-enabled?
+                                            program-index.backend-state))
+                                          (runtime_prune.function-entry-align)
+                                          "")
+                                        ".globl "
+                                        symbol
+                                        "\n"
+                                        (be_scalar.compiler-backend-debug-location-directive
+                                          target
+                                          program-index
+                                          name
+                                          (& debug-position))
+                                        dwarf-function
+                                        ;; Immediately before the entry label:
+                                        ;; the ordinary prologue opens with
+                                        ;; `symbol:`.
+                                        (be_operand.compiler-backend-emit-function-type-directive
+                                          target
+                                          symbol)
+                                        selected-prologue
+                                        ""
+                                        ""
+                                        ;; The text is final here (prologue
+                                        ;; spliced, rsp rebased, FPO decided);
+                                        ;; the fallthrough-`jmp` deletion runs
+                                        ;; later, folded into the streaming
+                                        ;; records parse, over the same bytes.
+                                        described-body
+                                        (compiler-backend-debug-function-end-label
+                                          target
+                                          program-index
+                                          name)
+                                        (be_scalar.compiler-backend-backtrace-function-end-label
+                                          program-index
+                                          name)
+                                        (if (and
+                                          (be_state.compiler-backend-state-debug-info?
+                                            program-index.backend-state)
+                                          target-policy.linux)
+                                          "    .cfi_endproc\n"
+                                          "")
+                                        (compiler-backend-emit-windows-seh-endproc
+                                          target)
+                                        ;; Closes the function at its last
+                                        ;; emitted byte, before the next
+                                        ;; function's `.globl`/`.type`.
+                                        (be_operand.compiler-backend-emit-function-size-directive
+                                          target
+                                          symbol)
+                                        (if cold-section?
+                                          "    .text\n"
+                                          "")
+                                        c-entry
+                                        "\n"
+                                        (be_scalar.compiler-backend-debug-cv-line-table
+                                          target
+                                          program-index
+                                          name
+                                          (& symbol))
+                                        (be_scalar.compiler-backend-backtrace-function-entry
+                                          target
+                                          program-index
+                                          spans
+                                          name
+                                          symbol))))))))))]
+                    [(Err message)
+                      (let
+                        [_addr-forward-done : unit
+                          (compiler-backend-emit-facts-disable! backend-state)]
+                        (Err message))])))
+              (break))
+            attempt)))]))
 
 ;; 0: every function escapes through a per-function scratch arena. The old
 ;; limit of 24 sent small-function transients to the program arena to skip
@@ -24877,12 +24960,10 @@
   unit)
 
 (define (compiler-backend-emit-function-direct?
-  [func : (& func compiler_ir_types.CompilerIrFunction)]) : bool
-  (match func
-    [(Function _ _ _ _ blocks _ _)
-      (<=
-        (compiler_ir_types.compiler-ir-block-list-instruction-count (& blocks))
-        (compiler-backend-direct-emit-instr-limit))]))
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : bool
+  (<=
+    (compiler_ir_types.compiler-ir-block-list-instruction-count blocks)
+    (compiler-backend-direct-emit-instr-limit)))
 
 (defmacro (compiler-backend-with-function-state [state : Expr] [emit : Expr]) : Expr
   `(let
@@ -24906,6 +24987,7 @@
   [target : be_state.CompilerBackendTarget]
   [mode : be_state.CompilerBackendMode]
   [func : (& compiler_ir_types.CompilerIrFunction)]
+  [body : compiler_ir_types.CompilerIrBlockList]
   [all-functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
@@ -24930,6 +25012,7 @@
               target
               mode
               func
+              body
               all-functions
               globals
               externs
@@ -24952,6 +25035,7 @@
   [target : be_state.CompilerBackendTarget]
   [mode : be_state.CompilerBackendMode]
   [func : (& compiler_ir_types.CompilerIrFunction)]
+  [body : compiler_ir_types.CompilerIrBlockList]
   [all-functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
@@ -24974,7 +25058,7 @@
               backend-state
               name)]))]
     [result : be_state.ResultCompilerBackend
-      (if (compiler-backend-emit-function-direct? func)
+      (if (compiler-backend-emit-function-direct? (& body))
         (compiler-backend-with-function-state
           backend-state
           (compiler-backend-emit-function
@@ -24982,6 +25066,7 @@
             target
             mode
             func
+            body
             all-functions
             globals
             externs
@@ -24998,6 +25083,7 @@
           target
           mode
           func
+          body
           all-functions
           globals
           externs
@@ -25641,8 +25727,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [mode : be_state.CompilerBackendMode]
-  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
-  [all-functions : (& all-functions compiler_ir_types.CompilerIrFunctionSeq)]
+  [functions : (&mut functions compiler_ir_types.CompilerIrFunctionSeq)]
   [globals : (& globals compiler_ir_types.CompilerIrGlobalSeq)]
   [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
@@ -25914,7 +25999,6 @@
                   (if ipra-enabled?
                     (array-ref scc-plan.order pos)
                     pos)]
-                [func (& (array-ref functions.slots index))]
                 [caller-arena : arena.Arena (arena.current)]
                 (when
                   mir-leaf-active?
@@ -25932,7 +26016,7 @@
                     (be_state.compiler-backend-mode-sse2? mode)
                     plan
                     program-index
-                    func
+                    (& (array-ref functions.slots index))
                     globals
                     emit-entry
                     crt-entry
@@ -25965,6 +26049,11 @@
                       (continue)]
                     [(None) unit]))
                 (let
+                  [body : compiler_ir_types.CompilerIrBlockList
+                    (compiler_ir_types.compiler-ir-function-seq-take-blocks!
+                      functions
+                      index)]
+                  [func (& (array-ref functions.slots index))]
                   [emitted
                     (begin
                       (when
@@ -25984,7 +26073,8 @@
                           backend-state
                           func)
                         func
-                        all-functions
+                        body
+                        functions
                         globals
                         externs
                         plan
@@ -26110,8 +26200,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [mode : be_state.CompilerBackendMode]
-  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
-  [all-functions : (& all-functions compiler_ir_types.CompilerIrFunctionSeq)]
+  [functions : (&mut functions compiler_ir_types.CompilerIrFunctionSeq)]
   [globals : (& globals compiler_ir_types.CompilerIrGlobalSeq)]
   [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
@@ -26146,7 +26235,6 @@
         target
         mode
         functions
-        all-functions
         globals
         externs
         plan
@@ -27205,7 +27293,7 @@ tl_shared_object_init:
   [type-segment-bases : i64]
   [target-policy : be_state.CompilerBackendTargetPolicy]
   [mode : be_state.CompilerBackendMode]
-  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [functions : (&mut compiler_ir_types.CompilerIrFunctionSeq)]
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
@@ -27412,7 +27500,6 @@ tl_shared_object_init:
             type-segment-bases
             target
             mode
-            functions
             functions
             globals
             externs
@@ -27829,7 +27916,7 @@ tl_shared_object_init:
                             (be_state.compiler-backend-state-emission-target-policy
                               backend-state)
                             mode
-                            functions
+                            (&mut functions)
                             globals
                             externs
                             plan

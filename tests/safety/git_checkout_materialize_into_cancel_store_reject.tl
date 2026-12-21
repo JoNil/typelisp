@@ -21,10 +21,11 @@
     (with
       ([root
           (rooted.open-root "." rooted.never-cancelled)
-          rooted.drop-directory])
+          rooted.drop-directory]
+        [pins (stage.new-identities) stage.drop-identities])
       (match (stage.materialize-into
         (& checked)
-        (& root)
+        (stage.Target (& root) (&mut pins))
         suite.record-lookup
         record-poll!
         (stage.Options false))

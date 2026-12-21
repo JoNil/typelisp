@@ -3798,6 +3798,59 @@
       (when (<= s 16) (return 0))
       s)))
 
+;; Checked call-target facts. The checker records, per call occurrence, the
+;; target it selected; the evaluator dispatches on that instead of the
+;; spelling. All reads and writes go through these accessors, keyed by the
+;; occurrence (today the callee's expression id), next to the scalar kinds.
+;; A fact is (+ (* payload 4) tag): a builtin or supported stdlib helper by its
+;; canonical name id, a declaration (function or constructor) that is no
+;; compile-time helper, or a runtime local. A map the checker filled is marked,
+;; and in it a call without a fact is no helper either.
+(define (ctfe-call-target-builtin) : i64
+  1)
+
+(define (ctfe-call-target-declaration) : i64
+  2)
+
+(define (ctfe-call-target-local) : i64
+  3)
+
+(define (ctfe-call-target-key [occurrence : i64]) : i64
+  (+ (shl 1 60) occurrence))
+
+(define (ctfe-call-target-record!
+  [kinds : i64]
+  [occurrence : i64]
+  [tag : i64]
+  [payload : i64]) : unit
+  (ctfe-kinds-put!
+    kinds
+    (ctfe-call-target-key occurrence)
+    (+ (* payload 4) tag)))
+
+;; The fact for OCCURRENCE, or -1 when none was recorded or two checks of the
+;; occurrence disagreed.
+(define (ctfe-call-target [kinds : i64] [occurrence : i64]) : i64
+  (let
+    [fact : i64 (ctfe-kinds-get kinds (ctfe-call-target-key occurrence) -1)]
+    (if (= fact 16)
+      -1
+      fact)))
+
+(define (ctfe-call-targets-checked! [kinds : i64]) : unit
+  (ctfe-kinds-put! kinds (ctfe-call-target-key -1) 1))
+
+(define (ctfe-call-targets-checked? [kinds : i64]) : bool
+  (= (ctfe-kinds-get kinds (ctfe-call-target-key -1) 0) 1))
+
+(define (ctfe-call-target-tag [fact : i64]) : i64
+  (if (< fact 0)
+    0
+    (% fact 4)))
+
+(define (ctfe-call-target-payload [fact : i64]) : i64
+  (shr fact 2))
+
 (define (ctfe-int-typed-int-kind? [kind : i64]) : bool
   (and (>= kind 1) (<= kind 8)))
 
@@ -3867,11 +3920,7 @@
     (match (& unspanned)
       [(Comptime inner-id)
         (let
-          [k (ctfe-kinds-get env.int-kinds (- (shl -1 62) inner-id) -1)]
-          [c
-            (if (and (>= k 0) (< k 16))
-              k
-              (ctfe-int-static-kind inner-id env false))]
+          [c (ctfe-int-static-kind inner-id env false)]
           (cond
             [(and (> c 0) (<= c ctfe-int-kind-untyped)) ctfe-int-kind-i64]
             [(= c 12) 13]
@@ -6155,7 +6204,13 @@
     [(Unary op inner-box) (ctfe-eval-unary op inner-box expr env fuel expected)]
     [(Call func-box args)
       (ctfe-int-kind-reset
-        (ctfe-eval-call (& (ctfe-ast-get env func-box)) args expr env fuel))]
+        (ctfe-eval-call
+          func-box
+          (& (ctfe-ast-get env func-box))
+          args
+          expr
+          env
+          fuel))]
     [(If cond-box then-branch-box else-branch-box)
       (ctfe-eval-if cond-box then-branch-box else-branch-box env fuel expected)]
     [(Let let-box)
@@ -10948,6 +11003,7 @@
       (string.int->string call-id))))
 
 (define (ctfe-eval-call
+  [func-id : i64]
   [func : (& func ast.AstExpr)]
   [args : (& ast.AstExprList)]
   [expr : (& ast.AstExpr)]
@@ -10956,6 +11012,8 @@
   (let
     [view
       (ast.ast-expr-unspan-view-with-pools (& (ctfe-env-pools (& env))) func)]
+    [fact : i64 (ctfe-call-target env.int-kinds func-id)]
+    [tag : i64 (ctfe-call-target-tag fact)]
     (match (ast.ast-expr-unspan-view-ref (& view))
       [(Var candidate)
         (let
@@ -10964,10 +11022,35 @@
               (ctfe-env-structural-session env)
               candidate)]
           ;; A macro identity's spelling: a definition-site global, or a Decls
-          ;; output's free name that its output scope has yet to settle.
+          ;; output's free name that its output scope has yet to settle. A
+          ;; checked builtin call dispatches on the name the checker selected.
           [raw-id : i64
-            (ctfe-macro-raw-name-id (ctfe-env-structural-session env) name)]
+            (if (and
+              (= tag (ctfe-call-target-builtin))
+              (ci.intern-renderable-id? (ctfe-call-target-payload fact)))
+              (ctfe-call-target-payload fact)
+              (ctfe-macro-raw-name-id (ctfe-env-structural-session env) name))]
           [call-id : i64 (ctfe-comptime-helper-call-name-id raw-id)]
+          ;; In a checked body only a selected builtin or helper is called; a
+          ;; declaration or runtime binding is not one, whatever its spelling.
+          (when
+            (and
+              (!= tag (ctfe-call-target-builtin))
+              (ctfe-call-targets-checked? env.int-kinds))
+            (return
+              (ctfe-eval-error
+                expr
+                (str_cat.str-cat
+                  "unsupported compile-time call "
+                  (ctfe-name-text-for-session
+                    (ctfe-env-structural-session env)
+                    name)
+                  (cond
+                    [(= tag (ctfe-call-target-local))
+                      ": it calls a runtime binding"]
+                    [(= tag (ctfe-call-target-declaration))
+                      ": it calls a declaration, not a compile-time helper"]
+                    [else ": it calls no compile-time helper"])))))
           (cond
             [(= call-id (ctfe-builtin "expr-bool"))
               (ctfe-eval-syntax-leaf-call (BoolLeaf) args expr env fuel)]
