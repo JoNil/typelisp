@@ -382,6 +382,42 @@ not-contains url-secret
 test ! -e "{{dir}}/git-offline.log"
 test -f "{{project}}/typelisp.lock"
 
+# The original query never reaches the server, lock or cache key/metadata.
+sh CCV_clean_slot=$(printf 'https://github.com/a/b.git#%s' "{{rev}}" | sha256sum | cut -d ' ' -f1)
+sh CCV_clean_metadata="{{project}}/target/typelisp/cache/packages/v2/git/{{clean_slot}}/typelisp-cache-entry.txt"
+sh grep -Fxq 'url=https://github.com/a/b.git' "{{clean_metadata}}" && grep -Fq '(url "https://github.com/a/b.git")' "{{project}}/typelisp.lock"
+sh ! grep -Fq 'url-secret' "{{dir}}/requests" "{{clean_metadata}}" "{{project}}/typelisp.lock"
+sh grep -q '^FETCH POST /a/b.git/git-upload-pack ' "{{dir}}/requests"
+
+step offline-canonical-remote
+file replay
+set -eu
+compiler=$1 project=$2 rev=$3 slot=$4
+cp "$project/typelisp.lock" "$5/saved.lock"
+for suffix in '' .git '.git?t=private-query'; do
+    printf '(package (name "events") (version "0.1.0") (kind bin)\n  (dependencies (remote "https://github.com/a/b%s#rev=%s")))\n' "$suffix" "$rev" > "$project/typelisp.pkg"
+    "$compiler" build --manifest-path "$project/typelisp.pkg" --offline --target "$6" --opt-level 0 --message-format json > "$5/offline" 2> "$5/offline.log"
+    cmp "$5/saved.lock" "$project/typelisp.lock"
+    expected=$slot
+    if [ "$suffix" = '.git?t=private-query' ]; then expected='<redacted-remote>'; fi
+    if grep -Fq 'private-query' "$5/offline" "$5/offline.log"; then exit 1; fi
+    jq -es --arg expected "$expected" '
+      any(.[]; .kind=="git-cache" and .outcome=="hit") and
+      any(.[]; .kind=="package-lock" and .outcome=="replayed") and
+      ([.[] | select(.kind=="artifact" and .package=="pin_dep") | .path] |
+        length>0 and all(.[]; contains($expected)))' "$5/offline" > /dev/null
+    jq -rs '[.[] | select(.kind=="artifact" and .package=="pin_dep") | .path] | sort[]' "$5/offline" > "$5/paths"
+    case "$suffix" in
+        '') cp "$5/paths" "$5/clean.paths" ;;
+        .git) cmp "$5/clean.paths" "$5/paths" ;;
+        *) if grep -Fq "$slot" "$5/paths"; then exit 1; fi ;;
+    esac
+done
+end-file
+exec sh "{{dir}}/replay" "{{compiler}}" "{{project}}" "{{rev}}" "{{clean_slot}}" "{{dir}}" "{{host-target}}"
+exit 0
+stderr empty
+
 step rejected-credentialed-url
 file auth/typelisp.pkg
 (package (name "events") (version "0.1.0") (kind bin)
