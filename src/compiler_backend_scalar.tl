@@ -3402,7 +3402,7 @@
       (if (not (be_state.compiler-backend-state-debug-info? backend-state))
         ""
         (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
-          (& ctx.spans)
+          ctx.spans
           (compiler_ir_types.compiler-ir-symbol-typed-id source-function)
           instr)
           [(Some location)
@@ -4059,9 +4059,7 @@
         be_state.compiler-backend-function-bool-abort-site-active
         false)
       (when
-        (>
-          (compiler_ir_types.compiler-source-spans-instr-count (& ctx.spans))
-          0)
+        (> (compiler_ir_types.compiler-source-spans-instr-count ctx.spans) 0)
         (compiler-backend-runtime-abort-site-locate! ctx instr))]))
 
 ;; Most checks in a function share a source file. Cache the complete path
@@ -8450,7 +8448,7 @@
 
 (define (compiler-backend-shift-count-bounds
   [vars : i64]
-  [params : compiler_ir_types.CompilerIrParamSeq]
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : (__tl_dyn-array i64)
   (let
     [bounds : (__tl_dyn-array i64)
