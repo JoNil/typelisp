@@ -4483,6 +4483,15 @@
         function-state
         index)]))
 
+;; The fuse use counts of the function being emitted, borrowed for `ctx`.
+(define (compiler-backend-ctx-use-counts
+  [ctx : (& ctx be_state.CompilerBackendEmissionContext)]) : (&
+    ctx
+    (__tl_dyn-array i64))
+  (be_state.compiler-backend-function-state-i64-array-borrow
+    (& ctx.function-state)
+    be_state.compiler-backend-function-i64-array-fuse-use-counts))
+
 (define (compiler-backend-emit-instrs-with-rax-step
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
   [rax-var : i64]
@@ -4509,9 +4518,7 @@
                 (let
                   [keep-live : bool
                     (be_simd.compiler-backend-var-single-use?
-                      (be_state.compiler-backend-function-state-i64-array-borrow
-                        (& ctx.function-state)
-                        be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                      (compiler-backend-ctx-use-counts ctx)
                       dst)]
                   [head
                     (try
@@ -4548,9 +4555,7 @@
               (when
                 (be_operand.compiler-backend-branch-uses-var? src rax-var)
                 (if (be_simd.compiler-backend-var-single-use?
-                  (be_state.compiler-backend-function-state-i64-array-borrow
-                    (& ctx.function-state)
-                    be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                  (compiler-backend-ctx-use-counts ctx)
                   dst)
                   (return
                     (be_state.compiler-backend-emit-instrs-continue-mode!
@@ -5158,9 +5163,7 @@
   (match ctx
     [(fields assignments backend-state)
       (if (be_simd.compiler-backend-var-single-use?
-        (be_state.compiler-backend-function-state-i64-array-borrow
-          (& ctx.function-state)
-          be_state.compiler-backend-function-i64-array-fuse-use-counts)
+        (compiler-backend-ctx-use-counts ctx)
         div-dst)
         (if (< index instrs.len)
           (let
@@ -5170,9 +5173,7 @@
             (match maybe-gep
               [(Gep gep-dst base offset elem-ty)
                 (if (be_simd.compiler-backend-var-single-use?
-                  (be_state.compiler-backend-function-state-i64-array-borrow
-                    (& ctx.function-state)
-                    be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                  (compiler-backend-ctx-use-counts ctx)
                   gep-dst)
                   (if (< after-gep instrs.len)
                     (let
@@ -5296,9 +5297,7 @@
                 (unless
                   (and
                     (be_simd.compiler-backend-var-single-use?
-                      (be_state.compiler-backend-function-state-i64-array-borrow
-                        (& ctx.function-state)
-                        be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                      (compiler-backend-ctx-use-counts ctx)
                       alu-dst)
                     (be_operand.compiler-backend-branch-uses-var?
                       div-lhs
@@ -5522,9 +5521,7 @@
                 [(Gep gep-dst2 base2 offset2 elem-ty2)
                   (if (and
                     (be_simd.compiler-backend-var-single-use?
-                      (be_state.compiler-backend-function-state-i64-array-borrow
-                        (& ctx.function-state)
-                        be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                      (compiler-backend-ctx-use-counts ctx)
                       gep-dst2)
                     ;; Slot coloring can remap `load-dst` onto `base`'s own var id
                     ;; when `base` dies at the first load; a subsequent gep off
@@ -5558,9 +5555,7 @@
                                     types
                                     (be_state.compiler-backend-program-index-representations-borrow
                                       program-index)
-                                    (be_state.compiler-backend-function-state-i64-array-borrow
-                                      (& ctx.function-state)
-                                      be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                                    (compiler-backend-ctx-use-counts ctx)
                                     base
                                     offset
                                     elem-ty
@@ -6500,9 +6495,7 @@
                 cast-src
                 value-var)
                 (if (be_simd.compiler-backend-var-single-use?
-                  (be_state.compiler-backend-function-state-i64-array-borrow
-                    (& ctx.function-state)
-                    be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                  (compiler-backend-ctx-use-counts ctx)
                   cast-dst)
                   (compiler-backend-cmp-fold-walk
                     ctx
@@ -6564,9 +6557,7 @@
             8))
         (not
           (be_simd.compiler-backend-var-single-use?
-            (be_state.compiler-backend-function-state-i64-array-borrow
-              (& ctx.function-state)
-              be_state.compiler-backend-function-i64-array-fuse-use-counts)
+            (compiler-backend-ctx-use-counts ctx)
             load-dst)))
         (No)
         (match (compiler-backend-cmp-fold-walk
@@ -6760,9 +6751,7 @@
                           gep-dst)
                         (compiler-backend-bounds-fold-same-base? base gep-base)
                         (be_simd.compiler-backend-var-single-use?
-                          (be_state.compiler-backend-function-state-i64-array-borrow
-                            (& ctx.function-state)
-                            be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                          (compiler-backend-ctx-use-counts ctx)
                           gep-dst)
                         (not (string.eq dst-home ""))
                         (not (be_operand.compiler-backend-float-type? load-ty))
@@ -7267,9 +7256,7 @@
                 (= value-var load-dst)
                 (be_operand.compiler-backend-branch-uses-var? cast-src load-dst)
                 (be_simd.compiler-backend-var-single-use?
-                  (be_state.compiler-backend-function-state-i64-array-borrow
-                    (& ctx.function-state)
-                    be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                  (compiler-backend-ctx-use-counts ctx)
                   cast-dst))]
             [_ false])]
         ;; M6-J: no cast, and the load itself narrow -- the compare then runs at
@@ -7613,9 +7600,7 @@
     (be_operand.compiler-backend-float-type? load-ty)
     (not
       (be_simd.compiler-backend-var-single-use?
-        (be_state.compiler-backend-function-state-i64-array-borrow
-          (& ctx.function-state)
-          be_state.compiler-backend-function-i64-array-fuse-use-counts)
+        (compiler-backend-ctx-use-counts ctx)
         load-dst))
     (>= index instrs.len))
     (No)
@@ -7806,10 +7791,7 @@
         function-state
         backend-state)
       (let
-        [use-counts
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)]
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         [direct-addr : String
           (compiler-backend-gep-load-cmp-address
             backend-state
@@ -8096,9 +8078,7 @@
       [(Gep gep-dst2 base2 offset2 elem-ty2)
         (if (and
           (be_simd.compiler-backend-var-single-use?
-            (be_state.compiler-backend-function-state-i64-array-borrow
-              (& ctx.function-state)
-              be_state.compiler-backend-function-i64-array-fuse-use-counts)
+            (compiler-backend-ctx-use-counts ctx)
             gep-dst2)
           (compiler_optimize.opt-value-eq (& base2) base)
           (compiler_optimize.opt-value-eq (& offset2) offset)
@@ -8163,15 +8143,11 @@
           (string.eq mnem "")
           (not
             (be_simd.compiler-backend-var-single-use?
-              (be_state.compiler-backend-function-state-i64-array-borrow
-                (& ctx.function-state)
-                be_state.compiler-backend-function-i64-array-fuse-use-counts)
+              (compiler-backend-ctx-use-counts ctx)
               load-dst))
           (not
             (be_simd.compiler-backend-var-single-use?
-              (be_state.compiler-backend-function-state-i64-array-borrow
-                (& ctx.function-state)
-                be_state.compiler-backend-function-i64-array-fuse-use-counts)
+              (compiler-backend-ctx-use-counts ctx)
               alu-dst))
           (not
             (compiler-backend-gep-rmw-word-type? ctx.type-segment-bases alu-ty)))
@@ -8303,21 +8279,15 @@
                 (not other-is-load1)
                 (not
                   (be_simd.compiler-backend-var-single-use?
-                    (be_state.compiler-backend-function-state-i64-array-borrow
-                      (& ctx.function-state)
-                      be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                    (compiler-backend-ctx-use-counts ctx)
                     load-dst))
                 (not
                   (be_simd.compiler-backend-var-single-use?
-                    (be_state.compiler-backend-function-state-i64-array-borrow
-                      (& ctx.function-state)
-                      be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                    (compiler-backend-ctx-use-counts ctx)
                     load-dst1))
                 (not
                   (be_simd.compiler-backend-var-single-use?
-                    (be_state.compiler-backend-function-state-i64-array-borrow
-                      (& ctx.function-state)
-                      be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                    (compiler-backend-ctx-use-counts ctx)
                     alu-dst))
                 (not
                   (compiler-backend-gep-rmw-word-type?
@@ -8470,9 +8440,7 @@
       [(Gep gep-dst1 base1 offset1 elem-ty1)
         (if (and
           (be_simd.compiler-backend-var-single-use?
-            (be_state.compiler-backend-function-state-i64-array-borrow
-              (& ctx.function-state)
-              be_state.compiler-backend-function-i64-array-fuse-use-counts)
+            (compiler-backend-ctx-use-counts ctx)
             gep-dst1)
           (< (+ index 1) instrs.len))
           (match (compiler_ir_types.compiler-ir-instr-seq-borrow
@@ -8579,10 +8547,7 @@
         function-state
         backend-state)
       (let
-        [use-counts
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)]
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         (match (be_operand.compiler-backend-value-as-i64 offset)
           [(Some n)
             (when
@@ -8867,10 +8832,7 @@
         backend-state
         function-state)
       (let
-        [use-counts
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)]
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         [direct-return
           (try
             (compiler-backend-with-instr-diagnostic
@@ -10049,9 +10011,7 @@
     [(fields assignments backend-state)
       (and
         (be_simd.compiler-backend-var-single-use?
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)
+          (compiler-backend-ctx-use-counts ctx)
           producer-dst)
         (compiler-backend-divmod-producer-retargetable?
           ctx.type-segment-bases
@@ -10748,9 +10708,7 @@
     [(fields assignments backend-state)
       (when
         (be_simd.compiler-backend-var-single-use?
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)
+          (compiler-backend-ctx-use-counts ctx)
           div-dst)
         (when
           (< index instrs.len)
@@ -10762,9 +10720,7 @@
               [(Gep gep-dst base offset elem-ty)
                 (when
                   (be_simd.compiler-backend-var-single-use?
-                    (be_state.compiler-backend-function-state-i64-array-borrow
-                      (& ctx.function-state)
-                      be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                    (compiler-backend-ctx-use-counts ctx)
                     gep-dst)
                   (when
                     (< after-gep instrs.len)
@@ -10838,9 +10794,7 @@
     [(fields assignments backend-state function-state)
       (if (and
         (be_simd.compiler-backend-var-single-use?
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)
+          (compiler-backend-ctx-use-counts ctx)
           div-dst)
         (be_scalar.compiler-backend-signed-literal-divmod-src-shape?
           ctx.type-segment-bases
@@ -10855,9 +10809,7 @@
             (match maybe-gep
               [(Gep gep-dst base offset elem-ty)
                 (if (be_simd.compiler-backend-var-single-use?
-                  (be_state.compiler-backend-function-state-i64-array-borrow
-                    (& ctx.function-state)
-                    be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                  (compiler-backend-ctx-use-counts ctx)
                   gep-dst)
                   (if (< after-gep instrs.len)
                     (let
@@ -11081,10 +11033,7 @@
         function-state
         backend-state)
       (let
-        [use-counts
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)]
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         (when
           (and
             (compiler-backend-load-compare-type? type-segment-bases load-ty)
@@ -11211,10 +11160,7 @@
         function-state
         backend-state)
       (let
-        [use-counts
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)]
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         (when
           (< index instrs.len)
           (let
@@ -11372,10 +11318,7 @@
         function-state
         backend-state)
       (let
-        [use-counts
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)]
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         [cmp-dst : i64
           (compiler_ir_types.compiler-ir-instr-dst
             (compiler_ir_types.compiler-ir-instr-seq-borrow instrs cursor))]
@@ -11623,10 +11566,7 @@
         function-state
         backend-state)
       (let
-        [use-counts
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)]
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         (when
           (< cursor instrs.len)
           (let
@@ -12012,9 +11952,7 @@
             src)
           (not
             (be_simd.compiler-backend-var-single-use?
-              (be_state.compiler-backend-function-state-i64-array-borrow
-                (& ctx.function-state)
-                be_state.compiler-backend-function-i64-array-fuse-use-counts)
+              (compiler-backend-ctx-use-counts ctx)
               dst)))
           (No)
           (match (compiler-backend-gep-load-cmp-branch-probe
@@ -12144,10 +12082,7 @@
         backend-state
         function-state)
       (let
-        [use-counts
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)]
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         (when
           (< index instrs.len)
           (let
@@ -12510,10 +12445,7 @@
         function-state
         backend-state)
       (let
-        [use-counts
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)]
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         (when
           (be_simd.compiler-backend-var-single-use? use-counts gep-dst)
           (match (be_operand.compiler-backend-value-as-i64 offset)
@@ -13141,9 +13073,7 @@
               (be_operand.compiler-backend-branch-uses-var? test-lhs dst)
               (compiler-backend-bit-test-one? test-rhs)
               (be_simd.compiler-backend-var-single-use?
-                (be_state.compiler-backend-function-state-i64-array-borrow
-                  (& ctx.function-state)
-                  be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                (compiler-backend-ctx-use-counts ctx)
                 test-dst)
               (be_operand.compiler-backend-branch-uses-var? cond test-dst)
               ;; The mask needs no availability test of its own: a known mask can
@@ -13221,14 +13151,10 @@
         (if (and
           (compiler-backend-bit-test-mask-known? mask)
           (be_simd.compiler-backend-var-single-use?
-            (be_state.compiler-backend-function-state-i64-array-borrow
-              (& ctx.function-state)
-              be_state.compiler-backend-function-i64-array-fuse-use-counts)
+            (compiler-backend-ctx-use-counts ctx)
             masked)
           (be_simd.compiler-backend-var-single-use?
-            (be_state.compiler-backend-function-state-i64-array-borrow
-              (& ctx.function-state)
-              be_state.compiler-backend-function-i64-array-fuse-use-counts)
+            (compiler-backend-ctx-use-counts ctx)
             shift-dst))
           (compiler-backend-bit-test-branch-tail
             ctx
@@ -13261,9 +13187,7 @@
             (if (and
               (compiler-backend-bit-test-mask-known? mask)
               (be_simd.compiler-backend-var-single-use?
-                (be_state.compiler-backend-function-state-i64-array-borrow
-                  (& ctx.function-state)
-                  be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                (compiler-backend-ctx-use-counts ctx)
                 dst)
               (< (+ index 1) instrs.len))
               (compiler-backend-bit-test-branch-tail
@@ -13394,17 +13318,8 @@
         [uses : i64
           (if (and
             (>= dst 0)
-            (<
-              dst
-              (array-length
-                (be_state.compiler-backend-function-state-i64-array-borrow
-                  (& ctx.function-state)
-                  be_state.compiler-backend-function-i64-array-fuse-use-counts))))
-            (array-ref
-              (be_state.compiler-backend-function-state-i64-array-borrow
-                (& ctx.function-state)
-                be_state.compiler-backend-function-i64-array-fuse-use-counts)
-              dst)
+            (< dst (array-length (compiler-backend-ctx-use-counts ctx))))
+            (array-ref (compiler-backend-ctx-use-counts ctx) dst)
             0)]
         (unless
           (and
@@ -13684,9 +13599,7 @@
           (< index instrs.len)
           (compiler-backend-gep-fold-64bit-int? ty)
           (be_simd.compiler-backend-var-single-use?
-            (be_state.compiler-backend-function-state-i64-array-borrow
-              (& ctx.function-state)
-              be_state.compiler-backend-function-i64-array-fuse-use-counts)
+            (compiler-backend-ctx-use-counts ctx)
             dst))
         (return (No)))
       (match rhs
@@ -13713,9 +13626,7 @@
                         1)
                       (not
                         (be_simd.compiler-backend-var-single-use?
-                          (be_state.compiler-backend-function-state-i64-array-borrow
-                            (& ctx.function-state)
-                            be_state.compiler-backend-function-i64-array-fuse-use-counts)
+                          (compiler-backend-ctx-use-counts ctx)
                           address-dst))
                       (not
                         (compiler-backend-var-fuse-safe?
@@ -13901,9 +13812,7 @@
     [(fields backend-state)
       (or
         (be_simd.compiler-backend-var-single-use?
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)
+          (compiler-backend-ctx-use-counts ctx)
           var)
         (compiler-backend-var-fuse-safe? backend-state var))]))
 
@@ -14370,10 +14279,7 @@
         function-state
         backend-state)
       (let
-        [use-counts
-          (be_state.compiler-backend-function-state-i64-array-borrow
-            (& ctx.function-state)
-            be_state.compiler-backend-function-i64-array-fuse-use-counts)]
+        [use-counts (compiler-backend-ctx-use-counts ctx)]
         (if (and
           (be_simd.compiler-backend-var-single-use? use-counts dst)
           (be_scalar.compiler-backend-rax-forwardable-binop?
@@ -18412,33 +18318,6 @@
         unit
         (+= count 1)))
     count))
-
-(define (compiler-backend-csr-trimmed-push-regs-borrow
-  [push-regs : (& push-regs (__tl_dyn-array String))]
-  [ref-mask : i64]
-  [backend-state : be_state.CompilerBackendState]) : (__tl_dyn-array String)
-  (let
-    [out : (__tl_dyn-array String)
-      (be_peephole.compiler-backend-rsp-rebase-make-push-regs)]
-    [idx : i64 0]
-    (while (< idx (array-length out))
-      (let
-        [name : (& push-regs str) (& (array-ref push-regs idx))]
-        [reg-id : i64
-          (be_operand.compiler-backend-trace-csr-name-at backend-state idx)]
-        (set!
-          (array-ref out idx)
-          (if (string.eq name "")
-            ""
-            (if (=
-              (bit-and
-                ref-mask
-                (be_operand.compiler-backend-plan-reg-id-bit reg-id))
-              0)
-              ""
-              (string.copy name)))))
-      (+= idx 1))
-    out))
 
 ;; Sets the AVX2 upper-state duty (compiler-backend-function-bool-vzeroupper-
 ;; calls / -ret) of the function about to be emitted. 256-bit registers are
@@ -22719,59 +22598,6 @@
         emit-vars
         (compiler_regalloc.compiler-reg-plan-assignments plan))]))
 
-(define (compiler-backend-live-interval-selection-blocks
-  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
-  [liveness : (& liveness compiler_liveness.CompilerFunctionLiveness)]
-  [vars : i64]) : compiler_regalloc.CompilerRegIntervalSelection
-  (let
-    [build : compiler_regalloc.CompilerRegSegmentBuild
-      (compiler_regalloc.CompilerRegSegmentBuild
-        (compiler_regalloc.compiler-reg-make-i64-filled vars -1)
-        (compiler_regalloc.compiler-reg-make-i64-filled vars -1)
-        (__tl_make-array compiler_regalloc.CompilerRegIntervalSeq vars)
-        (compiler_regalloc.compiler-reg-make-i64-filled vars -1)
-        (compiler_regalloc.compiler-reg-make-i64-filled vars -1)
-        false
-        false
-        (__tl_make-array i64 0)
-        0
-        (unsafe
-          (__tl_make-array-uninit
-            compiler_regalloc.CompilerRegIntervalPacked
-            vars)))]
-    (compiler_regalloc.compiler-reg-live-interval-selection-blocks
-      blocks
-      liveness
-      0
-      (&mut build)
-      false)
-    (for [index (iterator.range 0 vars)]
-      (when
-        (>= (array-ref build.segment-starts index) 0)
-        (compiler_regalloc.compiler-reg-segment-flush-var!
-          (&mut build.segments)
-          (&mut build.segment-starts)
-          (&mut build.segment-ends)
-          (& build.one-slab)
-          index)
-        (when
-          (> (array-ref build.segments index).len 1)
-          (compiler_regalloc.compiler-reg-segment-reverse-seq!
-            (&mut build.segments)
-            index))))
-    (let
-      [starts : (__tl_dyn-array i64) build.starts]
-      [ends : (__tl_dyn-array i64) build.ends]
-      [segments : (__tl_dyn-array compiler_regalloc.CompilerRegIntervalSeq)
-        build.segments]
-      (Selection
-        (compiler_regalloc.compiler-reg-interval-arrays-to-seq
-          starts
-          ends
-          (- vars 1)
-          (& (compiler_regalloc.compiler-reg-interval-seq-empty)))
-        (compiler_regalloc.CompilerRegIntervalIndex starts ends segments)))))
-
 (define (compiler-backend-emit-function
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -23143,24 +22969,12 @@
         ;; the frame layout all consume it (the per-block fixpoint scan is too
         ;; costly to repeat).
         [fn-group-vars-raw : compiler_liveness.CompilerLiveI64Set
-          (let
-            [seeded : compiler_liveness.CompilerLiveI64Set
-              (compiler_regalloc.compiler-reg-group-vars-from-types
-                type-segment-bases
-                plan-types
-                (be_state.compiler-backend-program-index-representations-borrow
-                  program-index)
-                (&
-                  (compiler_regalloc.compiler-reg-group-vars-blocks
-                    (compiler_liveness.compiler-live-set-empty)
-                    (& rewritten-blocks))))]
-            (if (=
-              (compiler_liveness.compiler-live-set-word-count (& seeded))
-              0)
-              seeded
-              (compiler_regalloc.compiler-reg-group-vars-fixpoint
-                (& seeded)
-                (& rewritten-blocks))))]
+          (compiler_regalloc.compiler-reg-function-group-vars
+            type-segment-bases
+            (& rewritten-blocks)
+            plan-types
+            (be_state.compiler-backend-program-index-representations-borrow
+              program-index))]
         [fn-group-vars : compiler_liveness.CompilerLiveI64Set
           (let
             [raw-count : i64
@@ -23379,7 +23193,10 @@
           (compiler_ir_types.compiler-ir-block-list-count (& rewritten-blocks))]
         [colored-blocks : compiler_ir_types.CompilerIrBlockList
           (match (& coloring)
-            [(None) rewritten-blocks]
+            [(None)
+              (replace!
+                rewritten-blocks
+                (compiler_ir_types.compiler-ir-block-list-empty))]
             [(Remap remap _ _ _ _)
               (compiler_regalloc.compiler-reg-remap-blocks
                 remap
@@ -23500,25 +23317,26 @@
             [scavenge-body
               (if (compiler-backend-assignments-have-register-home?
                 scavenge-assignments)
-                (match (if shared-ep-live-valid?
-                  (match (& coloring)
-                    [(None)
-                      (if (=
-                        rewritten-blocks-count
-                        (compiler_ir_types.compiler-ir-block-list-count
-                          (& emit-blocks-list)))
-                        (compiler_regalloc.compiler-reg-scavenge-selection-from-ep-live
-                          (& emit-blocks-list)
-                          (& emit-blocks-list)
-                          (& shared-ep-live)
-                          (compiler_regalloc.compiler-reg-plan-assignments
-                            (& rewritten-reg-plan))
-                          (& coloring)
-                          rewritten-vars
-                          emit-vars)
-                        (compiler_regalloc.CompilerRegMaybeSelection.No))]
-                    [(Remap _ _ _ _ _)
-                      (compiler_regalloc.CompilerRegMaybeSelection.No)])
+                (match (if (and
+                  shared-ep-live-valid?
+                  (=
+                    rewritten-blocks-count
+                    (compiler_ir_types.compiler-ir-block-list-count
+                      (& emit-blocks-list))))
+                  ;; The pre-coloring blocks the ep-live describes. They moved
+                  ;; into `colored-blocks` only when coloring is the identity;
+                  ;; the emitted list then stands in for them.
+                  (compiler_regalloc.compiler-reg-scavenge-selection-from-ep-live
+                    (match (& coloring)
+                      [(None) (& emit-blocks-list)]
+                      [(Remap _ _ _ _ _) (& rewritten-blocks)])
+                    (& emit-blocks-list)
+                    (& shared-ep-live)
+                    (compiler_regalloc.compiler-reg-plan-assignments
+                      (& rewritten-reg-plan))
+                    (& coloring)
+                    rewritten-vars
+                    emit-vars)
                   (compiler_regalloc.CompilerRegMaybeSelection.No))
                   [(Some reused) reused]
                   [(No)
@@ -23527,10 +23345,11 @@
                         (compiler_liveness.compiler-live-analyze-blocks-edge-precise
                           (& emit-blocks-list)
                           emit-vars)]
-                      (compiler-backend-live-interval-selection-blocks
+                      (compiler_regalloc.compiler-reg-live-interval-selection-with-live-in
                         (& emit-blocks-list)
+                        emit-vars
                         (& scavenge-live)
-                        emit-vars))])
+                        false))])
                 (compiler_regalloc.CompilerRegIntervalSelection.Selection
                   (compiler_regalloc.compiler-reg-interval-seq-empty)
                   (compiler_regalloc.compiler-reg-interval-index-build
@@ -24632,7 +24451,7 @@
                               program-index.backend-state))))]
                     [trim-regs : (__tl_dyn-array String)
                       (if csr-trim-ok?
-                        (compiler-backend-csr-trimmed-push-regs-borrow
+                        (be_peephole.compiler-backend-csr-trimmed-push-regs
                           (& push-regs)
                           rebase-result.csr-ref-mask
                           program-index.backend-state)

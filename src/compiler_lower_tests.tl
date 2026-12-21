@@ -3440,7 +3440,7 @@
   [program : (& program ir.CompilerIrProgram)]
   [name : String]) : bool
   (match program
-    [(Program _ functions _ _authority)
+    [(Program globals functions externs _authority)
       (match (lower-test-function-seq-find functions name)
         [(Some func)
           (let
@@ -3448,7 +3448,9 @@
             [representations : ir.CompilerIrRepresentationIndex
               (ir.compiler-ir-representation-index-build
                 bases
-                program
+                globals
+                functions
+                externs
                 (ir.compiler-ir-representation-index-empty))]
             [split : ir.CompilerIrFunction
               (optimize.opt-group-split-function

@@ -1855,44 +1855,15 @@
             retained.return-storage)
           global-types))
       (let
-        [index : compiler_ir_types.CompilerIrRepresentationIndex
-          (compiler_ir_types.compiler-ir-representation-index-empty)]
-        (compiler_ir_types.compiler-ir-representation-collect-group-functions!
-          type-segment-bases
-          (&mut index)
-          functions)
-        (compiler_ir_types.compiler-ir-representation-collect-one-externs!
-          type-segment-bases
-          true
-          (&mut index)
-          externs)
-        (let
-          [storage : compiler_ir_types.CompilerIrReturnStorageIndex
-            (compiler_ir_types.compiler-ir-return-storage-index-build
-              type-segment-bases
-              functions
-              externs)]
-          (compiler_ir_types.compiler-ir-representation-collect-one-globals!
+        [built : compiler_ir_types.CompilerIrRepresentationIndex
+          (compiler_ir_types.compiler-ir-representation-index-build
             type-segment-bases
-            (&mut index)
-            globals)
-          (compiler_ir_types.compiler-ir-representation-collect-one-functions!
-            type-segment-bases
-            (&mut index)
-            functions)
-          (compiler_ir_types.compiler-ir-representation-collect-one-externs!
-            type-segment-bases
-            false
-            (&mut index)
-            externs)
-          (compiler_ir_types.CompilerIrRepresentationIndex
-            index.word-counts
-            index.class-masks
-            index.stable-word-masks
-            index.header-word-masks
-            index.header-free-word-masks
-            storage
-            global-types))))))
+            (& (compiler_ir_types.compiler-ir-global-seq-empty))
+            functions
+            externs
+            (compiler_ir_types.compiler-ir-representation-index-empty))]
+        (set! built.global-types global-types)
+        built))))
 
 (define (compiler-backend-return-storage-authority-diagnostic
   [problem : String]) : (Box compiler_diagnostic.CompilerDiagnostic)

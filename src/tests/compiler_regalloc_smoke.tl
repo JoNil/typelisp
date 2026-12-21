@@ -117,11 +117,13 @@
     [representations : ir.CompilerIrRepresentationIndex
       (ir.compiler-ir-representation-index-empty)]
     [groups : live.CompilerLiveI64Set
-      (reg.compiler-reg-function-group-vars
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& func)
-        types
-        (& representations))]
+      (match (& func)
+        [(Function _ _ _ _ blocks _ _)
+          (reg.compiler-reg-function-group-vars
+            (ast.ast-node-pool-reader-type-segment-bases)
+            blocks
+            types
+            (& representations))])]
     (and
       ;; Inline 16-byte String is a 2-word register group (#7962); dynamic arrays
       ;; remain scalar 1-word handles until #7963.

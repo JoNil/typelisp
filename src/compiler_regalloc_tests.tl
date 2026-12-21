@@ -156,11 +156,13 @@
          return %2
        }")]
     [groups
-      (reg.compiler-reg-function-group-vars
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& func)
-        (compiler-reg-function-var-types (& func))
-        (& (ir.compiler-ir-representation-index-empty)))]
+      (match (& func)
+        [(Function _ _ _ _ blocks _ _)
+          (reg.compiler-reg-function-group-vars
+            (ast.ast-node-pool-reader-type-segment-bases)
+            blocks
+            (compiler-reg-function-var-types (& func))
+            (& (ir.compiler-ir-representation-index-empty)))])]
     (test.assert-true
       (live.compiler-live-set-contains? groups 2)
       "a forwarded indirect String result has storage for both words")))
@@ -5938,18 +5940,24 @@
           (& (reg.compiler-reg-live-intervals (& func) (& liveness)))
           4)]
       [unseeded : reg.CompilerRegIntervalSelection
-        (reg.compiler-reg-live-interval-selection-with-live-in
-          (& func)
-          (& liveness)
-          false)]
+        (match (& func)
+          [(Function _ _ _ vars blocks _ _)
+            (reg.compiler-reg-live-interval-selection-with-live-in
+              blocks
+              vars
+              (& liveness)
+              false)])]
       [rotated : ir.CompilerIrFunction (compiler-reg-scavenge-rotated-function)]
       [rotated-liveness : live.CompilerFunctionLiveness
         (live.compiler-live-analyze-function (& rotated))]
       [rotated-unseeded : reg.CompilerRegIntervalSelection
-        (reg.compiler-reg-live-interval-selection-with-live-in
-          (& rotated)
-          (& rotated-liveness)
-          false)]
+        (match (& rotated)
+          [(Function _ _ _ vars blocks _ _)
+            (reg.compiler-reg-live-interval-selection-with-live-in
+              blocks
+              vars
+              (& rotated-liveness)
+              false)])]
       [rotated-seeded : reg.CompilerRegIntervalSelection
         (reg.compiler-reg-live-interval-selection
           (& rotated)

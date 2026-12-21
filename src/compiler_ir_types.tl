@@ -12988,54 +12988,54 @@
 
 (define (compiler-ir-representation-index-build
   [type-segment-bases : i64]
-  [program : (& CompilerIrProgram)]
+  [globals : (& globals CompilerIrGlobalSeq)]
+  [functions : (& functions CompilerIrFunctionSeq)]
+  [externs : (& externs CompilerIrExternSeq)]
   [initial : CompilerIrRepresentationIndex]) : CompilerIrRepresentationIndex
-  (match program
-    [(Program globals functions externs _authority)
-      (let
-        [index : CompilerIrRepresentationIndex initial]
-        ;; Group evidence is complete before positive one-word evidence is
-        ;; admitted. Thus an ordinary occurrence of a real group can never
-        ;; conflict with its Pack/signature, while genuinely contradictory
-        ;; group observations remain explicit Unknown. TypeLisp externs require
-        ;; positive layout/signature evidence before ordinary occurrences can
-        ;; imply one word; a missing layout stays Unknown through that pass.
-        (compiler-ir-representation-collect-group-functions!
+  (let
+    [index : CompilerIrRepresentationIndex initial]
+    ;; Group evidence is complete before positive one-word evidence is
+    ;; admitted. Thus an ordinary occurrence of a real group can never
+    ;; conflict with its Pack/signature, while genuinely contradictory
+    ;; group observations remain explicit Unknown. TypeLisp externs require
+    ;; positive layout/signature evidence before ordinary occurrences can
+    ;; imply one word; a missing layout stays Unknown through that pass.
+    (compiler-ir-representation-collect-group-functions!
+      type-segment-bases
+      (&mut index)
+      functions)
+    (compiler-ir-representation-collect-one-externs!
+      type-segment-bases
+      true
+      (&mut index)
+      externs)
+    (let
+      [storage : CompilerIrReturnStorageIndex
+        (compiler-ir-return-storage-index-build
           type-segment-bases
-          (&mut index)
-          (& functions))
-        (compiler-ir-representation-collect-one-externs!
-          type-segment-bases
-          true
-          (&mut index)
-          (& externs))
-        (let
-          [storage : CompilerIrReturnStorageIndex
-            (compiler-ir-return-storage-index-build
-              type-segment-bases
-              functions
-              externs)]
-          (compiler-ir-representation-collect-one-globals!
-            type-segment-bases
-            (&mut index)
-            (& globals))
-          (compiler-ir-representation-collect-one-functions!
-            type-segment-bases
-            (&mut index)
-            (& functions))
-          (compiler-ir-representation-collect-one-externs!
-            type-segment-bases
-            false
-            (&mut index)
-            (& externs))
-          (CompilerIrRepresentationIndex
-            index.word-counts
-            index.class-masks
-            index.stable-word-masks
-            unit
-            unit
-            storage
-            (Empty))))]))
+          functions
+          externs)]
+      (compiler-ir-representation-collect-one-globals!
+        type-segment-bases
+        (&mut index)
+        globals)
+      (compiler-ir-representation-collect-one-functions!
+        type-segment-bases
+        (&mut index)
+        functions)
+      (compiler-ir-representation-collect-one-externs!
+        type-segment-bases
+        false
+        (&mut index)
+        externs)
+      (CompilerIrRepresentationIndex
+        index.word-counts
+        index.class-masks
+        index.stable-word-masks
+        unit
+        unit
+        storage
+        (Empty)))))
 
 ;; `initial` carries the layout-derived group facts lowering preserved before
 ;; it retired the typecheck caches (#8532).
@@ -13046,7 +13046,7 @@
   [program : (& program CompilerIrProgram)]
   [initial : CompilerIrRepresentationIndex]) : CompilerIrRepresentationIndex
   (match program
-    [(CompilerIrProgram.Program _ functions externs authority)
+    [(CompilerIrProgram.Program globals functions externs authority)
       (let
         ;; Establish owner validity before the nominal representation walk can
         ;; follow any type IDs belonging to a captured program.
@@ -13062,7 +13062,9 @@
           (if (= (string.string-length storage.problem) 0)
             (compiler-ir-representation-index-build
               (ast.ast-node-pool-context-type-segment-bases pools)
-              program
+              globals
+              functions
+              externs
               initial)
             (compiler-ir-representation-index-empty))]
         (CompilerIrRepresentationIndex

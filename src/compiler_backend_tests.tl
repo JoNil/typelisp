@@ -499,10 +499,13 @@
         assignments
         slot-vars)
         [(backend.CompilerBackendScavengeAssignments assignment-index plan-mask)
-          (match (regalloc.compiler-reg-live-interval-selection-with-live-in
-            (& func)
-            (& liveness)
-            false)
+          (match (match (& func)
+            [(Function _ _ _ vars blocks _ _)
+              (regalloc.compiler-reg-live-interval-selection-with-live-in
+                blocks
+                vars
+                (& liveness)
+                false)])
             [(Selection _ idx)
               (let
                 [starts : (__tl_dyn-array i64) idx.starts]
@@ -6935,7 +6938,7 @@ entry:
         backend-state)]
     [trim-regs : (__tl_dyn-array String)
       (be_peephole.compiler-backend-csr-trimmed-push-regs
-        (tli_types.tli-clone-strings (& push-regs))
+        (& push-regs)
         untrimmed.csr-ref-mask
         backend-state)]
     [trim-count : i64 (backend.compiler-backend-csr-push-reg-count trim-regs)]
@@ -47860,10 +47863,14 @@ entry:
       (= evidence 7)
       (set!
         layouts
-        (ir.compiler-ir-representation-index-build
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (& program)
-          layouts)))
+        (match (& program)
+          [(Program globals functions externs _)
+            (ir.compiler-ir-representation-index-build
+              (ast.ast-node-pool-reader-type-segment-bases)
+              globals
+              functions
+              externs
+              layouts)])))
     (when
       (>= evidence -1)
       (be_state.compiler-backend-state-set-representations! state layouts))
