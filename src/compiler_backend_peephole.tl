@@ -2938,7 +2938,7 @@
           (let
             [offsets : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
             [lengths : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            [bytes : (__tl_dyn-array u8) data.owner-global-bytes]
+            [bytes : (& data (__tl_dyn-array u8)) (& data.owner-global-bytes)]
             [generation : i64 data.owner-global-generation]
             (for [i (iterator.range 0 old-cap)]
               (let
@@ -2955,7 +2955,7 @@
                     [hash : i64
                       (ci.intern-hash-words
                         (unsafe
-                          (ptr-cast (__tl_array-data bytes) : (Ptr u8)))
+                          (ptr-cast (__tl_array-data (deref bytes)) : (Ptr u8)))
                         off
                         len)]
                     [slot : i64 (bit-and hash (- new-cap 1))]
@@ -2975,9 +2975,7 @@
                     (set! (array-ref lengths slot) len)))))
             (set! data.owner-global-offsets offsets)
             (set! data.owner-global-lengths lengths)
-            (be_state.compiler-backend-stream-state-data-set!
-              stream
-              (be_state.compiler-backend-global-shared-view data))
+            (be_state.compiler-backend-stream-state-data-set! stream data)
             true))))))
 
 (define (compiler-backend-peephole-owner-global-bytes-grow!
@@ -5097,7 +5095,7 @@
 
 (define (compiler-backend-peephole-parse-line
   [context : be_state.CompilerBackendPeepholeParseContext]
-  [src : String]
+  [src : (& src str)]
   [start : i64]
   [end : i64]
   [newline : bool]
@@ -5111,7 +5109,7 @@
     (compiler-backend-peephole-parse-line-into!
       slot-ptr
       (& context)
-      (string.string-length (& src))
+      (string.string-length src)
       start
       end
       (bit-or
@@ -5121,8 +5119,6 @@
         (if owned
           2
           0)))
-    (unsafe
-      (set! (deref slot-ptr).src src))
     (replace! (array-ref slot 0) (compiler-backend-peephole-empty-line))))
 
 (define (compiler-backend-peephole-owned-line-into!
@@ -5921,7 +5917,7 @@
   (frames frame.Facts))
 
 (define (compiler-backend-peephole-records-publish!
-  [walk : CompilerBackendPeepholeWalkState]) : unit
+  [walk : CompilerBackendPeepholeWalkState]) : CompilerBackendPeepholeWalkState
   (let
     [stream : be_state.CompilerBackendStreamState
       (be_state.CompilerBackendStreamState walk.stream-address)]
@@ -5933,7 +5929,13 @@
       (when
         (deref data).assembly-active
         (set! (deref data).assembly-sweep-cursor walk.frames.cursor))
-      (set! (deref data).records-len walk.len))))
+      (set! (deref data).records-len walk.len))
+    (let
+      [published : be_state.CompilerBackendStreamStateData
+        (be_state.compiler-backend-stream-state-data stream)]
+      (set! walk.lines published.records-lines)
+      (set! walk.live published.records-live)
+      walk)))
 
 (define (compiler-backend-peephole-records-publish-len!
   [stream : be_state.CompilerBackendStreamState]
@@ -5983,8 +5985,7 @@
 
 (define (compiler-backend-peephole-records-close
   [walk : CompilerBackendPeepholeWalkState]) : be_state.CompilerBackendPeepholeLineVec
-  (compiler-backend-peephole-records-publish!
-    (be_state.compiler-backend-global-shared-view walk))
+  (set! walk (compiler-backend-peephole-records-publish! walk))
   (be_state.CompilerBackendPeepholeLineVec
     walk.lines
     walk.live
@@ -7087,8 +7088,7 @@
       (< result 0)
       (< k compiler-backend-peephole-r10-dead-scan-line-cap))
       (let
-        [asm : String
-          (be_state.compiler-backend-global-array-element-shared-view items c)]
+        [asm : (& items str) (& (array-ref items c))]
         [n : i64 (string.string-length asm)]
         (if (>= i n)
           (begin
@@ -7632,26 +7632,16 @@
         [k : i64 0]
         (while (< k count)
           (let
-            [buf : text_buf.TextBuf
-              (text_buf.append
-                (text_buf.empty)
-                (be_state.compiler-backend-global-array-element-shared-view
-                  items
-                  k))]
+            [start : i64 k]
             (while (and
               (< k (- count 1))
               (not
                 (compiler-backend-peephole-chunk-newline-terminated?
                   (& (array-ref items k)))))
-              (+= k 1)
-              (set!
-                buf
-                (text_buf.append
-                  buf
-                  (be_state.compiler-backend-global-array-element-shared-view
-                    items
-                    k))))
-            (set! (array-ref joined w) (text_buf.render buf))
+              (+= k 1))
+            (set!
+              (array-ref joined w)
+              (string.concat-all (slice-view items start (- (+ k 1) start))))
             (+= w 1)
             (+= k 1)))
         (be_state.CompilerBackendPeepholeChunkArray joined w total)))))
@@ -12994,8 +12984,7 @@
   [chunks : be_state.CompilerBackendPeepholeChunkArray]
   [drop-fallthrough? : bool]) : be_state.CompilerBackendPeepholeLineVec
   (let
-    [items : (__tl_dyn-array String)
-      (be_state.compiler-backend-global-shared-view chunks.items)]
+    [items : (& chunks (__tl_dyn-array String)) (& chunks.items)]
     [chunk-count : i64 chunks.count]
     [stream-data : (Ptr be_state.CompilerBackendStreamStateData)
       (be_state.compiler-backend-stream-state-view stream)]
@@ -13037,8 +13026,7 @@
               (deref stream-data).assembly-sweep-cursor
               0))))]
     [_walk-open : unit
-      (compiler-backend-peephole-records-publish!
-        (be_state.compiler-backend-global-shared-view walk))]
+      (set! walk (compiler-backend-peephole-records-publish! walk))]
     ;; 3-slot zero-copy descriptor pool: pending-idx, cur-idx, held-idx are
     ;; always a permutation of {0, 1, 2}. Transitions swap indices in O(1)
     ;; instead of copying 96-byte CompilerBackendPeepholeLine structs.
@@ -13069,12 +13057,11 @@
       stream)
     (for [c (iterator.range 0 chunk-count)]
       (let
-        [asm : String
-          (be_state.compiler-backend-global-array-element-shared-view items c)]
-        [n : i64 (string.string-length (& asm))]
+        [asm : (& chunks str) (& (array-ref items c))]
+        [n : i64 (string.string-length asm)]
         [asm-data : (Ptr u8)
           (unsafe
-            (string-data (& asm)))]
+            (string-data asm))]
         [context : be_state.CompilerBackendPeepholeParseContext
           (be_state.CompilerBackendPeepholeParseContext
             backend-state.address
@@ -13530,7 +13517,7 @@
           0
           (unsafe
             (string-data (& call-rsp-src))))
-        (string.copy (& call-rsp-src))
+        (& call-rsp-src)
         0
         (string.string-length (& call-rsp-src))
         false
@@ -13543,7 +13530,7 @@
           0
           (unsafe
             (string-data (& add-rsp-src))))
-        (string.copy (& add-rsp-src))
+        (& add-rsp-src)
         0
         (string.string-length (& add-rsp-src))
         false
@@ -13558,7 +13545,7 @@
           0
           (unsafe
             (string-data (& imul-mem-src))))
-        (string.copy (& imul-mem-src))
+        (& imul-mem-src)
         0
         (string.string-length (& imul-mem-src))
         false
@@ -13588,7 +13575,7 @@
           0
           (unsafe
             (string-data (& vpcmp-src))))
-        (string.copy (& vpcmp-src))
+        (& vpcmp-src)
         0
         (string.string-length (& vpcmp-src))
         false

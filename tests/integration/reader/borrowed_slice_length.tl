@@ -3,21 +3,19 @@
 (import stdlib.io)
 
 (define (count-forms [forms : (& (Slice reader.SpannedSexpr))]) : i64
-  (length forms))
+  (array-length forms))
 
 (define (count-forms-mut [forms : (&mut (Slice reader.SpannedSexpr))]) : i64
   (let
-    [count (length forms)]
+    [count (array-length forms)]
     (+ count 1)))
 
 (define (count-locally [items : (& (Slice i64))]) : i64
   (let
-    [length : (-> i64 bool)
-      (lambda ([value : i64]) : bool
-        (= value 1))]
-    (if (length 1)
-      (+ 1 (length items))
-      -1)))
+    [length : (-> (& (Slice i64)) i64)
+      (lambda ([values : (& (Slice i64))]) : i64
+        (+ 3 (array-ref values 0)))]
+    (length items)))
 
 (define (main) : i64
   (io.println "{}" "borrowed slice length")
@@ -35,6 +33,6 @@
           [(not (= (count-forms-mut (slice-mut-view forms 0 2)) 3)) 2]
           [(not (= (array-length (slice-view forms 1 1)) 1)) 3]
           [(not (= (count-locally (& items)) 4)) 4]
-          [(not (= (length (& items)) 3)) 5]
+          [(not (= (array-length (& items)) 3)) 5]
           [(not (= (length (& buf)) 1)) 6]
           [else 42]))]))

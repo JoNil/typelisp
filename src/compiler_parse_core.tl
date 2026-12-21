@@ -2483,6 +2483,8 @@
   7)
 (define compiler-parse-state-control-binding-origins : i64
   9)
+(define compiler-parse-state-control-cfg-consults : i64
+  11)
 (define compiler-parse-state-marker-id : i64
   -2)
 (define compiler-parse-invocation-marker-id : i64
@@ -2501,7 +2503,7 @@
 (define (compiler-parse-state-new-from-owner
   [owner : (__tl_dyn-array ci.InternCompatState)]) : CompilerParseState
   (let
-    [control : (__tl_dyn-array i64) (__tl_make-array i64 11)]
+    [control : (__tl_dyn-array i64) (__tl_make-array i64 12)]
     [origins : (__tl_dyn-array i64) (__tl_make-array i64 16)]
     [keys : (__tl_dyn-array i64) (__tl_make-array i64 512)]
     [tags : (__tl_dyn-array i64) (__tl_make-array i64 512)]
@@ -2527,6 +2529,7 @@
     (set! (array-ref control compiler-parse-state-control-marker-id) -1)
     (set! (array-ref control compiler-parse-state-control-ready) 0)
     (set! (array-ref control compiler-parse-state-control-binding-origins) 0)
+    (set! (array-ref control compiler-parse-state-control-cfg-consults) 0)
     (set! (array-ref control 8) (compiler-parse-array-data-addr origins))
     (set! (array-ref origins 12) (compiler-parse-array-data-addr control))
     (set! (array-ref origins 13) -1)
@@ -2862,8 +2865,89 @@
   [predicate : reader.SpannedSexpr]) : bool
   (match (reader.spanned-sexpr-view predicate)
     [(Sym name _)
-      (compiler-cfg-union? dispatch (ci.intern-syntax-id-value name))]
+      (let
+        [name-id : i64 (ci.intern-syntax-id-value name)]
+        (compiler-parse-cfg-log! dispatch 0 name-id 0)
+        (compiler-cfg-union? dispatch name-id))]
     [_ false]))
+
+;; A parse under CFGS records each cfg it evaluates in LOG while RECORD? (#12266).
+(define (compiler-parse-cfg-consults!
+  [cfgs : sym_i64_env.SymI64Env]
+  [log : (& (__tl_dyn-array sym_i64_env.SymI64Env))]
+  [record? : bool]) : unit
+  (let
+    [attached : i64
+      (compiler-parse-env-marker-value cfgs compiler-parse-state-marker-id)]
+    (compiler-parse-raw-i64-set!
+      (if (= attached 0)
+        (compiler-parse-state-control-addr
+          (& (array-ref compiler-parse-default-state 0)))
+        attached)
+      compiler-parse-state-control-cfg-consults
+      (if record?
+        (compiler-parse-array-data-addr (deref log))
+        0))))
+
+(define (compiler-cfg-value [dispatch : sym_i64_env.SymI64Env] [name-id : i64]) : i64
+  (cond
+    [(compiler-cfg-union? dispatch name-id) 2]
+    [(compiler-cfg-enabled? dispatch name-id) 1]
+    [else 0]))
+
+;; A recording parse logs, in LOG[0], each cfg name it reads with its value,
+;; and folds into LOG[1] under -1 the arm each cfg site keeps, in parse order.
+;; Sites inside quote-like forms count too: the parser resolves them as well.
+(define (compiler-parse-cfg-log!
+  [dispatch : sym_i64_env.SymI64Env]
+  [slot : i64]
+  [key : i64]
+  [value : i64]) : unit
+  (let
+    [control : i64 (compiler-parse-dispatch-indexed-control dispatch)]
+    [log : i64
+      (if (= control 0)
+        0
+        (compiler-parse-raw-i64-ref
+          control
+          compiler-parse-state-control-cfg-consults))]
+    (when
+      (!= log 0)
+      (unsafe
+        (let
+          [cell : (MutPtr sym_i64_env.SymI64Env)
+            (ptr-offset (int->ptr log : (MutPtr sym_i64_env.SymI64Env)) slot)]
+          [env : sym_i64_env.SymI64Env (ptr-read cell)]
+          [old : i64 (sym_i64_env.sym-i64-lookup-id-or (& env) key -1)]
+          (ptr-write!
+            cell
+            (cond
+              [(= slot 1)
+                (sym_i64_env.sym-i64-bind-id
+                  env
+                  key
+                  (ci.intern-composite-pair-id old value))]
+              [(= old -1)
+                (sym_i64_env.sym-i64-bind-id
+                  env
+                  key
+                  (compiler-cfg-value dispatch key))]
+              [else env])))))))
+
+;; Evaluate the predicate of one cfg site and log the arm it keeps.
+(define (compiler-cfg-eval-site
+  [dispatch : sym_i64_env.SymI64Env]
+  [predicate : reader.SpannedSexpr]) : ResultCompilerCfg
+  (let
+    [enabled (try (compiler-cfg-eval dispatch predicate))]
+    (compiler-parse-cfg-log!
+      dispatch
+      1
+      -1
+      (if enabled
+        1
+        0))
+    (Ok enabled)))
 
 (define (compiler-cfg-eval-list-all
   [dispatch : sym_i64_env.SymI64Env]
@@ -2914,7 +2998,10 @@
           (dependency_trace.compiler-dependency-trace
             "cfg"
             (compiler-parse-dispatch-syntax-id-text dispatch name)))
-        (Ok (compiler-cfg-enabled? dispatch (ci.intern-syntax-id-value name))))]
+        (let
+          [name-id : i64 (ci.intern-syntax-id-value name)]
+          (compiler-parse-cfg-log! dispatch 0 name-id 0)
+          (Ok (compiler-cfg-enabled? dispatch name-id))))]
     [(List (slice (Sym op _) & predicates) _)
       (cond
         [(= (ci.intern-syntax-id-value op) (cbi.compiler-builtin-ctfe "all"))
@@ -6667,7 +6754,7 @@
   [rest : reader.SpannedSexpr]) : ResultAstMaybeExpr
   (match (reader.spanned-sexpr-view rest)
     [(List (slice pred then-expr) _)
-      (match (compiler-cfg-eval dispatch pred)
+      (match (compiler-cfg-eval-site dispatch pred)
         [(Ok enabled)
           (if enabled
             (match (parse-ast-expr-with-pools dispatch pools then-expr)
@@ -6689,7 +6776,7 @@
                     (ast.ast-node-pool-context-expr-push pools (Begin exprs))))]
               [(Err message) (Err message)])]
           [(Err message) (Err message)])
-        (match (compiler-cfg-eval dispatch pred)
+        (match (compiler-cfg-eval-site dispatch pred)
           [(Ok enabled)
             (match (parse-ast-expr-with-pools
               dispatch
@@ -11549,7 +11636,7 @@
             (cbi.compiler-builtin-ctfe "cfg"))
             (match rest
               [(slice pred decl-form)
-                (match (compiler-cfg-eval dispatch pred)
+                (match (compiler-cfg-eval-site dispatch pred)
                   [(Ok enabled)
                     (if enabled
                       (parse-ast-decl-maybe-with-pools dispatch pools decl-form)

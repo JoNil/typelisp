@@ -2618,6 +2618,10 @@
   (No)
   (Some i64 ast.AstType))
 
+(defenum LowerMaybeArrayRef
+  (No)
+  (Some i64 ast.AstType i64))
+
 (defenum LowerMaybeIrValue
   (No)
   (Some ir.CompilerIrValue))
@@ -2831,7 +2835,7 @@
 
 (defenum LowerMaybeVectorReduce
   (No ir.CompilerSpmdReason)
-  (Array i64 ir.CompilerIrVectorReduceOp ast.AstType i64)
+  (Array i64 i64 ir.CompilerIrVectorReduceOp ast.AstType i64)
   (Value LowerVectorMapValue ir.CompilerIrVectorReduceOp ast.AstType i64))
 
 (defenum LowerMaybeVectorScan
@@ -40353,38 +40357,6 @@
         (deref result-ty)
         origin)]))
 
-;; Typecheck claims array-like receivers of bare length even when a callable
-;; with that spelling is visible. Other receivers keep the ordinary dispatch.
-(define (lower-shadowed-array-length-call?
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [name-id : i64]
-  [args : (& args ast.AstExprList)]) : bool
-  (and
-    (lower-bare-length-call? name-id args.len)
-    (not
-      (lower-builtin-call-available-id?
-        (LowerExprScope ctx env type-env)
-        name-id))
-    (lower-array-length-receiver-call? ctx type-env args)))
-
-;; Whether a one-operand call passes an array-length receiver.
-(define (lower-array-length-receiver-call?
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [args : (& args ast.AstExprList)]) : bool
-  (and
-    (= args.len 1)
-    (match (lower-query-with-visible-lifetimes
-      type-env
-      (tc_core.tc-expr-id ctx type-env (ast.ast-expr-list-get args 0 0)))
-      [(Ok ty)
-        (match (tc_core.tc-array-length-receiver ctx ty)
-          [(Ok _) true]
-          [(Err _) false])]
-      [(Err _) false])))
-
 (define (lower-call
   [scope : LowerExprScope]
   [state : LowerState]
@@ -40434,18 +40406,6 @@
                         origin)]))]
               [(Err message) (Err (lower-err-at-id scope.ctx func-id message))])])]
       [(Var raw-name)
-        (when
-          (lower-shadowed-array-length-call?
-            scope.ctx
-            scope.env
-            scope.type-env
-            raw-name
-            (& args))
-          (return
-            (lower-array-length-load
-              scope
-              state
-              (ast.ast-expr-list-get (& args) 0 0))))
         ;; Builtins reached from a macro expansion arrive hygiene-renamed
         ;; (`__tl_macro_global$string.string-length`); strip the prefix so the builtin
         ;; dispatch below (length/string-length inline loads, etc.) fires just as it
@@ -40677,9 +40637,8 @@
                             (& result-ty)
                             origin)]
                         ;; A head bound to anything but the builtin's own stdlib
-                        ;; helper calls that binding, as typecheck decided. Bare
-                        ;; `length` still claims an array receiver, and public
-                        ;; stdlib targets are matched by identity below.
+                        ;; helper calls that binding, as typecheck decided.
+                        ;; Public stdlib targets are matched by identity below.
                         [(and
                             (not
                               (tc_core.tc-call-head-builtin?
@@ -40687,15 +40646,7 @@
                                 head
                                 source-id))
                             (not (lower-float-bitcast-public-target? name))
-                            (not (lower-string-concat-public-target? name))
-                            (not
-                              (and
-                                (cbi.compiler-builtin-lower-length-call-id?
-                                  name-id)
-                                (lower-array-length-receiver-call?
-                                  scope.ctx
-                                  scope.type-env
-                                  (& args)))))
+                            (not (lower-string-concat-public-target? name)))
                           (lower-call-ordinary
                             scope
                             state
@@ -49403,7 +49354,7 @@
                   (LowerMaybeVectorReduce.No (ReductionValueShape)))]
               [use-sse2-split : bool
                 (match (& sse2-split-plan)
-                  [(or (Array _ _ _ _) (Value _ _ _ _)) true]
+                  [(or (Array _ _ _ _ _) (Value _ _ _ _)) true]
                   [_ false])]
               [plan : LowerMaybeVectorReduce
                 (if use-sse2-split
@@ -49418,7 +49369,7 @@
                     (deref (& acc-ty))
                     (lower-clone-ast-expr (& value))))]
               (match (& plan)
-                [(or (Array _ _ _ _) (Value _ _ _ _))
+                [(or (Array _ _ _ _ _) (Value _ _ _ _))
                   (return
                     (lower-avx2-spmd-reduce-lowered
                       ctx
@@ -51066,7 +51017,7 @@
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [expr : (& expr ast.AstExpr)]
-  [index : (& index str)]) : LowerMaybeArrayVar
+  [index : (& index str)]) : LowerMaybeArrayRef
   (let
     [uview
       (ast.ast-expr-unspan-view-with-segment-bases
@@ -51078,7 +51029,9 @@
           [arr : ast.AstExpr (lower-context-expr-get ctx arr-box)]
           [idx : ast.AstExpr (lower-context-expr-get ctx idx-box)]
           (if (lower-expr-is-var? ctx idx index)
-            (lower-contiguous-sequence-var ctx env type-env arr)
+            (match (lower-contiguous-sequence-var ctx env type-env arr)
+              [(Some array-var elem-ty) (Some array-var elem-ty idx-box)]
+              [(No) (No)])
             (No)))]
       [_ (No)])))
 
@@ -53816,14 +53769,14 @@
                   [index-shadowed? : bool
                     (lower-vector-map-locals-shadows-name? locals index)]
                   (match (if index-shadowed?
-                    (LowerMaybeArrayVar.No)
+                    (LowerMaybeArrayRef.No)
                     (lower-array-ref-var-for-index
                       ctx
                       env
                       type-env
                       (& indexes)
                       index))
-                    [(Some indexes-var indexes-elem)
+                    [(Some indexes-var indexes-elem _)
                       (if (tc_core.tc-type-eq indexes-elem (I64))
                         (Some (Gather source-var indexes-var))
                         (No))]
@@ -54420,9 +54373,9 @@
           (No))]
       [(ArrayRef _ _)
         (match (if (lower-vector-map-locals-shadows-name? locals index)
-          (LowerMaybeArrayVar.No)
+          (LowerMaybeArrayRef.No)
           (lower-array-ref-var-for-index ctx env type-env (& unspanned) index))
-          [(Some array-var array-elem)
+          [(Some array-var array-elem _)
             (if (tc_core.tc-type-eq array-elem (deref dst-elem))
               (Some (Array array-var))
               (No))]
@@ -54491,14 +54444,14 @@
           (match (lower-simple-spmd-broadcast-lane ctx env type-env lane)
             [(Some lane-value)
               (match (if (lower-vector-map-locals-shadows-name? locals index)
-                (LowerMaybeArrayVar.No)
+                (LowerMaybeArrayRef.No)
                 (lower-array-ref-var-for-index
                   ctx
                   env
                   type-env
                   (& source)
                   index))
-                [(Some array-var array-elem)
+                [(Some array-var array-elem _)
                   (if (tc_core.tc-type-eq array-elem (deref dst-elem))
                     (Some (BroadcastArray array-var lane-value))
                     (No))]
@@ -54981,7 +54934,7 @@
   (if (or (not (lower-mode-simd? mode)) (lower-mode-sse2? mode))
     (No (ScalarBackendSelected))
     (match (lower-array-ref-var-for-index ctx env type-env (& value) index)
-      [(Some input-var input-ty)
+      [(Some input-var input-ty _)
         (match (lower-simple-vector-scan-output
           ctx
           env
@@ -55061,7 +55014,7 @@
             type-env
             (& value)
             index)
-            [(Some array-var elem-ty)
+            [(Some array-var elem-ty index-id)
               (let
                 [elem : ast.AstType (tc_core.tc-type-without-regions elem-ty)]
                 [lanes : i64
@@ -55073,6 +55026,7 @@
                   (lower-simple-vector-reduce-op-supported? mode op elem))
                   (Array
                     array-var
+                    index-id
                     (lower-simple-vector-reduce-op op)
                     elem
                     lanes)
@@ -56061,7 +56015,7 @@
     [s : LowerState state]
     [value-var : i64 0]
     (match input
-      [(Array array-var)
+      [(Array array-var index-id)
         (match (lower-sequence-element-addr
           scope.ctx
           s
@@ -56070,7 +56024,13 @@
           (& index-ty)
           elem-ty)
           [(Expr addr-state elem-ptr _)
-            (match (lower-emit-load addr-state elem-ptr elem-ty)
+            (match (lower-emit-load
+              (lower-state-record-latest-bounds-check-at-id
+                scope.ctx
+                addr-state
+                index-id)
+              elem-ptr
+              elem-ty)
               [(Expr load-state (Var loaded-var) _)
                 (set! s load-state)
                 (set! value-var loaded-var)]
@@ -56579,7 +56539,7 @@
       (and
         (lower-mode-sse2? (lower-state-mode state))
         (match input
-          [(Array _) true]
+          [(Array _ _) true]
           [_ false]))]
     [group-gangs : i64
       (if sse2-array?
@@ -56632,7 +56592,7 @@
                 (deref elem-ty))))]))
     (set! s (lower-spmd-jump-to s body))
     (match input
-      [(Array _)
+      [(Array _ _)
         (match (lower-emit-gep s data-ptr (Var index-var) elem-ty)
           [(Expr next address _)
             (set! s next)
@@ -56675,7 +56635,7 @@
                 (set! gang-index var)]
               [_ unit])))
         (match input
-          [(Array _)
+          [(Array _ _)
             (lower-spmd-bind-value!
               s
               chunk
@@ -56915,7 +56875,7 @@
             (deref index-ty))])]))
 
 (defenum LowerSpmdReduceInput
-  (Array i64)
+  (Array i64 i64)
   (Value LowerVectorMapValue))
 
 (define (lower-avx2-spmd-reduce-build
@@ -56930,7 +56890,7 @@
     [mapped?
       (match (& input)
         [(Value _) true]
-        [(Array _) false])]
+        [(Array _ _) false])]
     [saved-start range.start]
     [scaffold
       (lower-init-avx2-reduce-loops
@@ -56945,7 +56905,7 @@
     [end-value : ir.CompilerIrValue range.end]
     [arrays
       (match (& input)
-        [(Array array-var)
+        [(Array array-var _)
           (lower-array-var-set-add (lower-array-var-set-empty) array-var 0)]
         [(Value value-plan) (lower-vector-map-value-array-vars value-plan)])]
     [vector-limit : ir.CompilerIrValue Unit]
@@ -56969,7 +56929,7 @@
         (set! vector-limit limit)
         (set! vector-start-ok start-ok)])
     (match (& input)
-      [(Array array-var)
+      [(Array array-var _)
         (lower-spmd-bind-value!
           s
           data-ptr
@@ -57008,7 +56968,7 @@
         vector-start-ok
         vector-limit))
     (match (& input)
-      [(Array _)
+      [(Array _ _)
         (lower-spmd-bind-value!
           s
           chunk-vec
@@ -57151,7 +57111,7 @@
     [scope (LowerSpmdScope ctx env type-env)]
     [elem-ty
       (match (& plan)
-        [(Array _ _ ty lanes)
+        [(Array _ _ _ ty lanes)
           (lower-spmd-select! state (NativeGangs) (ContiguousReduction) lanes)
           ty]
         [(Value _ _ ty lanes)
@@ -57176,13 +57136,13 @@
               [_ -1])]
           (set! range.state split-state)
           (match plan
-            [(Array var vector-op _ lanes)
+            [(Array var index-id vector-op _ lanes)
               (lower-avx2-spmd-reduce-build
                 scope
                 range
                 index-ty
                 (LowerSpmdReduction op vector-op lanes)
-                (Array var)
+                (Array var index-id)
                 elem-ty
                 split-u-var)]
             [(Value value-plan vector-op _ lanes)
@@ -72198,13 +72158,6 @@
         (let
           [unshadowed : bool (lower-tail-call-var-unshadowed? scope.env name)]
           (cond
-            [(lower-shadowed-array-length-call?
-                scope.ctx
-                scope.env
-                scope.type-env
-                name
-                (& args))
-              (lower-return-expr scope state origin-id ret-ty sret-var)]
             [(and
                 unshadowed
                 (lower-comptime-error-call-id? (lower-state-owner state) name))
