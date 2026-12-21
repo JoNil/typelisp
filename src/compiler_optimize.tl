@@ -20901,13 +20901,26 @@
               (let
                 [mid : i64 (opt_dense_i64_vec.get (& topology.member-ids) at 0)]
                 [sblk (ir.compiler-ir-block-seq-borrow seq mid)]
-                (unless
-                  (opt-block-eq
-                    (ast.ast-node-pool-reader-type-segment-bases)
-                    cblk
-                    sblk)
-                  (opt-rewrite-ice!
-                    "optimizer: internal error: OptCfgLoopTopology cached loop body is stale"))
+                (match cblk
+                  [(Block clabel cinstrs)
+                    (match sblk
+                      [(Block slabel sinstrs)
+                        (when
+                          (or
+                            (!= clabel slabel)
+                            (!= cinstrs.len sinstrs.len)
+                            (unsafe
+                              (!=
+                                (ptr->int
+                                  (ptr-cast
+                                    (__tl_array-data cinstrs.slots)
+                                    : (Ptr u8)))
+                                (ptr->int
+                                  (ptr-cast
+                                    (__tl_array-data sinstrs.slots)
+                                    : (Ptr u8))))))
+                          (opt-rewrite-ice!
+                            "optimizer: internal error: OptCfgLoopTopology cached loop body is stale"))])])
                 (+= at 1)))])))))
 
 ;; Refresh the cached loop body block slots in place from `seq`: an instruction
