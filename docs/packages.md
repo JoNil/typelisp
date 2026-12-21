@@ -302,10 +302,11 @@ The pack is verified as that commit before its tree is written.
 
 Discovery, acquisition, the lock and cache metadata use the same
 `https://github.com/owner/repo.git` identity. String sources can omit the
-`.git` suffix. A query before the pin is discarded before use. Owner and
-repository are single ASCII components containing letters, digits, dots,
-hyphens or underscores. Empty components, `.` and `..` are rejected. A
-configured mirror changes only the transport origin.
+`.git` suffix. Both clean spellings expose the same artifact paths on a cache
+hit. A query before the pin triggers path redaction in events and is discarded
+before acquisition. Owner and repository are single ASCII components
+containing letters, digits, dots, hyphens or underscores. Empty components,
+`.` and `..` are rejected. A configured mirror changes only the transport origin.
 
 An active checkout can take longer than ten minutes. It times out after
 600 seconds without progress across connection setup, transfer, verification
@@ -342,7 +343,9 @@ exclusively, including the Linux directory creation and reopen interval.
 Writers serialize publication under the slot lock. They release child handles
 after the last identity check and before rename on both platforms. A failed
 check or release stops publication and the transaction attempts cleanup.
-Public diagnostics omit the private stage path.
+Public diagnostics omit the private stage path. Manifest errors retain the
+fetched source for positions. Synthetic cache errors have no source offsets
+and never read a file named by a display label.
 
 After publication, additional
 files under the root `target/` directory are allowed as derived outputs.

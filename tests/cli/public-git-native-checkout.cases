@@ -332,9 +332,10 @@ exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}
 exit 1
 stderr empty
 sh cd "{{dir}}" && jq -es --arg reason admission --argjson length 8 -f failure.jq manifest.events >/dev/null
-sh jq -es 'any(.[]; .kind == "diagnostic" and (.code | startswith("E")) and .primary.path == "typelisp.pkg" and .primary.start.line > 0)' "{{dir}}/manifest.events" >/dev/null
+sh jq -es 'any(.[]; .kind == "diagnostic" and .code == "E0402" and .category == "package" and .primary.path == "typelisp.pkg" and .primary.start.line == 1 and .primary.start.byte_offset == 0)' "{{dir}}/manifest.events" >/dev/null
 exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/m/typelisp.pkg" > "{{dir}}/manifest.human" 2>&1
 exit 1
+sh grep -Fq '1 | (package (name "broken")' "{{dir}}/manifest.human"
 sh grep -q 'typelisp.pkg' "{{dir}}/manifest.human" && ! grep -Eq '_staging|dep-[0-9]+-[0-9]+' "{{dir}}/manifest.human" "{{dir}}/manifest.events"
 test ! -e "{{dir}}/m/typelisp.lock"
 sh test -z "$(find "{{dir}}/m/target/typelisp/cache/packages/v2" -mindepth 2 -type d -print -quit)"

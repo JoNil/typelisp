@@ -1,6 +1,7 @@
 ;; The real fetch transaction with a local, Git-free checkout transport.
 (import build_cli_core as build)
 (import cli_event_core as events)
+(import compiler_diagnostic as diagnostic)
 (import git_acquire_core as acquire)
 (import git_acquire_tests as suite)
 (import git_checkout_inventory_core as git_inventory)
@@ -509,6 +510,67 @@
         "observer cancellation diagnostic")
       0]))
 
+(define (print-stage-error
+  [result : build.ResultBuildPackageString]
+  [stage : (& str)]) : unit
+  (match (build.build-package-cache-public-result result stage)
+    [(Err failure) (build.build-package-print-failure failure)]
+    [(Ok _) (io.panic "wanted a stage error")]))
+
+;; Exercise loader normalization and multiple occurrences in one error
+;; on both hosts. Policy errors have a display path but no source bytes.
+(define (fixture-diagnostics [root : (& str)] [json : bool]) : i64
+  (when json (events.enable! false))
+  (let
+    [stage "project\\target\\.\\_staging\\dep-1234-1"]
+    [paths (fs.string-vector-new)]
+    [_ (fs.string-vector-push! (&mut paths) "missing")]
+    (print-stage-error
+      (build.build-package-fetched-search-paths
+        (& stage)
+        "pkg"
+        "search-paths"
+        (& paths))
+      (& stage))
+    (let
+      [mixed "project/target\\_staging/dep-1234-1"]
+      [raw
+        (diagnostic.compiler-diagnostic-package-at-start
+          DependencyPolicy
+          "project/target/_staging/dep-1234-1/typelisp.pkg"
+          "project\\target\\.\\_staging\\dep-1234-1 and project/target\\_staging/dep-1234-1")]
+      [labelled
+        (diagnostic.compiler-diagnostic-with-secondary
+          (& raw)
+          (diagnostic.CompilerDiagnosticSpan (string.copy (& mixed)) 1 1 1 1)
+          (CompilerDiagnosticSomeString (string.copy (& stage))))]
+      [fix
+        (diagnostic.compiler-diagnostic-fix-new
+          (string.copy (& mixed))
+          CompilerDiagnosticUnspecified
+          (diagnostic.compiler-diagnostic-text-edit-single
+            (diagnostic.compiler-diagnostic-text-edit-new
+              (diagnostic.CompilerDiagnosticSpan
+                (string.copy (& stage))
+                1
+                1
+                1
+                1)
+              (string.copy (& mixed)))))]
+      [diag
+        (diagnostic.compiler-diagnostic-with-fix
+          (diagnostic.compiler-diagnostic-with-note
+            (diagnostic.compiler-diagnostic-with-help
+              (& labelled)
+              (string.copy (& stage)))
+            mixed)
+          (& fix))]
+      (print-stage-error (Err (build.PackageFailure (box diag))) (& stage))))
+  (match (fixture-fetch root "metadata-error" tx.never-cancelled)
+    [(Err failure) (build.build-package-print-failure failure)]
+    [(Ok _) (io.panic "wanted a proof failure")])
+  0)
+
 (define (fixture-subprocess [mode : String] [root : String]) : i64
   (cfg
     (all linux fs-rooted-linux-test-hooks)
@@ -520,6 +582,9 @@
         (string.eq (& mode) "parent-closed"))
       (return (fixture-claim (& root) (& mode))))
     unit)
+  (when
+    (or (string.eq (& mode) "diagnostics") (string.eq (& mode) "human"))
+    (return (fixture-diagnostics (& root) (string.eq (& mode) "diagnostics"))))
   (when
     (string.eq (& mode) "observer-cancel")
     (return (fixture-observer-cancel (& root))))

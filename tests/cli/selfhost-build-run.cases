@@ -556,6 +556,43 @@ exec env PATH="{{dir}}/no-git" "{{dir}}/cache-fetch-smoke{{exe}}"
 exit 42
 stdout empty
 stderr empty
+step package-graph-github-cache-diagnostics
+file diagnostics
+set -eu
+mkdir -p "$1/diag/root"
+cd "$1/diag"
+smoke="../cache-fetch-smoke$2"
+printf 'unrelated caller manifest\n' > typelisp.pkg
+env PATH="" "$smoke" diagnostics root > events
+env PATH="" "$smoke" human root > human 2>&1
+if grep -Eq '_staging|dep-1234-1' events human; then cat events human; exit 1; fi
+grep -Fq 'error[E0410]: <checkout>' human
+grep -Fq 'error[E0404]: typelisp.pkg:1:1: <checkout> and <checkout>' human
+grep -Fq 'error[E0409]: <checkout>' human
+jq -es '
+  [.[] | select(.kind=="diagnostic")] as $d |
+  ($d | map(.code)) == ["E0410","E0404","E0409"] and
+  all($d[]; .category=="package" and .primary.start.byte_offset==null and .primary.end.byte_offset==null) and
+  ($d[0].message | contains("locked checkout `<checkout>`")) and
+  $d[1].primary.path=="typelisp.pkg" and $d[1].message=="<checkout> and <checkout>" and
+  $d[1].help=="<checkout>" and $d[1].notes==["<checkout>"] and
+  ($d[1].secondary[0] | .label=="<checkout>" and .span.path=="<checkout>" and .span.start.byte_offset==null) and
+  ($d[1].fixes[0] | .title=="<checkout>" and .edits[0].replacement=="<checkout>" and .edits[0].span.path=="<checkout>") and
+  ($d[2].message | contains("write cache proof"))' events > /dev/null
+if [ "$3" = linux-x86_64 ]; then
+    rm typelisp.pkg
+    mkfifo typelisp.pkg '<checkout>'
+    timeout 10s env PATH="" "$smoke" diagnostics root > fifo
+    cmp events fifo
+    rm typelisp.pkg '<checkout>'
+fi
+test -z "$(find root/target/typelisp/cache/packages/v2/_staging -mindepth 1 -print -quit)"
+test -z "$(find root/target/typelisp/cache/packages/v2/git -mindepth 1 -type d -print -quit)"
+test ! -e root/typelisp.lock
+end-file
+exec sh "{{dir}}/diagnostics" "{{dir}}" "{{exe}}" "{{host-target}}"
+exit 0
+stderr empty
 # The observer of the staged checkout cancels the next poll: the attempt stops
 # in inventory with its counters, after one materialize event, and cleans up.
 step package-graph-github-cache-observer-cancel

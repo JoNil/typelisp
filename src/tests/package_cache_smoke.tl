@@ -580,11 +580,60 @@
           (not (io.file-exists? entry))
           "changed stage was visible")))))
 
+(define (stage-children [path : (& str)]) : fs.FsStringVector
+  (match (fs.try-read-dir path)
+    [(OkIoStringVector names) names]
+    [(ErrIoStringVector error) (io.panic (& (io.error-message error)))]))
+
+(define (move-stage-children [from : (& str)] [to : (& str)]) : unit
+  (let
+    [names (stage-children from)]
+    (for [i (iterator.range 0 (fs.string-vector-len (& names)))]
+      (let
+        [name (fs.string-vector-get (& names) i "")]
+        (package-cache-expect-ok
+          (fs.try-rename
+            (& (fs.path-join from (& name)))
+            (& (fs.path-join to (& name))))
+          "move stage child: ")))))
+
+;; Windows can reject a rename with open descendants. Retain every pin
+;; and move the fixture bottom-up, then restore it under the same owner.
+(define (move-stage [from : (& str)] [to : (& str)]) : unit
+  (let
+    [parent (fs.dirname from)]
+    [held (fs.path-join (& parent) "held")]
+    [leaf (fs.path-join (& parent) "leaf")]
+    (package-cache-expect-ok
+      (fs.try-mkdir (& held))
+      "create holding directory: ")
+    (package-cache-expect-ok
+      (fs.try-rename (& (fs.path-join from "src/leaf")) (& leaf))
+      "move stage leaf: ")
+    (transaction-require
+      (=
+        0
+        (fs.string-vector-len
+          (& (stage-children (& (fs.path-join from "src"))))))
+      "moving populated source directory")
+    (move-stage-children from (& held))
+    (transaction-require
+      (= 0 (fs.string-vector-len (& (stage-children from))))
+      "moving populated stage")
+    (package-cache-expect-ok (fs.try-rename from to) "move retained stage: ")
+    (move-stage-children (& held) to)
+    (package-cache-expect-ok
+      (fs.try-rename (& leaf) (& (fs.path-join to "src/leaf")))
+      "restore stage leaf: ")
+    (package-cache-expect-ok
+      (fs.try-remove-dir (& held))
+      "remove holding directory: ")))
+
 ;; A valid checkout at the old name must not authorize the moved owner.
 ;; Windows publishes that owner by handle even when its name has changed.
 (define (relocate-stage [path : (& str)] [moved : (& str)] [peer : (& str)]) : unit
-  (package-cache-expect-ok (fs.try-rename path moved) "move retained stage: ")
-  (package-cache-expect-ok (fs.try-rename peer path) "install valid peer: ")
+  (move-stage path moved)
+  (move-stage peer path)
   (package-cache-expect-ok
     (cache.package-cache-write-file moved "unexpected" "extra")
     "change retained stage: "))
@@ -621,6 +670,8 @@
       [other (string.copy (tx.stage-path (& peer)))]
       [moved (fs.path-join staging-path "relocated")]
       [entry (fs.path-join destination-path "relocation")]
+      [leaf (fs.path-join (& moved) "src/leaf")]
+      [missing (fs.path-join staging-path "missing")]
       (package-cache-expect-ok
         (package-cache-write-fixture (&mut stage) key)
         "write stage: ")
@@ -657,6 +708,12 @@
       (transaction-require
         (not (io.file-exists? entry))
         "relocated stage was visible")
+      (when
+        repair
+        (transaction-require
+          (io.file-exists?
+            (fs.path-join destination-path "relocation.corrupt.1"))
+          "relocation did not reach the post-quarantine retry"))
       (match (transaction-admit
         (& path)
         key
@@ -675,8 +732,8 @@
             (& reason))]
         [_ (io.panic "inventory followed the replacement checkout")])
       (package-cache-expect-ok
-        (fs.try-remove-file (& (fs.path-join (& moved) "src/leaf")))
-        "remove retained leaf: ")
+        (fs.try-rename (& leaf) (& missing))
+        "move retained leaf aside: ")
       (match (transaction-admit
         (& path)
         key
@@ -689,13 +746,15 @@
             (& reason))]
         [_ (io.panic "inventory read a missing leaf through the peer")])
       (package-cache-expect-ok
-        (fs.try-rename (& path) (& other))
-        "restore peer: ")
-      (package-cache-expect-ok
-        (fs.try-rename (& moved) (& path))
-        "restore stage: ")
+        (fs.try-rename (& missing) (& leaf))
+        "restore retained leaf: ")
+      (move-stage (& path) (& other))
+      (move-stage (& moved) (& path))
       (transaction-finish (&mut stage) staging)
-      (transaction-finish (&mut peer) staging))))
+      (transaction-finish (&mut peer) staging)
+      (transaction-require
+        (and (not (io.file-exists? path)) (not (io.file-exists? other)))
+        "restored stages survived cleanup"))))
 
 ;; Even if the retained parent still has the claimed name, the path used
 ;; for admission can point at a different parent with an identical name.

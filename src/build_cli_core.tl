@@ -134,6 +134,7 @@
     String
     (Box compiler_diagnostic.CompilerDiagnostic))
   (PackageFailure (Box compiler_diagnostic.CompilerDiagnostic))
+  (CacheFailure (Box compiler_diagnostic.CompilerDiagnostic))
   (OperationalFailure String))
 
 (defenum ResultBuildPackageString
@@ -693,12 +694,20 @@
   [path : String]
   [message : String])
   (:cold) : BuildPackageFailure
-  (PackageFailure
-    (box
-      (compiler_diagnostic.compiler-diagnostic-package-at-start
-        kind
-        path
-        message))))
+  (let
+    [cache?
+      (match kind
+        [(or (CacheAdmission) (CacheIntegrity)) true]
+        [_ false])]
+    [diag
+      (box
+        (compiler_diagnostic.compiler-diagnostic-package-at-start
+          kind
+          path
+          message))]
+    (if cache?
+      (CacheFailure diag)
+      (PackageFailure diag))))
 
 (define (build-package-render-failure [failure : BuildPackageFailure])
   (:cold) : String
@@ -716,20 +725,44 @@
       (build_run_core.source-tool-dependency-error
         (& alias)
         (build-invalid-manifest-message (deref diag)))]
-    [(PackageFailure diag)
+    [(or (PackageFailure diag) (CacheFailure diag))
       (compiler_diagnostic.compiler-diagnostic-render-tool-source
         (& (deref diag)))]
     [(OperationalFailure message) message]))
+
+;; Cache paths are display labels. Only the authenticated manifest has
+;; source bytes. Never resolve these labels against the caller's directory.
+(define (build-package-cache-emit!
+  [diag : (& compiler_diagnostic.CompilerDiagnostic)]
+  [source : compiler_diagnostic.CompilerDiagnosticSource])
+  (:cold) : unit
+  (let
+    [sources (compiler_diagnostic.compiler-diagnostic-sources-new)]
+    [_
+      (compiler_diagnostic.compiler-diagnostic-sources-add!
+        (&mut sources)
+        (compiler_diagnostic.compiler-diagnostic-path diag)
+        source)]
+    (compiler_diagnostic.compiler-diagnostic-emit-from!
+      diag
+      ""
+      (&mut sources)
+      (lambda ([_path : (& callback-path str)]) : compiler_diagnostic.CompilerDiagnosticSource
+        (compiler_diagnostic.compiler-diagnostic-source-unavailable))
+      compiler_diagnostic.diagnostic-identity-path)))
 
 (define (build-package-print-failure [failure : BuildPackageFailure])
   (:cold) : unit
   (if (events.machine?)
     (match failure
       [(FetchedManifestFailure _ diag source)
-        (compiler_diagnostic.compiler-diagnostic-emit-indexed!
+        (build-package-cache-emit!
           (& (deref diag))
-          ""
-          (& (compiler_diagnostic.compiler-diagnostic-source-index source)))]
+          (compiler_diagnostic.compiler-diagnostic-source-index source))]
+      [(CacheFailure diag)
+        (build-package-cache-emit!
+          (& (deref diag))
+          (compiler_diagnostic.compiler-diagnostic-source-unavailable))]
       [(or (ManifestFailure diag) (DependencyManifestFailure _ diag)
            (PackageFailure diag))
         (compiler_driver_core.compiler-driver-emit-diagnostic! (& (deref diag)))]
@@ -1590,7 +1623,9 @@
       (fs.basename checkout)
       (and
         (> hash 0)
-        (package_dep_core.github-remote? (string.substring-view path 0 hash))))))
+        (not (string.contains (string.substring-view path 0 hash) "?"))
+        (package_dep_core.github-remote?
+          (& (package_dep_core.github-remote path hash)))))))
 
 (define (build-package-dep-provenance
   [manifest-dir : (& str)]
@@ -2714,9 +2749,9 @@
   (when (string.eq (& cleanup) "") (return result))
   (set! attempt.cleanup-failed true)
   (match result
-    [(Err (PackageFailure diag))
+    [(Err (or (CacheFailure diag) (PackageFailure diag)))
       (Err
-        (PackageFailure
+        (CacheFailure
           (box
             (compiler_diagnostic.compiler-diagnostic-with-message
               (& (deref diag))
@@ -2975,49 +3010,165 @@
           [(Err message)
             (Err (build-package-cache-problem alias (& entry) message))])))))
 
-;; The transaction needs the real path for authenticated manifest and
-;; containment checks. Relocate all spans before a diagnostic can escape
-;; to either the human renderer or the event sink. Retain the source,
-;; category and code, including on an independent cleanup failure.
-(define (build-package-cache-public-diagnostic
-  [diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [stage : (& str)]) : compiler_diagnostic.CompilerDiagnostic
+;; The loader normalizes the checkout while rooted I/O retains the
+;; original spelling. Match both, including mixed separators, without
+;; normalizing unrelated text in the diagnostic.
+(define (build-package-cache-stage-at?
+  [text : (& str)]
+  [at : i64]
+  [stage : (& str)])
+  (:cold) : bool
   (let
-    [path (compiler_diagnostic.compiler-diagnostic-path diag)]
-    [public
-      (compiler_diagnostic.compiler-diagnostic-with-message
-        diag
-        (string.replace
-          (compiler_diagnostic.compiler-diagnostic-message diag)
-          (string.copy stage)
-          "<checkout>"))]
-    (if (string.is-string-prefix-at (& path) stage 0)
-      (compiler_diagnostic.compiler-diagnostic-split-at-line
-        (& public)
-        (& path)
-        0
-        "typelisp.pkg"
-        "typelisp.pkg")
+    [n (string.string-length stage)]
+    (when (or (= n 0) (> (+ at n) (string.string-length text))) (return false))
+    (for [i (iterator.range 0 n)]
+      (let
+        [a (string.string-ref text (+ at i))]
+        [b (string.string-ref stage i)]
+        (unless
+          (or (= a b) (and (fs.path-separator? a) (fs.path-separator? b)))
+          (return false))))
+    true))
+
+(define (build-package-cache-public-text
+  [text : (& str)]
+  [stage : (& str)]
+  [normalized : (& str)])
+  (:cold) : String
+  (let
+    [out (text_buf.empty)]
+    [end (string.string-length text)]
+    [at : i64 0]
+    [start : i64 0]
+    (while (< at end)
+      (let
+        [width
+          (cond
+            [(build-package-cache-stage-at? text at stage)
+              (string.string-length stage)]
+            [(build-package-cache-stage-at? text at normalized)
+              (string.string-length normalized)]
+            [else 0])]
+        (if (= width 0)
+          (+= at 1)
+          (begin
+            (set!
+              out
+              (text_buf.append out (string.substring text start (- at start))))
+            (set! out (text_buf.append out "<checkout>"))
+            (+= at width)
+            (set! start at)))))
+    (text_buf.render
+      (text_buf.append out (string.substring text start (- end start))))))
+
+(define (build-package-cache-public-label
+  [label : (& compiler_diagnostic.CompilerDiagnosticMaybeString)]
+  [stage : (& str)]
+  [normalized : (& str)])
+  (:cold) : compiler_diagnostic.CompilerDiagnosticMaybeString
+  (match label
+    [(CompilerDiagnosticSomeString text)
+      (CompilerDiagnosticSomeString
+        (build-package-cache-public-text text stage normalized))]
+    [CompilerDiagnosticNoString CompilerDiagnosticNoString]))
+
+(define (build-package-cache-public-path
+  [path : (& str)]
+  [stage : (& str)]
+  [normalized : (& str)])
+  (:cold) : String
+  (let
+    [public (build-package-cache-public-text path stage normalized)]
+    (if (or
+      (string.eq (& public) "<checkout>/typelisp.pkg")
+      (string.eq (& public) "<checkout>\\typelisp.pkg"))
+      "typelisp.pkg"
       public)))
+
+;; Preserve the code, category, positions and fetched source while
+;; relocating every display path before human or machine rendering.
+(define (build-package-cache-public-diagnostic!
+  [diag : (&mut compiler_diagnostic.CompilerDiagnostic)]
+  [stage : (& str)])
+  (:cold) : unit
+  (let
+    [normalized (fs.path-normalize stage)]
+    (set!
+      diag.message
+      (build-package-cache-public-text (& diag.message) stage (& normalized)))
+    (set!
+      diag.primary.path
+      (build-package-cache-public-path
+        (& diag.primary.path)
+        stage
+        (& normalized)))
+    (set!
+      diag.help
+      (build-package-cache-public-label (& diag.help) stage (& normalized)))
+    (for [i (iterator.range 0 diag.secondary.len)]
+      (let
+        [item (&mut (array-ref diag.secondary.slots i))]
+        (set!
+          item.span.path
+          (build-package-cache-public-path
+            (& item.span.path)
+            stage
+            (& normalized)))
+        (set!
+          item.label
+          (build-package-cache-public-label (& item.label) stage (& normalized)))
+        (set!
+          item.macro-name
+          (build-package-cache-public-label
+            (& item.macro-name)
+            stage
+            (& normalized)))))
+    (for [i (iterator.range 0 diag.notes.len)]
+      (set!
+        (array-ref diag.notes.slots i)
+        (build-package-cache-public-text
+          (& (array-ref diag.notes.slots i))
+          stage
+          (& normalized))))
+    (for [i (iterator.range 0 diag.fixes.len)]
+      (let
+        [fix (&mut (array-ref diag.fixes.slots i))]
+        (set!
+          fix.title
+          (build-package-cache-public-text (& fix.title) stage (& normalized)))
+        (for [j (iterator.range 0 fix.edits.len)]
+          (let
+            [edit (&mut (array-ref fix.edits.slots j))]
+            (set!
+              edit.span.path
+              (build-package-cache-public-path
+                (& edit.span.path)
+                stage
+                (& normalized)))
+            (set!
+              edit.replacement
+              (build-package-cache-public-text
+                (& edit.replacement)
+                stage
+                (& normalized)))))))))
 
 (define (build-package-cache-public-result
   [result : ResultBuildPackageString]
   [stage : (& str)]) : ResultBuildPackageString
   (match result
     [(Err (FetchedManifestFailure alias diag source))
-      (Err
-        (FetchedManifestFailure
-          alias
-          (box (build-package-cache-public-diagnostic (& (deref diag)) stage))
-          source))]
-    [(Err (PackageFailure diag))
-      (Err
-        (PackageFailure
-          (box (build-package-cache-public-diagnostic (& (deref diag)) stage))))]
+      (build-package-cache-public-diagnostic! (&mut (deref diag)) stage)
+      (Err (FetchedManifestFailure alias diag source))]
+    [(Err (or (CacheFailure diag) (PackageFailure diag)))
+      (build-package-cache-public-diagnostic! (&mut (deref diag)) stage)
+      (Err (CacheFailure diag))]
     [(Err (OperationalFailure message))
       (Err
         (OperationalFailure
-          (string.replace message (string.copy stage) "<checkout>")))]
+          (build-package-cache-public-text
+            (& message)
+            stage
+            (& (fs.path-normalize stage)))))]
     [_ result]))
 
 (define (build-package-cache-run-stage
