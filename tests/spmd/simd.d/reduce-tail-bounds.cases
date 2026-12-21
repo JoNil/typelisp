@@ -1,0 +1,77 @@
+# #12350: contiguous spmd-reduce tails keep the exact ArrayRef index source
+# location, index and length for dynamic arrays and borrowed slices. Valid
+# reductions keep their packed loops and exact sums, including partial tails.
+target -
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+
+case reduce-tail-bounds-compile-ir
+source tests/spmd/reduce_tail_bounds.tl
+do compile
+args --verify-ir
+exit 0
+if-mode sse2
+in fn _tl_reduce_tail_bounds_reduce_dynamic_sum
+contains spmd_reduce_group_body
+contains paddq
+in fn _tl_reduce_tail_bounds_reduce_slice_sum
+contains spmd_reduce_group_body
+contains paddq
+end-if
+if-mode avx2
+in fn _tl_reduce_tail_bounds_reduce_dynamic_sum
+contains spmd_reduce_group_body
+contains vpaddq
+in fn _tl_reduce_tail_bounds_reduce_slice_sum
+contains spmd_reduce_group_body
+contains vpaddq
+end-if
+if-mode avx512
+in fn _tl_reduce_tail_bounds_reduce_dynamic_sum
+contains spmd_reduce_avx2_body
+contains vpaddq
+in fn _tl_reduce_tail_bounds_reduce_slice_sum
+contains spmd_reduce_avx2_body
+contains vpaddq
+end-if
+
+case reduce-tail-bounds-trap-dynamic-ir
+source tests/spmd/reduce_tail_bounds.tl
+do compile
+args --cfg trap-dynamic --verify-ir
+exit 0
+
+case reduce-tail-bounds-trap-slice-ir
+source tests/spmd/reduce_tail_bounds.tl
+do compile
+args --cfg trap-slice --verify-ir
+exit 0
+
+case reduce-tail-bounds-sums
+source tests/spmd/reduce_tail_bounds.tl
+do link-run
+exit 42
+in stdout
+empty
+in stderr
+empty
+
+case reduce-tail-bounds-dynamic-trap
+source tests/spmd/reduce_tail_bounds.tl
+do link-run
+args --cfg trap-dynamic
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/reduce_tail_bounds.tl:8:55: array index out of bounds: index=19 length=19
+
+case reduce-tail-bounds-slice-trap
+source tests/spmd/reduce_tail_bounds.tl
+do link-run
+args --cfg trap-slice
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/reduce_tail_bounds.tl:11:55: array index out of bounds: index=19 length=19
