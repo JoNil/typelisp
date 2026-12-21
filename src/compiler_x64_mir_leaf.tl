@@ -14682,6 +14682,42 @@
       (return d))
     r))
 
+;; An adjacent movl d,d discards the sign bits of a dword read. Use the
+;; zero-extending form at the read and let z32 drop redundant self-moves.
+(define (fold-dword-extension!
+  [ins : (&mut mo.MirInstr)]
+  [next : (& mo.MirInstr)]) : bool
+  (let
+    [d : i64 (cast ins.dst : i64)]
+    [op : i64 (cast ins.op : i64)]
+    [s : i64 (cast ins.src1 : i64)]
+    [idx : i64 (cast ins.src2 : i64)]
+    (unless
+      (and
+        (< d 16)
+        (!= d r-rsp)
+        (= (cast next.op : i64) mo.mir-op-mov-rr)
+        (= next.width 4)
+        (= next.dst ins.dst)
+        (= next.src1 ins.dst))
+      (return false))
+    (cond
+      [(and (= op mo.mir-op-mov-sx) (< s 16))
+        (set! ins.op (cast mo.mir-op-mov-rr : u8))]
+      [(and
+          (= ins.flags 1)
+          (or
+            (= op mo.mir-op-load-sym)
+            (and
+              (= op mo.mir-op-load)
+              (< s 16)
+              (or
+                (= idx no-reg)
+                (and (< idx 16) (!= idx r-rsp) (< ins.scale 4))))))
+        (set! ins.flags 0)]
+      [else (return false)])
+    true))
+
 (define (compact-block-xmm!
   [b : (&mut mo.MirFnBuilder)]
   [start : i64]
@@ -14824,8 +14860,15 @@
       (when remap? (set! lc (mo.mir-fn-builder-remap-locs! b lc i wp)))
       (let
         [ins : mo.MirInstr (array-ref b.instrs.slots i)]
-        [op : i64 (cast ins.op : i64)]
         [w : i64 (cast ins.width : i64)]
+        [folded? : bool
+          (and
+            (= w 4)
+            (< (+ i 1) end)
+            (fold-dword-extension!
+              (&mut ins)
+              (& (array-ref b.instrs.slots (+ i 1)))))]
+        [op : i64 (cast ins.op : i64)]
         [d : i64 (cast ins.dst : i64)]
         [s1 : i64 (cast ins.src1 : i64)]
         [copy? : bool (and framed? (= op mo.mir-op-mov-rr) (= w 8))]
@@ -14854,11 +14897,13 @@
               (= op mo.mir-op-mov-rr)
               (= w 4)
               (= d s1)
+              (< d 16)
               (!= (bit-and z32 (shl 1 d)) 0))
             (and
               (= op mo.mir-op-mov-sx)
               (= w 4)
               (= d s1)
+              (< d 16)
               (!= (bit-and s32 (shl 1 d)) 0))
             (and (= op mo.mir-op-mov-zx) (> wp start) (ins=? b i (- wp 1)))
             (and
@@ -14900,7 +14945,7 @@
             (set! w 8)
             (set! s1 ksrc))
           (when
-            (or (!= wp i) (>= ksrc 0))
+            (or (!= wp i) folded? (>= ksrc 0))
             (set! (array-ref b.instrs.slots wp) ins))
           (+= wp 1)
           (let

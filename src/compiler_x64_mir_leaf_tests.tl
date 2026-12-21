@@ -18875,6 +18875,226 @@ entry:
           "no raw RIP-relative ext_fb survives PIC rewrite")))))
 
 (test
+  mir-compact-block-unsigned-dword-high-bits
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @dword_sum(p=%0:(Ptr i32), x=%1:i32) -> i64 vars 8 cold {
+entry:
+  %2 = load %0 : i32
+  %3 = cast %2 : i32 to i64
+  %4 = bit_and %3, 4294967295 : i64
+  %5 = cast %1 : i32 to i64
+  %6 = bit_and %5, 4294967295 : i64
+  %7 = add %4, %6 : i64
+  return %7
+}
+function @check_sum() -> i64 vars 4 {
+entry:
+  %0 = mov -2147483648 : i32
+  %1 = addr_of %0 storage 1
+  %2 = call dword_sum(%1, -1) : i64
+  %3 = eq %2, 6442450943 : i64
+  branch %3, good, bad
+good:
+  return 42
+bad:
+  return 1
+}"]
+    [body "entry:\n  %0 = call check_sum() : i64\n  return %0"]
+    (for [tgt
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (ir-exec-unit (& text) tgt 2)]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        (test.assert-i64-eq
+          (unit-fn-width-count (& u) "dword_sum" mir_obj.mir-op-load 4)
+          1
+          "read exactly one dword")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "dword_sum" mir_obj.mir-op-mov-sx)
+          0
+          "register dword needs no sign extension")
+        (match (mir_print.mir-object-unit-verify-print-parity
+          (& u)
+          false
+          (& obj.bytes))
+          [(Ok _) unit]
+          [(Err msg) (io.panic msg)])))
+    (when
+      (cfg linux true false)
+      (test.assert-true
+        (string.eq (& (ir-build-run (& text) (& body) true)) "42|")
+        "0x80000000 and 0xffffffff both reach the sum with zero high bits"))))
+
+(test
+  mir-compact-block-unsigned-dword
+  (let
+    [rr mir_obj.mir-op-mov-rr]
+    [sx mir_obj.mir-op-mov-sx]
+    [ld mir_obj.mir-op-load]
+    [sym mir_obj.mir-op-load-sym]
+    [b (mir_obj.mir-fn-builder-new)]
+    [tails (mir_leaf.tail-ends-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 10)
+    (mir_leaf.mem! (&mut b) ld 4 9 7 9 2 1 -16)
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 20)
+    (push-ins! (&mut b) rr 4 9 9 0 0)
+    ;; Already zero extended. Both instructions can now disappear.
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 30)
+    (push-ins! (&mut b) sx 4 9 9 0 0)
+    (push-ins! (&mut b) rr 4 9 9 0 0)
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 40)
+    (mir_leaf.mov! (&mut b) sym 4 10 0 1 17)
+    (push-ins! (&mut b) rr 4 10 10 0 0)
+    (push-ins! (&mut b) sx 4 11 8 0 0)
+    (push-ins! (&mut b) rr 4 11 11 0 0)
+    (push-ins! (&mut b) sx 4 1 1 0 0)
+    (push-ins! (&mut b) rr 4 1 1 0 0)
+    ;; The new writes establish z32 alone. A later sign extension must run once.
+    (for [d (array (cast 9 : i64) 10 11 1)]
+      (push-ins! (&mut b) rr 4 d d 0 0)
+      (push-ins! (&mut b) sx 4 d d 0 0)
+      (push-ins! (&mut b) sx 4 d d 0 0))
+    (mir_leaf.compact-block! (&mut b) 0 0 true (&mut tails))
+    (mir_obj.mir-fn-builder-unique-locs! (&mut b) 0)
+    (test.assert-i64-eq
+      b.instrs.len
+      8
+      "four dword writes and four sign extensions")
+    (test.assert-i64-eq b.locs.len 4 "two surviving line rows")
+    (test.assert-i64-eq (array-ref b.locs.slots 1) 10 "load keeps its location")
+    (test.assert-i64-eq
+      (array-ref b.locs.slots 2)
+      1
+      "next row follows removed copies")
+    (test.assert-i64-eq
+      (array-ref b.locs.slots 3)
+      40
+      "next load keeps its location")
+    (let
+      [x (& (array-ref b.instrs.slots 0))]
+      [y (& (array-ref b.instrs.slots 1))]
+      (test.assert-true
+        (and
+          (= (cast x.op : i64) ld)
+          (= x.width 4)
+          (= x.flags 0)
+          (= x.dst 9)
+          (= x.src1 7)
+          (= x.src2 9)
+          (= x.scale 2)
+          (= x.imm -16))
+        "unsigned indexed load keeps its full address")
+      (test.assert-true
+        (and
+          (= (cast y.op : i64) sym)
+          (= y.width 4)
+          (= y.flags 0)
+          (= y.dst 10)
+          (= y.imm 17))
+        "unsigned symbol load keeps its symbol"))
+    (for [i (iterator.range 2 4)]
+      (let
+        [ins (& (array-ref b.instrs.slots i))]
+        (test.assert-true
+          (and
+            (= (cast ins.op : i64) rr)
+            (= ins.width 4)
+            (if (= i 2)
+              (and (= ins.dst 11) (= ins.src1 8))
+              (and (= ins.dst 1) (= ins.src1 1))))
+          "dword copy keeps the original register pair")))
+    (test.assert-i64-eq
+      (count-ops (& b) sx)
+      4
+      "s32 follows each remaining movslq")))
+
+(test
+  mir-compact-block-unsigned-dword-guards
+  (let
+    [rr mir_obj.mir-op-mov-rr]
+    [sx mir_obj.mir-op-mov-sx]
+    [ld mir_obj.mir-op-load]
+    [nr mir_obj.mir-no-reg]
+    ;; Producer op, width, dst, src1, src2, then copy width, dst, src.
+    [rows
+      (array
+        (array ld 1 9 7 nr 4 9 9)
+        (array ld 2 9 7 nr 4 9 9)
+        (array ld 8 9 7 nr 4 9 9)
+        (array sx 1 9 7 0 4 9 9)
+        (array sx 2 9 7 0 4 9 9)
+        (array sx 4 9 7 0 8 9 9)
+        (array ld 4 9 7 nr 4 8 8)
+        (array sx 4 9 7 0 4 9 8)
+        (array sx 4 9 7 0 4 8 9)
+        (array ld 4 4 7 nr 4 4 4)
+        (array sx 4 nr 7 0 4 nr nr)
+        (array sx 4 9 32 0 4 9 9)
+        (array ld 4 9 32 nr 4 9 9)
+        (array ld 4 9 7 4 4 9 9))]
+    (for [row (& rows)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [tails (mir_leaf.tail-ends-new)]
+        [op (array-ref row 0)]
+        [flags : i64
+          (if (= op ld)
+            1
+            0)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (mir_leaf.mem!
+          (&mut b)
+          op
+          (array-ref row 1)
+          (array-ref row 2)
+          (array-ref row 3)
+          (array-ref row 4)
+          0
+          flags
+          0)
+        (push-ins!
+          (&mut b)
+          rr
+          (array-ref row 5)
+          (array-ref row 6)
+          (array-ref row 7)
+          0
+          0)
+        (mir_leaf.compact-block! (&mut b) 0 0 false (&mut tails))
+        (test.assert-i64-eq b.instrs.len 2 "nonmatching pair remains")
+        (test.assert-i64-eq (count-ops (& b) op) 1 "producer opcode unchanged")
+        (test.assert-i64-eq
+          (cast (array-ref b.instrs.slots 0).flags : i64)
+          flags
+          "load signedness unchanged")))
+    (for [op
+      (array
+        mir_obj.mir-op-local
+        mir_obj.mir-op-label
+        mir_obj.mir-op-blk-label
+        mir_obj.mir-op-test-rr)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [tails (mir_leaf.tail-ends-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-ins! (&mut b) sx 4 9 7 0 0)
+        (if (= op mir_obj.mir-op-test-rr)
+          (push-ins! (&mut b) op 8 0 9 9 0)
+          (mir_leaf.br! (&mut b) op 0 0))
+        (push-ins! (&mut b) rr 4 9 9 0 0)
+        (mir_leaf.compact-block! (&mut b) 0 0 false (&mut tails))
+        (test.assert-i64-eq b.instrs.len 3 "no fold across a label or use")
+        (test.assert-i64-eq
+          (count-ops (& b) sx)
+          1
+          "signed value remains available")))))
+
+(test
   mir-compact-block-local-label-resets-z32-s32
   ;; A 32-bit zero/sign-extending write inside one arm of a local branch must
   ;; not let `compact-block!` elide a width extension after the `mir-op-local`
