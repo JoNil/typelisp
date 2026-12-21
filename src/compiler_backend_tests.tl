@@ -694,6 +694,75 @@
 (define (main) : i64
   (+ 0 (mix 1 2 3 4 5 6 7 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0)))")
 
+;; RUN-LEVEL witness source: a self-contained program that exercises all
+;; three spill paths (integer, f64, and mixed) and returns 96 only when every
+;; stack-passed argument arrives with the correct value and ordering. Emitted by
+;; the stack-args fixture, then assembled, linked, and run by the integration
+;; suite. `add8` returns g*10+h (78) so a swapped/wrong-offset int stack arg
+;; changes the result; `f10check` checks the two spilled xmm-overflow floats
+;; (1); `mixcheck` keeps the integer and float banks independent and returns the
+;; spilled integer (17) only when the spilled float carries its value. 78+1+17.
+(define (compiler-backend-stack-args-fixture-source) : String
+  "(define (add8
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [e : i64]
+  [f : i64]
+  [g : i64]
+  [h : i64]) : i64
+  (+ (* g 10) h))
+(define (f10check
+  [a : f64]
+  [b : f64]
+  [c : f64]
+  [d : f64]
+  [e : f64]
+  [f : f64]
+  [g : f64]
+  [h : f64]
+  [i : f64]
+  [j : f64]) : i64
+  (if
+    (if (< 8.5 i)
+      (if (< i 9.5)
+        (if (< 9.5 j) (< j 10.5) false)
+        false)
+      false)
+    1
+    0))
+(define (mixcheck
+  [i0 : i64]
+  [i1 : i64]
+  [i2 : i64]
+  [i3 : i64]
+  [i4 : i64]
+  [i5 : i64]
+  [i6 : i64]
+  [f0 : f64]
+  [f1 : f64]
+  [f2 : f64]
+  [f3 : f64]
+  [f4 : f64]
+  [f5 : f64]
+  [f6 : f64]
+  [f7 : f64]
+  [f8 : f64]) : i64
+  (if (if (< 8.5 f8) (< f8 9.5) false) i6 0))
+(define (main) : i64
+  (+
+    (add8 1 2 3 4 5 6 7 8)
+    (+
+      (f10check 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0)
+      (mixcheck 11 12 13 14 15 16 17 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0))))")
+
+(define (compiler-backend-stack-args-fixture-emit
+  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
+  (backend.compiler-backend-emit-source-for-target
+    (compiler-backend-stack-args-fixture-source)
+    target))
+
 (define (compiler-backend-direct-tail-call-source) : String
   "(define (finish [x : i64] [y : i64]) : i64 (+ x y))
 (define (step [x : i64] [y : i64]) : i64
