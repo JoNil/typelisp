@@ -24064,10 +24064,17 @@
           (ir.compiler-ir-function-seq-prepend
             (ir.clone-compiler-ir-function (& uncalled))
             (ir.compiler-ir-function-seq-empty))))]
-    [scan : opt.OptInlinePreCleanupScan
-      (opt.opt-inline-pre-cleanup-scan (& fns))]
+    [scratch (arena.make)]
+    [scan (opt.OptInlinePreCleanupScan 0 (__tl_make-array bool fns.len))]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    (opt.opt-inline-pre-cleanup-scan!
+      (&mut fns)
+      bases
+      false
+      scratch
+      (&mut scan))
+    (arena.destroy-safe! scratch)
     (test.assert-true
       (> scan.total-instrs 0)
       "single-pass pre-cleanup scan counts program instructions")
@@ -25833,13 +25840,13 @@
     [graph : opt.OptCallGraph (opt.opt-callgraph-build index)]
     [scc-result : opt.OptSccResult (opt.opt-scc-compute graph)]
     [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
-    [_build : unit
-      (opt.opt-inline-synth-build!
+    [order
+      (opt.opt-inline-slot-order-canonical
         index
-        census
-        graph
         scc-result
-        (& (opt.opt-inline-slot-order scc-result)))]
+        (&mut census.pinned))]
+    [_build : unit
+      (opt.opt-inline-synth-build! index census graph scc-result (& order))]
     [out : i64
       (if hot?
         (opt.opt-inline-census-hot-refcount index census name)
@@ -106165,7 +106172,7 @@ i0.cont:
                 "-Os must refuse cyclic sole-call exceeding 8 blocks"))]
           [(No) (test.assert-true false "main missing in -Os big cyclic test")]))])
   ;; 3) -Os keeps param-mutating sole-call fail-closed AND library functions
-  ;;    without `main` retained via `opt-inline-size-retained-functions!`.
+  ;;    without `main` retained via `opt-inline-retained!`.
   (match (irt.program
     "function @main(x=%0:i64) -> i64 vars 6 {
      entry:
@@ -118392,3 +118399,393 @@ return %3"]
             (ir.compiler-ir-symbol-id g0))
           "global-cell scan records store in OptSmallSymMap")
         (opt.opt-licm-global-headers-reset!)))))
+
+;; A constant arm keeps the original function over the ordinary absorption
+;; budget until its leaf is inlined and the private cleanup proves it dead.
+;; The driver has an independent, located bounds check in every case.
+(define (opt-inline-hot-program [aggregate? : bool] [mode : (& str)]) : String
+  (let
+    [arm : String "store_ptr %0, %2 : i64\n"]
+    (for [_i (iterator.range 0 6)]
+      (set! arm (str_cat.str-cat (& arm) (& arm))))
+    (let
+      [work (string.copy (& arm))]
+      (for [_i (iterator.range 0 4)]
+        (set! arm (str_cat.str-cat (& arm) (& arm))))
+      (str_cat.str-cat
+        (cond
+          [(string.eq mode "global") "global @keep : u64 = &@payload\n"]
+          [(string.eq mode "driver-value")
+            "global @keep : (-> u64 i64 i64) = fn@drive\n"]
+          [(string.eq mode "driver-export")
+            "extern @drive symbol \"drive\" : (-> u64 i64 i64) abi typelisp weak\n"]
+          [(string.eq mode "export")
+            "extern @payload symbol \"payload\" : (-> u64 i64 i64) abi typelisp weak\n"]
+          [else ""])
+        "function @"
+        (if (string.eq mode "library")
+          "start"
+          "main")
+        "(p=%0:u64, x=%1:i64) -> i64 vars 6 {
+       entry:
+       "
+        (cond
+          [(string.eq mode "operand") "%4 = mov &@payload : u64\n"]
+          [(string.eq mode "shared")
+            "%4 = call payload(%0, %1, %1, %1, %1, %1, %1, %1) : i64\n"]
+          [else ""])
+        "jump outer
+       outer:
+         %2 = call drive(%0, %1) : i64
+         %3 = gt %2, 0 : bool
+         branch %3, outer, exit
+       exit:
+         return %2
+       }
+       "
+        (if (string.eq mode "driver-cycle")
+          "function @bounce(p=%0:u64, x=%1:i64) -> i64 vars 3 {\nentry:\n%2 = call drive(%0, %1) : i64\nreturn %2\n}\n"
+          "")
+        "function @drive(p=%0:u64, x=%1:i64) -> i64 vars 20 {
+       entry:
+       "
+        (if (string.eq mode "driver-cycle")
+          "%16 = call bounce(%0, %1) : i64\n"
+          "")
+        "%2 = call guard(%1) : i64
+         %3 = alloc i64
+         %4 = alloc i64
+         %5 = alloc i64
+         %6 = alloc i64
+         %7 = alloc i64
+         %8 = alloc i64
+         %9 = alloc i64
+         %10 = alloc i64
+         %11 = addr_of %10 storage 8
+         jump inner
+       inner:
+       "
+        (if aggregate?
+          (str_cat.str-cat
+            "%12 = call payload([sret arg 0] %11, %0, %2) : u64\n"
+            (if (string.eq mode "split")
+              "jump other\nother:\n"
+              "")
+            (if (string.eq mode "alias")
+              "%13 = call payload([sret arg 0] %11, %11, %2) : u64\n"
+              "%13 = call payload([sret arg 0] %11, %0, %2) : u64\n")
+            "%14 = load %11 : i64\n")
+          "%14 = call payload(%0, %2, %2, %2, %2, %2, %2, %2) : i64\n")
+        "%15 = gt %14, 0 : bool
+       branch %15, inner, finish
+       finish:
+         return %14
+       }
+       function @guard(n=%0:i64) -> i64 vars 2 {
+       entry:
+         bounds_check %0, 100 message \"guard_ok\"
+         jump pass
+       pass:
+         return %0
+       }
+       function @leaf(n=%0:i64) -> i64 vars 2 {
+       entry:
+         %1 = add %0, 1 : i64
+         return %1
+       }
+       function @payload("
+        (if aggregate?
+          (str_cat.str-cat
+            "$__sret=%0:u64, src=%1:u64, x=%2:i64) -> u64 vars "
+            (cond
+              [(string.eq mode "raw") "1990"]
+              [(string.eq mode "over") "1486"]
+              [(string.eq mode "near") "1485"]
+              [else "32"])
+            " abi return-storage internal-leading arg 0 bytes 64 align 8 output Payload result u64 params (u64 u64 i64) source (-> u64 i64 Payload)")
+          "src=%0:u64, x=%1:i64, a=%2:i64, b=%3:i64, c=%4:i64, d=%5:i64, e=%6:i64, f=%7:i64) -> i64 vars 1024")
+        (if (string.eq mode "cold")
+          " cold"
+          "")
+        " {
+       entry:
+         %8 = call leaf(%2) : i64
+         branch true, live, spare
+       spare:
+         %9 = alloc i64
+         %10 = alloc i64
+         %11 = alloc i64
+         %12 = alloc i64
+         %13 = alloc i64
+         %14 = alloc i64
+         %15 = alloc i64
+         %16 = alloc i64
+         %17 = addr_of %16 storage 8
+       "
+        (if (string.eq mode "small")
+          "copy_bytes %17, %0, 8\n"
+          "copy_bytes %17, %0, 64\n")
+        arm
+        "jump live
+       live:
+       "
+        work
+        (cond
+          [(string.eq mode "mutate") "%2 = add %2, 2 : i64\n"]
+          [(string.eq mode "recur") "%19 = call drive(%0, %8) : i64\n"]
+          [else ""])
+        "%18 = div %8, %2 : i64
+       %20 = gt %18, 0 : bool
+       branch %20, yes, no
+       yes:
+       "
+        (if aggregate?
+          (if (string.eq mode "miss")
+            "tailcall other([sret arg 0] %0, %1, %2) : u64\nno:\nreturn %0\n"
+            "copy_bytes %0, %1, 64\nreturn %0\nno:\ncopy_bytes %0, %1, 64\nreturn %0\n")
+          "return %18\nno:\nreturn %2\n")
+        "}"))))
+
+(define (opt-inline-hot-check
+  [aggregate? : bool]
+  [mode : (& str)]
+  [expected : i64]) : unit
+  (match (irt.program (opt-inline-hot-program aggregate? mode))
+    [(Program globals functions externs _)
+      (let
+        [input (opt.opt-optimizer-input-new 0 0)]
+        [spans
+          (ir.compiler-source-spans-insert-instr-located
+            (ir.compiler-source-spans-insert-instr-located
+              (opt-spans-base false)
+              (opt-test-span-symbol "guard")
+              (& (irt.instr "bounds_check %0, 100 message \"guard_ok\""))
+              213
+              (opt-test-span 7 11))
+            (opt-test-span-symbol "payload")
+            (& (irt.instr "%18 = div %8, %2 : i64"))
+            314
+            (opt-test-span 19 5))]
+        (opt.opt-inline-checked-set-active! true)
+        (match (opt.opt-inline-program-functions-with-spans
+          (ast.ast-node-pool-reader-context-current)
+          (&mut input)
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& globals)
+          functions
+          (& externs)
+          (if (string.eq mode "size")
+            3
+            2)
+          spans
+          (& opt-test-representations))
+          [(Program result locations)
+            (match (opt-function-seq-find (& result) "payload")
+              [(No) (test.assert-true false "missing original callee")]
+              [(Some payload)
+                (test.assert-true
+                  (>
+                    (opt.opt-inline-multiblock-cost-instrs
+                      (opt.opt-function-blocks payload))
+                    1024)
+                  "private cleanup never replaces the ordinary callee")])
+            (when
+              (= expected 0)
+              (test.assert-i64-eq
+                (opt-count-direct-call-name-function-seq
+                  (& result)
+                  "main"
+                  "drive")
+                1
+                "imports cannot cascade into the parent"))
+            (match (opt-function-seq-find (& result) "drive")
+              [(No) (test.assert-true false "missing driver")]
+              [(Some driver)
+                (let
+                  [blocks (opt.opt-function-blocks driver)]
+                  [view (ir.compiler-ir-block-list-view blocks)]
+                  [checks : i64 0]
+                  [divides : i64 0]
+                  (test.assert-i64-eq
+                    (opt-count-direct-call-name-blocks view "payload")
+                    expected
+                    (string.copy mode))
+                  (when
+                    (string.eq mode "near")
+                    (test.assert-true
+                      (and
+                        (> (opt.opt-function-frame driver) 3000)
+                        (<= (opt.opt-function-frame driver) 3072))
+                      "two copies fit only just below the cumulative frame cap"))
+                  (test.assert-true
+                    (opt.opt-verify-ok? (& (opt.opt-verify-function driver)))
+                    "driver verifies")
+                  (test.assert-i64-eq
+                    (opt-count-direct-call-name-blocks view "guard")
+                    0
+                    "ordinary import survives")
+                  (for [b view]
+                    (match b
+                      [(Block _ seq)
+                        (for [i (iterator.range 0 seq.len)]
+                          (let
+                            [instr (ir.compiler-ir-instr-seq-borrow seq i)]
+                            (match instr
+                              [(BoundsCheck _ _ _)
+                                (+= checks 1)
+                                (test.assert-true
+                                  (opt-location-lookup-ok?
+                                    (& locations)
+                                    (opt-test-symbol "drive")
+                                    instr
+                                    213
+                                    7
+                                    11)
+                                  "guard kept its location")]
+                              [(BinOp _ (Div) _ _ _)
+                                (+= divides 1)
+                                (test.assert-true
+                                  (opt-location-lookup-ok?
+                                    (& locations)
+                                    (opt-test-symbol "drive")
+                                    instr
+                                    314
+                                    19
+                                    5)
+                                  "division kept its location")]
+                              [_ unit])))]))
+                  (test.assert-i64-eq checks 1 "one ordinary guard")
+                  (test.assert-i64-eq
+                    divides
+                    (if (> expected 0)
+                      0
+                      (if aggregate?
+                        2
+                        1))
+                    "only committed traps"))])]))]))
+
+(test
+  inline-hot-wide-scratch
+  (with-test-inline-mode (opt-inline-hot-check false "wide" 0)))
+
+(test
+  inline-hot-result-copies
+  (with-test-inline-mode (opt-inline-hot-check true "pair" 0)))
+
+(test
+  inline-hot-refusals
+  (let
+    [wide
+      (array
+        "global"
+        "driver-value"
+        "driver-export"
+        "operand"
+        "shared"
+        "export"
+        "library"
+        "cold"
+        "mutate"
+        "recur"
+        "driver-cycle"
+        "size"
+        "small")]
+    [pairs (array "alias" "split" "miss")]
+    (for [mode (& wide)]
+      (with-test-inline-mode (opt-inline-hot-check false mode 1)))
+    (for [mode (& pairs)]
+      (with-test-inline-mode (opt-inline-hot-check true mode 2)))))
+
+(test
+  inline-hot-cumulative-growth
+  ;; One more variable per copy crosses the final 3072 limit. Both pairs
+  ;; pass the raw copy budget, and the separate guard must stay inlined.
+  (with-test-inline-mode (opt-inline-hot-check true "near" 0))
+  (with-test-inline-mode (opt-inline-hot-check true "over" 2))
+  (with-test-inline-mode (opt-inline-hot-check true "raw" 2)))
+
+;; A runtime entry can survive reachability even when all its explicit
+;; calls are gone. Use both module separators at opposite ends of this edge.
+(define (opt-inline-hot-runtime-root [driver? : bool]) : unit
+  (let
+    [owner : String
+      (if driver?
+        "runtime.tl::stdlib.string/substring"
+        "drive")]
+    [target : String
+      (if driver?
+        "payload"
+        "runtime.tl::int-to-string")]
+    [text (opt-inline-hot-program false "wide")]
+    ;; The wide fixture has one call and one definition of each symbol.
+    (for [_i (iterator.range 0 2)]
+      (set!
+        text
+        (if driver?
+          (string.replace text "drive" (string.copy (& owner)))
+          (string.replace text "payload" (string.copy (& target))))))
+    (opt.opt-inline-checked-set-active! true)
+    (match (irt.program text)
+      [(Program _ functions _ _)
+        (let
+          [result
+            (opt-test-inline-program-functions
+              (ast.ast-node-pool-reader-type-segment-bases)
+              functions
+              2)]
+          (test.assert-i64-eq
+            (opt-count-direct-call-name-function-seq (& result) owner target)
+            1
+            (if driver?
+              "runtime caller"
+              "runtime callee")))])))
+
+(test
+  inline-hot-runtime-roots
+  (with-test-inline-mode (opt-inline-hot-runtime-root false))
+  (with-test-inline-mode (opt-inline-hot-runtime-root true)))
+
+;; A suppressed, untraced trial can share the verdict for a final callee.
+;; Traced trials must leave the first visible refusal for the committed walk.
+(define (opt-inline-hot-trial-memo [trace? : bool] [slot : i64]) : i64
+  (let
+    [session (cis.InternStructuralSessionHandle 0)]
+    [outer (opt.compiler-opt-debug-enter! session trace? "" false)]
+    [trial (opt.compiler-opt-debug-enter! session false "" false)]
+    [callee
+      (irt.func
+        "function @tiny(x=%0:i64) -> i64 vars 1 {
+                       entry:
+                         return %0
+                       }")]
+    (set! trial.suppressed true)
+    (opt.compiler-opt-debug-leave! trial)
+    (opt.opt-inline-owned-state-publish! 1 (opt.opt-global-mod-ref-none))
+    (test.assert-true
+      (not
+        (opt.opt-inline-multiblock-callee-ok-cached?
+          slot
+          (& callee)
+          (opt-test-symbol "caller")
+          (& opt-test-representations)))
+      "tiny body belongs to the single-block tier")
+    (let
+      [cached
+        (array-ref
+          opt.compiler-opt-owned-state.inline-state.multiblock-ok-memo
+          0)]
+      (opt.opt-inline-owned-state-reset! true)
+      (opt.compiler-opt-debug-leave! outer)
+      cached)))
+
+(test
+  inline-hot-trial-memo
+  (test.assert-i64-eq
+    (opt-inline-hot-trial-memo false 0)
+    0
+    "ordinary verdict cached")
+  (test.assert-i64-eq (opt-inline-hot-trial-memo true 0) -1 "no lost trace")
+  (test.assert-i64-eq
+    (opt-inline-hot-trial-memo false -1)
+    -1
+    "no private verdict"))

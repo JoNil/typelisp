@@ -7241,6 +7241,25 @@
       (CompilerIrFunctionAbi.Ordinary)
       false)))
 
+;; Moves a function's body out of a sequence the caller owns, leaving an empty
+;; block list; the signature stays in the slot for its other readers.
+(define (compiler-ir-function-seq-take-blocks!
+  [functions : (&mut functions CompilerIrFunctionSeq)]
+  [index : i64]) : CompilerIrBlockList
+  (match (compiler-ir-function-seq-take! functions index)
+    [(Function name params ret vars blocks function-abi cold?)
+      (set!
+        (array-ref functions.slots index)
+        (Function
+          name
+          params
+          ret
+          vars
+          (compiler-ir-block-list-empty)
+          function-abi
+          cold?))
+      blocks]))
+
 (defstruct CompilerIrInstrBuilder
   (slots (__tl_dyn-array CompilerIrInstr))
   (len i64))

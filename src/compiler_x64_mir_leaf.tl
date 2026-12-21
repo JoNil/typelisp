@@ -15023,7 +15023,7 @@
             (ir.CompilerIrParam.Param "" (ast.AstType.I64) pid))]))
     (bsc.compiler-backend-shift-count-bounds
       vars
-      (ir.compiler-ir-param-builder-to-seq pb)
+      (& (ir.compiler-ir-param-builder-to-seq pb))
       raw-blocks)))
 
 ;; When the frame outgrows the slots `[rsp + disp8]` reaches above the

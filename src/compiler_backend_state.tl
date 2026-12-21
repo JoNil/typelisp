@@ -2646,7 +2646,7 @@
   (externs (& ctx_l compiler_ir_types.CompilerIrExternSeq))
   (program-index CompilerBackendProgramIndex)
   ;; This function's instruction spans; `program-spans` keeps the entries.
-  (spans compiler_ir_types.CompilerSourceSpans)
+  (spans (& ctx_l compiler_ir_types.CompilerSourceSpans))
   (program-spans (& ctx_l compiler_ir_types.CompilerSourceSpans))
   (span-index (& ctx_l CompilerBackendSourceSpanIndex))
   (func-diag (& ctx_l compiler_diagnostic.CompilerDiagnostic))
@@ -3741,6 +3741,15 @@
   (set!
     (array-ref (compiler-backend-function-state-i64-arrays state) index)
     value))
+
+;; Moves an array out of its slot, leaving an empty one.
+(define (compiler-backend-function-state-take-i64-array!
+  [state : CompilerBackendFunctionState]
+  [index : i64]) : (__tl_dyn-array i64)
+  (let
+    [arrays : (__tl_dyn-array (__tl_dyn-array i64))
+      (compiler-backend-function-state-i64-arrays state)]
+    (replace! (array-ref arrays index) (__tl_make-array i64 0))))
 
 (define (compiler-backend-function-state-set-assignment-index!
   [state : CompilerBackendFunctionState]
