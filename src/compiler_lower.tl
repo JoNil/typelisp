@@ -53905,14 +53905,22 @@
     [_ false]))
 
 ;; Bitmask flags for a LowerVectorMapValue / LowerVectorMapStoreList:
-;;   1 = needs-scalar-tail, 2 = has-gather, 4 = has-shuffle.
+;;   1 = needs-scalar-tail, 2 = has-gather, 4 = has-shuffle,
+;;   8 = observes the gang through a lane identity or cross-lane form,
+;;   16 = may read an array element that another lane stores.
 (define (lower-vector-map-value-flags [plan : (& LowerVectorMapValue)]) : i64
   (match plan
-    [(or (Gather _ _) (GatherLaneOffset _ _)) 3]
+    [(Gather _ _) 19]
+    [(GatherLaneOffset _ _) 27]
     [(GatherComputed _ index-plan)
-      (bit-or 3 (lower-vector-map-value-flags index-plan))]
-    [(Shuffle _ _) 5]
-    [(or (BroadcastArray _ _) (LaneArray _) (LaneIndex) (LaneCount)) 1]
+      (bit-or 19 (lower-vector-map-value-flags index-plan))]
+    [(Shuffle source selector)
+      (match selector
+        ;; Every lane reads its own slot: the plan is its source.
+        [(LaneIndex) (bit-or 5 (lower-vector-map-value-flags source))]
+        [_ 29])]
+    [(or (BroadcastArray _ _) (LaneArray _)) 25]
+    [(or (LaneIndex) (LaneCount)) 9]
     [(or (Stage _ staged value) (BinOp _ staged value))
       (bit-or
         (lower-vector-map-value-flags staged)
@@ -59015,7 +59023,49 @@
                   (deref elem-ty))
                   [(Expr s v _) (Emit s v src-cache)])])])])))
 
-(define (lower-avx2-broadcast-tail-map-body
+;; Set `active-var` to the lane count of the gang based at `index-var`. Here
+;; `index < end`, so the wrapped difference is the exact u64 number of
+;; iterations left.
+(define (lower-spmd-gang-tail-active-lanes
+  [state : LowerState]
+  [index-var : i64]
+  [end-value : (& ir.CompilerIrValue)]
+  [lanes : i64]
+  [active-var : i64]) : LowerState
+  (let
+    [s : LowerState state]
+    [remaining : ir.CompilerIrValue Unit]
+    [short? : ir.CompilerIrValue Unit]
+    (lower-spmd-bind-value!
+      s
+      remaining
+      (lower-emit-binop s Sub (deref end-value) (Var index-var) (I64)))
+    (lower-spmd-bind-value!
+      s
+      short?
+      (lower-emit-binop s Lt remaining (I64 lanes) (U64)))
+    (lower-spmd-bind-value!
+      s
+      remaining
+      (lower-vector-loop-select s short? remaining (I64 lanes)))
+    (lower-state-emit s (Mov active-var remaining (I64)))))
+
+;; Run the remaining gangs of a direct map lane by lane, in logical order.
+;;
+;; Several gangs can be left when an array is short or the base is negative.
+;; Such a range always traps, but which trap comes first is observable, so
+;; every gang runs from its own base. The next gang re-enters the lane loop's
+;; header: an enclosing loop would outweigh the vector loop in register
+;; allocation.
+;;
+;; A plan that observes the gang and can read an element another lane stores
+;; must read every lane's operands before any lane stores, as the vector gang
+;; does. Its values are staged in frame scratch and stored with one mask.
+;; The other plans store each lane before the next one reads. Without such a
+;; read, lane k only touches element `index + k` and the lanes are independent.
+;; Without a gang observation the plan is a gather that SPEC keeps equivalent to
+;; scalar order, where a lane sees the stores of earlier lanes.
+(define (lower-spmd-foreach-gang-tail
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [index-var : i64]
@@ -59023,86 +59073,192 @@
   [stores : LowerVectorMapStoreList]
   [elem-ty : ast.AstType]
   [lanes : i64]
+  [staged? : bool]
   [exit-label : i64]) : ResultLowerExpr
   (let
-    [tail-var : i64 (lower-fresh-var-id state)]
-    [s : LowerState
-      (lower-state-emit state (Mov tail-var (Var index-var) (I64)))]
-    [tail-lane-var : i64 0]
-    [header-label : i64 (ir.compiler-ir-label-none)]
-    [body-label : i64 (ir.compiler-ir-label-none)]
-    [active-lanes : ir.CompilerIrValue Unit]
-    [tail-cond : ir.CompilerIrValue Unit]
-    [scalar-value : ir.CompilerIrValue Unit]
-    [elem-ptr : ir.CompilerIrValue Unit]
-    (match (lower-state-alloc-var s)
-      [(Alloc next-s var)
-        (set! s next-s)
-        (set! tail-lane-var var)])
-    (set! s (lower-state-emit s (Mov tail-lane-var (I64 0) (I64))))
-    (set! header-label (lower-fresh-block-id s "foreach_broadcast_tail_header"))
-    (set! body-label (lower-fresh-block-id s "foreach_broadcast_tail_body"))
-    (lower-spmd-bind-value!
+    [s : LowerState state]
+    [count : i64 stores.count]
+    [values : (__tl_dyn-array ir.CompilerIrValue)
+      (__tl_make-array ir.CompilerIrValue count)]
+    [cur-var : i64 (lower-fresh-var-id s)]
+    [active-var : i64 (lower-fresh-var-id s)]
+    [body-label : i64 (lower-fresh-block-id s "foreach_gang_tail_body")]
+    [done-label : i64 (lower-fresh-block-id s "foreach_gang_tail_done")]
+    [scratch : ir.CompilerIrValue Unit]
+    [ptr : ir.CompilerIrValue Unit]
+    [value : ir.CompilerIrValue Unit]
+    [next-index : ir.CompilerIrValue Unit]
+    [more : ir.CompilerIrValue Unit]
+    (set!
       s
-      active-lanes
-      (lower-emit-binop s Sub end-value (Var index-var) (I64)))
-    (set! s (lower-spmd-jump-to s header-label))
-    (lower-spmd-bind-value!
+      (lower-spmd-gang-tail-active-lanes
+        s
+        index-var
+        (& end-value)
+        lanes
+        active-var))
+    (when
+      staged?
+      (lower-spmd-bind-value!
+        s
+        scratch
+        (lower-reserve-inline-words
+          s
+          (lower-inline-storage-slot-count
+            (* (* count lanes) (lower-vector-map-scalar-lane-bytes (& elem-ty))))
+          (& (U64)))))
+    (set!
       s
-      tail-cond
-      (lower-emit-binop s Lt (Var tail-var) end-value (I64)))
-    (set! s (lower-spmd-branch-to-body s tail-cond body-label exit-label))
-    (for [store-index (iterator.range 0 stores.count)]
+      (lower-spmd-jump-to
+        (lower-state-emit s (Mov cur-var (Var index-var) (I64)))
+        body-label))
+    (for [store-index (iterator.range 0 count)]
       (match (lower-vector-map-store-list-ref (& stores) store-index)
-        [(LowerVectorMapStore dst-array value-plan)
+        [(LowerVectorMapStore _ value-plan)
           (match (lower-emit-vector-map-value
             (& (lower-vector-map-site ctx index-var lanes))
             s
             (& elem-ty)
             value-plan
-            (& (Scalar tail-var active-lanes))
+            (& (Scalar cur-var (Var active-var)))
             (lower-vector-map-value-cache-empty))
-            [(Emit next-s next-val _)
+            [(Emit next-s next-value _)
               (set! s next-s)
-              (set! scalar-value next-val)])
-          (lower-spmd-bind-value!
-            s
-            elem-ptr
-            (lower-sequence-element-addr
-              ctx
+              (set! value next-value)])
+          (set! (array-ref values store-index) value)
+          unit]))
+    (for [store-index (iterator.range 0 count)]
+      (match (lower-vector-map-store-list-ref (& stores) store-index)
+        [(LowerVectorMapStore dst-array _)
+          (if staged?
+            (begin
+              (lower-spmd-bind-value!
+                s
+                ptr
+                (lower-emit-binop s Sub (Var cur-var) (Var index-var) (I64)))
+              (lower-spmd-bind-value!
+                s
+                ptr
+                (lower-emit-binop s Add ptr (I64 (* store-index lanes)) (I64)))
+              (lower-spmd-bind-value!
+                s
+                ptr
+                (lower-emit-gep s (& scratch) ptr (& elem-ty))))
+            (lower-spmd-bind-value!
               s
-              dst-array
-              (Var tail-var)
-              (& (I64))
-              (& elem-ty)))
+              ptr
+              (lower-sequence-element-addr
+                ctx
+                s
+                dst-array
+                (Var cur-var)
+                (& (I64))
+                (& elem-ty))))
           (set!
             s
             (lower-array-elem-store-state
               ctx
               s
-              elem-ptr
-              scalar-value
+              ptr
+              (array-ref values store-index)
               (deref (& elem-ty))))
           unit]))
-    (let
-      [inc-var : i64 (lower-fresh-var-id s)]
-      [lane-inc-var : i64 (lower-fresh-var-id s)]
-      (Ok
-        (Expr
-          (lower-spmd-end-block
-            (lower-state-emit
-              (lower-state-emit
-                (lower-state-emit
-                  (lower-state-emit
-                    s
-                    (ir.ir-binop inc-var Add (Var tail-var) (I64 1) (I64)))
-                  (Mov tail-var (Var inc-var) (I64)))
-                (ir.ir-binop lane-inc-var Add (Var tail-lane-var) (I64 1) (I64)))
-              (Mov tail-lane-var (Var lane-inc-var) (I64)))
-            (Jump header-label)
-            exit-label)
-          Unit
-          (Unit))))))
+    (lower-spmd-bind-value!
+      s
+      next-index
+      (lower-emit-binop s Add (Var cur-var) (I64 1) (I64)))
+    (set! s (lower-state-emit s (Mov cur-var next-index (I64))))
+    ;; Leave the lane loop at the end of the range or of the gang.
+    (lower-spmd-bind-value!
+      s
+      more
+      (lower-vector-loop-i64-compare s (Lt) (& next-index) (& end-value)))
+    (set!
+      s
+      (lower-spmd-branch-to-body
+        s
+        more
+        (lower-fresh-block-id s "foreach_gang_tail_lane")
+        done-label))
+    (lower-spmd-bind-value!
+      s
+      more
+      (lower-emit-binop s Sub (Var cur-var) (Var index-var) (I64)))
+    (lower-spmd-bind-value!
+      s
+      more
+      (lower-vector-loop-i64-compare s (Lt) (& more) (& (I64 lanes))))
+    (set! s (lower-spmd-branch-to-exit s more body-label done-label))
+    (when
+      staged?
+      (let
+        [last-index : ir.CompilerIrValue Unit]
+        [array-len : ir.CompilerIrValue Unit]
+        [mask : ir.CompilerIrValue Unit]
+        ;; The lanes are contiguous, so the first and last cover the rest.
+        (lower-spmd-bind-value!
+          s
+          last-index
+          (lower-emit-binop s Sub (Var cur-var) (I64 1) (I64)))
+        (for [store-index (iterator.range 0 count)]
+          (match (lower-vector-map-store-list-ref (& stores) store-index)
+            [(LowerVectorMapStore dst-array _)
+              (lower-spmd-bind-value!
+                s
+                array-len
+                (lower-sequence-len-value s dst-array))
+              (set! s (lower-emit-bounds-check s (Var index-var) array-len))
+              (set! s (lower-emit-bounds-check s last-index array-len))
+              unit]))
+        (lower-spmd-bind-value!
+          s
+          mask
+          (lower-emit-tail-mask s (& (Var index-var)) (& end-value) lanes))
+        (for [store-index (iterator.range 0 count)]
+          (match (lower-vector-map-store-list-ref (& stores) store-index)
+            [(LowerVectorMapStore dst-array _)
+              (lower-spmd-bind-value!
+                s
+                value
+                (lower-emit-vector-load-data
+                  s
+                  scratch
+                  (I64 (* store-index lanes))
+                  lanes
+                  (& elem-ty)))
+              (set!
+                s
+                (lower-emit-sequence-predicated-store
+                  s
+                  dst-array
+                  (Var index-var)
+                  value
+                  (& mask)
+                  lanes
+                  (& elem-ty)))
+              unit]))))
+    (set! s (lower-state-emit s (Mov index-var (Var cur-var) (I64))))
+    (lower-spmd-bind-value!
+      s
+      more
+      (lower-vector-loop-i64-compare s (Lt) (& (Var index-var)) (& end-value)))
+    (set!
+      s
+      (lower-spmd-branch-to-body
+        s
+        more
+        (lower-fresh-block-id s "foreach_gang_tail_next")
+        exit-label))
+    (set!
+      s
+      (lower-spmd-gang-tail-active-lanes
+        s
+        index-var
+        (& end-value)
+        lanes
+        active-var))
+    (Ok
+      (Expr (lower-spmd-end-block s (Jump body-label) exit-label) Unit (Unit)))))
 
 (define (lower-emit-vector-map-stores
   [map-site : LowerVectorMapSite]
@@ -64042,20 +64198,22 @@
           [(DirectMap stores _ _) (lower-vector-map-store-list-flags stores)])]
       [needs-scalar-tail? : bool (!= (bit-and plan-flags 1) 0)]
       [has-gather? : bool (!= (bit-and plan-flags 2) 0)]
-      [has-shuffle? : bool (!= (bit-and plan-flags 4) 0)]
+      [staged-tail? : bool (= (bit-and plan-flags 24) 24)]
       [all-proven? : bool
         (and
           (not has-gather?)
           (lower-array-var-set-all-proven? (& arrays) proven-views))]
       ;; SSE2 has no hardware masked vector load/store (`vmaskmov*`); direct-map
       ;; remainders skip software-emulated predicated tails and fall straight
-      ;; into the exact scalar tail loop (`foreach_tail_body`).
+      ;; into the exact scalar tail loop (`foreach_tail_body`). On AVX2 a plan
+      ;; that needs a gang tail gets a predicated one as well only when it saves
+      ;; staging the gang.
       [predicated-tail? : bool
         (or
           masked?
           (lower-mode-avx512? (lower-state-mode state))
           (and
-            (not needs-scalar-tail?)
+            (or staged-tail? (not needs-scalar-tail?))
             (not (lower-mode-sse2? (lower-state-mode state)))))]
       [proven-tail? : bool (and predicated-tail? all-proven?)]
       [preheader-label : i64 (ir.compiler-ir-label-none)]
@@ -64254,15 +64412,10 @@
               preheader-block-index
               vector-start-ok
               labels))
-          (if (and
-            needs-scalar-tail?
-            (or
-              (not (lower-mode-avx512? (lower-state-mode s)))
-              has-gather?
-              has-shuffle?))
+          (if needs-scalar-tail?
             (match strategy
               [(DirectMap stores elem-ty store-lanes)
-                (lower-avx2-broadcast-tail-map-body
+                (lower-spmd-foreach-gang-tail
                   binding.scope.ctx
                   s
                   index-var
@@ -64270,6 +64423,7 @@
                   stores
                   elem-ty
                   store-lanes
+                  staged-tail?
                   labels.exit-label)]
               [(Masked _) (Err (lower-err "lower: missing vector map plan"))])
             (lower-spmd-foreach-scalar-tail

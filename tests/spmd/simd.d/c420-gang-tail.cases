@@ -1,0 +1,373 @@
+# #12407: the lane-by-lane tail of a direct map runs one gang at a time, each
+# from its own base and at its SIMD width. A plan that observes the gang reads
+# all lanes before any lane stores.
+target -
+opt 0 1 2
+do link-run
+
+# Row 1 of an 8-wide copy broadcasts lane 0 of source elements 8..15 from a view
+# of LEN elements. The last gang selects element 14 (SSE2), 12 (AVX2) or 8
+# (AVX-512); a shorter view traps, and a longer one returns that element.
+file c420_view.tl
+(define (copy [src : (& (Slice i64))] [dst : (&mut (Slice i64))] [w : i64]) (:cold) : unit
+  (foreach ([y : i64 0 2] [x : i64 0 w])
+    (set! (array-ref dst (+ (* y w) x))
+      (spmd-broadcast (array-ref src (+ (* (* y y) w) x)) 0))))
+(define (last [len : i64]) : i64
+  (let [src (make-array i64 16)] [dst (make-array i64 16)]
+    (set! (array-ref src 8) 7)
+    (set! (array-ref src 12) 42)
+    (set! (array-ref src 14) 43)
+    (copy (slice-view src 0 len) (&mut dst) 8)
+    (array-ref dst 15)))
+end-file
+file c420_view8.tl
+(import c420_view)
+(define (main) : i64 (c420_view.last 8))
+end-file
+file c420_view9.tl
+(import c420_view)
+(define (main) : i64 (c420_view.last 9))
+end-file
+file c420_view10.tl
+(import c420_view)
+(define (main) : i64 (c420_view.last 10))
+end-file
+file c420_view11.tl
+(import c420_view)
+(define (main) : i64 (c420_view.last 11))
+end-file
+file c420_view12.tl
+(import c420_view)
+(define (main) : i64 (c420_view.last 12))
+end-file
+file c420_view13.tl
+(import c420_view)
+(define (main) : i64 (c420_view.last 13))
+end-file
+file c420_view14.tl
+(import c420_view)
+(define (main) : i64 (c420_view.last 14))
+end-file
+file c420_view15.tl
+(import c420_view)
+(define (main) : i64 (c420_view.last 15))
+end-file
+file c420_view16.tl
+(import c420_view)
+(define (main) : i64 (c420_view.last 16))
+end-file
+
+# In-place kernels: lane 0 is broadcast to a three-lane tail, and a three-lane
+# tail is reversed. SSE2 has two-lane gangs; its shuffles select one lane.
+file c420_alias.tl
+(define (bump [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ (spmd-broadcast (array-ref a i) 0) 1))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (set! (array-ref a 0) 10)
+    (bump (&mut a) 3)
+    (+ (* (array-ref a 0) 10) (array-ref a 2))))
+end-file
+
+file c420_alias_shuffle.tl
+(define (rev [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (spmd-shuffle (array-ref a i) (- 2 (program-index))))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (set! (array-ref a 0) 1) (set! (array-ref a 1) 2) (set! (array-ref a 2) 3)
+    (rev (&mut a) 3)
+    (+ (* (array-ref a 0) 100) (+ (* 10 (array-ref a 1)) (array-ref a 2)))))
+end-file
+
+# A gather that does not observe the gang stays equivalent to scalar order:
+# each element of this short tail reads its predecessor's new value.
+file c420_gather_order.tl
+(define (shift [a : (&mut (Slice i64))] [from : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 1 n]) (set! (array-ref a i) (array-ref a (array-ref from i)))))
+(define (main) : i64
+  (let [a (make-array i64 8)] [from (make-array i64 8)]
+    (set! (array-ref a 0) 14) (set! (array-ref a 1) 1) (set! (array-ref a 2) 2)
+    (set! (array-ref from 2) 1)
+    (shift (&mut a) (& from) 3)
+    (+ (array-ref a 0) (+ (array-ref a 1) (array-ref a 2)))))
+end-file
+
+# A negative base traps, also when the range is wider than i64::MAX, and empty
+# ranges at the extremes run no gang.
+file c420_bounds.tl
+(define (fill [src : (& (Slice i64))] [dst : (&mut (Slice i64))] [s : i64] [e : i64]) (:cold) : unit
+  (foreach ([i : i64 s e]) (set! (array-ref dst i) (spmd-broadcast (array-ref src i) 0))))
+(define (run [s : i64] [e : i64]) : i64
+  (let [src (make-array i64 16)] [dst (make-array i64 16)]
+    (set! (array-ref src 0) 42)
+    (fill (& src) (&mut dst) 0 1)
+    (fill (& src) (&mut dst) s e)
+    (array-ref dst 0)))
+end-file
+file c420_bounds_wide.tl
+(import c420_bounds)
+(define (main) : i64 (c420_bounds.run (- -9223372036854775807 1) 9223372036854775807))
+end-file
+file c420_bounds_negative.tl
+(import c420_bounds)
+(define (main) : i64 (c420_bounds.run -3 5))
+end-file
+file c420_bounds_empty.tl
+(import c420_bounds)
+(define (main) : i64
+  (if (= (c420_bounds.run 9223372036854775807 9223372036854775807) 42)
+    (c420_bounds.run 5 (- -9223372036854775807 1))
+    1))
+end-file
+
+# A range that ends in a bounds trap still reports the first trap: an earlier
+# invalid shift count exits 129, not 134.
+file c420_order.tl
+(define (broadcast [s : (& (Slice i64))] [c : (& (Slice i64))] [d : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (+ (shl 1 (array-ref c i)) (spmd-broadcast (array-ref s i) 0)))))
+(define (gather
+  [s : (& (Slice i64))] [x : (& (Slice i64))] [c : (& (Slice i64))] [d : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (shl (array-ref s (array-ref x i)) (array-ref c i)))))
+(define (shuffle
+  [s : (& (Slice i64))] [x : (& (Slice i64))] [c : (& (Slice i64))] [d : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (+ (shl 1 (array-ref c i)) (spmd-shuffle (array-ref s i) (array-ref x i))))))
+;; Element `bad` has an invalid shift count.
+(define (run [kind : i64] [bad : i64]) : i64
+  (let [s (make-array i64 32)] [x (make-array i64 32)] [c (make-array i64 32)] [d (make-array i64 32)]
+    (set! (array-ref c bad) 99)
+    (cond
+      [(= kind 0) (broadcast (slice-view s 0 1) (& c) (&mut d) 24)]
+      [(= kind 1) (gather (& s) (slice-view x 0 1) (& c) (&mut d) 24)]
+      [else
+        (set! (array-ref x 0) 9)
+        (shuffle (& s) (& x) (& c) (&mut d) 3)])
+    0))
+end-file
+file c420_order_broadcast.tl
+(import c420_order)
+(define (main) : i64 (c420_order.run 0 0))
+end-file
+file c420_order_gather.tl
+(import c420_order)
+(define (main) : i64 (c420_order.run 1 0))
+end-file
+file c420_order_avx2_next_gang.tl
+(import c420_order)
+(define (main) : i64 (c420_order.run 0 4))
+end-file
+file c420_order_avx512_next_gang.tl
+(import c420_order)
+(define (main) : i64 (c420_order.run 0 8))
+end-file
+file c420_order_masked_gang.tl
+(import c420_order)
+(define (main) : i64 (c420_order.run 2 1))
+end-file
+
+case c420-gang-tail-model
+source tests/spmd/c420_gang_tail.tl
+mode scalar sse2 avx2 avx512
+exit 42
+in stderr
+empty
+
+case c420-view8-trap
+source {{work}}/c420_view8.tl
+mode sse2 avx2 avx512
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-view9-trap
+source {{work}}/c420_view9.tl
+mode sse2 avx2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-view9
+source {{work}}/c420_view9.tl
+mode avx512
+exit avx512=7
+in stderr
+empty
+
+case c420-view10-trap
+source {{work}}/c420_view10.tl
+mode sse2 avx2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-view10
+source {{work}}/c420_view10.tl
+mode avx512
+exit avx512=7
+in stderr
+empty
+
+case c420-view11-trap
+source {{work}}/c420_view11.tl
+mode sse2 avx2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-view11
+source {{work}}/c420_view11.tl
+mode avx512
+exit avx512=7
+in stderr
+empty
+
+case c420-view12-trap
+source {{work}}/c420_view12.tl
+mode sse2 avx2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-view12
+source {{work}}/c420_view12.tl
+mode avx512
+exit avx512=7
+in stderr
+empty
+
+case c420-view13-trap
+source {{work}}/c420_view13.tl
+mode sse2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-view13
+source {{work}}/c420_view13.tl
+mode avx2 avx512
+exit avx2=42 avx512=7
+in stderr
+empty
+
+case c420-view14-trap
+source {{work}}/c420_view14.tl
+mode sse2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-view14
+source {{work}}/c420_view14.tl
+mode avx2 avx512
+exit avx2=42 avx512=7
+in stderr
+empty
+
+case c420-view15
+source {{work}}/c420_view15.tl
+mode sse2 avx2 avx512
+exit sse2=43 avx2=42 avx512=7
+in stderr
+empty
+
+case c420-view16
+source {{work}}/c420_view16.tl
+mode sse2 avx2 avx512
+exit sse2=43 avx2=42 avx512=7
+in stderr
+empty
+
+case c420-alias-broadcast
+source {{work}}/c420_alias.tl
+mode scalar sse2 avx2 avx512
+exit scalar=111 sse2=111 avx2=121 avx512=121
+in stderr
+empty
+
+# 321, reduced to an exit byte.
+case c420-alias-shuffle
+source {{work}}/c420_alias_shuffle.tl
+mode avx2 avx512
+exit 65
+in stderr
+empty
+
+case c420-alias-shuffle-inactive
+source {{work}}/c420_alias_shuffle.tl
+mode scalar sse2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-gather-scalar-order
+source {{work}}/c420_gather_order.tl
+mode scalar sse2 avx2 avx512
+exit 42
+in stderr
+empty
+
+case c420-bounds-wide
+source {{work}}/c420_bounds_wide.tl
+mode scalar sse2 avx2 avx512
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-bounds-negative
+source {{work}}/c420_bounds_negative.tl
+mode scalar sse2 avx2 avx512
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-bounds-empty
+source {{work}}/c420_bounds_empty.tl
+mode scalar sse2 avx2 avx512
+exit 42
+in stderr
+empty
+
+# Lane 0 of the first tail gang traps before the next gang reads past the view.
+case c420-order-broadcast
+source {{work}}/c420_order_broadcast.tl
+mode scalar sse2 avx2 avx512
+exit 129
+in stderr
+contains shift count out of range
+
+# The gather keeps scalar order: lane 0 traps before lane 1 reads its index.
+case c420-order-gather
+source {{work}}/c420_order_gather.tl
+mode scalar sse2 avx2 avx512
+exit 129
+in stderr
+contains shift count out of range
+
+# The first gang completes; lane 0 of the second traps on its shift first.
+case c420-order-avx2-next-gang
+source {{work}}/c420_order_avx2_next_gang.tl
+mode avx2
+exit 129
+in stderr
+contains shift count out of range
+
+case c420-order-avx512-next-gang
+source {{work}}/c420_order_avx512_next_gang.tl
+mode avx512
+exit 129
+in stderr
+contains shift count out of range
+
+# Within one masked gang all lanes evaluate an operand before the next operand,
+# as in a full gang: lane 1 fails the shift before lane 0 fails its selector.
+case c420-order-masked-gang
+source {{work}}/c420_order_masked_gang.tl
+mode avx2 avx512
+exit 129
+in stderr
+contains shift count out of range
