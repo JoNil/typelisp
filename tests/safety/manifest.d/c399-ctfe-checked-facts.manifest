@@ -1,0 +1,21 @@
+# Safety corpus cases: a comptime body is checked once in its real scope, its
+# checked call targets and widths drive evaluation, and an ill-typed body is
+# rejected like its runtime twin (#12270, #12322, #12348).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+ctfe_checked_inspector_width|run-exit|tests/safety/ctfe_checked_inspector_width.tl|42|-
+ctfe_checked_import_alias|run-exit|tests/safety/ctfe_checked_import_alias.tl|42|-
+ctfe_checked_local_length_reject|check-fail|tests/safety/ctfe_checked_local_length_reject.tl|-|error[E0506]: unsupported compile-time call length: it calls a runtime binding
+ctfe_checked_decl_length_reject|check-fail|tests/safety/ctfe_checked_decl_length_reject.tl|-|error[E0506]: unsupported compile-time call length: it calls a declaration
+ctfe_checked_local_layout_shadow_reject|check-fail|tests/safety/ctfe_checked_local_layout_shadow_reject.tl|-|error[E0506]: unsupported compile-time call size-of: it calls a runtime binding
+ctfe_checked_untaken_arm_reject|check-fail|tests/safety/ctfe_checked_untaken_arm_reject.tl|-|error[E0206]: typecheck: if branches must match
+ctfe_checked_deep_nesting_reject|check-fail|tests/safety/ctfe_checked_deep_nesting_reject.tl|-|error[E0218]: typecheck: expression nesting exceeds the limit
+ctfe_checked_constructor_reject|check-fail|tests/safety/ctfe_checked_constructor_reject.tl|-|error[E0506]: unsupported compile-time call length: it calls a declaration
+ctfe_checked_struct_constructor_reject|check-fail|tests/safety/ctfe_checked_struct_constructor_reject.tl|-|error[E0506]: unsupported compile-time call append: it calls a declaration
+ctfe_checked_decl_string_append_reject|check-fail|tests/safety/ctfe_checked_decl_string_append_reject.tl|-|error[E0506]: unsupported compile-time call string-append: it calls a declaration
+ctfe_checked_decl_string_concat_reject|check-fail|tests/safety/ctfe_checked_decl_string_concat_reject.tl|-|error[E0506]: unsupported compile-time call string-concat: it calls a declaration
+ctfe_checked_decl_string_eq_reject|check-fail|tests/safety/ctfe_checked_decl_string_eq_reject.tl|-|error[E0506]: unsupported compile-time call string=?: it calls a declaration
+ctfe_checked_value_string_append_reject|check-fail|tests/safety/ctfe_checked_value_string_append_reject.tl|-|error[E0506]: unsupported compile-time call string-append: it calls a declaration
+ctfe_checked_value_concat_reject|check-fail|tests/safety/ctfe_checked_value_concat_reject.tl|-|error[E0506]: unsupported compile-time call concat: it calls a declaration
+ctfe_checked_value_string_eq_reject|check-fail|tests/safety/ctfe_checked_value_string_eq_reject.tl|-|error[E0506]: unsupported compile-time call string=?: it calls a declaration
+ctfe_checked_value_alias_reject|check-fail|tests/safety/ctfe_checked_value_alias_reject.tl|-|error[E0506]: unsupported compile-time call string-append: it calls a declaration

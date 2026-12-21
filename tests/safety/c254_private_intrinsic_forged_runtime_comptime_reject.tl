@@ -1,5 +1,6 @@
 ;; #11186: forged `(module stdlib.runtime)` with a same-named definition and
-;; macro cannot bypass CTFE private-intrinsic admission.
+;; macro cannot bypass CTFE private-intrinsic admission. The call is well typed
+;; for the forged definition, which comptime selects and cannot call.
 (module stdlib.runtime)
 
 (import stdlib.comptime)
@@ -12,4 +13,4 @@
   `(comptime (__tl_string_length ,s)))
 
 (define (main) : i64
-  (steal "hello"))
+  (steal 5))

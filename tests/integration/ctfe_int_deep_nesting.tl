@@ -1,12 +1,13 @@
-;; CTFE evaluates an integer expression nested 1600 levels deep in linear time:
-;; each operator reads its operands' static types from their evaluation instead
-;; of re-walking their syntax.
+;; CTFE evaluates an integer expression nested 1500 levels deep (just under the
+;; checker's expression nesting limit, which a comptime body shares with its
+;; runtime twin) in linear time: each operator reads its operands' static types
+;; from their evaluation instead of re-walking their syntax.
 (defmacro (deep-nest) : Expr
   (let
     [acc : Expr `1]
     [i : i64 0]
     (begin
-      (while (< i 1600)
+      (while (< i 1500)
         (set!
           acc
           `(+
@@ -21,6 +22,6 @@
           ,acc)))))
 
 (define (main) : i64
-  (if (= (deep-nest) 3201)
+  (if (= (deep-nest) 3001)
     42
     1))

@@ -15,18 +15,19 @@
   (ivec.push-ref! (&mut polls) 1)
   false)
 
-(define (ignore [event : acquire.Event]) : unit
+(define (ignore [_event : acquire.Event]) : unit
   unit)
 
 (define (stage [source : acquire.Verified]) : i64
   (with
-    ([root (rooted.open-root "." rooted.never-cancelled) rooted.drop-directory])
+    ([root (rooted.open-root "." rooted.never-cancelled) rooted.drop-directory]
+      [pins (materialize.new-identities) materialize.drop-identities])
     (match (acquire.fetch-checkout!
       (Ok source)
       (acquire.new-report)
       (plan.v1-limits)
       (materialize.Options false)
-      (& root)
+      (materialize.Target (& root) (&mut pins))
       record-poll!
       ignore)
       [(Ok _) 0]

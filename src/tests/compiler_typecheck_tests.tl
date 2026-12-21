@@ -7845,7 +7845,7 @@
       true
       (comptime.expr-bool true)
       (comptime.expr-bool false))))"
-      "expr-if condition expects Expr")
+      "typecheck: call `comptime.expr-if` argument 1 type mismatch: expected Expr, found bool")
     (compiler-typecheck-error-ok?
       "(define (f [x : i64]) : i64 (comptime x))"
       "compile-time evaluation cannot reference runtime variable 'x'")
@@ -7855,7 +7855,20 @@
       "compile-time square root is not supported; use __tl_float_sqrt at runtime")
     (compiler-typecheck-error-prefix-ok?
       "(define (main) : f64 (comptime (__tl_float_sqrt 4.0)))"
-      "unsupported compile-time call __tl_float_sqrt")
+      "typecheck: unbound name __tl_float_sqrt")
+    ;; A runtime parameter named like a layout query shadows it inside a
+    ;; comptime body, as at runtime.
+    (compiler-typecheck-error-ok?
+      "(define (f [size-of : i64]) : i64 (+ size-of (comptime (size-of (type i64)))))"
+      "typecheck: call target is not a function")
+    ;; An f64 expression compared with an f32 value is a type mismatch in a
+    ;; comptime body, as at runtime (#10942).
+    (compiler-typecheck-error-ok?
+      "(define (main) : bool (comptime (< (if true 0.5 0.25) (ann 0.25 : f32))))"
+      "typecheck: comparison expects matching ordered scalar operands, got f64 and f32")
+    (compiler-typecheck-error-ok?
+      "(define (main) : bool (comptime (< (- 1.5 1.0) (ann 0.25 : f32))))"
+      "typecheck: comparison expects matching ordered scalar operands, got f64 and f32")
     (compiler-typecheck-error-ok?
       "(define (main) : i64 (comptime (< 1 2)))"
       "typecheck: return type mismatch: expected i64, found bool")
@@ -8528,7 +8541,7 @@
 (define (f) : i64 (comptime (offset-of (type Box) x)))")
     (compiler-typecheck-error-ok?
       "(define (f) : i64 (comptime (size-of (type i64) (type bool))))"
-      "size-of expects exactly one type argument")
+      "typecheck: size-of expects exactly one type argument")
     (compiler-typecheck-error-ok?
       "(define (f) : i64 (size-of (type i64)))"
       "typecheck: size-of is compile-time only; wrap it in (comptime ...)")
@@ -13566,15 +13579,15 @@
     [ctfe-eq-rejected? : bool
       (compiler-typecheck-error-prefix-ok?
         "(define (main) : bool (comptime (__tl_string_eq \"a\" \"a\")))"
-        "unsupported compile-time call __tl_string_eq")]
+        "typecheck: unbound name __tl_string_eq")]
     [ctfe-ref-rejected? : bool
       (compiler-typecheck-error-prefix-ok?
         "(define (main) : char (comptime (__tl_string_ref \"hi\" 0)))"
-        "unsupported compile-time call __tl_string_ref")]
+        "typecheck: unbound name __tl_string_ref")]
     [ctfe-to-int-rejected? : bool
       (compiler-typecheck-error-prefix-ok?
         "(define (main) : i64 (comptime (__tl_string_to_int \"7\")))"
-        "unsupported compile-time call __tl_string_to_int")]
+        "typecheck: unbound name __tl_string_to_int")]
     (and
       embedded-ok?
       forged-after-embedded-rejected?

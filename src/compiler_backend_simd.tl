@@ -7152,7 +7152,7 @@
 (define (compiler-backend-simd-select-factor-splice-instr!
   [facts : (& facts (__tl_dyn-array i64))]
   [builder : (&mut builder compiler_ir_types.CompilerIrInstrBuilder)]
-  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
+  [instrs : (&mut instrs compiler_ir_types.CompilerIrInstrSeq)]
   [i : i64]) : unit
   (let
     [sdst : i64
@@ -7161,7 +7161,7 @@
         [_ -1])]
     (compiler_ir_types.compiler-ir-instr-builder-push!
       builder
-      (compiler_ir_types.compiler-ir-instr-seq-ref instrs i))
+      (compiler_ir_types.compiler-ir-instr-seq-take! instrs i))
     (when
       (and
         (compiler-backend-simd-select-factor-var? facts sdst)
@@ -7206,7 +7206,9 @@
     [final-blocks : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
       (__tl_make-array compiler_ir_types.CompilerIrBlock 0)]
     (for [b (iterator.range 0 bcount)]
-      (match (compiler_ir_types.compiler-ir-block-seq-borrow rebuilt-seq b)
+      (match (compiler_ir_types.compiler-ir-block-seq-take!
+        (&mut rebuilt-seq)
+        b)
         [(Block label instrs)
           (let
             [builder : compiler_ir_types.CompilerIrInstrBuilder
@@ -7216,7 +7218,7 @@
               (compiler-backend-simd-select-factor-splice-instr!
                 facts
                 (&mut builder)
-                instrs
+                (&mut instrs)
                 i))
             (__tl_array-push!
               final-blocks
@@ -7244,7 +7246,6 @@
         [bcount : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
         [facts : (__tl_dyn-array i64) (__tl_make-array i64 (* vars 9))]
         [next-var : i64 vars]
-        [changed : bool false]
         [rebuilt-blocks : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
           (__tl_make-array compiler_ir_types.CompilerIrBlock 0)]
         (for [v (iterator.range 0 vars)]
@@ -7262,7 +7263,7 @@
                   instrs
                   i))]))
         (for [b (iterator.range 0 bcount)]
-          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+          (match (compiler_ir_types.compiler-ir-block-seq-take! (&mut seq) b)
             [(Block label instrs)
               (let
                 [builder : compiler_ir_types.CompilerIrInstrBuilder
@@ -7275,18 +7276,19 @@
                       (compiler-backend-simd-select-factor-try!
                         (&mut facts)
                         (&mut builder)
-                        instrs
+                        (& instrs)
                         i
                         next-var)]
                     (if (>= after 0)
                       (begin
                         (set! next-var after)
-                        (set! changed true)
                         (set! i (+ i 3)))
                       (begin
                         (compiler_ir_types.compiler-ir-instr-builder-push!
                           (&mut builder)
-                          (compiler_ir_types.compiler-ir-instr-seq-ref instrs i))
+                          (compiler_ir_types.compiler-ir-instr-seq-take!
+                            (&mut instrs)
+                            i))
                         (set! i (+ i 1))))))
                 (__tl_array-push!
                   rebuilt-blocks
@@ -7294,7 +7296,6 @@
                     label
                     (compiler_ir_types.compiler-ir-instr-builder-to-seq builder))))]))
         (cond
-          [(not changed) (SelectFactorResult vars (Array seq))]
           [(= next-var vars)
             (SelectFactorResult
               next-var

@@ -7,6 +7,7 @@
 (import stdlib.clone as clone_gen)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
+(import package_git_remote as git_remote)
 (import compiler_intern as ci)
 (import read as reader)
 
@@ -65,8 +66,6 @@
   (Ok PackageDepSource)
   (Err String))
 
-(define package-dep-github-prefix : String
-  "https://github.com/")
 (define package-dep-linux-target : String
   "linux-x86_64")
 (define package-dep-windows-target : String
@@ -321,24 +320,27 @@
 ;: other location is a package-relative path.
 (define (package-dep-source-from-location [location : (& str)]) : ResultPackageDepSource
   (unless
-    (string.is-string-prefix-at location package-dep-github-prefix 0)
+    (string.is-string-prefix-at location git_remote.package-dep-github-prefix 0)
     (return (Ok (PackageDepPath (string.copy location)))))
   (let
     [n : i64 (string.string-length location)]
     [hash : i64 (string.index-of-byte location 0 (cast '#' : u8))]
     (when (<= hash 0) (return (Err "has invalid normalized path")))
     (let
+      [remote (git_remote.github-remote location hash)]
       [pin : String (string.substring location (+ hash 1) (- n (+ hash 1)))]
       [pin-len : i64 (string.string-length pin)]
       [eq : i64 (string.index-of-byte (& pin) 0 (cast '=' : u8))]
       (cond
+        [(not (git_remote.github-remote? (& remote)))
+          (Err "has an invalid GitHub URL")]
         [(<= eq 0) (Err "has invalid pin")]
         [(= eq (- pin-len 1)) (Err "has empty pin")]
         [else
           (Ok
             (PackageDepGit
               (PackageDepGitSource
-                (string.substring location 0 hash)
+                remote
                 (string.substring (& pin) 0 eq)
                 (string.substring (& pin) (+ eq 1) (- pin-len (+ eq 1))))))]))))
 

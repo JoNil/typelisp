@@ -6,6 +6,7 @@
 ;; lockfiles itself; build_cli_core.tl consumes these helpers for package build
 ;; cache reuse/refetch and lockfile integration.
 (import package_cache_inventory as inventory)
+(import package_git_remote as git_remote)
 (import git_checkout_inventory_core as codec)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
@@ -228,6 +229,11 @@
           (return false))))
     true))
 
+(define (package-cache-valid-key? [key : (& PackageCacheKey)]) : bool
+  (and
+    (git_remote.github-remote? (& key.url))
+    (package-cache-canonical-commit? (& key.commit))))
+
 (define (package-cache-pin-kind-name [kind : PackageCachePinKind])
   (:cold) : String
   (match kind
@@ -392,7 +398,7 @@
 (define (package-cache-verify-entry
   [entry-path : (& str)]
   [key : (& PackageCacheKey)]
-  [policy : inventory.CheckoutPolicy])
+  [policy : (inventory.CheckoutPolicy owner)])
   (:cold) : ResultPackageVerifiedInventory
   ;; Standalone queries own their root. Transaction admission already has
   ;; one open and borrows it through package-cache-verify-checkout.
@@ -433,6 +439,9 @@
   [key : (& PackageCacheKey)]
   [checkout : (inventory.Checkout dir)])
   (:cold) : ResultPackageVerifiedInventory
+  (unless
+    (package-cache-valid-key? key)
+    (return (Err (inventory.invalid "invalid GitHub cache identity"))))
   (match (package-cache-check-regular
     (& (fs.path-join entry-path "typelisp.pkg"))
     "typelisp.pkg")
@@ -508,7 +517,7 @@
   [key : (& PackageCacheKey)]) : String
   (let
     [end (string.string-length text)]
-    (when (< end 65) (return ""))
+    (when (or (< end 65) (not (package-cache-valid-key? key))) (return ""))
     (let
       [digest (string.substring text (- end 65) 64)]
       (if (and
@@ -564,7 +573,6 @@
           (string.substring (& text) url-start (- url-end url-start))
           (string.substring (& text) commit-start (- commit-end commit-start)))]
       (if (and
-        (package-cache-canonical-commit? (& key.commit))
         (not (string.eq (package-cache-metadata-digest (& text) (& key)) ""))
         (string.eq (package-cache-entry-component (& key)) slot))
         (Ok key)
