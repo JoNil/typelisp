@@ -39224,9 +39224,7 @@
   (match maybe
     [(No) 0]
     [(Some loop)
-      (let
-        [blocks (opt.opt-natural-loop-body-blocks loop)]
-        (ir.compiler-ir-block-list-count blocks))]))
+      (opt.opt-loop-body-block-count (opt.opt-natural-loop-body-info loop))]))
 
 (define (opt-natural-loop-maybe-body-contains?
   [maybe : (& maybe (opt.OptMaybeNaturalLoop loops))]
@@ -39247,19 +39245,25 @@
         [(Some id) (opt.opt-natural-loop-body-contains-id? loop id)]
         [(None) false])]))
 
+;; The label of the `at`-th block of the loop's body, read through the CFG index
+;; of the blocks the loop was found in.
 (define (opt-natural-loop-maybe-body-block-label-at?
+  [cfg-index : (& opt.OptCfgIndex)]
   [maybe : (& maybe (opt.OptMaybeNaturalLoop loops))]
-  [index : i64]
+  [at : i64]
   [label : i64]) : bool
   (match maybe
     [(No) false]
     [(Some loop)
       (let
-        [walked-blocks (opt.opt-natural-loop-body-blocks loop)]
-        (opt-block-list-label-at?
-          (ir.compiler-ir-block-list-view walked-blocks)
-          index
-          label))]))
+        [body (opt.opt-natural-loop-body-info loop)]
+        (and
+          (< at (opt.opt-loop-body-block-count body))
+          (=
+            (opt.opt-cfg-index-label
+              cfg-index
+              (cast (array-ref body.member-ids at) : i64))
+            label)))]))
 
 (define (opt-natural-loop-maybe-preheader-label?
   [maybe : (& maybe (opt.OptMaybeNaturalLoop loops))]
@@ -41405,15 +41409,24 @@
     (match (opt_natural_loop_vec.view loops)
       [(slice loop)
         (let
-          [body (opt.opt-natural-loop-body-blocks loop)]
-          [body-instrs : i64 (ir.compiler-ir-block-list-instruction-count body)]
+          [index : opt.OptCfgIndex (opt.opt-cfg-index-build (& blocks))]
+          [body (opt.opt-natural-loop-body-info loop)]
+          [body-instrs : i64
+            (opt.opt-loop-body-instruction-count (& blocks) (& index) body)]
           [defs : (__tl_dyn-array i32)
-            (opt.opt-licm-loop-def-rows body body-instrs)]
+            (opt.opt-licm-loop-def-rows (& blocks) (& index) body body-instrs)]
           (test.assert-true
             (opt.opt-used-array-contains (& defs) 14)
             "LICM def rows grow to include an address-taken local")
           (test.assert-true
-            (not (opt-licm-loop-may-change? frame false false loop))
+            (not
+              (opt-licm-loop-may-change?
+                frame
+                false
+                false
+                (& blocks)
+                (& index)
+                loop))
             "a read after a pointer store cannot seed a hoist"))]
       [_ (test.assert-true false "fixture has one natural loop")])
     (opt.opt-function-addr-taken-invalidate!)))
@@ -41424,31 +41437,15 @@
     [arith-func : ir.CompilerIrFunction
       (opt-licm-late-optimized-function (opt-licm-arithmetic-blocks))]
     [arith (opt.opt-function-blocks arith-func)]
-    [arith-loops : opt_natural_loop_vec.Vec
-      (let
-        [blocks (opt-licm-arithmetic-blocks)]
-        (opt.opt-cfg-natural-loops blocks))]
-    [word-loops : opt_natural_loop_vec.Vec
-      (let
-        [blocks (opt-licm-word-blocks)]
-        (opt.opt-cfg-natural-loops blocks))]
     [trap-func : ir.CompilerIrFunction
       (opt-licm-optimized-function (opt-licm-trap-blocks))]
     [trap (opt.opt-function-blocks trap-func)]
-    [trap-loops : opt_natural_loop_vec.Vec
-      (let
-        [blocks (opt-licm-trap-blocks)]
-        (opt.opt-cfg-natural-loops blocks))]
     [call-func : ir.CompilerIrFunction
       (opt-licm-optimized-function (opt-licm-call-blocks))]
     [call-blocks (opt.opt-function-blocks call-func)]
     [no-preheader-func : ir.CompilerIrFunction
       (opt-licm-optimized-function (opt-licm-no-preheader-blocks))]
     [no-preheader (opt.opt-function-blocks no-preheader-func)]
-    [no-preheader-loops : opt_natural_loop_vec.Vec
-      (let
-        [blocks (opt-licm-no-preheader-blocks)]
-        (opt.opt-cfg-natural-loops blocks))]
     [nested-func : ir.CompilerIrFunction
       (opt-licm-optimized-function (opt-licm-nested-blocks))]
     [nested (opt.opt-function-blocks nested-func)]
@@ -41608,25 +41605,16 @@
               16
               false
               true
-              (opt_natural_loop_vec.view arith-loops)))
+              (opt-licm-arithmetic-blocks)))
           (not
-            (opt-licm-loops-may-change?
-              9
-              false
-              false
-              (opt_natural_loop_vec.view word-loops))))
+            (opt-licm-loops-may-change? 9 false false (opt-licm-word-blocks))))
         218]
+      [(opt-licm-loops-may-change? 16 false false (opt-licm-trap-blocks)) 219]
       [(opt-licm-loops-may-change?
           16
           false
           false
-          (opt_natural_loop_vec.view trap-loops))
-        219]
-      [(opt-licm-loops-may-change?
-          16
-          false
-          false
-          (opt_natural_loop_vec.view no-preheader-loops))
+          (opt-licm-no-preheader-blocks))
         220]
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& arith-func)))))
         1]
@@ -59135,10 +59123,19 @@ exit:
                   found)])]
           [(No) false])]
       [readonly? : bool
-        (opt.opt-loop-call-readonly?
-          (& call-memory-sym)
-          (& (__tl_make-array bool 0))
-          (ir.compiler-ir-block-list-view opt-blocks))]
+        (let
+          [no-addr-taken : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+          [ok? : bool true]
+          (for [block (ir.compiler-ir-block-list-view opt-blocks)]
+            (match block
+              [(Block _ instrs)
+                (unless
+                  (opt.opt-loop-call-readonly-instrs?
+                    (& call-memory-sym)
+                    (& no-addr-taken)
+                    instrs)
+                  (set! ok? false))]))
+          ok?)]
       (test.assert-i64-eq
         (opt_i64_i64_map.get-value-or
           (& call-memory)
@@ -60931,6 +60928,7 @@ exit:
           [_shape
             (opt.opt-bce-mb-loop-shape
               (& blocks)
+              (& (opt.opt-cfg-index-build (& blocks)))
               loops
               (ir.compiler-ir-label "entry")
               false
@@ -61091,10 +61089,10 @@ exit:
   (let
     [left-labels : opt.OptLabelSet (opt.opt-natural-loop-body left)]
     [right-labels : opt.OptLabelSet (opt.opt-natural-loop-body right)]
-    [left-blocks (opt.opt-natural-loop-body-blocks left)]
-    [right-blocks (opt.opt-natural-loop-body-blocks right)]
-    [left-seq (ir.compiler-ir-block-list-view left-blocks)]
-    [right-seq (ir.compiler-ir-block-list-view right-blocks)]
+    [left-body (opt.opt-natural-loop-body-info left)]
+    [right-body (opt.opt-natural-loop-body-info right)]
+    [left-ids (& left-body.member-ids)]
+    [right-ids (& right-body.member-ids)]
     [same : bool
       (and
         (=
@@ -61105,7 +61103,7 @@ exit:
           (opt.opt-natural-loop-latch-count left)
           (opt.opt-natural-loop-latch-count right))
         (= (opt.opt-label-count left-labels) (opt.opt-label-count right-labels))
-        (= (array-length left-seq) (array-length right-seq))
+        (= (array-length left-ids) (array-length right-ids))
         (match (opt.opt-natural-loop-preheader left)
           [(No)
             (match (opt.opt-natural-loop-preheader right)
@@ -61123,11 +61121,10 @@ exit:
             (opt.opt-label-ref left-labels id)
             (opt.opt-label-ref right-labels id))
           (set! same false)))
-      (for [id (iterator.range 0 (array-length left-seq))]
-        (match (& (array-ref left-seq id))
-          [(Block label _)
-            (match (& (array-ref right-seq id))
-              [(Block other _) (when (!= label other) (set! same false))])]))
+      (for [id (iterator.range 0 (array-length left-ids))]
+        (when
+          (!= (array-ref left-ids id) (array-ref right-ids id))
+          (set! same false)))
       (for [id (iterator.range -1 (+ (array-length index.labels) 1))]
         (when
           (!=
@@ -61537,12 +61534,14 @@ exit:
       [(not (= (opt-natural-loop-maybe-body-block-count single) 2)) 29]
       [(not
           (opt-natural-loop-maybe-body-block-label-at?
+            (& single-index)
             single
             0
             (ir.compiler-ir-label "loop")))
         30]
       [(not
           (opt-natural-loop-maybe-body-block-label-at?
+            (& single-index)
             single
             1
             (ir.compiler-ir-label "body")))
@@ -61567,24 +61566,28 @@ exit:
       [(not (= (opt-natural-loop-maybe-body-block-count outer) 4)) 35]
       [(not
           (opt-natural-loop-maybe-body-block-label-at?
+            (& nested-index)
             outer
             0
             (ir.compiler-ir-label "outer")))
         36]
       [(not
           (opt-natural-loop-maybe-body-block-label-at?
+            (& nested-index)
             outer
             1
             (ir.compiler-ir-label "inner")))
         37]
       [(not
           (opt-natural-loop-maybe-body-block-label-at?
+            (& nested-index)
             outer
             2
             (ir.compiler-ir-label "inner-body")))
         38]
       [(not
           (opt-natural-loop-maybe-body-block-label-at?
+            (& nested-index)
             outer
             3
             (ir.compiler-ir-label "outer-latch")))
@@ -61598,18 +61601,21 @@ exit:
       [(not (= (opt-natural-loop-maybe-body-block-count multi-loop) 3)) 41]
       [(not
           (opt-natural-loop-maybe-body-block-label-at?
+            (& multi-index)
             multi-loop
             0
             (ir.compiler-ir-label "loop")))
         43]
       [(not
           (opt-natural-loop-maybe-body-block-label-at?
+            (& multi-index)
             multi-loop
             1
             (ir.compiler-ir-label "left")))
         44]
       [(not
           (opt-natural-loop-maybe-body-block-label-at?
+            (& multi-index)
             multi-loop
             2
             (ir.compiler-ir-label "right")))
@@ -108811,27 +108817,48 @@ i0.cont:
   [frame : i64]
   [gprom? : bool]
   [late? : bool]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [index : (& opt.OptCfgIndex)]
   [loop : (& loop opt.OptNaturalLoop)]) : bool
   (match (opt.opt-natural-loop-preheader loop)
     [(No) false]
     [(Some _)
       (let
-        [bb (opt.opt-natural-loop-body-blocks loop)]
-        [ldefs : (__tl_dyn-array i32) (opt.opt-licm-loop-def-rows bb frame)]
+        [body (opt.opt-natural-loop-body-info loop)]
+        [ldefs : (__tl_dyn-array i32)
+          (opt.opt-licm-loop-def-rows blocks index body frame)]
+        [seed? : bool false]
+        (for [k (iterator.range 0 (opt.opt-loop-body-block-count body))]
+          (match (opt.opt-loop-body-block-at blocks index body k)
+            [(Block _ instrs)
+              (when
+                (opt.opt-instrs-any?
+                  instrs
+                  opt.opt-licm-seed-instr?
+                  late?
+                  (& ldefs))
+                (set! seed? true))]))
         (or
-          (opt.opt-blocks-any-borrowed?
-            bb
-            opt.opt-licm-seed-instr?
-            late?
-            (& ldefs))
-          (and gprom? (opt.opt-licm-body-has-global-reference? bb))))]))
+          seed?
+          (and
+            gprom?
+            (opt.opt-licm-body-has-global-reference? blocks index body))))]))
 
 (define (opt-licm-loops-may-change?
   [frame : i64]
   [global-promotion? : bool]
   [late? : bool]
-  [loops : (& loops (Slice opt.OptNaturalLoop))]) : bool
-  (opt.opt-licm-precheck-loops frame global-promotion? late? loops).may-change?)
+  [blocks : ir.CompilerIrBlockList]) : bool
+  (let
+    [loops : opt_natural_loop_vec.Vec (opt.opt-cfg-natural-loops blocks)]
+    [index : opt.OptCfgIndex (opt.opt-cfg-index-build (& blocks))]
+    (opt.opt-licm-precheck-loops
+      (& blocks)
+      (& index)
+      frame
+      global-promotion?
+      late?
+      (opt_natural_loop_vec.view loops)).may-change?))
 
 (define (opt-licm-function
   [type-segment-bases : i64]
@@ -114044,9 +114071,8 @@ i0.cont:
   c316-pr4-cfg-refresh-memo-and-loop-cache-sound-against-in-place-dce
   ;; `opt-dce-block-list-array-in-place` mutates `seq.slots` without changing
   ;; block storage. Committing through `opt-pass-with-blocks` must force-refresh
-  ;; `ctx.index`, bump `refresh-epoch`, and invalidate `OptCfgLoopTopology`'s
-  ;; cached loop-body lists so neither index reads nor natural-loop queries see
-  ;; stale pre-DCE instructions.
+  ;; `ctx.index` and bump `refresh-epoch`, and the cached loops' bodies, read off
+  ;; the function's blocks, must see the post-DCE instructions.
   (let
     [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [blocks : ir.CompilerIrBlockList
@@ -114104,11 +114130,11 @@ i0.cont:
           (opt.opt-cfg-natural-loops-ref (& loops-before)))
           [(slice l & _)
             (let
-              [body-list (opt.opt-natural-loop-body-blocks l)]
-              [bidx (opt.opt-cfg-index-build body-list)]
-              (match (opt.opt-cfg-index-find-block-in
-                body-list
-                (& bidx)
+              [ctx-ref (opt.opt-pass-ctx-ref s0)]
+              (match (opt.opt-loop-body-find-block
+                (opt.opt-function-blocks (& s0.func))
+                (& ctx-ref.doms.index)
+                (opt.opt-natural-loop-body-info l)
                 (ir.compiler-ir-label "body"))
                 [(Some opt-blk)
                   (match opt-blk
@@ -114150,11 +114176,11 @@ i0.cont:
           (opt.opt-cfg-natural-loops-ref (& loops-after)))
           [(slice l & _)
             (let
-              [body-list (opt.opt-natural-loop-body-blocks l)]
-              [bidx (opt.opt-cfg-index-build body-list)]
-              (match (opt.opt-cfg-index-find-block-in
-                body-list
-                (& bidx)
+              [ctx-ref (opt.opt-pass-ctx-ref s1)]
+              (match (opt.opt-loop-body-find-block
+                (opt.opt-function-blocks (& s1.func))
+                (& ctx-ref.doms.index)
+                (opt.opt-natural-loop-body-info l)
                 (ir.compiler-ir-label "body"))
                 [(Some opt-blk)
                   (match opt-blk
@@ -114189,7 +114215,8 @@ i0.cont:
           (opt.opt-cfg-index-refresh-epoch (& ctx.doms.index))
           epoch-after-commit
           "subsequent refresh after commit must hit memo")))
-    ;; Cached loop body must have dropped the dead `%4 = add %1, 99` (3 -> 2 instrs).
+    ;; The cached loop's body must have dropped the dead `%4 = add %1, 99`
+    ;; (3 -> 2 instrs).
     (test.assert-i64-eq
       before-body-len
       3
@@ -114197,7 +114224,7 @@ i0.cont:
     (test.assert-i64-eq
       after-body-len
       2
-      "post-DCE cached loop body must reflect the in-place instruction deletion")))
+      "post-DCE loop body must reflect the in-place instruction deletion")))
 
 (test
   c316-pr4-licm-instruction-commit-preserves-context-topology
