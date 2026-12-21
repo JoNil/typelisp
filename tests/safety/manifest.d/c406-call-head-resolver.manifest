@@ -1,0 +1,12 @@
+# Safety corpus cases: builtin call classification and comptime call targets
+# read one resolution of the call head, as the runtime call makes it in the
+# module that contains it (#12365, #12358).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+call_head_own_runtime|run-exit|tests/safety/call_head_own_runtime.tl|38|-
+call_head_selected_runtime|run-exit|tests/safety/call_head_selected_runtime.tl|38|-
+call_head_importer_length|run-exit|tests/safety/call_head_importer_length.tl|4|-
+call_head_own_comptime_reject|check-fail|tests/safety/call_head_own_comptime_reject.tl|tests/safety/call_head_own_ct.tl:5:3|error[E0506]: unsupported compile-time call string-length: it calls a declaration
+call_head_selected_comptime_reject|check-fail|tests/safety/call_head_selected_comptime_reject.tl|tests/safety/call_head_selected_ct.tl:7:3|error[E0506]: unsupported compile-time call length: it calls a declaration
+call_head_alias_comptime_reject|check-fail|tests/safety/call_head_alias_comptime_reject.tl|tests/safety/call_head_alias_ct.tl:7:3|error[E0506]: unsupported compile-time call length: it calls a declaration
+call_head_unbound_helper_reject|check-fail|tests/safety/call_head_unbound_helper_reject.tl|-|error[E0201]: typecheck: unbound name call_head_dep.string-append
