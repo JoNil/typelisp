@@ -3544,6 +3544,8 @@
     [vec? : bool (or float? (= flags mir-fp-vec-int-flag))]
     [vex-m : i64 (mir-code-evex-vex 0 m 6)]
     (cond
+      ;; Zeroing without an opmask (`{k0}{z}`) raises #UD.
+      [(= m 8) (set! c.valid false)]
       [(and (= cc mir-fp-load) vec?)
         (set! c.vex vex-m)
         (if float?

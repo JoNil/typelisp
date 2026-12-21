@@ -43,7 +43,16 @@
   [accepted : (&mut i64)]) : String
   (let
     [line : String (mir_print.mir-instr-format-placeholder (& ins))]
-    (when (= (string.string-length (& line)) 0) (return ""))
+    ;; A form the printer cannot spell must not encode either.
+    (when
+      (= (string.string-length (& line)) 0)
+      (let
+        [code (mir_obj.mir-code-new)]
+        (mir_obj.mir-encode-instr! (&mut code) (& ins))
+        (return
+          (if code.valid
+            "encodes without text: an unprintable form\n"
+            ""))))
     (let
       [code (mir_obj.mir-code-new)]
       [out (byte_buf_core.byte-buf-builder-new)]

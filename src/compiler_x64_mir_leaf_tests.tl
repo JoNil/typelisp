@@ -30,6 +30,7 @@
 (import linker_pe_static as pe_link)
 (import stdlib.arena)
 (import stdlib.byte_buf as buf)
+(import stdlib.cpu)
 (import stdlib.fs)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as str_i64_map)
@@ -21594,8 +21595,9 @@ c392_exit:
 ;; lane prefix scan with its carry) and of the masked kernels (`vpcmpq` into
 ;; an opmask, `kandw`, opmask-merged selects) lower through typed MIR on Linux
 ;; and Win64 with zero fallbacks, no new MIR opcode and, as the text backend,
-;; no `vzeroupper`; Win64 saves the low halves of the XMM6+ homes. Linux runs
-;; them against their scalar loops.
+;; no `vzeroupper`; Win64 saves the low halves of the XMM6+ homes. A Linux
+;; host with AVX-512 (F, BW, DQ, OS zmm state) runs them against their scalar
+;; loops; the lowering, shape and print-parity checks run on every host.
 (test
   mir-avx512-spmd-vector-kernels-lower-and-run
   (test.assert-i64-eq
@@ -21673,7 +21675,9 @@ c392_exit:
           [(Ok _) unit]
           [(Err msg) (io.panic msg)])
         (unless
-          (be_state.compiler-backend-target-coff? target)
+          (or
+            (be_state.compiler-backend-target-coff? target)
+            (not (cpu.runs-avx512?)))
           (test.assert-true
             (string.eq (& (link-run-object (& obj.bytes))) (pick-run "42|"))
             "AVX-512 vector kernels match their scalar loops"))))))

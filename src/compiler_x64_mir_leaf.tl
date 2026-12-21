@@ -2832,6 +2832,10 @@
               (let
                 [instr (& (array-ref ins.slots i))]
                 [d : i64 (ir.compiler-ir-instr-dst instr)]
+                ;; Strictly before the last use, deliberately: the
+                ;; instruction at a mask's last use may call, since
+                ;; `vec-slots-ok?` admits mask reads only in mask operand slots
+                ;; of vector instructions, none of which call.
                 (when (and (< i hi) (not (call-free? instr))) (return false))
                 (when
                   (and

@@ -15,7 +15,7 @@ in fn _tl_c392_spmd_mask_mir_mk_odd
 contains vpcmpq $0, %zmm
 contains kandw %k
 contains .L_tl_tail_mask_bytes
-contains pmovmskb %xmm0
+match ^[[:space:]]+pmovmskb %xmm0, %e[a-z]+|^[[:space:]]+pmovmskb %xmm0, %r[0-9]+d$
 contains kmovw %
 contains {%k1}{z}
 contains {%k2}
@@ -33,3 +33,18 @@ in fn _tl_c392_spmd_mask_mir_vk_fsub
 contains vmulps
 contains vsubps
 contains vmovups %zmm
+
+# Every tail length: dynamic trip counts 0..17 (i64x8) and 0..33 (f32x16)
+# through the opmask tail mask, selects on an odd bit and a lane compare,
+# sqrt minus a product, reduce-sum and a scan with a carry. The kernels match
+# their scalar loops and leave the elements past the trip untouched. An
+# avx512 run executes natively on an AVX-512 host and under the emulator or
+# not at all elsewhere (`simd-execution`).
+case c392-avx512-mir-tail-run
+source tests/spmd/c392_avx512_tail_mir.tl
+do link-run
+mode scalar avx2 avx512
+opt 0 1 2 s
+exit 42
+in stderr
+empty
