@@ -238,19 +238,20 @@ for variant in small large; do
 done
 fixture_inventory_require "$WORK/fixtures.tsv" tests/fixtures/linux_stack_foreign.tl
 # The foreign hosts below link this object without libstdlib.a, so it carries
-# its stdlib code itself instead of calling into the prebuilt archive.
+# its stdlib code itself instead of calling into the prebuilt archive. A library
+# object keeps every function, so the links drop the ones that need the allocator.
 bounded foreign-compile 512 "$COMPILER" compile tests/fixtures/linux_stack_foreign.tl \
     --no-entry --stdlib-root stdlib --no-prebuilt-stdlib --opt-level 2 \
     -o "$WORK/foreign.s"
 as "$WORK/foreign.s" -o "$WORK/foreign.o"
 as "$WORK/foreign-copy.s" -o "$WORK/foreign-copy.o"
-cc -no-pie "$WORK/foreign.o" "$WORK/foreign-copy.o" -o "$WORK/foreign-crt"
+cc -no-pie -Wl,--gc-sections "$WORK/foreign.o" "$WORK/foreign-copy.o" -o "$WORK/foreign-crt"
 status=0
 bounded foreign-crt 512 "$WORK/foreign-crt" || status=$?
 [ "$status" -eq 42 ] || fail "CRT entry returned $status"
 for mode in 0 1 2; do
     as --defsym "MODE=$mode" "$WORK/foreign-host.s" -o "$WORK/foreign-host-$mode.o"
-    ld -e _start "$WORK/foreign-host-$mode.o" "$WORK/foreign.o" "$WORK/foreign-copy.o" -o "$WORK/foreign-host-$mode"
+    ld -e _start --gc-sections "$WORK/foreign-host-$mode.o" "$WORK/foreign.o" "$WORK/foreign-copy.o" -o "$WORK/foreign-host-$mode"
     if [ "$mode" -lt 2 ]; then
         status=0
         bounded "foreign-host-$mode" 512 "$WORK/foreign-host-$mode" || status=$?

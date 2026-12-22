@@ -21,6 +21,7 @@
 (import compiler_intern_state as cis)
 (import compiler_diagnostic as cdiag)
 (import compiler_float as cfloat)
+(import lex)
 (import stdlib.string)
 (import stdlib.result)
 (import compiler_owned_view as owned_view)
@@ -38,6 +39,8 @@
   ;; host session's pools, which the caller adopts only when the call succeeds.
   (failed-operand-node i64)
   (failed-operand-pools ast.AstNodePoolContext)
+  ;; The unreadable name the running transformer made last, or -1 (#12591).
+  (unreadable-name i64)
   (result-may-contain-macro bool)
   (visible-macro-name-set ctfe_key_map.Map)
   (visible-macro-name-bits (__tl_dyn-array u64))
@@ -68,6 +71,7 @@
         -1
         -1
         (ast.AstNodePoolContext 0 0 0)
+        -1
         false
         (ctfe_key_map.with-capacity 1)
         (__tl_make-array u64 0)
@@ -144,11 +148,15 @@
       (deref (compiler-ctfe-macro-state-ptr state)).source-names
       source-names)))
 
+(define (compiler-ctfe-macro-state-source-names
+  [state : CompilerCtfeMacroState]) : ci.InternSourceNameSessionHandle
+  (unsafe
+    (deref (compiler-ctfe-macro-state-view state)).source-names))
+
 (define (compiler-ctfe-macro-state-structural-session
   [state : CompilerCtfeMacroState]) : cis.InternStructuralSessionHandle
   (cis.intern-structural-session-handle-from-source-names
-    (unsafe
-      (deref (compiler-ctfe-macro-state-view state)).source-names)))
+    (compiler-ctfe-macro-state-source-names state)))
 
 (define (compiler-ctfe-key-map-grow-for-state-if-needed!
   [state : CompilerCtfeMacroState]
@@ -187,6 +195,7 @@
     [data (compiler-ctfe-macro-state-ptr state)]
     (unsafe
       (set! (deref data).result-hygiene-free-node -1)
+      (set! (deref data).unreadable-name -1)
       (set! (deref data).expansion-module-id module-id))))
 
 (define (ctfe-result-hygiene-free-note-for-state!
@@ -241,6 +250,23 @@
       -1
       (ast.AstNodePoolContext 0 0 0))
     node))
+
+;; Every String a macro makes a name of passes here, on either route (#12591).
+(define (ctfe-note-made-name!
+  [state : CompilerCtfeMacroState]
+  [text : (& str)]
+  [string-id : i64]) : i64
+  (unless
+    (lex.symbol-text? text)
+    (unsafe
+      (set!
+        (deref (compiler-ctfe-macro-state-ptr state)).unreadable-name
+        string-id)))
+  string-id)
+
+(define (ctfe-unreadable-made-name [state : CompilerCtfeMacroState]) : i64
+  (unsafe
+    (deref (compiler-ctfe-macro-state-view state)).unreadable-name))
 
 (define (ctfe-result-hygiene-free-reset!) : unit
   (ctfe-result-hygiene-free-reset-for-state! (compiler-ctfe-serial-macro-state)))
@@ -1044,6 +1070,15 @@
           [(InternLookupFound source-id) source-id]
           [(InternLookupMissing) generated-id])]
       [(or (WrongOwner) (StaleGeneration) (InvalidIdentity)) string-id])))
+
+(define (ctfe-made-name-id
+  [state : CompilerCtfeMacroState]
+  [text : (& str)]
+  [string-id : i64]) : i64
+  (ctfe-string-syntax-name-id
+    (compiler-ctfe-macro-state-source-names state)
+    text
+    (ctfe-note-made-name! state text string-id)))
 
 (define (ctfe-untyped-expr-type-id) : i64
   -3)
@@ -5249,26 +5284,26 @@
 ;; fresh `Name` identity. Ordinary strings retain the public spelling lookup
 ;; used for references to caller and module names.
 (define (ctfe-value-syntax-name-id
-  [source-names : ci.InternSourceNameSessionHandle]
+  [state : CompilerCtfeMacroState]
   [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
   (match value
     [(String text string-id)
-      (Some (ctfe-string-syntax-name-id source-names (& text) string-id))]
+      (Some (ctfe-made-name-id state (& text) string-id))]
     [(Name _ name-id) (Some (ctfe-public-name-id name-id))]
     [_ (None)]))
 
 ;; `expr-var` alone keeps a reflected root name, for hygiene to settle. It is a
 ;; reference by name, even when the name was read from a declaration reference.
 (define (ctfe-value-reference-name-id
-  [source-names : ci.InternSourceNameSessionHandle]
+  [state : CompilerCtfeMacroState]
   [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
   (match value
     [(Name _ name-id) (Some (ctfe-reference-by-name-id name-id))]
     [(String text string-id)
       (Some
         (ctfe-computed-reference-id
-          source-names
-          (ctfe-string-syntax-name-id source-names (& text) string-id)))]
+          (compiler-ctfe-macro-state-source-names state)
+          (ctfe-made-name-id state (& text) string-id)))]
     [_ (None)]))
 
 (define (ctfe-computed-reference-id
@@ -5320,13 +5355,13 @@
 ;; Interpreted CTFE and the native TLCI host callbacks share this mapping for
 ;; `expr-struct-get`/`expr-struct-set` members.
 (define (ctfe-value-field-name-id
-  [source-names : ci.InternSourceNameSessionHandle]
+  [state : CompilerCtfeMacroState]
   [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
-  (match (ctfe-value-syntax-name-id source-names value)
+  (match (ctfe-value-syntax-name-id state value)
     [(Some name-id)
       (Some
         (ctfe-name-spelling-id
-          (cis.intern-structural-session-handle-from-source-names source-names)
+          (compiler-ctfe-macro-state-structural-session state)
           name-id))]
     [(None) (None)]))
 
@@ -5977,7 +6012,7 @@
   (match (compiler-ctfe-eval arg env fuel)
     [(Err d) (Err d)]
     [(Ok value arg-fuel)
-      (match (ctfe-value-syntax-name-id (ctfe-env-source-names env) (& value))
+      (match (ctfe-value-syntax-name-id (ctfe-env-macro-state env) (& value))
         [(Some name-id) (Ok name-id arg-fuel)]
         [(None) (Err (ctfe-string-arg-error expr name))])]))
 
@@ -7957,7 +7992,7 @@
       (match (compiler-ctfe-eval (& arg) env fuel)
         [(Ok value arg-fuel)
           (match (ctfe-value-reference-name-id
-            (ctfe-env-source-names env)
+            (ctfe-env-macro-state env)
             (& value))
             [(Some name-id)
               (Ok
@@ -8624,6 +8659,7 @@
   [name : String]
   [name-id : i64]
   [root-authority : bool]) : CtfeBuilt
+  (ctfe-note-made-name! state (& name) name-id)
   (if (or
     (string.eq module "")
     (ctfe-module-macro-export-id-for-state? state module-id name-id))
@@ -8698,7 +8734,7 @@
               (match (compiler-ctfe-eval (& field-arg) env target-fuel)
                 [(Ok field-val field-fuel)
                   (match (ctfe-value-field-name-id
-                    (ctfe-env-source-names env)
+                    (ctfe-env-macro-state env)
                     (& field-val))
                     [(Some field-id)
                       (Ok
@@ -8833,7 +8869,7 @@
               (match (compiler-ctfe-eval (& field-arg) env target-fuel)
                 [(Ok field-val field-fuel)
                   (match (ctfe-value-field-name-id
-                    (ctfe-env-source-names env)
+                    (ctfe-env-macro-state env)
                     (& field-val))
                     [(Some field-id)
                       (match (compiler-ctfe-eval (& value-arg) env field-fuel)
@@ -10296,12 +10332,12 @@
 ;; A computed variant pattern resolves its String or Name spelling the way a
 ;; variant reference in source does.
 (define (ctfe-pattern-variant
-  [source-names : ci.InternSourceNameSessionHandle]
+  [state : CompilerCtfeMacroState]
   [name : (& str)]
   [name-id : i64]
   [payloads : (& ast.AstPatternList)]) : ast.AstPattern
   (ast.ast-pat-variant-id
-    (ctfe-string-syntax-name-id source-names name name-id)
+    (ctfe-made-name-id state name name-id)
     (ast.clone-ast-pattern-list payloads)))
 
 (define (ctfe-eval-pattern-variant-call
@@ -10322,7 +10358,7 @@
                   (Ok
                     (Pattern
                       (ctfe-pattern-variant
-                        (ctfe-env-source-names env)
+                        (ctfe-env-macro-state env)
                         (& name)
                         name-id
                         (& payloads)))
@@ -10376,7 +10412,7 @@
     (ctfe-eval-error expr "pattern-list-cons expects exactly two args")))
 
 (define (ctfe-pattern-list-bindings-build
-  [env : CtfeEnv]
+  [state : CompilerCtfeMacroState]
   [prefix : (& str)]
   [count : i64]) : ast.AstPatternList
   (let
@@ -10389,11 +10425,7 @@
             (str_cat.str-cat (string.copy prefix) (string.int->string index))]
           [name-id : i64
             (ctfe-materialize-generated-name-id (string.copy name))]
-          (ctfe-pat-binding-id
-            (ctfe-string-syntax-name-id
-              (ctfe-env-source-names env)
-              (& name)
-              name-id)))))
+          (ctfe-pat-binding-id (ctfe-made-name-id state (& name) name-id)))))
     patterns))
 
 (define (ctfe-eval-pattern-list-bindings-call
@@ -10432,7 +10464,10 @@
               [else
                 (Ok
                   (PatternList
-                    (ctfe-pattern-list-bindings-build env (& prefix) count))
+                    (ctfe-pattern-list-bindings-build
+                      (ctfe-env-macro-state env)
+                      (& prefix)
+                      count))
                   (- count-fuel count))]))]
         [(Err diag) (Err diag)]))
     (ctfe-eval-error expr "pattern-list-bindings expects exactly two args")))
@@ -11016,8 +11051,15 @@
     (ctfe-eval-error expr "expr-while expects exactly two args")))
 
 ;; `(syntax-name-fresh text)`: the generated syntax identity for a spelling.
-(define (ctfe-syntax-name-fresh [text : String]) : CompilerCtfeValue
-  (Name (string.copy text) (ctfe-materialize-generated-name-id text)))
+(define (ctfe-syntax-name-fresh
+  [state : CompilerCtfeMacroState]
+  [text : String]) : CompilerCtfeValue
+  (Name
+    (string.copy text)
+    (ctfe-note-made-name!
+      state
+      (& text)
+      (ctfe-materialize-generated-name-id (string.copy text)))))
 
 (define (ctfe-eval-syntax-name-fresh-call
   [args : (& ast.AstExprList)]
@@ -11033,7 +11075,10 @@
         env
         fuel
         "syntax-name-fresh")
-        [(Ok text _ next-fuel) (Ok (ctfe-syntax-name-fresh text) next-fuel)]
+        [(Ok text _ next-fuel)
+          (Ok
+            (ctfe-syntax-name-fresh (ctfe-env-macro-state env) text)
+            next-fuel)]
         [(Err diag) (Err diag)]))
     (ctfe-eval-error
       expr
@@ -13519,10 +13564,10 @@
   (None)
   (Some i64))
 
+;; A lifetime is a symbol, as in source. A String would skip `ctfe-made-name-id`.
 (define (ctfe-lifetime-syntax-name [expr : (& ast.AstExpr)]) : CtfeMaybeLifetimeSyntaxName
   (match expr
     [(Var name) (Some name)]
-    [(Literal (String name-id)) (Some name-id)]
     [_ (None)]))
 
 (define (ctfe-expr-reference-type

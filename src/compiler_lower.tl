@@ -871,6 +871,8 @@
   [debug-bindings
     : ir.CompilerDebugBindings
     (unobserved (ir.compiler-debug-bindings-empty))]
+  ;; A `--no-entry` program: its `main` is a library's own declaration.
+  [no-entry : bool false]
   [module-ownership-enabled : bool false]
   [module-ownership
     : LowerModuleOwnershipCell
@@ -878,9 +880,9 @@
   [debug-formals
     : ir.CompilerDebugFormals
     (unobserved ir.CompilerDebugFormals.None)]
-  ;; Where the entry `main` declares its first parameter. Only an executable
-  ;; rejects one, so the backend decides and this is just the location.
-  [entry-parameter-span
+  ;; Where the entry `main` declares its first parameter, else a return type an
+  ;; executable rejects. The backend decides, so this is just the location.
+  [entry-span
     : ir.CompilerMaybeSourceSpan
     (unobserved ir.CompilerMaybeSourceSpan.No)]
   [program-has-in-arena : i64 (unobserved -1)]
@@ -6629,7 +6631,7 @@
         source-id
         source-name)
       logical-id
-      (= logical-id cbi.compiler-builtin-id-fix-main))))
+      (lower-entry-main-id? lower-state logical-id))))
 
 (define (lower-name-env-add-module-extern-binding-id
   [state : CompilerLowerState]
@@ -6772,7 +6774,9 @@
   [logical-id : i64]
   [source-id : i64]
   [logical-name : (& str)]) : i64
-  (if (= logical-id cbi.compiler-builtin-id-fix-main)
+  (if (lower-entry-main-id?
+    (compiler-lower-state-from-name-cache names)
+    logical-id)
     source-id
     (lower-name-cache-ir-symbol names logical-id source-id logical-name)))
 
@@ -7180,14 +7184,10 @@
   [entry-path : (& str)]
   [decl-path : String]
   [source-name : String]) : String
-  (if (and
-    (string.eq source-name "main")
-    (lower-normalized-paths-equal? lower-state (& decl-path) entry-path))
-    "main"
-    (str_cat.str-cat
-      (lower-module-id lower-state entry-path decl-path)
-      "::"
-      source-name)))
+  (str_cat.str-cat
+    (lower-module-id lower-state entry-path decl-path)
+    "::"
+    source-name))
 
 (define (lower-entry-main-module-active-current
   [lower-state : CompilerLowerState]) : bool
@@ -7218,6 +7218,7 @@
   [module : (& str)]
   [source-name : (& str)]) : bool
   (and
+    (not (compiler-lower-state-no-entry lower-state))
     (string.eq source-name "main")
     (lower-entry-main-module-match? lower-state module)
     (lower-normalized-paths-equal? lower-state decl-path entry-path)))
@@ -7238,6 +7239,15 @@
     source-name)
     cbi.compiler-builtin-id-fix-main
     (lower-module-name-key-id-by-id module-id source-id)))
+
+;; Is LOGICAL-ID the entry `main` of an executable, the one declaration whose
+;; symbol is `main`? A module-less `main` has the same id in every program.
+(define (lower-entry-main-id?
+  [lower-state : CompilerLowerState]
+  [logical-id : i64]) : bool
+  (and
+    (= logical-id cbi.compiler-builtin-id-fix-main)
+    (not (compiler-lower-state-no-entry lower-state))))
 
 (define (lower-decl-entry-path?
   [lower-state : CompilerLowerState]
@@ -7440,11 +7450,16 @@
   (lower-entry-main-module-set! lower-state module)
   (compiler-lower-state-set-entry-main-module-id! lower-state module-id))
 
+;; The one function a program is entered through, or -1 to keep every function:
+;; a library's callers can reach any of them.
 (define (lower-entry-main-logical-id
+  [lower-state : CompilerLowerState]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]) : i64
-  (if (lower_i64_i64_map.contains?
-    (& all-functions)
-    cbi.compiler-builtin-id-fix-main)
+  (if (and
+    (not (compiler-lower-state-no-entry lower-state))
+    (lower_i64_i64_map.contains?
+      (& all-functions)
+      cbi.compiler-builtin-id-fix-main))
     cbi.compiler-builtin-id-fix-main
     -1))
 
@@ -7488,7 +7503,7 @@
         module-id
         source-id
         source-name)]
-    (if (= logical-id cbi.compiler-builtin-id-fix-main)
+    (if (lower-entry-main-id? lower-state logical-id)
       "main"
       (let
         [qualified : String
@@ -7532,7 +7547,7 @@
         source-id
         source-name)
       logical-id
-      (= logical-id cbi.compiler-builtin-id-fix-main))))
+      (lower-entry-main-id? lower-state logical-id))))
 
 (define (lower-current-decl-logical-name-cache-id
   [names : (& names LowerNameCache)]
@@ -7739,11 +7754,12 @@
       (str_cat.str-cat module "/" source-name))))
 
 (define (lower-alias-logical-symbol-direct?
+  [lower-state : CompilerLowerState]
   [logical-id : i64]
   [source-id : i64]
   [path-aware : bool]) : bool
   (if path-aware
-    (= logical-id cbi.compiler-builtin-id-fix-main)
+    (lower-entry-main-id? lower-state logical-id)
     (lower-logical-symbol-id-direct? logical-id source-id)))
 
 (define (lower-import-alias-key-id [importer-module-id : i64] [alias-id : i64]) : i64
@@ -7901,6 +7917,7 @@
                               path-aware)]
                           [direct : bool
                             (lower-alias-logical-symbol-direct?
+                              lower-state
                               logical-id
                               name
                               path-aware)]
@@ -9287,7 +9304,7 @@
   (compiler-lower-state-set-debug-formals!
     lower-state
     (ir.CompilerDebugFormals.None))
-  (compiler-lower-state-set-entry-parameter-span! lower-state (No))
+  (compiler-lower-state-set-entry-span! lower-state (No))
   (compiler-lower-checked-dest-pools-clear! lower-state))
 
 (define (lower-reset-file-state!) : unit
@@ -13927,7 +13944,8 @@
               paths
               entry-path
               name-cache)]
-          [main-id : i64 (lower-entry-main-logical-id all-functions)]
+          [main-id : i64
+            (lower-entry-main-logical-id lower-state all-functions)]
           [provider-roots : svec.Vec (load.compiler-load-provider-roots)]
           [result : LowerPrunedModeResult
             (if (>= main-id 0)
@@ -18826,12 +18844,12 @@
       [(Err _) 0])
     0))
 
-;; A memory-class `RuntimeGlobal` is stored inline: its cell is the aggregate
-;; and its initializer writes through a leading hidden result pointer to it.
-;; Every other global keeps a word cell (a register group keeps its words).
-(define (lower-runtime-global-storage
-  [ctx : tc_core.TcContext]
-  [ty : ast.AstType]) : ir.CompilerIrGlobalStorage
+;; The storage of a global of type `ty`, defined here or by another object. A
+;; memory-class value is stored inline: static data is the cell's bytes, and a
+;; `RuntimeGlobal` initializer writes the cell through a leading hidden result
+;; pointer. Every other global keeps a word cell (a register group keeps its
+;; words, and a value without bytes a zero word).
+(define (lower-global-storage [ctx : tc_core.TcContext] [ty : ast.AstType]) : ir.CompilerIrGlobalStorage
   (if (> (lower-global-init-sret-size ctx (deref (& ty))) 0)
     (ir.CompilerIrGlobalStorage.Inline
       (lower-type-size ctx (& ty))
@@ -18866,9 +18884,18 @@
   (compiler-lower-function-state-raw-address-free?
     (lower-state-function-state s)))
 
+;; The result `expr` of a form that runs something at its end (a `with`'s
+;; cleanups, the end of an arena), and that `body`, lowered in `scope`, gives.
+;; A value read before the end gets storage of its own when the end could still
+;; write or free what it was read from, through a reference or a raw pointer: a
+;; Copy value, a raw read (SPEC 5.20: a copy made at the read) and a value moved
+;; out of a local alike. Only a view is never copied. It is the viewed storage
+;; itself (SPEC 3.9), which outlives the form, and a copy would lose the view's
+;; writes and give its owned parts a second owner.
 (define (lower-snapshot-before-scope-exit
-  [c : tc_core.TcContext]
+  [scope : LowerExprScope]
   [expr : LowerExpr]
+  [body : (& body ast.AstExprList)]
   [mode : (& LowerResultMode)]
   [mark : i64]) : ResultLowerExpr
   (match expr
@@ -18878,25 +18905,49 @@
           [(Value) (lower-never-type? (& ty))]
           [_ true])
         (return (Ok (Expr s val ty))))
-      (if (lower-inline-aggregate-abi-copy-needed? c (& ty))
-        (if (if (< mark 0)
-          (or
-            (match (& val)
-              [(Var v) (>= (lower-state-storage-root s v) 0)]
-              [_ false])
-            (>= (lower-fresh-root-min s (& val) false) 0))
-          (>=
-            (lower-fresh-root-min s (& val) (lower-state-raw-address-free? s))
-            mark))
+      (if (lower-inline-aggregate-abi-copy-needed? scope.ctx (& ty))
+        (if (or
+          (if (< mark 0)
+            (or
+              (match (& val)
+                [(Var v) (>= (lower-state-storage-root s v) 0)]
+                [_ false])
+              (>= (lower-fresh-root-min s (& val) false) 0))
+            (>=
+              (lower-fresh-root-min s (& val) (lower-state-raw-address-free? s))
+              mark))
+          (lower-scope-result-view? scope s (& val) (& ty) body))
           (Ok (Expr s val ty))
-          (lower-copy-inline-aggregate-to-inline c s val (& ty)))
+          (lower-copy-inline-aggregate-to-inline scope.ctx s val (& ty)))
         (Ok
           (match (& val)
             [(or (Global _) (RuntimeGlobal _))
               (if (< mark 0)
                 (Expr s val ty)
-                (lower-snapshot-one-word c s (& val) (& ty)))]
+                (lower-snapshot-one-word scope.ctx s (& val) (& ty)))]
             [_ (Expr s val ty)])))]))
+
+;; Whether `value`, the result of `body`, is a view. A raw read never is, even
+;; one whose pointer's type names a lifetime.
+(define (lower-scope-result-view?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [value : (& value ir.CompilerIrValue)]
+  [ty : (& ty ast.AstType)]
+  [body : (& body ast.AstExprList)]) : bool
+  (and
+    (> body.len 0)
+    (not (tc_core.tc-type-copyable? scope.ctx (deref ty)))
+    (match value
+      [(ir.CompilerIrValue.Var v)
+        (< (lower-state-storage-raw-view-kind state v) 2)]
+      [_ true])
+    (=
+      (lower-match-view
+        scope.ctx
+        scope.type-env
+        (ast.ast-expr-list-get body (- body.len 1) -1))
+      1)))
 
 (define (lower-store-aggregate-bytes
   [c : tc_core.TcContext]
@@ -46681,28 +46732,39 @@
     [(or (= left 1) (= right 1)) 1]
     [else 0]))
 
-;; Whether the initializer `init-id` (through spans and macro expansions)
-;; reads or copies a mutable view, a view the checker certified a write goes
-;; through (`tc-selected-mutable-view?`): it is the viewed storage itself.
+;; Whether the initializer `init-id` reads or copies a mutable view, a view the
+;; checker certified a write goes through (`tc-selected-mutable-view?`): it is
+;; the viewed storage itself. The checker names the expression that reads the
+;; view, so a form that only passes its result on is looked through; its own type
+;; cannot tell when the view's lifetime is an arena, which arena values carry
+;; too. A mutable view never comes out of a join: the checker makes it shared.
 (define (lower-mutable-view-init? [ctx : tc_core.TcContext] [init-id : i64]) : bool
   (let
     [id : i64 init-id]
-    [found : bool false]
-    [steps : i64 0]
-    (while (and (not found) (>= id 0) (< steps 64))
-      (if (tc_core.tc-selected-mutable-view? ctx id)
-        (set! found true)
-        (set!
-          id
-          (let
-            [spanned : i64 (lower-context-span-wrapper-inner (& ctx) id)]
-            (if (>= spanned 0)
-              spanned
-              (match (tc_core.tc-context-expr-get ctx id)
-                [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
-                [_ -1])))))
-      (set! steps (+ steps 1)))
-    found))
+    (while (>= id 0)
+      (when (tc_core.tc-selected-mutable-view? ctx id) (return true))
+      (set! id (lower-passed-on-result ctx id)))
+    false))
+
+;; The expression whose value `expr-id` gives as its own, or -1.
+(define (lower-passed-on-result [ctx : tc_core.TcContext] [expr-id : i64]) : i64
+  (let
+    [spanned : i64 (lower-context-span-wrapper-inner (& ctx) expr-id)]
+    (if (>= spanned 0)
+      spanned
+      (match (tc_core.tc-context-expr-get ctx expr-id)
+        [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
+        [(ast.AstExpr.Let let-box)
+          (match (__tl-box-place let-box)
+            [(ast.AstLet.Let _ body) body])]
+        [(or (ast.AstExpr.Begin body) (ast.AstExpr.Unsafe body)
+             (ast.AstExpr.WithRegion _ body) (ast.AstExpr.InArena _ body))
+          (ast.ast-expr-list-get (& body) (- body.len 1) -1)]
+        [(ast.AstExpr.WithResource payload)
+          (match (__tl-box-place payload)
+            [(ast.AstWithResource.WithResource _ body)
+              (ast.ast-expr-list-get (& body) (- body.len 1) -1)])]
+        [_ -1]))))
 
 ;; Whose patterns a match on `scrutinee-id` binds: 1 a view's, a move-only
 ;; value read through a reference (an enum, struct, tuple or element) and
@@ -47572,7 +47634,8 @@
         [raw : LowerExpr
           (try (lower-begin-mode bscope binding-state body expected mode))]
         (match (if (> cleanups.count 0)
-          (try (lower-snapshot-before-scope-exit scope.ctx raw (& mode) mark))
+          (try
+            (lower-snapshot-before-scope-exit bscope raw (& body) (& mode) mark))
           raw)
           [(Expr body-state value body-ty)
             (if (lower-never-type? (& body-ty))
@@ -47959,8 +48022,9 @@
                         mode))]
                   (match (try
                     (lower-snapshot-before-scope-exit
-                      scope.ctx
+                      (LowerExprScope scope.ctx region-env region-type-env)
                       lowered
+                      (& body)
                       (& mode)
                       -1))
                     [(LowerExpr.Expr body-state value body-ty)
@@ -48021,7 +48085,12 @@
                 expected
                 mode))]
           (match (try
-            (lower-snapshot-before-scope-exit scope.ctx lowered (& mode) -1))
+            (lower-snapshot-before-scope-exit
+              (LowerExprScope scope.ctx region-env region-type-env)
+              lowered
+              (& body)
+              (& mode)
+              -1))
             [(LowerExpr.Expr body-state value body-ty)
               (if (lower-never-type? (& body-ty))
                 (ResultLowerExpr.Ok (LowerExpr.Expr body-state value body-ty))
@@ -48405,7 +48474,7 @@
               [(Expr restore-state _ _)
                 (match (try
                   (lower-snapshot-before-scope-exit
-                    scope.ctx
+                    scope
                     (try
                       (lower-clone-out-step
                         (LowerExprScope
@@ -48421,6 +48490,8 @@
                         body-value
                         body-ty
                         expected-ty))
+                    ;; A clone is an owned value, never a view.
+                    (& (ast.ast-expr-list-empty-shared))
                     (& (LowerResultMode.Value))
                     -1))
                   [(Expr escaped-state escaped-value escaped-ty)
@@ -49381,6 +49452,17 @@
                   value-id)])]
           (when
             (lower-mode-simd? (lower-state-mode state))
+            (let
+              [broadcast : i64
+                (lower-spmd-access-log
+                  (& (LowerSpmdScope ctx env type-env))
+                  state
+                  index
+                  value-id).computed-broadcast]
+              (when
+                (>= broadcast 0)
+                (return
+                  (Err (box (lower-spmd-broadcast-diagnostic ctx broadcast))))))
             (let
               [reduce-type-env : tc_core.TcTypeEnv
                 (tc_core.tc-bind-id type-env index-id (deref (& index-ty)))]
@@ -51097,18 +51179,22 @@
           (No)))]
     [_ (No)]))
 
+;; A lane that is a literal or an i64 local; a cast may change any other one.
 (define (lower-simple-spmd-broadcast-lane
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]) : LowerMaybeIrValue
-  (match (ast.ast-expr-unspan-owned-with-segment-bases
-    (tc_core.tc-context-expr-bases ctx)
-    expr)
-    [(or (Ann inner-box _) (Cast inner-box _))
-      (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-simple-spmd-broadcast-lane ctx env type-env inner))]
+  (match (lower-row-origin-unwrap ctx expr)
+    [(Cast inner-box ty-id)
+      (if (lower-type-i64?
+        (tc_core.tc-resolve-type ctx (tc_core.tc-context-type-get ctx ty-id)))
+        (lower-simple-spmd-broadcast-lane
+          ctx
+          env
+          type-env
+          (lower-context-expr-get ctx inner-box))
+        (No))]
     [(Literal (Int n text-id)) (Some (I64 (ast.ast-lit-int-value n text-id)))]
     [(Var name)
       (let
@@ -52490,14 +52576,6 @@
     [lane-locals (lower-masked-vector-empty-lane-locals)]
     (lower-masked-expr-lanes analysis index (& lane-locals) expr)))
 
-;; These forms pass the current bindings to every expression child.
-(define (lower-masked-plain-children? [expr : (& ast.AstExpr)]) : bool
-  (match expr
-    [(or (Ann _ _) (Cast _ _) (Unary _ _) (Binary _ _ _) (StructSet _ _ _)
-         (Begin _))
-      true]
-    [_ false]))
-
 ;; Resolve children one at a time so a successful probe skips later subtrees.
 (defmacro (lower-spmd-any-child?
   [ctx : Expr]
@@ -53128,99 +53206,421 @@
         (No (LaneType))))
     (No (MapShape))))
 
-;; The arrays a masked body reads or stores at a literal offset from the index.
-;; The gang loop checks their bounds up front, call arguments included, because
-;; the gang body checks none of its accesses.
-(define (lower-masked-array-vars
+;; An array access of a foreach body, or of a helper its call EXPR-ID reaches.
+;; ARRAY-VAR and the OFFSET from the index may be `lower-spmd-any`. LOOP names the
+;; outermost `while` around it, 0 outside.
+(defstruct LowerSpmdAccess
+  (expr-id i64)
+  (array-var i64)
+  (offset i64)
+  (loop i64)
+  (store bool))
+
+;; The accesses in gang order, the arrays the gang loop checks up front because its
+;; body checks none, and the walk's loop and helper call, -1 outside. GANG is 1 with
+;; a lane identity and 2 or 3 with a cross-lane form. UNMASKED is an access masked
+;; lowering rejects. COMPUTED-BROADCAST is a broadcast with no plan, or -1.
+(defstruct LowerSpmdAccessLog
+  (fn-state CompilerLowerFunctionState)
+  (items (__tl_dyn-array LowerSpmdAccess))
+  (guards LowerArrayVarSet)
+  (loop i64)
+  (call i64)
+  (gang i64)
+  (imported bool)
+  (unmasked bool)
+  (root i64)
+  (computed-broadcast i64))
+
+(define lower-spmd-any : i64
+  9223372036854775807)
+
+;; Marks a scalar the body binds that is the same in every lane; `lower-spmd-any`
+;; marks one that may not be. Marks join by `or`, and array variables are smaller.
+(define lower-spmd-uniform : i64
+  4611686018427387904)
+
+(defenum LowerSpmdAccessConflict
+  (No)
+  (Some LowerSpmdAccess LowerSpmdAccess))
+
+;; A store and another access of LOG that a gang of LANES can reorder. A gang runs
+;; one access for all of its lanes before the next, so scalar order differs when the
+;; later access is 1 to LANES - 1 elements ahead, or behind in a common loop. Without
+;; LANES, any two accesses of an array count. Two variables never share a stored
+;; element: the borrow checker rejects every other live name of what a store needs.
+(define (lower-spmd-access-conflict
+  [log : (& LowerSpmdAccessLog)]
+  [lanes : i64]) : LowerSpmdAccessConflict
+  (for [i (iterator.range 0 (array-length log.items))]
+    (for [j (iterator.range 0 (array-length log.items))]
+      (let
+        [store : LowerSpmdAccess (array-ref log.items i)]
+        [other : LowerSpmdAccess (array-ref log.items j)]
+        [ahead : i64
+          (if (< j i)
+            (- store.offset other.offset)
+            (- other.offset store.offset))]
+        (when
+          (and
+            store.store
+            (or (!= i j) (> store.loop 0))
+            (or
+              (= store.array-var other.array-var)
+              (= store.array-var lower-spmd-any)
+              (= other.array-var lower-spmd-any))
+            (or
+              (<= lanes 0)
+              (= store.offset lower-spmd-any)
+              (= other.offset lower-spmd-any)
+              (and (> ahead 0) (< ahead lanes))
+              (and
+                (> store.loop 0)
+                (= store.loop other.loop)
+                (< ahead 0)
+                (> ahead (- 0 lanes)))))
+          (return (Some store other))))))
+  (No))
+
+;; The array ID names or borrows whole, looking first among the locals B.
+(define (lower-spmd-array-of
+  [s : (& LowerSpmdScope)]
+  [b : (& lower_i64_i64_map.Map)]
+  [id : i64]) : i64
+  (let
+    [ctx : tc_core.TcContext (lower-spmd-scope-ctx s)]
+    (match (lower-row-origin-unwrap ctx (lower-context-expr-get ctx id))
+      [(Borrow _ _ inner) (lower-spmd-array-of s b inner)]
+      [(Var name)
+        (lower_i64_i64_map.get-value-or
+          b
+          name
+          (match (lower-contiguous-sequence-var
+            ctx
+            (lower-spmd-scope-env s)
+            (lower-spmd-scope-type-env s)
+            (Var name))
+            [(Some var _) var]
+            [(No) lower-spmd-any]))]
+      [_ lower-spmd-any])))
+
+;; Log every array access of the body ID, and return the marks of what it reads. B
+;; maps a local array to its variable and any other name the body binds to its mark.
+(define (lower-spmd-log-accesses!
   [s : (& LowerSpmdScope)]
   [idx : (& str)]
   [b : (& lower_i64_i64_map.Map)]
   [id : i64]
-  [out : LowerArrayVarSet]) : LowerArrayVarSet
+  [log : (&mut LowerSpmdAccessLog)]) : i64
   (let
     [ctx : tc_core.TcContext (lower-spmd-scope-ctx s)]
     [u : ast.AstExpr
       (ast.ast-expr-segment-bases-get-unspanned
         (tc_core.tc-context-expr-bases ctx)
         id)]
-    (match u
+    [loop : i64 log.loop]
+    [reads : i64 0]
+    [mark : i64 0]
+    [budget : i64 lower-snapshot-scan-budget]
+    (match (& u)
       [(Let let-box)
-        (match (__tl-box-place let-box)
+        (match let-box
           [(Let bindings body-box)
             (let
               [nb (lower_i64_i64_map.clone-map b)]
               (for [i
-                (iterator.range 0 (ast.ast-let-binding-list-len (& bindings)))]
+                (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
                 (match (ast.ast-let-binding-list-get
-                  (& bindings)
+                  bindings
                   i
                   (ast.ast-let-binding-fallback))
-                  [(Binding name _ init-box)
-                    (set!
-                      out
-                      (lower-masked-array-vars s idx (& nb) init-box out))
-                    (when
-                      (lower-lane-bound? name idx 0)
-                      (lower_i64_i64_map.insert-ref! (&mut nb) name 0))]))
-              (lower-masked-array-vars s idx (& nb) body-box out))])]
+                  [(Binding name _ init)
+                    (let
+                      [array : i64 (lower-spmd-array-of s (& nb) init)]
+                      (set!
+                        mark
+                        (lower-spmd-log-accesses! s idx (& nb) init log))
+                      (lower_i64_i64_map.insert-ref!
+                        (&mut nb)
+                        name
+                        (if (< array lower-spmd-uniform)
+                          array
+                          (bit-or mark lower-spmd-uniform))))]))
+              (return (lower-spmd-log-accesses! s idx (& nb) body-box log)))])]
       [(Match match-box)
-        (match (__tl-box-place match-box)
+        (match match-box
           [(Match scrut-box arms)
-            (set! out (lower-masked-array-vars s idx b scrut-box out))
+            (set! reads (lower-spmd-log-accesses! s idx b scrut-box log))
+            (set! mark (bit-or reads lower-spmd-uniform))
             (for [i (iterator.range 0 arms.len)]
               (match (ast.ast-match-arm-list-get
-                (& arms)
+                arms
                 i
                 (ast.ast-match-arm-fallback))
                 [(Arm pat body-box)
                   (let
                     [ab (lower_i64_i64_map.clone-map b)]
-                    (lower-masked-vector-pattern-locals! pat idx 0 (&mut ab))
+                    (lower-masked-vector-pattern-locals! pat idx mark (&mut ab))
                     (set!
-                      out
-                      (lower-masked-array-vars s idx (& ab) body-box out)))]))
-            out])]
+                      reads
+                      (bit-or
+                        reads
+                        (lower-spmd-log-accesses! s idx (& ab) body-box log))))]))])
+        (return reads)]
       [(or (ArrayRef arr-box idx-box) (ArraySet arr-box idx-box _))
         (let
-          [ie : ast.AstExpr (lower-context-expr-get ctx idx-box)]
-          [off : i64 (lower-index-offset ctx idx b (& ie))]
-          (when
-            (>= off 0)
-            (match (lower-contiguous-sequence-var
+          [array-var : i64 (lower-spmd-array-of s b arr-box)]
+          [off : i64
+            (lower-index-offset
               ctx
-              (lower-spmd-scope-env s)
-              (lower-spmd-scope-type-env s)
-              (lower-context-expr-get ctx arr-box))
-              [(Some var _) (set! out (lower-array-var-set-add out var off))]
-              [(No) unit]))
-          (match u
-            [(ArraySet _ _ val-box)
-              (lower-masked-array-vars s idx b val-box out)]
-            [_ out]))]
-      [_
-        (let
-          [kids (ast.ast-expr-child-ids u)]
-          (for [i (iterator.range 0 kids.len)]
+              idx
+              b
+              (& (lower-context-expr-get ctx idx-box)))]
+          (when
+            (and (>= off 0) (< log.call 0) (< array-var lower-spmd-uniform))
             (set!
-              out
-              (lower-masked-array-vars
-                s
-                idx
-                b
-                (ast.ast-expr-list-get (& kids) i 0)
-                out)))
-          out)])))
+              log.guards
+              (lower-array-var-set-add
+                (replace! log.guards (lower-array-var-set-empty))
+                array-var
+                off)))
+          (when
+            (or
+              (< off 0)
+              (and
+                (>= array-var lower-spmd-uniform)
+                (match (lower-contiguous-sequence-var
+                  ctx
+                  (sym_i64_env.sym-i64-bind-id
+                    (lower-spmd-scope-env s)
+                    (lower-spmd-array-view-base-name
+                      ctx
+                      (lower-context-expr-get ctx arr-box))
+                    0)
+                  (lower-spmd-scope-type-env s)
+                  (lower-context-expr-get ctx arr-box))
+                  [(Some _ _) false]
+                  [(No) true])))
+            (set! log.unmasked true))
+          (set!
+            reads
+            (bit-or
+              (lower-spmd-log-accesses! s idx b arr-box log)
+              (lower-spmd-log-accesses! s idx b idx-box log)))
+          (match (& u)
+            [(ArraySet _ _ value)
+              (lower-spmd-log-accesses! s idx b value log)
+              (lower-spmd-log-access! log id array-var off true)]
+            [_ (lower-spmd-log-access! log id array-var off false)]))
+        (return reads)]
+      [(While _ _)
+        (when (= loop 0) (set! log.loop (+ 1 (array-length log.items))))]
+      [(SpmdProgramIndex)
+        (set! log.gang (bit-or log.gang 1))
+        (set! reads lower-spmd-any)]
+      [(or (SpmdProgramCount) (ForeachActive _ _) (LaneValue _))
+        (set! log.gang (bit-or log.gang 1))]
+      [(SpmdBroadcast value lane)
+        (set! log.gang 2)
+        (let
+          [value-reads : i64 (lower-spmd-log-accesses! s idx b value log)]
+          [lane-reads : i64 (lower-spmd-log-accesses! s idx b lane log)]
+          (when
+            (and
+              (= value-reads lower-spmd-any)
+              (or
+                (>= lane-reads lower-spmd-uniform)
+                (match (lower-simple-spmd-broadcast-lane
+                  ctx
+                  (lower-spmd-scope-env s)
+                  (lower-spmd-scope-type-env s)
+                  (lower-context-expr-get ctx lane))
+                  [(Some _) false]
+                  [(No) true])
+                (match (lower-row-origin-unwrap
+                  ctx
+                  (lower-context-expr-get ctx value))
+                  [(ArrayRef _ at)
+                    (let
+                      [index : ast.AstExpr (lower-context-expr-get ctx at)]
+                      (or
+                        (< (lower-index-offset ctx idx b (& index)) 0)
+                        (not (lower-expr-is-var? ctx index idx))))]
+                  [_ true])))
+            (set! log.computed-broadcast id))
+          (return value-reads))]
+      [(Var name)
+        (let
+          [local : i64
+            (lower_i64_i64_map.get-value-or
+              b
+              name
+              (if (lower-spmd-names-index? name idx)
+                lower-spmd-any
+                0))]
+          (when
+            (>= local lower-spmd-uniform)
+            ;; A name that the body writes, or may write, counts as varying.
+            (set!
+              reads
+              (if (or
+                (> local lower-spmd-uniform)
+                (lower-snapshot-writes-root?
+                  ctx
+                  (lower-spmd-scope-type-env s)
+                  log.root
+                  name
+                  (&mut budget)))
+                lower-spmd-any
+                local))))]
+      [(SpmdShuffle _ _) (set! log.gang 2)]
+      [_ unit])
+    (let
+      [kids (ast.ast-expr-ref-child-ids (& u))]
+      (for [i (iterator.range 0 kids.len)]
+        (set!
+          reads
+          (bit-or
+            reads
+            (lower-spmd-log-accesses!
+              s
+              idx
+              b
+              (ast.ast-expr-list-get (& kids) i 0)
+              log)))))
+    (match (& u)
+      [(Call func args) (lower-spmd-log-call! s idx b id func args log)]
+      [_ unit])
+    (set! log.loop loop)
+    reads))
 
-(define (lower-masked-vector-array-vars
-  [scope : LowerSpmdScope]
+(define (lower-spmd-log-access!
+  [log : (&mut LowerSpmdAccessLog)]
+  [id : i64]
+  [array-var : i64]
+  [offset : i64]
+  [store : bool]) : unit
+  (__tl_array-push!
+    log.items
+    (LowerSpmdAccess
+      (if (< log.call 0)
+        id
+        log.call)
+      array-var
+      (if (or (< offset 0) (= array-var lower-spmd-any))
+        lower-spmd-any
+        offset)
+      log.loop
+      store)))
+
+;; Log what the helper FUNC does with its arrays. The type checker lets no index
+;; but the foreach's reach one. A callee without a body, or whose name the loop
+;; binds, may store anywhere: two stores, as one never conflicts with itself.
+(define (lower-spmd-log-call!
+  [s : (& LowerSpmdScope)]
+  [idx : (& str)]
+  [b : (& lower_i64_i64_map.Map)]
+  [id : i64]
+  [func : i64]
+  [args : (& ast.AstExprList)]
+  [log : (&mut LowerSpmdAccessLog)]) : unit
+  (let
+    [ctx : tc_core.TcContext (lower-spmd-scope-ctx s)]
+    [fn-state : CompilerLowerFunctionState
+      (CompilerLowerFunctionState log.fn-state.address)]
+    [stack : LowerIdSet
+      (compiler-lower-function-state-inline-helper-stack fn-state)]
+    [call : i64 log.call]
+    [arrays (lower_i64_i64_map.with-capacity 8)]
+    [name : tc_core.TcNameLookup
+      (if (= (lower-spmd-log-accesses! s idx b func log) 0)
+        (lower-spmd-inline-helper-name-id
+          ctx
+          (lower-spmd-scope-type-env s)
+          (& (lower-id-set-empty))
+          (& (lower-context-expr-get ctx func)))
+        (Err ""))]
+    [length? : bool
+      (match (& name)
+        [(Ok text symbol)
+          (and
+            (cbi.compiler-builtin-lower-array-length-id?
+              (ci.intern (string.copy text)))
+            (not
+              (lower-spmd-helper-symbol-callable?
+                (tc_core.tc-callee-symbol-handle ctx symbol))))]
+        [(Err _) false])]
+    [helper
+      (lower-spmd-inline-helper-lookup-resolved
+        ctx
+        (lower-spmd-scope-type-env s)
+        fn-state
+        func
+        name)]
+    (when length? (return unit))
+    (when (< call 0) (set! log.call id))
+    (for [i (iterator.range 0 args.len)]
+      (let
+        [array : i64 (lower-spmd-array-of s b (ast.ast-expr-list-get args i 0))]
+        (when
+          (< array lower-spmd-uniform)
+          (match (& helper)
+            [(Ok (Some _ params _ _))
+              (lower_i64_i64_map.insert-ref!
+                (&mut arrays)
+                (lower-spmd-param-id params i)
+                array)]
+            [_
+              (lower-spmd-log-access! log id array -1 true)
+              (lower-spmd-log-access! log id array -1 true)]))))
+    (match helper
+      [(Ok (Some handle params _ _))
+        (compiler-lower-function-state-inline-helper-stack-set!
+          fn-state
+          (lower-id-set-insert-ref (& stack) handle))
+        (lower-spmd-log-accesses!
+          (&
+            (lower-spmd-helper-body-scope
+              ctx
+              (lower-spmd-scope-type-env s)
+              handle
+              (& params)))
+          (&
+            (lower-spmd-index-key
+              (lower-spmd-helper-index-param ctx idx b (& params) args)))
+          (& arrays)
+          (lower-spmd-helper-body-id ctx handle)
+          log)
+        (compiler-lower-function-state-inline-helper-stack-set! fn-state stack)]
+      [(Ok (Imported _ _ _ _ _)) (set! log.imported true)]
+      [_ unit])
+    (set! log.call call)))
+
+(define (lower-spmd-access-log
+  [scope : (& LowerSpmdScope)]
+  [state : LowerState]
   [index : (& index str)]
-  [expr-id : i64]) : LowerArrayVarSet
-  (lower-masked-array-vars
-    (& scope)
-    index
-    (& (lower-masked-vector-empty-lane-locals))
-    expr-id
-    (lower-array-var-set-empty)))
+  [expr-id : i64]) : LowerSpmdAccessLog
+  (let
+    [log : LowerSpmdAccessLog
+      (LowerSpmdAccessLog
+        (lower-state-function-state state)
+        (__tl_make-array LowerSpmdAccess 0)
+        (lower-array-var-set-empty)
+        0
+        -1
+        0
+        false
+        false
+        expr-id
+        -1)]
+    (lower-spmd-log-accesses!
+      scope
+      index
+      (& (lower-masked-vector-empty-lane-locals))
+      expr-id
+      (&mut log))
+    log))
 
 ;; What the SPMD fallback diagnostics look for in a vector body: an array
 ;; element read, or an SPMD shuffle.
@@ -53251,8 +53651,10 @@
       [(SpmdShuffle _ _) (return (not array-read?))]
       [(SpmdBroadcast _ _) (when array-read? (return false))]
       [(Match _) (unless array-read? (return false))]
-      [(or (If _ _ _) (ArraySet _ _ _) (Let _) (Call _ _)) unit]
-      [_ (unless (lower-masked-plain-children? (& expr)) (return false))])
+      [(or (If _ _ _) (ArraySet _ _ _) (Let _) (Call _ _) (Ann _ _) (Cast _ _)
+           (Unary _ _) (Binary _ _ _) (StructSet _ _ _) (Begin _))
+        unit]
+      [_ (return false)])
     (lower-spmd-any-child? ctx expr lower-vector-body-has? ctx probe)))
 
 (define (lower-vector-call-target-has-atomic?
@@ -54668,27 +55070,6 @@
     [(or (UnOp _ src) (Bitcast _ src) (Cast _ src))
       (lower-vector-map-value-array-vars (deref src))]))
 
-(define (lower-vector-map-value-uses-array?
-  [plan : (& LowerVectorMapValue)]
-  [array-var : i64]) : bool
-  (match plan
-    [(or (Array found) (LaneArray found) (BroadcastArray found _))
-      (= found array-var)]
-    [(or (Gather source indexes) (GatherLaneOffset source indexes))
-      (or (= source array-var) (= indexes array-var))]
-    [(GatherComputed source index-plan)
-      (or
-        (= source array-var)
-        (lower-vector-map-value-uses-array? (deref index-plan) array-var))]
-    [(or (Shuffle source selector) (Stage _ source selector)
-         (BinOp _ source selector))
-      (or
-        (lower-vector-map-value-uses-array? (deref source) array-var)
-        (lower-vector-map-value-uses-array? (deref selector) array-var))]
-    [(or (UnOp _ src) (Bitcast _ src) (Cast _ src))
-      (lower-vector-map-value-uses-array? (deref src) array-var)]
-    [_ false]))
-
 (define (lower-vector-map-store-list-empty) : LowerVectorMapStoreList
   (LowerVectorMapStoreList (__tl_make-array LowerVectorMapStore 0) 0))
 
@@ -54705,41 +55086,6 @@
   [stores : (& stores LowerVectorMapStoreList)]
   [index : i64]) : (& stores LowerVectorMapStore)
   (& (array-ref stores.items index)))
-
-(define (lower-vector-map-store-list-has-destination?
-  [stores : (& LowerVectorMapStoreList)]
-  [array-var : i64]) : bool
-  (let
-    [count : i64 stores.count]
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index count))
-      (match (lower-vector-map-store-list-ref stores index)
-        [(LowerVectorMapStore array-var-found _)
-          (if (= array-var-found array-var)
-            (set! found true)
-            (+= index 1))]))
-    found))
-
-(define (lower-vector-map-store-list-input-uses-destination?
-  [stores : (& LowerVectorMapStoreList)]) : bool
-  (let
-    [count : i64 stores.count]
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index count))
-      (match (lower-vector-map-store-list-ref stores index)
-        [(LowerVectorMapStore _ value-plan)
-          (let
-            [dst-index : i64 0]
-            (while (and (not found) (< dst-index count))
-              (match (lower-vector-map-store-list-ref stores dst-index)
-                [(LowerVectorMapStore dst-array _)
-                  (if (lower-vector-map-value-uses-array? value-plan dst-array)
-                    (set! found true)
-                    (+= dst-index 1))]))
-            (+= index 1))]))
-    found))
 
 (define (lower-vector-map-store-list-array-vars
   [stores : (& LowerVectorMapStoreList)]) : LowerArrayVarSet
@@ -54868,37 +55214,23 @@
         index
         (lower-context-expr-get ctx (ast.ast-expr-list-get exprs expr-index 0)))
         [(Some store store-elem store-lanes)
-          (match (& store)
-            [(LowerVectorMapStore dst-array _)
-              (when
-                (lower-vector-map-store-list-has-destination?
-                  (& stores)
-                  dst-array)
-                (return (No (DuplicateDestination))))
-              (when
-                (and
-                  (> stores.count 0)
-                  (or
-                    (not
-                      (tc_core.tc-type-eq
-                        (deref (& elem-ty))
-                        (deref (& store-elem))))
-                    (!= lanes store-lanes)))
-                (return (No (MixedLaneShape))))
-              (set! stores (lower-vector-map-store-list-add stores store))
-              (set! elem-ty store-elem)
-              (set! lanes store-lanes)])]
+          (when
+            (and
+              (> stores.count 0)
+              (or
+                (not
+                  (tc_core.tc-type-eq
+                    (deref (& elem-ty))
+                    (deref (& store-elem))))
+                (!= lanes store-lanes)))
+            (return (No (MixedLaneShape))))
+          (set! stores (lower-vector-map-store-list-add stores store))
+          (set! elem-ty store-elem)
+          (set! lanes store-lanes)]
         [(No) (return (No (MapShape)))]))
-    (if (and
-      (> stores.count 0)
-      (or
-        (= stores.count 1)
-        (not (lower-vector-map-store-list-input-uses-destination? (& stores)))))
+    (if (> stores.count 0)
       (Some stores elem-ty lanes)
-      (No
-        (if (= stores.count 0)
-          (MapShape)
-          (DependentStores))))))
+      (No (MapShape)))))
 
 (define (lower-simple-vector-map
   [ctx : tc_core.TcContext]
@@ -64446,10 +64778,11 @@
       [arrays : LowerArrayVarSet
         (match (& strategy)
           [(Masked _)
-            (lower-masked-vector-array-vars
-              (LowerSpmdScope binding.scope.ctx body-env body-type-env)
+            (lower-spmd-access-log
+              (& (LowerSpmdScope binding.scope.ctx body-env body-type-env))
+              s
               index
-              body-id)]
+              body-id).guards]
           [(DirectMap stores _ _)
             (lower-vector-map-store-list-array-vars stores)])]
       [plan-flags : i64
@@ -64893,6 +65226,113 @@
                           (lower-simd-foreach-fallback-diagnostic))]
                       [else (Scalar first-reason)]))])]))])))
 
+;; A broadcast plans any other varying value as every lane's own.
+(define (lower-spmd-broadcast-diagnostic [ctx : tc_core.TcContext] [id : i64])
+  (:cold) : cdiag.CompilerDiagnostic
+  (lower-spmd-shape-diagnostic
+    ctx
+    id
+    "lower: spmd-broadcast of a varying value needs an array element at the loop index and a literal or named lane here"
+    "store the value in an array in one loop, then broadcast its element in the next; bind a computed lane before the loop"))
+
+(define (lower-spmd-shape-diagnostic
+  [ctx : tc_core.TcContext]
+  [id : i64]
+  [message : String]
+  [help : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (cdiag.compiler-diagnostic-with-help
+    (& (lower-emission-diagnostic-at-expr-id (VectorShape) (& ctx) id message))
+    help))
+
+(define (lower-spmd-overlap-rejected
+  [ctx : tc_core.TcContext]
+  [store : (& LowerSpmdAccess)]
+  [other : (& LowerSpmdAccess)]
+  [several? : bool])
+  (:cold) : LowerForeachPlan
+  (let
+    [diag : cdiag.CompilerDiagnostic
+      (lower-spmd-shape-diagnostic
+        ctx
+        store.expr-id
+        (if several?
+          "lower: SPMD foreach with several stores evaluates every value before the first store, so this store may not share its array with another access"
+          "lower: another lane of the SPMD gang may reach the element of this store, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order")
+        "read from a separate array, or write the loop as an ordinary `for`")]
+    (Rejected
+      (DependentStores)
+      (box
+        (cdiag.compiler-diagnostic-with-secondary
+          (& diag)
+          (cdiag.compiler-diagnostic-primary-span
+            (& (lower-diagnostic-at-expr-id (& ctx) other.expr-id "")))
+          (CompilerDiagnosticSomeString
+            (if other.store
+              "the overlapping store is here"
+              "the overlapping read is here")))))))
+
+;; PLAN, or the scalar reference when a gang can reorder two accesses of an element.
+;; A body that observes the gang has no scalar order, so it keeps its gang plan or is
+;; rejected, and a body with an imported helper is rejected; a rank-2 row is specified
+;; as scalar. A direct map evaluates every value before its first store, so with
+;; several stores none may share its array: AVX modes reject that if it reads one.
+(define (lower-plan-in-order
+  [binding : LowerSpmdForeachBinding]
+  [state : LowerState]
+  [index : (& index str)]
+  [body-id : i64]
+  [row? : bool]
+  [packed-sqrt? : bool]
+  [plan : LowerForeachPlan]) : LowerForeachPlan
+  (unless (lower-mode-simd? (lower-state-mode state)) (return plan))
+  (let
+    [ctx : tc_core.TcContext binding.scope.ctx]
+    [log : LowerSpmdAccessLog
+      (lower-spmd-access-log (& binding.scope) state index body-id)]
+    [lanes : i64
+      (match (& plan)
+        [(NativeMap stores _ n)
+          (if (= stores.count 1)
+            n
+            -1)]
+        [(NativeMasked n) n]
+        [_
+          (if (> log.gang 1)
+            0
+            (lower-simd-lanes-for-elem-type (lower-state-mode state) (& (U8))))])]
+    [several? : bool
+      (and
+        (< lanes 0)
+        (not (or row? packed-sqrt? (lower-mode-sse2? (lower-state-mode state))))
+        (lower-vector-body-has?
+          ctx
+          (ArrayRead)
+          (lower-context-expr-get ctx body-id)))]
+    (when
+      (>= log.computed-broadcast 0)
+      (return
+        (Rejected
+          (ShuffleShape)
+          (box (lower-spmd-broadcast-diagnostic ctx log.computed-broadcast)))))
+    (when
+      (match (& plan)
+        [(Rejected _ _) true]
+        [(Scalar _) (or row? (= log.gang 0))]
+        [(NativeMap _ _ _) (and (> log.gang 0) (> lanes 0))]
+        [(NativeMasked _) (or (> log.gang 0) log.unmasked)])
+      (return plan))
+    (match (lower-spmd-access-conflict (& log) lanes)
+      [(No) plan]
+      [(Some store other)
+        (if (and
+          (not several?)
+          (if (> log.gang 0)
+            row?
+            (not log.imported)))
+          (Scalar (DependentStores))
+          (lower-spmd-overlap-rejected ctx (& store) (& other) several?))])))
+
 (define (lower-foreach-lowered-inlined
   [binding : LowerSpmdForeachBinding]
   [state : LowerState]
@@ -64953,15 +65393,22 @@
                   site))]
             (lower-swap-serialized-row! function-state enclosing-row)
             (return result)))))
-    (match (lower-plan-foreach
+    (match (lower-plan-in-order
       binding
       state
-      (string.copy index)
-      (deref (& index-ty))
-      diagnostic-body-id
+      index
       body-id
       row?
-      packed-sqrt?)
+      packed-sqrt?
+      (lower-plan-foreach
+        binding
+        state
+        (string.copy index)
+        (deref (& index-ty))
+        diagnostic-body-id
+        body-id
+        row?
+        packed-sqrt?))
       [(NativeMap stores elem-ty lanes)
         (lower-spmd-foreach-vector-loop
           binding
@@ -74408,13 +74855,13 @@
   (lower-global-value-ref ctx mode (& names) expr ty))
 
 ;; A compile-time-constant fixed array is static data (#8369): the global's cell
-;; points at the array's exact inline bytes instead of at storage a startup
-;; initializer fills one store at a time. Its leaves are scalar literals of
+;; is the array's exact inline bytes instead of storage a startup initializer
+;; fills one store at a time. Its leaves are scalar literals of
 ;; their element's or field's kind and string literals; its inner nodes are
 ;; array literals and struct and enum constructors. Anything else is an
 ;; unsupported global initializer, for which the caller builds a runtime
 ;; initializer with its conversions. A struct or enum global keeps its runtime
-;; initializer: its value lives inline in its cell, never behind a pointer.
+;; initializer.
 (define (lower-global-static-array
   [ctx : tc_core.TcContext]
   [names : (& LowerNameCache)]
@@ -77586,18 +78033,15 @@
             source-ty)]
         [storage : ir.CompilerIrReturnStorage
           (lower-return-storage-extern decl-ctx c-mode (& signature) abi)]
-        ;; C data, or another TypeLisp object's runtime-initialized global: a
-        ;; memory-class value is that object's inline cell.
+        ;; Another object's global: a memory-class value is that object's inline
+        ;; cell.
         [cell : ir.CompilerIrGlobalStorage
-          (if (and
-            (match (& kind)
-              [(Value) true]
-              [(Function) false])
-            (or c-abi? (ast.ast-extern-metadata-runtime-cell? metadata)))
-            (lower-runtime-global-storage
-              decl-ctx
-              (tc_core.tc-type-without-regions (deref (& resolved-ty))))
-            (ir.CompilerIrGlobalStorage.Word))]
+          (match (& kind)
+            [(Value)
+              (lower-global-storage
+                decl-ctx
+                (tc_core.tc-type-without-regions (deref (& resolved-ty))))]
+            [(Function) (ir.CompilerIrGlobalStorage.Word)])]
         [ir-ty : ast.AstType
           (if c-abi?
             signature
@@ -78417,23 +78861,13 @@
                                     [(Ok value) value])]
                                 (ir.compiler-ir-global-builder-push!
                                   (&mut cur-globals)
-                                  (match (& value)
-                                    [(RuntimeGlobal _)
-                                      (ir.CompilerIrGlobal.Global
-                                        global-symbol
-                                        (lower-global-cell-type
-                                          decl-ctx
-                                          (& global-ty))
-                                        value
-                                        (lower-runtime-global-storage
-                                          decl-ctx
-                                          global-ty))]
-                                    [_
-                                      (ir.CompilerIrGlobal.Global
-                                        global-symbol
-                                        (deref (& global-ty))
-                                        value
-                                        (Word))]))
+                                  (ir.CompilerIrGlobal.Global
+                                    global-symbol
+                                    (lower-global-cell-type
+                                      decl-ctx
+                                      (& global-ty))
+                                    value
+                                    (lower-global-storage decl-ctx global-ty)))
                                 (when
                                   (lower-provider-root? global-symbol)
                                   (match (&
@@ -78495,12 +78929,14 @@
                               logical-module-id
                               name
                               (lower-name-id-text lower-state name))]
-                          [_entry-parameter : unit
+                          [_entry : unit
                             (when
                               (and
                                 (= logical-id cbi.compiler-builtin-id-fix-main)
-                                (> params.len 0))
-                              (compiler-lower-state-set-entry-parameter-span!
+                                (or
+                                  (> params.len 0)
+                                  (not (ast.ast-type-entry-result? (& ret)))))
+                              (compiler-lower-state-set-entry-span!
                                 lower-state
                                 (Some
                                   (ffi_abi.ffi-abi-span-ast
@@ -78520,7 +78956,7 @@
                                         cursor.index
                                         0))))))]
                           [logical-name : String
-                            (if (= logical-id cbi.compiler-builtin-id-fix-main)
+                            (if (lower-entry-main-id? lower-state logical-id)
                               "main"
                               (lower-current-decl-logical-name-cache-id
                                 (& cur-name-cache)

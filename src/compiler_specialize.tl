@@ -10,6 +10,7 @@
 (import stdlib.text_buf)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as spec_id_i64_map)
+(import (hashmap.hashmap String i64) as spec_name_map)
 (import compiler_intern as spec_ci)
 (import compiler_builtin_ids as cbi)
 (import compiler_owned_view as owned_view)
@@ -56,22 +57,34 @@
   (None)
   (Template SpecTemplate i64))
 
-;; Shadow snapshots form a persistent tree of dense slots. Each lexical child
-;; appends one `(template slot, parent, depth)` record; siblings retain their
-;; own head index without allocating a boxed name chain. `counts` caches the
-;; currently activated head so template lookup stays O(1), while `scratch`
-;; switches between retained sibling/nested snapshots without allocating.
+;; Both shadow trees retain sibling scopes by head index. The sparse template
+;; tree counts only template and alias slots. The runtime tree records every
+;; binder, but indexes spellings only when a checked argument needs a lookup.
+(defstruct SpecShadowNode
+  (slot i64)
+  (parent i64)
+  (depth i64)
+  (previous i64))
+
 (defstruct SpecTemplateShadowStateData
-  (slots (__tl_dyn-array i64))
-  (parents (__tl_dyn-array i64))
-  (depths (__tl_dyn-array i64))
+  (slots (__tl_dyn-array SpecShadowNode))
   (counts (__tl_dyn-array i64))
+  (names spec_name_map.Map)
   (scratch (__tl_dyn-array i64))
   (len i64)
   (active-head i64))
 
+(defenum SpecShadowIndex
+  (TemplateSlots)
+  (RuntimeNames (-> i64 String)))
+
 (defstruct SpecTemplateShadowState
   (address i64))
+
+(defstruct SpecLocalScope
+  ;; A template with no runtime binders needs no backing store.
+  (state SpecTemplateShadowState)
+  (head i64))
 
 (defstruct SpecImports
   (targets spec_id_i64_map.Map)
@@ -89,8 +102,7 @@
   (imports SpecImports)
   (shadow-state SpecTemplateShadowState)
   (shadow-head i64)
-  ;; The runtime binders in scope, newest first, and the declaration.
-  (locals (__tl_dyn-array i64))
+  (locals SpecLocalScope)
   (module i64)
   (decl i64))
 
@@ -105,7 +117,7 @@
   [imports : SpecImports]
   [shadow-state : SpecTemplateShadowState]
   [shadow-head : i64]
-  [locals : (__tl_dyn-array i64)]
+  [locals : SpecLocalScope]
   [module : i64]
   [decl : i64]) : SpecTemplateEnv
   (let
@@ -313,7 +325,7 @@
   (module i64)
   (decl i64)
   (expected ast.AstMaybeType)
-  (locals (__tl_dyn-array i64))
+  (locals SpecLocalScope)
   (what String))
 
 ;; The checker's evaluator of comptime arguments, as of `(comptime ARG)`.
@@ -940,24 +952,6 @@
       (return true)))
   false)
 
-(define (spec-template-shadow-copy-range
-  [dst : (&mut dst (__tl_dyn-array i64))]
-  [src : (& src (__tl_dyn-array i64))]
-  [index : i64]
-  [count : i64]) : unit
-  (unless
-    (>= index count)
-    (set! (array-ref dst index) (array-ref src index))
-    (spec-template-shadow-copy-range dst src (+ index 1) count)))
-
-(define (spec-template-shadow-fill-zero
-  [slots : (&mut slots (__tl_dyn-array i64))]
-  [index : i64]) : unit
-  (unless
-    (>= index (array-length slots))
-    (set! (array-ref slots index) 0)
-    (spec-template-shadow-fill-zero slots (+ index 1))))
-
 (define (spec-template-shadow-state-view [state : SpecTemplateShadowState]) : (Ptr
     SpecTemplateShadowStateData)
   (unsafe
@@ -983,14 +977,12 @@
     [counts : (__tl_dyn-array i64) (__tl_make-array i64 template-count)]
     [cell : (__tl_dyn-array SpecTemplateShadowStateData)
       (__tl_make-array SpecTemplateShadowStateData 1)]
-    (spec-template-shadow-fill-zero (&mut counts) 0)
     (set!
       (array-ref cell 0)
       (SpecTemplateShadowStateData
-        (__tl_make-array i64 8)
-        (__tl_make-array i64 8)
-        (__tl_make-array i64 8)
+        (__tl_make-array SpecShadowNode 8)
         counts
+        (spec_name_map.new)
         (__tl_make-array i64 8)
         0
         -1))
@@ -1003,42 +995,12 @@
               : (Ptr SpecTemplateShadowStateData))))
         : i64))))
 
-(define (spec-template-shadow-state-grow-records
-  [data : SpecTemplateShadowStateData]) : SpecTemplateShadowStateData
-  (let
-    [count : i64 data.len]
-    [next-capacity : i64 (+ (* (array-length data.slots) 2) 8)]
-    [next-slots : (__tl_dyn-array i64) (__tl_make-array i64 next-capacity)]
-    [next-parents : (__tl_dyn-array i64) (__tl_make-array i64 next-capacity)]
-    [next-depths : (__tl_dyn-array i64) (__tl_make-array i64 next-capacity)]
-    (spec-template-shadow-copy-range (&mut next-slots) (& data.slots) 0 count)
-    (spec-template-shadow-copy-range
-      (&mut next-parents)
-      (& data.parents)
-      0
-      count)
-    (spec-template-shadow-copy-range (&mut next-depths) (& data.depths) 0 count)
-    (set! data.slots next-slots)
-    (set! data.parents next-parents)
-    (set! data.depths next-depths)
-    data))
-
-(define (spec-template-shadow-state-grow-scratch
-  [data : SpecTemplateShadowStateData]
-  [count : i64]) : SpecTemplateShadowStateData
-  (let
-    [next : (__tl_dyn-array i64)
-      (__tl_make-array i64 (+ (* (array-length data.scratch) 2) 8))]
-    (spec-template-shadow-copy-range (&mut next) (& data.scratch) 0 count)
-    (set! data.scratch next)
-    data))
-
 (define (spec-template-shadow-state-depth
   [data : (& data SpecTemplateShadowStateData)]
   [head : i64]) : i64
   (if (< head 0)
     0
-    (array-ref data.depths head)))
+    (array-ref data.slots head).depth))
 
 (define (spec-template-shadow-state-append
   [state : SpecTemplateShadowState]
@@ -1046,23 +1008,69 @@
   [slot : i64]) : i64
   (let
     [data : SpecTemplateShadowStateData (spec-template-shadow-state-data state)]
-    (if (< data.len (array-length data.slots))
-      unit
-      (set! data (spec-template-shadow-state-grow-records data)))
-    (let
-      [index : i64 data.len]
-      (set! (array-ref data.slots index) slot)
-      (set! (array-ref data.parents index) parent)
-      (set!
-        (array-ref data.depths index)
-        (+ (spec-template-shadow-state-depth (& data) parent) 1))
-      (set! data.len (+ index 1))
-      (spec-template-shadow-state-data-set! state data)
-      index)))
+    [index : i64 data.len]
+    (when
+      (>= index (array-length data.slots))
+      (let
+        [next (__tl_make-array SpecShadowNode (+ (* index 2) 8))]
+        (for [i (iterator.range 0 index)]
+          (set! (array-ref next i) (array-ref data.slots i)))
+        (set! data.slots next)))
+    (set!
+      (array-ref data.slots index)
+      (SpecShadowNode
+        slot
+        parent
+        (+ (spec-template-shadow-state-depth (& data) parent) 1)
+        -1))
+    (set! data.len (+ index 1))
+    (spec-template-shadow-state-data-set! state data)
+    index))
+
+;; Popping a repeated spelling restores the active ancestor recorded on push.
+(define (spec-shadow-apply!
+  [data : (&mut data SpecTemplateShadowStateData)]
+  [index : (& index SpecShadowIndex)]
+  [node : i64]
+  [push? : bool]) : unit
+  (let
+    [slot (array-ref data.slots node).slot]
+    (match index
+      [(TemplateSlots)
+        (set!
+          (array-ref data.counts slot)
+          (+
+            (array-ref data.counts slot)
+            (if push?
+              1
+              -1)))]
+      [(RuntimeNames render)
+        (let
+          [name (render slot)]
+          (when
+            push?
+            (set!
+              (array-ref data.slots node).previous
+              (spec_name_map.lookup-value-or
+                (spec_name_map.get-borrowed (& data.names) (& name))
+                -1)))
+          (spec_name_map.insert-ref!
+            (&mut data.names)
+            name
+            (if push?
+              node
+              (array-ref data.slots node).previous)))])))
 
 (define (spec-template-shadow-state-activate!
   [state : SpecTemplateShadowState]
-  [wanted-head : i64]) : unit
+  [wanted-head : i64]
+  [index : SpecShadowIndex]) : unit
+  (when
+    (=
+      (unsafe
+        (deref (spec-template-shadow-state-view state)).active-head)
+      wanted-head)
+    (return unit))
   (let
     [data : SpecTemplateShadowStateData (spec-template-shadow-state-data state)]
     [current : i64 data.active-head]
@@ -1076,39 +1084,63 @@
         [current-depth : i64
           (spec-template-shadow-state-depth (& data) current)]
         [wanted-depth : i64 (spec-template-shadow-state-depth (& data) wanted)]
-        (if (and (>= current-depth wanted-depth) (>= current 0))
-          (let
-            [slot : i64 (array-ref data.slots current)]
-            (set!
-              (array-ref data.counts slot)
-              (- (array-ref data.counts slot) 1))
-            (set! current (array-ref data.parents current)))
-          unit)
         (when
-          (and (>= wanted-depth current-depth) (>= wanted 0))
-          (if (< scratch-len (array-length data.scratch))
-            unit
-            (set!
-              data
-              (spec-template-shadow-state-grow-scratch data scratch-len)))
+          (>= current-depth wanted-depth)
+          (spec-shadow-apply! (&mut data) (& index) current false)
+          (set! current (array-ref data.slots current).parent))
+        (when
+          (>= wanted-depth current-depth)
+          (when
+            (>= scratch-len (array-length data.scratch))
+            (let
+              [next (__tl_make-array i64 (+ (* scratch-len 2) 8))]
+              (for [i (iterator.range 0 scratch-len)]
+                (set! (array-ref next i) (array-ref data.scratch i)))
+              (set! data.scratch next)))
           (set! (array-ref data.scratch scratch-len) wanted)
           (+= scratch-len 1)
-          (set! wanted (array-ref data.parents wanted)))))
+          (set! wanted (array-ref data.slots wanted).parent))))
     (while (> scratch-len 0)
-      (let
-        [next-index : i64 (- scratch-len 1)]
-        [node : i64 (array-ref data.scratch next-index)]
-        [slot : i64 (array-ref data.slots node)]
-        (set! (array-ref data.counts slot) (+ (array-ref data.counts slot) 1))
-        (set! scratch-len next-index)))
+      (-= scratch-len 1)
+      (spec-shadow-apply!
+        (&mut data)
+        (& index)
+        (array-ref data.scratch scratch-len)
+        true))
     (set! data.active-head wanted-head)
     (spec-template-shadow-state-data-set! state data)))
+
+(define (spec-local-bind [scope : SpecLocalScope] [name-id : i64]) : SpecLocalScope
+  (let
+    [state
+      (if (= scope.state.address 0)
+        (spec-template-shadow-state-new 0)
+        scope.state)]
+    (SpecLocalScope
+      state
+      (spec-template-shadow-state-append state scope.head name-id))))
+
+(define (spec-local-lookup
+  [scope : SpecLocalScope]
+  [render : (-> i64 String)]
+  [text : (& str)]) : i64
+  (spec-template-shadow-state-activate!
+    scope.state
+    scope.head
+    (RuntimeNames render))
+  (let
+    [names
+      (unsafe
+        (deref (spec-template-shadow-state-view scope.state)).names)]
+    (spec_name_map.lookup-value-or
+      (spec_name_map.get-borrowed (& names) text)
+      -1)))
 
 (define (spec-template-shadow-state-slot-shadowed?
   [state : SpecTemplateShadowState]
   [head : i64]
   [slot : i64]) : bool
-  (spec-template-shadow-state-activate! state head)
+  (spec-template-shadow-state-activate! state head (TemplateSlots))
   (>
     (array-ref
       (unsafe
@@ -1343,7 +1375,7 @@
         imports
         shadow-state
         -1
-        (__tl_make-array i64 0)
+        (SpecLocalScope (spec-template-shadow-state-new 0) -1)
         cbi.compiler-builtin-id-fix-empty
         -1))))
 
@@ -1384,7 +1416,7 @@
       data.imports
       data.shadow-state
       -1
-      (__tl_make-array i64 0)
+      (SpecLocalScope (SpecTemplateShadowState 0) -1)
       module
       decl)))
 
@@ -1496,21 +1528,9 @@
         (if (< alias-slot 0)
           head
           (spec-template-shadow-state-append data.shadow-state head alias-slot)))
-      (spec-locals-cons name-id (& data.locals))
+      (spec-local-bind data.locals name-id)
       data.module
       data.decl)))
-
-;; LOCALS with NAME-ID in front. Binder scopes are shallow, so copy.
-(define (spec-locals-cons
-  [name-id : i64]
-  [locals : (& locals (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
-  (let
-    [out : (__tl_dyn-array i64)
-      (__tl_make-array i64 (+ (array-length locals) 1))]
-    (set! (array-ref out 0) name-id)
-    (for [index (iterator.range 0 (array-length locals))]
-      (set! (array-ref out (+ index 1)) (array-ref locals index)))
-    out))
 
 (define (spec-template-env-shadow-params
   [templates : (& templates SpecTemplateEnv)]
@@ -4170,11 +4190,10 @@
 
 (define (spec-rewrite-let-bindings
   [bs : (& bs ast.AstLetBindingList)]
-  [templates : (& templates SpecTemplateEnv)]
+  [scope : (&mut scope SpecTemplateEnv)]
   [state : (&mut state SpecState)]
   [changed? : (&mut ch bool)]) : ResultSpecSubLetBindingList
   (let
-    [scope : SpecTemplateEnv (deref templates)]
     [out : ast.AstLetBindingList (ast.ast-let-binding-list-with-capacity 0)]
     [ch : bool false]
     [i : i64 0]
@@ -4182,8 +4201,8 @@
       (match (ast.ast-let-binding-list-get bs i (ast.ast-let-binding-fallback))
         [(Binding name ty v)
           (let
-            [r : i64 (try (spec-rewrite-expr (& scope) state v))]
-            (set! scope (spec-template-env-shadow-name (& scope) name))
+            [r : i64 (try (spec-rewrite-expr scope state v))]
+            (set! (deref scope) (spec-template-env-shadow-name scope name))
             (spec-copy-push!
               let
               ch
@@ -4643,13 +4662,12 @@
             (let
               [ch : bool false]
               [bch : bool false]
-              [body-t : SpecTemplateEnv
-                (spec-template-env-shadow-let-binding-names templates bindings)]
+              [body-t : SpecTemplateEnv (deref templates)]
               [rb : ast.AstLetBindingList
                 (try
                   (spec-rewrite-let-bindings
                     bindings
-                    templates
+                    (&mut body-t)
                     state
                     (&mut bch)))]
               [rbody : i64 (spec-rw-step ch (& body-t) state body-box)]

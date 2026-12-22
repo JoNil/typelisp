@@ -816,14 +816,6 @@
 (define (ast-extern-metadata-flags-symbol-matches-source? [flags : i64]) : bool
   (not (= (bit-and flags 2) 0)))
 
-;; A hydrated TypeLisp data symbol whose library global has a runtime
-;; initializer, so a memory-class value lives inline in the library's cell.
-(define ast-extern-metadata-flag-runtime-cell : i64
-  4)
-
-(define (ast-extern-metadata-flags-runtime-cell? [flags : i64]) : bool
-  (not (= (bit-and flags ast-extern-metadata-flag-runtime-cell) 0)))
-
 (defenum AstStructCleanup
   (No)
   (Fn ci.InternSyntaxId))
@@ -5754,6 +5746,13 @@
 (define (ast-type-fat-referent? [referent : (& AstType)]) : bool
   (match referent
     [(or (Slice _) (Bytes)) true]
+    [_ false]))
+
+;; May an executable's `main` return `ty`? The entry code reads one word, or
+;; nothing.
+(define (ast-type-entry-result? [ty : (& AstType)]) : bool
+  (match ty
+    [(or (I64) (Unit)) true]
     [_ false]))
 
 ;; `ast-type-fat-referent?` for the referent node `inner` of the type pool at
@@ -13747,10 +13746,6 @@
   (match metadata
     [(Metadata _ _ _ flags _)
       (ast-extern-metadata-flags-symbol-matches-source? flags)]))
-
-(define (ast-extern-metadata-runtime-cell? [metadata : (& AstExternMetadata)]) : bool
-  (match metadata
-    [(Metadata _ _ _ flags _) (ast-extern-metadata-flags-runtime-cell? flags)]))
 
 (define (ast-extern-metadata-imported-spmd [metadata : AstExternMetadata]) : AstImportedSpmdMetadata
   (match metadata

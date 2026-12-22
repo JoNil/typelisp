@@ -12036,14 +12036,24 @@
     compiler-opt-debug-verify-ir
     (cfg test (or opt-verify-test-active? opt-rewrite-ice-capture?) false)))
 
-;; Postchecks validate rewrites whose output validity follows from the
-;; entry-verified input and the rewrite itself. Keep every full verifier
-;; postcheck active in --verify-ir, mutation-coverage, and ICE-capture runs,
-;; while skipping the production -O2 whole-function re-verification tax (#11270).
-(defmacro (opt-verify-post [_name : Expr] [body : Expr]) : Expr
-  `(if (opt-verify-diagnostics-active?)
-    (opt-verify-post-at ,_name ,body)
-    (ResultCompilerOptimizeVerify.Ok)))
+;; `--verify-ir` only asserts (#12444): production takes every decision, and the
+;; rewrite it keeps goes through the full verifier VERDICT asks. A rejection stops
+;; the compile; INPUT-OK?, read only then, chooses which change it blames.
+(defmacro (opt-verify-assert!
+  [_pass : Expr]
+  [input-ok? : Expr]
+  [func : Expr]
+  [verdict : Expr]) : Expr
+  `(when
+    (opt-verify-diagnostics-active?)
+    (cfg test (opt-verify-test-plant-begin! (& ,_pass)) unit)
+    (match (cfg
+      test
+      (opt-verify-test-planted ,func (opt-verify-post-at ,_pass ,verdict))
+      ,verdict)
+      [(Ok) unit]
+      [(Err reason) (opt-verify-report! ,input-ok? ,_pass ,func reason)])
+    (cfg test (opt-verify-test-plant-end! ,func) unit)))
 
 (defmacro (opt-verify-post-at [_name : Expr] [body : Expr]) : Expr
   `(cfg
@@ -12182,68 +12192,10 @@
   [context : OptCfgContext]) : OptFunctionRewriteResult
   (Result func context false))
 
-;; What a rewrite plan commits to: nothing (the plan reports no change), the
-;; rewritten function with its fresh context, or the verifier's rejection.
-(defenum OptRewriteVerdict
-  (Unchanged)
-  (Kept ir.CompilerIrFunction OptCfgContext)
-  (Rejected String))
-
 (define (opt-function-single-defs? [func : (& ir.CompilerIrFunction)]) : bool
   (match func
     [(Function _ params _ frame blocks _ _)
       (opt-verify-single-defs? params frame blocks)]))
-
-;; Entry SSA predicate when verifier diagnostics are off: production checks
-;; single-definition SSA, while non-diagnostic `cfg test` runs keep full
-;; verification aligned with `opt-verify-entry?`.
-(define (opt-function-entry-ssa-ok? [func : (& ir.CompilerIrFunction)]) : bool
-  (if (cfg test true false)
-    (opt-verify-ok? (& (opt-verify-function func)))
-    (opt-function-single-defs? func)))
-
-(define (opt-function-rewrite-verdict
-  [func : (& ir.CompilerIrFunction)]
-  [plan : OptBlockRewriteResult]
-  [tail-only? : bool]) : OptRewriteVerdict
-  (match plan
-    [(Result blocks frame changed?)
-      (if (not changed?)
-        (Unchanged)
-        (let
-          [next-context (opt-cfg-context-build-with-mode (& blocks) tail-only?)]
-          [next (opt-function-with-frame-blocks func frame blocks)]
-          (if (opt-verify-diagnostics-active?)
-            (match (opt-verify-function-with-context next next-context)
-              [(Ok) (Kept next next-context)]
-              [(Err reason) (Rejected reason)])
-            (Kept next next-context))))]))
-
-;; The commit for an input nothing has verified: a rejected rewrite falls back
-;; to the input.
-(define (opt-function-rewrite-commit
-  [func : ir.CompilerIrFunction]
-  [context : OptCfgContext]
-  [plan : OptBlockRewriteResult]) : OptFunctionRewriteResult
-  (match (opt-function-rewrite-verdict (& func) plan false)
-    [(Kept next next-context) (Result next next-context true)]
-    [_ (opt-function-rewrite-unchanged func context)]))
-
-;; #9013. A rewrite the verifier rejects although its input verifies is a bug in
-;; the pass that produced it, so it stops the compile as an internal error
-;; instead of silently keeping the input. The verifier still runs on every
-;; rewrite; only what a rejection means changes.
-(define (opt-rewrite-ice-message
-  [pass : String]
-  [func : (& ir.CompilerIrFunction)]
-  [reason : String]) : String
-  (str_cat.str-cat
-    "optimizer: internal error: pass `"
-    pass
-    "` rewrote verified function `"
-    (ir.compiler-ir-symbol-text (opt-function-name func))
-    "` into IR the verifier rejects: "
-    reason))
 
 ;; The optimizer tests capture the internal error instead of aborting, so they
 ;; can drive a deliberately broken rewrite through the real commit path. The
@@ -12276,33 +12228,67 @@
       (io.panic message))
     (io.panic message)))
 
-;; The commit for an input `opt-verify-gate` has just accepted: a rejected
-;; rewrite is an internal error naming the pass and the function.
-(define (opt-function-rewrite-commit-verified
+;; Whether the full verifier accepts `func`, the input of `pass`. Asked before a
+;; rewrite that consumes its input, and only under diagnostics.
+(define (opt-verify-input-ok?
   [pass : String]
+  [func : (& ir.CompilerIrFunction)]) : bool
+  (or
+    (not (opt-verify-diagnostics-active?))
+    (opt-verify-ok?
+      (&
+        (opt-verify-at
+          (str_cat.str-cat "entry." pass)
+          (opt-verify-post-at "" (opt-verify-function func)))))))
+
+;; The verifier rejected the rewrite `pass` made of `func`, so the compile stops
+;; (#9013): the pass's own bug when its input verified, else that of an earlier
+;; change, such as an in-place pass nothing checks.
+(define (opt-verify-report!
+  [input-ok? : bool]
+  [pass : String]
+  [func : (& ir.CompilerIrFunction)]
+  [reason : String]) : unit
+  (opt-rewrite-ice!
+    (str_cat.str-cat
+      "optimizer: internal error: pass `"
+      pass
+      (if input-ok?
+        "` rewrote verified function `"
+        "` rewrote function `")
+      (ir.compiler-ir-symbol-text (opt-function-name func))
+      (if input-ok?
+        "` into IR the verifier rejects: "
+        "`, which was already invalid when it reached the pass, so an earlier change is at fault: ")
+      reason)))
+
+;; The commit of a pass that rebuilds the context. `input-ok?` is
+;; `opt-verify-input-ok?`'s answer for the pass's input.
+(define (opt-function-rewrite-commit
+  [pass : String]
+  [input-ok? : bool]
   [func : ir.CompilerIrFunction]
   [context : OptCfgContext]
   [plan : OptBlockRewriteResult]) : OptFunctionRewriteResult
-  (let
-    [to? : bool
-      (and
-        (not (opt-verify-diagnostics-active?))
-        (opt-cfg-tail-safe? (& context)))]
-    (match (opt-verify-post-at
-      pass
-      (opt-function-rewrite-verdict (& func) plan to?))
-      [(Kept next next-context) (Result next next-context true)]
-      [(Rejected reason)
-        (opt-rewrite-ice! (opt-rewrite-ice-message pass (& func) reason))
-        (opt-function-rewrite-unchanged func context)]
-      [(Unchanged) (opt-function-rewrite-unchanged func context)])))
+  (match plan
+    [(Result blocks frame changed?)
+      (if (not changed?)
+        (opt-function-rewrite-unchanged func context)
+        (let
+          [next-context (opt-cfg-context-rebuild (& context) (& blocks))]
+          [next (opt-function-with-frame-blocks (& func) frame blocks)]
+          (opt-verify-assert!
+            pass
+            input-ok?
+            (& next)
+            (opt-verify-function (& next)))
+          (Result next next-context true)))]))
 
 ;; Static specialization keeps candidate and clone/fuel policy at each pass,
 ;; without closures or indirect calls. The rewrite runs only after admission
-;; and verification. Mutable transforms must clone before editing their input.
-;; `pass` names the pass in the internal error a rejected rewrite raises: past
-;; the gate the input verifies, so the rejection is the pass's own bug. `func`
-;; and `context` are owned and moved unchanged on refusal.
+;; and the entry gate. Mutable transforms must clone before editing their input.
+;; `pass` names the pass when the verifier rejects the rewrite. `func` and
+;; `context` are owned and moved unchanged on refusal.
 (defmacro (opt-branch-function-rewrite
   [pass : Expr]
   [func : Expr]
@@ -12315,41 +12301,27 @@
     (or ,verified? (opt-verify-entry? ,pass (& ,func) (& ,context))))
     (let
       [opt-br-plan : OptBlockRewriteResult ,rewrite]
-      (opt-function-rewrite-commit-verified ,pass ,func ,context opt-br-plan))
+      (opt-function-rewrite-commit
+        ,pass
+        (match (& opt-br-plan)
+          [(Result _ _ changed?)
+            (or (not changed?) (opt-verify-input-ok? ,pass (& ,func)))])
+        ,func
+        ,context
+        opt-br-plan))
     (opt-function-rewrite-unchanged ,func ,context)))
 
-;; Whether `func` verifies at the entry of `pass`: the gate an input nothing
-;; has verified passes before a rewrite runs. In production builds without
-;; --verify-ir, single-definition checking suffices; full dominance/structural
-;; verification stays active under --verify-ir and cfg test.
+;; Whether `func` may enter `pass`: the gate an input nothing has verified passes
+;; before a rewrite runs.
 (define (opt-verify-entry?
   [pass : String]
   [func : (& ir.CompilerIrFunction)]
   [context : (& OptCfgContext)]) : bool
-  (if (or (opt-verify-diagnostics-active?) (cfg test true false))
-    (opt-verify-ok?
-      (&
-        (opt-verify-at
-          (str_cat.str-cat "entry." pass)
-          (opt-verify-post-at
-            ""
-            (opt-verify-function-with-context func context)))))
-    (and
-      (opt-function-single-defs? func)
-      (or
-        (opt-cfg-context-all-blocks-reachable? context)
-        (opt-verify-ok? (& (opt-verify-function-with-context func context)))))))
-
-(define (opt-function-ctx-commit
-  [pass : String]
-  [verified? : bool]
-  [func : ir.CompilerIrFunction]
-  [context : OptCfgContext]
-  [plan : OptBlockRewriteResult]) : OptFunctionCtxResult
-  (opt-function-rewrite-ctx-result
-    (if verified?
-      (opt-function-rewrite-commit-verified pass func context plan)
-      (opt-function-rewrite-commit func context plan))))
+  (opt-verify-ok?
+    (&
+      (opt-verify-at
+        (str_cat.str-cat "entry." pass)
+        (opt-verify-post-at "" (opt-verify-gate false func context))))))
 
 ;; The loop passes' form: no candidate precheck, and the context is handed on
 ;; without the changed flag.
@@ -12366,53 +12338,24 @@
   (match result
     [(Result next next-context _) (Result next next-context)]))
 
-;; These passes have no threaded verification result. Check the input on
-;; rejection to distinguish a pass bug from an input outside the SSA contract.
-;; When verifier diagnostics are off, gate directly on single-definition SSA
-;; so non-SSA (#6305) inputs decline identically to --verify-ir without paying
-;; a whole-function verification walk.
-(define (opt-function-pass-verdict
-  [pass : String]
-  [func : (& ir.CompilerIrFunction)]
-  [plan : OptBlockRewriteResult]) : OptRewriteVerdict
-  (if (opt-verify-diagnostics-active?)
-    (match (opt-verify-post-at
-      pass
-      (opt-function-rewrite-verdict func plan false))
-      [(Rejected reason)
-        (when
-          (opt-verify-ok?
-            (&
-              (opt-verify-at
-                (str_cat.str-cat "entry." (string.copy (& pass)))
-                (opt-verify-post-at "entry" (opt-verify-function func)))))
-          (opt-rewrite-ice! (opt-rewrite-ice-message pass func reason)))
-        (Unchanged)]
-      [(Kept next context) (Kept next context)]
-      [(Unchanged) (Unchanged)])
-    (match plan
-      [(Result blocks frame changed?)
-        (if (and changed? (opt-function-entry-ssa-ok? func))
-          (let
-            [next-context (opt-cfg-context-build-borrowed (& blocks))]
-            (Kept
-              (opt-function-with-frame-blocks func frame blocks)
-              next-context))
-          (Unchanged))])))
-
+;; These passes have no threaded verification result, so each gates its input on
+;; single-definition SSA (#6305).
 (define (opt-function-pass-commit
   [pass : String]
   [func : ir.CompilerIrFunction]
   [plan : OptBlockRewriteResult]) : OptFunctionPassResult
-  (if (opt-verify-diagnostics-active?)
-    (match (opt-function-pass-verdict pass (& func) plan)
-      [(Kept next _) (Result next true)]
-      [_ (Result func false)])
-    (match plan
-      [(Result blocks frame changed?)
-        (if (and changed? (opt-function-entry-ssa-ok? (& func)))
-          (Result (opt-function-with-frame-blocks (& func) frame blocks) true)
-          (Result func false))])))
+  (match plan
+    [(Result blocks frame changed?)
+      (if (and changed? (opt-function-single-defs? (& func)))
+        (let
+          [next (opt-function-with-frame-blocks (& func) frame blocks)]
+          (opt-verify-assert!
+            pass
+            (opt-verify-input-ok? (string.copy (& pass)) (& func))
+            (& next)
+            (opt-verify-function (& next)))
+          (Result next true))
+        (Result func false))]))
 
 (define (opt-function-cfg-pass-commit-with-verdict
   [pass : String]
@@ -12420,25 +12363,21 @@
   [func : ir.CompilerIrFunction]
   [context : OptCfgContext]
   [plan : OptBlockRewriteResult]) : OptFunctionRewriteResult
-  (if (opt-verify-diagnostics-active?)
-    (match (opt-function-pass-verdict pass (& func) plan)
-      [(Kept next next-context) (Result next next-context true)]
-      [_ (Result func context false)])
-    (match plan
-      [(Result blocks frame changed?)
-        (if (and
-          changed?
-          (match verdict
-            [(Accepted) true]
-            [(Refused) false]
-            [(Unchecked) (opt-function-entry-ssa-ok? (& func))]))
-          (let
-            [next-context (opt-cfg-context-rebuild (& context) (& blocks))]
-            (Result
-              (opt-function-with-frame-blocks (& func) frame blocks)
-              next-context
-              true))
-          (Result func context false))])))
+  (match plan
+    [(Result blocks frame changed?)
+      (if (and
+        changed?
+        (match verdict
+          [(Accepted) true]
+          [(Refused) false]
+          [(Unchecked) (opt-function-single-defs? (& func))]))
+        (opt-function-rewrite-commit
+          (string.copy (& pass))
+          (opt-verify-input-ok? pass (& func))
+          func
+          context
+          (Result blocks frame true))
+        (Result func context false))]))
 
 (cfg
   test
@@ -12477,14 +12416,15 @@
                 true))])])))
 
 ;; Callers preserve labels, their order and all control-flow edges. Restore
-;; the index's instruction view whenever verification rejects a candidate.
+;; the index's instruction view whenever the commit check rejects a candidate.
+;; The one production caller is SSA construction, whose input is never SSA, so a
+;; kept rewrite the verifier rejects is always blamed on `pass`.
 (define (opt-function-instruction-commit
   [pass : String]
   [fallback : ir.CompilerIrFunction]
   [context : (&mut OptCfgContext)]
   [blocks : ir.CompilerIrBlockList]
   [frame : i64]
-  [strict? : bool]
   [verify-return-storage? : bool]) : OptFunctionPassResult
   (cfg
     test
@@ -12504,57 +12444,34 @@
       (opt-cfg-index-force-refresh-blocks!
         (&mut context.doms.index)
         (opt-function-blocks (& next)))]
-    [diagnostics? : bool (opt-verify-diagnostics-active?)]
     (match (opt-function-commit-verify
       (& pass)
       (& next)
       context
       verify-return-storage?)
-      [(Ok) (Result next true)]
-      [(Err reason)
+      [(Ok)
+        (opt-verify-assert! pass true (& next) (opt-verify-function (& next)))
+        (Result next true)]
+      [(Err _)
         (opt-cfg-index-force-refresh-blocks!
           (&mut context.doms.index)
           (opt-function-blocks (& fallback)))
-        (when
-          (and diagnostics? strict?)
-          (opt-commit-strict-check! pass (& fallback) context reason))
         (Result fallback false)])))
 
-;; A strict pass's rejected commit: an internal error when the input it fell
-;; back to verifies, since the pass then broke a valid function.
-(define (opt-commit-strict-check!
-  [pass : String]
-  [fallback : (& ir.CompilerIrFunction)]
-  [context : (& OptCfgContext)]
-  [reason : String]) : unit
-  (when
-    (opt-verify-ok?
-      (&
-        (opt-verify-at
-          (str_cat.str-cat "entry." (string.copy (& pass)))
-          (opt-verify-post-at
-            "entry"
-            (opt-verify-function-with-context fallback context)))))
-    (opt-rewrite-ice! (opt-rewrite-ice-message pass fallback reason))))
-
-;; The commit check: the full verifier under diagnostics or with unreachable
-;; blocks, else only the return-storage check when asked, else nothing.
+;; The commit check: the full verifier with unreachable blocks, else only the
+;; return-storage check when asked, else nothing.
 (define (opt-function-commit-verify
   [pass : (& str)]
   [next : (& ir.CompilerIrFunction)]
   [context : (& context OptCfgContext)]
   [verify-return-storage? : bool]) : ResultCompilerOptimizeVerify
-  (let
-    [diagnostics? : bool (opt-verify-diagnostics-active?)]
-    (cond
-      [diagnostics?
-        (opt-verify-post-at
-          (string.copy pass)
-          (opt-verify-function-with-context next context))]
-      [(not (opt-cfg-context-all-blocks-reachable? context))
-        (opt-verify-function-with-context next context)]
-      [verify-return-storage? (opt-verify-function-return-storage next)]
-      [else (ResultCompilerOptimizeVerify.Ok)])))
+  (cond
+    [(not (opt-cfg-context-all-blocks-reachable? context))
+      (opt-verify-post-at
+        (string.copy pass)
+        (opt-verify-function-with-context next context))]
+    [verify-return-storage? (opt-verify-function-return-storage next)]
+    [else (ResultCompilerOptimizeVerify.Ok)]))
 
 ;; One original block of an owned block list a pass rewrote in place, and its
 ;; slot.
@@ -12563,9 +12480,9 @@
   (block ir.CompilerIrBlock))
 
 ;; The originals of the blocks a pass replaced in its owned block list. It is
-;; active only while a verifier rejection can still need them (diagnostics,
-;; unreachable blocks, tests): restoring them then undoes the pass without a
-;; copy of the whole function. Each block is logged once, before its first
+;; active only while the commit check can still need them (unreachable blocks,
+;; tests): restoring them then undoes the pass without a copy of the whole
+;; function. Each block is logged once, before its first
 ;; replacement.
 (defstruct OptBlockUndo
   (active? bool)
@@ -12652,8 +12569,8 @@
 
 ;; `opt-function-instruction-commit` for a pass that took `func`'s blocks and
 ;; rewrote them in place into `blocks`, logging every replaced original in
-;; `undo`. A verifier rejection restores those originals; under diagnostics a
-;; `strict?` pass whose restored input verifies is an internal error.
+;; `undo`. A rejection by the commit check restores those originals; under
+;; diagnostics it is an internal error when the input verified.
 (define (opt-function-instruction-commit-undo
   [pass : String]
   [func : ir.CompilerIrFunction]
@@ -12661,7 +12578,7 @@
   [blocks : ir.CompilerIrBlockList]
   [frame : i64]
   [undo : OptBlockUndo]
-  [strict? : bool]) : OptFunctionPassResult
+  [input-ok? : bool]) : OptFunctionPassResult
   (cfg
     test
     (unless
@@ -12682,7 +12599,13 @@
         (&mut context.doms.index)
         (opt-function-blocks (& next)))]
     (match (opt-function-commit-verify (& pass) (& next) context false)
-      [(Ok) (Result next true)]
+      [(Ok)
+        (opt-verify-assert!
+          pass
+          input-ok?
+          (& next)
+          (opt-verify-function (& next)))
+        (Result next true)]
       [(Err reason)
         (let
           [restored : ir.CompilerIrFunction
@@ -12700,8 +12623,8 @@
             (&mut context.doms.index)
             (opt-function-blocks (& restored)))
           (when
-            (and strict? (opt-verify-diagnostics-active?))
-            (opt-commit-strict-check! pass (& restored) context reason))
+            (and input-ok? (opt-verify-diagnostics-active?))
+            (opt-verify-report! true pass (& restored) reason))
           (Result restored false))])))
 
 (define (opt-cfg-context-all-blocks-reachable?
@@ -14320,7 +14243,7 @@
 (cfg
   test
   (define opt-verify-test-passes : (__tl_dyn-array i64)
-    (__tl_make-array i64 128)))
+    (__tl_make-array i64 256)))
 (cfg
   test
   (define opt-verify-test-pass-count : i64
@@ -14367,6 +14290,17 @@
       (for [i (iterator.range 0 opt-verify-test-pass-count)]
         (when (= (array-ref opt-verify-test-passes i) label) (return true)))
       false)))
+
+(cfg
+  test
+  (define (opt-verify-test-record! [name : (& str)]) : unit
+    (test.assert-true
+      (< opt-verify-test-pass-count (array-length opt-verify-test-passes))
+      "coverage capacity")
+    (set!
+      (array-ref opt-verify-test-passes opt-verify-test-pass-count)
+      (ir.compiler-ir-label name))
+    (+= opt-verify-test-pass-count 1)))
 
 (cfg
   test
@@ -14537,14 +14471,81 @@
               [(Err reason) (string.eq reason expected)]
               [(Ok) (string.eq expected "Ok")])
             (str_cat.str-cat "full-verifier pass mutation: " (string.copy name))))))
-    (test.assert-true
-      (< opt-verify-test-pass-count (array-length opt-verify-test-passes))
-      "coverage capacity")
-    (set!
-      (array-ref opt-verify-test-passes opt-verify-test-pass-count)
-      (ir.compiler-ir-label name))
-    (+= opt-verify-test-pass-count 1)
+    (opt-verify-test-record! name)
     (set! opt-verify-test-active? true)))
+
+;; The planted-defect run also breaks the first rewrite each pass hands
+;; `opt-verify-assert!`, and checks that the report names the pass and function.
+;; It records `ice.<pass>` once the report blames the pass itself. The planted
+;; pass is "" when nothing is planted.
+(cfg
+  test
+  (define opt-verify-test-plant : String
+    ""))
+(cfg
+  test
+  (define opt-verify-test-plant-captured? : bool
+    false))
+
+(cfg
+  test
+  (define (opt-verify-test-plant-begin! [pass : (& str)]) : unit
+    (when
+      (and
+        opt-verify-test-active?
+        (not
+          (opt-verify-test-seen?
+            (& (str_cat.str-cat "ice." (string.copy pass))))))
+      (set! opt-verify-test-plant (string.copy pass))
+      (set! opt-verify-test-plant-captured? opt-rewrite-ice-capture?)
+      (opt-rewrite-ice-capture! true))))
+
+(cfg
+  test
+  (define (opt-verify-test-planted
+    [func : (& ir.CompilerIrFunction)]
+    [verdict : ResultCompilerOptimizeVerify]) : ResultCompilerOptimizeVerify
+    (if (string.eq (& opt-verify-test-plant) "")
+      verdict
+      (opt-verify-function
+        (&
+          (opt-verify-test-mutant
+            func
+            (& (opt-cfg-context-build (opt-function-blocks func)))
+            2))))))
+
+(cfg
+  test
+  (define (opt-verify-test-plant-end! [func : (& ir.CompilerIrFunction)]) : unit
+    (unless
+      (string.eq (& opt-verify-test-plant) "")
+      (let
+        [blamed? : bool
+          (string.contains
+            (& opt-rewrite-ice-captured)
+            "` rewrote verified function `")]
+        [key : String
+          (str_cat.str-cat "ice." (string.copy (& opt-verify-test-plant)))]
+        (test.assert-true
+          (string.contains
+            (& opt-rewrite-ice-captured)
+            (&
+              (str_cat.str-cat
+                "internal error: pass `"
+                (string.copy (& opt-verify-test-plant))
+                (if blamed?
+                  "` rewrote verified function `"
+                  "` rewrote function `")
+                (ir.compiler-ir-symbol-text (opt-function-name func))
+                "`")))
+          (str_cat.str-cat
+            "report of a planted bad rewrite: "
+            (string.copy (& opt-rewrite-ice-captured))))
+        (when
+          (and blamed? (not (opt-verify-test-seen? (& key))))
+          (opt-verify-test-record! (& key)))
+        (set! opt-verify-test-plant "")
+        (opt-rewrite-ice-capture! opt-verify-test-plant-captured?)))))
 
 ;; The return-storage facts a body rewrite can break: storage extents, marked
 ;; call arguments and the returned address. Type ids are read only for a callee's
@@ -14601,17 +14602,18 @@
 ;; SSA function once per iteration before the loop-pass cluster and threads
 ;; the result through `verified?`. Passes in the cluster then skip their own
 ;; entry verify -- each pass in the cluster preserves IR validity for valid
-;; input, and every mutating pass still post-verifies its own rewrite when it
-;; changed something, so the per-pass entry verify only repeated the upstream
-;; result. Callers outside the pipeline (tests, standalone drivers) pass
-;; `false` and keep the defensive entry verify.
+;; input, and `--verify-ir` checks every rewrite a pass keeps, so the per-pass
+;; entry verify only repeated the upstream result. Callers outside the pipeline (tests, standalone drivers) pass
+;; `false` and keep the entry gate: single definitions, and the full verifier
+;; only for a function with unreachable blocks.
 (define (opt-verify-gate
   [verified? : bool]
   [func : (& ir.CompilerIrFunction)]
   [context : (& OptCfgContext)]) : ResultCompilerOptimizeVerify
   (cond
     [verified? (Ok)]
-    [(or (opt-verify-diagnostics-active?) (cfg test true false))
+    ;; The planted-defect run probes the verifier on every pass's input.
+    [(cfg test opt-verify-test-active? false)
       (opt-verify-function-with-context func context)]
     [(not (opt-function-single-defs? func))
       (Err "optimizer verify: duplicate var definition")]
@@ -14765,11 +14767,13 @@
           (set! i (+ i 1)))
         (ResultCompilerOptimizeVerify.Ok))]))
 
-;; An inline global cell is written by its initializer through the leading
-;; sret pointer, so:
-;; - only a `RuntimeGlobal` may have `Inline` storage;
-;; - every `Inline` global's initializer must exist in `functions` and declare
-;;   `ReturnStorage` matching the cell's byte size and alignment;
+;; An inline global cell is static data, or is written by its initializer through
+;; the leading sret pointer, so:
+;; - static data with bytes has `Inline` storage of exactly those bytes, since a
+;;   `Word` cell's read would load its first word;
+;; - no other constant has `Inline` storage;
+;; - every `Inline` `RuntimeGlobal`'s initializer must exist in `functions` and
+;;   declare `ReturnStorage` matching the cell's byte size and alignment;
 ;; - no `Word` `RuntimeGlobal`'s initializer may declare `ReturnStorage`;
 ;; - no `Store` instruction may target an `Inline` global.
 (define (opt-verify-inline-global-storage
@@ -14790,7 +14794,8 @@
             (&mut inline-globals)
             (ir.compiler-ir-symbol-id name)
             index)]
-        [(Global _ _ (RuntimeGlobal _) _) (set! has-runtime-or-inline? true)]
+        [(Global _ _ (or (RuntimeGlobal _) (StaticArray _) (Bytes _)) _)
+          (set! has-runtime-or-inline? true)]
         [_ unit]))
     (unless has-runtime-or-inline? (return (Ok)))
     (for [index (iterator.range 0 functions.len)]
@@ -14802,7 +14807,7 @@
             index)]))
     (for [index (iterator.range 0 globals.len)]
       (match (ir.compiler-ir-global-seq-borrow globals index)
-        [(Global _ _ value (Inline size align))
+        [(Global name _ value (Inline size align))
           (match value
             [(RuntimeGlobal init)
               (let
@@ -14835,9 +14840,13 @@
                             (ir.compiler-ir-symbol-text name)
                             " does not declare the cell's storage"))))]))]
             [_
-              (return
-                (Err
-                  "optimizer verify: inline global storage without a runtime initializer"))])]
+              (when
+                (!= (ir.compiler-ir-static-value-size value) size)
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "optimizer verify: initializer does not fill inline global @"
+                      (ir.compiler-ir-symbol-text name)))))])]
         [(Global _ _ (RuntimeGlobal init) (Word))
           (let
             [fn-idx : i64
@@ -14859,7 +14868,14 @@
                           "optimizer verify: word global initializer @"
                           (ir.compiler-ir-symbol-text name)
                           " declares return storage"))))])))]
-        [_ unit]))
+        [(Global name _ value (Word))
+          (when
+            (> (ir.compiler-ir-static-value-size value) 0)
+            (return
+              (Err
+                (str_cat.str-cat
+                  "optimizer verify: static data in word global @"
+                  (ir.compiler-ir-symbol-text name)))))]))
     (when
       (> (opt_i64_i64_map.len (& inline-globals)) 0)
       (for [findex (iterator.range 0 functions.len)]
@@ -17840,7 +17856,6 @@
               (&mut context)
               next-blocks
               next-frame
-              false
               verify-return-storage?)
               [(Result func committed?)
                 (OptSsaConstructResult.Result
@@ -17945,16 +17960,17 @@
             (opt-cfg-context-build-with-mode blocks tail-only?)]))]
     (if (match (& func)
       [(Function _ params _ frame blocks _ _)
-        (opt-verify-single-defs? (& params) frame blocks)])
+        (opt-verify-single-defs? params frame blocks)])
       (let
         [verdict : OptSsaVerdict
           (cond
-            [(or (opt-verify-diagnostics-active?) (cfg test true false))
-              (OptSsaVerdict.Unchecked)]
             [(opt-cfg-context-all-blocks-reachable? (& context))
               (OptSsaVerdict.Accepted)]
             [(opt-verify-ok?
-                (& (opt-verify-function-with-context (& func) (& context))))
+                (&
+                  (opt-verify-post-at
+                    "entry.ssa"
+                    (opt-verify-function-with-context (& func) (& context)))))
               (OptSsaVerdict.Accepted)]
             [else (OptSsaVerdict.Refused)])]
         (OptSsaConstructResult.Result func context verdict))
@@ -17966,7 +17982,7 @@
                 type-segment-bases
                 representations
                 frame
-                (& params)
+                params
                 blocks)])]
         [refuse? : bool
           (match (& func)
@@ -21915,8 +21931,8 @@
 ;; whose only successor is the loop header. This pass creates that block for
 ;; conservative natural loops. It decides which loops get one before it touches
 ;; anything, and in the loop cluster it consumes its function when it does
-;; synthesize (#9013); a rewrite of a verified input that the verifier rejects
-;; is an internal error.
+;; synthesize (#9013); under `--verify-ir` a rewrite the verifier rejects is an
+;; internal error.
 ;; --- preheader synthesis tracing ---------------------------------------------
 ;;
 ;; BCE-3. Without this tracer a loop that reached the versioner without a
@@ -21932,16 +21948,14 @@
 ;; had nothing to do), `synthesized` (this pass created one) or `refused`, and
 ;; `reason` names the clause that decided. `outside` is the size of the outside
 ;; predecessor set the clause weighed; it is -1 on the paths that never build
-;; that set -- an existing preheader, and the two verifier fallbacks, which are
-;; function-level and not loop-level decisions.
+;; that set -- an existing preheader, and the entry gate's refusal, which is a
+;; function-level and not a loop-level decision.
 ;;
 ;; WHAT COUNTS AS EXAMINED. `opt-loop-preheaders-first-plan-from` walks the
 ;; natural-loop list and stops at the first loop it rewrites, because the CFG
 ;; (and the context) is stale afterwards; the surrounding round loop then walks
 ;; the list again. So a loop refused in one round reports again in the next with
-;; the same verdict, and a census reads the LAST line for a header. The verifier
-;; fallback discards the whole function's rewrite, so a `verify` line retires
-;; every `synthesized` line the same pass run emitted for that function.
+;; the same verdict, and a census reads the LAST line for a header.
 ;;
 ;; COST. The flag is tested first and every string is built inside the guard, so
 ;; a compile without `--trace-passes` pays one boolean test per examined loop and
@@ -21977,11 +21991,6 @@
 (define (opt-preheader-reason-header-phi) : i64
   5)
 
-;; The rewrite was built and the post-pass verifier rejected it; the function
-;; falls back to its input, losing every preheader this run synthesized for it.
-(define (opt-preheader-reason-verify) : i64
-  6)
-
 ;; The pass's own entry verify rejected the incoming function, so no loop in it
 ;; was examined at all.
 (define (opt-preheader-reason-entry-verify) : i64
@@ -21995,7 +22004,6 @@
     [(= reason (opt-preheader-reason-existing-safe)) "existing-safe"]
     [(= reason (opt-preheader-reason-header-missing)) "header-missing"]
     [(= reason (opt-preheader-reason-header-phi)) "header-phi"]
-    [(= reason (opt-preheader-reason-verify)) "verify"]
     [(= reason (opt-preheader-reason-entry-verify)) "entry-verify"]
     [else "other"]))
 
@@ -22021,14 +22029,6 @@
 
 (define (opt-preheader-trace-function! [name : i64]) : unit
   (set! opt-preheader-trace-function name))
-
-;; The header of the last synthesis this pass applied, so the verifier fallback
-;; -- which has only the function in hand by then -- can still name a loop.
-(define opt-preheader-trace-last-header : i64
-  0)
-
-(define (opt-preheader-trace-last-header! [header : i64]) : unit
-  (set! opt-preheader-trace-last-header header))
 
 (define (opt-preheader-trace!
   [header : i64]
@@ -22073,18 +22073,6 @@
       context.entry-label
       (opt-preheader-verdict-refused)
       (opt-preheader-reason-entry-verify)
-      (- 0 1))
-    unit))
-
-;; The post-pass verifier rejected the rewritten function, which reverts every
-;; preheader this run synthesized for it. The line names the LAST synthesis,
-;; which is the one whose rewrite the verifier saw.
-(define (opt-preheader-trace-verify-rejected!) : unit
-  (if (and compiler-opt-debug-trace-passes (not compiler-opt-debug-suppressed?))
-    (opt-preheader-trace!
-      opt-preheader-trace-last-header
-      (opt-preheader-verdict-refused)
-      (opt-preheader-reason-verify)
       (- 0 1))
     unit))
 
@@ -22670,7 +22658,6 @@
         (if (= reason (opt-preheader-reason-ok))
           (let
             [preheader : i64 (opt-loop-preheaders-fresh-label blocks header 0)]
-            (opt-preheader-trace-last-header! header)
             (opt-preheader-trace!
               header
               (opt-preheader-verdict-synthesized)
@@ -22788,6 +22775,7 @@
   (let
     [_trace-function : unit
       (opt-preheader-trace-function! (opt-function-name (& func)))]
+    [input-ok? : bool true]
     (match (opt-verify-at
       "entry.preheaders"
       (opt-verify-post-at
@@ -22802,6 +22790,7 @@
           ;; verify entirely.
           [(No) (Result func context)]
           [(Synthesize header outside preheader)
+            (set! input-ok? (opt-verify-input-ok? "preheaders" (& func)))
             (match func
               [(Function name params ret-ty frame blocks function-abi cold?)
                 (let
@@ -22823,8 +22812,8 @@
                       owned?)]
                   [next-blocks : ir.CompilerIrBlockList done.blocks]
                   ;; Preheader synthesis may have inserted blocks, so build one
-                  ;; fresh context for the rewritten CFG, reuse it for the
-                  ;; post-pass verify, and hand it back for the next pass.
+                  ;; fresh context for the rewritten CFG and hand it back for
+                  ;; the next pass.
                   [next-context : OptCfgContext
                     (opt-cfg-context-build-tail-only (& next-blocks))]
                   [next : ir.CompilerIrFunction
@@ -22836,20 +22825,12 @@
                       next-blocks
                       function-abi
                       cold?)]
-                  ;; Past the gate the input verifies, so a rejection here is an
-                  ;; internal error (#9013). The consumed input no longer
-                  ;; exists, so under the `cfg test` capture the rejected
-                  ;; rewrite is what comes back; the message names only the
-                  ;; function.
-                  (match (opt-verify-post
+                  (opt-verify-assert!
                     "preheaders"
-                    (opt-verify-function-with-context next next-context))
-                    [(Ok) (Result next next-context)]
-                    [(Err reason)
-                      (opt-preheader-trace-verify-rejected!)
-                      (opt-rewrite-ice!
-                        (opt-rewrite-ice-message "preheaders" (& next) reason))
-                      (Result next next-context)]))])])]
+                    input-ok?
+                    (& next)
+                    (opt-verify-function (& next)))
+                  (Result next next-context))])])]
       [(Err _)
         (opt-preheader-trace-entry-verify! context)
         (Result func context)])))
@@ -23341,8 +23322,9 @@
 ;; the old preheader multi-successor), so LICM can still hoist loop-invariant
 ;; work in the same pipeline iteration; the moved phis take their preheader
 ;; input from the landing block, while the exit phis keep the direct
-;; preheader/latch edges. The rewrite is verifier-gated; any rejected shape or
-;; failed verify returns the input function unchanged.
+;; preheader/latch edges. A shape the pass does not know, or an input the entry
+;; gate turns down, returns the function unchanged; under `--verify-ir` a
+;; rotation the verifier rejects stops the compile.
 (defenum OptRotateSsaPhiRec
   (Rec i64 ir.CompilerIrValue ir.CompilerIrValue ast.AstType))
 
@@ -24585,15 +24567,15 @@
             [next : ir.CompilerIrFunction
               (opt-function-with-frame-blocks func next-frame kept-blocks)]
             (when homed? (opt-round-regions-resume-work! regions))
-            (match (opt-verify-post
+            (opt-verify-assert!
               "rotate_ssa"
-              (opt-verify-function-with-context next next-context))
-              [(Ok)
-                (when homed? (opt-round-regions-commit! regions))
-                (Some next next-context)]
-              [(Err _) (No)]))])]))
+              (opt-verify-input-ok? "rotate_ssa" func)
+              (& next)
+              (opt-verify-function (& next)))
+            (when homed? (opt-round-regions-commit! regions))
+            (Some next next-context))])]))
 
-;; One round: the first verified rotation among FUNC's natural loops.
+;; One round: the first rotation among FUNC's natural loops.
 (define (opt-rotate-ssa-round
   [regions : (&mut regions OptRoundRegions)]
   [homed? : bool]
@@ -24618,9 +24600,7 @@
         [(No) unit]))
     (No)))
 
-;; One rotation per round, each candidate verified on its own (in
-;; `opt-rotate-ssa-loop-verified`, so a rejected one only costs its own round
-;; position) and each accepted rotation followed by a fresh context: the rewrite
+;; One rotation per round, each followed by a fresh context: the rewrite
 ;; adds the landing block and rewires the header's predecessors, so the loop
 ;; set, predecessor map and dominance facts must be rebuilt before the next
 ;; loop's shape test reads them. Fuel-bounded by the block count. First round
@@ -33552,14 +33532,13 @@
     (OptFunctionCtxResult.Result func context)
     (let
       [frame : i64 (opt-function-frame (& func))]
-      [full-verify? : bool
-        (or
-          (opt-verify-diagnostics-active?)
-          (not (opt-cfg-context-all-blocks-reachable? context)))]
+      [input-ok? : bool (opt-verify-input-ok? "licm" (& func))]
       [blocks : ir.CompilerIrBlockList (opt-function-take-blocks! (&mut func))]
       [undo : OptBlockUndo
         (opt-block-undo-new
-          (or full-verify? (cfg test true false))
+          (or
+            (not (opt-cfg-context-all-blocks-reachable? context))
+            (cfg test true false))
           (ir.compiler-ir-block-list-count (& blocks)))]
       (match (& func)
         [(Function name params _ _ _ _ _)
@@ -33667,7 +33646,7 @@
                         hoisted-blocks
                         (array-ref frame-cell 0)
                         undo
-                        true)
+                        input-ok?)
                         [(Result committed _)
                           (OptFunctionCtxResult.Result committed context)]))]))))]))))
 
@@ -35353,11 +35332,7 @@
     (or verified? (opt-verify-entry? "licm_unswitch" (& func) (& context))))
     (opt-function-rewrite-unchanged func context)
     (let
-      [diagnostics? : bool (opt-verify-diagnostics-active?)]
-      [saved : ir.CompilerIrFunction
-        (if diagnostics?
-          (ir.clone-compiler-ir-function (& func))
-          (opt-empty-function))]
+      [input-ok? : bool (opt-verify-input-ok? "licm_unswitch" (& func))]
       [name : i64 (opt-function-name (& func))]
       [frame : i64 (opt-function-frame (& func))]
       [taken : ir.CompilerIrBlockList (opt-function-take-blocks! (&mut func))]
@@ -35392,17 +35367,16 @@
       [changed? : bool
         (match plan
           [(Result _ _ changed) changed])]
-      (if (and (not diagnostics?) (not changed?))
+      (if (not changed?)
         (match plan
           [(Result next next-frame _)
             (opt-function-rewrite-unchanged
               (opt-function-with-frame-blocks (& func) next-frame next)
               context)])
-        (opt-function-rewrite-commit-verified
+        (opt-function-rewrite-commit
           "licm_unswitch"
-          (if diagnostics?
-            saved
-            func)
+          input-ok?
+          func
           context
           plan)))))
 
@@ -35420,12 +35394,7 @@
   [tail-only? : bool]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (set! opt-licm-unswitch-widen-on widened?)
-  (when
-    (and
-      (not (opt-verify-diagnostics-active?))
-      (cfg test false true)
-      (not (opt-function-single-defs? (& func))))
-    (return func))
+  (when (not (opt-function-single-defs? (& func))) (return func))
   (let
     [ctx : OptCfgContext
       (match (& func)
@@ -35451,14 +35420,18 @@
                   (opt-dce-block-list-array (& used) (& next-blocks))]
                 [candidate : ir.CompilerIrFunction
                   (Function name params ret-ty frame dced function-abi cold?)]
-                (match (opt-verify-post
+                (opt-verify-assert!
                   "opt-licm-unswitch-final"
+                  (opt-verify-input-ok?
+                    "opt-licm-unswitch-final"
+                    (&
+                      (opt-function-with-frame-blocks
+                        (& candidate)
+                        frame
+                        next-blocks)))
+                  (& candidate)
                   (opt-verify-function (& candidate)))
-                  [(Ok) candidate]
-                  [(Err _)
-                    (match candidate
-                      [(Function n p r f _ a c)
-                        (Function n p r f next-blocks a c)])]))]))])))
+                candidate)]))])))
 
 ;; --- simple induction-derived cleanup --------------------------------------
 ;;
@@ -43787,7 +43760,7 @@
   [context : (& context OptCfgContext)]
   [clean? : bool]) : bool
   (and
-    (if (and clean? (not (opt-verify-diagnostics-active?)))
+    (if clean?
       (and
         (opt-cfg-index-labels-unique? (& context.doms.index))
         context.doms.index.targets-known)
@@ -44980,11 +44953,7 @@
           (opt-verify-entry? "bool_branch_chain" (& func) (& context)))))
       (opt-function-rewrite-unchanged func context)
       (let
-        [diagnostics? : bool (opt-verify-diagnostics-active?)]
-        [saved : ir.CompilerIrFunction
-          (if diagnostics?
-            (ir.clone-compiler-ir-function (& func))
-            (opt-empty-function))]
+        [input-ok? : bool (opt-verify-input-ok? "bool_branch_chain" (& func))]
         [frame : i64 (opt-function-frame (& func))]
         [blocks : ir.CompilerIrBlockList
           (opt-function-take-blocks! (&mut func))]
@@ -45008,11 +44977,10 @@
               (opt-function-rewrite-unchanged
                 (opt-function-replace-frame-blocks func next-frame next)
                 context)])
-          (opt-function-rewrite-commit-verified
+          (opt-function-rewrite-commit
             "bool_branch_chain"
-            (if diagnostics?
-              saved
-              func)
+            input-ok?
+            func
             context
             plan))))))
 
@@ -47549,11 +47517,7 @@
       (if (not candidate?)
         (opt-function-rewrite-unchanged func context)
         (let
-          [diagnostics? : bool (opt-verify-diagnostics-active?)]
-          [saved : ir.CompilerIrFunction
-            (if diagnostics?
-              (ir.clone-compiler-ir-function (& func))
-              (opt-empty-function))]
+          [input-ok? : bool (opt-verify-input-ok? "thread_branch" (& func))]
           [frame : i64 (opt-function-frame (& func))]
           [taken : ir.CompilerIrBlockList
             (opt-function-take-blocks! (&mut func))]
@@ -47574,17 +47538,16 @@
           [changed? : bool
             (match plan
               [(Result _ _ changed) changed])]
-          (if (and (not diagnostics?) (not changed?))
+          (if (not changed?)
             (match plan
               [(Result next _ _)
                 (opt-function-rewrite-unchanged
                   (opt-function-replace-frame-blocks func frame next)
                   work-context)])
-            (opt-function-rewrite-commit-verified
+            (opt-function-rewrite-commit
               "thread_branch"
-              (if diagnostics?
-                saved
-                func)
+              input-ok?
+              func
               work-context
               plan)))))))
 
@@ -50772,18 +50735,13 @@
       (match (& func)
         [(Function _ _ _ _ blocks _ _) (opt-join-select-any-candidate? blocks)])]
     (when (not candidate?) (return (Result func false)))
+    ;; The rewrite consumes the blocks, so the entry gate of
+    ;; `opt-function-pass-commit` runs here, on the intact input (#6305).
+    (when
+      (not (opt-function-single-defs? (& func)))
+      (return (Result func false)))
     (let
-      [diagnostics? : bool (opt-verify-diagnostics-active?)]
-      ;; The rewrite consumes the blocks, so the production entry gate of
-      ;; `opt-function-pass-commit` runs here, on the intact input (#6305).
-      [_entry : unit
-        (when
-          (and (not diagnostics?) (not (opt-function-entry-ssa-ok? (& func))))
-          (return (Result func false)))]
-      [saved : ir.CompilerIrFunction
-        (if diagnostics?
-          (ir.clone-compiler-ir-function (& func))
-          (opt-empty-function))]
+      [input-ok? : bool (opt-verify-input-ok? "join_select" (& func))]
       [frame : i64 (opt-function-frame (& func))]
       [taken : ir.CompilerIrBlockList (opt-function-take-blocks! (&mut func))]
       [rewrite : OptBlockRewriteResult
@@ -50794,26 +50752,23 @@
             (Result
               (opt-function-replace-frame-blocks func frame next-blocks)
               false)
-            (match (opt-verify-at
-              "join_select"
-              (if diagnostics?
-                (opt-function-pass-commit
+            (let
+              [next : ir.CompilerIrFunction
+                (opt-function-replace-frame-blocks
+                  func
+                  next-frame
+                  (opt-cfg-simplify-blocks next-blocks))]
+              (opt-verify-assert!
+                "join_select"
+                input-ok?
+                (& next)
+                (opt-verify-function (& next)))
+              (Result
+                (compiler-opt-debug-observe-function
+                  type-segment-bases
                   "join_select"
-                  saved
-                  (Result (opt-cfg-simplify-blocks next-blocks) next-frame true))
-                (OptFunctionPassResult.Result
-                  (opt-function-replace-frame-blocks
-                    func
-                    next-frame
-                    (opt-cfg-simplify-blocks next-blocks))
-                  true)))
-              [(Result next next-changed?)
-                (Result
-                  (compiler-opt-debug-observe-function
-                    type-segment-bases
-                    "join_select"
-                    next)
-                  next-changed?)]))]))))
+                  next)
+                true)))]))))
 
 ;; --- sparse conditional constant propagation -------------------------------
 ;;
@@ -66244,7 +66199,12 @@
             iphi)
           (match (opt-unroll-split-phi-inputs (& inputs) loop-label)
             [(Split init back split-pred)
-              (if (= split-pred pred-label)
+              ;; Each copy reads this phi as the previous copy's back value
+              ;; (opt-unroll-write-phi-seeds), so that value must be a var or
+              ;; fixed: a `Global` would be read again in every copy.
+              (if (and
+                (= split-pred pred-label)
+                (opt-loop-value-fixed? (& back) false))
                 (match (opt-unroll-collect-other-phis
                   instrs
                   (+ index 1)
@@ -71759,11 +71719,7 @@
               entry-index
               (__tl_make-array OptBoolBranchDef 0)
               false)]
-          [diagnostics? : bool (opt-verify-diagnostics-active?)]
-          [saved : ir.CompilerIrFunction
-            (if diagnostics?
-              (ir.clone-compiler-ir-function (& func))
-              (opt-empty-function))]
+          [input-ok? : bool (opt-verify-input-ok? "loop_call" (& func))]
           [taken : ir.CompilerIrBlockList
             (opt-function-take-blocks! (&mut func))]
           [entry-label : i64 (opt-cfg-entry-label (& taken))]
@@ -71797,11 +71753,10 @@
                   (opt-function-replace-frame-blocks func next-frame rewritten)
                   restored-context)])
             (opt-function-rewrite-ctx-result
-              (opt-function-rewrite-commit-verified
+              (opt-function-rewrite-commit
                 "loop_call"
-                (if diagnostics?
-                  saved
-                  func)
+                input-ok?
+                func
                 restored-context
                 plan))))])))
 
@@ -75229,36 +75184,39 @@
   [require-store? : bool]) : OptFunctionCtxResult
   (match (& func)
     [(Function _ _ _ frame blocks _ _)
-      (let
-        [mark edits.rows.len]
-        (match (opt-unroll-simd-blocks-scan
-          edits
-          type-segment-bases
-          blocks
-          (opt-cfg-entry-label blocks)
-          frame
-          require-store?)
-          [(Some next-blocks next-frame)
-            (let
-              [next-context : OptCfgContext
-                (opt-cfg-context-build-tail-only (& next-blocks))]
-              [next : ir.CompilerIrFunction
-                (opt-function-with-frame-blocks (& func) next-frame next-blocks)]
-              ;; Mutable SIMD IR is intentionally outside register-value SSA.
-              ;; Its
-              ;; verifier contract is therefore the final/backend structural
-              ;; contract; the exact local shape checks above establish the
-              ;; dataflow used by the rewrite.
-              (match (opt-verify-post
-                "unroll_simd"
-                (opt-verify-final-function-allowing-dead-phis
-                  type-segment-bases
-                  (& next)))
-                [(Ok) (Result next next-context)]
-                [(Err _)
-                  (set! edits.rows.len mark)
-                  (Result func context)]))]
-          [(No) (Result func context)]))]))
+      (match (opt-unroll-simd-blocks-scan
+        edits
+        type-segment-bases
+        blocks
+        (opt-cfg-entry-label blocks)
+        frame
+        require-store?)
+        [(Some next-blocks next-frame)
+          (let
+            [next-context : OptCfgContext
+              (opt-cfg-context-build-tail-only (& next-blocks))]
+            [next : ir.CompilerIrFunction
+              (opt-function-with-frame-blocks (& func) next-frame next-blocks)]
+            ;; Mutable SIMD IR is intentionally outside register-value SSA.
+            ;; Its
+            ;; verifier contract is therefore the final/backend structural
+            ;; contract; the exact local shape checks above establish the
+            ;; dataflow used by the rewrite.
+            (opt-verify-assert!
+              "unroll_simd"
+              (opt-verify-ok?
+                (&
+                  (opt-verify-post-at
+                    "entry.unroll_simd"
+                    (opt-verify-final-function-allowing-dead-phis
+                      type-segment-bases
+                      (& func)))))
+              (& next)
+              (opt-verify-final-function-allowing-dead-phis
+                type-segment-bases
+                (& next)))
+            (Result next next-context))]
+        [(No) (Result func context)])]))
 
 (define (opt-unroll-function-with-context-result
   [edits : (&mut edits OptCloneSpans)]
@@ -75294,21 +75252,7 @@
           ;; SPMD vector state is deliberately mutable, so these functions
           ;; fail only the scalar single-definition contract. Admit just
           ;; the exact SIMD shape through the backend IR contract.
-          [(and
-              (not (opt-verify-single-defs? (& params) frame prescan-blocks))
-              (or
-                (and
-                  (not (opt-verify-diagnostics-active?))
-                  (cfg test false true))
-                (opt-verify-ok?
-                  (&
-                    (opt-verify-at
-                      "entry.unroll_simd"
-                      (opt-verify-post-at
-                        "entry.unroll_simd"
-                        (opt-verify-final-function-allowing-dead-phis
-                          type-segment-bases
-                          (& func))))))))
+          [(not (opt-verify-single-defs? params frame prescan-blocks))
             (opt-unroll-simd-function-with-context-result
               edits
               type-segment-bases
@@ -75319,14 +75263,10 @@
         (Result func context))]))
 
 ;; Budgeted multi-application: each round scans for the first eligible loop,
-;; rewrites it, rebuilds the function around the rewrite, and verifies that
-;; rewrite on its own. A verified application spends one budget and the next
-;; round runs on the new function; a verifier rejection stops the pass and
-;; returns the last verified state, so a failed loop rolls back whole and
-;; never consumes the run (the single-slot fallback, applied per loop). The
-;; generated `__unroll_guard`/`__unroll_body` labels and the body-size cap
-;; make a rewritten loop ineligible to its own shape scan, so later rounds
-;; never re-process it.
+;; rewrites it and rebuilds the function around the rewrite, spending one
+;; budget; the next round runs on the new function. The generated
+;; `__unroll_guard`/`__unroll_body` labels and the body-size cap make a rewritten
+;; loop ineligible to its own shape scan, so later rounds never re-process it.
 (define (opt-unroll-function-budget-result
   [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
@@ -75347,7 +75287,7 @@
           edits
           type-segment-bases
           (& context)
-          (& params)
+          params
           blocks
           (opt-cfg-entry-label blocks)
           frame
@@ -75362,28 +75302,18 @@
                     (& func)
                     next-frame
                     next-blocks)]
-                (match (if (opt-verify-diagnostics-active?)
-                  (opt-verify-post
-                    "unroll"
-                    (opt-verify-function-with-context next next-context))
-                  (cfg
-                    test
-                    (if (opt-function-single-defs? (& next))
-                      (ResultCompilerOptimizeVerify.Ok)
-                      (ResultCompilerOptimizeVerify.Err
-                        "optimizer verify: duplicate var definition"))
-                    (ResultCompilerOptimizeVerify.Ok)))
-                  [(Ok)
-                    (opt-unroll-function-budget-result
-                      edits
-                      type-segment-bases
-                      next-context
-                      next
-                      (- budget 1)
-                      representations)]
-                  [(Err _)
-                    (set! edits.rows.len mark)
-                    (Result func context)]))
+                (opt-verify-assert!
+                  "unroll"
+                  (opt-verify-input-ok? "unroll" (& func))
+                  (& next)
+                  (opt-verify-function (& next)))
+                (opt-unroll-function-budget-result
+                  edits
+                  type-segment-bases
+                  next-context
+                  next
+                  (- budget 1)
+                  representations))
               ;; The original unroller's prescan and shape scanner only admit
               ;; a self-loop whose header is also its latch. A versioned
               ;; conditional body instead has a separate merge latch, so try
@@ -75407,8 +75337,11 @@
                       "unroll_mb"
                       (opt-verify-post-at
                         "unroll_mb"
-                        (match (opt-function-rewrite-commit-verified
+                        (match (opt-function-rewrite-commit
                           "unroll_mb"
+                          (or
+                            (not mb-changed)
+                            (opt-verify-input-ok? "unroll_mb" (& func)))
                           func
                           context
                           (Result mb-blocks mb-frame mb-changed))
@@ -76886,11 +76819,6 @@
 (define (opt-bce-reason-addr-taken) : i64
   60)
 
-;; VERIFY: the rewrite was built and the post-application verifier refused it,
-;; which retires the loop for the rest of the invocation.
-(define (opt-bce-reason-verify) : i64
-  70)
-
 (define (opt-bce-reason-text [reason : i64]) : String
   (cond
     [(= reason (opt-bce-reason-ok)) "ok"]
@@ -76918,7 +76846,6 @@
     [(= reason (opt-bce-reason-cursor-unused)) "guard:cursor-unused"]
     [(= reason (opt-bce-reason-cursor-partial)) "guard:cursor-partial"]
     [(= reason (opt-bce-reason-addr-taken)) "gate:addr-taken"]
-    [(= reason (opt-bce-reason-verify)) "verify:rejected"]
     [else "other"]))
 
 ;; The clause that last decided a loop, and the three numbers the line reports
@@ -76975,7 +76902,7 @@
 
 (defenum OptBceScanHit
   (No ir.CompilerIrBlockList)
-  (Some ir.CompilerIrBlockList i64 i64))
+  (Some ir.CompilerIrBlockList i64))
 
 (define (opt-bce-trace-refuse-apply
   [reason : i64]
@@ -77036,17 +76963,6 @@
 ;; `none` behind and never reaches the boolean test at all.
 (define (opt-bce-trace-function! [name : i64]) : unit
   (set! opt-bce-trace-function name))
-
-;; The rewrite was built, the scan reported `version`, and the driver's
-;; post-application verify then refused it and retired the loop. One more line
-;; says so, so a census never credits a versioning that was rolled back. The
-;; loop's own counts are gone by now (the scan that had them has returned), so
-;; both report -1.
-(define (opt-bce-trace-verify-rejected! [header : i64]) : unit
-  (when
-    (and compiler-opt-debug-trace-passes (not compiler-opt-debug-suppressed?))
-    (opt-bce-trace-note! (opt-bce-reason-verify))
-    (io.print-error (opt-bce-trace-line header false (- 0 1) (- 0 1)))))
 
 (define (opt-bce-label-set-copy [set : (& OptLabelSet)]) : OptLabelSet
   (match set
@@ -89388,7 +89304,7 @@
 
 (defenum OptBceMbScanHit
   (No ir.CompilerIrBlockList)
-  (Some ir.CompilerIrBlockList i64 i64 bool))
+  (Some ir.CompilerIrBlockList i64 bool))
 
 ;; A one-block, call-free loop: the class the driver budgets separately
 ;; (opt-bce-function-budget-result).
@@ -89410,8 +89326,7 @@
           (< calls 1)))]))
 
 ;; One scan applies at most one versioning; the driver repeats the scan while
-;; the loop's class budget (opt-bce-function-budget-result) lasts. `rejected` retires the loops whose rewrite this
-;; invocation's verify already refused, keyed by header label.
+;; the loop's class budget (opt-bce-function-budget-result) lasts.
 ;;
 ;; `regions-only?` restricts a nested pass to REGION candidates (see the phase
 ;; order below); it is meaningless for the flat pass, which passes false.
@@ -89423,22 +89338,17 @@
   [nested? : bool]
   [regions-only? : bool]
   [free? : bool]
-  [rejected : OptLabelSet]
   [frame : i64]) : OptBceMbScanHit
   (let
     [current : ir.CompilerIrBlockList blocks]
     (for [li (iterator.range 0 (array-length loops))]
       (unless
-        (or
-          (opt-label-contains
-            rejected
-            (opt-natural-loop-header (& (array-ref loops li))))
-          (if (opt-bce-mb-self-loop?
-            (& current)
-            scan.pred-map
-            (& (array-ref loops li)))
-            (not scan.self-ok?)
-            (not scan.multi-ok?)))
+        (if (opt-bce-mb-self-loop?
+          (& current)
+          scan.pred-map
+          (& (array-ref loops li)))
+          (not scan.self-ok?)
+          (not scan.multi-ok?))
         (match (opt-bce-mb-loop-shape
           (& current)
           scan.pred-map
@@ -89489,7 +89399,7 @@
                 [(Some next-blocks next-frame)
                   (opt-bce-trace-note! (opt-bce-reason-ok))
                   (opt-bce-trace-mb-loop! (& (array-ref loops li)) true checks)
-                  (return (Some next-blocks next-frame header self?))]
+                  (return (Some next-blocks next-frame self?))]
                 [(No next-blocks)
                   (set! current next-blocks)
                   (opt-bce-trace-mb-loop! (& (array-ref loops li)) false checks)]))]
@@ -89557,7 +89467,6 @@
   [entry-label : i64]
   [self-ok? : bool]
   [multi-ok? : bool]
-  [rejected : OptLabelSet]
   [frame : i64]) : OptBceMbScanHit
   (let
     [current : ir.CompilerIrBlockList blocks]
@@ -89578,10 +89487,9 @@
         (opt-bce-mb-scan-phase-nested? phase)
         (opt-bce-mb-scan-phase-regions-only? phase)
         (opt-bce-mb-scan-phase-free? phase)
-        rejected
         frame)
-        [(Some next-blocks next-frame applied self?)
-          (return (Some next-blocks next-frame applied self?))]
+        [(Some next-blocks next-frame self?)
+          (return (Some next-blocks next-frame self?))]
         [(No next-blocks) (set! current next-blocks)]))
     (No current)))
 
@@ -91061,7 +90969,6 @@
   [index : (& OptCfgIndex)]
   [all-loops : (& opt_natural_loop_vec.Vec)]
   [loops : (& loops (Slice OptNaturalLoop))]
-  [rejected : OptLabelSet]
   [frame : i64]) : OptBceScanHit
   (let
     [current : ir.CompilerIrBlockList blocks]
@@ -91071,14 +90978,12 @@
         ;; The address-taken gate covers both rewriters below, the hoist and
         ;; the bound tightening, before either runs (#9420).
         (when
-          (and
-            (not (opt-label-contains rejected header))
-            (not
-              (opt-loop-tainted?
-                (& current)
-                (opt-label-add
-                  (opt-natural-loop-body (& (array-ref loops i)))
-                  header))))
+          (not
+            (opt-loop-tainted?
+              (& current)
+              (opt-label-add
+                (opt-natural-loop-body (& (array-ref loops i)))
+                header)))
           (match (opt-bce-predicate-loop
             edits
             current
@@ -91087,7 +90992,7 @@
             (& (array-ref loops i))
             frame
             false)
-            [(Some next next-frame) (return (Some next next-frame header))]
+            [(Some next next-frame) (return (Some next next-frame))]
             [(No next-blocks)
               (match (opt-bce-predicate-loop
                 edits
@@ -91097,90 +91002,52 @@
                 (& (array-ref loops i))
                 frame
                 true)
-                [(Some next next-frame) (return (Some next next-frame header))]
+                [(Some next next-frame) (return (Some next next-frame))]
                 [(No next-blocks2) (set! current next-blocks2)])]))))
     (No current)))
 
-;; Budgeted application, like the versioner's: one loop per round, each rewrite
-;; verified on its own, a refused loop retired for the rest of the invocation.
+;; Budgeted application, like the versioner's: one loop per round. `input-ok?` is
+;; the full verifier's answer for the pass's input (opt-verify-input-ok?).
 (define (opt-bce-hoist-function-budget-result
   [edits : (&mut edits OptCloneSpans)]
   [context : OptCfgContext]
+  [input-ok? : bool]
   [func : ir.CompilerIrFunction]
-  [budget : i64]
-  [rejected : OptLabelSet]) : OptFunctionCtxResult
+  [budget : i64]) : OptFunctionCtxResult
   (if (<= budget 0)
     (Result func context)
     (let
       [frame : i64 (opt-function-frame (& func))]
-      [verify? : bool (opt-verify-diagnostics-active?)]
-      [saved : ir.CompilerIrFunction
-        (if verify?
-          (ir.clone-compiler-ir-function (& func))
-          (opt-empty-function))]
       [blocks : ir.CompilerIrBlockList (opt-function-take-blocks! (&mut func))]
       [natural-loops-guard
         (opt-cfg-natural-loops-with-context (& blocks) (& context))]
       [natural-loops (opt-cfg-natural-loops-ref (& natural-loops-guard))]
-      [mark edits.rows.len]
       (match (opt-bce-hoist-loops-scan
         edits
         blocks
         (& context.doms.index)
         natural-loops
         (opt_natural_loop_vec.view natural-loops)
-        rejected
         frame)
         [(No blocks)
           (Result (opt-function-replace-frame-blocks func frame blocks) context)]
-        [(Some next-blocks next-frame applied)
+        [(Some next-blocks next-frame)
           (let
             [next-context : OptCfgContext
               (opt-cfg-context-rebuild (& context) (& next-blocks))]
             [next : ir.CompilerIrFunction
               (opt-function-replace-frame-blocks func next-frame next-blocks)]
-            (match (if verify?
-              (opt-bce-version-apply-verdict
-                "bce_hoist"
-                (ir.compiler-ir-label-none)
-                applied
-                (& next)
-                next-context)
-              (ResultCompilerOptimizeVerify.Ok))
-              [(Ok)
-                (opt-bce-hoist-function-budget-result
-                  edits
-                  next-context
-                  next
-                  (- budget 1)
-                  rejected)]
-              [(Err _)
-                (set! edits.rows.len mark)
-                (opt-bce-hoist-function-budget-result
-                  edits
-                  context
-                  saved
-                  budget
-                  (opt-label-add rejected applied))]))]))))
-
-;; The budgeted driver's post-application verdict. `reject-probe` is
-;; `ir.compiler-ir-label-none` on every production path and no real label
-;; equals it, so this is exactly `opt-verify-function-with-context` there. The
-;; optimizer tests pass one loop's label to force that loop's application to
-;; be refused: the versioner emits rewrites that are correct by construction
-;; (every generated label is proved fresh before the shape is admitted, every
-;; guard operand is proved loop-invariant, and the only new edges are the
-;; guard's and the clone's, whose exit phis the rewrite extends), so the
-;; rejection path has no reachable trigger to exercise it with.
-(define (opt-bce-version-apply-verdict
-  [label : String]
-  [reject-probe : i64]
-  [applied : i64]
-  [func : (& ir.CompilerIrFunction)]
-  [context : (& context OptCfgContext)]) : ResultCompilerOptimizeVerify
-  (if (= reject-probe applied)
-    (Err "optimizer verify: forced versioning rejection")
-    (opt-verify-post label (opt-verify-function-with-context func context))))
+            (opt-verify-assert!
+              "bce_hoist"
+              input-ok?
+              (& next)
+              (opt-verify-function (& next)))
+            (opt-bce-hoist-function-budget-result
+              edits
+              next-context
+              input-ok?
+              next
+              (- budget 1)))]))))
 
 ;; Budgeted multi-application, like the unroller: every round scans the
 ;; natural-loop records once (opt-bce-mb-loops-scan-phased) and applies the
@@ -91188,28 +91055,19 @@
 ;; (opt-bce-mb-self-loop?) -- spend from `self-budget`, every other loop from
 ;; `multi-budget`, and a scan skips the loops of a class whose budget is spent,
 ;; so a function full of tiny self-loops never starves its larger loops (nor
-;; the reverse). Every application rebuilds the function around the rewrite and
-;; is verified on its own; a verifier rejection keeps the last verified state
-;; and retires THAT ONE LOOP for the rest of the invocation (`rejected`, keyed
-;; by loop header), then rescans. A loop the verifier refuses costs the
-;; function's remaining loops nothing -- which is what merged bodies need,
-;; where one bad loop would otherwise suppress every later one -- and, since a
-;; rejected application consumes no budget, the run still gets its full quota
-;; of accepted rewrites. Each rejection adds a label the scan then skips, so
-;; the retry sequence is bounded by the block count. The generated
-;; `__bce_guard` / `__bce_fast` labels make a versioned loop ineligible to
-;; every later scan, so later rounds never re-process it.
+;; the reverse). The generated `__bce_guard` / `__bce_fast` labels make a
+;; versioned loop ineligible to every later scan, so later rounds never
+;; re-process it.
 (define (opt-bce-function-budget-result
   [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [direct-call-clean : (& calls OptSymMap)]
   [len-eq : (& cells OptGlobalCellSummary)]
   [context : OptCfgContext]
+  [input-ok? : bool]
   [func : ir.CompilerIrFunction]
   [self-budget : i64]
   [multi-budget : i64]
-  [rejected : OptLabelSet]
-  [reject-probe : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptFunctionCtxResult
   (when
     (and (<= self-budget 0) (<= multi-budget 0))
@@ -91217,16 +91075,7 @@
   (let
     [name : i64 (opt-function-name (& func))]
     [frame : i64 (opt-function-frame (& func))]
-    [verify? : bool
-      (or
-        (opt-verify-diagnostics-active?)
-        (!= reject-probe (ir.compiler-ir-label-none)))]
-    [saved : ir.CompilerIrFunction
-      (if verify?
-        (ir.clone-compiler-ir-function (& func))
-        (opt-empty-function))]
     [blocks : ir.CompilerIrBlockList (opt-function-take-blocks! (&mut func))]
-    [mark edits.rows.len]
     [hit : OptBceMbScanHit
       (begin
         (opt-bce-trace-function! name)
@@ -91257,59 +91106,38 @@
             entry-label
             (> self-budget 0)
             (> multi-budget 0)
-            rejected
             frame)))]
     (match hit
-      [(Some next-blocks next-frame applied self?)
+      [(Some next-blocks next-frame self?)
         (let
           [next-context : OptCfgContext
             (opt-cfg-context-build-tail-only (& next-blocks))]
           [next : ir.CompilerIrFunction
             (opt-function-replace-frame-blocks func next-frame next-blocks)]
-          (match (if verify?
-            (opt-bce-version-apply-verdict
-              "bce_version"
-              reject-probe
-              applied
-              (& next)
-              (& next-context))
-            (ResultCompilerOptimizeVerify.Ok))
-            [(Ok)
-              (opt-bce-function-budget-result
-                edits
-                type-segment-bases
-                direct-call-clean
-                len-eq
-                next-context
-                next
-                (-
-                  self-budget
-                  (if self?
-                    1
-                    0))
-                (-
-                  multi-budget
-                  (if self?
-                    0
-                    1))
-                rejected
-                reject-probe
-                representations)]
-            [(Err _)
-              (set! edits.rows.len mark)
-              (opt-bce-trace-verify-rejected! applied)
-              (opt-bce-function-budget-result
-                edits
-                type-segment-bases
-                direct-call-clean
-                len-eq
-                context
-                saved
-                self-budget
-                multi-budget
-                (opt-label-add rejected applied)
-                reject-probe
-                representations)]))]
+          (opt-verify-assert!
+            "bce_version"
+            input-ok?
+            (& next)
+            (opt-verify-function (& next)))
+          (opt-bce-function-budget-result
+            edits
+            type-segment-bases
+            direct-call-clean
+            len-eq
+            next-context
+            input-ok?
+            next
+            (-
+              self-budget
+              (if self?
+                1
+                0))
+            (-
+              multi-budget
+              (if self?
+                0
+                1))
+            representations))]
       [(No blocks)
         (Result (opt-function-replace-frame-blocks func frame blocks) context)])))
 
@@ -91698,11 +91526,7 @@
     (if (not candidate?)
       (Result func context)
       (let
-        [diagnostics? : bool (opt-verify-diagnostics-active?)]
-        [saved : ir.CompilerIrFunction
-          (if diagnostics?
-            (ir.clone-compiler-ir-function (& func))
-            (opt-empty-function))]
+        [input-ok? : bool (opt-verify-input-ok? "bce_guard_min" (& func))]
         [frame : i64 (opt-function-frame (& func))]
         [taken : ir.CompilerIrBlockList (opt-function-take-blocks! (&mut func))]
         [natural-loops-guard
@@ -91726,11 +91550,12 @@
                     (& func)
                     next-frame
                     next-blocks)]
-                (match (opt-verify-post
+                (opt-verify-assert!
                   "bce_guard_min"
-                  (opt-verify-function-with-context (& next) next-context))
-                  [(Ok) (Result next next-context)]
-                  [(Err _) (Result saved context)])))])))))
+                  input-ok?
+                  (& next)
+                  (opt-verify-function (& next)))
+                (Result next next-context)))])))))
 
 (define (opt-bce-version-enabled?) : bool
   false)
@@ -91761,19 +91586,18 @@
         direct-call-clean
         len-eq
         context
+        (opt-verify-input-ok? "bce_version" (& func))
         func
         (opt-loop-apply-budget)
         (opt-loop-apply-budget)
-        (Nil)
-        (ir.compiler-ir-label-none)
         representations)
         [(Result versioned versioned-context)
           (match (opt-bce-hoist-function-budget-result
             edits
             versioned-context
+            (opt-verify-input-ok? "bce_hoist" (& versioned))
             versioned
-            (opt-loop-apply-budget)
-            (Nil))
+            (opt-loop-apply-budget))
             [(Result hoisted hoisted-context)
               (unless
                 (opt-pass-same-body? (& hoisted) input-storage input-frame)
@@ -94902,11 +94726,9 @@
   [verified? : bool]
   [uses-cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionCtxResult
-  (if (and
-    (not (opt-verify-diagnostics-active?))
-    (match (& func)
-      [(Function _ _ _ _ blocks _ _)
-        (not (opt-gep-offset-blocks-have-gep-and-add? blocks))]))
+  (if (match (& func)
+    [(Function _ _ _ _ blocks _ _)
+      (not (opt-gep-offset-blocks-have-gep-and-add? blocks))])
     (Result func context)
     (opt-loop-function-rewrite
       "gep_offset"
@@ -97662,7 +97484,7 @@
 ;; dominates), clone the Gep per use: each Load/StorePtr gets its own
 ;; single-use Gep, which the backend then fuses into an indexed memory
 ;; operand. Non-address uses, non-SIB element scales, and multi-source
-;; bases/indices stay untouched. Verifier-gated with fallback like the other
+;; bases/indices stay untouched. Gated on single definitions like the other
 ;; whole-function rewrites.
 (define (opt-gep-const-bytes
   [type-segment-bases : i64]
@@ -98214,9 +98036,7 @@
         (if (not
           (and
             any?
-            (or
-              (opt-verify-diagnostics-active?)
-              (opt-function-entry-ssa-ok? (& func)))
+            (opt-function-single-defs? (& func))
             (opt-gep-split-drop-addr-taken!
               frame
               (& opt-function-addr-taken.marks)
@@ -98225,11 +98045,7 @@
               (& offsets))))
           func
           (let
-            [verify? : bool (opt-verify-diagnostics-active?)]
-            [saved : ir.CompilerIrFunction
-              (if verify?
-                (ir.clone-compiler-ir-function (& func))
-                (opt-empty-function))]
+            [input-ok? : bool (opt-verify-input-ok? "gep_split" (& func))]
             [taken : ir.CompilerIrBlockList
               (opt-function-take-blocks! (&mut func))]
             [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
@@ -98255,13 +98071,12 @@
                         func
                         (array-ref cell 0)
                         next-blocks)]
-                    (if (not verify?)
-                      next
-                      (match (opt-verify-post
-                        "gep_split"
-                        (opt-verify-function (& next)))
-                        [(Ok) next]
-                        [(Err _) saved]))))])))))))
+                    (opt-verify-assert!
+                      "gep_split"
+                      input-ok?
+                      (& next)
+                      (opt-verify-function (& next)))
+                    next))])))))))
 
 ;; Split indexed records after the last GVN and DCE, once only live
 ;; uses remain and GVN cannot merge the addresses again. For a common
@@ -99959,54 +99774,35 @@
     (unless
       (= input-storage (opt-pass-block-storage (& blocks)))
       (opt-use-cache-bump! cache))
-    (if (or
-      (not any?)
-      (and
-        (not (opt-verify-diagnostics-active?))
-        (not (opt-verify-single-defs? params frame (& blocks)))))
+    (if (or (not any?) (not (opt-verify-single-defs? params frame (& blocks))))
       (OptCmpDupTryOutcome.Keep blocks)
       (let
         [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
         [_cell : unit (set! (array-ref cell 0) frame)]
         [budget : (__tl_dyn-array i64) (__tl_make-array i64 1)]
         [_budget : unit (set! (array-ref budget 0) copies)]
-        [verify? : bool
-          (or (opt-verify-diagnostics-active?) (cfg test true false))]
-        (if verify?
-          (let
-            [next-blocks : ir.CompilerIrBlockList
-              (opt-cmp-dup-rewrite-blocks
-                (ir.clone-compiler-ir-block-list (& blocks))
-                (& marks)
-                (& recipes)
-                (&mut cell)
-                (&mut budget))]
-            [next : ir.CompilerIrFunction
-              (opt-function-with-frame-blocks
-                func
-                (array-ref cell 0)
-                next-blocks)]
-            (match (if (opt-verify-diagnostics-active?)
-              (opt-verify-post
-                "opt-cmp-dup-function-with-budget"
-                (opt-verify-function (& next)))
-              (opt-verify-function (& next)))
-              [(Ok) (OptCmpDupTryOutcome.Replace next)]
-              [(Err _) (OptCmpDupTryOutcome.Keep blocks)]))
-          (let
-            [next-blocks : ir.CompilerIrBlockList
-              (opt-cmp-dup-rewrite-blocks
-                blocks
-                (& marks)
-                (& recipes)
-                (&mut cell)
-                (&mut budget))]
-            [next : ir.CompilerIrFunction
-              (opt-function-with-frame-blocks
-                func
-                (array-ref cell 0)
-                next-blocks)]
-            (OptCmpDupTryOutcome.Replace next)))))))
+        [input : ir.CompilerIrFunction
+          (opt-function-with-frame-blocks func frame blocks)]
+        [input-ok? : bool
+          (opt-verify-input-ok? "opt-cmp-dup-function-with-budget" (& input))]
+        [next-blocks : ir.CompilerIrBlockList
+          (opt-cmp-dup-rewrite-blocks
+            (opt-function-take-blocks! (&mut input))
+            (& marks)
+            (& recipes)
+            (&mut cell)
+            (&mut budget))]
+        [next : ir.CompilerIrFunction
+          (opt-function-replace-frame-blocks
+            input
+            (array-ref cell 0)
+            next-blocks)]
+        (opt-verify-assert!
+          "opt-cmp-dup-function-with-budget"
+          input-ok?
+          (& next)
+          (opt-verify-function (& next)))
+        (OptCmpDupTryOutcome.Replace next)))))
 
 (define (opt-cmp-dup-function-cached
   [func : ir.CompilerIrFunction]
@@ -102215,14 +102011,13 @@
     (Result func false)
     (let
       [frame : i64 (opt-function-frame (& func))]
-      [full-verify? : bool
-        (or
-          (opt-verify-diagnostics-active?)
-          (not (opt-cfg-context-all-blocks-reachable? context)))]
+      [input-ok? : bool (opt-verify-input-ok? "successor_sink" (& func))]
       [blocks : ir.CompilerIrBlockList (opt-function-take-blocks! (&mut func))]
       [undo : OptBlockUndo
         (opt-block-undo-new
-          (or full-verify? (cfg test true false))
+          (or
+            (not (opt-cfg-context-all-blocks-reachable? context))
+            (cfg test true false))
           (ir.compiler-ir-block-list-count (& blocks)))]
       [frame-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
       (opt-addr-taken-refresh! frame (& blocks))
@@ -102249,7 +102044,7 @@
                   next
                   next-frame
                   undo
-                  false))))]))))
+                  input-ok?))))]))))
 
 ;; --- global cell reads below their guard -------------------------------------
 ;;
@@ -102631,18 +102426,20 @@
     [(or (I64 _) (Bool _) (Char _) (F64 _) (Unit)) true]
     [_ false]))
 
+;; Only a literal is kept below, so no address-taken var matters and TAKEN is
+;; empty.
 (define (opt-uniform-phi-collect-seq
   [env : OptCopyEnv]
   [outside : (& outside OptVarSet)]
+  [taken : (& OptVarSet)]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [at : i64]) : OptCopyEnv
   (if (>= at (ir.compiler-ir-instr-seq-count instrs))
     env
     (match (ir.compiler-ir-instr-seq-borrow instrs at)
       [(Phi dst inputs _)
-        ;; Only a literal is kept below, so no address-taken var matters.
-        (match (opt-phi-uniform-value (& inputs) dst (& (opt-var-set-new 0)))
-          [(No) (opt-uniform-phi-collect-seq env outside instrs (+ at 1))]
+        (match (opt-phi-uniform-value (& inputs) dst taken)
+          [(No) (opt-uniform-phi-collect-seq env outside taken instrs (+ at 1))]
           [(Some value)
             (if (and
               (opt-uniform-phi-literal? value)
@@ -102650,9 +102447,10 @@
               (opt-uniform-phi-collect-seq
                 (opt-copy-env-push env (OptCopyEntry.Copy dst value))
                 outside
+                taken
                 instrs
                 (+ at 1))
-              (opt-uniform-phi-collect-seq env outside instrs (+ at 1)))])]
+              (opt-uniform-phi-collect-seq env outside taken instrs (+ at 1)))])]
       [_ env])))
 
 ;; IN SERVICE OF SINKING, and the phrase is the admission rule rather than a
@@ -102739,7 +102537,12 @@
                 (opt-rotate-ssa-uses-outside-body
                   (ir.compiler-ir-block-list-view blocks)
                   (opt-natural-loop-body loop))]
-              (opt-uniform-phi-collect-seq env (& outside) instrs 0))])])))
+              (opt-uniform-phi-collect-seq
+                env
+                (& outside)
+                (& (opt-var-set-new 0))
+                instrs
+                0))])])))
 
 (define (opt-uniform-phi-collect-loops
   [env : OptCopyEnv]
@@ -102850,7 +102653,7 @@
                 (Result next true))]
             [_ (Result rewritten true)]))))))
 
-;; Verifier-gated like every other rewrite in the loop cluster. `changed` tells
+;; Gated on SSA like every other rewrite in the loop cluster. `changed` tells
 ;; the caller whether anything was substituted, so a substitution that bought no
 ;; rotation can be thrown away.
 (define (opt-uniform-phi-function-pass-verified
@@ -102858,12 +102661,10 @@
   [context : (&mut context OptCfgContext)]
   [verdict : OptSsaVerdict]) : OptMaybeFunction
   (when
-    (and
-      (not (opt-verify-diagnostics-active?))
-      (match verdict
-        [(Accepted) false]
-        [(Refused) true]
-        [(Unchecked) (not (opt-function-entry-ssa-ok? func))]))
+    (match verdict
+      [(Accepted) false]
+      [(Refused) true]
+      [(Unchecked) (not (opt-function-single-defs? func))])
     (return (No)))
   (match func
     [(Function _ _ _ frame blocks _ _)
@@ -102883,17 +102684,17 @@
                 (let
                   [candidate : ir.CompilerIrFunction
                     (opt-function-with-frame-blocks func frame next)]
-                  (match (opt-verify-at
+                  (opt-verify-at
                     "uniform_phi"
-                    (opt-verify-post
+                    (opt-verify-assert!
                       "uniform_phi"
-                      (opt-verify-function-with-context (& candidate) context)))
-                    [(Ok)
-                      (opt-cfg-index-refresh-blocks!
-                        (&mut context.doms.index)
-                        (opt-function-blocks (& candidate)))
-                      (Some candidate)]
-                    [(Err _) (No)]))
+                      (opt-verify-input-ok? "uniform_phi" func)
+                      (& candidate)
+                      (opt-verify-function (& candidate))))
+                  (opt-cfg-index-refresh-blocks!
+                    (&mut context.doms.index)
+                    (opt-function-blocks (& candidate)))
+                  (Some candidate))
                 (No))])))]))
 
 (define (opt-uniform-phi-rotate-with-context
@@ -112186,12 +111987,11 @@
     (= frame (opt-function-frame func))
     (= storage (opt-pass-body-storage func))))
 
-;; Both entry helpers ask the same full SSA predicate. Reuse its result
-;; only for this generation, and let diagnostic queries keep their own
-;; verifier boundaries.
+;; Both entry helpers ask the same SSA predicate. Reuse its result only for this
+;; generation; the planted-defect run asks at every entry.
 (define (opt-pass-ssa-verdict [state : (& OptPassState)]) : OptSsaVerdict
   (if (and
-    (not (opt-verify-diagnostics-active?))
+    (not (cfg test opt-verify-test-active? false))
     (= state.ssa-verification.gen state.body-gen))
     state.ssa-verification.verdict
     (Unchecked)))
@@ -112782,8 +112582,7 @@
   [verified? : Expr]
   [next : Expr]) : Expr
   `(let
-    [observe? : bool
-      (or (opt-verify-diagnostics-active?) compiler-opt-debug-trace-passes)]
+    [observe? : bool compiler-opt-debug-trace-passes]
     ,(comptime.expr-let-scope
       "admitted?"
       `(or
@@ -113743,14 +113542,12 @@
     ;;
     ;; Verification is consolidated at the cluster head: one full verify of the
     ;; switch-form output, threaded through `verified?`, replaces each cluster
-    ;; pass's entry verify. Every rewriting pass still post-verifies its own
-    ;; rewrite, so a verified input stays verified across the chain. Behind
-    ;; `opt-branch-function-rewrite` and in `preheaders` a rejection is an
-    ;; internal error naming the pass (#9013); the other passes keep their
-    ;; input. The in-place passes without a post-verify (cast_hoist, dead_phi,
-    ;; store_owned_erase, bounds_dom_le, load_combine, the affine fold) must
-    ;; preserve verification: a break there surfaces as the next gated pass's
-    ;; internal error.
+    ;; pass's entry verify. Each pass must hand on a function that verifies.
+    ;; `--verify-ir` checks every rewrite the cluster passes keep, and a
+    ;; rejection is an internal error naming the pass (#9013). The in-place
+    ;; passes it does not check (cast_hoist, dead_phi, store_owned_erase,
+    ;; bounds_dom_le, load_combine, the affine fold) break the next checked
+    ;; rewrite instead, whose internal error blames an earlier change.
     [_sccp-sw-cvp : unit
       (when (!= s.body-gen sccp-sw-gen) (set! s.cvp-final-needed? true))]
     s))
@@ -113808,10 +113605,7 @@
     [s
       (opt-pass-checked
         (if (and
-          (not
-            (or
-              (opt-verify-diagnostics-active?)
-              compiler-opt-debug-trace-passes))
+          (not compiler-opt-debug-trace-passes)
           (= licm-gen s.memos.licm-noop-gen))
           s
           (opt-loop-only
@@ -114102,8 +113896,7 @@
     [post-licm-gen : i64 s.body-gen]
     [s
       (if (and
-        (not
-          (or (opt-verify-diagnostics-active?) compiler-opt-debug-trace-passes))
+        (not compiler-opt-debug-trace-passes)
         (= post-licm-gen s.memos.post-lftr-licm-noop-gen))
         (opt-pass-observed s "post_lftr_licm")
         (opt-stage-ssa-loop
@@ -114610,11 +114403,7 @@
   [summaries : (& OptProgramSummaries)]
   [state : OptPassState]) : OptPassState
   (let
-    [run-cvp? : bool
-      (or
-        state.cvp-final-needed?
-        state.priced?
-        (opt-verify-diagnostics-active?))]
+    [run-cvp? : bool (or state.cvp-final-needed? state.priced?)]
     [run-sink? : bool
       (and
         summaries.global-cell.mod-ref.built?
@@ -114628,70 +114417,53 @@
     (if (or (and (not run-cvp?) (not run-sink?)) (not has-branch?))
       state
       (let
-        [release-fast? : bool
-          (and (not (opt-verify-diagnostics-active?)) (cfg test false true))]
         [ssa-ok? : bool
-          (if release-fast?
-            (match (opt-pass-ssa-verdict (& state))
-              [(Accepted) true]
-              [(Refused) false]
-              [(Unchecked)
-                (match (& state.func)
-                  [(Function _ params _ frame blocks _ _)
-                    (opt-verify-single-defs? params frame blocks)])])
-            true)]
+          (match (opt-pass-ssa-verdict (& state))
+            [(Accepted) true]
+            [(Refused) false]
+            [(Unchecked) (opt-function-single-defs? (& state.func))])]
         (if (not ssa-ok?)
           state
           (let
             [s : OptPassState (opt-pass-ensure-context state)]
-            (if (or
-              release-fast?
-              (opt-verify-entry?
-                "cvp_range_final"
-                (& s.func)
-                (opt-pass-ctx-ref s)))
-              (let
-                [frame : i64 (opt-pass-frame s)]
-                [out : ir.CompilerIrBlockList (opt-pass-take-blocks! s)]
-                [in-storage : u64 (opt-pass-block-storage (& out))]
-                [out-frame : i64 frame]
-                (when
-                  run-cvp?
-                  (match (opt-pass-with-ctx-mut
-                    s
-                    (opt-cvp-range-blocks-with-context-scratch
-                      type-segment-bases
-                      ctx
-                      (opt-pass-params s)
-                      frame
-                      (& summaries.nonneg-globals)
-                      s.memos.range-scratch
-                      out))
-                    [(Result cvp-out cvp-frame)
-                      (set! out cvp-out)
-                      (set! out-frame cvp-frame)]))
-                (when
-                  run-sink?
-                  (opt-pass-with-ctx-mut
-                    s
-                    (begin
-                      (opt-cfg-index-refresh-blocks!
-                        (&mut ctx.doms.index)
-                        (& out))
-                      (match (opt-cell-read-sink-blocks
-                        (& summaries.global-cell.mod-ref)
-                        ctx
-                        out-frame
-                        out)
-                        [(Result sunk _) (set! out sunk)]))))
-                (if (and
-                  (= out-frame frame)
-                  (= (opt-pass-block-storage (& out)) in-storage))
-                  (begin
-                    (opt-pass-restore-blocks! (&mut s) out)
-                    s)
-                  (opt-pass-with-frame-blocks out-frame out s)))
-              s)))))))
+            [frame : i64 (opt-pass-frame s)]
+            [out : ir.CompilerIrBlockList (opt-pass-take-blocks! s)]
+            [in-storage : u64 (opt-pass-block-storage (& out))]
+            [out-frame : i64 frame]
+            (when
+              run-cvp?
+              (match (opt-pass-with-ctx-mut
+                s
+                (opt-cvp-range-blocks-with-context-scratch
+                  type-segment-bases
+                  ctx
+                  (opt-pass-params s)
+                  frame
+                  (& summaries.nonneg-globals)
+                  s.memos.range-scratch
+                  out))
+                [(Result cvp-out cvp-frame)
+                  (set! out cvp-out)
+                  (set! out-frame cvp-frame)]))
+            (when
+              run-sink?
+              (opt-pass-with-ctx-mut
+                s
+                (begin
+                  (opt-cfg-index-refresh-blocks! (&mut ctx.doms.index) (& out))
+                  (match (opt-cell-read-sink-blocks
+                    (& summaries.global-cell.mod-ref)
+                    ctx
+                    out-frame
+                    out)
+                    [(Result sunk _) (set! out sunk)]))))
+            (if (and
+              (= out-frame frame)
+              (= (opt-pass-block-storage (& out)) in-storage))
+              (begin
+                (opt-pass-restore-blocks! (&mut s) out)
+                s)
+              (opt-pass-with-frame-blocks out-frame out s))))))))
 
 (define (opt-instr-var-branch? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
@@ -115193,9 +114965,7 @@
 
 ;; The whole step: forward the pre-copies, then give the threader the join it
 ;; can now read. Both halves are gated on a join actually carrying a pre-copy,
-;; and the forwarded body is verified before the threader is told it is (the
-;; threader's own post-verify still guards the edge rewrite), so a function
-;; this cannot help is handed back byte-for-byte.
+;; and a function this cannot help is handed back byte-for-byte.
 (define (opt-dce-late-unblock-decided-joins
   [type-segment-bases : i64]
   [cache : (&mut OptUseCache)]
@@ -115211,9 +114981,7 @@
             blocks)]
         (if (or
           (= (opt-global-facts-count fact-list) 0)
-          (and
-            (not (opt-verify-diagnostics-active?))
-            (not (opt-function-entry-ssa-ok? (& func)))))
+          (not (opt-function-single-defs? (& func))))
           (Result func false)
           (let
             [forwarded : ir.CompilerIrFunction
@@ -115227,19 +114995,22 @@
                   blocks))]
             (if (opt-function-eq type-segment-bases func forwarded)
               (Result func false)
-              (match (opt-verify-post
-                "opt-dce-late-unblock-decided-joins"
-                (opt-verify-function (& forwarded)))
-                [(Err _) (Result func false)]
-                [(Ok)
-                  (opt-use-cache-bump! cache)
-                  (match (opt-thread-const-branch-function-with-context-result
-                    type-segment-bases
-                    (opt-cfg-context-empty)
-                    true
-                    cache
-                    forwarded)
-                    [(Result threaded _ _) (Result threaded true)])])))))]))
+              (begin
+                (opt-verify-assert!
+                  "opt-dce-late-unblock-decided-joins"
+                  (opt-verify-input-ok?
+                    "opt-dce-late-unblock-decided-joins"
+                    (& func))
+                  (& forwarded)
+                  (opt-verify-function (& forwarded)))
+                (opt-use-cache-bump! cache)
+                (match (opt-thread-const-branch-function-with-context-result
+                  type-segment-bases
+                  (opt-cfg-context-empty)
+                  true
+                  cache
+                  forwarded)
+                  [(Result threaded _ _) (Result threaded true)]))))))]))
 
 ;; Only a defined inline global denotes a fixed storage address. Word cells
 ;; and externs must keep their original capture, even for identical types.
@@ -115601,7 +115372,6 @@
           "licm_unswitch"
           s
           (if (and
-            (not (opt-verify-diagnostics-active?))
             (opt-pass-context-valid? (& s))
             (opt-cfg-no-natural-loops?
               (opt-function-blocks (& s.func))
@@ -116423,7 +116193,6 @@
       (if (or
         (cfg compile-profile true false)
         compiler-opt-debug-trace-passes
-        (opt-verify-diagnostics-active?)
         (>
           (string.string-length
             (& compiler-opt-owned-state.debug-state.dump-pass))
@@ -119887,70 +119656,19 @@
                     0))
                 ok)))))]))
 
-;; Admitted inline sites in the caller currently being rewritten, bumped once
-;; per single-block expansion and per multiblock rewrite. When it is still zero
-;; after the walk, the caller's IR and spans are exactly the input ones, so the
-;; structural re-verify and SSA reconstruction have nothing new to check.
-(define opt-inline-caller-site-count : i64
-  0)
-(define opt-inline-caller-large-sb-sites : i64
-  0)
-(define opt-inline-caller-large-sb-instrs : i64
-  0)
-
-;; Blocks imported into the current caller by the hot-loop-leaf gate alone.
-;; Kept out of `added-so-far` on purpose: a hot-loop-leaf copy must not spend
-;; the caller's shared block fuel, because that fuel is what the caller's own
-;; banked absorptions draw on, and a copy that landed first would evict one of
-;; them. The gate has its own fuel below, and
-;; opt-inline-function-with-spans-walk adds this back when it decides whether
-;; SSA reconstruction has anything new to rebuild.
-(define opt-inline-caller-hot-loop-blocks : i64
-  0)
-
-;; Blocks imported into the current caller by the dominant-reference tier of
-;; the shared-accessor gate alone, on the same terms and for the same reason.
-;; The tier below the dominant floor spends the shared fuel.
-(define opt-inline-caller-accessor-blocks : i64
-  0)
-
-;; Blocks imported into the current caller by the branch-chain gate alone, kept
-;; out of `added-so-far` for exactly the reason above: a chain copy must not
-;; spend the fuel the caller's banked absorptions draw on. The chain gate has
-;; its own fuel (opt-inline-branch-chain-block-fuel), and it needs a separate
-;; accumulator from the hot-loop one because the two admit disjoint shapes --
-;; acyclic bounds-free chains here, cyclic leaves there -- and neither should
-;; be able to exhaust the other's budget.
-(define opt-inline-caller-chain-blocks : i64
-  0)
-
-;; Blocks MOVED into the current caller by the single-reference absorb band,
-;; kept out of `added-so-far` for a reason the three accumulators above do not
-;; have. Those gates copy, and their blocks are held out of the shared fuel so
-;; an import cannot evict a banked absorption. This band does not copy at all:
-;; the callee's body leaves the program at the same moment it enters the
-;; caller, so its blocks are not growth, and charging them to a GROWTH budget
-;; is a category error.
-;;
-;; It is a costly one. The shared fuel is 32 blocks and it is what the ordinary
-;; cost model and the single-block bounds-leaf path spend on cheap accessors;
-;; one large absorption would exhaust it outright and leave every accessor the
-;; caller would have inlined afterwards behind a call.
-;;
-;; The heavy gate still sees these blocks: opt-inline-single-site-absorb-ok?
-;; asks it about `added-so-far` PLUS this accumulator, so the block count past
-;; which the downstream whole-function passes stop running is enforced against
-;; the caller's real size.
-(define opt-inline-caller-absorb-blocks : i64
-  0)
-(define opt-inline-caller-cyclic-absorbed? : bool
-  false)
-(define opt-inline-caller-entry-label : i64
-  (- 0 1))
-(define opt-inline-pred-renames : (__tl_dyn-array OptInlinePredRenameList)
-  (__tl_make-array (OptInlinePredRenameList.Nil)))
-(define opt-inline-current-phi-predecessor? : bool
-  false)
+;; These imports count toward the caller's real size for SSA reconstruction
+;; without spending shared growth fuel. Hot-loop, branch-chain and dominant
+;; accessor copies each have their own budget so none can evict another or a
+;; banked absorption. An absorption moves a body without growing the program,
+;; but the heavy gate still counts its blocks. Checked sites spend the static
+;; planner's residual budget.
+(defstruct OptInlineBandFuel
+  (hot-loop-blocks i64)
+  (chain-blocks i64)
+  (accessor-blocks i64)
+  (absorb-blocks i64)
+  (checked-blocks i64)
+  (cyclic-absorbed? bool))
 
 (define (opt-inline-abort-site-callee? [callee-name : i64]) : bool
   (let
@@ -120966,13 +120684,6 @@
     (ir.compiler-ir-instr-builder-append-seq-range! (&mut builder) b 0 bcount)
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
-;; Per-caller monotonic site counter for `opt-inline-site-prefix`.
-;; `-1` means unseeded for the current caller; lazily seeded above any existing
-;; `i<N>.` label on the caller's first expanded site and preserved across
-;; generations (never reset by `opt-inline-static-generation-begin!`).
-(define opt-inline-caller-next-site : i64
-  -1)
-
 ;; If `label` begins with the inline site prefix `i<N>.` (decimal digits
 ;; followed by `.`), return `N`; otherwise return -1. Used to seed the
 ;; per-caller monotonic site counter above any prefix already present in the
@@ -121025,14 +120736,14 @@
 ;;
 ;; Uniqueness invariant:
 ;; 1. Within one caller invocation (`opt-inline-function-with-spans` or
-;;    `opt-inline-tiny-leaf-function-with-spans`), `opt-inline-caller-next-site`
+;;    `opt-inline-tiny-leaf-function-with-spans`), `next-site`
 ;;    is seeded via `opt-inline-seed-next-site` to `1 + max M` over every
 ;;    pre-existing block label and `BoundsCheck` ok-label beginning with `i<M>.`
 ;;    (or `0` when none exists). Every label emitted by this run therefore has a
 ;;    leading segment `i<N>.` with `N > M`, disjoint from every label already in
 ;;    the caller -- including labels left behind by earlier inline runs, prior
 ;;    generations, or later suffix-appending passes (`__bce_*`, `__preheader`).
-;; 2. `opt-inline-caller-next-site` increments monotonically by 1 on every
+;; 2. `next-site` increments monotonically by 1 on every
 ;;    expanded site across single-block, multiblock, tiny-leaf, throwaway, and
 ;;    multi-generation runs (`opt-inline-static-generation-begin!` does not
 ;;    reset it), so distinct sites in the caller receive distinct leading
@@ -121047,13 +120758,10 @@
 ;;    deterministic block/instruction walk order (never on intern IDs, session
 ;;    state, or cross-function counters), the spelling is byte-identical across
 ;;    single-file, `--batch`, LSP, and TLCI native vs source routes.
-(define (opt-inline-site-prefix [caller-blocks : (& ir.CompilerIrBlockList)]) : String
-  (when
-    (< opt-inline-caller-next-site 0)
-    (set! opt-inline-caller-next-site (opt-inline-seed-next-site caller-blocks)))
+(define (opt-inline-site-prefix [next-site : (&mut i64)]) : String
   (let
-    [site-id : i64 opt-inline-caller-next-site]
-    (+= opt-inline-caller-next-site 1)
+    [site-id : i64 (deref next-site)]
+    (+= (deref next-site) 1)
     (str_cat.str-cat "i" (string.int->string site-id))))
 
 (define (opt-inline-cont-label [prefix : (& str)]) : i64
@@ -121087,12 +120795,6 @@
 (define opt-inline-program-has-cold? : bool
   false)
 (define opt-inline-program-cold-callees : (__tl_dyn-array opt_i64_i64_map.Map)
-  (__tl_make-array (opt_i64_i64_map.with-capacity 0)))
-(define opt-inline-caller-cold? : bool
-  false)
-(define opt-inline-caller-cold-blocks-ready? : bool
-  false)
-(define opt-inline-caller-cold-blocks : (__tl_dyn-array opt_i64_i64_map.Map)
   (__tl_make-array (opt_i64_i64_map.with-capacity 0)))
 
 (define (opt-function-index-defines?
@@ -121137,30 +120839,28 @@
         out))))
 
 (define (opt-inline-current-site-cold?
-  [label : i64]
+  [facts : (&mut OptInlineContext)]
   [caller-blocks : (& ir.CompilerIrBlockList)]) : bool
-  (cond
-    [opt-inline-caller-cold? true]
-    [(not opt-inline-program-has-cold?) false]
-    [else
-      (unless
-        opt-inline-caller-cold-blocks-ready?
-        (set!
-          (array-ref opt-inline-caller-cold-blocks 0)
+  (when facts.cold? (return true))
+  (unless opt-inline-program-has-cold? (return false))
+  (match (& facts.cold-blocks)
+    [(Some labels) (opt_i64_i64_map.contains? labels facts.site.label)]
+    [(No)
+      (let
+        [labels
           (ir.compiler-ir-cold-block-label-set
             caller-blocks
-            (& (array-ref opt-inline-program-cold-callees 0))))
-        (set! opt-inline-caller-cold-blocks-ready? true))
-      (opt_i64_i64_map.contains?
-        (& (array-ref opt-inline-caller-cold-blocks 0))
-        label)]))
+            (& (array-ref opt-inline-program-cold-callees 0)))]
+        [cold? (opt_i64_i64_map.contains? (& labels) facts.site.label)]
+        (set! facts.cold-blocks (OptMaybeBlockLabels.Some labels))
+        cold?)]))
 
 ;; A caller that spent the hot budget must not itself be copied further up.
 (define (opt-inline-lookup-slot
   [census : (& OptInlineCensus)]
   [index : (& OptFunctionIndex)]
   [cname : i64]
-  [caller : i64]
+  [facts : (& OptInlineContext)]
   [scc-result : (& OptSccResult)]
   [caller-scc : i64]
   [multiblock? : bool]
@@ -121174,7 +120874,7 @@
           (= (array-ref scc-result.scc-of slot) caller-scc))
         (and
           (opt-function-is-cold? (& (array-ref index.values slot)))
-          (not opt-inline-caller-cold?)))
+          (not facts.cold?)))
         (None)
         (if (if multiblock?
           (opt-inline-multiblock-callee-ok-cached?
@@ -121182,12 +120882,12 @@
               -1
               slot)
             (& (array-ref index.values slot))
-            caller
+            facts.site.name
             representations)
           (opt-inline-callee-ok-traced?
             slot
             (& (array-ref index.values slot))
-            caller
+            facts.site.name
             representations))
           (Some slot)
           (None)))]
@@ -121280,7 +120980,7 @@
   [callee-instrs : i64]) : bool
   (opt-inline-within-size-cap? blocks callee-instrs 32 6))
 
-(defenum OptMaybeLoopLabels
+(defenum OptMaybeBlockLabels
   (No)
   (Some opt_string_i64_map.Map))
 
@@ -121298,9 +120998,22 @@
   (recursion-known? bool)
   (recursive? bool)
   (instrs i64)
-  (loop-labels OptMaybeLoopLabels))
+  (loop-labels OptMaybeBlockLabels)
+  (entry-label i64)
+  (cold? bool)
+  (cold-blocks OptMaybeBlockLabels)
+  (phi-predecessor? bool)
+  (pred-renames OptInlinePredRenameList)
+  (fuel OptInlineBandFuel)
+  (large-sb-sites i64)
+  (large-sb-instrs i64)
+  (next-site i64))
 
-(define (opt-inline-context [name : i64] [single-site? : bool]) : OptInlineContext
+(define (opt-inline-context
+  [name : i64]
+  [single-site? : bool]
+  [cold? : bool]
+  [blocks : (& ir.CompilerIrBlockList)]) : OptInlineContext
   (OptInlineContext
     (OptInlineLocation name (ir.compiler-ir-label-none))
     single-site?
@@ -121309,7 +121022,16 @@
     false
     false
     -1
-    (OptMaybeLoopLabels.No)))
+    (OptMaybeBlockLabels.No)
+    (opt-cfg-entry-label blocks)
+    cold?
+    (OptMaybeBlockLabels.No)
+    false
+    (OptInlinePredRenameList.Nil)
+    (OptInlineBandFuel 0 0 0 0 0 false)
+    0
+    0
+    -1))
 
 (define (opt-inline-loop-labels-fill!
   [loops : (& loops (Slice OptNaturalLoop))]
@@ -121328,33 +121050,6 @@
               (opt_string_i64_map.insert-ref! out lbl 1))))
         (opt-inline-loop-labels-fill! rest out))]))
 
-(define (opt-inline-caller-walk-begin!
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [cold? : bool]) : unit
-  (opt-inline-checked-literal-table-reset!)
-  (set! opt-inline-caller-cold? cold?)
-  (set! opt-inline-caller-cold-blocks-ready? false)
-  (set! opt-inline-caller-hot-loop-blocks 0)
-  (set! opt-inline-caller-chain-blocks 0)
-  (set! opt-inline-caller-absorb-blocks 0)
-  (set! opt-inline-caller-cyclic-absorbed? false)
-  (set! opt-inline-caller-entry-label (opt-cfg-entry-label blocks))
-  (set! opt-inline-caller-accessor-blocks 0)
-  (set! opt-inline-caller-checked-blocks 0))
-
-;; Drop the remaining global views before rewinding the caller's scratch.
-(define (opt-inline-caller-walk-unpublish!) : unit
-  (opt-inline-checked-literal-table-reset!)
-  (set! opt-inline-caller-cold? false)
-  (when
-    opt-inline-caller-cold-blocks-ready?
-    (set!
-      (array-ref opt-inline-caller-cold-blocks 0)
-      (opt_i64_i64_map.with-capacity 0))
-    (set! opt-inline-caller-cold-blocks-ready? false))
-  (set! (array-ref opt-inline-pred-renames 0) (OptInlinePredRenameList.Nil))
-  (set! opt-inline-caller-next-site -1))
-
 (define (opt-inline-caller-facts-ensure!
   [facts : (&mut OptInlineContext)]
   [caller-blocks : (& ir.CompilerIrBlockList)]) : unit
@@ -121372,7 +121067,7 @@
             (opt-inline-loop-labels-fill!
               (opt_natural_loop_vec.view natural-loops)
               (&mut labels))
-            (set! facts.loop-labels (OptMaybeLoopLabels.Some labels))))))
+            (set! facts.loop-labels (OptMaybeBlockLabels.Some labels))))))
     (set!
       facts.has-bounds?
       (opt-inline-blocks-have-bounds-check? caller-blocks))
@@ -121383,8 +121078,8 @@
   [caller-blocks : (& ir.CompilerIrBlockList)]) : bool
   (opt-inline-caller-facts-ensure! facts caller-blocks)
   (match (& facts.loop-labels)
-    [(OptMaybeLoopLabels.No) false]
-    [(OptMaybeLoopLabels.Some labels)
+    [(OptMaybeBlockLabels.No) false]
+    [(OptMaybeBlockLabels.Some labels)
       (opt_string_i64_map.contains? labels facts.site.label)]))
 
 ;; Recursion is queried independently of the loop and bounds scans.
@@ -121724,8 +121419,7 @@
 ;;      reason every other band refuses it. The shared block fuel is NOT kept:
 ;;      that budget exists to stop a caller from ballooning on copies, and this
 ;;      band makes no copies. Its blocks are not charged to the shared
-;;      accumulator either -- see opt-inline-caller-absorb-blocks, which is
-;;      what makes that statement true rather than merely intended;
+;;      accumulator either (see OptInlineBandFuel);
 ;;   5. AT A STRAIGHT-LINE SITE the body is call-free, the same clause the
 ;;      duplication and recursive-site tiers carry, for the same reason: this
 ;;      band's model cannot price a callee's own calls (see
@@ -121826,7 +121520,7 @@
 ;; prologue, and only an import that costs little can be bought with it.
 ;;
 ;; What the narrow half does NOT keep is the loop phi-predecessor suppression
-;; (opt-inline-current-phi-predecessor?), and that is load-bearing: the
+;; (facts.phi-predecessor?), and that is load-bearing: the
 ;; imports this clause exists for sit in a loop latch that feeds a header phi,
 ;; so the suppression would refuse them. What the suppression stops is the cost
 ;; model's single-reference absorb BONUS buying an admission whose live ranges
@@ -122218,8 +121912,8 @@
     [count : i64 0]
     [labels : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     (match (& facts.loop-labels)
-      [(OptMaybeLoopLabels.No) unit]
-      [(OptMaybeLoopLabels.Some loop-labels)
+      [(OptMaybeBlockLabels.No) unit]
+      [(OptMaybeBlockLabels.Some loop-labels)
         (match blocks
           [(Array seq)
             (for [bi (iterator.range 0 seq.len)]
@@ -122357,19 +122051,17 @@
     (not staging.all?)
     (< staging.sret-index 0)
     (not facts.single-site?)
-    (not opt-inline-caller-cyclic-absorbed?)
-    (= opt-inline-caller-hot-loop-blocks 0)
+    (not facts.fuel.cyclic-absorbed?)
+    (= facts.fuel.hot-loop-blocks 0)
     (opt-inline-within-size-cap? blocks ctx.callee-instrs 128 24)
     (<= ctx.merged-vars 384)
     (<=
       (+
         ctx.caller-blocks
-        (+
-          (+ ctx.added-so-far opt-inline-caller-absorb-blocks)
-          ctx.added-blocks))
+        (+ (+ ctx.added-so-far facts.fuel.absorb-blocks) ctx.added-blocks))
       512)
     (or
-      (= facts.site.label opt-inline-caller-entry-label)
+      (= facts.site.label facts.entry-label)
       (and
         (opt-inline-synth-ready?)
         (<= (opt-inline-synth-for-name index facts.site.name) 1)))
@@ -122399,7 +122091,7 @@
     (not
       (opt-inline-cost-crosses-heavy-gate?
         ctx.caller-blocks
-        (+ ctx.added-so-far opt-inline-caller-absorb-blocks)
+        (+ ctx.added-so-far facts.fuel.absorb-blocks)
         ctx.added-blocks))
     (or
       (and
@@ -122602,8 +122294,8 @@
       (if dominant?
         (opt-inline-gate-budget-ok?
           ctx.caller-blocks
-          (+ ctx.added-so-far opt-inline-caller-accessor-blocks)
-          opt-inline-caller-accessor-blocks
+          (+ ctx.added-so-far facts.fuel.accessor-blocks)
+          facts.fuel.accessor-blocks
           ctx.added-blocks
           160)
         (and
@@ -122674,8 +122366,8 @@
     (opt-inline-within-size-cap? blocks ctx.callee-instrs 128 64)
     (opt-inline-gate-budget-ok?
       ctx.caller-blocks
-      (+ ctx.added-so-far opt-inline-caller-chain-blocks)
-      opt-inline-caller-chain-blocks
+      (+ ctx.added-so-far facts.fuel.chain-blocks)
+      facts.fuel.chain-blocks
       ctx.added-blocks
       128)
     call-free?
@@ -122760,8 +122452,7 @@
 ;; import REMOVES the call, so there is no call hole left to split, and the
 ;; caller's loop-carried values are live across straight-line code instead.
 ;; The per-caller import budget, spent from the gate's own accumulator
-;; (opt-inline-caller-hot-loop-blocks), not from the shared block fuel: see
-;; that variable's comment for the eviction it exists to prevent.
+;; (see OptInlineBandFuel), leaves shared block fuel for other sites.
 ;; 32 blocks is one copy of the largest admitted shape; a caller holding two
 ;; sites of the same leaf takes the first and keeps the second's call. A budget
 ;; for a second probe copy loses: the second copy's allocation churn exceeds a
@@ -122803,8 +122494,8 @@
   (opt-inline-caller-facts-ensure! facts caller-blocks)
   (and
     (match (& facts.loop-labels)
-      [(OptMaybeLoopLabels.No) true]
-      [(OptMaybeLoopLabels.Some labels) (= (opt_string_i64_map.len labels) 0)])
+      [(OptMaybeBlockLabels.No) true]
+      [(OptMaybeBlockLabels.Some labels) (= (opt_string_i64_map.len labels) 0)])
     (not (opt-inline-caller-recursive? facts caller-blocks))))
 
 (define (opt-inline-hot-loop-leaf-ok-with-summary?
@@ -122819,8 +122510,8 @@
     (not addr-taken?)
     (opt-inline-gate-budget-ok?
       ctx.caller-blocks
-      (+ ctx.added-so-far opt-inline-caller-hot-loop-blocks)
-      opt-inline-caller-hot-loop-blocks
+      (+ ctx.added-so-far facts.fuel.hot-loop-blocks)
+      facts.fuel.hot-loop-blocks
       ctx.added-blocks
       32)
     call-free?
@@ -124695,8 +124386,6 @@
   false)
 (define opt-inline-checked-generation : i64
   1)
-(define opt-inline-caller-checked-blocks : i64
-  0)
 (define opt-inline-checked-site-position : i64
   (- 0 1))
 
@@ -124740,7 +124429,6 @@
 (define (opt-inline-static-caller-begin!) : unit
   (set! opt-inline-checked-position-refused? false)
   (set! opt-inline-checked-generation 1)
-  (set! opt-inline-caller-checked-blocks 0)
   (set! opt-inline-static-caller-blocks 0)
   (set! opt-inline-static-caller-instrs 0)
   (set! opt-inline-static-caller-vars 0)
@@ -124751,20 +124439,12 @@
   (set! opt-inline-static-caller-initial-blocks 0)
   (set! opt-inline-static-caller-initial-instrs 0)
   (set! opt-inline-static-gen-call-carrying? false)
-  (set! opt-inline-static-selected-count 0)
-  (set! opt-inline-caller-large-sb-sites 0)
-  (set! opt-inline-caller-large-sb-instrs 0)
-  (set! opt-inline-caller-next-site -1))
+  (set! opt-inline-static-selected-count 0))
 
-;; Intentionally leaves `opt-inline-caller-next-site` untouched so later
-;; generations on the same caller never reuse an earlier generation's `i<N>`.
 (define (opt-inline-static-generation-begin!) : unit
   (+= opt-inline-checked-generation 1)
-  (set! opt-inline-caller-checked-blocks 0)
   (set! opt-inline-static-gen-call-carrying? false)
-  (set! opt-inline-static-selected-count 0)
-  (set! opt-inline-caller-large-sb-sites 0)
-  (set! opt-inline-caller-large-sb-instrs 0))
+  (set! opt-inline-static-selected-count 0))
 
 (define (opt-inline-static-callee-site-count [callee-name : i64]) : i64
   (for [i (iterator.range 0 opt-inline-static-caller-callee-count)]
@@ -126229,7 +125909,7 @@
     (when
       (or
         inputs.census.optimize-for-size
-        (opt-inline-current-site-cold? ctx.facts.site.label ctx.caller-body))
+        (opt-inline-current-site-cold? ctx.facts ctx.caller-body))
       (return
         (or
           (and
@@ -126330,9 +126010,9 @@
         (and
           large-scale?
           (<= ctx.caller-blocks 512)
-          (< opt-inline-caller-large-sb-sites 16)
-          (<= (+ opt-inline-caller-large-sb-instrs callee-instrs) 256)
-          (not opt-inline-caller-cold?)
+          (< ctx.facts.large-sb-sites 16)
+          (<= (+ ctx.facts.large-sb-instrs callee-instrs) 256)
+          (not ctx.facts.cold?)
           (let
             [refs : i64
               (opt-inline-census-refcount
@@ -126358,8 +126038,8 @@
                 (or (<= refs 16) (>= caller-freq 16))
                 (not summary.has-tail-call?)
                 (<= summary.non-trap-call-count 1)))))
-        (+= opt-inline-caller-large-sb-sites 1)
-        (+= opt-inline-caller-large-sb-instrs callee-instrs)
+        (+= ctx.facts.large-sb-sites 1)
+        (+= ctx.facts.large-sb-instrs callee-instrs)
         (return true))
       false)))
 
@@ -126393,7 +126073,7 @@
     inputs.census
     inputs.index
     site.callee
-    ctx.facts.site.name
+    ctx.facts
     inputs.scc-result
     ctx.caller-scc
     false
@@ -126431,13 +126111,13 @@
                     ctx)
                   (return false))
                 (let
-                  [prefix : String (opt-inline-site-prefix ctx.caller-body)]
+                  [prefix : String
+                    (opt-inline-site-prefix (&mut ctx.facts.next-site))]
                   [instrs
                     (match blocks
                       [(Array seq)
                         (match (ir.compiler-ir-block-seq-borrow seq 0)
                           [(Block _ instrs) instrs])])]
-                  (+= opt-inline-caller-site-count 1)
                   (when
                     (< (deref run-start) cursor)
                     (ir.compiler-ir-instr-builder-append-seq-range!
@@ -126847,7 +126527,7 @@
                         caller-name)
                       (not
                         (opt-inline-current-site-cold?
-                          site-ctx.facts.site.label
+                          site-ctx.facts
                           site-ctx.caller-body))
                       (opt-inline-bounds-loop-site-in-loop?
                         site-ctx.facts
@@ -126879,7 +126559,7 @@
                 (or
                   census.optimize-for-size
                   (opt-inline-current-site-cold?
-                    site-ctx.facts.site.label
+                    site-ctx.facts
                     site-ctx.caller-body))
                 (if (and
                   (not tail-site?)
@@ -127021,9 +126701,7 @@
                   callee-instrs
                   added-blocks
                   const-args
-                  (and
-                    absorbable-here?
-                    (not opt-inline-current-phi-predecessor?))
+                  (and absorbable-here? (not site-ctx.facts.phi-predecessor?))
                   site-ctx.caller-blocks
                   site-ctx.added-so-far)
                 (and
@@ -127083,7 +126761,7 @@
                 (not
                   (opt-inline-cost-crosses-heavy-gate?
                     site-ctx.caller-blocks
-                    (+ site-ctx.added-so-far opt-inline-caller-absorb-blocks)
+                    (+ site-ctx.added-so-far site-ctx.facts.fuel.absorb-blocks)
                     added-blocks)))]
             [tail-only-callee? : bool
               (and (<= summary.return-count 0) summary.has-tail-call?)]
@@ -127206,58 +126884,25 @@
               (NoSitePlan)))
           (NoSitePlan)))]))
 
-;; Keep these two emission boundaries separate: prefix rewriting happens
-;; before the site note; label/frame construction happens before import
-;; charging.
-(define (opt-inline-site-note!
-  [ctx : (&mut (OptInlineSpanSiteCtx caller walk))]
-  [plan : (& plan OptInlineSitePlan)]
-  [callee-name : i64]) : unit
-  (+= opt-inline-caller-site-count 1)
-  (when
-    plan.band-admits?
-    (opt-inline-trace-band-admit! ctx.facts ctx.caller-body callee-name plan)))
-
+;; Planning simulates the same independent charges as the cloner.
 (define (opt-inline-site-charge!
+  [fuel : (&mut OptInlineBandFuel)]
   [plan : (& plan OptInlineSitePlan)]
   [prefix-added : i64]) : i64
-  (let
-    [_hot-loop-bump : unit
-      (if plan.hot-import?
-        (+= opt-inline-caller-hot-loop-blocks plan.added-blocks)
-        unit)]
-    [_chain-bump : unit
-      (if plan.chain-import?
-        (+= opt-inline-caller-chain-blocks plan.added-blocks)
-        unit)]
-    [_absorb-bump : unit
-      (when
-        plan.absorb-import?
-        (+= opt-inline-caller-absorb-blocks plan.added-blocks))]
-    [_cyclic-bump : unit
-      (when plan.cyclic-absorb? (set! opt-inline-caller-cyclic-absorbed? true))]
-    [_accessor-bump : unit
-      (if plan.accessor-import?
-        (+= opt-inline-caller-accessor-blocks plan.added-blocks)
-        unit)]
-    [_checked-bump : unit
-      (when
-        plan.checked?
-        (+= opt-inline-caller-checked-blocks plan.added-blocks))]
-    ;; A hot-loop, chain, accessor, absorb or static-residual import's blocks
-    ;; stay out of the shared accumulator; each gate charged its own above.
-    [added2 : i64
-      (+
-        prefix-added
-        (if (or
-          plan.hot-import?
-          plan.chain-import?
-          plan.absorb-import?
-          plan.accessor-import?
-          plan.checked?)
-          0
-          plan.added-blocks))]
-    added2))
+  (when plan.hot-import? (+= fuel.hot-loop-blocks plan.added-blocks))
+  (when plan.chain-import? (+= fuel.chain-blocks plan.added-blocks))
+  (when plan.absorb-import? (+= fuel.absorb-blocks plan.added-blocks))
+  (when plan.cyclic-absorb? (set! fuel.cyclic-absorbed? true))
+  (when plan.accessor-import? (+= fuel.accessor-blocks plan.added-blocks))
+  (when plan.checked? (+= fuel.checked-blocks plan.added-blocks))
+  (if (or
+    plan.hot-import?
+    plan.chain-import?
+    plan.absorb-import?
+    plan.accessor-import?
+    plan.checked?)
+    prefix-added
+    (+ prefix-added plan.added-blocks)))
 
 (defstruct OptInlineStaticPlanState
   (type-segment-bases i64)
@@ -127457,7 +127102,7 @@
       inputs.census
       inputs.index
       cname
-      facts.site.name
+      facts
       inputs.scc-result
       st.caller-scc
       true
@@ -127526,7 +127171,10 @@
                   (set! st.any-site-possible? true)
                   (set!
                     st.sim-added
-                    (opt-inline-site-charge! (& plan) st.sim-added))
+                    (opt-inline-site-charge!
+                      (&mut facts.fuel)
+                      (& plan)
+                      st.sim-added))
                   (+= st.sim-band-total plan.added-blocks)]
                 [(NoSitePlan)
                   (when
@@ -127536,7 +127184,7 @@
                   ;; cloner rejects cold-block residual sites anyway) so they
                   ;; never burn per-caller budgets or evict warm sites.
                   (unless
-                    (opt-inline-current-site-cold? facts.site.label blocks)
+                    (opt-inline-current-site-cold? facts blocks)
                     (let
                       [summary : OptInlineCalleeSummary
                         (opt-inline-callee-summary-at
@@ -127963,7 +127611,7 @@
     (or
       (not opt-inline-checked-active?)
       inputs.census.optimize-for-size
-      opt-inline-caller-cold?
+      facts.cold?
       (and
         (>= (opt-inline-static-icache-scale) 4)
         (or
@@ -128022,7 +127670,7 @@
               (when
                 (opt-inline-instr-seq-has-site-from? iseq)
                 (set!
-                  opt-inline-current-phi-predecessor?
+                  facts.phi-predecessor?
                   (opt_string_i64_map.contains? phi-predecessors label))
                 (set! facts.site.label label)
                 (let
@@ -128041,12 +127689,7 @@
                       shallow-loop-map
                       representations))))]))])
     ;; Reset simulated band counters before the real cloner pass runs.
-    (set! opt-inline-caller-hot-loop-blocks 0)
-    (set! opt-inline-caller-chain-blocks 0)
-    (set! opt-inline-caller-absorb-blocks 0)
-    (set! opt-inline-caller-accessor-blocks 0)
-    (set! opt-inline-caller-cyclic-absorbed? false)
-    (set! opt-inline-caller-checked-blocks 0)
+    (set! facts.fuel (OptInlineBandFuel 0 0 0 0 0 false))
     (let
       [selected : i64
         (if (> st.cand-count 0)
@@ -128313,8 +127956,15 @@
               [(State prefix-instrs prefix-vars prefix-added spans2)
                 (let
                   [_site-note : unit
-                    (opt-inline-site-note! ctx (& plan) callee-name)]
-                  [prefix : String (opt-inline-site-prefix ctx.caller-body)]
+                    (when
+                      plan.band-admits?
+                      (opt-inline-trace-band-admit!
+                        ctx.facts
+                        ctx.caller-body
+                        callee-name
+                        (& plan)))]
+                  [prefix : String
+                    (opt-inline-site-prefix (&mut ctx.facts.next-site))]
                   [entry-label : i64
                     (opt-inline-maybe-prefix-label
                       (& prefix)
@@ -128328,7 +127978,11 @@
                           cvars
                           (opt-inline-frame-growth cvars plan.np))
                         plan.tail-slots))]
-                  [added2 : i64 (opt-inline-site-charge! (& plan) prefix-added)]
+                  [added2 : i64
+                    (opt-inline-site-charge!
+                      (&mut ctx.facts.fuel)
+                      (& plan)
+                      prefix-added)]
                   [clone-base : i64
                     (if (> plan.staging.count 0)
                       (+ prefix-vars plan.np)
@@ -128462,11 +128116,11 @@
                                       caller
                                       call-instr))]
                                 (when
-                                  opt-inline-current-phi-predecessor?
+                                  ctx.facts.phi-predecessor?
                                   (opt-inline-pred-renames-add!
                                     ctx.head-label
                                     cont-label
-                                    (&mut (array-ref opt-inline-pred-renames 0))))
+                                    (&mut ctx.facts.pred-renames)))
                                 (SomeSpanBlockRewrite
                                   (ir.compiler-ir-blocks-with-tail
                                     (opt-blocks-append
@@ -128499,7 +128153,7 @@
     inputs.census
     inputs.index
     site.callee
-    ctx.facts.site.name
+    ctx.facts
     inputs.scc-result
     ctx.caller-scc
     true
@@ -128594,7 +128248,7 @@
           (ir.compiler-ir-instr-seq-set! instrs restore-pos instr))))
     (let
       [whole-block? : bool (and (= lead.len 0) (= ctx.seq-start 0))]
-      [sites-before : i64 opt-inline-caller-site-count]
+      [site-before : i64 ctx.facts.next-site]
       (match (opt-inline-walk-instr-seq-with-spans-from
         instrs
         (ir.compiler-ir-instr-seq-count instrs)
@@ -128604,7 +128258,7 @@
         cur-spans
         representations)
         [(State new-instrs vars2 added2 spans2)
-          (if (and whole-block? (= opt-inline-caller-site-count sites-before))
+          (if (and whole-block? (= ctx.facts.next-site site-before))
             (KeepSpanBlockRewrite spans2)
             (SomeSpanBlockRewrite
               (ir.compiler-ir-blocks
@@ -128625,7 +128279,7 @@
   [out-spans : ir.CompilerSourceSpans]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptInlineMaybeSpanBlockRewrite
   (set!
-    opt-inline-current-phi-predecessor?
+    ctx.facts.phi-predecessor?
     (opt_string_i64_map.contains? phi-predecessors label))
   (set! ctx.facts.site.label label)
   (set! ctx.head-label label)
@@ -128848,18 +128502,6 @@
           (arena.set! enclosing))
         ok))))
 
-;; INL-19: a body the absorb band moved in exposes sites inside the caller.
-(define (opt-inline-checked-absorb-exposed-sites?) : bool
-  (> opt-inline-caller-absorb-blocks 0))
-
-;; SW-SPINE: a walk moved a body in and a hot depth-0 site had been refused on
-;; position against the pre-walk snapshot.
-(define (opt-inline-checked-shape-changed-sites?) : bool
-  (and opt-inline-checked-position-refused? (> opt-inline-caller-site-count 0)))
-
-(define opt-inline-caller-rewrote? : bool
-  false)
-
 (defstruct OptInlineFunctionSpans
   (function ir.CompilerIrFunction)
   (spans ir.CompilerSourceSpans))
@@ -128875,11 +128517,14 @@
     i64
     i64
     OptPureCallTable
-    ir.CompilerSourceSpans))
+    ir.CompilerSourceSpans
+    option_i64.Option))
 
 ;; Run one static planning + single-pass cloner + phi-repair step on a caller
 ;; without running SSA reconstruction yet, so SSA reconstruction runs at most
-;; once per caller after all generations complete.
+;; once per caller after all generations complete. Only a rewrite exposing
+;; more sites returns a rescan seed. Even a label-free splice spends an ID,
+;; so rebuilding that seed from the rewritten blocks would reuse IDs.
 (define (opt-inline-run-static-pass
   [type-segment-bases : i64]
   [name : i64]
@@ -128890,7 +128535,7 @@
   [inputs : (OptInlineSpanInputs index census scc-result source-spans)]
   [caller-scc : i64]
   [out-spans : ir.CompilerSourceSpans]
-  [require-residual? : bool]
+  [resume : option_i64.Option]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptInlinePassResult
   (unless
     (opt-blocks-any-seq? (& blocks) opt-inline-instr-seq-has-site-from?)
@@ -128899,20 +128544,18 @@
     [facts
       (opt-inline-context
         name
-        (opt-inline-census-single-site? inputs.index inputs.census name))]
+        (opt-inline-census-single-site? inputs.index inputs.census name)
+        cold?
+        (& blocks))]
     [caller-blocks : i64 (ir.compiler-ir-block-list-count blocks)]
     [phi-predecessors : opt_string_i64_map.Map
       (opt-inline-blocks-phi-predecessors-map (& blocks))]
     (when
       (= opt-inline-checked-generation 1)
       (set! opt-inline-static-caller-initial-blocks caller-blocks))
-    (set! opt-inline-caller-site-count 0)
-    (set! opt-inline-caller-large-sb-sites 0)
-    (set! opt-inline-caller-large-sb-instrs 0)
-    (opt-inline-caller-walk-begin! (& blocks) cold?)
+    (opt-inline-checked-literal-table-reset!)
     (opt-inline-checked-literal-table-arm! vars)
     (opt-function-addr-taken-invalidate!)
-    (set! (array-ref opt-inline-pred-renames 0) (OptInlinePredRenameList.Nil))
     (let
       [block-mb : (__tl_dyn-array bool) (__tl_make-array bool caller-blocks)]
       [shallow-loop-map : opt_i64_i64_map.Map
@@ -128938,15 +128581,13 @@
       [_recursive : bool (opt-inline-caller-recursive? (&mut facts) (& blocks))]
       [_instr-count : i64
         (opt-inline-caller-facts-instr-count (&mut facts) (& blocks))]
-      [_cold : bool (opt-inline-current-site-cold? facts.site.label (& blocks))]
+      [_cold : bool (opt-inline-current-site-cold? (&mut facts) (& blocks))]
       [_literals : unit (opt-inline-checked-literal-table-ensure! (& blocks))]
       [_addr-taken : unit (opt-addr-taken-refresh! vars (& blocks))]
-      [_site-seed : unit
-        (when
-          (< opt-inline-caller-next-site 0)
-          (set!
-            opt-inline-caller-next-site
-            (opt-inline-seed-next-site (& blocks))))]
+      [first-site : i64
+        (match resume
+          [(Some next-site) next-site]
+          [(None) (opt-inline-seed-next-site (& blocks))])]
       [pure-sites : OptPureCallTable (opt-pure-call-table-empty)]
       [_collect-sites : unit
         (when
@@ -128956,8 +128597,11 @@
             (ir.compiler-ir-block-list-view (& blocks))
             (&mut pure-sites)))]
       (when
-        (or (< selected 0) (and require-residual? (<= selected 0)))
+        (or
+          (< selected 0)
+          (and (option_i64.is-some? (& resume)) (<= selected 0)))
         (return (Unchanged blocks vars out-spans)))
+      (set! facts.next-site first-site)
       (match (opt-inline-blocks-with-spans
         blocks
         (& phi-predecessors)
@@ -128974,35 +128618,43 @@
         [(Blocks new-blocks new-vars added next-spans)
           (let
             [repaired : ir.CompilerIrBlockList
-              (if (> opt-inline-caller-site-count 0)
+              (if (> facts.next-site first-site)
                 (opt-inline-repair-phi-predecessors
                   new-blocks
-                  (& (array-ref opt-inline-pred-renames 0)))
+                  (& facts.pred-renames))
                 new-blocks)]
             (when
-              (> opt-inline-caller-site-count 0)
-              (when
-                (opt-inline-structure-ok-reclaiming? (& repaired))
-                (let
-                  [extra-blocks : i64
+              (and
+                (> facts.next-site first-site)
+                (opt-inline-structure-ok-reclaiming? (& repaired)))
+              (let
+                [extra-blocks : i64
+                  (+
+                    added
                     (+
-                      added
+                      facts.fuel.hot-loop-blocks
                       (+
-                        opt-inline-caller-hot-loop-blocks
+                        facts.fuel.chain-blocks
                         (+
-                          opt-inline-caller-chain-blocks
-                          (+
-                            opt-inline-caller-accessor-blocks
-                            (+
-                              opt-inline-caller-absorb-blocks
-                              opt-inline-caller-checked-blocks)))))]
-                  (return
-                    (Rewritten
-                      repaired
-                      new-vars
-                      extra-blocks
-                      pure-sites
-                      (opt-inline-append-spans out-spans (& next-spans)))))))
+                          facts.fuel.accessor-blocks
+                          (+ facts.fuel.absorb-blocks facts.fuel.checked-blocks)))))]
+                ;; A moved body or a call-bearing copy exposes new sites.
+                ;; A hot site refused on position may fit the changed shape.
+                [rescan : option_i64.Option
+                  (if (or
+                    (> facts.fuel.absorb-blocks 0)
+                    opt-inline-static-gen-call-carrying?
+                    opt-inline-checked-position-refused?)
+                    (Some facts.next-site)
+                    (None))]
+                (return
+                  (Rewritten
+                    repaired
+                    new-vars
+                    extra-blocks
+                    pure-sites
+                    (opt-inline-append-spans out-spans (& next-spans))
+                    rescan))))
             (Unchanged repaired new-vars out-spans))]))))
 
 (define (opt-inline-function-with-spans
@@ -129014,7 +128666,6 @@
   [out-spans : ir.CompilerSourceSpans]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptInlineMaybeFunctionSpans
   (opt-inline-static-caller-begin!)
-  (set! opt-inline-caller-rewrote? false)
   (let
     [name : i64 (opt-function-name func)]
     [frame : i64 (opt-function-frame func)]
@@ -129026,6 +128677,7 @@
     [cur-spans : ir.CompilerSourceSpans out-spans]
     [total-extra : i64 0]
     [rewrote? : bool false]
+    [rescan : option_i64.Option (None)]
     [sites : OptPureCallTable (opt-pure-call-table-empty)]
     (match (opt-inline-run-static-pass
       type-segment-bases
@@ -129037,9 +128689,10 @@
       inputs
       caller-scc
       cur-spans
-      false
+      (None)
       representations)
-      [(Rewritten next-blocks next-vars extra pure-sites next-spans)
+      [(Rewritten next-blocks next-vars extra pure-sites next-spans resume)
+        (set! rescan resume)
         (set! cur-blocks next-blocks)
         (set! cur-vars next-vars)
         (set! total-extra extra)
@@ -129052,14 +128705,10 @@
         (set! cur-spans kept-spans)])
     (when
       (and
-        rewrote?
+        (option_i64.is-some? (& rescan))
         opt-inline-checked-active?
         (< (opt-inline-static-icache-scale) 8)
-        (< opt-inline-checked-generation (opt-inline-static-max-generations))
-        (or
-          (opt-inline-checked-absorb-exposed-sites?)
-          opt-inline-static-gen-call-carrying?
-          (opt-inline-checked-shape-changed-sites?)))
+        (< opt-inline-checked-generation (opt-inline-static-max-generations)))
       (opt-inline-static-generation-begin!)
       (match (opt-inline-run-static-pass
         type-segment-bases
@@ -129071,9 +128720,9 @@
         inputs
         caller-scc
         cur-spans
-        true
+        rescan
         representations)
-        [(Rewritten next-blocks next-vars extra _pure-sites next-spans)
+        [(Rewritten next-blocks next-vars extra _pure-sites next-spans _)
           (set! cur-blocks next-blocks)
           (set! cur-vars next-vars)
           (+= total-extra extra)
@@ -129084,7 +128733,6 @@
           (set! cur-spans kept-spans)]))
     ;; The walk's set describes the body before the rewrite.
     (opt-function-addr-taken-invalidate!)
-    (set! opt-inline-caller-rewrote? rewrote?)
     (let
       [next : ir.CompilerIrFunction
         (opt-function-with-frame-blocks func cur-vars cur-blocks)]
@@ -129278,7 +128926,8 @@
 
 (defstruct OptInlineTinySite
   (caller i64)
-  (vars i64))
+  (vars i64)
+  (next-site i64))
 
 (define (opt-inline-tiny-leaf-expand
   [instr : (& ir.CompilerIrInstr)]
@@ -129308,33 +128957,30 @@
                     [staging : OptInlineArgStaging
                       (opt-inline-arg-staging cparams cargs cblocks false -1)]
                     [prefix : String
-                      (opt-inline-site-prefix
-                        (& (ir.compiler-ir-block-list-empty)))]
+                      (opt-inline-site-prefix (&mut site.next-site))]
                     [cret-ty : ast.AstType (ir-ty cret)]
-                    (+= opt-inline-caller-site-count 1)
-                    (let
-                      [clone-base : i64
-                        (opt-inline-expand-site!
-                          (match cblocks
-                            [(Array seq)
-                              (match (ir.compiler-ir-block-seq-borrow seq 0)
-                                [(Block _ instrs) instrs])])
-                          (OptInlineExit.Bind dst)
-                          (OptInlineExpansion
-                            (& cret-ty)
-                            (OptInlineCloneCtx site.caller cname np site.vars)
-                            (& prefix)
-                            source-spans
-                            instr)
-                          cargs
-                          cparams
-                          (& staging)
-                          spans
-                          builder)]
-                      (set!
-                        site.vars
-                        (+ clone-base (opt-inline-frame-growth cvars np)))
-                      (return true)))))])]
+                    [clone-base : i64
+                      (opt-inline-expand-site!
+                        (match cblocks
+                          [(Array seq)
+                            (match (ir.compiler-ir-block-seq-borrow seq 0)
+                              [(Block _ instrs) instrs])])
+                        (OptInlineExit.Bind dst)
+                        (OptInlineExpansion
+                          (& cret-ty)
+                          (OptInlineCloneCtx site.caller cname np site.vars)
+                          (& prefix)
+                          source-spans
+                          instr)
+                        cargs
+                        cparams
+                        (& staging)
+                        spans
+                        builder)]
+                    (set!
+                      site.vars
+                      (+ clone-base (opt-inline-frame-growth cvars np)))
+                    (return true))))])]
         [(None) unit])]
     [_ unit])
   false)
@@ -129343,7 +128989,7 @@
   [instrs : (&mut instrs ir.CompilerIrInstrSeq)]
   [index : (& OptFunctionIndex)]
   [flags : (& (__tl_dyn-array bool))]
-  [site : OptInlineTinySite]
+  [site : (&mut OptInlineTinySite)]
   [source-spans : (& ir.CompilerSourceSpans)]
   [spans : ir.CompilerSourceSpans]) : OptInlineSpanState
   (let
@@ -129357,7 +129003,7 @@
           (ir.compiler-ir-instr-seq-borrow instrs cursor)
           index
           flags
-          (&mut site)
+          site
           source-spans
           (&mut edits)
           (&mut builder))
@@ -129376,8 +129022,7 @@
   [blocks : ir.CompilerIrBlockList]
   [index : (& index OptFunctionIndex)]
   [flags : (& (__tl_dyn-array bool))]
-  [func-name : i64]
-  [vars : i64]
+  [site : (&mut OptInlineTinySite)]
   [source-spans : (& source-spans ir.CompilerSourceSpans)]
   [out-spans : ir.CompilerSourceSpans]) : OptInlineSpanBlocks
   (match blocks
@@ -129386,7 +129031,6 @@
         [count : i64 (ir.compiler-ir-block-seq-count blocks-owned)]
         [out : ir.CompilerIrBlockBuilder
           (ir.compiler-ir-block-builder-with-capacity count)]
-        [vars-now : i64 vars]
         [spans-now : ir.CompilerSourceSpans out-spans]
         (for [at (iterator.range 0 count)]
           (let
@@ -129409,19 +129053,22 @@
                       (&mut instrs)
                       index
                       flags
-                      (OptInlineTinySite func-name vars-now)
+                      site
                       source-spans
                       spans-now)
-                      [(State next-instrs next-vars _ next-spans)
+                      [(State next-instrs _ _ next-spans)
                         (ir.compiler-ir-block-builder-push!
                           (&mut out)
                           (ir.CompilerIrBlock.Block label next-instrs))
-                        (set! vars-now next-vars)
                         (set! spans-now next-spans)])
                     (ir.compiler-ir-block-builder-push!
                       (&mut out)
                       (ir.CompilerIrBlock.Block label instrs))))])))
-        (Blocks (ir.compiler-ir-block-builder-to-list out) vars-now 0 spans-now))]))
+        (Blocks
+          (ir.compiler-ir-block-builder-to-list out)
+          site.vars
+          0
+          spans-now))]))
 
 (define (opt-inline-tiny-leaf-function-with-spans
   [func : ir.CompilerIrFunction]
@@ -129443,11 +129090,9 @@
           (OptInlineMaybeFunctionSpans.Unchanged
             (Function name params ret-ty vars blocks abi cold?)
             (ir.compiler-source-spans-empty))
-          (begin
-            (set! opt-inline-caller-site-count 0)
-            (set!
-              opt-inline-caller-next-site
-              (opt-inline-seed-next-site (& blocks)))
+          (let
+            [first-site (opt-inline-seed-next-site (& blocks))]
+            [site (OptInlineTinySite name vars first-site)]
             (opt-function-addr-taken-install! vars (& blocks))
             (let
               [rewritten : OptInlineSpanBlocks
@@ -129455,16 +129100,14 @@
                   blocks
                   index
                   flags
-                  name
-                  vars
+                  (&mut site)
                   source-spans
                   (ir.compiler-source-spans-empty))]
-              (set! opt-inline-caller-next-site -1)
               (opt-function-addr-taken-invalidate!)
               (match rewritten
                 [(Blocks new-blocks new-vars _ next-spans)
                   (if (and
-                    (> opt-inline-caller-site-count 0)
+                    (> site.next-site first-site)
                     (opt-inline-structure-ok-reclaiming? (& new-blocks)))
                     (OptInlineMaybeFunctionSpans.Rewritten
                       (Function
@@ -129546,7 +129189,11 @@
               (& current-spans)
               representations
               true)))
-          [(or (Rewritten function added) (Unchanged function added))
+          [(Unchanged function _)
+            (set!
+              (array-ref index.values slot)
+              (opt-optimizer-input-place pools input slot (& function)))]
+          [(Rewritten function added)
             (match (in-arena
               scratch
               (unsafe
@@ -129587,15 +129234,13 @@
                     (opt-optimizer-input-place pools input slot (& next))))])
             (set!
               current-spans
-              (opt-inline-append-spans current-spans (& added)))])
-        (when
-          opt-inline-caller-rewrote?
-          (in-arena
-            scratch
-            (opt-inline-callee-summary-refresh!
-              slot
-              (& (array-ref index.values slot)))))
-        (opt-inline-caller-walk-unpublish!)
+              (opt-inline-append-spans current-spans (& added)))
+            (in-arena
+              scratch
+              (opt-inline-callee-summary-refresh!
+                slot
+                (& (array-ref index.values slot))))])
+        (opt-inline-checked-literal-table-reset!)
         (arena.rewind-safe! phase)
         ;; The slot's caller phase is complete: its body is placed and
         ;; published, its spans escaped and its scratch rewound. Only now may
@@ -130021,7 +129666,6 @@
     [hot? (= scale 0)]
     (unless
       (and
-        opt-inline-caller-rewrote?
         (not census.optimize-for-size)
         (> (opt-inline-census-refcount-slot census slot) 0)
         (if hot?
@@ -130109,7 +129753,7 @@
           (opt-inline-restore! index census slot true))
         (return out))
       (unless fits? (opt-inline-restore! index census slot false))
-      (opt-inline-caller-walk-unpublish!)
+      (opt-inline-checked-literal-table-reset!)
       (opt-inline-caller
         pools
         bases
@@ -130971,6 +130615,7 @@
   (call-memory i64)
   (call-clean i64)
   (return-alias i64)
+  ;; -1 stands for a global it only reads.
   (global-write-ids (__tl_dyn-array i64)))
 
 (defstruct OptExternalSummaries
@@ -131077,12 +130722,14 @@
             [writes-local? : bool false]
             [gw-count : i64
               (array-length (array-ref src.entries i).global-write-ids)]
-            (when
-              (and (not noreturn?) (> gw-count 0))
-              (opt_i64_i64_map.insert-ref! (&mut hgw-map) id 1))
             (unless
               noreturn?
               (for [wi (iterator.range 0 gw-count)]
+                (when
+                  (>=
+                    (array-ref (array-ref src.entries i).global-write-ids wi)
+                    0)
+                  (opt_i64_i64_map.insert-ref! (&mut hgw-map) id 1))
                 (when
                   (opt_i64_i64_map.contains?
                     (& global-set)
@@ -142273,16 +141920,9 @@
               (unsafe
                 (arena.tl_arena_set enclosing))]
             [_disarm-input-chunks : unit (opt-inline-input-chunks-disarm!)]
-            ;; The inline stage rebinds its two module-level tables on the way
-            ;; out, and it does so while its own arena is current. Rebind them
-            ;; again here so neither global names storage inside the arena this
-            ;; function is about to destroy.
+            ;; Rebind owned state outside the inline arena before its release.
             [_rebind-inline-globals : unit
-              (begin
-                (opt-inline-owned-state-reset! false)
-                (set!
-                  (array-ref opt-inline-pred-renames 0)
-                  (OptInlinePredRenameList.Nil)))]
+              (opt-inline-owned-state-reset! false)]
             ;; At level 2 the walk has placed every surviving body in the
             ;; optimizer-input arena, and it reset its callee-cost memo and its
             ;; synth, owned-state and pure-call tables on the way out. The prune

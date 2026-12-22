@@ -67689,9 +67689,12 @@
   (:cold) : TcUnboundSuggestion
   (let
     [migration : String
-      (if (string.eq name "string->int")
-        "string->int was removed — add (import stdlib.string) and use string.>int"
-        "")]
+      (cond
+        [(string.eq name "string->int")
+          "string->int was removed — add (import stdlib.string) and use string.>int"]
+        [(string.eq name "int->string")
+          "int->string is provided by stdlib.string — add (import stdlib.string.int->string)"]
+        [else ""])]
     (if (> (string.string-length migration) 0)
       (Help migration)
       (let
@@ -73832,29 +73835,39 @@
           result)
         (tc-ctfe-helper-callee ctx env func-id message))]))
 
-;; Inside a comptime body a callee no binding or declaration claims may be a
-;; compile-time helper; otherwise the callee's typing error MESSAGE stands. A
-;; name qualified by a module other than the stdlib's denotes that module's
-;; function, so it stays unbound here as at runtime.
+;; Only compile-time helpers may supply a missing callee in a checked body.
+;; The runtime call dispatch already resolved string builtins and declarations
+;; in the caller's scope. Their macro signatures belong to transformers only.
 (define (tc-ctfe-helper-callee
   [ctx : TcContext]
   [env : TcTypeEnv]
   [func-id : i64]
   [message : String]) : ResultTcType
   (let
+    [kinds : i64 (tc-context-shared-field ctx ctfe-int-kinds i64)]
+    [_ : unit (when (= kinds 0) (return (Err message)))]
     [name : i64
       (tc-expr-var-name-id
         (tc-context-expr-segment-bases ctx)
         (& (tc-context-expr-get ctx func-id)))]
     [helper : i64
       (if (< name 0)
-        -1
+        (return (Err message))
         (ctfe_support.ctfe-comptime-helper-call-name-id name))]
     [found : ast.AstMaybeType ast.AstMaybeType.No]
     (when
       (and
-        (>= name 0)
-        (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
+        (or
+          (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? helper)
+          ;; Only bare length has an import-free builtin signature.
+          (and (= helper cbi.compiler-builtin-id-length) (!= name helper))
+          (= helper cbi.compiler-builtin-id-string-to-int)
+          (ctfe_support.ctfe-builtin-int-to-string-id? helper))
+        (ctfe_support.ctfe-call-targets-checked? kinds))
+      ;; Specialization reports the error before the body suggestion pass.
+      (return (Err (tc-unbound-finalize-located-error message))))
+    (when
+      (and
         (not (tc-name-lexically-bound-id? env name))
         (or
           (< (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0)
@@ -83950,6 +83963,8 @@
 
 (defenum TcFreeVarQuery
   (Names TcStringList bool)
+  ;; A spelling query that records the newest free runtime binder.
+  (Captures spec.SpecLocalScope (MutPtr i64))
   (SourceIds cis.InternStructuralSessionHandle i64 i64)
   ;; One environment key (`tc-env-name-key-id`): a binder is told apart from
   ;; a same-spelled one by its hygiene identity, as scope lookup does.
@@ -83976,7 +83991,7 @@
   [bound : TcFreeVarBound]
   [name-id : i64]) : TcFreeVarBound
   (match query
-    [(Names _ _)
+    [(or (Names _ _) (Captures _ _))
       (match bound
         [(Names items)
           (Names (tc-string-list-add items (tc-env-key-name-text name-id)))]
@@ -84053,25 +84068,51 @@
         [(Param name _ _) (set! out (tc-free-var-bound-add query out name))]))
     out))
 
-;; `text` names one of `names` (not shadowed by `bound`), directly or as the
-;; root local of a dotted field path (`names.items` uses `names`).
-(define (tc-free-name-text-matches?
-  [names : (& names TcStringList)]
+;; The walk stops at a match. For captures an older hit is provisional:
+;; append order increases along the active path, so only its head is final.
+(define (tc-free-name-matches?
+  [query : (& query TcFreeVarQuery)]
   [bound : (& bound TcStringList)]
   [text : (& text str)]) : bool
-  (or
-    (and
-      (tc-string-list-contains-ref names text)
-      (not (tc-string-list-contains-ref bound text)))
-    (let
-      [dot : i64 (string.index-of-byte text 1 (cast 46 : u8))]
+  (match query
+    [(Names names _)
       (and
-        (> dot 0)
-        (let
-          [root : String (string.substring text 0 dot)]
+        (tc-string-list-contains-ref names text)
+        (not (tc-string-list-contains-ref bound text)))]
+    [(Captures scope newest)
+      (let
+        [node (spec.spec-local-lookup scope tc-env-key-name-text text)]
+        (and
+          (>= node 0)
+          (not (tc-string-list-contains-ref bound text))
+          (unsafe
+            (when (> node (ptr-read newest)) (ptr-write! newest node))
+            (= node scope.head))))]
+    [_ false]))
+
+;; Reads of a dotted path also name its root. A set! target is exact.
+(define (tc-free-var-text-matches?
+  [query : (& query TcFreeVarQuery)]
+  [bound : (& bound TcFreeVarBound)]
+  [var-name : i64]
+  [read? : bool]) : bool
+  (match bound
+    [(Names items)
+      (let
+        [text (tc-env-key-name-text var-name)]
+        (or
+          (tc-free-name-matches? query items (& text))
           (and
-            (tc-string-list-contains-ref names (& root))
-            (not (tc-string-list-contains-ref bound (& root)))))))))
+            read?
+            (let
+              [dot (string.index-of-byte (& text) 1 (cast 46 : u8))]
+              (and
+                (> dot 0)
+                (tc-free-name-matches?
+                  query
+                  items
+                  (& (string.substring (& text) 0 dot))))))))]
+    [_ false]))
 
 (define (tc-free-var-source-id-matches?
   [session : cis.InternStructuralSessionHandle]
@@ -84117,15 +84158,8 @@
   [bound : (& bound TcFreeVarBound)]
   [var-name : i64]) : bool
   (match query
-    [(Names names _)
-      (let
-        [text : String (tc-env-key-name-text var-name)]
-        (and
-          (tc-string-list-contains-ref names (& text))
-          (match bound
-            [(Names bound-names)
-              (not (tc-string-list-contains-ref bound-names (& text)))]
-            [_ true])))]
+    [(or (Names _ _) (Captures _ _))
+      (tc-free-var-text-matches? query bound var-name false)]
     [(SourceIds session target-1 target-2)
       (tc-free-var-source-id-matches? session target-1 target-2 bound var-name)]
     [(Keys session target)
@@ -84308,15 +84342,9 @@
   (match expr
     [(Var var-name)
       (match query
-        [(Names names sets-only?)
-          (and
-            (not sets-only?)
-            (let
-              [text : String (tc-env-key-name-text var-name)]
-              (match bound
-                [(Names bound-names)
-                  (tc-free-name-text-matches? names bound-names (& text))]
-                [_ false])))]
+        [(Names _ true) false]
+        [(or (Names _ false) (Captures _ _))
+          (tc-free-var-text-matches? query bound var-name true)]
         [(SourceIds session target-1 target-2)
           (tc-free-var-source-id-matches?
             session
@@ -87944,23 +87972,35 @@
     [mctx : TcContext (tc-context-with-module-id ctx (& module) arg.module)]
     ;; The provider of the declaration's source, as its check sets it.
     (tc-context-set-decl-path-provenance! mctx paths arg.decl)
-    (for [index (iterator.range 0 (array-length arg.locals))]
+    (when
+      (>= arg.locals.head 0)
+      ;; The query borrows this result slot only for the synchronous walk.
       (let
-        [name : String (tc-env-key-name-text (array-ref arg.locals index))]
+        [newest : i64 -1]
+        [query : TcFreeVarQuery
+          (Captures
+            arg.locals
+            (unsafe
+              (ptr-addr-of newest)))]
+        [bound : TcFreeVarBound (Names (Nil))]
+        (tc-expr-uses-free-var?
+          (tc-context-expr-bases mctx)
+          (& (tc-context-expr-get mctx arg.expr))
+          (& query)
+          (& bound))
         (when
-          (tc-expr-uses-free-name?
-            (tc-context-expr-bases mctx)
-            (& (tc-context-expr-get mctx arg.expr))
-            (string.copy (& name))
-            (Nil))
-          (return
-            (ctfe_support.ctfe-eval-error-id
-              (& (tc-context-pools mctx))
-              arg.expr
-              (str_cat.str-cat
-                "compile-time evaluation cannot reference runtime variable '"
-                name
-                "'"))))))
+          (>= newest 0)
+          (let
+            [data (spec.spec-template-shadow-state-data arg.locals.state)]
+            [name (tc-env-key-name-text (array-ref data.slots newest).slot)]
+            (return
+              (ctfe_support.ctfe-eval-error-id
+                (& (tc-context-pools mctx))
+                arg.expr
+                (str_cat.str-cat
+                  "compile-time evaluation cannot reference runtime variable '"
+                  name
+                  "'")))))))
     ;; The written types obey the source policy, as in a checked declaration.
     (match (tc-source-expr-id-policy-ok
       mctx
@@ -104984,6 +105024,11 @@
 (define (tc-global-effect-safe-read-key [indirect : i64] [global : i64]) : i64
   (tc-global-effect-read-key indirect (+ indirect global)))
 
+;; A mutable borrow takes this key beside the write's, for module interfaces:
+;; only the global of such a borrow must not be read.
+(define (tc-global-effect-borrow-key [indirect : i64] [global : i64]) : i64
+  (tc-global-effect-safe-read-key indirect (+ indirect global)))
+
 ;; A read of global `(shr code 1)`: its read key, then its safe-read key unless
 ;; the low bit of `code` marks it inside `unsafe`.
 (define (tc-global-effect-add-read!
@@ -105044,7 +105089,8 @@
   [ctx : (& ctx TcContext)]
   [collector : (&mut collector TcGlobalEffectCollector)]
   [node : i64]
-  [name : i64]) : unit
+  [name : i64]
+  [borrow? : bool]) : unit
   (when
     (or
       collector.prefix-only
@@ -105053,25 +105099,18 @@
   (let
     [handle : i64 (tc-global-effect-collector-handle! ctx collector name)]
     (when
-      (and
-        (csym.compiler-symbols-handle-found? handle)
-        (or
-          (=
-            (csym.compiler-symbol-handle-kind handle)
-            (csym.compiler-symbol-kind-value-define))
-          (and
-            (!=
-              (tc-job-state-tli-facts-ptr (tc-context-job-state (deref ctx)))
-              0)
-            (=
-              (csym.compiler-symbol-handle-kind handle)
-              (csym.compiler-symbol-kind-extern)))))
+      (tc-spawn-global-value-symbol? (deref ctx) handle)
       (let
         [global : i64 (csym.compiler-symbol-handle-index handle)]
+        (tc-global-effect-record! collector node 1 global)
         (unless
-          (and
-            (!= collector.spawn-state 0)
-            (not (tc-spawn-global-value-symbol? (deref ctx) handle)))
+          collector.address-only
+          (tc-global-effect-graph-add-write! (&mut collector.graph) node global))
+        (when
+          (and borrow? (= collector.spawn-state 0))
+          (set!
+            global
+            (tc-global-effect-borrow-key collector.graph.indirect global))
           (tc-global-effect-record! collector node 1 global)
           (unless
             collector.address-only
@@ -105106,7 +105145,7 @@
     (tc-context-expr-bases ctx)
     (& (tc-context-expr-get ctx place)))
     [(Some name)
-      (tc-global-effect-write-name! (& ctx) collector node name)
+      (tc-global-effect-write-name! (& ctx) collector node name false)
       (tc-arena-store-name-use! (& ctx) collector name -1)]
     [(No) unit]))
 
@@ -105777,6 +105816,10 @@
 
 (define (tc-plain-effect-wild-node [indirect : i64]) : i64
   (+ indirect 1))
+
+;; The key of every call of a function value in a module interface's graph.
+(define tc-plain-effect-open-key : i64
+  -1)
 
 (define (tc-plain-effect-union-nodes [state : (MutPtr TcGlobalCallEffects)]) : i64
   (let
@@ -108539,9 +108582,9 @@
                               name)]
                           (when
                             (csym.compiler-symbols-handle-found? handle)
-                            (if (=
-                              (csym.compiler-symbol-handle-kind handle)
-                              (csym.compiler-symbol-kind-value-define))
+                            (if (tc-spawn-global-value-symbol?
+                              (deref ctx)
+                              handle)
                               (when
                                 need-read
                                 (tc-global-effect-read!
@@ -108588,6 +108631,39 @@
               (set! span-id cur)
               (set! cur-head false))
             (break)))))))
+
+;; `node` borrows `place` mutably: it may write the global it is part of.
+(define (tc-global-effect-borrow-mutably!
+  [ctx : (& ctx TcContext)]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [node : i64]
+  [place : i64]) : unit
+  (match (tc-move-root-projection-var-id
+    collector.expr-bases
+    (& (ast.ast-expr-segment-bases-get collector.expr-bases place)))
+    [(Some root)
+      (if (tc-global-effect-bound-contains? collector root)
+        (tc-arena-store-name-use! ctx collector root -1)
+        (set! collector.arena-pure false))
+      (tc-global-effect-write-name! ctx collector node root true)]
+    [(No) unit])
+  (when
+    collector.arena
+    (let
+      [exempt : bool collector.exempt-borrow]
+      (set! collector.exempt-borrow false)
+      (when
+        (and
+          (not exempt)
+          (tc-global-effect-global-place? ctx collector place true))
+        (tc-arena-store-place-effect!
+          (deref ctx)
+          collector
+          node
+          place
+          place
+          -1
+          0)))))
 
 (define (tc-global-effect-scan-nonleaf!
   [ctx : (& ctx TcContext)]
@@ -108710,11 +108786,7 @@
                         collector
                         var-name)]
                     (when
-                      (and
-                        (csym.compiler-symbols-handle-found? handle)
-                        (=
-                          (csym.compiler-symbol-handle-kind handle)
-                          (csym.compiler-symbol-kind-value-define)))
+                      (tc-spawn-global-value-symbol? (deref ctx) handle)
                       (tc-global-effect-read! collector node handle false))))))
             (if collector.arena
               (let
@@ -108725,6 +108797,20 @@
                 (tc-global-effect-scan! ctx collector node func-source-id true)
                 (set! collector.call-head-peeled prev-peeled))
               (tc-global-effect-scan! ctx collector node func-source-id true)))
+          ;; Typing borrows the source of a mutable subview as `&mut` does.
+          (when
+            (and
+              (>= var-name 0)
+              (< callee 0)
+              (> args.len 0)
+              (tc-slice-call-mutable?
+                (tc-slice-view-spelling-kind
+                  (& (tc-env-key-name-text var-name)))))
+            (tc-global-effect-borrow-mutably!
+              ctx
+              collector
+              node
+              (ast.ast-expr-list-get args 0 -1)))
           (if explicit
             (for [index (iterator.range 0 args.len)]
               (set! collector.exempt-borrow true)
@@ -108757,7 +108843,7 @@
             (effect_words.push-ref! (&mut collector.scan-inputs) cur))
           (unless
             is-local
-            (tc-global-effect-write-name! ctx collector node name)
+            (tc-global-effect-write-name! ctx collector node name false)
             (when
               (and collector.arena (not collector.address-only))
               (tc-arena-store-effect!
@@ -108778,72 +108864,7 @@
       [(Borrow mutable _ place)
         (when
           mutable
-          (match (tc-move-root-projection-var-id
-            collector.expr-bases
-            (& (ast.ast-expr-segment-bases-get collector.expr-bases place)))
-            [(Some root)
-              (if (tc-global-effect-bound-contains? collector root)
-                (tc-arena-store-name-use! ctx collector root -1)
-                (let
-                  [handle : i64
-                    (tc-global-effect-collector-handle! ctx collector root)]
-                  (when
-                    (csym.compiler-symbols-handle-found? handle)
-                    (let
-                      [kind : i64 (csym.compiler-symbol-handle-kind handle)]
-                      (when
-                        (= kind (csym.compiler-symbol-kind-value-define))
-                        (set! collector.arena-pure false))
-                      (when
-                        (and
-                          (not collector.prefix-only)
-                          (or
-                            (not collector.address-only)
-                            collector.capture-scan)
-                          (or
-                            (= kind (csym.compiler-symbol-kind-value-define))
-                            (and
-                              (!=
-                                (tc-job-state-tli-facts-ptr
-                                  (tc-context-job-state (deref ctx)))
-                                0)
-                              (= kind (csym.compiler-symbol-kind-extern)))))
-                        (let
-                          [global : i64
-                            (csym.compiler-symbol-handle-index handle)]
-                          (unless
-                            (and
-                              (!= collector.spawn-state 0)
-                              (not
-                                (tc-spawn-global-value-symbol?
-                                  (deref ctx)
-                                  handle)))
-                            (tc-global-effect-record! collector node 1 global)
-                            (unless
-                              collector.address-only
-                              (tc-global-effect-graph-add-write!
-                                (&mut collector.graph)
-                                node
-                                global)))))))))]
-            [(No) unit]))
-        (when
-          (and
-            collector.arena
-            mutable
-            (not
-              (let
-                [exempt : bool collector.exempt-borrow]
-                (set! collector.exempt-borrow false)
-                exempt))
-            (tc-global-effect-global-place? ctx collector place true))
-          (tc-arena-store-place-effect!
-            (deref ctx)
-            collector
-            node
-            place
-            place
-            -1
-            0))
+          (tc-global-effect-borrow-mutably! ctx collector node place))
         (when
           (and
             collector.prefix-only
@@ -109956,6 +109977,7 @@
   (let
     [abi-callback? : bool
       (match metadata
+        [(ast.AstExternMetadata.Metadata _ _ _ _ (Package _ _ _ _)) true]
         [(ast.AstExternMetadata.Metadata abi _ _ _ _)
           (match abi
             [(ast.AstExternAbi.CVarargsOpen) true]
@@ -110037,8 +110059,7 @@
   [collector : (&mut collector TcGlobalEffectCollector)]
   [index : i64]
   [module-id : i64]
-  [name : i64]
-  [package? : bool]) : bool
+  [name : i64]) : bool
   (tc-with-tli-facts
     [facts owner]
     false
@@ -110057,35 +110078,20 @@
               (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)]
             (for [wi (iterator.range 0 (array-length row.global-writes))]
               (let
-                [w : tli_hydrate.TliHydratedGlobalWrite
-                  (array-ref row.global-writes wi)]
-                [handle : i64 (tc-global-effect-handle owner Nil w.symbol-id)]
-                (when
-                  (csym.compiler-symbols-handle-found? handle)
-                  (let
-                    [kind : i64 (csym.compiler-symbol-handle-kind handle)]
-                    (when
-                      (or
-                        (= kind (csym.compiler-symbol-kind-value-define))
-                        (= kind (csym.compiler-symbol-kind-extern)))
-                      (let
-                        [global : i64
-                          (csym.compiler-symbol-handle-index handle)]
-                        (tc-global-effect-record! collector index 1 global)
-                        (unless
-                          collector.address-only
-                          (global_effects.add-write!
-                            (&mut collector.graph)
-                            index
-                            global))))))))
-            ;; The package path already connected the whole callable union,
-            ;; but keep arena callbacks in `union-declarations` for arena scans.
-            (when
-              package?
-              (when
-                (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)
-                (set! collector.contributes true))
-              (return true))
+                [w (array-ref row.global-writes wi)]
+                [handle (tc-global-effect-handle owner Nil w.symbol-id)]
+                (if (!= (cast w.flags : i64) tli.tli-global-read-only)
+                  (tc-global-effect-write-name!
+                    (& owner)
+                    collector
+                    index
+                    w.symbol-id
+                    false)
+                  (when
+                    (and
+                      (not collector.arena)
+                      (tc-spawn-global-value-symbol? owner handle))
+                    (tc-global-effect-read! collector index handle false)))))
             ;; The arena graph reaches the union only through what the
             ;; interface names: all of it, or the call buckets by type.
             (when
@@ -110324,71 +110330,31 @@
                         module-id
                         name
                         (& ty)))
-                    (match meta
-                      [(ast.AstExternMetadata.Metadata
-                          _
-                          _
-                          _
-                          _
-                          (Package _ _ _ _))
-                        ;; Package bodies may invoke a consumer callback retained
-                        ;; by an earlier call. Keep the whole callable union in
-                        ;; addition to the summary's writes to exported globals;
-                        ;; the arena graph reads all of that off the row.
-                        (unless
-                          (and
-                            collector.arena
-                            (= collector.spawn-state 0)
-                            (tc-tli-hydrated-seed-global-effects!
-                              owner
-                              collector
-                              index
-                              module-id
-                              name
-                              false))
-                          (tc-global-effect-add-call!
-                            collector
-                            index
-                            collector.graph.indirect)
-                          (unless
-                            (or collector.arena (!= collector.spawn-state 0))
-                            (let
-                              [_ : bool
-                                (tc-tli-hydrated-seed-global-effects!
-                                  owner
-                                  collector
-                                  index
-                                  module-id
-                                  name
-                                  true)]
-                              unit)))]
-                      [_
-                        (unless
-                          (and
-                            (= collector.spawn-state 0)
-                            (tc-tli-hydrated-seed-global-effects!
-                              owner
-                              collector
-                              index
-                              module-id
-                              name
-                              false))
-                          ;; A foreign C/FFI function that accepts a callback
-                          ;; pointer (such as Windows `CreateThread`) can invoke
-                          ;; TypeLisp code indirectly via that callback.
-                          (when
-                            (and
-                              (match kind
-                                [(Function) true]
-                                [_ false])
-                              (tc-global-effect-extern-takes-callback?
-                                owner
-                                meta
-                                (& ty)))
-                            (tc-global-effect-add-call!
-                              collector
-                              index
-                              collector.graph.indirect)))]))))]
+                    (unless
+                      (and
+                        (= collector.spawn-state 0)
+                        (tc-tli-hydrated-seed-global-effects!
+                          owner
+                          collector
+                          index
+                          module-id
+                          name))
+                      ;; Without a row, a package function may call any function
+                      ;; value, as may a C function that takes a callback (such
+                      ;; as Windows `CreateThread`).
+                      (when
+                        (and
+                          (match kind
+                            [(Function) true]
+                            [_ false])
+                          (tc-global-effect-extern-takes-callback?
+                            owner
+                            meta
+                            (& ty)))
+                        (tc-global-effect-add-call!
+                          collector
+                          index
+                          collector.graph.indirect))))))]
             [(DefDispatch _ _ variants)
               (for [variant (iterator.range 0 variants.len)]
                 (match (ast.ast-dispatch-variant-list-get
@@ -110492,6 +110458,10 @@
                     (&mut g)
                     count
                     (tc-plain-effect-wild-node count))
+                  (global_effects.add-write!
+                    (&mut g)
+                    (tc-plain-effect-wild-node count)
+                    tc-plain-effect-open-key)
                   g)
                 (global_effects.new 0))
               (arena_store_nodes.with-capacity 0)
@@ -111123,7 +111093,10 @@
         (deref state).temporary-callers)]
     (when
       (and
-        (> (tc_i64_i64_map.len (& callers)) 0)
+        (or
+          (> (tc_i64_i64_map.len (& callers)) 0)
+          (unsafe
+            (deref state).plain-split))
         (not
           (tc-global-effect-query-pending?
             state
@@ -116588,6 +116561,231 @@
                 (arena.tl_arena_destroy scratch)))))))
     out))
 
+;; A dependency was checked with its own function values only: check this
+;; program's against the borrows its interface names (`tli-extract-borrowed!`).
+(define (tc-global-borrow-late-diagnostics!
+  [ctx : TcContext]
+  [paths : (& ast.AstDeclPathList)]
+  [out : (&mut out cdiag.CompilerDiagnosticList)]) : unit
+  (tc-with-tli-facts
+    [facts ctx]
+    unit
+    (for [i (iterator.range 0 (/ facts.borrowed-calls.len 2))]
+      (let
+        [state (tc-global-call-effects-ensure! ctx)]
+        [count (csym.compiler-symbols-decl-count (tc-context-symbols ctx))]
+        [set (array-ref facts.borrowed-calls.slots (+ (* 2 i) 1))]
+        [borrowed
+          (array-ref
+            (array-ref
+              facts.write-sets.slots
+              (array-ref facts.borrowed-calls.slots (* 2 i)))
+            0)]
+        [handle (tc-global-effect-handle ctx Nil borrowed.symbol-id)]
+        [global (csym.compiler-symbol-handle-index handle)]
+        [key
+          (if (= (cast borrowed.flags : i64) tli.tli-global-read-only)
+            (tc-global-effect-safe-read-key count global)
+            global)]
+        [calls
+          (if (< set 0)
+            1
+            (array-length (array-ref facts.arena-call-sets.slots set)))]
+        (when
+          (csym.compiler-symbols-handle-found? handle)
+          (for [k (iterator.range 0 calls)]
+            (let
+              [node count]
+              (when
+                (>= set 0)
+                (let
+                  [type
+                    (tli_hydrate.tli-hydrate-type
+                      (tli_hydrate.tli-hydrated-facts-arena-call-type
+                        (& facts)
+                        (array-ref
+                          (array-ref facts.arena-call-sets.slots set)
+                          k)))]
+                  (set!
+                    node
+                    (tc-plain-effect-func-node! ctx (& type) true count))))
+              (tc-global-call-effects-collect! ctx state node false)
+              (let
+                [path (tc-global-effect-witness! state node key)]
+                (when
+                  (> path.len 0)
+                  (cdiag.compiler-diagnostic-list-push!
+                    out
+                    (tc-global-borrow-callback-diag
+                      ctx
+                      paths
+                      (str_cat.str-cat
+                        (tc-global-effect-message
+                          ctx
+                          borrowed.symbol-id
+                          key
+                          (& path))
+                        "; a package dependency calls function values of this type while it borrows the global")
+                      global
+                      (& path)))
+                  (return unit))))))))))
+
+;; The path of each declaration of `decls` in symbol order from `next`: its own
+;; in `paths`, else `path`, the enclosing module body's.
+(define (tc-fill-decl-paths!
+  [out : (&mut (__tl_dyn-array String))]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [path : (& str)]
+  [next : i64])
+  (:cold) : i64
+  (for [i (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (let
+      [decl (ast.ast-decl-list-ref-borrowed decls i)]
+      [own (ast.ast-decl-path-list-get paths i (string.copy path))]
+      (match decl
+        [(ModuleBody _ body)
+          (set!
+            next
+            (tc-fill-decl-paths!
+              out
+              body
+              (& (ast.ast-decl-path-list-new))
+              (& own)
+              next))]
+        [_
+          (when
+            (csym.compiler-symbol-decl-counts-for-index? decl)
+            (when
+              (< next (array-length (deref out)))
+              (set! (array-ref (deref out) next) own))
+            (+= next 1))])))
+  next)
+
+(define (tc-decl-paths-by-index
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [count : i64])
+  (:cold) : (__tl_dyn-array String)
+  (let
+    [out (__tl_make-array String count)]
+    [_ (tc-fill-decl-paths! (&mut out) decls paths "" 0)]
+    out))
+
+;; `message` at the function value that `path` calls first: a lambda of the
+;; last bucket of `path` that names what comes next, else a declaration.
+(define (tc-global-borrow-callback-diag
+  [ctx : TcContext]
+  [paths : (& ast.AstDeclPathList)]
+  [message : String]
+  [global : i64]
+  [path : (& path effect_words.Vec)])
+  (:cold) : cdiag.CompilerDiagnostic
+  (let
+    [table (tc-context-symbols ctx)]
+    [count (csym.compiler-symbols-decl-count table)]
+    [step : i64 0]
+    (while (>= (effect_words.get path step 0) count)
+      (+= step 1))
+    (let
+      [files
+        (match (tc-context-program ctx)
+          [(Program decls)
+            (tc-decl-paths-by-index (& (deref decls)) paths count)])]
+      [next (effect_words.get path step global)]
+      [bucket (effect_words.get path (- step 1) -1)]
+      ;; A lambda or function of the program, then a value naming another one.
+      (for [at (iterator.range 0 (* 2 count))]
+        (let
+          [index (% at count)]
+          (match (csym.compiler-symbols-decl-unwrapped-ref-at-index table index)
+            [(or (DefFn _ _ _ _ body _) (Def _ _ _ body))
+              (let
+                [found
+                  (tc-global-borrow-lambda
+                    (tc-context-with-nominal-owner-index-module ctx index)
+                    body
+                    (if (< at count)
+                      bucket
+                      -2)
+                    next)]
+                (when (and (< found 0) (= index next)) (set! found body))
+                (when
+                  (>= found 0)
+                  (return
+                    (cdiag.compiler-diagnostic-with-fallback-path
+                      (tc-expr-id-diag
+                        (tc-context-pools-ref (& ctx))
+                        found
+                        message)
+                      (string.copy (& (array-ref files index)))))))]
+            [_ unit]))))
+    (tc-diag-at-start message)))
+
+;; The first lambda of signature bucket `bucket` in expression `id` that names
+;; declaration `target`, or -1. With `bucket` -1: the first expression naming
+;; `target`; with -2, other than to call it.
+(define (tc-global-borrow-lambda
+  [ctx : TcContext]
+  [id : i64]
+  [bucket : i64]
+  [target : i64])
+  (:cold) : i64
+  (let
+    [expr (tc-expr-get-unspanned-bases (tc-context-expr-bases ctx) id)]
+    [inner bucket]
+    (match (& expr)
+      [(or (Quote _) (Quasiquote _) (Comptime _) (TypeLiteral _)) (return -1)]
+      [(or (Var name) (Set name _))
+        (when
+          (and
+            (< bucket 0)
+            (=
+              (csym.compiler-symbol-handle-index
+                (tc-global-effect-handle ctx Nil name))
+              target))
+          (return id))]
+      [(Lambda payload)
+        (match (& (deref payload))
+          [(Lambda params ret _)
+            (when
+              (=
+                bucket
+                (tc-plain-effect-param-bucket!
+                  ctx
+                  params
+                  ret
+                  false
+                  (tc-plain-effect-wild-node
+                    (csym.compiler-symbols-decl-count (tc-context-symbols ctx)))))
+              (set! inner -1))])]
+      [_ unit])
+    (let
+      [children (ast.ast-expr-ref-child-ids (& expr))]
+      (for [i
+        (iterator.range
+          (match (& expr)
+            [(Call _ _)
+              (if (= bucket -2)
+                1
+                0)]
+            [_ 0])
+          children.len)]
+        (let
+          [found
+            (tc-global-borrow-lambda
+              ctx
+              (ast.ast-expr-list-get (& children) i 0)
+              inner
+              target)]
+          (when
+            (>= found 0)
+            (return
+              (if (= inner bucket)
+                found
+                id))))))
+    -1))
+
 (define (tc-global-effect-check-result
   [checked : ResultCompilerTypecheckChecked]) : ResultCompilerTypecheckChecked
   (match checked
@@ -116670,6 +116868,7 @@
                                     rich))
                                 query.source-path))))))
                     (set! head query.next)))))
+            (tc-global-borrow-late-diagnostics! ctx (& paths) (&mut out))
             out)]
         (let
           [init-diagnostics : cdiag.CompilerDiagnosticList
@@ -119917,6 +120116,27 @@
             module-id
             (ast.ast-decl-list-ref-borrowed decls index)
             (ast.ast-decl-path-list-get paths index ""))]))))
+
+(define (tc-string-literal-text [text : String])
+  (:cold) : String
+  (let
+    [buf : text_buf.TextBuf (text_buf.append (text_buf.empty) "\"")]
+    [index : i64 0]
+    [count : i64 (string.string-length (& text))]
+    (while (< index count)
+      (let
+        [c : char (string.char-at (& text) index)]
+        (set!
+          buf
+          (cond
+            [(= c '"') (text_buf.append buf "\\\"")]
+            [(= c '\\') (text_buf.append buf "\\\\")]
+            [(= c '\n') (text_buf.append buf "\\n")]
+            [(= c '\t') (text_buf.append buf "\\t")]
+            [(= c '\r') (text_buf.append buf "\\r")]
+            [else (text_buf.append buf (string.substring (& text) index 1))])))
+      (set! index (+ index 1)))
+    (text_buf.render (text_buf.append buf "\""))))
 
 (define (macro-decl-expansion-with-frame
   [ctx : TcContext]
@@ -136633,6 +136853,25 @@
     (tc-defmacro-transformer-leave! state saved)
     result))
 
+;; Rejects the output of a transformer that made an unreadable name (#12591).
+(define (macro-check-made-names [ctx : TcContext] [site : TcMaybeAstSourceSpan]) : ResultMacroCheck
+  (let
+    [name-id : i64
+      (ctfe_support.ctfe-unreadable-made-name (tc-context-ctfe-macro-state ctx))]
+    (if (< name-id 0)
+      (Ok)
+      (Err
+        (macro-error-at-invocation
+          ctx
+          (box
+            (ctfe_support.ctfe-diagnostic-at-span
+              (MacroOutput)
+              (& (ast.AstMaybeSourceSpan.No))
+              (str_cat.str-cat
+                "typecheck: macro makes a name that source cannot write: "
+                (tc-string-literal-text (ci.intern-str name-id)))))
+          site)))))
+
 (define (macro-eval-transformer-interpreted-with-env
   [ctx : TcContext]
   [fallback-module-id : i64]
@@ -136777,6 +137016,7 @@
         (ctfe_support.ctfe-fuel-limit))
         [(Ok value _)
           (begin
+            (try (macro-check-made-names ctx invocation-span))
             (macro-adopt-transformer-env-pools! ctx env)
             (cfg
               compile-profile
@@ -137060,6 +137300,7 @@
                     (macro-invocation-path-id ctx)
                     site)]
                 [_ unit]))
+            (try (macro-check-made-names ctx invocation-span))
             (macro-adopt-transformer-env-pools! ctx env)
             (cfg
               compile-profile
@@ -137237,6 +137478,8 @@
     expanded-args
     call-expr)
     [(Value value)
+      (try
+        (macro-check-made-names ctx (macro-expansion-site-span-id ctx call-id)))
       (when
         comptime_diagnostics.compiler-comptime-route-journal?
         (comptime_diagnostics.compiler-comptime-route-note-native!
@@ -153454,6 +153697,13 @@
       [count : i64 (array-length globals)]
       [index : i64 0]
       [growing? : bool (tc-global-effects-growing? state)]
+      ;; A function value the callee may call is the importing program's.
+      [open? : bool
+        (>
+          (effect_words.len
+            (&
+              (tc-global-effect-witness! state callee tc-plain-effect-open-key)))
+          0)]
       (while (< index (* 2 count))
         (let
           [global : i64 (% index count)]
@@ -153470,7 +153720,7 @@
                 (& (tc-global-effect-witness! state callee node)))
               0)]
           (when
-            (or known? (and growing? (< index count)))
+            (or known? open? (and growing? (< index count)))
             (__tl_array-push! keys key)
             (__tl_array-push! entry-binders (array-ref binders global))
             (__tl_array-push! callees callee)
