@@ -8317,7 +8317,7 @@
                 lower-state)
               (build-package-runtime-scope-release! scope)
               (return 1))]
-          [(Err _ _) unit])]
+          [_ unit])]
       ;; Archive members may reference runtime entry points absent from the
       ;; consumer's IR. Preserve the runtime when linking those members.
       [_archive-runtime : unit

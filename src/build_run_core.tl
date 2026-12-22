@@ -1159,7 +1159,7 @@
     [failed : bool
       (match (& lowered)
         [(Ok _ _ _ _ _ _ _) false]
-        [(Err _ _) true])]
+        [_ true])]
     ;; Lint findings follow the check's diagnostics, as `typelisp check`
     ;; orders them.
     [report : ResultSourceToolString
@@ -1171,13 +1171,6 @@
               (source-tool-report-lint rendered)
               (Ok "")))]
         [(Err rendered) (Err rendered)])]
-    (match (& lowered)
-      [(Err diag _)
-        (when
-          (string.eq (& (deref diag).primary.path) "")
-          (events.report-error (string.copy (& (deref diag).message)))
-          (return (Err "")))]
-      [_ unit])
     (match report
       [(Ok _) unit]
       [(Err rendered)
@@ -1187,6 +1180,7 @@
               lower-state)
             (compiler_driver_core.compiler-driver-restore-frontend-return-arena!)
             (return (Err rendered))]
+          [(InvalidSysroot message) (return (Err message))]
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))

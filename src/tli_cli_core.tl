@@ -434,7 +434,21 @@
   (:must-use)
   (Active hydrate.TliCatalog String String)
   (Inactive)
+  (InvalidSysroot String)
   (Error String))
+
+;; A strict build rejects every unusable bundle; other commands reject only an
+;; explicit one and otherwise keep the source stdlib.
+(define (tli-sysroot-reject-bundle
+  [strict : bool]
+  [explicit? : bool]
+  [path : (& str)]
+  [message : (& str)])
+  (:cold) : TliSysrootOpenCatalog
+  (cond
+    [strict (InvalidSysroot (str_cat.str-cat "build: " path ": " message "\n"))]
+    [explicit? (Error (str_cat.str-cat "sysroot: " path ": " message "\n"))]
+    [else Inactive]))
 
 ;; Open a job-scoped TliCatalog in the caller's current arena using a
 ;; precomputed stdlib-scoped cfg digest.
@@ -472,10 +486,6 @@
         [bundle-path : String (tli-sysroot-bundle-path (& dir))]
         [archive-path : String (tli-sysroot-archive-path (& dir))]
         [triple : String (tli-sysroot-target-triple target)]
-        [error-prefix : String
-          (if strict
-            "build: "
-            "sysroot: ")]
         (unless
           strict
           (when
@@ -495,10 +505,11 @@
             tli_codec.TliTrust.Verify
             (tli-sysroot-trust options)))
           [(Err message)
-            (if (or strict explicit?)
-              (Error
-                (str_cat.str-cat error-prefix bundle-path ": " message "\n"))
-              Inactive)]
+            (tli-sysroot-reject-bundle
+              strict
+              explicit?
+              (& bundle-path)
+              (& message))]
           [(Ok directory)
             (when
               (= (bit-and directory.flags tli.tli-has-tlci-companion) 0)
@@ -507,15 +518,11 @@
               (tli_codec.TliDirectoryResult.Ok directory)
               cfg-digest)
               [(Err error)
-                (if (or strict explicit?)
-                  (Error
-                    (str_cat.str-cat
-                      error-prefix
-                      bundle-path
-                      ": "
-                      (tli-sysroot-decode-message (& error))
-                      "\n"))
-                  Inactive)]
+                (tli-sysroot-reject-bundle
+                  strict
+                  explicit?
+                  (& bundle-path)
+                  (& (tli-sysroot-decode-message (& error))))]
               [(Ok catalog)
                 ;; Every command loads core_macros as part of its prelude.
                 (match (hydrate.tli-catalog-hydrate-inner!
@@ -548,17 +555,14 @@
                     (match failure.kind
                       [(CfgFingerprintMismatch) Inactive]
                       [_
-                        (if (or strict explicit?)
-                          (Error
-                            (str_cat.str-cat
-                              error-prefix
-                              bundle-path
-                              ": "
-                              (if strict
-                                (tli-sysroot-decode-message (& failure))
-                                failure.message)
-                              "\n"))
-                          Inactive)])])])]))]))
+                        (tli-sysroot-reject-bundle
+                          strict
+                          explicit?
+                          (& bundle-path)
+                          (&
+                            (if strict
+                              (tli-sysroot-decode-message (& failure))
+                              failure.message)))])])])]))]))
 
 ;; Open a job-scoped TliCatalog in the caller's current arena when prebuilt
 ;; stdlib is eligible for this invocation. Returns Active(catalog, sysroot-dir,
@@ -693,7 +697,8 @@
         [outcome : TliBatchCatalogOutcome
           (match opened
             [(Inactive) TliBatchCatalogOutcome.Inactive]
-            [(Error message) (TliBatchCatalogOutcome.Error message)]
+            [(or (Error message) (InvalidSysroot message))
+              (TliBatchCatalogOutcome.Error message)]
             [(Active catalog sysroot-dir archive-path)
               (let
                 [decoded : (__tl_dyn-array bool)
@@ -926,9 +931,12 @@
           unit))
       unit)))
 
+;; InvalidSysroot is the unusable stdlib bundle of a strict build. It carries
+;; the complete command error; Err is reported against the entry file.
 (defenum ResultTliCatalogOpen
   (:must-use)
   (Ok)
+  (InvalidSysroot String)
   (Err String))
 
 (defenum TliExtraCatalogOpen
@@ -1168,7 +1176,8 @@
                     ResultTliCatalogOpen.Ok])))]
           (return
             (match stdlib-res
-              [(Err msg) (ResultTliCatalogOpen.Err msg)]
+              [(or (Err msg) (InvalidSysroot msg))
+                (ResultTliCatalogOpen.Err msg)]
               [(Ok)
                 (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]))))))
   (let
@@ -1208,6 +1217,13 @@
             ;; lint-allow: raw-arena-op -- moved from the audited compiler_driver_core module.
             (arena.tl_arena_destroy tli-arena))
           (tli-open-extra-tli-bundles-for-session! load-state target cfgs)]
+        [(InvalidSysroot message)
+          (let
+            [owned-message : String (string.copy (& message))]
+            (unsafe
+              ;; lint-allow: raw-arena-op -- moved from the audited compiler_driver_core module.
+              (arena.tl_arena_destroy tli-arena))
+            (ResultTliCatalogOpen.InvalidSysroot owned-message))]
         [(Error message)
           (let
             [owned-message : String (string.copy (& message))]
@@ -1998,7 +2014,7 @@
     true
     true
     false)
-    [(Error message) (string.copy (& message))]
+    [(InvalidSysroot message) (string.copy (& message))]
     [_ ""]))
 
 (define (tli-build-sysroot-error
