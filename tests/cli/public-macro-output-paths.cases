@@ -48,9 +48,9 @@ import E0103 src/gen.tl:5:9
 import-two E0503 src/gen.tl:5:9 src/gen.tl:5:9
 import-decls E0502 src/gen.tl:5:9
 nested E0103 src/lib.tl:11:36
-nested-import E0103 src/lib.tl:15:43
-nested-import-two E0503 src/lib.tl:16:43 src/lib.tl:16:43
-nested-module E0103 src/lib.tl:17:55
+nested-import E0103 src/lib.tl:15:43 src/gen.tl:5:1
+nested-import-two E0503 src/lib.tl:16:43 src/gen.tl:5:1 src/lib.tl:16:43
+nested-module E0103 src/lib.tl:17:55 src/gen.tl:5:1
 end-file
 file single.expected
 one E0103 gen.tl:5:1
@@ -70,9 +70,9 @@ import E0103 gen.tl:5:9
 import-two E0503 gen.tl:5:9 gen.tl:5:9
 import-decls E0502 gen.tl:5:9
 nested E0103 lib.tl:11:36
-nested-import E0103 lib.tl:15:43
-nested-import-two E0503 lib.tl:16:43 lib.tl:16:43
-nested-module E0103 lib.tl:17:55
+nested-import E0103 lib.tl:15:43 gen.tl:5:1
+nested-import-two E0503 lib.tl:16:43 gen.tl:5:1 lib.tl:16:43
+nested-module E0103 lib.tl:17:55 gen.tl:5:1
 end-file
 file package/typelisp.pkg
 (package (name "p") (version "1.0.0") (kind "bin"))
