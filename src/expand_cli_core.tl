@@ -918,8 +918,8 @@
         1]
       [(Ok source-set)
         (compiler_load.compiler-command-session-finish
-          (compiler_load.compiler-command-session-enter-with-manifests
-            (& config.compile.paths)
+          (build_run_core.source-tool-enter-package-session!
+            (&mut config.compile)
             (compiler_load.compiler-package-acquire-local-manifests
               (& source-set.manifest-path)
               (& source-set.manifest)))
