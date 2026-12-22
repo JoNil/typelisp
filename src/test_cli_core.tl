@@ -2792,7 +2792,8 @@
                     (string.copy package-owner)
                     manifest-dir
                     (& legacy-roots)
-                    (string.copy source))
+                    (string.copy source)
+                    "")
                   (tltest-diagnostic-source
                     (string.copy source)
                     (& decls)
@@ -6645,7 +6646,8 @@
                       (string.copy (& run.owner))
                       (& run.manifest-dir)
                       (& roots)
-                      (string.copy (& source)))
+                      (string.copy (& source))
+                      "")
                     (tltest-diagnostic-source source (& decls) (& paths))
                     (string.copy (& run.target))
                     roots
