@@ -1,0 +1,4 @@
+(define (answer) : i64
+  (let
+    [query : (-> bool i64) cpuid]
+    (query true)))

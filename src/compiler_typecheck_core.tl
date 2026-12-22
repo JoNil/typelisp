@@ -38050,10 +38050,10 @@
 
 ;; This private marker is stable only within an intern generation.  Remember its
 ;; canonical ID without carrying it through every recursive environment walk.
-(define tc-intern-marker-generations : (Array i64 6)
-  (array -1 -1 -1 -1 -1 -1))
-(define tc-intern-marker-caches : (Array i64 6)
-  (array -1 -1 -1 -1 -1 -1))
+(define tc-intern-marker-generations : (Array i64 7)
+  (array -1 -1 -1 -1 -1 -1 -1))
+(define tc-intern-marker-caches : (Array i64 7)
+  (array -1 -1 -1 -1 -1 -1 -1))
 
 (define (tc-intern-cached-marker-id-fill
   [slot : i64]
@@ -39544,9 +39544,12 @@
 
 ;; The default environment keeps each prebound builtin (`cpuid`, `xgetbv`) under
 ;; a default-alias key too, so a named module still sees the builtin when the
-;; entry module rebinds that name.
+;; entry module rebinds that name. Unlike the default boundary's spelling,
+;; the newline-prefixed marker cannot name a source module.
 (define (tc-entry-hidden-default-alias-key [name-id : i64]) : i64
-  (tc-module-name-id-by-id (tc-default-boundary-id) name-id))
+  (tc-module-name-id-by-id
+    (tc-intern-cached-marker-id 6 "\n__typelisp_default_alias")
+    name-id))
 
 ;; A named module's scoped key takes precedence over a prebound default.
 ;; Without either, a hidden entry name resolves to the unbound scoped key.
