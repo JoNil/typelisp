@@ -4768,7 +4768,7 @@
             (compiler_typecheck_core.tc-serial-job-state))))]))
 
 ;; This bookkeeping lives in the retained state surface, never in a source
-;; arena that checked generation or macro compaction may retire mid-call.
+;; arena that checked compaction may retire mid-call.
 (defstruct CompilerDriverCheckedLowerHandoff
   (dest-pools compiler_ast_types.AstNodePoolContext)
   (entry-arena i64)
@@ -4860,9 +4860,8 @@
     [frontend-released? : bool
       (compiler_lower.compiler-lower-checked-frontend-released?
         (compiler-driver-state-owned-lower-state state))]
-    ;; Lowering reports the frontend released after any macro rollover, even
-    ;; when the driver installed none (opt0). Only an installed frontend has a
-    ;; separate return owner; otherwise the entry arena is the caller's (#9171).
+    ;; Only an installed frontend has a separate return owner; otherwise the
+    ;; entry arena is the caller's (#9171).
     [return-to-frontend-owner? : bool
       (and frontend-released? (not (= handoff.frontend-arena 0)))]
     [result-pools : compiler_ast_types.AstNodePoolContext
@@ -4877,8 +4876,6 @@
     [_destroy-unused-dest : unit
       (when
         (and release-source-pools? (not dest-committed?))
-        (compiler_lower.compiler-lower-checked-dest-pools-abort-uncommitted!
-          (compiler-driver-state-owned-lower-state state))
         (compiler-driver-state-destroy-uncommitted-pools! dest-pools))]
     [_restore-entry-arena : unit
       (if release-source-pools?
@@ -4902,19 +4899,13 @@
         [(Err _)
           (when
             release-source-pools?
-            ;; Before first commit the original source is live; after final
-            ;; commit the adopted checked pool is live. Reuse the canonical
-            ;; replacement owner to release that storage, including when its
-            ;; arena is current. Rollover abort has already destroyed both
-            ;; generations, so that path must not inspect the stale context.
-            (if (or dest-committed? (not frontend-released?))
-              (compiler-driver-state-replace-owned-pool-arena-if-uncached!
-                state
-                1
-                1)
-              (compiler-driver-state-adopt-pools!
-                state
-                (compiler-driver-state-new-checked-lower-pools)))
+            ;; Before the commit the original source is live; after it the
+            ;; adopted checked pool is. Reuse the canonical replacement owner
+            ;; to release that storage, including when its arena is current.
+            (compiler-driver-state-replace-owned-pool-arena-if-uncached!
+              state
+              1
+              1)
             (set! result-pools (compiler-driver-state-pool-context state)))]
         [(Ok _ _ _) unit])]
     (in-arena

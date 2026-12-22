@@ -17792,12 +17792,6 @@
     (compiler-lower-spmd-function-state-isolation-ok?)
     "SPMD package, traversal, and function memo state stays owner-local under interleaving"))
 
-(test
-  compiler-lower-checked-pools-abort-lifecycle
-  (test.assert-true
-    (compiler-lower-checked-pools-abort-lifecycle-ok?)
-    "rollover abort releases deferred/materialized arenas exactly once"))
-
 (define (compiler-lower-back-half-tests-ok?) : bool
   (and
     (compiler-lower-store-place-checks-ok?)
@@ -17831,7 +17825,6 @@
     (compiler-lower-module-phase-cache-storage-ok?)
     (compiler-lower-checked-pools-state-isolation-ok?)
     (compiler-lower-spmd-function-state-isolation-ok?)
-    (compiler-lower-checked-pools-abort-lifecycle-ok?)
     (compiler-lower-type-cache-i64-keys-ok?)
     (compiler-lower-module-specialize-ok?)
     (compiler-lower-region-shape-ok?)
@@ -18030,16 +18023,12 @@
       (= handoff.source-release-expr-storage-arena 0)
       (= handoff.source-release-type-storage-arena 0)
       (= handoff.frontend-release-arena 0)
-      (not handoff.frontend-released)
-      (not handoff.rolled-over)
-      (not handoff.deferred)
-      (= handoff.deferred-expr-capacity 0)
-      (= handoff.deferred-type-capacity 0))))
+      (not handoff.frontend-released))))
 
 ;; Exercise the complete transition record without owning/destroying the active
 ;; test pool. A receives every handoff field, B must remain byte-for-byte stable,
-;; and clear must remove the context and deferred-capacity payload rather than
-;; leaving an inactive pointer into another job's pool generation.
+;; and clear must remove the context rather than leaving an inactive pointer into
+;; another job's pool generation.
 (define (compiler-lower-checked-pools-state-isolation-ok?) : bool
   (let
     [state-a : lower.CompilerLowerState (lower.compiler-lower-state-new)]
@@ -18053,13 +18042,9 @@
     (let
       [armed : lower.CompilerLowerCheckedPoolsState
         (lower.compiler-lower-state-checked-pools state-a)]
-      [_defer-second-destination : unit
+      [_release-frontend : unit
         (begin
           (set! armed.frontend-released true)
-          (set! armed.rolled-over true)
-          (set! armed.deferred true)
-          (set! armed.deferred-expr-capacity 105)
-          (set! armed.deferred-type-capacity 106)
           (lower.compiler-lower-state-set-checked-pools! state-a armed))]
       [armed-a : lower.CompilerLowerStateObservation
         (lower.compiler-lower-state-observe state-a)]
@@ -18079,11 +18064,7 @@
           (= armed.source-release-expr-storage-arena 102)
           (= armed.source-release-type-storage-arena 103)
           (= armed.frontend-release-arena 104)
-          armed.frontend-released
-          armed.rolled-over
-          armed.deferred
-          (= armed.deferred-expr-capacity 105)
-          (= armed.deferred-type-capacity 106))]
+          armed.frontend-released)]
       (lower.compiler-lower-checked-dest-pools-clear! state-a)
       (and
         armed-ok?
@@ -18097,153 +18078,6 @@
           (& (lower.compiler-lower-state-observe state-a)))
         (compiler-lower-checked-pools-state-inert? state-a)
         (compiler-lower-checked-pools-state-inert? state-b)))))
-
-(define (compiler-lower-checked-pools-test-arm-committed!
-  [state : lower.CompilerLowerState]
-  [pools : ast.AstNodePoolContext]) : unit
-  (lower.compiler-lower-checked-dest-pools-use! state pools 0 0 0 0)
-  (let
-    [handoff : lower.CompilerLowerCheckedPoolsState
-      (lower.compiler-lower-state-checked-pools state)]
-    (set! handoff.committed true)
-    (lower.compiler-lower-state-set-checked-pools! state handoff)))
-
-(define (compiler-lower-checked-pools-test-context-destroy!
-  [pools : ast.AstNodePoolContext]
-  [return-arena : i64]) : unit
-  (let
-    [base-arena : i64 (ast.ast-node-pool-context-base-arena pools)]
-    (unsafe
-      (arena.tl_arena_set return-arena))
-    (ast.ast-node-pool-context-destroy-storage! pools)
-    (unsafe
-      (arena.tl_arena_set return-arena)
-      (arena.tl_arena_destroy base-arena)
-      (arena.tl_arena_set return-arena))))
-
-;; Abort both sides of deferred materialization with real owned arenas. The
-;; driver-owned first destination is deliberately released by the test after
-;; abort, while abort itself owns the macro frontend and (when present) second
-;; destination. Completing both routes without stale state or double-destroy
-;; validates that ownership split, including the no-materialization failure edge.
-(define (compiler-lower-checked-pools-abort-lifecycle-ok?) : bool
-  (let
-    [return-arena : i64 (arena.tl_arena_current)]
-    [active-pools-before : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-capture-active)]
-    [deferred-state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
-    [deferred-base : i64 (arena.tl_arena_make)]
-    [deferred-source : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities-in-arena 8 2 deferred-base)]
-    [materialized-state : lower.CompilerLowerState
-      (lower.compiler-lower-state-new)]
-    [materialized-base : i64 (arena.tl_arena_make)]
-    [materialized-source : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities-in-arena
-        8
-        2
-        materialized-base)]
-    [retained-state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
-    [retained-base : i64 (arena.tl_arena_make)]
-    [retained-source : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities-in-arena 8 2 retained-base)]
-    [ok : bool true]
-    (compiler-lower-checked-pools-test-arm-committed!
-      deferred-state
-      deferred-source)
-    (lower.lower-checked-dest-pools-rollover-for-macro! deferred-state)
-    (let
-      [deferred : lower.CompilerLowerCheckedPoolsState
-        (lower.compiler-lower-state-checked-pools deferred-state)]
-      (unless
-        (and
-          deferred.active
-          (not deferred.committed)
-          deferred.rolled-over
-          deferred.deferred
-          (> deferred.frontend-release-arena 0)
-          (=
-            deferred.deferred-expr-capacity
-            (ast.ast-node-pool-context-expr-capacity deferred-source))
-          (=
-            deferred.deferred-type-capacity
-            (ast.ast-node-pool-context-type-capacity deferred-source)))
-        (set! ok false)))
-    (lower.compiler-lower-checked-dest-pools-abort-uncommitted! deferred-state)
-    (unless
-      (and
-        (compiler-lower-checked-pools-state-inert? deferred-state)
-        (= (arena.tl_arena_current) deferred-base))
-      (set! ok false))
-    (compiler-lower-checked-pools-test-context-destroy!
-      deferred-source
-      return-arena)
-    (compiler-lower-checked-pools-test-arm-committed!
-      materialized-state
-      materialized-source)
-    (lower.lower-checked-dest-pools-rollover-for-macro! materialized-state)
-    (let
-      [second-destination : ast.AstNodePoolContext
-        (lower.compiler-lower-checked-dest-pools-current materialized-state)]
-      [materialized : lower.CompilerLowerCheckedPoolsState
-        (lower.compiler-lower-state-checked-pools materialized-state)]
-      (unless
-        (and
-          materialized.active
-          (not materialized.committed)
-          materialized.rolled-over
-          (not materialized.deferred)
-          (> materialized.frontend-release-arena 0)
-          (not
-            (=
-              (ast.ast-node-pool-context-base-arena second-destination)
-              materialized-base)))
-        (set! ok false)))
-    (lower.compiler-lower-checked-dest-pools-abort-uncommitted!
-      materialized-state)
-    (unless
-      (and
-        (compiler-lower-checked-pools-state-inert? materialized-state)
-        (= (arena.tl_arena_current) materialized-base))
-      (set! ok false))
-    (compiler-lower-checked-pools-test-context-destroy!
-      materialized-source
-      return-arena)
-    (compiler-lower-checked-pools-test-arm-committed!
-      retained-state
-      retained-source)
-    (lower.lower-checked-dest-pools-rollover-for-macro! retained-state)
-    (lower.lower-checked-dest-pools-retain-macro-source!
-      retained-state
-      retained-source)
-    (let
-      [retained : lower.CompilerLowerCheckedPoolsState
-        (lower.compiler-lower-state-checked-pools retained-state)]
-      (unless
-        (and
-          (not retained.active)
-          retained.committed
-          retained.frontend-released
-          (not retained.rolled-over)
-          (not retained.deferred)
-          (= retained.frontend-release-arena 0)
-          (= retained.deferred-expr-capacity 0)
-          (= retained.deferred-type-capacity 0)
-          (=
-            (ast.ast-node-pool-context-base-arena
-              (lower.compiler-lower-checked-pools-context retained))
-            retained-base))
-        (set! ok false)))
-    (lower.compiler-lower-checked-dest-pools-clear! retained-state)
-    (unless
-      (compiler-lower-checked-pools-state-inert? retained-state)
-      (set! ok false))
-    (unsafe
-      (ast.ast-node-pool-context-install! active-pools-before))
-    (compiler-lower-checked-pools-test-context-destroy!
-      retained-source
-      return-arena)
-    ok))
 
 (define (compiler-lower-profile-spmd-identity-serializations-value
   [_state : lower.CompilerLowerState]) : i64
