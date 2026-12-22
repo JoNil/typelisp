@@ -634,14 +634,14 @@ contains array index out of bounds
 
 case c420-width-last-i32-5
 source {{work}}/c420_width_last_i32_5.tl
-mode scalar sse2
+mode scalar
 exit 5
 in stderr
 empty
 
 case c420-width-last-i32-5-trap
 source {{work}}/c420_width_last_i32_5.tl
-mode avx2 avx512
+mode sse2 avx2 avx512
 exit 134
 in stderr
 contains array index out of bounds
@@ -690,28 +690,28 @@ empty
 
 case c420-width-last-f32-5
 source {{work}}/c420_width_last_f32_5.tl
-mode avx2
+mode sse2 avx2
 exit 5
 in stderr
 empty
 
 case c420-width-last-f32-5-trap
 source {{work}}/c420_width_last_f32_5.tl
-mode scalar sse2 avx512
+mode scalar avx512
 exit 134
 in stderr
 contains array index out of bounds
 
 case c420-width-last-f32-16
 source {{work}}/c420_width_last_f32_16.tl
-mode avx2 avx512
+mode sse2 avx2 avx512
 exit 13
 in stderr
 empty
 
 case c420-width-last-f32-16-trap
 source {{work}}/c420_width_last_f32_16.tl
-mode scalar sse2
+mode scalar
 exit 134
 in stderr
 contains array index out of bounds

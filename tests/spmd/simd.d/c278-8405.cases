@@ -219,17 +219,37 @@ end-if
 case c278-8405-shuffle-gather-direct-scalar-run
 source {{work}}/c278_8405_shuffle_gather_direct.tl
 do link-run
-mode scalar sse2
+mode scalar
 opt 0 1 2
 exit 42
 in stderr
 empty
 
+# The last of 17 lanes has a gang of its own, where the reversed slot is not active.
+case c278-8405-shuffle-gather-direct-sse2-trap
+source {{work}}/c278_8405_shuffle_gather_direct.tl
+do link-run
+mode sse2
+opt 0 1 2
+exit 134
+in stderr
+contains array index out of bounds
+
 case c278-8405-shuffle-gather-nested-scalar-run
 source {{work}}/c278_8405_shuffle_gather_nested.tl
 do link-run
-mode scalar sse2
+mode scalar
 opt 0 1 2
 exit 42
 in stderr
 empty
+
+# The last of 17 lanes has a gang of its own, where the reversed slot is not active.
+case c278-8405-shuffle-gather-nested-sse2-trap
+source {{work}}/c278_8405_shuffle_gather_nested.tl
+do link-run
+mode sse2
+opt 0 1 2
+exit 134
+in stderr
+contains array index out of bounds
