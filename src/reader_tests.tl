@@ -457,6 +457,27 @@
 (test
   reader-projection-suffixes
   (if (and
+    ;; Repeated fields are distinct even after a multibyte prefix. Token
+    ;; columns count bytes and the field spans exclude their leading dots.
+    (match (lexer.spanned-result "(f \"é\").x.x")
+      [(Err _) false]
+      [(Ok toks)
+        (reader.sp-node-pool-reset!)
+        (match (reader.spanned-result (& toks))
+          [(Err _) false]
+          [(Ok form)
+            (match (reader.spanned-sexpr-view form)
+              [(List (slice (Sym _ head) inner (Sym _ last)) span)
+                (and
+                  (= head.start-col 9)
+                  (= span.start-col 1)
+                  (= last.start-col 12)
+                  (= last.end-col 13)
+                  (match (reader.spanned-sexpr-view inner)
+                    [(List (slice _ _ (Sym _ first)) _)
+                      (and (= first.start-col 10) (= first.end-col 11))]
+                    [_ false]))]
+              [_ false])])])
     ;; The suffix token is consumed only when no whitespace separates it from
     ;; the closing delimiter. The final token in both streams is End.
     (reader-test-projection-suffix-cursor? "(array-ref items 0).inner.value" 6)

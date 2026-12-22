@@ -249,6 +249,9 @@
   (name-id i64)
   (init-id i64)
   (binding-ty ast.AstType)
+  (splice i64)
+  (sibling i64)
+  (mixed bool)
   (inconsistent bool)
   (transition TcCheckedLetBindingTransition)
   ;; Previous fact with the same composite hash. Full identity is compared on
@@ -257,6 +260,7 @@
 
 (defenum TcMaybeCheckedLetBindingFact
   (Hit ast.AstType TcCheckedLetBindingTransition)
+  (Mixed ast.AstType TcCheckedLetBindingTransition i64)
   (Missing)
   (Inconsistent))
 
@@ -288,6 +292,8 @@
   (capacity i64)
   (len i64)
   (by-hash tc_i64_i64_map.Map)
+  (splice i64)
+  (splices tc_i64_i64_map.Map)
   (declaration-ordinals tc_i64_i64_map.Map)
   ;; These tables own their storage so growth can release superseded buckets
   ;; and freezing can retain them while compacting the binding facts.
@@ -924,6 +930,8 @@
         -1
         (__tl_make-array TcCheckedLetBindingFact 0)
         0
+        0
+        (tc-empty-index-map)
         0
         (tc-empty-index-map)
         (tc-empty-index-map)
@@ -2714,33 +2722,58 @@
 (define (tc-job-state-opaque-fields? [state : TcJobState]) : bool
   (!= (bit-and (tc-job-state-field state opaque-program i64) 2) 0))
 
-(define (tc-checked-let-binding-key-hash
-  [declaration-ordinal : i64]
-  [body-id : i64]
-  [binding-ordinal : i64]
-  [name-id : i64]
-  [init-id : i64]) : i64
-  (hash.combine
-    (hash.combine
-      (hash.combine
-        (hash.combine (hash.i64 declaration-ordinal) (hash.i64 body-id))
-        (hash.i64 binding-ordinal))
-      (hash.i64 name-id))
-    (hash.i64 init-id)))
+(defstruct TcCheckedLetSlots
+  (key i64)
+  (head i64)
+  (first i64)
+  (exact i64))
 
-(define (tc-checked-let-binding-fact-key-eq?
-  [fact : (& fact TcCheckedLetBindingFact)]
-  [declaration-ordinal : i64]
-  [body-id : i64]
-  [binding-ordinal : i64]
-  [name-id : i64]
-  [init-id : i64]) : bool
-  (and
-    (= fact.declaration-ordinal declaration-ordinal)
-    (= fact.body-id body-id)
-    (= fact.binding-ordinal binding-ordinal)
-    (= fact.name-id name-id)
-    (= fact.init-id init-id)))
+;; Find the source group and its exact observation. Only a new path needs
+;; another slot. A by-value marker cannot prove a distinct occurrence.
+(define (tc-checked-let-slots
+  [data : (& TcCheckedLetBindingFactStateData)]
+  [decl : i64]
+  [body : i64]
+  [ordinal : i64]
+  [name : i64]
+  [init : i64]) : TcCheckedLetSlots
+  (let
+    [key
+      (hash.combine
+        (hash.combine
+          (hash.combine
+            (hash.combine (hash.i64 decl) (hash.i64 body))
+            (hash.i64 ordinal))
+          (hash.i64 name))
+        (hash.i64 init))]
+    [head (tc_i64_i64_map.get-value-or (& data.by-hash) key -1)]
+    [first head]
+    (while (>= first 0)
+      (let
+        [fact (& (array-ref data.facts first))]
+        (when
+          (and
+            (= fact.declaration-ordinal decl)
+            (= fact.body-id body)
+            (= fact.binding-ordinal ordinal)
+            (= fact.name-id name)
+            (= fact.init-id init))
+          (return
+            (TcCheckedLetSlots
+              key
+              head
+              first
+              (cond
+                [(= fact.splice data.splice) first]
+                [(or (< fact.splice 0) (< data.splice 0) (>= first 2147483648))
+                  -2]
+                [else
+                  (tc_i64_i64_map.get-value-or
+                    (& data.splices)
+                    (tc-checked-let-sibling-key first data.splice)
+                    -1)]))))
+        (set! first fact.hash-next)))
+    (TcCheckedLetSlots key head -1 -1)))
 
 (define (tc-checked-let-binding-transition-eq?
   [left : TcCheckedLetBindingTransition]
@@ -2774,6 +2807,8 @@
               (deref data).facts
               (__tl_make-array TcCheckedLetBindingFact 0))
             (set! (deref data).by-hash (tc-empty-index-map))
+            (set! (deref data).splice 0)
+            (set! (deref data).splices (tc-empty-index-map))
             (set! (deref data).declaration-ordinals (tc-empty-index-map))
             (set!
               (deref data).binary-facts
@@ -2862,9 +2897,9 @@
       (tc-checked-let-binding-fact-state-data state)]
     (and data.enabled data.complete-required)))
 
-;; Recording grows the fact array and both maps by doubling inside the payload
+;; Recording grows the fact array and its maps by doubling inside the payload
 ;; generation, so every superseded copy stays there next to the live one.
-;; Copy the live facts (exactly sized), their persisted types and both maps
+;; Copy the live facts (exactly sized), their persisted types and indexes
 ;; into a fresh generation and destroy the old one; lowering then retains only
 ;; the proofs it may look up.
 (define (tc-checked-let-binding-facts-freeze!
@@ -2900,6 +2935,9 @@
                       fact.name-id
                       fact.init-id
                       (deref (& fact.binding-ty))
+                      fact.splice
+                      fact.sibling
+                      fact.mixed
                       fact.inconsistent
                       (TcCheckedLetBindingTransition
                         fact.transition.arena-owner-kind
@@ -2916,6 +2954,8 @@
                   count)
                 count
                 (tc-clone-id-map (& data.by-hash))
+                0
+                (tc-clone-id-map (& data.splices))
                 (tc-clone-id-map (& data.declaration-ordinals))
                 data.binary-facts
                 data.binary-fact-count
@@ -3014,52 +3054,93 @@
         (deref data).enabled
         (set! (deref data).current-declaration-ordinal ordinal)))))
 
+;; Complete indexes distinguish caller operands by the entire path of expansion
+;; nodes. Intern (parent, marker) in the generation, not in function scratch.
+;; Negative keys in the same index map (first fact slot, path) to sibling facts.
+;; Node IDs fit in 32 bits. Bound the other coordinates before packing them.
+(define (tc-checked-let-splice-enter!
+  [ctx : TcContext]
+  [name : i64]
+  [marker : i64]
+  [record? : bool]) : i64
+  (when (>= name 0) (return -2))
+  (let
+    [facts (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-ptr facts)]
+    (unsafe
+      (unless (deref data).complete-required (return -2))
+      (let
+        [parent (deref data).splice]
+        [paths (deref data).splices]
+        [key (+ (shl parent 32) marker)]
+        [path : i64 -1]
+        (when
+          (and (>= parent 0) (>= marker 0) (< marker 4294967296))
+          (set! path (tc_i64_i64_map.get-value-or (& paths) key -1))
+          (when
+            (and
+              record?
+              (< path 0)
+              (< (tc_i64_i64_map.len (& paths)) 2147483647))
+            (set! path (+ 1 (tc_i64_i64_map.len (& paths))))
+            (in-arena
+              (arena.from-raw-handle (deref data).payload-arena)
+              (tc_i64_i64_map.insert-ref! (&mut paths) key path))
+            (set! (deref data).splices paths)))
+        (set! (deref data).splice path)
+        parent))))
+
+(define (tc-checked-let-splice-leave! [ctx : TcContext] [saved : i64]) : unit
+  (unless
+    (= saved -2)
+    (let
+      [facts
+        (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+      (unsafe
+        (set!
+          (deref (tc-checked-let-binding-fact-state-ptr facts)).splice
+          saved)))))
+
+(define (tc-checked-let-sibling-key [first : i64] [splice : i64]) : i64
+  (bit-not (+ (shl first 32) splice)))
+
 (define (tc-checked-let-binding-fact-record!
   [state : TcCheckedLetBindingFactState]
-  [body-id : i64]
-  [binding-ordinal : i64]
-  [name-id : i64]
-  [init-id : i64]
+  [body : i64]
+  [ordinal : i64]
+  [name : i64]
+  [init : i64]
   [binding-ty : ast.AstType]
   [transition : TcCheckedLetBindingTransition]) : unit
   (let
     [data : TcCheckedLetBindingFactStateData
       (tc-checked-let-binding-fact-state-data state)]
-    [declaration-ordinal : i64 data.current-declaration-ordinal]
-    (if (and data.enabled data.recording (>= declaration-ordinal 0))
+    [decl : i64 data.current-declaration-ordinal]
+    (if (and data.enabled data.recording (>= decl 0))
       (let
-        [key-hash : i64
-          (tc-checked-let-binding-key-hash
-            declaration-ordinal
-            body-id
-            binding-ordinal
-            name-id
-            init-id)]
-        [head : i64 (tc_i64_i64_map.get-value-or (& data.by-hash) key-hash -1)]
-        [cursor : i64 head]
-        (while (>= cursor 0)
+        [slots (tc-checked-let-slots data decl body ordinal name init)]
+        [first slots.first]
+        (when
+          (>= first 0)
           (let
-            [fact : TcCheckedLetBindingFact (array-ref data.facts cursor)]
-            (if (tc-checked-let-binding-fact-key-eq?
-              fact
-              declaration-ordinal
-              body-id
-              binding-ordinal
-              name-id
-              init-id)
-              (begin
-                ;; Repeated contextual checks are allowed only when they prove
-                ;; the same final binding and transition.
-                (unless
-                  (and
-                    ;; Proof identity includes allocation-region wrappers.
-                    (ast.ast-type-eq? fact.binding-ty binding-ty)
-                    (tc-checked-let-binding-transition-eq?
-                      fact.transition
-                      transition))
-                  (set! (array-ref data.facts cursor).inconsistent true))
-                (return unit))
-              (set! cursor fact.hash-next))))
+            [fact
+              (array-ref
+                data.facts
+                (if (>= slots.exact 0)
+                  slots.exact
+                  first))]
+            ;; Proof identity includes allocation-region wrappers.
+            (unless
+              (and
+                (!= slots.exact -2)
+                (ast.ast-type-eq? fact.binding-ty binding-ty)
+                (tc-checked-let-binding-transition-eq?
+                  fact.transition
+                  transition))
+              (if (= slots.exact -1)
+                (set! (array-ref data.facts first).mixed true)
+                (set! (array-ref data.facts first).inconsistent true))))
+          (unless (= slots.exact -1) (return unit)))
         (if (>= data.len data.capacity)
           (unsafe
             (let
@@ -3098,64 +3179,60 @@
           (set!
             (array-ref ready.facts slot)
             (TcCheckedLetBindingFact
-              declaration-ordinal
-              body-id
-              binding-ordinal
-              name-id
-              init-id
+              decl
+              body
+              ordinal
+              name
+              init
               persisted
+              ready.splice
+              -1
+              false
               false
               transition
-              head))
-          ;; Hashmap growth allocates in the active arena. Force it into the
-          ;; retained generation rather than the function/decl scratch that
-          ;; happened to check this binding.
+              slots.head))
+          ;; The group links only its own siblings, independently of hash collisions.
           (in-arena
             (unsafe
               (arena.from-raw-handle ready.payload-arena))
-            (tc_i64_i64_map.insert-ref! (&mut ready.by-hash) key-hash slot))
+            (if (< first 0)
+              (tc_i64_i64_map.insert-ref! (&mut ready.by-hash) slots.key slot)
+              (begin
+                (set!
+                  (array-ref ready.facts slot).sibling
+                  (array-ref ready.facts first).sibling)
+                (set! (array-ref ready.facts first).sibling slot)
+                (tc_i64_i64_map.insert-ref!
+                  (&mut ready.splices)
+                  (tc-checked-let-sibling-key first ready.splice)
+                  slot))))
           (set! ready.len (+ slot 1))
           (tc-checked-let-binding-fact-state-data-set! state ready)))
       unit)))
 
 (define (tc-checked-let-binding-fact-lookup
   [state : TcCheckedLetBindingFactState]
-  [declaration-ordinal : i64]
-  [body-id : i64]
-  [binding-ordinal : i64]
-  [name-id : i64]
-  [init-id : i64]) : TcMaybeCheckedLetBindingFact
+  [decl : i64]
+  [body : i64]
+  [ordinal : i64]
+  [name : i64]
+  [init : i64]) : TcMaybeCheckedLetBindingFact
   (let
     [data : TcCheckedLetBindingFactStateData
       (tc-checked-let-binding-fact-state-data state)]
-    (if (not data.enabled)
-      (Missing)
+    (unless data.enabled (return (Missing)))
+    (let
+      [slots (tc-checked-let-slots data decl body ordinal name init)]
+      (when (< slots.first 0) (return (Missing)))
+      (when
+        (array-ref data.facts slots.first).inconsistent
+        (return (Inconsistent)))
+      (when (or (< data.splice 0) (< slots.exact 0)) (return (Missing)))
       (let
-        [key-hash : i64
-          (tc-checked-let-binding-key-hash
-            declaration-ordinal
-            body-id
-            binding-ordinal
-            name-id
-            init-id)]
-        [cursor : i64
-          (tc_i64_i64_map.get-value-or (& data.by-hash) key-hash -1)]
-        (while (>= cursor 0)
-          (let
-            [fact : TcCheckedLetBindingFact (array-ref data.facts cursor)]
-            (if (tc-checked-let-binding-fact-key-eq?
-              fact
-              declaration-ordinal
-              body-id
-              binding-ordinal
-              name-id
-              init-id)
-              (return
-                (if fact.inconsistent
-                  (Inconsistent)
-                  (Hit fact.binding-ty fact.transition)))
-              (set! cursor fact.hash-next))))
-        (Missing)))))
+        [fact (array-ref data.facts slots.exact)]
+        (if (array-ref data.facts slots.first).mixed
+          (Mixed fact.binding-ty fact.transition slots.first)
+          (Hit fact.binding-ty fact.transition))))))
 
 (define (tc-macro-call-site-state-enabled? [state : TcMacroCallSiteState]) : bool
   (unsafe
@@ -6219,6 +6296,7 @@
     (tc-infer-selected-inner-body
       ctx
       env
+      id
       operand
       (typed.TypedSyntax.Source id)
       expected
@@ -6257,6 +6335,7 @@
 ;; Only Capture constructs and replays the selected operand list.
 (defstruct TcSelectedInnerFrame
   (:lifetimes e s p)
+  (expr-id i64)
   (expected (& e ast.AstMaybeType))
   (source (& s ownership.OwnershipSource))
   (span (& p TcMaybeAstSourceSpan))
@@ -6455,6 +6534,7 @@
         (tc-infer-selected-inner-body
           ctx
           env
+          expr-id
           expr
           syntax
           expected
@@ -6698,7 +6778,7 @@
             (tc-infer-selected-expansion
               ctx
               env
-              -1
+              frame.expr-id
               ex
               prov
               name
@@ -7192,6 +7272,7 @@
 (define (tc-infer-selected-inner-body
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [expr-id : i64]
   [expr : (& ast.AstExpr)]
   [syntax : typed.TypedSyntax]
   [expected : (& expected ast.AstMaybeType)]
@@ -7421,6 +7502,7 @@
       (let
         [frame
           (TcSelectedInnerFrame
+            expr-id
             expected
             source
             span
@@ -7584,6 +7666,7 @@
     (match (tc-macro-unsafe-enter-splice! ctx env macro-name-id marker)
       [(TcMacroUnsafeEnterResult inner-env unsafe-save)
         (let
+          [saved (tc-checked-let-splice-enter! ctx macro-name-id marker true)]
           [result
             (tc-infer-selected-transparent-id
               ctx
@@ -7611,6 +7694,7 @@
               allow-mut-by-value-borrow
               ordinary?
               sink)]
+          (tc-checked-let-splice-leave! ctx saved)
           (tc-macro-unsafe-leave! ctx unsafe-save)
           (when
             observed?

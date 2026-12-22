@@ -2335,6 +2335,168 @@
         false]
       [(Err _) false])))
 
+;; One source occurrence, even when the checker selected multiple splice paths.
+;; Keep the first snapshot live across rejection, rechecking and restoration.
+(define (splice-let-records-ok?
+  [index : (& index sem.CompilerSemanticSourceIndex)]
+  [path : (& path str)]
+  [ty : (& ty str)]) : bool
+  (let
+    [def : i64 -1]
+    [use : i64 -1]
+    (for [i (iterator.range 0 index.len)]
+      (let
+        [r (& (array-ref index.records i))]
+        (when
+          (and (string.eq r.span.path path) (string.eq r.display-name "foo"))
+          (match r.role
+            [(Definition)
+              (when (>= def 0) (return false))
+              (set! def i)]
+            [(Use)
+              (when (>= use 0) (return false))
+              (set! use i)]))))
+    (and
+      (sem.compiler-semantic-source-index-complete? index)
+      (>= def 0)
+      (>= use 0)
+      (let
+        [binder (& (array-ref index.records def))]
+        [ref (& (array-ref index.records use))]
+        (and
+          binder.editable
+          ref.editable
+          (compiler-semantic-source-index-records-canonical-eq?
+            index
+            binder
+            index
+            ref)
+          (string.eq binder.resolved-type ty)
+          (string.eq ref.resolved-type ty))))))
+
+(define (compiler-check-semantic-index-spliced-let-ok?) : bool
+  (let
+    [path "src/tests/semantic_index_spliced_let.tl"]
+    [prefix
+      "(import stdlib.comptime)
+(defmacro (id [a : Expr]) : Expr a)
+(defmacro (local [body : Expr] [a : Expr] [b : Expr]) : Expr
+  `(+ (cast ,(comptime.expr-let-scope \"x\" a body) : i64)
+      (cast ,(comptime.expr-let-scope \"x\" b body) : i64)))
+(defstruct A (num i64) (other i64))
+(defstruct B (num i64) (other i64))
+(define (main) : i64 "]
+    [mixed "(local (let [foo x] (bit-not foo)) (ann 1 : u8) (ann 1 : i64))"]
+    [equal
+      "(comptime (local (let [foo x] (bit-not foo)) (ann 1 : i64) (ann 1 : i64)))"]
+    [roots (svec.new)]
+    (svec.push-ref! (&mut roots) "stdlib")
+    (match (compiler-check-source-index-with-roots
+      (string.copy (& path))
+      (string.concat3-borrowed prefix equal ")")
+      roots)
+      [(Ok _ first)
+        (let
+          [ok (splice-let-records-ok? (& first) path "i64")]
+          (for [i (iterator.range 0 11)]
+            (let
+              [expr
+                (cond
+                  [(= i 0)
+                    "(comptime (local (let [foo x] (bit-not foo)) (ann 1 : u8) true))"]
+                  [(= i 1) (string.concat3-borrowed "(comptime " mixed ")")]
+                  [(= i 2)
+                    "(comptime (local (let [foo x] (bit-not foo)) (ann 1 : i64) (ann 1 : u8)))"]
+                  [(= i 3) (string.copy (& mixed))]
+                  [(= i 4)
+                    "(comptime (local (id (let [foo x] (bit-not foo))) (ann 1 : u8) (ann 1 : i64)))"]
+                  [(= i 5)
+                    "(local (let [foo x] [bar (A 1 2)] (+ foo.num bar.other)) (A 40 0) (B 2 0))"]
+                  [(= i 6)
+                    "(local (let [foo x] [bar (A 1 2)] (+ (begin foo).num (begin bar).other)) (B 2 0) (A 40 0))"]
+                  [(= i 7)
+                    "(comptime (let [foo (+ 2 (shr (bit-not 0) (ann 3 : u8)))] foo))"]
+                  [(= i 8)
+                    "(comptime (local (match 0 [0 (let [foo x] (begin foo 1))] [_ (ann 1 : u8)]) (ann 1 : u8) (ann 1 : i64)))"]
+                  ;; A multi-form cond arm has a bare expansion node.
+                  [(= i 9) "(cond [true (let [foo 42] foo) 42] [else 0])"]
+                  [else (string.copy (& equal))])]
+              [ty
+                (cond [(or (= i 7) (= i 9)) "i32"] [(= i 10) "i64"] [else ""])]
+              [source (string.concat3-borrowed prefix expr ")")]
+              (match (compiler-check-source-index-with-roots
+                (string.copy (& path))
+                (string.copy (& source))
+                (let
+                  [items (svec.new)]
+                  (svec.push-ref! (&mut items) "stdlib")
+                  items))
+                [(Ok _ index)
+                  (set!
+                    ok
+                    (and ok (> i 0) (splice-let-records-ok? (& index) path ty)))
+                  (when
+                    (or (= i 5) (= i 6))
+                    ;; Both field targets must block partial renames. The
+                    ;; exact receiver in the same scope stays editable.
+                    (let
+                      [first : i64 -1]
+                      [blocked : i64 0]
+                      [exact : i64 0]
+                      (for [j (iterator.range 0 index.len)]
+                        (let
+                          [r (& (array-ref index.records j))]
+                          (when
+                            (and
+                              (string.eq r.span.path path)
+                              (match r.role
+                                [(Use) true]
+                                [_ false]))
+                            (cond
+                              [(string.eq r.display-name "num")
+                                (when
+                                  (or
+                                    r.editable
+                                    (= first r.canonical-index)
+                                    (not
+                                      (compiler-semantic-record-spells?
+                                        source
+                                        r
+                                        "num")))
+                                  (set! ok false))
+                                (set! first r.canonical-index)
+                                (+= blocked 1)]
+                              [(string.eq r.display-name "other")
+                                (unless
+                                  (and
+                                    r.editable
+                                    (compiler-semantic-record-spells?
+                                      source
+                                      r
+                                      "other"))
+                                  (set! ok false))
+                                (+= exact 1)]
+                              [else unit]))))
+                      (set! ok (and ok (= blocked 2) (= exact 1)))))
+                  (sem.compiler-semantic-source-index-release! (&mut index))]
+                [(Partial _ index)
+                  (set!
+                    ok
+                    (and
+                      ok
+                      (= i 0)
+                      (not
+                        (sem.compiler-semantic-source-index-complete? (& index)))))
+                  (sem.compiler-semantic-source-index-release! (&mut index))]
+                [(Err _) (set! ok false)])))
+          (set! ok (and ok (splice-let-records-ok? (& first) path "i64")))
+          (sem.compiler-semantic-source-index-release! (&mut first))
+          ok)]
+      [(Partial _ index)
+        (sem.compiler-semantic-source-index-release! (&mut index))
+        false]
+      [(Err _) false])))
+
 (define (compiler-check-semantic-index-retained-transitions-ok?) : bool
   (let
     [path : String "src/tests/semantic_index_retained_transitions.tl"]
@@ -4926,6 +5088,7 @@
     [locals-ok : bool
       (and
         (compiler-check-semantic-index-inferred-locals-ok?)
+        (compiler-check-semantic-index-spliced-let-ok?)
         (compiler-check-semantic-index-slice-pattern-locals-ok?)
         (compiler-check-semantic-index-or-pattern-ok?))]
     [locals-timing-ok : bool

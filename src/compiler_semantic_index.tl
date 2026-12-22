@@ -11,6 +11,8 @@
 (import stdlib.vector)
 (import stdlib.option)
 (import sym_i64_env)
+(import stdlib.hashmap)
+(import (hashmap.hashmap i64 i64) as id_map)
 (import (vector.vector String) as svec)
 (import (option.option i64) as option_i64)
 (import compiler_check_core as check_core)
@@ -341,6 +343,10 @@
   ;; Partial indexes deliberately omit locals after the first missing fact;
   ;; complete callers turn this flag into an owned diagnostic and no index.
   (checked-let-fact-mismatch bool)
+  ;; Only a use of the actual mixed binder starts a projection. The owners
+  ;; travel from that expression to its field access, never to a sibling.
+  (mixed-bindings id_map.Map)
+  (alternate-owners id_map.Map)
   ;; Exact parser occurrences are a contiguous run per flattened declaration.
   ;; One cursor per origin kind makes claiming an occurrence amortized O(1)
   ;; while allowing the semantic AST walk to interleave type, member, and
@@ -2414,6 +2420,20 @@
   [access : CompilerSemanticAccess])
   (:cold) : unit
   (let
+    [slot (id_map.get-value-or (& state.mixed-bindings) binding-index -1)]
+    (when
+      (>= slot 0)
+      (let
+        [facts
+          (tc.tc-job-state-checked-let-binding-facts
+            (tc.tc-context-job-state (walk-context state)))]
+        [data (tc.tc-checked-let-binding-fact-state-data facts)]
+        (while (>= slot 0)
+          (let
+            [other (& (array-ref data.facts slot))]
+            (note-alternate-owner! state other.binding-ty)
+            (set! slot other.sibling))))))
+  (let
     [binding : (& state CompilerSemanticBinding)
       (& (array-ref state.bindings.items binding-index))]
     (compiler-semantic-record-vec-push!
@@ -3024,17 +3044,23 @@
     [ctx : tc.TcContext (walk-context state)]
     [facts : tc.TcCheckedLetBindingFactState
       (tc.tc-job-state-checked-let-binding-facts (tc.tc-context-job-state ctx))]
-    (match (tc.tc-checked-let-binding-fact-lookup
-      facts
-      state.checked-declaration-ordinal
-      body-id
-      binding-index
-      name-id
-      init-id)
-      [(Hit binding-ty transition)
+    [fact
+      (tc.tc-checked-let-binding-fact-lookup
+        facts
+        state.checked-declaration-ordinal
+        body-id
+        binding-index
+        name-id
+        init-id)]
+    (match fact
+      [(or (Hit binding-ty transition) (Mixed binding-ty transition _))
         (let
+          ;; The source is indexed once. Its binding has a single identity
+          ;; even when the exact checked transitions differ between splices.
           [recorded-maybe-ty : ast.AstMaybeType
-            (Some (tc.tc-resolve-type ctx binding-ty))]
+            (match (& fact)
+              [(Hit _ _) (Some (tc.tc-resolve-type ctx binding-ty))]
+              [_ No])]
           [bound : CompilerSemanticBindResult
             (bind-local!
               state
@@ -3045,6 +3071,15 @@
               recorded-maybe-ty
               search-start
               search-limit)]
+          (match (& fact)
+            [(Mixed _ _ first)
+              (when
+                (>= (struct-name-for-type state (& binding-ty)) 0)
+                (id_map.insert-ref!
+                  (&mut state.mixed-bindings)
+                  bound.scope.head
+                  first))]
+            [_ unit])
           (match maybe-ty
             [(Some ty) (walk-type! state ty)]
             [(No) unit])
@@ -3595,6 +3630,62 @@
   (FieldOrigin parse_core.CompilerParseSemanticOrigin)
   (FieldSpan CompilerSemanticSpan))
 
+;; A shared source projection can name several fields. Follow its owner
+;; alternatives through successive projections, including explicit StructGet.
+(define (note-alternate-owner!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [ty : (& ast.AstType)]) : unit
+  (let
+    [other (struct-name-for-type state ty)]
+    (when
+      (>= other 0)
+      (id_map.insert-ref! (&mut state.alternate-owners) other other))))
+
+;; A non-editable use for each possible target prevents declaration-only
+;; renames, including from other documents, without hiding other exact uses.
+(define (guard-shared-field!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [owner : i64]
+  [field : i64]
+  [record : (&mut CompilerSemanticRecord)]) : unit
+  (when (id_map.is-empty? (& state.alternate-owners)) (return unit))
+  (let
+    [owners (replace! state.alternate-owners (id_map.new))]
+    [cursor : i64 0]
+    (for [_ (iterator.range 0 (id_map.len (& owners)))]
+      (set! cursor (id_map.next-occupied (& owners) cursor))
+      (let
+        [other (id_map.entry-value-or (id_map.entry-at (& owners) cursor) -1)]
+        (+= cursor 1)
+        (when (= other owner) (continue))
+        (let
+          [ctx (walk-context state)]
+          [alt
+            (csym.compiler-registries-lookup-struct-field-id-or
+              (tc.tc-context-registries ctx)
+              other
+              field
+              -1)]
+          (when (< alt 0) (continue))
+          (set! record.editable false)
+          (set! record.resolved-type "")
+          (let
+            [extra
+              (walk-record
+                state
+                (member-symbol ctx (field-owner-handle alt) alt)
+                Use
+                (deref (& record.access))
+                Field
+                (string.copy (& record.display-name))
+                ""
+                (span-copy record.span))]
+            (set! extra.editable false)
+            (compiler-semantic-record-vec-push! (&mut state.records) extra))
+          (match (tc.tc-struct-field-type-id ctx other field)
+            [(Ok ty) (note-alternate-owner! state ty)]
+            [_ unit]))))))
+
 (define (record-field-use!
   [state : (&mut state CompilerSemanticWalkState)]
   [struct-name-id : i64]
@@ -3642,8 +3733,7 @@
                   symbol.module-id)
                 span)]
             [(FieldSpan span) span])]
-        (compiler-semantic-record-vec-push!
-          (&mut state.records)
+        [record
           (walk-record
             state
             symbol
@@ -3652,9 +3742,11 @@
               None
               access)
             Field
-            (string.copy (& display-name))
-            (string.copy (& type-text))
-            span))
+            display-name
+            type-text
+            span)]
+        (guard-shared-field! state struct-name-id field-name-id (&mut record))
+        (compiler-semantic-record-vec-push! (&mut state.records) record)
         true)]))
 
 (define (record-struct-field-use!
@@ -4475,6 +4567,7 @@
   [maybe-span : CompilerSemanticMaybeSpan]
   [call-head? : bool])
   (:cold) : unit
+  (id_map.clear-ref! (&mut state.alternate-owners))
   (when
     (or
       (< node-id 0)
@@ -4498,8 +4591,12 @@
           [(No) maybe-span])
         call-head?)
       (match (ast.ast-node-get node-id)
-        [(MacroExpansion inner-id _ _)
-          (walk-node-with-span! state scope env inner-id maybe-span false)]
+        [(MacroExpansion inner-id _ name)
+          (let
+            [ctx (walk-context state)]
+            [saved (tc.tc-checked-let-splice-enter! ctx name node-id false)]
+            (walk-node-with-span! state scope env inner-id maybe-span false)
+            (tc.tc-checked-let-splice-leave! ctx saved))]
         [(Call callee args)
           ;; Expanded calls already have the checker's macro call sites.
           (walk-node-with-span!
@@ -4509,7 +4606,8 @@
             callee
             None
             (not state.runtime-checked-body?))
-          (walk-expr-list! state scope env args)]
+          (walk-expr-list! state scope env args)
+          (id_map.clear-ref! (&mut state.alternate-owners))]
         [(Var name)
           (record-name-use! state scope env name maybe-span call-head?)]
         [(Let payload)
@@ -5904,6 +6002,8 @@
               (ast.ast-node-pool-context-expr-len (tc.tc-context-pools ctx)))
             0
             false
+            (id_map.new)
+            (id_map.new)
             None
             (__tl_make-array i64 13))]
         [cached-path : String ""]

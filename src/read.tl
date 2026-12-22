@@ -1095,11 +1095,18 @@
           [field : ci.InternSyntaxId
             (ci.intern-syntax-id-from-renderable
               (ci.intern-source-slice-id text start (- end start)))]
+          ;; Each field has its own spelling inside the single suffix token.
+          [field-span
+            (token.SourceSpan
+              suffix-span.start-line
+              (+ suffix-span.start-col start)
+              suffix-span.end-line
+              (+ suffix-span.start-col end))]
           [projected : SpannedSexpr
             (spanned-sexpr-list3
               (Sym (stable-syntax-id "__tl_struct-get") suffix-span)
               base
-              (Sym field suffix-span)
+              (Sym field field-span)
               span)]
           (if (< end length)
             (spanned-projection-suffix-at projected text suffix-span (+ end 1))

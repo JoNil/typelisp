@@ -1607,6 +1607,95 @@
     (tc_core.tc-checked-let-binding-facts-finish! facts)))
 
 (test
+  checked-let-splice-paths
+  (let
+    [ctx
+      (tc_core.tc-context-new
+        (ast.ast-program (ast.ast-decl-list-new))
+        (csym.compiler-symbols-empty)
+        (csym.compiler-registries-empty)
+        ""
+        cbi.compiler-builtin-id-fix-empty
+        (ast.ast-node-pool-context-new-with-capacities 16 8))]
+    [facts
+      (tc_core.tc-job-state-checked-let-binding-facts
+        (tc_core.tc-context-job-state ctx))]
+    [plain (tc_core.TcCheckedLetBindingTransition 0 -1)]
+    [owned (tc_core.TcCheckedLetBindingTransition 2 91)]
+    (tc_core.tc-checked-let-binding-facts-begin! facts true)
+    (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 7)
+    ;; Reuse the same inner node under many parents. Include agreeing writers
+    ;; and a contradiction in a non-primary occurrence.
+    (for [i (iterator.range 0 128)]
+      (let
+        [outer (tc_core.tc-checked-let-splice-enter! ctx -1 i true)]
+        [inner (tc_core.tc-checked-let-splice-enter! ctx -1 4 true)]
+        (for [_ (iterator.range 0 2)]
+          (tc_core.tc-checked-let-binding-fact-record!
+            facts
+            11
+            0
+            13
+            17
+            (if (= i 97)
+              (ast.AstType.Bool)
+              (ast.AstType.I64))
+            (if (= i 97)
+              owned
+              plain)))
+        (tc_core.tc-checked-let-binding-fact-record!
+          facts
+          12
+          0
+          13
+          17
+          (I64)
+          plain)
+        (when
+          (= i 73)
+          (tc_core.tc-checked-let-binding-fact-record!
+            facts
+            12
+            0
+            13
+            17
+            (I64)
+            owned))
+        (tc_core.tc-checked-let-splice-leave! ctx inner)
+        (tc_core.tc-checked-let-splice-leave! ctx outer)))
+    (tc_core.tc-checked-let-binding-facts-freeze! facts)
+    (test.assert-true
+      (= (tc-checked-let-binding-fact-count facts) 256)
+      "repeated paths share one checked proof")
+    (for [i (iterator.range -1 129)]
+      (let
+        [outer (tc_core.tc-checked-let-splice-enter! ctx -1 i false)]
+        [inner (tc_core.tc-checked-let-splice-enter! ctx -1 4 false)]
+        (test.assert-true
+          (match (tc_core.tc-checked-let-binding-fact-lookup facts 7 11 0 13 17)
+            [(Mixed (Bool) transition _)
+              (and
+                (= i 97)
+                (tc_core.tc-checked-let-binding-transition-eq? transition owned))]
+            [(Mixed (I64) transition _)
+              (and
+                (>= i 0)
+                (< i 128)
+                (!= i 97)
+                (tc_core.tc-checked-let-binding-transition-eq? transition plain))]
+            [(Missing) (or (< i 0) (= i 128))]
+            [_ false])
+          "exact path selects the checked type and transition, unknown paths cannot guess")
+        (test.assert-true
+          (match (tc_core.tc-checked-let-binding-fact-lookup facts 7 12 0 13 17)
+            [(Inconsistent) true]
+            [_ false])
+          "a same-path conflict invalidates even the other source visits")
+        (tc_core.tc-checked-let-splice-leave! ctx inner)
+        (tc_core.tc-checked-let-splice-leave! ctx outer)))
+    (tc_core.tc-checked-let-binding-facts-finish! facts)))
+
+(test
   tc-checked-let-binding-facts-region-conflict
   (let
     [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
