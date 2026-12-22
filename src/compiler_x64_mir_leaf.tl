@@ -17445,7 +17445,15 @@
                 (set! wr (bit-or wr writes))
                 (set!
                   used
-                  (bit-or used (bit-or writes (fx.mir-instr-reads (& h))))))
+                  (bit-or used (bit-or writes (fx.mir-instr-reads (& h)))))
+                ;; A field `h` ignores is 0, and counts as %rax: without that a
+                ;; few more reloads would go, so code would change.
+                (when
+                  (or
+                    (= (cast h.src1 : i64) r-rax)
+                    (= (cast h.src2 : i64) r-rax)
+                    (and (= (cast h.dst : i64) r-rax) (not (reg-compare? op))))
+                  (set! used (bit-or used (shl 1 r-rax)))))
               (-= p 1)]
             [else (break)])))))
   (rename-dead-copies! b start)
