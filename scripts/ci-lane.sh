@@ -12,8 +12,9 @@ set -eu
 # check validates the affected-path fragments and checks the assignment
 # against scripts/ci-verify.sh --list-gates of both hosts. Every gate has
 # exactly one owning lane, every closure duplicate
-# is declared, each host has lanes HOST-1..HOST-N with N at most three, and the self_compile
-# ledger names the job that runs linux-self-compile-measurement.
+# is declared, the lanes are exactly those of the .github/workflows/ci.yml
+# matrix and each owns a gate, and the self_compile ledger names the job that
+# runs linux-self-compile-measurement.
 #
 # fetch-api writes one complete paginated response to OUT, transformed by JQ.
 # It retries transient HTTP (429, 408, 5xx) and network failures, honoring a
@@ -50,7 +51,7 @@ cd "$ROOT"
 . "$ROOT/scripts/lib-ci-gates.sh"
 GATES_DIR=$ROOT/scripts/ci-gates.d
 AFFECTED_PATHS_DIR=$ROOT/scripts/ci-affected-paths.d
-LANES_PER_HOST=3
+CI_WORKFLOW=$ROOT/.github/workflows/ci.yml
 BUILD_INVARIANCE=stage2-opt1-opt2-build-invariance
 SELF_COMPILE=linux-self-compile-measurement
 TAB=$(printf '\t')
@@ -89,11 +90,23 @@ lane_check() {
     ci_gates_load "$GATES_DIR" > "$LANE_WORK/gates-full.tsv" || exit 1
     lane_inventory linux > "$LANE_WORK/linux.inv"
     lane_inventory windows > "$LANE_WORK/windows.inv"
-    awk -F '\t' -v max="$LANES_PER_HOST" '
+    # The jobs that exist: a gate in any other lane would never run.
+    _lc_matrix=$(sed -n 's/^ *- lane: *//p' "$CI_WORKFLOW" | tr -d '\r' | paste -sd, -)
+    awk -F '\t' -v matrix="$_lc_matrix" '
         function fail(message) {
             print "ci-gates.d: " message > "/dev/stderr"
             bad = 1
             exit 1
+        }
+        BEGIN {
+            jobs = split(matrix, job, ",")
+            for (k = 1; k <= jobs; k++)
+                if (job[k] !~ /^(linux|windows)-[1-9]$/ || has_job[job[k]]++) fail("invalid ci.yml matrix lane: " job[k])
+                else { host = job[k]; sub(/-.*/, "", host); jobs_of[host]++ }
+            # finish expects lanes HOST-1..HOST-N.
+            for (host in jobs_of)
+                for (k = 1; k <= jobs_of[host]; k++)
+                    if (!((host "-" k) in has_job)) fail(host " lanes are not " host "-1.." host "-" jobs_of[host])
         }
         { sub(/\r$/, "") }
         FILENAME == ARGV[1] || FILENAME == ARGV[2] {
@@ -122,6 +135,7 @@ lane_check() {
                     rep = 0
                     if (substr(tok, length(tok)) == "!") { rep = 1; tok = substr(tok, 1, length(tok) - 1) }
                     if (tok !~ ("^" host "-[1-9]$")) fail("row " FNR ": invalid " host " lane: " part[k])
+                    if (!(tok in has_job)) fail("row " FNR ": " $1 " names lane " tok ", which has no job in the ci.yml matrix")
                     if (used[$1, host, tok]++) fail("row " FNR ": " $1 " names lane " tok " twice")
                     if (k > 1) dups = (dups == "-" ? tok : dups "," tok)
                     else if (rep) fail("row " FNR ": " $1 " marks its owning lane as a repeat")
@@ -130,7 +144,6 @@ lane_check() {
                     # reaching it through the needs of a gate it owns, for a
                     # proof that must run on every runner of the host.
                     if (rep) repeat[host, $1] = (repeat[host, $1] == "" ? tok : repeat[host, $1] "," tok)
-                    if (!((host, tok) in lane)) { lane[host, tok] = 1; lanes[host]++ }
                 }
                 owner[host, $1] = part[1]
                 dup[host, $1] = dups
@@ -138,15 +151,13 @@ lane_check() {
         }
         END {
             if (bad) exit 1
+            for (k = 1; k <= jobs; k++) {
+                host = job[k]
+                sub(/-.*/, "", host)
+                if (!owns[host, job[k]]) fail("lane " job[k] " of the ci.yml matrix owns no gate")
+            }
             for (h = 1; h <= 2; h++) {
                 host = (h == 1 ? "linux" : "windows")
-                if (lanes[host] > max) fail("more than " max " " host " lanes")
-                for (k = 1; k <= lanes[host]; k++)
-                    if (!((host, host "-" k) in lane)) fail(host " lanes are not " host "-1.." host "-" lanes[host])
-                for (key in lane) {
-                    split(key, part, SUBSEP)
-                    if (part[1] == host && !owns[host, part[2]]) fail("lane " part[2] " owns no gate")
-                }
                 for (k = 1; k <= rows[host]; k++) {
                     id = order[host, k]
                     if (!seen[id]) fail("unassigned gate: " id)

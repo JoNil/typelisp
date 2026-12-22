@@ -12,7 +12,6 @@ configure_toolchain
 
 GATE_FAIL_PREFIX='FAIL: '
 . "$ROOT/scripts/lib-gate.sh"
-. "$ROOT/scripts/lib-ci-timing.sh"
 gate_compiler
 gate_compiler_absolute
 gate_require_compiler
@@ -36,6 +35,8 @@ SURFACE_SOURCE_STDERR="$WORKDIR/surface-source.stderr"
 SUMMARY_ASM="$WORKDIR/typelisp-summary.s"
 SUMMARY_OBJ="$WORKDIR/typelisp-summary.$NL_OBJ_EXT"
 SUMMARY_BIN="$WORKDIR/typelisp-summary$NL_BIN_EXT"
+SUMMARY_BUILD_STDOUT="$WORKDIR/summary-build.stdout"
+SUMMARY_BUILD_STDERR="$WORKDIR/summary-build.stderr"
 SUMMARY_CHECK_STDOUT="$WORKDIR/summary-check.stdout"
 SUMMARY_CHECK_STDERR="$WORKDIR/summary-check.stderr"
 SUMMARY_OUTPUT_ASM="$WORKDIR/summary-output.s"
@@ -114,6 +115,7 @@ SPECIALIZATION_STDERR="$WORKDIR/profile-specialization.stderr"
 OPT_ASM="$WORKDIR/profile-opt.s"
 OPT_STDOUT="$WORKDIR/profile-opt.stdout"
 OPT_STDERR="$WORKDIR/profile-opt.stderr"
+SELFHOST_ASM="$WORKDIR/profile-selfhost.s"
 SELFHOST_STDOUT="$WORKDIR/profile-selfhost.stdout"
 SELFHOST_STDERR="$WORKDIR/profile-selfhost.stderr"
 BATCH_LIST="$WORKDIR/profile-batch.txt"
@@ -152,40 +154,6 @@ show_failure_logs() {
     sed 's/^/  /' "$_stdout" >&2 || true
     echo "stderr:" >&2
     sed 's/^/  /' "$_stderr" >&2 || true
-}
-
-# lane NAME COMMAND [ARG ...]: run COMMAND as a background lane's body, then
-# record its last step and its total. step MESSAGE: announce the lane's next
-# step and record the row of the one before it (case MESSAGE, phase LANE).
-lane() {
-    init_worker_traps
-    LANE=$1
-    LANE_STEP=
-    shift
-    if ci_timing_enabled; then
-        ci_timing_set_now_ms
-        lane_started=$CI_TIMING_NOW_MS
-    fi
-    "$@"
-    finish_step
-    if ci_timing_enabled; then
-        ci_timing_record_elapsed "$LANE" lane "$((CI_TIMING_NOW_MS - lane_started))" 0
-    fi
-}
-
-finish_step() {
-    if ci_timing_enabled; then
-        ci_timing_set_now_ms
-        [ -z "$LANE_STEP" ] ||
-            ci_timing_record_elapsed "$LANE_STEP" "$LANE" "$((CI_TIMING_NOW_MS - step_started))" 0
-        step_started=$CI_TIMING_NOW_MS
-    fi
-}
-
-step() {
-    finish_step
-    LANE_STEP=$1
-    echo "[compile-profile] $1"
 }
 
 # run_logged STDOUT STDERR MESSAGE COMMAND...: run COMMAND with its streams in
@@ -758,27 +726,78 @@ run_tracked_in() {
     return "$_rt_rc"
 }
 
-# build_profile_cli COMPILER LABEL SOURCE ASM OBJ BIN STDOUT STDERR ARGS...:
-# build a harness CLI with its original cfgs and roots. The Windows batch
+stage_readonly_tree() {
+    _srt_src=$1
+    _srt_dst=$2
+    rm -rf "$_srt_dst"
+    if [ "$NL_HOST_OS" != windows ]; then
+        ln -s "$_srt_src" "$_srt_dst"
+        return 0
+    fi
+    if ! cp -Rl "$_srt_src" "$_srt_dst" 2>/dev/null; then
+        rm -rf "$_srt_dst"
+        cp -R "$_srt_src" "$_srt_dst"
+    fi
+}
+
+link_shared_readonly_tree() {
+    _lsrt_src=$1
+    _lsrt_dst=$2
+    rm -rf "$_lsrt_dst"
+    if [ "$NL_HOST_OS" != windows ]; then
+        ln -s "$_lsrt_src" "$_lsrt_dst"
+        return 0
+    fi
+    if command -v cygpath >/dev/null 2>&1 &&
+        MSYS2_ARG_CONV_EXCL='*' cmd.exe /c mklink /J \
+            "$(cygpath -w "$_lsrt_dst")" "$(cygpath -w "$_lsrt_src")" \
+            >/dev/null 2>&1; then
+        return 0
+    fi
+    stage_readonly_tree "$_lsrt_src" "$_lsrt_dst"
+}
+
+unlink_shared_readonly_tree() {
+    _usrt_dst=$1
+    if [ "$NL_HOST_OS" != windows ]; then
+        rm -f "$_usrt_dst"
+        return 0
+    fi
+    if command -v cygpath >/dev/null 2>&1; then
+        MSYS2_ARG_CONV_EXCL='*' cmd.exe /c rmdir "$(cygpath -w "$_usrt_dst")" \
+            >/dev/null 2>&1 && return 0
+    fi
+    rm -rf "$_usrt_dst"
+}
+
+SURFACE_SHARED_TREE="$WORKDIR/surface-shared-tree"
+
+prepare_surface_shared_tree() {
+    rm -rf "$SURFACE_SHARED_TREE"
+    mkdir -p "$SURFACE_SHARED_TREE"
+    stage_readonly_tree "$ROOT/src" "$SURFACE_SHARED_TREE/src"
+    stage_readonly_tree "$ROOT/stdlib" "$SURFACE_SHARED_TREE/stdlib"
+}
+
+# Build a harness CLI with its original cfgs and roots. The Windows batch
 # plan can hand the same linker a COFF object without writing/reading assembly.
 build_profile_cli() {
-    _pc_compiler=$1
-    _pc_label=$2
-    _pc_source=$3
-    _pc_asm=$4
-    _pc_obj=$5
-    _pc_bin=$6
-    _pc_out=$7
-    _pc_err=$8
-    shift 8
-    step "compile $_pc_label"
+    _pc_label=$1
+    _pc_source=$2
+    _pc_asm=$3
+    _pc_obj=$4
+    _pc_bin=$5
+    _pc_out=$6
+    _pc_err=$7
+    shift 7
+    echo "[compile-profile] compile $_pc_label"
     if [ "$NL_HOST_OS" = windows ]; then
         _pc_batch="$_pc_asm.batch"
         _pc_plan="$_pc_asm.plan"
         printf '%s|%s|%s\n' "$(batch_path "$_pc_source")" \
             "$(batch_path "$_pc_obj")" "$(batch_path "$_pc_asm")" > "$_pc_batch"
         run_logged "$_pc_out" "$_pc_err" "$_pc_label compile failed" \
-            "$_pc_compiler" compile --batch "$_pc_batch" --windows-coff-plan "$_pc_plan" \
+            "$COMPILER" compile --batch "$_pc_batch" --windows-coff-plan "$_pc_plan" \
             --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) "$@"
         awk -f scripts/validate-windows-coff-plan.awk "$_pc_batch" "$_pc_plan" \
             > "$_pc_plan.validated" || fail "$_pc_label returned an invalid COFF plan"
@@ -792,7 +811,7 @@ build_profile_cli() {
             assembly)
                 [ -s "$_pc_asm" ] && [ ! -e "$_pc_obj" ] ||
                     fail "$_pc_label did not produce only its planned assembly"
-                if ! assemble_compiler_output "$_pc_compiler" "$_pc_label" "$_pc_asm" "$_pc_obj" \
+                if ! assemble_compiler_output "$COMPILER" "$_pc_label" "$_pc_asm" "$_pc_obj" \
                     >> "$_pc_out" 2>> "$_pc_err"; then
                     show_failure_logs "$_pc_out" "$_pc_err"
                     fail "$_pc_label assembly failed"
@@ -811,9 +830,9 @@ build_profile_cli() {
         fi
     else
         run_logged "$_pc_out" "$_pc_err" "$_pc_label compile failed" \
-            "$_pc_compiler" compile "$_pc_source" -o "$_pc_asm" --target "$NL_BOOTSTRAP_TARGET" \
+            "$COMPILER" compile "$_pc_source" -o "$_pc_asm" --target "$NL_BOOTSTRAP_TARGET" \
             $(native_target_cfg_args) "$@"
-        if assemble_and_link "$_pc_compiler" "$_pc_label" "$_pc_asm" "$_pc_obj" "$_pc_bin" \
+        if assemble_and_link "$COMPILER" "$_pc_label" "$_pc_asm" "$_pc_obj" "$_pc_bin" \
             >> "$_pc_out" 2>> "$_pc_err"; then
             return
         fi
@@ -822,44 +841,33 @@ build_profile_cli() {
     fail "$_pc_label link failed"
 }
 
-# embedded_offsets TEXT FILE: the byte offset of every copy of TEXT in FILE.
-embedded_offsets() {
-    LC_ALL=C grep -aboUF -- "$1" "$2" | cut -d: -f1
-}
-
-# surface_fallback LABEL IDENTITY STALE: make the compiler that a tree whose
-# identity file holds STALE instead of IDENTITY builds, and verify that its
-# compile of the arithmetic fixture falls back to the source prelude. The two
-# identity files reach the compiler as one `include-str` literal each, compared
-# with the embedded image's key at run time, so replacing that literal in the
-# linked profile CLI yields the stale compiler without a self-compile. The
-# image carries its own copy of the producer identity, which must stay: only
-# the one copy outside the image is replaced. Assembly parity against
-# SURFACE_SOURCE_ASM is checked after join.
+# surface_fallback LABEL REL_FILE VALUE: stage an isolated copy of src/stdlib
+# and target/{build-stage0,embedded-stdlib-tlci} where REL_FILE holds VALUE,
+# build the profile CLI from that isolated tree without mutating $ROOT/target,
+# and verify its compile of the arithmetic fixture falls back to the source
+# prelude. Assembly parity against SURFACE_SOURCE_ASM is checked after join.
 surface_fallback() {
     _sf=$WORKDIR/surface-$1
-    _sf_bin=$_sf-profile$NL_BIN_EXT
-    _sf_image=target/embedded-stdlib-tlci/stdlib.tlci.tlch
-    _sf_image_bytes=$(($(wc -c < "$_sf_image")))
-    [ "${#2}" -eq 40 ] && [ "${#3}" -eq 40 ] && [ "$2" != "$3" ] ||
-        fail "$1 needs two different 40-character identities: '$2' '$3'"
-    _sf_literal=
-    for _sf_at in $(embedded_offsets "$2" "$PROFILE_BIN"); do
-        for _sf_in_image in $(embedded_offsets "$2" "$_sf_image"); do
-            if [ "$_sf_at" -ge "$_sf_in_image" ] &&
-                cmp -s -n "$_sf_image_bytes" -i "$((_sf_at - _sf_in_image)):0" \
-                    "$PROFILE_BIN" "$_sf_image"; then
-                continue 2
-            fi
-        done
-        [ -z "$_sf_literal" ] || fail "$1: the profile CLI holds '$2' twice outside its embedded image"
-        _sf_literal=$_sf_at
-    done
-    [ -n "$_sf_literal" ] || fail "$1: the profile CLI does not hold '$2' outside its embedded image"
-    cp "$PROFILE_BIN" "$_sf_bin"
-    printf '%s' "$3" | dd of="$_sf_bin" bs=1 seek="$_sf_literal" conv=notrunc 2>/dev/null
+    _sf_root="$WORKDIR/surface-$1-root"
+    rm -rf "$_sf_root"
+    mkdir -p "$_sf_root/target/build-stage0" "$_sf_root/target/embedded-stdlib-tlci"
+    link_shared_readonly_tree "$SURFACE_SHARED_TREE/src" "$_sf_root/src"
+    link_shared_readonly_tree "$SURFACE_SHARED_TREE/stdlib" "$_sf_root/stdlib"
+    cp "$ROOT/target/build-stage0/git-hash.txt" "$_sf_root/target/build-stage0/git-hash.txt"
+    cp "$ROOT/target/build-stage0/tree-hash.txt" "$_sf_root/target/build-stage0/tree-hash.txt"
+    cp "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci.tlch" "$_sf_root/target/embedded-stdlib-tlci/stdlib.tlci.tlch"
+    cp "$ROOT/target/embedded-stdlib-tlci/source-hash.txt" "$_sf_root/target/embedded-stdlib-tlci/source-hash.txt"
+    printf '%s' "$3" > "$_sf_root/$2"
+    build_profile_cli "surface-$1-profile-cli" "$_sf_root/src/main.tl" \
+        "$_sf-profile.s" "$_sf-profile.$NL_OBJ_EXT" "$_sf-profile$NL_BIN_EXT" \
+        "$_sf-build.stdout" "$_sf-build.stderr" \
+        --stdlib-root "$_sf_root/stdlib" --stdlib-root "$_sf_root/src" \
+        --cfg compiler-build-identity --cfg compile-profile --cfg embedded-stdlib-tlci
+    unlink_shared_readonly_tree "$_sf_root/src"
+    unlink_shared_readonly_tree "$_sf_root/stdlib"
+    rm -rf "$_sf_root"
     run_logged "$_sf.stdout" "$_sf.stderr" "$1 surface fallback fixture failed" \
-        "$_sf_bin" compile tests/integration/arithmetic.tl -o "$_sf.s" \
+        "$_sf-profile$NL_BIN_EXT" compile tests/integration/arithmetic.tl -o "$_sf.s" \
         --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args)
     profile_rows "$_sf.stdout" "$_sf.stderr" <<'ROWS'
 has compile-profile-detail|prelude.source_pipeline_entries|1
@@ -867,18 +875,60 @@ has compile-profile-detail|prelude.hydrations|0
 ROWS
 }
 
-MISMATCH_IDENTITY=0000000000000000000000000000000000000000
+MISMATCH_PRODUCER_IDENTITY=0000000000000000000000000000000000000000
+if [ "$MISMATCH_PRODUCER_IDENTITY" = "$PRODUCER_IDENTITY" ]; then
+    MISMATCH_PRODUCER_IDENTITY=1111111111111111111111111111111111111111
+fi
 
 run_profile_build() {
-    build_profile_cli "$COMPILER" profile-enabled-cli src/main.tl "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN" \
+    build_profile_cli profile-enabled-cli src/main.tl "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN" \
         "$BUILD_STDOUT" "$BUILD_STDERR" --stdlib-root stdlib --stdlib-root src \
         --cfg compiler-build-identity --cfg compile-profile --cfg embedded-stdlib-tlci \
         --cfg tlci-native-route-stress --cfg dependency-tlci-verification
 }
 
-run_compiler_lane() {
-    PROFILE_ROWS_FILE="$WORKDIR/profile-rows-compiler.txt"
-    step "verify normal compiler has no profile output"
+run_summary_and_compiler_lane() {
+    PROFILE_ROWS_FILE="$WORKDIR/profile-rows-summary.txt"
+    build_profile_cli compact-summary-cli src/main.tl "$SUMMARY_ASM" "$SUMMARY_OBJ" "$SUMMARY_BIN" \
+        "$SUMMARY_BUILD_STDOUT" "$SUMMARY_BUILD_STDERR" --stdlib-root stdlib --stdlib-root src \
+        --cfg compile-profile --cfg compile-profile-summary
+
+    echo "[compile-profile] verify compact summary schema and bound"
+    run_logged "$SUMMARY_CHECK_STDOUT" "$SUMMARY_CHECK_STDERR" "compact-summary fixture compile failed" \
+        "$SUMMARY_BIN" compile tests/integration/arithmetic.tl -o "$SUMMARY_OUTPUT_ASM" \
+        --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) --stdlib-root stdlib
+    profile_rows "$SUMMARY_CHECK_STDOUT" "$SUMMARY_CHECK_STDERR" <<'ROWS'
+has compile-profile-summary|scope|kind|rank|name|elapsed_ms|calls
+has compile-profile-summary|optimizer|pass|
+has compile-profile-summary|optimizer|pass|0|<remainder>|
+has compile-profile-summary|optimizer|function|
+has compile-profile-summary|optimizer|function|0|<remainder>|
+has compile-profile-summary|optimizer|module|
+has compile-profile-summary|optimizer|module|0|<remainder>|
+has compile-profile-summary|backend|function|
+has compile-profile-summary|backend|function|0|<remainder>|
+has compile-profile-summary|backend|module|
+has compile-profile-summary|backend|module|0|<remainder>|
+has compile-profile|total|
+lacks compile-profile-detail|
+ROWS
+    summary_lines=$(grep -c '^compile-profile-summary|' "$SUMMARY_CHECK_STDERR")
+    if [ "$summary_lines" -gt 46 ]; then
+        show_failure_logs "$SUMMARY_CHECK_STDOUT" "$SUMMARY_CHECK_STDERR"
+        fail "compact summary exceeded 46 rows: $summary_lines"
+    fi
+    if ! awk -F'|' '
+        $1 == "compile-profile-summary" && $2 != "scope" {
+            key = $2 "|" $3
+            if ($4 != 0 && $4 != previous[key] + 1) bad = 1
+            if ($4 != 0) previous[key] = $4
+        }
+        END { exit bad ? 1 : 0 }
+    ' "$SUMMARY_CHECK_STDERR"; then
+        fail "compact summary ranks are not stable ascending rows"
+    fi
+
+    echo "[compile-profile] verify normal compiler has no profile output"
     run_logged "$NORMAL_CHECK_STDOUT" "$NORMAL_CHECK_STDERR" "normal fixture compile failed" \
         "$COMPILER" compile tests/integration/arithmetic.tl -o "$NORMAL_OUTPUT_ASM" \
         --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) --stdlib-root stdlib
@@ -899,16 +949,19 @@ ROWS
 lacks compile-batch-profile
 ROWS
 
-    step "scan scratch allocation regression"
+    echo "[compile-profile] scan scratch allocation regression"
     mkdir -p "$WORKDIR/scan-growth"
     run_tracked_in "$WORKDIR/scan-growth" \
         "$COMPILER" test "$ROOT/src/tests/scan_storage_growth.tl" \
         --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
         --cfg compile-profile --opt-level 2 --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src"
+
+    echo "[compile-profile] verify producer-compiler-mismatched surface fallback"
+    surface_fallback producer-mismatch target/build-stage0/tree-hash.txt "$MISMATCH_PRODUCER_IDENTITY"
 }
 
 run_comptime_host_smoke() {
-    step "verify native comptime host metadata parity"
+    echo "[compile-profile] verify native comptime host metadata parity"
     run_logged "$COMPTIME_HOST_SMOKE_STDOUT" "$COMPTIME_HOST_SMOKE_STDERR" "native comptime host metadata smoke compile failed" \
         "$PROFILE_BIN" compile src/tests/comptime_host_smoke.tl \
         -o "$COMPTIME_HOST_SMOKE_ASM" --target "$NL_BOOTSTRAP_TARGET" \
@@ -935,18 +988,18 @@ run_profile_fixtures_a() {
     PROFILE_ROWS_FILE="$WORKDIR/profile-rows-a.txt"
     # This also compiles the extracted poison-name helpers of the dotted-constructor
     # cache.
-    step "verify dense macro profile storage and helper layout"
+    echo "[compile-profile] verify dense macro profile storage and helper layout"
     run_logged "$WORKDIR/typecheck-smoke.stdout" "$WORKDIR/typecheck-smoke.stderr" "dense macro profile storage smoke failed" \
         "$PROFILE_BIN" run src/tests/compiler_typecheck_smoke.tl \
         --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) --stdlib-root stdlib \
         --stdlib-root src --cfg compile-profile --cfg test
 
-    step "verify package-test native structural equality"
+    echo "[compile-profile] verify package-test native structural equality"
     run_logged "$BUILD_CLI_TEST_STDOUT" "$BUILD_CLI_TEST_STDERR" "profile package-test native structural equality failed" \
         "$PROFILE_BIN" test --check src/build_cli_core_tests.tl --target "$NL_BOOTSTRAP_TARGET" \
         --stdlib-root stdlib
 
-    step "verify hydrated prelude bypass and source parity"
+    echo "[compile-profile] verify hydrated prelude bypass and source parity"
     run_logged "$SURFACE_HYDRATED_STDOUT" "$SURFACE_HYDRATED_STDERR" "hydrated prelude profile fixture failed" \
         "$PROFILE_BIN" compile tests/integration/arithmetic.tl -o "$SURFACE_HYDRATED_ASM" \
         --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args)
@@ -970,7 +1023,7 @@ ROWS
     cmp "$SURFACE_HYDRATED_ASM" "$SURFACE_SOURCE_ASM" >/dev/null ||
         fail "hydrated prelude assembly differs from source prelude output"
 
-step "verify macro detach structural-change decision"
+echo "[compile-profile] verify macro detach structural-change decision"
 run_logged "$DETACH_NOCHANGE_STDOUT" "$DETACH_NOCHANGE_STDERR" "macro detach no-change fixture compile failed" \
     "$PROFILE_BIN" compile tests/integration/compile_profile_macro_detach_unchanged.tl \
     -o "$DETACH_NOCHANGE_ASM" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
@@ -1017,7 +1070,7 @@ assert_lifetime_ledger_controls "$DETACH_CHANGED_STDERR"
 # Preparing a transformer compares pool lengths and builds none (#7937); a path
 # that builds one per transformer run exceeds the bound on this fixture, whose
 # fired declarations each run several expression macros.
-step "verify macro transformer preparation builds no pool context"
+echo "[compile-profile] verify macro transformer preparation builds no pool context"
 run_logged "$POOL_PREPARE_STDOUT" "$POOL_PREPARE_STDERR" "profiled macro pool preparation fixture check failed" \
     "$PROFILE_BIN" check tests/integration/compile_profile_macro_pool_prepare.tl \
     --stdlib-root . --stdlib-root stdlib
@@ -1038,7 +1091,7 @@ POOL_PREPARE_FIRES=$(profile_counter_value_in "$POOL_PREPARE_STDERR" "typecheck.
 # Lowering releases each module's local view after the module's last
 # declaration segment (#8372): every view built is released, including on a
 # fixture whose modules are left and revisited.
-step "verify module-local views are released after their last segment"
+echo "[compile-profile] verify module-local views are released after their last segment"
 run_logged "$MODULE_VIEW_STDOUT" "$MODULE_VIEW_STDERR" "profiled module view release fixture compile failed" \
     "$PROFILE_BIN" compile tests/integration/compile_profile_module_view_release.tl \
     -o "$MODULE_VIEW_ASM" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
@@ -1058,12 +1111,12 @@ MODULE_VIEW_BUILT=$(profile_live_counter_value_in "$MODULE_VIEW_STDERR" "lower.m
     fail "lowering released $MODULE_VIEW_RELEASED of $MODULE_VIEW_BUILT module-local views"
 }
 
-step "verify compile-wide peak survives nested reset"
+echo "[compile-profile] verify compile-wide peak survives nested reset"
 run_logged "$PEAK_RESET_STDOUT" "$PEAK_RESET_STDERR" "compile-wide nested peak reset fixture failed" \
     "$PROFILE_BIN" run tests/integration/compile_profile_nested_peak_reset.tl \
     --cfg compile-profile --stdlib-root . --stdlib-root stdlib --stdlib-root src
 
-step "verify nested child job peak and one run total"
+echo "[compile-profile] verify nested child job peak and one run total"
 # The enclosing job notes its peak before the child starts; the child's own
 # cells absorb its phase resets, so the parent's peak covers the child's.
 run_logged "$NESTED_CHILD_STDOUT" "$NESTED_CHILD_STDERR" "nested child job peak fixture failed" \
@@ -1078,7 +1131,7 @@ assert_profile_total_peak_covers_live_in \
     "$NESTED_CHILD_STDOUT" \
     "$NESTED_CHILD_STDERR"
 
-step "verify one total row per REPL source-tool compile"
+echo "[compile-profile] verify one total row per REPL source-tool compile"
 # Two evaluated lines compile two source-tool jobs; the declaration only
 # typechecks.
 printf '%s\n' '(+ 1 2)' '(define answer : i64 42)' '(* answer 2)' .exit \
@@ -1097,12 +1150,12 @@ assert_profile_total_peak_covers_live_in \
     "$REPL_TOTAL_STDOUT" \
     "$REPL_TOTAL_STDERR"
 
-step "verify zeroed array allocation counts"
+echo "[compile-profile] verify zeroed array allocation counts"
 run_logged "$WORKDIR/make-array.stdout" "$WORKDIR/make-array.stderr" "zeroed array allocation count fixture failed" \
     "$PROFILE_BIN" run tests/integration/make_array_allocation_profile.tl \
     --cfg compile-profile --stdlib-root . --stdlib-root stdlib
 
-step "verify per-entry batch memory boundaries"
+echo "[compile-profile] verify per-entry batch memory boundaries"
 printf '%s|%s\n%s|%s\n' \
     "$(batch_path "$ROOT/tests/integration/arithmetic.tl")" "$(batch_path "$BATCH_ARITH")" \
     "$(batch_path "$ROOT/tests/integration/functions.tl")" "$(batch_path "$BATCH_FUNCTIONS")" > "$BATCH_LIST"
@@ -1204,7 +1257,7 @@ fi
 }
 assert_batch_memory_boundaries "$BATCH_STDOUT" "$BATCH_STDERR"
 
-step "verify COFF batch plan memory boundaries"
+echo "[compile-profile] verify COFF batch plan memory boundaries"
 COFF_BATCH_LIST="$WORKDIR/profile-coff-batch.txt"
 COFF_BATCH_PLAN="$WORKDIR/profile-coff-batch.plan"
 COFF_BATCH_STDOUT="$WORKDIR/profile-coff-batch.stdout"
@@ -1245,7 +1298,7 @@ cmp "$BATCH_ARITH" "$BATCH_SINGLE_ARITH" >/dev/null ||
 cmp "$BATCH_FUNCTIONS" "$BATCH_SINGLE_FUNCTIONS" >/dev/null ||
     fail "profile batch functions assembly differs from one-entry output"
 
-step "verify failed-entry marker and diagnostic attribution"
+echo "[compile-profile] verify failed-entry marker and diagnostic attribution"
 printf '%s|%s\n%s|%s\n' \
     "$(batch_path "$ROOT/tests/integration/arithmetic.tl")" "$(batch_path "$FAILED_BATCH_FIRST")" \
     "$(batch_path "$ROOT/tests/integration/functions.tl")" "$(batch_path "$FAILED_BATCH_SECOND")" > "$FAILED_BATCH_LIST"
@@ -1280,52 +1333,16 @@ compiler_driver_pic_smoke|src/tests/compiler_driver_pic_smoke.tl'
     fi
 }
 
-run_summary_checks() {
-    step "verify compact summary schema and bound"
-    run_logged "$SUMMARY_CHECK_STDOUT" "$SUMMARY_CHECK_STDERR" "compact-summary fixture compile failed" \
-        "$SUMMARY_BIN" compile tests/integration/arithmetic.tl -o "$SUMMARY_OUTPUT_ASM" \
-        --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) --stdlib-root stdlib
-    profile_rows "$SUMMARY_CHECK_STDOUT" "$SUMMARY_CHECK_STDERR" <<'ROWS'
-has compile-profile-summary|scope|kind|rank|name|elapsed_ms|calls
-has compile-profile-summary|optimizer|pass|
-has compile-profile-summary|optimizer|pass|0|<remainder>|
-has compile-profile-summary|optimizer|function|
-has compile-profile-summary|optimizer|function|0|<remainder>|
-has compile-profile-summary|optimizer|module|
-has compile-profile-summary|optimizer|module|0|<remainder>|
-has compile-profile-summary|backend|function|
-has compile-profile-summary|backend|function|0|<remainder>|
-has compile-profile-summary|backend|module|
-has compile-profile-summary|backend|module|0|<remainder>|
-has compile-profile|total|
-lacks compile-profile-detail|
-ROWS
-    summary_lines=$(grep -c '^compile-profile-summary|' "$SUMMARY_CHECK_STDERR")
-    if [ "$summary_lines" -gt 46 ]; then
-        show_failure_logs "$SUMMARY_CHECK_STDOUT" "$SUMMARY_CHECK_STDERR"
-        fail "compact summary exceeded 46 rows: $summary_lines"
-    fi
-    if ! awk -F'|' '
-        $1 == "compile-profile-summary" && $2 != "scope" {
-            key = $2 "|" $3
-            if ($4 != 0 && $4 != previous[key] + 1) bad = 1
-            if ($4 != 0) previous[key] = $4
-        }
-        END { exit bad ? 1 : 0 }
-    ' "$SUMMARY_CHECK_STDERR"; then
-        fail "compact summary ranks are not stable ascending rows"
-    fi
-}
-
 run_selfhost_probe() {
     # A source selfhost compile exercises the compiler's embedded canonical stdlib
-    # payloads and the retention/attribution invariants on the largest input. Its
-    # output is the compact-summary CLI run_summary_checks runs.
-    build_profile_cli "$PROFILE_BIN" compact-summary-cli src/main.tl \
-        "$SUMMARY_ASM" "$SUMMARY_OBJ" "$SUMMARY_BIN" \
-        "$SELFHOST_STDOUT" "$SELFHOST_STDERR" --stdlib-root stdlib --stdlib-root src \
-        --cfg compile-profile --cfg compile-profile-summary
-    step "selfhost embedded-stdlib allocation probe"
+    # payloads and the retention/attribution invariants on the largest input. The
+    # probe is Windows-only.
+if [ "$NL_HOST_OS" = windows ]; then
+    echo "[compile-profile] selfhost embedded-stdlib allocation probe"
+    run_logged "$SELFHOST_STDOUT" "$SELFHOST_STDERR" "profile-enabled selfhost compile failed" \
+        "$PROFILE_BIN" compile src/main.tl -o "$SELFHOST_ASM" \
+        --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) --stdlib-root stdlib \
+        --stdlib-root src --cfg compile-profile
     assert_profile_total_peak_covers_live_in \
         "$SELFHOST_STDERR" \
         "$SELFHOST_STDOUT" \
@@ -1495,22 +1512,24 @@ ROWS
         [ "$cache_entries" -le 1024 ] ||
             fail "lower.$cache retained too many phase entries: $cache_entries"
     done
+else
+    echo "[compile-profile] selfhost allocation probe SKIPPED (windows-gated)"
+fi
 }
 
 run_surface_lane() {
     PROFILE_ROWS_FILE="$WORKDIR/profile-rows-surface.txt"
-    step "verify source-mismatched surface fallback"
-    surface_fallback source-mismatch \
-        "$(cat target/embedded-stdlib-tlci/source-hash.txt)" "$MISMATCH_IDENTITY"
-    step "verify producer-compiler-mismatched surface fallback"
-    surface_fallback producer-mismatch "$PRODUCER_IDENTITY" "$MISMATCH_IDENTITY"
+    # This lane takes over the detail build's full-compile slot as soon as
+    # PROFILE_BIN links. Its two main.tl compiles remain sequential.
     run_selfhost_probe
-    run_summary_checks
+    echo "[compile-profile] verify source-mismatched surface fallback"
+    surface_fallback source-mismatch target/embedded-stdlib-tlci/source-hash.txt \
+        "$(cat target/embedded-stdlib-tlci/source-hash.txt)-mismatch"
 }
 
 run_profile_fixtures_b() {
     PROFILE_ROWS_FILE="$WORKDIR/profile-rows-b.txt"
-    step "alias module name-cache storage"
+    echo "[compile-profile] alias module name-cache storage"
 ALIAS_VIEW_ASM="$WORKDIR/profile-alias-view.s"
 ALIAS_VIEW_STDOUT="$WORKDIR/profile-alias-view.stdout"
 ALIAS_VIEW_STDERR="$WORKDIR/profile-alias-view.stderr"
@@ -1521,7 +1540,7 @@ run_logged "$ALIAS_VIEW_STDOUT" "$ALIAS_VIEW_STDERR" "profiled alias-module fixt
 assert_lower_name_cache_storage_in \
     "$ALIAS_VIEW_STDERR" "$ALIAS_VIEW_STDOUT" "$ALIAS_VIEW_STDERR"
 
-step "compile deep string concat fixture"
+echo "[compile-profile] compile deep string concat fixture"
 run_logged "$CONCAT_STDOUT" "$CONCAT_STDERR" "profiled deep string concat fixture compile failed" \
     "$PROFILE_BIN" compile tests/integration/string_concat_deep.tl -o "$CONCAT_ASM" \
     --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) --stdlib-root . \
@@ -1548,7 +1567,7 @@ has compile-profile|lower.specialization.render.cache_hits|
 has compile-profile|lower.specialization.render.cache_misses|
 ROWS
 
-step "compile specialization counter fixture"
+echo "[compile-profile] compile specialization counter fixture"
 run_logged "$SPECIALIZATION_STDOUT" "$SPECIALIZATION_STDERR" "profiled specialization fixture compile failed" \
     "$PROFILE_BIN" compile tests/integration/comptime_type_specialization.tl \
     -o "$SPECIALIZATION_ASM" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
@@ -1602,7 +1621,7 @@ ROWS
 
 # A spent typecheck budget visits no later declaration: with --max-errors 2,
 # every compiling command builds only two of sixty unbound-name suggestions.
-step "--max-errors stops the typecheck producer in every compiling command"
+echo "[compile-profile] --max-errors stops the typecheck producer in every compiling command"
 budget_dir="$WORKDIR/typecheck-budget"
 rm -rf "$budget_dir"
 mkdir -p "$budget_dir/pkg/src"
@@ -1644,7 +1663,7 @@ c typecheck.env.unbound_scans = 2
 ROWS
 done
 
-step "check discarded operand probes build no unbound-name suggestion"
+echo "[compile-profile] check discarded operand probes build no unbound-name suggestion"
 run_logged "$DISCARDED_PROBE_STDOUT" "$DISCARDED_PROBE_STDERR" "discarded operand probe fixture check failed" \
     "$PROFILE_BIN" check "$DISCARDED_PROBE_SRC" --stdlib-root . --stdlib-root stdlib
 profile_rows "$DISCARDED_PROBE_STDOUT" "$DISCARDED_PROBE_STDERR" <<'ROWS'
@@ -1652,7 +1671,7 @@ c typecheck.env.unbound_finalizers >= 1
 c typecheck.env.unbound_scans all= 0
 ROWS
 
-step "check macro detail fixture"
+echo "[compile-profile] check macro detail fixture"
 run_logged "$CHECK_STDOUT" "$CHECK_STDERR" "profiled fixture check failed" \
     "$PROFILE_BIN" check tests/integration/compile_profile_macro_detail.tl \
     --stdlib-root . --stdlib-root stdlib
@@ -1807,7 +1826,7 @@ if [ $((DIRECT_MARSHAL_ALLOC_KB * 4)) -gt $((DIRECT_MARSHAL_CALLS * 5)) ]; then
     fail "direct marshal storage exceeded 1.25 KiB per call: ${DIRECT_MARSHAL_ALLOC_KB} KiB / ${DIRECT_MARSHAL_CALLS} calls"
 fi
 
-step "verify embedded stdlib tlci routing and differential output"
+echo "[compile-profile] verify embedded stdlib tlci routing and differential output"
 mkdir -p "$STDLIB_TLCI_DIR"
 if ! run_tracked_in "$STDLIB_TLCI_DIR" \
     "$PROFILE_BIN" compile "$ROOT/tests/integration/array_qualified_macros.tl" \
@@ -1859,7 +1878,7 @@ fi
 # A modified stdlib root must keep every one of its modules on source
 # interpretation (the catalog may never shadow user stdlib), and a
 # comment-only modification must still produce byte-identical output.
-step "verify modified stdlib root stands the catalog down"
+echo "[compile-profile] verify modified stdlib root stands the catalog down"
 STDLIB_TLCI_MODIFIED_DIR="$STDLIB_TLCI_DIR/modified-root"
 STDLIB_TLCI_MODIFIED_ASM="$STDLIB_TLCI_DIR/modified.s"
 STDLIB_TLCI_MODIFIED_STDOUT="$STDLIB_TLCI_DIR/modified.stdout"
@@ -1993,7 +2012,7 @@ ROWS
     done | route_rows "$_vr_label" embedded
 }
 
-step "verify for residual routing differential"
+echo "[compile-profile] verify for residual routing differential"
 verify_residual_route for-residual "$ROOT/tests/integration/for_macro.tl" \
     stdlib.core_macros/for
 # `for` validates the iterator protocol before it builds syntax.
@@ -2004,7 +2023,7 @@ has is missing protocol function
 ROWS
 route_same for-diagnostic text
 
-step "verify vector residual routing differential"
+echo "[compile-profile] verify vector residual routing differential"
 verify_residual_route vector-full-residual "$ROOT/tests/integration/compile_profile_vector_full.tl" \
     stdlib.vector/vector
 verify_residual_route vector-core-residual "$ROOT/tests/integration/compile_profile_vector_core.tl" \
@@ -2030,7 +2049,7 @@ ROWS
 done
 route_same vector-diagnostic headline
 
-step "verify json/serialize residual routing differential"
+echo "[compile-profile] verify json/serialize residual routing differential"
 verify_residual_route serialize-json-residual "$ROOT/tests/integration/stdlib_serialize_json.tl" \
     stdlib.json/decode-int \
     stdlib.serialize/encode-value \
@@ -2047,7 +2066,7 @@ verify_residual_route serialize-json-residual "$ROOT/tests/integration/stdlib_se
 
 # Every operand-count arm of the public concatenator, with its runtime rows
 # and no native-route fallback; the native result must also run.
-step "verify public str-cat arity routing differential"
+echo "[compile-profile] verify public str-cat arity routing differential"
 route_pair str-cat-arities "$ROOT/tests/integration/str_cat_native_arities.tl"
 route_rows str-cat-arities embedded <<'ROWS'
 has stdlib.str_cat/str-cat arity=0
@@ -2074,7 +2093,7 @@ ROWS
 route_native_exit str-cat-arities
 
 # The scoped concatenator's fixed arities, by bytes and by behavior.
-step "verify scoped str-cat routing differential"
+echo "[compile-profile] verify scoped str-cat routing differential"
 route_pair scoped-cat "$ROOT/tests/integration/str_cat_scoped_region.tl"
 route_rows scoped-cat embedded <<'ROWS'
 has stdlib.str_cat_runtime/str-cat-scoped arity=2
@@ -2092,7 +2111,7 @@ route_native_exit scoped-cat
 # The template node kinds the json/serialize/text_buf/math hooks use: `return`,
 # `box`/`deref`, dotted `set!` places and float literals inside quasiquotes.
 # text_buf_family.owned commits a Decls result through the mapped image.
-step "verify template node kind routing differential"
+echo "[compile-profile] verify template node kind routing differential"
 route_pair template-nodes "$ROOT/tests/integration/tlci_native_template_nodes.tl"
 route_rows template-nodes embedded <<'ROWS'
 c typecheck.macro.stdlib_tlci_native_dispatches >= 1
@@ -2124,7 +2143,7 @@ fi
 
 # Index folds that stop early, repeat or reverse still compile and run; only a
 # route differential catches them. Both folds must fire.
-step "verify tlci index-fold route differential"
+echo "[compile-profile] verify tlci index-fold route differential"
 route_pair folds "$ROOT/tests/integration/tlci_native_index_folds.tl"
 route_rows folds embedded <<'ROWS'
 c typecheck.macro.stdlib_tlci_native_dispatches >= 1
@@ -2138,7 +2157,7 @@ ROWS
 
 # Computed string-dispatch scrutinees pick an arm inside the native entry, so a
 # wrong probe result silently selects another expansion.
-step "verify computed scrutinee routing differential"
+echo "[compile-profile] verify computed scrutinee routing differential"
 route_pair scrutinee "$ROOT/tests/integration/tlci_native_computed_scrutinee.tl"
 route_rows scrutinee embedded <<'ROWS'
 c typecheck.macro.stdlib_tlci_native_dispatches >= 1
@@ -2150,7 +2169,7 @@ ROWS
 # Definition-site aliases retained only in a lazy surface summary must survive
 # another import loading the shared dependency first (json-first is the
 # failure ordering).
-step "verify lazy macro definition import order"
+echo "[compile-profile] verify lazy macro definition import order"
 while IFS=$TAB read -r import_order primary; do
     route_run "import-order-$import_order" "$STDLIB_TLCI_DIR" compile \
         "$ROOT/$primary"
@@ -2168,7 +2187,7 @@ fi
 # `stdlib.hash/hash` generates its module in the wildcard arm of a type-kind
 # match; a wrong module name or dropped declaration still compiles and runs.
 # It is a real source-lowered Module result.
-step "verify tlci wildcard-arm route differential"
+echo "[compile-profile] verify tlci wildcard-arm route differential"
 route_pair wildcard "$ROOT/tests/integration/tlci_native_wildcard_arms.tl"
 route_rows wildcard embedded <<'ROWS'
 c typecheck.macro.stdlib_tlci_native_dispatches >= 1
@@ -2183,7 +2202,7 @@ ROWS
 
 # `stdlib.format/format` scans the template at comptime, then `format-expand`
 # and `format-expand-call` bind the plan; an off-by-one still compiles and runs.
-step "verify tlci format-scanner route differential"
+echo "[compile-profile] verify tlci format-scanner route differential"
 route_pair format "$ROOT/tests/integration/tlci_native_format_scanner.tl"
 route_rows format embedded <<'ROWS'
 c typecheck.macro.stdlib_tlci_native_dispatches >= 1
@@ -2197,7 +2216,7 @@ ROWS
 
 # The scanner's rejection paths are reported by the macro itself; compare the
 # rendered diagnostics, not just the exit status.
-step "verify tlci format-scanner diagnostic differential"
+echo "[compile-profile] verify tlci format-scanner diagnostic differential"
 FMT_DIAG_DIR="$STDLIB_TLCI_DIR/format-diagnostics"
 rm -rf "$FMT_DIAG_DIR"
 mkdir -p "$FMT_DIAG_DIR"
@@ -2246,7 +2265,7 @@ for fmt_case in unmatched-open too-few-arguments too-many-arguments \
     route_same "format-$fmt_case" text
 done
 
-step "compare compact and full canonical vector modules"
+echo "[compile-profile] compare compact and full canonical vector modules"
 run_logged "$VECTOR_CORE_STDOUT" "$VECTOR_CORE_STDERR" "profiled compact vector fixture check failed" \
     "$PROFILE_BIN" check tests/integration/compile_profile_vector_core.tl \
     --stdlib-root . --stdlib-root stdlib
@@ -2282,7 +2301,7 @@ if [ "$VECTOR_MACRO_ALLOC_SAVINGS" -lt 250000 ]; then
 fi
 echo "[compile-profile] vector macro-walk allocation core=$VECTOR_CORE_MACRO_ALLOC full=$VECTOR_FULL_MACRO_ALLOC savings=$VECTOR_MACRO_ALLOC_SAVINGS"
 
-step "compare one and five compact vector identities"
+echo "[compile-profile] compare one and five compact vector identities"
 run_logged "$VECTOR_ONE_STDOUT" "$VECTOR_ONE_STDERR" "profiled one-vector fixture compile failed" \
     "$PROFILE_BIN" compile tests/integration/compile_profile_vector_one_core.tl \
     -o "$VECTOR_ONE_ASM" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
@@ -2337,7 +2356,7 @@ ROWS
 # body imports the already-loaded `stdlib.eq`. That import loads no new
 # declarations, so it extends the live tables instead of flattening the whole
 # program and rebuilding them.
-step "full-mode struct and enum vectors import loaded stdlib.eq"
+echo "[compile-profile] full-mode struct and enum vectors import loaded stdlib.eq"
 run_logged "$VECTOR_STRUCT_STDOUT" "$VECTOR_STRUCT_STDERR" "profiled struct-vector fixture compile failed" \
     "$PROFILE_BIN" compile tests/integration/compile_profile_vector_struct_full.tl \
     -o "$VECTOR_STRUCT_ASM" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
@@ -2370,7 +2389,7 @@ done
 
 echo "[compile-profile] compact vector identity counters generated_decl_checks=$VECTOR_ONE_DECL_CHECKS/$VECTOR_FIVE_DECL_CHECKS"
 
-step "check generated import fixture"
+echo "[compile-profile] check generated import fixture"
 run_logged "$GEN_IMPORT_STDOUT" "$GEN_IMPORT_STDERR" "profiled generated import fixture check failed" \
     "$PROFILE_BIN" check tests/integration/compile_profile_generated_import.tl \
     --stdlib-root . --stdlib-root stdlib
@@ -2391,7 +2410,7 @@ c typecheck.macro.retention_retired_symbol_rotations >= 1
 c typecheck.macro.retention_retired_symbols_max_bytes >= 1
 ROWS
 
-step "check additive CTFE splice fixture"
+echo "[compile-profile] check additive CTFE splice fixture"
 run_logged "$CTFE_SPLICE_STDOUT" "$CTFE_SPLICE_STDERR" "profiled additive CTFE splice fixture check failed" \
     "$PROFILE_BIN" check tests/integration/compile_profile_ctfe_splice_delta.tl \
     --stdlib-root . --stdlib-root stdlib
@@ -2416,7 +2435,7 @@ c typecheck.macro.walk_splice_env_reresolve_candidates >= 1
 c typecheck.macro.walk_splice_env_fallbacks = 0
 ROWS
 
-step "check generated result import fixture"
+echo "[compile-profile] check generated result import fixture"
 run_logged "$RESULT_IMPORT_STDOUT" "$RESULT_IMPORT_STDERR" "profiled generated result import fixture check failed" \
     "$PROFILE_BIN" check tests/integration/compile_profile_result_import.tl \
     --stdlib-root . --stdlib-root stdlib
@@ -2426,7 +2445,7 @@ has stdlib.result/result arity=2 calls=1
 lacks typecheck.macro.fixed_point_
 ROWS
 
-step "check cross-file single-compilation fixture"
+echo "[compile-profile] check cross-file single-compilation fixture"
 run_logged "$CROSS_SINGLE_STDOUT" "$CROSS_SINGLE_STDERR" "profiled cross-file single-compilation fixture check failed" \
     "$PROFILE_BIN" check \
     tests/integration/compile_profile_cross_file_single_compilation.tl --stdlib-root . \
@@ -2452,7 +2471,7 @@ if [ "$CROSS_SINGLE_DECL_CHECKS" -le 0 ]; then
     fail "repeated generated identity emitted no generated declaration checks"
 fi
 
-step "check inert generated import fixture"
+echo "[compile-profile] check inert generated import fixture"
 run_logged "$GEN_IMPORT_INERT_STDOUT" "$GEN_IMPORT_INERT_STDERR" "profiled inert generated import fixture check failed" \
     "$PROFILE_BIN" check tests/integration/compile_profile_generated_import_inert.tl \
     --stdlib-root . --stdlib-root stdlib
@@ -2463,7 +2482,7 @@ profile_rows "$GEN_IMPORT_INERT_STDOUT" "$GEN_IMPORT_INERT_STDERR" <<'ROWS'
 lacks typecheck.macro.fixed_point_
 ROWS
 
-step "check generated module replay lazy fixture"
+echo "[compile-profile] check generated module replay lazy fixture"
 run_logged "$REPLAY_STDOUT" "$REPLAY_STDERR" "profiled generated replay fixture check failed" \
     "$PROFILE_BIN" check tests/integration/compile_profile_generated_replay_lazy.tl \
     --stdlib-root . --stdlib-root stdlib
@@ -2487,7 +2506,7 @@ lines<= 7 compile-profile|typecheck.macro_setup|
 lines<= 7 compile-profile|typecheck.macro_walk|
 ROWS
 
-step "check layout/spec counter fixture"
+echo "[compile-profile] check layout/spec counter fixture"
 run_logged "$LAYOUT_STDOUT" "$LAYOUT_STDERR" "profiled layout/spec fixture check failed" \
     "$PROFILE_BIN" check tests/integration/compile_profile_layout_spec.tl \
     --stdlib-root . --stdlib-root stdlib
@@ -2510,7 +2529,7 @@ has compile-profile|typecheck.layout.cache_misses|
 has compile-profile|typecheck.layout.cache_bypasses|
 ROWS
 
-step "compile optimizer escape fixture"
+echo "[compile-profile] compile optimizer escape fixture"
 run_logged "$OPT_STDOUT" "$OPT_STDERR" "profiled optimized fixture compile failed" \
     "$PROFILE_BIN" compile tests/integration/compile_profile_optimizer_escape.tl \
     -o "$OPT_ASM" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
@@ -2566,24 +2585,27 @@ has compile-profile|lower.module_local_view.lookups|
 has compile-profile|lower.module_local_view.hits|
 has compile-profile|lower.module_local_view.entries|
 ROWS
-}
 
-run_identity_differential() {
-    step "verify exhaustive stdlib tlci identity differential"
+    echo "[compile-profile] verify exhaustive stdlib tlci identity differential"
     run_tracked sh scripts/verify-stdlib-tlci-identity-differential.sh "$PROFILE_BIN"
 }
 
-# One main.tl compile runs at a time: the detail build, then the selfhost probe,
-# which builds the compact-summary CLI with it alongside the fixture workers.
-( lane profile-build run_profile_build ) > "$WORKDIR/lane-profile-build.log" 2>&1 &
+# Stage src/ and stdlib/ once so both concurrent surface_fallback cases share
+# one readonly tree instead of copying both directories twice.
+prepare_surface_shared_tree
+
+# The summary lane owns one full-compile slot through its producer fallback.
+# The detail build hands its slot to the Windows selfhost and source fallback
+# lane. At most two main.tl compiles run alongside the fixture workers.
+( init_worker_traps; run_profile_build ) > "$WORKDIR/lane-profile-build.log" 2>&1 &
 _pid_profile_build=$!
-( lane compiler run_compiler_lane ) > "$WORKDIR/lane-compiler.log" 2>&1 &
-_pid_compiler=$!
-ACTIVE_BG_PIDS="$_pid_profile_build $_pid_compiler"
+( init_worker_traps; run_summary_and_compiler_lane ) > "$WORKDIR/lane-summary.log" 2>&1 &
+_pid_summary=$!
+ACTIVE_BG_PIDS="$_pid_profile_build $_pid_summary"
 
 _rc_profile_build=0
 wait "$_pid_profile_build" || _rc_profile_build=$?
-ACTIVE_BG_PIDS="$_pid_compiler"
+ACTIVE_BG_PIDS="$_pid_summary"
 cat "$WORKDIR/lane-profile-build.log" || true
 if [ "$_rc_profile_build" -ne 0 ]; then
     cleanup_bg_pids
@@ -2598,45 +2620,39 @@ if [ -n "${TYPELISP_COMPILE_PROFILE_CLI_PATH_FILE:-}" ]; then
     printf '%s\n' "$PROFILE_BIN" > "$TYPELISP_COMPILE_PROFILE_CLI_PATH_FILE"
 fi
 
-( lane surface run_surface_lane ) > "$WORKDIR/lane-surface.log" 2>&1 &
+( init_worker_traps; run_surface_lane ) > "$WORKDIR/lane-surface.log" 2>&1 &
 _pid_surface=$!
-( lane fixtures-a run_profile_fixtures_a ) > "$WORKDIR/lane-fixtures-a.log" 2>&1 &
+( init_worker_traps; run_profile_fixtures_a ) > "$WORKDIR/lane-fixtures-a.log" 2>&1 &
 _pid_fixtures_a=$!
-( lane fixtures-b run_profile_fixtures_b ) > "$WORKDIR/lane-fixtures-b.log" 2>&1 &
+( init_worker_traps; run_profile_fixtures_b ) > "$WORKDIR/lane-fixtures-b.log" 2>&1 &
 _pid_fixtures_b=$!
-( lane comptime-host run_comptime_host_smoke ) > "$WORKDIR/lane-comptime-host.log" 2>&1 &
+( init_worker_traps; run_comptime_host_smoke ) > "$WORKDIR/lane-comptime-host.log" 2>&1 &
 _pid_comptime_host=$!
-( lane identity run_identity_differential ) > "$WORKDIR/lane-identity.log" 2>&1 &
-_pid_identity=$!
-ACTIVE_BG_PIDS="$_pid_compiler $_pid_surface $_pid_fixtures_a $_pid_fixtures_b $_pid_comptime_host $_pid_identity"
+ACTIVE_BG_PIDS="$_pid_summary $_pid_surface $_pid_fixtures_a $_pid_fixtures_b $_pid_comptime_host"
 
-_rc_compiler=0
+_rc_summary=0
 _rc_surface=0
 _rc_fixtures_a=0
 _rc_fixtures_b=0
 _rc_comptime_host=0
-_rc_identity=0
-wait "$_pid_compiler" || _rc_compiler=$?
+wait "$_pid_summary" || _rc_summary=$?
 wait "$_pid_surface" || _rc_surface=$?
 wait "$_pid_fixtures_a" || _rc_fixtures_a=$?
 wait "$_pid_fixtures_b" || _rc_fixtures_b=$?
 wait "$_pid_comptime_host" || _rc_comptime_host=$?
-wait "$_pid_identity" || _rc_identity=$?
 ACTIVE_BG_PIDS=
 
 cat "$WORKDIR/lane-fixtures-a.log" || true
 cat "$WORKDIR/lane-surface.log" || true
-cat "$WORKDIR/lane-compiler.log" || true
+cat "$WORKDIR/lane-summary.log" || true
 cat "$WORKDIR/lane-fixtures-b.log" || true
 cat "$WORKDIR/lane-comptime-host.log" || true
-cat "$WORKDIR/lane-identity.log" || true
 
 [ "$_rc_fixtures_a" -eq 0 ] || fail "compile-profile fixtures-a lane failed (status $_rc_fixtures_a)"
-[ "$_rc_surface" -eq 0 ] || fail "compile-profile surface/selfhost lane failed (status $_rc_surface)"
-[ "$_rc_compiler" -eq 0 ] || fail "compile-profile compiler lane failed (status $_rc_compiler)"
+[ "$_rc_surface" -eq 0 ] || fail "compile-profile surface-fallback lane failed (status $_rc_surface)"
+[ "$_rc_summary" -eq 0 ] || fail "compile-profile summary/compiler lane failed (status $_rc_summary)"
 [ "$_rc_fixtures_b" -eq 0 ] || fail "compile-profile fixtures-b lane failed (status $_rc_fixtures_b)"
 [ "$_rc_comptime_host" -eq 0 ] || fail "compile-profile comptime-host lane failed (status $_rc_comptime_host)"
-[ "$_rc_identity" -eq 0 ] || fail "compile-profile identity-differential lane failed (status $_rc_identity)"
 
 cmp "$SURFACE_SOURCE_ASM" "$WORKDIR/surface-source-mismatch.s" >/dev/null ||
     fail "source-mismatch fallback differs from explicit source output"

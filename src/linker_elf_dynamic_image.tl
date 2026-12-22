@@ -925,6 +925,8 @@
             (make-array layout.Range 3)
             0
             0
+            0
+            0
             (__tl_make-array layout.DebugSection 0))]
         [a : i64 (class-alignment g input.data)]
         [start : i64 (align l.relro-end a)]
@@ -2412,6 +2414,8 @@
       (layout.Plan
         (make-array layout.Range 12)
         (make-array layout.Range 3)
+        0
+        0
         0
         0
         (__tl_make-array layout.DebugSection 0))]

@@ -11,6 +11,7 @@
 ;; and resolves the compiled entries by the compact function-symbol contract.
 ;; Bodies outside the supported subset compile to ok-with-no-result shells so
 ;; the dispatch route keeps its counted interpreted fallback.
+(import compiler_builtin_ids as cbi)
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
@@ -2223,18 +2224,39 @@
                       (embedded-native-escape-string (& payload)))
                     (string.int->string (string.string-length payload)))
                   1])))))]
+    ;; Like the interpreted quote, a name bound to a type value stands for that
+    ;; type: a visible `type` parameter, or a local, whose value only the
+    ;; interpreter knows. Every other name is template text.
     [(Var type-name-id)
-      (if (not (ci.intern-renderable-id? type-name-id))
-        -1
-        (let
-          [type-name : String (native-intern-str context type-name-id)]
-          (native-push-op!
-            ops
-            ops-count
-            type-var
-            (native-name-arg (& type-name))
-            (string.int->string (string.string-length type-name)))
-          1))]
+      (let
+        [param : i64
+          (embedded-stdlib-tlci-param-index context params type-name-id)]
+        (cond
+          [(not (ci.intern-renderable-id? type-name-id)) -1]
+          [(>= (native-local-index (native-intern-str context type-name-id)) 0)
+            (native-fallback-opened "template-type:local")]
+          [(and
+            (>= param 0)
+            (match (array-ref params.slots param)
+              [(Param _ (Var kind) variadic _)
+                (and (not variadic) (= kind cbi.compiler-builtin-id-fix-type))]
+              [_ false]))
+            (native-push-op!
+              ops
+              ops-count
+              push-operand
+              (string.int->string param))
+            1]
+          [else
+            (let
+              [type-name : String (native-intern-str context type-name-id)]
+              (native-push-op!
+                ops
+                ops-count
+                type-var
+                (native-name-arg (& type-name))
+                (string.int->string (string.string-length type-name)))
+              1)]))]
     [_
       (let
         [ordinal : i64 (native-scalar-type-ordinal ty)]
@@ -3193,15 +3215,64 @@
   (:cold) : String
   (cond [(= ordinal 0) "+"] [(= ordinal 1) "-"] [(= ordinal 2) "*"] [else ""]))
 
-;: True for a `(cast e : T)` whose target is an integral scalar the data
-;: representation is already exact for. Comptime `char` values travel as their
-;: i64 code, so `(cast ch : i64)` is the identity on the generated text.
-;: Refs #5701.
+;; Data values are i64. Comptime `char` values travel as their code, so
+;; `(cast ch : i64)` is the identity on the generated text. A cast to any other
+;; type truncates, and stays interpreted. Refs #5701.
 (define (native-data-cast-type? [ty : ast.AstType])
   (:cold) : bool
   (match ty
-    [(or (I64) (Char)) true]
+    [(I64) true]
     [_ false]))
+
+;; True for an integer expression built from literals only. Without a type from
+;; its context it is i32, so its arithmetic wraps at 32 bits.
+(define (native-int-literals-only?
+  [context : (& context TlciNativeSourceContext)]
+  [node : i64])
+  (:cold) : bool
+  (match (embedded-stdlib-tlci-unwrap-expr context node)
+    [(Literal (Int _ _)) true]
+    [(Binary op left-node right-node)
+      (and
+        (< (native-binop-ordinal op) 5)
+        (native-int-literals-only? context left-node)
+        (native-int-literals-only? context right-node))]
+    [(If _ then-node else-node)
+      (and
+        (native-int-literals-only? context then-node)
+        (native-int-literals-only? context else-node))]
+    [(Match match-box)
+      (match (deref match-box)
+        [(Match _ arms)
+          (all? [i (iterator.range 0 arms.len)]
+            (match (& (array-ref arms.slots i))
+              [(Arm _ body-node) (native-int-literals-only? context body-node)]))])]
+    [_ false]))
+
+;; Hoisted operands become i64 locals. That changes the arithmetic of operands
+;; that only have the i32 type of their literals.
+(define (native-hoist-widens?
+  [context : (& context TlciNativeSourceContext)]
+  [left-node : i64]
+  [right-node : i64]
+  [opens : i64])
+  (:cold) : bool
+  (and
+    (> opens 0)
+    (native-int-literals-only? context left-node)
+    (native-int-literals-only? context right-node)))
+
+;; False for a binding of an integer type other than i64, declared or defaulted
+;; from literals. Data locals are i64, so its macro stays interpreted.
+(define (native-let-type-supported?
+  [context : (& context TlciNativeSourceContext)]
+  [maybe-ty : ast.AstMaybeType]
+  [init : i64])
+  (:cold) : bool
+  (match maybe-ty
+    [(Some (or (I32) (I16) (I8) (U64) (U32) (U16) (U8))) false]
+    [(Some _) true]
+    [(No) (not (native-int-literals-only? context init))]))
 
 ;: The generated i64 text of a canonical int literal, a compile-time data
 ;: local, their sums, differences and products, or an identity cast over one;
@@ -3223,7 +3294,14 @@
     [(Cast inner ty-id)
       (if (native-data-cast-type?
         (ast.ast-node-pool-context-type-get context.pools ty-id))
-        (native-data-index-text context inner)
+        (let
+          [text : String (native-data-index-text context inner)]
+          ;; Keep the cast around literals: it ends their i32 arithmetic.
+          (if (or
+            (string.eq text "")
+            (not (native-int-literals-only? context inner)))
+            text
+            (str_cat.str-cat "(cast " text " : i64)")))
         "")]
     ;; `(+ i 1)` in an index or literal-builder position stays plain generated
     ;; i64 arithmetic over the data locals. Refs #5602.
@@ -3708,8 +3786,10 @@
       (match (embedded-stdlib-tlci-unwrap-expr context node)
         [(Var name-id) (native-data-value-none)]
         [(Cast inner ty-id)
-          (if (native-data-cast-type?
-            (ast.ast-node-pool-context-type-get context.pools ty-id))
+          (if (and
+            (native-data-cast-type?
+              (ast.ast-node-pool-context-type-get context.pools ty-id))
+            (not (native-int-literals-only? context inner)))
             (native-data-value context params inner)
             (native-data-value-none))]
         [(If cond-node then-node else-node)
@@ -3805,7 +3885,14 @@
       (native-data-value context params left-node)]
     [right : EmbeddedNativeDataValue
       (native-data-value context params right-node)]
-    (if (or (string.eq left.text "") (string.eq right.text ""))
+    (if (or
+      (string.eq left.text "")
+      (string.eq right.text "")
+      (native-hoist-widens?
+        context
+        left-node
+        right-node
+        (+ left.opens right.opens)))
       (native-data-value-none)
       (EmbeddedNativeDataValue
         (str_cat.str-cat left.open right.open)
@@ -4575,7 +4662,12 @@
               (< ordinal 5)
               (> ordinal 10)
               (string.eq left.text "")
-              (string.eq right.text ""))
+              (string.eq right.text "")
+              (native-hoist-widens?
+                context
+                left-node
+                right-node
+                (+ left.opens right.opens)))
               ""
               (let
                 [then-code : String (native-body-code context params then-node)]
@@ -5956,7 +6048,9 @@
     [value : EmbeddedNativeDataValue
       (native-data-value context params scrutinee)]
     [arms-code : String
-      (if (string.eq value.text "")
+      (if (or
+        (string.eq value.text "")
+        (native-hoist-widens? context scrutinee scrutinee value.opens))
         ""
         (native-computed-int-match-arms-code
           context
@@ -6344,6 +6438,9 @@
   [init : i64]
   [opens : (&mut opens (__tl_dyn-array i64))])
   (:cold) : String
+  (unless
+    (native-let-type-supported? context maybe-ty init)
+    (return "$tlci-unsupported"))
   (let
     [data : EmbeddedNativeDataValue (native-data-value context params init)]
     (if (not (string.eq data.text ""))

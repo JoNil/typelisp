@@ -25545,6 +25545,7 @@
       [(string.eq pass "load_combine") (Shared)]
       [(string.eq pass "lftr") (Taint)]
       [(string.eq pass "post_lftr_licm") (Shared)]
+      [(string.eq pass "licm_unswitch") (Taint)]
       [(string.eq pass "gep_offset") (Taint)]
       [(string.eq pass "phi_pre") (Shared)]
       [(string.eq pass "global_gvn") (Shared)]
@@ -35195,6 +35196,15 @@
         all-loops
         (& (array-ref remaining i)))
         [(Some shape)
+          ;; The address-taken gate refuses a tainted loop (#9420): the clone
+          ;; renames parameters and loop definitions, and a pointer to one
+          ;; still names the original (#12454).
+          (when
+            (opt-loop-tainted-with-index?
+              context.doms.index
+              (& current)
+              (opt-label-add shape.body-labels shape.header))
+            (continue))
           (match (if (>
             (opt-label-count shape.body-labels)
             (opt-licm-unswitch-clone-max-blocks))
@@ -35305,6 +35315,7 @@
         [(Function _ _ _ frame blocks _ _)
           ;; Off-pipeline entry: install the set for the function it rewrites.
           (opt-function-addr-taken-install! frame blocks)
+          (opt-loop-taint-install! frame blocks)
           (opt-cfg-context-build-with-mode blocks tail-only?)])]
     [mark edits.rows.len]
     (match (opt-licm-unswitch-function-rewrite-result edits ctx false func)
@@ -35743,21 +35754,28 @@
             [(None) (No)])]
         [_ (No)])]))
 
-;; Whether VALUE is the same on every trip of the loop that defines LOOP-DEFS.
-;; A var is when the loop does not define it. `Global` and `RuntimeGlobal`
-;; operands read a cell that the loop may store to, so they never are;
-;; `opt-licm-value-invariant?` can admit a `Global` because LICM first proves
-;; that the loop writes no global, and nothing proves that here (#12449). Every
-;; other variant is a literal or a link-time address.
-(define (opt-induction-value-base-invariant?
-  [loop-defs : (& loop-defs opt_i64_i64_map.Map)]
-  [value : (& value ir.CompilerIrValue)]) : bool
+;; Whether an operand is the same on every trip of a loop. DEFINED? says that the
+;; loop defines it, which only a var can be. `Global` and `RuntimeGlobal` operands
+;; read a cell that the loop may write, by name or through a pointer, so they are
+;; not fixed (#12449, #12488). LICM can admit a `Global` because it first proves
+;; that the loop writes no global. Every other variant is a literal or a link-time
+;; address.
+(define (opt-loop-value-fixed?
+  [value : (& value ir.CompilerIrValue)]
+  [defined? : bool]) : bool
   (match value
-    [(Var var) (not (opt-used-contains loop-defs var))]
+    [(Var _) (not defined?)]
     [(or (Global _) (RuntimeGlobal _)) false]
     [(or (GlobalAddr _) (Function _) (I64 _) (F64 _) (Bool _) (Char _)
          (String _) (StrDesc _) (Bytes _) (Unit) (StaticArray _))
       true]))
+
+(define (opt-induction-value-base-invariant?
+  [loop-defs : (& loop-defs opt_i64_i64_map.Map)]
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (opt-loop-value-fixed?
+    value
+    (opt-used-contains loop-defs (opt-loop-call-value-var value))))
 
 ;; IND-BASE. The (invariant, var) split of an i64 `add` or `sub`: one operand
 ;; a var defined outside the loop, the other a var; `No` otherwise.
@@ -71197,7 +71215,8 @@
                     base-var)]
                 (if (and
                   (= offset-var iphi)
-                  (not
+                  (opt-loop-value-fixed?
+                    base
                     (let
                       [set (opt-unroll-block-defs (& instrs.slots) 0 last)]
                       (opt-var-set-contains? (& set) resolved-base))))
@@ -71221,6 +71240,14 @@
   (match value
     [(Var id) id]
     [_ (- 0 1)]))
+
+;; `opt-loop-value-fixed?` for a loop of one block, whose definitions are DEFS.
+(define (opt-loop-call-value-fixed?
+  [defs : (& defs OptVarSet)]
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (opt-loop-value-fixed?
+    value
+    (opt-var-set-contains? defs (opt-loop-call-value-var value))))
 
 ;; Only `inext` (whose exit value the rewrite materialises as `bound`) and the
 ;; loop compare (which keeps computing `bound < bound` = false) may be observed
@@ -71834,7 +71861,9 @@
                   base-var)]
               (and
                 (= (opt-copy-call-elem-width (& (ir-ty elem-ty))) width)
-                (not (opt-var-set-contains? (& defs) resolved-base))
+                (opt-loop-value-fixed?
+                  base
+                  (opt-var-set-contains? (& defs) resolved-base))
                 (opt-copy-call-index-tracks?
                   instrs
                   0
@@ -71891,10 +71920,7 @@
   [iphi : i64]
   [defs : (& defs OptVarSet)]) : bool
   (match counter-side
-    [(Var v)
-      (and
-        (= v iphi)
-        (not (opt-var-set-contains? defs (opt-loop-call-value-var other-side))))]
+    [(Var v) (and (= v iphi) (opt-loop-call-value-fixed? defs other-side))]
     [_ false]))
 
 ;; For either helper, only `inext` (materialised as
@@ -72297,10 +72323,7 @@
               (if (and
                 (>= inext-index 0)
                 (> step-index inext-index)
-                (not
-                  (opt-var-set-contains?
-                    defs
-                    (opt-loop-call-value-var (& seed))))
+                (opt-loop-call-value-fixed? defs (& seed))
                 (= (opt-copy-call-def-count instrs last p) 1)
                 (= (opt-copy-call-def-count instrs last step) 1)
                 (opt-copy-call-unit-step? instrs step-index p))
@@ -72371,16 +72394,10 @@
             (or
               (and
                 (opt-value-is-var? (& lhs) inext)
-                (not
-                  (opt-var-set-contains?
-                    (& defs)
-                    (opt-loop-call-value-var (& rhs)))))
+                (opt-loop-call-value-fixed? (& defs) (& rhs)))
               (and
                 (opt-value-is-var? (& rhs) inext)
-                (not
-                  (opt-var-set-contains?
-                    (& defs)
-                    (opt-loop-call-value-var (& lhs)))))))
+                (opt-loop-call-value-fixed? (& defs) (& lhs)))))
           false)]
       [_ false])))
 
@@ -91482,6 +91499,9 @@
                   (opt-verify-function-with-context (& next) next-context))
                   [(Ok) (Result next next-context)]
                   [(Err _) (Result saved context)])))])))))
+
+(define (opt-bce-version-enabled?) : bool
+  false)
 
 (define (opt-bce-version-function-verified-with-context-result
   [edits : (&mut edits OptCloneSpans)]
@@ -112816,7 +112836,10 @@
     [bce-version-start-ms : i64 (cfg compile-profile (profile.now-ms) 0)]
     [bce-gen : i64 s.body-gen]
     [s
-      (if size-opt?
+      ;; Off at every level, and with it the check hoist, tighten and guard
+      ;; merge it runs. Three versioning guards let safe code past a bounds
+      ;; check (#12432, #12434, #12438). Each part returns once it is audited.
+      (if (or size-opt? (not (opt-bce-version-enabled?)))
         s
         (opt-pass-observed
           (opt-loop-only
@@ -114520,7 +114543,9 @@
     [s
       (if size-opt?
         s
-        (opt-pass-observed
+        (opt-stage-effect
+          "licm_unswitch"
+          s
           (if (and
             (not (opt-verify-diagnostics-active?))
             (opt-pass-context-valid? (& s))
@@ -114536,8 +114561,7 @@
                 type-segment-bases
                 (not s.priced?)
                 s.no-mid-term?
-                func)))
-          "licm_unswitch"))]
+                func)))))]
     ;; A wide power-of-two global multiply becomes a shift only here, after
     ;; every pass that treats a shift as a possible abort
     ;; (opt-const-global-mul-shift-final).

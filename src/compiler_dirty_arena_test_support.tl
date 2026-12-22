@@ -53,6 +53,7 @@
       (ptr->int (ptr-cast raw : (Ptr u8))))))
 
 (define (test-dirty-arena-span [bytes : i64] [pattern : u8]) : TestDirtyArenaSpan
+  (test-dirty-require (<= bytes 16777216) "a dirty span is at most 16 MiB")
   (tl_arena_poison_enable)
   (let
     [home : i64 (tl_arena_current)]
@@ -173,6 +174,29 @@
           (set! ok false))
         (test-dirty-arena-release (& span))))
     ok))
+
+;; Whether `items`, a borrowed `__tl_dyn-array` of `T`, lies in the span.
+(defmacro (test-dirty-arena-array-contained?
+  [span : Expr]
+  [T : type]
+  [items : Expr]) : Expr
+  `(test-dirty-arena-contains?
+    ,span
+    (unsafe
+      (ptr->int (__tl_array-data (deref ,items))))
+    (* (array-length ,items) (comptime (size-of (type ,T))))))
+
+;; An arena only bumps while the span is open, so a last allocation inside the
+;; span proves that every earlier one in this arena lies inside it too.
+(define (test-dirty-arena-finish! [span : (& span TestDirtyArenaSpan)]) : unit
+  (test-dirty-require
+    (test-dirty-arena-contains? span (test-dirty-arena-alloc-address 8) 8)
+    "an allocation left the dirty span")
+  (test-dirty-arena-release span))
+
+(define (test-dirty-arena-each-pattern! [run : (-> u8 unit)]) : unit
+  (run (cast 0xA5 : u8))
+  (run (cast 0x01 : u8)))
 
 (cfg
   test
