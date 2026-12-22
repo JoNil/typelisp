@@ -43426,6 +43426,145 @@ exit:
       1
       "not in a loop that branches on an address-taken value")))
 
+;; The loop stores to parameter `%3` through its address and never names it, so
+;; the gate admits it; the exit phi reads `%3` on the loop's edge. The clone's
+;; edge has to read it too, not a copy made before the loop.
+(test
+  opt-licm-unswitch-exit-phi-reads-an-address-taken-parameter
+  (let
+    [out : ir.CompilerIrFunction
+      (opt-licm-unswitch-test-run
+        (irt.func
+          "function @unswitch_exit_param(n=%0:i64, sel=%1:bool, other=%2:i64, q=%3:i64) -> i64 vars 12 {
+entry:
+  %4 = addr_of %3
+  %5 = lt 0, %0 : i64
+  branch %5, pre, exit
+
+pre:
+  jump head
+
+head:
+  %6 = phi [0, pre], [%7, latch] : i64
+  jump a
+
+a:
+  branch %1, a_t, a_f
+
+a_t:
+  jump b
+
+a_f:
+  jump b
+
+b:
+  store_ptr %4, %6 : i64
+  branch %1, b_t, b_f
+
+b_t:
+  jump latch
+
+b_f:
+  jump latch
+
+latch:
+  %7 = add %6, 1 : i64
+  %8 = lt %7, %0 : i64
+  branch %8, head, exit
+
+exit:
+  %9 = phi [0, entry], [%3, latch] : i64
+  %10 = phi [0, entry], [%2, latch] : i64
+  %11 = add %9, %10 : i64
+  return %11
+}"))]
+    [exit : ir.CompilerIrBlock
+      (opt-pcf-block-of (opt.opt-function-blocks out) "exit")]
+    [clone-latch : i64 (ir.compiler-ir-label "latch__licm_false")]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "the result verifies")
+    (test.assert-i64-eq
+      (opt-test-phi-edge-var (opt-block-instr-at exit 0) clone-latch)
+      3
+      "the clone's edge reads the parameter's storage")
+    (test.assert-true
+      (> (opt-test-phi-edge-var (opt-block-instr-at exit 1) clone-latch) 11)
+      "a parameter whose address is not taken still gets the clone's copy")))
+
+;; The var a phi reads on the edge from `label`, or -1.
+(define (opt-test-phi-edge-var [instr : (& ir.CompilerIrInstr)] [label : i64]) : i64
+  (match instr
+    [(Phi _ inputs _)
+      (for [at (iterator.range 0 (cast inputs.len : i64))]
+        (let
+          [input (ir.compiler-ir-phi-input-seq-borrow inputs at)]
+          (when
+            (= input.label label)
+            (match (& input.value)
+              [(Var var) (return var)]
+              [_ unit]))))
+      -1]
+    [_ -1]))
+
+;; Rotation replaces reads of a header phi after the loop with an exit phi. When
+;; the phi's address is taken there, the pointer would still name the header
+;; phi, which does not dominate the exit any more.
+(define (opt-rotate-ssa-addr-taken-rotated? [taken : i64]) : bool
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        (str_cat.str-cat
+          "function @rotate_phi_addr(n=%0:i64, q=%1:i64) -> i64 vars 8 {
+entry:
+  jump pre
+
+pre:
+  jump head
+
+head:
+  %2 = phi [0, pre], [%4, body] : i64
+  %3 = lt %2, %0 : i64
+  branch %3, body, exit
+
+body:
+  %4 = add %2, 1 : i64
+  jump head
+
+exit:
+  %5 = addr_of %"
+          (string.int->string taken)
+          "
+  store_ptr %5, 77 : i64
+  %6 = add %2, %1 : i64
+  return %6
+}"))]
+    [context : opt.OptCfgContext
+      (match (& func)
+        [(Function _ _ _ frame blocks _ _)
+          (opt.opt-function-addr-taken-install! frame blocks)
+          (opt.opt-cfg-context-build-borrowed blocks)])]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      "the input verifies")
+    (match (opt.opt-rotate-ssa-function-with-context-result context true func)
+      [(Result next _)
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& next))))
+          "the result verifies")
+        (opt-block-list-has-label?
+          (ir.compiler-ir-block-list-view (opt.opt-function-blocks next))
+          (ir.compiler-ir-label "head__rotate_land"))])))
+
+(test
+  opt-rotate-ssa-refuses-an-address-taken-header-phi
+  (test.assert-true
+    (opt-rotate-ssa-addr-taken-rotated? 1)
+    "another address-taken value does not stop the rotation")
+  (test.assert-true
+    (not (opt-rotate-ssa-addr-taken-rotated? 2))
+    "an address-taken header phi does"))
+
 ;; --- the invariant dispatch chain -------------------------------------------
 ;;
 ;; `dispatch-a` and `dispatch-b` are the two-test dispatch an inlined, versioned

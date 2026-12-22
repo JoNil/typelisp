@@ -11308,38 +11308,59 @@
       3
       8)))
 
-(define (compiler-lower-spmd-broadcast-avx2-source-shape-ok?
+;; Three bodies: the vector gang (splat, store), the predicated tail (mask,
+;; splat, predicated store) and the gang tail, which stages its lanes and stores
+;; them with one mask (mask, scratch load, predicated store). It has that store
+;; twice: at its end and before the first lane of a next gang.
+(define (compiler-lower-spmd-broadcast-source-shape-ok?
   [src : String]
+  [mode : lower.CompilerLowerMode]
   [elem-ty : ast.AstType]
   [lanes : i64]) : bool
-  (match (lower-test-functions
-    (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Avx2)))
+  (match (lower-test-functions (lower.lower-compiler-source-with-mode src mode))
     [(Some functions)
       (and
-        (= (lower-test-count functions "fill" (VectorLoad)) 0)
+        (= (lower-test-count functions "fill" (VectorLoad)) 2)
         (= (lower-test-count functions "fill" (VectorStore)) 1)
+        (= (lower-test-count functions "fill" (PredicatedStore)) 3)
+        (= (lower-test-count functions "fill" (TailMask)) 3)
         (=
           (lower-test-function-vector-shape-count
             functions
             "fill"
             lanes
             elem-ty)
-          2)
+          8)
         (> (lower-test-count functions "fill" (Bounds)) 0))]
+    [_ false]))
+
+;; The typed SSE2 backend has no tail mask or masked store, and one of them
+;; anywhere would move the whole function, vector gang included, off it.
+(define (compiler-lower-spmd-broadcast-sse2-shape-ok? [src : String]) : bool
+  (match (lower-test-functions
+    (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Sse2)))
+    [(Some functions)
+      (and
+        (= (lower-test-count functions "fill" (VectorStore)) 1)
+        (= (lower-test-count functions "fill" (PredicatedStore)) 0)
+        (= (lower-test-count functions "fill" (TailMask)) 0))]
     [_ false]))
 
 (define (compiler-lower-spmd-broadcast-avx2-shape-ok?) : bool
   (and
-    (compiler-lower-spmd-broadcast-avx2-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-source)
+      (lower.CompilerLowerMode.Avx2)
       (I64)
       4)
-    (compiler-lower-spmd-broadcast-avx2-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-u64-source)
+      (lower.CompilerLowerMode.Avx2)
       (U64)
       4)
-    (compiler-lower-spmd-broadcast-avx2-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-u32-source)
+      (lower.CompilerLowerMode.Avx2)
       (U32)
       8)))
 
@@ -11564,40 +11585,21 @@
       6
       16)))
 
-(define (compiler-lower-spmd-broadcast-avx512-source-shape-ok?
-  [src : String]
-  [elem-ty : ast.AstType]
-  [lanes : i64]) : bool
-  (match (lower-test-functions
-    (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Avx512)))
-    [(Some functions)
-      (and
-        (= (lower-test-count functions "fill" (VectorLoad)) 0)
-        (= (lower-test-count functions "fill" (VectorStore)) 1)
-        (= (lower-test-count functions "fill" (PredicatedStore)) 1)
-        (= (lower-test-count functions "fill" (TailMask)) 1)
-        (=
-          (lower-test-function-vector-shape-count
-            functions
-            "fill"
-            lanes
-            elem-ty)
-          4)
-        (> (lower-test-count functions "fill" (Bounds)) 0))]
-    [_ false]))
-
 (define (compiler-lower-spmd-broadcast-avx512-shape-ok?) : bool
   (and
-    (compiler-lower-spmd-broadcast-avx512-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-source)
+      (lower.CompilerLowerMode.Avx512)
       (I64)
       8)
-    (compiler-lower-spmd-broadcast-avx512-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-u64-source)
+      (lower.CompilerLowerMode.Avx512)
       (U64)
       8)
-    (compiler-lower-spmd-broadcast-avx512-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-u32-source)
+      (lower.CompilerLowerMode.Avx512)
       (U32)
       16)))
 
@@ -13235,10 +13237,14 @@
     (compiler-lower-foreach2-row-tests-ok?)
     (compiler-lower-spmd-lane-array-shape-ok?
       (lower.CompilerLowerMode.Avx2)
-      false)
+      true)
     (compiler-lower-spmd-lane-array-shape-ok?
       (lower.CompilerLowerMode.Avx512)
       true)
+    (compiler-lower-spmd-broadcast-sse2-shape-ok?
+      (compiler-lower-spmd-broadcast-source))
+    (compiler-lower-spmd-broadcast-sse2-shape-ok?
+      (compiler-lower-spmd-broadcast-u32-source))
     (compiler-lower-spmd-broadcast-avx2-shape-ok?)
     (compiler-lower-spmd-broadcast-avx512-shape-ok?)
     (compiler-lower-scalar-foreach-stays-scalar-ok?)
