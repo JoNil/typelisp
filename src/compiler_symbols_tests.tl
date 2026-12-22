@@ -2823,6 +2823,63 @@
     (compiler-symbol-map-presence-filter-ok?)
     (io.panic "symbols: map presence filter lost a key or kept a miss")))
 
+(define (compiler-symbols-test-saved-decl [context : i64] [index : i64]) : ast.AstDecl
+  (unsafe
+    (ptr-read
+      (ptr-offset (int->ptr (cast context : u64) : (Ptr ast.AstDecl)) index))))
+
+;; A splice extends the table past its capacity before anything asks for the
+;; deferred declaration.
+(define (compiler-symbols-deferred-decl-survives-growth?) : bool
+  (match (build-compiler-symbols-from-source
+    "(define first : i64 1)
+(define late : i64 2)")
+    [(Ok (CompilerSymbols values types macros decls owners count))
+      (let
+        [saved : (__tl_dyn-array ast.AstDecl)
+          (__tl_make-array (ast.clone-ast-decl (& (array-ref decls 1))))]
+        [late : i64 (ci.intern "late")]
+        (set! (array-ref decls 1) (ast.ast-decl-module-id late))
+        (let
+          [symbols : csym.CompilerSymbols
+            (csym.CompilerSymbols.CompilerSymbols
+              values
+              types
+              macros
+              decls
+              owners
+              count)]
+          (csym.compiler-symbols-set-deferred!
+            (& symbols)
+            (csym.CompilerDeferredDecls
+              1
+              (unsafe
+                (cast (ptr->int (__tl_array-data saved)) : i64))
+              compiler-symbols-test-saved-decl))
+          (let
+            [grown (csym.compiler-symbols-ensure-decl-capacity symbols 99)]
+            (and
+              (= (csym.compiler-symbols-deferred-base (& grown)) 1)
+              (= (csym.compiler-symbols-decl-name-id-at-index (& grown) 1) late)
+              (match (csym.compiler-symbols-decls (& grown))
+                [slots
+                  (match (& (array-ref slots 1))
+                    [(Module _) true]
+                    [_ false])])
+              (match (csym.compiler-symbols-decl-ref-at-index (& grown) 1)
+                [(Def _ name _ _) (= name late)]
+                [_ false])
+              (match (csym.compiler-symbols-decl-ref-at-index (& grown) 0)
+                [(Def _ name _ _) (!= name late)]
+                [_ false])))))]
+    [(Err _) false]))
+
+(test
+  compiler-symbols-deferred-decl-survives-growth
+  (unless
+    (compiler-symbols-deferred-decl-survives-growth?)
+    (io.panic "symbols: a grown table lost its deferred declaration")))
+
 (define (compiler-symbols-self-test) : i64
   (cbi.compiler-builtin-refresh!)
   (compiler-symbols-selected-macro-alias-check!)

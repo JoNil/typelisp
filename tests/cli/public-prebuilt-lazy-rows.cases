@@ -1,0 +1,216 @@
+# A program with one stdlib import defers that closure's plain functions: a
+# row is decoded, declared and bound when something first asks for it. Every
+# case must print and diagnose exactly as with the source stdlib.
+do none
+target -
+opt 0 1 2
+
+# A generated print reflects on the hook of a function nothing else names.
+case prebuilt-lazy-reflection
+file main.tl
+(import stdlib.io)
+
+(define (main) : i64
+  (let
+    [buf (io.read-file "bytes.txt")]
+    (io.println "{:?}" buf)
+    42))
+end-file
+file bytes.txt
+ab
+end-file
+cwd .
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+sh cp "{{stdout}}" "{{dir}}/prebuilt.txt"
+step source
+run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+same "{{dir}}/prebuilt.txt" "{{stdout}}"
+
+# The same query on a hook that is absent, and one of the wrong type. It only
+# compiles, from the root, where diagnostics can quote the stdlib's source.
+case prebuilt-lazy-reflection-diagnostic
+file main.tl
+(import stdlib.io)
+
+(define (main) : i64
+  (let
+    [buf (io.read-file "bytes.txt")]
+    (io.println "{}" buf)
+    42))
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains owner hook has wrong signature for ByteBuf in module stdlib.byte_buf
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+same "{{dir}}/prebuilt.txt" "{{stderr}}"
+
+# Only generated code names the print helpers.
+case prebuilt-lazy-generated-reference
+file main.tl
+(import stdlib.io as console)
+
+(define (main) : i64
+  (console.println "{} {} {}" 7 true 2.5)
+  42)
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+sh cp "{{stdout}}" "{{dir}}/prebuilt.txt"
+step source
+run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+same "{{dir}}/prebuilt.txt" "{{stdout}}"
+
+# A lookup of the unqualified name misses before the qualified one resolves.
+case prebuilt-lazy-miss-before-hit
+file main.tl
+(import stdlib.string as s)
+
+(define (main) : i64
+  (let
+    [string-length : i64 40]
+    (when (= string-length 40) (+= string-length 0))
+    (if (s.eq "a" "a")
+      (+ string-length (s.string-length "ab"))
+      0)))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+sh cp "{{stdout}}" "{{dir}}/prebuilt.txt"
+step source
+run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+same "{{dir}}/prebuilt.txt" "{{stdout}}"
+
+# Entry definitions keep winning over deferred functions of the same name.
+case prebuilt-lazy-program-shadows
+file main.tl
+(import stdlib.string as s)
+
+(define (string-length [x : i64]) : i64 (+ x 1))
+
+(define (substring [x : i64]) : i64 (+ x (s.string-length "abc")))
+
+(define (main) : i64
+  (let
+    [total : i64 (string-length 37)]
+    (when true (set! total (+ total 0)))
+    (+ (substring total) (s.string-length "a"))))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+sh cp "{{stdout}}" "{{dir}}/prebuilt.txt"
+step source
+run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+same "{{dir}}/prebuilt.txt" "{{stdout}}"
+
+# An unsafe deferred function stays unsafe inside a macro operand.
+case prebuilt-lazy-unsafe-operand
+file main.tl
+(import stdlib.io as console)
+
+(define (readlen [p : (Ptr u8)]) : i64
+  (when true (console.c-string-length p) unit)
+  0)
+
+(define (main) : i64 42)
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains console/c-string-length requires unsafe context
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+same "{{dir}}/prebuilt.txt" "{{stderr}}"
+
+# During expansion a misspelling still finds the deferred names.
+case prebuilt-lazy-expansion-suggestion
+file main.tl
+(import stdlib.io)
+
+(define (main) : i64
+  (io.println "{}" (io.arg-coun))
+  0)
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains did you mean io.arg-count?
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+same "{{dir}}/prebuilt.txt" "{{stderr}}"
+
+# After expansion the unprojected names still count as spellings.
+case prebuilt-lazy-typecheck-suggestion
+file main.tl
+(import stdlib.string as s)
+
+(define (main) : i64
+  (s.substrin "ab" 0 1)
+  0)
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains did you mean s.substring?
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+same "{{dir}}/prebuilt.txt" "{{stderr}}"
+
+# A declaration macro in the entry splices, so its program defers nothing.
+case prebuilt-lazy-declaration-splice
+file main.tl
+(import stdlib.io as console)
+
+(defmacro (define-pair [value : Expr]) : Decls
+  `(begin
+    (define (pair-first) : i64 ,value)
+    (define (pair-show [count : i64]) : unit
+      (console.println "{} {}" count (pair-first)))))
+
+(define (before) : unit
+  (console.println "{}" 1))
+
+(define-pair 41)
+
+(define (main) : i64
+  (before)
+  (pair-show 7)
+  (console.println "{:?} {}" (pair-first) true)
+  (+ (pair-first) 1))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+sh cp "{{stdout}}" "{{dir}}/prebuilt.txt"
+step source
+run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+same "{{dir}}/prebuilt.txt" "{{stdout}}"
