@@ -66,10 +66,13 @@
         (set! (array-ref out i) (tli-compact-type-from-ast pools interns (& t)))))
     out))
 
+;; Lowering names its ABI transport types with IR symbols, not source names.
 (define (tli-compact-nominal-name-from-ast
   [_interns : (& intern.InternCompatState)]
   [key : i64]) : String
-  (string.copy (ast.ast-nominal-name-id-display key)))
+  (if (ir.compiler-ir-symbol-owned? key)
+    (ir.compiler-ir-symbol-text key)
+    (string.copy (ast.ast-nominal-name-id-display key))))
 
 (define (tli-compact-type-from-ast
   [pools : ast.AstNodePoolContext]
@@ -246,8 +249,11 @@
         (tli-compact-type-id-to-ast pools (& (array-ref (deref items) i)))))
     out))
 
+;; The backend knows a transport type only by its IR symbol.
 (define (tli-compact-nominal-name-to-ast [name : (& str)]) : i64
-  (ast.ast-nominal-name-id-key (intern.intern (string.copy name))))
+  (if (ir.compiler-ir-representation-name-prefix? name "__tl_internal_abi_")
+    (ir.compiler-ir-symbol (string.copy name))
+    (ast.ast-nominal-name-id-key (intern.intern (string.copy name)))))
 
 (define (tli-compact-type-to-ast
   [pools : ast.AstNodePoolContext]

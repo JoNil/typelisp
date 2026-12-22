@@ -2939,6 +2939,69 @@
     [(string.eq name "char") 8]
     [else 0]))
 
+;; Exclude formals whose incoming slots can be overwritten or exposed by
+;; address. Copying a scalar value out of its slot leaves the home intact.
+(define (compiler-backend-dwarf-uncertain-formals!
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
+  [uncertain : (&mut (__tl_dyn-array bool))]) : unit
+  (match blocks
+    [(Array seq)
+      (for [b (iterator.range 0 seq.len)]
+        (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (let
+                [ins : (& blocks compiler_ir_types.CompilerIrInstr)
+                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)]
+                [var : i64
+                  (match ins
+                    [(AddrOf _ src _) src]
+                    [_ (compiler_ir_types.compiler-ir-instr-dst-or ins -1)])]
+                (when
+                  (and (>= var 0) (< var (array-length uncertain)))
+                  (set! (array-ref uncertain var) true))))]))]))
+
+;; The debug type of formal `i`: -1 for a hidden parameter, -2 without one.
+(define (compiler-backend-dwarf-parameter-type
+  [types : (& (__tl_dyn-array i64))]
+  [i : i64]
+  [name : (& str)]) : i64
+  (cond
+    [(< i (array-length types)) (array-ref types i)]
+    [(string.is-string-prefix-at name "$" 0) -1]
+    [else -2]))
+
+;; Whether a debugger can read a formal of debug type `type-id` from its home:
+;; 0 for the value itself, 1 for an address of it, -1 for neither. `group?`
+;; says its value takes two words.
+(define (compiler-backend-dwarf-parameter-indirect
+  [graph : (& graph compiler_ir_types.CompilerDebugTypeGraph)]
+  [type-id : i64]
+  [group? : bool]) : i64
+  (let
+    [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+      (& (array-ref graph.nodes type-id))]
+    [struct? (= node.kind compiler_ir_types.compiler-debug-type-struct)]
+    [scalar?
+      (and
+        (= node.kind compiler_ir_types.compiler-debug-type-scalar)
+        (> (compiler-backend-dwarf-scalar-encoding (& node.name)) 0))]
+    [pointer?
+      (and
+        (= node.kind compiler_ir_types.compiler-debug-type-pointer)
+        (let
+          [target (& (array-ref graph.nodes node.target))]
+          (=
+            (if (= target.kind compiler_ir_types.compiler-debug-type-forward)
+              (__tl-project-field (array-ref graph.nodes target.target) kind)
+              target.kind)
+            compiler_ir_types.compiler-debug-type-struct)))]
+    (cond
+      [(not (or scalar? pointer? (and struct? (> node.size 0)))) -1]
+      [(!= group? (and struct? (= node.register-words 2))) -1]
+      [(and struct? (= node.register-words 0)) 1]
+      [else 0])))
+
 (define (compiler-backend-dwarf-type-directives
   [graph : (& graph compiler_ir_types.CompilerDebugTypeGraph)]) : String
   (let
@@ -3094,14 +3157,7 @@
             (be_state.compiler-backend-debug-file-number index path-id)]
           [(No) 0])]
       (str_cat.str-cat
-        ;; GNU as can still consume compile output for its line tables. The
-        ;; in-process assembler recognizes these directives before macros.
-        "    .macro .tl_dwarf_unit file\n    .endm\n"
-        "    .macro .tl_dwarf_function file, name\n    .endm\n"
-        "    .macro .tl_dwarf_parameter type, offset, second, indirect, name\n    .endm\n"
-        "    .macro .tl_dwarf_type tag, size, operand, name\n    .endm\n"
-        "    .macro .tl_dwarf_member type, offset, name\n    .endm\n"
-        "    .macro .tl_dwarf_home\n    .endm\n"
+        (mir_dbg.mir-debug-dwarf-macros)
         "    .tl_dwarf_unit "
         (string.int->string
           (if (> main-file 0)
