@@ -2553,15 +2553,20 @@
             (compiler_load.compiler-load-tli-release!)
             result)]))))
 
+;; Typecheck the inline tests of `source` for another command. A file without
+;; any builds no target cfgs, whose builtin-id table fills an intern table that
+;; the command's own compile does not use.
 (define (tltest-inline-typecheck-file-with-cfg
   [source : (& source str)]
   [roots : (& roots cli_svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
+  [target : be_state.CompilerBackendTarget]
+  [cfg-names : (& cfg-names cli_svec.Vec)]
   [cache-scope-prefix : String]) : i64
+  (unless (tltest-readable-source-has-inline-tests? source) (return 0))
   (match (tltest-inline-typecheck-file-with-cfg-result
     source
     roots
-    cfgs
+    (driver.compiler-driver-fresh-inline-test-cfgs target cfg-names)
     cache-scope-prefix
     compiler_check_core.CompilerCheckObserver.Unobserved)
     [(ResultTlTestInlineCheck.Ok) 0]
@@ -2991,7 +2996,8 @@
   [count : i64]
   [target : be_state.CompilerBackendTarget]
   [roots : cli_svec.Vec]
-  [invocation : (& TestInvocation)])
+  [invocation : (& TestInvocation)]
+  [announce : bool])
   (:cold) : i64
   (let
     [cache-scope : String
@@ -3015,11 +3021,13 @@
           cache-scope
           (tc_core.TcSemanticObserver 0))])
       [(Ok _)
-        (cli_option.cli-tool-write-report
-          (str_cat.str-cat
-            "TypeLisp test typecheck passed: "
-            (string.int->string count)
-            " test(s)\n"))
+        (when
+          announce
+          (cli_option.cli-tool-write-report
+            (str_cat.str-cat
+              "TypeLisp test typecheck passed: "
+              (string.int->string count)
+              " test(s)\n")))
         0]
       [(Err diag)
         (io.print-error
@@ -5874,10 +5882,24 @@
                   macro?))]
             [(or (= c ')') (= c ']')) (return -1)]
             [else (set! j (tltest-inline-skip-form text j n head? macro?))])
-          (when (< j 0) (return -1))
-          (when (= j 0) (return 0))
+          (when (<= j 0) (return j))
           (set! head? false))))
     -1))
+
+;; End of the list whose contents start at `start`, setting `marked?` when it
+;; holds test syntax.
+(define (tltest-inline-skip-marked
+  [text : (& text str)]
+  [start : i64]
+  [n : i64]
+  [marked? : (&mut bool)]) : i64
+  (let
+    [end : i64 (tltest-inline-skip-list text start n ')' true)]
+    (if (= end 0)
+      (begin
+        (set! (deref marked?) true)
+        (tltest-inline-skip-list text start n ')' false))
+      end)))
 
 (define (tltest-inline-skip-after-prefix
   [text : (& text str)]
@@ -5977,6 +5999,13 @@
                       (tltest-inline-trivia-end text type-end n)
                       -1)))))))))))
 
+;; Where a source holds test syntax.
+(defstruct TltestInlineMarks
+  (direct bool) ; a test declaration, or a form only the parser can reject
+  (macro bool) ; a macro call, an import's list operand or a Decls/Module defmacro
+  (helper bool) ; a define body, which only a macro call can turn into a test
+  (call bool)) ; the source has a top-level macro call
+
 ;; Declaration wrappers from the parser:
 ;;   cfg    - parse-ast-decl-maybe-with-pools (compiler_parse_core.tl:11470)
 ;;   module - parse-ast-module/parse-ast-module-body-forms-into-vec
@@ -5984,12 +6013,13 @@
 ;;   unsafe - parse-ast-unsafe-decl (compiler_parse_core.tl:11362); only
 ;;            define/extern are valid inside it, but descend so a test there
 ;;            still reaches the parser's rejection.
-;; Result: -1 unscannable, 0 test found, or the index after the form.
+;; Result: -1 unscannable, or the index after the form.
 (define (tltest-inline-walk-wrapper
   [text : (& text str)]
   [after : i64]
   [n : i64]
-  [predicate? : bool]) : i64
+  [predicate? : bool]
+  [marks : (&mut TltestInlineMarks)]) : i64
   (let
     [start : i64 (tltest-inline-trivia-end text after n)]
     (if (>= start n)
@@ -6010,22 +6040,21 @@
           (= (string.string-ref text decl-start) ')'))
           -1
           (let
-            [end : i64 (tltest-inline-walk-form text decl-start n)]
-            (cond
-              [(< end 0) -1]
-              [(= end 0) 0]
-              [else
-                (let
-                  [close : i64 (tltest-inline-trivia-end text end n)]
-                  (if (and (< close n) (= (string.string-ref text close) ')'))
-                    (+ close 1)
-                    -1))])))))))
+            [end : i64 (tltest-inline-walk-form text decl-start n marks)]
+            (if (< end 0)
+              -1
+              (let
+                [close : i64 (tltest-inline-trivia-end text end n)]
+                (if (and (< close n) (= (string.string-ref text close) ')'))
+                  (+ close 1)
+                  -1)))))))))
 
 (define (tltest-inline-walk-decls
   [text : (& text str)]
   [start : i64]
   [n : i64]
-  [close : char]) : i64
+  [close : char]
+  [marks : (&mut TltestInlineMarks)]) : i64
   (let
     [j : i64 start]
     (while true
@@ -6040,18 +6069,15 @@
             [(and (!= close '\0') (= c close)) (return (+ j 1))]
             [(or (= c ')') (= c ']')) (return -1)]
             [else
-              (let
-                [end : i64 (tltest-inline-walk-form text j n)]
-                (cond
-                  [(< end 0) (return -1)]
-                  [(= end 0) (return 0)]
-                  [else (set! j end)]))]))))
+              (set! j (tltest-inline-walk-form text j n marks))
+              (when (< j 0) (return -1))]))))
     -1))
 
 (define (tltest-inline-walk-module
   [text : (& text str)]
   [after-head : i64]
-  [n : i64]) : i64
+  [n : i64]
+  [marks : (&mut TltestInlineMarks)]) : i64
   (let
     [name-start : i64 (tltest-inline-trivia-end text after-head n)]
     (if (>= name-start n)
@@ -6061,9 +6087,13 @@
           (tltest-inline-symbol-token-end text name-start n false)]
         (if (< name-end 0)
           -1
-          (tltest-inline-walk-decls text name-end n ')'))))))
+          (tltest-inline-walk-decls text name-end n ')' marks))))))
 
-(define (tltest-inline-walk-form [text : (& text str)] [start : i64] [n : i64]) : i64
+(define (tltest-inline-walk-form
+  [text : (& text str)]
+  [start : i64]
+  [n : i64]
+  [marks : (&mut TltestInlineMarks)]) : i64
   (if (!= (string.string-ref text start) '(')
     -1
     (let
@@ -6082,44 +6112,77 @@
                 [head-end : i64
                   (tltest-inline-symbol-token-end text head-start n true)]
                 (cond
-                  [(lexer.symbol-slice-eq? text head-start head-end "test") 0]
+                  [(lexer.symbol-slice-eq? text head-start head-end "test")
+                    (set! marks.direct true)
+                    (tltest-inline-skip-list text (+ start 1) n ')' false)]
                   [(lexer.symbol-slice-eq? text head-start head-end "cfg")
-                    (tltest-inline-walk-wrapper text head-end n true)]
+                    (tltest-inline-walk-wrapper text head-end n true marks)]
                   [(lexer.symbol-slice-eq? text head-start head-end "module")
-                    (tltest-inline-walk-module text head-end n)]
+                    (tltest-inline-walk-module text head-end n marks)]
                   [(lexer.symbol-slice-eq? text head-start head-end "unsafe")
-                    (tltest-inline-walk-wrapper text head-end n false)]
+                    (tltest-inline-walk-wrapper text head-end n false marks)]
                   [(lexer.symbol-slice-eq? text head-start head-end "defmacro")
                     (let
                       [body-start : i64
                         (tltest-inline-defmacro-body-start text head-end n)]
-                      (tltest-inline-skip-list
-                        text
-                        (if (> body-start 0)
+                      (if (> body-start 0)
+                        (tltest-inline-skip-marked
+                          text
                           body-start
-                          (+ start 1))
-                        n
-                        ')'
-                        (> body-start 0)))]
-                  [else
-                    ;; Any other non-declaration head may be a macro call
-                    ;; whose operands expand to a test.
-                    (tltest-inline-skip-list
+                          n
+                          (&mut marks.macro))
+                        (tltest-inline-skip-list text (+ start 1) n ')' false)))]
+                  [(lexer.symbol-slice-eq? text head-start head-end "define")
+                    ;; Skip the signature: `(define (test ...) ...)` is no marker.
+                    (let
+                      [name-start : i64
+                        (tltest-inline-trivia-end text head-end n)]
+                      [name-end : i64
+                        (tltest-inline-skip-form text name-start n false false)]
+                      (if (< name-end 0)
+                        -1
+                        (tltest-inline-skip-marked
+                          text
+                          name-end
+                          n
+                          (&mut marks.helper))))]
+                  [(or
+                    (not
+                      (parser.compiler-parse-decl-keyword-slice?
+                        text
+                        head-start
+                        head-end))
+                    (and
+                      (lexer.symbol-slice-eq? text head-start head-end "import")
+                      (let
+                        [operand : i64
+                          (tltest-inline-trivia-end text head-end n)]
+                        (and
+                          (< operand n)
+                          (= (string.string-ref text operand) '(')))))
+                    ;; A macro call, whose operands may expand to a test.
+                    (set! marks.call true)
+                    (tltest-inline-skip-marked
                       text
                       (+ start 1)
                       n
-                      ')'
-                      (not
-                        (parser.compiler-parse-decl-keyword-slice?
-                          text
-                          head-start
-                          head-end)))]))]
+                      (&mut marks.macro))]
+                  [else (tltest-inline-skip-list text (+ start 1) n ')' false)]))]
             [else -1]))))))
 
-(define (tltest-text-has-inline-tests? [text : (& str)]) : bool
+(define (tltest-text-inline-marks [text : (& str)]) : TltestInlineMarks
   (let
-    [n : i64 (string.string-length text)]
-    (<= (tltest-inline-walk-decls text 0 n '\0') 0)))
+    [marks : TltestInlineMarks (TltestInlineMarks false false false false)]
+    [end : i64
+      (tltest-inline-walk-decls
+        text
+        0
+        (string.string-length text)
+        '\0'
+        (&mut marks))]
+    (when (< end 0) (set! marks.direct true))
+    (set! marks.helper (and marks.helper marks.call))
+    marks))
 
 (defenum TltestInlineDiscovery
   (Readable bool)
@@ -6128,26 +6191,28 @@
 (define (tltest-discover-inline-tests [path : (& str)]) : TltestInlineDiscovery
   (with-scratch
     (match (compiler_load.compiler-load-try-read-file-text path)
-      [(OkIoString text) (Readable (tltest-text-has-inline-tests? (& text)))]
+      [(OkIoString text)
+        (let
+          [marks : TltestInlineMarks (tltest-text-inline-marks (& text))]
+          (Readable (or marks.direct marks.macro)))]
       [(ErrIoString _) (Unreadable)])))
 
-(define (tltest-scan-source-for-inline-tests?
-  [source : (& str)]
-  [required : bool]) : bool
+(define (tltest-source-inline-marks [source : (& str)]) : TltestInlineMarks
   (with-scratch
     (match (compiler_load.compiler-load-try-read-file-text source)
-      [(OkIoString text) (tltest-text-has-inline-tests? (& text))]
-      [(ErrIoString error)
-        (if required
-          (cli_option.cli-tool-panic-read error)
-          false)])))
+      [(OkIoString text) (tltest-text-inline-marks (& text))]
+      [(ErrIoString error) (cli_option.cli-tool-panic-read error)])))
 
 (define (tltest-source-has-inline-tests? [source : (& str)]) : bool
-  (tltest-scan-source-for-inline-tests? source true))
+  (let
+    [marks : TltestInlineMarks (tltest-source-inline-marks source)]
+    (or marks.direct marks.macro)))
 
 ;; Optional preflight leaves source read diagnostics to the actual load.
 (define (tltest-readable-source-has-inline-tests? [source : (& str)]) : bool
-  (tltest-scan-source-for-inline-tests? source false))
+  (match (tltest-discover-inline-tests source)
+    [(Readable found) found]
+    [(Unreadable) false]))
 
 (define (tltest-package-tests-prefix [manifest-dir : (& str)])
   (:cold) : String
@@ -6293,65 +6358,80 @@
   (:cold) : ResultTestPackageTotals
   (match (tltest-build-file-harness (& source) (& decls) (& paths) invocation)
     [(Harness program harness-paths count tests)
-      (if invocation.tool.list-only
+      (when
+        (and (= count 0) (tltest-selection-set? invocation))
+        (return (Ok 0 0)))
+      (when
+        (or (= count 0) invocation.tool.list-only)
         (let
-          [listed : i64 (tltest-list-tests-from (& tests))]
-          (Ok
-            (if (= listed 0)
-              0
-              1)
-            listed))
-        (if (= count 0)
-          (begin
-            (if (tltest-selection-set? invocation)
-              unit
-              (io.print-error
-                (cdiag.compiler-diagnostic-tool-message
-                  (TestHarness)
-                  (str_cat.str-cat
-                    "test: discovered inline test marker but no inline tests in "
-                    source
-                    "\n"))))
-            (if (tltest-selection-set? invocation)
-              (Ok 0 0)
-              (Err 1)))
-          (begin
-            (unless
-              invocation.staging.active
-              (cli_option.cli-tool-write-report
-                (tltest-package-source-line (& source) count)))
+          [marks : TltestInlineMarks
+            (tltest-source-inline-marks (& diagnostic-source.physical-path))]
+          ;; Collection does not expand macros, so typecheck before reporting that
+          ;; a file with macro-built test syntax has no tests or only direct ones.
+          (when
+            (or marks.macro marks.helper)
             (let
               [status : i64
-                (match test-mode
-                  [(Check)
-                    (tltest-check-only
-                      source
-                      diagnostic-source
-                      program
-                      harness-paths
-                      count
-                      backend-target
-                      roots
-                      invocation)]
-                  [(Run)
-                    (tltest-run-direct-with-entry
-                      (string.copy (& source))
-                      source
-                      diagnostic-source
-                      program
-                      harness-paths
-                      roots
-                      target
-                      opt-level
-                      backend-mode
-                      true
-                      (& tests)
-                      invocation)])]
-              (if (= status 0)
-                (Ok 1 count)
-                (if (and (= status 1) (not (tltest-check-mode? test-mode)))
-                  (Failed 1 count 1)
-                  (Err status)))))))]))
+                (tltest-check-only
+                  (string.copy (& source))
+                  diagnostic-source
+                  program
+                  harness-paths
+                  count
+                  backend-target
+                  roots
+                  invocation
+                  false)]
+              (unless (= status 0) (return (Err status)))))
+          (when (> count 0) (return (Ok 1 (tltest-list-tests-from (& tests)))))
+          (unless
+            (or marks.macro (and marks.direct (not invocation.tool.list-only)))
+            (return (Ok 0 0)))
+          (io.print-error
+            (cdiag.compiler-diagnostic-tool-message
+              (TestHarness)
+              (str_cat.str-cat
+                "test: discovered inline test marker but no inline tests in "
+                source
+                "\n")))
+          (return (Err 1))))
+      (unless
+        invocation.staging.active
+        (cli_option.cli-tool-write-report
+          (tltest-package-source-line (& source) count)))
+      (let
+        [status : i64
+          (match test-mode
+            [(Check)
+              (tltest-check-only
+                source
+                diagnostic-source
+                program
+                harness-paths
+                count
+                backend-target
+                roots
+                invocation
+                true)]
+            [(Run)
+              (tltest-run-direct-with-entry
+                (string.copy (& source))
+                source
+                diagnostic-source
+                program
+                harness-paths
+                roots
+                target
+                opt-level
+                backend-mode
+                true
+                (& tests)
+                invocation)])]
+        (if (= status 0)
+          (Ok 1 count)
+          (if (and (= status 1) (not (tltest-check-mode? test-mode)))
+            (Failed 1 count 1)
+            (Err status))))]))
 
 (define (tltest-package-integration-selected?
   [source : (& source str)]
@@ -6488,7 +6568,15 @@
         invocation.tool.list-only
         (cli_option.cli-tool-write-report (str_cat.str-cat source "\n"))
         (return (Ok 1 1))))
-    (unless (tltest-source-has-inline-tests? (& source)) (return (Ok 0 0))))
+    (let
+      [marks : TltestInlineMarks (tltest-source-inline-marks (& source))]
+      ;; A selection never matches a test that only a macro can build.
+      (unless
+        (or
+          marks.direct
+          marks.macro
+          (and marks.helper (not (tltest-selection-set? invocation))))
+        (return (Ok 0 0)))))
   (let
     [roots : cli_svec.Vec
       (if integration?
@@ -7056,7 +7144,8 @@
                 count
                 backend-target
                 roots
-                invocation))
+                invocation
+                true))
             (tltest-run-direct-with-entry
               (string.copy (& source))
               (string.copy (& source))

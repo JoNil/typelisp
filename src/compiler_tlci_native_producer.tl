@@ -11,6 +11,7 @@
 ;; and resolves the compiled entries by the compact function-symbol contract.
 ;; Bodies outside the supported subset compile to ok-with-no-result shells so
 ;; the dispatch route keeps its counted interpreted fallback.
+(import compiler_builtin_ids as cbi)
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
@@ -2223,18 +2224,39 @@
                       (embedded-native-escape-string (& payload)))
                     (string.int->string (string.string-length payload)))
                   1])))))]
+    ;; Like the interpreted quote, a name bound to a type value stands for that
+    ;; type: a visible `type` parameter, or a local, whose value only the
+    ;; interpreter knows. Every other name is template text.
     [(Var type-name-id)
-      (if (not (ci.intern-renderable-id? type-name-id))
-        -1
-        (let
-          [type-name : String (native-intern-str context type-name-id)]
-          (native-push-op!
-            ops
-            ops-count
-            type-var
-            (native-name-arg (& type-name))
-            (string.int->string (string.string-length type-name)))
-          1))]
+      (let
+        [param : i64
+          (embedded-stdlib-tlci-param-index context params type-name-id)]
+        (cond
+          [(not (ci.intern-renderable-id? type-name-id)) -1]
+          [(>= (native-local-index (native-intern-str context type-name-id)) 0)
+            (native-fallback-opened "template-type:local")]
+          [(and
+            (>= param 0)
+            (match (array-ref params.slots param)
+              [(Param _ (Var kind) variadic _)
+                (and (not variadic) (= kind cbi.compiler-builtin-id-fix-type))]
+              [_ false]))
+            (native-push-op!
+              ops
+              ops-count
+              push-operand
+              (string.int->string param))
+            1]
+          [else
+            (let
+              [type-name : String (native-intern-str context type-name-id)]
+              (native-push-op!
+                ops
+                ops-count
+                type-var
+                (native-name-arg (& type-name))
+                (string.int->string (string.string-length type-name)))
+              1)]))]
     [_
       (let
         [ordinal : i64 (native-scalar-type-ordinal ty)]

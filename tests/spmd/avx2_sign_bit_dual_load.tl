@@ -1,7 +1,7 @@
-;; AVX2 sign-bit blend after a dual-load fold candidate: the inner `bit_and`
-;; of two loads feeds a second `bit_and` whose single-bit compare the sign-bit
-;; plan rewrites (inverted polarity for `= 0`). The dual-load memory fold must
-;; not consume that `bit_and`. Exits 42 when every result matches a scalar loop.
+;; AVX2 sign-bit blend behind two loads: the inner `bit_and` of two loads feeds
+;; a second `bit_and` whose single-bit compare the sign-bit plan rewrites
+;; (inverted polarity for `= 0`). Folding a load into a `bit_and` must leave that
+;; rewritten pair intact. Exits 42 when every result matches a scalar loop.
 (define (dual-and-eq0
   [a : (& a (__tl_dyn-array i64))]
   [b : (& b (__tl_dyn-array i64))]
