@@ -331,6 +331,9 @@
   (reason-hits (__tl_dyn-array i64))
   (reason-count i64)
   (comparisons i64)
+  ;; steps left out, and whether the next one is (`hook-assumption!`)
+  (not-judged i64)
+  (assumed? bool)
   (inputs i64)
   (unknown i64)
   (alarms i64)
@@ -2145,9 +2148,10 @@
           (log! x rec-word (+ key at) v (norm-mask x.rmask part))
           (+= at part))))))
 
-;; Log the words that differ from the object's initial contents, by address.
-;; `slot` -1 stands for every object the caller sees and something can read.
-(define (log-object! [x : (&mut Exec)] [slot : i64]) : unit
+;; Leaves the addresses of the words the run wrote in `found`, in order: those of
+;; object `slot` from `start` on, or for slot -1 those of every object the caller
+;; sees and something can read.
+(define (written! [x : (&mut Exec)] [slot : i64] [start : i64]) : i64
   (let
     [count : i64 0]
     (for [i (iterator.range 0 x.mem-count)]
@@ -2163,27 +2167,31 @@
               (and
                 (or (= kind obj-input) (= kind obj-output))
                 (!= (array-ref x.obj-canon owner) unread))
-              (= owner slot)))
+              (and (= owner slot) (>= address start))))
           (set! (array-ref x.found count) address)
           (+= count 1))))
     (sort! (&mut x.found) count)
-    (for [i (iterator.range 0 count)]
-      (let
-        [address (array-ref x.found i)]
-        [raw (initial-word! x address)]
-        [before (resolved! x raw)]
-        [before-mask x.rmask]
-        [v (word! x address)]
-        (unless
-          (and (= v before) (= x.rmask before-mask))
-          (log-initial!
-            x
-            rec-memory
-            (canonical! x address)
-            v
-            x.rmask
-            before
-            before-mask))))))
+    count))
+
+;; Log the words that differ from the object's initial contents, by address.
+(define (log-object! [x : (&mut Exec)] [slot : i64]) : unit
+  (for [i (iterator.range 0 (written! x slot 0))]
+    (let
+      [address (array-ref x.found i)]
+      [raw (initial-word! x address)]
+      [before (resolved! x raw)]
+      [before-mask x.rmask]
+      [v (word! x address)]
+      (unless
+        (and (= v before) (= x.rmask before-mask))
+        (log-initial!
+          x
+          rec-memory
+          (canonical! x address)
+          v
+          x.rmask
+          before
+          before-mask)))))
 
 (define (sort! [items : (&mut (__tl_dyn-array i64))] [count : i64]) : unit
   (let
@@ -2226,21 +2234,24 @@
       (bit-and v bits))))
 
 ;; What `size` bytes hold, or everything from `address` on when the size is not
-;; known, as one number. An unchanged copy of input memory gives the number that
-;; memory itself gives.
-(define (contents! [x : (&mut Exec)] [address : i64] [size : i64]) : i64
+;; known, as one number: which input memory it is a copy of, if any, and the
+;; words that differ from that. With a `key` they are also logged, because a pass
+;; may put anything into an undefined word a callee can see.
+(define (contents! [x : (&mut Exec)] [key : i64] [address : i64] [size : i64]) : i64
   (let
     [slot (address-slot address)]
     [start (bit-and address -8)]
     [source (raw-word! x start)]
-    [input? (has? x.rmask m-input)]
+    [copy? (has? x.rmask m-input)]
     [sum : i64 0]
     (when
       (and (> size 0) (<= size 256))
       (let
         [at : i64 0]
-        [room (- (array-ref x.obj-size slot) (address-offset address))]
-        [end (smaller size room)]
+        [end
+          (smaller
+            size
+            (- (array-ref x.obj-size slot) (address-offset address)))]
         (while (< at end)
           (let
             [v (read! x (+ address at) (smaller 8 (- end at)))]
@@ -2248,26 +2259,42 @@
             (+= at 8)))
         (return sum)))
     (cond
-      [input? (set! sum (mix source (bit-and address 7)))]
-      [(not (local? x address)) (set! sum address)]
+      [copy? (set! sum (mix source (bit-and address 7)))]
+      ;; Memory for a result holds nothing yet, like a local.
+      [(and
+          (not (local? x address))
+          (!= (array-ref x.obj-kind slot) obj-output))
+        (set! sum address)]
       [else unit])
-    (for [i (iterator.range 0 x.mem-count)]
+    (when (>= key 0) (log! x rec-word key sum 255))
+    (for [i (iterator.range 0 (written! x slot start))]
       (let
-        [at (array-ref x.mem-used i)]
-        [word (shl (- (array-ref x.mem-key at) 1) 3)]
-        (when
-          (and
-            (= (address-slot word) slot)
-            (>= word start)
-            (written? x at slot))
-          (let
-            [raw (raw-word! x word)]
-            [same?
-              (and (has? x.rmask m-input) (= (- raw source) (- word start)))]
-            [v (resolved! x raw)]
-            (when
-              (and (not (and input? same?)) (= x.rmask 255))
-              (+= sum (mix (seen-word x v) (- word start))))))))
+        [word (array-ref x.found i)]
+        [at (- word start)]
+        [first
+          (if copy?
+            (+ source at)
+            (initial-word! x word))]
+        [_copied : unit (when copy? (set! x.rmask m-input))]
+        [before (resolved! x first)]
+        [before-mask x.rmask]
+        [raw (raw-word! x word)]
+        [same? (and copy? (has? x.rmask m-input) (= raw first))]
+        [v (resolved! x raw)]
+        [seen (seen-word x v)]
+        (unless
+          same?
+          (when (= x.rmask 255) (+= sum (mix seen at)))
+          (when
+            (>= key 0)
+            (log-initial!
+              x
+              rec-memory
+              (+ key at)
+              seen
+              x.rmask
+              before
+              before-mask)))))
     sum))
 
 ;; --- calls ------------------------------------------------------------------
@@ -2373,12 +2400,14 @@
     [callee (& (array-ref x.callees index))]
     [read? (= (effect callee i 0) 0)]
     [place (effect callee i 1)]
+    [offset (address-offset place)]
+    [known? (and (!= offset anywhere) (>= (effect callee i 2) 0))]
     [size
       (cond
-        [(!= (address-offset place) anywhere) (effect callee i 2)]
-        [(= (address-slot place) (+ param-slots callee.output))
-          callee.output-bytes]
-        [else -1])]
+        [known? (effect callee i 2)]
+        [(!= (address-slot place) (+ param-slots callee.output)) -1]
+        [(= offset anywhere) callee.output-bytes]
+        [else (- callee.output-bytes offset)])]
     [address (landing x n place)]
     [slot (address-slot address)]
     [fine?
@@ -2410,7 +2439,7 @@
     (for [i (iterator.range 0 (array-ref x.callees index).effect-count)]
       (let
         [address (effect-address! x index i n)]
-        (when (!= address 0) (set! id (mix id (contents! x address x.size))))))
+        (when (!= address 0) (set! id (mix id (contents! x -1 address x.size))))))
     (when
       (array-ref x.callees index).allocates
       (let
@@ -2456,9 +2485,8 @@
               [(and (> x.size 0) (<= x.size 4096))
                 (log-range! x (shl i 32) address x.size)]
               [else
-                (let
-                  [sum (contents! x address x.size)]
-                  (log! x rec-word (shl i 32) sum 255))]))))
+                (contents! x (shl i 32) address x.size)
+                unit]))))
       (opaque-call! x name n sret id))
     id))
 
@@ -3096,7 +3124,8 @@
         [(= tag rec-value)
           (str_cat.str-cat "argument " (string.int->string key) " = " value)]
         [(= tag rec-return) (str_cat.str-cat "return " value)]
-        [(= tag rec-word) (str_cat.str-cat "callee reads " value)]
+        [(or (= tag rec-word) (< (address-slot key) 0))
+          (str_cat.str-cat "callee reads " value)]
         [else (str_cat.str-cat (value-text x key) " = " value)]))))
 
 (define (end-text [x : (& Exec)] [log : (& ExecLog)]) : String
@@ -3285,6 +3314,7 @@
   [externs : (& ir.CompilerIrExternSeq)]) : unit
   (set! x.bases bases)
   (set! x.fault end-none)
+  (set! x.assumed? false)
   (set! x.form-count 0)
   (set! x.callee-count 0)
   (imap.clear-ref! (&mut x.form-index))
@@ -3404,6 +3434,7 @@
       (match func
         [(Function name _ _ _ _ _ _) name])]
     [index (imap.get-value-or (& x.form-index) name -1)]
+    [assumed? (replace! x.assumed? false)]
     (set! x.bases bases)
     (set! x.fault end-none)
     (decode! x func)
@@ -3415,6 +3446,12 @@
     (when
       (same-code? x (& (array-ref x.forms index)))
       (set! (array-ref x.forms index).pass (string.copy pass))
+      (return ""))
+    (when
+      assumed?
+      (+= x.not-judged 1)
+      (imap.insert-ref! (&mut x.partial) name 1)
+      (set! (array-ref x.forms index) (form x func (string.copy pass)))
       (return ""))
     (let
       [after (form x func (string.copy pass))]
@@ -3456,6 +3493,8 @@
         (string.int->string x.inputs)
         "|unknown="
         (string.int->string x.unknown)
+        "|not-judged="
+        (string.int->string x.not-judged)
         "|alarms="
         (string.int->string x.alarms))]
     (for [i (iterator.range 0 x.reason-count)]
@@ -3525,6 +3564,24 @@
     (in-arena
       hook.arena
       (io.print-error (pass! (&mut (array-ref hook.exec 0)) bases pass func)))))
+
+;; The compiler looked up a fact that holds for every caller but not for a free
+;; input. The next step is not judged if it changed the function: only a run of
+;; the callers could tell. The facts, all about globals the program sets up when
+;; it starts, and their lookups in `compiler_optimize`:
+;;   equal lengths of array globals, also through a parameter that is the same
+;;     global in every call: `opt-len-eq-lookup` (bounds_dom, bounds_dom_le,
+;;     bce_version, arg_global_sweep)
+;;   a global that is never negative: `opt-nonneg-global?` (bounds_dom,
+;;     cvp_range, cvp_range_final)
+;;   an array global whose length never changes: `opt-cl-collect-gep`,
+;;     `opt-descriptor-length-collect-var` (const_global)
+;; What the compiler knows of a callee or of a global nothing writes is not
+;; among them: this module finds that out by itself.
+(define (hook-assumption!) : unit
+  (when
+    (> (array-length hook.exec) 0)
+    (set! (array-ref hook.exec 0).assumed? true)))
 
 ;; Ends the compile with exit status 3 when there was an alarm, unless the
 ;; variable's value is `report`.

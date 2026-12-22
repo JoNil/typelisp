@@ -761,6 +761,11 @@
   (compiler-opt-debug-observe-function! type-segment-bases pass (& func))
   func)
 
+(cfg
+  ir-exec
+  (define (opt-note-assumption!) : unit
+    (unless compiler-opt-debug-suppressed? (ir_exec.hook-assumption!))))
+
 (define (compiler-opt-debug-observe-function!
   [type-segment-bases : i64]
   [pass : String]
@@ -112289,25 +112294,27 @@
     ;; multiply-to-shift rewrite (opt-const-global-mul-shift-final) and empty
     ;; in the common case, which makes this a length check per function.
     [s
-      (let
-        [old-storage : u64 (opt-pass-body-storage (& s.func))]
-        [taken : ir.CompilerIrBlockList (opt-pass-take-blocks! s)]
-        (opt-pass-with-immutable-blocks-taken
-          old-storage
-          (opt-const-length-rewrite-summary-blocks
-            type-segment-bases
-            (opt-function-name (& s.func))
-            summaries
-            (opt-pass-params s)
-            (opt-pass-frame s)
-            (match (& s.func)
-              [(Function _ _ ret-ty _ _ _ _)
-                (opt-const-divisor-rewrite-summary-blocks
-                  summaries
-                  size-opt?
-                  (& ret-ty)
-                  taken)]))
-          s))]
+      (opt-pass-observed
+        (let
+          [old-storage : u64 (opt-pass-body-storage (& s.func))]
+          [taken : ir.CompilerIrBlockList (opt-pass-take-blocks! s)]
+          (opt-pass-with-immutable-blocks-taken
+            old-storage
+            (opt-const-length-rewrite-summary-blocks
+              type-segment-bases
+              (opt-function-name (& s.func))
+              summaries
+              (opt-pass-params s)
+              (opt-pass-frame s)
+              (match (& s.func)
+                [(Function _ _ ret-ty _ _ _ _)
+                  (opt-const-divisor-rewrite-summary-blocks
+                    summaries
+                    size-opt?
+                    (& ret-ty)
+                    taken)]))
+            s))
+        "const_global")]
     [s
       (opt-stage-effect
         "str_view_scalarize"
@@ -114644,21 +114651,26 @@
       (when (> (opt-addr-taken-count) 0) (opt-function-addr-taken-invalidate!))]
     [arg-global-before-gen : i64 s.body-gen]
     [s
-      (opt-pass-apply-func
-        0
-        s
-        (opt-arg-global-final-sweep
-          type-segment-bases
-          summaries
-          (&mut s.uses)
-          s.no-mid-term?
-          func
-          representations))]
+      (opt-pass-observed
+        (opt-pass-apply-func
+          0
+          s
+          (opt-arg-global-final-sweep
+            type-segment-bases
+            summaries
+            (&mut s.uses)
+            s.no-mid-term?
+            func
+            representations))
+        "arg_global_sweep")]
     [_arg-global-cvp : unit
       (when
         (!= s.body-gen arg-global-before-gen)
         (set! s.cvp-final-needed? true))]
-    [s (opt-cvp-range-final-sweep-state type-segment-bases summaries s)]
+    [s
+      (opt-pass-observed
+        (opt-cvp-range-final-sweep-state type-segment-bases summaries s)
+        "cvp_range_final")]
     [s
       (opt-pass-apply-result
         false
@@ -132821,6 +132833,7 @@
                 (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
               (when
                 (and (>= n 0) (opt-bounds-ir-length-slot? offset ty))
+                (cfg ir-exec (opt-note-assumption!))
                 (opt-var-len-set! (&mut next) frame dst n)))]
           [_ unit])]
       [_ unit])
@@ -133361,7 +133374,10 @@
           (let
             [n : i64
               (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
-            (when (>= n 0) (opt-var-len-set! (&mut next) frame dst n))))]
+            (when
+              (>= n 0)
+              (cfg ir-exec (opt-note-assumption!))
+              (opt-var-len-set! (&mut next) frame dst n))))]
       [_ unit])
     next))
 
@@ -136801,6 +136817,7 @@
       (if (< name 0)
         -1
         (opt-global-cell-row table name 32))]
+    (cfg ir-exec (when (>= r 0) (opt-note-assumption!)))
     (if (>= r 0)
       (array-ref table.rows r).len-eq
       0)))
@@ -140042,7 +140059,11 @@
   [value : (& value ir.CompilerIrValue)]) : bool
   (match value
     [(Global name)
-      (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
+      (let
+        [nonneg? : bool
+          (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
+        (cfg ir-exec (when nonneg? (opt-note-assumption!)))
+        nonneg?)]
     [_ false]))
 
 (define (opt-global-cell-summary-build-with-call-memory

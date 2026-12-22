@@ -982,6 +982,235 @@
      }"))
 
 (test
+  ir-exec-result-memory
+  (same!
+    "a result of 4680 bytes written in place"
+    "function @fill(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 4680 align 8 output (Array i64 585) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 585)) {
+     entry:
+       %2 = call tl_memcpy(%0, %1, 4680) : unit
+       return %0
+     }
+     function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
+     entry:
+       %2 = alloc (Array i64 585)
+       %3 = addr_of %2 storage 585
+       %4 = call fill([sret arg 0] %3, %1) : u64
+       %5 = gep %0, 8 : u8
+       %6 = call tl_memcpy(%5, %3, 4680) : unit
+       return %0
+     }"
+    "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
+     entry:
+       %5 = gep %0, 8 : u8
+       %4 = call fill(%5, %1) : u64
+       return %0
+     }")
+  (differs!
+    "the end of a long result is lost"
+    "+4608 = "
+    "function @fill(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 4680 align 8 output (Array i64 585) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 585)) {
+     entry:
+       %2 = call tl_memcpy(%0, %1, 4680) : unit
+       return %0
+     }
+     function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
+     entry:
+       %5 = gep %0, 8 : u8
+       %4 = call fill(%5, %1) : u64
+       return %0
+     }"
+    "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
+     entry:
+       %2 = alloc (Array i64 585)
+       %3 = addr_of %2 storage 585
+       %4 = call fill([sret arg 0] %3, %1) : u64
+       %5 = gep %0, 8 : u8
+       %6 = call tl_memcpy(%5, %3, 4600) : unit
+       return %0
+     }")
+  (same!
+    "a callee reads the result in its final place"
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @send(p=%0:(Ptr i64), i=%1:i64) -> unit vars 4 {
+     entry:
+       %2 = gep %0, %1 : i64
+       %3 = load %2 : i64
+       %4 = call out(%3) : unit
+       return
+     }
+     function @fill(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
+     entry:
+       copy_bytes %0, %1, 32
+       return %0
+     }
+     function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
+     entry:
+       %2 = alloc (Array i64 4)
+       %3 = addr_of %2 storage 4
+       %4 = call fill([sret arg 0] %3, %1) : u64
+       %5 = call send(%3, 0) : unit
+       copy_bytes %0, %3, 32
+       return %0
+     }"
+    "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
+     entry:
+       %4 = call fill([sret arg 0] %0, %1) : u64
+       %5 = call send(%0, 0) : unit
+       return %0
+     }")
+  (differs!
+    "a callee reads a word of the result that changed"
+    "callee reads"
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @send(p=%0:(Ptr i64), i=%1:i64) -> unit vars 4 {
+     entry:
+       %2 = gep %0, %1 : i64
+       %3 = load %2 : i64
+       %4 = call out(%3) : unit
+       return
+     }
+     function @fill(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
+     entry:
+       copy_bytes %0, %1, 32
+       return %0
+     }
+     function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
+     entry:
+       %2 = alloc (Array i64 4)
+       %3 = addr_of %2 storage 4
+       %4 = call fill([sret arg 0] %3, %1) : u64
+       %5 = call send(%3, 0) : unit
+       copy_bytes %0, %3, 32
+       return %0
+     }"
+    "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
+     entry:
+       %4 = call fill([sret arg 0] %0, %1) : u64
+       store_ptr %0, 0 : i64
+       %5 = call send(%0, 0) : unit
+       copy_bytes %0, %1, 8
+       return %0
+     }"))
+
+(test
+  ir-exec-undefined-for-a-callee
+  (same!
+    "a callee may find anything in a word nothing wrote"
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @send(p=%0:(Ptr i64), i=%1:i64) -> unit vars 4 {
+     entry:
+       %2 = gep %0, %1 : i64
+       %3 = load %2 : i64
+       %4 = call out(%3) : unit
+       return
+     }
+     function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2 storage 4
+       store_ptr %3, %0 : i64
+       %5 = gep %3, 2 : i64
+       store_ptr %5, %0 : i64
+       %6 = call send(%3, %1) : unit
+       return
+     }"
+    "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2 storage 4
+       store_ptr %3, %0 : i64
+       %4 = gep %3, 1 : i64
+       store_ptr %4, 0 : i64
+       %5 = gep %3, 2 : i64
+       store_ptr %5, %0 : i64
+       %6 = call send(%3, %1) : unit
+       return
+     }")
+  (differs!
+    "a word the callee can read changed"
+    "callee reads 3|callee reads 0"
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @send(p=%0:(Ptr i64), i=%1:i64) -> unit vars 4 {
+     entry:
+       %2 = gep %0, %1 : i64
+       %3 = load %2 : i64
+       %4 = call out(%3) : unit
+       return
+     }
+     function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2 storage 4
+       store_ptr %3, %0 : i64
+       %5 = gep %3, 2 : i64
+       store_ptr %5, %0 : i64
+       %6 = call send(%3, %1) : unit
+       return
+     }"
+    "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2 storage 4
+       store_ptr %3, %0 : i64
+       %5 = gep %3, 2 : i64
+       store_ptr %5, 0 : i64
+       %6 = call send(%3, %1) : unit
+       return
+     }")
+  (differs!
+    "a word the callee can read lost its value"
+    "callee reads 0|end"
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @send(p=%0:(Ptr i64), i=%1:i64) -> unit vars 4 {
+     entry:
+       %2 = gep %0, %1 : i64
+       %3 = load %2 : i64
+       %4 = call out(%3) : unit
+       return
+     }
+     function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2 storage 4
+       store_ptr %3, %0 : i64
+       %4 = gep %3, 1 : i64
+       store_ptr %4, 0 : i64
+       %5 = gep %3, 2 : i64
+       store_ptr %5, %0 : i64
+       %6 = call send(%3, %1) : unit
+       return
+     }"
+    "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2 storage 4
+       store_ptr %3, %0 : i64
+       %5 = gep %3, 2 : i64
+       store_ptr %5, %0 : i64
+       %6 = call send(%3, %1) : unit
+       return
+     }"))
+
+(test
+  ir-exec-assumption
+  (let
+    [cell (exec.exec-new)]
+    [x (&mut (array-ref cell 0))]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [one (irt.func "function @f() -> i64 vars 1 {\n entry:\n return 1\n }")]
+    [two (irt.func "function @f() -> i64 vars 1 {\n entry:\n return 2\n }")]
+    (exec.pass! x bases "first" (& one))
+    (set! x.assumed? true)
+    (test.assert-string-eq
+      (exec.pass! x bases "assuming" (& two))
+      ""
+      "a step that rests on a fact about all callers is not judged")
+    (test.assert-i64-eq x.not-judged 1 "it is counted")
+    (test.assert-i64-eq x.alarms 0 "it is no alarm")
+    (exec.pass! x bases "plain" (& one))
+    (test.assert-i64-eq x.alarms 1 "the step after it is judged")))
+
+(test
   ir-exec-steps
   (same!
     "both sides still running"
