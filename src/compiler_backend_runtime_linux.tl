@@ -1176,25 +1176,9 @@ tl_alloc_zeroed:
         body))
     ""))
 
-;; The runtime member's argument cells; a TypeLisp executable's own replace them.
-(define (compiler-backend-runtime-host-cells) : String
-  "    .section .bss.tl_host_args,\"aw\",@nobits
-    .balign 8
-    .weak __tl_argc
-__tl_argc:
-    .zero 8
-    .weak __tl_argv
-__tl_argv:
-    .zero 8
-    .weak __tl_envp
-__tl_envp:
-    .zero 8
-")
-
-;; What `_tl_start` does for the main thread, for a library whose constructor runs
-;; before `main`: glibc passes it `main`'s arguments. Generated code never names
-;; it, so the constructor may refer to it weakly. The runtime member has it for C
-;; programs, and a CRT-entry executable, whose thread has an arena, has its own.
+;; The runtime member's part of `_tl_start`, for a thread that a C program made:
+;; a library's constructor calls it. Generated code never names it, so the
+;; constructor may refer to it weakly.
 (define (compiler-backend-runtime-host-arena-init)
   (:cold) : String
   (compiler-backend-runtime-linux-render
@@ -1205,19 +1189,14 @@ __tl_envp:
     .globl tl_host_arena_init
     .type tl_host_arena_init,@function
 tl_host_arena_init:
-    movslq %edi, %rdi
-    movq %rdi, __tl_argc(%rip)
-    movq %rsi, __tl_argv(%rip)
-    movq %rdx, __tl_envp(%rip)
+    movb $17, __tl_null_arena+48(%rip)
     cmpq $0, %fs:tl_current_arena@tpoff
     jne .L_tl_host_arena_init_done
-    movb $17, __tl_null_arena+48(%rip)
     leaq __tl_null_arena(%rip), %rax
     movq %rax, %fs:tl_current_arena@tpoff
 .L_tl_host_arena_init_done:
     ret
     .size tl_host_arena_init, . - tl_host_arena_init
-    .text
 "))
 
 (define (compiler-backend-runtime-functions

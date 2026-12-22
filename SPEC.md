@@ -3970,9 +3970,13 @@ On Linux it is an `.init_array` entry at priority 101; on Windows it is in
 runtime. Both precede constructors of ordinary priority, so one of those may
 call an export. A C constructor at an equal or earlier priority may run first
 and read the globals as zero.
-On Linux a C program whose library uses `stdlib.env` or `stdlib.args` needs
-glibc, which passes the program arguments to constructors. Other C libraries,
-such as musl, do not, and those modules then crash.
+On Linux that constructor also receives the program arguments, which
+`program-argc`, `stdlib.args` and `stdlib.env` read. It needs glibc: other C
+libraries, such as musl, pass a constructor nothing, and those reads are then
+undefined.
+A library with no global to initialize has no constructor, and reading the
+arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
+unless another library in the program has one. `stdlib.env` has such a global.
 
 Example:
 ```lisp test=check name=extern-declaration

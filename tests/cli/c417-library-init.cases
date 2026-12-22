@@ -306,6 +306,310 @@ step prebuilt-run
 exec "{{dir}}/prebuilt" -o seven77
 exit 42
 
+# Every way to read the program arguments, in a library whose constructor object
+# is not the one that reads them. The section collector keeps both.
+case c417-arguments
+hosts linux
+file lib/typelisp.pkg
+(package (name "c417arguments") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file lib/src/reader.tl
+(import stdlib.args)
+(import stdlib.env)
+(import stdlib.io)
+(import stdlib.string)
+(define (parsed-output) : i64
+  (match (args.parse-argv
+    (args.option-spec-cons
+      (args.value-option "output" "output" "o")
+      (args.option-spec-empty))
+    1)
+    [(args.OkArgsParsed parsed)
+      (if (string.eq (& (args.option-value-or (& parsed) "output" "")) "seven77")
+        1
+        0)]
+    [(args.ErrArgsParsed _) 0]))
+(define (all) : i64
+  (+ (* 1 (io.arg-count))
+    (* 10 (program-argc))
+    (+ (* 100 (parsed-output))
+      (if (env.var-exists? "C417_VALUE") 1000 0))))
+end-file
+file lib/src/lib.tl
+(import reader)
+(define (seed) : i64 1)
+(define one : i64 (seed))
+(define (answer) (:export-symbol "c417_arguments") : i64 (* one (reader.all)))
+end-file
+file main.c
+extern long long c417_arguments(void);
+int main(void) { return c417_arguments() == 1133 ? 42 : 1; }
+end-file
+file link.sh
+# usage: link.sh DIR COMPILER OUTPUT INPUT...; `libstdlib.a` comes last
+dir=$1 out=$3 sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu; shift 3
+cc -no-pie "$@" "$sysroot/libstdlib.a" -o "$dir/$out"
+end-file
+step source
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" source "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc417arguments.a"
+step source-run
+exec env C417_VALUE=1 "{{dir}}/source" --output seven77
+exit 42
+step source-collected
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" source-gc -Wl,--gc-sections "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc417arguments.a"
+step source-collected-run
+exec env C417_VALUE=1 "{{dir}}/source-gc" --output seven77
+exit 42
+step prebuilt
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" prebuilt "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc417arguments.a"
+step prebuilt-run
+exec env C417_VALUE=1 "{{dir}}/prebuilt" --output seven77
+exit 42
+step prebuilt-collected
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" prebuilt-gc -Wl,--gc-sections "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc417arguments.a"
+step prebuilt-collected-run
+exec env C417_VALUE=1 "{{dir}}/prebuilt-gc" --output seven77
+exit 42
+
+# Only a constructor receives the arguments. A library without a global to
+# initialize has none, so reading them must fail to link, never find zero. The
+# environment works, because `stdlib.env` has such a global itself.
+case c417-arguments-need-constructor
+hosts linux
+file count/typelisp.pkg
+(package (name "c417count") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file count/src/lib.tl
+(import stdlib.io)
+(define (answer) (:export-symbol "c417_need") : i64 (io.arg-count))
+end-file
+file builtin/typelisp.pkg
+(package (name "c417builtin") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file builtin/src/lib.tl
+(define (answer) (:export-symbol "c417_need") : i64 (program-argc))
+end-file
+file parse/typelisp.pkg
+(package (name "c417parse") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file parse/src/lib.tl
+(import stdlib.args)
+(define (answer) (:export-symbol "c417_need") : i64
+  (match (args.parse-argv (args.option-spec-empty) 1)
+    [(args.OkArgsParsed _) 1]
+    [(args.ErrArgsParsed _) 2]))
+end-file
+file exists/typelisp.pkg
+(package (name "c417exists") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file exists/src/lib.tl
+(import stdlib.env)
+(define (answer) (:export-symbol "c417_need") : i64
+  (if (env.var-exists? "C417_VALUE") 42 1))
+end-file
+file main.c
+extern long long c417_need(void);
+int main(void) { return (int)c417_need(); }
+end-file
+file link.sh
+# usage: link.sh DIR COMPILER OUTPUT INPUT...; `libstdlib.a` comes last
+dir=$1 out=$3 sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu; shift 3
+cc -no-pie "$@" "$sysroot/libstdlib.a" -o "$dir/$out"
+end-file
+step source-count
+run build --manifest-path "{{dir}}/count/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-count-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" none "{{dir}}/main.c" "{{dir}}/count/target/dev/libc417count.a"
+exit nonzero
+stderr contains __tl_argc
+step source-builtin
+run build --manifest-path "{{dir}}/builtin/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-builtin-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" none "{{dir}}/main.c" "{{dir}}/builtin/target/dev/libc417builtin.a"
+exit nonzero
+stderr contains __tl_argc
+step source-parse
+run build --manifest-path "{{dir}}/parse/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-parse-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" none "{{dir}}/main.c" "{{dir}}/parse/target/dev/libc417parse.a"
+exit nonzero
+stderr contains __tl_argc
+step source-exists
+run build --manifest-path "{{dir}}/exists/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-exists-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" source "{{dir}}/main.c" "{{dir}}/exists/target/dev/libc417exists.a"
+step source-exists-run
+exec env C417_VALUE=1 "{{dir}}/source"
+exit 42
+step source-missing-run
+exec env -u C417_VALUE "{{dir}}/source"
+exit 1
+step prebuilt-count
+run build --manifest-path "{{dir}}/count/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-count-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" none "{{dir}}/main.c" "{{dir}}/count/target/dev/libc417count.a"
+exit nonzero
+stderr contains __tl_argc
+step prebuilt-builtin
+run build --manifest-path "{{dir}}/builtin/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-builtin-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" none "{{dir}}/main.c" "{{dir}}/builtin/target/dev/libc417builtin.a"
+exit nonzero
+stderr contains __tl_argc
+step prebuilt-parse
+run build --manifest-path "{{dir}}/parse/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-parse-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" none "{{dir}}/main.c" "{{dir}}/parse/target/dev/libc417parse.a"
+exit nonzero
+stderr contains __tl_argc
+step prebuilt-exists
+run build --manifest-path "{{dir}}/exists/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-exists-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" prebuilt "{{dir}}/main.c" "{{dir}}/exists/target/dev/libc417exists.a"
+step prebuilt-exists-run
+exec env C417_VALUE=1 "{{dir}}/prebuilt"
+exit 42
+step prebuilt-missing-run
+exec env -u C417_VALUE "{{dir}}/prebuilt"
+exit 1
+
+# A library without a constructor beside one that has it, in both link orders:
+# the reader finds the cells that the other library's constructor filled.
+case c417-arguments-of-another-library
+hosts linux
+file reader/typelisp.pkg
+(package (name "c417reader") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file reader/src/lib.tl
+(import stdlib.io)
+(define (count) (:export-symbol "c417_reader") : i64
+  (+ (* 10 (program-argc)) (io.arg-count)))
+end-file
+file starter/typelisp.pkg
+(package (name "c417starter") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file starter/src/lib.tl
+(define (seed) : i64 9)
+(define g : i64 (seed))
+(define (answer) (:export-symbol "c417_starter") : i64 g)
+end-file
+file main.c
+extern long long c417_reader(void), c417_starter(void);
+int main(void) { return c417_reader() == 33 && c417_starter() == 9 ? 42 : 1; }
+end-file
+file link.sh
+# usage: link.sh DIR COMPILER OUTPUT INPUT...; `libstdlib.a` comes last
+dir=$1 out=$3 sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu; shift 3
+cc -no-pie "$@" "$sysroot/libstdlib.a" -o "$dir/$out"
+end-file
+step source-reader
+run build --manifest-path "{{dir}}/reader/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-starter
+run build --manifest-path "{{dir}}/starter/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-first
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" source-first "{{dir}}/main.c" "{{dir}}/reader/target/dev/libc417reader.a" "{{dir}}/starter/target/dev/libc417starter.a"
+step source-first-run
+exec "{{dir}}/source-first" one two
+exit 42
+step source-last
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" source-last "{{dir}}/main.c" "{{dir}}/starter/target/dev/libc417starter.a" "{{dir}}/reader/target/dev/libc417reader.a"
+step source-last-run
+exec "{{dir}}/source-last" one two
+exit 42
+step prebuilt-reader
+run build --manifest-path "{{dir}}/reader/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-starter
+run build --manifest-path "{{dir}}/starter/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-first
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" prebuilt-first "{{dir}}/main.c" "{{dir}}/reader/target/dev/libc417reader.a" "{{dir}}/starter/target/dev/libc417starter.a"
+step prebuilt-first-run
+exec "{{dir}}/prebuilt-first" one two
+exit 42
+step prebuilt-last
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" prebuilt-last "{{dir}}/main.c" "{{dir}}/starter/target/dev/libc417starter.a" "{{dir}}/reader/target/dev/libc417reader.a"
+step prebuilt-last-run
+exec "{{dir}}/prebuilt-last" one two
+exit 42
+
+# `--no-entry` objects follow the same rule. With the source stdlib the object
+# holds `stdlib.io` whole, whose own globals give it a constructor.
+case c417-arguments-no-entry
+hosts linux
+file with.tl
+(import stdlib.io)
+(define (seed) : i64 0)
+(define zero : i64 (seed))
+(define (count) (:export-symbol "c417_count") : i64
+  (+ zero (* 10 (program-argc)) (io.arg-count)))
+end-file
+file without.tl
+(import stdlib.io)
+(define (count) (:export-symbol "c417_count") : i64
+  (+ (* 10 (program-argc)) (io.arg-count)))
+end-file
+file main.c
+extern long long c417_count(void);
+int main(void) { return c417_count() == 33 ? 42 : 1; }
+end-file
+file link.sh
+# usage: link.sh DIR COMPILER OUTPUT INPUT...; `libstdlib.a` comes last
+dir=$1 out=$3 sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu; shift 3
+cc -no-pie "$@" "$sysroot/libstdlib.a" -o "$dir/$out"
+end-file
+step source-with
+run compile "{{dir}}/with.tl" --no-entry --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/with.s"
+step source-with-assemble
+run assemble "{{dir}}/with.s" -o "{{dir}}/with.o"
+step source-without
+run compile "{{dir}}/without.tl" --no-entry --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/without.s"
+step source-without-assemble
+run assemble "{{dir}}/without.s" -o "{{dir}}/without.o"
+step source-with-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" source "{{dir}}/main.c" "{{dir}}/with.o"
+step source-with-run
+exec "{{dir}}/source" one two
+exit 42
+step source-without-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" source-io "{{dir}}/main.c" "{{dir}}/without.o"
+step source-without-run
+exec "{{dir}}/source-io" one two
+exit 42
+step prebuilt-with
+run compile "{{dir}}/with.tl" --no-entry --opt-level {{opt}} -o "{{dir}}/with.s"
+step prebuilt-with-assemble
+run assemble "{{dir}}/with.s" -o "{{dir}}/with.o"
+step prebuilt-without
+run compile "{{dir}}/without.tl" --no-entry --opt-level {{opt}} -o "{{dir}}/without.s"
+step prebuilt-without-assemble
+run assemble "{{dir}}/without.s" -o "{{dir}}/without.o"
+step prebuilt-with-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" prebuilt "{{dir}}/main.c" "{{dir}}/with.o"
+step prebuilt-with-run
+exec "{{dir}}/prebuilt" one two
+exit 42
+step prebuilt-without-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" none "{{dir}}/main.c" "{{dir}}/without.o"
+exit nonzero
+stderr contains __tl_argc
+
 # A source provider whose initializer reads a prebuilt stdlib global: the
 # prebuilt module initializes first.
 case c417-provider-reads-prebuilt
@@ -411,8 +715,11 @@ file env/src/lib.tl
 (import stdlib.env)
 (import stdlib.string)
 (define value : String (env.var-value "C417_VALUE"))
+(define count : i64 (program-argc))
 (define (answer) (:export-symbol "c417_argenv") : i64
-  (string.string-length (& value)))
+  (+ (string.string-length (& value)) (* 0 count)))
+(define (early) (:export-symbol "c417_argcount") : i64
+  (+ (* 10 count) (program-argc)))
 end-file
 file alloc/typelisp.pkg
 (package (name "c417argal") (version "1") (kind staticlib) (entry "src/lib.tl"))
@@ -428,7 +735,11 @@ end-file
 file main.tl
 (extern (length) : i64 (:symbol "c417_argenv"))
 (extern (cell) : i64 (:symbol "c417_argal"))
-(define (main) : i64 (unsafe (+ (length) (cell))))
+(extern (counts) : i64 (:symbol "c417_argcount"))
+(define (main) : i64
+  (if (and (= (program-argc) 2) (= (unsafe (counts)) 22))
+    (unsafe (+ (length) (cell)))
+    1))
 end-file
 step env
 run build --manifest-path "{{dir}}/env/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}

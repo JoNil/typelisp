@@ -126,8 +126,10 @@ link the C runtime, which runs that constructor. A library that needs TypeLisp's
 own runtime, for example to allocate, does not link into a C program on Windows
 yet ([#12453](https://github.com/JoNil/typelisp/issues/12453)): the link fails on
 an undefined `tl_` or `__tl_` symbol. One that needs none of it may link, and
-then works, as `env.var-exists?` does at `-O2`. On Linux a C program whose
-library uses `stdlib.env` or `stdlib.args` needs glibc; with musl it crashes. A
+then works, as `env.var-exists?` does at `-O2`. On Linux, reading the
+program arguments (`stdlib.args`, `io.arg-count`) from a C program needs that
+constructor: a library with no global to initialize fails to link on `__tl_argc`.
+It also needs glibc, as `stdlib.env` does; with musl both are undefined. A
 `bin` that links the library still initializes each global once.
 Libraries linked into one C program need distinct package names: symbols are named
 by package and module, so two packages with one name can silently share code and

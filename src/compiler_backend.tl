@@ -26472,10 +26472,12 @@ tl_shared_object_init:
 ;; Run CALLS, the initializers of a library with a C export, when its image
 ;; loads (#12406); "" without either. The table slot, GCC priority 101 or MSVC
 ;; `init_seg(lib)`, precedes ordinary C and C++ constructors, which may already
-;; call an export. `_tl_start` never ran, so the thread has no current arena:
-;; the runtime member installs one, and saves the program arguments still in this
-;; constructor's registers, if some reference already linked it. That reference
-;; is weak, so the initializer itself never needs `libstdlib.a`.
+;; call an export. `_tl_start` never ran, so the constructor saves `main`'s
+;; arguments, which glibc passes to it, in cells that yield to an executable's own.
+;; Only this object defines them: a library without a constructor that reads them
+;; fails to link instead of finding none. The thread has no current arena either:
+;; the runtime member installs one if some reference already linked it. That
+;; reference is weak, so the initializer itself never needs `libstdlib.a`.
 ;; Windows has no runtime member, so no C program links an allocating library
 ;; there. `__xc_a` keeps a COFF object from linking without the CRT that walks
 ;; the table.
@@ -26488,7 +26490,7 @@ tl_shared_object_init:
     [(or (string.eq calls "") (not (compiler-backend-c-export? externs))) ""]
     [(be_state.compiler-backend-target-elf? target)
       (str_cat.str-cat
-        "    .section .init_array.00101,\"aw\",@init_array\n    .balign 8\n    .quad tl_library_init\n    .data\n    .balign 8\n.L_tl_library_init_arena:\n    .weak tl_host_arena_init\n    .quad tl_host_arena_init\n    .text\ntl_library_init:\n    subq $8, %rsp\n    movq .L_tl_library_init_arena(%rip), %rax\n    testq %rax, %rax\n    je .L_tl_library_init_calls\n    call *%rax\n.L_tl_library_init_calls:\n"
+        "    .section .init_array.00101,\"aw\",@init_array\n    .balign 8\n    .quad tl_library_init\n    .section .bss.tl_host_args,\"aw\",@nobits\n    .balign 8\n    .weak __tl_argc\n__tl_argc:\n    .zero 8\n    .weak __tl_argv\n__tl_argv:\n    .zero 8\n    .weak __tl_envp\n__tl_envp:\n    .zero 8\n    .data\n    .balign 8\n.L_tl_library_init_host:\n    .weak tl_host_arena_init\n    .quad tl_host_arena_init, __tl_argc, __tl_argv, __tl_envp\n    .text\ntl_library_init:\n    subq $8, %rsp\n    movslq %edi, %rdi\n    movq .L_tl_library_init_host+8(%rip), %rax\n    movq %rdi, (%rax)\n    movq .L_tl_library_init_host+16(%rip), %rax\n    movq %rsi, (%rax)\n    movq .L_tl_library_init_host+24(%rip), %rax\n    movq %rdx, (%rax)\n    movq .L_tl_library_init_host(%rip), %rax\n    testq %rax, %rax\n    je .L_tl_library_init_calls\n    call *%rax\n.L_tl_library_init_calls:\n"
         calls
         "    addq $8, %rsp\n    ret\n")]
     [else

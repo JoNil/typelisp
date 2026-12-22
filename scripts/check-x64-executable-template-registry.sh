@@ -18,7 +18,7 @@ count_matches() {
 # Runtime leaf composition has one registration at every selected fragment.
 # Each target registers its fragments through one render helper (one catalog
 # call plus the definition and 16 registrations; Linux also registers the host
-# hook of `libstdlib.a` and CRT executables). The Linux entry prefix has two
+# hook of `libstdlib.a`). The Linux entry prefix has two
 # mutually exclusive construction arms, so its source contains three
 # registrations while one emitted program selects two.
 count_matches 1 'compiler-x64-template-render-assembly' src/compiler_backend_runtime_linux.tl

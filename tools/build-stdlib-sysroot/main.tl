@@ -314,7 +314,6 @@
                 false
                 true
                 true)
-              (linux.compiler-backend-runtime-host-cells)
               (linux.compiler-backend-runtime-host-arena-init))
             backend-target)]
         (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
