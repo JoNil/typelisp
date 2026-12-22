@@ -57702,6 +57702,7 @@
   [index : (& index ir.CompilerIrValue)]
   [lane-offset : i64]
   [lanes : i64]
+  [gang-lanes : i64]
   [plan : (& LowerVectorMapValue)]
   [emit-mode : (& LowerVectorMapEmitMode)]
   [cache : (& cache LowerVectorMapValueCache)]) : LowerExpr
@@ -57745,13 +57746,14 @@
                   offset-value
                   lanes
                   (I64))]))])]
-    [(LaneCount) (lower-emit-splat state (& (I64 lanes)) lanes (& (I64)))]
+    [(LaneCount) (lower-emit-splat state (& (I64 gang-lanes)) lanes (& (I64)))]
     [(Stage _ staged value)
       (match (lower-emit-shuffle-selector-plan
         state
         index
         lane-offset
         lanes
+        gang-lanes
         staged
         emit-mode
         cache)
@@ -57761,6 +57763,7 @@
             index
             lane-offset
             lanes
+            gang-lanes
             value
             emit-mode
             cache)])]
@@ -57770,6 +57773,7 @@
         index
         lane-offset
         lanes
+        gang-lanes
         lhs
         emit-mode
         cache)
@@ -57779,6 +57783,7 @@
             index
             lane-offset
             lanes
+            gang-lanes
             rhs
             emit-mode
             cache)
@@ -57799,6 +57804,7 @@
   [index : (& ir.CompilerIrValue)]
   [lane-offset : i64]
   [selector-lanes : i64]
+  [gang-lanes : i64]
   [selector-plan : (& LowerVectorMapValue)]
   [emit-mode : (& LowerVectorMapEmitMode)]
   [cache : (& LowerVectorMapValueCache)]) : LowerExpr
@@ -57809,6 +57815,7 @@
         index
         lane-offset
         selector-lanes
+        gang-lanes
         selector-plan
         (& (Full))
         cache)]
@@ -57820,6 +57827,7 @@
             index
             lane-offset
             selector-lanes
+            gang-lanes
             selector-plan
             (& (Predicated end-value mask))
             cache)
@@ -57872,6 +57880,7 @@
         (& index-value)
         0
         selector-lanes
+        lanes
         selector-plan
         emit-mode
         cache))
@@ -57883,6 +57892,7 @@
             (& high-index)
             selector-lanes
             selector-lanes
+            lanes
             selector-plan
             emit-mode
             cache)
@@ -59131,8 +59141,8 @@
           unit]))
     s))
 
-;; Store the staged lanes `index-var .. end-var` of one gang. Their destination
-;; elements are already checked. SSE2 has no masked store in the typed backend,
+;; Store the staged lanes `index-var .. end-var` of one gang, if the plan has a
+;; `scratch`. Their destination elements are already checked. SSE2 has no masked store in the typed backend,
 ;; so it copies lane by lane, without a loop that would become a memory copy
 ;; call.
 (define (lower-spmd-gang-tail-staged-stores
@@ -59140,11 +59150,15 @@
   [index-var : i64]
   [end-var : i64]
   [stores : (& LowerVectorMapStoreList)]
-  [scratch : ir.CompilerIrValue]
+  [scratch-opt : (& ir.CompilerIrMaybeValue)]
   [elem-ty : (& ast.AstType)]
   [lanes : i64]) : LowerState
   (let
     [s : LowerState state]
+    [scratch : ir.CompilerIrValue
+      (match scratch-opt
+        [(Some base) base]
+        [(No) (return state)])]
     [sse2? : bool (lower-mode-sse2? (lower-state-mode state))]
     [done-label : i64 (lower-fresh-block-id s "foreach_gang_tail_stored")]
     [index : ir.CompilerIrValue (Var index-var)]
@@ -59326,6 +59340,17 @@
         value
         body-label
         (lower-fresh-block-id s "foreach_gang_tail_next")))
+    ;; The next gang can read what this one stores.
+    (set!
+      s
+      (lower-spmd-gang-tail-staged-stores
+        s
+        index-var
+        cur-var
+        (& stores)
+        (& scratch)
+        (& elem-ty)
+        lanes))
     (lower-spmd-bind-value!
       s
       active-lanes
@@ -59342,22 +59367,19 @@
         (& scratch)
         (& elem-ty)
         lanes))
-    ;; Never reached. Trap instead of dropping the staged gang.
+    ;; Never reached. Trap instead of dropping the rest of the range.
     (set! s (lower-emit-bounds-check s (I64 0) (I64 0)))
     (set! s (lower-spmd-jump-to s done-label))
-    (match (& scratch)
-      [(Some base)
-        (set!
-          s
-          (lower-spmd-gang-tail-staged-stores
-            s
-            index-var
-            cur-var
-            (& stores)
-            base
-            (& elem-ty)
-            lanes))]
-      [(No) unit])
+    (set!
+      s
+      (lower-spmd-gang-tail-staged-stores
+        s
+        index-var
+        cur-var
+        (& stores)
+        (& scratch)
+        (& elem-ty)
+        lanes))
     (Ok (Expr (lower-spmd-jump-to s exit-label) Unit (Unit)))))
 
 (define (lower-emit-vector-map-stores

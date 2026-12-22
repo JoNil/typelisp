@@ -226,6 +226,124 @@ file c420_broadcast_short.tl
     (array-ref a 39)))
 end-file
 
+# #12522: `(program-count)` in a shuffle selector is the gang width of the lane
+# type, although selectors are computed in i64 halves. `last` selects a lane
+# counted from the full width, which a partial gang may not have; `own` masks the
+# lane's own slot with it. Element j of the source is j + 1.
+file c420_width.tl
+(define (last-i32 [n : i64]) : i64
+  (let [s (make-array i32 32)] [d (make-array i32 32)] [j : i64 0]
+    (while (< j 32) (set! (array-ref s j) (cast (+ j 1) : i32)) (set! j (+ j 1)))
+    (select-i32 (& s) (&mut d) n)
+    (cast (array-ref d (- n 1)) : i64)))
+(define (own-i32 [n : i64]) : i64
+  (let [s (make-array i32 32)] [d (make-array i32 32)] [j : i64 0]
+    (while (< j 32) (set! (array-ref s j) (cast (+ j 1) : i32)) (set! j (+ j 1)))
+    (mask-i32 (& s) (&mut d) n)
+    (cast (array-ref d (- n 1)) : i64)))
+(define (select-i32 [s : (& (Slice i32))] [d : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-shuffle (array-ref s i) (- (program-count) 1)))))
+(define (mask-i32 [s : (& (Slice i32))] [d : (&mut (Slice i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i)
+      (spmd-shuffle (array-ref s i) (bit-and (program-index) (- (program-count) 1))))))
+(define (last-u32 [n : i64]) : i64
+  (let [s (make-array u32 32)] [d (make-array u32 32)] [j : i64 0]
+    (while (< j 32) (set! (array-ref s j) (cast (+ j 1) : u32)) (set! j (+ j 1)))
+    (select-u32 (& s) (&mut d) n)
+    (cast (array-ref d (- n 1)) : i64)))
+(define (own-u32 [n : i64]) : i64
+  (let [s (make-array u32 32)] [d (make-array u32 32)] [j : i64 0]
+    (while (< j 32) (set! (array-ref s j) (cast (+ j 1) : u32)) (set! j (+ j 1)))
+    (mask-u32 (& s) (&mut d) n)
+    (cast (array-ref d (- n 1)) : i64)))
+(define (select-u32 [s : (& (Slice u32))] [d : (&mut (Slice u32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-shuffle (array-ref s i) (- (program-count) 1)))))
+(define (mask-u32 [s : (& (Slice u32))] [d : (&mut (Slice u32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i)
+      (spmd-shuffle (array-ref s i) (bit-and (program-index) (- (program-count) 1))))))
+(define (last-f32 [n : i64]) : i64
+  (let [s (make-array f32 32)] [d (make-array f32 32)] [j : i64 0]
+    (while (< j 32) (set! (array-ref s j) (cast (+ j 1) : f32)) (set! j (+ j 1)))
+    (select-f32 (& s) (&mut d) n)
+    (cast (array-ref d (- n 1)) : i64)))
+(define (own-f32 [n : i64]) : i64
+  (let [s (make-array f32 32)] [d (make-array f32 32)] [j : i64 0]
+    (while (< j 32) (set! (array-ref s j) (cast (+ j 1) : f32)) (set! j (+ j 1)))
+    (mask-f32 (& s) (&mut d) n)
+    (cast (array-ref d (- n 1)) : i64)))
+(define (select-f32 [s : (& (Slice f32))] [d : (&mut (Slice f32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-shuffle (array-ref s i) (- (program-count) 4)))))
+(define (mask-f32 [s : (& (Slice f32))] [d : (&mut (Slice f32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i)
+      (spmd-shuffle (array-ref s i) (bit-and (program-index) (- (program-count) 1))))))
+end-file
+file c420_width_last_i32_5.tl
+(import c420_width)
+(define (main) : i64 (c420_width.last-i32 5))
+end-file
+file c420_width_own_i32_6.tl
+(import c420_width)
+(define (main) : i64 (c420_width.own-i32 6))
+end-file
+file c420_width_last_i32_8.tl
+(import c420_width)
+(define (main) : i64 (c420_width.last-i32 8))
+end-file
+file c420_width_last_i32_16.tl
+(import c420_width)
+(define (main) : i64 (c420_width.last-i32 16))
+end-file
+file c420_width_own_i32_16.tl
+(import c420_width)
+(define (main) : i64 (c420_width.own-i32 16))
+end-file
+file c420_width_own_u32_7.tl
+(import c420_width)
+(define (main) : i64 (c420_width.own-u32 7))
+end-file
+file c420_width_last_f32_5.tl
+(import c420_width)
+(define (main) : i64 (c420_width.last-f32 5))
+end-file
+file c420_width_last_f32_16.tl
+(import c420_width)
+(define (main) : i64 (c420_width.last-f32 16))
+end-file
+file c420_width_own_f32_5.tl
+(import c420_width)
+(define (main) : i64 (c420_width.own-f32 5))
+end-file
+
+# Element 0 of the destination is every lane's shift count. The first gang stores
+# 1 + `value` there and the next gang's first lane reads it back, before its
+# broadcast reads past the one-element source.
+file c420_commit.tl
+(define (shift
+  [s : (& (Slice i64))] [x : (& (Slice i64))] [d : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i)
+      (+ (shl 1 (array-ref d (array-ref x i))) (spmd-broadcast (array-ref s i) 0)))))
+(define (run [value : i64]) : i64
+  (let [s (make-array i64 1)] [x (make-array i64 32)] [d (make-array i64 32)]
+    (set! (array-ref s 0) value)
+    (shift (& s) (& x) (&mut d) 16)
+    0))
+end-file
+file c420_commit_shift.tl
+(import c420_commit)
+(define (main) : i64 (c420_commit.run 98))
+end-file
+file c420_commit_bounds.tl
+(import c420_commit)
+(define (main) : i64 (c420_commit.run 20))
+end-file
+
 case c420-gang-tail-model
 source tests/spmd/c420_gang_tail.tl
 mode scalar sse2 avx2 avx512
@@ -470,6 +588,111 @@ case c420-broadcast-short
 source {{work}}/c420_broadcast_short.tl
 mode scalar sse2 avx2 avx512
 opt 0 1 2 s
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-width-last-i32-5
+source {{work}}/c420_width_last_i32_5.tl
+mode scalar sse2
+exit 5
+in stderr
+empty
+
+case c420-width-last-i32-5-trap
+source {{work}}/c420_width_last_i32_5.tl
+mode avx2 avx512
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-width-own-i32-6
+source {{work}}/c420_width_own_i32_6.tl
+mode scalar sse2 avx2 avx512
+exit 6
+in stderr
+empty
+
+case c420-width-last-i32-8
+source {{work}}/c420_width_last_i32_8.tl
+mode scalar sse2 avx2
+exit 8
+in stderr
+empty
+
+case c420-width-last-i32-8-trap
+source {{work}}/c420_width_last_i32_8.tl
+mode avx512
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-width-last-i32-16
+source {{work}}/c420_width_last_i32_16.tl
+mode scalar sse2 avx2 avx512
+exit 16
+in stderr
+empty
+
+case c420-width-own-i32-16
+source {{work}}/c420_width_own_i32_16.tl
+mode scalar sse2 avx2 avx512
+exit 16
+in stderr
+empty
+
+case c420-width-own-u32-7
+source {{work}}/c420_width_own_u32_7.tl
+mode scalar sse2 avx2 avx512
+exit 7
+in stderr
+empty
+
+case c420-width-last-f32-5
+source {{work}}/c420_width_last_f32_5.tl
+mode avx2
+exit 5
+in stderr
+empty
+
+case c420-width-last-f32-5-trap
+source {{work}}/c420_width_last_f32_5.tl
+mode scalar sse2 avx512
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-width-last-f32-16
+source {{work}}/c420_width_last_f32_16.tl
+mode avx2 avx512
+exit 13
+in stderr
+empty
+
+case c420-width-last-f32-16-trap
+source {{work}}/c420_width_last_f32_16.tl
+mode scalar sse2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-width-own-f32-5
+source {{work}}/c420_width_own_f32_5.tl
+mode scalar sse2 avx2 avx512
+exit 5
+in stderr
+empty
+
+case c420-commit-shift
+source {{work}}/c420_commit_shift.tl
+mode scalar sse2 avx2 avx512
+exit 129
+in stderr
+contains shift count out of range
+
+case c420-commit-bounds
+source {{work}}/c420_commit_bounds.tl
+mode scalar sse2 avx2 avx512
 exit 134
 in stderr
 contains array index out of bounds
