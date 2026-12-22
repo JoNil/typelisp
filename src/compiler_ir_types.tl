@@ -4677,14 +4677,10 @@
       (+= index 1))
     found))
 
-;; The global cells that no other object can name, by symbol id: each global the
-;; program defines, except those it provides to a linked archive. A package, the
-;; stdlib or C can change every other cell, by name or through an address taken
-;; there, and no walk of this program sees that. The optimizer and the register
-;; allocator both ask here before they call a cell unwritten. A library must ask
-;; for no cell at all: a program compiled later can name every global of it
-;; (`compiler-ir-function-seq-defines-main?`).
-(define (compiler-ir-own-cells
+;; The global cells this unit defines, by symbol id, except those it provides to
+;; a linked archive. Only `compiler-ir-own-cells` may take that for "nobody else
+;; can write them".
+(define (compiler-ir-defined-cells
   [globals : (& CompilerIrGlobalSeq)]
   [externs : (& CompilerIrExternSeq)]) : ir_i64_i64_map.Map
   (let
@@ -4716,6 +4712,21 @@
       [(Function name _ _ _ _ _ _)
         (when (string.eq (compiler-ir-symbol-text name) "main") (return true))]))
   false)
+
+;; The global cells that no other object can write, by symbol id: the defined cells
+;; of a closed program. Every other cell can change by name or through an address
+;; taken in a package, the stdlib or C, and no walk of this unit sees that. A unit
+;; without `main` gets no cell at all, whether or not it holds a store: a program
+;; compiled later can name each of its globals, and an instance of its own
+;; `comptime` or generic function is compiled there too. The optimizer and the
+;; register allocator both ask here before they call a cell unwritten.
+(define (compiler-ir-own-cells
+  [globals : (& CompilerIrGlobalSeq)]
+  [functions : (& CompilerIrFunctionSeq)]
+  [externs : (& CompilerIrExternSeq)]) : ir_i64_i64_map.Map
+  (if (compiler-ir-function-seq-defines-main? functions)
+    (compiler-ir-defined-cells globals externs)
+    (ir_i64_i64_map.with-capacity 8)))
 
 (define (compiler-ir-spmd-private-call-callee-error
   [functions : (& CompilerIrFunctionSeq)]

@@ -25386,10 +25386,10 @@
   [globals : (& ir.CompilerIrGlobalSeq)]
   [functions : (& ir.CompilerIrFunctionSeq)]
   [externs : (& ir.CompilerIrExternSeq)]) : unit
-  (when
-    (ir.compiler-ir-function-seq-defines-main? functions)
-    (set! compiler-reg-own-globals (ir.compiler-ir-own-cells globals externs))
-    (set! compiler-reg-frozen-globals-known? true)))
+  (set!
+    compiler-reg-own-globals
+    (ir.compiler-ir-own-cells globals functions externs))
+  (set! compiler-reg-frozen-globals-known? true))
 
 (define (compiler-reg-global-frozen? [name : i64]) : bool
   (and

@@ -3916,8 +3916,10 @@
   (let
     [facts
       (opt.opt-program-facts-build
-        (& globals)
-        (& (ir.compiler-ir-extern-seq-empty))
+        (&
+          (opt.opt-defined-cells
+            (& globals)
+            (& (ir.compiler-ir-extern-seq-empty))))
         functions)]
     (opt.opt-const-divisors-build (& globals) facts.disq)))
 
@@ -23749,8 +23751,10 @@
     (let
       [facts
         (opt.opt-program-facts-build
-          (& (ir.compiler-ir-global-seq-empty))
-          (& (ir.compiler-ir-extern-seq-empty))
+          (&
+            (opt.opt-defined-cells
+              (& (ir.compiler-ir-global-seq-empty))
+              (& (ir.compiler-ir-extern-seq-empty))))
           (& small-fns))]
       (test.assert-i64-eq
         facts.icache-scale
@@ -68518,8 +68522,10 @@ done:
         [functions (opt-cl-test-functions cl-symbols)]
         [facts
           (opt.opt-program-facts-build
-            (& globals)
-            (& (ir.compiler-ir-extern-seq-empty))
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
             functions)]
         (opt.opt-cl-build type-segment-bases (& globals) functions facts.disq 8))]
     ;; The same program built in a scratch arena and cloned out, as the
@@ -68531,8 +68537,10 @@ done:
         [functions (opt-cl-test-functions cl-symbols)]
         [facts
           (opt.opt-program-facts-build
-            (& globals)
-            (& (ir.compiler-ir-extern-seq-empty))
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
             functions)]
         (opt.opt-cl-build-in-scratch
           type-segment-bases
@@ -76331,8 +76339,10 @@ done:
     [functions (opt-le-test-functions symbols)]
     [facts
       (opt.opt-program-facts-build
-        (& globals)
-        (& (ir.compiler-ir-extern-seq-empty))
+        (&
+          (opt.opt-defined-cells
+            (& globals)
+            (& (ir.compiler-ir-extern-seq-empty))))
         (& functions))]
     [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
     (opt.opt-global-cell-summary-build-with-call-memory
@@ -76531,8 +76541,10 @@ done:
         [functions (opt-le-raw-test-functions (& functions))]
         [facts
           (opt.opt-program-facts-build
-            (& globals)
-            (& (ir.compiler-ir-extern-seq-empty))
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
             functions)]
         [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
         [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
@@ -77095,8 +77107,10 @@ done:
         [functions (opt-le-raw-test-functions (& functions))]
         [facts
           (opt.opt-program-facts-build
-            (& globals)
-            (& (ir.compiler-ir-extern-seq-empty))
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
             functions)]
         [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
         [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
@@ -95424,8 +95438,10 @@ exit:
       (ir.compiler-ir-global-builder-to-seq builder)]
     [facts
       (opt.opt-program-facts-build
-        (& globals)
-        (& (ir.compiler-ir-extern-seq-empty))
+        (&
+          (opt.opt-defined-cells
+            (& globals)
+            (& (ir.compiler-ir-extern-seq-empty))))
         (& functions))]
     [cells : opt.OptGlobalCellSummary
       (opt-global-cell-summary-build
@@ -101060,8 +101076,10 @@ i0.cont:
         [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
         [facts
           (opt.opt-program-facts-build
-            (& globals)
-            (& (ir.compiler-ir-extern-seq-empty))
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
             functions)]
         [call-mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
         [_ : unit
@@ -110324,8 +110342,8 @@ i0.cont:
       (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))]
     [facts
       (opt.opt-program-facts-build
-        globals
-        (& (ir.compiler-ir-extern-seq-empty))
+        (&
+          (opt.opt-defined-cells globals (& (ir.compiler-ir-extern-seq-empty))))
         functions)]
     [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
     (opt.opt-global-cell-summary-build-with-call-memory

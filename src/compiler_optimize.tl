@@ -118758,7 +118758,7 @@
     (let
       [addr-taken? : bool false]
       [scan : OptInlineModRefScan (OptInlineModRefScan false false)]
-      [own : OptSymMap (opt-own-cells globals externs)]
+      [own : OptSymMap (opt-defined-cells globals externs)]
       (opt-functions-walk
         any
         addr-taken?
@@ -118784,7 +118784,7 @@
     (<= count (opt-summary-function-limit))
     (let
       [scan : OptInlineModRefScan (OptInlineModRefScan false false)]
-      [own : OptSymMap (opt-own-cells globals externs)]
+      [own : OptSymMap (opt-defined-cells globals externs)]
       [main? : bool false]
       (for [i (iterator.range 0 count)]
         (match (opt-function-index-ref-at-slot index i)
@@ -130364,8 +130364,17 @@
 
 (define (opt-own-cells
   [globals : (& ir.CompilerIrGlobalSeq)]
+  [functions : (& ir.CompilerIrFunctionSeq)]
   [externs : (& ir.CompilerIrExternSeq)]) : OptSymMap
-  (opt-sym-map-from-map (& (ir.compiler-ir-own-cells globals externs))))
+  (opt-sym-map-from-map
+    (& (ir.compiler-ir-own-cells globals functions externs))))
+
+;; For a library's own summary, and for the inliner, which looks for `main` in
+;; the walk that reads this.
+(define (opt-defined-cells
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]) : OptSymMap
+  (opt-sym-map-from-map (& (ir.compiler-ir-defined-cells globals externs))))
 
 (defstruct OptProgramFacts
   (:lifetimes funcs)
@@ -130376,15 +130385,13 @@
   (icache-scale i64))
 
 (define (opt-program-facts-build
-  [globals : (& ir.CompilerIrGlobalSeq)]
-  [externs : (& ir.CompilerIrExternSeq)]
+  [own : (& OptSymMap)]
   [functions : (& funcs ir.CompilerIrFunctionSeq)]) : (OptProgramFacts funcs)
   (let
     [count : i64 (opt-function-seq-count functions)]
     [disqualified : OptGlobalDisqualifications
       (opt-const-globals-disqualified
-        globals
-        externs
+        own
         (opt-function-index-capacity count)
         functions)]
     (match disqualified
@@ -132077,8 +132084,7 @@
     (opt-const-globals-disq-use! scan own (& (array-ref uses.slots at)))))
 
 (define (opt-const-globals-disqualified
-  [globals : (& ir.CompilerIrGlobalSeq)]
-  [externs : (& ir.CompilerIrExternSeq)]
+  [own : (& OptSymMap)]
   [capacity : i64]
   [functions : (& ir.CompilerIrFunctionSeq)]) : OptGlobalDisqualifications
   (let
@@ -132087,7 +132093,6 @@
         (opt_i64_i64_map.with-capacity capacity)
         (opt_i64_i64_map.with-capacity capacity)
         0)]
-    [own : OptSymMap (opt-own-cells globals externs)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [index (iterator.range 0 functions.len)]
       (match (ir.compiler-ir-function-seq-borrow functions index)
@@ -132106,7 +132111,7 @@
                           [_ unit])
                         (opt-const-globals-disq-instr!
                           (&mut scan)
-                          (& own)
+                          own
                           (&mut uses)
                           instr)))]))])]))
     scan))
@@ -133945,7 +133950,10 @@
     [_externs : unit (opt-effect-links-install! externs)]
     [_clear-ext : unit (opt-external-summaries-clear!)]
     [disq : OptGlobalDisqualifications
-      (opt-const-globals-disqualified globals externs capacity functions)]
+      (opt-const-globals-disqualified
+        (& (opt-defined-cells globals externs))
+        capacity
+        functions)]
     [index (opt-program-index-build functions)]
     [descriptor-globals : opt_i64_i64_map.Map
       (opt-call-memory-descriptor-globals
@@ -134184,7 +134192,10 @@
       (let
         [count : i64 (opt-function-seq-count reachable-functions)]
         [capacity : i64 (opt-function-index-capacity count)]
-        [facts (opt-program-facts-build globals externs reachable-functions)]
+        [facts
+          (opt-program-facts-build
+            (& (opt-own-cells globals reachable-functions externs))
+            reachable-functions)]
         [_externs : unit (opt-effect-links-install! externs)]
         [summaries : OptProgramSummaries
           (if (<= count (opt-program-summary-function-limit))
@@ -139548,7 +139559,10 @@
       (let
         [capacity : i64 (opt-function-index-capacity count)]
         ;; Address facts come from operands independently of direct stores.
-        [facts (opt-program-facts-build globals externs (& functions))]
+        [facts
+          (opt-program-facts-build
+            (& (opt-own-cells globals (& functions) externs))
+            (& functions))]
         [addr-taken : opt_i64_i64_map.Map facts.addr-taken]
         [mod-ref : OptGlobalModRef
           (opt-global-mod-ref-build
