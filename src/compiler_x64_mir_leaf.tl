@@ -88,6 +88,7 @@
 
 (import (vector.vector PhiTramp core) as phi_tramps)
 (import (vector.vector i64 core) as tail_ends)
+(import (vector.vector mir_dbg.MirDebugParam core) as dbg_params)
 
 ;; Packed scalar type bitfield (`0` = invalid):
 ;; bits 0..3 = width (0|1|2|4|8), bit 4 = signed (16), bit 5 = unsigned-rel (32),
@@ -2164,7 +2165,7 @@
       (mo.mir-data-sink-debug
         (mo.mir-data-sink-from-address
           (bs.compiler-backend-state-mir-data-sink-address st)))
-      (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0)))
+      (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0)))
     -1))
 
 (define (mir-emit-c-entry-shared! [st : bs.CompilerBackendState]) : unit
@@ -2265,8 +2266,6 @@
 
 (define fb-ok : i64
   0)
-(define fb-precheck-unframed-debug : i64
-  1)
 (define fb-precheck-header-abi : i64
   2)
 (define fb-precheck-ret-type : i64
@@ -2309,7 +2308,6 @@
       sink
       sym
       (cond
-        [(= code fb-precheck-unframed-debug) "precheck:unframed-debug"]
         [(= code fb-precheck-header-abi) "precheck:header-abi"]
         [(= code fb-precheck-ret-type) "precheck:ret-type"]
         [(= code fb-precheck-empty-or-phi) "precheck:empty-or-phi"]
@@ -2337,11 +2335,6 @@
   [emit-entry : bool]
   [crt-entry : bool]
   [vw : i64]) : i64
-  (when
-    (and
-      (bs.compiler-backend-state-debug-info? st)
-      (bs.compiler-backend-state-unoptimized? st))
-    (return fb-precheck-unframed-debug))
   ;; Cheapest rejects first: id compares, then the instruction shape scan,
   ;; then per-instruction types and calls, and symbol-text scans last.
   (match func
@@ -20184,6 +20177,9 @@
 
 ;; Lower block instructions from `dbi0` starting at `ii0`, replacing up to
 ;; `dups0` trailing jumps into small target blocks (`dup-target`) with copies.
+;; At -O0 (`o0?`) an instruction without a location of its own leaves the line
+;; of one that emitted no code (a constant, a folded load) to the code it emits,
+;; and one fused with later instructions takes the first location these have.
 (define (lower-blk-loop!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (&mut c LeafCtx)]
@@ -20191,6 +20187,7 @@
   [per-ins? : bool]
   [bare? : bool]
   [dbg? : bool]
+  [o0? : bool]
   [fa : abi.CompilerRegTargetAbi]
   [plan : bs.CompilerBackendRuntimePlan]
   [pi : bs.CompilerBackendProgramIndex]
@@ -20215,19 +20212,22 @@
     [ii : i64 ii0]
     [dups : i64 dups0]
     [seen1 : i64 seen1-in]
+    [loc-mark : i64 b.locs.len]
     (while (< ii (blk-instrs seq dbi).len)
       (when
         dbg?
         (let
           [di (blk-instrs seq dbi)]
-          (mo.mir-fn-builder-note-loc!
-            b
+          [loc : i64
             (dbg-instr-loc
               span-index
               ispans
               ctx.fname
               floc
-              (& (array-ref di.slots ii))))))
+              (& (array-ref di.slots ii)))]
+          (unless
+            (and o0? (= loc floc) (mo.mir-fn-builder-loc-open? b loc-mark))
+            (mo.mir-fn-builder-note-loc! b loc))))
       ;; A bit test takes the scratch of its whole span; given up, its
       ;; shift lowers alone.
       (let
@@ -20339,6 +20339,23 @@
                 tr0
                 cl0))))
         (when (< nxt 0) (return false))
+        (when
+          (and dbg? o0? (> nxt (+ ii 1)))
+          (let
+            [di (blk-instrs seq dbi)]
+            (for [k (it.range ii nxt)]
+              (let
+                [loc : i64
+                  (dbg-instr-loc
+                    span-index
+                    ispans
+                    ctx.fname
+                    floc
+                    (& (array-ref di.slots k)))]
+                (when
+                  (!= loc floc)
+                  (when (> k ii) (mo.mir-fn-builder-relocate! b i0 floc loc))
+                  (break))))))
         (set! ii nxt))
       (when
         (and (> dups 0) (= ii (blk-instrs seq dbi).len))
@@ -20530,6 +20547,7 @@
   [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [floc : i64]
   [drec : (& mir_dbg.MirDebugFn)]
+  [formals : (& fm dbg_params.Vec)]
   [params : (& ir.CompilerIrParamSeq)]
   [ppos : (& (__tl_dyn-array i64))]
   [refs : (&mut (__tl_dyn-array bool))]
@@ -20549,6 +20567,8 @@
     [clob : ClobberAcc (ClobberAcc 0 0 false)]
     [ret-gp : i64 0]
     [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
+    ;; -O0 --debug: code after the body keeps lines of its own too.
+    [lines? : bool (and dbg? (bs.compiler-backend-state-unoptimized? st))]
     [merge-ud2? : bool
       (and
         (not dbg?)
@@ -20665,6 +20685,12 @@
                   (set! (deref fail-reason) fb-lower-scratch-guard)
                   (return (None)))
                 (unless (or wrapped? (not b0-hit?)) (set! es -1))
+                ;; No store to a home may sink past this row, so the body
+                ;; is compacted on its own.
+                (when
+                  (> drec.decl-file 0)
+                  (mo.mir-fn-builder-note-home! b)
+                  (set! es -1))
                 (unless
                   wrapped?
                   (when
@@ -20703,6 +20729,7 @@
                 per-ins?
                 bare?
                 dbg?
+                (bs.compiler-backend-state-unoptimized? st)
                 fa
                 plan
                 pi
@@ -20769,6 +20796,22 @@
                     tr.dst-bi
                     (- (array-length (array-ref busy.regs fb)) 1))]
                 (scratch-at! (&mut ctx) busy fb fi (+ fi 1))))
+            ;; A stub has the line of its failed check, as in the message; an
+            ;; edge must not take the line of the stub before it.
+            (when
+              lines?
+              (mo.mir-fn-builder-note-loc!
+                b
+                (if tr.abort?
+                  (let
+                    [checks (blk-instrs seq tr.from-lbl)]
+                    (dbg-instr-loc
+                      span-index
+                      ispans
+                      ctx.fname
+                      floc
+                      (& (array-ref checks.slots tr.dst-bi))))
+                  floc)))
             (unless
               (if tr.abort?
                 (emit-abort-stub! b (& ctx) fa pi seq tr)
@@ -20797,6 +20840,7 @@
                       per-ins?
                       bare?
                       dbg?
+                      (bs.compiler-backend-state-unoptimized? st)
                       fa
                       plan
                       pi
@@ -20826,7 +20870,10 @@
               (&mut tails))
             (if tr.abort?
               (let
-                [shared : i64 (share-abort-stub! b (&mut seen) tr.mir-blk r0)]
+                [shared : i64
+                  (if lines?
+                    tr.mir-blk
+                    (share-abort-stub! b (&mut seen) tr.mir-blk r0))]
                 (set! (array-ref tramps.slots ti).mir-blk shared)
                 (if (= shared tr.mir-blk)
                   (begin
@@ -20890,7 +20937,8 @@
     ;; Dead stores go first: copies of one return may store to slots of their
     ;; own. `drop-idle-saves!` moves instructions, so `tails` holds until then.
     (drop-dead-spill-stores! b dse (&mut tails) ctx.anchor?)
-    (merge-tails! b (& tails))
+    ;; At -O0 each copy of a tail keeps its own lines.
+    (unless lines? (merge-tails! b (& tails)))
     (drop-idle-saves! b (& ctx))
     (reuse-bases!
       b
@@ -20917,13 +20965,24 @@
       (br! b mo.mir-op-ud2 0 0))
     (when
       dbg?
-      (set!
-        b.debug-fn
-        (mir_dbg.mir-debug-sink-push-fn!
+      (let
+        [sink : mir_dbg.MirDebugSinkHandle
           (mo.mir-data-sink-debug
             (mo.mir-data-sink-from-address
-              (bs.compiler-backend-state-mir-data-sink-address st)))
-          drec)))
+              (bs.compiler-backend-state-mir-data-sink-address st)))]
+        (set! b.debug-fn (mir_dbg.mir-debug-sink-push-fn! sink drec))
+        (when
+          (> drec.decl-file 0)
+          (for [i (it.range 0 formals.len)]
+            (let
+              [f : (& fm mir_dbg.MirDebugParam) (& (array-ref formals.slots i))]
+              (mir_dbg.mir-debug-sink-push-param!
+                sink
+                f.type
+                f.first
+                f.second
+                f.indirect
+                (& f.name)))))))
     (when main-inits? (note-fail-closed! (&mut clob) true))
     (set!
       b.optional
@@ -21151,6 +21210,11 @@
             [remats1 : (__tl_dyn-array ir.CompilerIrValue)
               (__tl_make-array ir.CompilerIrValue use-vars)]
             [rloads : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
+            [dwarf? : bool (bsc.compiler-backend-dwarf-unit? target span-index)]
+            [formals : dbg_params.Vec
+              (if (and dwarf? scan.ok)
+                (debug-formals! st fname params use-blocks (&mut scan))
+                (dbg_params.new))]
             (unless
               scan.ok
               (set! (deref fail-reason) fb-lower-scan-fail)
@@ -21282,6 +21346,11 @@
                     (not main?)
                     (not tp.windows)
                     (or (not scan.has-calls?) crypto-o1-atomic?)
+                    ;; An abort stub's `call` would push over the homes a
+                    ;; debugger reads in the aborting frame.
+                    (not
+                      (any? [i (it.range 0 formals.len)]
+                        (!= (array-ref formals.slots i).first 0)))
                     (> local-bytes 0)
                     (<= local-bytes 128))]
                 [anchor? : bool false]
@@ -21418,7 +21487,13 @@
                           ispan-head)
                         (ir.compiler-source-spans-instr-entry-list-empty false))]
                     [drec : mir_dbg.MirDebugFn
-                      (dbg-record st pi fname (& fsrc) (and dbg? fp))]
+                      (dbg-record
+                        st
+                        pi
+                        fname
+                        (& fsrc)
+                        (and dbg? fp)
+                        (pick dwarf? (shr floc 40) 0))]
                     [win? : bool tp.windows]
                     [sites
                       (abort-sites!
@@ -21480,6 +21555,8 @@
                         (= emerg-bytes 0)
                         (= saved-xmm-cnt 0)
                         (not main?)
+                        ;; Frameless blocks would leave the parameters' homes.
+                        (not dwarf?)
                         (not
                           (and
                             c-export?
@@ -21530,6 +21607,12 @@
                                 (- (- orig-local 8) (array-ref slots v))
                                 (array-ref slots v))]
                             (set! (array-ref slots v) (+ so loc-bias))))))
+                    (place-debug-formals!
+                      params
+                      (& scan.var-tys)
+                      (& slots)
+                      in-base
+                      (&mut formals))
                     (mo.mir-fn-builder-begin-block! (&mut b))
                     (mo.mir-fn-builder-note-loc! (&mut b) floc)
                     (let
@@ -21679,6 +21762,7 @@
                           span-index
                           floc
                           (& drec)
+                          (& formals)
                           params
                           (& scan.ppos)
                           (&mut scan.var-refs)
@@ -22201,10 +22285,11 @@
   [pi : bs.CompilerBackendProgramIndex]
   [fname : i64]
   [fsrc : (& ir.CompilerMaybeSourceLocation)]
-  [frame? : bool]) : mir_dbg.MirDebugFn
+  [frame? : bool]
+  [decl-file : i64]) : mir_dbg.MirDebugFn
   (unless
     (bs.compiler-backend-state-debug-info? st)
-    (return (mir_dbg.MirDebugFn -1 "" "" 0 0 false 0 0)))
+    (return (mir_dbg.MirDebugFn -1 "" "" 0 0 false 0 0 0 "" 0 0)))
   (mir_dbg.MirDebugFn
     (match (bo.compiler-backend-index-function-slot pi fname)
       [(LookupFound id) id]
@@ -22227,7 +22312,82 @@
       [(Some loc) (ast.ast-source-span-start-col loc.span)])
     frame?
     0
+    0
+    decl-file
+    (if (> decl-file 0)
+      (str.copy (bs.compiler-backend-symbol-text-index pi fname))
+      "")
+    0
     0))
+
+;; The DWARF5 rows of the formals. A formal nothing writes or takes the
+;; address of, and whose type a debugger can read, lives in a stack home of
+;; its own: `first` is 1 here and `place-debug-formals!` sets its offsets.
+(define (debug-formals!
+  [st : bs.CompilerBackendState]
+  [fname : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [scan : (&mut ScanInfo)]) : dbg_params.Vec
+  (let
+    [out : dbg_params.Vec (dbg_params.new)]
+    [types : (__tl_dyn-array i64)
+      (bs.compiler-backend-state-debug-formals st fname)]
+    [graph (bs.compiler-backend-state-debug-types st)]
+    [uncertain : (__tl_dyn-array bool)
+      (__tl_make-array bool (array-length scan.var-tys))]
+    (when
+      (> params.len 0)
+      (bsc.compiler-backend-dwarf-uncertain-formals! blocks (&mut uncertain)))
+    (for [i (it.range 0 params.len)]
+      (match (& (array-ref params.slots i))
+        [(Param name _ pid)
+          (let
+            [type-id : i64
+              (bsc.compiler-backend-dwarf-parameter-type (& types) i name)]
+            [indirect : i64
+              (match (& graph)
+                [(Graph g)
+                  (if (or (< type-id 0) (array-ref uncertain pid))
+                    -1
+                    (bsc.compiler-backend-dwarf-parameter-indirect
+                      g
+                      type-id
+                      (grp? (array-ref scan.var-tys pid))))]
+                [(None) -1])]
+            (when
+              (>= indirect 0)
+              (set! (array-ref scan.force-stack pid) true)
+              (set! (array-ref scan.var-refs pid) true))
+            (dbg_params.push-ref!
+              (&mut out)
+              (mir_dbg.MirDebugParam
+                type-id
+                (pick (>= indirect 0) 1 0)
+                0
+                (pick (> indirect 0) 1 0)
+                (str.copy name))))]))
+    out))
+
+;; The %rbp offsets of the homes: %rsp + `in-base` is the CFA, %rbp + 16.
+(define (place-debug-formals!
+  [params : (& ir.CompilerIrParamSeq)]
+  [tys : (& (__tl_dyn-array i64))]
+  [slots : (& (__tl_dyn-array i64))]
+  [in-base : i64]
+  [formals : (&mut dbg_params.Vec)]) : unit
+  (for [i (it.range 0 formals.len)]
+    (when
+      (!= (array-ref formals.slots i).first 0)
+      (match (& (array-ref params.slots i))
+        [(Param _ _ pid)
+          (let
+            [at : i64
+              (+ (- (array-ref slots pid) in-base) mir_dbg.mir-debug-home-cfa)]
+            (set! (array-ref formals.slots i).first at)
+            (when
+              (grp? (array-ref tys pid))
+              (set! (array-ref formals.slots i).second (+ at 8))))]))))
 
 (define (mir-leaf-active? [st : bs.CompilerBackendState]) : bool
   (!= (bs.compiler-backend-state-mir-data-sink-address st) 0))
