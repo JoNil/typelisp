@@ -49382,6 +49382,17 @@
           (when
             (lower-mode-simd? (lower-state-mode state))
             (let
+              [broadcast : i64
+                (lower-spmd-access-log
+                  (& (LowerSpmdScope ctx env type-env))
+                  state
+                  index
+                  value-id).computed-broadcast]
+              (when
+                (>= broadcast 0)
+                (return
+                  (Err (box (lower-spmd-broadcast-diagnostic ctx broadcast))))))
+            (let
               [reduce-type-env : tc_core.TcTypeEnv
                 (tc_core.tc-bind-id type-env index-id (deref (& index-ty)))]
               [sse2-split-plan : LowerMaybeVectorReduce
@@ -51097,18 +51108,22 @@
           (No)))]
     [_ (No)]))
 
+;; A lane that is a literal or an i64 local; a cast may change any other one.
 (define (lower-simple-spmd-broadcast-lane
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]) : LowerMaybeIrValue
-  (match (ast.ast-expr-unspan-owned-with-segment-bases
-    (tc_core.tc-context-expr-bases ctx)
-    expr)
-    [(or (Ann inner-box _) (Cast inner-box _))
-      (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-simple-spmd-broadcast-lane ctx env type-env inner))]
+  (match (lower-row-origin-unwrap ctx expr)
+    [(Cast inner-box ty-id)
+      (if (lower-type-i64?
+        (tc_core.tc-resolve-type ctx (tc_core.tc-context-type-get ctx ty-id)))
+        (lower-simple-spmd-broadcast-lane
+          ctx
+          env
+          type-env
+          (lower-context-expr-get ctx inner-box))
+        (No))]
     [(Literal (Int n text-id)) (Some (I64 (ast.ast-lit-int-value n text-id)))]
     [(Var name)
       (let
@@ -53133,7 +53148,7 @@
 ;; The accesses in gang order, the arrays the gang loop checks up front because its
 ;; body checks none, and the walk's loop and helper call, -1 outside. GANG is 1 with
 ;; a lane identity and 2 or 3 with a cross-lane form. UNMASKED is an access masked
-;; lowering rejects.
+;; lowering rejects. COMPUTED-BROADCAST is a broadcast with no plan, or -1.
 (defstruct LowerSpmdAccessLog
   (fn-state CompilerLowerFunctionState)
   (items (__tl_dyn-array LowerSpmdAccess))
@@ -53142,10 +53157,17 @@
   (call i64)
   (gang i64)
   (imported bool)
-  (unmasked bool))
+  (unmasked bool)
+  (root i64)
+  (computed-broadcast i64))
 
 (define lower-spmd-any : i64
   9223372036854775807)
+
+;; Marks a scalar the body binds that is the same in every lane; `lower-spmd-any`
+;; marks one that may not be. Marks join by `or`, and array variables are smaller.
+(define lower-spmd-uniform : i64
+  4611686018427387904)
 
 (defenum LowerSpmdAccessConflict
   (No)
@@ -53211,13 +53233,14 @@
             [(No) lower-spmd-any]))]
       [_ lower-spmd-any])))
 
-;; Log every array access of the body ID. B maps a local array to its variable.
+;; Log every array access of the body ID, and return the marks of what it reads. B
+;; maps a local array to its variable and any other name the body binds to its mark.
 (define (lower-spmd-log-accesses!
   [s : (& LowerSpmdScope)]
   [idx : (& str)]
   [b : (& lower_i64_i64_map.Map)]
   [id : i64]
-  [log : (&mut LowerSpmdAccessLog)]) : unit
+  [log : (&mut LowerSpmdAccessLog)]) : i64
   (let
     [ctx : tc_core.TcContext (lower-spmd-scope-ctx s)]
     [u : ast.AstExpr
@@ -53225,6 +53248,9 @@
         (tc_core.tc-context-expr-bases ctx)
         id)]
     [loop : i64 log.loop]
+    [reads : i64 0]
+    [mark : i64 0]
+    [budget : i64 lower-snapshot-scan-budget]
     (match (& u)
       [(Let let-box)
         (match let-box
@@ -53238,16 +53264,23 @@
                   i
                   (ast.ast-let-binding-fallback))
                   [(Binding name _ init)
-                    (lower-spmd-log-accesses! s idx (& nb) init log)
                     (let
                       [array : i64 (lower-spmd-array-of s (& nb) init)]
-                      (lower_i64_i64_map.insert-ref! (&mut nb) name array))]))
-              (lower-spmd-log-accesses! s idx (& nb) body-box log))])
-        (return unit)]
+                      (set!
+                        mark
+                        (lower-spmd-log-accesses! s idx (& nb) init log))
+                      (lower_i64_i64_map.insert-ref!
+                        (&mut nb)
+                        name
+                        (if (< array lower-spmd-uniform)
+                          array
+                          (bit-or mark lower-spmd-uniform))))]))
+              (return (lower-spmd-log-accesses! s idx (& nb) body-box log)))])]
       [(Match match-box)
         (match match-box
           [(Match scrut-box arms)
-            (lower-spmd-log-accesses! s idx b scrut-box log)
+            (set! reads (lower-spmd-log-accesses! s idx b scrut-box log))
+            (set! mark (bit-or reads lower-spmd-uniform))
             (for [i (iterator.range 0 arms.len)]
               (match (ast.ast-match-arm-list-get
                 arms
@@ -53256,13 +53289,13 @@
                 [(Arm pat body-box)
                   (let
                     [ab (lower_i64_i64_map.clone-map b)]
-                    (lower-masked-vector-pattern-locals!
-                      pat
-                      idx
-                      lower-spmd-any
-                      (&mut ab))
-                    (lower-spmd-log-accesses! s idx (& ab) body-box log))]))])
-        (return unit)]
+                    (lower-masked-vector-pattern-locals! pat idx mark (&mut ab))
+                    (set!
+                      reads
+                      (bit-or
+                        reads
+                        (lower-spmd-log-accesses! s idx (& ab) body-box log))))]))])
+        (return reads)]
       [(or (ArrayRef arr-box idx-box) (ArraySet arr-box idx-box _))
         (let
           [array-var : i64 (lower-spmd-array-of s b arr-box)]
@@ -53273,7 +53306,7 @@
               b
               (& (lower-context-expr-get ctx idx-box)))]
           (when
-            (and (>= off 0) (< log.call 0) (!= array-var lower-spmd-any))
+            (and (>= off 0) (< log.call 0) (< array-var lower-spmd-uniform))
             (set!
               log.guards
               (lower-array-var-set-add
@@ -53284,7 +53317,7 @@
             (or
               (< off 0)
               (and
-                (= array-var lower-spmd-any)
+                (>= array-var lower-spmd-uniform)
                 (match (lower-contiguous-sequence-var
                   ctx
                   (sym_i64_env.sym-i64-bind-id
@@ -53298,34 +53331,97 @@
                   [(Some _ _) false]
                   [(No) true])))
             (set! log.unmasked true))
-          (lower-spmd-log-accesses! s idx b arr-box log)
-          (lower-spmd-log-accesses! s idx b idx-box log)
+          (set!
+            reads
+            (bit-or
+              (lower-spmd-log-accesses! s idx b arr-box log)
+              (lower-spmd-log-accesses! s idx b idx-box log)))
           (match (& u)
             [(ArraySet _ _ value)
               (lower-spmd-log-accesses! s idx b value log)
               (lower-spmd-log-access! log id array-var off true)]
             [_ (lower-spmd-log-access! log id array-var off false)]))
-        (return unit)]
+        (return reads)]
       [(While _ _)
         (when (= loop 0) (set! log.loop (+ 1 (array-length log.items))))]
-      [(SpmdProgramIndex) (set! log.gang (bit-or log.gang 1))]
+      [(SpmdProgramIndex)
+        (set! log.gang (bit-or log.gang 1))
+        (set! reads lower-spmd-any)]
       [(or (SpmdProgramCount) (ForeachActive _ _) (LaneValue _))
         (set! log.gang (bit-or log.gang 1))]
-      [(or (SpmdBroadcast _ _) (SpmdShuffle _ _)) (set! log.gang 2)]
+      [(SpmdBroadcast value lane)
+        (set! log.gang 2)
+        (let
+          [value-reads : i64 (lower-spmd-log-accesses! s idx b value log)]
+          [lane-reads : i64 (lower-spmd-log-accesses! s idx b lane log)]
+          (when
+            (and
+              (= value-reads lower-spmd-any)
+              (or
+                (>= lane-reads lower-spmd-uniform)
+                (match (lower-simple-spmd-broadcast-lane
+                  ctx
+                  (lower-spmd-scope-env s)
+                  (lower-spmd-scope-type-env s)
+                  (lower-context-expr-get ctx lane))
+                  [(Some _) false]
+                  [(No) true])
+                (match (lower-row-origin-unwrap
+                  ctx
+                  (lower-context-expr-get ctx value))
+                  [(ArrayRef _ at)
+                    (let
+                      [index : ast.AstExpr (lower-context-expr-get ctx at)]
+                      (or
+                        (< (lower-index-offset ctx idx b (& index)) 0)
+                        (not (lower-expr-is-var? ctx index idx))))]
+                  [_ true])))
+            (set! log.computed-broadcast id))
+          (return value-reads))]
+      [(Var name)
+        (let
+          [local : i64
+            (lower_i64_i64_map.get-value-or
+              b
+              name
+              (if (lower-spmd-names-index? name idx)
+                lower-spmd-any
+                0))]
+          (when
+            (>= local lower-spmd-uniform)
+            ;; A name that the body writes, or may write, counts as varying.
+            (set!
+              reads
+              (if (or
+                (> local lower-spmd-uniform)
+                (lower-snapshot-writes-root?
+                  ctx
+                  (lower-spmd-scope-type-env s)
+                  log.root
+                  name
+                  (&mut budget)))
+                lower-spmd-any
+                local))))]
+      [(SpmdShuffle _ _) (set! log.gang 2)]
       [_ unit])
     (let
       [kids (ast.ast-expr-ref-child-ids (& u))]
       (for [i (iterator.range 0 kids.len)]
-        (lower-spmd-log-accesses!
-          s
-          idx
-          b
-          (ast.ast-expr-list-get (& kids) i 0)
-          log)))
+        (set!
+          reads
+          (bit-or
+            reads
+            (lower-spmd-log-accesses!
+              s
+              idx
+              b
+              (ast.ast-expr-list-get (& kids) i 0)
+              log)))))
     (match (& u)
       [(Call func args) (lower-spmd-log-call! s idx b id func args log)]
       [_ unit])
-    (set! log.loop loop)))
+    (set! log.loop loop)
+    reads))
 
 (define (lower-spmd-log-access!
   [log : (&mut LowerSpmdAccessLog)]
@@ -53346,9 +53442,9 @@
       log.loop
       store)))
 
-;; Log what the helper FUNC does with its arrays. The type checker lets no other
-;; index than the foreach's reach one. Any callee without a body but `array-length`
-;; may store anywhere, logged twice because a store never conflicts with itself.
+;; Log what the helper FUNC does with its arrays. The type checker lets no index
+;; but the foreach's reach one. A callee without a body, or whose name the loop
+;; binds, may store anywhere: two stores, as one never conflicts with itself.
 (define (lower-spmd-log-call!
   [s : (& LowerSpmdScope)]
   [idx : (& str)]
@@ -53365,20 +53461,38 @@
       (compiler-lower-function-state-inline-helper-stack fn-state)]
     [call : i64 log.call]
     [arrays (lower_i64_i64_map.with-capacity 8)]
+    [name : tc_core.TcNameLookup
+      (if (= (lower-spmd-log-accesses! s idx b func log) 0)
+        (lower-spmd-inline-helper-name-id
+          ctx
+          (lower-spmd-scope-type-env s)
+          (& (lower-id-set-empty))
+          (& (lower-context-expr-get ctx func)))
+        (Err ""))]
+    [length? : bool
+      (match (& name)
+        [(Ok text symbol)
+          (and
+            (cbi.compiler-builtin-lower-array-length-id?
+              (ci.intern (string.copy text)))
+            (not
+              (lower-spmd-helper-symbol-callable?
+                (tc_core.tc-callee-symbol-handle ctx symbol))))]
+        [(Err _) false])]
     [helper
-      (lower-spmd-inline-helper-lookup-ref
+      (lower-spmd-inline-helper-lookup-resolved
         ctx
-        fn-state
         (lower-spmd-scope-type-env s)
-        (& (lower-id-set-empty))
+        fn-state
         func
-        (& (lower-context-expr-get ctx func)))]
+        name)]
+    (when length? (return unit))
     (when (< call 0) (set! log.call id))
     (for [i (iterator.range 0 args.len)]
       (let
         [array : i64 (lower-spmd-array-of s b (ast.ast-expr-list-get args i 0))]
         (when
-          (< array lower-spmd-any)
+          (< array lower-spmd-uniform)
           (match (& helper)
             [(Ok (Some _ params _ _))
               (lower_i64_i64_map.insert-ref!
@@ -53386,18 +53500,8 @@
                 (lower-spmd-param-id params i)
                 array)]
             [_
-              (unless
-                (match (lower-spmd-inline-helper-name-id
-                  ctx
-                  (lower-spmd-scope-type-env s)
-                  (& (lower-id-set-empty))
-                  (& (lower-context-expr-get ctx func)))
-                  [(Ok name _)
-                    (cbi.compiler-builtin-lower-array-length-id?
-                      (ci.intern name))]
-                  [(Err _) false])
-                (lower-spmd-log-access! log id array -1 true)
-                (lower-spmd-log-access! log id array -1 true))]))))
+              (lower-spmd-log-access! log id array -1 true)
+              (lower-spmd-log-access! log id array -1 true)]))))
     (match helper
       [(Ok (Some handle params _ _))
         (compiler-lower-function-state-inline-helper-stack-set!
@@ -53436,7 +53540,9 @@
         -1
         0
         false
-        false)]
+        false
+        expr-id
+        -1)]
     (lower-spmd-log-accesses!
       scope
       index
@@ -65049,6 +65155,15 @@
                           (lower-simd-foreach-fallback-diagnostic))]
                       [else (Scalar first-reason)]))])]))])))
 
+;; A broadcast plans any other varying value as every lane's own.
+(define (lower-spmd-broadcast-diagnostic [ctx : tc_core.TcContext] [id : i64])
+  (:cold) : cdiag.CompilerDiagnostic
+  (lower-spmd-shape-diagnostic
+    ctx
+    id
+    "lower: spmd-broadcast of a varying value needs an array element at the loop index and a literal or named lane here"
+    "store the value in an array in one loop, then broadcast its element in the next; bind a computed lane before the loop"))
+
 (define (lower-spmd-shape-diagnostic
   [ctx : tc_core.TcContext]
   [id : i64]
@@ -65063,23 +65178,24 @@
   [ctx : tc_core.TcContext]
   [store : (& LowerSpmdAccess)]
   [other : (& LowerSpmdAccess)]
-  [message : String])
+  [several? : bool])
   (:cold) : LowerForeachPlan
   (let
     [diag : cdiag.CompilerDiagnostic
       (lower-spmd-shape-diagnostic
         ctx
         store.expr-id
-        message
+        (if several?
+          "lower: SPMD foreach with several stores evaluates every value before the first store, so this store may not share its array with another access"
+          "lower: another lane of the SPMD gang may reach the element of this store, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order")
         "read from a separate array, or write the loop as an ordinary `for`")]
-    [at-other : cdiag.CompilerDiagnostic
-      (lower-diagnostic-at-expr-id (& ctx) other.expr-id "")]
     (Rejected
       (DependentStores)
       (box
         (cdiag.compiler-diagnostic-with-secondary
           (& diag)
-          (cdiag.compiler-diagnostic-primary-span (& at-other))
+          (cdiag.compiler-diagnostic-primary-span
+            (& (lower-diagnostic-at-expr-id (& ctx) other.expr-id "")))
           (CompilerDiagnosticSomeString
             (if other.store
               "the overlapping store is here"
@@ -65123,6 +65239,12 @@
           (ArrayRead)
           (lower-context-expr-get ctx body-id)))]
     (when
+      (>= log.computed-broadcast 0)
+      (return
+        (Rejected
+          (ShuffleShape)
+          (box (lower-spmd-broadcast-diagnostic ctx log.computed-broadcast)))))
+    (when
       (match (& plan)
         [(Rejected _ _) true]
         [(Scalar _) (or row? (= log.gang 0))]
@@ -65132,21 +65254,13 @@
     (match (lower-spmd-access-conflict (& log) lanes)
       [(No) plan]
       [(Some store other)
-        (cond
-          [(and
-              (not several?)
-              (if (> log.gang 0)
-                row?
-                (not log.imported)))
-            (Scalar (DependentStores))]
-          [else
-            (lower-spmd-overlap-rejected
-              ctx
-              (& store)
-              (& other)
-              (if several?
-                "lower: SPMD foreach with several stores evaluates every value before the first store, so this store may not share its array with another access"
-                "lower: another lane of the SPMD gang may reach the element of this store, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order"))])])))
+        (if (and
+          (not several?)
+          (if (> log.gang 0)
+            row?
+            (not log.imported)))
+          (Scalar (DependentStores))
+          (lower-spmd-overlap-rejected ctx (& store) (& other) several?))])))
 
 (define (lower-foreach-lowered-inlined
   [binding : LowerSpmdForeachBinding]

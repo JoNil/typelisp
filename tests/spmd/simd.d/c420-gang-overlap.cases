@@ -383,6 +383,47 @@ file two_stores.tl
     (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
 end-file
 
+# A function of the program is no built-in: a[0] = 42 reaches every element in order.
+file user_length.tl
+(define (array-length [p : (&mut (Slice i64))] [k : i64]) (:cold) : unit
+  (if (> (array-ref p k) 9) (set! (array-ref p (+ k 1)) (array-ref p k)) unit))
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (if (< i 100) (array-length a i) unit)))
+(define (main) : i64 (let [a (make-array i64 24)] (set! (array-ref a 0) 42) (f (&mut a) 16) (array-ref a 7)))
+end-file
+
+# A function value the body binds stores in `a`, whatever its name hides.
+file shadow_let.tl
+(define (f [a : (&mut (Slice i64))] [b : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (let
+    [h (lambda ([p : (&mut (Slice i64))]) : i64
+      (begin (set! (array-ref p 0) (+ (array-ref p 0) 1)) (array-ref p 0)))]
+    (foreach ([i : i64 0 n]) (let [array-length h] (set! (array-ref b i) (+ (array-length a) (program-index)))))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [b (make-array i64 16)] (f (&mut a) (&mut b) 16) (array-ref b 5)))
+end-file
+
+file shadow_match.tl
+(define (f [a : (&mut (Slice i64))] [b : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (let
+    [h (lambda ([p : (&mut (Slice i64))]) : i64
+      (begin (set! (array-ref p 0) (+ (array-ref p 0) 1)) (array-ref p 0)))]
+    (foreach ([i : i64 0 n]) (match h [array-length (set! (array-ref b i) (+ (array-length a) (program-index)))]))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [b (make-array i64 16)] (f (&mut a) (&mut b) 16) (array-ref b 5)))
+end-file
+
+file shadow_helper.tl
+(define (bump [p : (&mut (Slice i64))]) : i64 (array-ref p 1))
+(define (f [a : (&mut (Slice i64))] [b : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (let
+    [h (lambda ([p : (&mut (Slice i64))]) : i64
+      (begin (set! (array-ref p 0) (+ (array-ref p 0) 1)) (array-ref p 0)))]
+    (foreach ([i : i64 0 n]) (let [bump h] (set! (array-ref b i) (+ (bump a) (program-index)))))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [b (make-array i64 16)] (f (&mut a) (&mut b) 16) (array-ref b 5)))
+end-file
+
 # Lane k of base g stores a[g + k - 1] + k, or + 0 in one-lane gangs.
 #   W = 4: gang 0 stores 0 1 3 5, gang 4 stores 5+0 4+1 5+2 6+3, so a[7] = 9.
 #   W = 8: a[1] = 0 + 1 and a[7] = 6 + 7.
@@ -562,3 +603,26 @@ do compile
 exit 1
 in stderr
 contains error[E0711]
+
+case c420-gang-shadowed-callee-reject
+source {{work}}/{{each}}.tl
+each shadow_let shadow_match shadow_helper
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store
+
+# One lane: the sixth call returns 6.
+case c420-gang-shadowed-callee-scalar
+source {{work}}/{{each}}.tl
+each shadow_let shadow_match shadow_helper
+mode scalar
+do link-run
+exit 6
+
+case c420-overlap-user-array-length
+source {{work}}/user_length.tl
+do link-run
+exit 42

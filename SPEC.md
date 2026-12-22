@@ -7557,6 +7557,11 @@ Cross-lane operations:
   have the value's type as their result type.
 - `spmd-broadcast`: `lane` must be a uniform `i64` source-lane slot. If
   `value` is varying, the result is varying; if uniform, it stays uniform.
+  In a `foreach` or `spmd-reduce`, SIMD backend modes accept a varying `value` only
+  when it is the array element at the loop index and `lane` is a literal or an
+  `i64` local bound outside the loop, and reject any other with a diagnostic. Store
+  a computed value in an array in one loop to broadcast it in the next, and bind a
+  computed lane before the loop. A `spmd-scan` body runs in scalar order instead.
 - `spmd-shuffle`: `lane` has type `i64` and may be uniform or varying. The
   result SPMD class follows `value`; a varying selector does not make a
   uniform `value` varying.
