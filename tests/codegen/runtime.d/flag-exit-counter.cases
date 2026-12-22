@@ -1,0 +1,149 @@
+# A search loop with a flag: the loop's counter still takes its last step after the
+# flag is cleared, whatever reads it after the loop (#12622). Each check runs with
+# the hit at the first, a middle and the last position, and without a hit.
+do build-run
+target -
+opt 0 1 2 s
+
+file flag_exit_counter.tl
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.vector)
+(import (vector.vector i64) as i64v)
+
+(define unknown : i64 7)
+
+(define (after-clear [xs : (& (Array i64 8))] [n : i64] [m : i64]) : i64
+  (let [ok : bool true] [i : i64 0]
+    (while (and (< i n) ok)
+      (when (= (array-ref xs i) m) (set! ok false))
+      (+= i 1))
+    i))
+
+(define (before-clear [xs : (& (Array i64 8))] [n : i64] [m : i64]) : i64
+  (let [ok : bool true] [i : i64 0]
+    (while (and (< i n) ok)
+      (let [x (array-ref xs i)]
+        (+= i 1)
+        (when (= x m) (set! ok false))))
+    i))
+
+(define (flag-first [xs : (& (Array i64 8))] [n : i64] [m : i64]) : i64
+  (let [ok : bool true] [i : i64 0]
+    (while (and ok (< i n))
+      (when (= (array-ref xs i) m) (set! ok false))
+      (+= i 1))
+    i))
+
+(define (step-two [xs : (& (Array i64 8))] [n : i64] [m : i64]) : i64
+  (let [ok : bool true] [i : i64 0]
+    (while (and (< i n) ok)
+      (when (= (array-ref xs i) m) (set! ok false))
+      (+= i 2))
+    i))
+
+(define (plus-hundred [xs : (& (Array i64 8))] [n : i64] [m : i64]) : i64
+  (let [ok : bool true] [i : i64 0]
+    (while (and (< i n) ok)
+      (when (= (array-ref xs i) m) (set! ok false))
+      (+= i 1))
+    (+ i 100)))
+
+(define (stored
+  [xs : (& (Array i64 8))]
+  [n : i64]
+  [m : i64]
+  [out : (&mut i64)]) : unit
+  (let [ok : bool true] [i : i64 0]
+    (while (and (< i n) ok)
+      (when (= (array-ref xs i) m) (set! ok false))
+      (+= i 1))
+    (set! (deref out) i)))
+
+(define (int-flag [xs : (& (Array i64 8))] [n : i64] [m : i64]) : i64
+  (let [state : i64 7] [i : i64 0]
+    (while (and (< i n) (= state 7))
+      (when (= (array-ref xs i) m) (set! state 0))
+      (+= i 1))
+    i))
+
+(define (global-flag [xs : (& (Array i64 8))] [n : i64] [m : i64]) : i64
+  (let [state : i64 unknown] [i : i64 0]
+    (while (and (< i n) (= state unknown))
+      (when (= (array-ref xs i) m) (set! state 0))
+      (+= i 1))
+    i))
+
+(define (counts-down [xs : (& (Array i64 8))] [n : i64] [m : i64]) : i64
+  (let [ok : bool true] [i : i64 (- n 1)]
+    (while (and (>= i 0) ok)
+      (when (= (array-ref xs i) m) (set! ok false))
+      (-= i 1))
+    i))
+
+(define (two-values [xs : (& (Array i64 8))] [n : i64] [m : i64]) : i64
+  (let [ok : bool true] [i : i64 0] [j : i64 0]
+    (while (and (< i n) ok)
+      (when (= (array-ref xs i) m) (set! ok false))
+      (+= j 3)
+      (+= i 1))
+    (+ (* 100 j) i)))
+
+(define (in-vector [xs : (& i64v.Vec)] [m : i64]) : i64
+  (let [ok : bool true] [i : i64 0]
+    (while (and (< i (i64v.len xs)) ok)
+      (when (= (i64v.get xs i -1) m) (set! ok false))
+      (+= i 1))
+    i))
+
+(define (check-hit
+  [xs : (& (Array i64 8))]
+  [v : (& i64v.Vec)]
+  [n : i64]
+  [at : i64]
+  [m : i64]) : i64
+  ;; `at` is the hit's position, or -1.
+  (let
+    [last (if (< at 0) (- n 1) at)]
+    [end (+ last 1)]
+    [out : i64 0]
+    (stored xs n m (&mut out))
+    (cond
+      [(!= (after-clear xs n m) end) 1]
+      [(!= (before-clear xs n m) end) 2]
+      [(!= (flag-first xs n m) end) 3]
+      [(!=
+          (step-two xs n m)
+          (if (and (>= at 0) (= (bit-and at 1) 0)) (+ at 2) n))
+        4]
+      [(!= (plus-hundred xs n m) (+ end 100)) 5]
+      [(!= out end) 6]
+      [(!= (int-flag xs n m) end) 7]
+      [(!= (global-flag xs n m) end) 8]
+      [(!= (counts-down xs n m) (- (if (< at 0) 0 at) 1)) 9]
+      [(!= (two-values xs n m) (* 301 end)) 10]
+      [(!= (in-vector v m) end) 11]
+      [else 0])))
+
+(define (main) : i64
+  (let
+    [n : i64 (+ (io.arg-count) 7)]
+    [xs : (Array i64 8) (array 40 13 26 7 20 1 14 27)]
+    [v : i64v.Vec (i64v.new)]
+    [bad : i64 0]
+    (for [k (iterator.range 0 8)] (i64v.push! v (array-ref xs k)))
+    (set! unknown (io.arg-count))
+    (for [at (iterator.range 0 8)]
+      (when
+        (= bad 0)
+        (let [code (check-hit (& xs) (& v) n at (array-ref xs at))]
+          (when (!= code 0) (set! bad (+ (* 10 code) at))))))
+    (when
+      (= bad 0)
+      (set! bad (check-hit (& xs) (& v) n -1 99)))
+    bad))
+end-file
+
+case flag-exit-counter
+source {{work}}/flag_exit_counter.tl
+exit 0
