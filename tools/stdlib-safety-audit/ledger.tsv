@@ -1489,6 +1489,11 @@ coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMem
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view-mut	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/with-capacity	unreviewed
+coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	unreviewed
+coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	unreviewed
+coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	unreviewed
+coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	unreviewed
+coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	unreviewed
 coverage	function:tool-executable	unreviewed
 coverage	macro:stdlib.clone/clone-borrowed-value	unreviewed
 coverage	macro:stdlib.clone/clone-enum-root	unreviewed
@@ -1531,6 +1536,7 @@ coverage	macro:stdlib.str_cat_runtime/str-cat-pack	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat-part	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat-scoped	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat-three	unreviewed
+coverage	macro:stdlib.vector/swap-place!	unreviewed
 coverage	struct:AuditJsonRecord	unreviewed
 coverage	struct:LedgerToken	unreviewed
 coverage	struct:stdlib.comptime/ExprBindingClause	unreviewed
@@ -1705,6 +1711,7 @@ coverage	struct:stdlib.random/RandomState	unreviewed
 coverage	struct:stdlib.random/RandomWeightList	unreviewed
 coverage	struct:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/Vec	unreviewed
 coverage	struct:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/Vec	unreviewed
+coverage	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Block	unreviewed
 coverage	value:stdlib.env/env-linux-control-environ-slot	unreviewed
 coverage	value:stdlib.env/env-linux-control-gate-slot	unreviewed
 coverage	value:stdlib.env/env-linux-control-lock-slot	unreviewed
