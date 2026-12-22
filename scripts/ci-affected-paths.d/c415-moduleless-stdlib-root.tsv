@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c415-moduleless-stdlib-root.cases	stage2-c415-moduleless-stdlib-root	@corpus	Source stdlib moduleless root identity cases.

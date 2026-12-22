@@ -1,5 +1,6 @@
 ;; Owner isolation and diagnostic order for resource specialization.
 (import compiler_specialize as spec)
+(import compiler_typecheck_core as tc_core)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
@@ -7,6 +8,11 @@
 (import compiler_diagnostic as diagnostic)
 (import stdlib.string)
 (import stdlib.test)
+
+(define (spec-test-checker) : spec.SpecComptimeChecker
+  (tc_core.tc-spec-comptime-checker
+    (tc_core.tc-serial-job-state)
+    (ast.ast-node-pool-context-capture-active)))
 
 (define (resource-with-owner [owner : (& owner spec.SpecOwnerContext)]) : ast.AstExpr
   (let
@@ -27,11 +33,12 @@
     (ast.ast-expr-list-push (&mut body) value)
     (WithResource (box (ast.AstWithResource.WithResource bindings body)))))
 
+;; Whether ID is the literal 5 at its parameter's declared type.
 (define (literal-five? [owner : (& owner spec.SpecOwnerContext)] [id : i64]) : bool
   (match (spec.spec-owner-expr-get owner id)
-    [(Literal literal)
-      (match literal
-        [(Int n _) (= n 5)]
+    [(Ann inner _)
+      (match (spec.spec-owner-expr-get owner inner)
+        [(Literal (Int n _)) (= n 5)]
         [_ false])]
     [_ false]))
 
@@ -86,6 +93,7 @@
         (spec.spec-value-subst-cons
           cbi.compiler-builtin-id-fix-x
           (I64 5)
+          (I64)
           (spec.spec-value-subst-new)))]
     [ambient-count : i64 (ast.ast-node-pool-len)]
     (match (spec.spec-substitute-expr-with-owner (& owner) (& expr) (& subs))
@@ -121,7 +129,10 @@
           (match (spec.compiler-specialize-program-with-pools-and-intern-state
             (& program)
             pools
-            (& (ci.intern-compat-state-capture-active)))
+            (& (ci.intern-compat-state-capture-active))
+            (tc_core.tc-spec-comptime-checker
+              (tc_core.tc-serial-job-state)
+              pools))
             [(Ok specialized)
               (match specialized
                 [(Program boxed-decls)
@@ -168,7 +179,7 @@
        (with ([r T U]) 0))
      (define (main) : i64 (bad (type i64) (type bool)))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Err boxed-diag)
           (let
             [diag (& (deref boxed-diag))]

@@ -242,6 +242,7 @@
                 "target/exp/package-runtime-lifetime"
                 (& (load.compiler-pkg-deps-empty))
                 false
+                (cfg_core.compiler-cfg-empty)
                 (cfg_core.compiler-cfg-empty)))
               [(Ok _ _ _ _) "loaded"]
               [(Err diag)

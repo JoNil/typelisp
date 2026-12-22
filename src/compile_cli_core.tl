@@ -40,7 +40,6 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_ast_types as ast))
-(import compiler_backend_peephole as be_peephole)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_build_identity as build_identity))
@@ -740,19 +739,13 @@
           cfgs)]
       (if (= doctest-status 0)
         (let
-          ;; The target cfgs (and their builtin-id table) are built only for
-          ;; a file with inline tests to check.
           [inline-test-status : i64
-            (if (and
-              inline-preflight
-              (test_cli_core.tltest-readable-source-has-inline-tests?
-                input-path))
+            (if inline-preflight
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
                 input-path
                 (& stdlib-roots)
-                (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
-                  target
-                  cfgs)
+                target
+                cfgs
                 "typecheck-prefix-inline-compile")
               0)]
           [_preflight-end : unit
@@ -1124,9 +1117,8 @@
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
                 (& input-path)
                 stdlib-roots
-                (compiler_driver_core.compiler-driver-target-cfgs
-                  target
-                  (target_cfg.compiler-target-user-cfgs cfgs))
+                target
+                cfgs
                 "typecheck-prefix-inline-compile-batch")))
           0)]
       ;; `compiler-load-default-session-use!` copies the active session wrapper
@@ -1781,12 +1773,6 @@
       (compiler_driver_core.compiler-driver-state-typecheck state)]
     [macro-state : tc_core.TcMacroState
       (tc_core.tc-job-state-macro-state typecheck-state)]
-    (be_state.compiler-backend-peephole-carry-safe-reset-with-backend-state!
-      backend-state
-      (be_state.compiler-backend-state-stream-state backend-state))
-    (be_peephole.compiler-backend-peephole-owner-global-reset-with-backend-state!
-      backend-state
-      (be_state.compiler-backend-state-stream-state backend-state))
     (be_operand.compiler-backend-state-slot-frame-cache-storage-ensure!
       backend-state)
     (be_operand.compiler-backend-state-immediate-cache-storage-ensure!
@@ -2512,8 +2498,9 @@
             (& stdlib-roots)
             emit-cfgs
             0
+            false
             false)
-            [(Err tli-msg)
+            [(or (Err tli-msg) (InvalidSysroot tli-msg))
               (compiler_driver_core.compiler-driver-finish-tli-hydrated-serial-session!)
               (events.report-error tli-msg)
               1]

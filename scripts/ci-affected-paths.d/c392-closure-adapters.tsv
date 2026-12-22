@@ -1,2 +1,2 @@
 path	required	advisory	reason
-tests/integration/closure_adapter_arity/*	stage2-regalloc-backend-asm-shape-gates	@corpus	The c392-direct-closure-adapters assembly-shape case builds this fixture.
+tests/integration/closure_adapter_arity/*	stage2-regalloc-backend-asm-shape-gates,stage2-dwarf-parameters	@corpus	The c392-direct-closure-adapters assembly-shape case and the framed gsplit adapter CFA check in verify-debugger-gdb.sh build this fixture.

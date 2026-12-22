@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c409-provider-template.cases	stage2-c409-provider-template	@corpus	Source stdlib provider template cases.

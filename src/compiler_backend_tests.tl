@@ -2,7 +2,6 @@
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
-(import compiler_backend_frame as frame)
 (import stdlib.iterator)
 (import stdlib.test)
 (import stdlib.io)
@@ -50,7 +49,6 @@
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
 (import stdlib.text_buf)
-(import stdlib.text_buf_borrowed)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
 (import stdlib.arena)
@@ -2444,7 +2442,9 @@
       (let
         [body (compiler-backend-asm-function-body text "_tl_read_ref")]
         (and
-          (asm-has? body "    movq (%r10), %r8\n    movq %r8, %rax\n")
+          (asm-has?
+            body
+            "    movq (%r10), %r8\n    movq %r8, 8(%rsp)\n    movq 8(%rsp), %rax\n")
           (asm-has? body "    ret")
           (match (source_tests.assemble-for-target (& text) (Windows))
             [(Ok _) true]
@@ -3850,11 +3850,10 @@
           (asm-has? asm "    .ascii \"az\"\n")
           (asm-has? asm "    .quad .L_tl_str_data_l2_12961_16211\n")
           (asm-lacks? asm "    cmpq %r11, %rax\n")
-          ;; COLD-1: the passing check falls through; the abort stub is
-          ;; out of line at the end of the function.
+          ;; The passing check branches over the in-line abort call.
           (asm-has?
             asm
-            "    jae .Lf0_str_bounds_ok.0.cold\n.Lf0_str_bounds_ok.0:\n")
+            "    jb .Lf0_str_bounds_ok.0\n    pushq -80(%rsp)\n    pushq %r10\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row _tl_pick, .L_tl_abort_site_1_bounds, .L_tl_abort_path_l16_54620537_2012834829, \"stdlib/string.tl\", 8226, tl_oob_abort_at\n.Lf0_str_bounds_ok.0:\n")
           (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
           (asm-lacks? asm "tl_oob_abort:\n"))
         (be_state.backend-and4
@@ -6025,34 +6024,18 @@ entry:
       (set! g-rpo-num (__tl_make-array i64 (+ n 1)))
       (kernel))))")
 
-;; Slice one emitted basic block: labels start a line, every instruction is
-;; indented, so the block runs from its label to the next line-initial dot.
-(define (compiler-backend-asm-label-block [body : String] [label : String]) : String
-  (let
-    [marker : String (str_cat.str-cat label ":\n")]
-    [start : i64 (backend.compiler-backend-string-find-from body marker 0)]
-    (if (< start 0)
-      ""
-      (let
-        [block-start : i64 (+ start (string.string-length marker))]
-        [next : i64
-          (backend.compiler-backend-string-find-from body "\n." block-start)]
-        [block-end : i64
-          (if (< next 0)
-            (string.string-length body)
-            next)]
-        (string.substring body block-start (- block-end block-start))))))
-
+;; The unrolled loop, over all its blocks: a bounds check ends a block, so one
+;; block holds only the first copies.
 (define (compiler-backend-fusion-pin-unroll-body [asm : String]) : String
   (let
     [body : String (compiler-backend-asm-function-body asm "_tl_kernel")]
-    [marker : i64
+    [start : i64
       (backend.compiler-backend-string-find-from body "__unroll_body:\n" 0)]
-    (if (< marker 0)
+    [end : i64
+      (backend.compiler-backend-string-find-from body "__unroll_done:\n" 0)]
+    (if (or (< start 0) (< end start))
       ""
-      (compiler-backend-asm-label-block
-        (string.substring body marker (- (string.string-length body) marker))
-        "__unroll_body"))))
+      (string.substring body start (- end start)))))
 
 (define (compiler-backend-fusion-pin-store-fusion-ok?) : bool
   (let
@@ -6067,10 +6050,13 @@ entry:
               (not (string.eq block ""))
               ;; Every unrolled clear store folds its address into an indexed
               ;; addressing mode: one instruction, no address temp at all.
-              (>= (backend.compiler-backend-string-count block ",8)\n") 64)
-              ;; No address is materialised, and no scratch register or gep
-              ;; result takes the round trip through a frame slot.
-              (= (backend.compiler-backend-string-count block "leaq") 0)
+              (= (backend.compiler-backend-string-count block ",8)\n") 64)
+              ;; No address is materialised: copies 2 to 15 each compute the
+              ;; index that their bounds check compares, and nothing else does.
+              ;; No scratch register or gep result takes the round trip
+              ;; through a frame slot.
+              (= (backend.compiler-backend-string-count block "leaq") 14)
+              (= (backend.compiler-backend-string-count block ",8), ") 0)
               (= (backend.compiler-backend-string-count block "(%rsp)") 0)))]
         [(Err _) false])]
     ok))
@@ -6584,42 +6570,15 @@ entry:
 ;; Read its pushes and subq from .text and follow its .pdata relocations to
 ;; the actual unwind codes, which may be shared with another function.
 (define (check-win64-push-frame
-  [stream : be_state.CompilerBackendStreamState]
   [obj : (& str)]
   [name : String]
   [saved : (& (Slice i64))]
   [expected : i64]
-  [locals? : bool]
   [callees : (& (Slice String))]) : unit
   (let
     [pushes (length saved)]
     [code (final_tests.coff-symbol-section obj (& name))]
-    [data (be_state.compiler-backend-stream-state-view stream)]
-    [bytes
-      (unsafe
-        (deref data).sweep-sym-bytes)]
-    [idx : i64 0]
     (when (< code 0) (io.panic "missing caller"))
-    (unsafe
-      (while (and
-        (< idx (deref data).sweep-count)
-        (not
-          (be_state.compiler-backend-peephole-carry-safe-bytes-eq?
-            (& bytes)
-            (array-ref (deref data).sweep-sym-off idx)
-            (array-ref (deref data).sweep-sym-len idx)
-            (string-data (& name))
-            0
-            (string.string-length (& name)))))
-        (+= idx 1))
-      (when (= idx (deref data).sweep-count) (io.panic "missing sweep record"))
-      (test.assert-true
-        (=
-          locals?
-          (<=
-            (array-ref (deref data).sweep-lo-arr idx)
-            (array-ref (deref data).sweep-hi-arr idx)))
-        "only live local slots belong to the sweep window"))
     (let
       [start (layout.compiler-object-layout-u32-at obj (+ code 20))]
       [rel (layout.compiler-object-layout-u32-at obj (+ code 24))]
@@ -6628,11 +6587,6 @@ entry:
       [sub (+ start (* 2 pushes))]
       [alloc (layout.compiler-object-layout-u8-at obj (+ sub 3))]
       [depth (+ (* pushes 8) alloc)]
-      (test.assert-i64-eq
-        (unsafe
-          (array-ref (deref data).sweep-disp-arr idx))
-        depth
-        "sweep displacement vs live caller depth")
       (test.assert-i64-eq
         (layout.compiler-object-layout-u16-at obj (+ code 32))
         (length callees)
@@ -6803,38 +6757,29 @@ entry:
       (match (windows_asm.assemble-windows-x64 (& text))
         [(Ok bytes) bytes]
         [(Err message) (io.panic message)])]
-    [stream (be_state.compiler-backend-state-stream-state state)]
     (check-win64-push-frame
-      stream
       (& obj)
       "_tl_keep"
       (& (array 15))
       40
-      false
       (& (array "foreign")))
     (check-win64-push-frame
-      stream
       (& obj)
       "_tl_send"
       (& (array 15))
       56
-      false
       (& (array "many")))
     (check-win64-push-frame
-      stream
       (& obj)
       "_tl_stack"
       (& (array 12 13 14 15))
       72
-      false
       (& (array "foreign")))
     (check-win64-push-frame
-      stream
       (& obj)
       "_tl_local"
       (& (array 15))
       56
-      true
       (& (array "sink")))
     (test.assert-true
       (asm-has?
@@ -10561,1755 +10506,6 @@ entry:
           [(Err _) false])]
       [(Err _) false])))
 
-;; The `movq $7, %rax` line exists to CLOBBER %rax so the reload that follows it
-;; is not elided. P22-A2 (a movq that fully redefines a register immediately
-;; after another movq into it drops the first) would delete that clobber and
-;; Explicit peephole session used by stateful carry/sweep tests. Production
-;; wrappers create the same pair per standalone call; these tests keep it only
-;; when they intentionally seed metadata before running the pass.
-(defstruct CompilerBackendPeepholeTestSession
-  (backend-state be_state.CompilerBackendState)
-  (stream be_state.CompilerBackendStreamState))
-
-(define (compiler-backend-peephole-test-session-new) : CompilerBackendPeepholeTestSession
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    (CompilerBackendPeepholeTestSession
-      backend-state
-      (be_state.compiler-backend-state-stream-state backend-state))))
-
-(define (compiler-backend-peephole-test-session-reset!
-  [session : CompilerBackendPeepholeTestSession]) : unit
-  (be_state.compiler-backend-peephole-carry-safe-reset-with-backend-state!
-    session.backend-state
-    session.stream)
-  (backend.compiler-backend-sweep-reset! session.backend-state session.stream))
-
-(define (compiler-backend-peephole-test-session-asm
-  [session : CompilerBackendPeepholeTestSession]
-  [asm : String]) : String
-  (backend.compiler-backend-peephole-asm-buffer-with-state
-    session.backend-state
-    session.stream
-    asm
-    false
-    false))
-
-(define (compiler-backend-peephole-test-session-win64!
-  [session : CompilerBackendPeepholeTestSession]
-  [symbol : String]
-  [frame : i64]
-  [slot-vars : i64]
-  [em-slot-offset : i64]
-  [em-used-count : i64]
-  [outgoing : i64]) : unit
-  (backend.compiler-backend-sweep-record-win64!
-    session.backend-state
-    session.stream
-    symbol
-    frame
-    slot-vars
-    em-slot-offset
-    em-used-count
-    outgoing))
-
-(define (compiler-backend-peephole-test-win64-asm
-  [symbol : String]
-  [frame : i64]
-  [slot-vars : i64]
-  [em-slot-offset : i64]
-  [em-used-count : i64]
-  [outgoing : i64]
-  [asm : String]) : String
-  (let
-    [session : CompilerBackendPeepholeTestSession
-      (compiler-backend-peephole-test-session-new)]
-    (compiler-backend-peephole-test-session-reset! session)
-    (compiler-backend-peephole-test-session-win64!
-      session
-      symbol
-      frame
-      slot-vars
-      em-slot-offset
-      em-used-count
-      outgoing)
-    (compiler-backend-peephole-test-session-asm session asm)))
-
-(define (compiler-backend-peephole-test-fpo-asm
-  [symbol : String]
-  [frame : i64]
-  [push-count : i64]
-  [slot-vars : i64]
-  [em-slot-offset : i64]
-  [em-used-count : i64]
-  [outgoing : i64]
-  [asm : String]) : String
-  (let
-    [session : CompilerBackendPeepholeTestSession
-      (compiler-backend-peephole-test-session-new)]
-    (compiler-backend-peephole-test-session-reset! session)
-    (backend.compiler-backend-sweep-record-fpo!
-      session.stream
-      symbol
-      frame
-      push-count
-      slot-vars
-      em-slot-offset
-      em-used-count
-      outgoing
-      session.backend-state)
-    (compiler-backend-peephole-test-session-asm session asm)))
-
-(define (compiler-backend-peephole-test-fpo-asm-with-addr
-  [symbol : String]
-  [frame : i64]
-  [push-count : i64]
-  [slot-vars : i64]
-  [em-slot-offset : i64]
-  [em-used-count : i64]
-  [outgoing : i64]
-  [storage-words : i64]
-  [asm : String]) : String
-  (let
-    [session : CompilerBackendPeepholeTestSession
-      (compiler-backend-peephole-test-session-new)]
-    (compiler-backend-peephole-test-session-reset! session)
-    ;; Drive the real emitter-side recorder: var 2 is slot -24 rbp, so a
-    ;; two-word object records the canonical span [24, 40), which contains the
-    ;; leaq at 24 and the later word's store at 32.
-    (backend.compiler-backend-note-addr-of-extent!
-      (regalloc.compiler-reg-assignment-table-empty)
-      2
-      storage-words
-      session.backend-state)
-    (backend.compiler-backend-sweep-record-fpo!
-      session.stream
-      symbol
-      frame
-      push-count
-      slot-vars
-      em-slot-offset
-      em-used-count
-      outgoing
-      session.backend-state)
-    (compiler-backend-peephole-test-session-asm session asm)))
-
-;; then the reload with it, so the clobbered value is consumed by
-;; `movq %rax, -104(%rbp)` -- the owner-invalidation coverage is unchanged and
-;; the pair stays out of A2's reach.
-(define (compiler-backend-post-regalloc-peephole-ok?) : bool
-  (let
-    [input : String
-      "label:
-    movq %rax, %rax
-    movq %rax, %r12
-    movq %r12, %rax
-    movq %rax, %r12
-    movq %rax, -16(%rbp)
-    movq -16(%rbp), %rax
-    movq %r8, -24(%rbp)
-    movq -24(%rbp), %r10
-    movq %r8, -24(%rbp)
-    movq %r9, -24(%rbp)
-    movq %rax, -32(%rbp)
-    movq %r8, -40(%rbp)
-    movq -56(%rbp), %rax
-    movq %rax, -64(%rbp)
-    movq -56(%rbp), %rax
-    movq %rax, -72(%rbp)
-    movq $7, %rax
-    movq %rax, -104(%rbp)
-    movq -56(%rbp), %rax
-    movq %rax, -80(%rbp)
-    movq %rax, 16(%rbp)
-    movq %r8, 16(%rbp)
-    movq -88(%rbp), %r12
-    call _tl_side
-    movq -88(%rbp), %rax
-    movq -96(%rbp), %r8
-    call _tl_side
-    movq -96(%rbp), %r10
-    movq -8(%rbp), %r8
-    addq %r8, %rax
-    movq $0, %r8
-    movq %rax, %r9
-    movq %r9, %r10
-"]
-    [want : String
-      "label:
-    movq %rax, %r12
-    movq %rax, -16(%rbp)
-    movq %r8, -24(%rbp)
-    movq %r8, %r10
-    movq %r9, -24(%rbp)
-    movq %rax, -32(%rbp)
-    movq %r8, -40(%rbp)
-    movq -56(%rbp), %rax
-    movq %rax, -64(%rbp)
-    movq %rax, -72(%rbp)
-    movq $7, %rax
-    movq %rax, -104(%rbp)
-    movq -56(%rbp), %rax
-    movq %rax, -80(%rbp)
-    movq %rax, 16(%rbp)
-    movq %r8, 16(%rbp)
-    movq -88(%rbp), %r12
-    call _tl_side
-    movq -88(%rbp), %rax
-    movq -96(%rbp), %r8
-    call _tl_side
-    movq -96(%rbp), %r10
-    movq -8(%rbp), %r8
-    addq %r8, %rax
-    movq $0, %r8
-    movq %rax, %r9
-    movq %r9, %r10
-"]
-    [direct : String
-      (compiler-backend-peephole-forward-frame-load-line
-        "    movq %r8, -24(%rbp)"
-        "    movq -24(%rbp), %r10")]
-    [got : String (compiler-backend-peephole-asm input)]
-    (and (string.eq direct "    movq %r8, %r10") (string.eq got want))))
-
-(define (compiler-backend-peephole-vector-gp-owners-ok?) : bool
-  (let
-    [input : String
-      "    movq 16(%rsp), %r9
-    vmovdqu (%r13,%r9,8), %ymm7
-    movq 16(%rsp), %r9
-    vpaddq (%r15,%r9,8), %ymm7, %ymm7
-    movq 16(%rsp), %r9
-    vmovdqu %ymm7, (%rbx,%r9,8)
-    movq 16(%rsp), %r9
-    vpmovmskb %ymm7, %r9
-    movq 16(%rsp), %r9
-"]
-    [want : String
-      "    movq 16(%rsp), %r9
-    vmovdqu (%r13,%r9,8), %ymm7
-    vpaddq (%r15,%r9,8), %ymm7, %ymm7
-    vmovdqu %ymm7, (%rbx,%r9,8)
-    movq 16(%rsp), %r9
-    vpmovmskb %ymm7, %r9
-    movq 16(%rsp), %r9
-"]
-    [got : String (compiler-backend-peephole-asm input)]
-    (string.eq got want)))
-
-;; An action-2 pair drops the current line and keeps pending. Two consecutive
-;; drops therefore reuse the current parser result slot while the pending
-;; descriptor must remain backed by the other slot.
-(define (compiler-backend-peephole-pending-parse-slot-ok?) : bool
-  (let
-    [input : String
-      "    movq %rax, %r12
-    movq %rax, %r12
-    movq %rax, %r12
-    addq $1, %r13
-"]
-    [want : String "    movq %rax, %r12
-    addq $1, %r13
-"]
-    (string.eq (compiler-backend-peephole-asm input) want)))
-
-;; P22-A1: a spill store whose source register already mirrors the destination
-;; slot writes back the value the slot holds and is dropped. The three positive
-;; shapes are separated from the load by material the ADJACENT pair rules cannot
-;; see through -- an unrelated single-dest op, and a carry-safe block label,
-;; which is the emergency-scavenge `restore ; label ; resave` shape the emitter
-;; actually produces. The negatives pin the invalidation: clobbering the register
-;; and clobbering the slot each keep the store.
-(define (compiler-backend-peephole-dead-mirror-store-ok?) : bool
-  (let
-    [gap-input : String
-      "    movq 72(%rsp), %r9
-    addq $1, %rax
-    movq %r9, 72(%rsp)
-"]
-    [gap-want : String "    movq 72(%rsp), %r9
-    addq $1, %rax
-"]
-    [label-input : String
-      "    movq 72(%rsp), %r9
-.Lf7_carry:
-    movq %r9, 72(%rsp)
-    addq $1, %r9
-"]
-    [label-want : String "    movq 72(%rsp), %r9
-.Lf7_carry:
-    addq $1, %r9
-"]
-    [store-first-input : String
-      "    movq %r9, 72(%rsp)
-    addq $1, %rax
-    movq %r9, 72(%rsp)
-"]
-    [store-first-want : String "    movq %r9, 72(%rsp)
-    addq $1, %rax
-"]
-    [reg-clobbered-input : String
-      "    movq 72(%rsp), %r9
-    addq $1, %r9
-    movq %r9, 72(%rsp)
-"]
-    [slot-clobbered-input : String
-      "    movq 72(%rsp), %r9
-    movq %rax, 72(%rsp)
-    addq $1, %rax
-    movq %r9, 72(%rsp)
-"]
-    [unsafe-label-input : String
-      "    movq 72(%rsp), %r9
-.Lf7_merge:
-    movq %r9, 72(%rsp)
-    addq $1, %r9
-"]
-    [gap-got : String (compiler-backend-peephole-asm gap-input)]
-    [store-first-got : String (compiler-backend-peephole-asm store-first-input)]
-    [reg-clobbered-got : String
-      (compiler-backend-peephole-asm (string.copy (& reg-clobbered-input)))]
-    [slot-clobbered-got : String
-      (compiler-backend-peephole-asm (string.copy (& slot-clobbered-input)))]
-    [unsafe-label-got : String
-      (compiler-backend-peephole-asm (string.copy (& unsafe-label-input)))]
-    [session : CompilerBackendPeepholeTestSession
-      (compiler-backend-peephole-test-session-new)]
-    [_session-reset : unit
-      (compiler-backend-peephole-test-session-reset! session)]
-    [_carry-safe : unit
-      (be_state.compiler-backend-peephole-carry-safe-insert!
-        session.backend-state
-        session.stream
-        ".Lf7_carry")]
-    [label-got : String
-      (compiler-backend-peephole-test-session-asm session label-input)]
-    (and
-      (string.eq gap-got gap-want)
-      (string.eq label-got label-want)
-      (string.eq store-first-got store-first-want)
-      (string.eq reg-clobbered-got reg-clobbered-input)
-      (string.eq slot-clobbered-got slot-clobbered-input)
-      (string.eq unsafe-label-got unsafe-label-input))))
-
-;; Across a call, a callee-saved register's mirror survives only when a load made
-;; it and the frame shows that no callee can write the slot (see the next test).
-;; The slot of a store may be an outgoing argument, which the callee owns and may
-;; overwrite, so the second identical argument store must stay. Text without an
-;; audited frame, as --pic compiles it, could hold an address-taken slot.
-(test
-  backend-peephole-call-drops-store-made-and-unaudited-mirrors
-  (test.assert-string-eq
-    (compiler-backend-peephole-asm
-      "    movq %r14, (%rsp)
-    call _tl_side
-    movq %r14, (%rsp)
-    call _tl_side
-")
-    "    movq %r14, (%rsp)
-    call _tl_side
-    movq %r14, (%rsp)
-    call _tl_side
-"
-    "a call drops a store-made mirror")
-  (test.assert-string-eq
-    (compiler-backend-peephole-asm
-      "    movq 8(%rsp), %r14
-    call _tl_side
-    movq %r14, 8(%rsp)
-    call _tl_side
-")
-    "    movq 8(%rsp), %r14
-    call _tl_side
-    movq %r14, 8(%rsp)
-    call _tl_side
-"
-    "a call drops a load-made mirror without an audited frame"))
-
-;; The recorded two-word object covers 24(%rsp) and 32(%rsp), so a callee may
-;; write both. 16(%rsp) is a private slot, and a slot above the local region
-;; could belong to any recorded object. The address is taken only after the
-;; calls: a loop can reach it first, so its place in the text proves nothing.
-(test
-  backend-peephole-call-drops-mirror-of-address-taken-slot
-  (let
-    [reload : (-> (& str) i64 String)
-      (lambda ([slot : (& str)] [words : i64]) : String
-        (compiler-backend-peephole-test-fpo-asm-with-addr
-          "main"
-          48
-          0
-          5
-          0
-          0
-          0
-          words
-          (str_cat.str-cat
-            "main:\n    subq $56, %rsp\n    movq "
-            slot
-            "(%rsp), %rbx\n    call _tl_side\n    movq "
-            slot
-            "(%rsp), %rcx\n    leaq 24(%rsp), %rdi\n    call _tl_side\n    addq $56, %rsp\n    ret\n")))]
-    (test.assert-true
-      (and
-        (asm-has? (reload "24" 2) "    movq 24(%rsp), %rcx\n")
-        (asm-has? (reload "32" 2) "    movq 32(%rsp), %rcx\n")
-        (asm-has? (reload "72" 2) "    movq 72(%rsp), %rcx\n"))
-      "a call drops the mirror of a slot it may write")
-    (test.assert-true
-      (and
-        (asm-has? (reload "16" 2) "    movq %rbx, %rcx\n")
-        (asm-has? (reload "32" 1) "    movq %rbx, %rcx\n"))
-      "a call keeps the mirror of a slot outside every recorded object")))
-
-;; P22-A2: `movq SRC, %rX` immediately followed by a movq that rewrites the whole
-;; of %rX without reading it drops the first line. The negatives pin the two
-;; guards: a source that reads the register (bare or as a memory base/index) and
-;; an untracked destination (%rbp) both keep the pair.
-(define (compiler-backend-peephole-dead-reg-def-ok?) : bool
-  (let
-    [input : String
-      "    movq 72(%rsp), %r9
-    movq %rax, %r9
-    movq %r9, 8(%rsp)
-"]
-    [want : String "    movq %rax, %r9
-    movq %r9, 8(%rsp)
-"]
-    [read-input : String
-      "    movq 72(%rsp), %r9
-    movq (%r9), %r9
-    movq %r9, 8(%rsp)
-"]
-    [index-input : String
-      "    movq 72(%rsp), %r9
-    movq 16(%rbx,%r9,8), %r9
-    movq %r9, 8(%rsp)
-"]
-    [untracked-input : String
-      "    movq 72(%rsp), %rbp
-    movq %rax, %rbp
-    movq %rbp, 8(%rsp)
-"]
-    [got : String (compiler-backend-peephole-asm input)]
-    [read-got : String
-      (compiler-backend-peephole-asm (string.copy (& read-input)))]
-    [index-got : String
-      (compiler-backend-peephole-asm (string.copy (& index-input)))]
-    [untracked-got : String
-      (compiler-backend-peephole-asm (string.copy (& untracked-input)))]
-    (and
-      (string.eq got want)
-      (string.eq read-got read-input)
-      (string.eq index-got index-input)
-      (string.eq untracked-got untracked-input))))
-
-(define (compiler-backend-peephole-detailed-abort-guard-ok?) : bool
-  (let
-    [input : String
-      "    movq -8(%rbp), %r10
-    cmpq $5, 16(%rbp)
-    ja .Lf0_bounds_ok.1
-    pushq 16(%rbp)
-    pushq $5
-    # tl_abort_operand_stage
-    popq %rsi
-    popq %rdx
-    call .L_tl_abort_tl_oob_abort_at
-.L_tl_abort_site_1_bounds:
-    .tl_abort_row .L_tl_abort_site_1_bounds, .L_tl_str_fat, 4, 9, tl_oob_abort_at
-.Lf0_bounds_ok.1:
-    movq -8(%rbp), %r10
-    movq (%r10), %rax
-"]
-    [want : String
-      "    movq -8(%rbp), %r10
-    cmpq $5, 16(%rbp)
-    ja .Lf0_bounds_ok.1
-    pushq 16(%rbp)
-    pushq $5
-    # tl_abort_operand_stage
-    popq %rsi
-    popq %rdx
-    call .L_tl_abort_tl_oob_abort_at
-.L_tl_abort_site_1_bounds:
-    .tl_abort_row .L_tl_abort_site_1_bounds, .L_tl_str_fat, 4, 9, tl_oob_abort_at
-.Lf0_bounds_ok.1:
-    movq (%r10), %rax
-"]
-    [got : String (compiler-backend-peephole-asm input)]
-    (string.eq got want)))
-
-;; The folded fallthrough-`jmp` deletion: a candidate whose target is reached
-;; across label definitions only is excised; anything else keeps it.
-(define (compiler-backend-peephole-drop-fallthrough-chain-ok?) : bool
-  (let
-    [chain-input : String
-      "    movq $1, %rax
-    jmp .Lmerge
-.Lelse:
-.Lmerge:
-    movq %rax, -8(%rbp)
-"]
-    [chain-want : String
-      "    movq $1, %rax
-.Lelse:
-.Lmerge:
-    movq %rax, -8(%rbp)
-"]
-    [kept-input : String
-      "    movq $1, %rax
-    jmp .Lmerge
-.Lelse:
-    movq $2, %rax
-.Lmerge:
-    movq %rax, -8(%rbp)
-"]
-    [end-input : String "    movq $1, %rax
-    jmp .Lmerge
-"]
-    [backward-input : String ".Lloop:
-    movq $1, %rax
-    jmp .Lloop
-"]
-    [chain-got : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough chain-input)]
-    [kept-got : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough
-        (string.copy (& kept-input)))]
-    [end-got : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough
-        (string.copy (& end-input)))]
-    [backward-got : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough
-        (string.copy (& backward-input)))]
-    (and
-      (string.eq chain-got chain-want)
-      (string.eq kept-got kept-input)
-      (string.eq end-got end-input)
-      (string.eq backward-got backward-input))))
-
-;; Sharpest edge of the folded deletion: with the `jmp` suppressed the guard-ok
-;; label must still see prev-abort? = true, so the owner map carries and the
-;; reload after the label is elided.
-(define (compiler-backend-peephole-drop-fallthrough-abort-guard-ok?) : bool
-  (let
-    [input : String
-      "    movq -8(%rbp), %r10
-    cmpq $5, 16(%rbp)
-    ja .Lf0_bounds_ok.1
-    pushq 16(%rbp)
-    pushq $5
-    # tl_abort_operand_stage
-    popq %rsi
-    popq %rdx
-    call .L_tl_abort_tl_oob_abort_at
-    jmp .Lf0_bounds_ok.1
-.Lf0_bounds_ok.1:
-    movq -8(%rbp), %r10
-    movq (%r10), %rax
-"]
-    [want : String
-      "    movq -8(%rbp), %r10
-    cmpq $5, 16(%rbp)
-    ja .Lf0_bounds_ok.1
-    pushq 16(%rbp)
-    pushq $5
-    # tl_abort_operand_stage
-    popq %rsi
-    popq %rdx
-    call .L_tl_abort_tl_oob_abort_at
-.Lf0_bounds_ok.1:
-    movq (%r10), %rax
-"]
-    [got : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough input)]
-    (string.eq got want)))
-
-(define (compiler-backend-deadstore-sweep-win64-rbp-frame-ok?) : bool
-  (let
-    [input : String
-      "main:
-    pushq %rbp
-    .seh_pushreg %rbp
-    movq %rsp, %rbp
-    .seh_setframe %rbp, 0
-    subq $48, %rsp
-    .seh_stackalloc 48
-    .seh_endprologue
-    movq %r9, 40(%rsp)
-    leave
-    ret
-    .seh_endproc
-"]
-    [want : String
-      "main:
-    pushq %rbp
-    .seh_pushreg %rbp
-    movq %rsp, %rbp
-    .seh_setframe %rbp, 0
-    subq $48, %rsp
-    .seh_stackalloc 48
-    .seh_endprologue
-    leave
-    ret
-    .seh_endproc
-"]
-    [got : String
-      (compiler-backend-peephole-test-win64-asm "main" 48 1 0 0 0 input)]
-    (string.eq got want)))
-
-(define (compiler-backend-deadstore-sweep-win64-csr-stays-ok?) : bool
-  (let
-    [input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq %r12, 32(%rsp)
-    leave
-    ret
-"]
-    [got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        1
-        0
-        0
-        0
-        (string.copy (& input)))]
-    (string.eq got input)))
-
-(define (compiler-backend-deadstore-sweep-win64-address-stays-ok?) : bool
-  (let
-    [input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq %r9, 40(%rsp)
-    leaq 40(%rsp), %rax
-    leave
-    ret
-"]
-    [got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        1
-        0
-        0
-        0
-        (string.copy (& input)))]
-    (string.eq got input)))
-
-(define (compiler-backend-deadstore-sweep-win64-pop-tail-ok?) : bool
-  (let
-    [input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq %r9, 40(%rsp)
-    leaq 24(%rsp), %rsp
-    popq %r13
-    popq %r12
-    leave
-    ret
-"]
-    [want : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    leaq 24(%rsp), %rsp
-    popq %r13
-    popq %r12
-    leave
-    ret
-"]
-    [got : String
-      (compiler-backend-peephole-test-win64-asm "main" 48 1 0 0 0 input)]
-    (string.eq got want)))
-
-(define (compiler-backend-deadstore-sweep-linux-leave-poisons-ok?) : bool
-  (let
-    [input : String
-      "main:
-    subq $56, %rsp
-    movq %r9, 40(%rsp)
-    leave
-    ret
-"]
-    [got : String
-      (compiler-backend-peephole-test-fpo-asm
-        "main"
-        48
-        0
-        1
-        0
-        0
-        0
-        (string.copy (& input)))]
-    (string.eq got input)))
-
-;; #7645: movq also transfers eight bytes between XMM and memory. Such stores
-;; are ABI payload writes, not scalar spill candidates; the frame-store sweep
-;; must never discard one merely because no later assembly line reads the slot.
-(define (compiler-backend-deadstore-sweep-xmm-store-stays-ok?) : bool
-  (let
-    [input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq %xmm2, 40(%rsp)
-    leave
-    ret
-"]
-    [got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        1
-        0
-        0
-        0
-        (string.copy (& input)))]
-    (string.eq got input)))
-
-(define (compiler-backend-deadstore-sweep-metadata-consumed-ok?) : bool
-  (let
-    [first : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq %r9, 40(%rsp)
-    leave
-    ret
-"]
-    [first-want : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    leave
-    ret
-"]
-    [second : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq %r9, 40(%rsp)
-    leave
-    ret
-"]
-    [session : CompilerBackendPeepholeTestSession
-      (compiler-backend-peephole-test-session-new)]
-    [_reset : unit (compiler-backend-peephole-test-session-reset! session)]
-    [_record : unit
-      (compiler-backend-peephole-test-session-win64! session "main" 48 1 0 0 0)]
-    [first-got : String
-      (compiler-backend-peephole-test-session-asm session first)]
-    [second-got : String
-      (compiler-backend-peephole-test-session-asm
-        session
-        (string.copy (& second)))]
-    (and (string.eq first-got first-want) (string.eq second-got second))))
-
-;; Pass 2's coverage bitmap serves the many-read tail: 50 live store+read
-;; pairs and 50 dead stores interleaved, so the dead stores are swept and the
-;; live ones kept, with the reads landing both before and after the stores.
-(define (compiler-backend-deadstore-sweep-coverage-many-reads-ok?) : bool
-  (let
-    [input-buf : text_buf.TextBuf (text_buf.empty)]
-    [want-buf : text_buf.TextBuf (text_buf.empty)]
-    (set!
-      input-buf
-      (text_buf.append
-        input-buf
-        "main:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $808, %rsp\n"))
-    (set!
-      want-buf
-      (text_buf.append
-        want-buf
-        "main:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $808, %rsp\n"))
-    (for [k (iterator.range 0 50)]
-      (let
-        [a : i64 (+ 8 (* 16 k))]
-        [b : i64 (+ 16 (* 16 k))]
-        [reg : String
-          (if (= (% k 3) 0)
-            "%r10"
-            (if (= (% k 3) 1)
-              "%r11"
-              "%rax"))]
-        (set!
-          input-buf
-          (text_buf.append
-            input-buf
-            (str_cat.str-cat
-              "    movq $"
-              (string.int->string k)
-              ", "
-              (string.int->string a)
-              "(%rsp)\n    movq $"
-              (string.int->string k)
-              ", "
-              (string.int->string b)
-              "(%rsp)\n    movq "
-              (string.int->string a)
-              "(%rsp), "
-              reg
-              "\n")))
-        (set!
-          want-buf
-          (text_buf.append
-            want-buf
-            (str_cat.str-cat
-              "    movq $"
-              (string.int->string k)
-              ", "
-              (string.int->string a)
-              "(%rsp)\n    movq "
-              (string.int->string a)
-              "(%rsp), "
-              reg
-              "\n")))))
-    (let
-      [input : String
-        (text_buf.render (text_buf.append input-buf "    leave\n    ret\n"))]
-      [want : String
-        (text_buf.render (text_buf.append want-buf "    leave\n    ret\n"))]
-      [got : String
-        (compiler-backend-peephole-test-win64-asm "main" 808 100 0 0 0 input)]
-      (string.eq got want))))
-
-;; Byte-granular coverage: unaligned and wide reads overlap exactly by byte
-;; range, not by slot.
-(define (compiler-backend-deadstore-sweep-coverage-unaligned-ok?) : bool
-  (let
-    [head : String
-      "main:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $48, %rsp\n"]
-    [tail : String "    leave\n    ret\n"]
-    [no-overlap-input : String
-      (str_cat.str-cat
-        head
-        "    movq $1, 8(%rsp)\n    movdqa 16(%rsp), %xmm0\n"
-        tail)]
-    [wide-overlap-input : String
-      (str_cat.str-cat
-        head
-        "    movq $1, 8(%rsp)\n    movdqa 12(%rsp), %xmm0\n"
-        tail)]
-    [narrow-overlap-input : String
-      (str_cat.str-cat
-        head
-        "    movq $1, 16(%rsp)\n    movq 20(%rsp), %rax\n"
-        tail)]
-    [no-overlap-got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        5
-        0
-        0
-        0
-        no-overlap-input)]
-    [wide-overlap-got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        5
-        0
-        0
-        0
-        (string.copy (& wide-overlap-input)))]
-    [narrow-overlap-got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        5
-        0
-        0
-        0
-        (string.copy (& narrow-overlap-input)))]
-    (and
-      (string.eq
-        no-overlap-got
-        (str_cat.str-cat head "    movdqa 16(%rsp), %xmm0\n" tail))
-      (string.eq wide-overlap-got wide-overlap-input)
-      (string.eq narrow-overlap-got narrow-overlap-input))))
-
-;; A candidate at exactly c == hi: an adjacent read ending at hi does not
-;; cover [hi, hi+8), so the store is swept; a read of the slot keeps it.
-(define (compiler-backend-deadstore-sweep-coverage-hi-edge-ok?) : bool
-  (let
-    [head : String
-      "main:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $48, %rsp\n"]
-    [tail : String "    leave\n    ret\n"]
-    [adjacent-input : String
-      (str_cat.str-cat
-        head
-        "    movq $1, 40(%rsp)\n    movq 32(%rsp), %rax\n"
-        tail)]
-    [covered-input : String
-      (str_cat.str-cat
-        head
-        "    movq $1, 40(%rsp)\n    movq 40(%rsp), %rax\n"
-        tail)]
-    [adjacent-got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        5
-        0
-        0
-        0
-        adjacent-input)]
-    [covered-got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        5
-        0
-        0
-        0
-        (string.copy (& covered-input)))]
-    (and
-      (string.eq
-        adjacent-got
-        (str_cat.str-cat head "    movq 32(%rsp), %rax\n" tail))
-      (string.eq covered-got covered-input))))
-
-;; Both sides of the coverage-word cap produce the same decisions: the
-;; under-cap frame uses the bitmap, the over-cap frame falls back to the
-;; exact per-candidate scan.
-(define (compiler-backend-deadstore-sweep-coverage-cap-ok?) : bool
-  (let
-    [under-input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $262192, %rsp
-    movq $1, 262184(%rsp)
-    movq $2, 48(%rsp)
-    movq 48(%rsp), %rax
-    leave
-    ret
-"]
-    [under-want : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $262192, %rsp
-    movq $2, 48(%rsp)
-    movq 48(%rsp), %rax
-    leave
-    ret
-"]
-    [over-input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $262200, %rsp
-    movq $1, 262192(%rsp)
-    movq $2, 48(%rsp)
-    movq 48(%rsp), %rax
-    leave
-    ret
-"]
-    [over-want : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $262200, %rsp
-    movq $2, 48(%rsp)
-    movq 48(%rsp), %rax
-    leave
-    ret
-"]
-    [under-got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        262192
-        32768
-        0
-        0
-        0
-        under-input)]
-    [over-got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        262200
-        32769
-        0
-        0
-        0
-        over-input)]
-    (and (string.eq under-got under-want) (string.eq over-got over-want))))
-
-;; A leaq watermark poisons upward: candidates at or above the leaq's offset
-;; stay even when no read names them; candidates below it are still swept.
-(define (compiler-backend-deadstore-sweep-leaq-watermark-ok?) : bool
-  (let
-    [input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq $1, 32(%rsp)
-    movq $2, 16(%rsp)
-    leaq 24(%rsp), %rax
-    leave
-    ret
-"]
-    [want : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq $1, 32(%rsp)
-    leaq 24(%rsp), %rax
-    leave
-    ret
-"]
-    [got : String
-      (compiler-backend-peephole-test-win64-asm "main" 48 5 0 0 0 input)]
-    (string.eq got want)))
-
-;; A recorded address extent, not a poison-everything watermark, bounds the
-;; leaq: the leaq at 16 resolves to the object whose span contains it, so the
-;; second word's store at 24 stays. Narrowing that object to one word leaves
-;; the leaq inside it and makes the store at 24 sweepable, which is exactly
-;; the under-protection the whole-object span prevents.
-(define (compiler-backend-deadstore-sweep-extent-input) : String
-  "main:
-    subq $48, %rsp
-    movq $1, 16(%rsp)
-    movq $2, 24(%rsp)
-    leaq 16(%rsp), %rax
-    addq $48, %rsp
-    ret
-")
-
-(define (compiler-backend-deadstore-sweep-extent-want) : String
-  "main:
-    subq $48, %rsp
-    movq $1, 16(%rsp)
-    leaq 16(%rsp), %rax
-    addq $48, %rsp
-    ret
-")
-
-;; A recorded address extent, not a poison-everything watermark, bounds the
-;; leaq: the leaq at 24 resolves to the object whose span contains it, so the
-;; later word's store at 32 stays. Narrowing that object to one word leaves
-;; the leaq inside it and makes the store at 32 sweepable, which is exactly
-;; the under-protection the whole-object span prevents.
-(define (compiler-backend-deadstore-sweep-leaq-extent-ok?) : bool
-  (let
-    [wide : String
-      (compiler-backend-peephole-test-fpo-asm-with-addr
-        "main"
-        48
-        0
-        4
-        0
-        0
-        0
-        2
-        (compiler-backend-deadstore-sweep-extent-input))]
-    [narrow : String
-      (compiler-backend-peephole-test-fpo-asm-with-addr
-        "main"
-        48
-        0
-        4
-        0
-        0
-        0
-        1
-        (compiler-backend-deadstore-sweep-extent-input))]
-    (and
-      (string.eq wide (compiler-backend-deadstore-sweep-extent-input))
-      (string.eq narrow (compiler-backend-deadstore-sweep-extent-want)))))
-
-(define (compiler-backend-deadstore-sweep-wide-frame-input) : String
-  "main:
-    subq $300008, %rsp
-    movq $1, 200000(%rsp)
-    leaq 200000(%rsp), %rax
-    addq $300008, %rsp
-    ret
-")
-
-;; A frame wider than the coverage bitmap window (4096 words = 256 KB) takes
-;; the watermark path: the poison scan must not index the bitmap that path
-;; never allocates. A 320,000-byte variable window is the smallest shape that
-;; crosses it, and the leaq keeps the store below it.
-(define (compiler-backend-deadstore-sweep-wide-frame-ok?) : bool
-  (string.eq
-    (compiler-backend-peephole-test-fpo-asm
-      "main"
-      300000
-      0
-      40000
-      0
-      0
-      0
-      (compiler-backend-deadstore-sweep-wide-frame-input))
-    (compiler-backend-deadstore-sweep-wide-frame-input)))
-
-;; The reads set is region-wide: a read before the store keeps it just as a
-;; read after it does.
-(define (compiler-backend-deadstore-sweep-read-before-store-ok?) : bool
-  (let
-    [head : String
-      "main:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $48, %rsp\n"]
-    [tail : String "    leave\n    ret\n"]
-    [before-input : String
-      (str_cat.str-cat
-        head
-        "    movq 40(%rsp), %rax\n    movq $1, 40(%rsp)\n"
-        tail)]
-    [after-input : String
-      (str_cat.str-cat
-        head
-        "    movq $1, 40(%rsp)\n    movq 40(%rsp), %rax\n"
-        tail)]
-    [before-got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        5
-        0
-        0
-        0
-        (string.copy (& before-input)))]
-    [after-got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        5
-        0
-        0
-        0
-        (string.copy (& after-input)))]
-    (and (string.eq before-got before-input) (string.eq after-got after-input))))
-
-;; The coverage window spans both eligibility windows: emergency-slot
-;; candidates are swept or kept by the same bitmap when the em window is
-;; non-empty (em-slot-offset -512, 2 slots -> em window [-528, -408]).
-(define (compiler-backend-deadstore-sweep-coverage-em-window-ok?) : bool
-  (let
-    [input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq $1, -520(%rsp)
-    movq $2, -512(%rsp)
-    movq -512(%rsp), %rax
-    leave
-    ret
-"]
-    [want : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq $2, -512(%rsp)
-    movq -512(%rsp), %rax
-    leave
-    ret
-"]
-    [got : String
-      (compiler-backend-peephole-test-win64-asm "main" 48 5 -512 2 0 input)]
-    (string.eq got want)))
-
-;; An inert record following a candidate must still poison
-;; a Win64 epilogue tail, so nothing in the region is swept.
-(define (compiler-backend-deadstore-sweep-win64-inert-tail-poison-ok?) : bool
-  (let
-    [input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq $1, 40(%rsp)
-    leaq 24(%rsp), %rsp
-    movq %rax, %rbx
-    leave
-    ret
-"]
-    [got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        1
-        0
-        0
-        0
-        (string.copy (& input)))]
-    (string.eq got input)))
-
-;; A final store is resolved when the producer closes the function.
-;; A store inside a Win64 epilogue tail still poisons the region.
-(define (compiler-backend-deadstore-sweep-candidate-last-ok?) : bool
-  (let
-    [last-input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq $1, 40(%rsp)
-"]
-    [last-want : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-"]
-    [tail-input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq $1, 40(%rsp)
-    leaq 24(%rsp), %rsp
-    movq $2, 40(%rsp)
-"]
-    [last-got : String
-      (compiler-backend-peephole-test-win64-asm "main" 48 1 0 0 0 last-input)]
-    [tail-got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        1
-        0
-        0
-        0
-        (string.copy (& tail-input)))]
-    (and (string.eq last-got last-want) (string.eq tail-got tail-input))))
-
-;; The candidate verifier's comma hint: a one-space `movq src, N(%rsp)` store
-;; uses the descriptor's comma position (same decision as the scan), while a
-;; two-space operand line takes the scan path and is not a candidate, both
-;; exactly as before.
-(define (compiler-backend-deadstore-sweep-candidate-comma-hint-ok?) : bool
-  (let
-    [hint-input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq $1, 40(%rsp)
-    movq $2, 32(%rsp)
-    movq 40(%rsp), %rax
-    leave
-    ret
-"]
-    [hint-want : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq $1, 40(%rsp)
-    movq 40(%rsp), %rax
-    leave
-    ret
-"]
-    [two-space-input : String
-      "main:
-    pushq %rbp
-    movq %rsp, %rbp
-    subq $48, %rsp
-    movq  $1, 40(%rsp)
-    leave
-    ret
-"]
-    [hint-got : String
-      (compiler-backend-peephole-test-win64-asm "main" 48 2 0 0 0 hint-input)]
-    [two-space-got : String
-      (compiler-backend-peephole-test-win64-asm
-        "main"
-        48
-        2
-        0
-        0
-        0
-        (string.copy (& two-space-input)))]
-    (and
-      (string.eq hint-got hint-want)
-      (string.eq two-space-got two-space-input))))
-
-(define (compiler-backend-deadstore-sweep-win64-ok?) : bool
-  (and
-    (compiler-backend-deadstore-sweep-win64-rbp-frame-ok?)
-    (compiler-backend-deadstore-sweep-win64-csr-stays-ok?)
-    (compiler-backend-deadstore-sweep-win64-address-stays-ok?)
-    (compiler-backend-deadstore-sweep-win64-pop-tail-ok?)
-    (compiler-backend-deadstore-sweep-linux-leave-poisons-ok?)
-    (compiler-backend-deadstore-sweep-xmm-store-stays-ok?)
-    (compiler-backend-deadstore-sweep-metadata-consumed-ok?)
-    (compiler-backend-deadstore-sweep-coverage-many-reads-ok?)
-    (compiler-backend-deadstore-sweep-coverage-unaligned-ok?)
-    (compiler-backend-deadstore-sweep-coverage-hi-edge-ok?)
-    (compiler-backend-deadstore-sweep-coverage-cap-ok?)
-    (compiler-backend-deadstore-sweep-leaq-watermark-ok?)
-    (compiler-backend-deadstore-sweep-leaq-extent-ok?)
-    (compiler-backend-deadstore-sweep-wide-frame-ok?)
-    (compiler-backend-deadstore-sweep-read-before-store-ok?)
-    (compiler-backend-deadstore-sweep-coverage-em-window-ok?)
-    (compiler-backend-deadstore-sweep-win64-inert-tail-poison-ok?)
-    (compiler-backend-deadstore-sweep-candidate-last-ok?)
-    (compiler-backend-deadstore-sweep-candidate-comma-hint-ok?)))
-
-(define (compiler-backend-r10-dead-scan-long-gap-ok?) : bool
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [asm : String
-      "    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rax, %rax
-    movq %rcx, %r10
-"]
-    [data : (Ptr u8)
-      (unsafe
-        (string-data asm))]
-    [n : i64 (string.string-length asm)]
-    (compiler-backend-peephole-r10-dead-after? backend-state asm data 0 n)))
-
-;; FLAGS-1. `subq $1, %r` + `testq %r, %r` + `jge` is the counted-down loop
-;; latch IV-AFF leaves; the arithmetic set ZF and SF from the value the `test`
-;; reads, so the `test` goes and `jge` (SF = 0 once OF = 0) becomes `jns`; `jl`
-;; becomes `js`; `je`/`jne` keep their spelling. A branch that reads OF or CF
-;; (`jg`), a label between the writer and the `test`, or a `test` on another
-;; register keep the `test`.
-(define (compiler-backend-peephole-flags-branch-case [body : String]) : String
-  (compiler-backend-peephole-asm-once
-    (str_cat.str-cat ".text\n.globl f\nf:\n" body "    ret\n")))
-
-(define (compiler-backend-peephole-flags-branch-ok?) : bool
-  (let
-    [ge : String
-      (compiler-backend-peephole-flags-branch-case
-        "    subq $1, %rsi\n    testq %rsi, %rsi\n    jge .La\n    movq %rsi, %rax\n.La:\n")]
-    [lt : String
-      (compiler-backend-peephole-flags-branch-case
-        "    addq %rdx, %rcx\n    testq %rcx, %rcx\n    jl .Lb\n    movq %rcx, %rax\n.Lb:\n")]
-    [eq : String
-      (compiler-backend-peephole-flags-branch-case
-        "    xorq %rdx, %r9\n    testq %r9, %r9\n    jne .Lc\n    movq %r9, %rax\n.Lc:\n")]
-    [gt : String
-      (compiler-backend-peephole-flags-branch-case
-        "    subq $1, %rsi\n    testq %rsi, %rsi\n    jg .Ld\n    movq %rsi, %rax\n.Ld:\n")]
-    [label : String
-      (compiler-backend-peephole-flags-branch-case
-        "    subq $1, %rsi\n.Lm:\n    testq %rsi, %rsi\n    jge .Le\n    movq %rsi, %rax\n.Le:\n")]
-    [other : String
-      (compiler-backend-peephole-flags-branch-case
-        "    subq $1, %rsi\n    testq %rdi, %rdi\n    jge .Lf\n    movq %rsi, %rax\n.Lf:\n")]
-    (and
-      (asm-has? ge "    subq $1, %rsi\n    jns .La\n")
-      (asm-lacks? ge "testq")
-      (asm-has? lt "    addq %rdx, %rcx\n    js .Lb\n")
-      (asm-has? eq "    xorq %rdx, %r9\n    jne .Lc\n")
-      (asm-has? gt "    testq %rsi, %rsi\n    jg .Ld\n")
-      (asm-has? label "    testq %rsi, %rsi\n    jge .Le\n")
-      (asm-has? other "    testq %rdi, %rdi\n    jge .Lf\n"))))
-
-;; The grouped TextBuf path must preserve pairs that cross arbitrary physical
-;; chunks, while splitting safely at the following function's `.globl` chunk.
-(define (compiler-backend-chunked-peephole-equivalent?) : bool
-  (let
-    [chunks : text_buf.TextBuf
-      (text_buf.append
-        (text_buf.append
-          (text_buf.append
-            (text_buf.append
-              (text_buf.empty)
-              ".text\n.globl first\nfirst:\n    movq %rax, %r")
-            "10\n    movq 8(%r10), %r8\n")
-          ".globl second\nsecond:\n    movq %rax, -8(%rbp)\n")
-        "    movq -8(%rbp), %r9\n")]
-    [input : String (text_buf.render (text_buf.clone-text-buf (& chunks)))]
-    [legacy : String (compiler-backend-peephole-asm-once input)]
-    [chunked : String
-      (text_buf.render (compiler-backend-peephole-text-buf-once chunks))]
-    (string.eq legacy chunked)))
-
-;; Exercise both final-record consumers. The fixtures omit layout and
-;; fallthrough-jump deletion so the final pass sees the exact incoming edges.
-(define (compiler-backend-tail-test-stream [asm : (& str)]) : String
-  (text_buf.render
-    (compiler-backend-peephole-text-buf-once
-      (text_buf.append (text_buf.empty) (string.copy asm)))))
-
-;; COLD-1: the render moves each abort stub behind its function and inverts
-;; the check's branch; a guard that is not a pure abort stub stays inline.
-(define (compiler-backend-cold-split-source) : String
-  (str_cat.str-cat
-    ".text\n.globl f\n    .type f,@function\nf:\n"
-    "    cmpq %r9, %rdi\n    jb .Lf0_bounds_ok.1\n"
-    "    pushq %r9\n    pushq %rdi\n"
-    "    # tl_abort_operand_stage\n"
-    "    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_oob_abort_at\n"
-    ".L_tl_abort_site_1_bounds:\n"
-    "    .tl_abort_row f, .L_tl_abort_site_1_bounds, .L_path, \"f.tl\", 16393, tl_oob_abort_at\n"
-    ".Lf0_bounds_ok.1:\n"
-    "    testq %r8, %r8\n    jne 1f\n    call tl_div_abort\n1:\n"
-    "    cmpq $0, %rax\n    jb .Lf0_mixed\n    testq %rcx, %rcx\n"
-    "    jne .Lf0_mixed\n    call tl_oob_abort\n.Lf0_mixed:\n"
-    "    cmpq $5, %rax\n    jb .Lf0_calls\n    call helper\n"
-    "    call tl_oob_abort\n.Lf0_calls:\n"
-    "    cmpq $3, %rax\n    jne .Lf0_keep\n    movq $1, %rax\n"
-    ".Lf0_keep:\n    ret\n    .size f, . - f\n"))
-
-(define (compiler-backend-cold-split-ok?) : bool
-  (let
-    [out : String
-      (text_buf.render
-        (compiler-backend-peephole-text-buf-once
-          (text_buf.append
-            (text_buf.empty)
-            (compiler-backend-cold-split-source))))]
-    [ret-at : i64 (backend.compiler-backend-string-find-from out "    ret\n" 0)]
-    [bounds-stub-at : i64
-      (backend.compiler-backend-string-find-from
-        out
-        ".Lf0_bounds_ok.1.cold:\n    movq %rdi, %rsi\n    movq %r9, %rdx\n"
-        0)]
-    [div-stub-at : i64
-      (backend.compiler-backend-string-find-from
-        out
-        ".Lf0_bounds_ok.1.stub1.cold:\n    call tl_div_abort\n.Lf0_mixed.cold:\n"
-        0)]
-    [size-at : i64
-      (backend.compiler-backend-string-find-from out "    .size f, . - f\n" 0)]
-    (and
-      ;; Named continuation: the passing check falls through.
-      (asm-has?
-        out
-        "    cmpq %r9, %rdi\n    jae .Lf0_bounds_ok.1.cold\n.Lf0_bounds_ok.1:\n    testq %r8, %r8\n")
-      ;; Numeric `1:` without a site label: named after the closest preceding
-      ;; label, with `1:` kept in place.
-      (asm-has?
-        out
-        "    je .Lf0_bounds_ok.1.stub1.cold\n1:\n    cmpq $0, %rax\n")
-      ;; A guard whose skipped text holds a conditional jump is no stub; the
-      ;; inner guard it skips is one, and still moves. A returning call in the
-      ;; skipped text disqualifies it, and an ordinary branch is no guard:
-      ;; both stay exactly as emitted.
-      (asm-has?
-        out
-        "    jb .Lf0_mixed\n    testq %rcx, %rcx\n    je .Lf0_mixed.cold\n.Lf0_mixed:\n")
-      (asm-has?
-        out
-        "    jb .Lf0_calls\n    call helper\n    call tl_oob_abort\n.Lf0_calls:\n")
-      (asm-has? out "    jne .Lf0_keep\n    movq $1, %rax\n")
-      ;; The return label and its row stay with the cold call inside the
-      ;; function range. The noreturn call needs no jump to the continuation.
-      (asm-has?
-        out
-        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row f, .L_tl_abort_site_1_bounds, .L_path, \"f.tl\", 16393, tl_oob_abort_at\n.Lf0_bounds_ok.1.stub1.cold:\n")
-      (asm-lacks? out "    pushq " "    popq ")
-      (asm-lacks? out "_bounds_end")
-      (asm-lacks? out ".back")
-      (> ret-at 0)
-      (> bounds-stub-at ret-at)
-      (> div-stub-at bounds-stub-at)
-      (> size-at div-stub-at)
-      (asm-lacks? out "    jb .Lf0_bounds_ok.1\n"))))
-
-;; COLD-1 sharing: stubs of one function whose whole body is the same
-;; argument-free abort call are emitted once, and every check jumps there. A
-;; different abort keeps its own stub, and no stub is shared across functions.
-(define (compiler-backend-cold-share-source) : String
-  (str_cat.str-cat
-    ".text\n.globl f\n    .type f,@function\nf:\n"
-    "    cmpq %r9, %rdi\n    jb .Lf0_a\n    call tl_oob_abort\n.Lf0_a:\n"
-    "    cmpq %r9, %rsi\n    jb .Lf0_b\n    call tl_oob_abort\n.Lf0_b:\n"
-    "    testq %r8, %r8\n    jne .Lf0_c\n    call tl_div_abort\n.Lf0_c:\n"
-    "    ret\n    .size f, . - f\n"
-    ".globl g\n    .type g,@function\ng:\n"
-    "    cmpq %r9, %rdi\n    jb .Lf1_a\n    call tl_oob_abort\n.Lf1_a:\n"
-    "    ret\n    .size g, . - g\n"))
-
-(define (compiler-backend-cold-share-ok?) : bool
-  (let
-    [out : String
-      (text_buf.render
-        (compiler-backend-peephole-text-buf-once
-          (text_buf.append
-            (text_buf.empty)
-            (compiler-backend-cold-share-source))))]
-    (and
-      (asm-has?
-        out
-        "    cmpq %r9, %rdi\n    jae .Lf0_a.cold\n.Lf0_a:\n    cmpq %r9, %rsi\n    jae .Lf0_a.cold\n.Lf0_b:\n")
-      (asm-has?
-        out
-        "    testq %r8, %r8\n    je .Lf0_c.cold\n.Lf0_c:\n    ret\n")
-      (asm-has?
-        out
-        ".Lf0_a.cold:\n    call tl_oob_abort\n.Lf0_c.cold:\n    call tl_div_abort\n    .size f, . - f\n")
-      (asm-lacks? out ".Lf0_b.cold")
-      (asm-has?
-        out
-        "    jae .Lf1_a.cold\n.Lf1_a:\n    ret\n.Lf1_a.cold:\n    call tl_oob_abort\n    .size g, . - g\n"))))
-
-(test
-  peephole-cold-shares-only-identical-trapping-aborts
-  (let
-    [input
-      ".text
-.globl f
-f:
-    jne .Lf0_a
-    call tl_div_abort
-.Lf0_a:
-    jne .Lf0_b
-    call tl_div_abort
-    ud2
-.Lf0_b:
-    jne .Lf0_c
-    call tl_div_abort
-    ud2
-.Lf0_c:
-    jne .Lf0_d
-    call tl_shift_abort
-    ud2
-.Lf0_d:
-    jne .Lf0_e
-    call tl_div_abort
-    nop
-.Lf0_e:
-    ret
-    .size f, . - f
-.globl g
-g:
-    jne .Lf1_a
-    call tl_div_abort
-    ud2
-.Lf1_a:
-    ret
-    .size g, . - g
-"]
-    [out (compiler-backend-tail-test-stream (& input))]
-    (test.assert-true
-      (and
-        (= (backend.compiler-backend-string-count out "    je .Lf0_b.cold\n") 2)
-        (asm-lacks? out ".Lf0_c.cold")
-        (asm-has?
-          out
-          ".Lf0_a.cold:\n    call tl_div_abort\n.Lf0_b.cold:\n    call tl_div_abort\n    ud2\n"
-          ".Lf0_d.cold:\n    call tl_shift_abort\n    ud2\n"
-          ".Lf0_e.cold:\n    call tl_div_abort\n    nop\n"
-          ".Lf1_a.cold:\n    call tl_div_abort\n    ud2\n"))
-      "only identical call and trap pairs in one function share a failure target")))
-
-(test
-  peephole-cold-shares-only-equivalent-located-aborts
-  (let
-    [input : String
-      (str_cat.str-cat
-        ".text\n.globl f\n    .type f,@function\nf:\n"
-        "    cmpq %r9, %rdi\n    jb .Lf0_a\n    movq %r9, %rdx\n"
-        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n"
-        "    .tl_abort_row f, .L_tl_abort_site_1_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_a:\n"
-        "    cmpq %r9, %rdi\n    jb .Lf0_b\n    movq %r9, %rdx\n"
-        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_2_bounds:\n"
-        "    .tl_abort_row f, .L_tl_abort_site_2_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_b:\n"
-        "    cmpq %r9, %rdi\n    jb .Lf0_c\n    movq %r9, %rdx\n"
-        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_3_bounds:\n"
-        "    .tl_abort_row f, .L_tl_abort_site_3_bounds, .L_path, \"f.tl\", 4098, tl_oob_abort_at\n.Lf0_c:\n"
-        "    cmpq %r8, %rdi\n    jb .Lf0_d\n    movq %r8, %rdx\n"
-        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_4_bounds:\n"
-        "    .tl_abort_row f, .L_tl_abort_site_4_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_d:\n"
-        "    ret\n    .size f, . - f\n")]
-    [out : String
-      (text_buf.render
-        (compiler-backend-peephole-text-buf-once
-          (text_buf.append (text_buf.empty) input)))]
-    (test.assert-true
-      (and
-        (asm-has?
-          out
-          "    jae .Lf0_a.cold\n.Lf0_b:\n"
-          ".L_tl_abort_site_1_bounds:"
-          ".L_tl_abort_site_3_bounds:"
-          ".L_tl_abort_site_4_bounds:")
-        (asm-lacks? out ".L_tl_abort_site_2_bounds" ".Lf0_b.cold"))
-      "share equal locations and operand setup, keeping different coordinates and operands separate")))
-
-;; COLD-EDGE: a jump over a cold edge block is inverted and the block moves to
-;; the end of its function under its own label, so the in-loop side falls
-;; through. `g`'s cold block makes a call, `h`'s jump does not land right
-;; after it, and `k`'s edge block is not cold: all three stay where they are.
-(define (compiler-backend-cold-edge-source) : String
-  (str_cat.str-cat
-    ".text\n.globl f\n    .type f,@function\nf:\n.Lf0_loop:\n"
-    "    cmpb (%rdx,%rax,1), %sil\n    je .Lf0_merge\n"
-    ".Lf0_loop_branch_cold_false:\n    xorl %eax, %eax\n    jmp .Lf0_exit\n"
-    ".Lf0_merge:\n    addq $1, %rax\n    cmpq %r9, %rax\n    jl .Lf0_loop\n"
-    "    movl $1, %eax\n.Lf0_exit:\n    ret\n    .size f, . - f\n"
-    ".globl g\n    .type g,@function\ng:\n.Lf1_loop:\n"
-    "    testq %rdi, %rdi\n    je .Lf1_merge\n"
-    ".Lf1_loop_branch_cold_true:\n    call h\n    jmp .Lf1_exit\n"
-    ".Lf1_merge:\n    jl .Lf1_loop\n.Lf1_exit:\n    ret\n    .size g, . - g\n"
-    ".globl h\n    .type h,@function\nh:\n.Lf2_loop:\n"
-    "    testq %rdi, %rdi\n    je .Lf2_exit\n"
-    ".Lf2_loop_branch_cold_true:\n    movq %rsi, %rax\n    jmp .Lf2_exit\n"
-    ".Lf2_merge:\n    jl .Lf2_loop\n.Lf2_exit:\n    ret\n    .size h, . - h\n"
-    ".globl k\n    .type k,@function\nk:\n.Lf3_loop:\n"
-    "    testq %rdi, %rdi\n    je .Lf3_merge\n"
-    ".Lf3_loop_branch_true:\n    movq %rsi, %rax\n    jmp .Lf3_exit\n"
-    ".Lf3_merge:\n    jl .Lf3_loop\n.Lf3_exit:\n    ret\n    .size k, . - k\n"))
-
-(define (compiler-backend-cold-edge-ok?) : bool
-  (let
-    [out : String
-      (text_buf.render
-        (compiler-backend-peephole-text-buf-once
-          (text_buf.append (text_buf.empty) (compiler-backend-cold-edge-source))))]
-    (and
-      (asm-has?
-        out
-        "    cmpb (%rdx,%rax,1), %sil\n    jne .Lf0_loop_branch_cold_false\n.Lf0_merge:\n")
-      (asm-has?
-        out
-        "    ret\n.Lf0_loop_branch_cold_false:\n    xorl %eax, %eax\n    jmp .Lf0_exit\n    .size f, . - f\n")
-      (asm-has?
-        out
-        "    je .Lf1_merge\n.Lf1_loop_branch_cold_true:\n    call h\n")
-      (asm-has?
-        out
-        "    je .Lf2_exit\n.Lf2_loop_branch_cold_true:\n    movq %rsi, %rax\n")
-      (asm-has?
-        out
-        "    je .Lf3_merge\n.Lf3_loop_branch_true:\n    movq %rsi, %rax\n"))))
-
-;; COLD-EDGE Shape 2: both guard edges carry copies, so the true edge ends in
-;; `jmp O` right before `<guard>_branch_cold_false:` followed by `O:`. Moving
-;; the cold false edge out of line turns `jmp O` into a fallthrough and drops
-;; it.
-(define (compiler-backend-cold-edge-shape2-ok?) : bool
-  (let
-    [src : String
-      (str_cat.str-cat
-        ".text\n.globl f\n    .type f,@function\nf:\n"
-        ".Lf0_while_body.1__unroll_guard:\n"
-        "    testq %rdx, %rdx\n"
-        "    jle .Lf0_while_body.1__unroll_guard_branch_cold_false\n"
-        ".Lf0_while_body.1__unroll_guard_branch_true:\n"
-        "    xorl %eax, %eax\n"
-        "    jmp .Lf0_while_body.1__unroll_body\n"
-        ".Lf0_while_body.1__unroll_guard_branch_cold_false:\n"
-        "    xorl %eax, %eax\n"
-        "    jmp .Lf0_while_body.1\n"
-        ".Lf0_while_body.1__unroll_body:\n"
-        "    addq $4, %rax\n"
-        "    ret\n"
-        ".Lf0_while_body.1:\n"
-        "    addq $1, %rax\n"
-        "    ret\n"
-        "    .size f, . - f\n")]
-    [out : String
-      (text_buf.render
-        (compiler-backend-peephole-text-buf-once
-          (text_buf.append (text_buf.empty) src)))]
-    (and
-      (asm-has?
-        out
-        ".Lf0_while_body.1__unroll_guard_branch_true:\n    xorl %eax, %eax\n.Lf0_while_body.1__unroll_body:\n")
-      (asm-lacks? out "    jmp .Lf0_while_body.1__unroll_body\n")
-      (asm-has?
-        out
-        ".Lf0_while_body.1__unroll_guard_branch_cold_false:\n    xorl %eax, %eax\n    jmp .Lf0_while_body.1\n    .size f, . - f\n"))))
-
-;; Redundant `movzb{l,q}` elimination after `xorl %r32, %r32` and
-;; `movl $K, %r32` (0 <= K <= 255) on the same register; out-of-range
-;; immediates, negative immediates, cross-register xorl, and mismatched
-;; registers stay intact.
-(define (compiler-backend-peephole-redundant-zext-imm-ok?) : bool
-  (let
-    [src : String
-      (str_cat.str-cat
-        "f:\n"
-        "    xorl %eax, %eax\n    movzbl %al, %eax\n"
-        "    movl $1, %r8d\n    movzbq %r8b, %r8\n"
-        "    movl $255, %edx\n    movzbl %dl, %edx\n"
-        "    movl $256, %ecx\n    movzbl %cl, %ecx\n"
-        "    movl $-1, %esi\n    movzbl %sil, %esi\n"
-        "    xorl %eax, %edi\n    movzbl %dil, %edi\n"
-        "    movl $1, %eax\n    movzbl %r9b, %r9d\n"
-        "    ret\n")]
-    [out : String
-      (text_buf.render
-        (compiler-backend-peephole-text-buf-once
-          (text_buf.append (text_buf.empty) src)))]
-    (be_state.backend-and4
-      (asm-lacks?
-        out
-        "    movzbl %al, %eax\n"
-        "    movzbq %r8b, %r8\n"
-        "    movzbl %dl, %edx\n")
-      (asm-has?
-        out
-        "    movl $256, %ecx\n    movzbl %cl, %ecx\n"
-        "    movl $-1, %esi\n    movzbl %sil, %esi\n")
-      (asm-has?
-        out
-        "    xorl %eax, %edi\n    movzbl %dil, %edi\n"
-        "    movl $1, %eax\n    movzbl %r9b, %r9d\n")
-      true)))
-
 ;; Self-register Bool reload elides `movzbl`; cross-register Bool and u8/i8
 ;; keep their widening moves.
 (define (compiler-backend-load-register-bool-self-elide-ok?) : bool
@@ -12345,9 +10541,8 @@ g:
           "%rax")
         "    movsbq %al, %rax\n"))))
 
-;; Compare the final streaming path against the former raw-buffer -> whole
-;; peephole -> sweep sequence on the same lowered program. Re-lowering resets
-;; the recorded FPO sweep metadata before the streaming run.
+;; Compare the final streaming path against the whole-text finish of the raw
+;; buffer on the same lowered program.
 (define (compiler-backend-streamed-final-output-equivalent-source?
   [src : String]) : bool
   (match (lower.lower-compiler-source (string.copy (& src)))
@@ -12358,8 +10553,6 @@ g:
             [legacy-state : be_state.CompilerBackendState
               (be_state.compiler-backend-state-new
                 (ci.intern-compat-state-capture-active))]
-            [legacy-stream : be_state.CompilerBackendStreamState
-              (be_state.compiler-backend-state-stream-state legacy-state)]
             (match (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
               legacy-state
               (ast.ast-node-pool-reader-type-segment-bases)
@@ -12375,12 +10568,9 @@ g:
               [(Ok raw)
                 (let
                   [legacy : String
-                    (backend.compiler-backend-peephole-asm-buffer-with-state
-                      legacy-state
-                      legacy-stream
+                    (backend.compiler-backend-whole-text-finish
                       (text_buf.render raw)
-                      true
-                      true)]
+                      (be_state.CompilerBackendTarget.Linux))]
                   (match (lower.lower-compiler-source src)
                     [(Ok second-program second-spans lower-owner)
                       (let
@@ -12982,92 +11172,6 @@ g:
     [_linux : unit (compiler-backend-set-current-fn-linux! backend-state)]
     ok))
 
-(define (compiler-backend-peephole-single-dest-mnemonic? [name : String]) : bool
-  (be_peephole.compiler-backend-peephole-mnemonic-single-dest?
-    (unsafe
-      (string-data name))
-    0
-    (string.string-length name)))
-
-(define (compiler-backend-test-peephole-reg-index [name : String]) : i64
-  (be_peephole.compiler-backend-peephole-token-reg-index-range
-    (unsafe
-      (string-data name))
-    0
-    (string.string-length name)))
-
-(define (compiler-backend-test-peephole-memory-base [operand : String]) : i64
-  (be_peephole.compiler-backend-peephole-memory-base-range
-    (unsafe
-      (string-data operand))
-    0
-    (string.string-length operand)))
-
-(define (compiler-backend-peephole-operand-classifiers-ok?) : bool
-  (and
-    (= (compiler-backend-test-peephole-reg-index "%rax") 0)
-    (= (compiler-backend-test-peephole-reg-index "%rcx") 1)
-    (= (compiler-backend-test-peephole-reg-index "%rdx") 2)
-    (= (compiler-backend-test-peephole-reg-index "%rbx") 3)
-    (= (compiler-backend-test-peephole-reg-index "%rsi") 4)
-    (= (compiler-backend-test-peephole-reg-index "%rdi") 5)
-    (= (compiler-backend-test-peephole-reg-index "%r8") 6)
-    (= (compiler-backend-test-peephole-reg-index "%r9") 7)
-    (= (compiler-backend-test-peephole-reg-index "%r10") 8)
-    (= (compiler-backend-test-peephole-reg-index "%r11") 9)
-    (= (compiler-backend-test-peephole-reg-index "%r12") 10)
-    (= (compiler-backend-test-peephole-reg-index "%r13") 11)
-    (= (compiler-backend-test-peephole-reg-index "%r14") 12)
-    (= (compiler-backend-test-peephole-reg-index "%r15") 13)
-    (= (compiler-backend-test-peephole-reg-index "%eax") 0)
-    (= (compiler-backend-test-peephole-reg-index "%ax") 0)
-    (= (compiler-backend-test-peephole-reg-index "%al") 0)
-    (= (compiler-backend-test-peephole-reg-index "%ecx") 1)
-    (= (compiler-backend-test-peephole-reg-index "%cx") 1)
-    (= (compiler-backend-test-peephole-reg-index "%cl") 1)
-    (= (compiler-backend-test-peephole-reg-index "%edx") 2)
-    (= (compiler-backend-test-peephole-reg-index "%dx") 2)
-    (= (compiler-backend-test-peephole-reg-index "%dl") 2)
-    (= (compiler-backend-test-peephole-reg-index "%ebx") 3)
-    (= (compiler-backend-test-peephole-reg-index "%bx") 3)
-    (= (compiler-backend-test-peephole-reg-index "%bl") 3)
-    (= (compiler-backend-test-peephole-reg-index "%esi") 4)
-    (= (compiler-backend-test-peephole-reg-index "%si") 4)
-    (= (compiler-backend-test-peephole-reg-index "%sil") 4)
-    (= (compiler-backend-test-peephole-reg-index "%edi") 5)
-    (= (compiler-backend-test-peephole-reg-index "%di") 5)
-    (= (compiler-backend-test-peephole-reg-index "%dil") 5)
-    (= (compiler-backend-test-peephole-reg-index "%r8d") 6)
-    (= (compiler-backend-test-peephole-reg-index "%r8w") 6)
-    (= (compiler-backend-test-peephole-reg-index "%r8b") 6)
-    (= (compiler-backend-test-peephole-reg-index "%r15d") 13)
-    (= (compiler-backend-test-peephole-reg-index "%r15w") 13)
-    (= (compiler-backend-test-peephole-reg-index "%r15b") 13)
-    (= (compiler-backend-test-peephole-reg-index "%rbp") -1)
-    (= (compiler-backend-test-peephole-reg-index "%rsp") -1)
-    (= (compiler-backend-test-peephole-reg-index "%rip") -1)
-    (= (compiler-backend-test-peephole-reg-index "%ah") -1)
-    (= (compiler-backend-test-peephole-reg-index "%xmm0") -1)
-    (= (compiler-backend-test-peephole-reg-index "%r16") -1)
-    (=
-      (compiler-backend-test-peephole-memory-base "-8(%rbp)")
-      be_peephole.compiler-backend-peephole-memory-base-rbp)
-    (=
-      (compiler-backend-test-peephole-memory-base "(%rsp)")
-      be_peephole.compiler-backend-peephole-memory-base-rsp)
-    (=
-      (compiler-backend-test-peephole-memory-base "symbol(%rip)")
-      be_peephole.compiler-backend-peephole-memory-base-rip)
-    (=
-      (compiler-backend-test-peephole-memory-base "24(%r10)")
-      be_peephole.compiler-backend-peephole-memory-base-r10)
-    (=
-      (compiler-backend-test-peephole-memory-base "24(%r11)")
-      be_peephole.compiler-backend-peephole-memory-base-none)
-    (=
-      (compiler-backend-test-peephole-memory-base "%rax")
-      be_peephole.compiler-backend-peephole-memory-base-none)))
-
 (define (compiler-backend-test-control-mnemonic-kind [name : String]) : i64
   (be_operand.compiler-backend-control-mnemonic-kind
     (unsafe
@@ -13129,502 +11233,28 @@ g:
       (compiler-backend-test-control-mnemonic-kind "syscalx")
       be_operand.compiler-backend-control-mnemonic-none)))
 
-(define (compiler-backend-peephole-single-dest-classifier-ok?) : bool
+(define (compiler-backend-emit-shapes-ok?) : bool
   (and
-    (compiler-backend-peephole-single-dest-mnemonic? "movabsq")
-    (compiler-backend-peephole-single-dest-mnemonic? "setae")
-    (compiler-backend-peephole-single-dest-mnemonic? "movl")
-    (compiler-backend-peephole-single-dest-mnemonic? "movw")
-    (compiler-backend-peephole-single-dest-mnemonic? "movb")
-    (compiler-backend-peephole-single-dest-mnemonic? "addq")
-    (compiler-backend-peephole-single-dest-mnemonic? "subl")
-    (compiler-backend-peephole-single-dest-mnemonic? "andw")
-    (compiler-backend-peephole-single-dest-mnemonic? "orb")
-    (compiler-backend-peephole-single-dest-mnemonic? "xorq")
-    (compiler-backend-peephole-single-dest-mnemonic? "leal")
-    (compiler-backend-peephole-single-dest-mnemonic? "shlw")
-    (compiler-backend-peephole-single-dest-mnemonic? "shrb")
-    (compiler-backend-peephole-single-dest-mnemonic? "sarq")
-    (compiler-backend-peephole-single-dest-mnemonic? "sall")
-    (compiler-backend-peephole-single-dest-mnemonic? "negb")
-    (compiler-backend-peephole-single-dest-mnemonic? "notw")
-    (compiler-backend-peephole-single-dest-mnemonic? "incl")
-    (compiler-backend-peephole-single-dest-mnemonic? "decq")
-    (compiler-backend-peephole-single-dest-mnemonic? "movzbq")
-    (compiler-backend-peephole-single-dest-mnemonic? "movzwq")
-    (compiler-backend-peephole-single-dest-mnemonic? "movzbl")
-    (compiler-backend-peephole-single-dest-mnemonic? "movzwl")
-    (compiler-backend-peephole-single-dest-mnemonic? "movsbq")
-    (compiler-backend-peephole-single-dest-mnemonic? "movswq")
-    (compiler-backend-peephole-single-dest-mnemonic? "movslq")
-    (not (compiler-backend-peephole-single-dest-mnemonic? "movq"))
-    (not (compiler-backend-peephole-single-dest-mnemonic? "movsd"))
-    (not (compiler-backend-peephole-single-dest-mnemonic? "imulq"))
-    (not (compiler-backend-peephole-single-dest-mnemonic? "mulq"))
-    (not (compiler-backend-peephole-single-dest-mnemonic? "divq"))
-    (not (compiler-backend-peephole-single-dest-mnemonic? "idivq"))
-    (not (compiler-backend-peephole-single-dest-mnemonic? "callq"))
-    (not (compiler-backend-peephole-single-dest-mnemonic? "xchgq"))
-    (not (compiler-backend-peephole-single-dest-mnemonic? "testq"))
-    (not (compiler-backend-peephole-single-dest-mnemonic? "cmpq"))))
-
-;; #block-layout: the two post-emission layout rewrites, over assembly text.
-;; Each case names the rule it pins; `mode` selects the mechanism so a case can
-;; never pass by accident through the other one.
-(define (compiler-backend-layout-case?
-  [mode : i64]
-  [input : String]
-  [want : String]) : bool
-  (string.eq (compiler-backend-layout-asm-with-mode input mode) want))
-
-(define (compiler-backend-layout-unchanged? [mode : i64] [input : String]) : bool
-  (compiler-backend-layout-case? mode (string.copy (& input)) input))
-
-;; TAIL DUPLICATION. The straight-line run at the target -- across the label
-;; that splits it in two, up to the unconditional jump that ends it -- replaces
-;; the `jmp`, and the block it came from stays put for its other predecessors.
-(define (compiler-backend-layout-tail-duplication-ok?) : bool
-  (and
-    (compiler-backend-layout-case?
-      be_peephole.compiler-backend-layout-mode-dup
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    xorl %r9d, %r9d
-    jmp .Lf0_join
-.Lf0_body:
-    addq $1, %r9
-.Lf0_join:
-    cmpq %rdx, %r9
-    jl .Lf0_body
-.Lf0_tail:
-    xorl %edi, %edi
-    jmp .Lf0_exit
-.Lf0_exit:
-    ret
-    .size f, . - f
-"
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    xorl %r9d, %r9d
-    cmpq %rdx, %r9
-    jl .Lf0_body
-    xorl %edi, %edi
-    jmp .Lf0_exit
-.Lf0_body:
-    addq $1, %r9
-.Lf0_join:
-    cmpq %rdx, %r9
-    jl .Lf0_body
-.Lf0_tail:
-    xorl %edi, %edi
-    jmp .Lf0_exit
-.Lf0_exit:
-    ret
-    .size f, . - f
-")
-    ;; REFUSED under -Os: the copy would carry more than its `jmp`.
-    (compiler-backend-layout-unchanged?
-      (bit-or
-        be_peephole.compiler-backend-layout-mode-dup
-        be_peephole.compiler-backend-layout-mode-size)
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    xorl %r9d, %r9d
-    jmp .Lf0_join
-.Lf0_body:
-    addq $1, %r9
-.Lf0_join:
-    cmpq %rdx, %r9
-    jl .Lf0_body
-.Lf0_tail:
-    xorl %edi, %edi
-    jmp .Lf0_exit
-.Lf0_exit:
-    ret
-    .size f, . - f
-")
-    ;; REFUSED above the run cap: one more instruction than the budget.
-    (compiler-backend-layout-unchanged?
-      be_peephole.compiler-backend-layout-mode-dup
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    xorl %r9d, %r9d
-    jmp .Lf0_join
-.Lf0_body:
-    addq $1, %r9
-.Lf0_join:
-    cmpq %rdx, %r9
-    jl .Lf0_body
-.Lf0_tail:
-    xorl %edi, %edi
-    addq $2, %rdi
-    jmp .Lf0_exit
-.Lf0_exit:
-    ret
-    .size f, . - f
-")
-    ;; REFUSED for a run that carries a directive: an alignment or data blob
-    ;; belongs to the block that defines it and may not be emitted twice.
-    (compiler-backend-layout-unchanged?
-      be_peephole.compiler-backend-layout-mode-dup
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    xorl %r9d, %r9d
-    jmp .Lf0_join
-.Lf0_body:
-    addq $1, %r9
-.Lf0_join:
-    cmpq %rdx, %r9
-    jl .Lf0_body
-    .balign 8
-.Lf0_tail:
-    xorl %edi, %edi
-    jmp .Lf0_exit
-.Lf0_exit:
-    ret
-    .size f, . - f
-")
-    ;; REFUSED for a run that touches the stack: a second epilogue copy would
-    ;; need its own unwind description.
-    (compiler-backend-layout-unchanged?
-      be_peephole.compiler-backend-layout-mode-dup
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    xorl %r9d, %r9d
-    jmp .Lf0_join
-.Lf0_body:
-    addq $1, %r9
-.Lf0_join:
-    cmpq %rdx, %r9
-    jl .Lf0_body
-.Lf0_tail:
-    popq %r12
-    jmp .Lf0_exit
-.Lf0_exit:
-    ret
-    .size f, . - f
-")
-    ;; REFUSED behind a noreturn abort call: that `jmp` is dead text.
-    (compiler-backend-layout-unchanged?
-      be_peephole.compiler-backend-layout-mode-dup
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    cmpq %rdx, %r9
-    jb .Lf0_ok
-    call .L_tl_abort_tl_oob_abort_at
-    jmp .Lf0_join
-.Lf0_ok:
-    addq $1, %r9
-.Lf0_join:
-    cmpq %rdx, %r9
-    jl .Lf0_entry
-.Lf0_tail:
-    xorl %edi, %edi
-    jmp .Lf0_exit
-.Lf0_exit:
-    ret
-    .size f, . - f
-")
-    ;; REFUSED when the target is where execution arrives anyway: the assembled
-    ;; peephole deletes that `jmp` for free.
-    (compiler-backend-layout-unchanged?
-      be_peephole.compiler-backend-layout-mode-dup
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    xorl %r9d, %r9d
-    jmp .Lf0_join
-.Lf0_alias:
-.Lf0_join:
-    cmpq %rdx, %r9
-    jl .Lf0_alias
-.Lf0_tail:
-    xorl %edi, %edi
-    jmp .Lf0_exit
-.Lf0_exit:
-    ret
-    .size f, . - f
-")
-    ;; PHI EDGE COPIES: the copies this edge owes its target are emitted before
-    ;; the `jmp` today, and the duplicated run lands behind them unchanged.
-    (compiler-backend-layout-case?
-      be_peephole.compiler-backend-layout-mode-dup
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry_branch_true:
-    movq %rax, %rbx
-    movq %rcx, %r8
-    jmp .Lf0_join
-.Lf0_body:
-    addq $1, %r9
-.Lf0_join:
-    cmpq %rdx, %r9
-    jl .Lf0_body
-.Lf0_tail:
-    xorl %edi, %edi
-    jmp .Lf0_exit
-.Lf0_exit:
-    ret
-    .size f, . - f
-"
-      ".globl f
-    .type f,@function
-f:
-.Lf0_entry_branch_true:
-    movq %rax, %rbx
-    movq %rcx, %r8
-    cmpq %rdx, %r9
-    jl .Lf0_body
-    xorl %edi, %edi
-    jmp .Lf0_exit
-.Lf0_body:
-    addq $1, %r9
-.Lf0_join:
-    cmpq %rdx, %r9
-    jl .Lf0_body
-.Lf0_tail:
-    xorl %edi, %edi
-    jmp .Lf0_exit
-.Lf0_exit:
-    ret
-    .size f, . - f
-")))
-
-(test
-  backend-layout-splits-adjacent-newlines-and-unterminated-tail
-  (let
-    [source : String "1234567\n\n123456\nend"]
-    [starts : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-    [n : i64 (string.string-length (& source))]
-    [data : (Ptr u8)
-      (unsafe
-        (string-data source))]
-    [count : i64
-      (unsafe
-        (be_peephole.compiler-backend-layout-split-lines
-          data
-          n
-          4
-          (__tl_array-data starts)))]
-    (test.assert-true
-      (and
-        (= count 4)
-        (= (array-ref starts 0) 0)
-        (= (array-ref starts 1) 8)
-        (= (array-ref starts 2) 9)
-        (= (array-ref starts 3) 16)
-        (= (array-ref starts 4) (+ n 1)))
-      "index each newline and preserve the virtual newline after an unterminated line")
-    (test.assert-true
-      (=
-        (unsafe
-          (be_peephole.compiler-backend-layout-split-lines
-            data
-            n
-            3
-            (__tl_array-data starts)))
-        -1)
-      "report exhaustion when the unterminated line needs another slot")))
-
-(test
-  backend-peephole-caches-exact-jump-prefix-with-double-space
-  (let
-    [source : String "    jmp  .Ldest"]
-    [end : i64 (string.string-length (& source))]
-    [data : (Ptr u8)
-      (unsafe
-        (string-data source))]
-    [context : be_state.CompilerBackendPeepholeParseContext
-      (be_state.CompilerBackendPeepholeParseContext 0 0 data)]
-    [line : be_state.CompilerBackendPeepholeLine
-      (be_peephole.compiler-backend-peephole-parse-line
-        context
-        source
-        0
-        end
-        false
-        false)]
-    [record : be_state.CompilerBackendPeepholeLineRecord
-      (be_peephole.compiler-backend-peephole-line-record line true)]
-    [ms : i64
-      (be_peephole.compiler-backend-peephole-record-mnemonic-start (& record))]
-    (test.assert-true
-      (and
-        (!=
-          (bit-and record.tokens be_state.compiler-backend-peephole-token-jmp)
-          0)
-        (= ms 4)
-        (=
-          (be_peephole.compiler-backend-peephole-record-mnemonic-end
-            (& record)
-            data
-            ms
-            end)
-          7))
-      "preserve the exact branch prefix and first space after its mnemonic")))
-
-(define (compiler-backend-layout-return-line? [line : String] [want : i64]) : bool
-  (let
-    [data : (Ptr u8)
-      (unsafe
-        (string-data line))]
-    [len : i64 (string.string-length (& line))]
-    [starts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [flags : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    (set! (array-ref starts 0) 0)
-    (set! (array-ref starts 1) (+ len 1))
-    (be_peephole.compiler-backend-layout-classify-lines!
-      data
-      1
-      (unsafe
-        (__tl_array-data starts))
-      (unsafe
-        (__tl_array-data flags)))
-    (and
-      (= (be_peephole.compiler-backend-layout-classify-line data 0 len) want)
-      (= (array-ref flags 0) want))))
-
-(test
-  backend-layout-classifies-bare-ret
-  (let
-    [source : String "    ret\nret\n    retq\n    ret $8\n    retry\n je ret\n"]
-    [starts : (__tl_dyn-array i64) (__tl_make-array i64 7)]
-    [flags : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    (unsafe
-      (let
-        [data : (Ptr u8) (string-data source)]
-        [lines : i64
-          (be_peephole.compiler-backend-layout-split-lines
-            data
-            (string.string-length (& source))
-            6
-            (__tl_array-data starts))]
-        (be_peephole.compiler-backend-layout-classify-lines!
-          data
-          lines
-          (__tl_array-data starts)
-          (__tl_array-data flags))))
-    (test.assert-true
-      (and
-        (= (array-ref flags 0) be_peephole.compiler-backend-layout-flag-ret)
-        (= (array-ref flags 1) be_peephole.compiler-backend-layout-flag-ret)
-        (= (array-ref flags 2) be_peephole.compiler-backend-layout-flag-ret)
-        (= (array-ref flags 3) be_peephole.compiler-backend-layout-flag-ret)
-        (= (array-ref flags 4) 0)
-        (=
-          (array-ref flags 5)
-          (bit-or
-            be_peephole.compiler-backend-layout-flag-jcc
-            (shl 4 be_peephole.compiler-backend-layout-flag-ops-shift))))
-      "identify returns by mnemonic and preserve a branch to a symbol named ret")
-    (test.assert-true
-      (and
-        (compiler-backend-layout-return-line?
-          "    ret"
-          be_peephole.compiler-backend-layout-flag-ret)
-        (compiler-backend-layout-return-line?
-          "\tret"
-          be_peephole.compiler-backend-layout-flag-ret)
-        (compiler-backend-layout-return-line?
-          "ret"
-          be_peephole.compiler-backend-layout-flag-ret)
-        (compiler-backend-layout-return-line?
-          "    retq"
-          be_peephole.compiler-backend-layout-flag-ret)
-        (compiler-backend-layout-return-line?
-          "    ret $16"
-          be_peephole.compiler-backend-layout-flag-ret)
-        (compiler-backend-layout-return-line? "r" 0)
-        (compiler-backend-layout-return-line? "re" 0)
-        (compiler-backend-layout-return-line? "    return" 0)
-        (compiler-backend-layout-return-line? "    retf" 0))
-      "classify-line and classify-lines! agree on bare ret and non-ret prefixes")
-    (test.assert-true
-      (compiler-backend-layout-unchanged?
-        be_peephole.compiler-backend-layout-mode-dup
-        ".globl f
-    .type f,@function
-f:
-.Lf0_entry:
-    jmp .Lf0_join
-.Lf0_body:
-    addq $1, %r9
-.Lf0_join:
-    ret
-.Lf0_dead:
-    jmp .Lf0_body
-    .size f, . - f
-")
-      "bare ret acts as a return barrier blocking tail duplication into following dead label")))
-
-(define (compiler-backend-layout-ok?) : bool
-  (compiler-backend-layout-tail-duplication-ok?))
-
-(define (compiler-backend-peephole-ok?) : bool
-  (and
-    true
     (compiler-backend-control-mnemonic-classifier-ok?)
-    (compiler-backend-peephole-operand-classifiers-ok?)
-    (compiler-backend-peephole-single-dest-classifier-ok?)
     (compiler-backend-peephole-register-moves-ok?)
     (compiler-backend-direct-immediate-mov-ok?)
-    true
     (compiler-backend-mov-scratch-staging-ok?)
     (compiler-backend-mov-register-to-slot-ok?)
     (compiler-backend-peephole-asm-ok?)
     (compiler-backend-binop-operand-folding-ok?)
     (compiler-backend-bounds-operand-folding-ok?)
     (compiler-backend-bounds-direct-pressure-ok?)
-    true
     (compiler-backend-binop-direct-pressure-ok?)
     (compiler-backend-win64-bounds-index-scratch-ok?)
     (compiler-backend-win64-compare-rhs-rax-ok?)
-    (compiler-backend-post-regalloc-peephole-ok?)
-    (compiler-backend-peephole-vector-gp-owners-ok?)
-    (compiler-backend-peephole-pending-parse-slot-ok?)
-    true
-    (compiler-backend-peephole-dead-mirror-store-ok?)
-    (compiler-backend-peephole-dead-reg-def-ok?)
-    (compiler-backend-peephole-detailed-abort-guard-ok?)
-    (compiler-backend-peephole-drop-fallthrough-chain-ok?)
-    (compiler-backend-peephole-drop-fallthrough-abort-guard-ok?)
-    (compiler-backend-layout-ok?)
-    true
-    (compiler-backend-deadstore-sweep-win64-ok?)
-    (compiler-backend-r10-dead-scan-long-gap-ok?)
-    (compiler-backend-chunked-peephole-equivalent?)
-    (compiler-backend-cold-split-ok?)
-    (compiler-backend-cold-share-ok?)
-    (compiler-backend-cold-edge-ok?)
-    (compiler-backend-cold-edge-shape2-ok?)
-    (compiler-backend-peephole-redundant-zext-imm-ok?)
     (compiler-backend-load-register-bool-self-elide-ok?)
-    (compiler-backend-peephole-flags-branch-ok?)
     (compiler-backend-streamed-final-output-equivalent?)
     (compiler-backend-streamed-final-batch-equivalent?)
-    true
     (compiler-backend-rax-forwarding-ok?)
     (compiler-backend-call-arg-rax-forwarding-ok?)
     (compiler-backend-long-normal-block-ok?)
     (compiler-backend-fallthrough-jump-ok?)
     (compiler-backend-branch-fallthrough-ok?)
-    true
     (compiler-backend-zero-load-ok?)
     (compiler-backend-zero-compare-ok?)
     (compiler-backend-scalar-select-ok?)
@@ -15846,38 +13476,31 @@ f:
               "object probe is constant-size through the 1 GiB boundary")))))))
 
 (test
-  linux-stack-probes-expand-after-record-passes
+  linux-stack-probes-expand-page-crossing-decrements
   (let
-    [state
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [stream (be_state.compiler-backend-state-stream-state state)]
-    [records
-      (be_peephole.compiler-backend-peephole-asm-once-records
-        state
-        stream
+    [text : String
+      (be_peephole.compiler-backend-expand-stack-probes
         "    subq $8200, %rsp\n    movq %r11, (%rsp)\n    addq $8200, %rsp\n    subq $4096, %rsp\n"
         true)]
+    [windows : String "    subq $8200, %rsp\n    movq %r11, (%rsp)\n"]
     (test.assert-true
-      (= records.probe-cand-len 1)
-      "only a surviving physical decrement above 4096 is recorded")
-    (be_peephole.compiler-backend-expand-stack-probes! state (&mut records))
-    (let
-      [text : String
-        (be_peephole.compiler-backend-peephole-records-render
-          records
-          stream
-          false
-          false)]
-      (test.assert-true
-        (asm-has?
-          text
-          "    pushq %r11\n"
-          "    movq 8192(%rsp), %r11\n"
-          "    movq %r11, (%rsp)\n"
-          "    subq $4096, %rsp\n")
-        "late expansion preserves a live indirect target and the small dip"))
-    (backend.compiler-backend-state-release-final-arenas! state)))
+      (asm-has?
+        text
+        "    pushq %r11\n"
+        "    movq 8192(%rsp), %r11\n"
+        "    movq %r11, (%rsp)\n"
+        "    subq $4096, %rsp\n")
+      "expansion preserves a live indirect target and the small dip")
+    (test.assert-true
+      (asm-lacks? text "    subq $8200, %rsp\n")
+      "the page-crossing decrement is replaced by its probe")
+    (test.assert-true
+      (string.eq
+        (be_peephole.compiler-backend-expand-stack-probes
+          (string.copy (& windows))
+          false)
+        windows)
+      "only Linux expands probes")))
 
 (test
   win64-unwind-lowering-shares-records-and-drops-leaves
@@ -16340,15 +13963,13 @@ f:
   linux-stack-probes-whole-text-finalizer
   (let
     [linux : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+      (backend.compiler-backend-whole-text-finish
         "    subq $8200, %rsp\n    movq %r11, (%rsp)\n"
-        (be_state.CompilerBackendTarget.Linux)
-        true)]
+        (be_state.CompilerBackendTarget.Linux))]
     [windows : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+      (backend.compiler-backend-whole-text-finish
         "    subq $8200, %rsp\n    movq %r11, (%rsp)\n"
-        (be_state.CompilerBackendTarget.Windows)
-        true)]
+        (be_state.CompilerBackendTarget.Windows))]
     (test.assert-true
       (asm-has? linux "    pushq %r11\n" "    movq 8192(%rsp), %r11\n")
       "the PIC whole-text boundary expands Linux probes")
@@ -16360,10 +13981,9 @@ f:
   linux-stack-entry-transient-classification
   (let
     [text : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+      (backend.compiler-backend-whole-text-finish
         "# tl-stack-entry\n    subq $32768, %rsp\n    subq $4096, %rsp\n    movq %r11, (%rsp)\n    addq $4096, %rsp\n# tl-stack-entry\n    subq $32776, %rsp\n    movq %r11, (%rsp)\n    addq $32776, %rsp\n    subq $4104, %rsp\n    movq %r11, (%rsp)\n"
-        (be_state.CompilerBackendTarget.Linux)
-        true)]
+        (be_state.CompilerBackendTarget.Linux))]
     (test.assert-true
       (asm-has? text "    subq $32768, %rsp\n    subq $4096, %rsp\n")
       "entry 32768 plus balanced transient 4096 remains unprobed")
@@ -25889,7 +23509,6 @@ entry:
       assignments
       2
       1
-      1
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active)))
       [(Ok asm) (string.eq asm "    leaq -16(%rbp), %r12\n")]
@@ -32254,10 +29873,7 @@ entry:
               push-count
               slot-vars
               backend-state)]
-          (be_peephole.CompilerBackendRspRebaseResult
-            (compiler-backend-peephole-asm result.text)
-            result.ok
-            result.csr-ref-mask))]
+          result)]
       [(Err _) (be_peephole.CompilerBackendRspRebaseResult "" false 0)])))
 
 (define (compiler-backend-rbp-immediate-add-final-ok?) : bool
@@ -32500,21 +30116,21 @@ entry:
     [(Ok asm)
       (and
         (be_state.backend-and8
-          ;; Both guards share a cold stub because they report the same
-          ;; location and operands. INT_MIN still selects the -1 test.
+          ;; Both guards branch over the in-line abort call. INT_MIN still
+          ;; selects the -1 test.
           (asm-has?
             asm
-            "    testq %r8, %r8\n    je .L_tl_abort_site_1_div_zero.cold\n1:\n")
+            "    testq %r8, %r8\n    jne 1f\n    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_1_div_zero:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_1_div_zero, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n1:\n    cmpq $1, %rax\n    jno 1f\n")
           ;; The red-zone leaf keeps its abort staging in line.
           (and
             (asm-has?
               asm
-              ".L_tl_abort_site_1_div_zero.cold:\n    movq %rax, %rsi\n    movq %r8, %rdx\n    call .L_tl_abort_tl_div_abort_at\n")
+              "    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_div_abort_at\n")
             (asm-lacks? asm "tl_abort_thunk."))
           (asm-has? asm "    cmpq $1, %rax\n    jno 1f\n")
           (asm-has?
             asm
-            "    cmpq $-1, %r8\n    je .L_tl_abort_site_1_div_zero.cold\n1:\n    cqto\n")
+            "    cmpq $-1, %r8\n    jne 1f\n    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_2_div_overflow:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_2_div_overflow, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n1:\n    cqto\n")
           (asm-has? asm "    cqto\n")
           (asm-has? asm "    idivq %r8\n")
           (asm-has? asm "    movq %rdx, %rax\n")
@@ -33177,7 +30793,6 @@ entry:
     [else "%r8"]))
 
 (define (compiler-backend-shift-guard-body-ok?
-  [asm : (& asm str)]
   [body : String]
   [suffix : String]
   [width : String]
@@ -33187,23 +30802,9 @@ entry:
   (let
     [reg : String (compiler-backend-shift-count-reg suffix)]
     [test : String
-      (str_cat.str-cat
-        "    test"
-        suffix
-        " "
-        reg
-        ", "
-        reg
-        "\n    jl .L_tl_abort_site_")]
+      (str_cat.str-cat "    test" suffix " " reg ", " reg "\n    jge 1f\n")]
     [cmp : String
-      (str_cat.str-cat
-        "    cmp"
-        suffix
-        " $"
-        width
-        ", "
-        reg
-        "\n    jae .L_tl_abort_site_")]
+      (str_cat.str-cat "    cmp" suffix " $" width ", " reg "\n    jb 1f\n")]
     [windows-q? : bool (and windows? (string.eq suffix "q"))]
     [pushes : String
       (str_cat.str-cat
@@ -33231,49 +30832,31 @@ entry:
         "0")]
     [flag-move : String
       (str_cat.str-cat "    movq $" flag ", " (string.copy (& flag-reg)) "\n")]
-    ;; COLD-2: on Win64 the staging moves into a shared thunk; a stub that
-    ;; stages through pushes keeps them in line and only the moves after its
-    ;; pops join the thunk. These Linux helpers are red-zone leaves, so their
-    ;; staging stays in line and calls the abort entry directly.
-    [thunk-body : String
+    ;; The guard's staging stays in line: pushes stage the operands through
+    ;; the stack (the red zone on Linux), and Win64 moves a quadword count
+    ;; straight into its argument registers.
+    [staging-call : String
       (str_cat.str-cat
         (cond
           [windows-q?
-            (str_cat.str-cat "    movq %r8, %rdx\n    movq $" width ", %r8\n")]
-          [windows? ""]
-          [else (str_cat.str-cat pushes pops)])
-        flag-move)]
-    [name : String
-      (be_peephole.compiler-backend-abort-thunk-name 115 (& thunk-body))]
+            (str_cat.str-cat
+              "    # tl_abort_operand_stage\n    movq %r8, %rdx\n    movq $"
+              width
+              ", %r8\n")]
+          [windows?
+            (str_cat.str-cat pushes "    # tl_abort_operand_stage\n" pops)]
+          [else
+            (str_cat.str-cat pushes "    # tl_abort_operand_stage rz\n" pops)])
+        flag-move
+        "    call .L_tl_abort_tl_shift_abort_at\n")]
+    ;; Each guard branches over its adjacent staging, call and abort row to
+    ;; the `1:` that follows the row.
     [staging-ok? : bool
-      (if (not windows?)
-        (and
-          (asm-has?
-            body
-            (str_cat.str-cat
-              pushes
-              "    # tl_abort_operand_stage rz\n"
-              pops
-              flag-move
-              "    call .L_tl_abort_tl_shift_abort_at\n"))
-          (asm-lacks? body "tl_abort_thunk."))
-        (and
-          (asm-has?
-            body
-            (str_cat.str-cat
-              (if (and windows? (not windows-q?))
-                (str_cat.str-cat pushes "    # tl_abort_operand_stage\n" pops)
-                "")
-              "    call "
-              name
-              "\n"))
-          (asm-has?
-            asm
-            (str_cat.str-cat
-              name
-              ":\n"
-              thunk-body
-              "    jmp tl_site_tl_shift_abort_at\n"))))]
+      (and
+        (asm-has? body staging-call)
+        (asm-has? body (str_cat.str-cat cmp staging-call ".L_tl_abort_site_"))
+        (asm-has? body ", tl_shift_abort_at\n1:\n")
+        (asm-lacks? body "tl_abort_thunk."))]
     (and
       (> (string.string-length body) 0)
       (asm-has? body cmp)
@@ -33282,7 +30865,12 @@ entry:
         body
         (str_cat.str-cat "    movq $" wrong-flag ", " flag-reg "\n"))
       (if signed?
-        (and (asm-has? body test) (asm-lacks? body "_shift_large.cold"))
+        (and
+          (asm-has? body test)
+          (asm-has?
+            body
+            (str_cat.str-cat test staging-call ".L_tl_abort_site_"))
+          (asm-lacks? body "_shift_large.cold"))
         (asm-lacks? body test "_shift_negative.cold")))))
 
 (define (compiler-backend-scalar-shift-matrix-target-ok?
@@ -33325,7 +30913,6 @@ entry:
           (asm-has? literal "    shrq %cl, %rax\n")
           (asm-lacks? literal "    sarq %cl, %rax\n")
           (compiler-backend-shift-guard-body-ok?
-            (& asm)
             si8
             "b"
             "8"
@@ -33333,7 +30920,6 @@ entry:
             "    movsbq %r8b, %r11"
             windows?)
           (compiler-backend-shift-guard-body-ok?
-            (& asm)
             ui8
             "b"
             "8"
@@ -33341,7 +30927,6 @@ entry:
             "    movzbl %r8b, %r11d"
             windows?)
           (compiler-backend-shift-guard-body-ok?
-            (& asm)
             si16
             "w"
             "16"
@@ -33349,7 +30934,6 @@ entry:
             "    movswq %r8w, %r11"
             windows?)
           (compiler-backend-shift-guard-body-ok?
-            (& asm)
             ui16
             "w"
             "16"
@@ -33357,7 +30941,6 @@ entry:
             "    movzwl %r8w, %r11d"
             windows?)
           (compiler-backend-shift-guard-body-ok?
-            (& asm)
             si32
             "l"
             "32"
@@ -33365,23 +30948,14 @@ entry:
             "    movslq %r8d, %r11"
             windows?)
           (compiler-backend-shift-guard-body-ok?
-            (& asm)
             ui32
             "l"
             "32"
             false
             "    movl %r8d, %r11d"
             windows?)
+          (compiler-backend-shift-guard-body-ok? si64 "q" "64" true "" windows?)
           (compiler-backend-shift-guard-body-ok?
-            (& asm)
-            si64
-            "q"
-            "64"
-            true
-            ""
-            windows?)
-          (compiler-backend-shift-guard-body-ok?
-            (& asm)
             ui64
             "q"
             "64"
@@ -33407,10 +30981,10 @@ entry:
         (asm-has? asm "    movq $-1,")
         (asm-has?
           asm
-          "    testq %r8, %r8\n    jl .L_tl_abort_site_1_shift_negative.cold\n")
+          "    testq %r8, %r8\n    jge 1f\n    pushq $64\n    pushq %r8\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_1_shift_negative:\n    .tl_abort_row main, .L_tl_abort_site_1_shift_negative, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4123, tl_shift_abort_at\n1:\n    cmpq $64, %r8\n    jb 1f\n")
         (asm-has?
           asm
-          "    cmpq $64, %r8\n    jae .L_tl_abort_site_1_shift_negative.cold\n")
+          "    cmpq $64, %r8\n    jb 1f\n    pushq $64\n    pushq %r8\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_2_shift_large:\n    .tl_abort_row main, .L_tl_abort_site_2_shift_large, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4123, tl_shift_abort_at\n1:\n    movq %r8, %rcx\n    shlq %cl, %rax\n")
         ;; The red-zone leaf keeps its abort staging in line.
         (and
           (asm-has?
@@ -38055,11 +35629,7 @@ entry:
       (be_facts.compiler-backend-incoming-stack-arg-offset
         (be_state.CompilerBackendTarget.Windows)
         0)
-      16)
-    ;; A store-marked owner key compares equal to the plain one it was made
-    ;; from -- every rule inside a call-free run reads it as the same mirror --
-    ;; and only the call boundary tells them apart.
-    (compiler-backend-owner-key-store-mark-ok?)))
+      16)))
 
 (define (compiler-backend-scavenge-special-reg-bit-map-ok?) : bool
   (let
@@ -39593,6 +37163,7 @@ entry:
       target
       (reg-homes homes)
       (& (irt.params params))
+      index
       vars
       backend-state)))
 
@@ -39643,6 +37214,76 @@ entry:
         (asm-has? text "    vmovdqu 32(%r10), %ymm2\n")
         (asm-lacks? text ", %xmm2\n"))]
     [(Err _) false]))
+
+;; #12477: float homes are written before the special loads, which may overwrite
+;; an unread incoming XMM, and integer homes after them: the loads read the
+;; caller's block through %r10.
+(define (compiler-backend-spmd-entry-special-order-ok?) : bool
+  (match (compiler-backend-spmd-entry-copy-spills
+    (be_state.CompilerBackendTarget.Linux)
+    (Avx2)
+    "__tl_spmd_active_mask_avx2=%0:bool, a=%1:i64, b=%2:f64, __tl_spmd_varying_arg_avx2_x=%3:f64"
+    "%0=spill:-32 %1=%r10 %2=%xmm12 %3=%ymm2"
+    4)
+    [(Ok text)
+      (let
+        [float-home : i64
+          (backend.compiler-backend-string-find-from
+            text
+            "movsd %xmm0, %xmm12\n"
+            0)]
+        [special : i64
+          (backend.compiler-backend-string-find-from
+            text
+            "    vmovdqu 32(%r10), %ymm2\n"
+            0)]
+        [int-home : i64
+          (backend.compiler-backend-string-find-from
+            text
+            "    movq %rdi, %r10\n"
+            0)]
+        (and (>= float-home 0) (> special float-home) (> int-home special)))]
+    [(Err _) false]))
+
+(test
+  backend-spmd-entry-special-order
+  (test.assert-true
+    (compiler-backend-spmd-entry-special-order-ok?)
+    "private SPMD entry must home floats, then load special parameters, then home integers"))
+
+;; #12477: a uniform slice takes two argument words in a private helper, as it
+;; does at the call. After five integers Windows splits it between %rdi and the
+;; stack, so the index base is the second stack word. System V moves the whole
+;; slice to the stack and leaves %r9 to the index base.
+(define (compiler-backend-spmd-entry-slice-words-ok?
+  [target : be_state.CompilerBackendTarget]
+  [ptr : String]
+  [len : String]
+  [base : String]) : bool
+  (asm-ok?
+    (compiler-backend-spmd-entry-copy-spills
+      target
+      (Avx2)
+      "__tl_spmd_active_mask_avx2=%0:bool, a=%1:i64, b=%2:i64, c=%3:i64, d=%4:i64, e=%5:i64, s=%6:(& r (Slice i64)), __tl_spmd_varying_arg_avx2_x=%7:i64, base=%8:i64"
+      "%1=spill:-208 %2=spill:-216 %3=spill:-224 %4=spill:-232 %5=spill:-240 %6=%r14/%r15 %7=%ymm2 %8=spill:-248"
+      9)
+    (has ptr len base "    vmovdqu 32(%r10), %ymm2\n")))
+
+(test
+  backend-spmd-entry-slice-words
+  (test.assert-true
+    (and
+      (compiler-backend-spmd-entry-slice-words-ok?
+        (be_state.CompilerBackendTarget.Windows)
+        "    movq %rdi, %r14\n"
+        "    movq 16(%rbp), %r15\n"
+        "    movq 24(%rbp), %rax\n    movq %rax, -248(%rbp)\n")
+      (compiler-backend-spmd-entry-slice-words-ok?
+        (be_state.CompilerBackendTarget.Linux)
+        "    movq 16(%rbp), %r14\n"
+        "    movq 24(%rbp), %r15\n"
+        "    movq %r9, -248(%rbp)\n"))
+    "a uniform slice must take two argument words in a private SPMD helper"))
 
 ;; Windows Internal AVX2: a..f fill the six positional registers. The frame-homed
 ;; f64 g and f32 h copy through RAX/EAX before varying inputs and register homes.
@@ -40018,568 +37659,6 @@ entry:
     (unsafe
       (arena.destroy carried-home))
     ok))
-
-(define (compiler-backend-stream-state-interleaving-ok?) : bool
-  (let
-    [caller : arena.Arena (arena.current)]
-    [intern-state : ci.InternCompatState
-      (ci.intern-compat-state-capture-active)]
-    [backend-a : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [backend-b : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new intern-state)]
-    [stream-a : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state backend-a)]
-    [stream-b : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state backend-b)]
-    [home-a : arena.Arena (arena.make)]
-    [raw-a : arena.Arena (arena.make)]
-    [peephole-a : arena.Arena (arena.make)]
-    [home-b : arena.Arena (arena.make)]
-    [raw-b : arena.Arena (arena.make)]
-    [peephole-b : arena.Arena (arena.make)]
-    [raw-mark-a : arena.ArenaMark
-      (begin
-        (unsafe
-          (arena.set! raw-a))
-        (arena.mark))]
-    [peephole-mark-a : arena.ArenaMark
-      (begin
-        (unsafe
-          (arena.set! peephole-a))
-        (arena.mark))]
-    [raw-mark-b : arena.ArenaMark
-      (begin
-        (unsafe
-          (arena.set! raw-b))
-        (arena.mark))]
-    [peephole-mark-b : arena.ArenaMark
-      (begin
-        (unsafe
-          (arena.set! peephole-b))
-        (arena.mark))]
-    [_set-caller : unit
-      (unsafe
-        (arena.set! caller))]
-    [_reset-a : unit
-      (be_state.compiler-backend-peephole-carry-safe-reset-with-backend-state!
-        backend-a
-        stream-a)]
-    [_reset-b : unit
-      (be_state.compiler-backend-peephole-carry-safe-reset-with-backend-state!
-        backend-b
-        stream-b)]
-    [_carry-a : unit
-      (be_state.compiler-backend-peephole-carry-safe-insert!
-        backend-a
-        stream-a
-        ".Lshared_carry")]
-    [_start-a : unit
-      (backend.compiler-backend-assembly-stream-start!
-        stream-a
-        raw-a
-        raw-mark-a
-        peephole-a
-        peephole-mark-a
-        home-a)]
-    [_start-b : unit
-      (backend.compiler-backend-assembly-stream-start!
-        stream-b
-        raw-b
-        raw-mark-b
-        peephole-b
-        peephole-mark-b
-        home-b)]
-    [head-a : String ".globl a\na:\n    movq 72(%rsp), %r9\n.Lshared_carry:\n"]
-    [head-b : String ".globl b\nb:\n    movq 72(%rsp), %r9\n.Lshared_carry:\n"]
-    [tail : String "    movq %r9, 72(%rsp)\n    ret\n"]
-    [_a1 : unit
-      (backend.compiler-backend-assembly-stream-process-string!
-        (string.copy (& head-a))
-        backend-a
-        stream-a)]
-    [_b1 : unit
-      (backend.compiler-backend-assembly-stream-process-string!
-        (string.copy (& head-b))
-        backend-b
-        stream-b)]
-    [_a2 : unit
-      (backend.compiler-backend-assembly-stream-process-string!
-        (string.copy (& tail))
-        backend-a
-        stream-a)]
-    [_b2 : unit
-      (backend.compiler-backend-assembly-stream-process-string!
-        (string.copy (& tail))
-        backend-b
-        stream-b)]
-    [out-a : text_buf.TextBuf
-      (backend.compiler-backend-assembly-stream-finish! backend-a stream-a)]
-    [out-b : text_buf.TextBuf
-      (backend.compiler-backend-assembly-stream-finish! backend-b stream-b)]
-    [got-a : String (text_buf.render out-a)]
-    [got-b : String (text_buf.render out-b)]
-    [want-a : String (str_cat.str-cat head-a "    ret\n")]
-    [want-b : String (str_cat.str-cat head-b tail)]
-    [ok : bool
-      (and
-        (string.eq got-a want-a)
-        (string.eq got-b want-b)
-        (not (be_facts.compiler-backend-assembly-stream-active? stream-a))
-        (not (be_facts.compiler-backend-assembly-stream-active? stream-b)))]
-    (backend.compiler-backend-assembly-stream-abort! stream-a)
-    (backend.compiler-backend-assembly-stream-abort! stream-b)
-    (unsafe
-      (arena.set! caller))
-    ;; Flushing deliberately clears the backend's legacy function scratch
-    ;; sentinels while the raw arena is active. Retire those scratch-backed
-    ;; handles in the caller arena before reclaiming either raw stream.
-    (backend.compiler-backend-clear-scratch-escaped-emit-state! backend-a)
-    (backend.compiler-backend-clear-scratch-escaped-emit-state! backend-b)
-    (unsafe
-      (arena.destroy raw-a))
-    (unsafe
-      (arena.destroy peephole-a))
-    (unsafe
-      (arena.destroy home-a))
-    (unsafe
-      (arena.destroy raw-b))
-    (unsafe
-      (arena.destroy peephole-b))
-    (unsafe
-      (arena.destroy home-b))
-    ok))
-
-;; Manual assembly-stream fixture.  Its process operation mirrors production:
-;; raw storage is active while a function chunk is appended, then the caller
-;; arena is restored so another stream may make progress before this one does.
-(defstruct CompilerBackendAssemblyStreamTestSession
-  (caller arena.Arena)
-  (backend-state be_state.CompilerBackendState)
-  (stream be_state.CompilerBackendStreamState)
-  (home arena.Arena)
-  (raw arena.Arena)
-  (raw-mark arena.ArenaMark)
-  (peephole arena.Arena)
-  (peephole-mark arena.ArenaMark))
-
-(define (compiler-backend-assembly-stream-test-session-new) : CompilerBackendAssemblyStreamTestSession
-  (let
-    [caller : arena.Arena (arena.current)]
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state backend-state)]
-    [home : arena.Arena (arena.make)]
-    [raw : arena.Arena (arena.make)]
-    [peephole : arena.Arena (arena.make)]
-    [raw-mark : arena.ArenaMark
-      (begin
-        (unsafe
-          (arena.set! raw))
-        (arena.mark))]
-    [peephole-mark : arena.ArenaMark
-      (begin
-        (unsafe
-          (arena.set! peephole))
-        (arena.mark))]
-    [_restore : unit
-      (unsafe
-        (arena.set! caller))]
-    [_carry-reset : unit
-      (be_state.compiler-backend-peephole-carry-safe-reset-with-backend-state!
-        backend-state
-        stream)]
-    [_sweep-reset : unit
-      (backend.compiler-backend-sweep-reset! backend-state stream)]
-    [_start : unit
-      (backend.compiler-backend-assembly-stream-start!
-        stream
-        raw
-        raw-mark
-        peephole
-        peephole-mark
-        home)]
-    (CompilerBackendAssemblyStreamTestSession
-      caller
-      backend-state
-      stream
-      home
-      raw
-      raw-mark
-      peephole
-      peephole-mark)))
-
-(define (compiler-backend-assembly-stream-test-session-process!
-  [session : CompilerBackendAssemblyStreamTestSession]
-  [chunk : String]) : unit
-  (backend.compiler-backend-assembly-stream-begin-raw!
-    session.backend-state
-    session.stream)
-  (backend.compiler-backend-assembly-stream-process-string!
-    chunk
-    session.backend-state
-    session.stream)
-  (unsafe
-    (arena.set! session.caller)))
-
-(define (compiler-backend-assembly-stream-test-session-finish-copy
-  [session : CompilerBackendAssemblyStreamTestSession]) : String
-  (let
-    [out : text_buf.TextBuf
-      (backend.compiler-backend-assembly-stream-finish!
-        session.backend-state
-        session.stream)]
-    [rendered : String (text_buf.render out)]
-    (string.copy rendered)))
-
-(define (compiler-backend-assembly-stream-test-session-destroy!
-  [session : CompilerBackendAssemblyStreamTestSession]) : unit
-  (backend.compiler-backend-assembly-stream-abort! session.stream)
-  (unsafe
-    (arena.set! session.caller))
-  (backend.compiler-backend-clear-scratch-escaped-emit-state!
-    session.backend-state)
-  (unsafe
-    (arena.destroy session.raw))
-  (unsafe
-    (arena.destroy session.peephole))
-  (unsafe
-    (arena.destroy session.home)))
-
-(define (compiler-backend-assembly-stream-test-seed-a!
-  [session : CompilerBackendAssemblyStreamTestSession]) : unit
-  ;; Model a Linux scalar job and give only A the safe continuation label.
-  (be_state.compiler-backend-state-set-scalar-registers-enabled!
-    session.backend-state
-    true)
-  (be_state.compiler-backend-peephole-carry-safe-insert!
-    session.backend-state
-    session.stream
-    ".Lshared_carry")
-  ;; The first A group is an audited Linux FPO function.  Its dead slot store
-  ;; is swept; B deliberately has the same shape without sweep metadata.
-  (backend.compiler-backend-sweep-record-fpo!
-    session.stream
-    "a_sweep"
-    48
-    0
-    5
-    0
-    0
-    0
-    session.backend-state))
-
-(define (compiler-backend-assembly-stream-test-seed-b!
-  [session : CompilerBackendAssemblyStreamTestSession]) : unit
-  ;; Model a Windows vector job.  These job-local policy bits must survive
-  ;; alternating calls through A's differently configured backend state.
-  (be_state.compiler-backend-state-set-scalar-registers-enabled!
-    session.backend-state
-    false))
-
-(define (compiler-backend-assembly-stream-test-chunks [a? : bool]) : (__tl_dyn-array
-    String)
-  (let
-    [chunks : (__tl_dyn-array String) (__tl_make-array String 65)]
-    [prefix : String
-      (if a?
-        "a_fill_"
-        "b_fill_")]
-    [first : String
-      (if a?
-        ".globl a_sweep
-a_sweep:
-    subq $56, %rsp
-    movq $1, 40(%rsp)
-    movq _tl_stream_global(%rip), %r9
-    addq $1, %rax
-    movq _tl_stream_global(%rip), %r10
-    movq 72(%rsp), %r11
-.Lshared_carry:
-    movq %r11, 72(%rsp)
-    addq $56, %rsp
-    ret
-"
-        ".globl b_keep
-b_keep:
-    subq $56, %rsp
-    movq $1, 40(%rsp)
-    movq _tl_stream_global(%rip), %r9
-    addq $1, %rax
-    movq _tl_stream_global(%rip), %r10
-    movq 72(%rsp), %r11
-.Lshared_carry:
-    movq %r11, 72(%rsp)
-    addq $56, %rsp
-    ret
-")]
-    (set! (array-ref chunks 0) first)
-    (for [i (iterator.range 1 65)]
-      (let
-        [suffix : String (string.int->string i)]
-        [symbol : String (str_cat.str-cat prefix suffix)]
-        (set!
-          (array-ref chunks i)
-          (str_cat.str-cat
-            ".globl "
-            symbol
-            "\n"
-            symbol
-            ":\n    movq $"
-            suffix
-            ", %rax\n    ret\n"))))
-    chunks))
-
-(define (compiler-backend-assembly-stream-test-run-serial
-  [chunks : (__tl_dyn-array String)]
-  [a? : bool]) : String
-  (let
-    [session : CompilerBackendAssemblyStreamTestSession
-      (compiler-backend-assembly-stream-test-session-new)]
-    (if a?
-      (compiler-backend-assembly-stream-test-seed-a! session)
-      (compiler-backend-assembly-stream-test-seed-b! session))
-    (for [i (iterator.range 0 (array-length chunks))]
-      (compiler-backend-assembly-stream-test-session-process!
-        session
-        (string.copy (& (array-ref chunks i)))))
-    (let
-      [out : String
-        (compiler-backend-assembly-stream-test-session-finish-copy session)]
-      (compiler-backend-assembly-stream-test-session-destroy! session)
-      out)))
-
-;; Cross the production 64-function batch boundary while A and B alternate.
-;; Abort B after seven pending chunks, keep A live, and replay B in a new stream.
-;; Both final byte streams must equal their serial executions.  The first groups
-;; additionally prove that carry labels, stack/global owners and ordered sweep
-;; metadata cannot leak between the two differently configured backend jobs.
-(define (compiler-backend-stream-state-bounded-interleaving-ok?) : bool
-  (let
-    [chunks-a : (__tl_dyn-array String)
-      (compiler-backend-assembly-stream-test-chunks true)]
-    [chunks-b : (__tl_dyn-array String)
-      (compiler-backend-assembly-stream-test-chunks false)]
-    [serial-a : String
-      (compiler-backend-assembly-stream-test-run-serial
-        (tli_types.tli-clone-strings (& chunks-a))
-        true)]
-    [serial-b : String
-      (compiler-backend-assembly-stream-test-run-serial
-        (tli_types.tli-clone-strings (& chunks-b))
-        false)]
-    [session-a : CompilerBackendAssemblyStreamTestSession
-      (compiler-backend-assembly-stream-test-session-new)]
-    [failed-b : CompilerBackendAssemblyStreamTestSession
-      (compiler-backend-assembly-stream-test-session-new)]
-    [_seed-a : unit (compiler-backend-assembly-stream-test-seed-a! session-a)]
-    [_seed-failed-b : unit
-      (compiler-backend-assembly-stream-test-seed-b! failed-b)]
-    [i : i64 0]
-    (while (< i 7)
-      (compiler-backend-assembly-stream-test-session-process!
-        session-a
-        (string.copy (& (array-ref chunks-a i))))
-      (compiler-backend-assembly-stream-test-session-process!
-        failed-b
-        (string.copy (& (array-ref chunks-b i))))
-      (+= i 1))
-    (compiler-backend-assembly-stream-test-session-destroy! failed-b)
-    (let
-      [session-b : CompilerBackendAssemblyStreamTestSession
-        (compiler-backend-assembly-stream-test-session-new)]
-      [_seed-b : unit (compiler-backend-assembly-stream-test-seed-b! session-b)]
-      (for [replay (iterator.range 0 7)]
-        (compiler-backend-assembly-stream-test-session-process!
-          session-b
-          (string.copy (& (array-ref chunks-b replay)))))
-      (while (< i 65)
-        (compiler-backend-assembly-stream-test-session-process!
-          session-a
-          (string.copy (& (array-ref chunks-a i))))
-        (compiler-backend-assembly-stream-test-session-process!
-          session-b
-          (string.copy (& (array-ref chunks-b i))))
-        (+= i 1))
-      (let
-        [out-a : String
-          (compiler-backend-assembly-stream-test-session-finish-copy session-a)]
-        [out-b : String
-          (compiler-backend-assembly-stream-test-session-finish-copy session-b)]
-        [ok : bool
-          (and
-            (string.eq out-a serial-a)
-            (string.eq out-b serial-b)
-            (asm-lacks? out-a "    movq $1, 40(%rsp)\n")
-            (asm-has? out-b "    movq $1, 40(%rsp)\n")
-            (asm-lacks? out-a "    movq %r11, 72(%rsp)\n")
-            (asm-has? out-b "    movq %r11, 72(%rsp)\n")
-            (asm-has? out-a "    movq %r9, %r10\n")
-            (asm-has? out-b "    movq %r9, %r10\n")
-            (be_state.compiler-backend-state-scalar-registers-enabled?
-              session-a.backend-state)
-            (not
-              (be_state.compiler-backend-state-scalar-registers-enabled?
-                session-b.backend-state)))]
-        (compiler-backend-assembly-stream-test-session-destroy! session-a)
-        (compiler-backend-assembly-stream-test-session-destroy! session-b)
-        ok))))
-
-;; A nested batch flush may grow peephole-owned storage.  The assembly stream
-;; must preserve the nested pass's newly published handles/counts when it then
-;; publishes its own output cursor.  More than 1 KiB of distinct global keys
-;; exercises the owner-byte growth that caught the stale aggregate write.
-(define (compiler-backend-stream-flush-preserves-grown-state-ok?) : bool
-  (let
-    [session : CompilerBackendAssemblyStreamTestSession
-      (compiler-backend-assembly-stream-test-session-new)]
-    [body : text_buf.TextBuf
-      (text_buf.append
-        (text_buf.empty)
-        ".globl stream_growth\nstream_growth:\n")]
-    (for [i (iterator.range 0 128)]
-      (set!
-        body
-        (text_buf.append
-          body
-          (str_cat.str-cat
-            "    movq very_long_stream_owner_global_symbol_"
-            (string.int->string i)
-            "(%rip), %rax\n"))))
-    (set! body (text_buf.append body "    ret\n"))
-    (compiler-backend-assembly-stream-test-session-process!
-      session
-      (text_buf.render body))
-    (let
-      [out : String
-        (compiler-backend-assembly-stream-test-session-finish-copy session)]
-      [ok : bool
-        (and
-          (>= (compiler-backend-stream-state-owner-capacity session.stream) 128)
-          (>=
-            (compiler-backend-stream-state-owner-bytes-capacity session.stream)
-            4096)
-          (asm-has? out "very_long_stream_owner_global_symbol_127(%rip)"))]
-      (compiler-backend-assembly-stream-test-session-destroy! session)
-      ok)))
-
-(define (compiler-backend-stream-state-growth-ok?) : bool
-  (let
-    [session : CompilerBackendPeepholeTestSession
-      (compiler-backend-peephole-test-session-new)]
-    [backend-state : be_state.CompilerBackendState session.backend-state]
-    [stream : be_state.CompilerBackendStreamState session.stream]
-    [idle? : bool
-      (= (compiler-backend-stream-state-retained-table-bytes stream) 0)]
-    [_reset : unit (compiler-backend-peephole-test-session-reset! session)]
-    (for [i (iterator.range 0 600)]
-      (be_state.compiler-backend-peephole-carry-safe-insert!
-        backend-state
-        stream
-        (str_cat.str-cat ".Lcarry_growth_" (string.int->string i))))
-    (let
-      [last : String ".Lcarry_growth_599"]
-      [carry-grew? : bool
-        (and
-          (>= (compiler-backend-stream-state-carry-capacity stream) 1024)
-          (>= (compiler-backend-stream-state-carry-bytes-capacity stream) 16384)
-          (compiler-backend-peephole-carry-safe-contains-bytes?
-            stream
-            (unsafe
-              (string-data last))
-            0
-            (string.string-length last)
-            (ci.intern-hash last)))]
-      [owner-input : text_buf.TextBuf (text_buf.empty)]
-      (for [i (iterator.range 0 128)]
-        (set!
-          owner-input
-          (text_buf.append
-            owner-input
-            (str_cat.str-cat
-              "    movq very_long_owner_global_symbol_"
-              (string.int->string i)
-              "(%rip), %rax\n"))))
-      (let
-        [_owner-output : String
-          (compiler-backend-peephole-test-session-asm
-            session
-            (text_buf.render owner-input))]
-        [owner-grew? : bool
-          (and
-            (>= (compiler-backend-stream-state-owner-capacity stream) 128)
-            (>=
-              (compiler-backend-stream-state-owner-bytes-capacity stream)
-              4096))]
-        (backend.compiler-backend-sweep-reset! backend-state stream)
-        (for [i (iterator.range 0 200)]
-          (backend.compiler-backend-sweep-record-win64!
-            backend-state
-            stream
-            (&
-              (str_cat.str-cat
-                "very_long_sweep_function_symbol_"
-                (string.int->string i)))
-            48
-            1
-            0
-            0
-            0))
-        (let
-          [sweep-grew? : bool
-            (and
-              (>= (compiler-backend-stream-state-sweep-capacity stream) 256)
-              (>=
-                (compiler-backend-stream-state-sweep-bytes-capacity stream)
-                8192))]
-          [_coverage-reset : unit
-            (backend.compiler-backend-sweep-reset! backend-state stream)]
-          [_coverage-record : unit
-            (compiler-backend-peephole-test-session-win64!
-              session
-              "coverage"
-              8192
-              1024
-              0
-              0
-              0)]
-          [_coverage-output : String
-            (compiler-backend-peephole-test-session-asm
-              session
-              "coverage:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $8192, %rsp\n    movq $1, 8184(%rsp)\n    leave\n    ret\n")]
-          [coverage-grew? : bool
-            (>= (compiler-backend-stream-state-coverage-capacity stream) 128)]
-          (and
-            idle?
-            carry-grew?
-            owner-grew?
-            sweep-grew?
-            coverage-grew?
-            (= (compiler-backend-stream-state-record-capacity stream) 0)))))))
-
-;; The byte-derived record estimate deliberately targets normal generated
-;; assembly. Blank lines force the geometric fallback several times; their
-;; byte-exact output must survive and the stream must retire the grown arrays
-;; before its peephole arena is rewound.
-(define (compiler-backend-stream-record-growth-ok?) : bool
-  (let
-    [session : CompilerBackendPeepholeTestSession
-      (compiler-backend-peephole-test-session-new)]
-    [input : text_buf.TextBuf (text_buf.empty)]
-    (for [i (iterator.range 0 128)]
-      (set! input (text_buf.append input "\n")))
-    (let
-      [expected : String (text_buf.render input)]
-      [actual : String
-        (compiler-backend-peephole-test-session-asm
-          session
-          (string.copy (& expected)))]
-      [retired? : bool
-        (= (compiler-backend-stream-state-record-capacity session.stream) 0)]
-      (and retired? (string.eq actual expected)))))
 
 ;; A reusable backend owner may be retargeted between emissions, while two
 ;; independently prepared owners retain isolated ABI and mode decisions.
@@ -42282,7 +39361,6 @@ entry:
             (when
               windows?
               (let
-                [stream (be_state.compiler-backend-state-stream-state state)]
                 [obj
                   (match (windows_asm.assemble-windows-x64 (& asm))
                     [(Ok bytes) bytes]
@@ -42291,52 +39369,30 @@ entry:
                 [shifts (array "tl_shift_abort" "tl_shift_abort")]
                 [none : (Array i64 0) (array)]
                 (check-win64-push-frame
-                  stream
                   (& obj)
                   "_tl_idx"
                   (& none)
                   40
-                  false
                   (& (array "tl_oob_abort")))
+                (check-win64-push-frame (& obj) "_tl_quot" (& none) 40 (& divs))
+                (check-win64-push-frame (& obj) "_tl_last" (& none) 40 (& divs))
                 (check-win64-push-frame
-                  stream
-                  (& obj)
-                  "_tl_quot"
-                  (& none)
-                  40
-                  false
-                  (& divs))
-                (check-win64-push-frame
-                  stream
-                  (& obj)
-                  "_tl_last"
-                  (& none)
-                  40
-                  false
-                  (& divs))
-                (check-win64-push-frame
-                  stream
                   (& obj)
                   "_tl_shift"
                   (& none)
                   40
-                  false
                   (& shifts))
                 (check-win64-push-frame
-                  stream
                   (& obj)
                   "_tl_saved"
                   (& (array 15))
                   40
-                  false
                   (& shifts))
                 (check-win64-push-frame
-                  stream
                   (& obj)
                   "_tl_eight"
                   (& (array 13 14 15))
                   88
-                  false
                   (&
                     (array
                       "tl_div_abort"
@@ -42930,12 +39986,7 @@ entry:
         (compiler-backend-win64-xmm-callee-save-homes-ok?)
         (compiler-backend-win64-framed-save-description-ok?))
       (and
-        (compiler-backend-peephole-ok?)
-        (compiler-backend-stream-state-interleaving-ok?)
-        (compiler-backend-stream-state-bounded-interleaving-ok?)
-        (compiler-backend-stream-flush-preserves-grown-state-ok?)
-        (compiler-backend-stream-state-growth-ok?)
-        (compiler-backend-stream-record-growth-ok?)
+        (compiler-backend-emit-shapes-ok?)
         (compiler-backend-stream-home-keeps-stable-root-ok?))
       (and
         (compiler-parallel-move-self-test?)
@@ -43167,17 +40218,6 @@ entry:
 (define compiler-backend-phi-xmm-cycle-fallback-metric : i64
   148)
 
-(defenum CompilerBackendPeepholeMove
-  (NoMove)
-  (Move String String))
-
-;; One raw-assembly group plus already-optimized output chunks. A group ends at
-;; a function-level `.globl` chunk, where peephole owner state is
-;; conservatively reset by the legacy pass anyway.
-(defstruct CompilerBackendPeepholeChunkState
-  (out text_buf.TextBuf)
-  (group text_buf.TextBuf))
-
 (cfg
   test
   (define (compiler-backend-metric-value
@@ -43186,94 +40226,6 @@ entry:
     (profile_state.compiler-profile-metrics-value
       (be_state.compiler-backend-state-metrics state)
       metric)))
-
-(define (compiler-backend-stream-state-carry-capacity
-  [stream : be_state.CompilerBackendStreamState]) : i64
-  (array-length
-    (unsafe
-      (deref (be_state.compiler-backend-stream-state-view stream)).carry-safe-offsets)))
-
-(define (compiler-backend-stream-state-carry-bytes-capacity
-  [stream : be_state.CompilerBackendStreamState]) : i64
-  (array-length
-    (unsafe
-      (deref (be_state.compiler-backend-stream-state-view stream)).carry-safe-bytes)))
-
-(define (compiler-backend-stream-state-owner-capacity
-  [stream : be_state.CompilerBackendStreamState]) : i64
-  (array-length
-    (unsafe
-      (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-offsets)))
-
-(define (compiler-backend-stream-state-owner-bytes-capacity
-  [stream : be_state.CompilerBackendStreamState]) : i64
-  (array-length
-    (unsafe
-      (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-bytes)))
-
-(define (compiler-backend-stream-state-sweep-capacity
-  [stream : be_state.CompilerBackendStreamState]) : i64
-  (array-length
-    (unsafe
-      (deref (be_state.compiler-backend-stream-state-view stream)).sweep-sym-off)))
-
-(define (compiler-backend-stream-state-sweep-bytes-capacity
-  [stream : be_state.CompilerBackendStreamState]) : i64
-  (array-length
-    (unsafe
-      (deref (be_state.compiler-backend-stream-state-view stream)).sweep-sym-bytes)))
-
-(define (compiler-backend-stream-state-coverage-capacity
-  [stream : be_state.CompilerBackendStreamState]) : i64
-  (array-length
-    (unsafe
-      (deref (be_state.compiler-backend-stream-state-view stream)).sweep-coverage-bits)))
-
-(define (compiler-backend-stream-state-record-capacity
-  [stream : be_state.CompilerBackendStreamState]) : i64
-  (array-length
-    (unsafe
-      (deref (be_state.compiler-backend-stream-state-view stream)).records-lines)))
-
-(define (compiler-backend-stream-state-retained-table-bytes
-  [stream : be_state.CompilerBackendStreamState]) : i64
-  (let
-    [data : (Ptr be_state.CompilerBackendStreamStateData)
-      (be_state.compiler-backend-stream-state-view stream)]
-    (unsafe
-      (+
-        (*
-          8
-          (+
-            (+
-              (array-length (deref data).carry-safe-offsets)
-              (array-length (deref data).carry-safe-lengths))
-            (+
-              (+
-                (+
-                  (+
-                    (array-length (deref data).sweep-sym-off)
-                    (array-length (deref data).sweep-sym-len))
-                  (+
-                    (array-length (deref data).sweep-lo-arr)
-                    (array-length (deref data).sweep-hi-arr)))
-                (+
-                  (array-length (deref data).sweep-disp-arr)
-                  (array-length (deref data).sweep-abi-arr)))
-              (+
-                (+
-                  (array-length (deref data).sweep-em-lo-arr)
-                  (array-length (deref data).sweep-em-hi-arr))
-                (+
-                  (array-length (deref data).sweep-coverage-bits)
-                  (+
-                    (array-length (deref data).owner-global-offsets)
-                    (array-length (deref data).owner-global-lengths)))))))
-        (+
-          (+
-            (array-length (deref data).carry-safe-bytes)
-            (array-length (deref data).sweep-sym-bytes))
-          (array-length (deref data).owner-global-bytes))))))
 
 (define (compiler-backend-state-slot-cache-epoch
   [state : be_state.CompilerBackendState]) : i64
@@ -43293,28 +40245,6 @@ entry:
     (be_state.compiler-backend-state-function-state backend-state)
     be_state.compiler-backend-function-bool-current-fn-win64
     true))
-
-(define (compiler-backend-peephole-carry-safe-contains-bytes?
-  [stream : be_state.CompilerBackendStreamState]
-  [key-data : (Ptr u8)]
-  [kstart : i64]
-  [klen : i64]
-  [hash : i64]) : bool
-  (unsafe
-    (let
-      [data : (Ptr be_state.CompilerBackendStreamStateData)
-        (be_state.compiler-backend-stream-state-view stream)]
-      [view : be_state.CompilerBackendPeepholeCarrySafeView
-        (be_state.CompilerBackendPeepholeCarrySafeView
-          (deref data).carry-safe-offsets
-          (deref data).carry-safe-lengths
-          (deref data).carry-safe-bytes)]
-      (be_state.compiler-backend-peephole-carry-safe-contains-view?
-        (& view)
-        key-data
-        kstart
-        klen
-        hash))))
 
 (define (compiler-backend-string-list-contains?
   [items : (& items be_state.BackendStringSeq)]
@@ -43559,12 +40489,6 @@ entry:
           (backend.compiler-backend-placement-vars seq)]
         vars.count)]))
 
-(define (compiler-backend-runtime-plan [program : ir.CompilerIrProgram]) : be_state.ResultBackendRuntimePlan
-  (be_data.compiler-backend-runtime-plan-with-backend-state
-    (be_state.compiler-backend-state-new
-      (ci.intern-compat-state-capture-active))
-    program))
-
 (define (compiler-backend-target-entry-text
   [target : be_state.CompilerBackendTarget]
   [emit-entry : bool]) : String
@@ -43581,414 +40505,6 @@ entry:
     (Scalar)
     spans
     emit-entry))
-
-(define (compiler-backend-peephole-find-comma-space
-  [line : (& line str)]
-  [start : i64]) : i64
-  (let
-    [n : i64 (string.string-length line)]
-    [i : i64 start]
-    [found : i64 -1]
-    [done : bool false]
-    (while (not done)
-      (if (< (+ i 1) n)
-        (if (and
-          (= (string.string-ref line i) ',')
-          (= (string.string-ref line (+ i 1)) ' '))
-          (begin
-            (set! found i)
-            (set! done true))
-          (+= i 1))
-        (set! done true)))
-    found))
-
-(define (compiler-backend-peephole-movq [line : (& line str)]) : CompilerBackendPeepholeMove
-  (let
-    [prefix : String "    movq "]
-    [prefix-len : i64 (string.string-length prefix)]
-    [n : i64 (string.string-length line)]
-    (if (be_operand.compiler-backend-string-prefix-at? line prefix 0)
-      (let
-        [comma : i64
-          (compiler-backend-peephole-find-comma-space line prefix-len)]
-        (if (and (> comma prefix-len) (< (+ comma 2) n))
-          (Move
-            (string.substring line prefix-len (- comma prefix-len))
-            (string.substring line (+ comma 2) (- n (+ comma 2))))
-          (NoMove)))
-      (NoMove))))
-
-(define (compiler-backend-peephole-movq-range
-  [asm : (& asm str)]
-  [asm-data : (Ptr u8)]
-  [start : i64]
-  [end : i64]) : CompilerBackendPeepholeMove
-  (let
-    [prefix-len : i64 (be_peephole.compiler-backend-peephole-movq-prefix-len)]
-    [operand-start : i64 (+ start prefix-len)]
-    (if (be_peephole.compiler-backend-peephole-movq-prefix-at-range?
-      asm-data
-      start
-      end)
-      (let
-        [comma : i64
-          (be_peephole.compiler-backend-peephole-find-comma-space-range
-            asm-data
-            operand-start
-            end)]
-        (if (and (> comma operand-start) (< (+ comma 2) end))
-          (Move
-            (string.substring asm operand-start (- comma operand-start))
-            (string.substring asm (+ comma 2) (- end (+ comma 2))))
-          (NoMove)))
-      (NoMove))))
-
-;; Self-check for the provenance bit: marking a stack key leaves it a KNOWN
-;; STACK key that compares equal to the unmarked one, and only the marked one
-;; reads as store-established. A global (negative) key is left alone, so it
-;; still fails the stack test and no call keeps it.
-(define (compiler-backend-owner-key-store-mark-ok?) : bool
-  (let
-    [plain : i64
-      (be_peephole.compiler-backend-peephole-stack-owner-key-from-parts
-        1
-        0
-        true)]
-    [marked : i64
-      (be_peephole.compiler-backend-peephole-owner-key-mark-store plain)]
-    (and
-      (be_peephole.compiler-backend-peephole-owner-key-stack? plain)
-      (be_peephole.compiler-backend-peephole-owner-key-stack? marked)
-      (be_peephole.compiler-backend-peephole-owner-key-known? marked)
-      (be_peephole.compiler-backend-peephole-owner-key-eq? plain marked)
-      (be_peephole.compiler-backend-peephole-owner-key-eq? marked plain)
-      (not (be_peephole.compiler-backend-peephole-owner-key-from-store? plain))
-      (be_peephole.compiler-backend-peephole-owner-key-from-store? marked)
-      (=
-        (be_peephole.compiler-backend-peephole-owner-key-mark-store
-          (be_peephole.compiler-backend-peephole-owner-key-unknown))
-        (be_peephole.compiler-backend-peephole-owner-key-unknown)))))
-
-;; Local frame slots: every rsp-form slot (the rebased local frame; incoming
-;; stack args stay on rbp in stage 1), plus the pre-rebase rbp spelling at
-;; NEGATIVE offsets (needs-rbp functions), mirroring the historical exclusion
-;; of the positive incoming-arg region.
-(define (compiler-backend-peephole-local-frame-slot-operand?
-  [operand : (& operand str)]) : bool
-  (or
-    (asm-has? operand "(%rsp)")
-    (and
-      (> (string.string-length operand) 0)
-      (= (string.string-ref operand 0) '-')
-      (asm-has? operand "(%rbp)"))))
-
-(define (compiler-backend-peephole-forward-frame-load-operands?
-  [src : (& src str)]
-  [dst : String]
-  [next-src : String]
-  [next-dst : (& next-dst str)]) : bool
-  (and
-    (be_operand.compiler-backend-peephole-register-operand? src)
-    (compiler-backend-peephole-local-frame-slot-operand? dst)
-    (compiler-backend-peephole-local-frame-slot-operand? next-src)
-    (be_operand.compiler-backend-peephole-register-operand? next-dst)
-    (string.eq dst next-src)))
-
-(define (compiler-backend-peephole-forward-frame-load-line
-  [pending : String]
-  [next : String]) : String
-  (match (compiler-backend-peephole-movq pending)
-    [(Move src dst)
-      (match (compiler-backend-peephole-movq next)
-        [(Move next-src next-dst)
-          (if (compiler-backend-peephole-forward-frame-load-operands?
-            src
-            dst
-            next-src
-            next-dst)
-            (str_cat.str-cat "    movq " src ", " next-dst)
-            next)]
-        [(NoMove) next])]
-    [(NoMove) next]))
-
-(define (compiler-backend-peephole-range-mentions-r10?
-  [asm : (& asm str)]
-  [start : i64]
-  [end : i64]) : bool
-  (if (>= start end)
-    false
-    (be_peephole.compiler-backend-peephole-range-mentions-r10-data?
-      (unsafe
-        (string-data asm))
-      start
-      end)))
-
-(define (compiler-backend-peephole-line-clean-writes-r10?
-  [asm : (& asm str)]
-  [asm-data : (Ptr u8)]
-  [start : i64]
-  [end : i64]) : bool
-  (match (compiler-backend-peephole-movq-range asm asm-data start end)
-    [(Move src dst) (and (string.eq dst "%r10") (asm-lacks? src "%r10"))]
-    [(NoMove) false]))
-
-(define (compiler-backend-peephole-r10-dead-after?
-  [_backend-state : be_state.CompilerBackendState]
-  [asm : String]
-  [asm-data : (Ptr u8)]
-  [start : i64]
-  [n : i64]) : bool
-  (let
-    [i : i64 start]
-    [k : i64 0]
-    [result : i64 -1]
-    (while (and
-      (< i n)
-      (< result 0)
-      (< k be_peephole.compiler-backend-peephole-r10-dead-scan-line-cap))
-      (let
-        ;; The line ends at its newline, or at the chunk end.
-        [end : i64
-          (be_operand.compiler-backend-peephole-scan-byte-range asm-data i n 10)]
-        (if (compiler-backend-peephole-range-mentions-r10? asm i end)
-          (if (compiler-backend-peephole-line-clean-writes-r10?
-            asm
-            asm-data
-            i
-            end)
-            (set! result 1)
-            (set! result 0))
-          (if (be_peephole.compiler-backend-peephole-movq-prefix-at-range?
-            asm-data
-            i
-            end)
-            unit
-            (set! result 0)))
-        (set!
-          i
-          (if (< end n)
-            (+ end 1)
-            end))
-        (+= k 1)))
-    (if (and (< result 0) (< i n))
-      (cfg
-        test
-        (be_state.compiler-backend-metric-add!
-          _backend-state
-          be_state.compiler-backend-peephole-r10-dead-scan-cap-hits-metric
-          1)
-        unit)
-      unit)
-    (= result 1)))
-
-;; Optimize only the accumulated function group.  The group's chunks are parsed
-;; in place; the complete peephole result is cloned out into the caller arena
-;; when the scoped record arena is released.
-(define (compiler-backend-peephole-chunk-state-flush
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]
-  [state : CompilerBackendPeepholeChunkState]) : CompilerBackendPeepholeChunkState
-  (if (text_buf.empty? (& state.group))
-    state
-    (let
-      [peepholed-asm : String
-        (with-scratch
-          (let
-            [chunks : be_state.CompilerBackendPeepholeChunkArray
-              (be_peephole.compiler-backend-peephole-chunk-array state.group)]
-            [records : be_state.CompilerBackendPeepholeLineVec
-              (be_peephole.compiler-backend-peephole-asm-once-records-chunks
-                backend-state
-                stream
-                chunks
-                false)]
-            [rendered : String
-              (be_peephole.compiler-backend-peephole-records-render
-                records
-                stream
-                false
-                false)]
-            (backend.compiler-backend-peephole-records-retire! stream)
-            rendered))]
-      (CompilerBackendPeepholeChunkState
-        (text_buf.append state.out peepholed-asm)
-        (text_buf.empty)))))
-
-(define (compiler-backend-peephole-text-buf-once-in-arena
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]
-  [buf : text_buf.TextBuf]
-  [group-arena : arena.Arena]) : text_buf.TextBuf
-  (let
-    [chunks : text_buf.TextBufChunkList buf.chunks]
-    [chunk-count : i64 (text_buf.chunk-count (& chunks) 0)]
-    [items : (__tl_dyn-array String) (__tl_make-array String chunk-count)]
-    [initial : CompilerBackendPeepholeChunkState
-      (CompilerBackendPeepholeChunkState (text_buf.empty) (text_buf.empty))]
-    (text_buf.chunks-fill-array-rev chunks (&mut items) (- chunk-count 1))
-    (let
-      [state : CompilerBackendPeepholeChunkState initial]
-      (for [i (iterator.range 0 chunk-count)]
-        (let
-          [chunk : String (string.copy (& (array-ref items i)))]
-          [at-boundary : CompilerBackendPeepholeChunkState
-            (if (and
-              (backend.compiler-backend-peephole-chunk-starts-global? chunk)
-              (not (text_buf.empty? (& state.group))))
-              (compiler-backend-peephole-chunk-state-flush
-                backend-state
-                stream
-                state)
-              state)]
-          ;; unsafe: the group text lives in group-arena, which the caller keeps
-          ;; for the whole flush; a bare arena parameter's allocation cannot
-          ;; otherwise leave the call.
-          [group : text_buf.TextBuf
-            (unsafe
-              (in-arena
-                (arena.from-raw-handle (arena.raw-handle group-arena))
-                (text_buf.append at-boundary.group chunk)))]
-          (set! state (CompilerBackendPeepholeChunkState at-boundary.out group))))
-      (let
-        [flushed : CompilerBackendPeepholeChunkState
-          (compiler-backend-peephole-chunk-state-flush
-            backend-state
-            stream
-            state)]
-        flushed.out))))
-
-(define (compiler-backend-peephole-text-buf-once [buf : text_buf.TextBuf]) : text_buf.TextBuf
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state backend-state)]
-    (compiler-backend-peephole-text-buf-once-in-arena
-      backend-state
-      stream
-      buf
-      (arena.current))))
-
-;; Render a non-identity plan. Consecutive entries that are also consecutive
-;; source lines copy as one range, so the untouched stretches of a function cost
-;; one memcpy each. Only the standalone entry renders: the streaming pipeline
-;; feeds the plan straight into the peephole's line walk and never materializes
-;; this text at all.
-(define (compiler-backend-layout-render
-  [asm : String]
-  [starts : (__tl_dyn-array i64)]
-  [plan : (__tl_dyn-array i64)]
-  [len : i64]) : String
-  (let
-    [data : (Ptr u8)
-      (unsafe
-        (string-data asm))]
-    [total : i64 0]
-    (for [k (iterator.range 0 len)]
-      (let
-        [line : i64 (array-ref plan k)]
-        (+= total (- (array-ref starts (+ line 1)) (array-ref starts line)))))
-    (if (= total 0)
-      ""
-      (let
-        [out : (__tl_dyn-array u8) (__tl_make-array u8 total)]
-        [dst : (MutPtr u8)
-          (unsafe
-            (__tl_array-data out))]
-        [pos : i64 0]
-        [run-start : i64 0]
-        [run-end : i64 0]
-        [active : bool false]
-        (for [j (iterator.range 0 len)]
-          (let
-            [line : i64 (array-ref plan j)]
-            [s : i64 (array-ref starts line)]
-            [e : i64 (array-ref starts (+ line 1))]
-            (if (and active (= s run-end))
-              (set! run-end e)
-              (begin
-                (when
-                  active
-                  (begin
-                    (unsafe
-                      (text_buf_borrowed.copy-byte-range-into
-                        data
-                        run-start
-                        (- run-end run-start)
-                        dst
-                        pos))
-                    (+= pos (- run-end run-start))))
-                (set! active true)
-                (set! run-start s)
-                (set! run-end e)))))
-        (when
-          active
-          (begin
-            (unsafe
-              (text_buf_borrowed.copy-byte-range-into
-                data
-                run-start
-                (- run-end run-start)
-                dst
-                pos))
-            (+= pos (- run-end run-start))))
-        (unsafe
-          (string-from-bytes (ptr-cast dst : (Ptr u8)) total))))))
-
-;; #block-layout entry: rewrite one emitted assembly text under `mode`
-;; (bit 1 tail duplication, bit 2 cold-arm out-of-lining). The unit tests and
-;; the standalone profiling driver use this text-to-text spelling; production
-;; runs the same analysis inside the peephole's record walk and never builds
-;; the intermediate text.
-(define (compiler-backend-layout-run [asm : String] [mode : i64]) : String
-  (let
-    [n : i64 (string.string-length asm)]
-    [laid-out : be_peephole.CompilerBackendLayoutPlan
-      (be_peephole.compiler-backend-layout-analyze asm n mode true)]
-    (if (= laid-out.len 0)
-      asm
-      (compiler-backend-layout-render
-        asm
-        laid-out.starts
-        laid-out.plan
-        laid-out.len))))
-
-(define (compiler-backend-layout-asm-with-mode [asm : String] [mode : i64]) : String
-  (with-scratch (compiler-backend-layout-run asm mode)))
-
-(define (compiler-backend-peephole-asm-once [asm : String]) : String
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state backend-state)]
-    [records : be_state.CompilerBackendPeepholeLineVec
-      (be_peephole.compiler-backend-peephole-asm-once-records
-        backend-state
-        stream
-        (string.copy (& asm))
-        false)]
-    [result : String
-      (be_peephole.compiler-backend-peephole-records-render-plain records)]
-    (backend.compiler-backend-peephole-records-retire! stream)
-    result))
-
-(define (compiler-backend-peephole-asm [asm : String]) : String
-  (let
-    [state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state state)]
-    (backend.compiler-backend-sweep-reset! state stream)
-    (backend.compiler-backend-peephole-asm-buffer-with-state
-      state
-      stream
-      asm
-      false
-      false)))
 
 ;; Inline-by-value aggregates are the always-on default lowering, so
 ;; emitting "in inline-aggregates mode" is just the ordinary target emit. The
@@ -45529,26 +42045,9 @@ entry:
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state backend-state)]
     [initially-lazy? : bool
       (and
         (= (be_state.compiler-backend-state-lazy-table-arena backend-state) 0)
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).carry-safe-offsets))
-          0)
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-offsets))
-          0)
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).sweep-sym-off))
-          0)
         (=
           (be_state.compiler-backend-state-slot-cache-capacity backend-state)
           0)
@@ -45567,56 +42066,11 @@ entry:
     [_set-scratch : unit
       (unsafe
         (arena.set! scratch))]
-    [_carry : unit
-      (be_state.compiler-backend-peephole-carry-safe-reset-with-backend-state!
-        backend-state
-        stream)]
-    [carry-restored-caller? : bool (arena.eq? (arena.current) scratch)]
-    [lazy-root : i64
-      (be_state.compiler-backend-state-lazy-table-arena backend-state)]
-    [carry-table-grew? : bool
-      (be_state.compiler-backend-peephole-carry-safe-table-grow!
-        backend-state
-        stream)]
-    [carry-bytes-grew? : bool
-      (be_state.compiler-backend-peephole-carry-safe-bytes-grow!
-        backend-state
-        stream
-        (+
-          be_state.compiler-backend-peephole-carry-safe-initial-bytes-capacity
-          1))]
-    [carry-growth-restored-caller? : bool (arena.eq? (arena.current) scratch)]
-    [_owner : unit
-      (be_peephole.compiler-backend-peephole-owner-global-reset-with-backend-state!
-        backend-state
-        stream)]
-    [owner-restored-caller? : bool (arena.eq? (arena.current) scratch)]
-    [owner-table-grew? : bool
-      (be_peephole.compiler-backend-peephole-owner-global-table-grow!
-        backend-state
-        stream)]
-    [owner-bytes-grew? : bool
-      (be_peephole.compiler-backend-peephole-owner-global-bytes-grow!
-        backend-state
-        stream
-        (+
-          be_peephole.compiler-backend-peephole-owner-global-initial-bytes-capacity
-          1))]
-    [owner-growth-restored-caller? : bool (arena.eq? (arena.current) scratch)]
-    [_sweep : unit
-      (be_peephole.compiler-backend-sweep-storage-ensure! backend-state stream)]
-    [sweep-table-grew? : bool
-      (backend.compiler-backend-sweep-table-grow! backend-state stream)]
-    [sweep-bytes-grew? : bool
-      (be_peephole.compiler-backend-sweep-bytes-grow!
-        backend-state
-        stream
-        (+ be_peephole.compiler-backend-sweep-initial-bytes-capacity 1))]
-    [sweep-coverage-grew? (frame.coverage-ensure! backend-state stream 65)]
-    [sweep-restored-caller? : bool (arena.eq? (arena.current) scratch)]
     [slot-render : String
       (be_operand.compiler-backend-slot-with-backend-state backend-state 0)]
     [slot-restored-caller? : bool (arena.eq? (arena.current) scratch)]
+    [lazy-root : i64
+      (be_state.compiler-backend-state-lazy-table-arena backend-state)]
     [frame-render : String
       (be_operand.compiler-backend-frame-offset-with-backend-state
         backend-state
@@ -45626,64 +42080,13 @@ entry:
       (be_operand.compiler-backend-state-immediate-render backend-state 17)]
     [immediate-restored-caller? : bool (arena.eq? (arena.current) scratch)]
     [lazy-root-stable? : bool
-      (=
-        lazy-root
-        (be_state.compiler-backend-state-lazy-table-arena backend-state))]
+      (and
+        (!= lazy-root 0)
+        (=
+          lazy-root
+          (be_state.compiler-backend-state-lazy-table-arena backend-state)))]
     [grown-capacities? : bool
       (and
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).carry-safe-offsets))
-          (* 4 be_state.compiler-backend-peephole-carry-safe-initial-capacity))
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).carry-safe-lengths))
-          (* 4 be_state.compiler-backend-peephole-carry-safe-initial-capacity))
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).carry-safe-bytes))
-          (*
-            4
-            be_state.compiler-backend-peephole-carry-safe-initial-bytes-capacity))
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-offsets))
-          (*
-            2
-            be_peephole.compiler-backend-peephole-owner-global-initial-capacity))
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-lengths))
-          (*
-            2
-            be_peephole.compiler-backend-peephole-owner-global-initial-capacity))
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-bytes))
-          (*
-            2
-            be_peephole.compiler-backend-peephole-owner-global-initial-bytes-capacity))
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).sweep-sym-off))
-          (* 4 be_peephole.compiler-backend-sweep-initial-capacity))
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).sweep-sym-bytes))
-          (* 4 be_peephole.compiler-backend-sweep-initial-bytes-capacity))
-        (=
-          (array-length
-            (unsafe
-              (deref (be_state.compiler-backend-stream-state-view stream)).sweep-coverage-bits))
-          128)
         (=
           (be_state.compiler-backend-state-slot-cache-capacity backend-state)
           be_operand.compiler-backend-slot-cache-capacity)
@@ -45705,30 +42108,6 @@ entry:
     (set!
       (array-ref
         (unsafe
-          (deref (be_state.compiler-backend-stream-state-view stream)).carry-safe-offsets)
-        0)
-      17)
-    (set!
-      (array-ref
-        (unsafe
-          (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-bytes)
-        0)
-      3)
-    (set!
-      (array-ref
-        (unsafe
-          (deref (be_state.compiler-backend-stream-state-view stream)).sweep-sym-off)
-        0)
-      29)
-    (set!
-      (array-ref
-        (unsafe
-          (deref (be_state.compiler-backend-stream-state-view stream)).sweep-coverage-bits)
-        0)
-      31)
-    (set!
-      (array-ref
-        (unsafe
           (deref (be_state.compiler-backend-state-view backend-state)).slot-cache-epochs)
         0)
       47)
@@ -45744,80 +42123,34 @@ entry:
           (deref (be_state.compiler-backend-state-view backend-state)).immediate-cache-epochs)
         0)
       59)
-    (let
-      [survived? : bool
-        (and
-          (=
-            (array-ref
-              (unsafe
-                (deref (be_state.compiler-backend-stream-state-view stream)).carry-safe-offsets)
-              0)
-            17)
-          (=
-            (array-ref
-              (unsafe
-                (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-bytes)
-              0)
-            3)
-          (=
-            (array-ref
-              (unsafe
-                (deref (be_state.compiler-backend-stream-state-view stream)).sweep-sym-off)
-              0)
-            29)
-          (=
-            (array-ref
-              (unsafe
-                (deref (be_state.compiler-backend-stream-state-view stream)).sweep-coverage-bits)
-              0)
-            31)
-          (string.eq slot-render "-8(%rbp)")
-          (string.eq frame-render "-16(%rbp)")
-          (string.eq immediate-render "$17")
-          (=
-            (array-ref
-              (unsafe
-                (deref (be_state.compiler-backend-state-view backend-state)).slot-cache-epochs)
-              0)
-            47)
-          (=
-            (array-ref
-              (unsafe
-                (deref (be_state.compiler-backend-state-view backend-state)).frame-offset-cache-epochs)
-              0)
-            53)
-          (=
-            (array-ref
-              (unsafe
-                (deref (be_state.compiler-backend-state-view backend-state)).immediate-cache-epochs)
-              0)
-            59))]
-      (be_state.compiler-backend-peephole-carry-safe-reset-with-backend-state!
-        backend-state
-        stream)
-      (be_peephole.compiler-backend-peephole-owner-global-reset-with-backend-state!
-        backend-state
-        stream)
-      (and
-        initially-lazy?
-        carry-restored-caller?
-        carry-table-grew?
-        carry-bytes-grew?
-        carry-growth-restored-caller?
-        owner-restored-caller?
-        owner-table-grew?
-        owner-bytes-grew?
-        owner-growth-restored-caller?
-        sweep-table-grew?
-        sweep-bytes-grew?
-        sweep-coverage-grew?
-        sweep-restored-caller?
-        slot-restored-caller?
-        frame-restored-caller?
-        immediate-restored-caller?
-        lazy-root-stable?
-        grown-capacities?
-        survived?))))
+    (and
+      initially-lazy?
+      slot-restored-caller?
+      frame-restored-caller?
+      immediate-restored-caller?
+      lazy-root-stable?
+      grown-capacities?
+      (string.eq slot-render "-8(%rbp)")
+      (string.eq frame-render "-16(%rbp)")
+      (string.eq immediate-render "$17")
+      (=
+        (array-ref
+          (unsafe
+            (deref (be_state.compiler-backend-state-view backend-state)).slot-cache-epochs)
+          0)
+        47)
+      (=
+        (array-ref
+          (unsafe
+            (deref (be_state.compiler-backend-state-view backend-state)).frame-offset-cache-epochs)
+          0)
+        53)
+      (=
+        (array-ref
+          (unsafe
+            (deref (be_state.compiler-backend-state-view backend-state)).immediate-cache-epochs)
+          0)
+        59))))
 
 (define (compiler-backend-forwarded-addr-of-register-home-refused-ok?) : bool
   (let
@@ -53801,6 +50134,41 @@ entry:
     (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active))))
+
+;; #12429: every GPR is occupied, so reloading the first array's spilled base
+;; borrows %r9, the second array's base. The borrow must end before the second
+;; load reads %r9.
+(test
+  backend-vector-load-pair-reads-both-bases
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [masks : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (for [i (iterator.range 0 8)]
+      (set! (array-ref masks i) -1))
+    (set-scratch-scavenge-ctx-occupied-masks!
+      (be_state.compiler-backend-state-function-state state)
+      masks)
+    (match (compiler-backend-emit-test-instrs-target-with-backend-state
+      (irt.instrs
+        "%4 = vector_load %0, %2 lanes 4 : i64
+         %5 = vector_load %1, %2 lanes 4 : i64
+         %6 = vector_add %4, %5 lanes 4 : i64
+         %7 = vector_add %6, %3 lanes 4 : i64")
+      (reg-homes
+        "%0=spill:-64 %1=%r9 %2=%r12 %3=%vec6 %4=%vec7 %5=%vec8 %6=%vec7 %7=%vec6")
+      8
+      (be_state.CompilerBackendTarget.Linux)
+      state)
+      [(Ok asm)
+        (test.assert-true
+          (string.eq
+            asm
+            "    movq %r9, %xmm4\n    movq -64(%rbp), %r9\n    vmovdqu (%r9,%r12,8), %ymm7\n    movq %xmm4, %r9\n    vpaddq (%r9,%r12,8), %ymm7, %ymm7\n    vpaddq %ymm6, %ymm7, %ymm6\n")
+          "the second load reads its own base after the borrowed one is restored")]
+      [(Err _) (test.assert-true false "vector load pair emission failed")])))
 
 (test
   backend-simd-float-nan-operand-order

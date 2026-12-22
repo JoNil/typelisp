@@ -69,12 +69,6 @@
             (ptr-offset (__tl_array-data (deref cell-ref)) cell-index)
             ,value)))]))
 
-(defmacro (compiler-owned-array-element-shared-view
-  [items : Expr]
-  [index : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-offset (__tl_array-data ,items) ,index))))
-
 ;; A representation copy of `items[index]`, read in place: the index is checked
 ;; against the array length (aborting like an out-of-bounds `array-ref`), then
 ;; the element is read bitwise, so the array keeps owning it. `items` is an

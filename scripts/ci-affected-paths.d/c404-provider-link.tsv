@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c404-provider-link.cases	stage2-c404-provider-link	@corpus	Source stdlib provider link cases.

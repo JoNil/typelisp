@@ -151,7 +151,7 @@
   (opt-level i64)
   (mode be_state.CompilerBackendMode)
   (check-config compiler_check_core.CompilerCheckPackageConfig)
-  (link-inputs build_run_core.SourceToolLinkInputs))
+  (link-inputs build_run_core.SourceToolNativeLink))
 
 ;; How a file's examples are checked. `Check` typechecks each example as its
 ;; own source under the cfgs; `Standalone` also builds and runs runnable
@@ -1130,6 +1130,7 @@
       (& package-run.manifest-dir)
       (& package-run.deps)
       true
+      cfgs
       cfgs)
       [(Err diag) (doc-test-diagnostic-err path code (deref diag))]
       [(Ok decls paths _ _)

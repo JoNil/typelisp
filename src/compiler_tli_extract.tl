@@ -69,7 +69,9 @@
 (defstruct TliPartitionedEmitResult
   (asm-files (__tl_dyn-array String))
   (emitted-modules i64)
-  (skipped-modules i64))
+  (skipped-modules i64)
+  ;; The `source-provider` runtime input fields of its consumer (#11970).
+  (provider-records String))
 
 (defenum ResultTliPartitionedEmit
   (Ok TliPartitionedEmitResult)
@@ -4365,10 +4367,11 @@
                         [_ unit]))])))
             found)])]))
 
-(define (tli-partition-function-collect-refs [func : (& ir.CompilerIrFunction)])
-  (:cold) : i64_map.Map
+(define (tli-partition-function-add-refs!
+  [refs : (&mut i64_map.Map)]
+  [func : (& ir.CompilerIrFunction)])
+  (:cold) : unit
   (let
-    [refs : i64_map.Map (i64_map.with-capacity 32)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (match func
       [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
@@ -4379,10 +4382,80 @@
                 [(ir.CompilerIrBlock.Block _ instrs)
                   (for [ii (iterator.range 0 instrs.len)]
                     (tli-partition-collect-instr-refs
-                      (&mut refs)
+                      refs
                       (ir.compiler-ir-instr-seq-borrow instrs ii)
-                      (&mut uses)))]))])])
+                      (&mut uses)))]))])])))
+
+(define (tli-partition-function-collect-refs [func : (& ir.CompilerIrFunction)])
+  (:cold) : i64_map.Map
+  (let
+    [refs : i64_map.Map (i64_map.with-capacity 32)]
+    (tli-partition-function-add-refs! (&mut refs) func)
     refs))
+
+;; Drop the code in provider SLOT that no other slot reaches, as a bin prunes
+;; its providers from its roots (#12395). No C program runs startup init, so a
+;; reached provider global that needs it drops every provider: a bin still links
+;; and initializes them, and a C link fails instead of reading zero.
+(define (tli-partition-drop-unreached-providers!
+  [fn-owners : (&mut (__tl_dyn-array i64))]
+  [gl-owners : (&mut (__tl_dyn-array i64))]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [slot : i64])
+  (:cold) : unit
+  (let
+    [refs : i64_map.Map (i64_map.with-capacity 256)]
+    [runtime-init? : bool false]
+    [fn-kept : (__tl_dyn-array bool) (__tl_make-array bool functions.len)]
+    [gl-kept : (__tl_dyn-array bool) (__tl_make-array bool globals.len)]
+    [changed : bool true]
+    (while changed
+      (set! changed false)
+      (for [i (iterator.range 0 globals.len)]
+        (match (& (array-ref globals.slots i))
+          [(ir.CompilerIrGlobal.Global name _ value _)
+            (when
+              (and
+                (not (array-ref gl-kept i))
+                (or
+                  (!= (array-ref gl-owners i) slot)
+                  (i64_map.contains? (& refs) (ir.compiler-ir-symbol-id name))))
+              (set! (array-ref gl-kept i) true)
+              (set! changed true)
+              (match (& value)
+                [(ir.CompilerIrValue.RuntimeGlobal init)
+                  (tli-partition-note-ref! (&mut refs) init)
+                  (when
+                    (= (array-ref gl-owners i) slot)
+                    (set! runtime-init? true))]
+                [_ (tli-partition-collect-value-refs! (&mut refs) (& value))]))]))
+      (for [i (iterator.range 0 functions.len)]
+        (match (& (array-ref functions.slots i))
+          [(ir.CompilerIrFunction.Function name _ _ _ _ _ _)
+            (when
+              (and
+                (not (array-ref fn-kept i))
+                (or
+                  (!= (array-ref fn-owners i) slot)
+                  (i64_map.contains? (& refs) (ir.compiler-ir-symbol-id name))))
+              (set! (array-ref fn-kept i) true)
+              (set! changed true)
+              (tli-partition-function-add-refs!
+                (&mut refs)
+                (& (array-ref functions.slots i))))])))
+    (for [i (iterator.range 0 functions.len)]
+      (when
+        (and
+          (= (array-ref fn-owners i) slot)
+          (or runtime-init? (not (array-ref fn-kept i))))
+        (set! (array-ref fn-owners i) -1)))
+    (for [i (iterator.range 0 globals.len)]
+      (when
+        (and
+          (= (array-ref gl-owners i) slot)
+          (or runtime-init? (not (array-ref gl-kept i))))
+        (set! (array-ref gl-owners i) -1)))))
 
 (define (tli-partition-windows-syscall-skip-mask
   [functions : (& ir.CompilerIrFunctionSeq)])
@@ -4477,7 +4550,8 @@
     [paths : ast.AstDeclPathList]
     [pools : ast.AstNodePoolContext]
     [interns : (&mut intern.InternCompatState)]
-    [templates : (&mut TliPackageTemplates)])
+    [templates : (&mut TliPackageTemplates)]
+    [job-state : tc.TcJobState])
     (:cold) : spec.ResultSpecProgramWithPaths
     (match (symbols.build-compiler-symbols-diagnostic-with-paths
       (& program)
@@ -4493,7 +4567,8 @@
               (& paths)
               ""
               pools
-              interns)]
+              interns
+              (tc.tc-spec-comptime-checker job-state pools))]
           (set!
             (deref templates)
             (TliPackageTemplates.Expanded program paths table))
@@ -4604,7 +4679,8 @@
                                   expanded-paths
                                   pools
                                   (&mut intern-state)
-                                  _templates)
+                                  _templates
+                                  job-state)
                                 (Ok expanded expanded-paths))
                               (Ok expanded expanded-paths))]
                           (unsafe
@@ -4779,6 +4855,23 @@
           (str_map.get-value-or name-to-slot canonical -1))
         -1))))
 
+;; The member stem of a final archive's providers. Package module names are
+;; dotted, so none sanitizes to it.
+(define (tli-partition-providers-module) : String
+  "stdlib-providers")
+
+;; The partition slot of code owned by SLOT. Unowned code is a source-stdlib
+;; provider: a dependency archive drops it for its bin to re-link, while a
+;; final archive emits it in one extra slot after its MODULES (#12395).
+(define (tli-partition-emit-slot
+  [slot : i64]
+  [modules : i64]
+  [embed-providers? : bool])
+  (:cold) : i64
+  (if (and (< slot 0) embed-providers?)
+    modules
+    slot))
+
 (define (tli-partition-noexecstack-note)
   (:cold) : String
   "\n    .section .note.GNU-stack,\"\",@progbits\n")
@@ -4813,6 +4906,36 @@
           ok))]
     [_ false]))
 
+(define (tli-partition-strings [items : (& strings.Vec)])
+  (:cold) : (__tl_dyn-array String)
+  (let
+    [out : (__tl_dyn-array String) (__tl_make-array String (strings.len items))]
+    (for [i (iterator.range 0 (strings.len items))]
+      (set! (array-ref out i) (strings.get items i "")))
+    out))
+
+;; The runtime input fields, once each, of the SYMBOLS that name a source-stdlib
+;; provider, `stdlib/<suffix>::<declared module>/<name>` (#11970).
+(define (tli-partition-provider-records [symbols : (& strings.Vec)])
+  (:cold) : String
+  (let
+    [records : String ""]
+    (for [symbol symbols]
+      (let
+        [field : String
+          (str_cat.str-cat
+            "source-provider "
+            (string.int->string (string.string-length symbol))
+            ":"
+            (string.copy symbol)
+            "\n")]
+        (when
+          (and
+            (hydrate.tli-hydrate-string-starts-with? symbol "stdlib/")
+            (not (string.contains (& records) (& field))))
+          (set! records (str_cat.str-cat records field)))))
+    records))
+
 (define (tli-emit-partitioned-modules!
   [bundle : (&mut tli.TliBundle)]
   [tli-out : (& str)]
@@ -4829,7 +4952,8 @@
   [backend-mode : be_state.CompilerBackendMode]
   [windows? : bool]
   [opt-level : i64]
-  [is-stdlib? : bool])
+  [is-stdlib? : bool]
+  [embed-providers? : bool])
   (:cold) : ResultTliPartitionedEmit
   (let
     [interns : intern.InternCompatState
@@ -4919,7 +5043,9 @@
                           " (owner="
                           owner-name
                           ")"))))
-                  (set! (array-ref fn-owners i) slot)
+                  (set!
+                    (array-ref fn-owners i)
+                    (tli-partition-emit-slot slot module-count embed-providers?))
                   (when
                     (>= slot 0)
                     (let
@@ -4964,7 +5090,9 @@
                           " (owner="
                           owner-name
                           ")"))))
-                  (set! (array-ref gl-owners i) slot)
+                  (set!
+                    (array-ref gl-owners i)
+                    (tli-partition-emit-slot slot module-count embed-providers?))
                   (set!
                     (array-ref gl-private i)
                     (intern.intern-compat-state-generated-role-symbol?
@@ -4979,6 +5107,14 @@
                   (str_cat.str-cat
                     "tli-partition: .tli and archive disagree on startup init for module "
                     (string.copy (& (array-ref sorted-names m))))))))
+          (when
+            embed-providers?
+            (tli-partition-drop-unreached-providers!
+              (&mut fn-owners)
+              (&mut gl-owners)
+              (& whole-functions)
+              (& whole-globals)
+              module-count))
           ;; Precompute cross-module extern descriptors for all functions and
           ;; non-private globals.
           (let
@@ -4997,6 +5133,8 @@
                 (ir.compiler-ir-representation-index-empty))]
             [manifest-buf : text_buf.TextBuf (text_buf.empty)]
             [emitted-files : strings.Vec (strings.new)]
+            ;; Unowned kept references and stdlib imports name its providers.
+            [provider-symbols : strings.Vec (strings.new)]
             [emitted-modules : i64 0]
             [skipped-modules : i64 0]
             (for [i (iterator.range 0 fn-count)]
@@ -5154,10 +5292,21 @@
                           (str_cat.str-cat
                             "cannot write stdlib.tli: "
                             (string.copy tli-out))))]))))
-            ;; Emit each non-empty module independently.
-            (for [m (iterator.range 0 module-count)]
+            ;; Emit each non-empty module independently, then any embedded
+            ;; providers.
+            (for [m
+              (iterator.range
+                0
+                (+
+                  module-count
+                  (if embed-providers?
+                    1
+                    0)))]
               (let
-                [mod-name (& (array-ref sorted-names m))]
+                [mod-name : String
+                  (if (< m module-count)
+                    (string.copy (& (array-ref sorted-names m)))
+                    (tli-partition-providers-module))]
                 [g-builder : ir.CompilerIrGlobalBuilder
                   (ir.compiler-ir-global-builder-with-capacity 16)]
                 [f-builder : ir.CompilerIrFunctionBuilder
@@ -5344,6 +5493,11 @@
                                   (not
                                     (i64_map.contains? (& added-externs) fid)))
                                 (i64_map.insert-ref! (&mut added-externs) fid 1)
+                                (when
+                                  (< (array-ref fn-owners i) 0)
+                                  (strings.push-ref!
+                                    (&mut provider-symbols)
+                                    (ir.compiler-ir-symbol-text fn-name)))
                                 (let
                                   [cloned-ext : ir.CompilerIrExtern
                                     (ir.compiler-ir-clone-extern
@@ -5400,6 +5554,11 @@
                                   (not
                                     (i64_map.contains? (& added-externs) gid)))
                                 (i64_map.insert-ref! (&mut added-externs) gid 1)
+                                (when
+                                  (< (array-ref gl-owners i) 0)
+                                  (strings.push-ref!
+                                    (&mut provider-symbols)
+                                    (ir.compiler-ir-symbol-text gl-name)))
                                 (ir.compiler-ir-extern-builder-push!
                                   (&mut e-builder)
                                   (ir.compiler-ir-clone-extern
@@ -5479,10 +5638,12 @@
                                   "-"
                                   "_")
                                 (tli-partition-sanitize-module-filename
-                                  mod-name)
+                                  (& mod-name))
                                 ".s")]
                             (match (if (and
-                              (>= opt-level 1)
+                              (opt_level.opt-level-mir-asm?
+                                opt-level
+                                (ir.compiler-source-spans-debug? (& opt-spans)))
                               (not
                                 (be_state.compiler-backend-state-shared-object-code-model?
                                   be-state-mod)))
@@ -5513,7 +5674,7 @@
                                   (Err
                                     (str_cat.str-cat
                                       "tli-partition: backend failed for module "
-                                      (string.copy mod-name)
+                                      (string.copy (& mod-name))
                                       ": "
                                       (diag.compiler-diagnostic-render
                                         (& (__tl-box-place diag-box))))))]
@@ -5570,16 +5731,15 @@
                         (str_cat.str-cat
                           "cannot write manifest: "
                           (string.copy manifest-out))))])))
-            (let
-              [out-count : i64 (strings.len (& emitted-files))]
-              [out-arr : (__tl_dyn-array String)
-                (__tl_make-array String out-count)]
-              (for [i (iterator.range 0 out-count)]
-                (set!
-                  (array-ref out-arr i)
-                  (strings.get (& emitted-files) i "")))
-              (Ok
-                (TliPartitionedEmitResult
-                  out-arr
-                  emitted-modules
-                  skipped-modules)))))])))
+            (for [module (& bundle.modules)]
+              (for [imp (& module.imports)]
+                (strings.push-ref!
+                  (&mut provider-symbols)
+                  (load.compiler-load-provider-module-record
+                    (& imp.module-name)))))
+            (Ok
+              (TliPartitionedEmitResult
+                (tli-partition-strings (& emitted-files))
+                emitted-modules
+                skipped-modules
+                (tli-partition-provider-records (& provider-symbols))))))])))

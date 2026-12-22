@@ -422,7 +422,6 @@
         (begin
           (cfg compile-profile (compiler-check-profile-finish "typecheck"))
           (if (lower.lower-checked-program-has-unsupported-callable-reference-parameter?
-            (& (compiler_load.compiler-load-serial-test-session-state))
             path
             ctx
             checked-paths)
@@ -776,8 +775,9 @@
       stdlib-roots
       cfgs
       1
+      false
       false)
-      [(Err msg)
+      [(or (Err msg) (InvalidSysroot msg))
         (Err
           (box
             (cdiag.compiler-diagnostic-at-start (string.copy entry-path) msg)))]
@@ -939,6 +939,10 @@
           (cdiag.compiler-diagnostic-list-box-single diag)
           (compiler-check-advisories-for-job job-state))]
       [(Ok)
+        (compiler_load.compiler-load-module-views-begin!
+          (& manifest-dir)
+          (& stdlib-roots)
+          (& cfgs))
         (let
           [result : ResultCompilerCheck
             (match (compiler_load.compiler-load-package-core-macro-prelude-with-roots-cfg
@@ -1168,8 +1172,9 @@
       (& stdlib-roots)
       cfgs
       1
+      false
       false)
-      [(Err tli-msg)
+      [(or (Err tli-msg) (InvalidSysroot tli-msg))
         (Err
           (cdiag.compiler-diagnostic-list-box-single
             (box

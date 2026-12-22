@@ -5,6 +5,7 @@
 (import compiler_object_layout as layout)
 (import linker_gc_core as gc)
 (import stdlib.iterator)
+(import stdlib.math)
 (import stdlib.sort)
 (import (sort.vec i64) as array_sort)
 (import stdlib.str_cat_runtime as cat)
@@ -18,6 +19,11 @@
   4096)
 (define max-image : i64
   build_id.max-image)
+
+;; -Os file alignment. It keeps bit 6 of code addresses independent of `.rodata`
+;; size: one realistic program ran 1.6x slower with that bit flipped.
+(define compact-align : i64
+  128)
 
 ;; PT_GNU_EH_FRAME follows the optional PT_TLS, and PT_GNU_SFRAME follows
 ;; both as the last program header.
@@ -39,6 +45,9 @@
   (ranges (Array Range 12))
   ;; The preinit, init and fini arrays inside the `.data` range.
   (arrays (Array Range 3))
+  ;; Address minus file position in the `.text` and `.data` loads.
+  (code-shift i64)
+  (data-shift i64)
   (headers i64)
   (entry i64)
   (debug (__tl_dyn-array DebugSection)))
@@ -56,32 +65,37 @@
       input.backtrace-strings]
     [else input.tbss]))
 
-;; Ranges and graph offsets are always relative virtual addresses. When RW
-;; precedes text it occupies no file pages. Only text needs a file translation.
+;; Ranges and graph offsets are always relative virtual addresses. Each load
+;; starts on a virtual page of its own; its address is only congruent to its
+;; file position modulo the page (`plan!`), so the file can pack the loads.
+;; The first load, the read-only classes, has file position = address. RW
+;; precedes text when it occupies no file bytes.
 (define (zero-rw? [p : (& Plan)]) : bool
   (<
     (array-ref p.ranges input.data).start
     (array-ref p.ranges input.code).start))
 
 (define (file-offset [p : (& Plan)] [class : i64] [offset : i64]) : i64
-  (if (and (= class input.code) (zero-rw? p))
-    (+
-      (array-ref p.ranges input.data).start
-      (- offset (array-ref p.ranges input.code).start))
-    offset))
+  (-
+    offset
+    (cond
+      [(= class input.code) p.code-shift]
+      [(or (= class input.data) (= class input.bss) (= class input.tbss))
+        p.data-shift]
+      [else 0])))
 
 (define (file-end [p : (& Plan)]) : i64
   (if (zero-rw? p)
     (file-offset p input.code (array-ref p.ranges input.code).end)
-    (array-ref p.ranges input.data).end))
+    (file-offset p input.data (array-ref p.ranges input.data).end)))
 
 (define (section-offset [p : (& p Plan)] [class : i64] [a : i64]) : i64
   (let
     [data : (& p Range) (& (array-ref p.ranges input.data))]
     (if (or (= class input.bss) (= class input.tbss))
       (if (zero-rw? p)
-        data.start
-        (align data.end a))
+        (file-offset p input.data data.start)
+        (align (file-offset p input.data data.end) a))
       (file-offset p class (array-ref p.ranges class).start))))
 
 ;; The ELF section type of an output class: NOBITS, SHT_GNU_SFRAME or PROGBITS.
@@ -516,12 +530,14 @@
     [cursor : i64 (try (place-arrays! g p (&mut placed) start))]
     (place-sections! g input.data (& placed) cursor)))
 
-(define (plan! [g : (&mut g graph.Graph)] [entry : i64]) : ResultPlan
+(define (plan! [g : (&mut g graph.Graph)] [entry : i64] [file-align : i64]) : ResultPlan
   (let
     [p : Plan
       (Plan
         (make-array Range 12)
         (make-array Range 3)
+        0
+        0
         6
         0
         (__tl_make-array DebugSection 0))]
@@ -575,8 +591,9 @@
           (when
             (> s.alignment (array-ref p.ranges s.class).alignment)
             (set! (array-ref p.ranges s.class).alignment s.alignment)))))
+    (set! zeroed? (and zeroed? has-rw?))
     (when
-      (and zeroed? has-rw?)
+      zeroed?
       (set! (array-ref order 7) input.data)
       (set! (array-ref order 8) input.bss)
       (set! (array-ref order 9) input.tbss)
@@ -586,15 +603,24 @@
       (> (array-ref p.ranges input.unwind-index).alignment 0)
       (+= p.headers 1))
     (when (> (array-ref p.ranges input.sframe).alignment 0) (+= p.headers 1))
+    ;; `cursor` is the next address, `file` the next file position.
     (let
       [cursor : i64 (+ 112 (* 56 p.headers))]
+      [file : i64 cursor]
       (for [pos (iterator.range 0 11)]
         (let
           [class : i64 (array-ref order pos)]
           [a : i64 (array-ref p.ranges class).alignment]
+          ;; `.text` and `.data` each start a load, on the next free page at
+          ;; the page offset of its file position.
           (when
             (or (= class input.code) (= class input.data))
-            (set! cursor (align cursor page)))
+            (set! file (align file (math.i64-max a file-align)))
+            ;; Inputs are at most page aligned (`input.add-object!`).
+            (set! cursor (+ (align cursor page) (% file page)))
+            (if (= class input.code)
+              (set! p.code-shift (- cursor file))
+              (set! p.data-shift (- cursor file))))
           (set! cursor (align cursor a))
           (set! (array-ref p.ranges class).start cursor)
           ;; Empty arrays still have equal start and end boundaries.
@@ -610,7 +636,14 @@
                 (if (= class input.data)
                   (place-data! g (&mut p) cursor)
                   (place-class! g class cursor)))))
-          (set! (array-ref p.ranges class).end cursor))))
+          (set! (array-ref p.ranges class).end cursor)
+          ;; NOBITS classes take no file bytes.
+          (unless
+            (or
+              (= class input.bss)
+              (= class input.tbss)
+              (and (= class input.data) zeroed?))
+            (set! file (file-offset (& p) class cursor))))))
     (let
       [s : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots entry))]
       [sec : (& g graph.LinkSection) (& (array-ref g.sections.slots s.section))]
@@ -729,7 +762,6 @@
       [b : i64 (bounds-section! (&mut g) "mysec" input.data)]
       (bounds-ref! (&mut g) "__start_mysec")
       (bounds-ref! (&mut g) "__stop_mysec")
-      (graph.resolve-winners! (&mut g))
       (retain-bounded! (&mut g))
       (match (graph.mark! (&mut g))
         [(Ok) unit]
@@ -746,7 +778,6 @@
       (match (provide-section-bounds! (&mut g))
         [(Ok) unit]
         [(Err why) (test.assert-owned-string-eq why "" "provide")])
-      (graph.resolve-winners! (&mut g))
       (let
         [start : i64 (graph.global (& g) "__start_mysec")]
         [stop : i64 (graph.global (& g) "__stop_mysec")]
@@ -767,7 +798,6 @@
       [_a : i64 (bounds-section! (&mut g) "mysec" input.data)]
       [_b : i64 (bounds-section! (&mut g) "mysec" input.rodata)]
       (bounds-ref! (&mut g) "__start_mysec")
-      (graph.resolve-winners! (&mut g))
       (retain-bounded! (&mut g))
       (match (graph.mark! (&mut g))
         [(Ok) unit]
@@ -840,7 +870,6 @@
         [(Err why) (test.assert-owned-string-eq why "" "add definition")])
       (bounds-ref! (&mut g) "__start_mysec")
       (bounds-ref! (&mut g) "__stop_mysec")
-      (graph.resolve-winners! (&mut g))
       (retain-bounded! (&mut g))
       (match (graph.mark! (&mut g))
         [(Ok) unit]
@@ -849,7 +878,6 @@
       (match (provide-section-bounds! (&mut g))
         [(Ok) unit]
         [(Err why) (test.assert-owned-string-eq why "" "provide")])
-      (graph.resolve-winners! (&mut g))
       (let
         [start : i64 (graph.global (& g) "__start_mysec")]
         [stop : i64 (graph.global (& g) "__stop_mysec")]

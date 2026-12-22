@@ -43,10 +43,9 @@
         [assembly : String
           (if (string.eq (io.arg 1) "combo-plain")
             raw
-            (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+            (backend.compiler-backend-whole-text-finish
               raw
-              (be_state.CompilerBackendTarget.Linux)
-              true))]
+              (be_state.CompilerBackendTarget.Linux)))]
         (io.write-file (io.arg 4) (byte_buf.str-as-bytes (& assembly)))
         0)]
     [(and
@@ -82,7 +81,7 @@
     [(and (= (io.arg-count) 5) (string.eq (io.arg 1) "object"))
       (let
         [search : roots.Vec (roots.new)]
-        [link-inputs : build.SourceToolLinkInputs
+        [link-inputs : build.SourceToolNativeLink
           (build.source-tool-link-inputs-empty)]
         (roots.push-ref! (&mut search) "stdlib")
         (roots.push-ref! (&mut search) "src")
@@ -91,7 +90,8 @@
           (build.SourceToolProgram.Source
             search
             (cfg.sym-i64-empty)
-            build.SourceToolLint.Disabled)
+            build.SourceToolLint.Disabled
+            false)
           (be_state.CompilerBackendTarget.Linux)
           (string.>int (io.arg 3))
           (be_state.CompilerBackendMode.Scalar)

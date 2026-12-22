@@ -1,0 +1,377 @@
+# A cursor checked against one trip's length says nothing about the next trip's
+# when the loop swaps in a shorter array (#12446). Each way of changing it runs
+# as a read and as a write: trip 20 must stop at index 19 of 3.
+target -
+opt 0 1 2 s
+
+file loops.tl
+(import stdlib.iterator)
+
+(defstruct Holder
+  (arr (__tl_dyn-array i64))
+  (tag i64))
+
+(define (fresh [n : i64]) : (__tl_dyn-array i64)
+  (let
+    [xs : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (for [i (iterator.range 0 n)] (set! (array-ref xs i) (+ i 5)))
+    xs))
+
+(define (holder) : Holder
+  (Holder (fresh 64) 1))
+
+(defmacro (visit! [arr : Expr] [sp : Expr] [s : Expr] [more? : Expr] [write? : Expr]) : Expr
+  `(when
+    (> (array-length ,arr) 0)
+    (if ,write?
+      (set! (array-ref ,arr ,sp) (+ ,s 7777))
+      (set! ,s (+ (* ,s 3) (array-ref ,arr ,sp))))
+    (when ,more? (set! ,s (+ ,s (array-ref ,arr (+ ,sp 1)))) (+= ,sp 1))))
+
+(define (field [h : (&mut Holder)] [n : i64] [cut : i64] [write? : bool]) : i64
+  (let
+    [sp : i64 0]
+    [s : i64 0]
+    (for [k (iterator.range 0 n)]
+      (when (= k cut) (set! h.arr (fresh 3)))
+      (visit! h.arr sp s (< k (- cut 1)) write?))
+    s))
+
+(define (whole [h : (&mut Holder)] [n : i64] [cut : i64] [write? : bool]) : i64
+  (let
+    [sp : i64 0]
+    [s : i64 0]
+    (for [k (iterator.range 0 n)]
+      (when (= k cut) (set! (deref h) (Holder (fresh 3) k)))
+      (visit! h.arr sp s (< k (- cut 1)) write?))
+    s))
+
+;; Recursive, so it stays a call.
+(define (shrink! [h : (&mut Holder)] [n : i64]) : unit
+  (if (> n 100)
+    (begin
+      (shrink! h (/ n 2))
+      (shrink! h (/ n 3)))
+    (set! h.arr (fresh n))))
+
+(define (call [h : (&mut Holder)] [n : i64] [cut : i64] [write? : bool]) : i64
+  (let
+    [sp : i64 0]
+    [s : i64 0]
+    (for [k (iterator.range 0 n)]
+      (when (= k cut) (shrink! h 3))
+      (visit! h.arr sp s (< k (- cut 1)) write?))
+    s))
+
+(define (put! [slot : (&mut (__tl_dyn-array i64))] [n : i64]) : unit
+  (set! (deref slot) (fresh n)))
+
+(define (alias [h : (&mut Holder)] [n : i64] [cut : i64] [write? : bool]) : i64
+  (let
+    [sp : i64 0]
+    [s : i64 0]
+    (for [k (iterator.range 0 n)]
+      (when (= k cut) (put! (&mut h.arr) 3))
+      (visit! h.arr sp s (< k (- cut 1)) write?))
+    s))
+
+(define (nested [h : (&mut Holder)] [n : i64] [cut : i64] [write? : bool]) : i64
+  (let
+    [sp : i64 0]
+    [s : i64 0]
+    (for [k (iterator.range 0 n)]
+      (for [j (iterator.range 0 (bit-and k 3))]
+        (when (= (+ k j) (+ cut 2)) (set! h.arr (fresh 3))))
+      (visit! h.arr sp s (< k (- cut 1)) write?))
+    s))
+
+(define (merge-read
+  [xs : (& a (__tl_dyn-array i64))]
+  [ys : (& a (__tl_dyn-array i64))]
+  [n : i64]
+  [cut : i64]) : i64
+  (let
+    [sp : i64 0]
+    [s : i64 0]
+    (for [k (iterator.range 0 n)]
+      (let
+        [cur : (& a (__tl_dyn-array i64)) (if (< k cut) xs ys)]
+        (when
+          (> (array-length cur) 0)
+          (set! s (+ (* s 3) (array-ref cur sp)))
+          (when
+            (< k (- cut 1))
+            (set! s (+ s (array-ref cur (+ sp 1))))
+            (+= sp 1)))))
+    s))
+
+(define (merge-write
+  [cur : (&mut a (__tl_dyn-array i64))]
+  [next : (&mut a (__tl_dyn-array i64))]
+  [k : i64]
+  [sp : i64]
+  [s : i64]
+  [n : i64]
+  [cut : i64]) : i64
+  (if (>= k n)
+    s
+    (if (> (array-length cur) 0)
+      (if (< k (- cut 1))
+        (let
+          [v : i64 (array-ref cur (+ sp 1))]
+          (merge-write cur next (+ k 1) (+ sp 1) (+ s v) n cut))
+        (begin
+          (set! (array-ref cur sp) (+ s 7777))
+          (if (= k (- cut 1))
+            (merge-write next cur (+ k 1) sp s n cut)
+            (merge-write cur next (+ k 1) sp s n cut))))
+      s)))
+end-file
+
+file field-read.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [h : loops.Holder (loops.holder)]
+    (bit-and (loops.field (&mut h) 31 20 false) 1)))
+end-file
+
+file field-write.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [h : loops.Holder (loops.holder)]
+    (bit-and (loops.field (&mut h) 31 20 true) 1)))
+end-file
+
+file whole-read.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [h : loops.Holder (loops.holder)]
+    (bit-and (loops.whole (&mut h) 31 20 false) 1)))
+end-file
+
+file whole-write.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [h : loops.Holder (loops.holder)]
+    (bit-and (loops.whole (&mut h) 31 20 true) 1)))
+end-file
+
+file call-read.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [h : loops.Holder (loops.holder)]
+    (bit-and (loops.call (&mut h) 31 20 false) 1)))
+end-file
+
+file call-write.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [h : loops.Holder (loops.holder)]
+    (bit-and (loops.call (&mut h) 31 20 true) 1)))
+end-file
+
+file alias-read.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [h : loops.Holder (loops.holder)]
+    (bit-and (loops.alias (&mut h) 31 20 false) 1)))
+end-file
+
+file alias-write.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [h : loops.Holder (loops.holder)]
+    (bit-and (loops.alias (&mut h) 31 20 true) 1)))
+end-file
+
+file nested-read.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [h : loops.Holder (loops.holder)]
+    (bit-and (loops.nested (&mut h) 31 20 false) 1)))
+end-file
+
+file nested-write.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [h : loops.Holder (loops.holder)]
+    (bit-and (loops.nested (&mut h) 31 20 true) 1)))
+end-file
+
+file merge-read.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array i64) (loops.fresh 64)]
+    [ys : (__tl_dyn-array i64) (loops.fresh 3)]
+    (bit-and (loops.merge-read (& xs) (& ys) 31 20) 1)))
+end-file
+
+file merge-write.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array i64) (loops.fresh 64)]
+    [ys : (__tl_dyn-array i64) (loops.fresh 3)]
+    (bit-and (loops.merge-write (&mut xs) (&mut ys) 0 0 0 31 20) 1)))
+end-file
+
+file unchanged.tl
+(import loops)
+
+(define (main) : i64
+  (let
+    [h : loops.Holder (loops.holder)]
+    (bit-and (+ (loops.field (&mut h) 10 20 false) (loops.nested (&mut h) 10 20 true)) 255)))
+end-file
+
+# The loop goes round only with p >= 0, but the inner loop can bring p there by
+# wrapping below the i64 minimum.
+file wrap.tl
+(import stdlib.iterator)
+
+(define (walk [xs : (& (__tl_dyn-array i64))] [y : i64]) : i64
+  (let
+    [p : i64 0]
+    [k : i64 0]
+    [s : i64 0]
+    (when
+      (> (array-length xs) 0)
+      (when
+        (< y (array-length xs))
+        (while (>= p 0)
+          (set! s (+ (* s 3) (array-ref xs p)))
+          (+= k 1)
+          (set! p y)
+          (let
+            [j : i64 0]
+            (while (and (< j (bit-and k 1)) (!= (array-ref xs j) 7))
+              (+= s j)
+              (set! p (- p 9223372036854775807))
+              (+= j 1))))))
+    s))
+
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+    (for [i (iterator.range 0 3)] (set! (array-ref xs i) (+ i 70)))
+    (bit-and (walk (& xs) -9223372036854775789) 1)))
+end-file
+
+case loop-length-change-wrapped-index
+source {{work}}/wrap.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=20 length=3
+
+case loop-length-change-field-read
+source {{work}}/field-read.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-change-field-write
+source {{work}}/field-write.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-change-whole-read
+source {{work}}/whole-read.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-change-whole-write
+source {{work}}/whole-write.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-change-call-read
+source {{work}}/call-read.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-change-call-write
+source {{work}}/call-write.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-change-alias-read
+source {{work}}/alias-read.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-change-alias-write
+source {{work}}/alias-write.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-change-nested-read
+source {{work}}/nested-read.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-change-nested-write
+source {{work}}/nested-write.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-change-merge-read
+source {{work}}/merge-read.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-change-merge-write
+source {{work}}/merge-write.tl
+do build-run
+exit nonzero
+in stderr
+contains array index out of bounds: index=19 length=3
+
+case loop-length-unchanged
+source {{work}}/unchanged.tl
+do build-run
+exit 79

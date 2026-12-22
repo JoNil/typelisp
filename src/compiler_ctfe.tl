@@ -3698,26 +3698,81 @@
   (prev i64)
   (next i64))
 
-;; Boxed expr-id -> int-kind map (16 = conflict; undo -2 raw, -1 idle, >=0 probing).
+;; Boxed expr-id -> int-kind map (16 = conflict; undo -2 raw, -1 idle, >=0
+;; probing). One operand spliced at several caller markers shares its nodes,
+;; so OCC is the splice occurrence being checked or evaluated: 0 is the body,
+;; -1 one with an unknown marker; `ctfe-kinds-enter!` numbers the others (OCCS).
+;; Each fact records its writer, or 0 once several agree. A disagreement with
+;; one other writer splits the fact (-2) into a value per occurrence; any
+;; other one, such as a revisit in another context, is a conflict.
 (defstruct CtfeKinds
   (arena i64)
   (map ctfe_key_map.Map)
-  (undo i64))
+  (undo i64)
+  (occ i64)
+  (occs i64))
 
 (define (ctfe-kinds-new [owner : i64] [undo : i64]) : i64
   (unsafe
     (in-arena
       (arena.from-raw-handle owner)
       (let
-        [b (box (CtfeKinds owner (ctfe_key_map.with-capacity 8) undo))]
+        [b (box (CtfeKinds owner (ctfe_key_map.with-capacity 8) undo 0 0))]
         (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))))))
+
+;; The writer's slot and the bound on numbered occurrences.
+(define ctfe-kinds-writer-occ : i64
+  33554431)
+
+;; OCC's slot for KEY, above every fact key: an expression id, a call target
+;; (from 2^60 - 1, `ctfe-call-target-key`), a nested map or, below -2^35 - 1,
+;; a caller marker.
+(define (ctfe-kinds-occ-key [occ : i64] [key : i64]) : i64
+  (+
+    4611686018427387904
+    (shl occ 37)
+    (cond
+      [(>= key 1152921504606846975) (- key 1152921470247108607)]
+      [(>= key 0) key]
+      [else (- 68719476736 key)])))
+
+(define (ctfe-kinds-at [cell : (MutPtr CtfeKinds)] [key : i64]) : i64
+  (unsafe
+    (let
+      [s (ptr-read cell)]
+      (ctfe_key_map.get-value-or (& s.map) key -1))))
+
+(define (ctfe-kinds-set! [cell : (MutPtr CtfeKinds)] [key : i64] [val : i64]) : unit
+  (unsafe
+    (let
+      [s (ptr-read cell)]
+      (in-arena
+        (arena.from-raw-handle s.arena)
+        (when
+          (>= s.undo 0)
+          (let
+            [n
+              (box
+                (CtfeKindsUndo
+                  key
+                  (ctfe_key_map.get-value-or (& s.map) key -1)
+                  s.undo))]
+            (set! s.undo (ptr-read (ptr-cast (ptr-addr-of n) : (Ptr i64))))))
+        (ctfe_key_map.insert-ref! (&mut s.map) key val))
+      (ptr-write! cell s))))
 
 (define (ctfe-kinds-get [kinds : i64] [key : i64] [missing : i64]) : i64
   (when (= kinds 0) (return missing))
   (unsafe
     (let
-      [s (ptr-read (int->ptr (cast kinds : u64) : (Ptr CtfeKinds)))]
-      [v (ctfe_key_map.get-value-or (& s.map) key -1)]
+      [cell (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))]
+      [occ : i64 (deref cell).occ]
+      [v (ctfe-kinds-at cell key)]
+      ;; No slot is ever written for an unknown occurrence (-1).
+      (when
+        (= v -2)
+        (set! v (ctfe-kinds-at cell (ctfe-kinds-occ-key occ key)))
+        (when (= v -1) (set! v 16)))
       (when (< v 0) (return missing))
       v)))
 
@@ -3727,24 +3782,81 @@
     (let
       [cell (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))]
       [s (ptr-read cell)]
-      [prev (ctfe_key_map.get-value-or (& s.map) key -1)]
-      [next
-        (cond
-          [(= s.undo -2) val]
-          [(and (< key 0) (= val 0)) 16]
-          [(= prev val) prev]
-          [(< prev 0) val]
-          [else 16])]
-      (when (= next prev) (return unit))
-      (in-arena
-        (arena.from-raw-handle s.arena)
-        (when
-          (>= s.undo 0)
+      [prev (ctfe-kinds-at cell key)]
+      [v
+        (if (and (< key 0) (= val 0) (!= s.undo -2))
+          16
+          val)]
+      ;; The writer of a fact the body wrote is absent (-1).
+      [me (cond [(= s.occ 0) -1] [(< s.occ 0) 0] [else s.occ])]
+      [writer (ctfe-kinds-occ-key ctfe-kinds-writer-occ key)]
+      [own (ctfe-kinds-occ-key s.occ key)]
+      [last : i64
+        (if (or (= prev -2) (= s.occs 0))
+          -1
+          (ctfe-kinds-at cell writer))]
+      (cond
+        [(or (= s.undo -2) (= prev -1))
+          (ctfe-kinds-set! cell key v)
+          (when (!= me -1) (ctfe-kinds-set! cell writer me))]
+        [(= prev v)
+          (when (and (!= last 0) (!= last me)) (ctfe-kinds-set! cell writer 0))]
+        [(= prev 16) unit]
+        [(>= prev 0)
+          (if (or (= me 0) (= last 0) (= last me))
+            (ctfe-kinds-set! cell key 16)
+            (begin
+              (ctfe-kinds-set! cell key -2)
+              (ctfe-kinds-set!
+                cell
+                (ctfe-kinds-occ-key
+                  (if (< last 0)
+                    0
+                    last)
+                  key)
+                prev)
+              (ctfe-kinds-set! cell own v)))]
+        [(= me 0) (ctfe-kinds-set! cell key 16)]
+        [else
           (let
-            [n (box (CtfeKindsUndo key prev s.undo))]
-            (set! s.undo (ptr-read (ptr-cast (ptr-addr-of n) : (Ptr i64))))))
-        (ctfe_key_map.insert-ref! (&mut s.map) key next))
-      (ptr-write! cell s))))
+            [mine (ctfe-kinds-at cell own)]
+            (cond
+              [(< mine 0) (ctfe-kinds-set! cell own v)]
+              [(!= mine v) (ctfe-kinds-set! cell own 16)]
+              [else unit]))]))))
+
+;; Enter the operand of caller marker MARKER (-1 when unknown, -2 for none)
+;; and return the occurrence to restore. Only the checker (ALLOC?) numbers new
+;; occurrences.
+(define (ctfe-kinds-enter! [kinds : i64] [marker : i64] [alloc? : bool]) : i64
+  (when (or (= kinds 0) (= marker -2)) (return -3))
+  (unsafe
+    (let
+      [cell (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))]
+      [prev : i64 (deref cell).occ]
+      [key (ctfe-kinds-occ-key prev (- -34359738369 marker))]
+      [occ
+        (if (or (< prev 0) (< marker 0))
+          -1
+          (ctfe-kinds-at cell key))]
+      (when
+        (and
+          (< occ 0)
+          alloc?
+          (>= prev 0)
+          (>= marker 0)
+          (< (+ (deref cell).occs 1) ctfe-kinds-writer-occ))
+        (set! occ (+ (deref cell).occs 1))
+        (set! (deref cell).occs occ)
+        (ctfe-kinds-set! cell key occ))
+      (set! (deref cell).occ occ)
+      prev)))
+
+(define (ctfe-kinds-leave! [kinds : i64] [prev : i64]) : unit
+  (when
+    (and (!= kinds 0) (!= prev -3))
+    (unsafe
+      (set! (deref (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))).occ prev))))
 
 ;; mark -2 starts a probe; >= -1 commits or rolls back; -3 = no-op.
 (define (ctfe-kinds-probe! [kinds : i64] [mark : i64] [commit? : bool]) : i64
@@ -6056,7 +6168,11 @@
             [(Ok v f) (Ok v f)]
             [(Err d)
               (Err (ctfe-diagnostic-fill-expr-id-span d (& pools) expr-id))])
-          (ctfe-eval-node-expected (& node) (deref env) (- fuel 1) (& exp)))]
+          (match (& node)
+            [(MacroExpansion operand _ name)
+              (ctfe-eval-splice name expr-id operand env (- fuel 1) (& exp))]
+            [_
+              (ctfe-eval-node-expected (& node) (deref env) (- fuel 1) (& exp))]))]
       (when
         (and (!= tag 1) (= ctfe-int-result-kind ctfe-int-kind-literal))
         (set! ctfe-int-result-kind ctfe-int-kind-untyped))
@@ -6119,6 +6235,25 @@
   [fuel : i64]) : ResultCtfe
   (ctfe-eval-expected expr env fuel (& (ast.AstMaybeType.No))))
 
+;; Evaluate OPERAND below expansion ID (-1 when read by value) in the splice
+;; occurrence it starts when caller-origin (NAME < 0).
+(define (ctfe-eval-splice
+  [name : i64]
+  [id : i64]
+  [operand : i64]
+  [env : (& env CtfeEnv)]
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
+  (let
+    [marker
+      (if (< name 0)
+        id
+        -2)]
+    [prev (ctfe-kinds-enter! env.int-kinds marker false)]
+    [res (ctfe-eval-id-expected operand env fuel expected)]
+    (ctfe-kinds-leave! env.int-kinds prev)
+    res))
+
 ;; Evaluate `expr` where the checker types it by context as EXPECTED (an
 ;; annotation, a typed binding or assignment, or an operand of arithmetic at
 ;; that type). The type flows into the value-producing tails of the expression
@@ -6160,8 +6295,8 @@
       (match (ctfe-eval-id-expected inner-box (& env) fuel expected)
         [(Ok value next-fuel) (Ok value next-fuel)]
         [(Err diag) (Err (ctfe-diagnostic-fill-span diag span))])]
-    [(MacroExpansion inner-box _ _)
-      (ctfe-eval-id-expected inner-box (& env) fuel expected)]
+    [(MacroExpansion inner-box _ name)
+      (ctfe-eval-splice name -1 inner-box (& env) fuel expected)]
     [(Comptime inner-box)
       (set!
         env.int-kinds
@@ -15069,6 +15204,22 @@
             (&
               (cfloat.compiler-float-format-f64
                 (cfloat.compiler-float-round-f32-as-f64 n))))]
+        [_ (ctfe-value-to-literal value)])]
+    ;; A u64 at or above 2^63 is spelled as its unsigned value, which checks.
+    [(U64)
+      (match value
+        [(I64 n)
+          (if (< n 0)
+            (let
+              [q : u64 (/ (cast n : u64) (ann 10 : u64))]
+              [digit : u64 (- (cast n : u64) (* q (ann 10 : u64)))]
+              (ast.ast-lit-int-from-text
+                n
+                (&
+                  (str_cat.str-cat
+                    (string.int->string (cast q : i64))
+                    (string.int->string (cast digit : i64))))))
+            (ctfe-value-to-literal value))]
         [_ (ctfe-value-to-literal value)])]
     [(Region _ inner)
       (ctfe-value-to-literal-for-type value (& (ast.ty-node-get inner)))]

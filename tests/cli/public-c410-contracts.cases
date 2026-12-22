@@ -1397,3 +1397,421 @@ step wrap-n-bad-tli
 run compile "{{dir}}/app/wrap-n-bad.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
 exit nonzero
 stderr contains error[E0205]
+
+# Ways a callback travels that the checker accepts outside a plain argument: a
+# fixed array viewed as a Slice by a constructor, a borrow of a function place,
+# and a visible function named like the builtin `length`.
+case callback-contract-views-and-borrows
+file lib/root.tl
+(import views)
+(define (main) : i64 0)
+end-file
+file lib/views.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(defstruct View (:lifetimes a) (fs (& a (Slice (-> unit)))))
+(defenum Hooks (:lifetimes a) (Many (& a (Slice (-> unit)))) (Empty))
+(define (run-view [v : (View a)]) : unit (with-arena z ((array-ref v.fs 1))))
+(define (run-many [v : (Hooks a)]) : unit
+  (match v [(Many fs) (with-arena z ((array-ref fs 1)))] [(Empty) unit]))
+(define (view-of [fs : (& a (Array (-> unit) 2))]) : (View a) (View fs))
+(define (run-ref [f : (& (-> unit))]) : unit (with-arena z ((deref f))))
+(define slot : (-> unit) noop)
+(define (set-slot [f : (& (-> unit))]) : unit (set! slot (deref f)))
+(define (fire) : unit (with-arena z (slot)))
+end-file
+file app/struct-slice-safe.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) m.noop] [arr : (Array (-> unit) 2) (array m.noop m.noop)]
+    (m.run-view (m.View (& arr))))
+  0)
+end-file
+file app/struct-slice-bad.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) keep] [arr : (Array (-> unit) 2) (array m.noop keep)]
+    (m.run-view (m.View (& arr))))
+  0)
+end-file
+file app/enum-slice-safe.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) m.noop] [arr : (Array (-> unit) 2) (array m.noop m.noop)]
+    (m.run-many (m.Hooks.Many (& arr))))
+  0)
+end-file
+file app/enum-slice-bad.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) keep] [arr : (Array (-> unit) 2) (array m.noop keep)]
+    (m.run-many (m.Hooks.Many (& arr))))
+  0)
+end-file
+file app/returned-slice-safe.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) m.noop] [arr : (Array (-> unit) 2) (array m.noop m.noop)]
+    (m.run-view (m.view-of (& arr))))
+  0)
+end-file
+file app/returned-slice-bad.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) keep] [arr : (Array (-> unit) 2) (array m.noop keep)]
+    (m.run-view (m.view-of (& arr))))
+  0)
+end-file
+file app/borrowed-safe.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) m.noop] [arr : (Array (-> unit) 2) (array m.noop m.noop)]
+    (m.run-ref (& cb)))
+  0)
+end-file
+file app/borrowed-bad.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) keep] [arr : (Array (-> unit) 2) (array m.noop keep)]
+    (m.run-ref (& cb)))
+  0)
+end-file
+file app/borrowed-store-safe.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) m.noop] [arr : (Array (-> unit) 2) (array m.noop m.noop)]
+    (m.set-slot (& cb)) (m.fire))
+  0)
+end-file
+file app/borrowed-store-bad.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) keep] [arr : (Array (-> unit) 2) (array m.noop keep)]
+    (m.set-slot (& cb)) (m.fire))
+  0)
+end-file
+file app/named-length-safe.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) m.noop] [arr : (Array (-> unit) 2) (array m.noop m.noop)]
+    (length cb))
+  0)
+end-file
+file app/named-length-bad.tl
+(import views as m)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (length [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64
+  (let [cb : (-> unit) keep] [arr : (Array (-> unit) 2) (array m.noop keep)]
+    (length cb))
+  0)
+end-file
+step emit
+run compile "{{dir}}/lib/root.tl" --emit-tli -o "{{dir}}/views.tli" --target {{host-target}}
+exit 0
+step struct-slice-safe
+run check "{{dir}}/app/struct-slice-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step struct-slice-safe-tli
+run compile "{{dir}}/app/struct-slice-safe.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step struct-slice-bad
+run check "{{dir}}/app/struct-slice-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step struct-slice-bad-tli
+run compile "{{dir}}/app/struct-slice-bad.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step enum-slice-safe
+run check "{{dir}}/app/enum-slice-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step enum-slice-safe-tli
+run compile "{{dir}}/app/enum-slice-safe.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step enum-slice-bad
+run check "{{dir}}/app/enum-slice-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step enum-slice-bad-tli
+run compile "{{dir}}/app/enum-slice-bad.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step returned-slice-safe
+run check "{{dir}}/app/returned-slice-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step returned-slice-safe-tli
+run compile "{{dir}}/app/returned-slice-safe.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step returned-slice-bad
+run check "{{dir}}/app/returned-slice-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step returned-slice-bad-tli
+run compile "{{dir}}/app/returned-slice-bad.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step borrowed-safe
+run check "{{dir}}/app/borrowed-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step borrowed-safe-tli
+run compile "{{dir}}/app/borrowed-safe.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step borrowed-bad
+run check "{{dir}}/app/borrowed-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step borrowed-bad-tli
+run compile "{{dir}}/app/borrowed-bad.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step borrowed-store-safe
+run check "{{dir}}/app/borrowed-store-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step borrowed-store-safe-tli
+run compile "{{dir}}/app/borrowed-store-safe.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step borrowed-store-bad
+run check "{{dir}}/app/borrowed-store-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step borrowed-store-bad-tli
+run compile "{{dir}}/app/borrowed-store-bad.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step named-length-safe
+run check "{{dir}}/app/named-length-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step named-length-safe-tli
+run compile "{{dir}}/app/named-length-safe.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step named-length-bad
+run check "{{dir}}/app/named-length-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step named-length-bad-tli
+run compile "{{dir}}/app/named-length-bad.tl" --extra-tli "{{dir}}/views.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+
+# A library and its application each make the same generated stdlib instance.
+# Its contract travels with whichever one owns it.
+case callback-contract-generated-instance
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.arena)
+(import stdlib.option)
+(import (option.option i64) as opt)
+(define (same [n : i64]) : i64 n)
+(define (map-plain [f : (-> i64 i64)]) : unit (begin (opt.map (opt.Some 1) f) unit))
+(define (map-scoped [f : (-> i64 i64)]) : unit (with-arena z (map-plain f)))
+(define order : (-> i64 i64) same)
+(define (set-order [f : (-> i64 i64)]) : unit (set! order f))
+(define (map-slot) : unit (with-arena z (begin (opt.map (opt.Some 1) order) unit)))
+end-file
+file plain-keep/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file plain-keep/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.option)
+(import stdlib.string)
+(import (option.option i64) as opt)
+(define saved : String "")
+(define (keep [n : i64]) : i64 (set! saved (string.append "a" "b")) n)
+(define (ok [n : i64]) : i64 (+ n 1))
+(define (main) : i64 (dep.map-plain keep) 0)
+end-file
+file scoped-ok/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file scoped-ok/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.option)
+(import stdlib.string)
+(import (option.option i64) as opt)
+(define saved : String "")
+(define (keep [n : i64]) : i64 (set! saved (string.append "a" "b")) n)
+(define (ok [n : i64]) : i64 (+ n 1))
+(define (main) : i64 (dep.map-scoped ok) 0)
+end-file
+file scoped-bad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file scoped-bad/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.option)
+(import stdlib.string)
+(import (option.option i64) as opt)
+(define saved : String "")
+(define (keep [n : i64]) : i64 (set! saved (string.append "a" "b")) n)
+(define (ok [n : i64]) : i64 (+ n 1))
+(define (main) : i64 (dep.map-scoped keep) 0)
+end-file
+file slot-ok/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file slot-ok/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.option)
+(import stdlib.string)
+(import (option.option i64) as opt)
+(define saved : String "")
+(define (keep [n : i64]) : i64 (set! saved (string.append "a" "b")) n)
+(define (ok [n : i64]) : i64 (+ n 1))
+(define (main) : i64 (dep.set-order ok) (dep.map-slot) 0)
+end-file
+file slot-bad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file slot-bad/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.option)
+(import stdlib.string)
+(import (option.option i64) as opt)
+(define saved : String "")
+(define (keep [n : i64]) : i64 (set! saved (string.append "a" "b")) n)
+(define (ok [n : i64]) : i64 (+ n 1))
+(define (main) : i64 (dep.set-order keep) (dep.map-slot) 0)
+end-file
+file own-ok/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file own-ok/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.option)
+(import stdlib.string)
+(import (option.option i64) as opt)
+(define saved : String "")
+(define (keep [n : i64]) : i64 (set! saved (string.append "a" "b")) n)
+(define (ok [n : i64]) : i64 (+ n 1))
+(define (main) : i64 (with-arena z (begin (opt.map (opt.Some 1) ok) 0)) 0)
+end-file
+file own-bad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file own-bad/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.option)
+(import stdlib.string)
+(import (option.option i64) as opt)
+(define saved : String "")
+(define (keep [n : i64]) : i64 (set! saved (string.append "a" "b")) n)
+(define (ok [n : i64]) : i64 (+ n 1))
+(define (main) : i64 (with-arena z (begin (opt.map (opt.Some 1) keep) 0)) 0)
+end-file
+step plain-keep
+run build --manifest-path "{{dir}}/plain-keep/typelisp.pkg" --target {{host-target}}
+exit 0
+step plain-keep-source
+run build --manifest-path "{{dir}}/plain-keep/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step scoped-ok
+run build --manifest-path "{{dir}}/scoped-ok/typelisp.pkg" --target {{host-target}}
+exit 0
+step scoped-ok-source
+run build --manifest-path "{{dir}}/scoped-ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step scoped-bad
+run build --manifest-path "{{dir}}/scoped-bad/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step scoped-bad-source
+run build --manifest-path "{{dir}}/scoped-bad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit nonzero
+stderr contains error[E0205]
+step slot-ok
+run build --manifest-path "{{dir}}/slot-ok/typelisp.pkg" --target {{host-target}}
+exit 0
+step slot-ok-source
+run build --manifest-path "{{dir}}/slot-ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step slot-bad
+run build --manifest-path "{{dir}}/slot-bad/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step slot-bad-source
+run build --manifest-path "{{dir}}/slot-bad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit nonzero
+stderr contains error[E0205]
+step own-ok
+run build --manifest-path "{{dir}}/own-ok/typelisp.pkg" --target {{host-target}}
+exit 0
+step own-ok-source
+run build --manifest-path "{{dir}}/own-ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step own-bad
+run build --manifest-path "{{dir}}/own-bad/typelisp.pkg" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step own-bad-source
+run build --manifest-path "{{dir}}/own-bad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit nonzero
+stderr contains error[E0205]

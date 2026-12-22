@@ -9,6 +9,7 @@
 (import build_native_dynamic_link as native_dynamic)
 (import (vector.vector load.ResolvedCompilerOrigin core) as worker_origins)
 (import package_profile_core as pkg_profile)
+(import native_link_facts as nlf)
 
 ;; build_run_core.tl - Shared selfhost source build/run execution helpers.
 (import stdlib.clone as clone_gen)
@@ -29,6 +30,7 @@
 (import compiler_object_archive as archive_object)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import linker_elf_static as static_elf)
+(import compiler_opt_level as opt_level)
 (import linker_pe_static as static_pe)
 (import linker_pe_manifest as pe_manifest)
 (import linker_pe_pair as pe_pair)
@@ -98,53 +100,27 @@
   (Ok be_state.CompilerBackendMode)
   (Err String))
 
-;; Who declared each link input, in declaration order: its kind ("library",
-;; "search-path", "arg" or "archive"), the value the linker sees, and the
-;; declaration, such as "package `w` (w/typelisp.pkg) field `linux-libraries`".
-(defstruct SourceToolLinkOrigins
-  (kinds process.ProcessStringList)
-  (values process.ProcessStringList)
-  (declared-by process.ProcessStringList))
-
-(clone_gen.gen-clone SourceToolLinkOrigins)
-
-(defstruct SourceToolLinkInputs
-  (libs process.ProcessStringList)
-  (search-dirs process.ProcessStringList)
-  (raw-args process.ProcessStringList)
-  ;; Package dependency static archives, in link order. They follow the raw
-  ;; arguments; on Linux they, the libraries and the raw arguments form one
-  ;; linker group, so an archive may need a library named before it and two
-  ;; archives may reference each other.
-  (archives process.ProcessStringList)
-  ;; Declared Windows compiled `.res` resource files (absolute/resolved paths).
-  (windows-resources process.ProcessStringList)
+;; What a link takes beyond its object: every declared native input, and the
+;; Windows manifest.
+(defstruct SourceToolNativeLink
+  (facts nlf.NativeLinkFacts)
   ;; Declared Windows application manifest policy (`Unset` means `Default`).
   (windows-manifest load.CompilerPkgWindowsManifest)
-  ;; Declaring package/manifest label for `windows-manifest` diagnostics.
-  (windows-manifest-origin String)
-  ;; Every declaration, kept even when a merge drops its input as a duplicate.
-  (origins SourceToolLinkOrigins)
+  ;; Who declared `windows-manifest`.
+  (windows-manifest-origin nlf.NativeLinkOrigin)
   ;; Where `--link-explain` writes the link's explanation, or "".
   (explain-path String))
 
-(define (clone-source-tool-link-inputs [inputs : (& SourceToolLinkInputs)])
-  (:cold) : SourceToolLinkInputs
-  (SourceToolLinkInputs
-    (process.clone-process-string-list (& inputs.libs))
-    (process.clone-process-string-list (& inputs.search-dirs))
-    (process.clone-process-string-list (& inputs.raw-args))
-    (process.clone-process-string-list (& inputs.archives))
-    (process.clone-process-string-list (& inputs.windows-resources))
-    (load.clone-compiler-pkg-windows-manifest (& inputs.windows-manifest))
-    (string.copy (& inputs.windows-manifest-origin))
-    (clone-source-tool-link-origins (& inputs.origins))
-    (string.copy (& inputs.explain-path))))
-
-(defenum ResultSourceToolLinkInputs
-  (:must-use)
-  (Ok SourceToolLinkInputs)
-  (Err String))
+(define (clone-source-tool-link-inputs [inputs : (& SourceToolNativeLink)])
+  (:cold) : SourceToolNativeLink
+  (let
+    [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (nlf.native-link-facts-extend! (&mut facts) (& inputs.facts) false "")
+    (SourceToolNativeLink
+      facts
+      (load.clone-compiler-pkg-windows-manifest (& inputs.windows-manifest))
+      (nlf.clone-native-link-origin (& inputs.windows-manifest-origin))
+      (string.copy (& inputs.explain-path)))))
 
 (define (source-tool-target-name [target : be_state.CompilerBackendTarget])
   (:cold) : String
@@ -249,341 +225,185 @@
       count
       (source-tool-args-append args (& (cli_option.cli-argv idx))))))
 
-(define (source-tool-link-origins-empty)
-  (:cold) : SourceToolLinkOrigins
-  (SourceToolLinkOrigins
-    (process.args-empty)
-    (process.args-empty)
-    (process.args-empty)))
-
-(define (source-tool-link-origins-append
-  [left : (& left SourceToolLinkOrigins)]
-  [right : (& right SourceToolLinkOrigins)])
-  (:cold) : SourceToolLinkOrigins
-  (SourceToolLinkOrigins
-    (source-tool-args-concat left.kinds right.kinds)
-    (source-tool-args-concat left.values right.values)
-    (source-tool-args-concat left.declared-by right.declared-by)))
-
 (define (source-tool-link-inputs-empty)
-  (:cold) : SourceToolLinkInputs
-  (SourceToolLinkInputs
-    (process.args-empty)
-    (process.args-empty)
-    (process.args-empty)
-    (process.args-empty)
-    (process.args-empty)
+  (:cold) : SourceToolNativeLink
+  (SourceToolNativeLink
+    (nlf.native-link-facts-empty)
     (load.compiler-pkg-windows-manifest-unset)
-    ""
-    (source-tool-link-origins-empty)
+    (nlf.NativeLinkOrigin.Undeclared)
     ""))
 
-;; Wrap fully-resolved package dependency static archives as link inputs.
-(define (source-tool-link-inputs-from-archives
-  [archives : process.ProcessStringList])
-  (:cold) : SourceToolLinkInputs
-  (SourceToolLinkInputs
-    (process.args-empty)
-    (process.args-empty)
-    (process.args-empty)
-    archives
-    (process.args-empty)
-    (load.compiler-pkg-windows-manifest-unset)
-    ""
-    (source-tool-link-origins-empty)
-    ""))
-
-(define (source-tool-link-inputs-libs
-  [inputs : (& inputs SourceToolLinkInputs)])
+(define (source-tool-link-inputs-libs [inputs : (& SourceToolNativeLink)])
   (:cold) : process.ProcessStringList
-  (process.clone-process-string-list (& inputs.libs)))
+  (nlf.native-link-values (& inputs.facts) (nlf.NativeLinkKind.Library)))
 
 (define (source-tool-link-inputs-search-dirs
-  [inputs : (& inputs SourceToolLinkInputs)])
+  [inputs : (& SourceToolNativeLink)])
   (:cold) : process.ProcessStringList
-  (process.clone-process-string-list (& inputs.search-dirs)))
+  (nlf.native-link-values (& inputs.facts) (nlf.NativeLinkKind.SearchPath)))
 
-(define (source-tool-link-inputs-raw-args
-  [inputs : (& inputs SourceToolLinkInputs)])
+(define (source-tool-link-inputs-raw-args [inputs : (& SourceToolNativeLink)])
   (:cold) : process.ProcessStringList
-  (process.clone-process-string-list (& inputs.raw-args)))
+  (nlf.native-link-values (& inputs.facts) (nlf.NativeLinkKind.RawArg)))
 
-(define (source-tool-link-inputs-archives
-  [inputs : (& inputs SourceToolLinkInputs)])
+;; Package dependency static archives, in link order. They follow the raw
+;; arguments; on Linux they, the libraries and the raw arguments form one
+;; linker group, so an archive may need a library named before it and two
+;; archives may reference each other.
+(define (source-tool-link-inputs-archives [inputs : (& SourceToolNativeLink)])
   (:cold) : process.ProcessStringList
-  (process.clone-process-string-list (& inputs.archives)))
+  (nlf.native-link-values (& inputs.facts) (nlf.NativeLinkKind.Archive)))
 
+;; Declared Windows compiled `.res` resource files (absolute/resolved paths).
 (define (source-tool-link-inputs-windows-resources
-  [inputs : (& inputs SourceToolLinkInputs)])
+  [inputs : (& SourceToolNativeLink)])
   (:cold) : process.ProcessStringList
-  (process.clone-process-string-list (& inputs.windows-resources)))
+  (nlf.native-link-values (& inputs.facts) (nlf.NativeLinkKind.WindowsResource)))
 
-(define (source-tool-link-inputs-origins
-  [inputs : (& inputs SourceToolLinkInputs)])
-  (:cold) : SourceToolLinkOrigins
-  (clone-source-tool-link-origins (& inputs.origins)))
-
-(define (source-tool-link-inputs-add-origin
-  [inputs : SourceToolLinkInputs]
-  [kind : (& str)]
-  [value : String]
-  [declared-by : (& str)])
-  (:cold) : SourceToolLinkInputs
-  (set!
-    inputs.origins
-    (SourceToolLinkOrigins
-      (source-tool-args-append inputs.origins.kinds kind)
-      (source-tool-args-append inputs.origins.values (& value))
-      (source-tool-args-append inputs.origins.declared-by declared-by)))
+(define (source-tool-link-inputs-add
+  [inputs : SourceToolNativeLink]
+  [kind : nlf.NativeLinkKind]
+  [value : (& str)]
+  [origin : nlf.NativeLinkOrigin])
+  (:cold) : SourceToolNativeLink
+  (nlf.native-link-facts-add! (&mut inputs.facts) kind value origin)
   inputs)
 
-(define (source-tool-link-inputs-empty?
-  [inputs : (& inputs SourceToolLinkInputs)])
+(define (source-tool-link-inputs-empty? [inputs : (& SourceToolNativeLink)])
   (:cold) : bool
-  (and
-    (= (process.args-count inputs.libs) 0)
-    (= (process.args-count inputs.search-dirs) 0)
-    (= (process.args-count inputs.raw-args) 0)
-    (= (process.args-count inputs.archives) 0)))
+  (not
+    (or
+      (nlf.native-link-has? (& inputs.facts) (nlf.NativeLinkKind.Library))
+      (nlf.native-link-has? (& inputs.facts) (nlf.NativeLinkKind.SearchPath))
+      (nlf.native-link-has? (& inputs.facts) (nlf.NativeLinkKind.RawArg))
+      (nlf.native-link-has? (& inputs.facts) (nlf.NativeLinkKind.Archive)))))
 
 (define (source-tool-link-inputs-have-archives?
-  [inputs : (& SourceToolLinkInputs)])
+  [inputs : (& SourceToolNativeLink)])
   (:cold) : bool
-  (> (process.args-count inputs.archives) 0))
+  (nlf.native-link-has? (& inputs.facts) (nlf.NativeLinkKind.Archive)))
 
 (define (source-tool-linux-crt-entry?
   [target : be_state.CompilerBackendTarget]
-  [link-inputs : (& link-inputs SourceToolLinkInputs)])
+  [link-inputs : (& SourceToolNativeLink)])
   (:cold) : bool
   (match target
     [(Linux)
       (or
-        (> (process.args-count link-inputs.libs) 0)
-        (> (process.args-count link-inputs.search-dirs) 0)
-        (> (process.args-count link-inputs.raw-args) 0))]
+        (nlf.native-link-has?
+          (& link-inputs.facts)
+          (nlf.NativeLinkKind.Library))
+        (nlf.native-link-has?
+          (& link-inputs.facts)
+          (nlf.NativeLinkKind.SearchPath))
+        (nlf.native-link-has? (& link-inputs.facts) (nlf.NativeLinkKind.RawArg)))]
     [(Windows) false]))
 
-(define (source-tool-link-inputs-add-lib
-  [inputs : SourceToolLinkInputs]
-  [name : String])
-  (:cold) : SourceToolLinkInputs
-  (set! inputs.libs (source-tool-args-append inputs.libs (& name)))
-  inputs)
-
-(define (source-tool-link-inputs-add-search-dir
-  [inputs : SourceToolLinkInputs]
-  [dir : String])
-  (:cold) : SourceToolLinkInputs
-  (set! inputs.search-dirs (source-tool-args-append inputs.search-dirs (& dir)))
-  inputs)
-
-(define (source-tool-link-inputs-add-raw-arg
-  [inputs : SourceToolLinkInputs]
-  [arg-value : String])
-  (:cold) : SourceToolLinkInputs
-  (set! inputs.raw-args (source-tool-args-append inputs.raw-args (& arg-value)))
-  inputs)
-
-(define (source-tool-link-inputs-add-archive-unique
-  [inputs : SourceToolLinkInputs]
-  [archive : String])
-  (:cold) : SourceToolLinkInputs
-  (if (source-tool-string-list-contains? (& inputs.archives) (& archive))
-    inputs
-    (begin
-      (set!
-        inputs.archives
-        (source-tool-args-append inputs.archives (& archive)))
-      inputs)))
-
-(define (source-tool-link-inputs-add-windows-resource-unique
-  [inputs : SourceToolLinkInputs]
-  [res-path : String])
-  (:cold) : SourceToolLinkInputs
-  (if (source-tool-string-list-contains?
-    (& inputs.windows-resources)
-    (& res-path))
-    inputs
-    (begin
-      (set!
-        inputs.windows-resources
-        (source-tool-args-append inputs.windows-resources (& res-path)))
-      inputs)))
-
 (define (source-tool-link-inputs-with-hydrated-archives
-  [inputs : SourceToolLinkInputs])
-  (:cold) : SourceToolLinkInputs
+  [inputs : SourceToolNativeLink])
+  (:cold) : SourceToolNativeLink
   (let
     [hydrated : (__tl_dyn-array String)
       (compiler_driver_core.compiler-driver-last-hydrated-archive-paths)]
-    [out : SourceToolLinkInputs inputs]
+    [out : SourceToolNativeLink inputs]
     (for [i (iterator.range 0 (array-length hydrated))]
       (let
         [path : String (string.copy (& (array-ref hydrated i)))]
         (when
           (> (string.string-length (& path)) 0)
-          (set! out (source-tool-link-inputs-add-archive-unique out path)))))
+          (set!
+            out
+            (source-tool-link-inputs-add
+              out
+              (nlf.NativeLinkKind.Archive)
+              (& path)
+              (nlf.NativeLinkOrigin.Undeclared))))))
     out))
 
-(define (source-tool-string-list-contains?
-  [items : (& items process.ProcessStringList)]
-  [value : (& str)])
-  (:cold) : bool
-  (let
-    [n : i64 (process.args-count items)]
-    [i : i64 0]
-    [found : bool false]
-    (while (and (< i n) (not found))
-      (if (string.eq (process.args-ref items i) value)
-        (set! found true)
-        unit)
-      (+= i 1))
-    found))
-
-(define (source-tool-args-append-unique
-  [items : process.ProcessStringList]
-  [value : String])
-  (:cold) : process.ProcessStringList
-  (if (source-tool-string-list-contains? items (& value))
-    items
-    (source-tool-args-append items (& value))))
-
-(define (source-tool-string-list-merge-unique
-  [left : (& left process.ProcessStringList)]
-  [right : (& right process.ProcessStringList)])
-  (:cold) : process.ProcessStringList
-  (let
-    [n : i64 (process.args-count right)]
-    [out : process.ProcessStringList (process.clone-process-string-list left)]
-    (for [i (iterator.range 0 n)]
-      (set! out (source-tool-args-append-unique out (process.args-ref right i))))
-    out))
-
-;; Libraries, search directories and archives merge first-seen with exact
-;; duplicates removed, which never changes what the linker resolves: a search
-;; directory applies to every library, and libraries and archives form one
-;; group or are searched repeatedly. Raw arguments are removed only when
-;; `dedup-raw?`: a raw argument may be one half of a positional pair such as
-;; `--whole-archive`, so another package's copy must stay.
+;; `left`'s declarations, then `right`'s. The first set Windows manifest and
+;; explain path win.
 (define (source-tool-link-inputs-merge-with
-  [left : (& SourceToolLinkInputs)]
-  [right : (& SourceToolLinkInputs)]
-  [dedup-raw? : bool])
-  (:cold) : SourceToolLinkInputs
+  [left : (& SourceToolNativeLink)]
+  [right : (& SourceToolNativeLink)])
+  (:cold) : SourceToolNativeLink
   (let
-    [keep-left-manifest?
-      (load.compiler-pkg-windows-manifest-set? (& left.windows-manifest))]
-    (SourceToolLinkInputs
-      (source-tool-string-list-merge-unique left.libs right.libs)
-      (source-tool-string-list-merge-unique left.search-dirs right.search-dirs)
-      (if dedup-raw?
-        (source-tool-string-list-merge-unique left.raw-args right.raw-args)
-        (source-tool-args-concat left.raw-args right.raw-args))
-      (source-tool-string-list-merge-unique left.archives right.archives)
-      (source-tool-string-list-merge-unique
-        left.windows-resources
-        right.windows-resources)
-      (if keep-left-manifest?
-        (load.clone-compiler-pkg-windows-manifest (& left.windows-manifest))
+    [out : SourceToolNativeLink (clone-source-tool-link-inputs left)]
+    (nlf.native-link-facts-extend! (&mut out.facts) (& right.facts) false "")
+    (unless
+      (load.compiler-pkg-windows-manifest-set? (& out.windows-manifest))
+      (set!
+        out.windows-manifest
         (load.clone-compiler-pkg-windows-manifest (& right.windows-manifest)))
-      (if keep-left-manifest?
-        (string.copy (& left.windows-manifest-origin))
-        (string.copy (& right.windows-manifest-origin)))
-      (source-tool-link-origins-append left.origins right.origins)
-      (if (string.eq (& left.explain-path) "")
-        (string.copy (& right.explain-path))
-        (string.copy (& left.explain-path))))))
-
-(define (source-tool-link-inputs-add-ast
-  [inputs : SourceToolLinkInputs]
-  [item : ast.AstExternLinkInput])
-  (:cold) : SourceToolLinkInputs
-  (match item
-    [(Lib name)
-      (set! inputs.libs (source-tool-args-append-unique inputs.libs name))]
-    [(Search dir)
       (set!
-        inputs.search-dirs
-        (source-tool-args-append-unique inputs.search-dirs dir))]
-    [(Arg arg-value)
-      (set!
-        inputs.raw-args
-        (source-tool-args-append-unique inputs.raw-args arg-value))])
-  inputs)
+        out.windows-manifest-origin
+        (nlf.clone-native-link-origin (& right.windows-manifest-origin))))
+    (when
+      (string.eq (& out.explain-path) "")
+      (set! out.explain-path (string.copy (& right.explain-path))))
+    out))
 
-(defstruct ExternLinkOrigins
-  (kinds cli_svec.Vec)
-  (values cli_svec.Vec)
-  (declared-by cli_svec.Vec))
-
-(define (source-tool-extern-link-inputs
-  [inputs : SourceToolLinkInputs]
-  [items : (& ast.AstExternLinkInputList)]
-  [origins : (&mut ExternLinkOrigins)]
-  [owner : (& str)])
-  (:cold) : SourceToolLinkInputs
+;; `inputs` with every declaration in `scope`, within which equal raw arguments
+;; link once.
+(define (source-tool-link-inputs-scoped
+  [inputs : (& SourceToolNativeLink)]
+  [scope : (& str)])
+  (:cold) : SourceToolNativeLink
   (let
-    [out : SourceToolLinkInputs inputs]
-    (for [index (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
-      (let
-        [item : ast.AstExternLinkInput
-          (ast.ast-extern-link-input-list-get
-            items
-            index
-            (ast.ast-extern-link-input-fallback))]
-        (match (& item)
-          [(Lib value)
-            (cli_svec.push-ref! (&mut origins.kinds) "library")
-            (cli_svec.push-ref! (&mut origins.values) (string.copy value))]
-          [(Search value)
-            (cli_svec.push-ref! (&mut origins.kinds) "search-path")
-            (cli_svec.push-ref! (&mut origins.values) (string.copy value))]
-          [(Arg value)
-            (cli_svec.push-ref! (&mut origins.kinds) "arg")
-            (cli_svec.push-ref! (&mut origins.values) (string.copy value))])
-        (cli_svec.push-ref! (&mut origins.declared-by) (string.copy owner))
-        (set! out (source-tool-link-inputs-add-ast out item))))
+    [out : SourceToolNativeLink (clone-source-tool-link-inputs inputs)]
+    [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (nlf.native-link-facts-extend! (&mut facts) (& inputs.facts) true scope)
+    (set! out.facts facts)
     out))
 
 (define (source-tool-link-inputs-from-decls
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)])
-  (:cold) : SourceToolLinkInputs
+  (:cold) : SourceToolNativeLink
   (let
-    [out : SourceToolLinkInputs (source-tool-link-inputs-empty)]
-    [origins : ExternLinkOrigins
-      (ExternLinkOrigins (cli_svec.new) (cli_svec.new) (cli_svec.new))]
+    [out : SourceToolNativeLink (source-tool-link-inputs-empty)]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-unwrapped-ref
         (ast.ast-decl-list-ref-borrowed decls index))
         [(Extern _ _ _ metadata _)
           (match (& (deref metadata))
             [(Metadata _ _ items _ _)
-              (when
-                (> (ast.ast-extern-link-input-list-len items) 0)
+              (for [item-index
+                (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
                 (let
-                  [owner : String
-                    (str_cat.str-cat
-                      "extern `"
-                      (ast.ast-extern-metadata-symbol (& (deref metadata)))
-                      "` ("
-                      (events.redacted-cache-path
-                        (& (ast.ast-decl-path-list-get paths index "")))
-                      ")")]
+                  [item : ast.AstExternLinkInput
+                    (ast.ast-extern-link-input-list-get
+                      items
+                      item-index
+                      (ast.ast-extern-link-input-fallback))]
+                  [origin : nlf.NativeLinkOrigin
+                    (nlf.NativeLinkOrigin.Extern
+                      (string.copy
+                        (&
+                          (ast.ast-extern-metadata-symbol (& (deref metadata)))))
+                      (string.copy
+                        (& (ast.ast-decl-path-list-get paths index ""))))]
                   (set!
                     out
-                    (source-tool-extern-link-inputs
-                      out
-                      items
-                      (&mut origins)
-                      (& owner)))))])]
+                    (match (& item)
+                      [(Lib value)
+                        (source-tool-link-inputs-add
+                          out
+                          (nlf.NativeLinkKind.Library)
+                          value
+                          origin)]
+                      [(Search value)
+                        (source-tool-link-inputs-add
+                          out
+                          (nlf.NativeLinkKind.SearchPath)
+                          value
+                          origin)]
+                      [(Arg value)
+                        (source-tool-link-inputs-add
+                          out
+                          (nlf.NativeLinkKind.RawArg)
+                          value
+                          origin)]))))])]
         [_ unit]))
-    (set!
-      out.origins
-      (SourceToolLinkOrigins
-        (process.args-from-string-vec (& origins.kinds))
-        (process.args-from-string-vec (& origins.values))
-        (process.args-from-string-vec (& origins.declared-by))))
     out))
 
 ;: Resolve a manifest `search-paths` value against the manifest directory.
@@ -598,166 +418,73 @@
     (load.compiler-load-normalize-path
       (load.compiler-load-join-root-path (string.copy manifest-dir) value))))
 
-;; The declaration of a link input: its package, and the manifest field when
-;; there is one.
-(define (build-package-link-declared-by [owner : (& str)] [field : (& str)])
-  (:cold) : String
-  (if (= (string.string-length field) 0)
-    (string.copy owner)
-    (str_cat.str-cat-scoped owner " field `" field "`")))
-
-;; `package `NAME` (MANIFEST)`, the owner of a manifest's link inputs.
-(define (build-package-link-owner [name : (& str)] [manifest-path : (& str)])
-  (:cold) : String
-  (str_cat.str-cat-scoped "package `" name "` (" manifest-path ")"))
-
-;; Record the origin of every value of one `(link ...)` field.
-(define (build-package-link-add-field-origins
-  [inputs : SourceToolLinkInputs]
-  [kind : String]
+;; Append every value of one `(link ...)` field; search paths anchor at the
+;; declaring manifest.
+(define (build-package-link-add-field
+  [inputs : SourceToolNativeLink]
+  [kind : nlf.NativeLinkKind]
   [manifest-dir : (& str)]
-  [owner : (& str)]
-  [field : String]
-  [vec : (& vec fs.FsStringVector)])
-  (:cold) : SourceToolLinkInputs
+  [package : (& str)]
+  [manifest-path : (& str)]
+  [platform : nlf.NativeLinkPlatform]
+  [vec : (& fs.FsStringVector)])
+  (:cold) : SourceToolNativeLink
   (let
-    [out : SourceToolLinkInputs inputs]
+    [out : SourceToolNativeLink inputs]
+    [anchored? : bool
+      (match (& kind)
+        [(or (SearchPath) (WindowsResource)) true]
+        [_ false])]
     (for [index (iterator.range 0 (fs.string-vector-len vec))]
       (let
-        [value : String (fs.string-vector-get vec index "")]
-        (set!
-          out
-          (source-tool-link-inputs-add-origin
-            out
-            (& kind)
-            (if (string.eq (& kind) "search-path")
-              (build-package-link-resolve-search-path manifest-dir value)
-              value)
-            (& (build-package-link-declared-by owner (& field)))))))
-    out))
-
-(define (build-package-link-add-set-origins
-  [inputs : SourceToolLinkInputs]
-  [manifest-dir : String]
-  [owner : String]
-  [prefix : String]
-  [set : (& load.CompilerPkgLinkSet)])
-  (:cold) : SourceToolLinkInputs
-  (build-package-link-add-field-origins
-    (build-package-link-add-field-origins
-      (build-package-link-add-field-origins
-        inputs
-        "library"
-        (& manifest-dir)
-        (& owner)
-        (str_cat.str-cat (& prefix) "libraries")
-        (& set.libraries))
-      "search-path"
-      (& manifest-dir)
-      (& owner)
-      (str_cat.str-cat (& prefix) "search-paths")
-      (& set.search-paths))
-    "arg"
-    (& manifest-dir)
-    (& owner)
-    (str_cat.str-cat prefix "args")
-    (& set.args)))
-
-(define (build-package-link-add-libs
-  [inputs : SourceToolLinkInputs]
-  [vec : (& vec fs.FsStringVector)]
-  [idx : i64])
-  (:cold) : SourceToolLinkInputs
-  (if (>= idx (fs.string-vector-len vec))
-    inputs
-    (build-package-link-add-libs
-      (source-tool-link-inputs-add-ast
-        inputs
-        (Lib (fs.string-vector-get vec idx "")))
-      vec
-      (+ idx 1))))
-
-(define (build-package-link-add-search-paths
-  [inputs : SourceToolLinkInputs]
-  [manifest-dir : String]
-  [vec : (& vec fs.FsStringVector)]
-  [idx : i64])
-  (:cold) : SourceToolLinkInputs
-  (if (>= idx (fs.string-vector-len vec))
-    inputs
-    (build-package-link-add-search-paths
-      (source-tool-link-inputs-add-ast
-        inputs
-        (Search
-          (build-package-link-resolve-search-path
-            (& manifest-dir)
-            (fs.string-vector-get vec idx ""))))
-      manifest-dir
-      vec
-      (+ idx 1))))
-
-(define (build-package-link-add-args
-  [inputs : SourceToolLinkInputs]
-  [vec : (& vec fs.FsStringVector)]
-  [idx : i64])
-  (:cold) : SourceToolLinkInputs
-  (if (>= idx (fs.string-vector-len vec))
-    inputs
-    (build-package-link-add-args
-      (source-tool-link-inputs-add-ast
-        inputs
-        (Arg (fs.string-vector-get vec idx "")))
-      vec
-      (+ idx 1))))
-
-(define (build-package-link-add-scope
-  [inputs : SourceToolLinkInputs]
-  [manifest-dir : (& str)]
-  [owner : (& str)]
-  [prefix : String]
-  [set : (& load.CompilerPkgLinkSet)])
-  (:cold) : SourceToolLinkInputs
-  (build-package-link-add-set-origins
-    (build-package-link-add-args
-      (build-package-link-add-search-paths
-        (build-package-link-add-libs inputs (& set.libraries) 0)
-        (string.copy manifest-dir)
-        (& set.search-paths)
-        0)
-      (& set.args)
-      0)
-    (string.copy manifest-dir)
-    (string.copy owner)
-    prefix
-    set))
-
-(define (build-package-link-add-windows-resources
-  [inputs : SourceToolLinkInputs]
-  [manifest-dir : (& str)]
-  [owner : (& str)]
-  [vec : (& fs.FsStringVector)])
-  (:cold) : SourceToolLinkInputs
-  (let
-    [out : SourceToolLinkInputs inputs]
-    [declared : String
-      (build-package-link-declared-by (string.copy owner) "windows-resources")]
-    (for [idx (iterator.range 0 (fs.string-vector-len vec))]
-      (let
-        [raw : String (fs.string-vector-get vec idx "")]
-        [resolved : String
-          (build-package-link-resolve-search-path
-            (string.copy manifest-dir)
+        [raw : String (fs.string-vector-get vec index "")]
+        [value : String
+          (if anchored?
+            (build-package-link-resolve-search-path manifest-dir raw)
             raw)]
         (set!
           out
-          (source-tool-link-inputs-add-windows-resource-unique
-            (source-tool-link-inputs-add-origin
-              out
-              "windows-resource"
-              (string.copy (& resolved))
-              (& declared))
-            resolved))))
+          (source-tool-link-inputs-add
+            out
+            (nlf.clone-native-link-kind (& kind))
+            (& value)
+            (nlf.NativeLinkOrigin.Package
+              (string.copy package)
+              (string.copy manifest-path)
+              (nlf.clone-native-link-platform (& platform))
+              index)))))
     out))
+
+(define (build-package-link-add-scope
+  [inputs : SourceToolNativeLink]
+  [manifest-dir : (& str)]
+  [package : (& str)]
+  [manifest-path : (& str)]
+  [platform : nlf.NativeLinkPlatform]
+  [set : (& load.CompilerPkgLinkSet)])
+  (:cold) : SourceToolNativeLink
+  (build-package-link-add-field
+    (build-package-link-add-field
+      (build-package-link-add-field
+        inputs
+        (nlf.NativeLinkKind.Library)
+        manifest-dir
+        package
+        manifest-path
+        (nlf.clone-native-link-platform (& platform))
+        (& set.libraries))
+      (nlf.NativeLinkKind.SearchPath)
+      manifest-dir
+      package
+      manifest-path
+      (nlf.clone-native-link-platform (& platform))
+      (& set.search-paths))
+    (nlf.NativeLinkKind.RawArg)
+    manifest-dir
+    package
+    manifest-path
+    platform
+    (& set.args)))
 
 (define (build-package-windows-manifest-summary
   [manifest : (& load.CompilerPkgWindowsManifest)]
@@ -778,11 +505,12 @@
           ":no-active-code-page"))]))
 
 (define (build-package-link-set-windows-manifest
-  [inputs : SourceToolLinkInputs]
+  [inputs : SourceToolNativeLink]
   [manifest-dir : (& str)]
-  [owner : (& str)]
+  [package : (& str)]
+  [manifest-path : (& str)]
   [manifest : (& load.CompilerPkgWindowsManifest)])
-  (:cold) : SourceToolLinkInputs
+  (:cold) : SourceToolNativeLink
   (let
     [resolved : load.CompilerPkgWindowsManifest
       (load.clone-compiler-pkg-windows-manifest manifest)]
@@ -792,68 +520,77 @@
         [_ false])
       (set!
         resolved.path
-        (build-package-link-resolve-search-path
-          (string.copy manifest-dir)
-          resolved.path)))
+        (build-package-link-resolve-search-path manifest-dir resolved.path)))
     (set! inputs.windows-manifest resolved)
     (if (load.compiler-pkg-windows-manifest-set? (& inputs.windows-manifest))
       (let
-        [declared : String
-          (build-package-link-declared-by
-            (string.copy owner)
-            "windows-manifest")]
+        [origin : nlf.NativeLinkOrigin
+          (nlf.NativeLinkOrigin.Package
+            (string.copy package)
+            (string.copy manifest-path)
+            (nlf.NativeLinkPlatform.WindowsOnly)
+            0)]
         [summary : String
           (build-package-windows-manifest-summary
             (& inputs.windows-manifest)
             (& inputs.windows-manifest.path))]
-        (set! inputs.windows-manifest-origin (string.copy (& declared)))
-        (source-tool-link-inputs-add-origin
+        (set!
+          inputs.windows-manifest-origin
+          (nlf.clone-native-link-origin (& origin)))
+        (source-tool-link-inputs-add
           inputs
-          "windows-manifest"
-          summary
-          (& declared)))
+          (nlf.NativeLinkKind.WindowsManifest)
+          (& summary)
+          origin))
       inputs)))
 
 ;: Convert a manifest `(link ...)` section into link inputs for `target`:
-;: all-target inputs first, then the per-target (linux / windows) inputs,
-;: preserving first-seen order and dropping exact duplicates within each class.
-;: `owner` names the declaring package in every input's origin record.
+;: all-target inputs first, then the per-target (linux / windows) inputs.
+;: `package` and `manifest-path` name the declaring manifest in reports.
 (define (build-package-manifest-link-inputs
   [link : (& load.CompilerPkgLink)]
   [manifest-dir : (& str)]
-  [owner : (& str)]
+  [package : (& str)]
+  [manifest-path : (& str)]
   [target : be_state.CompilerBackendTarget])
-  (:cold) : SourceToolLinkInputs
+  (:cold) : SourceToolNativeLink
   (let
-    [inputs : SourceToolLinkInputs
+    [inputs : SourceToolNativeLink
       (build-package-link-add-scope
         (source-tool-link-inputs-empty)
         manifest-dir
-        owner
-        ""
+        package
+        manifest-path
+        (nlf.NativeLinkPlatform.AllTargets)
         (& link.all))]
     (match target
       [(Linux)
         (build-package-link-add-scope
           inputs
           manifest-dir
-          owner
-          "linux-"
+          package
+          manifest-path
+          (nlf.NativeLinkPlatform.LinuxOnly)
           (& link.linux))]
       [(Windows)
         (build-package-link-set-windows-manifest
-          (build-package-link-add-windows-resources
+          (build-package-link-add-field
             (build-package-link-add-scope
               inputs
               manifest-dir
-              owner
-              "windows-"
+              package
+              manifest-path
+              (nlf.NativeLinkPlatform.WindowsOnly)
               (& link.windows))
+            (nlf.NativeLinkKind.WindowsResource)
             manifest-dir
-            owner
+            package
+            manifest-path
+            (nlf.NativeLinkPlatform.WindowsOnly)
             (& link.windows-resources))
           manifest-dir
-          owner
+          package
+          manifest-path
           (& link.windows-manifest))])))
 
 ;; Options a package build accepts.
@@ -874,7 +611,7 @@
     (string.copy (& cli_option.cli-toolchain-profile-spec))))
 
 (define (build-link-option!
-  [inputs : (&mut SourceToolLinkInputs)]
+  [inputs : (&mut SourceToolNativeLink)]
   [args : (& cli_option.CliArgs)]) : bool
   (when
     (string.eq (& args.name) "--link-explain")
@@ -884,27 +621,19 @@
       [_ unit])
     (return true))
   (let
-    [kind : String
+    [kind : nlf.NativeLinkKind
       (cond
-        [(string.eq (& args.name) "--link-lib") "library"]
-        [(string.eq (& args.name) "--link-search") "search-path"]
-        [(string.eq (& args.name) "--link-arg") "arg"]
+        [(string.eq (& args.name) "--link-lib") (nlf.NativeLinkKind.Library)]
+        [(string.eq (& args.name) "--link-search")
+          (nlf.NativeLinkKind.SearchPath)]
+        [(string.eq (& args.name) "--link-arg") (nlf.NativeLinkKind.RawArg)]
         [else (return false)])]
     [value : String (cli_option.cli-args-value args)]
-    [with-origin : SourceToolLinkInputs
-      (source-tool-link-inputs-add-origin
-        (clone-source-tool-link-inputs inputs)
-        (& kind)
-        (string.copy (& value))
-        (& args.name))]
-    (set!
-      (deref inputs)
-      (cond
-        [(string.eq (& kind) "library")
-          (source-tool-link-inputs-add-lib with-origin value)]
-        [(string.eq (& kind) "search-path")
-          (source-tool-link-inputs-add-search-dir with-origin value)]
-        [else (source-tool-link-inputs-add-raw-arg with-origin value)]))
+    (nlf.native-link-facts-add!
+      (&mut inputs.facts)
+      kind
+      (& value)
+      (nlf.NativeLinkOrigin.Cli (string.copy (& args.name)) args.index))
     true))
 
 ;; The configured lint a source build publishes from its own check: the
@@ -926,7 +655,7 @@
 
 (defstruct SourceToolObservedLinks
   (has-decls bool)
-  (inputs SourceToolLinkInputs))
+  (inputs SourceToolNativeLink))
 
 (define (source-tool-observe-loaded-links
   [context : i64]
@@ -953,7 +682,7 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [user-cfgs : sym_i64_env.SymI64Env]
-  [link-inputs : (&mut SourceToolLinkInputs)]
+  [link-inputs : (&mut SourceToolNativeLink)]
   [observing : (& compiler_check_core.CompilerCheckObserverState)])
   (:cold) : compiler_driver_core.ResultCompilerDriverLowered
   (let
@@ -984,11 +713,15 @@
     (when
       (array-ref observed 0).has-decls
       (let
-        [inputs : SourceToolLinkInputs
-          (source-tool-link-inputs-merge-with
-            (& (array-ref observed 0).inputs)
-            link-inputs
-            true)]
+        ;; A source compile links equal raw arguments once, wherever they were
+        ;; declared.
+        [inputs : SourceToolNativeLink
+          (source-tool-link-inputs-scoped
+            (&
+              (source-tool-link-inputs-merge-with
+                (& (array-ref observed 0).inputs)
+                link-inputs))
+            "")]
         (set! (deref link-inputs) inputs)))
     lowered))
 
@@ -1084,7 +817,8 @@
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
   [lint : SourceToolLint]
-  [link-inputs : (&mut SourceToolLinkInputs)])
+  [strict : bool]
+  [link-inputs : (&mut SourceToolNativeLink)])
   (:cold) : mir_obj.ResultMirObjectEmit
   ;; One source-tool compile is one job: it owns a pooled driver state,
   ;; reports one compile-profile `total` row on every exit, and releases its
@@ -1095,6 +829,7 @@
       (cfg_core.compiler-cfg-snapshot-from-env cfgs)]
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope
       (compiler_driver_core.compiler-driver-package-runtime-scope-new home)]
+    [_strict : unit (set! scope.state.sysroot-strict strict)]
     [result : mir_obj.ResultMirObjectEmit
       (compiler_driver_core.compiler-driver-profile-total
         (compiler_driver_core.compiler-driver-state-profile (& scope.state))
@@ -1121,7 +856,7 @@
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
   [lint : SourceToolLint]
-  [link-inputs : (&mut SourceToolLinkInputs)])
+  [link-inputs : (&mut SourceToolNativeLink)])
   (:cold) : mir_obj.ResultMirObjectEmit
   (let
     [telemetry-source : String
@@ -1157,7 +892,7 @@
     [failed : bool
       (match (& lowered)
         [(Ok _ _ _ _ _ _ _) false]
-        [(Err _ _) true])]
+        [_ true])]
     ;; Lint findings follow the check's diagnostics, as `typelisp check`
     ;; orders them.
     [report : ResultSourceToolString
@@ -1178,6 +913,7 @@
               lower-state)
             (compiler_driver_core.compiler-driver-restore-frontend-return-arena!)
             (return (Err rendered))]
+          [(InvalidSysroot message) (return (Err message))]
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
@@ -1316,11 +1052,12 @@
 ;; requested it and the search paths it was looked for in.
 (define (source-tool-link-failure-notes
   [stderr : (& stderr str)]
-  [inputs : (& inputs SourceToolLinkInputs)])
+  [inputs : (& inputs SourceToolNativeLink)])
   (:cold) : String
   (let
-    [origins (& inputs.origins)]
-    [dirs (& inputs.search-dirs)]
+    [declared : nlf.NativeLinkFacts (nlf.native-link-declared (& inputs.facts))]
+    [dirs : process.ProcessStringList
+      (source-tool-link-inputs-search-dirs inputs)]
     [n : i64 (string.string-length stderr)]
     [line-start : i64 0]
     [out : String ""]
@@ -1337,36 +1074,34 @@
         [named : bool false]
         (unless
           (= (string.string-length name) 0)
-          (for [origin-index
-            (iterator.range 0 (process.args-count origins.kinds))]
-            (when
-              (and
-                (string.eq
-                  (process.args-ref origins.kinds origin-index)
-                  "library")
-                (string.eq
-                  (process.args-ref origins.values origin-index)
-                  (& name)))
-              (set!
-                out
-                (str_cat.str-cat
+          (for [fact-index
+            (iterator.range 0 (nlf.native-link-facts-len (& declared)))]
+            (let
+              [fact (nlf.native-link-facts-ref (& declared) fact-index)]
+              (when
+                (and
+                  (nlf.native-link-kind? fact (& (nlf.NativeLinkKind.Library)))
+                  (string.eq (& fact.value) (& name)))
+                (set!
                   out
-                  "\nnote: native library `"
-                  (& name)
-                  "` is required by "
-                  (process.args-ref origins.declared-by origin-index)))
-              (set! named true)))
+                  (str_cat.str-cat
+                    out
+                    "\nnote: native library `"
+                    (& name)
+                    "` is required by "
+                    (nlf.native-link-declared-by fact)))
+                (set! named true))))
           (if named
             (let
               [searched : String ""]
-              (for [dir-index (iterator.range 0 (process.args-count dirs))]
+              (for [dir-index (iterator.range 0 (process.args-count (& dirs)))]
                 (set!
                   searched
                   (str_cat.str-cat
                     searched
                     " "
                     (let
-                      [dir : String (process.args-ref dirs dir-index)]
+                      [dir : String (process.args-ref (& dirs) dir-index)]
                       (source-tool-quote (& dir))))))
               (set!
                 out
@@ -1405,7 +1140,7 @@
 
 (define (source-tool-link-plan!
   [target : be_state.CompilerBackendTarget]
-  [origins : (& SourceToolLinkOrigins)]
+  [facts : (& nlf.NativeLinkFacts)]
   [host-reason : (& str)]) : unit
   (when
     (events.enabled?)
@@ -1421,21 +1156,23 @@
           (events.string-field (&mut out) "external_reason" host-reason))
         (events.field (&mut out) "inputs")
         (events.append (&mut out) "[")
-        (for [index (iterator.range 0 (process.args-count (& origins.kinds)))]
-          (when (> index 0) (events.append (&mut out) ","))
-          (events.append (&mut out) "{\"kind\":")
-          (events.json-quote
-            (&mut out)
-            (& (process.args-ref (& origins.kinds) index)))
-          (events.string-field
-            (&mut out)
-            "value"
-            (& (process.args-ref (& origins.values) index)))
-          (events.string-field
-            (&mut out)
-            "declared_by"
-            (& (process.args-ref (& origins.declared-by) index)))
-          (events.append (&mut out) "}"))
+        (let
+          [declared : nlf.NativeLinkFacts (nlf.native-link-declared facts)]
+          (for [index
+            (iterator.range 0 (nlf.native-link-facts-len (& declared)))]
+            (let
+              [fact (nlf.native-link-facts-ref (& declared) index)]
+              (when (> index 0) (events.append (&mut out) ","))
+              (events.append (&mut out) "{\"kind\":")
+              (events.json-quote
+                (&mut out)
+                (& (nlf.native-link-kind-name (& fact.kind))))
+              (events.string-field (&mut out) "value" (& fact.value))
+              (events.string-field
+                (&mut out)
+                "declared_by"
+                (& (nlf.native-link-declared-by fact)))
+              (events.append (&mut out) "}"))))
         (events.append (&mut out) "]")
         (events.finish-record! out)))))
 
@@ -1484,7 +1221,7 @@
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
   [command : process.ProcessCommand]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : SourceToolNativeLink]
   [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
   (let
@@ -1643,19 +1380,25 @@
 
 ;; The GNU driver arguments of the native inputs, as `typelisp metadata`
 ;; reports them for an external link.
-(define (source-tool-link-inputs-linux-args [inputs : (& SourceToolLinkInputs)])
+(define (source-tool-link-inputs-linux-args [inputs : (& SourceToolNativeLink)])
   (:cold) : process.ProcessStringList
   (let
-    [archives (& inputs.archives)]
-    [grouped? : bool (> (process.args-count archives) 0)]
+    [archives : process.ProcessStringList
+      (source-tool-link-inputs-archives inputs)]
+    [grouped? : bool (> (process.args-count (& archives)) 0)]
     [raw-archives : process.ProcessStringList
-      (source-tool-args-concat inputs.raw-args archives)]
+      (source-tool-args-concat
+        (& (source-tool-link-inputs-raw-args inputs))
+        (& archives))]
+    [libs : process.ProcessStringList (source-tool-link-inputs-libs inputs)]
+    [dirs : process.ProcessStringList
+      (source-tool-link-inputs-search-dirs inputs)]
     [inputs-in-order : process.ProcessStringList
       (process.args-append
-        (source-tool-decorated-args inputs.libs "-l" "" 0)
+        (source-tool-decorated-args (& libs) "-l" "" 0)
         raw-archives)]
     (process.args-append
-      (source-tool-decorated-args inputs.search-dirs "-L" "" 0)
+      (source-tool-decorated-args (& dirs) "-L" "" 0)
       (if grouped?
         (process.args-cons
           "-Wl,--start-group"
@@ -1673,7 +1416,7 @@
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : (& SourceToolLinkInputs)]
+  [archives : (& process.ProcessStringList)]
   [verify? : bool])
   (:cold) : ResultSourceToolCommand
   (match (if verify?
@@ -1681,14 +1424,14 @@
       (& (process.command-executable (& tools.linker)))
       (& (process.command-env (& tools.linker)))
       (& obj-path)
-      (& link-inputs.archives)
+      archives
       (& bin-path)
       (& (native_tools.pinned-linker tools)))
     (external_exec.freestanding-transcript-command
       (& (process.command-executable (& tools.linker)))
       (& (process.command-env (& tools.linker)))
       (& obj-path)
-      (& link-inputs.archives)
+      archives
       (& bin-path)))
     [(external_exec.ExternalHostReady command) (Ok command)]
     [(external_exec.ExternalHostRejected why)
@@ -1698,9 +1441,14 @@
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : (& SourceToolLinkInputs)])
+  [link-inputs : (& SourceToolNativeLink)])
   (:cold) : ResultSourceToolCommand
-  (source-tool-linux-link-command tools obj-path bin-path link-inputs false))
+  (source-tool-linux-link-command
+    tools
+    obj-path
+    bin-path
+    (& (source-tool-link-inputs-archives link-inputs))
+    false))
 
 ;; Freestanding Win32: no CRT (no vcruntime140/ucrt/msvcrt) and only the
 ;; audited kernel32 plus ntdll system boundary.
@@ -1736,16 +1484,23 @@
 ;; `link.exe` resolves a symbol from any library on the command line, so the
 ;; archives need no group.
 (define (source-tool-link-inputs-windows-args
-  [inputs : (& SourceToolLinkInputs)])
+  [inputs : (& SourceToolNativeLink)])
   (:cold) : process.ProcessStringList
   (let
     [tail : process.ProcessStringList
-      (source-tool-args-concat inputs.archives inputs.windows-resources)]
+      (source-tool-args-concat
+        (& (source-tool-link-inputs-archives inputs))
+        (& (source-tool-link-inputs-windows-resources inputs)))]
+    [libs : process.ProcessStringList (source-tool-link-inputs-libs inputs)]
+    [dirs : process.ProcessStringList
+      (source-tool-link-inputs-search-dirs inputs)]
     (process.args-append
-      (source-tool-decorated-args inputs.search-dirs "/LIBPATH:" "" 0)
+      (source-tool-decorated-args (& dirs) "/LIBPATH:" "" 0)
       (process.args-append
-        (source-tool-decorated-args inputs.libs "" ".lib" 0)
-        (source-tool-args-concat inputs.raw-args (& tail))))))
+        (source-tool-decorated-args (& libs) "" ".lib" 0)
+        (source-tool-args-concat
+          (& (source-tool-link-inputs-raw-args inputs))
+          (& tail))))))
 
 ;; A Windows debug image and its PDB share a directory and a stem.
 (define (source-tool-pdb-path [bin-path : (& str)])
@@ -1761,7 +1516,7 @@
 (define (source-tool-windows-linker-args
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : (& SourceToolLinkInputs)]
+  [link-inputs : (& SourceToolNativeLink)]
   [debug? : bool]
   [pdb-name : String])
   (:cold) : process.ProcessStringList
@@ -1815,7 +1570,7 @@
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : (& SourceToolLinkInputs)]
+  [link-inputs : (& SourceToolNativeLink)]
   [debug? : bool]
   [pdb-name : String])
   (:cold) : ResultSourceToolCommand
@@ -2000,20 +1755,24 @@
           (source-tool-assemble-text target (& asm-path) obj-path (& asm)))])))
 
 (define (source-tool-package-archive?
-  [origins : (& SourceToolLinkOrigins)]
+  [inputs : (& SourceToolNativeLink)]
   [archive : (& str)]) : bool
-  (for [i (iterator.range 0 (process.args-count origins.kinds))]
-    (let
-      [kind : String (process.args-ref origins.kinds i)]
-      [value : String (process.args-ref origins.values i)]
-      (when
-        (and (string.eq (& kind) "archive") (string.eq (& value) archive))
-        (return true))))
-  false)
+  (let
+    [declared : nlf.NativeLinkFacts (nlf.native-link-declared (& inputs.facts))]
+    (for [i (iterator.range 0 (nlf.native-link-facts-len (& declared)))]
+      (let
+        [fact (nlf.native-link-facts-ref (& declared) i)]
+        (when
+          (and
+            (nlf.native-link-kind? fact (& (nlf.NativeLinkKind.Archive)))
+            (string.eq (& fact.value) archive))
+          (return true))))
+    false))
 
 (define (source-tool-static-elf?
   [target : be_state.CompilerBackendTarget]
-  [inputs : (& SourceToolLinkInputs)])
+  [inputs : (& SourceToolNativeLink)]
+  [archives : (& process.ProcessStringList)])
   (:cold) : bool
   (and
     (match target
@@ -2021,13 +1780,13 @@
       [(Windows) false])
     (not (source-tool-linux-crt-entry? target inputs))
     (let
-      [count : i64 (process.args-count inputs.archives)]
+      [count : i64 (process.args-count archives)]
       (or
         (= count 0)
         (and
           (= count 1)
           (let
-            [archive : String (process.args-ref inputs.archives 0)]
+            [archive : String (process.args-ref archives 0)]
             [hydrated : String
               (compiler_driver_core.compiler-driver-last-hydrated-archive-path)]
             (or
@@ -2038,67 +1797,85 @@
               ;; The ELF linker admits a single indexed GNU archive.
               (and
                 (fs.windows?)
-                (source-tool-package-archive? (& inputs.origins) (& archive))))))))))
+                (source-tool-package-archive? inputs (& archive))))))))))
 
 ;; `<name>.lib` in the build's working directory, else `<dir>/<name>.lib` in
 ;; the first search directory that holds it, as link.exe resolves `name.lib`
 ;; before /LIBPATH; "" when none does.
 (define (source-tool-pe-library-path
-  [inputs : (& SourceToolLinkInputs)]
+  [dirs : (& process.ProcessStringList)]
   [name : (& str)]) : String
   (let
     [file : String (str_cat.str-cat (string.copy name) ".lib")]
-    (for [i (iterator.range -1 (process.args-count inputs.search-dirs))]
+    (for [i (iterator.range -1 (process.args-count dirs))]
       (let
         [path : String
           (if (< i 0)
             (string.copy (& file))
-            (fs.path-join (& (process.args-ref inputs.search-dirs i)) (& file)))]
+            (fs.path-join (& (process.args-ref dirs i)) (& file)))]
         (match (fs.try-file-kind (& path))
           [(OkFsFileKind kind)
             (when (fs.file-kind-regular? kind) (return path))]
           [_ unit])))
     ""))
 
+;; What the internal PE linker takes, and why the host linker links instead, or
+;; "".
+(defstruct SourceToolPeInputs
+  (archives process.ProcessStringList)
+  (library-count i64)
+  (reason String))
+
+(define (source-tool-pe-raw-reason [inputs : (& SourceToolNativeLink)]) : String
+  (let
+    [raw : process.ProcessStringList (source-tool-link-inputs-raw-args inputs)]
+    (if (> (process.args-count (& raw)) 0)
+      (str_cat.str-cat "native linker argument: " (process.args-ref (& raw) 0))
+      "")))
+
 ;; When every native library is a COFF archive in a search directory, the
 ;; internal PE linker reads them ahead of the package archives, in link.exe
-;; command order. Otherwise the inputs are unchanged and keep the host linker.
-;; Input in those archives that the internal linker does not take returns
-;; NeedsHost, so a link that the host linker completes still completes.
-(define (source-tool-pe-native-inputs [inputs : (& SourceToolLinkInputs)])
-  (:cold) : SourceToolLinkInputs
+;; command order. Otherwise they keep the host linker. Input in those archives
+;; that the internal linker does not take returns NeedsHost, so a link that the
+;; host linker completes still completes.
+(define (source-tool-pe-inputs [inputs : (& SourceToolNativeLink)])
+  (:cold) : SourceToolPeInputs
   (let
-    [out : SourceToolLinkInputs (clone-source-tool-link-inputs inputs)]
-    [archives : process.ProcessStringList (process.args-empty)]
-    (when (= (process.args-count inputs.libs) 0) (return out))
-    (for [i (iterator.range 0 (process.args-count inputs.libs))]
+    [libs : process.ProcessStringList (source-tool-link-inputs-libs inputs)]
+    [dirs : process.ProcessStringList
+      (source-tool-link-inputs-search-dirs inputs)]
+    [archives : process.ProcessStringList
+      (source-tool-link-inputs-archives inputs)]
+    [found : process.ProcessStringList (process.args-empty)]
+    (when
+      (= (process.args-count (& libs)) 0)
+      (return
+        (SourceToolPeInputs
+          archives
+          0
+          (if (> (process.args-count (& dirs)) 0)
+            (str_cat.str-cat
+              "native search directory: "
+              (process.args-ref (& dirs) 0))
+            (source-tool-pe-raw-reason inputs)))))
+    (for [i (iterator.range 0 (process.args-count (& libs)))]
       (let
         [path : String
           (source-tool-pe-library-path
-            inputs
-            (& (process.args-ref inputs.libs i)))]
-        (when (string.eq (& path) "") (return out))
-        (set!
-          archives
-          (process.args-append archives (process.args-single path)))))
-    (set! out.archives (process.args-append archives out.archives))
-    (set! out.libs (process.args-empty))
-    (set! out.search-dirs (process.args-empty))
-    out))
-
-(define (source-tool-pe-host-reason [inputs : (& SourceToolLinkInputs)]) : String
-  (cond
-    [(> (process.args-count inputs.libs) 0)
-      (str_cat.str-cat "native library: " (process.args-ref inputs.libs 0))]
-    [(> (process.args-count inputs.search-dirs) 0)
-      (str_cat.str-cat
-        "native search directory: "
-        (process.args-ref inputs.search-dirs 0))]
-    [(> (process.args-count inputs.raw-args) 0)
-      (str_cat.str-cat
-        "native linker argument: "
-        (process.args-ref inputs.raw-args 0))]
-    [else ""]))
+            (& dirs)
+            (& (process.args-ref (& libs) i)))]
+        (when
+          (string.eq (& path) "")
+          (return
+            (SourceToolPeInputs
+              archives
+              (process.args-count (& libs))
+              (str_cat.str-cat "native library: " (process.args-ref (& libs) 0)))))
+        (set! found (process.args-append found (process.args-single path)))))
+    (SourceToolPeInputs
+      (process.args-append found archives)
+      (process.args-count (& libs))
+      (source-tool-pe-raw-reason inputs))))
 
 ;; Write the PDB, then its image, and compare both read-backs with the
 ;; linked bytes. A failure removes only the files this call created.
@@ -2127,19 +1904,18 @@
 
 (define (source-tool-static-pe?
   [target : be_state.CompilerBackendTarget]
-  [inputs : (& SourceToolLinkInputs)]) : bool
+  [inputs : (& SourceToolNativeLink)]) : bool
   (and
     (be_facts.compiler-backend-target-windows? target)
     (let
-      [native : SourceToolLinkInputs (source-tool-pe-native-inputs inputs)]
-      [reason (source-tool-pe-host-reason (& native))]
-      (string.eq (& reason) ""))))
+      [native : SourceToolPeInputs (source-tool-pe-inputs inputs)]
+      (string.eq (& native.reason) ""))))
 
 ;; `--link-explain`: the internal link's explanation, or why the host linker
 ;; links instead. A host route overwrites what an abandoned internal link
 ;; wrote, so the file never describes a link that did not produce the output.
 (define (source-tool-write-link-explanation!
-  [inputs : (& SourceToolLinkInputs)]
+  [inputs : (& SourceToolNativeLink)]
   [text : (& str)])
   (:cold) : SourceToolCommandStatus
   (if (string.eq (& inputs.explain-path) "")
@@ -2150,14 +1926,14 @@
       [(OkIoUnit) (Ok)]
       [(ErrIoUnit error) (Err (io.error-message error))])))
 
-(define (source-tool-explaining? [inputs : (& SourceToolLinkInputs)])
+(define (source-tool-explaining? [inputs : (& SourceToolNativeLink)])
   (:cold) : bool
   (not (string.eq (& inputs.explain-path) "")))
 
 ;; The static link's result once its explanation is written; a write failure
 ;; is an output-write failure of the link.
 (define (source-tool-explained-elf
-  [inputs : (& SourceToolLinkInputs)]
+  [inputs : (& SourceToolNativeLink)]
   [linked : static_elf.Explained])
   (:cold) : static_elf.LinkResult
   (match (source-tool-write-link-explanation! inputs (& linked.explanation))
@@ -2166,7 +1942,7 @@
       (static_elf.Failed (link_graph.Failure (link_graph.OutputWrite) why))]))
 
 (define (source-tool-explained-pe
-  [inputs : (& SourceToolLinkInputs)]
+  [inputs : (& SourceToolNativeLink)]
   [linked : static_pe.Explained])
   (:cold) : static_pe.ResultLink
   (match (source-tool-write-link-explanation! inputs (& linked.explanation))
@@ -2176,7 +1952,7 @@
         (link_graph.Failure (link_graph.OutputWrite) why))]))
 
 (define (source-tool-explained-pe-debug
-  [inputs : (& SourceToolLinkInputs)]
+  [inputs : (& SourceToolNativeLink)]
   [linked : static_pe.ExplainedDebug])
   (:cold) : static_pe.ResultDebugLink
   (match (source-tool-write-link-explanation! inputs (& linked.explanation))
@@ -2186,7 +1962,7 @@
         (link_graph.Failure (link_graph.OutputWrite) why))]))
 
 (define (source-tool-explain-host-link!
-  [inputs : (& SourceToolLinkInputs)]
+  [inputs : (& SourceToolNativeLink)]
   [why : (& str)])
   (:cold) : SourceToolCommandStatus
   (match (source-tool-write-link-explanation!
@@ -2207,15 +1983,15 @@
 
 (define (source-tool-dynamic-link-interrupted!
   [target : be_state.CompilerBackendTarget]
-  [inputs : (& SourceToolLinkInputs)]) : unit
-  (source-tool-link-plan! target (& inputs.origins) "")
+  [inputs : (& SourceToolNativeLink)]) : unit
+  (source-tool-link-plan! target (& inputs.facts) "")
   (source-tool-native-event! target "typelisp-dynamic-elf-v1" -1))
 
 (define (source-tool-prepare-dynamic-link!
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
   [obj-path : (& str)]
-  [inputs : (& SourceToolLinkInputs)]
+  [inputs : (& SourceToolNativeLink)]
   [debug? : bool]
   [cancel : (& SourceToolCancel)]
   [dynamic : (&mut SourceToolDynamicLink)])
@@ -2225,7 +2001,7 @@
     [why : String (native_tools.selection-problem tools)]
     (unless
       (string.eq (& why) "")
-      (source-tool-link-plan! target (& inputs.origins) "")
+      (source-tool-link-plan! target (& inputs.facts) "")
       (return (source-tool-dynamic-link-failed target inputs why))))
   ;; Discovery probes in a private directory beside the object, under the
   ;; caller's cancellation scope. Use the dispatch-time LIBRARY_PATH.
@@ -2251,34 +2027,34 @@
       (source-tool-dynamic-link-interrupted! target inputs)
       (Err (string.copy (& source-tool-interrupted-message)))]
     [(Err why)
-      (source-tool-link-plan! target (& inputs.origins) "")
+      (source-tool-link-plan! target (& inputs.facts) "")
       (source-tool-dynamic-link-failed target inputs why)]
     [(Ok sealed profile)
       (match (native_dynamic.link-inputs
         (& sealed)
         debug?
-        (& inputs.libs)
-        (& inputs.search-dirs)
+        (& (source-tool-link-inputs-libs inputs))
+        (& (source-tool-link-inputs-search-dirs inputs))
         (&
           (match (native_tools.inherited-value
             (& tools.inherited-env)
             "LIBRARY_PATH")
             [(EnvSomeString value) value]
             [EnvNoString (string.copy "")]))
-        (& inputs.raw-args)
-        (& inputs.archives))
+        (& (source-tool-link-inputs-raw-args inputs))
+        (& (source-tool-link-inputs-archives inputs)))
         [(Ok plan)
           (set! (deref dynamic) (Prepared plan profile))
           (Ok)]
         [(Err why)
-          (source-tool-link-plan! target (& inputs.origins) "")
+          (source-tool-link-plan! target (& inputs.facts) "")
           (source-tool-dynamic-link-failed target inputs why)])]))
 
 (define (source-tool-dynamic-link!
   [target : be_state.CompilerBackendTarget]
   [obj-path : (& str)]
   [bin-path : (& str)]
-  [inputs : (& SourceToolLinkInputs)]
+  [inputs : (& SourceToolNativeLink)]
   [plan : (&mut native_dynamic.Plan)]
   [provenance : String])
   (:cold) : SourceToolCommandStatus
@@ -2296,7 +2072,7 @@
 
 (define (source-tool-dynamic-link-failed
   [target : be_state.CompilerBackendTarget]
-  [inputs : (& SourceToolLinkInputs)]
+  [inputs : (& SourceToolNativeLink)]
   [why : String])
   (:cold) : SourceToolCommandStatus
   (source-tool-native-event! target "typelisp-dynamic-elf-v1" 1)
@@ -2313,7 +2089,7 @@
 ;; PE manifest request. File manifests are read and checked immediately so
 ;; missing, unreadable, or invalid XML never falls through to a host linker.
 (define (source-tool-resolve-windows-manifest
-  [inputs : (& SourceToolLinkInputs)])
+  [inputs : (& SourceToolNativeLink)])
   (:cold) : ResultPeManifestRequest
   (let
     [mf (& inputs.windows-manifest)]
@@ -2390,7 +2166,8 @@
   [target : be_state.CompilerBackendTarget]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : SourceToolNativeLink]
+  [opt-level : i64]
   [debug? : bool]
   [pdb-name : String]
   [external-fallback : (&mut bool)]
@@ -2399,7 +2176,7 @@
   (:cold) : SourceToolCommandStatus
   (match target
     [(Linux)
-      (source-tool-link-plan! target (& link-inputs.origins) "")
+      (source-tool-link-plan! target (& link-inputs.facts) "")
       (match (replace! (deref dynamic) (Other))
         [(Prepared plan profile)
           (return
@@ -2413,12 +2190,14 @@
         [(Other) unit])
       (let
         [capacity : String ""]
+        [archives : process.ProcessStringList
+          (source-tool-link-inputs-archives (& link-inputs))]
         (when
-          (source-tool-static-elf? target (& link-inputs))
+          (source-tool-static-elf? target (& link-inputs) (& archives))
           (let
             [archive : String
-              (if (= (process.args-count link-inputs.archives) 1)
-                (process.args-ref link-inputs.archives 0)
+              (if (= (process.args-count (& archives)) 1)
+                (process.args-ref (& archives) 0)
                 "")]
             (match (with-scratch
               (source-tool-explained-elf
@@ -2431,6 +2210,7 @@
                   (if debug?
                     (static_elf.RequireDwarf)
                     (static_elf.Preserve))
+                  (opt_level.opt-level-size? opt-level)
                   (source-tool-explaining? (& link-inputs)))))
               [(Linked)
                 (source-tool-native-event! target "typelisp-static-elf-v1" 0)
@@ -2467,7 +2247,7 @@
               tools
               obj-path
               bin-path
-              (& link-inputs)
+              (& archives)
               true))
           link-inputs
           cancel)
@@ -2484,9 +2264,10 @@
       (let
         [manifest-request : pe_manifest.Request
           (try (source-tool-resolve-windows-manifest (& link-inputs)))]
-        [native : SourceToolLinkInputs
-          (source-tool-pe-native-inputs (& link-inputs))]
-        [reason (source-tool-pe-host-reason (& native))]
+        [native : SourceToolPeInputs (source-tool-pe-inputs (& link-inputs))]
+        [reason : String (string.copy (& native.reason))]
+        [resources : process.ProcessStringList
+          (source-tool-link-inputs-windows-resources (& link-inputs))]
         (when
           (string.eq (& reason) "")
           (let
@@ -2498,9 +2279,9 @@
                     (static_pe.link-debug
                       (& obj-path)
                       (& native.archives)
-                      (& link-inputs.windows-resources)
+                      (& resources)
                       (& manifest-request)
-                      (process.args-count link-inputs.libs)
+                      native.library-count
                       (& (source-tool-fs-basename (& bin-path)))
                       (& pdb-name)
                       (source-tool-explaining? (& link-inputs))))
@@ -2523,9 +2304,9 @@
                     (static_pe.link
                       (& obj-path)
                       (& native.archives)
-                      (& link-inputs.windows-resources)
+                      (& resources)
                       (& manifest-request)
-                      (process.args-count link-inputs.libs)
+                      native.library-count
                       (source-tool-explaining? (& link-inputs))
                       (& (source-tool-fs-basename (& bin-path)))))
                     [(NeedsHost why)
@@ -2544,7 +2325,7 @@
                         [(Err why) (Err (source-tool-output-write-error why))])])))]
             (unless
               (deref external-fallback)
-              (source-tool-link-plan! target (& link-inputs.origins) "")
+              (source-tool-link-plan! target (& link-inputs.facts) "")
               (source-tool-native-event!
                 target
                 "typelisp-static-pe-v1"
@@ -2556,7 +2337,7 @@
               [(Err why) (set! reason why)]
               [(Ok) unit])))
         (match (static_pe.validate-resource-inputs
-          (& link-inputs.windows-resources)
+          (& resources)
           (& manifest-request)
           false)
           [(Ok) unit]
@@ -2566,7 +2347,7 @@
                 (source-tool-static-link-error
                   "static PE link"
                   (& (link_graph.Failure (link_graph.Invariant) why)))))])
-        (source-tool-link-plan! target (& link-inputs.origins) (& reason))
+        (source-tool-link-plan! target (& link-inputs.facts) (& reason))
         (try (source-tool-explain-host-link! (& link-inputs) (& reason)))
         (let
           ;; The resolved manifest `.res` lives only for the link when enabled.
@@ -2622,7 +2403,8 @@
   [asm-path : String]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : SourceToolNativeLink]
+  [opt-level : i64]
   [debug? : bool]
   [pdb-name : String]
   [external-fallback : (&mut bool)]
@@ -2637,6 +2419,7 @@
       obj-path
       bin-path
       link-inputs
+      opt-level
       debug?
       pdb-name
       external-fallback
@@ -2650,7 +2433,8 @@
   [obj-path : String]
   [bin-path : String]
   [object-unit : (& mir_obj.MirObjectUnit)]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : SourceToolNativeLink]
+  [opt-level : i64]
   [debug? : bool])
   (:cold) : SourceToolCommandStatus
   (let
@@ -2677,6 +2461,7 @@
       obj-path
       bin-path
       link-inputs
+      opt-level
       debug?
       pdb-name
       (&mut fallback)
@@ -2915,7 +2700,7 @@
 ;; environment, a program the caller already lowered (the test harness), or
 ;; assembly the caller already emitted (doctests).
 (defenum SourceToolProgram
-  (Source cli_svec.Vec sym_i64_env.SymI64Env SourceToolLint)
+  (Source cli_svec.Vec sym_i64_env.SymI64Env SourceToolLint bool)
   (Lowered
     ir.CompilerIrProgram
     ir.CompilerSourceSpans
@@ -2940,7 +2725,7 @@
   (opt-level i64)
   (mode be_state.CompilerBackendMode)
   (debug-info bool)
-  (link-inputs SourceToolLinkInputs)
+  (link-inputs SourceToolNativeLink)
   (files SourceToolTempFiles)
   (write-context String))
 
@@ -2989,10 +2774,10 @@
   [target : be_state.CompilerBackendTarget]
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
-  [link-inputs : (&mut SourceToolLinkInputs)])
+  [link-inputs : (&mut SourceToolNativeLink)])
   (:cold) : mir_obj.ResultMirObjectEmit
   (match program
-    [(Source stdlib-roots cfgs lint)
+    [(Source stdlib-roots cfgs lint strict)
       (source-tool-emit-assembly
         source
         target
@@ -3001,6 +2786,7 @@
         mode
         cfgs
         lint
+        strict
         link-inputs)]
     [(Lowered lowered spans lower-state harness-entry?)
       (match (compiler_driver_core.compiler-driver-emit-lowered-fresh
@@ -3034,7 +2820,7 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [debug-info : bool]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : SourceToolNativeLink]
   [files : (& files SourceToolTempFiles)])
   (:cold) : SourceToolCommandStatus
   (let
@@ -3045,7 +2831,7 @@
       (match (& program)
         [(Lowered _ _ owner _) owner.address]
         [_ 0])]
-    [link-inputs : SourceToolLinkInputs link-inputs]
+    [link-inputs : SourceToolNativeLink link-inputs]
     [result : SourceToolCommandStatus
       (match (source-tool-emit-program-assembly
         source
@@ -3064,6 +2850,7 @@
             (string.copy (& files.bin))
             (& object-unit)
             (source-tool-link-inputs-with-hydrated-archives link-inputs)
+            opt-level
             debug-info)])]
     (unless
       (= lower-owner 0)
@@ -3115,7 +2902,7 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [debug-info : bool]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : SourceToolNativeLink]
   [files : (& files SourceToolTempFiles)]
   [args : process.ProcessStringList]
   [env : process.ProcessEnvList]
@@ -3302,7 +3089,7 @@
   [cfg-names : cli_svec.Vec]
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : SourceToolNativeLink]
   [lint : SourceToolLint]
   [temp-dir : String])
   (:cold) : i64
@@ -3343,7 +3130,8 @@
             (Source
               stdlib-roots
               (target_cfg.compiler-target-user-cfgs (& cfg-names))
-              lint)
+              lint
+              true)
             target
             opt-level
             mode
@@ -3414,7 +3202,7 @@
   [cfg-names : cli_svec.Vec]
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : SourceToolNativeLink]
   [lint : SourceToolLint])
   (:cold) : i64
   (match (source-tool-create-temp-dir "typelisp-build")
@@ -3456,7 +3244,7 @@
   [runtime-args : process.ProcessStringList]
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : SourceToolNativeLink]
   [stream-output : bool]
   [lint : SourceToolLint]
   [temp-dir : String])
@@ -3470,7 +3258,8 @@
         (Source
           stdlib-roots
           (target_cfg.compiler-target-user-cfgs (& cfg-names))
-          lint)
+          lint
+          false)
         target
         opt-level
         mode
@@ -3510,7 +3299,7 @@
   [runtime-args : process.ProcessStringList]
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : SourceToolNativeLink]
   [stream-output : bool])
   (:cold) : i64
   (source-tool-run-source-linted
@@ -3535,7 +3324,7 @@
   [runtime-args : process.ProcessStringList]
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : SourceToolNativeLink]
   [stream-output : bool]
   [lint : SourceToolLint])
   (:cold) : i64
@@ -4355,6 +4144,61 @@
         (load.compiler-load-github-dependency-path? (& dep.path))
         (return true))))
   false)
+
+;; Whether a package of the graph has a stdlib root that overrides a bundled
+;; module. The root package is first in `manifests` and fixes the target.
+(define (source-tool-graph-overrides-stdlib?
+  [options : (& cli_option.CliCompileOptions)]
+  [manifests : (& (__tl_dyn-array load.CompilerPackageManifestInput))])
+  (:cold) : bool
+  (let
+    [target : target_cfg.CompilerTargetCfg
+      (target_cfg.clone-compiler-target-cfg (& options.target))]
+    [roots : cli_svec.Vec (cli_svec.new)]
+    (for [index (iterator.range 0 (array-length manifests))]
+      (match (& (array-ref manifests index).value)
+        [(Rejected _ _ _ _) unit]
+        [(Admitted manifest)
+          (when
+            (= index 0)
+            (set!
+              target
+              (load.compiler-pkg-graph-target (& manifest.settings) options)))
+          (let
+            [merged : cli_svec.Vec
+              (load.compiler-pkg-merge-stdlib-roots
+                (& manifest.settings)
+                (&
+                  (load.compiler-load-dirname
+                    (& (array-ref manifests index).path)))
+                (target_cfg.clone-compiler-target-cfg (& target))
+                (& options.stdlib-roots)
+                (& options.paths))]
+            (for [i (iterator.range 0 (cli_svec.len (& merged)))]
+              (unless
+                (cli_svec.contains? (& roots) (& (array-ref merged.slots i)))
+                (cli_svec.push-ref! (&mut roots) (cli_svec.get (& merged) i "")))))]))
+    (tli_cli.tli-sysroot-stdlib-roots-override-cached?
+      (& roots.slots)
+      (cli_svec.len (& roots))
+      (& options.paths.sysroot.environment-stdlib-root))))
+
+;; Enter the session of a package graph and settle its one stdlib route. When a
+;; package overrides a bundled module, the whole graph reads the source stdlib,
+;; as under `--no-prebuilt-stdlib`: prebuilt code never links with a source copy
+;; of a module it was built from, and the loader compares every copy (#12393).
+(define (source-tool-enter-package-session!
+  [options : (&mut cli_option.CliCompileOptions)]
+  [manifests : (__tl_dyn-array load.CompilerPackageManifestInput)])
+  (:cold) : load.CompilerCommandSession
+  (unless
+    options.paths.sysroot.disabled
+    (set!
+      options.paths.sysroot.disabled
+      (source-tool-graph-overrides-stdlib? options (& manifests))))
+  (load.compiler-command-session-enter-with-manifests
+    (& options.paths)
+    manifests))
 
 (define (source-tool-build-package-deps-only!
   [manifest-path : (& str)]

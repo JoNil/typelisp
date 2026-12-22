@@ -28,7 +28,7 @@
   [s : (& graph.LinkSection)]
   [r : (& graph.LinkEdge)]) : graph.Status
   (let
-    [idx : i64 (graph.resolved g r.symbol)]
+    [idx : i64 (graph.winner g r.symbol)]
     [value : i64 0]
     [tls : bool false]
     [width : i64
@@ -215,7 +215,7 @@
         3)
       1
       6
-      data.start
+      (plan.file-offset p input.data data.start)
       (+ plan.image-base data.start)
       (if zeroed?
         0
@@ -282,12 +282,22 @@
         (- tls.end tls.start)
         tls.alignment))))
 
-(define (plan-selected! [g : (&mut g graph.Graph)] [entry : i64]) : plan.ResultPlan
+(define (plan-selected!
+  [g : (&mut g graph.Graph)]
+  [entry : i64]
+  [compact? : bool]) : plan.ResultPlan
   (try (backtrace.prepare! g))
   (let
     [frames : unwind.Prepared (try (unwind.prepare! g))]
     [tables : sframe.Prepared (try (sframe.prepare! g))]
-    [p : plan.Plan (try (plan.plan! g entry))]
+    [p : plan.Plan
+      (try
+        (plan.plan!
+          g
+          entry
+          (if compact?
+            plan.compact-align
+            plan.page)))]
     (try
       (unwind.relocate!
         g
@@ -338,8 +348,6 @@
     ;; GNU's `__start_<name>`/`__stop_<name>` of C-identifier sections.
     (try (plan.provide-boundaries! g))
     (try (dwarf.prepare! g (&mut p)))
-    ;; Boundary definitions are the last symbols of the link.
-    (graph.resolve-winners! g)
     (try (graph.check-defined! g))
     (Ok p)))
 
@@ -347,7 +355,6 @@
   [g : (& g graph.Graph)]
   [p : (& plan.Plan)]
   [metadata : (& tables.Tables)]) : ResultImage
-  (unless g.winners-current (return (Err "stale static ELF symbol winners")))
   (let
     [out : (__tl_dyn-array u8) (__tl_make-array u8 metadata.end)]
     [written
@@ -391,7 +398,8 @@
   [entry-name : (& str)]
   [policy : build_id.Policy]
   [manifest : (& bytes)]
-  [profile : (& bytes)]) : ResultImage
+  [profile : (& bytes)]
+  [compact? : bool]) : ResultImage
   (match policy
     [(build_id.Required kind)
       (unless
@@ -408,7 +416,7 @@
       (plan.retain-bounded! g)
       (try (graph.mark! g)))
     (let
-      [p : plan.Plan (try (plan-selected! g entry))]
+      [p : plan.Plan (try (plan-selected! g entry compact?))]
       [metadata : tables.Tables (try (tables.build g (& p)))]
       [out : (__tl_dyn-array u8) (try (emit g (& p) (& metadata)))]
       (try (verify.structure (& out) (& p)))

@@ -464,7 +464,7 @@
   [unresolved : (& names.Map)]
   [index : i64]) : i64
   (let
-    [winner : i64 (graph.resolved g index)]
+    [winner : i64 (graph.winner g index)]
     (if (>= winner 0)
       winner
       (names.lookup-value-or
@@ -486,7 +486,7 @@
         (when
           (and
             s.global
-            (< (graph.resolved g i) 0)
+            (< (graph.winner g i) 0)
             (not (names.contains-borrowed? (& out) (& s.name))))
           (names.insert-ref! (&mut out) (string.copy (& s.name)) i))))
     out))
@@ -1167,15 +1167,11 @@
 
 ;; Total over the graph's symbols and the selected sections' edges. `marked`
 ;; says whether section GC has run; before it every undiscarded section counts.
-;; The caller resolves the graph's winners first.
 (define (plan
   [g : (& l graph.Graph)]
   [policy : (& l Policy)]
   [providers : (& l (Slice Provider))]
   [marked : bool]) : PlanResult
-  (unless
-    g.winners-current
-    (return (Err "dynamic binding: symbol winners are not resolved")))
   (let
     [n : i64 g.symbols.len]
     [b : (Builder l)

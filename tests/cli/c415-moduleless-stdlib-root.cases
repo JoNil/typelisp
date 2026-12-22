@@ -1,0 +1,108 @@
+# A moduleless stdlib file under an explicit stdlib root keeps its canonical
+# stdlib.<suffix> module id, including when an unused import is skipped after
+# its surface summary is built (#12394). The sources root is copied beside the
+# packages so both absolute and fixture-relative --stdlib-root spellings run
+# from the importing app's cwd.
+do none
+target -
+opt -
+
+case c415-moduleless-stdlib-root
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.arena) (import stdlib.base64) (define (f) : i64 42)
+end-file
+file test-first/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file test-first/src/main.tl
+(cfg test (import stdlib.test)) (import dep.src.lib as dep) (define (main) : i64 (dep.f)) (test smoke (test.assert-i64-eq (dep.f) 42 "dep"))
+end-file
+file dep-first/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file dep-first/src/main.tl
+(import dep.src.lib as dep) (cfg test (import stdlib.test)) (define (main) : i64 (dep.f)) (test smoke (test.assert-i64-eq (dep.f) 42 "dep"))
+end-file
+sh cp -R "{{root}}/stdlib" "{{dir}}/source/stdlib"
+cwd test-first
+sh rm -rf "{{dir}}/dep/target"
+step test-first-abs
+run test --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+sh rm -rf "{{dir}}/dep/target"
+step test-first-relative
+run test --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "../source/stdlib" --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+sh rm -rf "{{dir}}/dep/target"
+step test-first-none
+run test --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+cwd dep-first
+sh rm -rf "{{dir}}/dep/target"
+step dep-first-abs
+run test --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+sh rm -rf "{{dir}}/dep/target"
+step dep-first-relative
+run test --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "../source/stdlib" --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+sh rm -rf "{{dir}}/dep/target"
+step dep-first-none
+run test --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+
+case c415-moduleless-stdlib-root-build-run
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "staticlib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.arena) (import stdlib.base64) (define (f) : i64 42)
+end-file
+file test-first/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file test-first/src/main.tl
+(cfg test (import stdlib.test)) (import dep.src.lib as dep) (define (main) : i64 (dep.f)) (test smoke (test.assert-i64-eq (dep.f) 42 "dep"))
+end-file
+file dep-first/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))
+end-file
+file dep-first/src/main.tl
+(import dep.src.lib as dep) (cfg test (import stdlib.test)) (define (main) : i64 (dep.f)) (test smoke (test.assert-i64-eq (dep.f) 42 "dep"))
+end-file
+sh cp -R "{{root}}/stdlib" "{{dir}}/source/stdlib"
+cwd test-first
+step test-first-build-o0
+run build --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "../source/stdlib" --opt-level 0
+exit 0
+step test-first-build-o2
+run build --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "../source/stdlib" --opt-level 2
+exit 0
+step test-first-run-o0
+run run --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "../source/stdlib" --opt-level 0
+exit 42
+step test-first-run-o2
+run run --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "../source/stdlib" --opt-level 2
+exit 42
+cwd dep-first
+step dep-first-build-o0
+run build --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "../source/stdlib" --opt-level 0
+exit 0
+step dep-first-build-o2
+run build --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "../source/stdlib" --opt-level 2
+exit 0
+step dep-first-run-o0
+run run --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "../source/stdlib" --opt-level 0
+exit 42
+step dep-first-run-o2
+run run --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "../source/stdlib" --opt-level 2
+exit 42

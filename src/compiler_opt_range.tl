@@ -129,8 +129,8 @@
 
 ;; The function's read-only CFG view, borrowed from the caller for one pass.
 (defstruct OptRangeCfg
-  (:lifetimes c g)
-  (block-dense (& c (__tl_dyn-array ir.CompilerIrBlock)))
+  (:lifetimes b c g)
+  (block-dense (& b (Slice ir.CompilerIrBlock)))
   (block-labels (& c (__tl_dyn-array i64)))
   (block-id-map (& c (__tl_dyn-array i64)))
   (reachable (& c (__tl_dyn-array bool)))
@@ -1328,7 +1328,7 @@
 
 (define (opt-range-eval-select
   [st : (& OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [mask : (& ir.CompilerIrValue)]
   [on-true : (& ir.CompilerIrValue)]
   [on-false : (& ir.CompilerIrValue)]
@@ -1420,7 +1420,7 @@
 
 (define (opt-range-eval-instr
   [st : (& OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [instr : (& ir.CompilerIrInstr)]) : OptRangeVal
   (match instr
     [(Mov _ src ty)
@@ -1612,7 +1612,7 @@
 ;;     => `x in [dlo + k, dhi + k]` (when addition does not wrap)
 (define (opt-range-back-refine!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [var : i64]) : unit
   (let
     [rvar : i64 (opt-range-resolve-copy st var)]
@@ -1704,7 +1704,7 @@
 
 (define (opt-range-refine-ne-var!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [val : (& ir.CompilerIrValue)]
   [r : (& OptRangeVal)]
   [c : (& OptRangeVal)]) : unit
@@ -1730,7 +1730,7 @@
 
 (define (opt-range-refine-cmp-signed!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [op : (& ir.CompilerIrBinOp)]
   [lhs : (& ir.CompilerIrValue)]
   [rhs : (& ir.CompilerIrValue)]
@@ -1820,7 +1820,7 @@
 
 (define (opt-range-refine-cmp-unsigned!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [op : (& ir.CompilerIrBinOp)]
   [lhs : (& ir.CompilerIrValue)]
   [rhs : (& ir.CompilerIrValue)]
@@ -1895,7 +1895,7 @@
 
 (define (opt-range-refine-cond!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [cond-val : (& ir.CompilerIrValue)]
   [taken : bool]
   [depth : i64]) : unit
@@ -2034,7 +2034,7 @@
 
 (define (opt-range-refine-edge!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [pred-id : i64]
   [succ-id : i64]) : unit
   (let
@@ -2100,7 +2100,10 @@
               [_ unit])))])))
 
 ;; --- Dominance & predecessor helpers -----------------------------------------
-(define (opt-range-dominates? [cfg : (& (OptRangeCfg c g))] [a : i64] [b : i64]) : bool
+(define (opt-range-dominates?
+  [cfg : (& (OptRangeCfg b c g))]
+  [a : i64]
+  [b : i64]) : bool
   (and
     (>= a 0)
     (>= b 0)
@@ -2111,7 +2114,7 @@
 ;; else -1.
 (define (opt-range-unique-live-entry-pred
   [st : (& OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [bid : i64]) : i64
   (let
     [start : i64 (opt-r32 cfg.pred-off bid)]
@@ -2136,7 +2139,7 @@
 ;; collecting the chain so we can apply edge refinements top-down.
 (define (opt-range-apply-entry-chain!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [stop-id : i64]
   [bid : i64]
   [fuel : i64]) : unit
@@ -2159,7 +2162,7 @@
 ;; as dominated predecessors) or at the first merge.
 (define (opt-range-refine-back-chain!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [header-id : i64]
   [latch : i64]) : unit
   (when
@@ -2171,7 +2174,7 @@
 ;; (or `v = base + 0`). Returns base-var in `out-base[0]`, offset in `out-off[0]`.
 (define (opt-range-decompose-add-const
   [st : (& OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [block-dense : (& (Slice ir.CompilerIrBlock))]
   [val : (& ir.CompilerIrValue)]
   [out-base : (&mut (__tl_dyn-array i64))]
   [out-off : (&mut (__tl_dyn-array i64))]) : bool
@@ -2222,7 +2225,7 @@
 (define (opt-range-mask-len-minus-one?
   [st : (& OptRangeState)]
   [nonneg-globals : (OptRangeNonneg g)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [block-dense : (& (Slice ir.CompilerIrBlock))]
   [idx : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]
   [len-r : (& OptRangeVal)]) : bool
@@ -2269,7 +2272,7 @@
 
 (define (opt-range-is-len-minus-one?
   [st : (& OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [block-dense : (& (Slice ir.CompilerIrBlock))]
   [mask : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]) : bool
   (match mask
@@ -2298,7 +2301,7 @@
 ;; because len <= I64_MAX and k2 < 2^63).
 (define (opt-range-check-coalesced?
   [st : (& st OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [block-dense : (& (Slice ir.CompilerIrBlock))]
   [idx : (& ir.CompilerIrValue)]
   [len-v : i64]
   [len-r : (& OptRangeVal)]) : bool
@@ -2362,7 +2365,7 @@
 
 (define (opt-range-dec-parent
   [st : (& st OptRangeState)]
-  [bd : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [bd : (& (Slice ir.CompilerIrBlock))]
   [raw : i64]
   [phi : i64]
   [plo : i64]) : i64
@@ -2401,7 +2404,7 @@
 
 (define (opt-range-dec-rel-holds?
   [st : (& st OptRangeState)]
-  [bd : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [bd : (& (Slice ir.CompilerIrBlock))]
   [iv : i64]
   [lv : i64]) : bool
   (let
@@ -2429,7 +2432,7 @@
 (define (opt-range-bounds-check-provable?
   [st : (& OptRangeState)]
   [nonneg-globals : (OptRangeNonneg g)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [block-dense : (& (Slice ir.CompilerIrBlock))]
   [idx : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]
   [idx-r : (& OptRangeVal)]
@@ -2469,7 +2472,7 @@
 
 (define (opt-range-record-passed-check!
   [st : (&mut OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [block-dense : (& (Slice ir.CompilerIrBlock))]
   [idx : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]
   [len-r : (& OptRangeVal)]) : unit
@@ -2523,7 +2526,7 @@
 
 ;; --- Loop-header Phi fixpoint (1-step widening + coupled-IV + verify) --------
 (define (opt-range-block-is-loop-header?
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [bid : i64]) : bool
   (let
     [start : i64 (opt-r32 cfg.pred-off bid)]
@@ -2541,7 +2544,7 @@
 ;; (`only-entry?` = true skips backedges; `only-back?` = true takes ONLY backedges).
 (define (opt-range-eval-phi-inputs
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [header-id : i64]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
   [ty : (& ast.AstType)]
@@ -2598,7 +2601,7 @@
 ;; `opt-range-max-loop-blocks`) in RPO order.
 (define (opt-range-collect-loop-blocks
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [hid : i64]
   [out-ids : (&mut (__tl_dyn-array i64))]) : i64
   (when
@@ -2677,7 +2680,7 @@
 ;; `bid` stay live for downstream blocks until the caller rolls back the phase.
 (define (opt-range-sim-loop-blocks!
   [st : (&mut st OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [hid : i64]
   [loop-ids : (& (__tl_dyn-array i64))]
   [loop-cnt : i64]) : unit
@@ -2751,7 +2754,7 @@
 ;; is bounded by a dominating precondition). Returns `I64_MAX` if unguarded.
 (define (opt-range-phi-backedge-guard-hi
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [hid : i64]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
   [min-lo : i64]) : i64
@@ -2804,7 +2807,7 @@
 ;; with constant `step > 0`. Returns `step` (> 0) or 0 if not a positive linear IV.
 (define (opt-range-phi-positive-step
   [st : (& OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [hid : i64]
   [phi-dst : i64]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : i64
@@ -2871,7 +2874,7 @@
 ;; coupled linear-IV bounds + sound post-fixpoint verification.
 (define (opt-range-sim-backedges!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [hid : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [phi-cnt : i64]
@@ -2955,7 +2958,7 @@
 
 (define (opt-range-record-dec-phi!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [hid : i64]
   [dst : i64]
   [cv : (& OptRangeVal)]
@@ -2995,7 +2998,7 @@
 
 (define (opt-range-solve-loop-header!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [hid : i64]) : unit
   (match (& (array-ref cfg.block-dense hid))
     [(Block _ instrs)
@@ -3301,7 +3304,7 @@
 ;; the same values here. 1 true, 0 false, -1 undecided.
 (define (opt-range-cond-recheck
   [st : (& OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [cond-v : (& ir.CompilerIrValue)]) : i64
   (match cond-v
     [(Var v)
@@ -3329,7 +3332,7 @@
 
 (define (opt-range-process-block!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [bid : i64]) : unit
   (let
     [is-header? : bool (opt-range-block-is-loop-header? cfg bid)]
@@ -3606,7 +3609,7 @@
 ;; rewrite from repeating.
 (define (opt-range-shift-count-maskable?
   [st : (& OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [op : (& ir.CompilerIrBinOp)]
   [rhs : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : bool
@@ -3633,7 +3636,7 @@
 
 (define (opt-range-count-literal-masked?
   [st : (& OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [block-dense : (& (Slice ir.CompilerIrBlock))]
   [v : i64]) : bool
   (if (and
     (>= v 0)
@@ -3650,7 +3653,7 @@
 
 (define (opt-range-count-literal-masked-def?
   [st : (& OptRangeState)]
-  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [block-dense : (& (Slice ir.CompilerIrBlock))]
   [v : i64]) : bool
   (and
     (>= v 0)
@@ -3732,7 +3735,7 @@
 ;; --- Dominator-tree DFS walk -------------------------------------------------
 (define (opt-range-dfs!
   [st : (&mut OptRangeState)]
-  [cfg : (& (OptRangeCfg c g))]
+  [cfg : (& (OptRangeCfg b c g))]
   [bid : i64]) : unit
   (opt-range-process-block! st cfg bid)
   (let
@@ -3816,7 +3819,7 @@
 (define (opt-range-prescan!
   [st : (&mut OptRangeState)]
   [params : (& ir.CompilerIrParamSeq)]
-  [cfg : (& (OptRangeCfg c g))]) : unit
+  [cfg : (& (OptRangeCfg b c g))]) : unit
   (let
     [pcount : i64 (ir.compiler-ir-param-seq-count params)]
     (for [pi (iterator.range 0 pcount)]
@@ -3979,7 +3982,6 @@
   [block-count : i64]
   [block-labels : (& c (__tl_dyn-array i64))]
   [block-id-map : (& c (__tl_dyn-array i64))]
-  [block-dense : (& c (__tl_dyn-array ir.CompilerIrBlock))]
   [reachable : (& c (__tl_dyn-array bool))]
   [rpo-num : (& c (__tl_dyn-array i32))]
   [tin : (& c (__tl_dyn-array i32))]
@@ -4013,7 +4015,6 @@
           block-count
           block-labels
           block-id-map
-          block-dense
           reachable
           rpo-num
           tin
@@ -4029,9 +4030,9 @@
       (arena.destroy-safe! scratch)
       (return res)))
   (let
-    [cfg-view : (OptRangeCfg c g)
+    [cfg-view
       (OptRangeCfg
-        block-dense
+        (ir.compiler-ir-block-list-view (& blocks))
         block-labels
         block-id-map
         reachable

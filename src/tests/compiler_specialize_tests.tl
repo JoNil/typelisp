@@ -15,6 +15,7 @@
 (cfg test (import compiler_profile_state as profile_state))
 (cfg test (import stdlib.test))
 (import compiler_specialize as spec)
+(import compiler_typecheck_core as tc_core)
 
 ;; Layout queries need the struct names unqualified. Lint does not count a use
 ;; inside `(type ...)`.
@@ -103,6 +104,11 @@
           spec.spec-profile-name-render-calls-metric)
         0
         "right render counters reset independently"))))
+
+(define (spec-test-checker) : spec.SpecComptimeChecker
+  (tc_core.tc-spec-comptime-checker
+    (tc_core.tc-serial-job-state)
+    (ast.ast-node-pool-context-capture-active)))
 
 (define (spec-cache-lookup [cache : spec_id_i64_map.Map] [name-id : i64]) : spec.SpecMaybeId
   (match (spec_id_i64_map.get (& cache) name-id)
@@ -369,7 +375,8 @@
         (& program)
         (& paths)
         fallback-path
-        pools)]
+        pools
+        (spec-test-checker))]
     (unsafe
       (ast.ast-node-pool-context-install! pools))
     result))
@@ -386,7 +393,7 @@
 (define (main) : (__tl_dyn-array i64)
   (alloc (type i64) 4))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Ok specialized)
           (match specialized
             [(Program decls-box)
@@ -406,7 +413,7 @@
     "(define (bad [comptime T : type] [n : i64]) : i64 T)
 (define (main) : i64 (bad (type i64) 4))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Ok _) false]
         [(Err _) true])]
     [(Err _) false]))
@@ -416,7 +423,7 @@
     "(define (scale [comptime n : i64] [x : i64]) : i64 (* n x))
 (define (use-shadow [scale : (-> i64 i64)]) : i64 (scale 7))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Ok _) true]
         [(Err _) false])]
     [(Err _) false]))
@@ -427,7 +434,7 @@
 (define (main) : i64
   (+ (let [scale : i64 3] scale) (scale 2 7)))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Ok specialized)
           (match specialized
             [(Program decls-box)
@@ -710,7 +717,7 @@
   (let [T : i64 x] T))
 (define (main) : i64 (pick (type i64) 7))")
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Ok specialized)
           (match specialized
             [(Program decls-box)
@@ -993,7 +1000,7 @@
 (define (compiler-specialize-reuse-ok?) : bool
   (match (parser.parse-ast-source (& (compiler-specialize-reuse-source)))
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Ok specialized)
           (match specialized
             [(Program decls-box)
@@ -1155,6 +1162,15 @@
 ;: Value (comptime-argument) substitution (mirrors src/specialize.rs
 ;: substitution coverage): `spec-substitute-values-expr` replaces a variable
 ;: bound to a comptime value with that value's literal, leaves unmapped
+;; Whether EXPR is the integer literal N at its declared type.
+(define (spec-test-ann-int? [expr : ast.AstExpr] [n : i64]) : bool
+  (match expr
+    [(Ann inner _)
+      (match (ast.ast-node-get inner)
+        [(Literal (Int value _)) (= value n)]
+        [_ false])]
+    [_ false]))
+
 ;: variables and literals unchanged, and recurses through compound expressions.
 (define (compiler-specialize-value-subst-ok?) : bool
   (let
@@ -1162,19 +1178,14 @@
       (spec.spec-value-subst-cons
         cbi.compiler-builtin-id-fix-x
         (I64 5)
+        (I64)
         (spec.spec-value-subst-new))]
     (and
       ;; mapped variable x -> integer literal 5
       (match (spec-substitute-values-expr
         (Var cbi.compiler-builtin-id-fix-x)
         subs)
-        [(Ok e)
-          (match (ast.ast-node-get e)
-            [(Literal lit)
-              (match lit
-                [(Int n _) (= n 5)]
-                [_ false])]
-            [_ false])]
+        [(Ok e) (spec-test-ann-int? (ast.ast-node-get e) 5)]
         [(Err _) false])
       ;; unmapped variable y -> unchanged
       (match (spec-substitute-values-expr
@@ -1199,12 +1210,7 @@
                 [cond : ast.AstExpr (ast.ast-node-get cond-box)]
                 [else-branch : ast.AstExpr (ast.ast-node-get else-branch-box)]
                 (and
-                  (match cond
-                    [(Literal lit)
-                      (match lit
-                        [(Int n _) (= n 5)]
-                        [_ false])]
-                    [_ false])
+                  (spec-test-ann-int? cond 5)
                   (match else-branch
                     [(Var name) (string.eq (spec_ci.intern-str name) "y")]
                     [_ false])))]
@@ -1265,9 +1271,11 @@
       (spec.spec-value-subst-cons
         cbi.compiler-builtin-id-fix-x
         (I64 1)
+        (I64)
         (spec.spec-value-subst-cons
           cbi.compiler-builtin-id-fix-flag
           (Bool true)
+          (Bool)
           (spec.spec-value-subst-new)))]
     [type-subs : spec.SpecTypeSubst
       (spec.spec-type-subst-cons
@@ -1316,7 +1324,7 @@
         [expr-len-before : i64
           (ast.ast-node-pool-context-expr-len pools-before)]
         [specialized-result : spec.ResultSpecProgram
-          (spec.compiler-specialize-program (& program))]
+          (spec.compiler-specialize-program (& program) (spec-test-checker))]
         (match specialized-result
           [(Ok specialized)
             (let
@@ -1474,7 +1482,9 @@
                 (& (ast.ast-decl-list-ref decls 1)))]
             (and
               (= equal? reuse?)
-              (match (spec.compiler-specialize-program (& program))
+              (match (spec.compiler-specialize-program
+                (& program)
+                (spec-test-checker))
                 [(Ok normalized)
                   (and
                     reuse?
@@ -1541,7 +1551,9 @@
     [(Ok program)
       (and
         (compiler-specialize-needed? program)
-        (match (spec.compiler-specialize-program (& program))
+        (match (spec.compiler-specialize-program
+          (& program)
+          (spec-test-checker))
           [(Ok normalized)
             (match normalized
               [(Program decls-box)
@@ -1558,7 +1570,7 @@
 (define (compiler-generated-decl-function-reuse-ok?) : bool
   (match (compiler-generated-decl-function-reuse-program)
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Ok normalized)
           (match normalized
             [(Program decls-box)
@@ -1575,7 +1587,7 @@
 (define (compiler-generated-decl-incompatible-rejected?) : bool
   (match (compiler-generated-decl-incompatible-program)
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Ok _) false]
         [(Err _) true])]
     [(Err _) false]))
@@ -1583,7 +1595,7 @@
 (define (compiler-generated-decl-incompatible-note-ok?) : bool
   (match (compiler-generated-decl-incompatible-program)
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Ok _) false]
         [(Err diag)
           (let
@@ -1658,7 +1670,7 @@
 (define (compiler-generated-decl-origin-preserved-ok?) : bool
   (match (compiler-generated-decl-reuse-program)
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Ok normalized)
           (match normalized
             [(Program decls-box)
@@ -1864,18 +1876,13 @@
         body
         ") (define (main) : i64 (bad (type i64)))")))
     [(Ok program)
-      (match (spec.compiler-specialize-program (& program))
+      (match (spec.compiler-specialize-program (& program) (spec-test-checker))
         [(Err _) true]
         [_ false])]
     [_ false]))
 
 (define (compiler-specialize-resource-literal? [id : i64]) : bool
-  (match (ast.ast-node-get id)
-    [(Literal literal)
-      (match literal
-        [(Int value _) (= value 5)]
-        [_ false])]
-    [_ false]))
+  (spec-test-ann-int? (ast.ast-node-get id) 5))
 
 (define (compiler-specialize-resource-var? [id : i64]) : bool
   (match (ast.ast-node-get id)
@@ -1889,7 +1896,11 @@
     [bindings : ast.AstResourceBindingList (ast.ast-resource-binding-list-new)]
     [body : ast.AstExprList (ast.ast-expr-list-new)]
     [subs : spec.SpecValueSubst
-      (spec.spec-value-subst-cons name (I64 5) (spec.spec-value-subst-new))]
+      (spec.spec-value-subst-cons
+        name
+        (I64 5)
+        (I64)
+        (spec.spec-value-subst-new))]
     (ast.ast-resource-binding-list-push
       (&mut bindings)
       (ast.AstResourceBinding.Binding name var var true))
@@ -1947,7 +1958,9 @@
       "(define (pick [comptime n : i64]) : i64 n)
        (define (main) : i64 (with ([r 0 (pick 7)]) 0))")
       [(Ok program)
-        (match (spec.compiler-specialize-program (& program))
+        (match (spec.compiler-specialize-program
+          (& program)
+          (spec-test-checker))
           [(Ok specialized)
             (match specialized
               [(Program decls)

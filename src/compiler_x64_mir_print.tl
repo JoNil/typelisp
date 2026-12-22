@@ -225,6 +225,8 @@
   (cond
     [(or (< reg 0) (> reg 15)) ""]
     [(= width 16) (str_cat.str-cat "%xmm" (string.int->string reg))]
+    [(= width 32) (str_cat.str-cat "%ymm" (string.int->string reg))]
+    [(= width 64) (str_cat.str-cat "%zmm" (string.int->string reg))]
     [(>= reg 8)
       (str_cat.str-cat
         "%r"
@@ -472,6 +474,307 @@
     [(= k mir_obj.mir-vimm-psrad) "psrad"]
     [else "psrldq"]))
 
+(define (vex-vop-name [k : i64]) : String
+  (cond
+    [(< k mir_obj.mir-vop-count) (str_cat.str-cat "v" (vop-name k))]
+    [(= k mir_obj.mir-vop-vpbroadcastq) "vpbroadcastq"]
+    [(= k mir_obj.mir-vop-vbroadcastss) "vbroadcastss"]
+    [(= k mir_obj.mir-vop-vpcmpeqq) "vpcmpeqq"]
+    [(= k mir_obj.mir-vop-vpcmpgtq) "vpcmpgtq"]
+    [(or
+        (= k mir_obj.mir-vop-vpmaskmovq-load)
+        (= k mir_obj.mir-vop-vpmaskmovq-store))
+      "vpmaskmovq"]
+    [(= k mir_obj.mir-vop-vblendvpd) "vblendvpd"]
+    [(= k mir_obj.mir-vop-vpunpckhqdq) "vpunpckhqdq"]
+    [else "vmaskmovps"]))
+
+(define (line3 [name : String] [a : String] [b : String] [c : String]) : String
+  (if (or
+    (= (string.string-length (& a)) 0)
+    (= (string.string-length (& b)) 0)
+    (= (string.string-length (& c)) 0))
+    ""
+    (str_cat.str-cat name " " a ", " b ", " c)))
+
+;; Format one VEX `mir-op-fp` instruction (`width` = `mir-fp-vex-width`).
+(define (format-vex-instr
+  [cc : i64]
+  [dst : i64]
+  [src1 : i64]
+  [src2 : i64]
+  [scale : i64]
+  [flags : i64]
+  [imm : i64]
+  [sym-name : (& str)]
+  [rip-disp : i64]) : String
+  (let
+    [float? : bool (= flags mir_obj.mir-fp-vec-float-flag)]
+    [vec? : bool (or float? (= flags mir_obj.mir-fp-vec-int-flag))]
+    [mov-name : String
+      (if float?
+        "vmovups"
+        "vmovdqu")]
+    (cond
+      [(and (= cc mir_obj.mir-fp-load) vec?)
+        (line2
+          mov-name
+          (mem-text src1 src2 scale imm sym-name rip-disp)
+          (reg-name dst 32))]
+      [(and (= cc mir_obj.mir-fp-store) vec?)
+        (line2
+          mov-name
+          (reg-name src2 32)
+          (mem-text-ext src1 dst scale imm sym-name rip-disp true false))]
+      [(and (= cc mir_obj.mir-fp-mov) vec?)
+        (line2 mov-name (reg-name src1 32) (reg-name dst 32))]
+      [(= cc mir_obj.mir-fp-vop)
+        (let
+          [k : i64 (bit-and flags 63)]
+          [mem? : bool (!= (bit-and flags mir_obj.mir-vop-mem-flag) 0)]
+          [w : i64
+            (if (= (bit-and flags mir_obj.mir-vex-l0-flag) 0)
+              32
+              16)]
+          [code : i64 (mir_obj.mir-fp-vop-vex-code k)]
+          [two? : bool (!= (bit-and (shr code 24) 1) 0)]
+          [name : String (vex-vop-name k)]
+          [vv : String (reg-name (bit-and (shr scale 3) 15) w)]
+          [src : String
+            (if mem?
+              (mem-text src1 src2 (bit-and scale 3) imm sym-name rip-disp)
+              "")]
+          (cond
+            [(= k mir_obj.mir-vop-vzeroupper)
+              (if (and (not mem?) (= w 32))
+                "vzeroupper"
+                "")]
+            [(or
+                (< code 0)
+                (and (mir_obj.mir-vop-mem-only? k) (not mem?))
+                (and (not mem?) (or (> src1 15) (> src2 15))))
+              ""]
+            [(mir_obj.mir-vop-mask-store? k)
+              (line3 name (reg-name dst w) vv src)]
+            [(= k mir_obj.mir-vop-vblendvpd)
+              (if (or mem? (< imm 0) (> imm 15))
+                ""
+                (str_cat.str-cat
+                  (line3
+                    name
+                    (reg-name imm w)
+                    (reg-name src2 w)
+                    (reg-name src1 w))
+                  ", "
+                  (reg-name dst w)))]
+            [(and two? mem?) (line2 name src (reg-name dst w))]
+            [two?
+              (line2
+                name
+                (reg-name
+                  src1
+                  (if (or
+                    (= k mir_obj.mir-vop-vpbroadcastq)
+                    (= k mir_obj.mir-vop-vbroadcastss))
+                    16
+                    w))
+                (reg-name dst w))]
+            [mem? (line3 name src vv (reg-name dst w))]
+            [else
+              (line3 name (reg-name src2 w) (reg-name src1 w) (reg-name dst w))]))]
+      [(= cc mir_obj.mir-fp-vimm)
+        (let
+          [k : i64 (bit-and flags 63)]
+          [w : i64
+            (if (= (bit-and flags mir_obj.mir-vex-l0-flag) 0)
+              32
+              16)]
+          (cond
+            [(or (< imm 0) (> imm 255)) ""]
+            [(and (= k mir_obj.mir-vimm-vextracti128) (= w 32))
+              (line3
+                "vextracti128"
+                (imm-text imm)
+                (reg-name src1 32)
+                (reg-name dst 16))]
+            [(= k mir_obj.mir-vimm-pslldq)
+              (line3
+                "vpslldq"
+                (imm-text imm)
+                (reg-name src1 w)
+                (reg-name dst w))]
+            [(and (= k mir_obj.mir-vimm-vpermq) (= w 32))
+              (line3
+                "vpermq"
+                (imm-text imm)
+                (reg-name src1 32)
+                (reg-name dst 32))]
+            [(and (= k mir_obj.mir-vimm-vperm2i128) (= w 32))
+              (str_cat.str-cat
+                (line3
+                  "vperm2i128"
+                  (imm-text imm)
+                  (reg-name src1 32)
+                  (reg-name src2 32))
+                ", "
+                (reg-name dst 32))]
+            [(not (mir_obj.mir-fp-vimm-vex? k)) ""]
+            [else
+              (line3
+                (str_cat.str-cat "v" (vimm-name k))
+                (imm-text imm)
+                (reg-name src1 w)
+                (reg-name dst w))]))]
+      [else ""])))
+
+;; Opmask register `k` (0..7), or "".
+(define (k-name [k : i64]) : String
+  (if (and (>= k 0) (< k 8))
+    (str_cat.str-cat "%k" (string.int->string k))
+    ""))
+
+;; `a` with the opmask suffix of EVEX `width` (`{%kN}` and `{z}`).
+(define (masked [a : String] [width : i64]) : String
+  (let
+    [m : i64 (- width mir_obj.mir-fp-evex-width)]
+    (cond
+      [(= (string.string-length (& a)) 0) ""]
+      [(= (bit-and m 7) 0) (pick-str (= m 0) a "")]
+      [(>= m 8) (str_cat.str-cat a "{" (k-name (bit-and m 7)) "}{z}")]
+      [else (str_cat.str-cat a "{" (k-name m) "}")])))
+
+(define (pick-str [c : bool] [a : String] [b : String]) : String
+  (if c
+    a
+    b))
+
+(define (evex-vop-name [k : i64]) : String
+  (cond
+    [(= k mir_obj.mir-vop-paddq) "vpaddq"]
+    [(= k mir_obj.mir-vop-psubq) "vpsubq"]
+    [(= k mir_obj.mir-vop-pand) "vpandq"]
+    [(= k mir_obj.mir-vop-pandn) "vpandnq"]
+    [(= k mir_obj.mir-vop-por) "vporq"]
+    [(= k mir_obj.mir-vop-pxor) "vpxord"]
+    [(= k mir_obj.mir-vop-addps) "vaddps"]
+    [(= k mir_obj.mir-vop-subps) "vsubps"]
+    [(= k mir_obj.mir-vop-mulps) "vmulps"]
+    [(= k mir_obj.mir-vop-sqrtps) "vsqrtps"]
+    [(= k mir_obj.mir-vop-vbroadcastss) "vbroadcastss"]
+    [(= k mir_obj.mir-vop-vpmullq) "vpmullq"]
+    [(= k mir_obj.mir-vop-vpcmpeqq-k) "vpcmpq $0,"]
+    [else "vpbroadcastq"]))
+
+;; Format one EVEX `mir-op-fp` instruction (`mir_obj.mir-fp-evex?` widths).
+(define (format-evex-instr
+  [width : i64]
+  [cc : i64]
+  [dst : i64]
+  [src1 : i64]
+  [src2 : i64]
+  [scale : i64]
+  [flags : i64]
+  [imm : i64]
+  [sym-name : (& str)]
+  [rip-disp : i64]) : String
+  (let
+    [m : i64 (- width mir_obj.mir-fp-evex-width)]
+    [float? : bool (= flags mir_obj.mir-fp-vec-float-flag)]
+    [vec? : bool (or float? (= flags mir_obj.mir-fp-vec-int-flag))]
+    [mov-name : String
+      (if float?
+        "vmovups"
+        "vmovdqu64")]
+    (cond
+      [(and (= cc mir_obj.mir-fp-load) vec?)
+        (line2
+          mov-name
+          (mem-text src1 src2 scale imm sym-name rip-disp)
+          (masked (reg-name dst 64) width))]
+      [(and (= cc mir_obj.mir-fp-store) vec? (< m 8))
+        (line2
+          mov-name
+          (reg-name src2 64)
+          (masked
+            (mem-text-ext src1 dst scale imm sym-name rip-disp true false)
+            width))]
+      [(and (= cc mir_obj.mir-fp-mov) vec?)
+        (line2 mov-name (reg-name src1 64) (masked (reg-name dst 64) width))]
+      [(= cc mir_obj.mir-fp-vop)
+        (let
+          [k : i64 (bit-and flags 63)]
+          [mem? : bool (!= (bit-and flags mir_obj.mir-vop-mem-flag) 0)]
+          [code : i64 (mir_obj.mir-fp-vop-evex-code k)]
+          [two? : bool (!= (bit-and (shr code 24) 1) 0)]
+          [name : String (evex-vop-name k)]
+          [kd? : bool (mir_obj.mir-vop-k-dst? k)]
+          [dn : String
+            (if kd?
+              (pick-str (= m 0) (k-name dst) "")
+              (masked (reg-name dst 64) width))]
+          [vv : String (reg-name (bit-and (shr scale 3) 15) 64)]
+          [src : String
+            (if mem?
+              (mem-text src1 src2 (bit-and scale 3) imm sym-name rip-disp)
+              "")]
+          (cond
+            [(and
+                (or
+                  (= k mir_obj.mir-vop-kandw)
+                  (= k mir_obj.mir-vop-kmovw-g2k)
+                  (= k mir_obj.mir-vop-kmovw-k2k))
+                (or mem? (!= m 0)))
+              ""]
+            [(= k mir_obj.mir-vop-kandw)
+              (line3 "kandw" (k-name src2) (k-name src1) (k-name dst))]
+            [(= k mir_obj.mir-vop-kmovw-g2k)
+              (line2 "kmovw" (reg-name src1 4) (k-name dst))]
+            [(= k mir_obj.mir-vop-kmovw-k2k)
+              (line2 "kmovw" (k-name src1) (k-name dst))]
+            [(or
+                (< code 0)
+                (and mem? (= k mir_obj.mir-vop-vpbroadcastq-gp))
+                (and (not mem?) (or (> src1 15) (> src2 15))))
+              ""]
+            [(and two? mem?) (line2 name src dn)]
+            [two?
+              (line2
+                name
+                (reg-name
+                  src1
+                  (cond
+                    [(= k mir_obj.mir-vop-vpbroadcastq-gp) 8]
+                    [(or
+                        (= k mir_obj.mir-vop-vpbroadcastq)
+                        (= k mir_obj.mir-vop-vbroadcastss))
+                      16]
+                    [else 64]))
+                dn)]
+            [mem? (line3 name src vv dn)]
+            [else (line3 name (reg-name src2 64) (reg-name src1 64) dn)]))]
+      [(= cc mir_obj.mir-fp-vimm)
+        (let
+          [k : i64 (bit-and flags 63)]
+          (cond
+            [(or (< imm 0) (> imm 255)) ""]
+            [(and (= k mir_obj.mir-vimm-valignq) (<= dst 15))
+              (str_cat.str-cat
+                (line3
+                  "valignq"
+                  (imm-text imm)
+                  (reg-name src2 64)
+                  (reg-name src1 64))
+                ", "
+                (masked (reg-name dst 64) width))]
+            [(and (= k mir_obj.mir-vimm-vextracti64x4) (= m 0))
+              (line3
+                "vextracti64x4"
+                (imm-text imm)
+                (reg-name src1 64)
+                (reg-name dst 32))]
+            [else ""]))]
+      [else ""])))
+
 ;; Format one `mir-op-fp` instruction (sub-ops 0..18).
 (define (format-fp-instr
   [width : i64]
@@ -484,6 +787,24 @@
   [imm : i64]
   [sym-name : (& str)]
   [rip-disp : i64]) : String
+  (when
+    (= width mir_obj.mir-fp-vex-width)
+    (return
+      (format-vex-instr cc dst src1 src2 scale flags imm sym-name rip-disp)))
+  (when
+    (mir_obj.mir-fp-evex? width)
+    (return
+      (format-evex-instr
+        width
+        cc
+        dst
+        src1
+        src2
+        scale
+        flags
+        imm
+        sym-name
+        rip-disp)))
   (let
     [w48? : bool (or (= width 4) (= width 8))]
     [ss : String
@@ -643,14 +964,17 @@
             (reg-name dst 8))
           "")]
       [(= cc mir_obj.mir-fp-g2x)
-        (if (and w48? (= flags 0))
-          (line2
-            (if (= width 4)
-              "movd"
-              "movq")
-            (reg-name src1 width)
-            (reg-name dst 16))
-          "")]
+        (cond
+          [(and w48? (= flags 0))
+            (line2
+              (if (= width 4)
+                "movd"
+                "movq")
+              (reg-name src1 width)
+              (reg-name dst 16))]
+          [(and (= width 8) (= flags mir_obj.mir-fp-vex-movq-flag))
+            (line2 "vmovq" (reg-name src1 8) (reg-name dst 16))]
+          [else ""])]
       [(= cc mir_obj.mir-fp-x2g)
         (cond
           [(and w48? (= flags 0))
@@ -662,6 +986,8 @@
               (reg-name dst width))]
           [(and (= width 4) (= flags mir_obj.mir-fp-vec-flag))
             (line2 "pmovmskb" (reg-name src1 16) (reg-name dst 4))]
+          [(and (= width 8) (= flags mir_obj.mir-fp-vex-movq-flag))
+            (line2 "vmovq" (reg-name src1 16) (reg-name dst 8))]
           [else ""])]
       [(= cc mir_obj.mir-fp-logic)
         (if (and w48? (or (= flags 0) (= flags 1)))

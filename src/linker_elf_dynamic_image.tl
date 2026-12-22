@@ -925,6 +925,8 @@
             (make-array layout.Range 3)
             0
             0
+            0
+            0
             (__tl_make-array layout.DebugSection 0))]
         [a : i64 (class-alignment g input.data)]
         [start : i64 (align l.relro-end a)]
@@ -1907,7 +1909,6 @@
       (match (provide-backtrace-bounds! g)
         [(Ok) unit]
         [(Err why) (return (fail why))]))
-    (graph.resolve-winners! g)
     (for [i (iterator.range 0 g.symbols.len)]
       (let
         [sym : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots i))]
@@ -2413,6 +2414,8 @@
       (layout.Plan
         (make-array layout.Range 12)
         (make-array layout.Range 3)
+        0
+        0
         0
         0
         (__tl_make-array layout.DebugSection 0))]

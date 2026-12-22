@@ -1453,12 +1453,16 @@ case check-callable-reference-parameter
 file callable.tl
 (define (answer) : i64 42)
 
-(define (read-answer [_slot : (&mut slot (-> i64))] [value : (-> i64)]) : i64
+(define (nested [_value : (& a (& b i64))]) : i64 42)
+
+(define (read-answer
+  [_slot : (&mut slot (-> (& a (& b i64)) i64))]
+  [value : (-> i64)]) : i64
   (value))
 
 (define (main) : i64
   (cfg reachable
-    (let [slot : (-> i64) answer]
+    (let [slot : (-> (& a (& b i64)) i64) nested]
       (read-answer (&mut slot) answer))
     0))
 end-file
@@ -3088,14 +3092,14 @@ contains main:
 
 # Poisoned declarations and origin aliases must fit below the check's memory
 # cap while preserving every diagnostic. A cap kill exits 137 instead of 1.
-# The switch-case, IR value-seq and SPMD private-param accessors return a
-# plain-Copy element by value (CompilerIrValue since #11432, the private
-# param since AstType became Copy in #9278), which carries no region tag
-# (SPEC 3.9), so they add no diagnostic.
+# The poison moves a non-Copy CompilerIrParam out of the borrowed sequence in
+# compiler-ir-param-seq-borrow, so every parameter reader observes a poisoned
+# declaration and the error is reported once.
 case check-type-errors-memory
 hosts linux
 sh mkdir -p "{{dir}}/tree" && cp -R src "{{dir}}/tree/src"
-sh sed -E 's/^  \(owned_view\.compiler-owned-array-element-shared-view (seq|values|cases|params)\.slots index\)\)$/  (array-ref \1.slots index))/' src/compiler_ir_types.tl > "{{dir}}/tree/src/compiler_ir_types.tl"
+sh sed -E 's/^  \(& \(array-ref params\.slots index\)\)\)$/  (let [param : CompilerIrParam (array-ref params.slots index)] (\& (array-ref params.slots index))))/' src/compiler_ir_types.tl > "{{dir}}/tree/src/compiler_ir_types.tl"
+sh grep -q '^  (let \[param : CompilerIrParam ' "{{dir}}/tree/src/compiler_ir_types.tl"
 cwd {{dir}}/tree
 exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 2560 --timeout-seconds 600 --report "{{dir}}/memory.txt" -- "{{compiler}}" check src/main.tl --stdlib-root "{{root}}/stdlib" --stdlib-root src
 exit 1

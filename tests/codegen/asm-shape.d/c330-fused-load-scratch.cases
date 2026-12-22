@@ -82,12 +82,15 @@ mode scalar avx2
 exec "{{compiler}}" build "{{root}}/tests/integration/fused_load_scratch.tl" --opt-level {{opt}} --backend-mode {{mode}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/main{{exe}}"
 sh simd_execute {{mode}} "{{dir}}/main{{exe}}"; test "$?" = 42
 
-# The scratch is free, so the function saves and restores no register.
+# Typed MIR (the AVX2 mode's scalar float functions too since C392 PR10a)
+# reads each word of the pair through the scratch %xmm0, never into the home
+# of the other word.
 case fused-load-scratch-win64
 source tests/integration/fused_load_scratch.tl
 target windows-x86_64
 opt 1
 mode avx2
 in fn _tl_fused_load_scratch_many_forward
-match ^[[:space:]]+movsd \(%rax\), %xmm2$
+match ^[[:space:]]+movsd \(%rax\), %xmm0$
+match ^[[:space:]]+movsd 8\(%rax\), %xmm0$
 not-match ^[[:space:]]+movsd 8\(%rax\), %xmm2$
