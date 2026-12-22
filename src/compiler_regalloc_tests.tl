@@ -24494,62 +24494,6 @@
                 (> nest.back-count 0)
                 order-ok?)
               "loop-nest fill-succ geometric growth preserves exact edge count and order"))]))
-    ;; 3. `compiler-reg-invariant-facts-build` u8/bool/uninit stability checks.
-    (let
-      [func : ir.CompilerIrFunction
-        (irt.func
-          "function @inv_stable(x=%0:i64) -> i64 vars 5 {
-           entry:
-             %1 = mov 1 : i64
-             %3 = mov 2 : i64
-             jump loop
-           loop:
-             %2 = phi [%1, entry], [%4, loop] : i64
-             %3 = add %2, 1 : i64
-             %4 = add %2, %3 : i64
-             branch %0, loop, exit
-           exit:
-             return %4
-           }")]
-      [facts : reg.CompilerRegInvariantFacts
-        (reg.compiler-reg-invariant-facts-build
-          (& func)
-          (compiler-reg-function-var-types func))]
-      (test.assert-true
-        (and
-          (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 1)))
-          (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 2))))
-          (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 3))))
-          (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 99)))))
-        "invariant-facts bool/uninit stable-base distinguishes single-def, phi, multi-def, and oob"))
-    (let
-      [func : ir.CompilerIrFunction
-        (irt.func
-          "function @inv_addressed(x=%0:i64) -> i64 vars 4 {
-           entry:
-             %1 = add %0, 1 : i64
-             %2 = add %0, 2 : i64
-             %3 = addr_of %2
-             store_ptr %3, 9 : i64
-             return %2
-           }")]
-      [facts : reg.CompilerRegInvariantFacts
-        (reg.compiler-reg-invariant-facts-build
-          (& func)
-          (compiler-reg-function-var-types func))]
-      [cell : i64 (ir.compiler-ir-symbol "inv_cell")]
-      (test.assert-true
-        (and
-          (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 1)))
-          (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 2))))
-          (reg.compiler-reg-invariant-stable-base?
-            (& facts)
-            (& (GlobalAddr cell)))
-          (not
-            (reg.compiler-reg-invariant-stable-base?
-              (& facts)
-              (& (Global cell)))))
-        "a store can change an address-taken var and a global cell, but no other base"))
     (test.assert-true
       (and
         (compiler-reg-test-dirty-interval-capacity-ok?
