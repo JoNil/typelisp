@@ -4796,3 +4796,66 @@
 (test
   ir-type-hash-matches-opt-type-hash
   (smoke-require-42 (smoke-ir-type-hash-self-test)))
+
+;; Tightening replaces the latch's limit compare %11. A loop that reads %11
+;; anywhere else must keep it: in the next trip (through a phi of the
+;; preheader), after the loop, or later in the latch.
+(test
+  bce-tighten-limit-compare-uses
+  (for [use (iterator.range 0 4)]
+    (let
+      [blocks
+        (smoke-bce-checked-version
+          (irt.func
+            (str_cat.str-cat
+              "function @f(n=%0:i64, len=%1:i64) -> i64 vars 13 {
+               start:
+                 jump pre
+               pre:
+               "
+              (if (= use 1)
+                "%3 = phi [false, start], [%11, latch] : bool\n"
+                "")
+              "  jump header
+               header:
+                 %4 = phi [0, pre], [%10, latch] : i64
+                 bounds_check %4, %1 message \"ok\"
+                 jump inner
+               inner:
+                 %5 = phi [0, header], [%6, inner] : i64
+                 %6 = add %5, 1 : i64
+                 %7 = lt %6, 2 : i64
+                 branch %7, inner, after
+               after:
+                 %8 = call next("
+              (if (= use 1)
+                "%3"
+                "%4")
+              ") : i64
+                 jump latch
+               latch:
+                 %10 = add %4, 1 : i64
+                 %11 = lt %10, %0 : i64
+               "
+              (if (= use 3)
+                "%12 = call sink(%11) : i64\n"
+                "")
+              "  branch %11, header, "
+              (if (= use 1)
+                "pre"
+                "done")
+              "\n"
+              (cond
+                [(= use 0) "done:\n return %0"]
+                [(= use 1) ""]
+                [(= use 2) "done:\n %12 = call sink(%11) : i64\n return %12"]
+                [else "done:\n return %12"])
+              "
+             }")))]
+      (test.assert-true
+        (=
+          (opt.opt-cfg-block-exists?
+            (& blocks)
+            (ir.compiler-ir-label "header__pred_exit"))
+          (= use 0))
+        "only a limit compare the latch branch alone reads is replaced"))))

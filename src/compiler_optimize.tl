@@ -90278,7 +90278,9 @@
 ;; pipeline round. The compare then spans the latch's branch, both conditions
 ;; stop being flags and get materialised through `setl`/`movzbq`, and the trip
 ;; pays more than the removed checks were worth. Deleting the definition is what
-;; keeps ONE compare in the latch and the other on the way out.
+;; keeps ONE compare in the latch and the other on the way out. It is only legal
+;; when the latch's branch is the compare's sole use, so `opt-bce-predicate-loop`
+;; refuses every other loop.
 (define (opt-bce-tighten-latch-instrs
   [instrs : (& ir.CompilerIrInstrSeq)]
   [header : i64]
@@ -90788,7 +90790,17 @@
                               (opt-clone-suffixed header "__pred_exit"))
                             (opt-cfg-block-exists?
                               (& blocks)
-                              (opt-clone-suffixed header "__pred_abort")))
+                              (opt-clone-suffixed header "__pred_abort"))
+                            ;; The latch rewrite deletes the limit compare, so
+                            ;; its branch must be the compare's only use.
+                            (!=
+                              (opt-bool-branch-use-count
+                                (&
+                                  (opt-collect-blocks-uses-array
+                                    frame
+                                    (& blocks)))
+                                cond-var)
+                              1))
                             (No blocks)
                             (let
                               [out : ir.CompilerIrBlockBuilder
