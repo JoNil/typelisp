@@ -209,9 +209,9 @@
 
 (define (main) : i64
   (cond
-    [(not (= (comptime (size-of (type Size0))) 0)) 1]
-    [(not (= (comptime (size-of (type Size3))) 3)) 2]
-    [(not (= (comptime (size-of (type Size12))) 12)) 3]
+    [(!= (comptime (size-of (type Size0))) 0) 1]
+    [(!= (comptime (size-of (type Size3))) 3) 2]
+    [(!= (comptime (size-of (type Size12))) 12) 3]
     [(not (size0-ok?)) 10]
     [(not (size1-ok?)) 11]
     [(not (size3-ok?)) 13]
