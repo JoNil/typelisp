@@ -6658,6 +6658,44 @@
     (arena.destroy-safe! owner)))
 
 (test
+  compiler-ctfe-kinds-writer-blocks
+  (let
+    [owner : arena.Arena (arena.make)]
+    [k (ctfe.ctfe-kinds-new (arena.raw-handle owner) -1)]
+    ;; Leave a hole after the first writer. Roll back bit zero of the
+    ;; second block, then split and add another agreeing writer there.
+    (for [marker (iterator.range 1 67)]
+      (let
+        [saved (ctfe.ctfe-kinds-enter! k marker true)]
+        (cond
+          [(= marker 2) unit]
+          [(= marker 64)
+            (let
+              [mark (ctfe.ctfe-kinds-probe! k -2 false)]
+              (ctfe.ctfe-kinds-put! k 10 2)
+              (ctfe.ctfe-kinds-probe! k mark false)
+              unit)]
+          [(= marker 65) (ctfe.ctfe-kinds-put! k 10 7)]
+          [else (ctfe.ctfe-kinds-put! k 10 2)])
+        (ctfe.ctfe-kinds-leave! k saved)))
+    (let
+      [saved (ctfe.ctfe-kinds-enter! k 63 false)]
+      [mark (ctfe.ctfe-kinds-probe! k -2 false)]
+      (ctfe.ctfe-kinds-put! k 10 7)
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k 10 -1) 16 "override bit 63")
+      (ctfe.ctfe-kinds-probe! k mark false)
+      (ctfe.ctfe-kinds-leave! k saved))
+    (for [marker (iterator.range 1 67)]
+      (let
+        [saved (ctfe.ctfe-kinds-enter! k marker false)]
+        (test.assert-i64-eq
+          (ctfe.ctfe-kinds-get k 10 -1)
+          (cond [(or (= marker 2) (= marker 64)) 16] [(= marker 65) 7] [else 2])
+          "writer membership across block boundary")
+        (ctfe.ctfe-kinds-leave! k saved)))
+    (arena.destroy-safe! owner)))
+
+(test
   compiler-ctfe-kinds-splice-occurrences
   (let
     [owner : arena.Arena (arena.make)]

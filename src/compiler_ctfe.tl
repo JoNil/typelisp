@@ -3702,11 +3702,10 @@
 ;; probing). One operand spliced at several caller markers shares its nodes,
 ;; so OCC is the splice occurrence being checked or evaluated: 0 is the body,
 ;; -1 one with an unknown marker; `ctfe-kinds-enter!` numbers the others (OCCS).
-;; Until a disagreement KEY holds the common value. Remember the first
-;; contiguous run of writers in a single slot, and other writers in their
-;; own slots. A split swaps KEY and the run slot, encoding the run as
-;; -2 - run at KEY. This preserves the first writers without copying their
-;; value once per splice. All changes go through the same probe undo log.
+;; Until a disagreement KEY holds the common value. Keep the first run of
+;; writers in one slot and pack other agreeing writers into bit masks.
+;; A split swaps KEY and the run slot, encoding the run as -2 - run at KEY.
+;; Only exceptions need their own slots. All writes use the probe undo log.
 (defstruct CtfeKinds
   (arena i64)
   (map ctfe_key_map.Map)
@@ -3766,8 +3765,24 @@
 (define (ctfe-kinds-in-run? [run : i64] [occ : i64]) : bool
   (and (>= occ (shr run 25)) (<= occ (bit-and run ctfe-kinds-writer-occ))))
 
-;; Only a known writer may read a split fact. A conflicting revisit has
-;; its own slot even if it originally belonged to the run.
+;; Blocks use negated occurrence keys. The block number fits in 19 bits,
+;; so the positive key fits in i64 and its negation (<= -2^62) is below
+;; every nested map key. A missing block (-1) has all 64 writers absent.
+(define (ctfe-kinds-block-key [occ : i64] [key : i64]) : i64
+  (neg (ctfe-kinds-occ-key (shr occ 6) key)))
+
+(define (ctfe-kinds-add-writer!
+  [cell : (MutPtr CtfeKinds)]
+  [key : i64]
+  [occ : i64]) : unit
+  (let
+    [block (ctfe-kinds-block-key occ key)]
+    [mask (ctfe-kinds-at cell block)]
+    [next (bit-and mask (bit-not (shl 1 (bit-and occ 63))))]
+    (unless (= mask next) (ctfe-kinds-set! cell block next))))
+
+;; Only a known writer may read a split fact. A conflicting revisit
+;; overrides membership in either the run or a block.
 (define (ctfe-kinds-split-at
   [cell : (MutPtr CtfeKinds)]
   [key : i64]
@@ -3775,9 +3790,16 @@
   [split : i64]) : i64
   (let
     [own (ctfe-kinds-at cell (ctfe-kinds-occ-key occ key))]
-    (if (and (< own 0) (ctfe-kinds-in-run? (- -2 split) occ))
+    (when (>= own 0) (return own))
+    (if (or
+      (ctfe-kinds-in-run? (- -2 split) occ)
+      (=
+        (bit-and
+          (ctfe-kinds-at cell (ctfe-kinds-block-key occ key))
+          (shl 1 (bit-and occ 63)))
+        0))
       (ctfe-kinds-at cell (ctfe-kinds-occ-key ctfe-kinds-writer-occ key))
-      own)))
+      -1)))
 
 (define (ctfe-kinds-get [kinds : i64] [key : i64] [missing : i64]) : i64
   (when (= kinds 0) (return missing))
@@ -3837,13 +3859,16 @@
               (ctfe-kinds-in-run? run occ)
               (if (= occ (+ (bit-and run ctfe-kinds-writer-occ) 1))
                 (ctfe-kinds-set! cell writer (+ run 1))
-                (ctfe-kinds-set! cell (ctfe-kinds-occ-key occ key) v)))
+                (ctfe-kinds-add-writer! cell key occ)))
             (return unit))
           (ctfe-kinds-set! cell writer prev)
           (set! prev (- -2 run))
           (ctfe-kinds-set! cell key prev)))
       (let
         [mine (ctfe-kinds-split-at cell key occ prev)]
+        (when
+          (and (< mine 0) (= v (ctfe-kinds-at cell writer)))
+          (return (ctfe-kinds-add-writer! cell key occ)))
         (unless
           (= mine v)
           (ctfe-kinds-set!
