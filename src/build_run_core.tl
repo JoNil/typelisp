@@ -30,6 +30,7 @@
 (import compiler_object_archive as archive_object)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import linker_elf_static as static_elf)
+(import compiler_opt_level as opt_level)
 (import linker_pe_static as static_pe)
 (import linker_pe_manifest as pe_manifest)
 (import linker_pe_pair as pe_pair)
@@ -2166,6 +2167,7 @@
   [obj-path : String]
   [bin-path : String]
   [link-inputs : SourceToolNativeLink]
+  [opt-level : i64]
   [debug? : bool]
   [pdb-name : String]
   [external-fallback : (&mut bool)]
@@ -2208,6 +2210,7 @@
                   (if debug?
                     (static_elf.RequireDwarf)
                     (static_elf.Preserve))
+                  (opt_level.opt-level-size? opt-level)
                   (source-tool-explaining? (& link-inputs)))))
               [(Linked)
                 (source-tool-native-event! target "typelisp-static-elf-v1" 0)
@@ -2401,6 +2404,7 @@
   [obj-path : String]
   [bin-path : String]
   [link-inputs : SourceToolNativeLink]
+  [opt-level : i64]
   [debug? : bool]
   [pdb-name : String]
   [external-fallback : (&mut bool)]
@@ -2415,6 +2419,7 @@
       obj-path
       bin-path
       link-inputs
+      opt-level
       debug?
       pdb-name
       external-fallback
@@ -2429,6 +2434,7 @@
   [bin-path : String]
   [object-unit : (& mir_obj.MirObjectUnit)]
   [link-inputs : SourceToolNativeLink]
+  [opt-level : i64]
   [debug? : bool])
   (:cold) : SourceToolCommandStatus
   (let
@@ -2455,6 +2461,7 @@
       obj-path
       bin-path
       link-inputs
+      opt-level
       debug?
       pdb-name
       (&mut fallback)
@@ -2843,6 +2850,7 @@
             (string.copy (& files.bin))
             (& object-unit)
             (source-tool-link-inputs-with-hydrated-archives link-inputs)
+            opt-level
             debug-info)])]
     (unless
       (= lower-owner 0)

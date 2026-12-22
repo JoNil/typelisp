@@ -1,0 +1,6 @@
+path	required	advisory	reason
+tests/safety/dropped_length_dominated_trap.tl	stage2-global-initializers	@corpus	tests/codegen/runtime.d/dropped-length.cases also builds this source at every level.
+tests/safety/dropped_length_family_trap.tl	stage2-global-initializers	@corpus	tests/codegen/runtime.d/dropped-length.cases also builds this source at every level.
+tests/safety/loop_limit_*	stage2-global-initializers	@corpus	tests/codegen/runtime.d/loop-limit-negative.cases also builds these sources at every level.
+tests/safety/mask_sign_divide_trap.tl	stage2-global-initializers	@corpus	tests/codegen/runtime.d/mask-sign.cases also builds this source at every level.
+tests/safety/mask_sign_remainder_trap.tl	stage2-global-initializers	@corpus	tests/codegen/runtime.d/mask-sign.cases also builds this source at every level.
