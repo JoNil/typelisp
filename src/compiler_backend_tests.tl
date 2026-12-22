@@ -24365,6 +24365,48 @@ entry:
     (compiler-backend-gep-load-cmp-branch-emergency-preserved-ok?)
     "a GAP9 compare's emergency base scratch clobbered the register rhs"))
 
+;; #12497: the same for the plain load+compare+branch fold.
+(test
+  backend-load-cmp-branch-emergency-scratch-preserves-operand
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-emergency-ctx-asm
+        "load_cmp_branch_emergency"
+        (irt.instrs
+          "%1 = mov 1 : i64
+           %2 = mov 2 : i64
+           %3 = mov 3 : i64
+           %4 = mov 4 : i64
+           %5 = mov 5 : i64
+           %6 = mov 6 : i64
+           %7 = mov 7 : i64
+           %8 = mov 8 : i64
+           %9 = mov 9 : i64
+           %21 = load %0 : i64
+           %22 = lt %21, %1 : i64
+           branch %22, lo, hi")
+        (irt.blocks
+          "lo:
+             %30 = mov %1 : i64
+             %31 = mov %2 : i64
+             %32 = mov %3 : i64
+             %33 = mov %4 : i64
+             %34 = mov %5 : i64
+             %35 = mov %6 : i64
+             %36 = mov %7 : i64
+             %37 = mov %8 : i64
+             %38 = mov %9 : i64
+             return
+           hi:
+             return")
+        (reg-homes
+          "%1=%r9 %2=%rcx %3=%rdx %4=%r10 %5=%r11 %6=%r8 %7=%rsi %8=%rdi %9=%rax")
+        40
+        13)
+      (has "    cmpq %r9, (%")
+      (lacks "    movq -8(%rbp), %r9\n" "    cmpq %r9, (%r9)\n"))
+    "a load compare's emergency pointer scratch clobbered the register rhs"))
+
 (define (compiler-backend-copy-bytes-direct-home-shape-ok?) : bool
   (let
     [assignments : regalloc.CompilerRegAssignmentTable

@@ -560,7 +560,7 @@
           [(Ok image)
             (Ok
               image.compiler-build-hash
-              (string.copy (& payload.embedded-stdlib-tlci-source-hash))
+              (payload.embedded-stdlib-tlci-source-hash)
               image.rodata)])))))
 
 (define (compiler-embedded-stdlib-tlci-session-open! [index : i64]) : bool
