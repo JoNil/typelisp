@@ -8549,6 +8549,32 @@
             (& vector-pool))
           (cabi.compiler-abi-vector-register-id 6))))))
 
+;; #12514: two mask parameters last read by the first instruction are both
+;; live in the prologue, so they need two homes.
+(cfg
+  test
+  (define (compiler-reg-mask-entry-touch-home [pre-end : i64] [end : i64]) : i64
+    (compiler-reg-xmm-ownership-fixed-home
+      (cabi.compiler-abi-mask-register-id 1)
+      (& (compiler-reg-xmm-ownership-intervals 0 pre-end 0 end))
+      0
+      end
+      (& (reg.compiler-reg-mask-registers)))))
+
+(cfg
+  test
+  (define (compiler-reg-mask-entry-touch-ok?) : bool
+    (and
+      (=
+        (compiler-reg-mask-entry-touch-home 0 0)
+        (cabi.compiler-abi-mask-register-id 2))
+      (=
+        (compiler-reg-mask-entry-touch-home 0 4)
+        (cabi.compiler-abi-mask-register-id 2))
+      (=
+        (compiler-reg-mask-entry-touch-home 4 0)
+        (cabi.compiler-abi-mask-register-id 2)))))
+
 (cfg
   test
   (define (compiler-reg-dense-mask-on-vector-homes-ok?) : bool
@@ -9538,6 +9564,14 @@
     (test.assert-true
       (compiler-reg-xmm-physical-ownership-ok?)
       "XMM-family physical ownership rejects overlap and permits liveness holes")))
+
+(cfg
+  test
+  (test
+    regalloc-mask-entry-touch
+    (test.assert-true
+      (compiler-reg-mask-entry-touch-ok?)
+      "Mask parameters last read by the first instruction take separate homes")))
 
 (cfg
   test

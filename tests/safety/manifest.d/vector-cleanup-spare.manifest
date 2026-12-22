@@ -1,0 +1,6 @@
+# Safety corpus cases: the public `spare` words of a cleanup-owning Vec never get two owners (#11384).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+vector_cleanup_spare_forge_ok|run-exit|tests/safety/vector_cleanup_spare_forge_ok.tl|42|-
+vector_cleanup_spare_arena_reject|check-fail|tests/safety/vector_cleanup_spare_arena_reject.tl|-|cannot store region-tagged value into struct field
+vector_cleanup_grow_in_with_arena_reject|check-fail|tests/safety/vector_cleanup_grow_in_with_arena_reject.tl|-|cannot call `push-ref!` here: it allocates in the active arena
