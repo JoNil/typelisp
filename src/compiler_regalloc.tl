@@ -25365,8 +25365,8 @@
 ;; walk (compiler-backend-collect-program-collections-with-iag, a TOTAL match
 ;; over the IR that already visits every operand of every instruction of every
 ;; function AND every global initializer, so a new IR shape cannot silently
-;; escape it), and `known?` gates every answer: any path that reaches the
-;; allocator without that walk having run gets `false` (no cell is frozen).
+;; escape it), and the own cells are published only after that walk: any path
+;; that reaches the allocator without it finds no own cell, so none is frozen.
 ;;
 ;; That argument needs every writer to be in this program, so only a cell that no
 ;; other object can name qualifies: a package can change its own global in any
@@ -25377,11 +25377,8 @@
   (reg_i64_i64_map.with-capacity 8))
 (define compiler-reg-nonfrozen-globals : reg_i64_i64_map.Map
   (reg_i64_i64_map.with-capacity 8))
-(define compiler-reg-frozen-globals-known? : bool
-  false)
 
 (define (compiler-reg-frozen-globals-begin!) : unit
-  (set! compiler-reg-frozen-globals-known? false)
   (set! compiler-reg-own-globals (reg_i64_i64_map.with-capacity 8))
   (set! compiler-reg-nonfrozen-globals (reg_i64_i64_map.with-capacity 8)))
 
@@ -25394,12 +25391,10 @@
   [externs : (& ir.CompilerIrExternSeq)]) : unit
   (set!
     compiler-reg-own-globals
-    (ir.compiler-ir-own-cells globals functions externs))
-  (set! compiler-reg-frozen-globals-known? true))
+    (ir.compiler-ir-own-cells globals functions externs)))
 
 (define (compiler-reg-global-frozen? [name : i64]) : bool
   (and
-    compiler-reg-frozen-globals-known?
     (not compiler-reg-program-maps-suppressed?)
     (reg_i64_i64_map.contains? (& compiler-reg-own-globals) name)
     (not (reg_i64_i64_map.contains? (& compiler-reg-nonfrozen-globals) name))))
