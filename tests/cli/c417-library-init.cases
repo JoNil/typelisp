@@ -1006,7 +1006,7 @@ exec "{{dir}}/lld.exe"
 exit 42
 
 # Windows has no runtime member that gives a C program an arena, so a library
-# that allocates must fail to link there, never start with a broken arena.
+# that allocates must fail to link there, never start with a broken arena (#12599).
 case c417-allocating-windows
 hosts windows
 file typelisp.pkg

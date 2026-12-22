@@ -4027,6 +4027,14 @@ A library with no global to initialize has no constructor, and reading the
 arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.
 
+On Linux an exported function may allocate on any thread of the C program, with
+or without a constructor, if the program links the sysroot `libstdlib.a`. The
+thread that calls it has no current arena at first, like a new TypeLisp thread
+(`arena.current` is null), and its first allocation outside a scope makes one.
+No TypeLisp code runs when a thread that C created exits, so that arena is never
+freed. `with-scratch` and `with-arena` free what their body allocated, as they
+do elsewhere. On Windows a library that allocates does not link into a C program.
+
 Example:
 ```lisp test=check name=extern-declaration
 (extern (foreign-add [a : i64] [b : i64]) : i64)

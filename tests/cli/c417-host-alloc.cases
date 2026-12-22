@@ -1,0 +1,413 @@
+# A library that allocates works in a C program on Linux (#12453). `libstdlib.a`
+# gives every thread, whoever made it, a current-arena slot that starts at one
+# shared, empty, read-only arena, so nothing has to run first. None of these
+# libraries has a global to initialize, so none has a constructor. Before, the
+# slot held 0 and the first allocation crashed.
+do none
+target -
+hosts linux
+opt 0 1 2 s
+
+# The first use of an arena on the main thread and on new threads: a plain
+# allocation, a reset, a scoped arena and an abort. `check` runs every export in
+# a new process, so each is a real first use, and also requires that the shared
+# arena is read-only and unchanged. `poke` writes to it and must crash.
+case c417-host-first-use
+file typelisp.pkg
+(package (name "c417first") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.arena)
+(import stdlib.io)
+(import stdlib.str_cat as sc)
+(import stdlib.string)
+(define (text [n : i64]) : i64
+  (string.string-length (& (sc.str-cat "abc" (string.int->string n)))))
+(define (plain [n : i64]) (:export-symbol "c417_plain") : i64 (text n))
+(define (reset [n : i64]) (:export-symbol "c417_reset") : i64
+  (begin
+    (unsafe (arena.rewind (arena.mark)))
+    (text n)))
+(define (used-reset [n : i64]) (:export-symbol "c417_used_reset") : i64
+  (let [mark : arena.ArenaMark (arena.mark)]
+    [used : i64 (text n)]
+    (unsafe (arena.rewind mark))
+    (+ (- used used) (text n))))
+(define (scratch [n : i64]) (:export-symbol "c417_scratch") : i64
+  (with-scratch (text n)))
+(define (scoped [n : i64]) (:export-symbol "c417_arena") : i64
+  (with-arena a (text n)))
+(define (stop [n : i64]) (:export-symbol "c417_panic") : i64
+  (if (= n 0) 0 (io.panic "first use")))
+(define (bounds [n : i64]) (:export-symbol "c417_bounds") : i64
+  (let [a : (Array i64 2) (array 1 2)] (array-ref a n)))
+end-file
+file main.c
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef long long (*export)(long long);
+long long c417_plain(long long), c417_reset(long long), c417_used_reset(long long),
+    c417_scratch(long long), c417_arena(long long), c417_panic(long long), c417_bounds(long long);
+extern unsigned char __tl_null_arena[64];
+static const struct { const char *name; export call; } exports[] = {
+    {"plain", c417_plain}, {"reset", c417_reset}, {"used-reset", c417_used_reset},
+    {"scratch", c417_scratch}, {"arena", c417_arena}, {"panic", c417_panic}, {"bounds", c417_bounds}};
+static export call;
+static int wrong;
+static void *use(void *n) {
+    if (call((long)n) != 7 || call((long)n) != 7) __atomic_store_n(&wrong, 1, __ATOMIC_SEQ_CST);
+    return 0;
+}
+static int read_only(void) {
+    unsigned long at = (unsigned long)__tl_null_arena, low, high;
+    char line[512], mode[8];
+    int result = 0;
+    FILE *maps = fopen("/proc/self/maps", "r");
+    while (fgets(line, sizeof line, maps))
+        if (sscanf(line, "%lx-%lx %7s", &low, &high, mode) == 3 && at >= low && at < high) result = mode[1] == '-';
+    fclose(maps);
+    return result;
+}
+int main(int argc, char **argv) {
+    int threads = atoi(argv[2]);
+    pthread_t thread[32];
+    (void)argc;
+    if (!strcmp(argv[1], "poke")) { *(volatile unsigned char *)&__tl_null_arena[48] = 0; return 2; }
+    for (unsigned i = 0; i < sizeof exports / sizeof *exports; i++)
+        if (!strcmp(argv[1], exports[i].name)) call = exports[i].call;
+    if (!read_only()) return 3;
+    if (!threads) use((void *)1234L);
+    for (int i = 0; i < threads; i++) if (pthread_create(&thread[i], 0, use, (void *)(1000L + i))) return 4;
+    for (int i = 0; i < threads; i++) pthread_join(thread[i], 0);
+    for (int i = 0; i < 64; i++) if (__tl_null_arena[i] != (i == 48 ? 17 : 0)) return 5;
+    return wrong ? 6 : 42;
+}
+end-file
+file check.sh
+# usage: check.sh DIR COMPILER; reports each failure on stderr, then prints the count
+cd "$1" || exit 1
+ulimit -c 0
+exec 3>&2
+stdlib=$(dirname "$2")/lib/x86_64-unknown-linux-gnu/libstdlib.a count=0 failed=0
+expect() { # STATUS TEXT EXPORT THREADS
+    ./prog "$3" "$4" > out 2>&1
+    status=$?
+    count=$((count + 1))
+    if [ "$status" != "$1" ] || { [ -n "$2" ] && ! grep -q "$2" out; }; then
+        failed=1
+        echo "$mode $3 on $4 threads: status $status, expected $1 and '$2'" >&3
+        cat out >&3
+    fi
+}
+if nm target/dev/libc417first.a 2> /dev/null | grep tl_library_init; then exit 1; fi
+for mode in -no-pie -pie -static; do
+    cc $mode -pthread main.c target/dev/libc417first.a "$stdlib" -o prog 2> link || { cat link >&3; exit 1; }
+    for export in plain reset used-reset scratch arena; do
+        expect 42 '' $export 0
+        expect 42 '' $export 32
+    done
+    expect 134 'first use' panic 0
+    expect 134 'first use' panic 1
+    expect 134 'bounds' bounds 0
+    expect 134 'bounds' bounds 1
+    expect 139 '' poke 0
+done 2> /dev/null # the shell reports each intended crash
+echo "$count checks"
+exit "$failed"
+end-file
+step source
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-check
+exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"
+stdout contains 45 checks
+step prebuilt
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-check
+exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"
+stdout contains 45 checks
+
+# `with-scratch` or `with-arena` around an export's body frees what a call used:
+# a million calls that each allocate must not grow the program. `plain` shows
+# that the same calls do grow it without a scope (docs/packages.md).
+case c417-host-scoped-memory
+file typelisp.pkg
+(package (name "c417scope") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.str_cat as sc)
+(import stdlib.string)
+(define (text [n : i64]) : i64
+  (string.string-length (& (sc.str-cat "abc" (string.int->string n)))))
+(define (plain [n : i64]) (:export-symbol "c417_plain") : i64 (text n))
+(define (scratch [n : i64]) (:export-symbol "c417_scratch") : i64
+  (with-scratch (text n)))
+(define (scoped [n : i64]) (:export-symbol "c417_arena") : i64
+  (with-arena a (text n)))
+end-file
+file main.c
+#include <stdio.h>
+long long c417_plain(long long), c417_scratch(long long), c417_arena(long long);
+static long resident_kib(void) {
+    long size = 0, pages = 0;
+    FILE *file = fopen("/proc/self/statm", "r");
+    if (fscanf(file, "%ld %ld", &size, &pages) != 2) return -1;
+    fclose(file);
+    return pages * 4;
+}
+static long growth(long long (*call)(long long)) {
+    long before = resident_kib();
+    for (int i = 0; i < 1000000; i++) if (call(1234567) != 10) return -1;
+    return resident_kib() - before;
+}
+int main(void) {
+    long scratch = growth(c417_scratch), arena = growth(c417_arena), plain = growth(c417_plain);
+    printf("growth in KiB: scratch %ld, arena %ld, plain %ld\n", scratch, arena, plain);
+    return scratch >= 0 && scratch < 2048 && arena >= 0 && arena < 2048 && plain > 8192 ? 42 : 1;
+}
+end-file
+file link.sh
+cc -no-pie "$1/main.c" "$1/target/dev/libc417scope.a" "$(dirname "$2")/lib/x86_64-unknown-linux-gnu/libstdlib.a" -o "$1/prog"
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}"
+step run
+exec "{{dir}}/prog"
+exit 42
+
+# Two libraries built with the prebuilt stdlib link in either order and use one
+# slot: on each thread both see the same current arena, and no other thread does.
+# A TypeLisp executable that hosts such a library shares its own slot with it.
+case c417-host-two-libraries
+file one/typelisp.pkg
+(package (name "c417one") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file one/src/lib.tl
+(import stdlib.arena)
+(import stdlib.str_cat as sc)
+(import stdlib.string)
+(define (slot) (:export-symbol "c417_one") : i64
+  (let [n : i64 (string.string-length (& (sc.str-cat "abc" (string.int->string 1234))))]
+    (if (= n 7) (arena.raw-handle (arena.current)) 0)))
+end-file
+file two/typelisp.pkg
+(package (name "c417two") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file two/src/lib.tl
+(import stdlib.arena)
+(define (slot) (:export-symbol "c417_two") : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+    (+ (array-ref a 1) (arena.raw-handle (arena.current)))))
+end-file
+file main.c
+#include <pthread.h>
+long long c417_one(void), c417_two(void);
+static long long seen[9];
+static void *use(void *at) {
+    long long one = c417_one(), two = c417_two();
+    *(long long *)at = one == two && one == c417_one() ? one : 0;
+    return 0;
+}
+int main(void) {
+    pthread_t thread[8];
+    use(&seen[8]);
+    for (int i = 0; i < 8; i++) if (pthread_create(&thread[i], 0, use, &seen[i])) return 2;
+    for (int i = 0; i < 8; i++) pthread_join(thread[i], 0);
+    for (int i = 0; i < 9; i++) {
+        if (!seen[i]) return 3;
+        if (i < 8 && seen[i] == seen[8]) return 4;
+    }
+    return 42;
+}
+end-file
+file main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(extern (one) : i64 (:symbol "c417_one"))
+(extern (two) : i64 (:symbol "c417_two"))
+(define (main) : i64
+  (let [own : String (string.int->string 1234)]
+    [mine : i64 (arena.raw-handle (arena.current))]
+    (if (and (= (string.string-length (& own)) 4) (!= mine 0) (= mine (unsafe (one))) (= mine (unsafe (two))))
+      42
+      1)))
+end-file
+file link.sh
+# usage: link.sh DIR COMPILER FIRST SECOND
+cc -no-pie -pthread "$1/main.c" "$1/$3/target/dev/libc417$3.a" "$1/$4/target/dev/libc417$4.a" "$(dirname "$2")/lib/x86_64-unknown-linux-gnu/libstdlib.a" -o "$1/prog"
+end-file
+step one
+run build --manifest-path "{{dir}}/one/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step two
+run build --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step one-first
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" one two
+step one-first-run
+exec "{{dir}}/prog"
+exit 42
+step two-first
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" two one
+step two-first-run
+exec "{{dir}}/prog"
+exit 42
+step bin-one-first
+run build "{{dir}}/main.tl" --link-arg "{{dir}}/one/target/dev/libc417one.a" --link-arg "{{dir}}/two/target/dev/libc417two.a" --opt-level {{opt}} -o "{{dir}}/bin"
+stdout contains Built
+step bin-one-first-run
+exec "{{dir}}/bin"
+exit 42
+step bin-two-first
+run build "{{dir}}/main.tl" --link-arg "{{dir}}/two/target/dev/libc417two.a" --link-arg "{{dir}}/one/target/dev/libc417one.a" --opt-level {{opt}} -o "{{dir}}/bin"
+stdout contains Built
+step bin-two-first-run
+exec "{{dir}}/bin"
+exit 42
+
+# TODAY'S BEHAVIOUR, NOT A PROMISE (#12598). With `--no-prebuilt-stdlib` each
+# library carries the stdlib functions it uses in one archive member. When the
+# later library needs one that the earlier lacks, its member brings a second copy
+# of those they share. When #12598 is fixed, `a-first` must link and exit 42 too.
+case c417-host-two-source-libraries
+file a/typelisp.pkg
+(package (name "c417a") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file a/src/lib.tl
+(import stdlib.string)
+(define (f) (:export-symbol "c417_a") : bool (string.eq "x" "y"))
+end-file
+file b/typelisp.pkg
+(package (name "c417b") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file b/src/lib.tl
+(import stdlib.string)
+(define (f) (:export-symbol "c417_b") : bool
+  (and (string.eq "x" "x") (string.is-string-prefix-at "xy" "y" 1)))
+end-file
+file main.c
+#include <stdbool.h>
+bool c417_a(void), c417_b(void);
+int main(void) { return !c417_a() && c417_b() ? 42 : 1; }
+end-file
+file link.sh
+# usage: link.sh DIR COMPILER FIRST SECOND
+cc -no-pie "$1/main.c" "$1/$3/target/dev/libc417$3.a" "$1/$4/target/dev/libc417$4.a" "$(dirname "$2")/lib/x86_64-unknown-linux-gnu/libstdlib.a" -o "$1/$3-first"
+end-file
+step a
+run build --manifest-path "{{dir}}/a/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step b
+run build --manifest-path "{{dir}}/b/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step b-first
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" b a
+step b-first-run
+exec "{{dir}}/b-first"
+exit 42
+step a-first
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" a b
+exit nonzero
+stderr contains multiple definition of `_tl_stdlib_string_stdlib_string_eq'
+test ! -e "{{dir}}/a-first"
+
+# A C shared library cannot hold a library that allocates: its code expects the
+# arena slot in the executable, and the link fails. One that does not allocate
+# works with `-Wl,-Bsymbolic`, linked or opened later.
+case c417-host-shared-library
+file plain/typelisp.pkg
+(package (name "c417plain") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file plain/src/lib.tl
+(define base : i64 40)
+(define (answer) (:export-symbol "c417_answer") : i64 (+ base 2))
+end-file
+file alloc/typelisp.pkg
+(package (name "c417alloc") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file alloc/src/lib.tl
+(define (answer) (:export-symbol "c417_answer") : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+    (+ 42 (array-ref a 1))))
+end-file
+file wrap.c
+long long c417_answer(void);
+long long wrapped(void) { return c417_answer(); }
+end-file
+file linked.c
+long long wrapped(void);
+int main(void) { return (int)wrapped(); }
+end-file
+file opened.c
+#include <dlfcn.h>
+int main(int argc, char **argv) {
+    void *library = dlopen(argv[argc - 1], RTLD_NOW);
+    return library ? (int)((long long (*)(void))dlsym(library, "wrapped"))() : 1;
+}
+end-file
+file link.sh
+# usage: link.sh DIR COMPILER LIBRARY [FLAG]
+cc -shared -fPIC $4 "$1/wrap.c" "$1/$3/target/dev/libc417$3.a" "$(dirname "$2")/lib/x86_64-unknown-linux-gnu/libstdlib.a" -o "$1/lib$3.so"
+end-file
+step plain
+run build --manifest-path "{{dir}}/plain/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step plain-shared
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" plain -Wl,-Bsymbolic
+step linked
+exec cc "{{dir}}/linked.c" "{{dir}}/libplain.so" -o "{{dir}}/linked"
+step linked-run
+exec "{{dir}}/linked"
+exit 42
+step opened
+exec cc "{{dir}}/opened.c" -o "{{dir}}/opened" -ldl
+step opened-run
+exec "{{dir}}/opened" "{{dir}}/libplain.so"
+exit 42
+step alloc
+run build --manifest-path "{{dir}}/alloc/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step alloc-shared
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" alloc
+exit nonzero
+stderr contains R_X86_64_
+test ! -e "{{dir}}/liballoc.so"
+step alloc-symbolic
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" alloc -Wl,-Bsymbolic
+exit nonzero
+stderr contains R_X86_64_TPOFF32
+test ! -e "{{dir}}/liballoc.so"
+
+# A TypeLisp executable has its own slot and its own empty arena, and the ones
+# for C programs must not stay in it as well. It has no initialized thread-local
+# data, two thread-local words, and one definition of each symbol, in zeroed
+# memory. That holds for any program, so the size of a small one is not pinned.
+case c417-host-executable-size
+file main.tl
+(import stdlib.str_cat as sc)
+(import stdlib.string)
+(define (main) : i64
+  (+ 35 (string.string-length (& (sc.str-cat "abc" (string.int->string 1234))))))
+end-file
+file check.sh
+readelf -SW "$1" > "$1.sections" && nm "$1" > "$1.symbols" || exit 1
+! grep -E '[.]tdata|tl_null_arena' "$1.sections" || exit 1
+grep -E '[.]tbss +NOBITS +[0-9a-f]+ [0-9a-f]+ 000010 ' "$1.sections" || { cat "$1.sections"; exit 1; }
+for symbol in tl_current_arena tl_thread_local_word __tl_null_arena; do
+    [ "$(grep -c " [bB] $symbol\$" "$1.symbols")" = 1 ] && [ "$(grep -c " $symbol\$" "$1.symbols")" = 1 ] || { grep " $symbol\$" "$1.symbols"; exit 1; }
+done
+end-file
+step build
+run build "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/prog"
+stdout contains Built
+step run
+exec "{{dir}}/prog"
+exit 42
+step check
+exec sh "{{dir}}/check.sh" "{{dir}}/prog"
