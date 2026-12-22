@@ -4024,7 +4024,9 @@ the ordinary `(-> ...)` value would erase the checker-only unsafe-call effect.
 This fail-closed rule covers inferred and annotated locals and globals,
 branches, arguments and returns, assignment, aggregates, and captures. A
 field or payload `(:cleanup ...)` hook, which the compiler calls implicitly,
-cannot name an unsafe declaration either.
+cannot name an unsafe declaration either. Nor can a `defdispatch` variant
+(E0219), since calls through the dispatch are ordinary safe calls; it names a
+safe wrapper instead.
 
 An unsafe function body is still checked as ordinary safe code unless the body
 itself uses `(unsafe ...)`. The same safe boundary applies to a lambda body:
@@ -7582,6 +7584,10 @@ Rules:
   `scalar`.
 - All variants must be top-level functions with identical parameter and
   return types; the logical dispatch name has that same function type.
+- A variant must not be an unsafe declaration (§4.3.1), whether a function or
+  an `extern`: a call to the logical name needs no `unsafe` context, so it
+  would skip the variant's own check. The rejection is E0219 and names the
+  variant function.
 - The scalar variant is compiled in scalar mode. ISA variants are compiled
   with their declared backend mode; unsupported body shapes produce
   backend-mode diagnostics rather than silently changing semantics.
@@ -7609,8 +7615,9 @@ Rules:
   functions are ordinary values reachable the same way.
 - Diagnostics must cover missing scalar fallback, duplicate variants for the
   same ISA, unsupported ISA names, unknown variant function names, mismatched
-  signatures, using the logical dispatch name as one of its own variants, and
-  using another dispatch declaration as a variant. The last two rules exclude
+  signatures, an unsafe variant, using the logical dispatch name as one of its
+  own variants, and using another dispatch declaration as a variant. The last
+  two rules exclude
   recursive dispatch declarations, whose resolver cycles have no specified
   model.
 

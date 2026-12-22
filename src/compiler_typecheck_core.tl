@@ -61170,6 +61170,80 @@
       (Err "typecheck: duplicate defdispatch ISA variant")
       (tc-dispatch-variant-signatures-from ctx name variants 0 No))))
 
+;; The span the parser recorded for variant TARGET of the `defdispatch` in SLOT
+;; of DECLS. A generated dispatch has none.
+(define (tc-dispatch-variant-span
+  [ctx : TcContext]
+  [decls : (& ast.AstDeclList)]
+  [slot : i64]
+  [target : i64])
+  (:cold) : TcMaybeAstSourceSpan
+  (let
+    [control : i64 (tc-job-state-parser-control (tc-context-job-state ctx))]
+    (when (= control 0) (return No))
+    (match (parser.compiler-parse-semantic-origin-run-in-state
+      control
+      decls
+      slot)
+      [(None) No]
+      [(Some run)
+        (for [i
+          (iterator.range
+            0
+            (parser.compiler-parse-semantic-origin-run-len (& run)))]
+          (let
+            [origin
+              (parser.compiler-parse-semantic-origin-run-get
+                (& run)
+                i
+                (parser.compiler-parse-semantic-origin-fallback))]
+            (match origin.kind
+              [(DispatchFunction)
+                (when (= target 0) (return (Some origin.span)))
+                (-= target 1)]
+              [_ unit])))
+        No])))
+
+;; A call through a dispatch is an ordinary safe call, so no variant of the
+;; declaration in SLOT of DECLS may be an unsafe one. The symbol table indexes
+;; declarations without their `unsafe` wrapper, so the binding's marker answers.
+(define (tc-dispatch-variants-safe
+  [ctx : TcContext]
+  [top-env : TcTypeEnv]
+  [decls : (& ast.AstDeclList)]
+  [slot : i64]) : ResultTcUnit
+  (match (ast.ast-decl-list-ref-borrowed decls slot)
+    [(DefDispatch _ _ variants)
+      (for [i (iterator.range 0 variants.len)]
+        (match (& (array-ref variants.slots i))
+          [(Variant _ name)
+            (let
+              [index : i64 (tc-dispatch-variant-decl-index ctx name)]
+              (when
+                (and
+                  (>= index 0)
+                  (match (tc-lookup-unsafe-key-id
+                    top-env
+                    (tc-tli-hydrated-decl-canonical-id ctx index))
+                    [(Ok _ unsafe) unsafe]
+                    [(Err _) false]))
+                (let
+                  [message
+                    (str_cat.str-cat
+                      (cdiag.compiler-diagnostic-typecheck-tag
+                        (UnsafeCallableEffect))
+                      "typecheck: defdispatch variant "
+                      (tc-env-key-name-text
+                        (tc-dispatch-name-source-id ctx name))
+                      " is an unsafe callable, which safe code could call through the dispatch; name a safe function that calls it inside unsafe")]
+                  (return
+                    (Err
+                      (match (tc-dispatch-variant-span ctx decls slot i)
+                        [(Some span) (tc-located-error span message)]
+                        [(No) message]))))))]))
+      Ok]
+    [_ Ok]))
+
 ;; Whether `decl` is a `defdispatch`.
 (define (tc-decl-dispatch? [decl : (& ast.AstDecl)]) : bool
   (match decl
@@ -158341,7 +158415,15 @@
                   (set! prev-sp (tc-selected-source-path-set! dctx dp))
                   (set!
                     checked
-                    (tc-check-decl-with-global-env dctx le ge decl (&mut tile)))
+                    (match (tc-dispatch-variants-safe dctx top-env decls ci)
+                      [(Ok)
+                        (tc-check-decl-with-global-env
+                          dctx
+                          le
+                          ge
+                          decl
+                          (&mut tile))]
+                      [(Err message) (Err message)]))
                   (when bo? (tc-obs-tile! obs.address 0))
                   (when skip? (tc-context-set-semantic-observer! dctx obs))
                   (set! dp (tc-selected-source-path-set! dctx prev-sp))

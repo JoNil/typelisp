@@ -485,7 +485,8 @@ Description:
     A function or extern declared unsafe was used as a plain function value.
     The ordinary function-pointer type cannot retain its required unsafe-call
     effect, so storing, passing, returning, branching over, or capturing the
-    value would allow a later safe call.
+    value would allow a later safe call. A defdispatch variant is the same: calls
+    through the dispatch are ordinary safe calls.
 
 Minimal failing example:
     (unsafe (define (danger [value : i64]) : i64 value))
