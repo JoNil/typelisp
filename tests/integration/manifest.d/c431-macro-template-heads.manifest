@@ -1,0 +1,5 @@
+# Native integration cases: forms a declaration macro's template spells back as source (#12538).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+macro_template_replace|all|0,1,2|tests/integration/macro_template_replace.tl|42|-|-|stdlib/comptime.tl|-
+macro_template_neg|all|0,1,2|tests/integration/macro_template_neg.tl|42|-|-|-|-

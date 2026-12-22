@@ -7460,10 +7460,61 @@
 
 ;; W3 step (c). The frozen-global answer is a PROGRAM fact the backend seeds, so
 ;; the gates are: unseeded (the default) refuses; seeded-and-not-a-cell-writer
-;; admits; a global the seeding walk saw written or address-taken refuses; and a
-;; narrow var type refuses (the cell read is always a full word, a narrow slot
+;; admits; a global the seeding walk saw written or address-taken refuses; a cell
+;; another object can name refuses (#12603); and a narrow var type refuses (the cell read is always a full word, a narrow slot
 ;; reloads extended). Both spellings of the read -- `mov %v <- Global g` and
 ;; `load %v, @g` -- must retain their respective operand interpretations.
+(cfg
+  test
+  (define (compiler-reg-seed-frozen-globals! [text : String]) : unit
+    (match (irt.program text)
+      [(Program globals functions externs _)
+        (begin
+          (reg.compiler-reg-frozen-globals-begin!)
+          (reg.compiler-reg-frozen-globals-finish!
+            (& globals)
+            (& functions)
+            (& externs)))])))
+
+;; Only a cell that this program alone can name is frozen: not one another object
+;; defines, not one it provides to a linked archive, and none of a library.
+(cfg
+  test
+  (define (compiler-reg-shared-global-not-frozen-ok?) : bool
+    (let
+      [cell : i64
+        (ir.compiler-ir-symbol-id (ir.compiler-ir-test-symbol "frozen"))]
+      [own "global @frozen : i64 = 7\n"]
+      [other "global @other : i64 = 7\n"]
+      [declare "extern @frozen symbol \"frozen\" : i64 abi typelisp"]
+      [main "\nfunction @main() -> unit vars 0 {\nentry:\nreturn\n}"]
+      [exported "\nfunction @exported() -> unit vars 0 {\nentry:\nreturn\n}"]
+      [own-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals! (str_cat.str-cat (& own) (& main)))
+          (reg.compiler-reg-global-frozen? cell))]
+      [foreign-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals!
+            (str_cat.str-cat (& other) (& declare) (& main)))
+          (reg.compiler-reg-global-frozen? cell))]
+      [provided-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals!
+            (str_cat.str-cat (& own) (& declare) " weak" (& main)))
+          (reg.compiler-reg-global-frozen? cell))]
+      [library-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals!
+            (str_cat.str-cat (& own) (& exported)))
+          (reg.compiler-reg-global-frozen? cell))]
+      (reg.compiler-reg-frozen-globals-begin!)
+      (and
+        own-frozen?
+        (not foreign-frozen?)
+        (not provided-frozen?)
+        (not library-frozen?)))))
+
 (cfg
   test
   (define (compiler-reg-remat-frozen-global-ok?) : bool
@@ -7477,8 +7528,8 @@
             (& cell)
             (& (compiler-reg-i64-ty))
             false))]
-      (reg.compiler-reg-frozen-globals-begin!)
-      (reg.compiler-reg-frozen-globals-finish!)
+      (compiler-reg-seed-frozen-globals!
+        "global @frozen : i64 = 7\nfunction @main() -> unit vars 0 {\nentry:\nreturn\n}")
       (let
         [seeded? : bool
           (reg.compiler-reg-remat-recompute-value?
@@ -17538,6 +17589,7 @@
     (cfg test (compiler-reg-remat-recompute-classifier-ok?) true)
     (cfg test (compiler-reg-remat-literal-assignment-ok?) true)
     (cfg test (compiler-reg-remat-frozen-global-ok?) true)
+    (cfg test (compiler-reg-shared-global-not-frozen-ok?) true)
     (cfg test (compiler-reg-remat-discount-weights-ok?) true)
     (cfg test (compiler-reg-remat-spill-weight-eviction-ok?) true)
     (cfg test (compiler-reg-remat-parameters-poisoned-ok?) true)
