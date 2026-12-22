@@ -14131,18 +14131,18 @@
 
 (defstruct CompilerRegInvariantFacts
   ;; A var whose VALUE is fixed for the whole activation: exactly one
-  ;; definition, and that definition is not a `Phi` (a phi is written once but
-  ;; holds a different value per iteration). Only such a var may be re-read as
-  ;; the base of a recomputed address.
+  ;; definition, that definition is not a `Phi` (a phi is written once but
+  ;; holds a different value per iteration), and its address is never taken.
+  ;; Only such a var may be re-read as the base of a recomputed address.
   (stable (__tl_dyn-array bool))
   ;; No instruction of this function can write a named global CELL, so a read of
   ;; one is invariant across the whole body (the per-function version of
   ;; `compiler-reg-global-frozen?`).
   (cells-clean bool))
 
-;; May a recomputed `gep BASE, K` re-read BASE here? A static address always
-;; may; a var only when its value cannot have changed since the original
-;; address was formed.
+;; May a recomputed `gep BASE, K` re-read BASE here? A static address or a
+;; literal always may; a var only when its value cannot have changed since the
+;; original address was formed. A `Global` operand reads a cell, so it never may.
 (define (compiler-reg-invariant-stable-base?
   [facts : (& CompilerRegInvariantFacts)]
   [base : (& ir.CompilerIrValue)]) : bool
@@ -14152,6 +14152,7 @@
         (>= var 0)
         (< var (array-length facts.stable))
         (array-ref facts.stable var))]
+    [(or (Global _) (RuntimeGlobal _)) false]
     [_ true]))
 
 ;; A descriptor HANDLE: the pointer word a `(__tl_dyn-array T)` value is,
@@ -14254,7 +14255,7 @@
   [def-counts : (& def-counts (__tl_dyn-array i64))]
   [addr-kinds : (&mut addr-kinds (__tl_dyn-array u8))]
   [addr-headers : (&mut addr-headers (__tl_dyn-array bool))]
-  [phi-defs : (&mut phi-defs (__tl_dyn-array bool))]
+  [varies : (&mut varies (__tl_dyn-array bool))]
   [writes : (&mut writes (__tl_dyn-array i64))]) : unit
   (match instr
     [(Gep dst base offset _)
@@ -14322,8 +14323,13 @@
           [_ unit]))]
     [(Phi dst _ _)
       (when
-        (and (>= dst 0) (< dst (array-length phi-defs)))
-        (set! (array-ref phi-defs dst) true))]
+        (and (>= dst 0) (< dst (array-length varies)))
+        (set! (array-ref varies dst) true))]
+    ;; A store through the address can change the var after its definition.
+    [(AddrOf _ src _)
+      (when
+        (and (>= src 0) (< src (array-length varies)))
+        (set! (array-ref varies src) true))]
     [(or (StorePtr addr _ ty) (StoreOwned addr _ ty))
       (let
         [element? : bool
@@ -14352,7 +14358,7 @@
             vars)]
         [addr-kinds : (__tl_dyn-array u8) (__tl_make-array u8 n)]
         [addr-headers : (__tl_dyn-array bool) (__tl_make-array bool n)]
-        [phi-defs : (__tl_dyn-array bool) (__tl_make-array bool n)]
+        [varies : (__tl_dyn-array bool) (__tl_make-array bool n)]
         [stable : (__tl_dyn-array bool)
           (unsafe
             (__tl_make-array-uninit bool n))]
@@ -14374,14 +14380,14 @@
                     def-counts
                     (&mut addr-kinds)
                     (&mut addr-headers)
-                    (&mut phi-defs)
+                    (&mut varies)
                     (&mut writes))))]))
         (for [v (iterator.range 0 n)]
           (set!
             (array-ref stable v)
             (and
               (= (compiler-reg-invariant-array-at def-counts v) 1)
-              (not (array-ref phi-defs v)))))
+              (not (array-ref varies v)))))
         (CompilerRegInvariantFacts stable (= (array-ref writes 0) 0)))]))
 
 (define (compiler-reg-remat-status-candidate-add-instr!

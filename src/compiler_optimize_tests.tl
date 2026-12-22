@@ -46376,6 +46376,56 @@ exit:
       "
 }")))
 
+;; A copy of a one-block loop reads each loop phi as the previous copy's back
+;; value. BACK is what %11 carries into the next trip.
+(define (opt-unroll-carried-value-unrolls? [back : String]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @unroll_carried(n=%0:i64, dst=%1:i64, src=%2:i64) -> i64 vars 13 {
+entry:
+  jump body
+body:
+  %3 = phi [0, entry], [%9, body] : i64
+  %11 = phi [7, entry], ["
+          back
+          ", body] : i64
+  %4 = gep %1, %3 : i64
+  %6 = gep %2, %3 : i64
+  %7 = load %6 : i64
+  store_ptr %4, %11 : i64
+  %9 = add %3, 1 : i64
+  %10 = lt %9, %0 : bool
+  branch %10, body, exit
+exit:
+  return %3
+}"))]
+    [out : ir.CompilerIrFunction
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& func)
+        (& opt-test-representations))]
+    (match (opt.opt-cfg-find-block-ref
+      (opt.opt-function-blocks out)
+      (ir.compiler-ir-label "body__unroll_guard"))
+      [(Some _) true]
+      [(No) false])))
+
+;; A `Global` operand reads a cell the loop's stores can change, so a copy that
+;; carried it as an operand would read the cell at another time.
+(test
+  unroll-refuses-carried-global
+  (test.assert-true
+    (opt-unroll-carried-value-unrolls? "%7")
+    "a carried var unrolls")
+  (test.assert-true
+    (opt-unroll-carried-value-unrolls? "3")
+    "a carried literal unrolls")
+  (test.assert-true
+    (not (opt-unroll-carried-value-unrolls? "@carried_cell"))
+    "a carried global cell is refused"))
+
 (define (opt-unroll-done-test-instrs
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [name : (& name str)]) : ir.CompilerIrInstrSeq
