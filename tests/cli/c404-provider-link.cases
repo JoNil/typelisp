@@ -224,7 +224,7 @@ end-file
 step cold
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 exit 3
-in file {{dir}}/dep/target/dev/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs
+in file {{dir}}/dep/target/dev/deps/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs
 contains source-provider 35:stdlib/variant.tl::stdlib.variant/a
 step warm-no-op
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
@@ -232,14 +232,14 @@ exit 0
 stdout contains Fresh
 stdout not-contains Built
 step poisoned-record
-sh printf 'source-provider 35:stdlib/variant.tl::stdlib.variant/b\n' >> "{{dir}}/dep/target/dev/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs"
+sh printf 'source-provider 35:stdlib/variant.tl::stdlib.variant/b\n' >> "{{dir}}/dep/target/dev/deps/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs"
 sh printf '(import dep.src.lib as dep) (define (main) : i64 (+ 1 (dep.answer)))\n' > "{{dir}}/app/src/main.tl"
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 exit 4
-in file {{dir}}/dep/target/dev/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs
+in file {{dir}}/dep/target/dev/deps/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs
 not-contains stdlib.variant/b
 step malformed-record
-sh sed -i 's/^tli-output /source-provider 3:abc\ntli-output /' "{{dir}}/dep/target/dev/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs"
+sh sed -i 's/^tli-output /source-provider 3:abc\ntli-output /' "{{dir}}/dep/target/dev/deps/{{lib-prefix}}dep{{lib-suffix}}.runtime-inputs"
 sh printf '(import dep.src.lib as dep) (define (main) : i64 (+ 2 (dep.answer)))\n' > "{{dir}}/app/src/main.tl"
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 exit 5

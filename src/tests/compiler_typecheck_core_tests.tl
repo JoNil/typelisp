@@ -4362,6 +4362,53 @@
 (cfg
   test
   (test
+    tc-lazy-import-stub-reset-clears-colliding-runs
+    (let
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+      [lap : i64 tc_core.tc-lazy-import-stub-capacity]
+      [found : i64 0]
+      [aliases : (Array i64 6)
+        (array 7 (+ 7 lap) 8 (+ 7 (* 2 lap)) 7 (+ 8 lap))]
+      ;; One home slot, two aliases of it re-recorded, and a run that a
+      ;; neighbouring home extends.
+      (for [index (iterator.range 0 (length aliases))]
+        (tc_core.tc-lazy-import-stub-record-for-job!
+          job
+          3
+          (array-ref aliases index)
+          11
+          false))
+      (tc_core.tc-lazy-import-stubs-reset-for-job! job)
+      (let
+        [data : tc_core.TcLazyImportStateData
+          (tc_core.tc-lazy-import-state-data
+            (tc_core.tc-macro-state-lazy-import state))]
+        (for [slot (iterator.range 0 lap)]
+          (when
+            (or
+              (!= (array-ref data.index-slots (* slot 3)) 0)
+              (!= (array-ref data.alias-slots slot) 0))
+            (+= found 1))))
+      (test.assert-i64-eq 0 found "every recorded slot is empty again")
+      (tc_core.tc-lazy-import-stub-record-for-job! job 3 (+ 7 lap) 12 false)
+      (test.assert-true
+        (match (tc_core.tc-lazy-import-stub-target-id-for-state state 3 7)
+          [(Some _) false]
+          [(No) true])
+        "a reset alias is unknown")
+      (test.assert-true
+        (match (tc_core.tc-lazy-import-stub-target-id-for-state
+          state
+          3
+          (+ 7 lap))
+          [(Some target) (= target 12)]
+          [(No) false])
+        "a new record is found from its home slot"))))
+
+(cfg
+  test
+  (test
     tc-type-handle-cache-job-isolation-and-symbol-rebinding
     (let
       [job-a : tc_core.TcJobState (tc_core.tc-job-state-new)]

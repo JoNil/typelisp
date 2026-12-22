@@ -131,7 +131,7 @@ in file {{dir}}/target/dev/manifest_app{{exe}}.runtime-inputs
 contains opt-level 1:1
 contains debug 4:true
 contains backend 6:scalar
-in file {{dir}}/vendor/dep/target/dev/{{lib-prefix}}manifest_dep{{lib-suffix}}.runtime-inputs
+in file {{dir}}/vendor/dep/target/dev/deps/{{lib-prefix}}manifest_dep{{lib-suffix}}.runtime-inputs
 contains opt-level 1:0
 contains debug 5:false
 contains backend 4:sse2
@@ -149,11 +149,11 @@ in file {{dir}}/target/release/manifest_app{{exe}}.runtime-inputs
 contains opt-level 1:0
 contains debug 5:false
 contains backend 4:sse2
-in file {{dir}}/vendor/dep/target/release/{{lib-prefix}}manifest_dep{{lib-suffix}}.runtime-inputs
+in file {{dir}}/vendor/dep/target/release/deps/{{lib-prefix}}manifest_dep{{lib-suffix}}.runtime-inputs
 contains opt-level 1:1
 contains debug 4:true
 contains backend 6:scalar
-in file {{dir}}/vendor/dep/target/release/manifest_dep.s
+in file {{dir}}/vendor/dep/target/release/deps/manifest_dep.s
 contains tl_backtrace_map_data_begin:
 not-contains .globl tl_backtrace_map_data_begin
 step command-line-profile-overrides
@@ -171,7 +171,7 @@ contains opt-level 1:2
 contains debug 4:true
 contains backend 4:avx2
 contains cli-root
-in file {{dir}}/vendor/dep/target/release/{{lib-prefix}}manifest_dep{{lib-suffix}}.runtime-inputs
+in file {{dir}}/vendor/dep/target/release/deps/{{lib-prefix}}manifest_dep{{lib-suffix}}.runtime-inputs
 contains opt-level 1:2
 contains debug 4:true
 contains backend 4:avx2
