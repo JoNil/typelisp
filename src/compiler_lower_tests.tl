@@ -11308,7 +11308,8 @@
 
 ;; Three bodies: the vector gang (splat, store), the predicated tail (mask,
 ;; splat, predicated store) and the gang tail, which stages its lanes and stores
-;; them with one mask (mask, scratch load, predicated store).
+;; them with one mask (mask, scratch load, predicated store). It has that store
+;; twice: at its end and before the first lane of a next gang.
 (define (compiler-lower-spmd-broadcast-source-shape-ok?
   [src : String]
   [mode : lower.CompilerLowerMode]
@@ -11317,17 +11318,17 @@
   (match (lower-test-functions (lower.lower-compiler-source-with-mode src mode))
     [(Some functions)
       (and
-        (= (lower-test-count functions "fill" (VectorLoad)) 1)
+        (= (lower-test-count functions "fill" (VectorLoad)) 2)
         (= (lower-test-count functions "fill" (VectorStore)) 1)
-        (= (lower-test-count functions "fill" (PredicatedStore)) 2)
-        (= (lower-test-count functions "fill" (TailMask)) 2)
+        (= (lower-test-count functions "fill" (PredicatedStore)) 3)
+        (= (lower-test-count functions "fill" (TailMask)) 3)
         (=
           (lower-test-function-vector-shape-count
             functions
             "fill"
             lanes
             elem-ty)
-          6)
+          8)
         (> (lower-test-count functions "fill" (Bounds)) 0))]
     [_ false]))
 
