@@ -2479,6 +2479,20 @@
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
 
+;; Whether ENV evaluates the body of a macro the stdlib defines. One may ask
+;; for the type of a private field, never its name or place: `vector` must know
+;; whether its element is Copy (#12626).
+(define (ctfe-stdlib-macro-body? [env : (& env CtfeEnv)]) : bool
+  (let
+    [view : CtfeEnv (deref env)]
+    (=
+      (__tl-project-field
+        (__tl-project-field
+          (ctfe-env-metadata-read view.metadata)
+          representation)
+        private-intrinsic-provider)
+      (ctfe-provider-stdlib))))
+
 (define (ctfe-private-intrinsic-admitted?
   [env : (& env CtfeEnv)]
   [head-id : i64]) : bool
@@ -7325,7 +7339,11 @@
           ResultCtfeUnit.Ok))]
     (if (and
       (ctfe-struct-field-reflection? name)
-      (not (string.eq name "struct-field-count")))
+      (not (string.eq name "struct-field-count"))
+      (not
+        (and
+          (string.eq name "struct-field-type")
+          (ctfe-stdlib-macro-body? env))))
       (ctfe-field-reflection-ok env ty index -1 expr)
       ResultCtfeUnit.Ok)))
 
