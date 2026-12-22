@@ -125880,12 +125880,11 @@
             [_ false])]
         (when
           (or item? (= alias cbi.compiler-builtin-id-fix-empty))
-          (macro-name-set-insert!
-            state
-            (&mut
-              (unsafe
-                (deref (tc-macro-walk-state-ptr state)).macro-live-import-targets))
-            target))
+          (let
+            [targets : tc_i64_i64_map.Map
+              (tc-macro-walk-field state macro-live-import-targets)]
+            (macro-name-set-insert! state (&mut targets) target)
+            (tc-macro-walk-set! state macro-live-import-targets targets)))
         ;; Selected imports can rename a macro. Include the local spelling in
         ;; the prescan so the call reaches normal symbol-table resolution; a
         ;; selected value/type is harmless here and resolves as a non-macro.

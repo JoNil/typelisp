@@ -269,11 +269,22 @@ late-type|32|(import (cycle.type-module) as m)(import (cycle.type-user) as n)|(r
 end-file
 file cycles
 # A module imported without an alias while it is still being generated: the
-# import sees what the module's later macro calls declare.
+# import sees what the module's later macro calls declare, also after imports
+# that name 40 other modules.
 failed=0
+many=
+n=0
+while [ "$n" -lt 40 ]; do
+    printf '(define v%s : i64 %s)\n' "$n" "$n" > "many$n.tl"
+    many="$many(import many$n.*)(import many$((n + 1)).v$((n + 1)) as w$n)"
+    printf '(define v%s : i64 %s)\n' "$((n + 1))" "$n" > "many$((n + 1)).tl"
+    n=$((n + 2))
+done
 while IFS='|' read -r name expected decls value; do
-    printf '(import cycle)(import reflect)%s\n(define (main) : i64 %s)\n' "$decls" "$value" > main.tl
-    sh run-row "$expected" "$name" || failed=1
+    for others in '' "$many"; do
+        printf '(import cycle)(import reflect)%s%s\n(define (main) : i64 %s)\n' "$others" "$decls" "$value" > main.tl
+        sh run-row "$expected" "$name${others:+ after 40 imports}" || failed=1
+    done
 done < cycles.txt
 exit $failed
 end-file
