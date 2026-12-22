@@ -63742,7 +63742,7 @@ done:
       (test.assert-true
         (string.contains
           (& report)
-          "pass `rotate_ssa` rewrote function `rotate_ssa_homed`, which already failed verification")
+          "internal error: pass `rotate_ssa` rewrote function `rotate_ssa_homed`, which was already invalid")
         "and reported")
       (test.assert-true
         (> failed-copied home-base)
@@ -92871,8 +92871,8 @@ exit:
         (ptr->int (__tl_array-data context.doms.index.labels)))]
     [called? : bool false]
     ;; #12444: the verifier's answer never decides what commits. A rejected
-    ;; change of a verifying input is an internal error (#9013), one of an input
-    ;; that already failed is only reported.
+    ;; change is an internal error (#9013) that blames the pass when its input
+    ;; verified, else an earlier change.
     [expected? : bool (and candidate? change?)]
     [report-expected? : bool (and expected? reject?)]
     [func-name : String
@@ -92910,14 +92910,14 @@ exit:
       report-expected?
       (test.assert-true
         (and
-          (string.contains (& ice) "pass `transaction_test`")
+          (string.contains (& ice) "internal error: pass `transaction_test`")
           (string.contains (& ice) (& func-name))
           (string.contains (& ice) "unknown successor label")
           (string.contains
             (& ice)
             (if invalid?
-              "already failed verification"
-              "optimizer: internal error")))
+              "so an earlier change is at fault"
+              "rewrote verified function")))
         "the report names the pass, the function and the verdict"))
     (match result
       [(Result next next-context changed?)
@@ -92972,8 +92972,10 @@ exit:
   (opt-branch-transaction-test-case true true true true true))
 
 ;; #12444: one bad rewrite through every commit helper. Each helper keeps it, as
-;; a build without the check does, and reports it against the input: an internal
-;; error when the input verified, a line on stderr when it had already failed.
+;; a build without the check does, and reports an internal error that blames the
+;; pass when its input verified, else an earlier change. SSA construction, the
+;; user of the instruction commit, never has a verifying input: it is always
+;; blamed itself.
 (defenum OptCommitTestPath
   (Rewrite)
   (Pass)
@@ -93044,8 +93046,7 @@ exit:
           blocks
           1
           (opt.opt-block-undo-new true 1)
-          input-ok?
-          true)])))
+          input-ok?)])))
 
 (test
   every-commit-path-keeps-and-reports-a-bad-rewrite
@@ -93074,8 +93075,12 @@ exit:
         (test.assert-true
           (string.eq
             report
-            (if bad-input?
-              "optimizer: pass `commit_test` rewrote function `commit_input`, which already failed verification: optimizer verify: use before definition"
+            (if (and
+              bad-input?
+              (match (& (array-ref paths (/ i 2)))
+                [(Instruction) false]
+                [_ true]))
+              "optimizer: internal error: pass `commit_test` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault: optimizer verify: use before definition"
               "optimizer: internal error: pass `commit_test` rewrote verified function `commit_input` into IR the verifier rejects: optimizer verify: use before definition"))
           (str_cat.str-cat
             "report of commit path "
@@ -93088,6 +93093,69 @@ exit:
               (test.assert-true
                 (and changed? (opt-commit-test-kept? (& next)))
                 "the rewrite is kept with and without the check")]))))))
+
+;; A pass the check does not cover loses a definition that is still read. The
+;; next checked pass makes a sound rewrite of its own, and `--verify-ir` stops
+;; there without blaming it.
+(test
+  unchecked-pass-break-stops-the-next-checked-pass
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [state
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          bases
+          (profile_state.compiler-profile-state-new)
+          false
+          (opt-successor-sink-test-function
+            "unchecked_break"
+            (irt.blocks
+              "entry:
+                 %2 = load %1 : i64
+                 %5 = mov 7 : i64
+                 branch %0, use, other
+               use:
+                 %4 = add %2, 1 : i64
+                 return %4
+               other:
+                 return %5"))
+          false))]
+    [entry? : bool (opt.opt-pass-verify-entry! "loop_cluster" (&mut state))]
+    [_capture : unit (opt.opt-rewrite-ice-capture! true)]
+    ;; The application `dead_phi` and `store_owned_erase` commit through.
+    [broken
+      (opt.opt-pass-apply-func
+        2
+        state
+        (opt-successor-sink-test-function
+          "unchecked_break"
+          (irt.blocks
+            "entry:
+               %2 = load %1 : i64
+               branch %0, use, other
+             use:
+               %4 = add %2, 1 : i64
+               return %4
+             other:
+               return %5")))]
+    [silent : String (opt.opt-rewrite-ice-last)]
+    [broken-gen : i64 broken.body-gen]
+    [next (opt.opt-pass-successor-sink bases broken)]
+    [report : String (opt.opt-rewrite-ice-last)]
+    [_release : unit (opt.opt-rewrite-ice-capture! false)]
+    (test.assert-true
+      (and entry? (string.eq silent ""))
+      "the cluster's entry verifies and nothing checks the breaking pass")
+    (test.assert-true
+      (!= next.body-gen broken-gen)
+      "the next checked pass rewrites the broken function")
+    (test.assert-true
+      (string.eq
+        report
+        "optimizer: internal error: pass `successor_sink` rewrote function `unchecked_break`, which was already invalid when it reached the pass, so an earlier change is at fault: optimizer verify: use before definition")
+      (str_cat.str-cat
+        "and its report stops the compile: "
+        (string.copy (& report))))))
 
 ;; Production itself refuses a bad rewrite of a function with an unreachable
 ;; block. The check must not change that fallback, only report it.
@@ -93120,7 +93188,6 @@ exit:
             (opt.opt-function-take-blocks! (&mut broken))
             1
             undo
-            true
             true)]
         [report : String (opt.opt-rewrite-ice-last)]
         [_release : unit (opt.opt-rewrite-ice-capture! false)]
@@ -93281,7 +93348,7 @@ exit:
       (and
         (string.contains
           (& trusted-ice)
-          "pass `preheaders` rewrote function `preheaders_ice`, which already failed verification")
+          "internal error: pass `preheaders` rewrote function `preheaders_ice`, which was already invalid")
         (string.contains (& trusted-ice) "duplicate var definition"))
       "the report names the pass, the function and the verdict")
     ;; Synthesis consumed the input (#9013), so under the capture the rejected
@@ -98229,12 +98296,12 @@ return
         (str_cat.str-cat
           "missing planted-defect pass coverage: "
           (string.copy (array-ref expected i))))))
-  ;; Every `opt-verify-assert!` label, by the outcome its planted bad rewrite
-  ;; must reach. The input of `ssa` is never SSA, so only a line reports it.
+  ;; Every `opt-verify-assert!` label: a planted bad rewrite must raise an
+  ;; internal error that blames the pass itself.
   (let
     [reports : (Array String 33)
       (array
-        "note.ssa"
+        "ice.ssa"
         "ice.bounds_narrow"
         "ice.cfg_straighten"
         "ice.block_merge"

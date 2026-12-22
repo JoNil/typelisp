@@ -12028,8 +12028,8 @@
     (cfg test (or opt-verify-test-active? opt-rewrite-ice-capture?) false)))
 
 ;; `--verify-ir` only asserts (#12444): production takes every decision, and the
-;; rewrite it keeps goes through the full verifier VERDICT asks. A rejection is
-;; reported against INPUT-OK?, which is read only then, and is never undone.
+;; rewrite it keeps goes through the full verifier VERDICT asks. A rejection stops
+;; the compile; INPUT-OK?, read only then, chooses which change it blames.
 (defmacro (opt-verify-assert!
   [_pass : Expr]
   [input-ok? : Expr]
@@ -12188,21 +12188,6 @@
     [(Function _ params _ frame blocks _ _)
       (opt-verify-single-defs? params frame blocks)]))
 
-;; #9013. A rewrite the verifier rejects although its input verifies is a bug in
-;; the pass that produced it, so it stops the compile as an internal error
-;; under `--verify-ir`.
-(define (opt-rewrite-ice-message
-  [pass : String]
-  [func : (& ir.CompilerIrFunction)]
-  [reason : String]) : String
-  (str_cat.str-cat
-    "optimizer: internal error: pass `"
-    pass
-    "` rewrote verified function `"
-    (ir.compiler-ir-symbol-text (opt-function-name func))
-    "` into IR the verifier rejects: "
-    reason))
-
 ;; The optimizer tests capture the internal error instead of aborting, so they
 ;; can drive a deliberately broken rewrite through the real commit path. The
 ;; hook exists only under `cfg test`; every other build panics directly.
@@ -12247,32 +12232,26 @@
           (str_cat.str-cat "entry." pass)
           (opt-verify-post-at "" (opt-verify-function func)))))))
 
-;; The verifier rejected the rewrite `pass` made of `func`: the pass's own bug
-;; when its input verified, else one line on stderr.
+;; The verifier rejected the rewrite `pass` made of `func`, so the compile stops
+;; (#9013): the pass's own bug when its input verified, else that of an earlier
+;; change, such as an in-place pass nothing checks.
 (define (opt-verify-report!
   [input-ok? : bool]
   [pass : String]
   [func : (& ir.CompilerIrFunction)]
   [reason : String]) : unit
-  (if input-ok?
-    (opt-rewrite-ice! (opt-rewrite-ice-message pass func reason))
-    (let
-      [message : String
-        (str_cat.str-cat
-          "optimizer: pass `"
-          pass
-          "` rewrote function `"
-          (ir.compiler-ir-symbol-text (opt-function-name func))
-          "`, which already failed verification: "
-          reason)]
-      (cfg
-        test
-        (when
-          opt-rewrite-ice-capture?
-          (set! opt-rewrite-ice-captured message)
-          (return unit))
-        unit)
-      (io.print-error (str_cat.str-cat message "\n")))))
+  (opt-rewrite-ice!
+    (str_cat.str-cat
+      "optimizer: internal error: pass `"
+      pass
+      (if input-ok?
+        "` rewrote verified function `"
+        "` rewrote function `")
+      (ir.compiler-ir-symbol-text (opt-function-name func))
+      (if input-ok?
+        "` into IR the verifier rejects: "
+        "`, which was already invalid when it reached the pass, so an earlier change is at fault: ")
+      reason)))
 
 ;; The commit of a pass that rebuilds the context. `input-ok?` is
 ;; `opt-verify-input-ok?`'s answer for the pass's input.
@@ -12429,6 +12408,8 @@
 
 ;; Callers preserve labels, their order and all control-flow edges. Restore
 ;; the index's instruction view whenever the commit check rejects a candidate.
+;; The one production caller is SSA construction, whose input is never SSA, so a
+;; kept rewrite the verifier rejects is always blamed on `pass`.
 (define (opt-function-instruction-commit
   [pass : String]
   [fallback : ir.CompilerIrFunction]
@@ -12460,11 +12441,7 @@
       context
       verify-return-storage?)
       [(Ok)
-        (opt-verify-assert!
-          pass
-          (opt-verify-input-ok? (string.copy (& pass)) (& fallback))
-          (& next)
-          (opt-verify-function (& next)))
+        (opt-verify-assert! pass true (& next) (opt-verify-function (& next)))
         (Result next true)]
       [(Err _)
         (opt-cfg-index-force-refresh-blocks!
@@ -12584,7 +12561,7 @@
 ;; `opt-function-instruction-commit` for a pass that took `func`'s blocks and
 ;; rewrote them in place into `blocks`, logging every replaced original in
 ;; `undo`. A rejection by the commit check restores those originals; under
-;; diagnostics it is an internal error for a `strict?` pass whose input verified.
+;; diagnostics it is an internal error when the input verified.
 (define (opt-function-instruction-commit-undo
   [pass : String]
   [func : ir.CompilerIrFunction]
@@ -12592,8 +12569,7 @@
   [blocks : ir.CompilerIrBlockList]
   [frame : i64]
   [undo : OptBlockUndo]
-  [input-ok? : bool]
-  [strict? : bool]) : OptFunctionPassResult
+  [input-ok? : bool]) : OptFunctionPassResult
   (cfg
     test
     (unless
@@ -12638,7 +12614,7 @@
             (&mut context.doms.index)
             (opt-function-blocks (& restored)))
           (when
-            (and strict? input-ok? (opt-verify-diagnostics-active?))
+            (and input-ok? (opt-verify-diagnostics-active?))
             (opt-verify-report! true pass (& restored) reason))
           (Result restored false))])))
 
@@ -14491,8 +14467,8 @@
 
 ;; The planted-defect run also breaks the first rewrite each pass hands
 ;; `opt-verify-assert!`, and checks that the report names the pass and function.
-;; It records `ice.<pass>` for an internal error, `note.<pass>` for a line. The
-;; planted pass is "" when nothing is planted.
+;; It records `ice.<pass>` once the report blames the pass itself. The planted
+;; pass is "" when nothing is planted.
 (cfg
   test
   (define opt-verify-test-plant : String
@@ -14535,22 +14511,20 @@
     (unless
       (string.eq (& opt-verify-test-plant) "")
       (let
-        [ice? : bool
-          (string.contains (& opt-rewrite-ice-captured) "internal error")]
+        [blamed? : bool
+          (string.contains
+            (& opt-rewrite-ice-captured)
+            "` rewrote verified function `")]
         [key : String
-          (str_cat.str-cat
-            (if ice?
-              "ice."
-              "note.")
-            (string.copy (& opt-verify-test-plant)))]
+          (str_cat.str-cat "ice." (string.copy (& opt-verify-test-plant)))]
         (test.assert-true
           (string.contains
             (& opt-rewrite-ice-captured)
             (&
               (str_cat.str-cat
-                "pass `"
+                "internal error: pass `"
                 (string.copy (& opt-verify-test-plant))
-                (if ice?
+                (if blamed?
                   "` rewrote verified function `"
                   "` rewrote function `")
                 (ir.compiler-ir-symbol-text (opt-function-name func))
@@ -14558,8 +14532,8 @@
           (str_cat.str-cat
             "report of a planted bad rewrite: "
             (string.copy (& opt-rewrite-ice-captured))))
-        (unless
-          (opt-verify-test-seen? (& key))
+        (when
+          (and blamed? (not (opt-verify-test-seen? (& key))))
           (opt-verify-test-record! (& key)))
         (set! opt-verify-test-plant "")
         (opt-rewrite-ice-capture! opt-verify-test-plant-captured?)))))
@@ -21934,8 +21908,8 @@
 ;; whose only successor is the loop header. This pass creates that block for
 ;; conservative natural loops. It decides which loops get one before it touches
 ;; anything, and in the loop cluster it consumes its function when it does
-;; synthesize (#9013); a rewrite of a verified input that the verifier rejects
-;; is an internal error.
+;; synthesize (#9013); under `--verify-ir` a rewrite the verifier rejects is an
+;; internal error.
 ;; --- preheader synthesis tracing ---------------------------------------------
 ;;
 ;; BCE-3. Without this tracer a loop that reached the versioner without a
@@ -23325,8 +23299,9 @@
 ;; the old preheader multi-successor), so LICM can still hoist loop-invariant
 ;; work in the same pipeline iteration; the moved phis take their preheader
 ;; input from the landing block, while the exit phis keep the direct
-;; preheader/latch edges. The rewrite is verifier-gated; any rejected shape or
-;; failed verify returns the input function unchanged.
+;; preheader/latch edges. A shape the pass does not know, or an input the entry
+;; gate turns down, returns the function unchanged; under `--verify-ir` a
+;; rotation the verifier rejects stops the compile.
 (defenum OptRotateSsaPhiRec
   (Rec i64 ir.CompilerIrValue ir.CompilerIrValue ast.AstType))
 
@@ -33485,8 +33460,7 @@
                         hoisted-blocks
                         (array-ref frame-cell 0)
                         undo
-                        input-ok?
-                        true)
+                        input-ok?)
                         [(Result committed _)
                           (OptFunctionCtxResult.Result committed context)]))]))))]))))
 
@@ -101117,8 +101091,7 @@
                   next
                   next-frame
                   undo
-                  input-ok?
-                  false))))]))))
+                  input-ok?))))]))))
 
 ;; --- global cell reads below their guard -------------------------------------
 ;;
@@ -112604,14 +112577,12 @@
     ;;
     ;; Verification is consolidated at the cluster head: one full verify of the
     ;; switch-form output, threaded through `verified?`, replaces each cluster
-    ;; pass's entry verify. Every rewriting pass still post-verifies its own
-    ;; rewrite, so a verified input stays verified across the chain. Behind
-    ;; `opt-branch-function-rewrite` and in `preheaders` a rejection is an
-    ;; internal error naming the pass (#9013); the other passes keep their
-    ;; input. The in-place passes without a post-verify (cast_hoist, dead_phi,
-    ;; store_owned_erase, bounds_dom_le, load_combine, the affine fold) must
-    ;; preserve verification: a break there surfaces as the next gated pass's
-    ;; internal error.
+    ;; pass's entry verify. Each pass must hand on a function that verifies.
+    ;; `--verify-ir` checks every rewrite the cluster passes keep, and a
+    ;; rejection is an internal error naming the pass (#9013). The in-place
+    ;; passes it does not check (cast_hoist, dead_phi, store_owned_erase,
+    ;; bounds_dom_le, load_combine, the affine fold) break the next checked
+    ;; rewrite instead, whose internal error blames an earlier change.
     [_sccp-sw-cvp : unit
       (when (!= s.body-gen sccp-sw-gen) (set! s.cvp-final-needed? true))]
     s))
