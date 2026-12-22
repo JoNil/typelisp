@@ -2,3 +2,5 @@
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 view_assigned|all|0,1,2|tests/integration/view_assigned.tl|42|-|-|stdlib/io.tl|-
 view_assigned_payload|all|0,1,2|tests/integration/view_assigned_payload.tl|42|-|-|-|-
+assigned_view_generated|all|0,1,2|tests/integration/assigned_view_generated.tl|42|-|-|-|-
+assigned_view_generated_dangling|all|0,1,2|tests/integration/assigned_view_generated_dangling.tl|42|-|-|-|-
