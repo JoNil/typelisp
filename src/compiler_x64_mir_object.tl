@@ -4436,6 +4436,26 @@
     (array-ref object-unit.fn-block-starts.slots (+ fu.block-start (+ b 1)))
     (+ fu.instr-start fu.instr-len)))
 
+;; The MIR block that `ins` names: the target of a `jmp` or `jcc`, or the block
+;; a switch entry's label stands for. -1 for every other instruction. Every
+;; pass that asks which blocks are entered, or moves an entry to another
+;; block, goes through here, so none can miss a form.
+(define (mir-instr-block [ins : (& MirInstr)]) : i64
+  (let
+    [op : i64 (cast ins.op : i64)]
+    (cond
+      [(or (= op mir-op-jmp) (= op mir-op-jcc)) ins.imm]
+      [(= op mir-op-blk-label) (bit-and ins.imm 0xfffff)]
+      [else -1])))
+
+;; Make `ins`, which names a block (`mir-instr-block`), name `blk`.
+(define (mir-instr-set-block! [ins : (&mut MirInstr)] [blk : i64]) : unit
+  (set!
+    ins.imm
+    (if (= (cast ins.op : i64) mir-op-blk-label)
+      (bit-or (shl (shr ins.imm 20) 20) blk)
+      blk)))
+
 ;; Whether `ins`, ending block `b`, is a `jmp` to a later block that the code
 ;; after it already starts (`lands`, per block, the first that emits code).
 (define (mir-jmp-lands?

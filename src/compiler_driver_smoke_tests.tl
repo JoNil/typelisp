@@ -1101,11 +1101,13 @@
                     level)))]
             (ast.ast-node-pool-reader-use! restore-reader)
             ok)]
+        [(InvalidSysroot _) (io.panic "unexpected strict sysroot error")]
         [(Err diag _)
           (compiler-driver-reader-context-smoke-fail
             (str_cat.str-cat
               "state B lower failed: "
               (cdiag.compiler-diagnostic-render (deref diag))))])]
+    [(InvalidSysroot _) (io.panic "unexpected strict sysroot error")]
     [(Err diag _)
       (compiler-driver-reader-context-smoke-fail
         (str_cat.str-cat
@@ -1323,6 +1325,7 @@
                     (driver.compiler-driver-state-typecheck state-b)
                     (driver.compiler-driver-state-owned-lower-state state-b))
                   level))]
+            [(InvalidSysroot _) (io.panic "unexpected strict sysroot error")]
             [(Err diag _)
               (compiler-driver-reader-context-smoke-fail
                 (str_cat.str-cat
@@ -1647,7 +1650,7 @@
           (>= level 1)
           level)
           [(Ok _ _ _ _ _ _ _) true]
-          [(Err _ _) false]))]
+          [_ false]))]
     ;; Mirror the outer emit boundary: retire pending source storage, drop the
     ;; retained reader, and return from a frontend only if one was installed.
     [_emit-boundary : unit

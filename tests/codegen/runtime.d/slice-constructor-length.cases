@@ -1,0 +1,94 @@
+# A Slice field built from a whole-array borrow holds the array's length, so an
+# index one past the end traps (#12487). The length was once left unset and the
+# bounds check read whatever the stack held. Every backend mode has its own
+# store and check code, so each one runs the program of all fixed forms and the
+# traps of the struct, enum and tail-call forms.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file struct-write.tl
+(defstruct View (:lifetimes r)
+  (s (&mut r (Slice i64)))
+  (n i64))
+
+(define (dirty [k : i64]) : i64
+  (let
+    [b (make-array i64 64)]
+    [i : i64 0]
+    (while (< i 64)
+      (set! (array-ref b i) (+ k 1000))
+      (+= i 1))
+    (array-ref b 5)))
+
+(define (go [i : i64])
+  (:cold) : i64
+  (let
+    [a (make-array i64 4)]
+    [g (View (&mut a) 9)]
+    (set! (array-ref g.s i) 5)
+    7))
+
+(define (main) : i64
+  (if (= (dirty 3) 0)
+    1
+    (+ (go 3) (go 4))))
+end-file
+
+file enum-write.tl
+(defenum Choice (:lifetimes r)
+  (Some (&mut r (Slice i64)) i64)
+  (None))
+
+(define (go [i : i64])
+  (:cold) : i64
+  (let
+    [a (make-array i64 4)]
+    (match (Choice.Some (&mut a) 9)
+      [(Choice.Some s _)
+        (begin
+          (set! (array-ref s i) 5)
+          7)]
+      [(Choice.None) 1])))
+
+(define (main) : i64
+  (+ (go 3) (go 4)))
+end-file
+
+file tail-read.tl
+(define (at [s : (& (Slice i64))] [i : i64])
+  (:cold) : i64
+  (array-ref s i))
+
+(define (go [a : (& (Array i64 4))] [i : i64])
+  (:cold) : i64
+  (at a i))
+
+(define (main) : i64
+  (let
+    [a (make-array i64 4)]
+    (+ (go (& a) 3) (go (& a) 4))))
+end-file
+
+case slice-constructor-length-forms
+source tests/integration/slice_constructor_length.tl
+do build-run
+exit 42
+
+case slice-constructor-length-struct-write
+source {{work}}/struct-write.tl
+do build-run
+exit 134
+stderr contains array index out of bounds: index=4 length=4
+
+case slice-constructor-length-enum-write
+source {{work}}/enum-write.tl
+do build-run
+exit 134
+stderr contains array index out of bounds: index=4 length=4
+
+case slice-constructor-length-tail-read
+source {{work}}/tail-read.tl
+do build-run
+exit 134
+stderr contains array index out of bounds: index=4 length=4

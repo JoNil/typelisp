@@ -812,7 +812,9 @@
             pools
             (ast.ast-type-list-get (& elems) 1 (ast.ast-type-id-fallback)))
             [(Var name-id)
-              (string.eq (host-smoke-syntax-name-text name-id) "T")]
+              (=
+                name-id
+                (host.compiler-comptime-host-template-source-id (ci.intern "T")))]
             [_ false])))]
     [_ false]))
 
@@ -860,7 +862,10 @@
       (let
         [lifetimes : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes-box)]
         (and
-          (= name (ci.intern expected-name))
+          (=
+            name
+            (host.compiler-comptime-host-template-source-id
+              (ci.intern expected-name)))
           (= (ast.ast-lifetime-list-len (& lifetimes)) expected-count)
           (=
             (ast.ast-lifetime-list-get
@@ -887,9 +892,10 @@
     (host-smoke-name-ptr spec)
     (string.string-length spec)))
 
-;; Lifetime-parameterized unresolved nominal templates preserve exact name ids
-;; and lifetime order, each lifetime carrying the template mark (#9722). Malformed counts and empty fields fail without
-;; publishing a result, even when another value is already on the stack.
+;; Lifetime-parameterized unresolved nominal templates preserve name and
+;; lifetime order, each carrying the template mark (#9722, #11910). Malformed
+;; counts and empty fields fail without publishing a result, even when another
+;; value is already on the stack.
 (define (host-smoke-type-var-args-ok?) : bool
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]

@@ -2309,7 +2309,7 @@
           -1
           "typed input exceeds preflight work or retained budget")
         (return v))
-      (set! v.work-left (- limits.wire.max-work preflight.work)))
+      (set! v.work-left (- limits.wire.max-work preflight.cost)))
     (when
       (> (array-length (& input.manifest.events)) limits.max-events)
       (diagnose!

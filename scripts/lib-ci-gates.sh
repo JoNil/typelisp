@@ -101,7 +101,6 @@ ci_gates_load() {
         }
         BEGIN {
             expected_header = "id\tpriority\thosts\tlabel\tneeds\tcompiler\tmemory\tlocks\tcommand\tlinux_lane\twindows_lane\tinput_classes\tinput_reason"
-            max_lanes = 3
         }
         {
             path = $0
@@ -209,10 +208,7 @@ ci_gates_load() {
                                 fail(base ":" lineno ": " id " marks its owning lane as a repeat")
                             lane_owns[host, tok] = 1
                         }
-                        if (!((host, tok) in lane_seen)) {
-                            lane_seen[host, tok] = 1
-                            lane_count[host]++
-                        }
+                        lane_seen[host, tok] = 1
                     }
                 }
 
@@ -249,11 +245,6 @@ ci_gates_load() {
             if (invalid) exit 1
             if (total == 0) fail("no gate fragments loaded")
 
-            for (h = 1; h <= 2; h++) {
-                host = (h == 1 ? "linux" : "windows")
-                if (lane_count[host] > max_lanes)
-                    fail("more than " max_lanes " " host " lanes")
-            }
             for (key in lane_seen) {
                 split(key, lp, SUBSEP)
                 if (!lane_owns[lp[1], lp[2]])
