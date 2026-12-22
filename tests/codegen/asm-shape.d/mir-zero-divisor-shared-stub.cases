@@ -1,0 +1,84 @@
+# #12450: the check of a division by a known zero is a `jmp`. When its abort
+# stub is shared, the `jmp` has to go to the shared one, not to the emptied
+# block at the end of the function. The integration rows run the fixture at
+# -O0, -O1 and -O2; these cases add -Os and read the code, since a program can
+# print the right error and still hold a jump past the end of its function.
+
+args --stdlib-root {{root}}/stdlib
+source tests/integration/mir_zero_divisor_shared_stub.tl
+
+# Fails on a `jmp` or `jcc` whose label is missing, or has no code before the
+# end of its function (on Win64, none but the closing `ud2`). Only the labels
+# of compiled code count: runtime routines jump into each other. How much
+# runtime is emitted varies, so the proof that the right code was read is a
+# checked jump in each function that divides. All four are emitted at every
+# level; if one is ever inlined away, this fails and the fixture must change.
+file jumps_land.awk
+function done(i) {
+  for (i = 0; i < jumps; i++)
+    if (!(target[i] in live)) { print fn ": " line[i] " does not land"; bad = 1 }
+  split("", live); jumps = 0; pending = 0
+}
+/^[A-Za-z_"][^ ]*:$/ { done(); fn = $0; next }
+/^[ \t]*\.(size|section|pushsection)/ { done(); next }
+/^\.L_tl_seh_end/ { for (i = 0; i < ud2; i++) delete live[open[i]]; ud2 = 0; next }
+/^\.L[^ ]*:$/ { label = $0; sub(/:$/, "", label); open[pending++] = label; ud2 = 0; next }
+/^[ \t]+[a-z]/ {
+  ud2 = ($1 == "ud2") ? pending : 0
+  for (i = 0; i < pending; i++) live[open[i]] = 1
+  pending = 0
+  if ($1 ~ /^j/ && $2 ~ /^\.L(f[0-9]|mir_)/) { target[jumps] = $2; line[jumps++] = $0; seen[fn] = 1 }
+}
+END {
+  done()
+  n = split("unrolled inlined inlined_i32 inlined_u64", need, " ")
+  for (i = 1; i <= n; i++)
+    if (!(("_tl_mir_zero_divisor_shared_stub_" need[i] ":") in seen)) { print need[i] ": no jump checked"; bad = 1 }
+  exit bad
+}
+end-file
+
+case zero-divisor-jumps-land
+target linux-x86_64 windows-x86_64
+opt 1 2 s
+do none
+run compile "{{root}}/tests/integration/mir_zero_divisor_shared_stub.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/main.s"
+sh awk -f "{{work}}/jumps_land.awk" "{{dir}}/main.s"
+
+# Both copies of each division jump to the one stub that is left.
+case zero-divisor-copies-share-one-stub
+target linux-x86_64 windows-x86_64
+opt 2 s
+in fn _tl_mir_zero_divisor_shared_stub_inlined
+capture stub ^[[:space:]]+jmp ([.]L[^ ]*[.]cold)$
+count = 2 ^[[:space:]]+jmp {{stub}}$
+count = 1 ^[[:space:]]+[.]tl_abort_row
+in fn _tl_mir_zero_divisor_shared_stub_inlined_i32
+capture stub ^[[:space:]]+jmp ([.]L[^ ]*[.]cold)$
+count = 2 ^[[:space:]]+jmp {{stub}}$
+count = 1 ^[[:space:]]+[.]tl_abort_row
+in fn _tl_mir_zero_divisor_shared_stub_inlined_u64
+capture stub ^[[:space:]]+jmp ([.]L[^ ]*[.]cold)$
+count = 2 ^[[:space:]]+jmp {{stub}}$
+count = 1 ^[[:space:]]+[.]tl_abort_row
+
+case zero-divisor-optimize-for-size
+target -
+opt s
+do none
+run build "{{root}}/tests/integration/mir_zero_divisor_shared_stub.tl" --opt-level s --stdlib-root "{{root}}/stdlib" -o "{{dir}}/main{{exe}}"
+exec "{{dir}}/main{{exe}}" 0
+exit 0
+stderr empty
+exec "{{dir}}/main{{exe}}" 1
+exit 135
+stderr match ^tl: .*mir_zero_divisor_shared_stub[.]tl:16:19: integer division or remainder error: dividend=8 divisor=0$
+exec "{{dir}}/main{{exe}}" 2
+exit 135
+stderr match ^tl: .*mir_zero_divisor_shared_stub[.]tl:22:6: integer division or remainder error: dividend=12 divisor=0$
+exec "{{dir}}/main{{exe}}" 3
+exit 135
+stderr match ^tl: .*mir_zero_divisor_shared_stub[.]tl:25:6: integer division or remainder error: dividend=13 divisor=0$
+exec "{{dir}}/main{{exe}}" 4
+exit 135
+stderr match ^tl: .*mir_zero_divisor_shared_stub[.]tl:28:6: integer division or remainder error: dividend=14 divisor=0$

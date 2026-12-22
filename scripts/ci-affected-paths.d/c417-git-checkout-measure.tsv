@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/measure-git-checkout.ps1	stage2-selfhost-compile-manifest	-	Opt-in checkout measurement harness; the manifest compiles the allocation probe and peak-read control it builds.
+tools/git-checkout-alloc-probe/*	stage2-selfhost-compile-manifest	@compiler	Allocation probe and peak-read control programs, both compiled by the selfhost compile manifest.

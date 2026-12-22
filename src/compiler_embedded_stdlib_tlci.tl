@@ -560,7 +560,7 @@
           [(Ok image)
             (Ok
               image.compiler-build-hash
-              (string.copy (& payload.embedded-stdlib-tlci-source-hash))
+              (payload.embedded-stdlib-tlci-source-hash)
               image.rodata)])))))
 
 (define (compiler-embedded-stdlib-tlci-session-open! [index : i64]) : bool
@@ -4148,8 +4148,9 @@
             [_ tlci.tlci-host-callback-status-bad-request])]
         [(None) tlci.tlci-host-callback-status-bad-request]))))
 
-;; type-var: push the AstType.Var for caller bytes (unmarked, matching
-;; the interpreted type quote for a plain name).
+;; type-var: push the AstType.Var for the template name in `a`/`b`, marked as
+;; template source like the interpreted type quote, so that hygiene resolves it
+;; in the macro's module.
 (define-host-callback
   (compiler-comptime-host-callback-type-var (status arg-a arg-b))
   (if (host-bad-bytes? arg-a arg-b)
@@ -4159,7 +4160,10 @@
         (unsafe
           (string-from-bytes (int->ptr arg-a : (Ptr u8)) arg-b))]
       (compiler-comptime-host-push!
-        (Type (Var (ci.intern-source-slice name 0 (string.string-length name))))))))
+        (Type
+          (Var
+            (compiler-comptime-host-template-source-id
+              (ci.intern-source-slice name 0 (string.string-length name)))))))))
 
 ;; Reconstruct one unresolved lifetime-parameterized nominal type. The payload
 ;; is `name\nlifetime...`, paired with the exact lifetime count in `arg-a`.
@@ -4213,7 +4217,8 @@
         (compiler-comptime-host-push!
           (Type
             (ast.ast-ty-var-args
-              (ci.intern-source-slice payload 0 nominal-end)
+              (compiler-comptime-host-template-source-id
+                (ci.intern-source-slice payload 0 nominal-end))
               lifetimes)))))))
 
 (define-host-callback

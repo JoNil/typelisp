@@ -21,8 +21,19 @@ The entry is the global definition of `_tl_start`. The compiler's entry and
 syscall runtime keep ownership of argv, TLS setup and exit. The output is a
 little-endian x86-64 `ET_EXEC` based at 0x400000. It maps the ELF headers,
 a GNU build-ID note and constant data read-only, code read/execute, and
-initialized and zero-filled data read/write on distinct 4 KiB pages. The
-stack is non-executable. A zero-initialized local-exec template uses
+initialized and zero-filled data read/write on distinct 4 KiB pages.
+
+`-Os` packs the three loads in the file: `.text` and `.data` start at a
+multiple of 128 bytes (or of a larger section alignment), and each load's
+address is the next free page plus its file position modulo the page. Every
+other level, and a link without a level, starts each of them on a file page.
+In a packed file a page shared by two loads is mapped twice, so the bytes
+beside `.text` in the file, the end of the constant data and the start of
+`.data`, are also executable at the code's addresses, and the start of `.text`
+is readable at the neighboring mappings. No virtual page is both writable and
+executable.
+
+The stack is non-executable. A zero-initialized local-exec template uses
 `PT_TLS` and `R_X86_64_TPOFF32`. The rounded template must fit in the 4080
 bytes preceding the runtime thread pointer, with at most 16-byte alignment.
 
@@ -34,12 +45,11 @@ output `.bss` extends through any alignment gap before `.tbss`, even without
 input BSS. This costs no file bytes and keeps the TLS template's start
 within RW when GNU strip ends the load at the last non-TLS byte.
 
-In this order RW has zero file size. Its page-aligned file offset is also
-the start of the RX payload, so the two loads share no file-backed page.
-Section placement, symbol values and PC-relative relocation sites keep their
-virtual coordinates. Only text moves in the file, with debug and symbol
-tables following its last byte. Both layouts use the same bounds, validation
-and build-ID policy.
+In this order RW has zero file size, and debug and symbol tables follow the
+last byte of text instead of data. Section placement, symbol values and
+PC-relative relocation sites keep their virtual coordinates; one translation
+per load gives file positions. Both layouts use the same bounds, validation
+and build-ID policy. GNU strip and llvm-strip keep packed loads packed.
 
 ## Input contract
 

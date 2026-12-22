@@ -14434,11 +14434,19 @@
               backend-state
               assignments
               ptr))]
+        [rhs-home : String
+          (be_operand.compiler-backend-value-scalar-register
+            backend-state
+            assignments
+            rhs)]
+        ;; #12497: a register-homed rhs is read in place after the pointer is
+        ;; staged. Under full occupancy the emergency pick borrows any
+        ;; non-excluded register, so exclude rhs-home explicitly.
         [scav-base : String
           (if (string.eq base-home "")
             (be_operand.compiler-backend-scavenge-reg-here
-              (compiler-backend-binop-scavenge-exclude-build)
-              5
+              (compiler-backend-scavenge-exclude-with rhs-home)
+              6
               "%r10"
               backend-state)
             base-home)]
@@ -14465,23 +14473,46 @@
                   backend-state)))]
           [(No)
             ;; GAP6a: register-homed rhs is the compare operand directly.
-            ;; ptr-asm loads the pointer into scav-base first; rhs is live
-            ;; across it, so scav-base already avoids rhs-home. A spilled rhs
-            ;; still stages (cmp mem,mem illegal -- scav-base is the memory
-            ;; operand here).
-            (let
-              [rhs-home : String
-                (be_operand.compiler-backend-value-scalar-register
-                  backend-state
-                  assignments
-                  rhs)]
-              (if (not (string.eq rhs-home ""))
+            ;; ptr-asm loads the pointer into scav-base first; the borrow above
+            ;; excludes rhs-home. A spilled rhs still stages (cmp mem,mem
+            ;; illegal -- scav-base is the memory operand here).
+            (if (not (string.eq rhs-home ""))
+              (Ok
+                (str_cat.str-cat
+                  ptr-asm
+                  (compiler-backend-emit-compare-memory-flags
+                    op
+                    rhs-home
+                    scav-base)
+                  (compiler-backend-emit-compare-branch-jumps
+                    function
+                    true-label
+                    false-label
+                    fallthrough
+                    true-jcc
+                    false-jcc
+                    backend-state)))
+              (let
+                [scav-rhs : String
+                  (be_operand.compiler-backend-scavenge-reg-here
+                    (compiler-backend-scavenge-exclude-with scav-base)
+                    6
+                    "%r8"
+                    backend-state)]
+                [rhs-asm
+                  (try
+                    (be_operand.compiler-backend-emit-load-value
+                      assignments
+                      rhs
+                      (compiler-backend-register-spelling scav-rhs)
+                      backend-state))]
                 (Ok
                   (str_cat.str-cat
                     ptr-asm
+                    rhs-asm
                     (compiler-backend-emit-compare-memory-flags
                       op
-                      rhs-home
+                      scav-rhs
                       scav-base)
                     (compiler-backend-emit-compare-branch-jumps
                       function
@@ -14490,37 +14521,7 @@
                       fallthrough
                       true-jcc
                       false-jcc
-                      backend-state)))
-                (let
-                  [scav-rhs : String
-                    (be_operand.compiler-backend-scavenge-reg-here
-                      (compiler-backend-scavenge-exclude-with scav-base)
-                      6
-                      "%r8"
-                      backend-state)]
-                  [rhs-asm
-                    (try
-                      (be_operand.compiler-backend-emit-load-value
-                        assignments
-                        rhs
-                        (compiler-backend-register-spelling scav-rhs)
-                        backend-state))]
-                  (Ok
-                    (str_cat.str-cat
-                      ptr-asm
-                      rhs-asm
-                      (compiler-backend-emit-compare-memory-flags
-                        op
-                        scav-rhs
-                        scav-base)
-                      (compiler-backend-emit-compare-branch-jumps
-                        function
-                        true-label
-                        false-label
-                        fallthrough
-                        true-jcc
-                        false-jcc
-                        backend-state))))))])))))
+                      backend-state)))))])))))
 
 (define (compiler-backend-emit-gep-load-compare-branch
   [type-segment-bases : i64]
