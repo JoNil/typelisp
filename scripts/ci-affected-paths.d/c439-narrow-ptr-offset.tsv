@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/narrow_ptr_offset.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	simd.d/c439-narrow-ptr-offset.cases runs the integration source at -Os.

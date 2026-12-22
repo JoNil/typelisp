@@ -2421,7 +2421,13 @@
           (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq-empty)
         (ir.CompilerIrReturnStorageAuthority.None))]
-    [result (backend.compiler-backend-emit-program-for-target program target)]
+    ;; Its parameter only gives the branch a value, so emit no entry for it.
+    [result
+      (compiler-backend-emit-program-with-spans-for-target-and-entry
+        program
+        (ir.compiler-source-spans-empty)
+        target
+        false)]
     (match result
       [(Err _) (= case-index 1)]
       [(Ok text)
@@ -2522,33 +2528,46 @@
 (define (compiler-backend-missing-main-source) : String
   "(define token-value : i64 7)")
 
-(define (compiler-backend-missing-main-rejected?
-  [result : be_state.ResultCompilerBackend]) : bool
+;; No entry code passes `main` arguments, so parameters are rejected the same
+;; way (#12594), even ones that take no register.
+(define (compiler-backend-main-parameters-source) : String
+  "(define (main [count : i64] [values : (Ptr u8)]) : i64 count)")
+
+(define (compiler-backend-main-unit-parameter-source) : String
+  "(define (main [_nothing : unit]) : i64 7)")
+
+(define (compiler-backend-entry-rejected?
+  [result : be_state.ResultCompilerBackend]
+  [message : (& str)]) : bool
   (match result
     [(Ok _) false]
     [(Err diag)
       (string.contains
         (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-        "executable has no `main`")]))
+        message)]))
 
-(define (compiler-backend-missing-main-ok?) : bool
-  (match (lower.lower-compiler-source (compiler-backend-missing-main-source))
+(define (compiler-backend-entry-rejection-ok?
+  [source : (& str)]
+  [message : (& str)]) : bool
+  (match (lower.lower-compiler-source (string.copy source))
     [(Ok program spans lower-owner)
       (let
         [ok : bool
           (and
-            (compiler-backend-missing-main-rejected?
+            (compiler-backend-entry-rejected?
               (compiler-backend-emit-program-with-spans-for-target-and-entry
                 (ir.clone-compiler-ir-program (& program))
                 (ir.compiler-source-spans-escape (& spans))
                 (be_state.CompilerBackendTarget.Linux)
-                true))
-            (compiler-backend-missing-main-rejected?
+                true)
+              message)
+            (compiler-backend-entry-rejected?
               (compiler-backend-emit-program-with-spans-for-target-and-entry
                 (ir.clone-compiler-ir-program (& program))
                 (ir.compiler-source-spans-escape (& spans))
                 (be_state.CompilerBackendTarget.Windows)
-                true))
+                true)
+              message)
             (match (compiler-backend-emit-program-with-spans-for-target-and-entry
               program
               spans
@@ -2557,7 +2576,10 @@
               [(Ok asm)
                 (and
                   (asm-has? asm ".text\n")
-                  (asm-lacks? asm ".globl _tl_start\n" "_tl_start:\n" "main:\n"))]
+                  (asm-lacks? asm ".globl _tl_start\n" "_tl_start:\n")
+                  (or
+                    (string.contains source "(main")
+                    (asm-lacks? asm "main:\n")))]
               [(Err _) false]))]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
@@ -6068,8 +6090,7 @@ entry:
       (set! g-rpo-num (__tl_make-array i64 (+ n 1)))
       (kernel))))")
 
-;; The unrolled loop, over all its blocks: a bounds check ends a block, so one
-;; block holds only the first copies.
+;; The unrolled loop, over all its blocks.
 (define (compiler-backend-fusion-pin-unroll-body [asm : String]) : String
   (let
     [body : String (compiler-backend-asm-function-body asm "_tl_kernel")]
@@ -6095,11 +6116,9 @@ entry:
               ;; Every unrolled clear store folds its address into an indexed
               ;; addressing mode: one instruction, no address temp at all.
               (= (backend.compiler-backend-string-count block ",8)\n") 64)
-              ;; No address is materialised: copies 2 to 15 each compute the
-              ;; index that their bounds check compares, and nothing else does.
-              ;; No scratch register or gep result takes the round trip
-              ;; through a frame slot.
-              (= (backend.compiler-backend-string-count block "leaq") 14)
+              ;; No address is materialised, and no scratch register or gep
+              ;; result takes the round trip through a frame slot.
+              (= (backend.compiler-backend-string-count block "leaq") 0)
               (= (backend.compiler-backend-string-count block ",8), ") 0)
               (= (backend.compiler-backend-string-count block "(%rsp)") 0)))]
         [(Err _) false])]
@@ -34411,7 +34430,7 @@ entry:
       ;; a stack-slot address for it.
       (be_state.backend-and4
         (= (backend.compiler-backend-string-count asm "    call tl_alloc\n") 0)
-        (asm-has? asm "main:\n")
+        (asm-has? asm "_tl_sum_pairs:\n")
         true
         (not
           (let
@@ -40026,7 +40045,15 @@ entry:
         (compiler-backend-float-to-u64-cast-homes-ok?)
         (compiler-backend-float-to-u64-threshold-collection-ok?)
         (compiler-backend-spill-int-cast-home-ok?)
-        (compiler-backend-missing-main-ok?))
+        (compiler-backend-entry-rejection-ok?
+          (& (compiler-backend-missing-main-source))
+          "executable has no `main`")
+        (compiler-backend-entry-rejection-ok?
+          (& (compiler-backend-main-parameters-source))
+          "executable `main` takes no parameters")
+        (compiler-backend-entry-rejection-ok?
+          (& (compiler-backend-main-unit-parameter-source))
+          "executable `main` takes no parameters"))
       (and
         (compiler-backend-aggregate-ok?)
         (compiler-backend-private-abi-decoding-ok?)

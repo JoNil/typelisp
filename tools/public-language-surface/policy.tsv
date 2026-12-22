@@ -1,9 +1,5 @@
 id	sites	unsafe_call	private_fallback	class	safety	ordinary_source	spec	diagnostic	risk	obligation	issue	decision	category	availability	owner
 surface:	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface: __tl_atomic_arena_owner	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface: __tl_cleanup_owner	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface: __tl_ordinary_arena_owner	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface: __tl_unsafe_context	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:!=	builtin/ctfe,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 surface:$lower.precise-type-dce	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:%	builtin/ctfe,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
@@ -131,7 +127,6 @@ surface:__tl-project-field	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros
 surface:__tl-project-field-name	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
 surface:__tl-project-set-field	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
 surface:__tl-project-set-field-name	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
-surface:__tl_active_region	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_array-data	parser/dispatch,parser/expression,typechecker/unsafe-context/tc-array-data-type	-	-	compiler-private	unsafe	unassessed	src/compiler_parse_core.tl	UnsafeContext	borrow-escape	Keep array backing storage live and prevent reallocation or conflicting access.	-	-	expression	parse	src/compiler_parse_core.tl
 surface:__tl_array-length	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_array-push!	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
@@ -146,7 +141,6 @@ surface:__tl_decl_origin	builtin/ctfe	-	-	compiler-private	unassessed	unassessed
 surface:__tl_decl_origin_alias	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_decl_origin_alias_repeat	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_decl_origin_start	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:__tl_default_boundary	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_dyn-array	builtin/ctfe,parser/dispatch,parser/type	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:__tl_float_from_bits	builtin/fixed	-	private-fallback	compiler-private	unassessed	unavailable	stdlib/math.tl	E0201 (ordinary, forged, qualified, foreach); E0304 (selected import)	-	-	#11186	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
 surface:__tl_float_mul_add	builtin/fixed	-	private-fallback	compiler-private	safe	unavailable	stdlib/math.tl	E0201 (ordinary, forged, qualified, foreach); E0304 (selected import)	-	-	-	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
@@ -155,12 +149,9 @@ surface:__tl_float_to_bits	builtin/fixed	-	private-fallback	compiler-private	una
 surface:__tl_for-owned-state	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:__tl_for-owned-step	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:__tl_for-owned-step-typed	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:__tl_hygiene_global_boundary	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:__tl_loop_target	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_make-array	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:__tl_make-array-uninit	parser/dispatch,parser/expression,typechecker/unsafe-context/tc-make-array-type	-	-	compiler-private	unsafe	conditional	SPEC.md#6.1	UnsafeContext	memory-read	Initialize every slot of the returned buffer before reading it.	#11186	-	expression	parse	src/compiler_parse_core.tl
 surface:__tl_member_origin	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:__tl_return_type	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_semantic_origin	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_semantic_origin_binding_definition	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_semantic_origin_dispatch_function	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
@@ -308,7 +299,6 @@ surface:core-macros-user-clause-fold	stdlib/core_macros.tl/linux-x86_64+cfg,stdl
 surface:core-macros-user-fold	stdlib/core_macros.tl/linux-x86_64+cfg,stdlib/core_macros.tl/windows-x86_64+cfg	-	-	stdlib	safe	conditional	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64+cfg:test,windows-x86_64+cfg:test	stdlib/core_macros.tl
 surface:core-macros-user-if-fold	stdlib/core_macros.tl/linux-x86_64+cfg,stdlib/core_macros.tl/windows-x86_64+cfg	-	-	stdlib	safe	conditional	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64+cfg:test,windows-x86_64+cfg:test	stdlib/core_macros.tl
 surface:count	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:cpuid	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:cpuid-eax	builtin/ctfe,lsp/builtin,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
 surface:cpuid-ebx	builtin/ctfe,lsp/builtin,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
 surface:cpuid-ecx	builtin/ctfe,lsp/builtin,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl

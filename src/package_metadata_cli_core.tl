@@ -274,6 +274,8 @@
   (let
     [inputs : build_run_core.SourceToolNativeLink
       (build.build-package-effective-link-inputs
+        (& manifest.name)
+        root-path
         (&
           (build_run_core.build-package-manifest-link-inputs
             (& manifest.link)
