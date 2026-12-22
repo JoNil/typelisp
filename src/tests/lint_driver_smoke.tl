@@ -1903,9 +1903,9 @@
 ;; Each linted source is parsed once and checked from that parse: one
 ;; production check, plus one test-phase check when the source has inline
 ;; tests. The test-phase check parses the text itself under `cfg test`. A
-;; source whose tests leave nothing outside the test phase (no `main`, one
-;; dependency view) gets only the test-phase check, reparsed only when its
-;; `test` cfg selection can change its parse.
+;; source whose tests leave nothing outside the test phase (one dependency
+;; view) gets only the test-phase check, reparsed only when its `test` cfg
+;; selection can change its parse.
 (define (lint-driver-smoke-one-check-self-test) : i64
   (let
     [plain : i64
@@ -1934,13 +1934,12 @@
       [(!= plain 110) 231]
       [(!= inline-test 110) 232]
       [(!= cfg-test 111) 233]
-      [(!= main-and-test 121) 234]
+      [(!= main-and-test 110) 234]
       [(!= not-test 121) 235]
       [else 42])))
 
-;; A source with inline tests is checked as `check` checks it: `main` in the
-;; production check, the tests in the test-phase check. A discard both checks
-;; see is reported once; one only the test phase sees is reported too.
+;; A source with inline tests has its `main` checked with them. A discard is
+;; reported once; one only the test phase sees is reported too.
 (define (lint-driver-smoke-inline-test-must-use-self-test) : i64
   (let
     [invocation : lint_driver.SelfhostLintInvocation
@@ -1977,8 +1976,8 @@
       42
       (+ 240 count))))
 
-;; Code `test` deselects is checked as production source even without `main`:
-;; its must-use discard is reported (#10835 review).
+;; Code `test` deselects is checked as production source: its must-use discard
+;; is reported (#10835 review).
 (define (lint-driver-smoke-not-test-must-use-self-test) : i64
   (let
     [invocation : lint_driver.SelfhostLintInvocation

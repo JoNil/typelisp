@@ -5,10 +5,10 @@
 ;;
 ;; Discovers source-owned `(test name body...)` declarations through the
 ;; selfhost loader, lowers them into private unit-returning functions plus a
-;; generated `main`, then assembles, links, and runs that generated harness
-;; directly. Imported files provide runtime declarations but do not contribute
-;; their own tests to this source's harness. Normal compile paths ignore
-;; `AstDecl.Test`.
+;; generated entry, then assembles, links, and runs that generated harness
+;; directly. The source's own `main` stays an ordinary function. Imported files
+;; provide runtime declarations but do not contribute their own tests to this
+;; source's harness. Normal compile paths ignore `AstDecl.Test`.
 (import stdlib.clone as clone_gen)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
@@ -430,6 +430,8 @@
   -1)
 (define tltest-runtime-import-alias-id-cache : i64
   -1)
+(define tltest-entry-name-id-cache : i64
+  -1)
 
 (define (tltest-synthetic-ids-current?)
   (:cold) : bool
@@ -445,13 +447,18 @@
     (set!
       tltest-runtime-import-alias-id-cache
       (ci.intern-generated-name "__tl_test_runtime"))
+    (set!
+      tltest-entry-name-id-cache
+      (ci.intern-generated-name "\n__typelisp_test_entry"))
     (set! tltest-synthetic-id-generation (ci.intern-generation))
     (set! tltest-synthetic-id-table-id (ci.intern-active-table-id))))
 
-(define (tltest-main-id)
+;; The harness entry, which lowering gives the host symbol `main`. No source can
+;; write or make this name, so a file's own `main` stays an ordinary function.
+(define (tltest-entry-name-id)
   (:cold) : i64
-  (cbi.compiler-builtin-refresh!)
-  cbi.compiler-builtin-id-fix-main)
+  (tltest-synthetic-ids-refresh!)
+  tltest-entry-name-id-cache)
 
 (define (tltest-empty-name-id)
   (:cold) : i64
@@ -833,7 +840,8 @@
 (define (tltest-main-decl? [decl : (& ast.AstDecl)])
   (:cold) : bool
   (match decl
-    [(or (Def _ name _ _) (DefFn _ name _ _ _ _)) (= name (tltest-main-id))]
+    [(or (Def _ name _ _) (DefFn _ name _ _ _ _))
+      (= name cbi.compiler-builtin-id-fix-main)]
     [(Unsafe inner-box) (tltest-main-decl? inner-box)]
     [_ false]))
 
@@ -1024,9 +1032,7 @@
                       combined?
                       (__tl_array-push! test-file-indices file-index)))))
               false]
-            [_
-              (not
-                (tltest-main-decl? (ast.ast-decl-list-ref-borrowed decls index)))])]
+            [_ true])]
         (when
           keep?
           (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
@@ -1180,6 +1186,11 @@
       inline-harness?
       (lower.compiler-lower-checked-dest-pools-active? lower-state))
     (io.panic "test harness: checked lowering pools would drop the prune"))
+  (when
+    inline-harness?
+    (lower.compiler-lower-state-set-test-entry-name-id!
+      lower-state
+      (tltest-entry-name-id)))
   (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
     lower-state
     source-root
@@ -1437,7 +1448,7 @@
 (define (tltest-executable-main [body : i64])
   (:cold) : ast.AstDecl
   (ast.ast-decl-def-fn-id
-    (tltest-main-id)
+    (tltest-entry-name-id)
     (ast.ast-param-list-new)
     (I64)
     (tltest-call-unary (tltest-protocol-call-id "commit-status!") body)))
@@ -1888,11 +1899,11 @@
     (= name-id cbi.compiler-builtin-id-runtime-string-concat5)
     (= name-id cbi.compiler-builtin-id-eq)))
 
-;; The generated harness `main`, test functions and file runners.
+;; The generated harness entry, test functions and file runners.
 (define (tltest-harness-root-name-id? [name-id : i64])
   (:cold) : bool
   (or
-    (= name-id (tltest-main-id))
+    (= name-id (tltest-entry-name-id))
     (and
       (>= name-id 0)
       (< name-id (ci.intern-capacity))
@@ -2227,7 +2238,7 @@
         decl-prov-id)]
     [_ false]))
 
-;; Keep the declarations the generated harness `main`, tests and file runners
+;; Keep the declarations the generated harness entry, tests and file runners
 ;; reach. Pruning runs on the expanded program (tltest-prune-expanded), so a
 ;; name a macro computes and a module it imports while expanding are seen.
 (define (tltest-prune-runtime-decls
