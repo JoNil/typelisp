@@ -8754,6 +8754,38 @@
         (= (lower-test-function-call-count functions "score" "tl_oob_abort") 0))]
     [_ false]))
 
+(define (compiler-lower-condition-branch-source) : String
+  "(define (value [a : bool] [b : bool] [c : bool]) : i64
+  (let
+    [x : i64 (if (and a (or b (not c))) 1 2)]
+    (+ x 1)))
+(define (tail [a : bool] [b : bool] [c : bool]) : i64
+  (if (or (not a) (if b c (not c))) 1 2))
+(define (constant [a : bool]) : i64 (if (if a true true) 1 2))
+(define (never [a : bool] [b : bool]) : i64
+  (if (and a (or b (return 7))) 1 2))")
+
+;; Each part of a condition is one branch: only `value`'s own result needs a
+;; phi, and `not` and the constant arms compute nothing.
+(test
+  compiler-lower-condition-branch-shape
+  (test.assert-true
+    (match (lower-test-functions
+      (lower.lower-compiler-source (compiler-lower-condition-branch-source)))
+      [(Some functions)
+        (and
+          (= (lower-test-count functions "value" (Branch)) 3)
+          (= (lower-test-function-phi-count functions "value") 1)
+          (= (lower-test-count functions "tail" (Branch)) 4)
+          (= (lower-test-function-phi-count functions "tail") 0)
+          ;; Equal constant arms keep the targets of every branch distinct.
+          (= (lower-test-count functions "constant" (Branch)) 2)
+          (= (lower-test-function-phi-count functions "constant") 0)
+          (= (lower-test-count functions "never" (Branch)) 2)
+          (= (lower-test-count functions "never" (Return)) 3))]
+      [_ false])
+    "each part of a condition must branch to its target"))
+
 (define (compiler-lower-total-enum-provenance-shape-ok?) : bool
   (match (lower-test-functions
     (lower.lower-compiler-source (compiler-lower-total-enum-provenance-source)))
