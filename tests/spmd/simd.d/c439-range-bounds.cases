@@ -1,0 +1,280 @@
+# #12588, #12590: the index and both bounds of a rank-1 range are i64. A narrow
+# one is a type error in every mode; with an explicit cast a computed negative
+# start runs the whole range, and so does an end one past the cast type.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+
+file c439_range_foreach.tl
+(define (each [out : (&mut (Slice i64))] [lo : i32] [d : i32]) (:cold) : unit
+  (foreach ([i : i64 (cast (- lo d) : i64) 2])
+    (set! (array-ref out (+ i 2)) 5)))
+(define (main) : i64
+  (let [a (make-array i64 8)]
+    (each (&mut a) (cast 1 : i32) (cast 3 : i32))
+    (+ (array-ref a 0) (array-ref a 3))))
+end-file
+
+file c439_range_reduce.tl
+(define (total [lo : i32] [d : i32]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 (cast (- lo d) : i64) 7]) 0 (+ i 1)))
+(define (main) : i64
+  (total (cast 1 : i32) (cast 3 : i32)))
+end-file
+
+file c439_range_scan.tl
+(define (scan [out : (&mut (Slice i64))] [lo : i32] [d : i32]) (:cold) : unit
+  (spmd-scan sum ([i : i64 (cast (- lo d) : i64) 7] [p : i64 0])
+    (+ i 1)
+    (set! (array-ref out (+ i 2)) p)))
+(define (main) : i64
+  (let [a (make-array i64 9)]
+    (scan (&mut a) (cast 1 : i32) (cast 3 : i32))
+    (array-ref a 8)))
+end-file
+
+file c439_range_past_u8.tl
+(define (fill [out : (&mut (Slice i64))] [hi : i64]) (:cold) : unit
+  (foreach ([i : i64 0 hi]) (set! (array-ref out i) (cast (cast i : u8) : i64))))
+(define (main) : i64
+  (let [a (make-array i64 256)]
+    (fill (&mut a) 256)
+    (- (array-ref a 255) (array-ref a 213))))
+end-file
+
+file c439_narrow_foreach_index.tl
+(define (run [n : i32]) : unit
+  (foreach ([i : u8 0 9]) unit))
+(define (main) : i64 (begin (run (cast 5 : i32)) 0))
+end-file
+
+file c439_narrow_foreach_start.tl
+(define (run [n : i32]) : unit
+  (foreach ([i : i64 (- n 1) 9]) unit))
+(define (main) : i64 (begin (run (cast 5 : i32)) 0))
+end-file
+
+file c439_narrow_foreach_end.tl
+(define (run [n : i32]) : unit
+  (foreach ([i : i64 0 (- n 1)]) unit))
+(define (main) : i64 (begin (run (cast 5 : i32)) 0))
+end-file
+
+file c439_narrow_reduce_index.tl
+(define (run [n : i32]) : unit
+  (let [_r : i64 (spmd-reduce sum ([i : u8 0 9]) 0 1)] unit))
+(define (main) : i64 (begin (run (cast 5 : i32)) 0))
+end-file
+
+file c439_narrow_reduce_start.tl
+(define (run [n : i32]) : unit
+  (let [_r : i64 (spmd-reduce sum ([i : i64 (- n 1) 9]) 0 1)] unit))
+(define (main) : i64 (begin (run (cast 5 : i32)) 0))
+end-file
+
+file c439_narrow_reduce_end.tl
+(define (run [n : i32]) : unit
+  (let [_r : i64 (spmd-reduce sum ([i : i64 0 (- n 1)]) 0 1)] unit))
+(define (main) : i64 (begin (run (cast 5 : i32)) 0))
+end-file
+
+file c439_narrow_scan_index.tl
+(define (run [n : i32]) : unit
+  (spmd-scan sum ([i : u8 0 9] [p : i64 0]) 1 unit))
+(define (main) : i64 (begin (run (cast 5 : i32)) 0))
+end-file
+
+file c439_narrow_scan_start.tl
+(define (run [n : i32]) : unit
+  (spmd-scan sum ([i : i64 (- n 1) 9] [p : i64 0]) 1 unit))
+(define (main) : i64 (begin (run (cast 5 : i32)) 0))
+end-file
+
+file c439_narrow_scan_end.tl
+(define (run [n : i32]) : unit
+  (spmd-scan sum ([i : i64 0 (- n 1)] [p : i64 0]) 1 unit))
+(define (main) : i64 (begin (run (cast 5 : i32)) 0))
+end-file
+
+file c439_literal_foreach_start.tl
+(define (main) : i64
+  (let [a (make-array i64 12)]
+    (foreach ([i : i64 (- 1 5) 0]) (set! (array-ref a (+ i 9)) 1))
+    (spmd-reduce sum ([i : i64 0 12]) 0 (array-ref a i))))
+end-file
+
+file c439_literal_foreach_end.tl
+(define (main) : i64
+  (let [a (make-array i64 12)]
+    (foreach ([i : i64 -9 (- 1 5)]) (set! (array-ref a (+ i 9)) 1))
+    (spmd-reduce sum ([i : i64 0 12]) 0 (array-ref a i))))
+end-file
+
+file c439_literal_foreach_empty.tl
+(define (main) : i64
+  (let [a (make-array i64 12)]
+    (foreach ([i : i64 0 (- 1 5)]) (set! (array-ref a (+ i 9)) 1))
+    (spmd-reduce sum ([i : i64 0 12]) 0 (array-ref a i))))
+end-file
+
+file c439_literal_reduce_start.tl
+(define (main) : i64 (spmd-reduce sum ([i : i64 (- 1 5) 0]) (cast 0 : i64) (cast 1 : i64)))
+end-file
+
+file c439_literal_reduce_end.tl
+(define (main) : i64 (spmd-reduce sum ([i : i64 -9 (- 1 5)]) (cast 0 : i64) (cast 1 : i64)))
+end-file
+
+file c439_literal_reduce_empty.tl
+(define (main) : i64 (spmd-reduce sum ([i : i64 0 (- 1 5)]) (cast 0 : i64) (cast 1 : i64)))
+end-file
+
+file c439_literal_scan_start.tl
+(define (main) : i64
+  (let [xs (make-array i64 12)] [out (make-array i64 12)] [k : i64 0]
+    (while (< k 12) (set! (array-ref xs k) (+ k 1)) (set! k (+ k 1)))
+    (spmd-scan sum ([i : i64 (- 1 5) 0] [p : i64 0]) (array-ref xs (+ i 4)) (set! (array-ref out (+ i 4)) p))
+    (array-ref out 3)))
+end-file
+
+file c439_literal_scan_end.tl
+(define (main) : i64
+  (let [xs (make-array i64 12)] [out (make-array i64 12)] [k : i64 0]
+    (while (< k 12) (set! (array-ref xs k) (+ k 1)) (set! k (+ k 1)))
+    (spmd-scan sum ([i : i64 -9 (- 1 5)] [p : i64 0]) (array-ref xs (+ i 9)) (set! (array-ref out (+ i 9)) p))
+    (array-ref out 4)))
+end-file
+
+file c439_literal_scan_empty.tl
+(define (run [xs : (& (Slice i64))] [out : (&mut (Slice i64))]) (:cold) : unit
+  (spmd-scan sum ([i : i64 0 (- 1 5)] [p : i64 7]) (array-ref xs i) (set! (array-ref out i) p)))
+(define (main) : i64 (let [xs (make-array i64 12)] [out (make-array i64 12)] (run (& xs) (&mut out)) (array-ref out 0)))
+end-file
+
+case c439-range-foreach
+source {{work}}/c439_range_foreach.tl
+exit 10
+
+case c439-range-reduce
+source {{work}}/c439_range_reduce.tl
+exit 27
+
+case c439-range-scan
+source {{work}}/c439_range_scan.tl
+exit 27
+
+case c439-range-past-u8
+source {{work}}/c439_range_past_u8.tl
+exit 42
+
+# A bound of literals alone is computed as an i64 too. The SIMD spmd-reduce and
+# spmd-scan read a negative 32-bit result at 64 bits at O0, so a range ran too
+# short, or an empty one ran.
+case c439-literal-foreach-start
+source {{work}}/c439_literal_foreach_start.tl
+exit 4
+
+case c439-literal-foreach-end
+source {{work}}/c439_literal_foreach_end.tl
+exit 5
+
+case c439-literal-foreach-empty
+source {{work}}/c439_literal_foreach_empty.tl
+exit 0
+
+case c439-literal-reduce-start
+source {{work}}/c439_literal_reduce_start.tl
+exit 4
+
+case c439-literal-reduce-end
+source {{work}}/c439_literal_reduce_end.tl
+exit 5
+
+case c439-literal-reduce-empty
+source {{work}}/c439_literal_reduce_empty.tl
+exit 0
+
+case c439-literal-scan-start
+source {{work}}/c439_literal_scan_start.tl
+exit 10
+
+case c439-literal-scan-end
+source {{work}}/c439_literal_scan_end.tl
+exit 15
+
+case c439-literal-scan-empty
+source {{work}}/c439_literal_scan_empty.tl
+exit 0
+
+case c439-narrow-foreach-index
+source {{work}}/c439_narrow_foreach_index.tl
+opt 0
+do compile
+exit 1
+in stderr
+contains error[E0214]: typecheck: foreach index and bounds must have type i64; use an `i64` index and cast it in the body, for example `(cast i : u8)`
+
+case c439-narrow-foreach-start
+source {{work}}/c439_narrow_foreach_start.tl
+opt 0
+do compile
+exit 1
+in stderr
+contains error[E0214]: typecheck: foreach index and bounds must have type i64: expected i64, found i32
+
+case c439-narrow-foreach-end
+source {{work}}/c439_narrow_foreach_end.tl
+opt 0
+do compile
+exit 1
+in stderr
+contains error[E0214]: typecheck: foreach index and bounds must have type i64: expected i64, found i32
+
+case c439-narrow-reduce-index
+source {{work}}/c439_narrow_reduce_index.tl
+opt 0
+do compile
+exit 1
+in stderr
+contains error[E0214]: typecheck: spmd-reduce index and bounds must have type i64; use an `i64` index and cast it in the body, for example `(cast i : u8)`
+
+case c439-narrow-reduce-start
+source {{work}}/c439_narrow_reduce_start.tl
+opt 0
+do compile
+exit 1
+in stderr
+contains error[E0214]: typecheck: spmd-reduce index and bounds must have type i64: expected i64, found i32
+
+case c439-narrow-reduce-end
+source {{work}}/c439_narrow_reduce_end.tl
+opt 0
+do compile
+exit 1
+in stderr
+contains error[E0214]: typecheck: spmd-reduce index and bounds must have type i64: expected i64, found i32
+
+case c439-narrow-scan-index
+source {{work}}/c439_narrow_scan_index.tl
+opt 0
+do compile
+exit 1
+in stderr
+contains error[E0214]: typecheck: spmd-scan index and bounds must have type i64; use an `i64` index and cast it in the body, for example `(cast i : u8)`
+
+case c439-narrow-scan-start
+source {{work}}/c439_narrow_scan_start.tl
+opt 0
+do compile
+exit 1
+in stderr
+contains error[E0214]: typecheck: spmd-scan index and bounds must have type i64: expected i64, found i32
+
+case c439-narrow-scan-end
+source {{work}}/c439_narrow_scan_end.tl
+opt 0
+do compile
+exit 1
+in stderr
+contains error[E0214]: typecheck: spmd-scan index and bounds must have type i64: expected i64, found i32

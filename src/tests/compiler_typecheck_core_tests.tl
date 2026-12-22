@@ -1664,17 +1664,6 @@
     (set! data.accelerator-enabled enabled)
     (tc_core.tc-topenv-membership-state-data-set! membership data)))
 
-(define (tc-job-state-set-thread-name-kind-enabled!
-  [state : tc_core.TcJobState]
-  [enabled : bool]) : unit
-  (let
-    [thread-state : tc_core.TcThreadNameKindState
-      (tc_core.tc-job-state-thread-name-kind state)]
-    [data : tc_core.TcThreadNameKindStateData
-      (tc_core.tc-thread-name-kind-state-data thread-state)]
-    (set! data.accelerator-enabled enabled)
-    (tc_core.tc-thread-name-kind-state-data-set! thread-state data)))
-
 (define (tc-body-state-new-with-job-state [job-state : tc_core.TcJobState]) : tc_core.TcBodyState
   (tc_core.tc-body-state-new-with-job-state-and-source-names
     job-state
@@ -4362,6 +4351,53 @@
 (cfg
   test
   (test
+    tc-lazy-import-stub-reset-clears-colliding-runs
+    (let
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
+      [lap : i64 tc_core.tc-lazy-import-stub-capacity]
+      [found : i64 0]
+      [aliases : (Array i64 6)
+        (array 7 (+ 7 lap) 8 (+ 7 (* 2 lap)) 7 (+ 8 lap))]
+      ;; One home slot, two aliases of it re-recorded, and a run that a
+      ;; neighbouring home extends.
+      (for [index (iterator.range 0 (length aliases))]
+        (tc_core.tc-lazy-import-stub-record-for-job!
+          job
+          3
+          (array-ref aliases index)
+          11
+          false))
+      (tc_core.tc-lazy-import-stubs-reset-for-job! job)
+      (let
+        [data : tc_core.TcLazyImportStateData
+          (tc_core.tc-lazy-import-state-data
+            (tc_core.tc-macro-state-lazy-import state))]
+        (for [slot (iterator.range 0 lap)]
+          (when
+            (or
+              (!= (array-ref data.index-slots (* slot 3)) 0)
+              (!= (array-ref data.alias-slots slot) 0))
+            (+= found 1))))
+      (test.assert-i64-eq 0 found "every recorded slot is empty again")
+      (tc_core.tc-lazy-import-stub-record-for-job! job 3 (+ 7 lap) 12 false)
+      (test.assert-true
+        (match (tc_core.tc-lazy-import-stub-target-id-for-state state 3 7)
+          [(Some _) false]
+          [(No) true])
+        "a reset alias is unknown")
+      (test.assert-true
+        (match (tc_core.tc-lazy-import-stub-target-id-for-state
+          state
+          3
+          (+ 7 lap))
+          [(Some target) (= target 12)]
+          [(No) false])
+        "a new record is found from its home slot"))))
+
+(cfg
+  test
+  (test
     tc-type-handle-cache-job-isolation-and-symbol-rebinding
     (let
       [job-a : tc_core.TcJobState (tc_core.tc-job-state-new)]
@@ -6616,6 +6652,7 @@
 (cfg
   test
   (define (tc-type-env-scoped-job-isolation-smoke?) : bool
+    (cbi.compiler-builtin-initialize-for-parse!)
     (let
       [job-a : tc_core.TcJobState (tc_core.tc-job-state-new)]
       [job-b : tc_core.TcJobState (tc_core.tc-job-state-new)]
@@ -8713,50 +8750,6 @@
     (if (tc-arena-generated-brand-ids-ok?)
       unit
       (io.panic "typecheck: generated Arena brand ID test failed"))))
-
-(cfg
-  test
-  (define (tc-thread-name-kind-job-owned-smoke?) : bool
-    (let
-      [job-a : tc_core.TcJobState (tc_core.tc-job-state-new)]
-      [job-b : tc_core.TcJobState (tc_core.tc-job-state-new)]
-      [state-a : tc_core.TcThreadNameKindState
-        (tc_core.tc-job-state-thread-name-kind job-a)]
-      [state-b : tc_core.TcThreadNameKindState
-        (tc_core.tc-job-state-thread-name-kind job-b)]
-      [name-id : ci.InternId
-        (ci.intern-id-from-renderable (ci.intern "thread-kind-owned"))]
-      [a-ordinary : i64
-        (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "ordinary")]
-      [b-spawn : i64
-        (tc_core.tc-thread-name-kind-owned state-b 301 401 name-id "spawn")]
-      [a-cached : i64
-        (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "spawn")]
-      ;; Reusing a numeric ID under a different owner must invalidate A's entry.
-      [a-new-owner : i64
-        (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "spawn")]
-      (tc-job-state-set-thread-name-kind-enabled! job-a false)
-      (let
-        [uncached : i64
-          (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "ordinary")]
-        [data : tc_core.TcThreadNameKindStateData
-          (tc_core.tc-thread-name-kind-state-data state-a)]
-        (and
-          (= a-ordinary 0)
-          (= b-spawn 2)
-          (= a-cached 0)
-          (= a-new-owner 2)
-          (= uncached 0)
-          (= (tc_i64_i64_map.len (& data.kinds)) 1)
-          (< (tc_i64_i64_map.capacity (& data.kinds)) (ci.intern-capacity)))))))
-
-(cfg
-  test
-  (test
-    tc-thread-name-kind-job-owned
-    (if (tc-thread-name-kind-job-owned-smoke?)
-      unit
-      (io.panic "typecheck: job-owned thread-name kind smoke failed"))))
 
 (define (tc-module-index-test-decls
   [module-id : i64]

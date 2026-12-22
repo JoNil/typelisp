@@ -185,11 +185,15 @@ callback/host ABI version 3 rejects preceding images before invocation.
 Package runtime input schema v2 invalidates old Windows Internal archives.
 
 The freestanding Linux runtime installs a zeroed TLS mapping before global
-initializers and at each native worker entry. FS:0 holds the mapping's thread
-pointer; named TPOFF relocations locate the arena pointer, optional backtrace
-bounds and one private storage word. `tl_thread_local_word_addr` exposes that
-word through an unsafe native declaration. Its address belongs to the calling
-thread, survives arena changes and must never escape to another thread.
+initializers. `stdlib.thread` gives each native worker a zeroed block above its
+stack, and join releases both. A C program can place its own thread-local data
+between these words and the thread pointer, so the worker's block is sized from
+their linked offset. FS:0 holds the thread pointer; named TPOFF relocations
+locate the arena pointer, optional backtrace bounds and one private storage
+word. The arena pointer directly precedes that word, and no other word lies
+lower. `tl_thread_local_word_addr` exposes the word through an unsafe native
+declaration. Its address belongs to the calling thread, survives arena changes
+and must never escape to another thread.
 The stdlib owns this word for the calling thread's private I/O error code.
 A host-created thread calling into a Linux DSO uses the loader's zeroed
 initial-exec slot. Reading or writing the status requires no TypeLisp thread
@@ -1408,8 +1412,7 @@ loader errors and the final artifact path share one cleanup owner. The
 backend's terminal release API forbids later emission through that state and
 leaves its borrowed emission and carrier arenas with their owners.
 Native export compilation starts only after runtime cleanup. A failed checked
-lower releases a still-live source/checked pool before replacement; a rollover
-abort must not revisit its already destroyed original context.
+lower releases a still-live source/checked pool before replacement.
 
 Dependency verification records `runtime-finished` from the runtime child's
 load session immediately before its first release. Surface hydration and skip

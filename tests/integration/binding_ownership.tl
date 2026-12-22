@@ -185,8 +185,9 @@
       (unsafe
         (ptr-read (ptr-addr-of x))))))
 
-;; A closure capture lives in the shared closure environment; a re-entrant
-;; call can write it while an earlier operand still refers to it.
+;; A closure capture lives in the shared closure environment. A local copy of
+;; it is storage of its own: a re-entrant call that writes its copy leaves the
+;; capture an earlier operand still refers to.
 (define (idle [n : i64]) : i64
   n)
 
@@ -198,9 +199,10 @@
     [t : Triple (Triple 81 82 83)]
     (lambda ([n : i64]) : i64
       (if (= n 0)
-        (begin
+        (let
+          [t t]
           (set! t.a 810)
-          0)
+          (- t.a 810))
         (first-a t (hook 0))))))
 
 (define (reentrant-capture-case) : i64

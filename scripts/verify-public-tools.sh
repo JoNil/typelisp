@@ -94,6 +94,7 @@ cli_transcripts_files() {
                 tests/cli/public-package-tree.cases \
                 tests/cli/public-package-metadata.cases \
                 tests/cli/public-package-fetched-link-args.cases \
+                tests/cli/public-native-library-name.cases \
                 tests/cli/public-cond-diagnostics.cases \
                 tests/cli/public-reserved-form-names.cases \
                 tests/cli/public-macro-names.cases \
@@ -105,6 +106,7 @@ cli_transcripts_files() {
         3)
             printf '%s\n' \
                 tests/cli/public-emission-diagnostic-codes.cases \
+                tests/cli/public-entry-parameters.cases \
                 tests/cli/public-lint.cases \
                 tests/cli/public-lint-boolean-if.cases \
                 tests/cli/public-lint-manual-result-fix.cases \
@@ -127,8 +129,11 @@ cli_transcripts_files() {
                 tests/cli/public-lint-cross-command.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-prebuilt-function-demand.cases \
+                tests/cli/public-prebuilt-spent-macros.cases \
                 tests/cli/public-prebuilt-function-validation.cases \
+                tests/cli/public-prebuilt-lazy-roots.cases \
                 tests/cli/public-prebuilt-lazy-rows.cases \
+                tests/cli/public-prebuilt-module-calls.cases \
                 tests/cli/public-prebuilt-runtime-ownership.cases \
                 tests/cli/public-prebuilt-runtime-call-identity.cases \
                 tests/cli/public-prebuilt-module-id-policy.cases \

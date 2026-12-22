@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-c431-generated-seal	4	all	stage2 generated collection seal across packages	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/c431-generated-seal.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that a dependency or application cannot reach the slots and liveness bitmap of a generated vector, on the prebuilt and source stdlib routes, and that a vendored stdlib keeps its authority.

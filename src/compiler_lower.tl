@@ -712,26 +712,10 @@
   (source-release-expr-storage-arena i64)
   (source-release-type-storage-arena i64)
   (frontend-release-arena i64)
-  (frontend-released bool)
-  (rolled-over bool)
-  (deferred bool)
-  (deferred-expr-capacity i64)
-  (deferred-type-capacity i64))
+  (frontend-released bool))
 
 (define (compiler-lower-checked-pools-state-empty) : CompilerLowerCheckedPoolsState
-  (CompilerLowerCheckedPoolsState
-    false
-    false
-    (NoContext)
-    0
-    0
-    0
-    0
-    false
-    false
-    false
-    0
-    0))
+  (CompilerLowerCheckedPoolsState false false (NoContext) 0 0 0 0 false))
 
 (defstruct CompilerLowerState
   (address i64))
@@ -894,6 +878,11 @@
   [debug-formals
     : ir.CompilerDebugFormals
     (unobserved ir.CompilerDebugFormals.None)]
+  ;; Where the entry `main` declares its first parameter. Only an executable
+  ;; rejects one, so the backend decides and this is just the location.
+  [entry-parameter-span
+    : ir.CompilerMaybeSourceSpan
+    (unobserved ir.CompilerMaybeSourceSpan.No)]
   [program-has-in-arena : i64 (unobserved -1)]
   [profile : profile_state.CompilerProfileState (unobserved seed.profile-state)])
 
@@ -1050,6 +1039,16 @@
                   (ir.compiler-ir-symbol-id global-name)
                   owner-module-id)]))]))))
 
+;; The module name a startup wrapper of OWNER-ID is spelled with.
+(define (lower-init-module-name
+  [lower-state : CompilerLowerState]
+  [owner-id : i64]) : String
+  (let
+    [name : String (lower-name-id-text lower-state owner-id)]
+    (if (or (string.contains (& name) "/") (string.contains (& name) "\\"))
+      (load.compiler-load-canonical-module-id-from-path (& name))
+      name)))
+
 ;; Emit an idempotent `() -> unit` startup wrapper `__tl_mod_init_<mod>` (with a
 ;; private 1-byte done guard) for every module that defines non-const
 ;; `RuntimeGlobal` initializers, invoking its `__global_init_*` functions in
@@ -1105,30 +1104,18 @@
           (for [mod-index (iterator.range 0 init-module-count)]
             (let
               [owner-id : i64 (array-ref init-modules mod-index)]
-              [raw-module-name : String
-                (lower-name-id-text lower-state owner-id)]
               [module-name : String
-                (if (or
-                  (string.contains (& raw-module-name) "/")
-                  (string.contains (& raw-module-name) "\\"))
-                  (load.compiler-load-canonical-module-id-from-path
-                    (& raw-module-name))
-                  raw-module-name)]
-              [package? : bool
-                (not
-                  (string.eq
-                    (compiler-lower-state-spmd-package-name lower-state)
-                    ""))]
+                (lower-init-module-name lower-state owner-id)]
+              [package : String
+                (compiler-lower-state-spmd-package-name lower-state)]
               [wrapper-name : String
-                (if package?
-                  (tli.tli-package-module-init-symbol (& module-name))
-                  (tli.tli-module-init-symbol (& module-name)))]
+                (tli.tli-module-init-symbol (& package) (& module-name))]
               [guard-name : String
-                (if package?
-                  (str_cat.str-cat (string.copy (& wrapper-name)) "_done")
+                (if (string.eq (& package) "")
                   (str_cat.str-cat
                     "__tl_mod_init_done_"
-                    (string.copy (& module-name))))]
+                    (string.copy (& module-name)))
+                  (str_cat.str-cat (string.copy (& wrapper-name)) "_done"))]
               [interns : ci.InternCompatState
                 (compiler-lower-state-interns lower-state)]
               [wrapper-id : i64
@@ -1387,21 +1374,9 @@
                 handoff.source-release-type-storage-arena
                 (hash.combine
                   handoff.frontend-release-arena
-                  (hash.combine
-                    (if handoff.frontend-released
-                      1
-                      0)
-                    (hash.combine
-                      (if handoff.rolled-over
-                        1
-                        0)
-                      (hash.combine
-                        (if handoff.deferred
-                          1
-                          0)
-                        (hash.combine
-                          handoff.deferred-expr-capacity
-                          handoff.deferred-type-capacity)))))))))))))
+                  (if handoff.frontend-released
+                    1
+                    0))))))))))
 
 (define (compiler-lower-structural-session-fingerprint
   [session : cis.InternStructuralSessionHandle]) : i64
@@ -2452,6 +2427,9 @@
   (storage-roots (__tl_dyn-array i64))
   (storage-root-kinds (__tl_dyn-array i64))
   (storage-root-names (__tl_dyn-array i64))
+  ;; Root -> 1 once a Copy value read out of it stayed in place
+  ;; (`lower-state-storage-lend!`).
+  (storage-root-lent (__tl_dyn-array i64))
   ;; Vars holding a `ptr-read` view (> 0) or fresh unnamed Phi join (< 0: -(min_root + 1)).
   (storage-raw-views (__tl_dyn-array i64))
   ;; Binding var -> how many store places captured into its home are pending
@@ -2463,6 +2441,9 @@
   (serialized-lane i64)
   (serialized-range-mask i64)
   (serialized-remaining i64)
+  ;; Whether masked accesses check their own bounds: in an out-of-line SPMD
+  ;; helper, which the caller's gang guard does not cover.
+  (gang-checked? bool)
   ;; Whether an instruction emitted after a terminator opened a block nothing
   ;; branches to (`lower-state-leave-terminated-block!`): building the
   ;; function's blocks then drops the unreachable ones.
@@ -2605,12 +2586,14 @@
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           (No)
           -1
           1
           -1
           -1
           -1
+          false
           false
           false)))))
 
@@ -3228,11 +3211,7 @@
       source-release-expr-storage-arena
       source-release-type-storage-arena
       frontend-release-arena
-      false
-      false
-      false
-      0
-      0)))
+      false)))
 
 (define (compiler-lower-checked-dest-pools-clear!
   [lower-state : CompilerLowerState]) : unit
@@ -3267,82 +3246,12 @@
     [(Context pools) pools]
     [(NoContext) (io.panic "lower: checked-pool handoff has no active context")]))
 
-(define (lower-checked-dest-pools-materialize-deferred!
-  [lower-state : CompilerLowerState]) : unit
-  (let
-    [handoff : CompilerLowerCheckedPoolsState
-      (compiler-lower-state-checked-pools lower-state)]
-    (if handoff.deferred
-      (let
-        [dest-arena : i64 (arena.tl_arena_make)]
-        [dest-pools : ast.AstNodePoolContext
-          (ast.ast-node-pool-context-new-with-capacities-in-arena
-            handoff.deferred-expr-capacity
-            handoff.deferred-type-capacity
-            dest-arena)]
-        (set! handoff.context (Context dest-pools))
-        (set! handoff.deferred false)
-        (compiler-lower-state-set-checked-pools! lower-state handoff))
-      unit)))
-
 (define (compiler-lower-checked-dest-pools-current
   [lower-state : CompilerLowerState]) : ast.AstNodePoolContext
-  ;; The post-macro destination is intentionally absent during the macro
-  ;; walk. Materialize it only when the caller is ready to compact, after
-  ;; macro-owned scratch generations have already been released.
-  (lower-checked-dest-pools-materialize-deferred! lower-state)
   (let
     [handoff : CompilerLowerCheckedPoolsState
       (compiler-lower-state-checked-pools lower-state)]
-    [pools : ast.AstNodePoolContext
-      (compiler-lower-checked-pools-context handoff)]
-    pools))
-
-(define (compiler-lower-checked-dest-pools-abort-uncommitted!
-  [lower-state : CompilerLowerState]) : unit
-  (let
-    [handoff : CompilerLowerCheckedPoolsState
-      (compiler-lower-state-checked-pools lower-state)]
-    [macro-frontend-arena : i64
-      (if handoff.rolled-over
-        handoff.frontend-release-arena
-        0)]
-    (when
-      handoff.rolled-over
-      ;; Rollover installs the macro frontend as the active allocation arena.
-      ;; Move back to the driver's surviving first destination before releasing
-      ;; either abort-owned generation; otherwise the frontend destroy leaves a
-      ;; dangling current arena for the next pool-context installation.
-      (unless
-        (> handoff.source-release-arena 0)
-        (io.panic "compiler lower abort: missing surviving source arena"))
-      (unsafe
-        (arena.tl_arena_set handoff.source-release-arena))
-      ;; The driver's original destination is the compact macro source after a
-      ;; rollover. Release a materialized second destination here; if expansion
-      ;; failed before demand, it never existed. The driver then releases the
-      ;; original source through its stable owner.
-      (if handoff.deferred
-        unit
-        (let
-          [owned-dest-pools : ast.AstNodePoolContext
-            (compiler-lower-checked-pools-context handoff)]
-          [dest-pools : ast.AstNodePoolContext owned-dest-pools]
-          (ast.ast-node-pool-context-destroy-storage! dest-pools)
-          (unsafe
-            (arena.tl_arena_destroy
-              (ast.ast-node-pool-context-base-arena dest-pools)))))
-      ;; Rollover cut a fresh arena for macro-owned list spines after the
-      ;; original frontend was retired. Neither the driver nor its stable
-      ;; first destination owns that arena, so abort must release it here.
-      (if (= macro-frontend-arena 0)
-        unit
-        (unsafe
-          (arena.tl_arena_destroy macro-frontend-arena))))
-    ;; Abort is a terminal transition. Remove every borrowed arena/context and
-    ;; capacity even when no rollover occurred; the driver retains ownership
-    ;; of its original destination and releases it separately.
-    (compiler-lower-checked-dest-pools-clear! lower-state)))
+    (compiler-lower-checked-pools-context handoff)))
 
 (define (lower-checked-dest-pools-deactivate-after-commit!
   [lower-state : CompilerLowerState]) : unit
@@ -3353,86 +3262,6 @@
       handoff.committed
       (set! handoff.active false)
       (compiler-lower-state-set-checked-pools! lower-state handoff))))
-
-(define (lower-checked-dest-pools-rollover-for-macro!
-  [lower-state : CompilerLowerState]) : unit
-  (let
-    [handoff : CompilerLowerCheckedPoolsState
-      (compiler-lower-state-checked-pools lower-state)]
-    (if handoff.committed
-      (let
-        [owned-source-pools : ast.AstNodePoolContext
-          (compiler-lower-checked-pools-context handoff)]
-        [source-pools : ast.AstNodePoolContext owned-source-pools]
-        [source-arena : i64 (ast.ast-node-pool-context-base-arena source-pools)]
-        [expr-capacity : i64
-          (ast.ast-node-pool-context-expr-capacity source-pools)]
-        [type-capacity : i64
-          (ast.ast-node-pool-context-type-capacity source-pools)]
-        [macro-frontend-arena : i64 (arena.tl_arena_make)]
-        ;; The first compact generation is now the macro walk's read/write
-        ;; source. Keep macro-owned lists in a fresh frontend arena. Defer the
-        ;; second compact generation until expansion returns so its empty
-        ;; backing arrays do not overlap the whole macro walk.
-        (set! handoff.deferred-expr-capacity expr-capacity)
-        (set! handoff.deferred-type-capacity type-capacity)
-        (set! handoff.deferred true)
-        (set! handoff.source-release-arena source-arena)
-        (set!
-          handoff.source-release-expr-storage-arena
-          (ast.ast-node-pool-context-expr-storage-arena source-pools))
-        (set!
-          handoff.source-release-type-storage-arena
-          (ast.ast-node-pool-context-type-storage-arena source-pools))
-        (set! handoff.frontend-release-arena macro-frontend-arena)
-        ;; The driver's original frontend has already been retired. Preserve
-        ;; that fact so an error between the two compactions restores allocation
-        ;; to the caller arena rather than to the unmapped original frontend.
-        (set! handoff.frontend-released true)
-        (set! handoff.committed false)
-        (set! handoff.rolled-over true)
-        (set! handoff.active true)
-        (compiler-lower-state-set-checked-pools! lower-state handoff)
-        (unsafe
-          (arena.tl_arena_set macro-frontend-arena)))
-      unit)))
-
-;; Macro expansion rebuilt only temporary list spines and proved that every
-;; retained declaration/path/node is still the first compact generation.  Drop
-;; the macro frontend, cancel the deferred second destination, and make that
-;; generation the driver's committed result.
-(define (lower-checked-dest-pools-retain-macro-source!
-  [lower-state : CompilerLowerState]
-  [source-pools : ast.AstNodePoolContext]) : unit
-  (let
-    [handoff : CompilerLowerCheckedPoolsState
-      (compiler-lower-state-checked-pools lower-state)]
-    (if (and handoff.active handoff.rolled-over)
-      (let
-        [macro-frontend-arena : i64 handoff.frontend-release-arena]
-        [source-arena : i64 (ast.ast-node-pool-context-base-arena source-pools)]
-        (unsafe
-          (arena.tl_arena_set source-arena))
-        (set! handoff.context (Context source-pools))
-        (unsafe
-          (ast.ast-node-pool-context-install! source-pools))
-        (if (= macro-frontend-arena 0)
-          unit
-          (unsafe
-            (arena.tl_arena_destroy macro-frontend-arena)))
-        (set! handoff.source-release-arena 0)
-        (set! handoff.source-release-expr-storage-arena 0)
-        (set! handoff.source-release-type-storage-arena 0)
-        (set! handoff.frontend-release-arena 0)
-        (set! handoff.deferred false)
-        (set! handoff.deferred-expr-capacity 0)
-        (set! handoff.deferred-type-capacity 0)
-        (set! handoff.rolled-over false)
-        (set! handoff.committed true)
-        (set! handoff.active false)
-        (set! handoff.frontend-released true)
-        (compiler-lower-state-set-checked-pools! lower-state handoff))
-      unit)))
 
 (define (lower-copy-string-into-pools
   [text : String]
@@ -3510,14 +3339,10 @@
         [final-type-state : ast.AstTypeNodePoolState
           (ast.ast-type-pool-cell-read pools.type-pool)]
         (set! handoff.committed true)
-        (set! handoff.rolled-over false)
         (set! handoff.source-release-arena 0)
         (set! handoff.source-release-expr-storage-arena 0)
         (set! handoff.source-release-type-storage-arena 0)
         (set! handoff.frontend-release-arena 0)
-        (set! handoff.deferred false)
-        (set! handoff.deferred-expr-capacity 0)
-        (set! handoff.deferred-type-capacity 0)
         (unsafe
           (arena.tl_arena_set dest-arena))
         ;; `ast-program-compact-with-pools` and the original destination both
@@ -9462,6 +9287,7 @@
   (compiler-lower-state-set-debug-formals!
     lower-state
     (ir.CompilerDebugFormals.None))
+  (compiler-lower-state-set-entry-parameter-span! lower-state (No))
   (compiler-lower-checked-dest-pools-clear! lower-state))
 
 (define (lower-reset-file-state!) : unit
@@ -14792,6 +14618,17 @@
 ;;     storage it is. Pattern bindings never own a root; they either alias one
 ;;     under the written-roots proof (`lower-bind-owned-pattern-name`) or get
 ;;     their own fresh root.
+;;   * Moving a value hands its storage to a new owner, which may write it by
+;;     another name: a `let` that adopts it, the callee of a by-value argument,
+;;     a `for` over an owned array or a borrowed temporary. No written-name
+;;     proof sees that write. So a root is `lent` from the moment a Copy value
+;;     read out of it stays in place, as a binding or as an operand waiting for
+;;     later ones (`lower-state-storage-lend!`), and a move out of a lent root
+;;     takes a copy instead of the storage (`lower-storage-lent-move?`). A
+;;     value that shares storage is bound before the move is lowered: a name
+;;     that outlives one trip of a loop is bound outside the loop, and a value
+;;     moved inside a loop body belongs to that trip. A move itself never lends:
+;;     its source is dead, so the storage still has one reader.
 (define lower-storage-kind-fresh : i64
   1)
 (define lower-storage-kind-param : i64
@@ -14918,6 +14755,46 @@
         (& (__tl-project-field (__tl-box-place d) storage-root-names))
         r)
       1)))
+
+(define (lower-state-storage-lent [s : LowerState] [r : i64]) : i64
+  (let
+    [d (lower-state-box s)]
+    (lower-state-dense-get
+      (& (__tl-project-field (__tl-box-place d) storage-root-lent))
+      r)))
+
+;; Record that a Copy value of type `ty` read out of the storage `value` points
+;; into stays there while other code runs.
+(define (lower-state-storage-lend!
+  [ctx : tc_core.TcContext]
+  [s : LowerState]
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : unit
+  (match value
+    [(Var id)
+      (let
+        [root : i64 (lower-state-storage-root s id)]
+        (when
+          (and (>= root 0) (lower-type-copyable-borrowed? ctx ty))
+          (let
+            [d (lower-state-box s)]
+            (lower-state-dense-set!
+              (&mut (__tl-project-field (__tl-box-place d) storage-root-lent))
+              root
+              1))))]
+    [_ unit]))
+
+;; Whether moving a value of type `ty` out of `root` must leave the storage
+;; behind: an earlier Copy read still uses it. The operand of a tail call never
+;; asks (`LowerSnapshotMode`): the call ends this activation and its reads.
+(define (lower-storage-lent-move?
+  [ctx : tc_core.TcContext]
+  [s : LowerState]
+  [root : i64]
+  [ty : (& ast.AstType)]) : bool
+  (and
+    (= (lower-state-storage-lent s root) 1)
+    (not (lower-type-copyable-borrowed? ctx ty))))
 
 (define (lower-state-storage-raw-view-note-kind!
   [s : LowerState]
@@ -26770,7 +26647,9 @@
 ;; a later operand naming the root (snapshotted by the evaluation-order proof)
 ;; or rejected by the borrow checker. Globals, heap places, dereferences,
 ;; closure environments and control-flow joins have no root and are
-;; snapshotted into a fresh frame slot.
+;; snapshotted into a fresh frame slot. A callee may write a move-only
+;; parameter, so a move out of lent storage is snapshotted too, whatever the
+;; callee does.
 (define (lower-call-argument-unstable?
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -26787,6 +26666,7 @@
               [root : i64 (lower-state-storage-root state var-id)]
               (and
                 (>= root 0)
+                (not (lower-storage-lent-move? ctx state root ty))
                 ;; A raw view escapes the borrow checker, so another operand
                 ;; may hold a `&mut` path to its storage. Any such path names
                 ;; the root's owner, so a view is stable only if that name is
@@ -27107,8 +26987,8 @@
             [(ast.AstExpr.SpmdScan _) true]
             [(ast.AstExpr.SpmdCompact _) true]
             [(ast.AstExpr.WithResource _) true]
-            [(ast.AstExpr.ForOwnedState _) true]
-            [(ast.AstExpr.ForOwnedStep _) true]
+            ;; A `for` over an owned array (`ForOwnedState`, `ForOwnedStep`)
+            ;; assigns only its hidden state.
             [_
               (lower-snapshot-writes-root-children?
                 ctx
@@ -28451,8 +28331,9 @@
 
 ;; A call argument that borrows a temporary (section 3.10). The operand is
 ;; evaluated by value into storage that lives until the call returns: an inline
-;; aggregate already denotes its storage, a `String` is its own `str` view, and
-;; any other value is copied into a frame slot. A fixed array passed to a
+;; aggregate stays in its storage if neither the callee nor a later argument can
+;; write a place it was read from, a `String` is its own `str` view, and any
+;; other value is copied into a frame slot. A fixed array passed to a
 ;; `Slice` formal is packed with its length. A cleanup-owning value is cleaned
 ;; after the call returns.
 (define (lower-call-arg-temporary-borrow
@@ -28470,6 +28351,7 @@
         scope.ctx
         (deref arg-ty)
         (& operand))]
+    [mark : i64 (lower-state-next-var state)]
     [lowered : ResultLowerExpr
       (lower-with-expression-source
         state
@@ -28506,7 +28388,29 @@
                   (& value)
                   (& resolved-ty)
                   arg-ty))
-              (LowerExpr.Expr value-state value (deref arg-ty)))]
+              (let
+                [owner : i64 (lower-value-storage-owner value-state (& value))]
+                (if (lower-hidden-owner-keeps-storage!
+                  scope.ctx
+                  value-state
+                  (& value)
+                  (& resolved-ty)
+                  mark
+                  (and
+                    (>= owner 0)
+                    (compiler-lower-function-state-name-written?
+                      (lower-state-function-state value-state)
+                      owner))
+                  (match (lower-type-strip-region-borrowed arg-ty)
+                    [(MutRef _ _) true]
+                    [_ false]))
+                  (LowerExpr.Expr value-state value (deref arg-ty))
+                  (try
+                    (lower-local-storage-value
+                      scope.ctx
+                      value-state
+                      value
+                      (& resolved-ty))))))]
           (match stored
             [(LowerExpr.Expr stored-state reference _)
               (let
@@ -28712,8 +28616,15 @@
     0
     (lower_arg_writeback_vec.new)))
 
+;; What the operands are for. A tail call's callee runs after this frame is
+;; gone, so a copy in the frame would be gone too. `lower-tail-call-unsafe-args?`
+;; has admitted a memory-class operand only as the bare name of an unwritten
+;; by-value parameter: its incoming storage is passed on, lent or not, because
+;; no read of this activation is left. This holds for the operands themselves;
+;; a call nested in one has a mode of its own.
 (defenum LowerSnapshotMode
   (Call)
+  (TailCall)
   (ExistingDestination)
   (FreshDestination))
 
@@ -28761,7 +28672,14 @@
             ordinary-call?
             (lower-call-argument-unstable? scope.ctx state (& value) ty))))]
     (if (not snapshot?)
-      (ResultLowerExpr.Ok (LowerExpr.Expr state value (ast.AstType.Unit)))
+      (begin
+        ;; A later operand may move the owner of this one's storage.
+        (when
+          (and
+            (< (+ operand.index 1) args.len)
+            (lower-inline-aggregate-abi-copy-needed? scope.ctx ty))
+          (lower-state-storage-lend! scope.ctx state (& value) ty))
+        (ResultLowerExpr.Ok (LowerExpr.Expr state value (ast.AstType.Unit))))
       (lower-snapshot-argument scope.ctx state (& value) ty true))))
 
 (define (lower-typed-args-as-at
@@ -29292,7 +29210,26 @@
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& ast.AstTypeList)]) : ResultLowerArgs
-  (lower-args-as-at scope state (& args) types 0 false false))
+  (lower-args-as-at scope state args types (Call)))
+
+(define (lower-tail-call-args
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [args : (& args ast.AstExprList)]
+  [func-ty : ast.AstType]) : ResultLowerArgs
+  (match (tc_core.tc-type-strip-region
+    (tc_core.tc-resolve-type scope.ctx func-ty))
+    [(Func param-types _)
+      (lower-args-as-at
+        scope
+        state
+        args
+        (&
+          (tc_core.tc-resolve-type-list
+            scope.ctx
+            (tc_core.tc-context-type-list scope.ctx param-types)))
+        (TailCall))]
+    [_ (lower-args scope state (deref args))]))
 
 ;; Every constructor operand must be a value before destination writes start.
 ;; The last memory aggregate may alias an earlier destination field too; a
@@ -29302,7 +29239,7 @@
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& ast.AstTypeList)]) : ResultLowerArgs
-  (lower-args-as-at scope state (& args) types 0 true false))
+  (lower-args-as-at scope state args types (ExistingDestination)))
 
 ;; A constructor whose destination is reserved after its operands are
 ;; evaluated: no operand can alias that fresh storage, so an operand needs a
@@ -29313,18 +29250,14 @@
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& ast.AstTypeList)]) : ResultLowerArgs
-  (lower-args-as-at scope state (& args) types 0 true true))
+  (lower-args-as-at scope state args types (FreshDestination)))
 
-;; `writes` is the `lower-operand-snapshot` status of the arguments from
-;; `index` on.
 (define (lower-args-as-at
   [scope : LowerExprScope]
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& types ast.AstTypeList)]
-  [index : i64]
-  [snapshot-final? : bool]
-  [fresh-destination? : bool]) : ResultLowerArgs
+  [snapshot-mode : LowerSnapshotMode]) : ResultLowerArgs
   (let
     [wb : lower_arg_writeback_vec.Vec (lower_arg_writeback_vec.with-capacity 0)]
     (lower-typed-args-as-at
@@ -29332,13 +29265,9 @@
       state
       args
       types
-      index
+      0
       false
-      (if snapshot-final?
-        (if fresh-destination?
-          (FreshDestination)
-          (ExistingDestination))
-        (Call))
+      snapshot-mode
       (&mut wb))))
 
 ;; Mutable-reference formals need call-aware lowering for writebacks.
@@ -31058,6 +30987,90 @@
       [(Var name) name]
       [_ -1])))
 
+;; Whether a compiler-made owner of a value of type `ty` may hold it where it
+;; already is, in the storage `value` points into, instead of in a copy: the
+;; storage is a temporary the value's own expression made (an unnamed root from
+;; `mark` on), or neither side can change it for the other. `source-written?` says that the
+;; storage's owning name may be written while the value lives, `written?` that
+;; the new owner may write it. Sharing lends a Copy value's storage; a moved
+;; value takes its storage over.
+(define (lower-hidden-owner-keeps-storage!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]
+  [mark : i64]
+  [source-written? : bool]
+  [written? : bool]) : bool
+  (or
+    (not (lower-inline-aggregate-abi-copy-needed? ctx ty))
+    (>= (lower-fresh-root-min state value false) mark)
+    (let
+      [root : i64
+        (match value
+          [(Var id) (lower-state-storage-root state id)]
+          [_ -1])]
+      [keeps? : bool
+        (and
+          (>= root 0)
+          (lower-state-raw-address-free? state)
+          (not source-written?)
+          (not (lower-storage-lent-move? ctx state root ty))
+          (or
+            (not written?)
+            (and
+              (not (lower-type-copyable-borrowed? ctx ty))
+              (!=
+                (lower-state-storage-root-kind state root)
+                lower-storage-kind-param))))]
+      (when keeps? (lower-state-storage-lend! ctx state value ty))
+      keeps?)))
+
+;; The name owning the storage `value` points into, or -1.
+(define (lower-value-storage-owner
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]) : i64
+  (match value
+    [(Var id)
+      (let
+        [root : i64 (lower-state-storage-root state id)]
+        (if (< root 0)
+          -1
+          (lower-state-storage-root-name state root)))]
+    [_ -1]))
+
+;; The array a `for` over an owned array visits, in storage the body cannot
+;; change (SPEC: the array evaluates into hidden loop state).
+(define (lower-for-owned-source
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [source-id : i64]
+  [body-id : i64]) : ResultLowerExpr
+  (let
+    [mark : i64 (lower-state-next-var state)]
+    (match (try (lower-expr-id scope state source-id))
+      [(Expr source-state value ty)
+        (let
+          [owner : i64 (lower-value-storage-owner source-state (& value))]
+          [budget : i64 lower-snapshot-scan-budget]
+          (if (lower-hidden-owner-keeps-storage!
+            scope.ctx
+            source-state
+            (& value)
+            (& ty)
+            mark
+            (and
+              (>= owner 0)
+              (lower-snapshot-writes-root?
+                scope.ctx
+                scope.type-env
+                body-id
+                owner
+                (&mut budget)))
+            false)
+            (Ok (Expr source-state value ty))
+            (lower-local-storage-value scope.ctx source-state value (& ty))))])))
+
 (define (lower-for-owned-state
   [scope : LowerExprScope]
   [state : LowerState]
@@ -31074,7 +31087,7 @@
           scope.ctx
           source-id
           "lower: invalid scalar for owned-array state names"))
-      (match (try (lower-expr-id scope state source-id))
+      (match (try (lower-for-owned-source scope state source-id body-id))
         [(Expr source-state source-value source-ty)
           (match (lower-state-alloc-var source-state)
             [(Alloc source-allocated source-var)
@@ -32277,6 +32290,16 @@
                               left-box
                               right-box))))
                         [(LowerExpr.Expr snapshot-state snapshot-value _)
+                          ;; The right operand may move the left one's owner.
+                          (when
+                            (lower-inline-aggregate-abi-copy-needed?
+                              scope.ctx
+                              (& left-value-ty))
+                            (lower-state-storage-lend!
+                              scope.ctx
+                              snapshot-state
+                              (& snapshot-value)
+                              (& left-value-ty)))
                           (match (try
                             (lower-expr-expected-id
                               scope
@@ -33319,31 +33342,44 @@
                     retain?)))])]
         (match ptr-snapshot
           [(Expr ptr-state ptr-value ptr-ty)
-            (match (try
-              (lower-expr-expected-id
-                scope
-                ptr-state
-                offset-box
-                (& (I64))
-                offset-box))
-              [(Expr offset-state offset-value _)
-                (match (tc_core.tc-type-strip-region
-                  (tc_core.tc-resolve-type scope.ctx ptr-ty))
-                  [(or (Ptr elem-ty) (MutPtr elem-ty))
-                    (match (lower-emit-elem-addr-gep
-                      scope.ctx
-                      offset-state
-                      ptr-value
-                      offset-value
-                      (& (tc_core.tc-context-type-get scope.ctx elem-ty)))
-                      [(Expr gep-state gep-value _)
-                        (Ok (Expr gep-state gep-value expr-ty))])]
-                  [_
-                    (Err
-                      (lower-err-at-id
-                        scope.ctx
-                        origin
-                        "lower: ptr-offset requires raw pointer"))])])]))]
+            (match (lower-index-result-type-or-check-id
+              scope
+              ptr-state
+              offset-box)
+              [(tc_core.ResultTcType.Err message)
+                (Err (lower-err-at-id scope.ctx offset-box message))]
+              [(tc_core.ResultTcType.Ok index-ty)
+                (match (try
+                  (lower-expr-expected-id
+                    scope
+                    ptr-state
+                    offset-box
+                    (& index-ty)
+                    offset-box))
+                  [(Expr offset-state offset-value offset-ty)
+                    (match (tc_core.tc-type-strip-region
+                      (tc_core.tc-resolve-type scope.ctx ptr-ty))
+                      [(or (Ptr elem-ty) (MutPtr elem-ty))
+                        (match (lower-emit-bounds-operand
+                          offset-state
+                          offset-value
+                          offset-ty)
+                          [(Expr wide-state wide-offset _)
+                            (match (lower-emit-elem-addr-gep
+                              scope.ctx
+                              wide-state
+                              ptr-value
+                              wide-offset
+                              (&
+                                (tc_core.tc-context-type-get scope.ctx elem-ty)))
+                              [(Expr gep-state gep-value _)
+                                (Ok (Expr gep-state gep-value expr-ty))])])]
+                      [_
+                        (Err
+                          (lower-err-at-id
+                            scope.ctx
+                            origin
+                            "lower: ptr-offset requires raw pointer"))])])])]))]
     [(or (PtrCast ptr-box _) (PtrToInt ptr-box) (IntToPtr ptr-box _))
       (match (try (lower-expr-id scope state ptr-box))
         [(Expr ptr-state ptr-value ptr-ty)
@@ -38859,24 +38895,6 @@
                 (Var var-id)
                 result-ty)))])]))
 
-(define (lower-indirect-call-args
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [args : ast.AstExprList]
-  [func-ty : ast.AstType]) : ResultLowerArgs
-  (match (tc_core.tc-type-strip-region
-    (tc_core.tc-resolve-type scope.ctx func-ty))
-    [(Func param-types _)
-      (lower-args-as
-        scope
-        state
-        args
-        (&
-          (tc_core.tc-resolve-type-list
-            scope.ctx
-            (tc_core.tc-context-type-list scope.ctx param-types))))]
-    [_ (lower-args scope state args)]))
-
 (define (lower-indirect-call-args-with-writebacks
   [scope : LowerExprScope]
   [state : LowerState]
@@ -40906,23 +40924,9 @@
                             result-ty
                             origin)]
                         [(and
-                            (cbi.compiler-builtin-lower-cpuid-id? source-id)
-                            (tc_core.tc-cpuid-head?
-                              scope.ctx
-                              scope.type-env
-                              raw-name))
-                          (lower-cpuid-call scope state args result-ty origin)]
-                        [(and
+                            (= head -1)
                             (>=
                               (tc_core.tc-cpu-query-spelling-kind source-id)
-                              0)
-                            (>=
-                              (tc_core.tc-cpu-query-kind
-                                scope.ctx
-                                scope.type-env
-                                raw-name
-                                source-id
-                                head)
                               0))
                           (lower-cpu-query-call
                             scope
@@ -41396,87 +41400,6 @@
               (Var var-id)
               (I64)))])]))
 
-(define (lower-cpuid-store-field
-  [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
-  [leaf : (& ir.CompilerIrValue)]
-  [subleaf : (& ir.CompilerIrValue)]
-  [reg-index : i64]
-  [offset : i64]) : LowerState
-  (match (lower-state-alloc-var state)
-    [(Alloc allocated var-id)
-      (lower-store-at-offset
-        (lower-state-emit
-          allocated
-          (CpuId var-id (deref leaf) (deref subleaf) reg-index))
-        base
-        offset
-        (& (Var var-id))
-        (I32))]))
-
-(define (lower-cpuid-tuple-values
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [leaf : ir.CompilerIrValue]
-  [subleaf : ir.CompilerIrValue]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (match (lower-resolve-type-borrowed ctx (& result-ty))
-    [(Tuple elem-tys)
-      ;; The CPUID result tuple is an ordinary inline value (#7070).
-      (match (try
-        (lower-reserve-inline-storage
-          state
-          (lower-type-list-storage-size
-            ctx
-            (& (tc_core.tc-context-type-list ctx elem-tys)))
-          result-ty))
-        [(Expr base-state base _)
-          (let
-            [eax-state : LowerState
-              (lower-cpuid-store-field base-state base (& leaf) (& subleaf) 0 0)]
-            [ebx-state : LowerState
-              (lower-cpuid-store-field eax-state base (& leaf) (& subleaf) 1 4)]
-            [ecx-state : LowerState
-              (lower-cpuid-store-field ebx-state base (& leaf) (& subleaf) 2 8)]
-            [edx-state : LowerState
-              (lower-cpuid-store-field ecx-state base leaf subleaf 3 12)]
-            (Ok (Expr edx-state base result-ty)))])]
-    [_ (Err (lower-err-at-id ctx origin "lower: cpuid requires tuple result"))]))
-
-(define (lower-cpuid-call
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [args : ast.AstExprList]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (if (= args.len 2)
-    (let
-      [leaf-id : i64 (ast.ast-expr-list-get (& args) 0 0)]
-      [subleaf-id : i64 (ast.ast-expr-list-get (& args) 1 0)]
-      (match (try
-        (lower-i64-cast-expr
-          scope
-          state
-          leaf-id
-          "lower: cpuid leaf must be integer"))
-        [(Expr leaf-i-state leaf-i-value _)
-          (match (try
-            (lower-i64-cast-expr
-              scope
-              leaf-i-state
-              subleaf-id
-              "lower: cpuid subleaf must be integer"))
-            [(Expr subleaf-i-state subleaf-i-value _)
-              (lower-cpuid-tuple-values
-                scope.ctx
-                subleaf-i-state
-                leaf-i-value
-                subleaf-i-value
-                result-ty
-                origin)])]))
-    (Err (lower-err "lower: cpuid expects two arguments"))))
-
 (define (lower-cpu-query-call
   [scope : LowerExprScope]
   [state : LowerState]
@@ -41696,7 +41619,13 @@
 ;; per variable it need not be the source's slot, so the "no-op" cast
 ;; materialises as a real staged slot-to-slot copy in front of every check.
 ;;
-;; Narrower operands keep their cast: those extensions are real work.
+;; A narrower index is extended here, once, by its own signedness. Callers use
+;; the returned value and type for both the check and the element address, so
+;; the two cannot disagree. A check must never read a narrow register directly:
+;; its upper bits are unspecified.
+;;
+;; `ptr-offset` has no check, but its offset is extended here too, before it is
+;; scaled.
 (define (lower-bounds-operand-width-64? [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (I64) (U64)) true]
@@ -41708,7 +41637,7 @@
   [from-ty : (& ast.AstType)]) : LowerExpr
   (if (lower-bounds-operand-width-64? from-ty)
     (Expr state (deref value) (deref from-ty))
-    (lower-emit-cast state value from-ty (U64))))
+    (lower-emit-cast state value from-ty (I64))))
 
 (define (lower-emit-bounds-check
   [state : LowerState]
@@ -41767,8 +41696,8 @@
   [idx-ty : (& ast.AstType)]
   [elem-ty : (& ast.AstType)]) : LowerExpr
   (match (lower-emit-bounds-operand state idx-value idx-ty)
-    [(Expr s1 idx-u _)
-      (match (lower-emit-cast s1 idx-value idx-ty (I64))
+    [(Expr s1 idx-u idx-u-ty)
+      (match (lower-emit-cast s1 idx-u idx-u-ty (I64))
         [(Expr s2 idx-off _)
           (match (lower-emit-gep s2 (& arr-value) (I64 1) (& (I64)))
             [(Expr s3 len-gep _)
@@ -41807,8 +41736,8 @@
         (& (lower-register-word-type ctx slice-ty 1)))
         [(Expr s1 length-i64 _)
           (match (lower-emit-bounds-operand s1 (& idx-value) (& idx-ty))
-            [(Expr s2 idx-u _)
-              (match (lower-emit-cast s2 idx-value (& idx-ty) (I64))
+            [(Expr s2 idx-u idx-u-ty)
+              (match (lower-emit-cast s2 idx-u idx-u-ty (I64))
                 [(Expr s3 idx-off _)
                   (match (lower-emit-bounds-operand s3 length-i64 (& (I64)))
                     [(Expr s4 length-u _)
@@ -42329,8 +42258,8 @@
   [elem-ty : (& ast.AstType)]
   [elem-count : i64]) : LowerExpr
   (match (lower-emit-bounds-operand state (& idx-value) (& idx-ty))
-    [(Expr s1 idx-u _)
-      (match (lower-emit-cast s1 idx-value (& idx-ty) (I64))
+    [(Expr s1 idx-u idx-u-ty)
+      (match (lower-emit-cast s1 idx-u idx-u-ty (I64))
         [(Expr s2 idx-off _)
           (lower-emit-elem-addr-gep
             ctx
@@ -43185,9 +43114,10 @@
   (None)
   ;; The index as an unsigned bounds operand, and the length it must stay below.
   (Check ir.CompilerIrValue ir.CompilerIrValue)
-  ;; A dynamic element: the index as evaluated, and its type, checked against
-  ;; the array's current length. While the place is the element itself
-  ;; (`element?`), its own index is a placeholder normalized where it is used.
+  ;; A dynamic element: the index extended to 64 bits by
+  ;; `lower-emit-bounds-operand`, and its type, checked against the array's
+  ;; current length. While the place is the element itself (`element?`), its own
+  ;; index is a placeholder normalized where it is used.
   (Current ir.CompilerIrValue ast.AstType))
 
 (defstruct LowerStorePlace
@@ -43302,7 +43232,7 @@
         (LowerExpr.Expr addressed pointer place.ty)])))
 
 ;; Checks a dynamic place's element against its descriptor's current length:
-;; the index as evaluated while its check is pending, else the normalized
+;; the 64-bit index as captured while its check is pending, else the normalized
 ;; index. Typed descriptor words, as `lower-array-element-addr` reads them: the
 ;; optimizer's descriptor facts tell these header loads apart from element
 ;; stores, so a loop can keep the length and buffer in registers.
@@ -43854,21 +43784,28 @@
                                   addressed
                                   index-id
                                   later))
-                                [(LowerExpr.Expr indexed idx idx-ty)
-                                  (ResultLowerStorePlace.Ok
+                                [(LowerExpr.Expr indexed raw-idx raw-ty)
+                                  (match (lower-emit-bounds-operand
                                     indexed
-                                    (LowerStorePlace
-                                      true
-                                      (ir.CompilerIrValue.Bool true)
-                                      descriptor
-                                      (ir.CompilerIrValue.I64 0)
-                                      (ir.CompilerIrValue.I64 0)
-                                      (tc_core.tc-type-without-regions
-                                        (tc_core.tc-context-type-get
-                                          scope.ctx
-                                          elem))
-                                      true
-                                      (LowerPendingBounds.Current idx idx-ty)))])]))]
+                                    raw-idx
+                                    raw-ty)
+                                    [(LowerExpr.Expr widened idx idx-ty)
+                                      (ResultLowerStorePlace.Ok
+                                        widened
+                                        (LowerStorePlace
+                                          true
+                                          (ir.CompilerIrValue.Bool true)
+                                          descriptor
+                                          (ir.CompilerIrValue.I64 0)
+                                          (ir.CompilerIrValue.I64 0)
+                                          (tc_core.tc-type-without-regions
+                                            (tc_core.tc-context-type-get
+                                              scope.ctx
+                                              elem))
+                                          true
+                                          (LowerPendingBounds.Current
+                                            idx
+                                            idx-ty)))])])]))]
                       [(ResultLowerStorePlace.Err error)
                         (ResultLowerStorePlace.Err error)])]
                   [(ResultLowerStorePlace.Err error)
@@ -43975,8 +43912,12 @@
     (ResultLowerStorePlace.Err
       (lower-err "lower: an element's receiver still owes its bounds check"))
     (match (lower-emit-bounds-operand state (& index) (& index-ty))
-      [(LowerExpr.Expr converted unsigned-index _)
-        (match (lower-emit-cast converted index (& index-ty) (ast.AstType.I64))
+      [(LowerExpr.Expr converted unsigned-index unsigned-ty)
+        (match (lower-emit-cast
+          converted
+          unsigned-index
+          unsigned-ty
+          (ast.AstType.I64))
           [(LowerExpr.Expr casted signed-index _)
             (match (lower-store-place-fixed-element
               ctx
@@ -46325,7 +46266,8 @@
 ;; A `let` initialized by moving a whole move-only binding may take over its
 ;; storage instead of copying it (move elision): the graph has checked that the
 ;; moved binding is never read again, and the written-roots scan shows it is
-;; never reassigned, so no other name reaches that storage afterwards. A raw
+;; never reassigned, so no other name reaches that storage afterwards, unless an
+;; earlier Copy read still uses it (`lower-storage-lent-move?`). A raw
 ;; address escaping the body could still reach it, so the body must have none.
 ;; A parameter's incoming storage (a `param` root) never qualifies: a by-value
 ;; aggregate arrives as the address of its caller's argument, which may be a
@@ -46346,6 +46288,7 @@
     (and
       (>= root 0)
       (!= (lower-state-storage-root-kind state root) lower-storage-kind-param)
+      (not (lower-storage-lent-move? ctx state root init-ty))
       (not (lower-type-copyable-borrowed? ctx init-ty))
       (compiler-lower-function-state-raw-address-free? function-state)
       (>= source 0)
@@ -46984,7 +46927,12 @@
                   ;; Existing storage no one writes: the binding may share it
                   ;; under the same proof as a pattern binding. It does not
                   ;; become the storage's owner.
-                  (lower-binding-may-alias-storage? init-state name id))
+                  (lower-binding-shares-storage!
+                    ctx
+                    init-state
+                    name
+                    id
+                    (& init-ty)))
                 (ResultLowerExpr.Ok
                   (LowerExpr.Expr init-state init-value init-ty))]
               [(lower-let-may-adopt-moved-storage?
@@ -49398,11 +49346,6 @@
   [end-id : i64]
   [init-id : i64]
   [value-id : i64]) : ResultLowerExpr
-  (unless
-    (match (& index-ty)
-      [(I64) true]
-      [_ false])
-    (lower-spmd-select! state (CompilerFallback) (IndexType) 1))
   (let
     [value : ast.AstExpr (lower-context-expr-get ctx value-id)]
     (match (lower-query-with-visible-lifetimes
@@ -49437,9 +49380,7 @@
                   op
                   value-id)])]
           (when
-            (and
-              (lower-mode-simd? (lower-state-mode state))
-              (lower-type-i64? (deref (& index-ty))))
+            (lower-mode-simd? (lower-state-mode state))
             (let
               [reduce-type-env : tc_core.TcTypeEnv
                 (tc_core.tc-bind-id type-env index-id (deref (& index-ty)))]
@@ -49608,11 +49549,6 @@
   [init-id : i64]
   [value-id : i64]
   [body-id : i64]) : ResultLowerExpr
-  (unless
-    (match (& index-ty)
-      [(I64) true]
-      [_ false])
-    (lower-spmd-select! state (CompilerFallback) (IndexType) 1))
   (let
     [scalar-prefix : i64
       (spmd-fold-step-expr
@@ -49635,9 +49571,7 @@
         (lower-context-expr-get ctx value-id)
         (lower-context-expr-get ctx body-id))]
     (when
-      (and
-        (lower-mode-simd? (lower-state-mode state))
-        (lower-type-i64? (deref (& index-ty))))
+      (lower-mode-simd? (lower-state-mode state))
       (match vector-plan
         [(Scan input-var output-var prefix-op elem-ty lanes)
           (lower-spmd-select! state (NativeGangs) (ContiguousScan) lanes)
@@ -51253,16 +51187,24 @@
           unit)))
     max-offset))
 
+;; VALUE, or -1 when a cast to TY may change the i64 index it describes.
+(define (lower-index-cast-value [ty : ast.AstType] [value : i64]) : i64
+  (if (lower-bounds-operand-width-64? (& ty))
+    value
+    -1))
+
 (define (lower-masked-vector-index-literal-offset
   [ctx : tc_core.TcContext]
   [expr : ast.AstExpr]) : i64
   (match (ast.ast-expr-unspan-owned-with-segment-bases
     (tc_core.tc-context-expr-bases ctx)
     expr)
-    [(or (Ann inner-box _) (Cast inner-box _))
+    [(or (Ann inner-box ty-id) (Cast inner-box ty-id))
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-masked-vector-index-literal-offset ctx inner))]
+        (lower-index-cast-value
+          (tc_core.tc-resolve-type ctx (tc_core.tc-context-type-get ctx ty-id))
+          (lower-masked-vector-index-literal-offset ctx inner)))]
     [(Literal (Int n text-id))
       (let
         [value : i64 (ast.ast-lit-int-value n text-id)]
@@ -51302,10 +51244,14 @@
         (tc_core.tc-context-expr-bases ctx)
         expr)]
     (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(or (Ann inner-box _) (Cast inner-box _))
+      [(or (Ann inner-box ty-id) (Cast inner-box ty-id))
         (let
           [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-          (lower-index-offset ctx index bound (& inner)))]
+          (lower-index-cast-value
+            (tc_core.tc-resolve-type
+              ctx
+              (tc_core.tc-context-type-get ctx ty-id))
+            (lower-index-offset ctx index bound (& inner))))]
       [(Var name)
         (if (and
           (not (lower_i64_i64_map.contains? bound name))
@@ -53182,6 +53128,9 @@
         (No (LaneType))))
     (No (MapShape))))
 
+;; The arrays a masked body reads or stores at a literal offset from the index.
+;; The gang loop checks their bounds up front, call arguments included, because
+;; the gang body checks none of its accesses.
 (define (lower-masked-array-vars
   [s : (& LowerSpmdScope)]
   [idx : (& str)]
@@ -53194,24 +53143,6 @@
       (ast.ast-expr-segment-bases-get-unspanned
         (tc_core.tc-context-expr-bases ctx)
         id)]
-    (when
-      (or
-        (lower-masked-plain-children? (& u))
-        (match (& u)
-          [(or (If _ _ _) (While _ _)) true]
-          [_ false]))
-      (let
-        [kids (ast.ast-expr-child-ids u)]
-        (for [i (iterator.range 0 kids.len)]
-          (set!
-            out
-            (lower-masked-array-vars
-              s
-              idx
-              b
-              (ast.ast-expr-list-get (& kids) i 0)
-              out)))
-        (return out)))
     (match u
       [(Let let-box)
         (match (__tl-box-place let-box)
@@ -53266,7 +53197,19 @@
             [(ArraySet _ _ val-box)
               (lower-masked-array-vars s idx b val-box out)]
             [_ out]))]
-      [_ out])))
+      [_
+        (let
+          [kids (ast.ast-expr-child-ids u)]
+          (for [i (iterator.range 0 kids.len)]
+            (set!
+              out
+              (lower-masked-array-vars
+                s
+                idx
+                b
+                (ast.ast-expr-list-get (& kids) i 0)
+                out)))
+          out)])))
 
 (define (lower-masked-vector-array-vars
   [scope : LowerSpmdScope]
@@ -55266,8 +55209,8 @@
         (match (lower-sequence-len-value data-state sequence-var)
           [(Expr len-state length-i64 _)
             (match (lower-emit-bounds-operand len-state (& idx-value) idx-ty)
-              [(Expr index-state idx-u _)
-                (match (lower-emit-cast index-state idx-value idx-ty (I64))
+              [(Expr index-state idx-u idx-u-ty)
+                (match (lower-emit-cast index-state idx-u idx-u-ty (I64))
                   [(Expr cast-state idx-off _)
                     (match (lower-emit-bounds-operand
                       cast-state
@@ -56595,6 +56538,8 @@
   (Ok LowerSpmdRange)
   (Err (Box cdiag.CompilerDiagnostic)))
 
+;; Both bounds are `i64` (SPEC 5.15), and so is a bound of literals alone, which
+;; without an expected type would lower as `i32`.
 (define (lower-spmd-range
   [scope : LowerSpmdScope]
   [state : LowerState]
@@ -56611,15 +56556,19 @@
       init-id))
     [(Expr init-state init-value _)
       (match (try
-        (lower-expr-id
+        (lower-expr-expected-id
           (LowerExprScope scope.ctx scope.env scope.type-env)
           init-state
+          end-id
+          (& (I64))
           end-id))
         [(Expr end-state end-value _)
           (match (try
-            (lower-expr-id
+            (lower-expr-expected-id
               (LowerExprScope scope.ctx scope.env scope.type-env)
               end-state
+              start-id
+              (& (I64))
               start-id))
             [(Expr start-state start-value _)
               (Ok (LowerSpmdRange start-state init-value end-value start-value))])])]))
@@ -59774,7 +59723,7 @@
       (lower-avx512-masked-unsupported
         ctx
         expr-id
-        "non-contiguous array indexes in this AVX-512 slice")
+        "non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast")
       (if (= offset 0)
         (Ok (Expr state (Var m.site.index-var) (I64)))
         (Ok
@@ -59877,6 +59826,79 @@
                 expr-id
                 "uniform non-lane values inside masked vector expressions")))]))))
 
+;; Trap unless every active lane of the masked access at INDEX-ID, element
+;; `index-value + lane` of SEQUENCE-VAR, is in bounds. A whole gang that fits
+;; skips the lane loop, which checks each active lane in order. Neither
+;; comparison wraps, whatever the index or the length.
+(define (lower-emit-gang-bounds-check
+  [m : (& LowerMaskedEmitCtx)]
+  [state : LowerState]
+  [sequence-var : i64]
+  [index-value : (& ir.CompilerIrValue)]
+  [index-id : i64]) : LowerState
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (when (not (deref data).gang-checked?) (return state))
+    (let
+      [s : LowerState state]
+      [lanes : i64 m.site.lanes]
+      [length : ir.CompilerIrValue Unit]
+      [last : ir.CompilerIrValue Unit]
+      [fits : ir.CompilerIrValue Unit]
+      [started : ir.CompilerIrValue Unit]
+      [lane-index : ir.CompilerIrValue Unit]
+      [lanes-label : i64 (lower-fresh-block-id s "gang_bounds_lanes")]
+      [ok-label : i64 (lower-fresh-block-id s "gang_bounds_ok")]
+      (lower-spmd-bind-value!
+        s
+        length
+        (lower-sequence-len-value s sequence-var))
+      (lower-spmd-bind-value!
+        s
+        last
+        (lower-emit-binop
+          s
+          (Sub)
+          (lower-ir-copy-value (& length))
+          (I64 lanes)
+          (I64)))
+      (lower-spmd-bind-value!
+        s
+        fits
+        (lower-vector-loop-i64-compare s (Le) index-value (& last)))
+      (lower-spmd-bind-value!
+        s
+        started
+        (lower-vector-loop-i64-compare s (Ge) index-value (& (I64 0))))
+      (lower-spmd-bind-value!
+        s
+        fits
+        (lower-emit-binop s (And) fits started (Bool)))
+      (set! s (lower-spmd-branch-to-exit s fits ok-label lanes-label))
+      (let
+        [loop : LowerActiveLoop
+          (lower-open-active-loop
+            s
+            (lower-active-bits s (lower-mctx-mask m) lanes))]
+        (lower-spmd-bind-value!
+          s
+          lane-index
+          (lower-emit-binop
+            s
+            (Add)
+            (lower-ir-copy-value index-value)
+            (Var loop.lane)
+            (I64)))
+        (set! s (lower-emit-bounds-check s lane-index length))
+        (set!
+          s
+          (lower-state-record-latest-bounds-check-at-id
+            (& (lower-mctx-ctx m))
+            s
+            index-id))
+        (set! s (lower-spmd-end-block s (Jump loop.header) loop.exit)))
+      (lower-spmd-jump-to s ok-label))))
+
 (define (lower-avx512-masked-array-ref
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
@@ -59912,7 +59934,7 @@
               (lower-avx512-masked-unsupported
                 ctx
                 expr-id
-                "non-contiguous array indexes in this AVX-512 slice")
+                "non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast")
               (match (lower-masked-load-cache-get
                 state
                 array-var
@@ -59923,7 +59945,12 @@
                   (match (try (lower-avx512-masked-index-value m state idx-id))
                     [(Expr idx-state idx-value _)
                       (match (lower-emit-active-load
-                        idx-state
+                        (lower-emit-gang-bounds-check
+                          m
+                          idx-state
+                          array-var
+                          (& idx-value)
+                          idx-id)
                         array-var
                         idx-value
                         (lower-mctx-mask m)
@@ -59980,7 +60007,12 @@
                     (Ok
                       (Expr
                         (lower-emit-active-store
-                          value-state
+                          (lower-emit-gang-bounds-check
+                            m
+                            value-state
+                            array-var
+                            (& idx-value)
+                            idx-id)
                           array-var
                           idx-value
                           value-ir
@@ -60056,7 +60088,12 @@
                   (match (lower-avx512-masked-index-value m state idx-box)
                     [(Ok (Expr idx-state idx-value _))
                       (match (lower-sequence-data-pointer-value
-                        idx-state
+                        (lower-emit-gang-bounds-check
+                          m
+                          idx-state
+                          array-var
+                          (& idx-value)
+                          idx-box)
                         array-var)
                         [(Expr data-state data-ptr _)
                           (match (lower-emit-elem-addr-gep
@@ -62756,6 +62793,9 @@
     [body-err : (Box cdiag.CompilerDiagnostic)
       (box (cdiag.compiler-diagnostic-at-start "" ""))]
     [failed? : bool false]
+    (let
+      [data : (Box LowerStateData) (lower-state-box state)]
+      (set! (deref data).gang-checked? (not scalar?)))
     (if scalar?
       (match (lower-tail-expr
         (LowerExprScope ctx env type-env)
@@ -64701,15 +64741,7 @@
         binding.scope.type-env
         binding.index-id
         (deref (& index-ty)))]
-    (when
-      (or
-        (not (lower-mode-simd? mode))
-        (not (lower-type-i64? (deref (& index-ty)))))
-      (return
-        (Scalar
-          (if (lower-mode-simd? mode)
-            (IndexType)
-            (ScalarBackendSelected)))))
+    (unless (lower-mode-simd? mode) (return (Scalar (ScalarBackendSelected))))
     (match (lower-simple-vector-map
       ctx
       mode
@@ -64902,7 +64934,7 @@
                 index
                 body)]
             [result
-              (if (or (< width 0) (not (lower-type-i64? (deref (& index-ty)))))
+              (if (< width 0)
                 (lower-avx512-masked-unsupported
                   binding.scope.ctx
                   body-id
@@ -66615,7 +66647,6 @@
     (when
       (and
         (lower-mode-simd? (lower-state-mode state))
-        (lower-type-i64? (deref (& index-ty)))
         (lower-spmd-expr-has-call?
           binding.scope.ctx
           (lower-state-function-state state)
@@ -67606,7 +67637,8 @@
 ;; instead of copying it: the storage has a root, the body has no escaping raw
 ;; addresses, and the written-roots scan shows that neither `name` nor the
 ;; root's owner is ever written. Then nothing writes the storage while the
-;; binding lives (every other alias exists only under this same proof), so the
+;; binding lives (every other alias exists only under this same proof, and a
+;; move leaves lent storage alone, `lower-binding-shares-storage!`), so the
 ;; shared storage always holds the bound value.
 (define (lower-binding-may-alias-storage?
   [state : LowerState]
@@ -67628,6 +67660,19 @@
         (< root-name 0)
         (not
           (compiler-lower-function-state-name-written? function-state root-name))))))
+
+;; Whether `name` shares the storage `var-id` points into. A Copy value of type
+;; `ty` that does lends that storage, so a later move of its owner leaves it.
+(define (lower-binding-shares-storage!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [name : i64]
+  [var-id : i64]
+  [ty : (& ast.AstType)]) : bool
+  (let
+    [shares? : bool (lower-binding-may-alias-storage? state name var-id)]
+    (when shares? (lower-state-storage-lend! ctx state (& (Var var-id)) ty))
+    shares?))
 
 ;; A by-value pattern binding owns its payload (SPEC 4.x, "match
 ;; scrutinees"): a write through the binding must not reach the scrutinee, and
@@ -67723,7 +67768,7 @@
       (and
         (= (lower-state-view-match state) 1)
         (not (lower-type-copyable-borrowed? scope.ctx (& ty))))
-      (lower-binding-may-alias-storage? state name var-id))
+      (lower-binding-shares-storage! scope.ctx state name var-id (& ty)))
       (ResultLowerEnv.Ok
         (lower-mark-loop-borrowed-home! scope.ctx state name var-id (& ty))
         (sym_i64_env.sym-i64-bind-id scope.env name var-id)
@@ -71404,22 +71449,10 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [name : i64]
-  [args : ast.AstExprList]) : ResultLowerArgs
+  [args : (& ast.AstExprList)]) : ResultLowerArgs
   (match (lower-scope-lookup-type-id scope state name)
-    [(Ok fn-ty)
-      (match (tc_core.tc-type-strip-region
-        (tc_core.tc-resolve-type scope.ctx fn-ty))
-        [(Func param-types _)
-          (lower-args-as
-            scope
-            state
-            args
-            (&
-              (tc_core.tc-resolve-type-list
-                scope.ctx
-                (tc_core.tc-context-type-list scope.ctx param-types))))]
-        [_ (lower-args scope state args)])]
-    [(Err _) (lower-args scope state args)]))
+    [(Ok fn-ty) (lower-tail-call-args scope state args fn-ty)]
+    [(Err _) (lower-args scope state (deref args))]))
 
 (define (lower-tail-call-indirect-supported?
   [scope : LowerExprScope]
@@ -71496,10 +71529,10 @@
                     (& args)))])]
           (match captured-func
             [(Expr func-state func-value lowered-func-ty)
-              (match (lower-indirect-call-args
+              (match (lower-tail-call-args
                 scope
                 func-state
-                args
+                (& args)
                 lowered-func-ty)
                 [(Ok args-state values)
                   (match (lower-tail-call-prepend-current-sret-arg
@@ -72626,7 +72659,7 @@
                 ;; returns and may need cleanup afterwards, so the call cannot
                 ;; replace the frame.
                 (not (lower-call-args-borrow-temporary? scope (& args))))
-              (match (lower-tail-call-args-for-target scope state name args)
+              (match (lower-tail-call-args-for-target scope state name (& args))
                 [(ResultLowerArgs.Ok args-state values)
                   (match (lower-tail-call-prepend-current-sret-arg
                     scope.ctx
@@ -77387,10 +77420,6 @@
   (symbol-id i64)
   (source-id i64))
 
-(defstruct LowerDeferredHydratedType
-  (module-id i64)
-  (name-id i64))
-
 (defstruct LowerDeferredHydratedExternBuilder
   (slots (__tl_dyn-array LowerDeferredHydratedExtern))
   (len i64))
@@ -77414,35 +77443,6 @@
             (* cap 2))]
         [next-slots : (__tl_dyn-array LowerDeferredHydratedExtern)
           (__tl_make-array LowerDeferredHydratedExtern next-cap)]
-        (for [i (iterator.range 0 builder.len)]
-          (set! (array-ref next-slots i) (array-ref builder.slots i)))
-        (set! builder.slots next-slots)))
-    (set! (array-ref builder.slots builder.len) item)
-    (+= builder.len 1)))
-
-(defstruct LowerDeferredHydratedTypeBuilder
-  (slots (__tl_dyn-array LowerDeferredHydratedType))
-  (len i64))
-
-(define (lower-deferred-hydrated-type-builder-new) : LowerDeferredHydratedTypeBuilder
-  (LowerDeferredHydratedTypeBuilder
-    (__tl_make-array LowerDeferredHydratedType 0)
-    0))
-
-(define (lower-deferred-hydrated-type-builder-push!
-  [builder : (&mut LowerDeferredHydratedTypeBuilder)]
-  [item : LowerDeferredHydratedType]) : unit
-  (let
-    [cap : i64 (array-length builder.slots)]
-    (when
-      (>= builder.len cap)
-      (let
-        [next-cap : i64
-          (if (< cap 1)
-            32
-            (* cap 2))]
-        [next-slots : (__tl_dyn-array LowerDeferredHydratedType)
-          (__tl_make-array LowerDeferredHydratedType next-cap)]
         (for [i (iterator.range 0 builder.len)]
           (set! (array-ref next-slots i) (array-ref builder.slots i)))
         (set! builder.slots next-slots)))
@@ -77478,15 +77478,11 @@
 (defenum LowerHydratedDeclPrecheck
   (Eager)
   (Skip)
-  (Defer LowerDeferredHydratedKind i64 i64)
-  (DeferType i64)
-  (DeferTypeAndCleanup LowerDeferredHydratedKind i64 i64))
+  (Defer LowerDeferredHydratedKind i64 i64))
 
 ;; Hydrated TypeLisp externs without link inputs or package/inline SPMD
 ;; metadata, plus hydrated cleanup hooks, are materialized only when actually
 ;; referenced (or potentially colliding with a defined/exported symbol).
-;; Runtime nominal type declarations are recorded so their aggregate layouts can
-;; be warmed if any referenced hydrated extern carries O2 compact inline IR.
 (define (lower-hydrated-decl-precheck [decl : (& ast.AstDecl)]) : LowerHydratedDeclPrecheck
   (match decl
     [(Unsafe inner) (lower-hydrated-decl-precheck inner)]
@@ -77504,53 +77500,22 @@
               (ci.intern-id-value symbol-id)
               name)
             (Eager))])]
-    [(or (DefEnum meta name cleanup _) (DefEnumLifetimes meta name _ cleanup _))
-      (let
-        [comptime-only? : bool
-          (match meta
-            [(ast.AstDeclMeta.Runtime _) false]
-            [(ast.AstDeclMeta.Rich value)
-              (match value
-                [(ast.AstDeclMetaValue.Comptime _ _) true]
-                [(ast.AstDeclMetaValue.Runtime _) false])])]
-        (match cleanup
-          [(No)
-            (if comptime-only?
-              (Skip)
-              (DeferType name))]
-          [(Fn cleanup-name)
-            (let
-              [cleanup-id : i64 (ci.intern-syntax-id-value cleanup-name)]
-              (if comptime-only?
-                (Defer (LowerDeferredHydratedKind.EnumCleanup) -1 cleanup-id)
-                (DeferTypeAndCleanup
-                  (LowerDeferredHydratedKind.EnumCleanup)
-                  name
-                  cleanup-id)))]))]
-    [(or (DefStruct meta name _ cleanup _)
-         (DefStructLifetimes meta name _ _ cleanup _))
-      (let
-        [comptime-only? : bool
-          (match meta
-            [(ast.AstDeclMeta.Runtime _) false]
-            [(ast.AstDeclMeta.Rich value)
-              (match value
-                [(ast.AstDeclMetaValue.Comptime _ _) true]
-                [(ast.AstDeclMetaValue.Runtime _) false])])]
-        (match cleanup
-          [(No)
-            (if comptime-only?
-              (Skip)
-              (DeferType name))]
-          [(Fn cleanup-name)
-            (let
-              [cleanup-id : i64 (ci.intern-syntax-id-value cleanup-name)]
-              (if comptime-only?
-                (Defer (LowerDeferredHydratedKind.StructCleanup) -1 cleanup-id)
-                (DeferTypeAndCleanup
-                  (LowerDeferredHydratedKind.StructCleanup)
-                  name
-                  cleanup-id)))]))]
+    [(or (DefEnum _ _ cleanup _) (DefEnumLifetimes _ _ _ cleanup _))
+      (match cleanup
+        [(No) (Skip)]
+        [(Fn cleanup-name)
+          (Defer
+            (LowerDeferredHydratedKind.EnumCleanup)
+            -1
+            (ci.intern-syntax-id-value cleanup-name))])]
+    [(or (DefStruct _ _ _ cleanup _) (DefStructLifetimes _ _ _ _ cleanup _))
+      (match cleanup
+        [(No) (Skip)]
+        [(Fn cleanup-name)
+          (Defer
+            (LowerDeferredHydratedKind.StructCleanup)
+            -1
+            (ci.intern-syntax-id-value cleanup-name))])]
     [(or (ModuleBody _ _) (DefMacro _ _ _ _ _) (Import _ _) (IncludeStr _ _)
          (IncludeStrComptime _ _) (IncludeStrLzss _ _) (IncludeBin _ _)
          (Test _ _ _ _))
@@ -77762,61 +77727,17 @@
         (set! eager.slots merged.slots)
         (set! eager.len merged.len))]))
 
-(define (lower-any-referenced-extern-has-inline-ir?
-  [facts-ptr : i64]
-  [needed-syms : (& lower_i64_i64_map.Map)]
-  [cur-externs : (& ir.CompilerIrExternBuilder)]) : bool
-  (if (= facts-ptr 0)
-    false
-    (unsafe
-      (let
-        [facts : tli_hydrate.TliHydratedFacts
-          (ptr-read
-            (int->ptr
-              (cast facts-ptr : u64)
-              : (Ptr tli_hydrate.TliHydratedFacts)))]
-        (for [ei (iterator.range 0 cur-externs.len)]
-          (match (& (array-ref cur-externs.slots ei))
-            [(ir.CompilerIrExtern.Extern ename _ _ _ _ elink _ provided _ _ _ _)
-              (when
-                (and
-                  (not provided)
-                  (>= elink 0)
-                  (lower_i64_i64_map.contains?
-                    needed-syms
-                    (ir.compiler-ir-symbol-id ename)))
-                (let
-                  [slot : i64
-                    (tli_hydrate.tli-hydrated-facts-fn-summary-slot-by-link
-                      (& facts)
-                      elink)]
-                  (when
-                    (>= slot 0)
-                    (let
-                      [eflags : i64
-                        (tli_hydrate.tli-hydrated-facts-fn-summary-at
-                          (& facts)
-                          slot).effect-flags]
-                      [ir-len : i64
-                        (tli_hydrate.tli-hydrated-facts-fn-summary-at
-                          (& facts)
-                          slot).inline-ir-len]
-                      (when
-                        (and
-                          (!= (bit-and eflags tli.tli-fn-has-inline-ir) 0)
-                          (> ir-len 0))
-                        (return true))))))]))
-        false))))
-
-(define (lower-warm-deferred-hydrated-type-layouts!
-  [ctx : tc_core.TcContext]
-  [deferred-types : (& LowerDeferredHydratedTypeBuilder)]) : unit
-  (for [ti (iterator.range 0 deferred-types.len)]
-    (let
-      [item : LowerDeferredHydratedType (array-ref deferred-types.slots ti)]
-      [nominal-id : i64
-        (csym.compiler-symbol-module-key-id-by-id item.module-id item.name-id)]
-      (match (tc_core.tc-inline-aggregate-layout-for-id ctx nominal-id)
+;; A hydrated extern's signature names types that no lowered body has laid out,
+;; and an inlined body can bring in calls that nothing here declares. Their
+;; layouts must be known before the typecheck owner is retired.
+(define (lower-warm-hydrated-type-layouts! [ctx : tc_core.TcContext]) : unit
+  (tc_core.tc-with-tli-facts
+    [facts ctx]
+    unit
+    (for [i (iterator.range 0 facts.runtime-nominals.len)]
+      (match (tc_core.tc-inline-aggregate-layout-for-id
+        ctx
+        (array-ref facts.runtime-nominals.slots i))
         [(Ok _) unit]
         [(Err _) unit]))))
 
@@ -77874,7 +77795,6 @@
   [paths : (& ast.AstDeclPathList)]
   [entry-path : (& str)]
   [deferred : (& LowerDeferredHydratedExternBuilder)]
-  [deferred-types : (& LowerDeferredHydratedTypeBuilder)]
   [cur-globals : (& ir.CompilerIrGlobalBuilder)]
   [cur-functions : (& ir.CompilerIrFunctionBuilder)]
   [cur-externs : (&mut ir.CompilerIrExternBuilder)]
@@ -78115,18 +78035,7 @@
         eager-decl-indices
         (&mut mat-externs)
         (& mat-indices))
-      (when
-        (> deferred-types.len 0)
-        (let
-          [facts-ptr : i64
-            (tc_core.tc-job-state-tli-facts-ptr
-              (tc_core.tc-context-job-state pass.ctx))]
-          (when
-            (lower-any-referenced-extern-has-inline-ir?
-              facts-ptr
-              (& needed-syms)
-              (& (deref cur-externs)))
-            (lower-warm-deferred-hydrated-type-layouts! pass.ctx deferred-types)))))))
+      (lower-warm-hydrated-type-layouts! pass.ctx))))
 
 (define (lower-decls-record-hydrated-cleanup!
   [decl-ctx : tc_core.TcContext]
@@ -78201,8 +78110,6 @@
       (lower-decl-index-builder-with-capacity cur-externs.len)]
     [deferred-hydrated : LowerDeferredHydratedExternBuilder
       (lower-deferred-hydrated-extern-builder-new)]
-    [deferred-hydrated-types : LowerDeferredHydratedTypeBuilder
-      (lower-deferred-hydrated-type-builder-new)]
     [cur-spans : ir.CompilerSourceSpans spans]
     [cur-name-cache : LowerNameCache name-cache]
     [cur-type-cache : LowerTypeCache type-cache]
@@ -78302,24 +78209,6 @@
                         cursor.module-id
                         defer-kind
                         defer-sym
-                        defer-src))
-                    false]
-                  [(DeferType type-name)
-                    (lower-deferred-hydrated-type-builder-push!
-                      (&mut deferred-hydrated-types)
-                      (LowerDeferredHydratedType cursor.module-id type-name))
-                    false]
-                  [(DeferTypeAndCleanup defer-kind type-name defer-src)
-                    (lower-deferred-hydrated-type-builder-push!
-                      (&mut deferred-hydrated-types)
-                      (LowerDeferredHydratedType cursor.module-id type-name))
-                    (lower-deferred-hydrated-extern-builder-push!
-                      (&mut deferred-hydrated)
-                      (LowerDeferredHydratedExtern
-                        cursor.index
-                        cursor.module-id
-                        defer-kind
-                        -1
                         defer-src))
                     false]
                   [(Eager) true])
@@ -78606,6 +78495,30 @@
                               logical-module-id
                               name
                               (lower-name-id-text lower-state name))]
+                          [_entry-parameter : unit
+                            (when
+                              (and
+                                (= logical-id cbi.compiler-builtin-id-fix-main)
+                                (> params.len 0))
+                              (compiler-lower-state-set-entry-parameter-span!
+                                lower-state
+                                (Some
+                                  (ffi_abi.ffi-abi-span-ast
+                                    (&
+                                      (ffi_abi.ffi-abi-decl-span
+                                        (&
+                                          (ffi_abi.ffi-abi-decl-source-for-error
+                                            ""
+                                            ""
+                                            (&
+                                              (lower-decl-location-path
+                                                true
+                                                (& paths)
+                                                cursor.index
+                                                (& decl-path)))))
+                                        (& decls)
+                                        cursor.index
+                                        0))))))]
                           [logical-name : String
                             (if (= logical-id cbi.compiler-builtin-id-fix-main)
                               "main"
@@ -79056,7 +78969,10 @@
       (&mut cur-globals)
       (&mut cur-functions))
     (when
-      (or (> deferred-hydrated.len 0) (> deferred-hydrated-types.len 0))
+      (!=
+        (tc_core.tc-job-state-tli-facts-ptr
+          (tc_core.tc-context-job-state pass.ctx))
+        0)
       (lower-flush-deferred-hydrated-externs!
         lower-state
         pass
@@ -79064,7 +78980,6 @@
         (& paths)
         entry-path
         (& deferred-hydrated)
-        (& deferred-hydrated-types)
         (& cur-globals)
         (& cur-functions)
         (&mut cur-externs)
@@ -80259,11 +80174,12 @@
   (cache-scope String)
   (paths ast.AstDeclPathList))
 
+;; Copy the expanded program, without its spent macros, into the checked pools.
 (define (lower-driver-compact-and-detach-pools
   [lower-state : CompilerLowerState]
+  [job-state : tc_core.TcJobState]
   [src-pools : ast.AstNodePoolContext]
   [detach? : bool]
-  [keep-retained? : bool]
   [program : ast.AstProgram]
   [entry-path : String]
   [source-root : String]
@@ -80271,12 +80187,21 @@
   [paths : ast.AstDeclPathList]) : LowerDriverDetachedPayload
   (if detach?
     (let
+      [live : tc_core.MacroSegmentedProgramFlatView
+        (match program
+          [(Program decls)
+            (tc_core.macro-program-drop-spent
+              job-state
+              (ast.ast-node-pool-context-expr-segment-bases src-pools)
+              (deref decls)
+              paths)])]
+      [live-program : ast.AstProgram (ast.ast-program live.decls)]
       [compaction : ast.AstProgramCompaction
         (ast.ast-program-compact-with-pools
           src-pools
           (compiler-lower-checked-dest-pools-current lower-state)
-          (& program)
-          keep-retained?)]
+          (& live-program)
+          true)]
       [out-pools : ast.AstNodePoolContext
         (match (& compaction)
           [(AstProgramCompaction _ pools)
@@ -80285,7 +80210,7 @@
         (match compaction
           [(AstProgramCompaction out _) out])]
       ;; The copy keeps every declaration's slot, and so its source position.
-      (match (& program)
+      (match (& live-program)
         [(Program source)
           (match (& out-program)
             [(Program out)
@@ -80299,7 +80224,7 @@
         (lower-copy-string-into-pools entry-path out-pools)
         (lower-copy-string-into-pools source-root out-pools)
         (lower-copy-string-into-pools cache-scope out-pools)
-        (lower-copy-paths-into-pools paths out-pools)))
+        (lower-copy-paths-into-pools live.paths out-pools)))
     (LowerDriverDetachedPayload
       src-pools
       program
@@ -80620,15 +80545,8 @@
         prev-module-id)
       result)))
 
-(define (lower-program-has-module-macro-import? [program : (& ast.AstProgram)]) : bool
-  (match program
-    [(Program decls)
-      (any? [i (iterator.range 0 (ast.ast-decl-list-len decls))]
-        (tc_core.macro-decl-module-import-placeholder?
-          (ast.ast-decl-list-ref decls i)))]))
-
-;; Staged driver pipeline: generate -> pre-macro detach -> macro-expand ->
-;; post-macro detach -> specialize -> prune -> typecheck -> lower.
+;; Staged driver pipeline: generate -> macro-expand -> detach -> specialize ->
+;; prune -> typecheck -> lower.
 (define (lower-driver-run-program
   [driver : (LowerDriverContext load prefix)]
   [intern-state : ci.InternCompatState]
@@ -80679,218 +80597,141 @@
       (match generated-result
         [(Ok generated generated-paths)
           (let
-            [checked-pools? : bool
+            [checked-detach? : bool
               (compiler-lower-checked-dest-pools-active? driver.lower-state)]
-            ;; A module-macro import guarantees a structural change. Expand it
-            ;; in the load pools and keep the frontend alive for borrowed include
-            ;; data until the final copy. Other programs can retire the frontend
-            ;; early and retain the first compacted AST on an unchanged walk.
-            [detach-before-macro? : bool
-              (and
-                checked-pools?
-                (not (lower-program-has-module-macro-import? (& generated))))]
-            [pre-macro : LowerDriverDetachedPayload
-              (lower-driver-compact-and-detach-pools
-                driver.lower-state
-                driver.pools
-                detach-before-macro?
-                false
-                generated
-                entry-path
-                source-root
-                cache-scope
-                generated-paths)]
-            (match pre-macro
-              [(LowerDriverDetachedPayload
-                pre-pools
-                pre-program
-                pre-entry-path
-                pre-source-root
-                pre-cache-scope
-                pre-paths)
-                (when
-                  checked-pools?
-                  (lower-clear-macro-expanded-source-caches-into-pools!
-                    driver.job-state
-                    pre-pools)
-                  (load.compiler-load-session-state-program-cache-clear!
-                    driver.load-state)
-                  (load.compiler-load-session-state-runtime-prelude-cache-clear!
-                    driver.load-state)
-                  (tc_core.tc-prefix-snapshot-cache-clear-for-state!
-                    driver.prefix-cache))
-                (when
-                  detach-before-macro?
-                  (lower-checked-dest-pools-commit!
-                    driver.lower-state
-                    pre-pools))
-                (let
-                  [committed-macro-pools : ast.AstNodePoolContext
-                    (if detach-before-macro?
-                      (compiler-lower-checked-dest-pools-current
-                        driver.lower-state)
-                      pre-pools)]
-                  (when
-                    detach-before-macro?
-                    (lower-checked-dest-pools-rollover-for-macro!
-                      driver.lower-state))
-                  (cfg
-                    compile-profile
-                    (compiler-lower-profile-finish
-                      driver.lower-state
-                      "macro_handoff"))
-                  (cfg
-                    (any compile-profile test)
-                    (compiler-lower-profile-reset! driver.lower-state)
-                    unit)
-                  (cfg
-                    compile-profile
-                    (compiler-lower-profile-start driver.lower-state))
-                  (cfg
-                    embedded-stdlib-tlci
-                    (embedded_tlci.compiler-embedded-stdlib-tlci-group-cache-scope-enter!))
-                  (let
-                    [expanded-result : tc_core.ResultMacroExpand
-                      (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
-                        driver.load-state
-                        pre-program
-                        pre-paths
-                        committed-macro-pools
-                        driver.source-names
-                        driver.job-state
-                        stdlib-roots
-                        (& pre-source-root)
-                        cfgs
-                        (&mut (__tl-box-place intern-box)))]
-                    [macro-result : tc_core.ResultMacroExpand
-                      (post-expand expanded-result)]
-                    (ci.intern-compat-state-capture-from-globals!
-                      (&mut (__tl-box-place intern-box)))
-                    (let
-                      [result : ResultCompilerLower
-                        (match macro-result
-                          [(Ok expanded expanded-paths)
-                            (cfg
-                              compile-profile
-                              (begin
-                                (compiler-lower-profile-finish
-                                  driver.lower-state
-                                  "macro_expand")
-                                (compiler-lower-profile-pools
-                                  "macro_expand"
-                                  committed-macro-pools)))
-                            (let
-                              [checked-detach? : bool
-                                (compiler-lower-checked-dest-pools-active?
-                                  driver.lower-state)]
-                              [macro-changed? : bool
-                                (tc_core.macro-expand-program-structurally-changed?
-                                  (tc_core.tc-job-state-macro-state
-                                    driver.job-state))]
-                              ;; When `macro-changed?` is false, expansion
-                              ;; returned the unchanged pre-macro `expanded`
-                              ;; and `expanded-paths` in `committed-macro-pools`.
-                              ;; The test harness (the one caller whose
-                              ;; POST-EXPAND alters them) never runs with
-                              ;; checked pools active.
-                              [retain-macro-source? : bool
-                                (and detach-before-macro? (not macro-changed?))]
-                              [detach-load-pools? : bool
-                                (and checked-detach? (not retain-macro-source?))]
-                              [_profile-decision : unit
-                                (cfg
-                                  compile-profile
-                                  (begin
-                                    (compiler-lower-profile-counter
-                                      "macro_detach.fast_path_hits"
-                                      (if retain-macro-source?
-                                        1
-                                        0))
-                                    (compiler-lower-profile-counter
-                                      "macro_detach.fast_path_misses"
-                                      (if detach-load-pools?
-                                        1
-                                        0))
-                                    (compiler-lower-profile-counter
-                                      "macro_detach.change_reasons"
-                                      (tc_core.macro-expand-program-structural-change-reasons-value))
-                                    (when
-                                      checked-detach?
-                                      (compiler-lower-profile-start
-                                        driver.lower-state))))]
-                              [post-macro : LowerDriverDetachedPayload
-                                (lower-driver-compact-and-detach-pools
-                                  driver.lower-state
-                                  committed-macro-pools
-                                  detach-load-pools?
-                                  true
-                                  expanded
-                                  pre-entry-path
-                                  pre-source-root
-                                  pre-cache-scope
-                                  expanded-paths)]
-                              [_commit-post-macro : unit
-                                (begin
-                                  (when
-                                    checked-detach?
-                                    (lower-clear-macro-expanded-source-caches-into-pools!
-                                      driver.job-state
-                                      post-macro.pools))
-                                  (cond
-                                    [detach-load-pools?
-                                      (lower-checked-dest-pools-commit!
-                                        driver.lower-state
-                                        post-macro.pools)]
-                                    [retain-macro-source?
-                                      (lower-checked-dest-pools-retain-macro-source!
-                                        driver.lower-state
-                                        post-macro.pools)]
-                                    [else unit]))]
-                              [committed-pools : ast.AstNodePoolContext
-                                (if checked-detach?
-                                  (compiler-lower-checked-dest-pools-current
-                                    driver.lower-state)
-                                  post-macro.pools)]
+            ;; Expansion reads the load pools and may borrow include data from
+            ;; the frontend, so both stay live until the one copy below.
+            (when
+              checked-detach?
+              (lower-clear-macro-expanded-source-caches-into-pools!
+                driver.job-state
+                driver.pools)
+              (load.compiler-load-session-state-program-cache-clear!
+                driver.load-state)
+              (load.compiler-load-session-state-runtime-prelude-cache-clear!
+                driver.load-state)
+              (tc_core.tc-prefix-snapshot-cache-clear-for-state!
+                driver.prefix-cache))
+            (cfg
+              compile-profile
+              (compiler-lower-profile-finish driver.lower-state "macro_handoff"))
+            (cfg
+              (any compile-profile test)
+              (compiler-lower-profile-reset! driver.lower-state)
+              unit)
+            (cfg
+              compile-profile
+              (compiler-lower-profile-start driver.lower-state))
+            (cfg
+              embedded-stdlib-tlci
+              (embedded_tlci.compiler-embedded-stdlib-tlci-group-cache-scope-enter!))
+            (let
+              [expanded-result : tc_core.ResultMacroExpand
+                (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
+                  driver.load-state
+                  generated
+                  generated-paths
+                  driver.pools
+                  driver.source-names
+                  driver.job-state
+                  stdlib-roots
+                  (& source-root)
+                  cfgs
+                  (&mut (__tl-box-place intern-box)))]
+              [macro-result : tc_core.ResultMacroExpand
+                (post-expand expanded-result)]
+              (ci.intern-compat-state-capture-from-globals!
+                (&mut (__tl-box-place intern-box)))
+              (let
+                [result : ResultCompilerLower
+                  (match macro-result
+                    [(Ok expanded expanded-paths)
+                      (cfg
+                        compile-profile
+                        (begin
+                          (compiler-lower-profile-finish
+                            driver.lower-state
+                            "macro_expand")
+                          (compiler-lower-profile-pools
+                            "macro_expand"
+                            driver.pools)))
+                      (let
+                        [_profile-decision : unit
+                          (cfg
+                            compile-profile
+                            (begin
+                              (compiler-lower-profile-counter
+                                "macro_detach.change_reasons"
+                                (tc_core.macro-expand-program-structural-change-reasons-value))
                               (when
                                 checked-detach?
-                                (lower-checked-dest-pools-deactivate-after-commit!
-                                  driver.lower-state)
-                                (cfg
-                                  compile-profile
-                                  (compiler-lower-profile-finish
-                                    driver.lower-state
-                                    "macro_finalize")))
-                              (lower-driver-run-expanded
-                                (LowerDriverContext
-                                  driver.lower-state
-                                  driver.job-state
-                                  driver.mode
-                                  committed-pools
-                                  driver.source-names
-                                  driver.load-state
-                                  driver.prefix-cache
-                                  (cbi.state-capture))
-                                post-macro.entry-path
-                                post-macro.program
-                                post-macro.paths
-                                stdlib-roots
-                                post-macro.cache-scope))]
-                          [(Err diag)
-                            (cfg
-                              compile-profile
-                              (compiler-lower-profile-finish
-                                driver.lower-state
-                                "macro_expand"))
-                            (Err
-                              (box
-                                (cdiag.compiler-diagnostic-copy
-                                  (lower-diagnostic-with-fallback-path
-                                    (deref diag)
-                                    pre-entry-path))))])]
+                                (compiler-lower-profile-start
+                                  driver.lower-state))))]
+                        [post-macro : LowerDriverDetachedPayload
+                          (lower-driver-compact-and-detach-pools
+                            driver.lower-state
+                            driver.job-state
+                            driver.pools
+                            checked-detach?
+                            expanded
+                            entry-path
+                            source-root
+                            cache-scope
+                            expanded-paths)]
+                        [_commit-post-macro : unit
+                          (when
+                            checked-detach?
+                            (lower-clear-macro-expanded-source-caches-into-pools!
+                              driver.job-state
+                              post-macro.pools)
+                            (lower-checked-dest-pools-commit!
+                              driver.lower-state
+                              post-macro.pools))]
+                        [committed-pools : ast.AstNodePoolContext
+                          (if checked-detach?
+                            (compiler-lower-checked-dest-pools-current
+                              driver.lower-state)
+                            post-macro.pools)]
+                        (when
+                          checked-detach?
+                          (lower-checked-dest-pools-deactivate-after-commit!
+                            driver.lower-state)
+                          (cfg
+                            compile-profile
+                            (compiler-lower-profile-finish
+                              driver.lower-state
+                              "macro_finalize")))
+                        (lower-driver-run-expanded
+                          (LowerDriverContext
+                            driver.lower-state
+                            driver.job-state
+                            driver.mode
+                            committed-pools
+                            driver.source-names
+                            driver.load-state
+                            driver.prefix-cache
+                            (cbi.state-capture))
+                          post-macro.entry-path
+                          post-macro.program
+                          post-macro.paths
+                          stdlib-roots
+                          post-macro.cache-scope))]
+                    [(Err diag)
                       (cfg
-                        embedded-stdlib-tlci
-                        (embedded_tlci.compiler-embedded-stdlib-tlci-group-cache-scope-leave!))
-                      result)))]))]
+                        compile-profile
+                        (compiler-lower-profile-finish
+                          driver.lower-state
+                          "macro_expand"))
+                      (Err
+                        (box
+                          (cdiag.compiler-diagnostic-copy
+                            (lower-diagnostic-with-fallback-path
+                              (deref diag)
+                              entry-path))))])]
+                (cfg
+                  embedded-stdlib-tlci
+                  (embedded_tlci.compiler-embedded-stdlib-tlci-group-cache-scope-leave!))
+                result)))]
         [(Err diag)
           (cfg
             compile-profile

@@ -116,7 +116,8 @@
   ;; of the arena `name` holds while a value allocated in it is used later
   ;; (`borrow` is where that arena's lender was made), 9 an `:invalidate`
   ;; call's argument that holds the arena the call ends under a lifetime the
-  ;; callee takes to outlive it (`borrow` as for 8).
+  ;; callee takes to outlive it (`borrow` as for 8), 10 a write or mutable
+  ;; borrow of a lambda's by-value capture (`borrow` is the write).
   (access i64)
   (borrow own.OwnershipSource)
   (callee i64)
@@ -2966,10 +2967,11 @@
 ;; Parameters are bound in canonical declaration order before body inference.
 ;; Visit all published binders through leased accessors so unused aggregate,
 ;; region, or cleanup-bearing parameters cannot silently certify as scalars.
-;; A lambda's capture is storage of the call too: each call reads it out of
-;; the closure into storage of its own, which ends at every return, as a
-;; by-value parameter's does. It gets no entry loan: a captured reference is a
-;; copy, whose referent stays the enclosing storage it borrows (#9297).
+;; A lambda's capture is storage of the call too, which ends at every return,
+;; as a by-value parameter's does. The calls of a closure share its
+;; environment, so the body only reads it (`normalize-check-capture-writes`).
+;; It gets no entry loan: a captured reference is a copy, whose referent stays
+;; the enclosing storage it borrows (#9297).
 (define (normalize-parameters! [w : (&mut w (NormalizeWalk s st l i))]) : NormalizeUnit
   (let
     [count : i64
@@ -14012,7 +14014,7 @@
       (set! index (+ index 1)))))
 
 ;; The reserved `program` lifetime (`tc-program-lifetime-id?`) and the spelling
-;; of typechecking's unconstrained lifetime (`tc-unconstrained-lifetime-name`,
+;; of typechecking's unconstrained lifetime (`tc-unconstrained-lifetime-id`,
 ;; #8998), which outlive every region.
 (define (normalize-program-lifetime? [name : i64]) : bool
   (and
@@ -16833,6 +16835,112 @@
         (set! index (+ index 1))))
     (Ok unit)))
 
+;; The place `op` itself stores a value into, or -1.
+(define (normalize-stored-place [op : (& op own.OwnershipInstruction)]) : i64
+  (match op
+    [(or (own.OwnershipInstruction.Assign place)
+         (own.OwnershipInstruction.Initialize place))
+      place]
+    [(or (own.OwnershipInstruction.Copy _ dest)
+         (own.OwnershipInstruction.Move _ dest))
+      dest]
+    [_ -1]))
+
+;; The lambda's capture whose storage holds `place`, or -1. The contents of a
+;; captured box are storage the capture owns, an arena-tagged one's included; a
+;; referent behind a captured reference or raw pointer is not.
+(define (normalize-capture-of [state : (& state NormalizeState)] [place : i64]) : i64
+  (let
+    [root : i64 -1]
+    [next : i64 place]
+    (while (>= next 0)
+      (set! root (normalize-place-root state next))
+      (set! next (normalize-arena-box-binder state root)))
+    (if (and (>= root 0) (= (normalize-binder-owner state root) 8))
+      root
+      -1)))
+
+;; The place `op` writes or borrows exclusively, or -1. A loan of the way to a
+;; referent (`normalize-write-prefix!`, an implicit reborrow) writes that
+;; referent, not the reference it names.
+(define (normalize-written-place
+  [state : (& state NormalizeState)]
+  [op : (& op own.OwnershipInstruction)]) : i64
+  (let
+    [loan : i64 (own.ownership-loan-definition op)]
+    (cond
+      [(< loan 0) (normalize-stored-place op)]
+      [(or
+          (not
+            (own.ownership-loan-exclusive?
+              (& (array-ref state.body.loans loan))))
+          (normalize-i64-member? (& state.prefix-loans) loan)
+          (normalize-i64-member? (& state.reborrow-loans) loan))
+        -1]
+      [else (array-ref state.body.loans loan).place])))
+
+;; A lambda may not write a by-value capture (SPEC 5.14): every call of the
+;; closure reads it from the one environment they share, so a nested call would
+;; write storage an outer call still borrows (#12474). Every form that writes
+;; or mutably borrows a place reaches the body as a store or an exclusive loan
+;; of it, so this one scan covers them all; a view's loan is exclusive once
+;; something writes through it (`normalize-exclusive-ok`).
+(define (normalize-check-capture-writes [state : (& state NormalizeState)]) : NormalizeUnit
+  (let
+    [captures? : bool false]
+    [binder : i64 0]
+    [block : i64 0]
+    (while (and (not captures?) (< binder state.binder-count))
+      (set! captures? (= (array-ref state.binders binder).owner 8))
+      (set! binder (+ binder 1)))
+    (while (and captures? (< block (array-length state.body.blocks)))
+      (let
+        [instructions : (& state (__tl_dyn-array own.OwnershipInstruction))
+          (& (array-ref state.body.blocks block).instructions)]
+        [at : i64 0]
+        (while (< at (array-length instructions))
+          (let
+            [written : i64
+              (normalize-written-place state (& (array-ref instructions at)))]
+            [capture : i64 (normalize-capture-of state written)]
+            (when
+              (>= capture 0)
+              (return
+                (normalize-capture-write-failure
+                  state
+                  written
+                  capture
+                  (& (array-ref (array-ref state.body.blocks block).sources at))))))
+          (set! at (+ at 1))))
+      (set! block (+ block 1)))
+    (Ok unit)))
+
+(define (normalize-capture-write-failure
+  [state : (& state NormalizeState)]
+  [place : i64]
+  [capture : i64]
+  [source : (& source own.OwnershipSource)])
+  (:cold) : NormalizeUnit
+  (NormalizeUnit.Err
+    (box
+      (OwnershipNormalizeFailure.Borrowed
+        (own.OwnershipFailure
+          own.OwnershipFailureKind.Loan
+          -1
+          -1
+          place
+          -1
+          -1
+          (own.ownership-source-copy source)
+          "write of a by-value capture")
+        (OwnershipBorrowDiagnostic
+          (normalize-binder-name state capture)
+          (normalize-place-fields state place)
+          10
+          (own.ownership-source-copy source)
+          -1
+          -1)))))
+
 ;; Per root, whether the body may make it hold another value: a write of the
 ;; whole root, or an exclusive loan of it that is not one of the reborrows
 ;; through it being patched.
@@ -16851,14 +16959,7 @@
         (while (< at (array-ref state.instruction-counts block))
           (let
             [written : i64
-              (match (& (array-ref instructions at))
-                [(or (own.OwnershipInstruction.Assign place)
-                     (own.OwnershipInstruction.Initialize place))
-                  place]
-                [(or (own.OwnershipInstruction.Copy _ dest)
-                     (own.OwnershipInstruction.Move _ dest))
-                  dest]
-                [_ -1])]
+              (normalize-stored-place (& (array-ref instructions at)))]
             (when
               (>= written 0)
               (set! (array-ref out (normalize-place-root state written)) true)))
@@ -21535,6 +21636,7 @@
         state.limits.verify-ir?)
         [(own.OwnershipResult.Ok)
           (let
+            [_captures : unit (try (normalize-check-capture-writes (& state)))]
             [_charged : unit
               (let
                 [work : i64

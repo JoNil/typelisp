@@ -8792,7 +8792,9 @@
     (while (>= index 0)
       (let
         [item : CompilerRegActive (array-ref slots index)]
-        (if (<= item.end start)
+        ;; A touch at point 0 overlaps (compiler-reg-interval-overlap?):
+        ;; every parameter's home is written in the prologue.
+        (if (and (<= item.end start) (!= start 0))
           unit
           (set! out (compiler-reg-active-insert out item))))
       (-= index 1))
@@ -16446,6 +16448,11 @@
 
 ;; E-1 CFG dataflow: forward MUST store-in, backward MAY reload-out (1 bit per
 ;; selected var, capped at `max-passes` with conservative degenerate fallback).
+;; A phi input is read on its incoming edge, so it belongs to the exit of that
+;; predecessor (`compiler-live-phi-out-build-seq!`, the rule edge-precise
+;; liveness uses) and to no point of the phi's own block. Read there as an
+;; ordinary use, it is lost when an earlier phi of the block defines the same
+;; value, as the phis of a swap do (#12675).
 (defstruct CompilerRegCallHoleFlow
   (count i64)
   (store-in (__tl_dyn-array i64))
@@ -16564,9 +16571,10 @@
   [b : i64]
   [cfg : (& cfg CompilerRegCallHoleCfg)]
   [ni : (& ni (__tl_dyn-array i64))]
+  [phi-reads : (& phi-reads (__tl_dyn-array i64))]
   [full : i64]) : i64
   (let
-    [acc : i64 0]
+    [acc : i64 (array-ref phi-reads b)]
     (for [e
       (iterator.range
         (array-ref cfg.succ-offsets b)
@@ -16621,6 +16629,15 @@
       [so : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
       [ni : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
       [ro : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
+      [phi-out : (__tl_dyn-array live.CompilerLiveI64Set)
+        (__tl_make-array live.CompilerLiveI64Set n)]
+      [_any-phi? : bool
+        (live.compiler-live-phi-out-build-seq!
+          seq
+          (live.compiler-live-function-ids-borrow lv)
+          (&mut phi-out)
+          (&mut (__tl_make-array i64 n)))]
+      [phi-reads : (__tl_dyn-array i64) (__tl_make-array i64 n)]
       [pass : i64 0]
       [chg : bool true]
       (for [b (iterator.range 0 n)]
@@ -16656,7 +16673,10 @@
                       [db : i64
                         (reg-ch-bit (& v2b) (ir.compiler-ir-instr-dst ins))]
                       [nd : i64 (bit-xor full db)]
-                      [um : i64 (reg-ch-um ins (& v2b) sel sc (& ids))]
+                      [um : i64
+                        (match ins
+                          [(Phi _ _ _) 0]
+                          [_ (reg-ch-um ins (& v2b) sel sc (& ids))])]
                       (when
                         (and
                           (< idx last)
@@ -16690,6 +16710,9 @@
                   (set! (array-ref r-clob b) rc)
                   (set! (array-ref r-thru b) rt))))]))
       (for [i (iterator.range 0 n)]
+        (set!
+          (array-ref phi-reads i)
+          (reg-ch-lom (& (array-ref phi-out i)) sel sc))
         (set! (array-ref so i) full))
       (while (and chg (< pass 8))
         (set! chg false)
@@ -16726,7 +16749,7 @@
           [b : i64 (- n 1)]
           (while (>= b 0)
             (let
-              [ex : i64 (reg-ch-join b (& fcfg.cfg) (& ni) full)]
+              [ex : i64 (reg-ch-join b (& fcfg.cfg) (& ni) (& phi-reads) full)]
               [val : i64
                 (bit-or
                   (array-ref r-read b)
@@ -16746,7 +16769,7 @@
           (array-ref ro i)
           (if chg
             -1
-            (reg-ch-join i (& fcfg.cfg) (& ni) full))))
+            (reg-ch-join i (& fcfg.cfg) (& ni) (& phi-reads) full))))
       (CompilerRegCallHoleFlow n si ro))))
 
 ;; Occupancy-direct single-pass P3/P7 call-hole splitting.
@@ -25359,6 +25382,14 @@
 ;; function AND every global initializer, so a new IR shape cannot silently
 ;; escape it), and `known?` gates every answer: any path that reaches the
 ;; allocator without that walk having run gets `false` (no cell is frozen).
+;;
+;; That argument needs every writer to be in this program, so only a cell that no
+;; other object can name qualifies: a package can change its own global in any
+;; call, and re-reading that global would then give another value than the one
+;; already checked (#12603). `compiler-ir-own-cells` answers it; a cell not in
+;; that set, and every cell of a program without `main`, is never frozen.
+(define compiler-reg-own-globals : reg_i64_i64_map.Map
+  (reg_i64_i64_map.with-capacity 8))
 (define compiler-reg-nonfrozen-globals : reg_i64_i64_map.Map
   (reg_i64_i64_map.with-capacity 8))
 (define compiler-reg-frozen-globals-known? : bool
@@ -25366,18 +25397,26 @@
 
 (define (compiler-reg-frozen-globals-begin!) : unit
   (set! compiler-reg-frozen-globals-known? false)
+  (set! compiler-reg-own-globals (reg_i64_i64_map.with-capacity 8))
   (set! compiler-reg-nonfrozen-globals (reg_i64_i64_map.with-capacity 8)))
 
 (define (compiler-reg-add-nonfrozen-global! [name : i64]) : unit
   (reg_i64_i64_map.insert-ref! (&mut compiler-reg-nonfrozen-globals) name 1))
 
-(define (compiler-reg-frozen-globals-finish!) : unit
+(define (compiler-reg-frozen-globals-finish!
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]) : unit
+  (set!
+    compiler-reg-own-globals
+    (ir.compiler-ir-own-cells globals functions externs))
   (set! compiler-reg-frozen-globals-known? true))
 
 (define (compiler-reg-global-frozen? [name : i64]) : bool
   (and
     compiler-reg-frozen-globals-known?
     (not compiler-reg-program-maps-suppressed?)
+    (reg_i64_i64_map.contains? (& compiler-reg-own-globals) name)
     (not (reg_i64_i64_map.contains? (& compiler-reg-nonfrozen-globals) name))))
 
 (define (compiler-reg-add-c-memory-call-name! [name : i64]) : unit

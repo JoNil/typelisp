@@ -41,7 +41,7 @@ The ledger producer resolves calls and declaration identities for its checked ro
 
 ### Source operations
 
-Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 768. 672 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
+Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 758. 662 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
 
 | Surface ID | Class | Safety | Ordinary source | Evidenced route or target | Risk and obligation | Defining sites |
 |---|---|---|---|---|---|---|
@@ -664,7 +664,7 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `extern:stdlib.thread/thread-linux-clone` (unsafe-public-api, blocked). Applicability: G3. Issue: JoNil-Botta/typelisp#7470.
 
-- `extern:stdlib.thread/thread-linux-runtime-init` (safe-wrapper, blocked). Applicability: G3. Issue: JoNil-Botta/typelisp#7470.
+- `extern:stdlib.thread/thread-linux-private-word` (unsafe-public-api, blocked). Applicability: G3. Issue: JoNil-Botta/typelisp#7470.
 
 - `extern:stdlib.thread/thread-windows-active-processor-count` (safe-wrapper, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7470.
 
@@ -3658,6 +3658,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.thread/linux-stack-unmap` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7470.
 
+- `function:stdlib.thread/linux-thread-block-size` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7470.
+
 - `function:stdlib.thread/linux-wait-for` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7470.
 
 - `function:stdlib.thread/linux-wait-i32-change` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7470.
@@ -4920,6 +4922,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "rotate_ssa") (Shared)]
       [(string.eq pass "dead_phi") (NotObservable "drops dead phis")]
       [(string.eq pass "induction") (Taint)]
+      [(string.eq pass "counted_version") (Taint)]
       [(string.eq pass "flag_exit") (Taint)]
       [(string.eq pass "fill_call") (Taint)]
       [(string.eq pass "copy_call") (Taint)]

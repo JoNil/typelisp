@@ -1317,6 +1317,72 @@
         (compiler-reg-call-hole-return?
           (ir.compiler-ir-instr-seq-borrow join 4))))))
 
+;; The phis of a swap (#12675): `%3` reads `%2` on the back edge and nothing else
+;; in the loop does, while the phi above it defines `%2` again. The read is part
+;; of `latch`'s exit, so both values need their register back after `call f`.
+;; `%6` crosses no call and keeps a caller-saved home.
+(cfg
+  test
+  (define (compiler-reg-call-hole-swap-function) : ir.CompilerIrFunction
+    (irt.func
+      "function @call_hole_swap(a=%0:i64, b=%1:i64) -> i64 vars 9 {
+       entry:
+         jump head
+       head:
+         %2 = phi [%3, latch], [%0, entry] : i64
+         %3 = phi [%2, latch], [%1, entry] : i64
+         %4 = phi [%7, latch], [0, entry] : i64
+         %5 = lt %4, 4 : i64
+         branch %5, arm, exit
+       arm:
+         %8 = call f() : i64
+         jump latch
+       latch:
+         %6 = mul %4, %4 : i64
+         %7 = add %4, %6 : i64
+         jump head
+       exit:
+         return %2
+       }")))
+
+(cfg
+  test
+  (define (compiler-reg-call-hole-swap-ok?) : bool
+    (and
+      (all? [var (iterator.range 2 4)]
+        (let
+          [arm : ir.CompilerIrInstrSeq
+            (compiler-reg-call-hole-test-block
+              (&
+                (compiler-reg-call-hole-test-rewrite
+                  (compiler-reg-call-hole-swap-function)
+                  (compiler-reg-call-hole-test-selection var)
+                  1))
+              2)]
+          (and
+            ;; store, call, reload, jump
+            (= (ir.compiler-ir-instr-seq-count arm) 4)
+            (compiler-reg-cold-call-test-mov?
+              (ir.compiler-ir-instr-seq-borrow arm 0)
+              9
+              var)
+            (compiler-reg-call-hole-call?
+              (ir.compiler-ir-instr-seq-borrow arm 1))
+            (compiler-reg-cold-call-test-mov?
+              (ir.compiler-ir-instr-seq-borrow arm 2)
+              var
+              9))))
+      (let
+        [func : ir.CompilerIrFunction (compiler-reg-call-hole-swap-function)]
+        [plan : reg.CompilerRegPlan
+          (compiler-reg-plan-function-scalar (& func))]
+        (match (reg.compiler-reg-assignment-lookup
+          (reg.compiler-reg-plan-assignments (& plan))
+          6)
+          [(Some (Register home))
+            (not (reg.compiler-reg-call-hole-callee-saved-reg? Linux home))]
+          [_ false])))))
+
 ;; A redefinition of the value between two crossings takes the carrier's claim
 ;; away even though the two crossings sit in different blocks, so the second
 ;; crossing stores again. The multiplication at the head of `next` is what keeps
@@ -7460,10 +7526,61 @@
 
 ;; W3 step (c). The frozen-global answer is a PROGRAM fact the backend seeds, so
 ;; the gates are: unseeded (the default) refuses; seeded-and-not-a-cell-writer
-;; admits; a global the seeding walk saw written or address-taken refuses; and a
-;; narrow var type refuses (the cell read is always a full word, a narrow slot
+;; admits; a global the seeding walk saw written or address-taken refuses; a cell
+;; another object can name refuses (#12603); and a narrow var type refuses (the cell read is always a full word, a narrow slot
 ;; reloads extended). Both spellings of the read -- `mov %v <- Global g` and
 ;; `load %v, @g` -- must retain their respective operand interpretations.
+(cfg
+  test
+  (define (compiler-reg-seed-frozen-globals! [text : String]) : unit
+    (match (irt.program text)
+      [(Program globals functions externs _)
+        (begin
+          (reg.compiler-reg-frozen-globals-begin!)
+          (reg.compiler-reg-frozen-globals-finish!
+            (& globals)
+            (& functions)
+            (& externs)))])))
+
+;; Only a cell that this program alone can name is frozen: not one another object
+;; defines, not one it provides to a linked archive, and none of a library.
+(cfg
+  test
+  (define (compiler-reg-shared-global-not-frozen-ok?) : bool
+    (let
+      [cell : i64
+        (ir.compiler-ir-symbol-id (ir.compiler-ir-test-symbol "frozen"))]
+      [own "global @frozen : i64 = 7\n"]
+      [other "global @other : i64 = 7\n"]
+      [declare "extern @frozen symbol \"frozen\" : i64 abi typelisp"]
+      [main "\nfunction @main() -> unit vars 0 {\nentry:\nreturn\n}"]
+      [exported "\nfunction @exported() -> unit vars 0 {\nentry:\nreturn\n}"]
+      [own-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals! (str_cat.str-cat (& own) (& main)))
+          (reg.compiler-reg-global-frozen? cell))]
+      [foreign-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals!
+            (str_cat.str-cat (& other) (& declare) (& main)))
+          (reg.compiler-reg-global-frozen? cell))]
+      [provided-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals!
+            (str_cat.str-cat (& own) (& declare) " weak" (& main)))
+          (reg.compiler-reg-global-frozen? cell))]
+      [library-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals!
+            (str_cat.str-cat (& own) (& exported)))
+          (reg.compiler-reg-global-frozen? cell))]
+      (reg.compiler-reg-frozen-globals-begin!)
+      (and
+        own-frozen?
+        (not foreign-frozen?)
+        (not provided-frozen?)
+        (not library-frozen?)))))
+
 (cfg
   test
   (define (compiler-reg-remat-frozen-global-ok?) : bool
@@ -7477,8 +7594,8 @@
             (& cell)
             (& (compiler-reg-i64-ty))
             false))]
-      (reg.compiler-reg-frozen-globals-begin!)
-      (reg.compiler-reg-frozen-globals-finish!)
+      (compiler-reg-seed-frozen-globals!
+        "global @frozen : i64 = 7\nfunction @main() -> unit vars 0 {\nentry:\nreturn\n}")
       (let
         [seeded? : bool
           (reg.compiler-reg-remat-recompute-value?
@@ -8549,6 +8666,32 @@
             (& vector-pool))
           (cabi.compiler-abi-vector-register-id 6))))))
 
+;; #12514: two mask parameters last read by the first instruction are both
+;; live in the prologue, so they need two homes.
+(cfg
+  test
+  (define (compiler-reg-mask-entry-touch-home [pre-end : i64] [end : i64]) : i64
+    (compiler-reg-xmm-ownership-fixed-home
+      (cabi.compiler-abi-mask-register-id 1)
+      (& (compiler-reg-xmm-ownership-intervals 0 pre-end 0 end))
+      0
+      end
+      (& (reg.compiler-reg-mask-registers)))))
+
+(cfg
+  test
+  (define (compiler-reg-mask-entry-touch-ok?) : bool
+    (and
+      (=
+        (compiler-reg-mask-entry-touch-home 0 0)
+        (cabi.compiler-abi-mask-register-id 2))
+      (=
+        (compiler-reg-mask-entry-touch-home 0 4)
+        (cabi.compiler-abi-mask-register-id 2))
+      (=
+        (compiler-reg-mask-entry-touch-home 4 0)
+        (cabi.compiler-abi-mask-register-id 2)))))
+
 (cfg
   test
   (define (compiler-reg-dense-mask-on-vector-homes-ok?) : bool
@@ -9538,6 +9681,14 @@
     (test.assert-true
       (compiler-reg-xmm-physical-ownership-ok?)
       "XMM-family physical ownership rejects overlap and permits liveness holes")))
+
+(cfg
+  test
+  (test
+    regalloc-mask-entry-touch
+    (test.assert-true
+      (compiler-reg-mask-entry-touch-ok?)
+      "Mask parameters last read by the first instruction take separate homes")))
 
 (cfg
   test
@@ -17403,6 +17554,7 @@
     (cfg test (compiler-reg-call-hole-rewrite-shape-ok?) true)
     (cfg test (compiler-reg-call-hole-cross-block-ok?) true)
     (cfg test (compiler-reg-call-hole-join-ok?) true)
+    (cfg test (compiler-reg-call-hole-swap-ok?) true)
     (cfg test (compiler-reg-call-hole-redef-ok?) true)
     (cfg test (compiler-reg-call-hole-flow-conservative-ok?) true)
     (cfg test (compiler-reg-call-hole-drop-ok?) true)
@@ -17504,6 +17656,7 @@
     (cfg test (compiler-reg-remat-recompute-classifier-ok?) true)
     (cfg test (compiler-reg-remat-literal-assignment-ok?) true)
     (cfg test (compiler-reg-remat-frozen-global-ok?) true)
+    (cfg test (compiler-reg-shared-global-not-frozen-ok?) true)
     (cfg test (compiler-reg-remat-discount-weights-ok?) true)
     (cfg test (compiler-reg-remat-spill-weight-eviction-ok?) true)
     (cfg test (compiler-reg-remat-parameters-poisoned-ok?) true)

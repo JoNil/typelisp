@@ -167,9 +167,17 @@ call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	function
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	function:stdlib.vector.generated.struct_0_11_LedgerToken/len
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	extern:stdlib.vector/vector-copy-bytes!
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function:stdlib.checked_size/add
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	extern:stdlib.vector/vector-copy-bytes!
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	extern:stdlib.vector/tl_oob_abort
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	function:stdlib.vector.generated.struct_0_11_LedgerToken/len
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	function:stdlib.vector.generated.struct_0_11_LedgerToken/slots
 decl	enum:stdlib.hashmap.generated.i64.i64/BorrowedValueLookup	enum	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	BorrowedValueLookup	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
@@ -312,10 +320,15 @@ decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/len	function	tools
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next-mut	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-live!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-owned	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-slot!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-bytes	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-words	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slots	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slots	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	split-block	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/view-mut	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -340,6 +353,7 @@ decl	struct:stdlib.sync.mutex.generated.i64/Guard	struct	tools/stdlib-safety-aud
 decl	struct:stdlib.sync.mutex.generated.i64/Mutex	struct	tools/stdlib-safety-audit/roots.tl	22	1	ordinary	stdlib.sync/mutex	Mutex	stdlib.sync:stdlib.sync/mutex(type_i64)
 decl	struct:stdlib.thread.generated.i64/Handle	struct	tools/stdlib-safety-audit/roots.tl	20	1	ordinary	stdlib.thread/handle	Handle	stdlib.thread:stdlib.thread/handle(type_i64)
 decl	struct:stdlib.vector.generated.core.i64/Vec	struct	tools/stdlib-safety-audit/roots.tl	30	1	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Block	struct	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	Block	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIter	struct	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	IntoIter	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIterState	struct	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	IntoIterState	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Iter	struct	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	Iter	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -799,13 +813,44 @@ operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surf
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:ptr-cast
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:ptr-read
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:unsafe
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:+
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:<
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_array-data
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_array-set!
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_make-array
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:array-length
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:begin
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:ptr-cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:begin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:+
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:-
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:<
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:>=
-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_array-push!
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:array-length
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:begin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:unsafe
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:*
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:+
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:-
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:<
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:=
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:>
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:>=
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:__tl_array-data
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:__tl_make-array
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:array-length
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:begin
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr->int
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-offset
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-write!
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:replace!
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:<
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>=
@@ -818,6 +863,20 @@ operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surf
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:ptr-offset
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:ptr-write!
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:unsafe
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:int->ptr
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:ptr->int
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:ptr-offset
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:unsafe
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:+
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:/
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:array
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-addr-of
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-read
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	surface:slice-view
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/view-mut	surface:slice-mut-view
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity	surface:<
@@ -2155,6 +2214,7 @@ reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:!=
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:%
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:*
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:+
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:-
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:/
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:<
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:<=
@@ -2164,15 +2224,18 @@ reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:>=
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:atomic-cas!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:atomic-store!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:begin
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:bit-and
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:cast
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:if
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:int->ptr
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr->int
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-addr-of
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-cast
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-offset
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-read
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-write!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:syscall
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:tls-current-arena-set!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:unsafe
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:while
 reaches-operation	function:stdlib.thread.generated.i64/wait-for	surface:!=
@@ -2329,22 +2392,90 @@ reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:ptr-cast
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:+
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:<
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_array-set!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:array-length
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:begin
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:*
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:+
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:-
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:/
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:<
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:=
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:>=
-reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_array-push!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_array-set!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:array-length
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:begin
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:cast
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:int->ptr
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr-addr-of
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:replace!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:*
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:+
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:-
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:/
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:<
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:=
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:>=
-reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_array-push!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_array-set!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:array-length
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:begin
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:cast
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:int->ptr
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr-addr-of
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:replace!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:*
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:+
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:-
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:/
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:<
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:=
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:>
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:>=
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:array-length
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:begin
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:int->ptr
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-addr-of
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:replace!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>=
@@ -2357,6 +2488,24 @@ reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-r
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:ptr-write!
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:int->ptr
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:+
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:/
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:int->ptr
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-addr-of
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	surface:slice-view
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/view-mut	surface:slice-mut-view
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity	surface:<
@@ -2502,10 +2651,15 @@ scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/len	function:stdlib
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function:stdlib.vector.generated.struct_0_11_LedgerToken/new
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	function:stdlib.vector.generated.struct_0_11_LedgerToken/next
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/slots	function:stdlib.vector.generated.struct_0_11_LedgerToken/slots
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	function:stdlib.vector.generated.struct_0_11_LedgerToken/view
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/view-mut	function:stdlib.vector.generated.struct_0_11_LedgerToken/view-mut
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity
@@ -2530,6 +2684,7 @@ scc	struct:stdlib.sync.mutex.generated.i64/Guard	struct:stdlib.sync.mutex.genera
 scc	struct:stdlib.sync.mutex.generated.i64/Mutex	struct:stdlib.sync.mutex.generated.i64/Mutex
 scc	struct:stdlib.thread.generated.i64/Handle	struct:stdlib.thread.generated.i64/Handle
 scc	struct:stdlib.vector.generated.core.i64/Vec	struct:stdlib.vector.generated.core.i64/Vec
+scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Block	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Block
 scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIter	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIter
 scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIterState	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIterState
 scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Iter	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Iter
@@ -2603,6 +2758,11 @@ unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	present
 shared	windows
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/from-json	unknown
@@ -2772,9 +2932,17 @@ call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	function
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	function:stdlib.vector.generated.struct_0_11_LedgerToken/len
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	extern:stdlib.vector/vector-copy-bytes!
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function:stdlib.checked_size/add
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	extern:stdlib.vector/vector-copy-bytes!
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	extern:stdlib.vector/tl_oob_abort
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	function:stdlib.vector.generated.struct_0_11_LedgerToken/len
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	function:stdlib.vector.generated.struct_0_11_LedgerToken/slots
 decl	enum:stdlib.hashmap.generated.i64.i64/BorrowedValueLookup	enum	tools/stdlib-safety-audit/roots.tl	27	1	ordinary	stdlib.hashmap/hashmap	BorrowedValueLookup	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
@@ -2917,10 +3085,15 @@ decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/len	function	tools
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next-mut	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-live!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-owned	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-slot!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-bytes	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-words	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slots	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slots	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	split-block	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/view-mut	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -2945,6 +3118,7 @@ decl	struct:stdlib.sync.mutex.generated.i64/Guard	struct	tools/stdlib-safety-aud
 decl	struct:stdlib.sync.mutex.generated.i64/Mutex	struct	tools/stdlib-safety-audit/roots.tl	22	1	ordinary	stdlib.sync/mutex	Mutex	stdlib.sync:stdlib.sync/mutex(type_i64)
 decl	struct:stdlib.thread.generated.i64/Handle	struct	tools/stdlib-safety-audit/roots.tl	20	1	ordinary	stdlib.thread/handle	Handle	stdlib.thread:stdlib.thread/handle(type_i64)
 decl	struct:stdlib.vector.generated.core.i64/Vec	struct	tools/stdlib-safety-audit/roots.tl	30	1	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Block	struct	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	Block	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIter	struct	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	IntoIter	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIterState	struct	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	IntoIterState	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Iter	struct	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	Iter	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -3404,13 +3578,44 @@ operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surf
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:ptr-cast
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:ptr-read
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:unsafe
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:+
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:<
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_array-data
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_array-set!
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_make-array
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:array-length
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:begin
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:ptr-cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:begin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:+
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:-
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:<
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:>=
-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_array-push!
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:array-length
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:begin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:unsafe
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:*
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:+
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:-
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:<
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:=
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:>
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:>=
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:__tl_array-data
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:__tl_make-array
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:array-length
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:begin
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr->int
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-offset
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-write!
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:replace!
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:<
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>=
@@ -3423,6 +3628,20 @@ operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surf
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:ptr-offset
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:ptr-write!
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:unsafe
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:int->ptr
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:ptr->int
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:ptr-offset
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:unsafe
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:+
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:/
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:array
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-addr-of
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-read
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	surface:slice-view
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/view-mut	surface:slice-mut-view
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity	surface:<
@@ -4912,22 +5131,90 @@ reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:ptr-cast
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:+
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:<
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_array-set!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:array-length
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:begin
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:*
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:+
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:-
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:/
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:<
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:=
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:>=
-reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_array-push!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_array-set!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:array-length
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:begin
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:cast
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:int->ptr
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr-addr-of
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:replace!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:*
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:+
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:-
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:/
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:<
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:=
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:>=
-reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_array-push!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_array-set!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:array-length
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:begin
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:cast
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:int->ptr
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr-addr-of
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:replace!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:*
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:+
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:-
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:/
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:<
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:=
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:>
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:>=
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:array-length
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:begin
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:int->ptr
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-addr-of
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:replace!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>=
@@ -4940,6 +5227,24 @@ reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-r
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:ptr-write!
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:int->ptr
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:+
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:/
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:int->ptr
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-addr-of
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	surface:slice-view
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/view-mut	surface:slice-mut-view
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity	surface:<
@@ -5085,10 +5390,15 @@ scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/len	function:stdlib
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function:stdlib.vector.generated.struct_0_11_LedgerToken/new
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	function:stdlib.vector.generated.struct_0_11_LedgerToken/next
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/slots	function:stdlib.vector.generated.struct_0_11_LedgerToken/slots
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/view	function:stdlib.vector.generated.struct_0_11_LedgerToken/view
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/view-mut	function:stdlib.vector.generated.struct_0_11_LedgerToken/view-mut
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity
@@ -5113,6 +5423,7 @@ scc	struct:stdlib.sync.mutex.generated.i64/Guard	struct:stdlib.sync.mutex.genera
 scc	struct:stdlib.sync.mutex.generated.i64/Mutex	struct:stdlib.sync.mutex.generated.i64/Mutex
 scc	struct:stdlib.thread.generated.i64/Handle	struct:stdlib.thread.generated.i64/Handle
 scc	struct:stdlib.vector.generated.core.i64/Vec	struct:stdlib.vector.generated.core.i64/Vec
+scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Block	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Block
 scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIter	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIter
 scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIterState	struct:stdlib.vector.generated.struct_0_11_LedgerToken/IntoIterState
 scc	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Iter	struct:stdlib.vector.generated.struct_0_11_LedgerToken/Iter
@@ -5186,3 +5497,8 @@ unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/split-block	present
