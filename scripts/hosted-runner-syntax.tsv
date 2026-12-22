@@ -18,7 +18,7 @@ wrapper	scripts/lib-ci-compiler-artifact.sh	cica_jq	0
 wrapper	scripts/verify-cross-static-link.sh	assert_events	1
 bash	scripts/typelisp-cache-completion.sh
 kill	scripts/app-corpus-interrupt.sh	1	an MSYS2 sleep
-kill	scripts/check-hosted-runner-syntax.sh	2	self-test plants, never run
+kill	scripts/check-hosted-runner-syntax.sh	4	self-test plants, never run
 kill	scripts/lib-linux-memory-limit.sh	3	Linux only
 kill	scripts/lib-lsp-client.sh	1	its own watchdog subshell
 kill	scripts/lib-native-kill.sh	2	the branches for other hosts and MSYS2 programs

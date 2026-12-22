@@ -132,7 +132,7 @@ check_tree() {
     say "inventory: $(awk '{ n += $2 } END { print n + 0 }' "$_ct_out/grep-hits") grep hit words; collector rows by kind: $(cut -f3 "$_ct_out/jq.tsv" | sort | uniq -c | awk '{ printf "%s%s=%s", s, $2, $1; s = " " }')"
 
     # Kills: MSYS2 ends a native program with every process below it by parent PID.
-    (cd "$_ct_root" && tr '\n' '\0' < "$_ct_list" | xargs -0 grep -n -H -w -E 'kill|taskkill(\.exe)?' /dev/null) |
+    (cd "$_ct_root" && tr '\n' '\0' < "$_ct_list" | xargs -0 grep -n -H -w -E 'kill|pkill|killall|taskkill(\.exe)?' /dev/null) |
         awk -v table="$ROOT/$TABLE" -v list="$_ct_list" '
             BEGIN {
                 FS = "\t"
@@ -144,7 +144,8 @@ check_tree() {
                 if (line ~ /^[ \t]*#/) next
                 gsub(/kill -0/, "", line)
                 gsub(/kill (-s )?-?[A-Z0-9]+ "?\$\$/, "", line)
-                if (line !~ /(^|[^A-Za-z0-9_-])(kill|taskkill(\.exe)?)[ \t]+["$%\/-]/) next
+                if (line !~ /(^|[^A-Za-z0-9_-])(kill|taskkill(\.exe)?)[ \t]+(["$%\/-]|0([^0-9]|$))/ &&
+                    line !~ /(^|[^A-Za-z0-9_-])(pkill|killall)[ \t]|xargs[ \t]([^|]*[ \t])?kill([ \t]|$)/) next
                 n[$1]++; text[$1] = text[$1] "  " $1 ":" $2 ": " line "\n"
             }
             END {
@@ -317,6 +318,10 @@ jobs:
 server=1; trap 'kill "$server"' EXIT
 == taskkill.cases
 sh taskkill //F //PID 1
+== pkill.sh
+pkill -f server
+== xargs-kill.sh
+pidof server | xargs kill
 == heredoc.sh
 cat <<'END'
 #!/bin/sh
@@ -333,6 +338,8 @@ EOF
     _st_case quoted.sh || fail "self-test: a jq call in a quoted script passes"
     _st_case kill.sh || fail "self-test: a plain kill passes"
     _st_case taskkill.cases || fail "self-test: a taskkill passes"
+    _st_case pkill.sh || fail "self-test: pkill.sh passes"
+    _st_case xargs-kill.sh || fail "self-test: xargs-kill.sh passes"
     _st_case bad.cases || fail "self-test: an invalid jq filter passes"
     _st_case two.sh || fail "self-test: an invalid second jq filter on a line passes"
     _st_case count.sh || fail "self-test: an unplaced second jq word on a line passes"
