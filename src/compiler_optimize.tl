@@ -49989,7 +49989,8 @@
         [(None) (- 0 1)])]
     [offsets (& index.preds.offsets)]
     (if (or
-      (< id 0)
+      ;; The first block also has an implicit predecessor on function entry.
+      (<= id 0)
       (!=
         (- (array-ref offsets (+ id 1)) (array-ref offsets id))
         (cast 1 : i32))
@@ -50165,18 +50166,6 @@
 ;; carries its integer index stays a branch.
 (define (opt-join-select-max-phis) : i64
   3)
-
-;; How many phis open `instrs`.
-(define (opt-join-select-phi-count [instrs : (& instrs ir.CompilerIrInstrSeq)]) : i64
-  (let
-    [count : i64 0]
-    (while (and
-      (< count instrs.len)
-      (match (ir.compiler-ir-instr-seq-borrow instrs count)
-        [(Phi _ _ _) true]
-        [_ false]))
-      (+= count 1))
-    count))
 
 ;; The compare ahead of the branch is not a bit test.
 (define (opt-join-select-copyable-compare?
@@ -50355,18 +50344,12 @@
                 [(= no-to yes) yes]
                 [else (ir.compiler-ir-label-none)])]
             [join-id : i64 (opt-join-select-label-id index join)]
-            (when (or (< join-id 0) (= join source)) (return false))
+            ;; The first block also has an implicit predecessor on function entry.
+            (when (or (<= join-id 0) (= join source)) (return false))
             (match (ir.compiler-ir-block-seq-borrow seq join-id)
               [(Block _ join-instrs)
-                (when
-                  (match (ir.compiler-ir-instr-seq-borrow
-                    join-instrs
-                    (- join-instrs.len 1))
-                    [(Branch (Var next) _ _) (= next cond-var)]
-                    [_ false])
-                  (return false))
                 (let
-                  [phis : i64 (opt-join-select-phi-count join-instrs)]
+                  [phis : i64 (opt-unroll-phi-prefix-count join-instrs 0)]
                   [true-label : i64
                     (if (= join yes)
                       source
@@ -50375,6 +50358,15 @@
                     (if (= join no)
                       source
                       no)]
+                  ;; Another join can pass the function-wide candidate scan.
+                  (when (= phis 0) (return false))
+                  (when
+                    (match (ir.compiler-ir-instr-seq-borrow
+                      join-instrs
+                      (- join-instrs.len 1))
+                      [(Branch (Var next) _ _) (= next cond-var)]
+                      [_ false])
+                    (return false))
                   (when
                     (> phis 1)
                     (return
@@ -50388,6 +50380,8 @@
                           phis
                           true-label
                           false-label)
+                        ;; Removing the arm loses its choice in any later phi.
+                        (opt-unroll-no-phi-from? join-instrs phis)
                         (begin
                           (opt-join-select-multi!
                             seq
@@ -50422,7 +50416,9 @@
                               (& on-true)
                               (& on-false)
                               ty)]
-                          (if (= kind 0)
+                          (if (or
+                            (= kind 0)
+                            (not (opt-unroll-no-phi-from? join-instrs 1)))
                             false
                             (let
                               [keep : i64
@@ -81030,20 +81026,18 @@
 ;; to run ahead of the string-building admission checks, so it doubles as an
 ;; early rejection for the loops that would never fit.
 (define (opt-bce-mb-body-instrs
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [acc : i64]) : i64
-  (match blocks
-    [(slice) acc]
-    [(slice block & rest)
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : i64
+  (let
+    [count : i64 0]
+    (for [block blocks]
       (match block
         [(Block _ instrs)
-          (opt-bce-mb-body-instrs
-            rest
-            (+
-              acc
-              (-
-                (ir.compiler-ir-instr-seq-count instrs)
-                (opt-unroll-phi-prefix-count instrs 0))))])]))
+          (+=
+            count
+            (-
+              (ir.compiler-ir-instr-seq-count instrs)
+              (opt-unroll-phi-prefix-count instrs 0)))]))
+    count))
 
 ;; Exhaustive enum dispatches carry an explicit TotalEnumSwitch proof until the
 ;; dedicated late rewrite. Cloning one of these high-fanout
@@ -81068,11 +81062,11 @@
             (return true)))]))
   false)
 
-;; Fallthrough is positional: a loop block without a terminator may only
-;; fall into another loop block (the fast clone group preserves loop order,
-;; so intra-loop fallthroughs clone correctly).
+;; Inserting the guard before the header redirects a falling backedge too.
+;; Only other internal fallthroughs keep their adjacency in both copies.
 (define (opt-bce-mb-fallthroughs-ok?
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [header : i64]
   [body-labels : OptLabelSet]) : bool
   (match blocks
     [(slice) true]
@@ -81082,10 +81076,11 @@
           (if (and
             (opt-label-contains body-labels label)
             (opt-cfg-instr-seq-can-fallthrough? instrs)
-            (not
-              (opt-label-contains body-labels (opt-cfg-slice-entry-label rest))))
+            (let
+              [next : i64 (opt-cfg-slice-entry-label rest)]
+              (or (= next header) (not (opt-label-contains body-labels next)))))
             false
-            (opt-bce-mb-fallthroughs-ok? rest body-labels))])]))
+            (opt-bce-mb-fallthroughs-ok? rest header body-labels))])]))
 
 ;; ONE CLONE PER LOOP. A candidate whose blocks are the fast twins this pass
 ;; produced earlier -- their labels carry its own `__bce_fast` marker, the same
@@ -81299,6 +81294,27 @@
       (return false)))
   true)
 
+;; Exit wiring can widen the clone beyond the natural loop. The complete
+;; group must fit the same limits as the loop that requested it.
+(define (opt-bce-mb-clone-fits?
+  [block-count : i64]
+  [instr-count : i64]
+  [region? : bool]
+  [nested? : bool]) : bool
+  (and
+    (<=
+      block-count
+      (cond
+        [region? (opt-bce-mb-region-block-max)]
+        [nested? (opt-bce-mb-nest-block-max)]
+        [else (opt-bce-mb-block-max)]))
+    (<=
+      instr-count
+      (cond
+        [region? (opt-bce-mb-region-instr-max)]
+        [nested? (opt-bce-mb-nest-instr-max)]
+        [else (opt-bce-mb-instr-max)]))))
+
 (define (opt-bce-mb-loop-shape-with-preheader
   [blocks : (& ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
@@ -81321,18 +81337,6 @@
     [region? : bool (and nested? outside?)]
     [enclosing : OptLabelSet (Nil)]
     [nested-entry? : bool (not outside?)]
-    [block-max : i64
-      (if region?
-        (opt-bce-mb-region-block-max)
-        (if nested?
-          (opt-bce-mb-nest-block-max)
-          (opt-bce-mb-block-max)))]
-    [instr-max : i64
-      (if region?
-        (opt-bce-mb-region-instr-max)
-        (if nested?
-          (opt-bce-mb-nest-instr-max)
-          (opt-bce-mb-instr-max)))]
     (when
       (and free? nested-entry?)
       (for [i (iterator.range 0 (array-length lview))]
@@ -81354,21 +81358,22 @@
           enclosing)]
       [reason : i64
         (cond
-          [(> (opt-label-count body-labels) block-max)
-            (opt-bce-reason-body-too-big)]
-          [(>
-              (let
-                [instrs : i64 0]
-                (for [k (iterator.range 0 (opt-loop-body-block-count body))]
-                  (match (opt-loop-body-block-at blocks index body k)
-                    [(Block _ block-instrs)
-                      (+=
-                        instrs
-                        (-
-                          (ir.compiler-ir-instr-seq-count block-instrs)
-                          (opt-unroll-phi-prefix-count block-instrs 0)))]))
-                instrs)
-              instr-max)
+          [(not
+              (opt-bce-mb-clone-fits?
+                (opt-label-count body-labels)
+                (let
+                  [instrs : i64 0]
+                  (for [k (iterator.range 0 (opt-loop-body-block-count body))]
+                    (match (opt-loop-body-block-at blocks index body k)
+                      [(Block _ block-instrs)
+                        (+=
+                          instrs
+                          (-
+                            (ir.compiler-ir-instr-seq-count block-instrs)
+                            (opt-unroll-phi-prefix-count block-instrs 0)))]))
+                  instrs)
+                region?
+                nested?))
             (opt-bce-reason-body-too-big)]
           ;; The scan's own entry (`opt-bce-mb-loop-shape`) also asks both of
           ;; these before it asks about the preheader, so on that path they are
@@ -81389,6 +81394,7 @@
           [(not
               (opt-bce-mb-fallthroughs-ok?
                 (ir.compiler-ir-block-list-view blocks)
+                header
                 body-labels))
             (opt-bce-reason-fallthrough)]
           [else (opt-bce-reason-ok)])]
@@ -85661,6 +85667,21 @@
             true))]
       [_ unit])))
 
+;; Even a unique backedge into the first block says nothing about the
+;; implicit function entry. Checks in the block itself still hold on exit.
+(define (opt-bce-mb-proof-pred
+  [blocks : (& ir.CompilerIrBlockList)]
+  [label : i64]) : i64
+  (when
+    (= label (opt-cfg-entry-label blocks))
+    (return (ir.compiler-ir-label-none)))
+  (let
+    [preds : OptLabelSet
+      (opt-bce-mb-all-preds (ir.compiler-ir-block-list-view blocks) label (Nil))]
+    (if (= (opt-label-count preds) 1)
+      (opt-label-ref preds 0)
+      (ir.compiler-ir-label-none))))
+
 ;; The preheader's single-predecessor chain: facts true on loop entry.
 (define (opt-bce-dom-chain-facts!
   [all : (& all ir.CompilerIrBlockList)]
@@ -85671,30 +85692,27 @@
   (when
     (> fuel 0)
     (let
-      [preds : OptLabelSet
-        (opt-bce-mb-all-preds (ir.compiler-ir-block-list-view all) label (Nil))]
+      [pred : i64 (opt-bce-mb-proof-pred all label)]
       (match (opt-bce-mb-find-block-seq
         (ir.compiler-ir-block-list-view all)
         label)
         [(Some instrs) (opt-bce-dom-check-facts! all all-defs instrs facts)]
         [(No) unit])
       (when
-        (= (opt-label-count preds) 1)
-        (let
-          [pred : i64 (opt-label-ref preds 0)]
-          (match (opt-bce-mb-find-block-seq
-            (ir.compiler-ir-block-list-view all)
-            pred)
-            [(Some pred-instrs)
-              (opt-bce-dom-edge-facts!
-                all
-                all-defs
-                (ir.compiler-ir-label-none)
-                pred-instrs
-                label
-                facts)]
-            [(No) unit])
-          (opt-bce-dom-chain-facts! all all-defs pred (- fuel 1) facts))))))
+        (ir.compiler-ir-label-some? pred)
+        (match (opt-bce-mb-find-block-seq
+          (ir.compiler-ir-block-list-view all)
+          pred)
+          [(Some pred-instrs)
+            (opt-bce-dom-edge-facts!
+              all
+              all-defs
+              (ir.compiler-ir-label-none)
+              pred-instrs
+              label
+              facts)]
+          [(No) unit])
+        (opt-bce-dom-chain-facts! all all-defs pred (- fuel 1) facts)))))
 
 (define (opt-bce-dom-body-label?
   [body : (& body ir.CompilerIrBlockList)]
@@ -87081,21 +87099,14 @@
   [lhs : (& ir.CompilerIrValue)]
   [rhs : (& ir.CompilerIrValue)]
   [fuel : i64]) : bool
-  (if (<= fuel 0)
-    false
-    (let
-      [preds : OptLabelSet
-        (opt-bce-mb-all-preds
-          (ir.compiler-ir-block-list-view blocks)
-          label
-          (Nil))]
-      (if (not (= (opt-label-count preds) 1))
-        false
-        (let
-          [pred : i64 (opt-label-ref preds 0)]
-          (if (opt-bce-mb-edge-decides? blocks pred label op lhs rhs)
-            true
-            (opt-bce-mb-entry-decides? blocks pred op lhs rhs (- fuel 1))))))))
+  (when (<= fuel 0) (return false))
+  (let
+    [pred : i64 (opt-bce-mb-proof-pred blocks label)]
+    (and
+      (ir.compiler-ir-label-some? pred)
+      (or
+        (opt-bce-mb-edge-decides? blocks pred label op lhs rhs)
+        (opt-bce-mb-entry-decides? blocks pred op lhs rhs (- fuel 1))))))
 
 ;; The fact the edge `pred -> target` carries, if `pred` ends in a Branch whose
 ;; two arms are distinguishable (a Branch with both arms on `target` decides
@@ -87560,31 +87571,23 @@
   (match (opt-bce-mb-find-block-seq
     (ir.compiler-ir-block-list-view all-blocks)
     exit-label)
-    [(No) true]
+    [(No) false]
     [(Some instrs)
-      (let
-        [phi-count : i64 (opt-unroll-phi-prefix-count instrs 0)]
-        [ok? : bool true]
-        (for [i (iterator.range 0 phi-count)]
-          (match (ir.compiler-ir-instr-seq-borrow instrs i)
-            [(Phi _ inputs _)
-              (match (opt-thread-phi-input-value (& inputs) exit-edge)
-                [(No) unit]
-                [(Some val)
-                  (match (& val)
-                    [(Var v)
-                      (if (opt-used-contains defs v)
-                        (match (opt-bce-mb-header-phi-init
-                          header-instrs
-                          preheader
-                          v)
-                          [(Some _) unit]
-                          [(No) (set! ok? false)])
-                        unit)]
-                    [_
-                      (unless (opt-bce-simple-value? (& val)) (set! ok? false))])])]
-            [_ unit]))
-        ok?)]))
+      ;; The skip rewrite extends every phi, including those after a non-phi.
+      (for [i (iterator.range 0 instrs.len)]
+        (match (ir.compiler-ir-instr-seq-borrow instrs i)
+          [(Phi _ inputs _)
+            (match (opt-bce-mb-phi-input-for-edge inputs exit-edge)
+              [(No) (return false)]
+              [(Some (Var v))
+                (when
+                  (opt-used-contains defs v)
+                  (match (opt-bce-mb-header-phi-init header-instrs preheader v)
+                    [(No) (return false)]
+                    [(Some _) unit]))]
+              [_ unit])]
+          [_ unit]))
+      true]))
 
 ;; Decide whether a top-tested ascending-exact loop with a dedicated preheader
 ;; can check `first < limit` before `__bce_guard` and skip straight to exit (or
@@ -87978,8 +87981,7 @@
             inputs.shape.region?
             (>
               (opt-bce-mb-body-instrs
-                (ir.compiler-ir-block-list-view inputs.shape.body-blocks)
-                0)
+                (ir.compiler-ir-block-list-view inputs.shape.body-blocks))
               (opt-bce-mb-nest-instr-max))
             (not
               (opt-bce-mb-derived-in-inner?
@@ -88580,10 +88582,11 @@
                       label
                       (match rewrite.precheck
                         [(No)
-                          (opt-unroll-retarget-instrs
-                            (& instrs)
+                          (opt-loop-preheaders-retarget-instrs
+                            instrs
                             shape.header
-                            guard-label)]
+                            guard-label
+                            false)]
                         [(Skip skip-label _ _)
                           (opt-bce-mb-precheck-preheader-instrs
                             (&mut instrs)
@@ -88664,6 +88667,31 @@
   (descriptor (& descriptor (OptBceMbDescriptor calls cells)))
   (stable? bool))
 
+;; Region remapping changes the preheader label to the guard for header
+;; phi inputs. An executable edge with that label would skip the preheader,
+;; which loses nothing only when a jump is all it holds.
+;; Check the final group, including any forwarders pulled in by exit wiring.
+(define (opt-bce-mb-preheader-safe?
+  [index : (& index OptCfgIndex)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [shape : (& OptBceMbShape)]) : bool
+  (when
+    (>= (opt-bounds-dom-range-forward-label blocks index shape.preheader) 0)
+    (return true))
+  (match (opt-cfg-index-id index shape.preheader)
+    [(None) false]
+    [(Some id)
+      (for [edge
+        (iterator.range
+          (opt-i32-at index.preds.offsets id)
+          (opt-i32-at index.preds.offsets (+ id 1)))]
+        (when
+          (opt-label-contains
+            (opt-bce-label-set-copy (& shape.body-labels))
+            (opt-cfg-index-label index (opt-i32-at index.preds.edges edge)))
+          (return false)))
+      true]))
+
 ;; Guard derivation + fast-clone emission + rewrite over a fully wired
 ;; function: `blocks` has every outside use of a clone-group def in
 ;; phi-on-edge form, and `shape` carries the clone group (the natural loop
@@ -88673,13 +88701,20 @@
   [facts : (& (OptBceMbApplyFacts doms descriptor calls cells))]
   [blocks : ir.CompilerIrBlockList]
   [shape : (& OptBceMbShape)]
-  [defs : (& opt_i64_i64_map.Map)]
-  [cell : (&mut cell (__tl_dyn-array i64))]
-  [frame : i64]) : OptBceApplyHit
+  [cell : (&mut cell (__tl_dyn-array i64))]) : OptBceApplyHit
+  (unless
+    (opt-bce-mb-preheader-safe? (& facts.doms.index) (& blocks) shape)
+    (return (opt-bce-trace-refuse-apply (opt-bce-reason-exit-wiring) blocks)))
   (let
+    ;; Wiring may already have added phis, so the caller's frame is stale.
+    [frame : i64 (array-ref cell 0)]
     [body-labels : OptLabelSet (opt-bce-label-set-copy (& shape.body-labels))]
+    [defs : opt_i64_i64_map.Map
+      (opt-bce-mb-collect-defs
+        (ir.compiler-ir-block-list-view (& shape.body-blocks))
+        (opt_i64_i64_map.with-capacity 64))]
     [all-defs : (__tl_dyn-array i64)
-      (opt-packed-defs-build (array-ref cell 0) (& blocks) true)]
+      (opt-packed-defs-build frame (& blocks) true)]
     (match (opt-bce-mb-guard-conds
       (&
         (OptBceMbGuardInputs
@@ -88689,7 +88724,7 @@
           (& blocks)
           (& all-defs)
           shape
-          defs))
+          (& defs)))
       cell)
       [(No) (No blocks)]
       [(Some guard-instrs guard-value keep precheck part-split)
@@ -88864,42 +88899,22 @@
   [shape : OptBceMbShape]
   [clone-labels : OptLabelSet]
   [clone-blocks : ir.CompilerIrBlockList]
-  [cell : (&mut cell (__tl_dyn-array i64))]
-  [frame : i64]) : OptBceApplyHit
-  (let
-    [group-shape : OptBceMbShape
-      (OptBceMbShape
-        shape.header
-        shape.latch
-        shape.preheader
-        clone-labels
-        clone-blocks
-        shape.iphi
-        shape.seed
-        shape.bound
-        shape.step
-        shape.delta
-        shape.wrap-step
-        shape.bound-offset
-        shape.uncovered
-        shape.inner
-        shape.region?
-        shape.counted?
-        shape.nested-entry?
-        shape.exact?
-        shape.interval?
-        shape.enclosing)]
-    (opt-bce-mb-apply-wired
-      edits
-      facts
-      wired-blocks
-      (& group-shape)
-      (&
-        (opt-bce-mb-collect-defs
-          (ir.compiler-ir-block-list-view (& group-shape.body-blocks))
-          (opt_i64_i64_map.with-capacity 64)))
-      cell
-      frame)))
+  [cell : (&mut cell (__tl_dyn-array i64))]) : OptBceApplyHit
+  (when
+    (and
+      (> (opt-label-count clone-labels) (opt-label-count shape.body-labels))
+      (not
+        (opt-bce-mb-clone-fits?
+          (opt-label-count clone-labels)
+          (opt-bce-mb-body-instrs
+            (ir.compiler-ir-block-list-view (& clone-blocks)))
+          shape.region?
+          (> (opt-label-count shape.inner) 0))))
+    (return
+      (opt-bce-trace-refuse-apply (opt-bce-reason-body-too-big) wired-blocks)))
+  (set! shape.body-labels clone-labels)
+  (set! shape.body-blocks clone-blocks)
+  (opt-bce-mb-apply-wired edits facts wired-blocks (& shape) cell))
 
 (define (opt-bce-mb-restore-hit
   [result : OptBceApplyHit]
@@ -88918,13 +88933,10 @@
   [pred-map : (& pred-map OptCfgIndex)]
   [blocks : ir.CompilerIrBlockList]
   [shape : OptBceMbShape]
-  [cell : (&mut cell (__tl_dyn-array i64))]
-  [frame : i64]) : OptBceApplyHit
+  [cell : (&mut cell (__tl_dyn-array i64))]) : OptBceApplyHit
   (let
     [body-labels : OptLabelSet shape.body-labels]
     [body-view (ir.compiler-ir-block-list-view (& shape.body-blocks))]
-    [defs : opt_i64_i64_map.Map
-      (opt-bce-mb-collect-defs body-view (opt_i64_i64_map.with-capacity 64))]
     [marks : (__tl_dyn-array i64)
       (__tl_make-array i64 (+ (array-ref cell 0) 1))]
     [stable? : bool (opt-bce-mb-stable-blocks? descriptor body-view)]
@@ -88941,9 +88953,7 @@
         (& (OptBceMbApplyFacts doms descriptor stable?))
         blocks
         (& shape)
-        (& defs)
-        cell
-        frame)
+        cell)
       (let
         [body-defs (opt-bce-mb-body-defs (& shape.body-blocks))]
         [wired : OptBceMbWired
@@ -88979,10 +88989,6 @@
               (opt-blocks-append
                 (replace! shape.body-blocks (ir.compiler-ir-block-list-empty))
                 stub-blocks)]
-            [clone-defs : opt_i64_i64_map.Map
-              (opt-bce-mb-collect-defs
-                (ir.compiler-ir-block-list-view (& clone-blocks))
-                (opt_i64_i64_map.with-capacity 64))]
             (when
               (>= (array-ref cell 0) (array-length marks))
               (set! marks (__tl_make-array i64 (+ (array-ref cell 0) 1))))
@@ -89001,8 +89007,7 @@
                   shape
                   clone-labels
                   clone-blocks
-                  cell
-                  frame)
+                  cell)
                 saved
                 saved-count)
               ;; What is left may be nothing but a phi keyed on a jump-only
@@ -89014,7 +89019,10 @@
                 (ir.compiler-ir-block-list-view (& wired-blocks))
                 (& wired-blocks)
                 clone-labels
-                clone-defs
+                (&
+                  (opt-bce-mb-collect-defs
+                    (ir.compiler-ir-block-list-view (& clone-blocks))
+                    (opt_i64_i64_map.with-capacity 64)))
                 (Nil))
                 [(No)
                   (opt-bce-trace-refuse-apply
@@ -89060,8 +89068,7 @@
                             shape
                             wide-labels
                             wide-blocks
-                            cell
-                            frame)
+                            cell)
                           saved
                           saved-count))))]))))))))
 
@@ -89093,8 +89100,7 @@
           pred-map
           blocks
           shape
-          (&mut cell)
-          frame)]
+          (&mut cell))]
       [(Some repaired)
         (match (opt-bce-mb-apply-repaired
           edits
@@ -89103,8 +89109,7 @@
           pred-map
           repaired
           shape
-          (&mut cell)
-          frame)
+          (&mut cell))
           [(Some next-blocks next-frame) (Some next-blocks next-frame)]
           ;; The repair is speculative until the versioner admits the loop:
           ;; dropping it also drops the vars it allocated from `cell`, so the
@@ -89719,34 +89724,38 @@
             (ir.compiler-ir-instr-seq-borrow instrs next)))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
-;; The block with `moved` spliced in ahead of its terminator. `target` is the
-;; edge the block then takes, or `ir.compiler-ir-label-none` to keep the
-;; original terminator (the hoist moves checks INTO an existing preheader that
-;; already jumps to the header; the tighten re-aims it at its early-exit test).
+;; The block with `moved` spliced in ahead of its terminator, or at the end when
+;; it falls through. `target` is the edge the block then takes, or
+;; `ir.compiler-ir-label-none` to keep its original way out (the hoist moves
+;; checks INTO an existing preheader that already jumps to the header; the
+;; tighten re-aims it at its early-exit test).
 (define (opt-bce-splice-instrs
   [instrs : (& ir.CompilerIrInstrSeq)]
   [moved : (& moved ir.CompilerIrInstrSeq)]
   [target : i64]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+    [kept : i64
+      (if (opt-cfg-instr-seq-can-fallthrough? instrs)
+        count
+        (- count 1))]
     [moved-count : i64 (ir.compiler-ir-instr-seq-count moved)]
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity (+ count moved-count))]
-    (ir.compiler-ir-instr-builder-clone-seq-range!
-      (&mut builder)
-      instrs
-      0
-      (- count 1))
+    (ir.compiler-ir-instr-builder-clone-seq-range! (&mut builder) instrs 0 kept)
     (ir.compiler-ir-instr-builder-clone-seq-range!
       (&mut builder)
       moved
       0
       moved-count)
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
-      (if (< target 0)
-        (ir.clone-compiler-ir-instr
-          (ir.compiler-ir-instr-seq-borrow instrs (- count 1)))
+    (if (< target 0)
+      (ir.compiler-ir-instr-builder-clone-seq-range!
+        (&mut builder)
+        instrs
+        kept
+        count)
+      (ir.compiler-ir-instr-builder-push!
+        (&mut builder)
         (ir.CompilerIrInstr.Jump target)))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
@@ -90360,6 +90369,16 @@
       (for [bi (iterator.range 0 seq.len)]
         (match (ir.compiler-ir-block-seq-take! (&mut seq) bi)
           [(Block label instrs)
+            ;; The exit can also be the preheader, so its phis come first.
+            (when
+              (= label edit.exit-label)
+              (set!
+                instrs
+                (opt-bce-tighten-exit-instrs
+                  (& instrs)
+                  edit.latch
+                  (opt-clone-suffixed edit.header "__pred_exit")
+                  (opt-clone-suffixed edit.header "__pred_abort"))))
             (cond
               [(= label edit.preheader)
                 (ir.compiler-ir-block-builder-push!
@@ -90443,16 +90462,6 @@
                       edit.exit-label
                       edit.base
                       (& edit.ty))))]
-              [(= label edit.exit-label)
-                (ir.compiler-ir-block-builder-push!
-                  out
-                  (ir.CompilerIrBlock.Block
-                    label
-                    (opt-bce-tighten-exit-instrs
-                      (& instrs)
-                      edit.latch
-                      (opt-clone-suffixed edit.header "__pred_exit")
-                      (opt-clone-suffixed edit.header "__pred_abort"))))]
               [else
                 (ir.compiler-ir-block-builder-push!
                   out
