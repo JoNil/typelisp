@@ -114071,8 +114071,6 @@
   ;; Pairs of a declaration a scoped call reaches and the calling frame, to
   ;; collect its store effects before the second fixpoint.
   (scoped effect_words.Vec)
-  ;; Lambdas some global cell may hold.
-  (global-lambdas tc_i64_i64_map.Map)
   (rows (__tl_dyn-array effect_words.Vec))
   (frames demand_frames.Vec)
   (cells demand_cells.Vec)
@@ -114210,22 +114208,7 @@
       (tc-demand-wake! f cell)
       (when
         (and (> cell 2) (< cell (+ (array-length f.rows) 3)))
-        (tc-demand-add! f 1 next)
-        (tc-demand-global-lambdas! f next)))))
-
-;; A global cell now holds `values`. What its lambdas capture outlives every
-;; arena scope that a call through the global can run in, so wake their callers.
-(define (tc-demand-global-lambdas! [f : (&mut TcDemands)] [values : i64]) : unit
-  (while (> values 0)
-    (let
-      [target (tc-demand-first f values)]
-      (when
-        (and
-          (>= target (+ (array-length f.rows) 3))
-          (not (tc_i64_i64_map.contains? (& f.global-lambdas) target)))
-        (tc_i64_i64_map.insert-ref! (&mut f.global-lambdas) target 1)
-        (tc-demand-wake! f target)))
-    (set! values (tc-demand-next f values))))
+        (tc-demand-add! f 1 next)))))
 
 (define (tc-demand-atom! [f : (&mut TcDemands)] [cell : i64] [value : i64]) : unit
   (tc-demand-add! f cell (tc-demand-cons! f value 0)))
@@ -114303,6 +114286,45 @@
     k
     (bit-or (arena_store_nodes.get-value-or (& f.results) k 0) v)))
 
+;; The arguments `args` of a call of `callee`, from place `slot` on, as its
+;; parameters from row `at` on take them.
+(define (tc-demand-fit!
+  [f : (&mut TcDemands)]
+  [callee : i64]
+  [at : i64]
+  [slot : i64]
+  [args : i64]) : i64
+  (when
+    (or
+      (= args 0)
+      (>= at (array-ref f.rows callee).len)
+      (!= (tc-demand-word f callee at) tli.demand-param))
+    (return 0))
+  (let
+    [value : i64 0]
+    [kind (tc-demand-word f callee (+ at 2))]
+    (when
+      (= (tc-demand-word f callee (+ at 1)) slot)
+      (set! value (tc-demand-first f args))
+      (when
+        (= (bit-and kind 1) 0)
+        (while (and (> value 0) (< (tc-demand-first f value) 0))
+          (set! value (tc-demand-next f value))))
+      ;; A pointer argument identifies a cell. The frame reads what is in it, so
+      ;; an installer called again with the slot it filled is the same frame.
+      (when
+        (and (= kind 3) (> value 0) (< (tc-demand-first f value) 0))
+        (set! value (tc-demand-filter! f value -2)))
+      (when
+        (and (> kind 1) (!= kind 3) (> value 0))
+        (set! value (tc-demand-filter! f value (- (shr kind 1) 1))))
+      (+= at 5))
+    (let
+      [rest (tc-demand-fit! f callee at (+ slot 1) (tc-demand-next f args))]
+      (if (= (+ value rest) 0)
+        0
+        (tc-demand-cons! f value rest)))))
+
 ;; The frame of `target` called with `args`. A frame is keyed by the callable and
 ;; the actual values, lent cells included, so a recursive call reads the previous
 ;; approximation of its own frame. There are finitely many: values made by calls
@@ -114324,46 +114346,7 @@
           (> end 5)
           (= (tc-demand-word f callee 1) tli.demand-open-arity)
           (= (tc-demand-word f callee 5) tli.demand-forward))
-        (let
-          [remaining args]
-          [at : i64 5]
-          [slot : i64 0]
-          [reversed : i64 0]
-          (set! args 0)
-          (while (and
-            (> remaining 0)
-            (< at end)
-            (= (tc-demand-word f callee at) tli.demand-param))
-            (let
-              [value : i64 0]
-              [kind (tc-demand-word f callee (+ at 2))]
-              (when
-                (= (tc-demand-word f callee (+ at 1)) slot)
-                (set! value (tc-demand-first f remaining))
-                (when
-                  (= (bit-and kind 1) 0)
-                  (while (and (> value 0) (< (tc-demand-first f value) 0))
-                    (set! value (tc-demand-next f value))))
-                ;; A pointer argument identifies a cell. The frame reads what is
-                ;; in it, so an installer called again with the slot it filled
-                ;; is the same frame.
-                (when
-                  (and (= kind 3) (> value 0) (< (tc-demand-first f value) 0))
-                  (set! value (tc-demand-filter! f value -2)))
-                (when
-                  (and (> kind 1) (!= kind 3) (> value 0))
-                  (set! value (tc-demand-filter! f value (- (shr kind 1) 1))))
-                (+= at 5))
-              (set! reversed (tc-demand-cons! f value reversed))
-              (set! remaining (tc-demand-next f remaining))
-              (+= slot 1)))
-          (while (> reversed 0)
-            (let
-              [value (tc-demand-first f reversed)]
-              (when
-                (or (!= args 0) (!= value 0))
-                (set! args (tc-demand-cons! f value args)))
-              (set! reversed (tc-demand-next f reversed))))))))
+        (set! args (tc-demand-fit! f callee 5 0 args)))))
   (let
     [key (tc-demand-key target args)]
     [known (tc_i64_i64_map.get-value-or (& f.instances) key -1)]
@@ -114423,7 +114406,17 @@
             (set! known (tc_i64_i64_map.get-value-or (& f.instances) key -1))
             (when
               (>= known 0)
-              (tc-demand-join-args! f known args)
+              ;; Its parameters hold what any of the calls sharing it passes.
+              (set!
+                args
+                (tc-demand-join-args!
+                  f
+                  (array-ref f.frames.slots known).args
+                  args))
+              (when
+                (!= args (array-ref f.frames.slots known).args)
+                (set! (array-ref f.frames.slots known).args args)
+                (tc-demand-dirty! f known))
               (return known))
             ;; What this frame makes may be built from anything.
             (set! origins (tc-demand-cons! f 1 0))])))
@@ -114531,33 +114524,15 @@
       (tc_i64_i64_map.insert-ref! (&mut f.unions) key parts)
       parts)))
 
-;; Frame `index` is also called with `args`: its parameters hold what any of the
-;; calls sharing it passes.
-(define (tc-demand-join-args! [f : (&mut TcDemands)] [index : i64] [args : i64]) : unit
+;; The arguments of a call `known` stands for or of call `args`, place by place.
+(define (tc-demand-join-args! [f : (&mut TcDemands)] [known : i64] [args : i64]) : i64
+  (when (= (+ known args) 0) (return 0))
   (let
-    [known (array-ref f.frames.slots index).args]
-    [reversed : i64 0]
-    [joined : i64 0]
-    (while (or (> args 0) (> known 0))
-      (set!
-        reversed
-        (tc-demand-cons!
-          f
-          (tc-demand-union!
-            f
-            (tc-demand-first f known)
-            (tc-demand-first f args)
-            0)
-          reversed))
-      (set! known (tc-demand-next f known))
-      (set! args (tc-demand-next f args)))
-    (while (> reversed 0)
-      (set! joined (tc-demand-cons! f (tc-demand-first f reversed) joined))
-      (set! reversed (tc-demand-next f reversed)))
-    (when
-      (!= joined (array-ref f.frames.slots index).args)
-      (set! (array-ref f.frames.slots index).args joined)
-      (tc-demand-dirty! f index))))
+    [value
+      (tc-demand-union! f (tc-demand-first f known) (tc-demand-first f args) 0)]
+    [rest
+      (tc-demand-join-args! f (tc-demand-next f known) (tc-demand-next f args))]
+    (tc-demand-cons! f value rest)))
 
 ;; Whether a callback argument of this call of `target` has not arrived yet. A
 ;; closure made without it would stay among the results for good.
@@ -114722,7 +114697,7 @@
     [effects : i64 0]
     [failure : i64 0]
     [via : i64 0]
-    [ran : i64 0]
+    [run : i64 0]
     [given? false]
     [certain? false]
     [count (array-length f.rows)]
@@ -114767,16 +114742,19 @@
             (set! effects (bit-and callee.stores 39))
             (when
               (>= target (+ count 3))
-              (tc-demand-watch! f target index)
+              (tc-demand-watch! f 1 index)
               (when
                 (and
                   (!= (bit-and effects 2) 0)
                   (!= (bit-and callee.stores tli.demand-open-captures) 0)
-                  (tc_i64_i64_map.contains? (& f.global-lambdas) target))
+                  (tc-demand-member?
+                    f
+                    (array-ref f.cells.slots 1).values
+                    target))
                 (set! effects (bit-or effects 32))))
             (set! failure callee.failure)
             (set! via callee.via)
-            (set! ran callee.ran)
+            (set! run callee.ran)
             (when
               (> callee.writes 0)
               (tc-demand-publish! f index callee.writes)
@@ -114788,10 +114766,10 @@
     (when
       (and dynamic (!= effects 0))
       (when (= via 0) (set! via target))
-      (set! ran (tc-demand-union! f ran (tc-demand-cons! f target 0) 0)))
+      (set! run (tc-demand-union! f run (tc-demand-cons! f target 0) 0)))
     (when
       (and (!= (bit-and mode 4) 0) (!= effects 0))
-      (set! given? (tc-demand-given? f index ran)))
+      (set! given? (tc-demand-given? f index run)))
     ;; Nor does that check see, through an interface, a callback a global holds.
     (when
       (and dynamic (!= (bit-and mode 16) 0) (!= effects 0))
@@ -114800,11 +114778,12 @@
         (tc-demand-member? f (array-ref f.cells.slots 1).values target)
         (set! given? true)))
     (when (!= (bit-and mode 8) 0) (set! effects (bit-and effects -4)))
-    (set! ran (tc-demand-union! f fr.ran ran 0))
-    (when
-      (and (!= ran fr.ran) (!= effects 0))
-      (set! (array-ref f.frames.slots index).ran ran)
-      (tc-demand-wake! f fr.base))
+    (let
+      [all (tc-demand-union! f fr.ran run 0)]
+      (when
+        (and (!= all fr.ran) (!= effects 0))
+        (set! (array-ref f.frames.slots index).ran all)
+        (tc-demand-wake! f fr.base)))
     (when
       (and
         (!= via 0)
@@ -115107,7 +115086,6 @@
     (TcDemands
       done
       (effect_words.new)
-      (tc_i64_i64_map.with-capacity 0)
       rows
       (demand_frames.new)
       cells

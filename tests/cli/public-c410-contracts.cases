@@ -5081,3 +5081,51 @@ step curparam-in-arena
 run check "{{dir}}/curparam-in-arena.tl"
 exit nonzero
 stderr contains error[E0205]
+
+# A contract tells what a callback allocates, not what it keeps of its
+# arguments: the interface still names the calls it took to keep nothing.
+case callback-contract-kept-argument
+file lib/visitor.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define (copy [a : (& arena.Arena)]) : arena.Arena (deref a))
+(define (visit [f : (-> String unit)]) : unit
+  (let [a (arena.make)]
+    (let [h (copy (& a))] (f (in-arena h (string.append "a" "b"))))
+    (arena.destroy-safe! a)))
+end-file
+file lib/root.tl
+(import visitor)
+(define (main) : i64 0)
+end-file
+file app/keeps.tl
+(import visitor as l)
+(import stdlib.string)
+(define saved : String "")
+(define (take [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.visit take) 0)
+end-file
+file app/reads.tl
+(import visitor as l)
+(import stdlib.string)
+(define saved : String "")
+(define (take [s : String]) : unit unit)
+(define (main) : i64 (l.visit take) 0)
+end-file
+step emit
+run compile "{{dir}}/lib/root.tl" --emit-tli -o "{{dir}}/visitor.tli" --target {{host-target}}
+exit 0
+step keeps
+run check "{{dir}}/app/keeps.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step keeps-tli
+run compile "{{dir}}/app/keeps.tl" --extra-tli "{{dir}}/visitor.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step reads
+run check "{{dir}}/app/reads.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step reads-tli
+run compile "{{dir}}/app/reads.tl" --extra-tli "{{dir}}/visitor.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
