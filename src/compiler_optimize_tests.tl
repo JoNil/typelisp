@@ -2802,6 +2802,12 @@
       70
       "an address-taken destination records no copy fact")))
 
+;; `opt-licm-provenance-note!` reads the installed address-taken set.
+(define (opt-licm-test-install-taken! [blocks : (& ir.CompilerIrBlockList)]) : unit
+  (opt.opt-function-addr-taken-install!
+    (+ 1 (opt.opt-sccp-max-var-blocks blocks -1))
+    blocks))
+
 ;; A total, order-free reading of one pointer-provenance class, so the test
 ;; below can assert the class a var carries as a single integer.
 (define (opt-licm-ptr-kind-code [kind : opt.OptLicmPtrKind]) : i64
@@ -75405,6 +75411,144 @@ return 0" true)
       (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))
       0)))
 
+(define (opt-lp-cell-load? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(Load _ (GlobalAddr _) _) true]
+    [_ false]))
+
+;; `load &@g` instructions in block `label`.
+(define (opt-lp-count-cell-loads
+  [blocks : (& ir.CompilerIrBlockList)]
+  [label : String]) : i64
+  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label (& label)))
+    [(No) -1]
+    [(Some found)
+      (match found
+        [(Block _ instrs)
+          (let
+            [seen : i64 0]
+            (for [at (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (when
+                (opt-lp-cell-load? (ir.compiler-ir-instr-seq-borrow instrs at))
+                (+= seen 1)))
+            seen)])]))
+
+(define (opt-lp-promoted-body
+  [symbols : OptLpTestSymbols]
+  [body : ir.CompilerIrInstrSeq]) : ir.CompilerIrBlockList
+  (let
+    [func
+      (opt-lp-promoted-blocks symbols (opt-licm-loop-blocks-with-body body 9))]
+    (unless
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      (return (ir.compiler-ir-block-list-empty)))
+    (opt.opt-function-take-blocks! (&mut func))))
+
+;; How many globals `instr`, alone in a program that defines the test globals,
+;; exposes: a write could then reach them without naming them.
+(define (opt-lp-exposed-by
+  [symbols : OptLpTestSymbols]
+  [instr : ir.CompilerIrInstr]) : i64
+  (let
+    [body : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (opt-test-instrs instr (irt.instr "return 0"))))]
+    [func : ir.CompilerIrFunction (opt-licm-test-function body)]
+    [functions : ir.CompilerIrFunctionSeq (opt-gc-test-functions1 func)]
+    [facts
+      (opt.opt-program-facts-build
+        (&
+          (opt.opt-defined-cells
+            (& (opt-lp-test-globals symbols))
+            (& (ir.compiler-ir-extern-seq-empty))))
+        (& functions))]
+    (opt_i64_i64_map.len (& facts.addr-taken))))
+
+;; A `load &@g` is hoisted under the same proof as a `Global g` operand, and is
+;; not an exposure of g. Every other use of the address is.
+(define (compiler-optimize-licm-explicit-global-load-self-test) : i64
+  (let
+    [symbols : OptLpTestSymbols (opt-lp-test-symbols)]
+    [g1 : ir.CompilerIrValue (GlobalAddr symbols.g1)]
+    [g2 : ir.CompilerIrValue (GlobalAddr symbols.g2)]
+    ;; (a) the loop stores g1: its load stays. g2 is read twice, loaded once.
+    [stored : ir.CompilerIrBlockList
+      (opt-lp-promoted-body
+        symbols
+        (opt-test-instrs-with-tail
+          (opt-licm-loop-finish-instrs)
+          (ir.CompilerIrInstr.Load 6 g1 (I64))
+          (ir.CompilerIrInstr.Load 7 g2 (I64))
+          (ir.CompilerIrInstr.Load 8 g2 (I64))
+          (irt.instr "%10 = add %6, %7 : i64")
+          (irt.instr "%9 = add %10, %8 : i64")
+          (ir.CompilerIrInstr.Store symbols.g1 (Var 9) (I64))))]
+    ;; (b) a hidden read and a load of one cell share one preheader load
+    [mixed : ir.CompilerIrBlockList
+      (opt-lp-promoted-body
+        symbols
+        (opt-test-instrs-with-tail
+          (opt-licm-loop-finish-instrs)
+          (ir.CompilerIrInstr.Load 6 g1 (I64))
+          (ir.ir-binop 9 (Add) (Var 6) (Global symbols.g1) (I64))
+          (ir.CompilerIrInstr.Store symbols.g2 (Var 9) (I64))))]
+    ;; (c) a load at another type reads other bytes than the promoted value
+    [narrow : ir.CompilerIrBlockList
+      (opt-lp-promoted-body
+        symbols
+        (opt-test-instrs-with-tail
+          (opt-licm-loop-finish-instrs)
+          (ir.CompilerIrInstr.Load 6 g1 (I32))
+          (irt.instr "%9 = cast %6 : i32 to i64")
+          (ir.CompilerIrInstr.Store symbols.g2 (Var 9) (I64))))]
+    ;; (d) an unknown callee may write any cell
+    [called : ir.CompilerIrBlockList
+      (opt-lp-promoted-body
+        symbols
+        (opt-test-instrs-with-tail
+          (opt-licm-loop-finish-instrs)
+          (ir.CompilerIrInstr.Load 9 g1 (I64))
+          (ir.ir-call 11 symbols.callee (Nil) (I64))))]
+    (cond
+      [(!= (opt-lp-count-cell-loads (& stored) "entry") 1) 3]
+      [(!= (opt-lp-count-cell-loads (& stored) "loop") 1) 4]
+      [(!= (opt-lp-count-cell-loads (& mixed) "entry") 1) 5]
+      [(!= (opt-lp-count-cell-loads (& mixed) "loop") 0) 6]
+      [(!= (opt-lp-loop-body-cell-operands mixed) 0) 7]
+      [(!= (opt-lp-count-cell-loads (& narrow) "entry") 0) 8]
+      [(!= (opt-lp-count-cell-loads (& narrow) "loop") 1) 9]
+      [(!= (opt-lp-count-cell-loads (& called) "entry") 0) 10]
+      [(!= (opt-lp-count-cell-loads (& called) "loop") 1) 11]
+      [(!= (opt-lp-exposed-by symbols (Load 3 g1 (I64))) 0) 12]
+      [(!= (opt-lp-exposed-by symbols (Load 3 g1 (U8))) 0) 13]
+      ;; a cell that holds a handle or an aggregate, and a cell of another object
+      [(!=
+          (opt-lp-exposed-by symbols (Load 3 (GlobalAddr symbols.agg) (I64)))
+          1)
+        14]
+      [(!=
+          (opt-lp-exposed-by symbols (Load 3 (GlobalAddr symbols.callee) (I64)))
+          1)
+        15]
+      [(!= (opt-lp-exposed-by symbols (Mov 3 g1 (U64))) 1) 16]
+      [(!= (opt-lp-exposed-by symbols (StorePtr g1 (I64 1) (I64))) 1) 17]
+      [(!= (opt-lp-exposed-by symbols (StorePtr (Var 0) g1 (U64))) 1) 18]
+      [(!=
+          (opt-lp-exposed-by
+            symbols
+            (ir.ir-call 3 symbols.callee (One g1) (I64)))
+          1)
+        19]
+      [(!=
+          (opt-lp-exposed-by
+            symbols
+            (ir.CompilerIrInstr.Gep 3 g1 (I64 0) (ir.ir-type-pack (I64))))
+          1)
+        20]
+      [else 42])))
+
 (define (compiler-optimize-licm-global-promote-self-test) : i64
   (let
     [symbols : OptLpTestSymbols (opt-lp-test-symbols)]
@@ -87807,6 +87951,226 @@ exit:
            return %14
        }")))
 
+;; A loop that sums the length of the array `%0` while `write` stores in it.
+;; `%2` points at the array's data word, and `%3` at the home of `%2`.
+(define (opt-licm-home-loop-loads [write : String]) : i64
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @licm_home(xs=%0:(&mut r (__tl_dyn-array i64)), n=%1:i64) -> i64 vars 20 {
+             entry:
+               %2 = gep %0, 0 : u8
+               %3 = addr_of %2
+               %5 = mov 0 : i64
+               jump loop
+             loop:
+               %6 = phi [%5, entry], [%12, loop] : i64
+               %14 = phi [%5, entry], [%15, loop] : i64
+               "
+          write
+          "
+               %8 = gep %0, 8 : u8
+               %9 = load %8 : i64
+               %15 = add %14, %9 : i64
+               %12 = add %6, 1 : i64
+               %10 = lt %12, %1 : i64
+               branch %10, loop, exit
+             exit:
+               return %15
+           }"))]
+    [next
+      (opt-licm-function (ast.ast-node-pool-reader-type-segment-bases) (& func))]
+    [blocks (opt.opt-function-blocks next)]
+    (opt-count-load-label-blocks
+      (ir.compiler-ir-block-list-view blocks)
+      (ir.compiler-ir-label "loop"))))
+
+;; #12540: `load %3` gives the pointer `%2` holds, the array's header, and not
+;; the array's elements, so the store may write the length.
+(test
+  opt-licm-pointer-home-is-not-its-pointee
+  (test.assert-i64-eq
+    (opt-licm-home-loop-loads
+      "%4 = load %3 : (MutPtr i64)
+       %7 = gep %4, 1 : i64
+       store_ptr %7, %6 : i64")
+    2
+    "the length and the pointer are read again on every trip")
+  (test.assert-i64-eq
+    (opt-licm-home-loop-loads
+      "%16 = gep %0, 0 : u8
+       %4 = load %16 : (MutPtr i64)
+       %7 = gep %4, 1 : i64
+       store_ptr %7, %6 : i64")
+    0
+    "a store in the array's elements lets the length load leave the loop"))
+
+;; Loads LICM leaves in a loop that reads an array length at `%12` and
+;; stores in the local `%4`. `address` defines `%12`.
+(define (opt-licm-frame-loop-loads [address : String]) : i64
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @licm_frame(a=%0:(&mut r (__tl_dyn-array i64)), n=%1:i64, c=%2:bool, h=%5:(MutPtr (&mut r (__tl_dyn-array i64)))) -> i64 vars 24 {
+             entry:
+               %3 = alloc i64
+               %4 = alloc i64
+               %6 = addr_of %4 storage 2
+               %7 = gep %6, 8 : u8
+               %8 = mov 0 : i64
+               branch %2, left, right
+             left:
+               jump pre
+             right:
+               jump pre
+             pre:
+               "
+          address
+          "
+               jump loop
+             loop:
+               %10 = phi [%8, pre], [%15, loop] : i64
+               %11 = phi [%8, pre], [%14, loop] : i64
+               %13 = load %12 : i64
+               %14 = add %11, %13 : i64
+               store_ptr %7, %10 : i64
+               %15 = add %10, 1 : i64
+               %16 = lt %15, %1 : i64
+               branch %16, loop, exit
+             exit:
+               return %14
+           }"))]
+    [next
+      (opt-licm-function (ast.ast-node-pool-reader-type-segment-bases) (& func))]
+    [blocks (opt.opt-function-blocks next)]
+    (opt-count-load-label-blocks
+      (ir.compiler-ir-block-list-view blocks)
+      (ir.compiler-ir-label "loop"))))
+
+;; #12540: a store in a local can change any word a pointer of unknown origin
+;; reads. Only a pointer known to lead elsewhere may leave the loop.
+(test
+  opt-licm-unknown-pointer-may-read-the-frame
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%9 = phi [%6, left], [%0, right] : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8")
+    1
+    "a pointer joined from a local and a parameter")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%17 = gep %6, 0 : u8
+       %9 = phi [%6, left], [%17, right] : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8")
+    1
+    "a pointer joined from two words of one local")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%9 = load %5 : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8")
+    1
+    "a pointer read from memory")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%9 = mov %0 : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8")
+    0
+    "a parameter never points into this frame, so its length still moves")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%17 = addr_of %0
+       %18 = call touch(%17) : unit
+       %12 = gep %0, 8 : u8")
+    1
+    "unless its own address is taken")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "store @gp, %6 : (MutPtr i64)
+       %17 = gep @gp, 0 : u8
+       %9 = mov %17 : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8")
+    1
+    "a pointer that a global holds")
+  ;; A later store of the pointer as an array's data says nothing about where it
+  ;; points.
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%9 = phi [%6, left], [%0, right] : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8
+       %17 = gep %0, 0 : u8
+       store_ptr %17, %9 : (&mut r (__tl_dyn-array i64))")
+    1
+    "a pointer that is stored as an array's data, for the load")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%12 = gep %6, 8 : u8
+       %17 = gep %0, 0 : u8
+       store_ptr %17, %7 : (MutPtr i64)")
+    1
+    "and for the store in the loop"))
+
+;; A var whose address is taken has no kind and no root, and neither has its
+;; address, unless the var is an `alloc`.
+(test
+  opt-licm-addr-of-describes-its-own-storage
+  (let
+    [func
+      (irt.func
+        "function @licm_homes(p=%0:(&mut r i64), q=%7:(&mut s i64), xs=%9:(&mut t (__tl_dyn-array i64))) -> i64 vars 14 {
+           entry:
+             %1 = alloc i64
+             %2 = addr_of %1
+             %3 = mov %2 : (MutPtr i64)
+             %4 = addr_of %3
+             %5 = mov %0 : (&mut r i64)
+             %6 = addr_of %5
+             %8 = addr_of %7
+             %10 = gep %9, 0 : u8
+             %11 = mov %0 : (&mut r i64)
+             %12 = addr_of %11
+             store_ptr %10, %11 : (&mut r i64)
+             return 0
+         }")]
+    [params (opt.opt-function-params (& func))]
+    [blocks (opt.opt-function-blocks func)]
+    [types (opt.opt-licm-type-env-from-function 14 params blocks)]
+    [_taken : unit (opt-licm-test-install-taken! blocks)]
+    [state
+      (opt.opt-licm-provenance-state-from-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt.opt-exclusive-sret-index (& func))
+        params
+        (& types)
+        (& (opt.opt-sym-map-empty))
+        blocks
+        (& opt-test-representations))]
+    (test.assert-i64-eq
+      (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 2))
+      5001
+      "the address of an alloc is the object")
+    (test.assert-i64-eq
+      (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 3))
+      0
+      "a var whose address is taken may hold another pointer by now")
+    (test.assert-i64-eq
+      (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 4))
+      0
+      "the home of a pointer to that object is not the object")
+    (test.assert-i64-eq
+      (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 11))
+      0
+      "nor does storing such a var as an array's data give it a kind")
+    (for [var (iterator.range 0 9)]
+      (test.assert-true
+        (=
+          (match (opt.opt-licm-root-env-lookup (& state.roots) var)
+            [(NoRoot) false]
+            [_ true])
+          (<= var 2))
+        "only the parameter, the alloc and its address have a root"))))
+
 ;; How many `store_ptr`s the block labelled `label` holds.
 (define (opt-licm-field-label-stores
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
@@ -87959,6 +88323,7 @@ exit:
     [params (opt.opt-function-params (& func))]
     [blocks (opt.opt-function-blocks func)]
     [types (opt.opt-licm-type-env-from-function 0 params blocks)]
+    [_taken : unit (opt-licm-test-install-taken! blocks)]
     [state
       (opt.opt-licm-provenance-state-from-function
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -87986,6 +88351,7 @@ exit:
     [params (opt.opt-function-params (& func))]
     [blocks (opt.opt-function-blocks func)]
     [types (opt.opt-licm-type-env-from-function 0 params blocks)]
+    [_taken : unit (opt-licm-test-install-taken! blocks)]
     [state
       (opt.opt-licm-provenance-state-from-function
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -89402,6 +89768,10 @@ return 5
     (compiler-optimize-licm-global-promote-self-test)
     42
     "compiler-optimize-licm-global-promote-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-licm-explicit-global-load-self-test)
+    42
+    "compiler-optimize-licm-explicit-global-load-self-test")
   (test.assert-i64-eq
     (compiler-optimize-licm-global-header-partial-self-test)
     42
@@ -99689,6 +100059,7 @@ i0.cont:
     [params (opt.opt-function-params (& func))]
     [blocks (opt.opt-function-blocks func)]
     [types (opt.opt-licm-type-env-from-function 0 params blocks)]
+    [_taken : unit (opt-licm-test-install-taken! blocks)]
     [prov
       (opt.opt-licm-provenance-state-from-function
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -100076,13 +100447,15 @@ i0.cont:
       (opt.opt-addr-taken-marks-blocks
         (+ 1 (opt.opt-sccp-max-var-blocks blocks -1))
         blocks)]
+    [_taken : unit (opt-licm-test-install-taken! blocks)]
     [types (opt.opt-ssa-var-types-new)]
     [calls (opt.opt-sym-map-empty)]
     [cells (opt.opt-global-cell-summary-empty)]
     [provenance
       (opt.OptLicmProvenance
         (opt.opt-licm-ptr-env-new)
-        (opt.opt-licm-root-env-with-capacity 17))]
+        (opt.opt-licm-root-env-with-capacity 17)
+        (opt.opt-var-set-new 0))]
     [state
       (opt.opt-licm-store-state-new
         (opt.opt-global-mod-ref-any)
