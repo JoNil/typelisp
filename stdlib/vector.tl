@@ -1082,13 +1082,23 @@
                       [live : (__tl_dyn-array bool) (into-live-slots len)]
                       [slots : (__tl_dyn-array ,T) v.slots]
                       (,into-iter-name slots live len 0)))
+                  ;; The elements left to yield, for Debug. `index` is public, so
+                  ;; a rewound one may reach slots already moved out: the view
+                  ;; starts after the last of them.
                   (define (into-view [iter : (& iter ,into-iter-name)]) : (&
                       iter
                       (Slice ,T))
-                    (slice-view
-                      (& iter.slots)
-                      iter.index
-                      (- iter.len iter.index)))
+                    (let
+                      [start : i64 iter.index]
+                      [scan : i64 iter.index]
+                      (begin
+                        (while (< scan iter.len)
+                          (begin
+                            (set! scan (+ scan 1))
+                            (if (array-ref iter.live (- scan 1))
+                              unit
+                              (set! start scan))))
+                        (slice-view (& iter.slots) start (- iter.len start)))))
                   (define (into-next [iter : (&mut state ,into-iter-name)]) : ,into-next-name
                     (let
                       [index : i64 iter.index]

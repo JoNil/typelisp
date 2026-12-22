@@ -1,0 +1,7 @@
+# Safety corpus cases: elements with private fields in a generated vector, and its Debug (#12626).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c431_vec_private_cleanup_ok|run-exit|tests/safety/c431_vec_private_cleanup_ok.tl|42|-
+c431_vec_private_plain_reject|check-fail|tests/safety/c431_vec_private_plain_reject.tl|stdlib/vector.tl:LINE|error[E0221]: typecheck: cannot initialize c431_private_element/Gauge with an opaque field outside its module family
+c431_vec_private_debug_reject|check-fail|tests/safety/c431_vec_private_debug_reject.tl|stdlib/debug.tl:104:20|cannot reflect an opaque field outside its module family
+c431_vec_function_debug_reject|check-fail|tests/safety/c431_vec_function_debug_reject.tl|stdlib/debug.tl:104:20|debug: unsupported kind function
