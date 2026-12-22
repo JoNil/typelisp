@@ -34,6 +34,33 @@ file gen.tl
   `(begin
     (defstruct S3 (a i64))
     (import model as mm)))
+(defmacro (inner) : Decls
+  `(defstruct Part (a i64) (b i64) (c i64)))
+(defmacro (nested) : Decls
+  `(begin
+    (inner)
+    (defstruct Whole (x Part) (y Part))
+    (defstruct Outer (x Whole) (y (Array Part 2)))
+    (defenum Choice (A Part) (B))))
+(defmacro (nested-late) : Decls
+  `(begin
+    (defstruct Whole (x Part) (y Part))
+    (defstruct Outer (x Whole) (y (Array Part 2)))
+    (defenum Choice (A Part) (B))
+    (inner)))
+(defmacro (nested-module) : Module
+  `(begin
+    (module generated.nested)
+    (import gen)
+    (gen.inner)
+    (defstruct Whole (x Part) (y Part))
+    (defstruct Outer (x Whole) (y (Array Part 2)))
+    (defenum Choice (A Part) (B))))
+(defmacro (early) : Decls
+  `(begin
+    (defstruct Whole (x Part) (y Part))
+    (import (reflect.probe Whole) as p)
+    (inner)))
 (defmacro (ambiguous) : Decls
   `(begin
     (defenum En (Aa) (Bb))
@@ -55,6 +82,16 @@ file reflect.tl
 (defmacro (nvariants [t : type]) : i64 (comptime.expr-int (enum-variant-count t)))
 (defmacro (nmodule [t : type]) : i64
   (comptime.expr-int (string.string-length (type-nominal-module t))))
+(defmacro (size [t : type]) : i64 (comptime.expr-int (size-of t)))
+(defmacro (align [t : type]) : i64 (comptime.expr-int (align-of t)))
+(defmacro (offset [t : type]) : i64 (comptime.expr-int (offset-of t y)))
+(defmacro (field-size [t : type]) : i64
+  (comptime.expr-int (size-of (struct-field-type t 1))))
+(defmacro (field-kind [t : type]) : i64
+  (comptime.expr-int (string.string-length (type-kind (struct-field-type t 0)))))
+(defmacro (probe [t : type]) : Module
+  (let [n : i64 (string.string-length (type-kind (struct-field-type t 0)))]
+    `(begin (module generated.probe) (define (value) : i64 ,(comptime.expr-int n)))))
 (defmacro (nvariants-of [e : Expr]) : i64
   (comptime.expr-int (enum-variant-count (comptime.expr-type e))))
 end-file
@@ -89,6 +126,30 @@ wildcard-value|5|(import model.*)|(late-fn)
 alias|8|(import model as mm)|(+ (reflect.nfields mm.Late) (+ (reflect.nmodule mm.Late) (- (mm.late-fn) 4)))
 generated-alias|2|(import model)(gen.aliased)|(reflect.nfields mm.Late)
 selected|7|(import cyclic)(import reader)|(reader.read)
+end-file
+file layouts
+size|Whole|48
+align|Whole|8
+offset|Whole|24
+field-size|Whole|24
+field-kind|Whole|6
+size|Outer|96
+offset|Outer|48
+field-kind|Outer|6
+size|Choice|32
+end-file
+file early.tl
+(import gen)
+(import reflect)
+(import part)
+(gen.early)
+(define (main) : i64 (p.value))
+end-file
+file part.tl
+(defstruct Part (z i64))
+end-file
+file early.expected
+error[E0506]: type-kind requires a declared type
 end-file
 file ambiguous.tl
 (import gen)
@@ -132,9 +193,24 @@ while IFS='|' read -r name expected decls value; do
 done < programs
 exit $failed
 end-file
+file nesting
+# Types whose fields another output declares have their handwritten layout.
+failed=0
+while IFS='|' read -r query type expected; do
+    for output in '(gen.nested)|' '(gen.nested-late)|' '(import (gen.nested-module) as n)|n.'; do
+        printf '(import gen)(import reflect)(import part)%s\n(define (main) : i64 (reflect.%s %s%s))\n' "${output%|*}" "$query" "${output#*|}" "$type" > main.tl
+        sh run-row "$expected" "$output $query $type" || failed=1
+    done
+done < layouts
+exit $failed
+end-file
 step reflection
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh reflection
 step names
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh names
+step nesting
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh nesting
+step early
+sh cd "{{dir}}" && "{{compiler}}" check early.tl 2>&1 | tr -d '\r' | head -1 | diff early.expected - >&2
 step candidates
 sh cd "{{dir}}" && "{{compiler}}" check ambiguous.tl 2>&1 | tr -d '\r' | head -1 | diff ambiguous.expected - >&2
