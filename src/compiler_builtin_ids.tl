@@ -566,23 +566,35 @@
             compiler-builtin-id-tc-default-boundary
             234
             "__tl_default_boundary")
-          (id compiler-builtin-id-tc-active-region 235 "__tl_active_region")
-          (id compiler-builtin-id-tc-cleanup-owner 236 " __tl_cleanup_owner")
+          ;; The checker's hidden environment markers (`tc-*` rows) share the
+          ;; environment with user names, so each spelling starts with a newline,
+          ;; which no source symbol can contain.
+          (id
+            compiler-builtin-id-tc-active-region
+            235
+            "\n__typelisp_active_region")
+          (id
+            compiler-builtin-id-tc-cleanup-owner
+            236
+            "\n__typelisp_cleanup_owner")
           (id
             compiler-builtin-id-tc-ordinary-arena-owner
             237
-            " __tl_ordinary_arena_owner")
+            "\n__typelisp_ordinary_arena_owner")
           (id
             compiler-builtin-id-tc-atomic-arena-owner
             238
-            " __tl_atomic_arena_owner")
-          (id compiler-builtin-id-tc-return-type 239 "__tl_return_type")
-          (id compiler-builtin-id-tc-loop-target 240 "__tl_loop_target")
+            "\n__typelisp_atomic_arena_owner")
+          (id compiler-builtin-id-tc-return-type 239 "\n__typelisp_return_type")
+          (id compiler-builtin-id-tc-loop-target 240 "\n__typelisp_loop_target")
           (id
             compiler-builtin-id-tc-hygiene-global-boundary
             241
-            "__tl_hygiene_global_boundary")
-          (id compiler-builtin-id-tc-unsafe-context 242 " __tl_unsafe_context")
+            "\n__typelisp_hygiene_global_boundary")
+          (id
+            compiler-builtin-id-tc-unsafe-context
+            242
+            "\n__typelisp_unsafe_context")
           (id compiler-builtin-id-fix-body 243 "body")
           (id compiler-builtin-id-comptime-expr-begin-variant 244 "Begin")
           (id compiler-builtin-id-comptime-expr-bool-variant 245 "Bool")
@@ -643,6 +655,35 @@
           (id compiler-builtin-id-tl-memcpy-fresh 326 "tl_memcpy_fresh")
           (id compiler-builtin-id-tl-alloc-zeroed 327 "tl_alloc_zeroed")
           (id compiler-builtin-id-tl-alloc-tail 329 "tl_alloc_tail")
+          (id
+            compiler-builtin-id-tc-signature-lifetime
+            332
+            "\n__typelisp_signature_lifetime_marker")
+          (id
+            compiler-builtin-id-tc-temporary-lifetime
+            333
+            "\n__typelisp_temporary_lifetime")
+          (id
+            compiler-builtin-id-tc-unconstrained-lifetime
+            334
+            "\n__typelisp_unconstrained_lifetime")
+          (id
+            compiler-builtin-id-tc-lambda-level
+            335
+            "\n__typelisp_lambda_level_marker")
+          (id
+            compiler-builtin-id-tc-invalidate
+            336
+            "\n__typelisp_invalidate_marker")
+          (id
+            compiler-builtin-id-tc-spawn-task
+            337
+            "\n__typelisp_spawn_task_marker")
+          (id
+            compiler-builtin-id-tc-binder-lifetime-active
+            338
+            "\n__typelisp_binder_lifetime_active")
+          (id compiler-builtin-id-tc-scratch-result 339 "\n__tl-scratch-result")
           ;; Captured into their slots but never loaded, so they stay -1.
           (id compiler-builtin-id-fix-LetBinding 311)
           (id compiler-builtin-id-fix-LetBindingList 312))

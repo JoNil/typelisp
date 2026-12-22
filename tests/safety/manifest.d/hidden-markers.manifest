@@ -1,0 +1,12 @@
+# Safety corpus cases: names that look like the checker's hidden markers (#12591).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+hidden_marker_return_scalar_reject|check-fail|tests/safety/hidden_marker_return_scalar_reject.tl|tests/safety/hidden_marker_return_scalar_reject.tl:4:3|error[E0206]: typecheck: return type mismatch: expected bool, found i64
+hidden_marker_return_scalar_control_reject|check-fail|tests/safety/hidden_marker_return_scalar_control_reject.tl|tests/safety/hidden_marker_return_scalar_control_reject.tl:4:3|error[E0206]: typecheck: return type mismatch: expected bool, found i64
+hidden_marker_return_lifetime_reject|check-fail|tests/safety/hidden_marker_return_lifetime_reject.tl|tests/safety/hidden_marker_return_lifetime_reject.tl:4:3|error[E0206]: typecheck: return type mismatch: expected (& a i64), found (& b i64)
+hidden_marker_return_lifetime_control_reject|check-fail|tests/safety/hidden_marker_return_lifetime_control_reject.tl|tests/safety/hidden_marker_return_lifetime_control_reject.tl:4:3|error[E0206]: typecheck: return type mismatch: expected (& a i64), found (& b i64)
+hidden_marker_loop_target_reject|check-fail|tests/safety/hidden_marker_loop_target_reject.tl|tests/safety/hidden_marker_loop_target_reject.tl:4:3|error[E0216]: typecheck: break requires enclosing scalar while
+hidden_marker_loop_target_parameter_reject|check-fail|tests/safety/hidden_marker_loop_target_parameter_reject.tl|tests/safety/hidden_marker_loop_target_parameter_reject.tl:3:3|error[E0216]: typecheck: break requires enclosing scalar while
+hidden_marker_active_region_reject|check-fail|tests/safety/hidden_marker_active_region_reject.tl|tests/safety/hidden_marker_active_region_reject.tl:11:9|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
+hidden_marker_active_region_type_reject|check-fail|tests/safety/hidden_marker_active_region_type_reject.tl|tests/safety/hidden_marker_active_region_type_reject.tl:16:11|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
+hidden_marker_names_ordinary_ok|run-exit|tests/safety/hidden_marker_names_ordinary_ok.tl|42|-
