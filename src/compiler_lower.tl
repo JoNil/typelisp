@@ -15036,6 +15036,38 @@
           (>= min-r 0)
           (lower-state-storage-raw-view-note-kind! s var-id (- 0 (+ min-r 1))))))))
 
+;; Whether `root` is fresh storage made since `mark` that a new binding may take
+;; as its own: no binding in `env`, the names that outlive the expression that
+;; made it, holds it. An assignment inside that expression gives an outer local
+;; a new home too (`lower-local-assignment-rebind?`), and that home stays the
+;; outer local's whichever inner name its value was read through.
+(define (lower-fresh-root-unshared?
+  [s : LowerState]
+  [env : (& sym_i64_env.SymI64Env)]
+  [root : i64]
+  [mark : i64]) : bool
+  (if (or
+    (< root mark)
+    (!= (lower-state-storage-root-kind s root) lower-storage-kind-fresh))
+    false
+    ;; Only a binding names a root, so an unnamed one is held by none.
+    (if (< (lower-state-storage-root-name s root) 0)
+      true
+      (let
+        [cursor : i64 env.head]
+        (while (>= cursor 0)
+          (let
+            [binding : sym_i64_env.SymI64Binding
+              (sym_i64_env.sym-i64-head-binding-or
+                (&
+                  (sym_i64_env.SymI64Env env.store-address cursor env.key-bloom))
+                -1)]
+            (when
+              (= (lower-state-storage-root s binding.value) root)
+              (return false))
+            (set! cursor binding.parent)))
+        true))))
+
 ;; True when `var-id` is bound to `name` as the owner of its own storage: the
 ;; var points into a root whose owning binding is exactly `name`.
 (define (lower-state-storage-owned-by?
@@ -19046,9 +19078,11 @@
       (lower-copy-bytes s dst 0 src 0 sz)
       (lower-emit-memcpy s (deref dst) 0 src 0 sz))))
 
-;; Rebind a non-loop local to fresh RHS storage when raw-address-free.
+;; Rebind a non-loop local to fresh RHS storage when raw-address-free, unless
+;; the RHS gave that storage to another local.
 (define (lower-local-assignment-rebind?
   [state : LowerState]
+  [env : (& sym_i64_env.SymI64Env)]
   [value-id : i64]
   [value : (& ir.CompilerIrValue)]
   [rhs-mark : i64]) : bool
@@ -19058,7 +19092,11 @@
     (and
       (compiler-lower-function-state-raw-address-free? function-state)
       (not (compiler-lower-function-state-set-in-loop? function-state value-id))
-      (>= (lower-fresh-root-min state value true) rhs-mark))))
+      (lower-fresh-root-unshared?
+        state
+        env
+        (lower-fresh-root-min state value true)
+        rhs-mark))))
 
 (define (lower-local-assignment-direct?
   [ctx : tc_core.TcContext]
@@ -32937,6 +32975,7 @@
                                           id))
                                       (lower-local-assignment-rebind?
                                         assign-state
+                                        (& scope.env)
                                         value-box
                                         (& assign-ir)
                                         rhs-mark))
@@ -46430,6 +46469,8 @@
 (define (lower-binding-keeps-storage?
   [ctx : tc_core.TcContext]
   [state : LowerState]
+  ;; The bindings around the initializer.
+  [env : (& sym_i64_env.SymI64Env)]
   [name : i64]
   [init-id : i64]
   ;; The first variable the initializer could have made.
@@ -46442,16 +46483,16 @@
     (lower-mutable-view-init? ctx init-id)
     ;; An initializer whose value points into fresh storage reserved while
     ;; lowering this very initializer cannot be reached by any other live
-    ;; binding: bindings made inside the initializer are out of scope, and
-    ;; borrows cannot outlive them. The new binding adopts that storage as its
-    ;; home. A named root additionally needs a body without escaping raw
-    ;; addresses, since a raw pointer taken from its (now dead) binding could
-    ;; otherwise still write it.
+    ;; binding, unless the initializer assigned that storage to one from around
+    ;; it: bindings made inside the initializer are out of scope, and borrows
+    ;; cannot outlive them. The new binding adopts that storage as its home. A
+    ;; named root additionally needs a body without escaping raw addresses, since
+    ;; a raw pointer taken from its (now dead) binding could otherwise still
+    ;; write it.
     (let
       [root : i64 (lower-state-storage-root state var-id)]
       (and
-        (>= root init-mark)
-        (= (lower-state-storage-root-kind state root) lower-storage-kind-fresh)
+        (lower-fresh-root-unshared? state env root init-mark)
         (or
           (< (lower-state-storage-root-name state root) 0)
           (lower-state-raw-address-free? state))))
@@ -47067,6 +47108,7 @@
               [(lower-binding-keeps-storage?
                   ctx
                   init-state
+                  (& env)
                   name
                   init-id
                   init-mark
@@ -47407,11 +47449,11 @@
                               [(ir.CompilerIrValue.Var init-var)
                                 (lower-state-storage-root allocated init-var)]
                               [_ -1])]
-                          (if (and
-                            (>= root init-mark)
-                            (=
-                              (lower-state-storage-root-kind allocated root)
-                              lower-storage-kind-fresh))
+                          (if (lower-fresh-root-unshared?
+                            allocated
+                            (& scope.env)
+                            root
+                            init-mark)
                             (begin
                               (lower-state-storage-derive!
                                 allocated
@@ -47535,17 +47577,13 @@
               (lower-binding-keeps-storage?
                 scope.ctx
                 init-state
+                (& scope.env)
                 name
                 init-id
                 init-mark
                 id)
               ;; A branch whose arms each made a temporary.
-              (>=
-                (lower-fresh-root-min
-                  init-state
-                  (& value)
-                  (lower-state-raw-address-free? init-state))
-                init-mark)
+              (>= (lower-fresh-root-min init-state (& value) false) init-mark)
               (let
                 [root : i64 (lower-state-storage-root init-state id)]
                 (and
