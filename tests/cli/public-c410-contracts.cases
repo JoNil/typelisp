@@ -3473,3 +3473,290 @@ step hook-bad
 run check "{{dir}}/hook-bad.tl"
 exit nonzero
 stderr contains -> keep)
+
+# A callback allocates in the arena of whoever calls it, not in the one selected
+# where it was written. A handle that a call without arguments gave can be that
+# of the arena active there, as with `arena.current`. A function keeps what it
+# stores under a global handle.
+case callback-contract-handles-selected
+file lib/root.tl
+(import selected)
+(define (main) : i64 0)
+end-file
+file lib/selected.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define (noop) : unit unit)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define home : arena.Arena (arena.make))
+(define slot : (-> unit) noop)
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+(define (install [f : (-> unit)]) : unit (set! slot f))
+(define (scoped-slot) : unit (with-arena z (slot)))
+(define (now [f : (-> unit)]) : unit (f))
+(define (current) : arena.Arena (arena.current))
+(define (in-current) : unit (in-arena (arena.current) (keep)))
+(define (in-copy) : unit (let [o (arena.current)] (let [h o] (in-arena h (keep)))))
+(define (in-given) : unit (in-arena (current) (keep)))
+(define (in-home) : unit (in-arena home (keep)))
+end-file
+file app/current.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.scoped l.in-current) 0)
+end-file
+file app/current-unscoped.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.in-current) 0)
+end-file
+file app/copy.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.scoped l.in-copy) 0)
+end-file
+file app/copy-unscoped.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.in-copy) 0)
+end-file
+file app/given.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.scoped l.in-given) 0)
+end-file
+file app/given-unscoped.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.in-given) 0)
+end-file
+file app/home.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.scoped l.in-home) 0)
+end-file
+file app/lambda-stores-home.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.scoped (lambda () : unit (in-arena l.home (l.keep)))) 0)
+end-file
+file app/lambda-passes-home.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.scoped (lambda () : unit (in-arena l.home (l.now l.keep)))) 0)
+end-file
+file app/lambda-brings.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.scoped (lambda () : unit (let [s (string.append "a" "b")] (in-arena l.home (put s))))) 0)
+end-file
+file app/lambda-nested.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (l.scoped (lambda () : unit (in-arena l.home (with-scratch (l.keep))))) 0)
+end-file
+file app/written-home.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (in-arena l.home (l.scoped (lambda () : unit (set! saved (string.append "a" "b"))))) 0)
+end-file
+file app/written-home-call.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (in-arena l.home (l.scoped (lambda () : unit (l.keep)))) 0)
+end-file
+file app/written-home-now.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (in-arena l.home (l.now (lambda () : unit (set! saved (string.append "a" "b"))))) 0)
+end-file
+file app/written-home-slot.tl
+(import selected as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (put [s : String]) : unit (set! saved s))
+(define (main) : i64 (begin (in-arena l.home (l.install (lambda () : unit (set! saved (string.append "a" "b"))))) (l.scoped-slot)) 0)
+end-file
+step emit
+run compile "{{dir}}/lib/root.tl" --emit-tli -o "{{dir}}/selected.tli" --target {{host-target}}
+exit 0
+step current
+run check "{{dir}}/app/current.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step current-tli
+run compile "{{dir}}/app/current.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step current-unscoped
+run check "{{dir}}/app/current-unscoped.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step current-unscoped-tli
+run compile "{{dir}}/app/current-unscoped.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step copy
+run check "{{dir}}/app/copy.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step copy-tli
+run compile "{{dir}}/app/copy.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step copy-unscoped
+run check "{{dir}}/app/copy-unscoped.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step copy-unscoped-tli
+run compile "{{dir}}/app/copy-unscoped.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step given
+run check "{{dir}}/app/given.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step given-tli
+run compile "{{dir}}/app/given.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step given-unscoped
+run check "{{dir}}/app/given-unscoped.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step given-unscoped-tli
+run compile "{{dir}}/app/given-unscoped.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step home
+run check "{{dir}}/app/home.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step home-tli
+run compile "{{dir}}/app/home.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step lambda-stores-home
+run check "{{dir}}/app/lambda-stores-home.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step lambda-stores-home-tli
+run compile "{{dir}}/app/lambda-stores-home.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step lambda-passes-home
+run check "{{dir}}/app/lambda-passes-home.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step lambda-passes-home-tli
+run compile "{{dir}}/app/lambda-passes-home.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step lambda-brings
+run check "{{dir}}/app/lambda-brings.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step lambda-brings-tli
+run compile "{{dir}}/app/lambda-brings.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step lambda-nested
+run check "{{dir}}/app/lambda-nested.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step lambda-nested-tli
+run compile "{{dir}}/app/lambda-nested.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step written-home
+run check "{{dir}}/app/written-home.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step written-home-tli
+run compile "{{dir}}/app/written-home.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step written-home-call
+run check "{{dir}}/app/written-home-call.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step written-home-call-tli
+run compile "{{dir}}/app/written-home-call.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step written-home-now
+run check "{{dir}}/app/written-home-now.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step written-home-now-tli
+run compile "{{dir}}/app/written-home-now.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step written-home-slot
+run check "{{dir}}/app/written-home-slot.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step written-home-slot-tli
+run compile "{{dir}}/app/written-home-slot.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]

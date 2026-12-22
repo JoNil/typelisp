@@ -107353,7 +107353,14 @@
   [collector : (&mut TcGlobalEffectCollector)]
   [id : i64]) : bool
   (when
-    (tc-global-effect-global-place? (& ctx) collector id true)
+    (or
+      (tc-global-effect-global-place? (& ctx) collector id true)
+      ;; An interface declares its globals as externs.
+      (match (tc-move-root-projection-var-id
+        (tc-context-expr-bases ctx)
+        (& (tc-context-expr-get ctx id)))
+        [(Some root) (>= (tc-arena-store-extern-value ctx collector root) 0)]
+        [(No) false]))
     (return true))
   (let
     [name (tc-flow-name ctx collector (tc-peel-wrapper-id ctx id))]
@@ -107402,6 +107409,28 @@
                     [(No) false]))]
               [_ false])))]
       [_ false])))
+
+;; Whether handle `id` comes from a call without arguments, itself or through up
+;; to 32 locals. That can give the arena active here, as `arena.current` does.
+(define (tc-arena-called?
+  [ctx : TcContext]
+  [collector : (&mut TcGlobalEffectCollector)]
+  [id : i64]) : bool
+  (let
+    [name (tc-flow-name ctx collector (tc-peel-wrapper-id ctx id))]
+    (for [_ (iterator.range 0 32)]
+      (when (or (< name 0) (< id 0)) (break))
+      (set! id (tc-flow-init collector name))
+      (when
+        (>= id 0)
+        (set! name (tc-flow-name ctx collector (tc-peel-wrapper-id ctx id)))))
+    (and
+      (>= id 0)
+      (match (tc-context-expr-get ctx (tc-peel-wrapper-id ctx id))
+        [(Call _ args) (= args.len 0)]
+        [(Var _) true]
+        [_ false])
+      (not (tc-arena-independent? ctx collector id)))))
 
 ;; Whether stored value `value` is an `in-arena` over an arena with no region
 ;; whose result is allocated inside it (`tc-arena-store-fresh?`).
@@ -108450,7 +108479,10 @@
             (let
               [entry : i64 collector.bindings.len]
               [discovery : bool collector.address-only]
+              [inarena collector.inarena]
               (set! collector.contributes true)
+              ;; It runs in the arena of whoever calls it.
+              (set! collector.inarena -1)
               ;; The foreign node's walk reads a lambda body's values only.
               (set! collector.address-only (>= collector.foreign 0))
               (tc-global-effect-bind-params! collector params)
@@ -108506,6 +108538,7 @@
                   body
                   false))
               (tc-global-effect-unbind-to! collector entry)
+              (set! collector.inarena inarena)
               (set! collector.address-only discovery))])]
       [(Let payload)
         (match (& (deref payload))
@@ -108615,7 +108648,11 @@
           [outer : i64 collector.inarena]
           (when
             (tc-arena-store-fact? (& collector.tagged) arena 6)
-            (set! collector.inarena collector.bindings.len))
+            (set!
+              collector.inarena
+              (if (tc-arena-called? (deref ctx) collector arena)
+                -1
+                collector.bindings.len)))
           (+= collector.scoped 1)
           (let
             [selected : i64 collector.selected]
@@ -113000,7 +113037,7 @@
   (let
     [args : i64 0]
     (when (!= value 0) (tc-demand-emit! w tli.demand-arg value 0) (set! args 1))
-    (tc-demand-call! w callee args (+ (tc-demand-scope w value) 16) site)))
+    (tc-demand-call! w callee args (+ (tc-demand-scope w value) 32) site)))
 
 ;; Whether call `id` of `func` gives a value holding a callback, for all that is
 ;; known. The result type of a declaration is the same at each of its calls.
@@ -113148,12 +113185,20 @@
     (let
       [returns? (tc-demand-returns? w func target id)]
       [site (tc-context-semantic-id ctx func)]
-      [scope : i64 0]
+      ;; What a function stores in an arena that outlives every call stays
+      ;; valid, unless an argument brought it.
+      [scope : i64
+        (if (and
+          (>= w.c.inarena 0)
+          (< target w.c.graph.indirect)
+          (tc-arena-store-safe-arguments? (& ctx) (&mut w.c) args))
+          8
+          0)]
       ;; Such a call passes on its callee's effects and demands alone. The graph
       ;; edge gives them back to this contract if the callee turns out to have
       ;; any, or to be unknown (`tc-demand-propagate!`).
       (when
-        (and direct? (= actuals.len 0) (not returns?))
+        (and direct? (= actuals.len 0) (not returns?) (= scope 0))
         (global_effects.add-call!
           (&mut w.c.graph)
           (+ (* w.c.declaration 4) (bit-and w.mode 3))
@@ -113169,14 +113214,14 @@
               [_ unit])]
           [_ unit])
         (set! head (tc-demand-edge! w tli.demand-unknown 0 0)))
-      (set! scope (tc-demand-scope w head))
+      (set! scope (bit-or scope (tc-demand-scope w head)))
       (for [i (iterator.range 0 actuals.len)]
         (let
           [actual (effect_words.get (& actuals) i 0)]
           (set! scope (bit-or scope (tc-demand-scope w actual)))
           (tc-demand-emit! w tli.demand-arg actual 0)))
       (set! result w.rows.len)
-      (tc-demand-call! w head actuals.len (+ scope (* 8 (+ 1 args.len))) site)
+      (tc-demand-call! w head actuals.len (+ scope (* 16 (+ 1 args.len))) site)
       (if returns?
         result
         0))))
@@ -113436,7 +113481,11 @@
              (WithEscape _ xs) (InArena _ xs))
           (let
             [outer-mode w.mode]
+            [inarena w.c.inarena]
             [value : i64 0]
+            (match expr
+              [(or (Begin _) (Unsafe _)) unit]
+              [_ (set! w.c.inarena -1)])
             (set!
               w.mode
               (bit-or
@@ -113451,11 +113500,13 @@
                   [(InArena cleanup _)
                     (tc-demand-expr! w cleanup)
                     (cond
-                      [(tc-arena-independent? ctx (&mut w.c) cleanup) 0]
+                      [(tc-arena-independent? ctx (&mut w.c) cleanup)
+                        (set! w.c.inarena w.c.bindings.len)
+                        0]
+                      [(not (tc-arena-store-fact? (& w.c.tagged) cleanup 6)) 1]
                       ;; With no region it can still be a handle the caller
                       ;; ends (`tc-demand-scope`).
-                      [(tc-arena-store-fact? (& w.c.tagged) cleanup 6) 8]
-                      [else 1])]
+                      [else 8])]
                   [(WithScratch _) 1]
                   [(Unsafe _) 2]
                   [_ 0])))
@@ -113464,6 +113515,7 @@
                 value
                 (tc-demand-expr! w (ast.ast-expr-list-get (& xs) i 0))))
             (set! w.mode outer-mode)
+            (set! w.c.inarena inarena)
             value)]
         [(ForOwnedState p)
           (let
@@ -113514,6 +113566,7 @@
             [(Lambda params ret body)
               (let
                 [outer-mode w.mode]
+                [inarena w.c.inarena]
                 [outer-returns w.returns]
                 [start w.rows.len]
                 [_
@@ -113526,11 +113579,13 @@
                     id)]
                 [lent? (tc-demand-params! w params)]
                 (set! w.mode 4)
+                (set! w.c.inarena -1)
                 (set! w.loop-base outer)
                 (set! w.returns (tc-demand-maybe? w ret true))
                 (tc-demand-result! w (tc-demand-expr! w body))
                 (set! w.returns outer-returns)
                 (set! w.mode outer-mode)
+                (set! w.c.inarena inarena)
                 (effect_words.set-ref! (&mut w.rows) (+ start 2) w.rows.len)
                 (effect_words.set-ref!
                   (&mut w.rows)
@@ -113815,7 +113870,7 @@
     (tc-demand-push! row tag callee 0 0 -1)
     (when
       (!= mode 0)
-      (tc-demand-push! row tli.demand-call slot 0 (+ mode 8) -1))))
+      (tc-demand-push! row tli.demand-call slot 0 (+ mode 16) -1))))
 
 ;; Add to each contract what its omitted calls (`tc-demand-invoke!`) need: first
 ;; the effects of the callees, to a fixpoint, then a call of every callee whose
@@ -114746,6 +114801,7 @@
                 (let
                   [stored (tc-demand-required f callee.writes)]
                   (when (!= stored 0) (set! failure stored)))))))])
+    (when (!= (bit-and mode 8) 0) (set! effects (bit-and effects -4)))
     (when (and dynamic (= via 0) (!= effects 0)) (set! via target))
     (when
       (and
@@ -114885,14 +114941,14 @@
           (> target 0)
           (set! seen true)
           (when
-            (or (not dynamic) (tc-demand-arity? f target (- (shr mode 3) 1)))
+            (or (not dynamic) (tc-demand-arity? f target (- (shr mode 4) 1)))
             (tc-demand-apply! f index slot target actual mode site dynamic)))
         (set! targets (tc-demand-next f targets))))
     (when
       (and
         (not seen)
         (= f.phase 2)
-        (>= mode 8)
+        (>= mode 16)
         (or (> actual 0) (!= (bit-and mode 5) 0)))
       (tc-demand-apply! f index slot 1 actual mode site true))))
 

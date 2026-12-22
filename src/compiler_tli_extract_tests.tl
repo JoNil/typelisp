@@ -402,7 +402,7 @@
   [target : i64]
   [args : i64]) : unit
   (let
-    [root (tc.tc-demand-frame! f target args)]
+    [root (tc.tc-demand-frame! f target args false)]
     [_ (tc.tc-demand-flag! f root 3)]
     (effect_words.push-ref! (&mut f.pending) root)
     (for [i (iterator.range 0 (array-length f.rows))]
@@ -587,7 +587,7 @@
           tli.demand-call
           15
           0
-          9
+          17
           -1)]
       (for [i (iterator.range 0 (array-length words))]
         (effect_words.push-ref! (&mut caller) (array-ref words i))
