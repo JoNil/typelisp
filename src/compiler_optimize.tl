@@ -24,6 +24,7 @@
 (import compiler_abort as abort)
 (import stdlib.io)
 (cfg compile-profile (import stdlib.profile))
+(cfg ir-exec (import compiler_ir_exec as ir_exec))
 (cfg test (import stdlib.test))
 (import stdlib.comptime)
 (import stdlib.vector)
@@ -765,6 +766,12 @@
   [pass : String]
   [func : (& ir.CompilerIrFunction)])
   (:cold) : unit
+  (cfg
+    ir-exec
+    (unless
+      compiler-opt-debug-suppressed?
+      (ir_exec.hook-pass! type-segment-bases (& pass) func))
+    unit)
   (when
     (or
       compiler-opt-debug-suppressed?
@@ -111007,6 +111014,7 @@
         (not compiler-opt-debug-suppressed?)
         (or
           compiler-opt-debug-trace-passes
+          (cfg ir-exec (ir_exec.enabled?) false)
           (>
             (string.string-length
               (& compiler-opt-owned-state.debug-state.dump-pass))
@@ -117420,6 +117428,7 @@
       (not compiler-opt-debug-suppressed?)
       (or
         compiler-opt-debug-trace-passes
+        (cfg ir-exec (ir_exec.enabled?) false)
         (compiler-opt-debug-pass-selected?
           (& compiler-opt-owned-state.debug-state)
           "tailrec")))
@@ -141206,6 +141215,14 @@
             remapped-spans))
         (begin
           (cfg compile-profile (compiler-opt-profile-start profile-state))
+          (cfg
+            ir-exec
+            (ir_exec.hook-program!
+              type-segment-bases
+              (& globals)
+              (& functions)
+              (& externs)
+              representations))
           ;; Everything the inline stage builds -- the devirtualized function
           ;; index, the call graph, the SCC and census tables, every rewritten
           ;; caller body, and every superseded spans array -- is dead once
@@ -141381,6 +141398,18 @@
                                   optimizer-functions
                                   level
                                   representations)])]
+                          [_ir-exec : unit
+                            (cfg
+                              ir-exec
+                              (ir_exec.hook-program!
+                                type-segment-bases
+                                (match (& pruned-globals)
+                                  [(Unchanged) (& globals)]
+                                  [(Filtered kept) kept])
+                                (& optimizer-functions)
+                                (& externs)
+                                representations)
+                              unit)]
                           [_summary-context : unit
                             (begin
                               (set! summaries.profile-state profile-state)
@@ -141494,6 +141523,17 @@
                                     [post-pack-bases : i64
                                       (ast.ast-node-pool-context-type-segment-bases
                                         pools)]
+                                    ;; Argument packing changed signatures.
+                                    [_ir-exec : unit
+                                      (cfg
+                                        ir-exec
+                                        (ir_exec.hook-program!
+                                          post-pack-bases
+                                          (& final-globals)
+                                          (& packed-functions)
+                                          (& stripped-externs)
+                                          representations)
+                                        unit)]
                                     [late-functions : ir.CompilerIrFunctionSeq
                                       (opt-late-function-seq-with-level
                                         (profile_state.compiler-profile-state-allocation-profile
@@ -141539,6 +141579,7 @@
                                     [_clear-ext : unit
                                       (opt-external-summaries-clear!)]
                                     (begin
+                                      (cfg ir-exec (ir_exec.hook-finish!))
                                       (cfg
                                         compile-profile
                                         (compiler-opt-profile-finish
