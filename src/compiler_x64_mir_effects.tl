@@ -6,10 +6,11 @@
 (import stdlib.string)
 
 ;; What an opcode does with registers, in hex digits from the right: 0 to 2 how
-;; it uses the one that `src2`, `src1` and `dst` name (0 not, 1 reads it, 5 as
-;; the base or index of an address, 2 writes it, 3 both, and 8 more for a vector
-;; register), 3 to 5 the implicit general registers it reads, 6 to 8 those it
-;; writes, and 9, of an `fp` sub-op, the `flags` that select its memory form.
+;; it uses the one that `src2`, `src1` and `dst` name (0 not, 1 reads it, 5 in
+;; `src1` as the base of an address and in `dst` as its index, 2 writes it, 3
+;; both, and 8 more for a vector register), 3 to 5 the implicit general registers
+;; it reads, 6 to 8 those it writes, and 9, of an `fp` sub-op, the `flags` that
+;; select its memory form.
 (defstruct OpRow
   (op i64)
   (facts i64))
@@ -21,11 +22,11 @@
     (OpRow mo.mir-op-mov-ri 0x200)
     (OpRow mo.mir-op-mov-zx 0x210)
     (OpRow mo.mir-op-mov-sx 0x210)
-    (OpRow mo.mir-op-load 0x255)
+    (OpRow mo.mir-op-load 0x251)
     (OpRow mo.mir-op-store-r 0x551)
     (OpRow mo.mir-op-store-i 0x550)
     (OpRow mo.mir-op-lea-sym 0x200)
-    (OpRow mo.mir-op-lea-idx 0x255)
+    (OpRow mo.mir-op-lea-idx 0x251)
     (OpRow mo.mir-op-alu-rr 0x310)
     (OpRow mo.mir-op-alu-ri 0x300)
     (OpRow mo.mir-op-imul-rr 0x310)
@@ -44,10 +45,10 @@
     (OpRow mo.mir-op-jcc 0x000)
     (OpRow mo.mir-op-ret 0x10010000)
     (OpRow mo.mir-op-load-sym 0x200)
-    (OpRow mo.mir-op-alu-rm 0x355)
+    (OpRow mo.mir-op-alu-rm 0x351)
     (OpRow mo.mir-op-alu-rm-sym 0x300)
-    (OpRow mo.mir-op-cmp-mr 0x155)
-    (OpRow mo.mir-op-cmp-mi 0x055)
+    (OpRow mo.mir-op-cmp-mr 0x151)
+    (OpRow mo.mir-op-cmp-mi 0x051)
     (OpRow mo.mir-op-xorps-zero 0xa00)
     (OpRow mo.mir-op-store-xmm 0x559)
     (OpRow mo.mir-op-push-r 0x10010010)
@@ -59,7 +60,7 @@
     (OpRow mo.mir-op-dec 0x300)
     (OpRow mo.mir-op-store-sym 0x001)
     (OpRow mo.mir-op-test-mi 0x550)
-    (OpRow mo.mir-op-load-xmm 0xa55)
+    (OpRow mo.mir-op-load-xmm 0xa51)
     (OpRow mo.mir-op-jmp-r 0x010)
     (OpRow mo.mir-op-label 0x000)
     (OpRow mo.mir-op-blk-label 0x000)
@@ -69,13 +70,13 @@
     (OpRow mo.mir-op-jcc-local 0x000)
     (OpRow mo.mir-op-local 0x000)
     (OpRow mo.mir-op-imul-rm-sym 0x300)
-    (OpRow mo.mir-op-alu-mi 0x055)
-    (OpRow mo.mir-op-alu-mr 0x155)
+    (OpRow mo.mir-op-alu-mi 0x051)
+    (OpRow mo.mir-op-alu-mr 0x151)
     (OpRow mo.mir-op-ud2 0x000)
     (OpRow mo.mir-op-call-helper 0x10000)
     (OpRow mo.mir-op-bt 0x110)
     (OpRow mo.mir-op-call-r 0x10010)
-    (OpRow mo.mir-op-call-m 0x10055)
+    (OpRow mo.mir-op-call-m 0x10051)
     (OpRow mo.mir-op-sys 0x000) ; `sys-rows`
     (OpRow mo.mir-op-rep-stosq 0x82083000) ; %rax %rcx %rdi; %rcx %rdi
     (OpRow mo.mir-op-atomic 0x000) ; `atomic-rows`
@@ -91,20 +92,20 @@
     (OpRow 4 0x800000010))) ; arena store: also `src1`
 (define atomic-rows : (Array OpRow 4)
   (array
-    (OpRow 0 0x355) ; xchg
-    (OpRow 1 0x155) ; lock add
-    (OpRow 2 0x355) ; lock xadd
-    (OpRow 3 0x1001155))) ; lock cmpxchg
+    (OpRow 0 0x351) ; xchg
+    (OpRow 1 0x151) ; lock add
+    (OpRow 2 0x351) ; lock xadd
+    (OpRow 3 0x1001151))) ; lock cmpxchg
 
 ;; By `cc`, up to the vector ones: the register form, if there are two.
 (define fp-rows : (Array OpRow 17)
   (array
-    (OpRow mo.mir-fp-load 0xa55)
+    (OpRow mo.mir-fp-load 0xa51)
     (OpRow mo.mir-fp-store 0x559)
     (OpRow mo.mir-fp-mov 0xa90)
     (OpRow mo.mir-fp-arith 0x4000000b90)
     (OpRow mo.mir-fp-sqrt 0x1000000a90)
-    (OpRow mo.mir-fp-neg 0xb55) ; `xorps` of a sign mask
+    (OpRow mo.mir-fp-neg 0xb51) ; `xorps` of a sign mask
     (OpRow mo.mir-fp-cmp 0x1000000990)
     (OpRow mo.mir-fp-cvt-ff 0x1000000a90)
     (OpRow mo.mir-fp-cvt-i2f 0x2000000a10)
@@ -141,7 +142,7 @@
             (cast ins.flags : i64)
             (digit (array-ref fp-rows cc).facts 9))
           0)
-        (+ (shl (shr (array-ref fp-rows cc).facts 8) 8) 0x55)]
+        (+ (shl (shr (array-ref fp-rows cc).facts 8) 8) 0x51)]
       [else (array-ref fp-rows cc).facts])))
 
 ;; The registers `ins` writes: a bit for each general register, from bit 16 on
