@@ -23,5 +23,7 @@ closure_canonical_capture_retype_let_comptime_value_dotted|all|0,1,2|tests/integ
 closure_canonical_capture_retype_let_comptime_value_canonical|all|0,1,2|tests/integration/closure_canonical_capture_retype_let_comptime_value_canonical.tl|42|-|-|-|-
 closure_canonical_capture_retype_let_route_comptime_value_dotted|all|0,1,2|tests/integration/closure_canonical_capture_retype_let_route_comptime_value_dotted.tl|42|-|-|-|-
 closure_canonical_capture_retype_let_route_comptime_value_canonical|all|0,1,2|tests/integration/closure_canonical_capture_retype_let_route_comptime_value_canonical.tl|42|-|-|-|-
+# An argument closure is typed again only for a write of its capture, which is an
+# error (#12474), so this pair reads it.
 closure_canonical_capture_retype_argument_comptime_value_dotted|all|0,1,2|tests/integration/closure_canonical_capture_retype_argument_comptime_value_dotted.tl|42|-|-|-|-
 closure_canonical_capture_retype_argument_comptime_value_canonical|all|0,1,2|tests/integration/closure_canonical_capture_retype_argument_comptime_value_canonical.tl|42|-|-|-|-

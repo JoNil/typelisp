@@ -1,4 +1,4 @@
-;; #9097: an argument closure checked again over its captures folds the comptime value in its body; the place is a dotted field place.
+;; #9097: an argument closure that reads its by-value capture folds the comptime value in its body; the place is a dotted field place.
 (defstruct Cell
   (value i64))
 

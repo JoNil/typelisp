@@ -1,4 +1,4 @@
-;; #9097: an argument closure checked again over its captures folds the comptime value in its body; the place is a macro-built field node.
+;; #9097: an argument closure that reads its by-value capture folds the comptime value in its body; the place is a macro-built field node.
 (defmacro (read-field [receiver : Expr]) : Expr
   (comptime.expr-struct-get receiver "value"))
 
