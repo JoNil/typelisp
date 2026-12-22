@@ -12,6 +12,7 @@
 (import build_cli_core)
 (import build_package_generation as pg)
 (import build_run_core as build_run)
+(import tli_cli_core as tli_cli)
 (import cli_event_core as events)
 (import cli_option_core as cli_option)
 (import compiler_load as load)
@@ -449,34 +450,29 @@
             profile
             (Windows))
           true)))
-    (set!
-      status
-      (clean-merge-status
-        status
-        (clean-remove-package-runtime-artifact
-          (string.copy (& manifest-dir))
-          (string.copy (& name))
-          dry-run
+    ;; A build of this library as a dependency writes its own archive.
+    (for [index (iterator.range 0 4)]
+      (let
+        [archive : String
           (build_cli_core.build-package-lib-path-profile
             (string.copy (& manifest-dir))
             (string.copy (& name))
             profile
-            (Linux))
-          false)))
-    (set!
-      status
-      (clean-merge-status
-        status
-        (clean-remove-package-runtime-artifact
-          (string.copy (& manifest-dir))
-          (string.copy (& name))
-          dry-run
-          (build_cli_core.build-package-lib-path-profile
-            (string.copy (& manifest-dir))
-            (string.copy (& name))
-            profile
-            (Windows))
-          false)))
+            (if (< index 2)
+              (Linux)
+              (Windows)))]
+        (set!
+          status
+          (clean-merge-status
+            status
+            (clean-remove-package-runtime-artifact
+              (string.copy (& manifest-dir))
+              (& name)
+              dry-run
+              (if (= (% index 2) 0)
+                archive
+                (tli_cli.tli-package-dependency-path (& archive)))
+              false)))))
     (set!
       status
       (clean-merge-status
@@ -508,6 +504,31 @@
           (& name)
           profile)]
       [generations : String (pg.generations-dir (& output-dir))]
+      [dependency-asm : String
+        (tli_cli.tli-package-dependency-path
+          (&
+            (build_cli_core.build-package-asm-path-profile
+              (& manifest-dir)
+              (& name)
+              profile)))]
+      (set!
+        status
+        (clean-merge-status
+          status
+          (clean-remove-package-file
+            (string.copy (& manifest-dir))
+            (& name)
+            dry-run
+            (string.copy (& dependency-asm)))))
+      (set!
+        status
+        (clean-merge-status
+          status
+          (clean-remove-package-dir
+            (string.copy (& manifest-dir))
+            (& name)
+            dry-run
+            (fs.dirname (& dependency-asm)))))
       ;; Generations are directories, removed whole; an unsafe output
       ;; directory is refused below.
       (when
