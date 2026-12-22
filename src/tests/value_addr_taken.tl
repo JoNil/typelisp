@@ -402,7 +402,9 @@
        %2 = addr_of %1
        %3 = mov @wide_power : i64
        %4 = mul %0, %3 : i64
-       %5 = div %0, 2 : i64
+       %11 = bit_and %0, 7 : i64
+       %12 = add %11, 1 : i64
+       %5 = div %0, %12 : i64
        %6 = call sink(%0) : i64
        %7 = call sink(%0) : i64
        %8 = add %4, %5 : i64
@@ -436,13 +438,15 @@
 (define (scalar-function [mul? : bool] [mode : i64]) : ir.CompilerIrFunction
   (irt.func
     (cat.str-cat
-      "function @scalar(n=%0:i64) -> i64 vars 8 {
+      "function @scalar(n=%0:i64, d=%4:i64) -> i64 vars 8 {
      entry:
      %1 = mov @wide_power : i64
+     %5 = bit_and %4, 7 : i64
+     %6 = add %5, 1 : i64
      %3 = "
       (if mul?
         "mul %0, %1"
-        "div %0, 2")
+        "div %0, %6")
       " : i64\n"
       (cond
         [(= mode 1) "%2 = addr_of %0\n"]

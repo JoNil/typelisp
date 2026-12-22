@@ -40713,7 +40713,7 @@
       (and
         (not (or (= ty.bits 17) (= ty.bits 19)))
         (match op
-          [(or (Div) (Mod)) true]
+          [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
           [_ false])
         (ir.compiler-ir-literal-divisor-safe? (& rhs) ty))]
     [_ false]))
@@ -40724,7 +40724,7 @@
       (if (and
         (not (or (= ty.bits 17) (= ty.bits 19)))
         (match op
-          [(or (Div) (Mod)) true]
+          [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
           [_ false])
         (ir.compiler-ir-literal-divisor-safe? (& rhs) ty))
         5

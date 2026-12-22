@@ -10674,7 +10674,10 @@
        bounds_check %0, 8 message \"ok\"
        switch %0 base 1 [] default other : i64
        %1 = safe_mod %0, %1 : i64
-       %1 = mod %0, 7 : i64"))
+       %1 = mod %0, %1 : i64
+       %1 = mod %0, 0 : i64
+       %1 = mod %0, -1 : i64
+       %1 = mod %0, 256 : u8"))
 
 (define (compiler-reg-early-scratch-slot-range-ok?
   [model : (& model reg.CompilerRegEarlyScratchModel)]
