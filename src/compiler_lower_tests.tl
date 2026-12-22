@@ -18874,7 +18874,6 @@
     [(OrderedCompact) "OrderedCompact"]
     [(ExplicitAtomic) "ExplicitAtomic"]
     [(ScalarCrossLane) "ScalarCrossLane"]
-    [(IndexType) "IndexType"]
     [(MapShape) "MapShape"]
     [(DuplicateDestination) "DuplicateDestination"]
     [(DependentStores) "DependentStores"]
