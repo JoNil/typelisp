@@ -1,11 +1,10 @@
 #!/usr/bin/env sh
-# Compare the same source census on both trees. Only production writes gate,
-# charged to the file declaring the global even when the writer is elsewhere.
-# --count prints the production total alone. --list prints class, file and
-# name as TSV. Both read the working tree without requiring a Git base.
+# --count reports certainly written production globals. --gate-count includes
+# uncertain uses. --list prints certain class (- if none), file, name and gate
+# class as TSV. --difference lists the extra production names, by owner.
 set -eu
 usage() {
-    echo 'usage: scripts/check-compiler-global-count.sh [--base REV | --count | --list | --self-test]' >&2
+    echo 'usage: scripts/check-compiler-global-count.sh [--base REV | --count | --gate-count | --list | --difference | --self-test]' >&2
     exit "$1"
 }
 
@@ -15,7 +14,7 @@ case ${1:-} in
     '') [ "$#" = 0 ] || usage 2 ;;
     --base) [ "$#" = 2 ] && [ -n "$2" ] || usage 2; BASE_OVERRIDE=$2; shift ;;
     --base=?*) BASE_OVERRIDE=${1#--base=} ;;
-    --count|--list|--self-test) mode=$1 ;;
+    --count|--gate-count|--list|--difference|--self-test) mode=$1 ;;
     --help|-h) usage 0 ;;
     *) usage 2 ;;
 esac
@@ -52,15 +51,23 @@ check() {
     scan "$work/base" > "$work/before"
     scan "$ROOT" > "$work/after"
     awk -F '\t' '
-        FILENAME == ARGV[1] { if ($1 == "prod") before[$2]++; next }
-        $1 == "prod" { after[$2]++ }
-        $1 == "test" && $2 ~ /_tests\.tl$/ { fixtures++; next }
-        { total[$1]++ }
+        function tally(metric, kind) {
+            if (kind == "test" && $2 ~ /_tests\.tl$/) kind = "fixture"
+            total[metric,kind]++
+        }
+        function report(metric) {
+            printf "compiler globals %s: %d production, %d test-only (+%d in test files), %d profile, %d stress\n",
+                metric, total[metric,"prod"], total[metric,"test"], total[metric,"fixture"],
+                total[metric,"profile"], total[metric,"stress"]
+        }
+        FILENAME == ARGV[1] { if ($4 == "prod") before[$2]++; next }
+        $4 == "prod" { after[$2]++ }
+        { tally("certainly written", $1); tally("counted by the gate", $4) }
         END {
-            printf "compiler globals: %d production, %d test-only (+%d in test files), %d profile, %d stress\n",
-                total["prod"], total["test"], fixtures, total["profile"], total["stress"]
+            report("certainly written")
+            report("counted by the gate")
             for (file in after) if (after[file] > before[file]) {
-                printf "%s: %d mutated globals exceed base %d\n", file, after[file], before[file]
+                printf "%s: %d counted globals exceed base %d\n", file, after[file], before[file]
                 failed = 1
             }
             exit failed
@@ -78,8 +85,7 @@ self_test() {
     ROOT=$work/repo
     git init -q -b main "$ROOT"
     mkdir "$ROOT/src"
-    # Check these forms with the same compiler that built the counter. Only
-    # actual places are written, even when a function has a macro-like name.
+    # Check direct writes, patterns and ordinary calls with the same compiler.
     cat > "$ROOT/src/compiler_writes.tl" <<'EOF'
 (import stdlib.core_macros as core)
 (defstruct Pair (field i64) (other i64))
@@ -89,6 +95,8 @@ self_test() {
 (define other : i64 0)
 (define pair : i64 0)
 (define untouched : i64 0)
+(define argument : i64 0)
+(define forwarded : (Array i64 1) (array 0))
 (define a : (Array i64 1) (array 0))
 (define b : (__tl_dyn-array i64) (__tl_make-array i64 0))
 (define c : (Array i64 1) (array 0))
@@ -99,6 +107,7 @@ self_test() {
 (define inc : i64 0)
 (define dec : i64 0)
 (define (take! [x : i64]) : i64 x)
+(define (define [arg : (Array i64 1)]) (set! (array-ref arg 0) 1))
 (define (swap! [x : i64] [y : i64]) : i64 (+ x y))
 (define (*= [x : i64] [y : i64]) : i64 (* x y))
 (define (main) : i64
@@ -115,10 +124,45 @@ self_test() {
   (match (Row (Pair 1 4))
     [(fields [(Pair local _) pair]) (set! local 2) (set! pair 3)])
   (take! untouched)
+  (take! argument)
+  (define forwarded)
   (swap! untouched other)
   (*= untouched 2))
 EOF
     "$COMPILER" check "$ROOT/src/compiler_writes.tl" --stdlib-root stdlib
+    cat > "$ROOT/src/helper.tl" <<'EOF'
+(defmacro (take! [slot : Expr]) : Expr
+  `(set! ,slot 1))
+EOF
+    cat > "$ROOT/src/compiler_views.tl" <<'EOF'
+(import stdlib.byte_buf)
+(import helper.take!)
+(import helper.take! as turn)
+(define taken : i64 0)
+(define renamed : i64 0)
+(define invented : i64 0)
+(define slots : (Array i64 1) (array 0))
+(define bytes-owned : (__tl_dyn-array u8) (__tl_make-array u8 1))
+(define whole : (Array i64 1) (array 0))
+(define read-only : i64 0)
+(define never-used : i64 0)
+(define (poke [s : (&mut (Slice i64))])
+  (set! (array-ref s 0) 1))
+(defmacro (moonbeam [x : Expr]) : Expr
+  `(turn ,x))
+(define (main) : i64
+  (take! taken)
+  (turn renamed)
+  (moonbeam invented)
+  (poke (slice-mut-view slots 0 1))
+  (let [view (__tl_bytes-mut-view bytes-owned 0 1)]
+    (byte_buf.bytes-set! view 0 (cast 1 : u8)))
+  (let [view (slice-mut-view whole 0 1)]
+    [halves (slice-split-at-mut view 1)]
+    (poke (tuple-ref halves 0)))
+  (+ read-only 1))
+EOF
+    "$COMPILER" check "$ROOT/src/compiler_views.tl" --stdlib-root stdlib
     cd "$ROOT"
     cat > src/compiler_a.tl <<'EOF'
 (define a : i64 0)
@@ -168,28 +212,32 @@ EOF
 (cfg (all other route-stress) (define s : i64 0))
 (define (extra) (cfg compile-profile (set! p 1)) (cfg route-stress (set! s 1)))
 EOF
-    echo '(define x : i64 0)' > src/compiler_b.tl
+    echo '(define x : i64 0) (define y : (Array i64 1) (array 0))' > src/compiler_b.tl
     echo '(import compiler_a) (define (test-it) (compiler_a.setter))' > src/caller_tests.tl
     cat > src/caller.tl <<'EOF'
 (cfg linux (import compiler_a as m))
 (define (caller) (m.store m.unused m.i m.j.x))
 EOF
     scan . > "$work/got"
-    awk '{print $1, $2, $3}' "$work/got" > "$work/actual"
+    tr '\t' ' ' < "$work/got" > "$work/actual"
     {
-        for name in a b c d e f g h i j; do echo "prod src/compiler_a.tl $name"; done
-        for name in a b c dec field inc items left live pair right; do echo "prod src/compiler_writes.tl $name"; done
-        echo 'profile src/compiler_a.tl p'
-        echo 'stress src/compiler_a.tl s'
-        echo 'test src/compiler_a.tl inline'
-        echo 'test src/compiler_a.tl only'
-        echo 'test src/compiler_a.tl t'
+        for name in address unused; do echo "- src/compiler_a.tl $name prod"; done
+        for name in bytes-owned invented slots whole; do echo "- src/compiler_views.tl $name prod"; done
+        for name in argument forwarded other untouched; do echo "- src/compiler_writes.tl $name prod"; done
+        for name in a b c d e f g h i j; do echo "prod src/compiler_a.tl $name prod"; done
+        for name in renamed taken; do echo "prod src/compiler_views.tl $name prod"; done
+        for name in a b c dec field inc items left live pair right; do echo "prod src/compiler_writes.tl $name prod"; done
+        echo 'profile src/compiler_a.tl p profile'
+        echo 'stress src/compiler_a.tl s stress'
+        echo 'test src/compiler_a.tl inline test'
+        echo 'test src/compiler_a.tl only prod'
+        echo 'test src/compiler_a.tl t test'
     } > "$work/expected"
     diff -u "$work/expected" "$work/actual"
     git add src
     fixture_commit base
     git branch feature
-    echo '(import compiler_b as m) (define (caller) (set! m.x 1))' > src/caller.tl
+    echo '(import compiler_b.x as z) (define (caller) (unfamiliar z))' > src/caller.tl
     echo '(define y : i64 0) (define (write) (set! y 1))' > src/compiler_new.tl
     git add src
     fixture_commit upstream
@@ -200,10 +248,23 @@ EOF
     # The upstream tip matches the new totals, the fork point does not.
     git restore --source=main -- src/caller.tl src/compiler_new.tl
     if (check) > "$work/log" 2>&1; then fail 'accepted per-file growth at a flat total'; fi
-    grep -q 'compiler_b.tl: 1 mutated globals exceed base 0' "$work/log"
-    grep -q 'compiler_new.tl: 1 mutated globals exceed base 0' "$work/log"
+    grep -q 'compiler_b.tl: 1 counted globals exceed base 0' "$work/log"
+    grep -q 'compiler_new.tl: 1 counted globals exceed base 0' "$work/log"
     BASE_OVERRIDE=main
     check > "$work/log"
+    echo '(import compiler_b.*) (define (again) (opaque (array-ref y 0)))' > src/another.tl
+    if (check) > "$work/log" 2>&1; then fail 'accepted unknown use through wildcard import'; fi
+    grep -q 'compiler_b.tl: 2 counted globals exceed base 1' "$work/log"
+    # Neither a local shadow nor the last cfg alias may hide the other owner.
+    echo '(define y : (Array i64 1) (array 0))' > src/compiler_c.tl
+    cat > src/another.tl <<'EOF'
+(cfg linux (import compiler_b as data))
+(cfg windows (import compiler_c as data))
+(define (caller) (let [data 0] (opaque data)) (opaque data.y))
+EOF
+    if (check) > "$work/log" 2>&1; then fail 'accepted alternative imports'; fi
+    grep -q 'compiler_b.tl: 2 counted globals exceed base 1' "$work/log"
+    grep -q 'compiler_c.tl: 1 counted globals exceed base 0' "$work/log"
     echo '(' >> src/caller.tl
     if scan . > "$work/log" 2>&1; then fail 'accepted unreadable form'; fi
     echo 'check-compiler-global-count: self-test passed'
@@ -212,6 +273,12 @@ EOF
 case $mode in
     --self-test) self_test ;;
     --list) scan "$ROOT" ;;
-    --count) scan "$ROOT" > "$work/current"; awk '$1 == "prod" { n++ } END { print n+0 }' "$work/current" ;;
+    --count|--gate-count|--difference)
+        scan "$ROOT" > "$work/current"
+        case $mode in
+            --count) awk '$1 == "prod" { n++ } END { print n+0 }' "$work/current" ;;
+            --gate-count) awk '$4 == "prod" { n++ } END { print n+0 }' "$work/current" ;;
+            --difference) awk -F '\t' '$4 == "prod" && $1 != "prod" { print $2 "\t" $3 }' "$work/current" ;;
+        esac ;;
     check) check ;;
 esac

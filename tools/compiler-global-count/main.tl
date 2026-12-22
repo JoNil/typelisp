@@ -12,34 +12,20 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.math)
-(import (hashmap.hashmap String i64) as table)
+(import (hashmap.hashmap String i64) as m)
 
-(define (read-file [path : (& str)]) : reader.SpannedSexpr
+(define (read-file [path : String]) : reader.ResultSpannedSexpr
   (let
-    [source (byte_buf.to-string (io.read-file (string.copy path)))]
-    (match (lex.spanned-result (& source))
-      [(Err err)
-        (io.error
-          (string.concat3-borrowed path ": " (token.source-error-message err)))]
-      [(Ok tokens)
-        (let
-          [cursor (__tl_make-array i64 1)]
-          [forms (reader.spanned-sexpr-builder-new)]
-          (while (!=
-            (reader.peek-spanned-tag (& tokens) (& cursor))
-            (token.tag-end))
-            (match (reader.form-spanned-result (& tokens) (&mut cursor))
-              [(Err err)
-                (io.error
-                  (string.concat3-borrowed
-                    path
-                    ": "
-                    (token.source-error-message err)))]
-              [(Ok form)
-                (set! forms (reader.spanned-sexpr-builder-push forms form))]))
-          (reader.spanned-sexpr-list-from-builder
-            forms
-            (token.SourceSpan 1 1 1 1)))])))
+    [source (byte_buf.to-string (io.read-file path))]
+    [tokens (try (lex.spanned-result (& source)))]
+    [cursor (__tl_make-array i64 1)]
+    (reader.list-spanned-items-result
+      (& tokens)
+      (&mut cursor)
+      (token.SourceSpan 1 1 1 1)
+      (token.tag-end)
+      (reader.spanned-sexpr-builder-new)
+      false)))
 
 ;; The smallest class wins across uses. A declaration or enclosing cfg can
 ;; restrict a write even when the enclosing function is used in production.
@@ -54,21 +40,30 @@
 (define absent : i64
   4)
 
+(defenum Use
+  (Top)
+  (Read)
+  (Unknown)
+  (Write))
+
 (defstruct Census
   (indexing bool)
   (module-id i64)
-  (declarations table.Map)
-  (references table.Map)
-  (macros table.Map)
-  (writes table.Map))
+  (imports scope.SymI64Env)
+  (declarations m.Map)
+  (scalars m.Map)
+  (references m.Map)
+  (macros m.Map)
+  (certain m.Map)
+  (gate m.Map))
 
-(define (lookup [map : (& table.Map)] [key : (& str)] [fallback : i64]) : i64
-  (table.lookup-value-or (table.get-borrowed map key) fallback))
+(define (lookup [map : (& m.Map)] [key : (& str)] [fallback : i64]) : i64
+  (m.lookup-value-or (m.get-borrowed map key) fallback))
 
-(define (record! [map : (&mut table.Map)] [key : (& str)] [mode : i64])
+(define (record! [map : (&mut m.Map)] [key : (& str)] [mode : i64])
   (when
     (< mode (lookup map key absent))
-    (table.insert-ref! map (string.copy key) mode)))
+    (m.insert-ref! map (string.copy key) mode)))
 
 (define (symbol [form : reader.SpannedSexpr]) : i64
   (match form
@@ -85,23 +80,6 @@
     (names.intern-leading-dot-id id)
     id))
 
-;; Positive bindings denote imported modules, negative ones lexical bindings.
-;; Consume the alias if present, then take just the first field of the path.
-(define (resolve [owner : i64] [env : scope.SymI64Env] [id : i64]) : String
-  (when (< id 0) (return ""))
-  (let
-    [base (root id)]
-    [binding (scope.sym-i64-lookup-id-or (& env) base 0)]
-    (when (< binding 0) (return ""))
-    (when
-      (> binding 0)
-      (let
-        [tail (names.intern-dotted-tail-id id)]
-        (when (< tail 0) (return ""))
-        (set! owner (- binding 1))
-        (set! base (root tail))))
-    (string.concat3 (names.intern-str owner) "." (names.intern-str base))))
-
 (define (predicate [form : reader.SpannedSexpr] [negated : bool]) : i64
   (match (reader.spanned-sexpr-items form)
     [(slice op & parts)
@@ -110,18 +88,14 @@
         (return (predicate (array-ref parts 0) (not negated))))
       (let
         [all? (= (string.eq (text op) "all") (not negated))]
-        [mode
-          (if all?
-            prod
-            tests)]
+        [mode prod]
+        (unless all? (set! mode tests))
         (for [part parts]
           (let
             [branch (predicate (deref part) negated)]
-            (set!
-              mode
-              (if all?
-                (math.i64-max mode branch)
-                (math.i64-min mode branch)))))
+            (if all?
+              (set! mode (math.i64-max mode branch))
+              (set! mode (math.i64-min mode branch)))))
         mode)]
     [_
       (let
@@ -133,165 +107,151 @@
           [(string.contains flag "stress") stress]
           [else prod]))]))
 
-;; The implicit prelude can also be imported under a module alias.
-(define (prelude-name [env : scope.SymI64Env] [op : reader.SpannedSexpr]) : String
-  (let
-    [id (symbol op)]
-    (when
-      (and (>= id 0) (names.intern-dotted? id))
-      (let
-        [binding (scope.sym-i64-lookup-id-or (& env) (root id) 0)]
-        (when
-          (and
-            (> binding 0)
-            (string.eq (names.intern-str (- binding 1)) "stdlib.core_macros"))
-          (return (names.intern-str (names.intern-dotted-tail-id id))))))
-    (text op)))
+(define (qualified [owner : i64] [id : i64]) : String
+  (when (or (< owner 0) (< id 0)) (return ""))
+  (string.concat3 (names.intern-str owner) "." (names.intern-str id)))
 
-;; One bit per operand. Array take writes both storage and its liveness
-;; bitmap. A named borrow puts the lifetime before the place.
-(define (places
-  [c : (& Census)]
+;; Only the campaign inventory uses caller evidence. The gate charges a
+;; production helper even if every visible caller happens to be a test.
+(define (observe!
+  [c : (&mut Census)]
+  [caller : i64]
+  [mode : i64]
+  [use : Use]
+  [key : String]) : i64
+  (when c.indexing (record! (&mut c.references) key mode) (return -1))
+  (let
+    [kind (math.i64-max mode (lookup (& c.declarations) key absent))]
+    (when
+      (and
+        (< kind absent)
+        (not (and (= use Read) (= (lookup (& c.scalars) key 0) 1))))
+      (record! (&mut c.gate) key kind)
+      (when
+        (= use Write)
+        (let
+          [owner (qualified c.module-id caller)]
+          [source (lookup (& c.references) owner prod)]
+          (record! (&mut c.certain) key (math.i64-max kind source))))))
+  (match key
+    [(or "stdlib.core_macros.+=" "stdlib.core_macros.-="
+         "stdlib.core_macros.__tl-project-set-field"
+         "stdlib.core_macros.__tl-project-set-field-name")
+      1]
+    [_ (lookup (& c.macros) key -1)]))
+
+;; Try all bindings, including alternative cfg imports. A dotted spelling
+;; can project a local global, a selected item or a qualified member. Keep
+;; the root in each case. Only an actual lexical binding shadows them.
+(define (reference!
+  [c : (&mut Census)]
   [env : scope.SymI64Env]
-  [op : reader.SpannedSexpr]
-  [arity : i64]) : i64
-  (match (text op)
+  [caller : i64]
+  [mode : i64]
+  [use : Use]
+  [id : i64]) : i64
+  (when (< id 0) (return -1))
+  (let
+    [base (root id)]
+    [mask : i64 -1]
+    [binding (scope.sym-i64-lookup-id-or (& env) base 1)]
+    (when (< binding 0) (return -1))
+    ;; A prelude-style binder may shadow the global. Count it conservatively.
+    (when (= binding 0) (set! use Unknown))
+    (unless
+      (and c.indexing (= id caller))
+      (set! mask (observe! c caller mode use (qualified c.module-id base))))
+    (for [alias (array base -1)]
+      (let
+        [cursor c.imports.head]
+        (while true
+          (let
+            [target
+              (scope.sym-i64-next-key-of! (& c.imports) (&mut cursor) alias -1)]
+            (when (< target 0) (break))
+            (let
+              [key
+                (if (= alias -1)
+                  (qualified (names.intern-dotted-prefix-id target) base)
+                  (names.intern-str target))]
+              (set! mask (math.i64-max mask (observe! c caller mode use key))))
+            (when
+              (and (= alias base) (names.intern-dotted? id))
+              (let
+                [key (qualified target (root (names.intern-dotted-tail-id id)))]
+                (set! mask (math.i64-max mask (observe! c caller mode use key)))))))))
+    mask))
+
+;; Direct write evidence is independent of the gate. Propagate a place
+;; through projections and through unquoted macro parameters, one bit per
+;; operand. A named borrow puts its lifetime before the place.
+(define (places [head : (& str)] [use : Use] [arity : i64] [mask : i64]) : i64
+  (match head
     ["&mut"
       (if (= arity 2)
         2
         1)]
     ["__tl_array-take!" 3]
+    [(or "+=" "-=" "__tl-project-set-field" "__tl-project-set-field-name")
+      (if (< mask 0)
+        1
+        mask)]
     [(or "set!" "replace!" "__tl_array-set!" "__tl_array-push!" "array-set!") 1]
-    [_
-      ;; Local macros shadow the prelude, including macros with no writes.
-      (unless
-        c.indexing
-        (let
-          [mask (lookup (& c.macros) (resolve c.module-id env (symbol op)) -1)]
-          (when (>= mask 0) (return mask))))
-      (match (prelude-name env op)
-        [(or "+=" "-=" "__tl-project-set-field" "__tl-project-set-field-name")
-          1]
-        [_ 0])]))
-
-(define (write!
-  [c : (&mut Census)]
-  [env : scope.SymI64Env]
-  [caller : i64]
-  [mode : i64]
-  [place : reader.SpannedSexpr])
-  (match (reader.spanned-sexpr-items place)
-    [(slice op arg & _)
-      ;; The reader lowers trailing .field to __tl_struct-get. Quoted
-      ;; templates also admit the older struct-get and box spellings.
-      (match (prelude-name env op)
-        [(or "array-ref" "__tl_array-ref" "tuple-ref" "__tl_struct-get"
-             "struct-get" "deref" "__tl_box-get" "__tl_box-take" "box-get"
-             "box-take" "__tl-project-field" "__tl-project-field-name"
-             "__tl-box-place" "slice-mut-view")
-          (write! c env caller mode arg)]
-        ["unquote"
-          ;; An unquoted formal in a template place writes the corresponding
-          ;; actual at each invocation. Formal i has binding -2-i.
-          (when
-            (and c.indexing (>= (symbol arg) 0))
-            (let
-              [slot (scope.sym-i64-lookup-id-or (& env) (root (symbol arg)) -1)]
-              (when
-                (< slot -1)
-                (when (< slot -64) (io.error "macro place beyond 63 operands"))
-                (let
-                  [key (resolve c.module-id (scope.sym-i64-empty) caller)]
-                  [mask (lookup (& c.macros) key 0)]
-                  (table.insert-ref!
-                    (&mut c.macros)
-                    key
-                    (bit-or mask (shl 1 (- -2 slot))))))))]
-        [_ unit])]
-    [_
-      (unless
-        c.indexing
-        (let
-          [key (resolve c.module-id env (symbol place))]
-          [decl (lookup (& c.declarations) key absent)]
-          (when
-            (!= decl absent)
-            (record! (&mut c.writes) key (math.i64-max decl mode)))))]))
+    [(or "array-ref" "__tl_array-ref" "tuple-ref" "__tl_struct-get" "struct-get"
+         "deref" "__tl_box-get" "__tl_box-take" "box-get" "box-take"
+         "__tl-project-field" "__tl-project-field-name" "__tl-box-place"
+         "slice-mut-view")
+      (if (= use Write)
+        1
+        0)]
+    [_ (math.i64-max mask 0)]))
 
 (define (bind-pattern [env : scope.SymI64Env] [form : reader.SpannedSexpr]) : scope.SymI64Env
-  (match (reader.sexpr-view form)
-    [(Sym _) (scope.sym-i64-bind-id env (symbol form) -1)]
-    [(List (slice head & children))
-      (let
-        [fields? (string.eq (text head) "fields")]
-        (for [child children]
-          (let
-            [pattern (deref child)]
-            ;; A bare field binds itself. [pattern field] binds only pattern.
-            (when
-              fields?
-              (match (reader.spanned-sexpr-view pattern)
-                [(BracketList (slice inner _) _) (set! pattern inner)]
-                [_ unit]))
-            (set! env (bind-pattern env pattern)))))
+  (match (reader.spanned-sexpr-view form)
+    [(Sym _ _) (scope.sym-i64-bind-id env (symbol form) -1)]
+    ;; A bare field binds itself. [pattern field] binds only pattern.
+    [(BracketList (slice inner _) _) (bind-pattern env inner)]
+    [(List (slice _ & children) _)
+      (for [child children]
+        (set! env (bind-pattern env (deref child))))
       env]
     [_ env]))
-
-;; Only observed non-production uses demote a writer. A new helper with no
-;; callers still counts as production.
-(define (definition!
-  [c : (&mut Census)]
-  [caller : i64]
-  [global? : bool]
-  [macro? : bool]
-  [mode : i64]) : i64
-  (let
-    [key (resolve c.module-id (scope.sym-i64-empty) caller)]
-    (unless
-      c.indexing
-      (return (math.i64-max mode (lookup (& c.references) key prod))))
-    (when
-      (and global? (string.is-string-prefix-at key "compiler_" 0))
-      (record! (&mut c.declarations) key mode))
-    (when
-      (and macro? (< (lookup (& c.macros) key -1) 0))
-      (table.insert-ref! (&mut c.macros) key 0))
-    mode))
 
 (define (walk
   [c : (&mut Census)]
   [env : scope.SymI64Env]
   [caller : i64]
   [mode : i64]
+  [use : Use]
   [form : reader.SpannedSexpr])
   (match (reader.spanned-sexpr-view form)
     [(Sym _ _)
-      (when
-        (and c.indexing (!= (symbol form) caller))
-        (let
-          [key (resolve c.module-id env (symbol form))]
-          (unless (string.eq key "") (record! (&mut c.references) key mode))))]
+      (reference! c env caller mode use (symbol form))
+      unit]
     [(BracketList items _)
       (for [item items]
-        (walk c env caller mode (deref item)))]
+        (walk c env caller mode Unknown (deref item)))]
     [(List (slice op & args) _)
       (let
         [head (text op)]
         [n (length args)]
         [start : i64 0]
+        [mask : i64 0]
+        [child Unknown]
+        ;; Declaration keywords can also name ordinary expression calls.
+        [typed? (and (> n 2) (string.eq (text (array-ref args 1)) ":"))]
+        (unless
+          (or (= use Top) typed?)
+          (match head
+            [(or "define" "defmacro") (set! head "")]
+            [_ unit]))
         (match head
-          [(or "quote" "import" "defstruct" "defenum" "extern") (return unit)]
-          ["test" (set! mode tests)]
           ["cfg"
             (for [i (iterator.range 1 n)]
               (let
                 [branch (predicate (array-ref args 0) (= i 2))]
-                (walk
-                  c
-                  env
-                  caller
-                  (math.i64-max mode branch)
-                  (array-ref args i))))
+                [kind (math.i64-max mode branch)]
+                (walk c env caller kind use (array-ref args i))))
             (return unit)]
           [(or "define" "defmacro" "lambda" "with" "foreach")
             (when (= n 0) (return unit))
@@ -299,95 +259,127 @@
               [sig (array-ref args 0)]
               [params (reader.spanned-sexpr-items sig)]
               [macro? (string.eq head "defmacro")]
+              [resource?
+                (or (string.eq head "with") (string.eq head "foreach"))]
               (set! start 1)
+              (set! child Read)
               (when
                 (or macro? (string.eq head "define"))
-                (set!
-                  caller
-                  (symbol
-                    (if (> (length params) 0)
-                      (array-ref params 0)
-                      sig)))
-                (set!
-                  mode
-                  (definition! c caller (>= (symbol sig) 0) macro? mode)))
+                (set! caller (symbol sig))
+                (when
+                  (> (length params) 0)
+                  (set! caller (symbol (array-ref params 0))))
+                (when
+                  c.indexing
+                  (let
+                    [key (qualified c.module-id caller)]
+                    (when macro? (record! (&mut c.macros) key 0))
+                    (when
+                      (and (>= (symbol sig) 0) (> n 2))
+                      (record! (&mut c.declarations) key mode)
+                      (match (text (array-ref args 2))
+                        [(or "i64" "i32" "i16" "i8" "u64" "u32" "u16" "u8" "f32"
+                             "f64" "bool" "char")
+                          (record! (&mut c.scalars) key 1)]
+                        [_ (record! (&mut c.scalars) key 0)])))))
               (for [i (iterator.range 0 (length params))]
                 (match (reader.spanned-sexpr-view (array-ref params i))
                   [(BracketList (slice name & values) _)
                     (when
-                      (or (string.eq head "with") (string.eq head "foreach"))
+                      resource?
                       (for [v values]
-                        (walk c env caller mode (deref v))))
+                        (walk c env caller mode Unknown (deref v))))
                     (let
-                      [binding
-                        (if macro?
-                          (- -1 i)
-                          -1)]
-                      (set!
-                        env
-                        (scope.sym-i64-bind-id env (symbol name) binding)))]
+                      [slot : i64 -1]
+                      (when macro? (set! slot (- -1 i)))
+                      (set! env (scope.sym-i64-bind-id env (symbol name) slot)))]
                   [_ unit]))
-              (when
-                (and (> n 2) (string.eq (text (array-ref args 1)) ":"))
-                (set! start 3)))]
-          [(or "let" "for" "any?" "all?")
+              (when typed? (set! start 3)))]
+          ["let"
+            (set! child Read)
             (while (< start n)
               (match (reader.spanned-sexpr-view (array-ref args start))
-                [(BracketList (slice name & values) _)
-                  ;; A typed let's (&mut lifetime T) is not a borrow.
-                  (let
-                    [skip : i64
-                      (if (and
-                        (> (length values) 2)
-                        (string.eq (text (array-ref values 0)) ":"))
-                        2
-                        0)]
-                    (for [i (iterator.range skip (length values))]
-                      (walk c env caller mode (array-ref values i))))
+                [(BracketList (slice name value & rest) _)
+                  (when (= (length rest) 2) (set! value (array-ref rest 1)))
+                  (walk c env caller mode Read value)
                   (set! env (bind-pattern env name))
                   (+= start 1)]
                 [_ (break)]))]
           ["match"
-            (for [i (iterator.range 0 n)]
-              (match (reader.spanned-sexpr-view (array-ref args i))
+            (for [arg args]
+              (match (reader.spanned-sexpr-view (deref arg))
                 [(BracketList (slice pattern & body) _)
                   (let
                     [arm (bind-pattern env pattern)]
-                    (for [child body]
-                      (walk c arm caller mode (deref child))))]
-                [_ (walk c env caller mode (array-ref args i))]))
+                    (for [item body]
+                      (walk c arm caller mode Read (deref item))))]
+                [_ (walk c env caller mode Unknown (deref arg))]))
             (return unit)]
           [_
-            (walk c env caller mode op)
-            (let
-              [mask (places c env op n)]
-              [i : i64 0]
-              (while (and (!= mask 0) (< i n))
+            (when
+              (and c.indexing (= use Write) (string.eq head "unquote") (= n 1))
+              (let
+                [id (symbol (array-ref args 0))]
+                [slot (scope.sym-i64-lookup-id-or (& env) id -1)]
                 (when
-                  (!= (bit-and mask 1) 0)
-                  (write! c env caller mode (array-ref args i)))
-                (set! mask (shr mask 1))
-                (+= i 1)))])
+                  (and (< slot -1) (>= slot -64))
+                  (let
+                    [key (qualified c.module-id caller)]
+                    [bits (lookup (& c.macros) key 0)]
+                    [bit (shl 1 (- -2 slot))]
+                    (m.insert-ref! (&mut c.macros) key (bit-or bits bit))))))
+            (when (< (symbol op) 0) (walk c env caller mode Unknown op))
+            (let
+              [known (reference! c env caller mode Unknown (symbol op))]
+              (set! mask (places head use n known)))
+            ;; Calls, projections, addresses and new syntax default to Unknown.
+            ;; Only reserved scalar operators and bare scalar values in body
+            ;; position qualify as reads. A macro can replace a prelude name.
+            (match head
+              [(or "+" "-" "*" "/" "%" "=" "!=" "<" "<=" ">" ">=" "neg" "not"
+                   "begin" "if" "while" "unsafe" "return")
+                (unless (= use Unknown) (set! child Read))]
+              ["test" (when (= use Top) (set! mode tests) (set! start 1))]
+              ["module" (when (= use Top) (set! start 1) (set! child Top))]
+              [(or "import" "defstruct" "defenum" "extern")
+                (when
+                  (and (= use Top) (> n 0) (>= (symbol (array-ref args 0)) 0))
+                  (return unit))]
+              [_ unit])])
         (for [i (iterator.range start n)]
-          (walk c env caller mode (array-ref args i))))]
+          (let
+            [arg (array-ref args i)]
+            [role child]
+            (when (= (bit-and mask 1) 1) (set! role Write))
+            (walk c env caller mode role arg)
+            (set! mask (shr mask 1))
+            (match head
+              [(or "for" "any?" "all?")
+                (match (reader.spanned-sexpr-view arg)
+                  [(BracketList (slice name & _) _)
+                    (set! env (scope.sym-i64-bind-id env (symbol name) 0))]
+                  [_ unit])]
+              [_ unit]))))]
     [_ unit]))
 
 (define (imports [env : scope.SymI64Env] [form : reader.SpannedSexpr]) : scope.SymI64Env
   (match (reader.spanned-sexpr-items form)
     [(slice op target & rest)
       (match (text op)
-        ["cfg"
-          (for [child rest]
-            (set! env (imports env (deref child))))]
+        [(or "cfg" "module")
+          (for [item rest]
+            (set! env (imports env (deref item))))]
         ["import"
-          (when
-            (>= (symbol target) 0)
+          (let
+            [id (symbol target)]
+            (when (< id 0) (return env))
             (let
-              [alias
-                (if (= (length rest) 2)
-                  (symbol (array-ref rest 1))
-                  (names.intern-dotted-final-id (symbol target)))]
-              (set! env (scope.sym-i64-bind-id env alias (+ 1 (symbol target))))))]
+              [alias (names.intern-dotted-final-id id)]
+              (when
+                (= (length rest) 2)
+                (set! alias (symbol (array-ref rest 1))))
+              (when (string.eq (names.intern-str alias) "*") (set! alias -1))
+              (set! env (scope.sym-i64-bind-id env id alias))))]
         [_ unit])]
     [_ unit])
   env)
@@ -398,49 +390,50 @@
   (names.intern-reset!)
   (reader.sp-node-pool-reset!)
   (let
-    [forms (reader.spanned-sexpr-items (read-file path))]
+    [forms
+      (match (read-file (string.copy path))
+        [(Ok content) (reader.spanned-sexpr-items content)]
+        [(Err err)
+          (io.error
+            (string.concat3-borrowed path ": " (token.source-error-message err)))])]
     [env (scope.sym-i64-empty)]
-    [name (string.substring path 4 (- (string.string-length path) 7))]
+    [size (- (string.string-length path) 7)]
+    [name (string.substring path 4 size)]
     [mode
       (if (or
         (string.is-string-prefix-at name "tests/" 0)
         (string.is-string-prefix-at name "test_" 0)
-        (string.is-string-prefix-at
-          name
-          "_tests"
-          (- (string.string-length name) 6)))
+        (string.is-string-prefix-at name "_tests" (- size 6)))
         tests
         prod)]
     (set! c.module-id (reader.stable-symbol-id name))
     (for [form forms]
       (set! env (imports env (deref form))))
+    (set! c.imports env)
     (for [form forms]
-      (walk c env -1 mode (deref form)))))
+      (walk c (scope.sym-i64-empty) -1 mode Top (deref form)))))
 
 (define (main) : i64
   (let
     [paths
       (fs.read-dir-split-vec (byte_buf.to-string (io.read-file (io.arg 1))))]
-    [c (Census true 0 (table.new) (table.new) (table.new) (table.new))]
-    [classes (array "prod" "profile" "stress" "test")]
-    ;; Resolve aliases locally on both passes. Index declarations, references
-    ;; and macro places before attributing any writes, regardless of file order.
+    [empty (scope.sym-i64-empty)]
+    [c (Census true 0 empty (m.new) (m.new) (m.new) (m.new) (m.new) (m.new))]
+    [classes (array "prod" "profile" "stress" "test" "-")]
     (for [pass (iterator.range 0 2)]
       (set! c.indexing (= pass 0))
       (for [i (iterator.range 0 (fs.string-vector-len (& paths)))]
         (scan! (&mut c) (fs.string-vector-get (& paths) i ""))))
-    (for [i (iterator.range 0 (table.iter-end (& c.writes)))]
-      (match (table.entry-at (& c.writes) i)
+    (for [i (iterator.range 0 (m.iter-end (& c.gate)))]
+      (match (m.entry-at (& c.gate) i)
         [(EntrySome key mode)
+          (unless (string.is-string-prefix-at key "compiler_" 0) (continue))
           (let
-            [dot (string.index-of-byte key 0 46)]
+            [owner (string.replace (string.copy key) "." ".tl\t")]
             (io.print
-              "{}\tsrc/{}.tl\t{}\n"
-              (array-ref classes mode)
-              (string.substring key 0 dot)
-              (string.substring
-                key
-                (+ dot 1)
-                (- (string.string-length key) (+ dot 1)))))]
+              "{}\tsrc/{}\t{}\n"
+              (array-ref classes (lookup (& c.certain) key absent))
+              owner
+              (array-ref classes mode)))]
         [_ unit]))
     0))
