@@ -152,12 +152,14 @@
 ;; `string-from-bytes` aliases the input, so the graph keeps a copy: input
 ;; bytes end with the scratch arena that read them.
 (define (span-name [bytes : (& b (__tl_dyn-array u8))] [span : (& elf.ElfSpan)]) : String
-  (string.copy
-    (&
-      (unsafe
-        (string-from-bytes
-          (ptr-offset (__tl_array-data (deref bytes)) span.offset)
-          span.size)))))
+  (if (= span.size 0)
+    ""
+    (string.copy
+      (&
+        (unsafe
+          (string-from-bytes
+            (ptr-offset (__tl_array-data (deref bytes)) span.offset)
+            span.size))))))
 
 (define (has-dwarf-cu? [g : (& graph.Graph)]) : bool
   (for [i (iterator.range 0 g.sections.len)]
@@ -503,12 +505,14 @@
               s.payload.size
               0)]
           [contents : (__tl_dyn-array u8) (__tl_make-array u8 n)]
-          (object_layout.compiler-object-layout-copy-bytes!
-            (&mut contents)
-            0
-            obj.bytes
-            s.payload.offset
-            n)
+          (when
+            (> n 0)
+            (object_layout.compiler-object-layout-copy-bytes!
+              (&mut contents)
+              0
+              obj.bytes
+              s.payload.offset
+              n))
           (let
             [section : graph.LinkSection
               (graph.LinkSection
@@ -1056,7 +1060,7 @@
             s.global
             ;; A strong non-common definition cannot leave a demand.
             (or (= s.section graph.undefined) s.common s.weak)
-            (demand? g (graph.global g (& s.name))))
+            (demand? g (graph.winner g j)))
           (let
             [b : i64 (bucket q (& s.name) 0 (string.string-length (& s.name)))]
             [prior : i64 0]

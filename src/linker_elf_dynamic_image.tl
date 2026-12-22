@@ -1907,7 +1907,6 @@
       (match (provide-backtrace-bounds! g)
         [(Ok) unit]
         [(Err why) (return (fail why))]))
-    (graph.resolve-winners! g)
     (for [i (iterator.range 0 g.symbols.len)]
       (let
         [sym : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots i))]

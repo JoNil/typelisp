@@ -1,0 +1,144 @@
+# Binder and macro hygiene in SPMD lowering, plus large-function cast labels
+# (#11707, #11708, #11907, #12105).
+target -
+
+# --- #11707: a helper let binder mutated by set! or a while loop is not the
+# caller's same-named foreach index.
+
+case c420-foreach-index-set-binder-runtime
+source tests/spmd/c420_foreach_index_set_binder.tl
+opt 0 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c420-foreach-index-set-distinct-runtime
+source tests/spmd/c420_foreach_index_set_distinct.tl
+opt 0 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c420-foreach-index-while-binder-runtime
+source tests/spmd/c420_foreach_index_while_binder.tl
+opt 0 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 51
+
+# --- #11708: a macro's masked foreach index does not capture a caller
+# parameter of the same name.
+
+case c420-macro-foreach-if-binder-runtime
+source tests/spmd/c420_macro_foreach_if_binder.tl
+opt 0 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c420-macro-foreach-match-binder-runtime
+source tests/spmd/c420_macro_foreach_match_binder.tl
+opt 0 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 81
+
+# --- #11907: large functions with many f32/f64 and u64 casts build and run at
+# every optimization level.
+
+case c420-cast-dup-f64-u64-build-run
+source tests/spmd/c420_cast_dup_f64_u64.tl
+opt 0 1 2
+mode scalar
+do build-run
+exit 0
+
+case c420-cast-dup-u64-f64-build-run
+source tests/spmd/c420_cast_dup_u64_f64.tl
+opt 0 1 2
+mode scalar
+do build-run
+exit 0
+
+case c420-cast-dup-u64-f32-build-run
+source tests/spmd/c420_cast_dup_u64_f32.tl
+opt 0 1 2
+mode scalar
+do build-run
+exit 0
+
+case c420-cast-dup-f32-u64-build-run
+source tests/spmd/c420_cast_dup_f32_u64.tl
+opt 0 1 2
+mode scalar
+do build-run
+exit 0
+
+# --- #12105: a hygienic macro reading a module global named like a masked
+# index rejects in SIMD modes exactly like an ordinary global, and scalar
+# reads the global value.
+
+case c420-macro-global-foreach-runtime
+source tests/spmd/c420_macro_global_foreach.tl
+opt 0 2
+mode scalar
+do link-run
+exit 77
+
+case c420-macro-global-foreach-reject
+source tests/spmd/c420_macro_global_foreach.tl
+opt 0 2
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains does not support unbound values inside masked vector expressions
+
+case c420-macro-global-helper-runtime
+source tests/spmd/c420_macro_global_helper.tl
+opt 0 2
+mode scalar
+do link-run
+exit 78
+
+case c420-macro-global-helper-reject
+source tests/spmd/c420_macro_global_helper.tl
+opt 0 2
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains does not support unbound values inside masked vector expressions
+
+case c420-global-foreach-control-runtime
+source tests/spmd/c420_global_foreach.tl
+opt 0 2
+mode scalar
+do link-run
+exit 77
+
+case c420-global-foreach-control-reject
+source tests/spmd/c420_global_foreach.tl
+opt 0 2
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains does not support unbound values inside masked vector expressions
+
+case c420-macro-global-foreach-full-runtime
+source tests/spmd/c420_macro_global_foreach_full.tl
+opt 0 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 77
+
+case c420-global-let-control-runtime
+source tests/spmd/c420_global_let.tl
+opt 0 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 77

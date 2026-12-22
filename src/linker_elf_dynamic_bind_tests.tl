@@ -211,7 +211,6 @@
         [2 r-64]
         [3 r-plt32]
         [_ r-pc32]))
-    (graph.resolve-winners! (&mut g))
     (let
       [pol : bind.Policy (policy o)]
       (match (plan-of (& g) (& pol) (& providers))
@@ -492,7 +491,6 @@
       (__tl_make-array bind.Provider 1)]
     (set! (array-ref providers 0) p)
     (ref! (&mut g) text x r-pc32)
-    (graph.resolve-winners! (&mut g))
     (plan-of (& g) (& pol) (& providers))))
 
 (test
@@ -549,7 +547,6 @@
         (__tl_make-array String 0))]
     (set! (array-ref providers 0) (provider "x" bind.provider-object 16 false))
     (ref! (&mut g) text x r-rex-gotpcrelx)
-    (graph.resolve-winners! (&mut g))
     (match (plan-of (& g) (& pol) (& providers))
       [(Ok p)
         (test.assert-false (bind.copied? (& p) x) "no copy")
@@ -579,7 +576,6 @@
     (ref! (&mut g) text x r-rex-gotpcrelx)
     (ref! (&mut g) text x r-gotpcrel)
     (ref! (&mut g) data x r-64)
-    (graph.resolve-winners! (&mut g))
     (match (plan-of (& g) (& pol) (& providers))
       [(Ok p)
         (test.assert-i64-eq
@@ -623,7 +619,6 @@
     (ref! (&mut g) text x r-plt32)
     (ref! (&mut g) text y r-plt32)
     (ref! (&mut g) text h r-plt32)
-    (graph.resolve-winners! (&mut g))
     (plan-of (& g) (& pol) (& providers))))
 
 (define (names-of [a : (& str)] [b : (& str)]) : (__tl_dyn-array String)
@@ -806,7 +801,6 @@
               (array-ref providers 0)
               (provider "x" bind.provider-object 8 false)))
           (ref! (&mut g) from x kind)
-          (graph.resolve-winners! (&mut g))
           (plan-of (& g) (& pol) (& providers))))]
     (assert-rejected
       (check 0 input.rodata r-64 false)
@@ -861,7 +855,6 @@
     (set! (array-ref providers 2) (dso-symbol "cb" 1 0 0 false))
     (ref! (&mut g) text f r-plt32)
     (ref! (&mut g) text other r-plt32)
-    (graph.resolve-winners! (&mut g))
     (match (plan-of (& g) (& pol) (& providers))
       [(Ok first)
         (test.assert-i64-eq
@@ -904,7 +897,6 @@
       (__tl_make-array bind.Provider 0)]
     [pol : bind.Policy (policy 2)]
     (graph.discard! (&mut g) dropped (gc.ComdatLoser))
-    (graph.resolve-winners! (&mut g))
     (match (plan-of (& g) (& pol) (& providers))
       [(Ok p)
         (test.assert-i64-eq (array-length p.dynsym) 1 "one export")
@@ -934,7 +926,6 @@
         unit))
     (ref! (&mut g) text a r-plt32)
     (ref! (&mut g) text b r-plt32)
-    (graph.resolve-winners! (&mut g))
     (plan-of (& g) (& pol) (& providers))))
 
 ;; gABI: the most constraining visibility of the definition and every
@@ -1124,7 +1115,6 @@
       (__tl_make-array bind.Provider 1)]
     [pol : bind.Policy (policy 0)]
     (set! (array-ref providers 0) (dso-symbol "hook" 3 7 4096 false))
-    (graph.resolve-winners! (&mut g))
     (match (plan-of (& g) (& pol) (& providers))
       [(Ok p)
         (test.assert-true (bind.exported? (& p) hook) "hook exported")
@@ -1161,7 +1151,6 @@
     (set! (array-ref providers 2) (dso-symbol "pa" 3 12 16384 false))
     (set! (array-ref providers 3) (dso-symbol "pc" 4 12 16388 false))
     (ref! (&mut g) text pb r-pc32)
-    (graph.resolve-winners! (&mut g))
     (match (plan-of (& g) (& pol) (& providers))
       [(Ok p)
         (test.assert-true (bind.copied? (& p) pb) "pb copied")
@@ -1226,7 +1215,6 @@
         (if (= kind 0)
           r-pc32
           r-rex-gotpcrelx))
-      (graph.resolve-winners! (&mut g))
       (match (plan-of (& g) (& pol) (& providers))
         [(Ok p)
           (test.assert-true (bind.copied? (& p) pb) "pb copied")
@@ -1256,7 +1244,6 @@
         (__tl_make-array bind.Provider 1)]
       [pol : bind.Policy (policy 0)]
       (set! (array-ref providers 0) (dso-symbol "cb" 1 0 0 (= weak 1)))
-      (graph.resolve-winners! (&mut g))
       (if (= weak 0)
         (assert-rejected
           (plan-of (& g) (& pol) (& providers))
@@ -1284,7 +1271,6 @@
             (__tl_make-array bind.Provider 0)]
           [pol : bind.Policy (policy o)]
           (ref! (&mut g) data x kind)
-          (graph.resolve-winners! (&mut g))
           (plan-of (& g) (& pol) (& providers))))]
     [form : (-> i64 i64 i64)
       (lambda ([o : i64] [kind : i64]) : i64
@@ -1326,7 +1312,6 @@
       [pol : bind.Policy (policy o)]
       (ref! (&mut g) text start r-pc32)
       (ref! (&mut g) text rows r-pc32)
-      (graph.resolve-winners! (&mut g))
       (match (plan-of (& g) (& pol) (& providers))
         [(Ok p)
           (test.assert-i64-eq
@@ -1406,7 +1391,6 @@
     (edge-at! (&mut g) text 58 get r-plt32)
     (edge-at! (&mut g) text 66 ti 22)
     (when (> extra 0) (edge-at! (&mut g) text 44 tl extra))
-    (graph.resolve-winners! (&mut g))
     (plan-of (& g) (& pol) (& providers))))
 
 (define (assert-forms
@@ -1487,7 +1471,6 @@
     [pol : bind.Policy (policy 0)]
     (edge-at! (&mut g) text 4 tv 19)
     (edge-at! (&mut g) text 12 other r-plt32)
-    (graph.resolve-winners! (&mut g))
     (assert-rejected
       (plan-of (& g) (& pol) (& providers))
       "TLS sequence without its __tls_get_addr call cannot be relaxed"

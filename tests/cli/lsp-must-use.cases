@@ -5,7 +5,7 @@ target -
 opt -
 
 case lsp-must-use-results
-file discarded.tl
+file lsp-must-use.tl
 (import lsp_frame_core as lsp)
 (import lsp_vector_families as lvf)
 
@@ -56,10 +56,7 @@ file discarded.tl
   (check-cache)
   (server-state)
   unit)
-end-file
-file handled.tl
-(import lsp_frame_core as lsp)
-(import lsp_vector_families as lvf)
+
 
 (define (return-read [f : (-> lsp.LspFrameRead)]) : lsp.LspFrameRead
   (f))
@@ -284,31 +281,29 @@ file handled.tl
   unit)
 end-file
 step source-lint
-run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+run lint "{{dir}}/lsp-must-use.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
 exit 0
 stderr empty
 stdout contains lint: 21 finding(s)
 stdout count-fixed = 21 unused must-use value of type
-stdout contains unused must-use value of type lsp_frame_core/LspFrameRead
-stdout contains unused must-use value of type lsp_frame_core/LspTranscriptResult
-stdout contains unused must-use value of type lsp_frame_core/ResultLspTranscriptBatchEntry
-stdout contains unused must-use value of type lsp_frame_core/LspLengthParse
-stdout contains unused must-use value of type lsp_frame_core/LspStringResult
-stdout contains unused must-use value of type lsp_frame_core/LspUriPath
-stdout contains unused must-use value of type lsp_frame_core/LspInitializeLanguageConfig
-stdout contains unused must-use value of type lsp_frame_core/LspDocumentHandleResult
-stdout contains unused must-use value of type lsp_frame_core/LspHandleResult
-stdout contains unused must-use value of type lsp_frame_core/LspAnalyzeResult
-stdout contains unused must-use value of type lsp_frame_core/LspRenameValidation
-stdout contains unused must-use value of type lsp_frame_core/LspRenameModuleMoveLookup
-stdout contains unused must-use value of type lsp_frame_core/LspEditResult
-stdout contains unused must-use value of type lsp_frame_core/LspSaveResult
-stdout contains unused must-use value of type lsp_frame_core/LspBatchOpResult
-stdout contains unused must-use value of type lsp_frame_core/LspBatchRunResult
-stdout contains unused must-use value of type lsp_frame_core/LspPathParam
-stdout contains unused must-use value of type lsp_frame_core/LspPathLookup
-stdout contains unused must-use value of type lsp_frame_core/LspValidationResult
-stdout contains unused must-use value of type lsp_vector_families/LspCheckCache
-stdout contains unused must-use value of type lsp_vector_families/LspServerState
-stdout contains lint: 0 finding(s)
-stdout not-contains handled.tl:
+stdout contains lsp-must-use.tl:49:3: unused must-use value of type lsp_vector_families/LspServerState
+stdout contains lsp-must-use.tl:48:3: unused must-use value of type lsp_vector_families/LspCheckCache
+stdout contains lsp-must-use.tl:42:3: unused must-use value of type lsp_frame_core/LspValidationResult
+stdout contains lsp-must-use.tl:41:3: unused must-use value of type lsp_frame_core/LspPathLookup
+stdout contains lsp-must-use.tl:40:3: unused must-use value of type lsp_frame_core/LspPathParam
+stdout contains lsp-must-use.tl:39:3: unused must-use value of type lsp_frame_core/LspBatchRunResult
+stdout contains lsp-must-use.tl:38:3: unused must-use value of type lsp_frame_core/LspBatchOpResult
+stdout contains lsp-must-use.tl:37:3: unused must-use value of type lsp_frame_core/LspSaveResult
+stdout contains lsp-must-use.tl:36:3: unused must-use value of type lsp_frame_core/LspEditResult
+stdout contains lsp-must-use.tl:35:3: unused must-use value of type lsp_frame_core/LspRenameModuleMoveLookup
+stdout contains lsp-must-use.tl:34:3: unused must-use value of type lsp_frame_core/LspRenameValidation
+stdout contains lsp-must-use.tl:33:3: unused must-use value of type lsp_frame_core/LspAnalyzeResult
+stdout contains lsp-must-use.tl:32:3: unused must-use value of type lsp_frame_core/LspHandleResult
+stdout contains lsp-must-use.tl:31:3: unused must-use value of type lsp_frame_core/LspDocumentHandleResult
+stdout contains lsp-must-use.tl:30:3: unused must-use value of type lsp_frame_core/LspInitializeLanguageConfig
+stdout contains lsp-must-use.tl:29:3: unused must-use value of type lsp_frame_core/LspUriPath
+stdout contains lsp-must-use.tl:28:3: unused must-use value of type lsp_frame_core/LspStringResult
+stdout contains lsp-must-use.tl:27:3: unused must-use value of type lsp_frame_core/LspLengthParse
+stdout contains lsp-must-use.tl:26:3: unused must-use value of type lsp_frame_core/ResultLspTranscriptBatchEntry
+stdout contains lsp-must-use.tl:25:3: unused must-use value of type lsp_frame_core/LspTranscriptResult
+stdout contains lsp-must-use.tl:24:3: unused must-use value of type lsp_frame_core/LspFrameRead
