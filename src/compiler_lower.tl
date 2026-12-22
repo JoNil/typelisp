@@ -63785,27 +63785,83 @@
     (lower-fresh-block-id state "foreach_tail_body")
     (lower-fresh-block-id state "foreach_exit")))
 
+;; Whether EXPR reads `program-index` or `program-count`. A helper body cannot
+;; name them, so a call holds them only in its arguments.
+(define (lower-spmd-uses-lane-identity?
+  [ctx : tc_core.TcContext]
+  [expr : ast.AstExpr]) : bool
+  (set!
+    expr
+    (ast.ast-expr-unspan-owned-with-segment-bases
+      (tc_core.tc-context-expr-bases ctx)
+      expr))
+  (match (& expr)
+    [(or (SpmdProgramIndex) (SpmdProgramCount)) true]
+    [_ (lower-spmd-any-child? ctx expr lower-spmd-uses-lane-identity? ctx)]))
+
+;; The one-lane tail of a native gang loop. It still belongs to gangs of LANES
+;; consecutive indexes from START-VALUE, so a body that reads lane identity sees
+;; the lane its index has there and the full gang width. Such a body also stays
+;; in this loop once entered: the shared tail header could otherwise start a
+;; predicated gang in the middle of one.
 (define (lower-spmd-foreach-scalar-tail
   [scope : LowerSpmdScope]
   [s : LowerState]
   [index-var : i64]
   [index-ty : ast.AstType]
+  [start-value : ir.CompilerIrValue]
+  [end-value : ir.CompilerIrValue]
+  [lanes : i64]
   [body-id : i64]
   [labels : LowerSpmdForeachLabels]) : ResultLowerExpr
-  (match (try
-    (lower-expr-id
-      (LowerExprScope scope.ctx scope.env scope.type-env)
-      s
-      body-id))
-    [(Expr post-body-state _ _)
-      (Ok
-        (Expr
-          (lower-spmd-end-block
-            (lower-spmd-step-index post-body-state index-var index-ty)
-            (Jump labels.tail-header-label)
-            labels.exit-label)
-          Unit
-          (Unit)))]))
+  (let
+    [identity? : bool
+      (lower-spmd-uses-lane-identity?
+        scope.ctx
+        (lower-context-expr-get scope.ctx body-id))]
+    [data (lower-state-box s)]
+    [outer-lane : i64 (deref data).serialized-lane]
+    [outer-width : i64 (deref data).serialized-width]
+    (when
+      identity?
+      (let
+        [offset : i64
+          (lower-row-origin-binop s Sub (Var index-var) start-value (I64))]
+        (set!
+          (deref data).serialized-lane
+          (lower-row-origin-binop s BitAnd (Var offset) (I64 (- lanes 1)) (I64)))
+        (set! (deref data).serialized-width lanes)))
+    (let
+      [result
+        (lower-expr-id
+          (LowerExprScope scope.ctx scope.env scope.type-env)
+          s
+          body-id)]
+      (set! (deref data).serialized-lane outer-lane)
+      (set! (deref data).serialized-width outer-width)
+      (match (try result)
+        [(Expr post-body-state _ _)
+          (set! s (lower-spmd-step-index post-body-state index-var index-ty))
+          (Ok
+            (Expr
+              (if identity?
+                (lower-spmd-branch-to-exit
+                  s
+                  (Var
+                    (lower-row-origin-binop
+                      s
+                      Lt
+                      (Var index-var)
+                      end-value
+                      (I64)))
+                  labels.tail-body-label
+                  labels.exit-label)
+                (lower-spmd-end-block
+                  s
+                  (Jump labels.tail-header-label)
+                  labels.exit-label))
+              Unit
+              (Unit)))]))))
 
 ;; Scalar `foreach` lowering. `(foreach ([i : ty start end]) body)`
 ;; lowers to the half-open reference loop `i = start; while (i < end) { body;
@@ -64277,6 +64333,9 @@
               s
               index-var
               index-ty
+              start-value
+              end-value
+              lanes
               body-id
               labels)))))))
 

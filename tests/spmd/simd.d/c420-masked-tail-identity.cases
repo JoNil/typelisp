@@ -1,0 +1,77 @@
+# Lane identity in the one-lane tail of a masked `foreach` (#12413). An array too
+# short for a whole gang sends the last gangs to that tail, where `program-index`
+# read 0 and `program-count` read 1.
+target -
+opt 0 1 2
+
+# The issue's program: index 5 is lane 1 of the second gang of 2 and of 4, and
+# lane 5 of the first gang of 8.
+file issue_12413.tl
+(define (f [a : (&mut (Slice i64))] [b : (&mut (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 6)
+      (set! (array-ref a i) (+ (* 10 (program-count)) (program-index)))
+      (set! (array-ref b i) 0))))
+(define (main) : i64
+  (let [a (make-array i64 6)] [b (make-array i64 16)]
+    (f (&mut a) (&mut b) 8)
+    (array-ref a 5)))
+end-file
+
+# Masked `i32` and `f32` lanes have no identity of their own width. The gang
+# modes reject the body instead of storing another width's identity.
+file identity_i32.tl
+(define (f [a : (&mut (Slice i32))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 14) (set! (array-ref a i) (cast (program-index) : i32)) unit)))
+(define (main) : i64
+  (let [a (make-array i32 14)] (f (&mut a) 16) (cast (array-ref a 13) : i64)))
+end-file
+
+file identity_f32.tl
+(define (f [a : (&mut (Slice f32))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 14) (set! (array-ref a i) (cast (program-index) : f32)) unit)))
+(define (main) : i64
+  (let [a (make-array f32 14)] (f (&mut a) 16) (cast (array-ref a 13) : i64)))
+end-file
+
+case c420-issue-12413
+source {{work}}/issue_12413.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit scalar=10 sse2=21 avx2=41 avx512=85
+in stderr
+empty
+
+# Lengths around every width, tails of several gangs, and starts below zero.
+case c420-masked-tail-identity-bounds
+source tests/spmd/masked_tail_identity_bounds.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit scalar=41 sse2=42 avx2=44 avx512=48
+in stderr
+empty
+
+# Nested control flow, `f64` lanes, and inlined, out-of-line and storing helpers.
+case c420-masked-tail-identity-routes
+source tests/spmd/masked_tail_identity_routes.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit scalar=41 sse2=42 avx2=44 avx512=48
+in stderr
+empty
+
+case c420-masked-identity-i32-reject
+source {{work}}/identity_i32.tl
+mode avx2 avx512
+exit 1
+in stderr
+contains SPMD numeric conversion from i64 to i32 is unsupported in masked control context
+
+case c420-masked-identity-f32-reject
+source {{work}}/identity_f32.tl
+mode avx2 avx512
+exit 1
+in stderr
+contains SPMD numeric conversion from i64 to f32 is unsupported in masked control context
