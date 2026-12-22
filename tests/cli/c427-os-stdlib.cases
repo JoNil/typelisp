@@ -170,12 +170,35 @@ contains .extern _tl_stdlib_
 # Every command links the archive of its level. An explicit sysroot never uses
 # the source stdlib, so a build that succeeds with one used the archive. Without
 # that archive an explicit sysroot is an error, and a sysroot from the
-# environment gives the build of the source stdlib.
+# environment gives the build of the source stdlib, in every package of a graph.
 case c427-archive-is-used
 opt 2 s
 cwd .
 file app/typelisp.pkg
-(package (name "app") (version "1") (kind bin) (entry "src/main.tl"))
+(package (name "app") (version "1") (kind bin) (entry "src/graph.tl")
+  (profile dev (opt-level LEVEL)) (dependencies (kit "../kit")))
+end-file
+file app/src/graph.tl
+;# ```tl run
+;# ;; doctest-exit: 6
+;# (import kit.src.lib as kit)
+;# (import stdlib.string)
+;# (define (main) : i64 (string.string-length (kit.join "ab" "cde")))
+;# ```
+(import kit.src.lib as kit)
+(import stdlib.string)
+(import stdlib.test)
+(define (joined) : i64 (string.string-length (kit.join "ab" "cde")))
+(define (main) : i64 (joined))
+(test joins (test.assert-true (= (joined) 6) "joined length"))
+end-file
+file kit/typelisp.pkg
+(package (name "kit") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file kit/src/lib.tl
+(import stdlib.str_cat)
+(define (join [a : (& str)] [b : (& str)]) : String
+  (str_cat.str-cat a "-" b))
 end-file
 file app/src/main.tl
 (import stdlib.io)
@@ -190,10 +213,12 @@ mkdir full other
 cp -r "$(dirname "$1")/lib" full/lib
 cp -r full/lib other/lib
 rm other/lib/*/"$2"
+sed "s/LEVEL/$3/" app/typelisp.pkg > app/new.pkg
+mv app/new.pkg app/typelisp.pkg
 end-file
 step setup
 sh if [ "{{opt}}" = s ]; then CCV_archive=libstdlib-s.a; else CCV_archive=libstdlib.a; fi
-exec sh setup.sh "{{compiler}}" {{archive}}
+exec sh setup.sh "{{compiler}}" {{archive}} {{opt}}
 step used-file
 run build app/src/main.tl --opt-level {{opt}} --sysroot full -o used{{exe}}
 stderr empty
@@ -234,12 +259,52 @@ stderr contains {{archive}}
 step automatic-file
 exec env TYPELISP_SYSROOT=other "{{compiler}}" build app/src/main.tl --opt-level {{opt}} -o automatic{{exe}}
 stderr empty
+# The dependency of the build with the full sysroot is cached and was compiled
+# against the interface. No package may keep using it.
 step automatic-package
 exec env TYPELISP_SYSROOT=other "{{compiler}}" build --manifest-path app/typelisp.pkg --opt-level {{opt}}
 stderr empty
 in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
 contains stdlib-mode 6:source
 not-contains libstdlib
+in file {{dir}}/kit/target/dev/libkit.a.runtime-inputs
+contains stdlib-mode 6:source
+step automatic-package-exe
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 6
+# The release directories are empty, so nothing is cached.
+step automatic-package-run
+exec env TYPELISP_SYSROOT=other "{{compiler}}" run --manifest-path app/typelisp.pkg --release --opt-level {{opt}}
+exit 6
+stderr empty
+step automatic-package-test
+exec env TYPELISP_SYSROOT=other "{{compiler}}" test --manifest-path app/typelisp.pkg --opt-level {{opt}}
+stderr contains 0 failed
+step automatic-package-doctest
+exec env TYPELISP_SYSROOT=other "{{compiler}}" doc --test --manifest-path app/typelisp.pkg
+stderr empty
+stdout contains Doc tests passed: 1 example(s)
+# A library links nothing, so its own build needs no archive.
+step automatic-library
+exec env TYPELISP_SYSROOT=other "{{compiler}}" build --manifest-path kit/typelisp.pkg --opt-level {{opt}}
+stderr empty
+in file {{dir}}/kit/target/dev/libkit.a.runtime-inputs
+contains stdlib-mode 8:prebuilt
+step source-again
+exec env TYPELISP_SYSROOT=other "{{compiler}}" build --manifest-path app/typelisp.pkg --opt-level {{opt}}
+stderr empty
+# With the archive back, a dependency cached from the source build is stale.
+step restored-package
+exec env TYPELISP_SYSROOT=full "{{compiler}}" build --manifest-path app/typelisp.pkg --opt-level {{opt}}
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+contains {{archive}}
+in file {{dir}}/kit/target/dev/libkit.a.runtime-inputs
+contains stdlib-mode 8:prebuilt
+step restored-package-exe
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 6
 step automatic-run
 exec env TYPELISP_SYSROOT=other "{{compiler}}" run app/src/main.tl --opt-level {{opt}}
 exit 42

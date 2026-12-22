@@ -1797,6 +1797,29 @@
           (& target)
           (target_cfg.compiler-target-cfg-host))))))
 
+;; Disable an automatic sysroot that has the interface but not the archive of
+;; the root's level. A command that links a package graph settles this before
+;; its dependencies: a library needs no archive to compile, and would call into
+;; one that the program does not link.
+(define (tli-sysroot-settle-archive!
+  [options : (&mut cli.TliSysrootOptions)]
+  [root : (& compiler_load.ResolvedCompilerValues)])
+  (:cold) : unit
+  (unless
+    (tli-sysroot-options-explicit? options)
+    (match (tli-sysroot-discover
+      options
+      (target_cfg.clone-compiler-target-cfg (& root.target)))
+      [(Found dir)
+        (when
+          (and
+            (tli-sysroot-file-exists? (& (tli-sysroot-bundle-path (& dir))))
+            (not
+              (tli-sysroot-file-exists?
+                (& (tli-sysroot-archive-path (& dir) root.opt-level)))))
+          (set! options.disabled true))]
+      [(or (Disabled) (Missing)) unit])))
+
 (defenum TliInspectSysroot
   (:must-use)
   (Path String String)

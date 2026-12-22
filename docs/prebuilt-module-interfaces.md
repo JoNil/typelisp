@@ -528,7 +528,9 @@ interface and the exported symbols do not depend on the archive. Crypto modules
 keep their fixed `-O2` code: both archives hold the same object for them, and
 the sysroot build checks this. When the selected archive is missing, an
 explicit `--sysroot` is an error and automatic discovery uses the source
-stdlib. The other archive is never a substitute.
+stdlib. The other archive is never a substitute. A command that links a package
+graph settles this once, from the root's level, before it builds a dependency,
+so every package of the graph uses the same stdlib.
 
 ## Staged delivery and retirement conditions
 
