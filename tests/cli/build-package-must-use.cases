@@ -7,10 +7,11 @@ target -
 opt -
 
 case build-package-must-use-results
-file discarded.tl
+file build-package-must-use.tl
 (import build_cli_core as build)
 (import build_run_core as run)
 (import package_cache_core as cache)
+(import package_cache_prune as prune)
 (import package_lock_core as lock)
 
 (define (discard-build-commit [commit : (-> build.ResultBuildPackageCommit)])
@@ -28,13 +29,6 @@ file discarded.tl
 (define (discard-cache-key)
   (cache.package-cache-observed-key "root" "slot")
   unit)
-end-file
-file handled.tl
-(import build_cli_core as build)
-(import build_run_core as run)
-(import package_cache_core as cache)
-(import package_cache_prune as prune)
-(import package_lock_core as lock)
 
 (define (acknowledge-results [commit : (-> build.ResultBuildPackageCommit)]) : unit
   (let
@@ -56,17 +50,15 @@ file handled.tl
   unit)
 end-file
 step source-lint
-run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+run lint "{{dir}}/build-package-must-use.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
 exit 0
 stderr empty
 stdout contains lint: 4 finding(s)
 stdout count-fixed = 4 unused must-use value of type
-stdout contains unused must-use value of type build_cli_core/ResultBuildPackageCommit
-stdout contains unused must-use value of type build_run_core/SourceToolCommandStatus
-stdout contains unused must-use value of type package_lock_core/ResultPackageLockFile
-stdout contains unused must-use value of type package_cache_core/ResultPackageCacheKey
-stdout contains lint: 0 finding(s)
-stdout not-contains handled.tl:
+stdout contains build-package-must-use.tl:20:3: unused must-use value of type package_cache_core/ResultPackageCacheKey
+stdout contains build-package-must-use.tl:16:3: unused must-use value of type package_lock_core/ResultPackageLockFile
+stdout contains build-package-must-use.tl:12:3: unused must-use value of type build_run_core/SourceToolCommandStatus
+stdout contains build-package-must-use.tl:8:3: unused must-use value of type build_cli_core/ResultBuildPackageCommit
 
 # Configured lint gates build artifacts (#7429, #7430): a build publishes the
 # must-use result of its own production check, as `lint` and `check` do, and

@@ -119,6 +119,35 @@
 (define observed-next : i64
   0)
 
+;; The renames a swap repeats, by direction.
+(define move-withdraw : i64
+  0)
+(define move-restore : i64
+  1)
+(define move-replant : i64
+  2)
+(define move-away : i64
+  3)
+(define move-count : i64
+  4)
+
+;; Windows `fs.rename-status` sleeps about 90 ms before it reports a refusal.
+;; A directory with an open handle below it cannot move, and the writer keeps
+;; that handle while it is blocked in the callback, so the sleeps cannot clear
+;; the refusal. A rename refused once with that full budget is attempted once
+;; in later cases with the same callback call and direction. Each sweep of one
+;; slot and substitute kind starts with no refusals recorded.
+(define known-refusals : (__tl_dyn-array bool)
+  (__tl_make-array bool 0))
+
+(cfg
+  windows
+  (unsafe
+    (extern (race-move-file-ex
+      [source : (Ptr u16)]
+      [destination : (Ptr u16)]
+      [flags : i32]) : i32 (:symbol "MoveFileExW"))))
+
 (define (slot-bit [slot : i64]) : i64
   (shl 1 slot))
 
@@ -195,30 +224,73 @@
 (define (renamed? [source : (& str)] [destination : (& str)]) : bool
   (= (fs.rename-status source destination) 0))
 
+;; The one MoveFileExW call of `fs.rename-status`, with the same extended
+;; paths and MOVEFILE_REPLACE_EXISTING, without its retries.
+(define (renamed-once? [source : (& str)] [destination : (& str)]) : bool
+  (cfg
+    windows
+    (let
+      [source-bytes : (__tl_dyn-array u8) (io.c-string source)]
+      [destination-bytes : (__tl_dyn-array u8) (io.c-string destination)]
+      (unsafe
+        (let
+          [wide-source : (__tl_dyn-array u16)
+            (io.windows-extended-path (io.array-const-ptr source-bytes))]
+          [wide-destination : (__tl_dyn-array u16)
+            (io.windows-extended-path (io.array-const-ptr destination-bytes))]
+          (and
+            (> (array-length wide-source) 0)
+            (> (array-length wide-destination) 0)
+            (!=
+              (race-move-file-ex
+                (ptr-cast (__tl_array-data wide-source) : (Ptr u16))
+                (ptr-cast (__tl_array-data wide-destination) : (Ptr u16))
+                (cast 1 : i32))
+              (cast 0 : i32))))))
+    (renamed? source destination)))
+
+;; Every swap rename is attempted; only the sleeps of a known refusal are
+;; skipped. The threaded race has no trigger and always takes the full budget,
+;; because its writer runs on and can release the handle.
+(define (swap-renamed?
+  [direction : i64]
+  [source : (& str)]
+  [destination : (& str)]) : bool
+  (if (= swap-trigger 0)
+    (renamed? source destination)
+    (let
+      [key : i64 (+ (* swap-calls move-count) direction)]
+      (if (array-ref known-refusals key)
+        (renamed-once? source destination)
+        (let
+          [done : bool (renamed? source destination)]
+          (set! (array-ref known-refusals key) (not done))
+          done)))))
+
 ;; Toggle the slot between its live object and the substitute. Windows may
 ;; refuse to move a directory while a descendant is open; that swap is
 ;; counted as refused and the state is left unchanged.
 (define (swap!) : unit
   (cond
     [swap-sub-in
-      (if (renamed? (& swap-slot) (& swap-home))
+      (if (swap-renamed? move-withdraw (& swap-slot) (& swap-home))
         (begin
           (set! swap-sub-in false)
           (+= swap-performed 1)
           (when
             swap-real-held
-            (if (renamed? (& swap-held) (& swap-slot))
+            (if (swap-renamed? move-restore (& swap-held) (& swap-slot))
               (set! swap-real-held false)
               (+= swap-refused 1))))
         (+= swap-refused 1))]
     [swap-real-held
       ;; A live object is held and its slot is empty: plant again.
       (when
-        (renamed? (& swap-home) (& swap-slot))
+        (swap-renamed? move-replant (& swap-home) (& swap-slot))
         (set! swap-sub-in true)
         (+= swap-performed 1))]
     [(exists? (& swap-slot))
-      (if (renamed? (& swap-slot) (& swap-held))
+      (if (swap-renamed? move-away (& swap-slot) (& swap-held))
         (begin
           (set! swap-real-held true)
           (suite.require
@@ -511,6 +583,8 @@
     [windowed : i64 0]
     [handle-live : bool false]
     [adopted : bool false]
+    (for [key (iterator.range 0 (array-length known-refusals))]
+      (set! (array-ref known-refusals key) false))
     (for [mode (iterator.range 0 2)]
       (for [trigger (iterator.range 1 (+ calls 2))]
         (let
@@ -557,6 +631,7 @@
 ;; Linux sees every slot's handle issued and closed again by the last call.
 (define (counted-calls [parent : (& str)] [checked : (& checked plan.Plan)]) : i64
   (set! swap-open (__tl_make-array i64 open-capacity))
+  (set! known-refusals (__tl_make-array bool (* open-capacity move-count)))
   (for [i (iterator.range 0 open-capacity)]
     (set! (array-ref swap-open i) 0))
   (set! observed-mask 0)
