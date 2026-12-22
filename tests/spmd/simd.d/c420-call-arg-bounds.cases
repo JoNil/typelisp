@@ -1,0 +1,215 @@
+# An array read in a call argument of a foreach, masked or not, is bounds-checked
+# (#12496). `xs` has 8 or 9 elements and the range is longer, so an active lane is
+# out of range and must trap, as in scalar mode. masked_call_bounds.tl covers
+# masked-off lanes.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file call_argument.tl
+(import stdlib.math)
+(define (next [x : i64]) : i64
+  (let
+    [a : i64 (+ (* x 3) 1)]
+    [b : i64 (- (* x 5) 2)]
+    [c : i64 (+ (* a 7) (* b 11))]
+    [d : i64 (- (* c 13) (* a 5))]
+    [e : i64 (- (+ d (* b 3)) (* c 13))]
+    (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(define (same [x : i64]) : i64 (+ x 0))
+(define (run [out : (&mut (Slice i64))] [xs : (& (Slice i64))] [t : (& (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (if (> i 2) (set! (array-ref out i) (next (array-ref xs i))) unit)))
+(define (main) : i64
+  (let [out (make-array i64 32)] [xs (make-array i64 9)] [t (make-array i64 32)]
+    (run (&mut out) (& xs) (& t) 16)
+    7))
+end-file
+
+file call_offset.tl
+(import stdlib.math)
+(define (next [x : i64]) : i64
+  (let
+    [a : i64 (+ (* x 3) 1)]
+    [b : i64 (- (* x 5) 2)]
+    [c : i64 (+ (* a 7) (* b 11))]
+    [d : i64 (- (* c 13) (* a 5))]
+    [e : i64 (- (+ d (* b 3)) (* c 13))]
+    (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(define (same [x : i64]) : i64 (+ x 0))
+(define (run [out : (&mut (Slice i64))] [xs : (& (Slice i64))] [t : (& (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (if (> i 2) (set! (array-ref out i) (next (array-ref xs (+ i 1)))) unit)))
+(define (main) : i64
+  (let [out (make-array i64 32)] [xs (make-array i64 9)] [t (make-array i64 32)]
+    (run (&mut out) (& xs) (& t) 16)
+    7))
+end-file
+
+file call_nested.tl
+(import stdlib.math)
+(define (next [x : i64]) : i64
+  (let
+    [a : i64 (+ (* x 3) 1)]
+    [b : i64 (- (* x 5) 2)]
+    [c : i64 (+ (* a 7) (* b 11))]
+    [d : i64 (- (* c 13) (* a 5))]
+    [e : i64 (- (+ d (* b 3)) (* c 13))]
+    (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(define (same [x : i64]) : i64 (+ x 0))
+(define (run [out : (&mut (Slice i64))] [xs : (& (Slice i64))] [t : (& (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (if (> i 2) (set! (array-ref out i) (next (next (array-ref xs i)))) unit)))
+(define (main) : i64
+  (let [out (make-array i64 32)] [xs (make-array i64 9)] [t (make-array i64 32)]
+    (run (&mut out) (& xs) (& t) 16)
+    7))
+end-file
+
+file call_sqrt.tl
+(import stdlib.math)
+(define (next [x : i64]) : i64
+  (let
+    [a : i64 (+ (* x 3) 1)]
+    [b : i64 (- (* x 5) 2)]
+    [c : i64 (+ (* a 7) (* b 11))]
+    [d : i64 (- (* c 13) (* a 5))]
+    [e : i64 (- (+ d (* b 3)) (* c 13))]
+    (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(define (same [x : i64]) : i64 (+ x 0))
+(define (run [out : (&mut (Slice f64))] [xs : (& (Slice f64))] [t : (& (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (if (> i 2) (set! (array-ref out i) (math.f64-sqrt (array-ref xs i))) unit)))
+(define (main) : i64
+  (let [out (make-array f64 32)] [xs (make-array f64 9)] [t (make-array i64 32)]
+    (run (&mut out) (& xs) (& t) 16)
+    7))
+end-file
+
+file index_inline.tl
+(import stdlib.math)
+(define (next [x : i64]) : i64
+  (let
+    [a : i64 (+ (* x 3) 1)]
+    [b : i64 (- (* x 5) 2)]
+    [c : i64 (+ (* a 7) (* b 11))]
+    [d : i64 (- (* c 13) (* a 5))]
+    [e : i64 (- (+ d (* b 3)) (* c 13))]
+    (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(define (same [x : i64]) : i64 (+ x 0))
+(define (run [out : (&mut (Slice i64))] [xs : (& (Slice i64))] [t : (& (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (array-ref t (same (array-ref xs i))))))
+(define (main) : i64
+  (let [out (make-array i64 32)] [xs (make-array i64 9)] [t (make-array i64 32)]
+    (run (&mut out) (& xs) (& t) 16)
+    7))
+end-file
+
+file index_call.tl
+(import stdlib.math)
+(define (next [x : i64]) : i64
+  (let
+    [a : i64 (+ (* x 3) 1)]
+    [b : i64 (- (* x 5) 2)]
+    [c : i64 (+ (* a 7) (* b 11))]
+    [d : i64 (- (* c 13) (* a 5))]
+    [e : i64 (- (+ d (* b 3)) (* c 13))]
+    (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(define (same [x : i64]) : i64 (+ x 0))
+(define (run [out : (&mut (Slice i64))] [xs : (& (Slice i64))] [t : (& (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (array-ref t (next (array-ref xs i))))))
+(define (main) : i64
+  (let [out (make-array i64 32)] [xs (make-array i64 9)] [t (make-array i64 32)]
+    (run (&mut out) (& xs) (& t) 16)
+    7))
+end-file
+
+file index_masked.tl
+(import stdlib.math)
+(define (next [x : i64]) : i64
+  (let
+    [a : i64 (+ (* x 3) 1)]
+    [b : i64 (- (* x 5) 2)]
+    [c : i64 (+ (* a 7) (* b 11))]
+    [d : i64 (- (* c 13) (* a 5))]
+    [e : i64 (- (+ d (* b 3)) (* c 13))]
+    (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(define (same [x : i64]) : i64 (+ x 0))
+(define (run [out : (&mut (Slice i64))] [xs : (& (Slice i64))] [t : (& (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (if (> i 2) (set! (array-ref out i) (array-ref t (next (array-ref xs i)))) unit)))
+(define (main) : i64
+  (let [out (make-array i64 32)] [xs (make-array i64 9)] [t (make-array i64 32)]
+    (run (&mut out) (& xs) (& t) 16)
+    7))
+end-file
+
+# The issue's program: `put` copied a neighbouring array through `b`.
+file call_leak.tl
+(define (put [a : (&mut (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
+  (if (> v 40) (set! (array-ref a i) v) (set! (array-ref a i) (+ v 0))))
+(define (run [a : (&mut (__tl_dyn-array i64))] [b : (& (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (put a i (array-ref b i))))
+(define (main) : i64
+  (let
+    [a : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [b : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (run (&mut a) (& b) 24)
+    7))
+end-file
+
+# Without a mask these copied a neighbouring array.
+file plain.tl
+(define (big [v : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (+ (+ v 1) 2) 3) 4) 5) 6) 7) 8))
+(define (run [out : (&mut (Slice i64))] [xs : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (big (array-ref xs i)))))
+(define (main) : i64
+  (let [xs (make-array i64 8)] [other (make-array i64 64)] [out (make-array i64 16)]
+    (run (&mut out) (& xs) 16)
+    7))
+end-file
+
+file plain_offset.tl
+(define (big [v : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (+ (+ v 1) 2) 3) 4) 5) 6) 7) 8))
+(define (run [out : (&mut (Slice i64))] [xs : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (big (array-ref xs (+ i 8))))))
+(define (main) : i64
+  (let [xs (make-array i64 8)] [other (make-array i64 64)] [out (make-array i64 16)]
+    (run (&mut out) (& xs) 16)
+    7))
+end-file
+
+case c420-call-arg-active-lane-traps
+source {{work}}/{{each}}.tl
+each call_argument call_offset call_nested call_sqrt call_leak index_inline plain plain_offset
+do link-run
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-call-arg-masked-off-lane-runs
+source tests/spmd/masked_call_bounds.tl
+do link-run
+exit 42
+
+# AVX2 and AVX-512 have no plan for a gather indexed by an out-of-line call.
+case c420-call-arg-index-traps
+source {{work}}/index_call.tl
+mode scalar sse2
+do link-run
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-call-arg-index-reject
+source {{work}}/index_call.tl
+mode avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+# A masked branch takes no gather in any mode.
+case c420-call-arg-masked-index-reject
+source {{work}}/index_masked.tl
+do compile
+exit 1
+in stderr
+contains error[E0214]

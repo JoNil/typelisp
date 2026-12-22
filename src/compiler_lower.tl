@@ -53142,6 +53142,9 @@
         (No (LaneType))))
     (No (MapShape))))
 
+;; The arrays a masked body reads or stores at a literal offset from the index.
+;; The gang loop checks their bounds up front, call arguments included, because
+;; the gang body checks none of its accesses.
 (define (lower-masked-array-vars
   [s : (& LowerSpmdScope)]
   [idx : (& str)]
@@ -53154,24 +53157,6 @@
       (ast.ast-expr-segment-bases-get-unspanned
         (tc_core.tc-context-expr-bases ctx)
         id)]
-    (when
-      (or
-        (lower-masked-plain-children? (& u))
-        (match (& u)
-          [(or (If _ _ _) (While _ _)) true]
-          [_ false]))
-      (let
-        [kids (ast.ast-expr-child-ids u)]
-        (for [i (iterator.range 0 kids.len)]
-          (set!
-            out
-            (lower-masked-array-vars
-              s
-              idx
-              b
-              (ast.ast-expr-list-get (& kids) i 0)
-              out)))
-        (return out)))
     (match u
       [(Let let-box)
         (match (__tl-box-place let-box)
@@ -53226,7 +53211,19 @@
             [(ArraySet _ _ val-box)
               (lower-masked-array-vars s idx b val-box out)]
             [_ out]))]
-      [_ out])))
+      [_
+        (let
+          [kids (ast.ast-expr-child-ids u)]
+          (for [i (iterator.range 0 kids.len)]
+            (set!
+              out
+              (lower-masked-array-vars
+                s
+                idx
+                b
+                (ast.ast-expr-list-get (& kids) i 0)
+                out)))
+          out)])))
 
 (define (lower-masked-vector-array-vars
   [scope : LowerSpmdScope]
