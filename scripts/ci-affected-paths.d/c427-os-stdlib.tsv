@@ -1,2 +1,4 @@
 path	required	advisory	reason
 tests/cli/c427-os-stdlib.cases	stage2-c427-os-stdlib	@corpus	Stdlib archive choice by optimization level.
+tests/integration/thread_runtime.tl	stage2-c427-os-stdlib	@corpus	Program built and run against each stdlib archive.
+tests/integration/sync_channel_string_thread_runtime.tl	stage2-c427-os-stdlib	@corpus	Program built and run against each stdlib archive.
