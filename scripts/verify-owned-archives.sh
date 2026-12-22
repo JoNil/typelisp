@@ -234,7 +234,7 @@ if [ "$NL_HOST_OS" != linux ] || [ "${1:-}" = --package-only ]; then
     exit 0
 fi
 
-# The same manifest must produce the same pair at different job counts.
+# The same manifest must produce the same files at different job counts.
 # Concurrent writers share the destination but use private staging areas.
 SYSROOT="$WORK/sysroot"
 TRIPLE=x86_64-unknown-linux-gnu
@@ -249,6 +249,7 @@ build_sysroot 1 > "$WORK/sysroot-serial.log" 2>&1 || {
 }
 cp "$PAIR/stdlib.tli" "$WORK/first.tli"
 cp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
+cp "$PAIR/libstdlib-s.a" "$WORK/first-stdlib-s.a"
 build_sysroot 2 > "$WORK/sysroot-parallel.log" 2>&1 &
 first_publisher=$!
 build_sysroot 3 > "$WORK/sysroot-concurrent.log" 2>&1 &
@@ -262,11 +263,15 @@ if [ "$status" -ne 0 ]; then
 fi
 cmp "$PAIR/stdlib.tli" "$WORK/first.tli"
 cmp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
+cmp "$PAIR/libstdlib-s.a" "$WORK/first-stdlib-s.a"
 
 # Advertise exchange support while rejecting the operation on this filesystem.
-# Also exercise a persistent failure at the second portable destination.
+# Also exercise a persistent failure at the last portable destination, and
+# keep that build's staged files: they are the -O2 sysroot.
 REAL_MV=$(command -v mv)
-export REAL_MV PAIR
+SPEED="$WORK/speed"
+mkdir -p "$SPEED/main" "$SPEED/size"
+export REAL_MV PAIR SPEED
 cat > "$WORK/tools/mv" <<'EOF_MV'
 #!/bin/sh
 set -eu
@@ -279,9 +284,10 @@ if [ "$1" = --no-copy ] && [ "$2" = --exchange ]; then
     exit 96
 fi
 if [ "${FAIL_ARCHIVE_RENAME:-0}" = 1 ] &&
-    [ "$#" -eq 4 ] && [ "$1" = -f ] && [ "$4" = "$PAIR/libstdlib.a" ]; then
+    [ "$#" -eq 4 ] && [ "$1" = -f ] && [ "$4" = "$PAIR/libstdlib-s.a" ]; then
     case "$3" in
-        */.stage.*/lib/*/libstdlib.a)
+        */.stage.*/lib/*/libstdlib-s.a)
+            cp "$PAIR/stdlib.tli" "$PAIR/libstdlib.a" "$3" "$SPEED"
             # Distinguish the first replacement from the previous generation
             # even when both builds would produce the same interface bytes.
             printf 'injected during publication\n' >> "$PAIR/stdlib.tli"
@@ -294,7 +300,7 @@ exec "$REAL_MV" "$@"
 EOF_MV
 chmod +x "$WORK/tools/mv"
 if FAIL_ARCHIVE_RENAME=1 PATH="$WORK/tools:$PATH" TYPELISP_SYSROOT_NO_TLCI=1 \
-    scripts/build-stdlib-sysroot.sh "$COMPILER" "$SYSROOT" --opt-level 1 --jobs 2 \
+    scripts/build-stdlib-sysroot.sh "$COMPILER" "$SYSROOT" --opt-level 2 --jobs 2 \
     > "$WORK/sysroot-failed.log" 2>&1; then
     fail "sysroot unexpectedly published after an injected rename failure"
 fi
@@ -304,7 +310,30 @@ if grep -F 'rollback failed' "$WORK/sysroot-failed.log"; then
 fi
 cmp "$PAIR/stdlib.tli" "$WORK/first.tli"
 cmp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
+cmp "$PAIR/libstdlib-s.a" "$WORK/first-stdlib-s.a"
 [ ! -e "$SYSROOT/lib/.$TRIPLE.publish/lock" ] || fail "failed publication retained its lock"
+
+# One interface serves every archive: it does not depend on the opt level, and
+# the -Os archive defines the same symbols as the -O2 one. Abort helpers are
+# not part of it: each object has its own copy of those its code reaches.
+cmp "$SPEED/stdlib.tli" "$WORK/first.tli"
+for archive in "$SPEED/libstdlib.a" "$SPEED/libstdlib-s.a"; do
+    "$NM" --defined-only --extern-only "$archive" |
+        awk 'NF == 3 && $3 !~ /^tl_(abort_(thunk|lookup)|site_)/ { print $2, $3 }' | LC_ALL=C sort > "$archive.symbols"
+done
+[ -s "$SPEED/libstdlib.a.symbols" ] || fail "sysroot archive has no exports"
+cmp "$SPEED/libstdlib.a.symbols" "$SPEED/libstdlib-s.a.symbols"
+# Crypto code is the same object in both. Other modules are smaller at -Os.
+(cd "$SPEED/main" && "$AR" x ../libstdlib.a)
+(cd "$SPEED/size" && "$AR" x ../libstdlib-s.a)
+crypto=0
+for object in "$SPEED"/main/*-stdlib_crypto_*.o; do
+    cmp "$object" "$SPEED/size/${object##*/}"
+    crypto=$((crypto + 1))
+done
+[ "$crypto" -gt 1 ] || fail "sysroot archive has no crypto members"
+[ "$(wc -c < "$SPEED/libstdlib-s.a")" -lt "$(wc -c < "$SPEED/libstdlib.a")" ] ||
+    fail "the -Os sysroot archive is not smaller"
 build_sysroot 2 > "$WORK/sysroot-retry.log" 2>&1 || {
     tail -n 40 "$WORK/sysroot-retry.log" >&2
     fail "sysroot publication retry failed"
@@ -312,5 +341,6 @@ build_sysroot 2 > "$WORK/sysroot-retry.log" 2>&1 || {
 grep -F 'injected unsupported directory exchange' "$WORK/sysroot-retry.log"
 cmp "$PAIR/stdlib.tli" "$WORK/first.tli"
 cmp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
+cmp "$PAIR/libstdlib-s.a" "$WORK/first-stdlib-s.a"
 [ ! -e "$SYSROOT/lib/.$TRIPLE.publish/lock" ] || fail "publication retry retained its lock"
-echo "sysroot pair reproduced across worker counts, survived failed publication and retried through portable publication"
+echo "sysroot reproduced across worker counts, survived failed publication and retried through portable publication"

@@ -549,6 +549,9 @@ Description:
     even inside unsafe. A
     (module ...) declaration does not join a family from another package, and
     code a macro expands into a module is checked as that module's code.
+    Only the stdlib macros thread.handle, sync.channel and sync.mutex may
+    declare a module under stdlib.thread.generated., and under
+    stdlib.sync.channel.generated. and stdlib.sync.mutex.generated.
 
 Setup in an empty directory (shell):
     printf '%s\n' '(module db)

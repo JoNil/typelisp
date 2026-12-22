@@ -118,8 +118,6 @@
       compiler_ir_types.CompilerSpmdReason.ExplicitAtomic]
     [(compiler_ir_types.CompilerSpmdReason.ScalarCrossLane)
       compiler_ir_types.CompilerSpmdReason.ScalarCrossLane]
-    [(compiler_ir_types.CompilerSpmdReason.IndexType)
-      compiler_ir_types.CompilerSpmdReason.IndexType]
     [(compiler_ir_types.CompilerSpmdReason.MapShape)
       compiler_ir_types.CompilerSpmdReason.MapShape]
     [(compiler_ir_types.CompilerSpmdReason.DuplicateDestination)

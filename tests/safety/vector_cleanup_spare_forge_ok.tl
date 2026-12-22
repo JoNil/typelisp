@@ -1,8 +1,8 @@
-;; A cleanup-owning Vec keeps its unused words in the public `spare` array
-;; (#11384). Safe code can move, swap, shorten and overwrite that array and the
-;; ones next to it; no byte may then belong to two owners. Each token has its
-;; own id, so shared bytes show up as a wrong id, and a lost or repeated
-;; cleanup as a count other than one.
+;; A cleanup-owning Vec keeps its unused words in the opaque `spare` array
+;; (#11384, #12562). Whatever a raw write leaves there, a push gives no byte two
+;; owners: arrays are moved, swapped, shortened and overwritten through `Raw`.
+;; Each token has its own id, so shared bytes show up as a wrong id, and a lost
+;; or repeated cleanup as a count other than one.
 (import stdlib.vector)
 
 (define seen : (Array i64 512)
@@ -19,6 +19,33 @@
   (id i32 (:cleanup note!)))
 
 (import (vector.vector Token) as tokens)
+
+;; The layout of `tokens.Vec`.
+(defstruct Raw
+  (slots (__tl_dyn-array Token))
+  (live (__tl_dyn-array bool))
+  (len i64)
+  (capacity i64)
+  (spare (__tl_dyn-array u64)))
+
+(unsafe
+  (define (raw [v : (&mut tokens.Vec)]) : (MutPtr Raw)
+    (unsafe
+      (ptr-read (ptr-cast (ptr-addr-of v) : (Ptr (MutPtr Raw)))))))
+
+;; Replaces the spare words of `v`, returning the old ones.
+(define (swap-spare! [v : (&mut tokens.Vec)] [words : (__tl_dyn-array u64)]) : (__tl_dyn-array
+    u64)
+  (unsafe
+    (let
+      [p : (MutPtr Raw) (raw v)]
+      [old : (__tl_dyn-array u64) (deref p).spare]
+      (set! (deref p).spare words)
+      old)))
+
+(define (set-live! [v : (&mut tokens.Vec)] [live : (__tl_dyn-array bool)]) : unit
+  (unsafe
+    (set! (deref (raw v)).live live)))
 
 (define (fresh) : Token
   (let
@@ -74,12 +101,19 @@
 ;; `spare` that follows them stays behind in `from`.
 (define (move-elements! [to : (&mut tokens.Vec)] [from : (&mut tokens.Vec)]) : unit
   (let
-    [_empty : tokens.SlotState
-      (tokens.SlotState
-        (replace! to.state.slots (replace! from.state.slots (__tl_make-array)))
-        (__tl_make-array))]
-    (set! to.state.live (replace! from.state.live (__tl_make-array bool 0)))
-    (set! to.len (replace! from.len 0))))
+    [target : (MutPtr Raw)
+      (unsafe
+        (raw to))]
+    [source : (MutPtr Raw)
+      (unsafe
+        (raw from))]
+    (unsafe
+      (set! (deref target).slots (deref source).slots)
+      (set! (deref target).live (deref source).live)
+      (set! (deref source).slots (__tl_make-array))
+      (set! (deref source).live (__tl_make-array bool 0)))
+    (set! to.len from.len)
+    (set! from.len 0)))
 
 ;; The holder of a taken `spare` overwrites it; the vector no longer uses it.
 (define (steal-spare-ok? [n : i64]) : bool
@@ -87,7 +121,8 @@
     [v : tokens.Vec (tokens.new)]
     (fill! (&mut v) n)
     (let
-      [mine : (__tl_dyn-array u64) (replace! v.spare (__tl_make-array u64 0))]
+      [mine : (__tl_dyn-array u64)
+        (swap-spare! (&mut v) (__tl_make-array u64 0))]
       (fill! (&mut v) 1)
       (scribble! (&mut mine))
       (fill! (&mut v) 20)
@@ -106,9 +141,15 @@
     (fill! (&mut a) n)
     (move-elements! (&mut b) (&mut a))
     ;; Grow the taken array on its own, as raw storage.
-    (__tl_array-push! b.state.slots (fresh))
-    (tokens.push-live! (&mut b) n)
-    (scribble! (&mut a.spare))
+    (unsafe
+      (let
+        [all : Raw (ptr-read (raw (&mut b)))]
+        (__tl_array-push! all.slots (fresh))
+        (ptr-write! (raw (&mut b)) all))
+      (tokens.push-live! (&mut b) n)
+      (let
+        [spare : (__tl_dyn-array u64) (deref (raw (&mut a))).spare]
+        (scribble! (&mut spare))))
     (fill! (&mut a) 5)
     (fill! (&mut b) 5)
     (fill! (&mut a) 30)
@@ -132,10 +173,14 @@
     [b : tokens.Vec (tokens.new)]
     (fill! (&mut a) n)
     (move-elements! (&mut b) (&mut a))
-    (set! b.spare (replace! a.spare (__tl_make-array u64 0)))
+    (swap-spare! (&mut b) (swap-spare! (&mut a) (__tl_make-array u64 0)))
     (fill! (&mut b) 6)
     (fill! (&mut a) 6)
-    (set! a.spare (replace! b.spare (replace! a.spare (__tl_make-array u64 9))))
+    (let
+      [own (swap-spare! (&mut a) (__tl_make-array u64 9))]
+      [other (swap-spare! (&mut b) own)]
+      [_nine (swap-spare! (&mut a) other)]
+      unit)
     (fill! (&mut a) 25)
     (fill! (&mut b) 25)
     (let
@@ -157,9 +202,13 @@
     [i : i64 0]
     (while (< i 60)
       (fill! (&mut v) 1)
-      (when (= (% i 7) 3) (set! v.spare (__tl_make-array u64 64)))
-      (when (= (% i 5) 2) (set! v.state.live (__tl_make-array bool (% i 11))))
-      (when (= (% i 13) 4) (set! v.state.live (__tl_make-array bool 200)))
+      (when
+        (= (% i 7) 3)
+        (let
+          [_old (swap-spare! (&mut v) (__tl_make-array u64 64))]
+          unit))
+      (when (= (% i 5) 2) (set-live! (&mut v) (__tl_make-array bool (% i 11))))
+      (when (= (% i 13) 4) (set-live! (&mut v) (__tl_make-array bool 200)))
       (set! v.capacity (- 0 i))
       (set! i (+ i 1)))
     (let

@@ -2002,8 +2002,8 @@
       (and
         (asm-has?
           output.asm
-          "_tl_table:\n    .quad 0\n.L_tl_array_data__tl_table:\n    .byte 41,0,0,0,0,0,0,0,42,0,0,0,0,0,0,0\n")
-        (asm-has? output.fixups "data 0 _tl_table .L_tl_array_data__tl_table\n"))]
+          "_tl_table:\n    .byte 41,0,0,0,0,0,0,0,42,0,0,0,0,0,0,0\n")
+        (asm-lacks? output.fixups "_tl_table"))]
     [(Err _) false]))
 
 ;; One label's run holds several slots, with other words and bytes between them.
@@ -2033,16 +2033,16 @@
       (let
         [left (be_facts.compiler-backend-string-data-label "left")]
         [right (be_facts.compiler-backend-string-data-label "right")]
-        [site " .L_tl_array_data__tl_names "]
+        [site " _tl_names "]
         (and
           (=
             (backend.compiler-backend-string-count
               output.fixups
-              " .L_tl_array_data__tl_names .L_tl_str_data_")
+              " _tl_names .L_tl_str_data_")
             3)
-          (asm-has? output.fixups (str_cat.str-cat "data 8" site left "\n"))
-          (asm-has? output.fixups (str_cat.str-cat "data 40" site right "\n"))
-          (asm-has? output.fixups (str_cat.str-cat "data 56" site left "\n"))))]
+          (asm-has? output.fixups (str_cat.str-cat "data 0" site left "\n"))
+          (asm-has? output.fixups (str_cat.str-cat "data 32" site right "\n"))
+          (asm-has? output.fixups (str_cat.str-cat "data 48" site left "\n"))))]
     [(Err _) false]))
 
 (define (compiler-backend-pic-invalid-slot-rejected?
@@ -6104,8 +6104,7 @@ entry:
       (set! g-rpo-num (__tl_make-array i64 (+ n 1)))
       (kernel))))")
 
-;; The unrolled loop, over all its blocks: a bounds check ends a block, so one
-;; block holds only the first copies.
+;; The unrolled loop, over all its blocks.
 (define (compiler-backend-fusion-pin-unroll-body [asm : String]) : String
   (let
     [body : String (compiler-backend-asm-function-body asm "_tl_kernel")]
@@ -6131,11 +6130,9 @@ entry:
               ;; Every unrolled clear store folds its address into an indexed
               ;; addressing mode: one instruction, no address temp at all.
               (= (backend.compiler-backend-string-count block ",8)\n") 64)
-              ;; No address is materialised: copies 2 to 15 each compute the
-              ;; index that their bounds check compares, and nothing else does.
-              ;; No scratch register or gep result takes the round trip
-              ;; through a frame slot.
-              (= (backend.compiler-backend-string-count block "leaq") 14)
+              ;; No address is materialised, and no scratch register or gep
+              ;; result takes the round trip through a frame slot.
+              (= (backend.compiler-backend-string-count block "leaq") 0)
               (= (backend.compiler-backend-string-count block ",8), ") 0)
               (= (backend.compiler-backend-string-count block "(%rsp)") 0)))]
         [(Err _) false])]
@@ -39918,7 +39915,6 @@ entry:
               bases
               ast.AstType.I64
               (ir.CompilerIrValue.GlobalAddr name)
-              "_tl_pointer"
               index)
             (has
               (if (= mode 2)
@@ -45164,9 +45160,7 @@ entry:
           (asm-has? asm "_tl___global_init_t_i64:")
           (asm-lacks? asm "_tl___global_init_a_static:")
           (asm-lacks? asm "_tl___global_init_a_str_static:")
-          (asm-has?
-            asm
-            "_tl_a_static:\n    .quad .L_tl_array_data__tl_a_static\n.L_tl_array_data__tl_a_static:\n"))
+          (asm-has? asm "_tl_a_static:\n    .byte "))
         (io.panic "small array/tuple global init assembly shape mismatch"))]
     [(be_state.ResultCompilerBackend.Err _)
       (io.panic "small array/tuple global init backend emission failed")]))
