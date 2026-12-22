@@ -3,6 +3,7 @@
 (defmacro (resource [init : Expr] [value : Expr] [cleanup : Expr]) : Expr
   `(with ([held ,init ,cleanup]) (+ held ,value)))
 
+;; The Module and Decls outputs also respell `neg` and `replace!` as source.
 (defmacro (resource-module) : Module
   `(begin
     (module fixture.generated)
@@ -11,7 +12,7 @@
         unit
         unit))
     (define (answer [held : i64]) : i64
-      (with ([local-held held release]) (+ local-held 1)))))
+      (with ([local-held held release]) (- local-held (neg 1))))))
 
 (defmacro (resource-splice [cleanup : Expr] [body : Expr ...]) : Expr
   `(with ([x 1 ,cleanup]) ,@body))
@@ -21,7 +22,7 @@
 
 (defmacro (in-arena-decls) : Decls
   `(define (arena-answer [scope : arena.Arena] [value : i64]) : i64
-    (in-arena scope (+ value 1))))
+    (in-arena scope (+ (replace! value 0) value 1))))
 
 (defmacro (with-arena-value [value : Expr]) : Expr
   `(with-arena r ,value))

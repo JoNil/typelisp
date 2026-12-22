@@ -1183,9 +1183,9 @@ step package-graph-shallow-parallel
 exec env XDG_CONFIG_HOME="{{native-dir}}/parallel-config" APPDATA="{{native-dir}}/parallel-config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/parallel.out"
 stderr empty
 in file {{dir}}/parallel.out
-count-fixed = 1 Built {{native-dir}}/shared/target/dev/{{lib-prefix}}shallow_shared{{lib-suffix}}
-contains Built {{native-dir}}/left/target/dev/{{lib-prefix}}shallow_left{{lib-suffix}}
-contains Built {{native-dir}}/right/target/dev/{{lib-prefix}}shallow_right{{lib-suffix}}
+count-fixed = 1 Built {{native-dir}}/shared/target/dev/deps/{{lib-prefix}}shallow_shared{{lib-suffix}}
+contains Built {{native-dir}}/left/target/dev/deps/{{lib-prefix}}shallow_left{{lib-suffix}}
+contains Built {{native-dir}}/right/target/dev/deps/{{lib-prefix}}shallow_right{{lib-suffix}}
 contains Built {{native-dir}}/root/target/dev/shallow_root{{exe}}
 sh cmp "{{dir}}/serial.out" "{{dir}}/parallel.out"
 step package-graph-shallow-program
