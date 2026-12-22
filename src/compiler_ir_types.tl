@@ -791,9 +791,9 @@
   (Bytes i64)
   (Unit)
   ;; A global initializer only: a compile-time-constant fixed array, of
-  ;; scalars or of nested constant aggregates, as its exact inline bytes (#8369). The global's
-  ;; cell points at its own writable copy of the bytes. The payload layout is
-  ;; read by `compiler-ir-static-data-size` and `compiler-ir-static-data-relocs`.
+  ;; scalars or of nested constant aggregates, as its exact inline bytes (#8369),
+  ;; which are the global's own writable cell. The payload layout is read by
+  ;; `compiler-ir-static-data-size` and `compiler-ir-static-data-relocs`.
   (StaticArray i64))
 
 ;; A non-empty string literal inside a `StaticArray` value: its `{data, len}`
@@ -819,6 +819,15 @@
 
 (define (compiler-ir-static-data-size [payload : (& str)]) : i64
   (compiler-ir-static-data-word payload (- (string.string-length payload) 8)))
+
+;; The bytes of the inline cell static data fills, or 0 for a value that is no
+;; static data or has no bytes. `Bytes` fills a `(__tl_dyn-array u8)` pair.
+(define (compiler-ir-static-value-size [value : (& CompilerIrValue)]) : i64
+  (match value
+    [(StaticArray payload)
+      (compiler-ir-static-data-size (& (compiler-ir-payload-text payload)))]
+    [(Bytes _) 16]
+    [_ 0]))
 
 (define (compiler-ir-static-data-relocs [payload : (& str)]) : (__tl_dyn-array
     CompilerIrStaticDataReloc)
@@ -5092,11 +5101,12 @@
   (len i64))
 
 ;; Where a global's value lives. `Word` cells hold the value itself (a
-;; scalar, a float, a one-word handle, a pointer to static bytes) or, for a
-;; register group, its words. `Inline size align` cells ARE a memory-class
-;; aggregate: the symbol's address is the aggregate's address, so a read of
-;; `Global g` yields that constant address and the `RuntimeGlobal`
-;; initializer writes the value through its leading hidden result pointer.
+;; scalar, a float, a one-word handle) or, for a register group, its words.
+;; `Inline size align` cells ARE a memory-class aggregate: the symbol's address
+;; is the aggregate's address, so a read of `Global g` yields that constant
+;; address. Static data (`StaticArray`, `Bytes`) is the cell's initial bytes; a
+;; `RuntimeGlobal` initializer writes the value through its leading hidden
+;; result pointer.
 (defenum CompilerIrGlobalStorage
   (Word)
   (Inline i64 i64))
