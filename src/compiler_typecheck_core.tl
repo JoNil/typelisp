@@ -83954,6 +83954,8 @@
 
 (defenum TcFreeVarQuery
   (Names TcStringList bool)
+  ;; A spelling query that records the newest free runtime binder.
+  (Captures spec.SpecLocalScope (MutPtr i64))
   (SourceIds cis.InternStructuralSessionHandle i64 i64)
   ;; One environment key (`tc-env-name-key-id`): a binder is told apart from
   ;; a same-spelled one by its hygiene identity, as scope lookup does.
@@ -83980,7 +83982,7 @@
   [bound : TcFreeVarBound]
   [name-id : i64]) : TcFreeVarBound
   (match query
-    [(Names _ _)
+    [(or (Names _ _) (Captures _ _))
       (match bound
         [(Names items)
           (Names (tc-string-list-add items (tc-env-key-name-text name-id)))]
@@ -84057,25 +84059,51 @@
         [(Param name _ _) (set! out (tc-free-var-bound-add query out name))]))
     out))
 
-;; `text` names one of `names` (not shadowed by `bound`), directly or as the
-;; root local of a dotted field path (`names.items` uses `names`).
-(define (tc-free-name-text-matches?
-  [names : (& names TcStringList)]
+;; The walk stops at a match. For captures an older hit is provisional:
+;; append order increases along the active path, so only its head is final.
+(define (tc-free-name-matches?
+  [query : (& query TcFreeVarQuery)]
   [bound : (& bound TcStringList)]
   [text : (& text str)]) : bool
-  (or
-    (and
-      (tc-string-list-contains-ref names text)
-      (not (tc-string-list-contains-ref bound text)))
-    (let
-      [dot : i64 (string.index-of-byte text 1 (cast 46 : u8))]
+  (match query
+    [(Names names _)
       (and
-        (> dot 0)
-        (let
-          [root : String (string.substring text 0 dot)]
+        (tc-string-list-contains-ref names text)
+        (not (tc-string-list-contains-ref bound text)))]
+    [(Captures scope newest)
+      (let
+        [node (spec.spec-local-lookup scope tc-env-key-name-text text)]
+        (and
+          (>= node 0)
+          (not (tc-string-list-contains-ref bound text))
+          (unsafe
+            (when (> node (ptr-read newest)) (ptr-write! newest node))
+            (= node scope.head))))]
+    [_ false]))
+
+;; Reads of a dotted path also name its root. A set! target is exact.
+(define (tc-free-var-text-matches?
+  [query : (& query TcFreeVarQuery)]
+  [bound : (& bound TcFreeVarBound)]
+  [var-name : i64]
+  [read? : bool]) : bool
+  (match bound
+    [(Names items)
+      (let
+        [text (tc-env-key-name-text var-name)]
+        (or
+          (tc-free-name-matches? query items (& text))
           (and
-            (tc-string-list-contains-ref names (& root))
-            (not (tc-string-list-contains-ref bound (& root)))))))))
+            read?
+            (let
+              [dot (string.index-of-byte (& text) 1 (cast 46 : u8))]
+              (and
+                (> dot 0)
+                (tc-free-name-matches?
+                  query
+                  items
+                  (& (string.substring (& text) 0 dot))))))))]
+    [_ false]))
 
 (define (tc-free-var-source-id-matches?
   [session : cis.InternStructuralSessionHandle]
@@ -84121,15 +84149,8 @@
   [bound : (& bound TcFreeVarBound)]
   [var-name : i64]) : bool
   (match query
-    [(Names names _)
-      (let
-        [text : String (tc-env-key-name-text var-name)]
-        (and
-          (tc-string-list-contains-ref names (& text))
-          (match bound
-            [(Names bound-names)
-              (not (tc-string-list-contains-ref bound-names (& text)))]
-            [_ true])))]
+    [(or (Names _ _) (Captures _ _))
+      (tc-free-var-text-matches? query bound var-name false)]
     [(SourceIds session target-1 target-2)
       (tc-free-var-source-id-matches? session target-1 target-2 bound var-name)]
     [(Keys session target)
@@ -84312,15 +84333,9 @@
   (match expr
     [(Var var-name)
       (match query
-        [(Names names sets-only?)
-          (and
-            (not sets-only?)
-            (let
-              [text : String (tc-env-key-name-text var-name)]
-              (match bound
-                [(Names bound-names)
-                  (tc-free-name-text-matches? names bound-names (& text))]
-                [_ false])))]
+        [(Names _ true) false]
+        [(or (Names _ false) (Captures _ _))
+          (tc-free-var-text-matches? query bound var-name true)]
         [(SourceIds session target-1 target-2)
           (tc-free-var-source-id-matches?
             session
@@ -87948,23 +87963,35 @@
     [mctx : TcContext (tc-context-with-module-id ctx (& module) arg.module)]
     ;; The provider of the declaration's source, as its check sets it.
     (tc-context-set-decl-path-provenance! mctx paths arg.decl)
-    (for [index (iterator.range 0 (array-length arg.locals))]
+    (when
+      (>= arg.locals.head 0)
+      ;; The query borrows this result slot only for the synchronous walk.
       (let
-        [name : String (tc-env-key-name-text (array-ref arg.locals index))]
+        [newest : i64 -1]
+        [query : TcFreeVarQuery
+          (Captures
+            arg.locals
+            (unsafe
+              (ptr-addr-of newest)))]
+        [bound : TcFreeVarBound (Names (Nil))]
+        (tc-expr-uses-free-var?
+          (tc-context-expr-bases mctx)
+          (& (tc-context-expr-get mctx arg.expr))
+          (& query)
+          (& bound))
         (when
-          (tc-expr-uses-free-name?
-            (tc-context-expr-bases mctx)
-            (& (tc-context-expr-get mctx arg.expr))
-            (string.copy (& name))
-            (Nil))
-          (return
-            (ctfe_support.ctfe-eval-error-id
-              (& (tc-context-pools mctx))
-              arg.expr
-              (str_cat.str-cat
-                "compile-time evaluation cannot reference runtime variable '"
-                name
-                "'"))))))
+          (>= newest 0)
+          (let
+            [data (spec.spec-template-shadow-state-data arg.locals.state)]
+            [name (tc-env-key-name-text (array-ref data.slots newest).slot)]
+            (return
+              (ctfe_support.ctfe-eval-error-id
+                (& (tc-context-pools mctx))
+                arg.expr
+                (str_cat.str-cat
+                  "compile-time evaluation cannot reference runtime variable '"
+                  name
+                  "'")))))))
     ;; The written types obey the source policy, as in a checked declaration.
     (match (tc-source-expr-id-policy-ok
       mctx
