@@ -19809,6 +19809,15 @@
     [(or (I64) (U64) (F64) (I32) (U32) (F32) (I16) (U16) (I8) (U8) (Bool) (Char)
          (Ptr _) (MutPtr _) (Str) (Bytes))
       true]
+    ;; A function value is one pointer to its closure descriptor, so borrowing
+    ;; it borrows a one-word slot, like a Box handle. Its signature must be
+    ;; lowerable, as for a by-value function type.
+    [(Func _ _)
+      (lower-supported-reference-type-with-stack?
+        ctx
+        ty
+        (& (lower-id-set-empty)))]
+    [(CFunc _ _) true]
     [(Tuple elems)
       (lower-supported-reference-type-list-with-stack?
         ctx

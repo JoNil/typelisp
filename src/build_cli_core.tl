@@ -8325,7 +8325,7 @@
                 lower-state)
               (build-package-runtime-scope-release! scope)
               (return 1))]
-          [(Err _ _) unit])]
+          [_ unit])]
       ;; Archive members may reference runtime entry points absent from the
       ;; consumer's IR. Preserve the runtime when linking those members.
       [_archive-runtime : unit
@@ -11653,9 +11653,8 @@
           (test_cli_core.tltest-inline-typecheck-file-with-cfg
             (& source)
             (& resolved.stdlib-bindings)
-            (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
-              target
-              (& resolved.values.cfgs))
+            target
+            (& resolved.values.cfgs)
             "typecheck-prefix-inline-build")]
         (if (= inline-test-status 0)
           (begin
@@ -12317,16 +12316,6 @@
         [else
           (set! source (string.copy (& args.arg)))
           (set! has-source true)]))
-    (unless
-      args.failed
-      (let
-        [sysroot-error : String
-          (tli_cli.tli-build-sysroot-error
-            (& options.paths.sysroot)
-            options.target)]
-        (when
-          (> (string.string-length (& sysroot-error)) 0)
-          (cli_option.cli-args-fail! (&mut args) sysroot-error))))
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)

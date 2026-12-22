@@ -4,8 +4,10 @@
 (import compiler_ownership_core as own)
 (import compiler_ownership_core_tests as core_fixture)
 (import compiler_ownership_dump as dump)
+(import compiler_dirty_arena_test_support as dirty_support)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
+(import stdlib.iterator)
 (import stdlib.test)
 (import stdlib.io)
 (import stdlib.str_cat_runtime as str_cat)
@@ -831,7 +833,9 @@
       (typed.TypedOperation.Call record)
       arguments)))
 
-(define (normalize-test-references? [mode : i64]) : bool
+(define (normalize-test-references
+  [mode : i64]
+  [limits : norm.OwnershipNormalizeLimits]) : norm.OwnershipNormalizeResult
   (let
     [intern-state : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
@@ -990,23 +994,28 @@
           (set! class (norm.OwnershipNormalizeTypeClass 2 false 2 -1 false)))
         (__tl_array-push! classes class)
         (set! index (+ index 1))))
-    (match (norm.ownership-normalize!
+    (norm.ownership-normalize!
       (&mut store)
       (& lease)
       root
       int-type
       classes
-      (norm.ownership-normalize-default-limits))
-      [(norm.OwnershipNormalizeResult.Ok _) (or (= mode 1) (= mode 2))]
-      [(norm.OwnershipNormalizeResult.Err failure)
-        (match failure
-          [(norm.OwnershipNormalizeFailure.Borrowed _ diagnostic)
-            (and
-              (= diagnostic.name 77)
-              (or
-                (and (or (= mode 0) (= mode 3)) (= diagnostic.access 1))
-                (and (= mode 4) (= diagnostic.access 2))))]
-          [_ false])])))
+      limits)))
+
+(define (normalize-test-references? [mode : i64]) : bool
+  (match (normalize-test-references
+    mode
+    (norm.ownership-normalize-default-limits))
+    [(norm.OwnershipNormalizeResult.Ok _) (or (= mode 1) (= mode 2))]
+    [(norm.OwnershipNormalizeResult.Err failure)
+      (match failure
+        [(norm.OwnershipNormalizeFailure.Borrowed _ diagnostic)
+          (and
+            (= diagnostic.name 77)
+            (or
+              (and (or (= mode 0) (= mode 3)) (= diagnostic.access 1))
+              (and (= mode 4) (= diagnostic.access 2))))]
+        [_ false])]))
 
 ;; Places: a parameter `pair` (name 77) of a tuple (String i64) projected by
 ;; field. Mode 0 moves field 0 then reads the pair whole, which fails naming
@@ -4437,3 +4446,64 @@
     [compact : i64 (normalize-test-reassigned-view-alias-work 0)]
     [padded : i64 (normalize-test-reassigned-view-alias-work 200)]
     (and (> compact 0) (= compact padded))))
+
+;; --- dirty-arena coverage for ownership normalization ------------------------
+;; The two calls' body in text form, or "resource" where a limit stopped it.
+(define (dirty-norm-text [records : i64]) : String
+  (let
+    [limits : norm.OwnershipNormalizeLimits
+      (norm.ownership-normalize-default-limits)]
+    (set! limits.records records)
+    (match (normalize-test-references 1 limits)
+      [(norm.OwnershipNormalizeResult.Ok output)
+        (match (dump.ownership-dump
+          (& output.body)
+          (own.ownership-default-limits)
+          "fixture.tl")
+          [(dump.OwnershipDumpResult.Ok text) text]
+          [_ (io.panic "dirty normalize dump")])]
+      [(norm.OwnershipNormalizeResult.Err
+          (norm.OwnershipNormalizeFailure.Resource))
+        "resource"]
+      [_ (io.panic "dirty normalize references")])))
+
+(define (dirty-norm! [pattern : u8]) : unit
+  (let
+    [records : i64
+      (match (normalize-test-references
+        1
+        (norm.ownership-normalize-default-limits))
+        [(norm.OwnershipNormalizeResult.Ok output) output.charged-records]
+        [_ (io.panic "dirty normalize records")])]
+    [reference : String (dirty-norm-text records)]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 1000000 pattern)]
+    (dirty_support.test-dirty-require
+      (string.eq (& (dirty-norm-text records)) (& reference))
+      "normalized references differ")
+    ;; The last two records are the storage end and the reference use that
+    ;; `normalize-insert-loan-uses!` inserts, so these limits stop it with the
+    ;; rebuilt block partly written.
+    (for [short (iterator.range 1 3)]
+      (dirty_support.test-dirty-require
+        (string.eq (& (dirty-norm-text (- records short))) "resource")
+        "an exhausted loan use insertion published a body"))
+    (dirty_support.test-dirty-require
+      (normalize-test-many-lenders? 40)
+      "lender growth")
+    ;; Mode 2 names the moved field by its path.
+    (for [mode (iterator.range 0 3)]
+      (dirty_support.test-dirty-require
+        (normalize-test-fields? mode)
+        "projected place diagnostics"))
+    (dirty_support.test-dirty-require
+      (normalize-test-references? 0)
+      "borrow diagnostic")
+    (dirty_support.test-dirty-require
+      (normalize-test-primitive? 8 false)
+      "work limit")
+    (dirty_support.test-dirty-arena-finish! (& span))))
+
+(test
+  ownership-normalize-dirty-reuse
+  (dirty_support.test-dirty-arena-each-pattern! dirty-norm!))

@@ -4,6 +4,7 @@
 ;# nested value copies and canonical record-key lookup, not just wire length.
 (import stdlib.clone)
 (import stdlib.comptime)
+(import stdlib.math)
 (import stdlib.string)
 (import native_link_manifest_binary as binary)
 (import native_link_manifest_types as n)
@@ -12,37 +13,32 @@
   (ok bool)
   (nodes i64)
   (strings i64)
-  (work i64)
-  (retained i64)
+  ;; Charged alike against the work and the retained-bytes limits.
+  (cost i64)
   (limits binary.Limits))
 
 (define (new [limits : (& l binary.Limits)]) : Budget
-  (Budget (binary.valid-limits? limits) 0 0 0 0 (clone.deep (deref limits))))
+  (Budget (binary.valid-limits? limits) 0 0 0 (clone.deep (deref limits))))
 
 (define (charge! [b : (&mut b Budget)] [nodes : i64] [strings : i64]) : unit
   (when
     b.ok
-    (if (or
-      (< nodes 0)
-      (< strings 0)
-      (> nodes (- b.limits.max-nodes b.nodes))
-      (> strings (- b.limits.max-string-bytes b.strings))
-      (> nodes (/ (- b.limits.max-work b.work) 4096))
-      (> strings (/ (- b.limits.max-work b.work) 256))
-      (> nodes (/ (- b.limits.max-retained-bytes b.retained) 4096))
-      (> strings (/ (- b.limits.max-retained-bytes b.retained) 256)))
-      (set! b.ok false)
-      (let
-        [cost : i64 (+ (* nodes 4096) (* strings 256))]
-        (if (or
-          (> cost (- b.limits.max-work b.work))
-          (> cost (- b.limits.max-retained-bytes b.retained)))
-          (set! b.ok false)
-          (begin
-            (set! b.nodes (+ b.nodes nodes))
-            (set! b.strings (+ b.strings strings))
-            (set! b.work (+ b.work cost))
-            (set! b.retained (+ b.retained cost))))))))
+    (let
+      [room : i64
+        (- (math.i64-min b.limits.max-work b.limits.max-retained-bytes) b.cost)]
+      ;; The last two tests hold exactly when the new cost fits in `room`.
+      (if (or
+        (< nodes 0)
+        (< strings 0)
+        (> nodes (- b.limits.max-nodes b.nodes))
+        (> strings (- b.limits.max-string-bytes b.strings))
+        (> nodes (shr room 12))
+        (> strings (- (shr room 8) (shl nodes 4))))
+        (set! b.ok false)
+        (begin
+          (set! b.nodes (+ b.nodes nodes))
+          (set! b.strings (+ b.strings strings))
+          (set! b.cost (+ b.cost (+ (* nodes 4096) (* strings 256)))))))))
 
 (defmacro (observe-struct
   [T : type]

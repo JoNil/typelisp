@@ -1307,8 +1307,8 @@
   [ids : (&mut ids (__tl_dyn-array i64))]
   [insert-missing : bool]
   [rows : String]) : unit
-  ;; Rows are `slot:spelling|`. Only the slot digits are read byte by byte;
-  ;; the spelling is skipped with one byte search to its `|`. A fresh state's
+  ;; Rows are `slot:spelling|`. Only the slot digits and their `:` are read
+  ;; byte by byte; the spelling is skipped with one byte search to its `|`. A fresh state's
   ;; slots are -1, so a slot that already holds an id has two table rows.
   (let
     [limit : i64 (string.string-length rows)]
@@ -1316,10 +1316,8 @@
     (while (< index limit)
       (let
         [start : i64 index]
-        [colon : i64 (string.index-of-byte rows index 58)]
-        [bar : i64 (string.index-of-byte rows (+ colon 1) 124)]
         [slot : i64 0]
-        (while (< index colon)
+        (while (!= (string.string-ref rows index) ':')
           (set!
             slot
             (+ (* slot 10) (- (cast (string.string-ref rows index) : i64) 48)))
@@ -1330,17 +1328,20 @@
             (&
               (str_cat.str-cat
                 "compiler builtin IDs: two table rows share slot "
-                (string.substring-view rows start (- colon start))))))
-        (set!
-          (array-ref ids slot)
-          (if insert-missing
-            (ci.intern-source-slice-explicit-arena
-              rows
-              (+ colon 1)
-              (- bar (+ colon 1)))
-            (io.panic
-              "compiler builtin IDs must be installed with their intern table")))
-        (set! index (+ bar 1))))))
+                (string.substring-view rows start (- index start))))))
+        (let
+          [spelling : i64 (+ index 1)]
+          [bar : i64 (string.index-of-byte rows spelling 124)]
+          (set!
+            (array-ref ids slot)
+            (if insert-missing
+              (ci.intern-source-slice-explicit-arena
+                rows
+                spelling
+                (- bar spelling))
+              (io.panic
+                "compiler builtin IDs must be installed with their intern table")))
+          (set! index (+ bar 1)))))))
 
 ;; Interns the CTFE spellings in slot order, then the fixed ids' in table order,
 ;; into a fresh state, and installs it. Slots without a spelling stay -1.
