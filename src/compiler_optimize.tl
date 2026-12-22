@@ -31617,7 +31617,7 @@
   [plan : (& OptSmallSymMap)]
   [cells : (& cells OptGlobalCellSummary)]
   [refs : OptLabelSet]
-  [explicit : OptLabelSet]) : ir.CompilerIrInstrSeq
+  [slots : (& OptSmallSymMap)]) : ir.CompilerIrInstrSeq
   (let
     [builder : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
     (for [step (iterator.range 0 (opt-label-count refs))]
@@ -31631,7 +31631,7 @@
             [(Some ty)
               (ir.compiler-ir-instr-builder-push!
                 (&mut builder)
-                (if (opt-label-contains explicit name)
+                (if (!= (bit-and (opt-small-sym-map-get-or slots name 0) 8) 0)
                   (ir.CompilerIrInstr.Load fresh (GlobalAddr name) ty)
                   (ir.CompilerIrInstr.Mov fresh (Global name) ty)))]))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
@@ -31655,20 +31655,13 @@
     [_ -1]))
 
 (define (opt-licm-note-cell-load!
-  [refs : (&mut refs OptLabelSet)]
+  [scan : (&mut scan OptGlobalCellScan)]
   [type-segment-bases : i64]
   [cells : (& cells OptGlobalCellSummary)]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (let
     [name : i64 (opt-licm-cell-load-global type-segment-bases cells instr)]
-    (when
-      (and
-        (>= name 0)
-        (not
-          (opt-label-contains (opt-bce-label-set-copy (& (deref refs))) name)))
-      (set!
-        (deref refs)
-        (opt-label-cons name (opt-bce-label-set-copy (& (deref refs))))))))
+    (when (>= name 0) (opt-global-cell-scan-load! scan name))))
 
 (defstruct OptLicmCellLoadCtx
   (:lifetimes cells plan)
@@ -31721,15 +31714,14 @@
     (let
       [scan : OptGlobalCellScan
         (opt-global-cell-scan-blocks (opt-global-cell-scan-new) blocks false)]
-      [explicit : OptLabelSet Nil]
       [_loads : unit
         (opt-blocks-visit
           blocks
           opt-licm-note-cell-load!
-          (&mut explicit)
+          (&mut scan)
           type-segment-bases
           cells)]
-      [refs : OptLabelSet (opt-label-union explicit scan.ref-list)]
+      [refs : OptLabelSet scan.ref-list]
       (match refs
         [(Nil)
           (OptLicmGlobalPromotion blocks (ir.compiler-ir-instr-seq-empty) false)]
@@ -31764,7 +31756,7 @@
                   (& planned.map)
                   cells
                   refs
-                  explicit)
+                  (& scan.slots))
                 true)))]))))
 
 ;; --- IAG-2 HANDLE ADMISSION ---------------------------------------------------
@@ -135262,7 +135254,8 @@
 ;; 1/2/4/8 without type-segment recursion.
 (defstruct OptGlobalCellScan
   ;; Low bits hold the saturating read count. Bit 2 records a direct
-  ;; returning call to the same symbol. Stores also feed program mod/ref.
+  ;; returning call to the same symbol, bit 3 a `load &@g` that LICM promotes.
+  ;; Stores also feed program mod/ref.
   (slots OptSmallSymMap)
   (ref-list OptLabelSet)
   (stores OptSmallSymMap)
@@ -135309,6 +135302,17 @@
         (set!
           scan.ref-list
           (opt-label-cons name (opt-bce-label-set-copy (& scan.ref-list))))))))
+
+;; A `load &@g` that LICM promotes with the `Global g` operands: one more
+;; reference, and a mark that the preheader read is a load too.
+(define (opt-global-cell-scan-load!
+  [scan : (&mut OptGlobalCellScan)]
+  [name : i64]) : unit
+  (opt-global-cell-scan-ref! scan name)
+  (opt-small-sym-map-insert!
+    (&mut scan.slots)
+    name
+    (bit-or (opt-small-sym-map-get-or (& scan.slots) name 0) 8)))
 
 ;; Condition (c) refuses a cell that a callee could `set!` between the entry
 ;; load and a use of `%g`. A non-returning trap helper could not: control never
