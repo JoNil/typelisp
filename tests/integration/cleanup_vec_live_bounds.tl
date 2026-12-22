@@ -28,7 +28,12 @@
               (if (= mode 1)
                 1
                 -1)))
-          (when (= mode 3) (set! items.state.live (__tl_make-array bool 0)))
+          ;; The bitmap is sealed (#12562), so only a raw write can shorten it:
+          ;; its length is the word before `len`.
+          (when
+            (= mode 3)
+            (unsafe
+              (ptr-write! (ptr-offset (ptr-addr-of items.len) -1) 0)))
           (tokens.set-ref! (&mut items) 0 (Token 42))))
       (if (= cleanup-count 2)
         42

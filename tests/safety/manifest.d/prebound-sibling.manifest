@@ -1,0 +1,3 @@
+prebound_sibling_defaults_ok|check-fail|tests/safety/prebound_imports/defaults_ok.tl|tests/safety/prebound_imports/defaults.tl:3:38|error[E0201]: typecheck: unbound name cpuid
+prebound_sibling_call_reject|check-fail|tests/safety/prebound_imports/sibling_call_reject.tl|tests/safety/prebound_imports/sibling_call.tl:2:4|error[E0201]: typecheck: unbound name cpuid
+prebound_sibling_capture_reject|check-fail|tests/safety/prebound_imports/sibling_capture_reject.tl|tests/safety/prebound_imports/sibling_capture.tl:3:28|error[E0201]: typecheck: unbound name xgetbv

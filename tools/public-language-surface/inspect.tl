@@ -25,8 +25,11 @@
 (import (sort.vec String) as ordered)
 
 (define (record! [facts : (&mut strings.Vec)] [id : i64] [site : (& str)]) : unit
+  ;; A newline starts each hidden marker: no source can write such a name.
   (when
-    (>= id 0)
+    (and
+      (>= id 0)
+      (not (string.is-string-prefix-at (& (ci.intern-str id)) "\n" 0)))
     (strings.push-ref!
       facts
       (cat.str-cat "surface:" (ci.intern-str id) "\t" (string.copy site)))))

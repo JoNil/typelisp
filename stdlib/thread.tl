@@ -358,10 +358,12 @@
     unsafe-non-null
     (-> i64 i64))))
 
-;: Linux runtime hook that installs this thread's default arena TLS slot.
+;: The runtime's private word in the calling thread's block. The current-arena
+;: slot is the word before it.
 (cfg
   linux
-  (extern (thread-linux-runtime-init) : unit (:symbol "tl_thread_init")))
+  (unsafe
+    (extern (thread-linux-private-word) : (MutPtr i64) (:symbol "tl_thread_local_word_addr"))))
 
 ;: Linux register-only clone(2) trampoline; starts the function value at `child-closure`
 ;: on `child-stack` with `%rbp = 0` and `control` as its sole argument. The caller copies
@@ -669,9 +671,25 @@
     ;; lint-allow: unused-variable -- consumed only in compiler-backtrace builds.
     [stack-low : i64]
     ;; lint-allow: unused-variable -- consumed only in compiler-backtrace builds.
-    [stack-high : i64]) : never
+    [stack-high : i64]
+    [thread-pointer : i64]) : never
     (begin
-      (cfg linux (thread-linux-runtime-init) unit)
+      ;; ARCH_SET_FS. Nothing before it may use thread-local storage, and
+      ;; without it the worker would share its parent's: exit the process.
+      (when
+        (<
+          (unsafe
+            (syscall 158 0x1002 thread-pointer))
+          0)
+        (begin
+          (unsafe
+            (syscall 231 134))
+          unit))
+      (cfg
+        linux
+        (unsafe
+          (tls-current-arena-set! 0))
+        unit)
       (cfg
         (all linux compiler-backtrace)
         (unsafe
@@ -688,7 +706,7 @@
         (linux-exit-current result)))))
 
 ;: Linux child entry invoked on the child's fresh stack with `%rbp = 0` by
-;: `tl_linux_clone`. Reads start parameters from `control+32..+56` and enters
+;: `tl_linux_clone`. Reads start parameters from `control+32..+64` and enters
 ;: `linux-child-main`.
 (cfg
   linux
@@ -708,8 +726,18 @@
         [top : i64
           (unsafe
             (read-i64 (+ control 56)))]
+        [thread-pointer : i64
+          (unsafe
+            (read-i64 (+ control 64)))]
         (unsafe
-          (linux-child-main entry arg (+ control 8) (+ control 4) low top))))))
+          (linux-child-main
+            entry
+            arg
+            (+ control 8)
+            (+ control 4)
+            low
+            top
+            thread-pointer))))))
 
 ;: Wait until the i32 at `addr` no longer equals `expected`.
 (unsafe
@@ -727,7 +755,8 @@
 ;: The private control page survives parent arena reset. Its first words are:
 ;: +0 clear-tid:i32, +4 started:i32, +8 result:i64, +16 stack-base:i64,
 ;: +24 stack-length:i64, +32 entry:(-> i64 i64), +40 arg:i64, +48 stack-low:i64,
-;: +56 stack-high:i64. Only consuming join can release the stack and then this page.
+;: +56 stack-high:i64, +64 thread-pointer:i64. Only consuming join can release
+;: the stack, with the thread block above it, and then this page.
 (unsafe
   (define (linux-stack-unmap [base : i64] [length : i64]) : i64
     (unsafe
@@ -738,14 +767,15 @@
     [entry : (-> i64 i64)]
     [arg : i64]
     [control : i64]
-    [stack : i64]) : ThreadSpawnResult
+    [stack : i64]
+    [length : i64]) : ThreadSpawnResult
     (let
-      [length : i64 (+ default-stack-size 65536)]
+      [thread-pointer : i64 (- (+ stack length) 64)]
       [low : i64 (+ stack 65536)]
       [top : i64 (+ low default-stack-size)]
       [protected : i64
         (unsafe
-          (syscall 10 low default-stack-size 3))]
+          (syscall 10 low (- length 65536) 3))]
       (if (< protected 0)
         (begin
           (unsafe
@@ -768,6 +798,11 @@
             (write-i64! (+ control 48) low))
           (unsafe
             (write-i64! (+ control 56) top))
+          (unsafe
+            (write-i64! (+ control 64) thread-pointer))
+          ;; The first word of the control block points to itself.
+          (unsafe
+            (write-i64! thread-pointer thread-pointer))
           (let
             [tid : i64
               (cfg
@@ -796,6 +831,32 @@
                   (linux-wait-i32-change (+ control 4) (cast 0 : i32)))
                 (ThreadSpawnOk (Thread tid control (+ control 8) ""))))))))))
 
+;: Page-rounded bytes for a worker's thread block, above its stack: 64 for the
+;: control block at the thread pointer, and below it everything down to one page
+;: under the current-arena slot. A C program that hosts TypeLisp code places the
+;: slot below its own thread-local data, of any size. The offset is the same on
+;: every thread, so the calling thread's own thread pointer gives it, which
+;: ARCH_GET_FS stores at `scratch`.
+(unsafe
+  (define (linux-thread-block-size [scratch : i64]) : i64
+    (begin
+      (unsafe
+        (syscall 158 0x1003 scratch))
+      (cfg
+        linux
+        (bit-and
+          (+
+            (-
+              (unsafe
+                (read-i64 scratch))
+              (cast
+                (unsafe
+                  (ptr->int (thread-linux-private-word)))
+                : i64))
+            8263)
+          -4096)
+        0))))
+
 ;: Reserve the stack and control storage independently of user arenas. Keeping
 ;: the lower 64 KiB mapped PROT_NONE prevents a heap mapping filling the guard.
 (unsafe
@@ -807,16 +868,21 @@
       (if (< control 0)
         (ThreadSpawnErr "thread: control reservation failed")
         (let
+          [length : i64
+            (+
+              (+ default-stack-size 65536)
+              (unsafe
+                (linux-thread-block-size (+ control 64))))]
           [stack : i64
             (unsafe
-              (syscall 9 0 (+ default-stack-size 65536) 0 0x22 -1 0))]
+              (syscall 9 0 length 0 0x22 -1 0))]
           (if (< stack 0)
             (begin
               (unsafe
                 (linux-stack-unmap control 4096))
               (ThreadSpawnErr "thread: stack reservation failed"))
             (unsafe
-              (linux-spawn-protected entry arg control stack))))))))
+              (linux-spawn-protected entry arg control stack length))))))))
 
 ;: Windows spin-wait until the backend trampoline copies its start context.
 (cfg

@@ -38,6 +38,7 @@ if [ ! -x "$COMPILER" ]; then
 fi
 
 . "$ROOT/scripts/lib-native-link.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 native_link_detect_host
 configure_toolchain
 
@@ -110,7 +111,7 @@ CROSS_STDERR="$WORKDIR/cross.stderr"
 ACTIVE_BG_PIDS=
 cleanup_bg_pids() {
     for _bg_pid in $ACTIVE_BG_PIDS; do
-        kill "$_bg_pid" 2>/dev/null || true
+        native_kill "$_bg_pid" 2>/dev/null || true
     done
     for _bg_pid in $ACTIVE_BG_PIDS; do
         wait "$_bg_pid" 2>/dev/null || true

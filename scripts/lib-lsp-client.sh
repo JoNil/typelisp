@@ -3,7 +3,8 @@
 # lib-lsp-client.sh - a stdio JSON-RPC client for the local
 # measure-lsp-*-latency.sh harnesses.
 #
-# Source it (not exec) after lib-gate.sh: `. "$ROOT/scripts/lib-lsp-client.sh"`.
+# Source it (not exec) after lib-gate.sh and lib-native-kill.sh:
+# `. "$ROOT/scripts/lib-lsp-client.sh"`.
 # POSIX sh plus mkfifo, dd and awk. Request timers read `date +%s%N`, so they
 # need a date(1) that prints nanoseconds (GNU coreutils, BusyBox, MSYS2); each
 # timer includes one date(1) spawn, so sub-millisecond requests read as about
@@ -95,7 +96,7 @@ lsp_start() {
 #   Kill a server that is still running (the EXIT trap).
 lsp_kill() {
     if [ -n "${LSP_PID:-}" ] && kill -0 "$LSP_PID" 2>/dev/null; then
-        kill "$LSP_PID" 2>/dev/null || :
+        native_kill "$LSP_PID" 2>/dev/null || :
     fi
 }
 
@@ -225,7 +226,7 @@ lsp_close() {
     lsp_request shutdown null
     lsp_notify exit null
     exec 3>&-
-    ( sleep 30; kill "$LSP_PID" 2>/dev/null ) &
+    ( sleep 30; native_kill "$LSP_PID" 2>/dev/null ) &
     _lsp_watchdog=$!
     cat <&4 > /dev/null
     exec 4<&-
