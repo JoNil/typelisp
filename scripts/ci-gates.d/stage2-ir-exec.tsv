@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-ir-exec	50	linux	stage2 optimizer IR execution check	bootstrap-compiler,stage2-compile-profile-verifier	profile	256	-	scripts/verify-ir-exec.sh	linux-3	-	compiler,stdlib,corpus	Runs the optimizer IR of a fixed program list before and after every pass with the compile-profile CLI.

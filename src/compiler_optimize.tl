@@ -776,6 +776,25 @@
   (compiler-opt-debug-observe-function! type-segment-bases pass (& func))
   func)
 
+;; What a broken pass would make of `func`: a body that returns 7.
+(cfg
+  ir-exec
+  (define (compiler-opt-ir-exec-planted-fault
+    [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
+    (let
+      [instrs (ir.compiler-ir-instr-builder-with-capacity 1)]
+      [blocks (ir.compiler-ir-block-builder-with-capacity 1)]
+      (ir.compiler-ir-instr-builder-push! (&mut instrs) (Return (Some (I64 7))))
+      (ir.compiler-ir-block-builder-push!
+        (&mut blocks)
+        (Block
+          (opt-cfg-entry-label (opt-function-blocks func))
+          (ir.compiler-ir-instr-builder-to-seq instrs)))
+      (opt-function-with-frame-blocks
+        func
+        (opt-function-frame func)
+        (ir.compiler-ir-block-builder-to-list blocks)))))
+
 (define (compiler-opt-debug-observe-function!
   [type-segment-bases : i64]
   [pass : String]
@@ -785,7 +804,21 @@
     ir-exec
     (unless
       compiler-opt-debug-suppressed?
-      (ir_exec.hook-pass! type-segment-bases (& pass) func))
+      (ir_exec.hook-pass! type-segment-bases (& pass) func)
+      ;; scripts/verify-ir-exec.sh has to see an alarm. A function of this name
+      ;; gets one: the check is shown a faulty version of it, which nothing is
+      ;; compiled from.
+      (when
+        (and
+          (ir_exec.enabled?)
+          (string.eq pass "tailrec")
+          (string.contains
+            (& (ir.compiler-ir-symbol-text (opt-function-name func)))
+            "ir-exec-planted-fault"))
+        (ir_exec.hook-pass!
+          type-segment-bases
+          "planted_fault"
+          (& (compiler-opt-ir-exec-planted-fault func)))))
     unit)
   (when
     compiler-opt-debug-verify-ir
