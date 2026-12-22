@@ -22229,7 +22229,8 @@
                   walk-types
                   -1)
                 (compiler_liveness.compiler-live-function-empty)
-                false)))]
+                false
+                (__tl_make-array i64 0))))]
         [walk-blocks : compiler_ir_types.CompilerIrBlockList
           (match walk-func
             [(Function _ walk-params _ _ b walk-abi _)
