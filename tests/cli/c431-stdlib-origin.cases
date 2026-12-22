@@ -316,3 +316,265 @@ run check "{{dir}}/main.tl"
 exit 1
 stderr contains error[E0200]: typecheck: missing nominal lifetime arguments
 stderr contains main.tl:5:18
+
+# A module named `stdlib.string` gets no builtin treatment either: its functions
+# are typed and called as its own, exactly like the renamed twin (`*c`). Typing
+# the call as the builtin ran the function on a value of the wrong type.
+case c431-origin-string-helpers
+file conf.tl
+(import conf_lib as q)
+(define (main) : i64 (q.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+file confc.tl
+(import confc_lib as q)
+(define (main) : i64 (q.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+file conf2.tl
+(import conf2_lib as q)
+(define (main) : i64 (q.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+file conf2c.tl
+(import conf2c_lib as q)
+(define (main) : i64 (q.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+file bare1.tl
+(import bare_lib as q)
+(define (main) : i64 (+ (* 10 (q.inner)) (q.inner-eq)))
+end-file
+file bare1c.tl
+(import barec_lib as q)
+(define (main) : i64 (+ (* 10 (q.inner)) (q.inner-eq)))
+end-file
+file bare2.tl
+(import bare_lib.string-append)
+(import bare_lib.string-eq)
+(import bare_lib.string-concat)
+(define (main) : i64 (+ (* 10 (string-length (string-append (string-append "ab" "cd") "ef"))) (if (string-eq "ab" "ab") 1 2) (* 100 (string-length (string-concat (string-concat "ab" "cd") "ef")))))
+end-file
+file bare2c.tl
+(import barec_lib.string-append)
+(import barec_lib.string-eq)
+(import barec_lib.string-concat)
+(define (main) : i64 (+ (* 10 (string-length (string-append (string-append "ab" "cd") "ef"))) (if (string-eq "ab" "ab") 1 2) (* 100 (string-length (string-concat (string-concat "ab" "cd") "ef")))))
+end-file
+file mac1.tl
+(import mac_lib as q)
+(define (main) : i64 (+ (q.len1 40) (q.string-length (q.string-length 0))))
+end-file
+file mac1c.tl
+(import macc_lib as q)
+(define (main) : i64 (+ (q.len1 40) (q.string-length (q.string-length 0))))
+end-file
+file mac2.tl
+(import mac_lib as q)
+(define (len [s : String]) : i64 (string-length s))
+(define (main) : i64 (len (q.app "ab")))
+end-file
+file mac2c.tl
+(import stdlib.string.string-length)
+(import macc_lib as q)
+(define (len [s : String]) : i64 (string-length s))
+(define (main) : i64 (len (q.app "ab")))
+end-file
+file bare_lib.tl
+(module stdlib.string)
+(define (string-append [a : String] [_b : String]) : String a)
+(define (string-concat [a : String] [_b : String]) : String a)
+(define (string-eq [_a : String] [_b : String]) : bool false)
+(define (string=? [_a : String] [_b : String]) : bool false)
+(define (inner) : i64 (string-length (string-append (string-append "ab" "cd") "ef")))
+(define (inner-eq) : i64 (if (string-eq "ab" "ab") 1 2))
+end-file
+file barec_lib.tl
+(module mystr)
+(define (string-append [a : String] [_b : String]) : String a)
+(define (string-concat [a : String] [_b : String]) : String a)
+(define (string-eq [_a : String] [_b : String]) : bool false)
+(define (string=? [_a : String] [_b : String]) : bool false)
+(define (inner) : i64 (string-length (string-append (string-append "ab" "cd") "ef")))
+(define (inner-eq) : i64 (if (string-eq "ab" "ab") 1 2))
+end-file
+file conf2_lib.tl
+(module stdlib.string)
+(define (string-length [p : (Box i64)]) : i64 (begin (set! (deref p) 7) 5))
+end-file
+file conf2c_lib.tl
+(module mystr)
+(define (string-length [p : (Box i64)]) : i64 (begin (set! (deref p) 7) 5))
+end-file
+file conf_lib.tl
+(module stdlib.string)
+(defstruct P (tag i64) (inner (Box i64)))
+(define (string-length [p : (Box P)]) : i64 (deref (deref p).inner))
+end-file
+file confc_lib.tl
+(module mystr)
+(defstruct P (tag i64) (inner (Box i64)))
+(define (string-length [p : (Box P)]) : i64 (deref (deref p).inner))
+end-file
+file mac_lib.tl
+(module stdlib.string)
+(define (string-length [p : i64]) : i64 (+ p 1))
+(define (string-append [a : String] [_b : String]) : String a)
+(defmacro (len1 [e : Expr]) : Expr `(string-length ,e))
+(defmacro (app [e : Expr]) : Expr `(string-append (string-append ,e "cd") "ef"))
+end-file
+file macc_lib.tl
+(module plainmod)
+(define (string-length [p : i64]) : i64 (+ p 1))
+(define (string-append [a : String] [_b : String]) : String a)
+(defmacro (len1 [e : Expr]) : Expr `(string-length ,e))
+(defmacro (app [e : Expr]) : Expr `(string-append (string-append ,e "cd") "ef"))
+end-file
+file hs2/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+file hs2/stdlib/string.tl
+(defstruct P (tag i64) (inner (Box i64)))
+(define (string-length [p : (Box P)]) : i64 (deref (deref p).inner))
+end-file
+file pk/dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file pk/dep/src/lib.tl
+(module stdlib.string)
+(defstruct P (tag i64) (inner (Box i64)))
+(define (string-length [p : (Box P)]) : i64 (deref (deref p).inner))
+end-file
+file pk/app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file pk/app/src/main.tl
+(import dep.src.lib as q)
+(define (main) : i64 (q.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+step conf-prebuilt
+run check "{{dir}}/conf.tl"
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf.tl:2:
+step confc-prebuilt
+run check "{{dir}}/confc.tl"
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains confc.tl:2:
+step conf2-prebuilt
+run check "{{dir}}/conf2.tl"
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf2.tl:2:
+step conf2c-prebuilt
+run check "{{dir}}/conf2c.tl"
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf2c.tl:2:
+step bare1-prebuilt
+run run "{{dir}}/bare1.tl" --opt-level {{opt}}
+exit 22
+stderr empty
+step bare1c-prebuilt
+run run "{{dir}}/bare1c.tl" --opt-level {{opt}}
+exit 22
+stderr empty
+step bare2-prebuilt
+run run "{{dir}}/bare2.tl" --opt-level {{opt}}
+exit 222
+stderr empty
+step bare2c-prebuilt
+run run "{{dir}}/bare2c.tl" --opt-level {{opt}}
+exit 222
+stderr empty
+step mac1-prebuilt
+run run "{{dir}}/mac1.tl" --opt-level {{opt}}
+exit 43
+stderr empty
+step mac1c-prebuilt
+run run "{{dir}}/mac1c.tl" --opt-level {{opt}}
+exit 43
+stderr empty
+step mac2-prebuilt
+run run "{{dir}}/mac2.tl" --opt-level {{opt}}
+exit 2
+stderr empty
+step mac2c-prebuilt
+run run "{{dir}}/mac2c.tl" --opt-level {{opt}}
+exit 2
+stderr empty
+step package-prebuilt
+run check --manifest-path "{{dir}}/pk/app/typelisp.pkg"
+exit 1
+stderr contains error[E0410]: 
+stderr contains duplicate TLI module name: stdlib.string
+step conf-source
+run check "{{dir}}/conf.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf.tl:2:
+step confc-source
+run check "{{dir}}/confc.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains confc.tl:2:
+step conf2-source
+run check "{{dir}}/conf2.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf2.tl:2:
+step conf2c-source
+run check "{{dir}}/conf2c.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf2c.tl:2:
+step bare1-source
+run run "{{dir}}/bare1.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 22
+stderr empty
+step bare1c-source
+run run "{{dir}}/bare1c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 22
+stderr empty
+step bare2-source
+run run "{{dir}}/bare2.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 222
+stderr empty
+step bare2c-source
+run run "{{dir}}/bare2c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 222
+stderr empty
+step mac1-source
+run run "{{dir}}/mac1.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 43
+stderr empty
+step mac1c-source
+run run "{{dir}}/mac1c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 43
+stderr empty
+step mac2-source
+run run "{{dir}}/mac2.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 2
+stderr empty
+step mac2c-source
+run run "{{dir}}/mac2c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 2
+stderr empty
+step package-source
+run check --manifest-path "{{dir}}/pk/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains src/main.tl:2:
+step headerless-source
+run check "{{dir}}/hs2/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains main.tl:2:

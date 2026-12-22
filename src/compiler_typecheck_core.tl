@@ -23995,11 +23995,7 @@
           (tc-context-structural-session ctx)]
         [key : i64 (tc-tli-hydrated-decl-canonical-id ctx declared)]
         (when
-          (tc-stdlib-string-qualified-helper-id?
-            session
-            key
-            base
-            (ci.intern-str base))
+          (tc-stdlib-string-qualified-helper-id? ctx key base)
           (let
             [head : i64 (tc-call-head-var-id ctx func-id)]
             [identity : i64
@@ -24152,16 +24148,9 @@
         -1))
     (cload.compiler-load-provider-stdlib)))
 
-;; Whether symbol INDEX is declared by a stdlib module whose functions the
-;; evaluator implements as compile-time helpers, matched by its full name.
+;; Whether symbol INDEX is declared by a stdlib module whose functions builtins
+;; implement: its module's name and where it was loaded from.
 (define (tc-ctfe-helper-declaration? [ctx : TcContext] [index : i64]) : bool
-  (and
-    (tc-stdlib-provided? ctx index)
-    (tc-helper-module-declaration? ctx index)))
-
-;; Whether symbol INDEX is declared by a module named like a stdlib module whose
-;; functions builtins implement.
-(define (tc-helper-module-declaration? [ctx : TcContext] [index : i64]) : bool
   (let
     [module : String
       (tc-env-key-name-text
@@ -24169,10 +24158,32 @@
           (tc-context-symbols ctx)
           index
           -1))]
-    (or
-      (string.eq module "stdlib.string")
-      (string.eq module "stdlib.comptime")
-      (string.eq module "stdlib.runtime"))))
+    (and
+      (or
+        (string.eq module "stdlib.string")
+        (string.eq module "stdlib.comptime")
+        (string.eq module "stdlib.runtime"))
+      (tc-stdlib-provided? ctx index))))
+
+;; The value symbol KEY of stdlib module MODULE-ID, or FALLBACK if the module
+;; has none or only has the stdlib module's name.
+(define (tc-stdlib-value-handle
+  [ctx : TcContext]
+  [module-id : i64]
+  [key : i64]
+  [fallback : i64]) : i64
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        (tc-context-symbols ctx)
+        module-id
+        key
+        (csym.compiler-symbols-missing-handle))]
+    (if (and
+      (csym.compiler-symbols-handle-found? handle)
+      (tc-stdlib-provided? ctx (csym.compiler-symbol-handle-index handle)))
+      handle
+      fallback)))
 
 ;; The binding the call head NAME denotes in the current module, resolved once
 ;; as the runtime call resolves it: -2 for a lexical local or an unqualified
@@ -24225,10 +24236,7 @@
         -2)]
     [(not (csym.compiler-symbols-handle-found? handle)) -1]
     [(if (macro-hygiene-global-id? (tc-context-structural-session ctx) name)
-        (not
-          (macro-hygiene-global-user-binding-id?
-            (tc-context-structural-session ctx)
-            name))
+        (not (macro-hygiene-global-user-binding-id? ctx name))
         (and (= key name) (not (tc-source-name-bound-exact-id? env name))))
       -1]
     [else (csym.compiler-symbol-handle-index handle)]))
@@ -24249,7 +24257,7 @@
     (= head -1)
     (and
       (>= head 0)
-      (tc-helper-module-declaration? ctx head)
+      (tc-ctfe-helper-declaration? ctx head)
       (=
         (ctfe_support.ctfe-comptime-helper-leaf-id
           (csym.compiler-symbols-decl-name-id-at-index
@@ -25902,12 +25910,12 @@
       (csym.compiler-symbols-handle-found? handle)
       (not (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? key)))
       handle
-      (csym.compiler-symbols-lookup-value-in-module-id-or
-        (tc-context-symbols ctx)
+      (tc-stdlib-value-handle
+        ctx
         cbi.compiler-builtin-id-fix-stdlib_dot_string
         key
-        (csym.compiler-symbols-lookup-value-in-module-id-or
-          (tc-context-symbols ctx)
+        (tc-stdlib-value-handle
+          ctx
           cbi.compiler-builtin-id-runtime-module
           key
           handle)))))
@@ -35044,14 +35052,18 @@
 ;; (`macro-hygiene-global-user-binding-id?`) is an ordinary call of that
 ;; binding, as the same `m.f` written directly is, so it names no builtin.
 (define (tc-builtin-call-name-id
-  [session : cis.InternStructuralSessionHandle]
+  [ctx : TcContext]
   [raw-name-id : i64]
   [hygiene-global : bool]) : i64
   (cbi.compiler-builtin-refresh!)
   (cond
     [(not hygiene-global) raw-name-id]
-    [(macro-hygiene-global-user-binding-id? session raw-name-id) -1]
-    [else (macro-hygiene-global-source-name-id-or session raw-name-id -1)]))
+    [(macro-hygiene-global-user-binding-id? ctx raw-name-id) -1]
+    [else
+      (macro-hygiene-global-source-name-id-or
+        (tc-context-structural-session ctx)
+        raw-name-id
+        -1)]))
 
 ;; --- top-env build membership side table ------------------------------------
 ;; The whole-program top-level env is an UNCACHED spine of every top bind. The
@@ -50052,20 +50064,11 @@
             [(InternLookupMissing) fallback])]
         [_ fallback]))))
 
-(define (tc-stdlib-string-module-name? [module-name : String]) : bool
-  (or
-    (string.eq module-name "string")
-    (string.eq module-name "string.tl")
-    (string.eq module-name "stdlib.string")
-    (string.eq module-name "stdlib/string")
-    (string.eq module-name "stdlib/string.tl")
-    (tc-string-has-suffix? module-name "/stdlib/string.tl")
-    (tc-string-has-suffix? module-name "\\stdlib\\string.tl")
-    (tc-string-has-suffix? module-name "\\stdlib/string.tl")
-    (tc-string-has-suffix? module-name "/stdlib\\string.tl")))
-
+;; Whether CTX checks a body of the stdlib's own `stdlib.string`.
 (define (tc-context-is-stdlib-string? [ctx : TcContext]) : bool
-  (tc-stdlib-string-module-name? (tc-context-module ctx)))
+  (and
+    (= (tc-context-module-id ctx) cbi.compiler-builtin-id-fix-stdlib_dot_string)
+    (tc-private-intrinsic-admitted? ctx)))
 
 (define (tc-type-list-ty-node-get
   [types : (& types ast.AstTypeList)]
@@ -50278,16 +50281,17 @@
     (= base-id cbi.compiler-builtin-id-string-eq-question)))
 
 (define (tc-stdlib-string-qualified-helper-id?
-  [session : cis.InternStructuralSessionHandle]
+  [ctx : TcContext]
   [lookup-id : i64]
-  [base-id : i64]
-  [_base : String]) : bool
+  [base-id : i64]) : bool
   (and
     (tc-stdlib-string-exported-helper-base-id? base-id)
-    (tc-name-qualified-id? session lookup-id)
+    (tc-name-qualified-id? (tc-context-structural-session ctx) lookup-id)
     (= (tc-qualified-name-base-id lookup-id) base-id)
-    (tc-stdlib-string-module-name?
-      (tc-nominal-name-id-display (tc-qualified-name-module-id lookup-id)))))
+    (=
+      (tc-qualified-name-module-id lookup-id)
+      cbi.compiler-builtin-id-fix-stdlib_dot_string)
+    (tc-stdlib-string-provided? ctx base-id)))
 
 ;; --- per-epoch module -> decl-position index ----------------------------------
 ;; The job-owned header indexes module ids to program-order declaration and
@@ -50575,6 +50579,16 @@
       [modules : tc_i64_i64_map.Map (deref index).modules]
       (tc_i64_i64_map.get-value-or (& modules) module-id -1))))
 
+;; Whether this program's `stdlib.string` declares helper BASE-ID and is the
+;; stdlib's.
+(define (tc-stdlib-string-provided? [ctx : TcContext] [base-id : i64]) : bool
+  (csym.compiler-symbols-handle-found?
+    (tc-stdlib-value-handle
+      ctx
+      cbi.compiler-builtin-id-fix-stdlib_dot_string
+      base-id
+      (csym.compiler-symbols-missing-handle))))
+
 ;; Whether an import declared in module `target-module-id` matches `name`:
 ;; with `name` below 0, it imports a stdlib string module; otherwise it may
 ;; bind bare value name `name` in that module. Fail-closed for the latter: a
@@ -50622,8 +50636,13 @@
                           decl-meta
                           (Spec kind _ (Some import-module) alias _))
                         (if (if (< name 0)
-                          (tc-stdlib-string-module-name?
-                            (ci.intern-str import-module))
+                          (and
+                            (=
+                              import-module
+                              cbi.compiler-builtin-id-fix-stdlib_dot_string)
+                            (tc-stdlib-string-provided?
+                              ctx
+                              cbi.compiler-builtin-id-string-length))
                           (match kind
                             [(ast.AstImportKind.Module) false]
                             [(or (ast.AstImportKind.ModuleItem _)
@@ -50683,16 +50702,8 @@
                 base-id
                 (csym.compiler-symbols-missing-handle)))]
           (tc-stdlib-string-helper-declaration-wrapper? ctx symbols handle base))
-        (tc-stdlib-string-qualified-helper-id?
-          (tc-context-structural-session ctx)
-          lookup-id
-          base-id
-          base)))
-    (tc-stdlib-string-qualified-helper-id?
-      (tc-context-structural-session ctx)
-      lookup-id
-      base-id
-      base)))
+        (tc-stdlib-string-qualified-helper-id? ctx lookup-id base-id)))
+    (tc-stdlib-string-qualified-helper-id? ctx lookup-id base-id)))
 
 (define tc-source-key-cache-capacity : i64
   8192)
@@ -74590,11 +74601,7 @@
                 raw-name)))
             (tc-hygiene-global-call-name raw-text)
             raw-text)]
-        [name-id : i64
-          (tc-builtin-call-name-id
-            (tc-context-structural-session ctx)
-            raw-name
-            hygiene-global)]
+        [name-id : i64 (tc-builtin-call-name-id ctx raw-name hygiene-global)]
         (if cis.intern-macro-global-runtime-owned?
           (tc-slice-view-call-kind-for-head ctx env raw-name name-id name)
           (tc-slice-view-call-kind-name ctx env name-id name)))]
@@ -74829,13 +74836,17 @@
 ;; `cbi.compiler-builtin-refresh!`. Callers check spelling IDs first and only
 ;; touch env / builtin-table probes when the spelling matches a builtin family.
 (define (tc-builtin-call-spelling-id
-  [session : cis.InternStructuralSessionHandle]
+  [ctx : TcContext]
   [raw-name-id : i64]
   [hygiene-global : bool]) : i64
   (cond
     [(not hygiene-global) raw-name-id]
-    [(macro-hygiene-global-user-binding-id? session raw-name-id) -1]
-    [else (macro-hygiene-global-source-name-id-or session raw-name-id -1)]))
+    [(macro-hygiene-global-user-binding-id? ctx raw-name-id) -1]
+    [else
+      (macro-hygiene-global-source-name-id-or
+        (tc-context-structural-session ctx)
+        raw-name-id
+        -1)]))
 
 ;; CPU query call kinds 0 through 3 are CPUID register indices. Kind 4 is XGETBV.
 (define (tc-cpu-query-spelling-kind [name-id : i64]) : i64
@@ -74868,7 +74879,7 @@
         (tc-context-structural-session ctx)]
       [name-id : i64
         (tc-builtin-call-spelling-id
-          session
+          ctx
           raw-name
           (tc-hygiene-global-name-id? session raw-name))]
       [kind : i64 (tc-cpu-query-spelling-kind name-id)]
@@ -74905,7 +74916,7 @@
         (tc-context-structural-session ctx)]
       [name-id : i64
         (tc-builtin-call-spelling-id
-          session
+          ctx
           raw-name
           (tc-hygiene-global-name-id? session raw-name))]
       (if (< (tc-process-syscall-spelling-kind name-id) 0)
@@ -75037,11 +75048,7 @@
         raw-name)]
     [hygiene-global : bool
       (tc-hygiene-global-name-id? (tc-context-structural-session ctx) raw-name)]
-    [name-id : i64
-      (tc-builtin-call-name-id
-        (tc-context-structural-session ctx)
-        raw-name
-        hygiene-global)]
+    [name-id : i64 (tc-builtin-call-name-id ctx raw-name hygiene-global)]
     ;; A runtime identity's raw text is its hygiene name, so read its spelling.
     [name : String
       (cond
@@ -79561,7 +79568,7 @@
       (tc-context-structural-session ctx)]
     [name : i64
       (tc-builtin-call-spelling-id
-        session
+        ctx
         raw-name
         (tc-hygiene-global-name-id? session raw-name))]
     (if (or
@@ -79588,7 +79595,7 @@
     (and
       (cbi.compiler-builtin-typecheck-float-mul-add-id?
         (tc-builtin-call-spelling-id
-          session
+          ctx
           raw-name
           (tc-hygiene-global-name-id? session raw-name)))
       (let
@@ -83238,10 +83245,7 @@
                       [hygiene-global : bool
                         (tc-hygiene-global-name-id? session raw-name)]
                       [name-id : i64
-                        (tc-builtin-call-name-id
-                          session
-                          raw-name
-                          hygiene-global)]
+                        (tc-builtin-call-name-id ctx raw-name hygiene-global)]
                       (cbi.compiler-builtin-typecheck-array-length-id? name-id))]
                   [_ false])))
             (tc-spmd-operand-call ctx expr-bases env spmd-env expr-ty args)]
@@ -107275,7 +107279,7 @@
     [(let
         [builtin : i64
           (tc-builtin-call-name-id
-            (tc-context-structural-session ctx)
+            ctx
             name
             (tc-hygiene-global-name-id?
               (tc-context-structural-session ctx)
@@ -126956,28 +126960,39 @@
 ;; stdlib.string? Hygiene records `m.f`, and a bare `f` bound at the definition
 ;; site, as (owner module, `f`), so the bare spelling alone would read as a
 ;; builtin or string helper. Only those two modules own the definitions that
-;; builtin spellings name; any other owner's `f` is that module's function.
+;; builtin spellings name, if the stdlib provides them; any other owner's `f` is
+;; that module's function.
 (define (macro-hygiene-global-user-binding-id?
-  [session : cis.InternStructuralSessionHandle]
+  [ctx : TcContext]
   [name-id : i64]) : bool
   (if (< name-id (ci.intern-structural-key-base))
     false
     (match (cis.intern-structural-session-macro-global-record-for-raw
-      session
+      (tc-context-structural-session ctx)
       name-id)
       [(No) false]
       [(Some record)
         (match record.role
           [(Legacy) false]
           [_
-            (not
+            (let
+              [module-id : i64 record.definition-module-id]
+              [handle : i64
+                (csym.compiler-symbols-lookup-value-in-module-id-or
+                  (tc-context-symbols ctx)
+                  module-id
+                  record.source-name-id
+                  (csym.compiler-symbols-missing-handle))]
               (or
-                (=
-                  record.definition-module-id
-                  cbi.compiler-builtin-id-runtime-module)
-                (=
-                  record.definition-module-id
-                  cbi.compiler-builtin-id-fix-stdlib_dot_string)))])])))
+                (and
+                  (!= module-id cbi.compiler-builtin-id-runtime-module)
+                  (!= module-id cbi.compiler-builtin-id-fix-stdlib_dot_string))
+                (and
+                  (csym.compiler-symbols-handle-found? handle)
+                  (not
+                    (tc-stdlib-provided?
+                      ctx
+                      (csym.compiler-symbol-handle-index handle))))))])])))
 
 ;; Does the macro-hygiene global `name-id` carry the runtime module's identity:
 ;; a builtin spelling that a use-site binding would otherwise have captured?

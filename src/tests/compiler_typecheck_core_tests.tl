@@ -18731,34 +18731,36 @@
     (tc-free-names-hygienic-binder-ok?)
     "free-name analysis renders a hygienic binder through its session"))
 
-;; A context whose program declares `stdlib.arena/Arena` in the source at
-;; PROVENANCE: only the stdlib's is an arena owner (#12654).
-(define (tc-selected-arena-test-context
+;; A context whose program is SOURCE, a module line and one declaration, loaded
+;; from PROVENANCE: only the stdlib's own is trusted (#12654).
+(define (tc-provenance-test-context
   [pools : ast.AstNodePoolContext]
+  [state : tc_core.TcJobState]
+  [source : String]
   [provenance : String]) : tc_core.TcContext
-  (match (parser.parse-ast-source-diagnostic
-    "arena.tl"
-    "(module stdlib.arena)\n(defstruct Arena (handle i64))")
-    [(Err _) (io.panic "typecheck: arena context source failed to parse")]
+  (match (parser.parse-ast-source-diagnostic "provenance.tl" (& source))
+    [(Err _) (io.panic "typecheck: provenance context source failed to parse")]
     [(Ok program)
       (let
         [paths : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity 2)]
         (for [_ (iterator.range 0 2)]
           (ast.ast-decl-path-list-push-with-owner-and-provenance-id
             (&mut paths)
-            "arena.tl"
+            "provenance.tl"
             cbi.compiler-builtin-id-fix-empty
             (ci.intern (string.copy (& provenance)))))
         (match (csym.build-compiler-symbols-with-paths (& program) (& paths))
-          [(Err _) (io.panic "typecheck: arena context symbols failed")]
+          [(Err _) (io.panic "typecheck: provenance context symbols failed")]
           [(Ok symbols)
-            (tc_core.tc-context-new
+            (tc_core.tc-context-new-with-source-names-and-job-state
               program
               symbols
               (csym.compiler-registries-empty)
               ""
               cbi.compiler-builtin-id-fix-empty
-              pools)]))]))
+              pools
+              (ci.intern-source-name-session-capture-active-handle)
+              state)]))]))
 
 ;; A signature's arena brand (#8449): the lifetime an arena owner parameter
 ;; binds, by value or behind `&`, brands its `(in r T)` parameters. The call
@@ -18774,11 +18776,17 @@
     [_embedded : unit
       (cload.compiler-load-note-embedded-module! "stdlib/arena.tl")]
     [ctx : tc_core.TcContext
-      (tc-selected-arena-test-context
+      (tc-provenance-test-context
         pools
+        (tc_core.tc-job-state-new)
+        "(module stdlib.arena)\n(defstruct Arena (handle i64))"
         (cload.compiler-load-embedded-stdlib-provenance-path "stdlib/arena.tl"))]
     [impostor : tc_core.TcContext
-      (tc-selected-arena-test-context pools "stdlib/arena.tl")]
+      (tc-provenance-test-context
+        pools
+        (tc_core.tc-job-state-new)
+        "(module stdlib.arena)\n(defstruct Arena (handle i64))"
+        "stdlib/arena.tl")]
     [brand : i64 (ci.intern "selected-signature-brand")]
     [borrow : i64 (ci.intern "selected-signature-borrow")]
     [brands : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
@@ -23503,7 +23511,7 @@
     [user-a : i64 (ci.intern "ordinary_user_fn_alpha")]
     [user-b : i64 (ci.intern "ordinary_user_fn_beta")]
     [comptime-type-info-id : i64 (ci.intern "comptime/type-info")]
-    [stdlib-string-len-id : i64 (ci.intern "stdlib/string/string-length")]
+    [stdlib-string-len-id : i64 (ci.intern "stdlib.string/string-length")]
     [slice-id : i64 (ci.intern "slice-view")]
     [atomic-id : i64 (ci.intern "atomic-load")]
     [state : tc_core.TcJobState (tc_core.tc-job-state-new)]
@@ -23572,16 +23580,15 @@
           (ptr-read (ptr-offset words 2)))]
       [pools : ast.AstNodePoolContext
         (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [_embedded : unit
+        (cload.compiler-load-note-embedded-module! "stdlib/string.tl")]
       [ctx : tc_core.TcContext
-        (tc_core.tc-context-new-with-source-names-and-job-state
-          (ast.ast-program (ast.ast-decl-list-new))
-          (csym.compiler-symbols-empty)
-          (csym.compiler-registries-empty)
-          ""
-          cbi.compiler-builtin-id-fix-empty
+        (tc-provenance-test-context
           pools
-          (ci.intern-source-name-session-capture-active-handle)
-          state)]
+          state
+          "(module stdlib.string)\n(define (string-length [text : (& text str)]) : i64 0)"
+          (cload.compiler-load-embedded-stdlib-provenance-path
+            "stdlib/string.tl"))]
       [env : tc_core.TcTypeEnv (tc_core.tc-type-env-new)]
       [comptime-info : tc_core.TcCallBuiltinName
         (tc_core.tc-call-builtin-name ctx env comptime-type-info-id 1)]
@@ -23592,13 +23599,13 @@
         "comptime/type-info is source-interned before filter build")
       (test.assert-true
         (< stdlib-string-len-id pool-len0)
-        "stdlib/string/string-length is source-interned before filter build")
+        "stdlib.string/string-length is source-interned before filter build")
       (test.assert-true
         (ci.intern-qualified? comptime-type-info-id)
         "comptime/type-info is slash-qualified")
       (test.assert-true
         (ci.intern-qualified? stdlib-string-len-id)
-        "stdlib/string/string-length is slash-qualified")
+        "stdlib.string/string-length is slash-qualified")
       (test.assert-i64-eq
         comptime-info.arm
         18
@@ -23606,7 +23613,7 @@
       (test.assert-i64-eq
         stdlib-len-info.arm
         2
-        "stdlib/string/string-length bypasses bare-name bloom filter and resolves to arm 2"))
+        "stdlib.string/string-length bypasses bare-name bloom filter and resolves to arm 2"))
     (let
       [late-id : i64 (ci.intern "volatile-store!")]
       [pool-len1 : i64

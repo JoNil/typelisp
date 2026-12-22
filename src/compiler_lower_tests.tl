@@ -67,6 +67,7 @@
         owner.address
         0
         false
+        false
         (ast.ast-expr-list-empty-shared)
         -1
         (ci.intern-pool-len)
@@ -126,6 +127,7 @@
               (lower.lower-id-set-empty)
               owner.address
               0
+              false
               false
               (ast.ast-expr-list-empty-shared)
               -1
@@ -3664,11 +3666,11 @@
 
 (define (compiler-lower-stdlib-string-wrapper-prune-source) : String
   "(module stdlib.string)
-(define (string.string-length [text : (& text str)]) : i64 0)
+(define (string-length [text : (& text str)]) : i64 0)
 (module stdlib.io)
 (import stdlib.string)
 (import stdlib.vector)
-(define (io-len [text : String]) : i64 (string.string-length text))
+(define (io-len [text : String]) : i64 (__tl_string_length text))
 (define (main) : i64 (io-len \"abc\"))")
 
 (define (compiler-lower-stdlib-string-wrapper-prune-paths) : ast.AstDeclPathList
@@ -3693,7 +3695,7 @@
     (& (compiler-lower-stdlib-string-wrapper-prune-source)))
     [(Ok program)
       (match (lower-test-functions
-        (lower-compiler-program-with-decl-paths
+        (lower-compiler-stdlib-program-with-decl-paths
           "stdlib/tl"
           program
           (compiler-lower-stdlib-string-wrapper-prune-paths)))
@@ -10268,8 +10270,13 @@
 
 (define (compiler-lower-with-escape-shape-ok?) : bool
   (and
-    (compiler-lower-with-escape-arena-shape-ok?
-      (compiler-lower-with-escape-scalar-source))
+    (match (lower-test-functions
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-with-escape-scalar-source))))
+      [(Some functions)
+        (compiler-lower-with-escape-arena-functions-shape-ok? functions)]
+      [_ false])
     (match (lower-test-functions
       (lower.lower-compiler-source (compiler-lower-with-escape-string-source)))
       [(Some functions)
@@ -10400,8 +10407,13 @@
 
 (define (compiler-lower-with-scratch-shape-ok?) : bool
   (and
-    (compiler-lower-with-scratch-arena-shape-ok?
-      (compiler-lower-with-scratch-scalar-source))
+    (match (lower-test-functions
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-with-scratch-scalar-source))))
+      [(Some functions)
+        (compiler-lower-with-scratch-arena-functions-shape-ok? functions)]
+      [_ false])
     (match (lower-test-functions
       (lower.lower-compiler-source (compiler-lower-with-scratch-string-source)))
       [(Some functions)
@@ -10547,14 +10559,18 @@
 (define (compiler-lower-in-arena-shape-ok?) : bool
   (and
     (match (lower-test-functions
-      (lower.lower-compiler-source (compiler-lower-in-arena-source)))
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-in-arena-source))))
       [(Some functions)
         (and
           (>= (lower-test-functions-call-count functions "tl_arena_current") 1)
           (>= (lower-test-functions-call-count functions "tl_arena_set") 2))]
       [_ false])
     (match (lower-test-functions
-      (lower.lower-compiler-source (compiler-lower-in-arena-return-source)))
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-in-arena-return-source))))
       [(Some functions)
         (and
           (>= (lower-test-functions-call-count functions "tl_arena_current") 1)

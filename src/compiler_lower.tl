@@ -1437,6 +1437,8 @@
   (owner-address i64)
   (bases i64)
   (active-pool? bool)
+  ;; `lower-stdlib-math-loaded?`
+  (stdlib-math? bool)
   (child-ids ast.AstExprList)
   ;; The walked body's name-cache key (-1 outside a body). Source names below
   ;; the creation-time pool length use one interleaved [tag = names-key + 1,
@@ -9857,11 +9859,10 @@
         n
         lead)]
     [decl : i64 (lower-spmd-declared-name c n)]
-    [sess (tc_core.tc-context-structural-session c)]
     (when
       (or
         (lower-id-set-contains? sh root)
-        (not (tc_core.macro-hygiene-global-user-binding-id? sess decl)))
+        (not (tc_core.macro-hygiene-global-user-binding-id? c decl)))
       (return n))
     (let
       [cc : tc_core.TcContext (lower-spmd-scope-ctx (& ch.caller))]
@@ -11660,6 +11661,75 @@
         (lower-name-cache-resolve-logical-id (& names) mapped-source-id -1))]
     (lower-reach-stdlib-string-concat-logical-id? names logical-id)))
 
+(define (lower-reach-public-float-to-bits-source-id?
+  [names : (& LowerNameCache)]
+  [source-id : i64]) : bool
+  (let
+    [mapped-source-id : i64
+      (tc_core.macro-hygiene-global-source-name-id-or
+        (lower-name-cache-structural-session names)
+        source-id
+        source-id)]
+    [hygiene-key-id : i64
+      (tc_core.tc-env-name-key-id
+        (lower-name-cache-structural-session names)
+        source-id)]
+    [hygiene-logical-id : i64
+      (if (= hygiene-key-id source-id)
+        -1
+        (lower-name-cache-lookup-logical-id names hygiene-key-id -1))]
+    [logical-id : i64
+      (if (>= hygiene-logical-id 0)
+        hygiene-logical-id
+        (lower-name-cache-resolve-logical-id names mapped-source-id -1))]
+    (if (< logical-id 0)
+      false
+      (match (lower-name-cache-lookup-id-ref names logical-id)
+        [(Some name) (> (lower-float-bitcast-public-name-kind name) 0)]
+        [(No) false]))))
+
+(define (lower-reach-float-to-bits-literal-arg? [bases : i64] [expr-id : i64]) : bool
+  (let
+    [raw : ast.AstExpr (ast.ast-expr-segment-bases-get bases expr-id)]
+    (match (ast.ast-expr-unspan-owned-with-segment-bases bases raw)
+      [(Literal lit)
+        (match lit
+          [(Float _) true]
+          [_ false])]
+      [(or (Ann inner-box _) (Cast inner-box _))
+        (let
+          [inner : ast.AstExpr (ast.ast-expr-segment-bases-get bases inner-box)]
+          (match (ast.ast-expr-unspan-owned-with-segment-bases bases inner)
+            [(Literal lit)
+              (match lit
+                [(Float _) true]
+                [_ false])]
+            [_ false]))]
+      [_ false])))
+
+;; Whether DECLS hold the stdlib's `stdlib.math`: a user module of that name
+;; keeps every function its calls reach.
+(define (lower-stdlib-math-loaded?
+  [decls : (& decls ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]) : bool
+  (let
+    [math-id : i64 (ci.intern "stdlib.math")]
+    (any? [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module name)
+          (and
+            (= name math-id)
+            (=
+              (load.compiler-load-provider-id-for-path
+                (&
+                  (ci.intern-str
+                    (ast.ast-decl-path-list-provenance-id
+                      paths
+                      index
+                      cbi.compiler-builtin-id-fix-empty))))
+              (load.compiler-load-provider-stdlib)))]
+        [_ false]))))
+
 (define (lower-reach-string-concat-call?
   [bases : i64]
   [names : (& names LowerNameCache)]
@@ -11946,11 +12016,24 @@
                     (tc_core.tc-expr-row-box state.bases callee-id)]
                   (match (& (deref callee-row-box))
                     [(Var name)
-                      (lower-reach-add-source-id!
-                        all-functions
-                        names
-                        state
-                        name)
+                      ;; Literal public-wrapper calls disappear into integer
+                      ;; constants during lowering, so do not keep an otherwise-
+                      ;; dead wrapper just for that call.
+                      (unless
+                        (and
+                          state.stdlib-math?
+                          (= args.len 1)
+                          (lower-reach-float-to-bits-literal-arg?
+                            state.bases
+                            (ast.ast-expr-list-get args 0 0))
+                          (lower-reach-public-float-to-bits-source-id?
+                            names
+                            name))
+                        (lower-reach-add-source-id!
+                          all-functions
+                          names
+                          state
+                          name))
                       (when
                         (or
                           (lower-reach-legacy-string-concat-source-id?
@@ -13894,6 +13977,7 @@
                       lower-state.address
                       bases
                       (= bases (ast.ast-node-pool-active-expr-segment-bases))
+                      (lower-stdlib-math-loaded? decls paths)
                       (ast.ast-expr-list-empty-shared)
                       -1
                       (ci.intern-pool-len)
@@ -19310,40 +19394,42 @@
         (csym.compiler-symbol-module-key "stdlib.string" "concat")))
     (lower-stdlib-target? ctx "stdlib.string" name)))
 
-(define (lower-float-bitcast-public-target-kind
-  [ctx : tc_core.TcContext]
-  [name : (& name str)]) : i64
+(define (lower-float-bitcast-public-name-kind [name : (& name str)]) : i64
   ;; Public stdlib wrappers are semantically the private bitcast intrinsic.
   ;; Match their resolved module identity so aliases are eligible while
   ;; same-shaped user functions remain ordinary calls.
+  (cond
+    [(or
+        (string.eq name "stdlib.math/f64-to-bits")
+        (string.eq name "math.tl::stdlib.math/f64-to-bits")
+        (string.eq name "stdlib/math.tl::stdlib.math/f64-to-bits")
+        (string.eq name "stdlib\\math.tl::stdlib.math/f64-to-bits"))
+      1]
+    [(or
+        (string.eq name "stdlib.math/f32-to-bits")
+        (string.eq name "math.tl::stdlib.math/f32-to-bits")
+        (string.eq name "stdlib/math.tl::stdlib.math/f32-to-bits")
+        (string.eq name "stdlib\\math.tl::stdlib.math/f32-to-bits"))
+      2]
+    [(or
+        (string.eq name "stdlib.math/f64-from-bits")
+        (string.eq name "math.tl::stdlib.math/f64-from-bits")
+        (string.eq name "stdlib/math.tl::stdlib.math/f64-from-bits")
+        (string.eq name "stdlib\\math.tl::stdlib.math/f64-from-bits"))
+      3]
+    [(or
+        (string.eq name "stdlib.math/f32-from-bits")
+        (string.eq name "math.tl::stdlib.math/f32-from-bits")
+        (string.eq name "stdlib/math.tl::stdlib.math/f32-from-bits")
+        (string.eq name "stdlib\\math.tl::stdlib.math/f32-from-bits"))
+      4]
+    [else 0]))
+
+(define (lower-float-bitcast-public-target-kind
+  [ctx : tc_core.TcContext]
+  [name : (& name str)]) : i64
   (let
-    [kind : i64
-      (cond
-        [(or
-            (string.eq name "stdlib.math/f64-to-bits")
-            (string.eq name "math.tl::stdlib.math/f64-to-bits")
-            (string.eq name "stdlib/math.tl::stdlib.math/f64-to-bits")
-            (string.eq name "stdlib\\math.tl::stdlib.math/f64-to-bits"))
-          1]
-        [(or
-            (string.eq name "stdlib.math/f32-to-bits")
-            (string.eq name "math.tl::stdlib.math/f32-to-bits")
-            (string.eq name "stdlib/math.tl::stdlib.math/f32-to-bits")
-            (string.eq name "stdlib\\math.tl::stdlib.math/f32-to-bits"))
-          2]
-        [(or
-            (string.eq name "stdlib.math/f64-from-bits")
-            (string.eq name "math.tl::stdlib.math/f64-from-bits")
-            (string.eq name "stdlib/math.tl::stdlib.math/f64-from-bits")
-            (string.eq name "stdlib\\math.tl::stdlib.math/f64-from-bits"))
-          3]
-        [(or
-            (string.eq name "stdlib.math/f32-from-bits")
-            (string.eq name "math.tl::stdlib.math/f32-from-bits")
-            (string.eq name "stdlib/math.tl::stdlib.math/f32-from-bits")
-            (string.eq name "stdlib\\math.tl::stdlib.math/f32-from-bits"))
-          4]
-        [else 0])]
+    [kind : i64 (lower-float-bitcast-public-name-kind name)]
     (if (and (> kind 0) (lower-stdlib-target? ctx "stdlib.math" name))
       kind
       0)))
@@ -25890,15 +25976,19 @@
       (or
         (not (csym.compiler-symbols-handle-found? handle))
         (let
+          [index : i64 (csym.compiler-symbol-handle-index handle)]
           [owner : i64
             (csym.compiler-symbols-owner-module-id-at-index-or
               (tc_core.tc-context-symbols ctx)
-              (csym.compiler-symbol-handle-index handle)
+              index
               -1)]
           [module : String (tc_core.tc-context-module ctx)]
           (or
-            (= owner cbi.compiler-builtin-id-runtime-module)
-            (= owner cbi.compiler-builtin-id-fix-stdlib_dot_string)
+            (and
+              (or
+                (= owner cbi.compiler-builtin-id-runtime-module)
+                (= owner cbi.compiler-builtin-id-fix-stdlib_dot_string))
+              (tc_core.tc-stdlib-provided? ctx index))
             (and
               (= (string.string-length module) 0)
               (not (csym.compiler-symbol-root-module-id? owner))
@@ -40715,7 +40805,7 @@
                         [(and
                             hygiene-global
                             (tc_core.macro-hygiene-global-user-binding-id?
-                              (tc_core.tc-context-structural-session scope.ctx)
+                              scope.ctx
                               raw-name))
                           (lower-call-ordinary
                             scope
@@ -41759,6 +41849,7 @@
     (string.eq name "volatile-store!")))
 
 (define (lower-atomic-pointer-func?
+  [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
   [func : (& func ast.AstExpr)]) : bool
   (let
@@ -41781,10 +41872,7 @@
                   (tc_core.tc-type-env-structural-session type-env)
                   raw-name))
               (not (tc_core.tc-name-bound-id? type-env name-id)))
-            (not
-              (tc_core.macro-hygiene-global-user-binding-id?
-                (tc_core.tc-type-env-structural-session type-env)
-                raw-name))))]
+            (not (tc_core.macro-hygiene-global-user-binding-id? ctx raw-name))))]
       [_ false])))
 
 (define (lower-atomic-pointer-load-name? [name : (& name str)]) : bool
@@ -52692,7 +52780,7 @@
                               name)]
                           [_ ""])))
                     0)
-                  (lower-atomic-pointer-func? type-env func)
+                  (lower-atomic-pointer-func? ctx type-env func)
                   (lower-vector-call-target-has-atomic?
                     ctx
                     function-state
