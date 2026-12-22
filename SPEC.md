@@ -1069,7 +1069,9 @@ and by-name struct patterns to its defining family. This includes matching only
 public fields and implicit construction of elements in zero-initialized arrays.
 These restrictions also produce E0221 inside `unsafe`. The same family and provider rules apply to
 macro expansions. To expose a by-value enum with a private representation,
-wrap the enum in a struct with one opaque field.
+wrap the enum in a struct with one opaque field. The diagnostic names
+collection functions of the defining module, such as `len` or `push-ref!`, if it
+has them.
 
 #### 3.5.5 Sealed handle types
 
@@ -9911,6 +9913,12 @@ runtime contracts:
   cleanup-owning consuming-vector specialization keeps both operands behind an
   opaque raw iterator-state pointer, so safe source cannot call `array-ref` on
   a false-liveness `T` slot or forge the bitmap/cursor used by later steps.
+  Every generated collection that pairs slots with a bitmap, the vectors and
+  their consuming iterators included, declares both `(:opaque)` (section
+  3.5.4). Code outside the generated module therefore cannot name, read,
+  write, borrow, replace or move either one, even inside `unsafe`, nor build a
+  collection from parts. It uses the module's functions, such as `len`,
+  `slots`, `view`, `set-ref!` and `push-ref!`.
 
 ### 6.2 Runtime functions (emitted by the backend)
 

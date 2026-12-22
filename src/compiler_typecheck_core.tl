@@ -89603,6 +89603,7 @@
             (return
               (ResultTcField.Err
                 (tc-field-opacity-message
+                  ctx
                   name
                   "cannot access a private field of"))))]
         [_ unit])]
@@ -97349,7 +97350,7 @@
     (match (& resolved)
       [(or (Struct name) (StructArgs name _))
         (if (tc-foreign-field-construction? ctx name)
-          (Err (tc-field-opacity-message name "cannot initialize"))
+          (Err (tc-field-opacity-message ctx name "cannot initialize"))
           (match (try (tc-struct-decl-id ctx name))
             [(TcStructDecl _ _ fields)
               (let
@@ -97425,7 +97426,8 @@
           [(or (Struct name) (StructArgs name _))
             (when
               (tc-foreign-field-construction? ctx name)
-              (return (Err (tc-field-opacity-message name "cannot initialize"))))]
+              (return
+                (Err (tc-field-opacity-message ctx name "cannot initialize"))))]
           [_ unit]))]
     [sealed : i64 (tc-sealed-handle-foreign-element ctx env (& elem))]
     [_
@@ -104101,7 +104103,45 @@
           (csym.compiler-symbol-handle-index handle)
           -1)))))
 
-(define (tc-field-opacity-message [name : i64] [operation : String])
+;; What to use instead of a private field of struct NAME: the collection
+;; functions its module has, as "; use its module's `len`, `slots`". Looked up by
+;; name, so a prebuilt dependency reports what its source would.
+(define (tc-opaque-field-api-hint [ctx : TcContext] [name : i64])
+  (:cold) : String
+  (let
+    [functions : (Array String 8)
+      (array
+        "len"
+        "slots"
+        "view"
+        "view-mut"
+        "set-ref!"
+        "push-ref!"
+        "pop-ref!"
+        "into-next")]
+    [hint : String ""]
+    (for [i (iterator.range 0 8)]
+      (when
+        (csym.compiler-symbols-handle-found?
+          (tc-move-nominal-module-value-handle
+            ctx
+            name
+            (ci.intern-borrowed (& (array-ref functions i)))))
+        (set!
+          hint
+          (str_cat.str-cat
+            hint
+            (if (= (string.string-length hint) 0)
+              "; use its module's `"
+              ", `")
+            (& (array-ref functions i))
+            "`"))))
+    hint))
+
+(define (tc-field-opacity-message
+  [ctx : TcContext]
+  [name : i64]
+  [operation : String])
   (:cold) : String
   (tc-kind-message
     (OpaqueRepresentation)
@@ -104110,11 +104150,12 @@
       operation
       " "
       (tc-nominal-name-id-display name)
-      " with an opaque field outside its module family")))
+      " with an opaque field outside its module family"
+      (tc-opaque-field-api-hint ctx name))))
 
 (define (tc-struct-pattern-opacity-ok [ctx : TcContext] [name : i64]) : ResultTcUnit
   (if (tc-foreign-field-construction? ctx name)
-    (Err (tc-field-opacity-message name "cannot match"))
+    (Err (tc-field-opacity-message ctx name "cannot match"))
     (tc-opaque-name-representation-ok ctx name "cannot match the")))
 
 ;; The name of TY when TY is a struct or enum declared (:opaque) whose module
@@ -104652,7 +104693,7 @@
         (>= nominal 0)
         (tc-foreign-field-construction? ctx nominal)
         (tc-sealed-constructor-name? ctx name nominal))
-      (return (Err (tc-field-opacity-message nominal "cannot construct"))))
+      (return (Err (tc-field-opacity-message ctx nominal "cannot construct"))))
     (when
       (and
         (>= nominal 0)
