@@ -457,7 +457,7 @@
   source-tool-archive-member-limit-precedes-assembly
   (let
     [files : (__tl_dyn-array String)
-      (__tl_make-array String (+ native_lower.max-rows 1))]
+      (__tl_make-array String (+ native_lower.max-members 1))]
     (for [i (iterator.range 0 (array-length files))]
       (set! (array-ref files i) "missing.s"))
     (match (build_run.source-tool-assemble-module-archive

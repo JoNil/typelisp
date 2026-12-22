@@ -1,0 +1,537 @@
+# The sysroot carries two stdlib archives for one `stdlib.tli`: a program built
+# at -Os links the size-optimized `libstdlib-s.a`, every other level links
+# `libstdlib.a`. Neither replaces the other when one is missing.
+do none
+target -
+opt -
+
+case c427-archive-by-level
+cwd .
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl")
+  (dependencies (kit "../kit")))
+end-file
+file app/src/main.tl
+(import stdlib.io)
+(import stdlib.string)
+(import kit.src.lib as kit)
+(define (main) : i64
+  (io.println "words: {}" (kit.join "ab" "cde"))
+  (string.string-length (kit.join "ab" "cde")))
+end-file
+file kit/typelisp.pkg
+(package (name "kit") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file kit/src/lib.tl
+(import stdlib.str_cat)
+(define (join [a : (& str)] [b : (& str)]) : String
+  (str_cat.str-cat a "-" b))
+end-file
+step size
+run build --manifest-path app/typelisp.pkg -Os
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+contains libstdlib-s.a
+not-contains libstdlib.a
+step size-run
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 6
+stdout contains words: ab-cde
+# Changing the level in the same target directory changes the archive.
+step speed
+run build --manifest-path app/typelisp.pkg --opt-level 2
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib.a
+not-contains libstdlib-s.a
+step speed-run
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 6
+stdout contains words: ab-cde
+step debug
+run build --manifest-path app/typelisp.pkg --opt-level 0
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib.a
+not-contains libstdlib-s.a
+
+# Packages of one graph may set different levels. The program links one stdlib
+# archive, that of its own level.
+case c427-mixed-levels
+cwd .
+file size/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl")
+  (profile dev (opt-level s)) (dependencies (kit "../kit-speed")))
+end-file
+file speed/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl")
+  (profile dev (opt-level 2)) (dependencies (kit "../kit-size")))
+end-file
+file main.tl
+(import stdlib.string)
+(import kit.src.lib as kit)
+(define (main) : i64 (string.string-length (kit.join "ab" "cde")))
+end-file
+file kit-speed/typelisp.pkg
+(package (name "kit") (version "1") (kind lib) (entry "src/lib.tl")
+  (profile dev (opt-level 2)))
+end-file
+file kit-size/typelisp.pkg
+(package (name "kit") (version "1") (kind lib) (entry "src/lib.tl")
+  (profile dev (opt-level s)))
+end-file
+file lib.tl
+(import stdlib.str_cat)
+(define (join [a : (& str)] [b : (& str)]) : String
+  (str_cat.str-cat a "-" b))
+end-file
+file setup.sh
+set -eu
+mkdir -p size/src speed/src kit-size/src kit-speed/src
+cp main.tl size/src/ && cp main.tl speed/src/
+cp lib.tl kit-size/src/ && cp lib.tl kit-speed/src/
+end-file
+step setup
+exec sh setup.sh
+step size
+run build --manifest-path size/typelisp.pkg
+stderr empty
+in file {{dir}}/size/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib-s.a
+not-contains libstdlib.a
+step size-run
+exec "{{dir}}/size/target/dev/app{{exe}}"
+exit 6
+step speed
+run build --manifest-path speed/typelisp.pkg
+stderr empty
+in file {{dir}}/speed/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib.a
+not-contains libstdlib-s.a
+step speed-run
+exec "{{dir}}/speed/target/dev/app{{exe}}"
+exit 6
+
+# An explicit sysroot without the archive of the requested level is an error.
+# A sysroot from the environment falls back to the source stdlib. The archive
+# of another level is never used instead.
+case c427-missing-archive
+cwd .
+file setup.sh
+set -eu
+mkdir -p nosize nospeed
+cp -r "$(dirname "$1")/lib" nosize/lib
+cp -r nosize/lib nospeed/lib
+rm nosize/lib/*/libstdlib-s.a nospeed/lib/*/libstdlib.a
+end-file
+step setup
+exec sh setup.sh "{{compiler}}"
+sh cp "{{root}}/tests/integration/prebuilt_stdlib_hello_io.tl" "{{dir}}/main.tl"
+step explicit-size
+run build main.tl --sysroot nosize -Os -o size{{exe}}
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains libstdlib-s.a
+test ! -e "{{dir}}/size{{exe}}"
+step explicit-speed
+run build main.tl --sysroot nosize --opt-level 2 -o speed{{exe}}
+stderr empty
+step explicit-speed-run
+exec "{{dir}}/speed{{exe}}"
+exit 42
+stdout contains hello prebuilt
+step explicit-no-speed-archive
+run build main.tl --sysroot nospeed --opt-level 2 -o other{{exe}}
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains libstdlib.a
+step explicit-size-archive-alone
+run build main.tl --sysroot nospeed -Os -o alone{{exe}}
+stderr empty
+step explicit-size-archive-alone-run
+exec "{{dir}}/alone{{exe}}"
+exit 42
+step automatic-size
+exec env TYPELISP_SYSROOT=nosize "{{compiler}}" compile main.tl --target {{host-target}} -Os -o size.s
+stderr empty
+in file {{dir}}/size.s
+not-contains .extern _tl_stdlib_
+step automatic-size-run
+exec env TYPELISP_SYSROOT=nosize "{{compiler}}" run main.tl -Os
+exit 42
+stdout contains hello prebuilt
+step automatic-speed
+exec env TYPELISP_SYSROOT=nosize "{{compiler}}" compile main.tl --target {{host-target}} --opt-level 2 -o speed.s
+stderr empty
+in file {{dir}}/speed.s
+contains .extern _tl_stdlib_
+
+# Every command links the archive of its level. An explicit sysroot never uses
+# the source stdlib, so a build that succeeds with one used the archive. Without
+# that archive an explicit sysroot is an error, and a sysroot from the
+# environment gives the build of the source stdlib, in every package of a graph.
+case c427-archive-is-used
+opt 2 s
+cwd .
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/graph.tl")
+  (profile dev (opt-level LEVEL)) (dependencies (kit "../kit")))
+end-file
+file app/src/graph.tl
+;# ```tl run
+;# ;; doctest-exit: 6
+;# (import kit.src.lib as kit)
+;# (import stdlib.string)
+;# (define (main) : i64 (string.string-length (kit.join "ab" "cde")))
+;# ```
+(import kit.src.lib as kit)
+(import stdlib.string)
+(import stdlib.test)
+(define (joined) : i64 (string.string-length (kit.join "ab" "cde")))
+(define (main) : i64 (joined))
+(test joins (test.assert-true (= (joined) 6) "joined length"))
+end-file
+file kit/typelisp.pkg
+(package (name "kit") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file kit/src/lib.tl
+(import stdlib.str_cat)
+(define (join [a : (& str)] [b : (& str)]) : String
+  (str_cat.str-cat a "-" b))
+end-file
+file app/src/main.tl
+(import stdlib.io)
+(define (main) : i64
+  (io.println "used {}" 7)
+  42)
+(test prints (io.println "in a test"))
+end-file
+file setup.sh
+set -eu
+mkdir full other
+cp -r "$(dirname "$1")/lib" full/lib
+cp -r full/lib other/lib
+rm other/lib/*/"$2"
+sed "s/LEVEL/$3/" app/typelisp.pkg > app/new.pkg
+mv app/new.pkg app/typelisp.pkg
+end-file
+step setup
+sh if [ "{{opt}}" = s ]; then CCV_archive=libstdlib-s.a; else CCV_archive=libstdlib.a; fi
+exec sh setup.sh "{{compiler}}" {{archive}} {{opt}}
+step used-file
+run build app/src/main.tl --opt-level {{opt}} --sysroot full -o used{{exe}}
+stderr empty
+step used-package
+run build --manifest-path app/typelisp.pkg --opt-level {{opt}} --sysroot full
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+contains {{archive}}
+step used-run
+run run app/src/main.tl --opt-level {{opt}} --sysroot full
+exit 42
+stdout contains used 7
+stderr empty
+step used-test
+run test app/src/main.tl --opt-level {{opt}} --sysroot full
+stderr contains 1 passed; 0 failed
+step missing-file
+run build app/src/main.tl --opt-level {{opt}} --sysroot other -o missing{{exe}}
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains {{archive}}
+step missing-package
+run build --manifest-path app/typelisp.pkg --opt-level {{opt}} --sysroot other
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains {{archive}}
+step missing-run
+run run app/src/main.tl --opt-level {{opt}} --sysroot other
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains {{archive}}
+step missing-test
+run test app/src/main.tl --opt-level {{opt}} --sysroot other
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains {{archive}}
+step automatic-file
+exec env TYPELISP_SYSROOT=other "{{compiler}}" build app/src/main.tl --opt-level {{opt}} -o automatic{{exe}}
+stderr empty
+# The dependency of the build with the full sysroot is cached and was compiled
+# against the interface. No package may keep using it.
+step automatic-package
+exec env TYPELISP_SYSROOT=other "{{compiler}}" build --manifest-path app/typelisp.pkg --opt-level {{opt}}
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 6:source
+not-contains libstdlib
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 6:source
+step automatic-package-exe
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 6
+# The release directories are empty, so nothing is cached.
+step automatic-package-run
+exec env TYPELISP_SYSROOT=other "{{compiler}}" run --manifest-path app/typelisp.pkg --release --opt-level {{opt}}
+exit 6
+stderr empty
+step automatic-package-test
+exec env TYPELISP_SYSROOT=other "{{compiler}}" test --manifest-path app/typelisp.pkg --opt-level {{opt}}
+stderr contains 0 failed
+step automatic-package-doctest
+exec env TYPELISP_SYSROOT=other "{{compiler}}" doc --test --manifest-path app/typelisp.pkg
+stderr empty
+stdout contains Doc tests passed: 1 example(s)
+# A library links nothing, so its own build needs no archive.
+step automatic-library
+exec env TYPELISP_SYSROOT=other "{{compiler}}" build --manifest-path kit/typelisp.pkg --opt-level {{opt}}
+stderr empty
+in file {{dir}}/kit/target/dev/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+# With the archive back, a dependency cached from the source build is stale.
+step restored-package
+exec env TYPELISP_SYSROOT=full "{{compiler}}" build --manifest-path app/typelisp.pkg --opt-level {{opt}}
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+contains {{archive}}
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+step restored-package-exe
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 6
+step automatic-run
+exec env TYPELISP_SYSROOT=other "{{compiler}}" run app/src/main.tl --opt-level {{opt}}
+exit 42
+stdout contains used 7
+stderr empty
+step automatic-test
+exec env TYPELISP_SYSROOT=other "{{compiler}}" test app/src/main.tl --opt-level {{opt}}
+stderr contains 1 passed; 0 failed
+step source
+run build app/src/main.tl --opt-level {{opt}} --no-prebuilt-stdlib -o source{{exe}}
+stderr empty
+sh cmp "{{dir}}/automatic{{exe}}" "{{dir}}/source{{exe}}" && ! cmp -s "{{dir}}/used{{exe}}" "{{dir}}/source{{exe}}"
+
+# Worker threads use the archive's runtime, allocator and thread-exit paths.
+case c427-size-threads
+cwd .
+file typelisp.pkg
+(package (name "threads") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+sh mkdir -p "{{dir}}/src" && cp "{{root}}/tests/integration/thread_runtime.tl" "{{dir}}/src/main.tl"
+step raw
+run build -Os
+stderr empty
+in file {{dir}}/target/dev/threads{{exe}}.runtime-inputs
+contains libstdlib-s.a
+step raw-run
+exec "{{dir}}/target/dev/threads{{exe}}"
+exit 42
+sh cp "{{root}}/tests/integration/sync_channel_string_thread_runtime.tl" "{{dir}}/src/main.tl"
+step channel
+run build -Os
+stderr empty
+in file {{dir}}/target/dev/threads{{exe}}.runtime-inputs
+contains libstdlib-s.a
+step channel-run
+exec "{{dir}}/target/dev/threads{{exe}}"
+exit 42
+
+# The -Os archive's Linux runtime member holds the compact allocator. The
+# other archive keeps the vector clear.
+case c427-archive-runtime
+hosts linux
+cwd .
+file shape.sh
+for archive in libstdlib-s.a libstdlib.a; do
+    objdump -d --no-show-raw-insn "$(dirname "$1")/lib/x86_64-unknown-linux-gnu/$archive" |
+        awk -v archive="$archive" '/^[0-9a-f]+ <tl_alloc_zeroed>:/ { on = 1; next } /^$/ { on = 0 } on && /rep stos/ { size++ } on && /movups/ { speed++ } END { print archive, (size > 0), (speed > 0) }'
+done
+end-file
+step shape
+exec sh shape.sh "{{compiler}}"
+stdout contains libstdlib-s.a 1 0
+stdout contains libstdlib.a 0 1
+
+# A C program links an -Os library with the -Os archive. The library's
+# constructor allocates before `main`.
+case c427-size-library-in-c
+hosts linux
+file typelisp.pkg
+(package (name "c427lib") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.env)
+(import stdlib.str_cat)
+(import stdlib.string)
+(define (length [name : (& str)]) : i64
+  (string.string-length (& (str_cat.str-cat (env.var-value name) "!"))))
+(define early : i64 (length "C427_VALUE"))
+(define (answer) (:export-symbol "c427_length") : i64
+  (+ (* 10 early) (length "C427_VALUE")))
+end-file
+file main.c
+extern long long c427_length(void);
+int main(void) { return (int)c427_length(); }
+end-file
+file link.sh
+sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu
+cc -no-pie "$1/main.c" "$1/target/dev/libc427lib.a" "$sysroot/libstdlib-s.a" -o "$1/prog"
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" -Os
+stderr empty
+in file {{dir}}/target/dev/libc427lib.a.runtime-inputs
+contains stdlib-mode 8:prebuilt
+step link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}"
+step run
+exec env C427_VALUE=sixsix "{{dir}}/prog"
+exit 77
+
+# The first allocation on a thread that C made, and on its main thread, with no
+# constructor to prepare one. The compact zeroed allocator maps an arena, leaves
+# the shared null arena alone, and clears memory that a rewind made reusable.
+case c427-size-host-first-use
+hosts linux
+file typelisp.pkg
+(package (name "c427first") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.str_cat)
+(import stdlib.string)
+(define (sum [items : (& (__tl_dyn-array i64))]) : i64
+  (let [total : i64 0]
+    (for [i (iterator.range 0 (array-length items))]
+      (+= total (array-ref items i)))
+    total))
+(define (dirty! [n : i64]) (:cold) : i64
+  (let [items : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (for [i (iterator.range 0 n)] (set! (array-ref items i) (+ i 1)))
+    (sum (& items))))
+(define (zeroed [n : i64]) (:export-symbol "c427_zeroed") : i64
+  (let [first : i64 (sum (& (__tl_make-array i64 n)))]
+    [mark : arena.ArenaMark (arena.mark)]
+    [used : i64 (dirty! n)]
+    (unsafe (arena.rewind mark))
+    (if (= used 0)
+      -1
+      (+ n first (sum (& (__tl_make-array i64 n)))))))
+(define (text [n : i64]) (:export-symbol "c427_text") : i64
+  (+ n -4 (string.string-length
+    (& (str_cat.str-cat "" (string.int->string n))))))
+end-file
+file main.c
+#include <pthread.h>
+long long c427_zeroed(long long), c427_text(long long);
+extern unsigned char __tl_null_arena[64];
+static long long (*call)(long long);
+static int wrong;
+static void *use(void *n) {
+  if (call((long)n) != (long)n || call((long)n) != (long)n) __atomic_store_n(&wrong, 1, __ATOMIC_SEQ_CST);
+  return 0;
+}
+int main(int argc, char **argv) {
+  pthread_t thread[8];
+  call = argv[1][0] == 'z' ? c427_zeroed : c427_text;
+  if (argc == 2) use((void *)1234L);
+  for (int i = 0; argc > 2 && i < 8; i++) if (pthread_create(&thread[i], 0, use, (void *)(1000L + i))) return 4;
+  for (int i = 0; argc > 2 && i < 8; i++) pthread_join(thread[i], 0);
+  for (int i = 0; i < 64; i++) if (__tl_null_arena[i] != (i == 48 ? 17 : 0)) return 5;
+  return wrong ? 6 : 42;
+}
+end-file
+file link.sh
+sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu
+cc -no-pie -pthread "$1/main.c" "$1/target/dev/libc427first.a" "$sysroot/libstdlib-s.a" -o "$1/prog"
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" -Os
+stderr empty
+step link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}"
+step zeroed-main
+exec "{{dir}}/prog" zeroed
+exit 42
+step zeroed-threads
+exec "{{dir}}/prog" zeroed threads
+exit 42
+step text-main
+exec "{{dir}}/prog" text
+exit 42
+step text-threads
+exec "{{dir}}/prog" text threads
+exit 42
+
+# A check that always fails becomes a plain jump to its abort, in the program
+# and in the archive. An archive function reports no location.
+case c427-divide-abort
+opt 2 s
+cwd .
+file divide.tl
+(import stdlib.io)
+(define (main) : i64
+  (let
+    [n : i64 (+ (io.arg-count) 7)]
+    [i : i64 (- n 1)]
+    [z : i64 6]
+    (while (>= i 0)
+      (begin
+        (let [d : i64 (% n (% z 2))] unit)
+        (-= i 1)))
+    (io.println "done {}" i)
+    0))
+end-file
+step build
+run build divide.tl --opt-level {{opt}} -o divide{{exe}}
+stderr empty
+step run
+exec "{{dir}}/divide{{exe}}"
+exit 135
+stdout empty
+stderr match ^tl: divide.tl:9:23: integer division or remainder error: dividend=8 divisor=0$
+
+case c427-index-and-archive-abort
+opt 2 s
+cwd .
+file index.tl
+(import stdlib.io)
+(define (pick [n : i64]) : i64
+  (let
+    [items (__tl_make-array i64 4)]
+    [at : i64 9]
+    (set! (array-ref items 0) n)
+    (+ (array-ref items 0) (array-ref items at))))
+(define (main) : i64
+  (io.println "got {}" (pick (io.arg-count)))
+  0)
+end-file
+file helper.tl
+(import stdlib.ffi)
+(import stdlib.io)
+(define (main) : i64
+  (ffi.test-assert-copy-ok (ffi.FfiCStringBufferTooSmall 3) 1)
+  (io.println "done")
+  0)
+end-file
+step index
+run build index.tl --opt-level {{opt}} -o index{{exe}}
+stderr empty
+step index-run
+exec "{{dir}}/index{{exe}}"
+exit 134
+stdout empty
+stderr match ^tl: index.tl:7:45: array index out of bounds: index=9 length=4$
+step archive
+run build helper.tl --opt-level {{opt}} -o helper{{exe}}
+stderr empty
+step archive-run
+exec "{{dir}}/helper{{exe}}"
+exit 135
+stdout empty
+stderr match ^tl: integer division or remainder error$

@@ -6861,7 +6861,7 @@
       "(define (main) : unit (foreach ([i : i64 0 8]) (let [x 3000000000] unit)))"
       "typecheck: integer literal 3000000000 does not fit expected type i32")
     (compiler-typecheck-error-ok?
-      "(define (main) : i32 (spmd-reduce sum ([i : i32 0 8]) 3000000000 i))"
+      "(define (main) : i32 (spmd-reduce sum ([i : i64 0 8]) 3000000000 (cast i : i32)))"
       "typecheck: integer literal 3000000000 does not fit expected type i32")
     (compiler-typecheck-ok?
       "(define (borrow-shared [arr : (& a (Array i64 1))]) : i64
@@ -7566,6 +7566,97 @@
     (compiler-typecheck-error-ok?
       "(define (main [xs : (__tl_dyn-array f32)] [n : i64]) : f32 (spmd-reduce min ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs i)))"
       "typecheck: spmd-reduce min requires an i32 or i64 type")))
+
+;; A rank-1 range over INDEX-TY from START to END: form 0 is `foreach`, 1
+;; `spmd-reduce` and 2 `spmd-scan`. `n` is an i32, `u` a u32 and `w` an i64.
+(define (compiler-typecheck-spmd-range-source
+  [form : i64]
+  [index-ty : (& str)]
+  [start : (& str)]
+  [end : (& str)]) : String
+  (let
+    [range : String (str_cat.str-cat "[i : " index-ty " " start " " end "]")]
+    (str_cat.str-cat
+      "(define (main [n : i32] [u : u32] [w : i64]) : unit "
+      (cond
+        [(= form 0) (str_cat.str-cat "(foreach (" range ") unit)")]
+        [(= form 1)
+          (str_cat.str-cat
+            "(let [_r : i64 (spmd-reduce sum ("
+            range
+            ") w w)] unit)")]
+        [else
+          (str_cat.str-cat "(spmd-scan sum (" range " [p : i64 0]) 1 unit)")])
+      ")")))
+
+;; The index and both bounds of every rank-1 range are i64 (SPEC 5.15).
+(define (compiler-typecheck-spmd-bound-tests-ok?) : bool
+  (let
+    [names : (Array String 3)
+      (array
+        (string.copy "foreach")
+        (string.copy "spmd-reduce")
+        (string.copy "spmd-scan"))]
+    (for [form (iterator.range 0 3)]
+      (let
+        [message : String
+          (str_cat.str-cat
+            "typecheck: "
+            (& (array-ref names form))
+            " index and bounds must have type i64")]
+        [signed : String
+          (str_cat.str-cat (& message) ": expected i64, found i32")]
+        [unsigned : String
+          (str_cat.str-cat (& message) ": expected i64, found u32")]
+        [index-hint : String
+          (str_cat.str-cat
+            (& message)
+            "; use an `i64` index and cast it in the body, for example `(cast i : ")]
+        (unless
+          (and
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "(- n 1)" "9")
+              (string.copy (& signed)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "(- n 1)")
+              (string.copy (& signed)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "n" "9")
+              (string.copy (& signed)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "n")
+              (string.copy (& signed)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "u" "9")
+              (string.copy (& unsigned)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "u")
+              (string.copy (& unsigned)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "u8" "0" "9")
+              (str_cat.str-cat (& index-hint) "u8)`"))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i32" "0" "w")
+              (str_cat.str-cat (& index-hint) "i32)`"))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "bool" "0" "9")
+              (string.copy (& message)))
+            (compiler-typecheck-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "9"))
+            (compiler-typecheck-ok?
+              (compiler-typecheck-spmd-range-source
+                form
+                "i64"
+                "-3"
+                "3000000000"))
+            (compiler-typecheck-ok?
+              (compiler-typecheck-spmd-range-source
+                form
+                "i64"
+                "(- w 1)"
+                "(cast n : i64)")))
+          (return false))))
+    true))
 
 ;; spmd-reduce purity rules (SPEC.md 5.15): the per-lane value
 ;; expression accepts pure arithmetic over dynamic-array reads and the varying
@@ -8909,7 +9000,8 @@
 (define (compiler-typecheck-reflection-tests-ok?) : bool
   (and
     (compiler-typecheck-ok?
-      "(defstruct Point (x i64) (flag bool))
+      "(import stdlib.string)
+(defstruct Point (x i64) (flag bool))
 (defenum Maybe (None) (Some String))
 (define (field-count-helper [comptime T : type]) : i64
   (comptime (struct-field-count (type T))))
@@ -10632,6 +10724,9 @@
   (if (compiler-typecheck-spmd-reduce-op-tests-ok?)
     unit
     (io.panic "typecheck: spmd-reduce operator/type tests failed"))
+  (if (compiler-typecheck-spmd-bound-tests-ok?)
+    unit
+    (io.panic "typecheck: spmd range bound tests failed"))
   (if (compiler-typecheck-spmd-reduce-purity-tests-ok?)
     unit
     (io.panic "typecheck: spmd-reduce purity tests failed"))
