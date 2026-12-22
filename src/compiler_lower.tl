@@ -40906,23 +40906,9 @@
                             result-ty
                             origin)]
                         [(and
-                            (cbi.compiler-builtin-lower-cpuid-id? source-id)
-                            (tc_core.tc-cpuid-head?
-                              scope.ctx
-                              scope.type-env
-                              raw-name))
-                          (lower-cpuid-call scope state args result-ty origin)]
-                        [(and
+                            (= head -1)
                             (>=
                               (tc_core.tc-cpu-query-spelling-kind source-id)
-                              0)
-                            (>=
-                              (tc_core.tc-cpu-query-kind
-                                scope.ctx
-                                scope.type-env
-                                raw-name
-                                source-id
-                                head)
                               0))
                           (lower-cpu-query-call
                             scope
@@ -41395,87 +41381,6 @@
               (lower-state-emit allocated (Xgetbv var-id index-i-value))
               (Var var-id)
               (I64)))])]))
-
-(define (lower-cpuid-store-field
-  [state : LowerState]
-  [base : (& ir.CompilerIrValue)]
-  [leaf : (& ir.CompilerIrValue)]
-  [subleaf : (& ir.CompilerIrValue)]
-  [reg-index : i64]
-  [offset : i64]) : LowerState
-  (match (lower-state-alloc-var state)
-    [(Alloc allocated var-id)
-      (lower-store-at-offset
-        (lower-state-emit
-          allocated
-          (CpuId var-id (deref leaf) (deref subleaf) reg-index))
-        base
-        offset
-        (& (Var var-id))
-        (I32))]))
-
-(define (lower-cpuid-tuple-values
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [leaf : ir.CompilerIrValue]
-  [subleaf : ir.CompilerIrValue]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (match (lower-resolve-type-borrowed ctx (& result-ty))
-    [(Tuple elem-tys)
-      ;; The CPUID result tuple is an ordinary inline value (#7070).
-      (match (try
-        (lower-reserve-inline-storage
-          state
-          (lower-type-list-storage-size
-            ctx
-            (& (tc_core.tc-context-type-list ctx elem-tys)))
-          result-ty))
-        [(Expr base-state base _)
-          (let
-            [eax-state : LowerState
-              (lower-cpuid-store-field base-state base (& leaf) (& subleaf) 0 0)]
-            [ebx-state : LowerState
-              (lower-cpuid-store-field eax-state base (& leaf) (& subleaf) 1 4)]
-            [ecx-state : LowerState
-              (lower-cpuid-store-field ebx-state base (& leaf) (& subleaf) 2 8)]
-            [edx-state : LowerState
-              (lower-cpuid-store-field ecx-state base leaf subleaf 3 12)]
-            (Ok (Expr edx-state base result-ty)))])]
-    [_ (Err (lower-err-at-id ctx origin "lower: cpuid requires tuple result"))]))
-
-(define (lower-cpuid-call
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [args : ast.AstExprList]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (if (= args.len 2)
-    (let
-      [leaf-id : i64 (ast.ast-expr-list-get (& args) 0 0)]
-      [subleaf-id : i64 (ast.ast-expr-list-get (& args) 1 0)]
-      (match (try
-        (lower-i64-cast-expr
-          scope
-          state
-          leaf-id
-          "lower: cpuid leaf must be integer"))
-        [(Expr leaf-i-state leaf-i-value _)
-          (match (try
-            (lower-i64-cast-expr
-              scope
-              leaf-i-state
-              subleaf-id
-              "lower: cpuid subleaf must be integer"))
-            [(Expr subleaf-i-state subleaf-i-value _)
-              (lower-cpuid-tuple-values
-                scope.ctx
-                subleaf-i-state
-                leaf-i-value
-                subleaf-i-value
-                result-ty
-                origin)])]))
-    (Err (lower-err "lower: cpuid expects two arguments"))))
 
 (define (lower-cpu-query-call
   [scope : LowerExprScope]

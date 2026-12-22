@@ -9309,9 +9309,17 @@ Other unbound names receive a `did you mean NAME?` help diagnostic when a
 deterministic best candidate is within the checker's bounded spelling distance
 among names visible at that source location.
 
-**CPU intrinsics.** The low-level CPU instruction forms `cpuid-eax`,
-`cpuid-ebx`, `cpuid-ecx`, `cpuid-edx`, and `xgetbv` are compiler intrinsics.
-Public CPU capability checks use `stdlib.cpu`. The private polymorphic
+**CPU intrinsics.** The compiler recognizes `cpuid-eax`, `cpuid-ebx`,
+`cpuid-ecx`, `cpuid-edx` and `xgetbv` only as call heads when no visible
+binding claims the name. The register queries take two integer arguments
+(leaf and subleaf) and `xgetbv` takes one integer index. All five return
+`i64`. They have no intrinsic function value and cannot run at compile time.
+
+The tuple-returning `cpuid` is an ordinary function. Use
+`(import stdlib.cpu.cpuid)` for the bare name or `(import stdlib.cpu)` for
+`cpu.cpuid` and the public CPU capability checks.
+
+The private polymorphic
 `__tl_float_sqrt` intrinsic accepts exactly one `f64` or `f32` and lowers to
 SSE2 `sqrtsd` or `sqrtss` in scalar code, and to packed `sqrtpd`/`sqrtps`
 (SSE2) or `vsqrtpd`/`vsqrtps` (AVX2, AVX-512) inside eligible SIMD `foreach`
