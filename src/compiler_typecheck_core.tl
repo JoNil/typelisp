@@ -117829,6 +117829,8 @@
   (macro-live-prescan-needs-expansion bool)
   (macro-live-prescan-summary-import bool)
   (macro-live-prescan-visible-names TcNameIdList)
+  ;; The modules that a wildcard or selected import names.
+  (macro-live-import-targets tc_i64_i64_map.Map)
   (macro-expand-scratch-enabled bool)
   (macro-expand-scratch-arena i64)
   (macro-decl-generation-arena i64)
@@ -118012,6 +118014,7 @@
     false
     false
     (Nil)
+    (tc_i64_i64_map.with-capacity 16)
     false
     0
     0
@@ -119045,10 +119048,6 @@
     [state : TcMacroState (tc-job-state-macro-state job-state)]
     [expr-bases : i64 (ast.ast-node-pool-active-expr-segment-bases)]
     [delta-has-defmacro : bool (macro-program-has-defmacro? decls)]
-    [gained : i64
-      (if (cload.compiler-load-decl-list-has-module? decls)
-        -2
-        module-id)]
     (tc-macro-walk-set!
       state
       macro-live-prescan-has-defmacro
@@ -119080,13 +119079,18 @@
         module-id
         (tc-macro-walk-field state macro-live-prescan-visible-names)))
     ;; Replay retained wildcard and item imports over the new symbols. None names
-    ;; the entry module or a module that this splice generates.
+    ;; a module that this splice generates.
     (unless
       (or
         new-module?
-        (= gained cbi.compiler-builtin-id-fix-empty)
-        (macro-decls-imports-only? decls))
-      (macro-alias-cache-build-segmented! job-state (BindImportedNames gained)))
+        (macro-decls-imports-only? decls)
+        (not
+          (or
+            (cload.compiler-load-decl-list-has-module? decls)
+            (tc_i64_i64_map.contains?
+              (& (tc-macro-walk-field state macro-live-import-targets))
+              module-id))))
+      (macro-alias-cache-build-segmented! job-state BindImportedNames))
     (when
       delta-has-defmacro
       (tc-macro-walk-set!
@@ -126316,11 +126320,26 @@
         module-id
         name)
       (tc-name-id-list-add acc name)]
-    [(Import decl-meta (Spec (ModuleItem _) _ _ (Some alias) _))
-      ;; Selected imports can rename a macro. Include the local spelling in
-      ;; the prescan so the call reaches normal symbol-table resolution; a
-      ;; selected value/type is harmless here and resolves as a non-macro.
-      (tc-name-id-list-add acc alias)]
+    [(Import _ (Spec kind _ (Some target) (Some alias) _))
+      (let
+        [item? : bool
+          (match kind
+            [(ModuleItem _) true]
+            [_ false])]
+        (when
+          (or item? (= alias cbi.compiler-builtin-id-fix-empty))
+          (macro-name-set-insert!
+            state
+            (&mut
+              (unsafe
+                (deref (tc-macro-walk-state-ptr state)).macro-live-import-targets))
+            target))
+        ;; Selected imports can rename a macro. Include the local spelling in
+        ;; the prescan so the call reaches normal symbol-table resolution; a
+        ;; selected value/type is harmless here and resolves as a non-macro.
+        (if item?
+          (tc-name-id-list-add acc alias)
+          acc))]
     [(Unsafe inner-box) (macro-collect-decl-name state inner-box module-id acc)]
     [_ acc]))
 
@@ -131701,21 +131720,18 @@
 
 (defenum MacroAliasReplay
   (IndexModuleAliases)
-  ;; The module that the last append added rows to, or -2 for any.
-  (BindImportedNames i64))
+  (BindImportedNames))
 
 ;; Import replay shares the alias index's event traversal, with symbol-map
 ;; publication confined to the generated-delta path.
 (define (macro-import-replay-at!
   [state : TcMacroState]
-  [gained : i64]
   [decls : (& decls ast.AstDeclList)]
   [index : i64]
   [cur-module-id : i64]) : i64
   (match (ast.ast-decl-list-unwrapped-ref-at decls index)
     [(Module next-module) next-module]
     [(Import _ (Spec kind _ (Some target) (Some alias) _))
-      (when (and (!= gained -2) (!= gained target)) (return cur-module-id))
       (for [row
         (iterator.range
           (tc-macro-walk-field state macro-live-symbols-last-insert-index)
@@ -131846,11 +131862,10 @@
   [replay : MacroAliasReplay]) : unit
   (let
     [state : TcMacroState (tc-job-state-macro-state job-state)]
-    [gained : i64
+    [index-module-aliases? : bool
       (match replay
-        [(BindImportedNames module) module]
-        [_ -1])]
-    [index-module-aliases? : bool (= gained -1)]
+        [(IndexModuleAliases) true]
+        [_ false])]
     [stub-count : i64
       (if index-module-aliases?
         (tc-lazy-import-stub-count-for-state state)
@@ -131894,7 +131909,6 @@
             true)
           (macro-import-replay-at!
             state
-            gained
             (& prefix)
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
             cur-module-id))))
@@ -131938,7 +131952,6 @@
                   [else cur-module-id]))
               (macro-import-replay-at!
                 state
-                gained
                 (& decls)
                 (- (array-ref events (* next-event 2)) decls.offset)
                 cur-module-id)))
