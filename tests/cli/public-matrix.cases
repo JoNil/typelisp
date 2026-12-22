@@ -879,7 +879,7 @@ exit nonzero
 stderr contains error[E0410]:
 stderr contains field `linux-search-paths` path `../..` is not confined to locked checkout
 test ! -e "{{dir}}/escape/target/dev/escape_app"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case selfhost-run-tool

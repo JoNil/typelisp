@@ -1,0 +1,9 @@
+cpu_inferred_call|check-fail|tests/safety/cpu_names/inferred_call.tl|tests/safety/cpu_names/inferred_call.tl:2:4|error[E0201]: typecheck: unbound name cpuid
+cpu_inferred_call_help|check-fail|tests/safety/cpu_names/inferred_call.tl|tests/safety/cpu_names/inferred_call.tl:2:4|help: add (import stdlib.cpu.cpuid) to use cpuid
+cpu_inferred_value|check-fail|tests/safety/cpu_names/inferred_value.tl|tests/safety/cpu_names/inferred_value.tl:2:3|error[E0201]: typecheck: unbound name cpuid
+cpu_inferred_value_help|check-fail|tests/safety/cpu_names/inferred_value.tl|tests/safety/cpu_names/inferred_value.tl:2:3|help: add (import stdlib.cpu.cpuid) to use cpuid
+cpu_xgetbv_value|check-fail|tests/safety/cpu_names/xgetbv_value.tl|tests/safety/cpu_names/xgetbv_value.tl:3:8|error[E0201]: typecheck: unbound name xgetbv
+cpu_cpuid_eax_value|check-fail|tests/safety/cpu_names/cpuid_eax_value.tl|tests/safety/cpu_names/cpuid_eax_value.tl:3:8|error[E0201]: typecheck: unbound name cpuid-eax
+cpu_xgetbv_inferred|check-fail|tests/safety/cpu_names/xgetbv_inferred.tl|tests/safety/cpu_names/xgetbv_inferred.tl:2:3|error[E0201]: typecheck: unbound name xgetbv
+cpu_wrapper|check-ok|tests/safety/cpu_names/wrapper.tl|-|-
+cpu_macro|check-ok|tests/safety/cpu_names/macro.tl|-|-

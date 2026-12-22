@@ -58,11 +58,16 @@
 (import (vector.vector NativeLinkFact core) as fact_vec)
 
 (defstruct NativeLinkFacts
-  (rows fact_vec.Vec))
+  (rows fact_vec.Vec)
+  ;; The root package, or "" for a source build.
+  (root-package String)
+  ;; The root package's manifest, which tells its rows from a dependency's, or
+  ;; a source build's entry file.
+  (root-path String))
 
 (define (native-link-facts-empty)
   (:cold) : NativeLinkFacts
-  (NativeLinkFacts (fact_vec.new)))
+  (NativeLinkFacts (fact_vec.new) "" ""))
 
 (define (native-link-facts-len [facts : (& NativeLinkFacts)]) : i64
   (fact_vec.len (& facts.rows)))
@@ -103,12 +108,13 @@
     [(WindowsResource) "windows-resource"]
     [(WindowsManifest) "windows-manifest"]))
 
+;; Also the order in which a package's fields link.
 (define (native-link-kind-tag [kind : (& NativeLinkKind)]) : i64
   (match kind
-    [(Library) 0]
+    [(Archive) 0]
     [(SearchPath) 1]
-    [(RawArg) 2]
-    [(Archive) 3]
+    [(Library) 2]
+    [(RawArg) 3]
     [(WindowsResource) 4]
     [(WindowsManifest) 5]))
 
@@ -172,6 +178,22 @@
 (define (native-link-package [name : (& str)] [manifest-path : (& str)]) : String
   (str_cat.str-cat "package `" name "` (" manifest-path ")"))
 
+;; The manifest `(link ...)` field that holds `fact`, such as
+;; `linux-libraries`.
+(define (native-link-field [fact : (& NativeLinkFact)]) : String
+  (str_cat.str-cat
+    (match (& fact.origin)
+      [(Package _ _ (LinuxOnly) _) "linux-"]
+      [(Package _ _ (WindowsOnly) _) "windows-"]
+      [_ ""])
+    (match (& fact.kind)
+      [(Library) "libraries"]
+      [(SearchPath) "search-paths"]
+      [(RawArg) "args"]
+      [(Archive) "archives"]
+      [(WindowsResource) "resources"]
+      [(WindowsManifest) "manifest"])))
+
 ;; Who declared `fact`, such as "package `w` (w/typelisp.pkg) field
 ;; `linux-libraries`".
 (define (native-link-declared-by [fact : (& NativeLinkFact)]) : String
@@ -184,21 +206,11 @@
         "` ("
         (events.redacted-cache-path path)
         ")")]
-    [(Package name manifest-path platform _)
+    [(Package name manifest-path _ _)
       (str_cat.str-cat
         (native-link-package name manifest-path)
         " field `"
-        (match platform
-          [(AllTargets) ""]
-          [(LinuxOnly) "linux-"]
-          [(WindowsOnly) "windows-"])
-        (match (& fact.kind)
-          [(Library) "libraries"]
-          [(SearchPath) "search-paths"]
-          [(RawArg) "args"]
-          [(Archive) "archives"]
-          [(WindowsResource) "resources"]
-          [(WindowsManifest) "manifest"])
+        (native-link-field fact)
         "`")]
     [(DependencyArchive name manifest-path)
       (native-link-package name manifest-path)]

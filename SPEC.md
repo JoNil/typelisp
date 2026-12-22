@@ -3935,6 +3935,8 @@ Metadata appears outside the function head after the return type:
 - `(:symbol "exact_name")` supplies the external linker symbol independently of
   the local TypeLisp name.
 - `(:link-lib "name")` adds a native library input for source `build`/`run`.
+  The name is a plain library name without a path separator (`/`, and `\` for
+  a Windows target); its directory goes in `:link-search`.
 - `(:link-search "dir")` adds a native library search directory for source
   `build`/`run`.
 - `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`.
@@ -4026,6 +4028,14 @@ undefined symbol `_init`.
 A library with no global to initialize has no constructor, and reading the
 arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.
+
+On Linux an exported function may allocate on any thread of the C program, with
+or without a constructor, if the program links the sysroot `libstdlib.a`. The
+thread that calls it has no current arena at first, like a new TypeLisp thread
+(`arena.current` is null), and its first allocation outside a scope makes one.
+No TypeLisp code runs when a thread that C created exits, so that arena is never
+freed. `with-scratch` and `with-arena` free what their body allocated, as they
+do elsewhere. On Windows a library that allocates does not link into a C program.
 
 Example:
 ```lisp test=check name=extern-declaration
@@ -5131,7 +5141,8 @@ Example:
   ```
 
   - `libraries`, `search-paths`, and `args` apply to every target. `libraries`
-    are native library names (`-l<name>` on Linux, `<name>.lib` on Windows),
+    are native library names (`-l<name>` on Linux, `<name>.lib` on Windows)
+    without a path separator (`/`, and `\` for a Windows target),
     `search-paths` are library search directories (`-L<dir>` / `/LIBPATH:<dir>`),
     and `args` are raw linker arguments passed through verbatim.
   - `linux-libraries`, `linux-search-paths`, `linux-args` and
@@ -9334,9 +9345,17 @@ Other unbound names receive a `did you mean NAME?` help diagnostic when a
 deterministic best candidate is within the checker's bounded spelling distance
 among names visible at that source location.
 
-**CPU intrinsics.** The low-level CPU instruction forms `cpuid-eax`,
-`cpuid-ebx`, `cpuid-ecx`, `cpuid-edx`, and `xgetbv` are compiler intrinsics.
-Public CPU capability checks use `stdlib.cpu`. The private polymorphic
+**CPU intrinsics.** The compiler recognizes `cpuid-eax`, `cpuid-ebx`,
+`cpuid-ecx`, `cpuid-edx` and `xgetbv` only as call heads when no visible
+binding claims the name. The register queries take two integer arguments
+(leaf and subleaf) and `xgetbv` takes one integer index. All five return
+`i64`. They have no intrinsic function value and cannot run at compile time.
+
+The tuple-returning `cpuid` is an ordinary function. Use
+`(import stdlib.cpu.cpuid)` for the bare name or `(import stdlib.cpu)` for
+`cpu.cpuid` and the public CPU capability checks.
+
+The private polymorphic
 `__tl_float_sqrt` intrinsic accepts exactly one `f64` or `f32` and lowers to
 SSE2 `sqrtsd` or `sqrtss` in scalar code, and to packed `sqrtpd`/`sqrtps`
 (SSE2) or `vsqrtpd`/`vsqrtps` (AVX2, AVX-512) inside eligible SIMD `foreach`
@@ -11804,7 +11823,12 @@ optimizer level. `-Os` selects size optimization and is equivalent to
 default (release `2`, dev `0`).
 Source-file `build` and `run` accept `--link-lib <name>` (link a named
 native library), `--link-search <dir>` (linker search directory), and
-`--link-arg <arg>` (raw linker argument).
+`--link-arg <arg>` (raw linker argument). A library name has no path separator
+(`/`, and `\` for a Windows target); its directory goes in `--link-search`.
+Every library name, search path and raw argument, from the command line, an
+`extern` or a package, is at most 16,384 bytes without a NUL byte, and one link
+takes at most 8,192 of them and 4 MiB in all. A static library has at most 8,192
+archive members.
 
 `fmt --check` reports files that would change without writing them and
 prints each file's unified diff (three context lines) to stderr. The diff

@@ -94,6 +94,7 @@ cli_transcripts_files() {
                 tests/cli/public-package-tree.cases \
                 tests/cli/public-package-metadata.cases \
                 tests/cli/public-package-fetched-link-args.cases \
+                tests/cli/public-native-library-name.cases \
                 tests/cli/public-cond-diagnostics.cases \
                 tests/cli/public-reserved-form-names.cases \
                 tests/cli/public-macro-names.cases \

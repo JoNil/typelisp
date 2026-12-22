@@ -2029,6 +2029,16 @@
         (&mut state)
         (&mut (array-ref instrs.slots index))))))
 
+;; Installs the address-taken set of `instrs`, as a pass does for its function.
+(define (opt-test-install-instr-taken! [instrs : (& ir.CompilerIrInstrSeq)]) : unit
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block 0 (ir.clone-compiler-ir-instr-seq instrs)))]
+    (opt.opt-function-addr-taken-install!
+      (opt-test-addr-of-bound (ir.compiler-ir-block-list-view blocks))
+      (& blocks))))
+
 (define (opt-load-cse-instrs-from
   [type-segment-bases : i64]
   [hs : opt.OptLoadHeaderSet]
@@ -2037,6 +2047,7 @@
   [state : opt.OptLoadCseState]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
+    [_taken : unit (opt-test-install-instr-taken! (& instrs))]
     [cells : opt.OptGlobalCellSummary (opt-load-cse-no-cells-view)]
     [no-canon : (__tl_dyn-array i64) (opt.opt-load-canon-none)]
     [next-state : opt.OptLoadCseState state]
@@ -2622,6 +2633,7 @@
 ;; bumping the allocation epoch the way the load-CSE state does.
 (define (opt-alias-run [instrs : ir.CompilerIrInstrSeq]) : opt.OptAliasFacts
   (let
+    [_taken : unit (opt-test-install-instr-taken! (& instrs))]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [hs : opt.OptLoadHeaderSet (opt.opt-load-header-set-empty)]
     [kinds : opt.OptLoadPtrKinds (opt.opt-load-kinds-empty)]
@@ -66521,6 +66533,7 @@ done:
   (opt-load-cse-instrs
     (ast.ast-node-pool-reader-type-segment-bases)
     (let
+      [_taken : unit (opt-test-install-instr-taken! (& instrs))]
       [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
       [blocks
         (ir.compiler-ir-blocks
@@ -66594,6 +66607,7 @@ done:
   (opt-load-cse-instrs-from
     (ast.ast-node-pool-reader-type-segment-bases)
     (let
+      [_taken : unit (opt-test-install-instr-taken! (& instrs))]
       [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
       [blocks
         (ir.compiler-ir-blocks
@@ -67478,6 +67492,156 @@ done:
       summary)
     map))
 
+;; What the block pass (`fold`) leaves of `body`: ten times the loads and the
+;; stores. A call of `fresh` stands for the builtin allocator, which the parser
+;; does not resolve.
+(define (opt-taken-fold-shape [body : String]) : i64
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @taken(a=%0:(&mut r i64), b=%1:(MutPtr i64)) -> i64 vars 24 {
+             entry:
+               "
+          body
+          "
+           }"))]
+    [fresh : i64 (opt-test-symbol "fresh")]
+    [builder : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [shape : i64 0]
+    (for [block (ir.compiler-ir-block-list-view (opt.opt-function-blocks func))]
+      (match block
+        [(Block _ instrs)
+          (for [at (iterator.range 0 instrs.len)]
+            (let
+              [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
+              (ir.compiler-ir-instr-builder-push!
+                (&mut builder)
+                (match instr
+                  [(Call dst name _ _)
+                    (if (ir.compiler-ir-symbol-eq? name fresh)
+                      (ir.ir-call
+                        dst
+                        cbi.compiler-builtin-id-tl-alloc
+                        (One (I64 16))
+                        (U64))
+                      (ir.clone-compiler-ir-instr instr))]
+                  [_ (ir.clone-compiler-ir-instr instr)]))))]))
+    (opt.opt-function-addr-taken-invalidate!)
+    (match (opt.optimize-block-list-for-function
+      (profile_state.compiler-profile-state-metrics
+        (profile_state.compiler-profile-state-new))
+      (ast.ast-node-pool-reader-context-current)
+      (ast.ast-node-pool-reader-type-segment-bases)
+      24
+      (opt.opt-function-params (& func))
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (ir.compiler-ir-instr-builder-to-seq builder)))
+      (& opt-test-representations))
+      [(Array blocks)
+        (for [at (iterator.range 0 (ir.compiler-ir-block-seq-count (& blocks)))]
+          (match (ir.compiler-ir-block-seq-borrow blocks at)
+            [(Block _ instrs)
+              (+= shape (* 10 (opt-count-load-instr-seq instrs)))
+              (+= shape (opt-count-storeptr-instrs instrs))]))])
+    shape))
+
+;; #12573: a pointer whose own address is taken can be made to point elsewhere,
+;; so its definition gives no address for load CSE or dead-store removal.
+(test
+  opt-load-cse-re-pointed-pointer
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = alloc i64
+       %3 = addr_of %2 storage 1
+       %4 = gep %3, 0 : u8
+       %5 = addr_of %4
+       store_ptr %5, %1 : (MutPtr i64)
+       %6 = mov %4 : u64
+       store_ptr %6, 7 : i64
+       %7 = gep %3, 0 : u8
+       %8 = load %7 : i64
+       return %8")
+    12
+    "the store went to the new target, so the local is read")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = alloc i64
+       %3 = addr_of %2 storage 1
+       %4 = gep %3, 0 : u8
+       %5 = addr_of %4
+       store_ptr %5, %1 : (MutPtr i64)
+       %6 = mov %4 : u64
+       store_ptr %6, 7 : i64
+       %7 = gep %3, 0 : u8
+       store_ptr %7, 8 : i64
+       return 0")
+    3
+    "the store to the new target is not dead")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = gep %0, 0 : u8
+       %3 = addr_of %0
+       store_ptr %3, %1 : (MutPtr i64)
+       store_ptr %2, 7 : i64
+       %4 = gep %0, 0 : u8
+       %5 = load %4 : i64
+       return %5")
+    12
+    "a parameter's field is another word once the parameter is moved")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = call fresh(16) : u64
+       %3 = addr_of %0
+       store_ptr %3, %2 : u64
+       %4 = load %2 : i64
+       %5 = gep %0, 0 : u8
+       store_ptr %5, 7 : i64
+       %6 = load %2 : i64
+       %7 = add %4, %6 : i64
+       return %7")
+    22
+    "a moved parameter can point at an allocation of this function")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = call fresh(16) : u64
+       %3 = gep %0, 0 : u8
+       %4 = addr_of %3
+       store_ptr %4, %2 : u64
+       %5 = load %2 : i64
+       store_ptr %3, 7 : i64
+       %6 = load %2 : i64
+       %7 = add %5, %6 : i64
+       return %7")
+    22
+    "so can a pointer taken from the parameter")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = call fresh(16) : u64
+       %4 = load %2 : i64
+       %5 = gep %0, 0 : u8
+       store_ptr %5, 7 : i64
+       %6 = load %2 : i64
+       %7 = add %4, %6 : i64
+       return %7")
+    11
+    "an ordinary parameter cannot point at such an allocation")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = alloc i64
+       %3 = addr_of %2 storage 1
+       %4 = gep %3, 0 : u8
+       store_ptr %4, 6 : i64
+       %6 = mov %4 : u64
+       store_ptr %6, 7 : i64
+       %7 = gep %3, 0 : u8
+       %8 = load %7 : i64
+       return %8")
+    1
+    "with an ordinary pointer the first store is dead and the load is gone"))
+
 ;; Two header-typed descriptor params, so a `gep var0, k` load keys as
 ;; `Field 0 k*8 I64 header?=true` -- the class an element-only callee provably
 ;; cannot reach.
@@ -67983,6 +68147,118 @@ done:
   (match (opt_i64_i64_map.get (& summaries) (ir.compiler-ir-symbol-id name))
     [(LookupFound summary) (not (= (bit-and summary flag) 0))]
     [(LookupMissing) false]))
+
+;; #12574: a pointer whose own address is taken can be made to point elsewhere,
+;; so a write through it, or through a call it is passed to, is `unknown`. A
+;; write to the frame itself still leaves no trace.
+(test
+  opt-call-memory-re-pointed-pointer
+  (match (irt.program
+    "function @own(b=%0:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       %1 = alloc i64
+       %2 = addr_of %1 storage 1
+       %3 = gep %2, 0 : u8
+       %4 = addr_of %3
+       store_ptr %4, %0 : (MutPtr i64)
+       store_ptr %3, 5 : i64
+       return
+     }
+     function @other(a=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       %2 = gep %0, 0 : u8
+       %3 = addr_of %2
+       store_ptr %3, %1 : (MutPtr i64)
+       store_ptr %2, 5 : i64
+       return
+     }
+     function @param(a=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       %2 = addr_of %0
+       store_ptr %2, %1 : (MutPtr i64)
+       %3 = gep %0, 8 : u8
+       store_ptr %3, 5 : i64
+       return
+     }
+     function @self(q=%0:(&mut r i64), b=%1:(MutPtr i64), go=%2:bool) -> unit vars 8 {
+     entry:
+       branch %2, write, call
+     write:
+       store_ptr %0, 5 : i64
+       return
+     call:
+       %3 = alloc i64
+       %4 = addr_of %3 storage 1
+       %5 = gep %4, 0 : u8
+       %6 = addr_of %5
+       store_ptr %6, %1 : (MutPtr i64)
+       %7 = call self(%5, %1, true) : unit
+       return
+     }
+     function @ping(q=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       %3 = alloc i64
+       %4 = addr_of %3 storage 1
+       %5 = gep %4, 0 : u8
+       %6 = addr_of %5
+       store_ptr %6, %1 : (MutPtr i64)
+       %7 = call pong(%5, %1) : unit
+       return
+     }
+     function @pong(q=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       store_ptr %0, 5 : i64
+       %7 = call ping(%0, %1) : unit
+       return
+     }
+     function @frame(a=%0:(&mut r i64)) -> i64 vars 8 {
+     entry:
+       %1 = alloc i64
+       %2 = addr_of %1 storage 1
+       store_ptr %2, 5 : i64
+       %3 = mov %0 : (&mut r i64)
+       %4 = addr_of %3
+       store_ptr %4, %0 : (&mut r i64)
+       %5 = load %2 : i64
+       return %5
+     }
+     function @first(a=%0:(&mut r i64)) -> unit vars 8 {
+     entry:
+       %1 = gep %0, 8 : u8
+       store_ptr %1, 5 : i64
+       return
+     }")
+    [(Program _ functions _ _)
+      (let
+        [rows
+          (opt-call-memory-build
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& functions)
+            16)]
+        [unknown : i64 (opt.opt-call-memory-unknown-bit)]
+        (test.assert-true
+          (opt-call-memory-summary-has? rows (opt-test-symbol "own") unknown)
+          "a pointer that starts in the frame and is made to leave it")
+        (test.assert-true
+          (opt-call-memory-summary-has? rows (opt-test-symbol "other") unknown)
+          "a pointer that starts in one parameter and is moved to another")
+        (test.assert-true
+          (opt-call-memory-summary-has? rows (opt-test-symbol "param") unknown)
+          "a parameter whose own address is taken")
+        (test.assert-true
+          (opt-call-memory-summary-has? rows (opt-test-symbol "self") unknown)
+          "such a pointer passed to a recursive call")
+        (test.assert-true
+          (and
+            (opt-call-memory-summary-has? rows (opt-test-symbol "ping") unknown)
+            (opt-call-memory-summary-has? rows (opt-test-symbol "pong") unknown))
+          "the same through a cycle of two functions")
+        (test.assert-true
+          (opt-call-memory-summary-is? rows (opt-test-symbol "frame") 0)
+          "writes to a frame object and to a pointer's own home stay invisible")
+        (test.assert-true
+          (opt-call-memory-summary-is? rows (opt-test-symbol "first") 1)
+          "a write through an ordinary parameter names that parameter"))]))
 
 ;; A LADDER of `rungs` mutually recursive members: each hands its descriptor to
 ;; the rung below and the rung above (the ends call themselves), and only
@@ -85645,6 +85921,26 @@ done:
     (opt-bn-latch-block sole-use?)
     (opt-bn-exit-block)))
 
+;; The admitted shape with `bound` in both loop tests.
+(define (opt-bn-bound-blocks [bound : ir.CompilerIrValue]) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (Block
+      (opt-bn-label "entry")
+      (opt-test-instrs
+        (ir.ir-binop 2 (Lt) (I64 0) bound (I64))
+        (irt.instr "branch %2, pre, exit")))
+    (opt-bn-pre-block true)
+    (opt-bn-head-block 0 true)
+    (opt-bn-arm-block "arm_a" 7 1)
+    (opt-bn-arm-block "arm_b" 8 5)
+    (Block
+      (opt-bn-label "latch")
+      (opt-test-instrs
+        (irt.instr "%9 = phi [%7, arm_a], [%8, arm_b] : i64")
+        (ir.ir-binop 10 (Lt) (Var 9) bound (I64))
+        (irt.instr "branch %10, head, exit")))
+    (opt-bn-exit-block)))
+
 (define (opt-bn-function [name : String] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
   (Function
     (opt-test-symbol name)
@@ -85837,6 +86133,17 @@ done:
         "ubound_ref_seed"
         (opt-bn-blocks true true true true (- 0 1))))
     (return 6))
+  ;; A global bound: the two loop tests name one cell, but each reads it again
+  ;; and the loop may store it (#12618). A var in its place is admitted.
+  (unless
+    (opt-bn-changed? "ubound_ref_var" (opt-bn-bound-blocks (Var 0)))
+    (return 7))
+  (unless
+    (not
+      (opt-bn-changed?
+        "ubound_ref_global"
+        (opt-bn-bound-blocks (Global (opt-test-symbol "bn_bound")))))
+    (return 8))
   42)
 
 ;; A header phi wired to ANOTHER header phi rather than to the latch value, and
@@ -89187,6 +89494,115 @@ done:
           (= (opt-flag-exit-test-phi-i64 mixed-blocks "done" 7 "exit") (- 0 1)))
         40]
       [else 42])))
+
+;; Does flag_exit convert a search loop with IN-LOOP added to its body and AFTER
+;; as its merge block? The gate's branch on the flag is gone when it does.
+(define (opt-flag-exit-converts? [in-loop : String] [after : String]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @flag_exit_reads(p=%0:u64, n=%1:i64, x=%2:i64) -> i64 vars 30 {
+entry:
+  jump loop
+loop:
+  %10 = phi [0, entry], [%14, latch] : i64
+  %11 = phi [true, entry], [%13, latch] : bool
+  %12 = lt %10, %1 : bool
+  branch %12, gate, done_full
+gate:
+  branch %11, body, done_early
+body:
+"
+          in-loop
+          "  %15 = gep %0, %10 : i64
+  %16 = load %15 : i64
+  %17 = eq %16, %2 : bool
+  branch %17, hit, miss
+hit:
+  jump latch
+miss:
+  jump latch
+latch:
+  %13 = phi [false, hit], [%11, miss] : bool
+  %14 = add %10, 1 : i64
+  jump loop
+done_early:
+  jump exit
+done_full:
+  jump exit
+exit:
+"
+          after
+          "}"))]
+    [out : ir.CompilerIrFunction (opt-flag-exit-function (& func))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "flag_exit output verifies")
+    (match (opt.opt-cfg-find-block-ref
+      (opt.opt-function-blocks out)
+      (ir.compiler-ir-label "gate"))
+      [(No) true]
+      [(Some block)
+        (match block
+          [(Block _ instrs)
+            (match (ir.compiler-ir-instr-seq-borrow
+              instrs
+              (- (ir.compiler-ir-instr-seq-count instrs) 1))
+              [(Branch _ _ _) false]
+              [_ true])])])))
+
+;; A loop value read after the loop needs an exit phi or refuses the loop. Dead
+;; readers in the loop must not hide such a read (#12622), and dead readers
+;; anywhere must not refuse a loop.
+(test
+  flag-exit-reads-after-loop
+  (let
+    [copy "  %20 = mov %10 : i64\n"]
+    [chain
+      "  %20 = mov %10 : i64\n  %21 = add %20, %10 : i64\n  %22 = mul %21, %10 : i64\n"]
+    (test.assert-true
+      (opt-flag-exit-converts? (string.copy (& copy)) "  return 0\n")
+      "nothing read after the loop")
+    (test.assert-true
+      (opt-flag-exit-converts?
+        (string.copy (& copy))
+        "  %23 = add %10, 1 : i64\n  return 0\n")
+      "a dead read after the loop")
+    (test.assert-true
+      (not (opt-flag-exit-converts? "" "  return %10\n"))
+      "a read after the loop")
+    (for [op (array "div" "mod" "shl")]
+      (test.assert-true
+        (not
+          (opt-flag-exit-converts?
+            ""
+            (str_cat.str-cat
+              "  %23 = sub %10, %2 : i64\n  %24 = "
+              (string.copy (& op))
+              " 100, %23 : i64\n  return 0\n")))
+        "an operator that nothing uses but that can trap"))
+    (test.assert-true
+      (not (opt-flag-exit-converts? (string.copy (& copy)) "  return %10\n"))
+      "a read after the loop beside a dead copy")
+    (test.assert-true
+      (not
+        (opt-flag-exit-converts?
+          chain
+          "  %23 = add %10, %10 : i64\n  return %23\n"))
+      "two reads after the loop beside a dead chain")
+    (test.assert-true
+      (not
+        (opt-flag-exit-converts?
+          (string.copy (& copy))
+          "  %23 = phi [%10, done_early], [%10, done_full] : i64\n  return 0\n"))
+      "a phi after the loop, although nothing reads it")
+    (test.assert-true
+      (not
+        (opt-flag-exit-converts?
+          copy
+          "  bounds_check %10, 8 message \"after\"\n  return 0\n"))
+      "a check after the loop")))
 
 (test
   flag-exit-sentinel-loop-exit
@@ -110615,6 +111031,7 @@ i0.cont:
   [instrs-input : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
     [instrs : ir.CompilerIrInstrSeq instrs-input]
+    [_taken : unit (opt-test-install-instr-taken! (& instrs))]
     [kinds : opt.OptLoadPtrKinds initial-kinds]
     [run : opt.OptLoadRunCtx
       (opt.OptLoadRunCtx

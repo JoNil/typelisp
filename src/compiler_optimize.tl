@@ -5322,6 +5322,22 @@
 ;; state and only ever feeds its result var, so when that var is unused the
 ;; whole computation is dead. These arms drop the dead length-load/address chain
 ;; that bounds-check elimination strands once a check is proven redundant.
+;;
+;; An operator that can trap stays, whatever reads it. This is the only statement
+;; of the rule: a pass that treats a reader as dead before DCE has run must ask
+;; here (#12622). `Alloc` has an extra condition and is decided in the sweep.
+(define (opt-dce-retires-unused? [instr : (& instr ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Load _ _ _)
+         (Phi _ _ _) (UnOp _ _ _ _) (LaneId _ _ _) (Splat _ _ _ _)
+         (VectorReduce _ _ _ _ _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
+         (MaskReduce _ _ _ _) (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _)
+         (VectorBinOp _) (VectorUnOp _) (VectorPrefix _) (VectorCompare _)
+         (Select _) (FloatMulAdd _))
+      true]
+    [(BinOp _ op _ rhs ty) (not (opt-dce-binop-traps? op rhs ty))]
+    [_ false]))
+
 (define (opt-dce-step!
   [items : (&mut (__tl_dyn-array i32))]
   [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
@@ -5330,8 +5346,9 @@
   [probe? : bool]) : OptDceStep
   (let
     [fuse? : bool false]
+    [instr (& (array-ref slots index))]
     [dead? : bool
-      (match (& (array-ref slots index))
+      (match instr
         [(Alloc dst _)
           (and
             (not (opt-used-array-contains items dst))
@@ -5339,15 +5356,9 @@
               (or
                 (opt-array-prev-adjacent-alloc? slots index dst)
                 (opt-array-next-adjacent-alloc? slots count index dst))))]
-        [(or (Mov dst _ _) (AddrOf dst _ _) (Gep dst _ _ _) (Cast dst _ _ _)
-             (Load dst _ _) (Phi dst _ _) (LaneId dst _ _) (Splat dst _ _ _)
-             (VectorReduce dst _ _ _ _) (MaskBinOp dst _ _ _ _)
-             (MaskNot dst _ _) (MaskReduce dst _ _ _) (TailMask dst _ _ _)
-             (Pack dst _ _) (Word dst _ _ _))
-          (not (opt-used-array-contains items dst))]
-        [(BinOp dst op lhs rhs ty)
+        [(BinOp dst op lhs rhs _)
           (if (not (opt-used-array-contains items dst))
-            (not (opt-dce-binop-traps? op rhs ty))
+            (opt-dce-retires-unused? instr)
             (begin
               (match op
                 [(BitOr) (set! fuse? true)]
@@ -5365,20 +5376,17 @@
               false))]
         [(UnOp dst (Not) (Var v) _)
           (if (not (opt-used-array-contains items dst))
-            true
+            (opt-dce-retires-unused? instr)
             (begin
               (when
                 (and (> index 0) (= (array-ref items v) 1))
                 (set! fuse? true))
               false))]
-        [(UnOp dst _ _ _) (not (opt-used-array-contains items dst))]
-        [(VectorBinOp p) (not (opt-used-array-contains items p.dst))]
-        [(VectorUnOp p) (not (opt-used-array-contains items p.dst))]
-        [(VectorPrefix p) (not (opt-used-array-contains items p.dst))]
-        [(VectorCompare p) (not (opt-used-array-contains items p.dst))]
-        [(Select p) (not (opt-used-array-contains items p.dst))]
-        [(FloatMulAdd p) (not (opt-used-array-contains items p.dst))]
-        [_ false])]
+        [_
+          (and
+            (opt-dce-retires-unused? instr)
+            (not
+              (opt-used-array-contains items (ir.compiler-ir-instr-dst instr))))])]
     (when
       dead?
       (unless probe? (opt-remove-instr-uses! items (& (array-ref slots index))))
@@ -25346,6 +25354,13 @@
       [(Var id) (opt-addr-taken-var? (& opt-function-addr-taken.marks) id)]
       [_ false])))
 
+;; opt-addr-taken-operand? for a var id at hand.
+(define (opt-addr-taken-id? [id : i64]) : bool
+  (cfg test (opt-addr-taken-require-current! "opt-addr-taken-id?"))
+  (and
+    (> (opt-addr-taken-count) 0)
+    (opt-addr-taken-var? (& opt-function-addr-taken.marks) id)))
+
 (define (opt-addr-taken-def?
   [marks : (& marks (__tl_dyn-array bool))]
   [instr : (& instr ir.CompilerIrInstr)]) : bool
@@ -37251,8 +37266,8 @@
 ;;     value must be nameable both on surviving edges and on the redirected
 ;;     runs. Reject other escaping uses.
 ;;
-;; C4 and C8 count effective uses because removed bounds checks can strand
-;; dead casts until DCE. Conversion runs after induction and before BCE
+;; C4 and C8 skip readers that DCE retires, because removed bounds checks can
+;; strand dead casts until then. Conversion runs after induction and before BCE
 ;; versioning so the optimizer can use the simplified loop in the next round.
 (defenum OptFlagExitEdge
   ;; The clearing predecessor, the phi block its edge flows into, the value the
@@ -38941,25 +38956,38 @@
               merge
               closure))])]))
 
-(define (opt-flag-exit-body-uses!
+(define (opt-flag-exit-body-defs!
   [blocks : (& ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [body : (& OptLoopBody)]
-  [defined : (&mut defined (__tl_dyn-array i64))]
-  [inside : (&mut (__tl_dyn-array i32))]) : unit
+  [defined : (&mut defined (__tl_dyn-array i64))]) : unit
   (for [bi (iterator.range 0 (opt-loop-body-block-count body))]
     (match (opt-loop-body-block-at blocks index body bi)
       [(Block _ instrs)
         (for [pos (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-          (let
-            [instr (ir.compiler-ir-instr-seq-borrow instrs pos)]
-            (opt-add-instr-uses! inside instr)
-            (match (opt-instr-def-var instr)
-              [(Some dst)
-                (when
-                  (and (>= dst 0) (< dst (array-length defined)))
-                  (set! (array-ref defined dst) 1))]
-              [(None) unit])))])))
+          (match (opt-instr-def-var
+            (ir.compiler-ir-instr-seq-borrow instrs pos))
+            [(Some dst)
+              (when
+                (and (>= dst 0) (< dst (array-length defined)))
+                (set! (array-ref defined dst) 1))]
+            [(None) unit]))])))
+
+;; Does DCE retire this reader? USES are the effective counts, made with the same
+;; predicate, which asks DCE's rule. A division that nothing uses is a real
+;; reader: DCE keeps it, because it can trap.
+(define (opt-flag-exit-dead-reader?
+  [uses : (& (__tl_dyn-array i32))]
+  [instr : (& ir.CompilerIrInstr)]) : bool
+  (and
+    (opt-gep-offset-strandable? instr)
+    (match (opt-instr-def-var instr)
+      [(Some dst)
+        (and
+          (>= dst 0)
+          (< dst (array-length uses))
+          (<= (array-ref uses dst) (cast 0 : i32)))]
+      [(None) false])))
 
 ;; --- clear-edge shape ---------------------------------------------------------
 ;; A clear predecessor may end in a Jump or a Branch: only the arm that carries
@@ -40568,9 +40596,12 @@
         exit-site.label
         inputs.closure))))
 
-;; C4 and C8: the effective-use sweeps, plus the two new places a loop value may
-;; legally be read -- X's own phis, and everything X dominates (which the minted
-;; exit phis serve). `mint` comes back marking the values that need one.
+;; C4 and C8. Every read of a loop value outside the loop must be one that an exit
+;; phi can serve: in X's own phis, or in a position X dominates (`mint` comes back
+;; marking those values). In the loop a flag value may be read only by the gate and
+;; by the flag's own definitions. Each read is judged where it stands. A sum of use
+;; counts cannot do this: one dead reader counted on one side only hides one real
+;; read (#12622). Readers that DCE retires do not matter.
 (define (opt-flag-exit-uses-ok?
   [inputs
     : (&
@@ -40585,18 +40616,14 @@
     [body : (& body OptLoopBody) inputs.body]
     [blocks : (& blocks (Slice ir.CompilerIrBlock))
       (ir.compiler-ir-block-list-view inputs.blocks)]
-    [allowed : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
     [defined : (__tl_dyn-array i64) (__tl_make-array i64 inputs.frame)]
-    [inside : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
-    [xdom : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
-    [xphi : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
+    ;; Reads that no exit phi serves, and reads in the loop that are neither the
+    ;; gate's nor a flag definition's.
+    [unserved : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
+    [in-loop : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
+    [served : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
     ;; Use the saved loop body for C8, including during a seeded trial.
-    (opt-flag-exit-body-uses!
-      inputs.found
-      index
-      body
-      (&mut defined)
-      (&mut inside))
+    (opt-flag-exit-body-defs! inputs.found index body (&mut defined))
     (for [bi (iterator.range 0 (array-length blocks))]
       (match (& (array-ref blocks bi))
         [(Block label instrs)
@@ -40617,14 +40644,17 @@
                         [(Branch _ _ _) true]
                         [_ false])
                       (opt-flag-exit-drop-instr? instr true gate-site.extra)))]
-                [closure-def? : bool
+                [flag-def? : bool
                   (match (opt-instr-def-var instr)
                     [(Some dst) (opt-flag-exit-closure-dst? inputs.closure dst)]
                     [(None) false])]
-                [allow-all? : bool (or gate-use? closure-def?)]
-                (when allow-all? (opt-add-instr-uses! (&mut allowed) instr))
-                (unless
-                  in-body?
+                [ignore? : bool
+                  (or
+                    gate-use?
+                    flag-def?
+                    (opt-flag-exit-dead-reader? (& inputs.use-facts.uses) instr))]
+                (if in-body?
+                  (unless ignore? (opt-add-instr-uses! (&mut in-loop) instr))
                   (match instr
                     [(Phi _ phi-inputs _)
                       (for [pi (iterator.range 0 (cast phi-inputs.len : i64))]
@@ -40633,48 +40663,46 @@
                             (ir.compiler-ir-phi-input-seq-borrow phi-inputs pi)]
                           (match (& edge.value)
                             [(Var var)
+                              ;; A flag value on an exit edge is folded, not
+                              ;; minted.
                               (let
-                                [from-exit? : bool
-                                  (opt-label-contains edges.exits edge.label)]
-                                (when
-                                  (and (not allow-all?) from-exit?)
-                                  (opt-used-array-add (&mut allowed) var))
+                                [folded? : bool
+                                  (and
+                                    (opt-label-contains edges.exits edge.label)
+                                    (opt-flag-exit-closure-dst?
+                                      inputs.closure
+                                      var))]
                                 (cond
-                                  [(= label exit-site.label)
-                                    (opt-used-array-add (&mut xphi) var)]
-                                  [(and
-                                      (opt-flag-exit-xdom?
-                                        doms
-                                        exit-site.label
-                                        edge.label)
-                                      (not
-                                        (and
-                                          from-exit?
-                                          (>= var 0)
-                                          (< var (array-length inputs.closure))
-                                          (> (array-ref inputs.closure var) 0))))
-                                    (opt-used-array-add (&mut xdom) var)]
-                                  [else unit]))]
+                                  [(or folded? (= label exit-site.label)) unit]
+                                  [(opt-flag-exit-xdom?
+                                      doms
+                                      exit-site.label
+                                      edge.label)
+                                    (opt-used-array-add (&mut served) var)]
+                                  [ignore? unit]
+                                  [else
+                                    (opt-used-array-add (&mut unserved) var)]))]
                             [_ unit])))]
-                    [_ (when under-x? (opt-add-instr-uses! (&mut xdom) instr))])))))]))
+                    [_
+                      (if under-x?
+                        (opt-add-instr-uses! (&mut served) instr)
+                        (unless
+                          ignore?
+                          (opt-add-instr-uses! (&mut unserved) instr)))])))))]))
     (for [var (iterator.range 0 inputs.frame)]
       (let
-        [outside : i64
-          (+
-            (cast (array-ref xdom var) : i64)
-            (cast (array-ref xphi var) : i64))]
-        [used : i64 (cast (array-ref (& inputs.use-facts.uses) var) : i64)]
+        [flag? : bool (= (array-ref inputs.closure var) 1)]
         [defined? : bool (= (array-ref defined var) 1)]
         (when
-          (and defined? (> (array-ref xdom var) 0))
-          (set! (array-ref mint var) 1))
-        (when
-          (if (= (array-ref inputs.closure var) 1)
-            (> used (+ (cast (array-ref allowed var) : i64) outside))
+          (or
+            (and flag? (> (array-ref in-loop var) (cast 0 : i32)))
             (and
-              defined?
-              (> used (+ (cast (array-ref inside var) : i64) outside))))
-          (return false))))
+              (or flag? defined?)
+              (> (array-ref unserved var) (cast 0 : i32))))
+          (return false))
+        (when
+          (and defined? (> (array-ref served var) (cast 0 : i32)))
+          (set! (array-ref mint var) 1))))
     true))
 
 ;; Everything the redirected edges have to carry, worked out once the structure
@@ -55760,38 +55788,23 @@
       [(Block _ instrs)
         (for [at (iterator.range 0 instrs.len)]
           (opt-gvn-sources-instr!
-            true
             (&mut out)
             (ir.compiler-ir-instr-seq-borrow instrs at)))]))
   out)
 
-;; `addr-taken?`: whether an `addr_of` source counts as two sources. A store
-;; through its address changes it with no instruction naming it, so an
-;; address-taken var never holds one value (#8785). Call-memory roots count
-;; defs only. That is not exact: a pointer held in an address-taken local can
-;; be replaced through its address, so the root it names may change. It is
-;; conservative today only because callers treat every parameter as possibly
-;; aliasing any other.
+;; An `addr_of` source counts as two sources. A store through its address changes
+;; it with no instruction naming it, so an address-taken var never holds one
+;; value (#8785).
 (define (opt-gvn-sources-instr!
-  [addr-taken? : bool]
   [out : (&mut out OptValueSources)]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (let
     [dst : i64 (ir.compiler-ir-instr-dst instr)]
     (when (opt-gvn-record-candidate? instr) (opt-gvn-defs-add! out -1 1))
     (when (!= dst -1) (opt-gvn-defs-add! out dst 1))
-    (when
-      addr-taken?
-      (match instr
-        [(AddrOf _ src _) (opt-gvn-defs-add! out src 2)]
-        [_ unit]))))
-
-(define (opt-gvn-sources-instr
-  [addr-taken? : bool]
-  [acc : OptValueSources]
-  [instr : (& ir.CompilerIrInstr)]) : OptValueSources
-  (opt-gvn-sources-instr! addr-taken? (&mut acc) instr)
-  acc)
+    (match instr
+      [(AddrOf _ src _) (opt-gvn-defs-add! out src 2)]
+      [_ unit])))
 
 ;; Candidate count shares the map's -1 no-destination sentinel. Var ids are
 ;; non-negative, so stability queries never observe this reserved entry.
@@ -56923,7 +56936,7 @@
                 (for [at (iterator.range 0 instrs.len)]
                   (let
                     [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
-                    (opt-gvn-sources-instr! true (&mut sources) instr)
+                    (opt-gvn-sources-instr! (&mut sources) instr)
                     (opt-dom-cell-note-store! (&mut stored) instr)
                     (when
                       (< class 2)
@@ -64714,6 +64727,7 @@
             type-segment-bases
             (& hs)
             (opt-cfg-entry-label blocks))]
+        [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
         [seed-facts : OptAliasFacts
           (opt-alias-seed-params type-segment-bases params)]
         ;; One frame-sized dense workspace per pass, rather than sparse
@@ -64723,7 +64737,6 @@
           (opt-load-kinds-dense-work-with-size frame)]
         ;; One pair of block CSE tables per pass, cleared by each block's walk.
         [tables : OptBlockExprTables (opt-block-expr-tables-new)]
-        [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
         [next : OptBlockListPassResult
           (match blocks
             [(Array seq)
@@ -93003,12 +93016,12 @@
           base0
           multi-base)])))
 
-;; Uses that the pipeline DCE retires before the backend sees them.
+;; Scalar readers that the pipeline DCE retires before the backend sees them.
 (define (opt-gep-offset-strandable? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Cast _ _ _ _) (Bitcast _ _ _ _) (Mov _ _ _) (UnOp _ _ _ _)
-         (BinOp _ _ _ _ _) (Gep _ _ _ _) (AddrOf _ _ _))
-      true]
+    [(or (Cast _ _ _ _) (Mov _ _ _) (UnOp _ _ _ _) (BinOp _ _ _ _ _)
+         (Gep _ _ _ _) (AddrOf _ _ _))
+      (opt-dce-retires-unused? instr)]
     [_ false]))
 
 (define (opt-gep-offset-settle-instrs!
@@ -107668,10 +107681,12 @@
 ;; the latch's compare read by nothing else (the header may be the latch); the
 ;; checked index a header phi taking a NONNEGATIVE LITERAL `seed` from the
 ;; preheader and `back` from the latch; the preheader's sole predecessor ending
-;; `seed <s n` with the preheader on the true side, which makes `n` invariant
-;; and `n > seed >= 0` so `min` needs no clamp; `len` a container length-slot
-;; load or a nonnegative literal (opt-ubound-len-nonneg?); and the natural loop
-;; it heads reading and writing no address-taken value. One site per function
+;; `seed <s n` with the preheader on the true side, so `n > seed >= 0` and `min`
+;; needs no clamp; `n` a value that every trip shares. That test proves it for a
+;; var, whose definition dominates it, but not for a global: each `@n` is a new
+;; read, and the loop may store it (opt-loop-value-fixed?, #12618). `len` is a
+;; container length-slot load or a nonnegative literal (opt-ubound-len-nonneg?),
+;; and the natural loop it heads reads and writes no address-taken value. One site per function
 ;; per run; the rewritten header has no check, so it is never picked again.
 (defstruct OptBoundsNarrowSite
   (pre i64)
@@ -107764,6 +107779,8 @@
         (= latch-back site.back)
         (!= exit site.pre)
         (!= exit site.latch)
+        ;; A var the entry test below reads is defined before the loop.
+        (opt-loop-value-fixed? (& bound) false)
         (= (opt-bool-branch-use-count uses cmp) 1)
         (opt-ubound-len-nonneg? type-segment-bases blocks (& site.len))
         (match (opt-bounds-narrow-lt-at
@@ -130764,8 +130781,10 @@
 ;; Summary construction runs before register-value SSA. Track roots only
 ;; through vars
 ;; with one whole-function source, so textual block order or a reused lowered
-;; var can never manufacture provenance. A second scan resolves same-root phis
-;; and later-listed definitions without weakening that single-source gate.
+;; var can never manufacture provenance. An address-taken var is no such var: a
+;; store through its address can make it point elsewhere (#12574). A second scan
+;; resolves same-root phis and later-listed definitions without weakening that
+;; single-source gate.
 (define (opt-call-memory-root-update-instr!
   [sources : (& sources OptValueSources)]
   [roots : (&mut roots OptLicmRootEnv)]
@@ -130777,16 +130796,16 @@
         (opt-licm-root-env-remove! roots dst)
         (match instr
           [(Alloc _ _) (opt-licm-root-env-bind! roots dst (Fresh dst))]
-          ;; SRET-SITE: the address of an object this function allocated
-          ;; designates that object, exactly as LICM's provenance reads it
-          ;; (the AddrOf arm of opt-licm-root-env-update-instr!). Without this
-          ;; arm every address-taken local was unrooted here, so a callee's
-          ;; stores into its OWN frame -- the temporaries every
+          ;; SRET-SITE: `addr_of` always names storage of this function's own
+          ;; frame: the object of an `alloc`, or the home of any other var.
+          ;; Without this arm every address-taken local was unrooted here, so a
+          ;; callee's stores into its OWN frame -- the temporaries every
           ;; aggregate-building function fills before copying them out -- were
           ;; unknown writes in its row, and the row made the callee a full
           ;; barrier at every call site. A write into the callee's frame is
-          ;; invisible to the caller.
-          [(AddrOf _ src _) (opt-licm-root-env-copy! roots dst (& (Var src)))]
+          ;; invisible to the caller. It says nothing about the object a
+          ;; pointer in such a home points at.
+          [(AddrOf _ src _) (opt-licm-root-env-bind! roots dst (Fresh src))]
           [(or (Gep _ base _ _) (Mov _ base _) (Cast _ base _ _)
                (Bitcast _ base _ _))
             (opt-licm-root-env-copy! roots dst (& base))]
@@ -130818,11 +130837,9 @@
 (define (opt-call-memory-sources
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : OptValueSources
-  (opt-blocks-fold
+  (opt-gvn-sources-blocks
     blocks
-    (opt-gvn-sources-params params (opt-value-sources-new))
-    opt-gvn-sources-instr
-    false))
+    (opt-gvn-sources-params params (opt-value-sources-new))))
 
 (define (opt-call-memory-roots-with-sources
   [type-segment-bases : i64]
@@ -130837,6 +130854,12 @@
       (&mut roots)
       sret-index
       params)
+    (for [index (iterator.range 0 params.len)]
+      (match (ir.compiler-ir-param-seq-borrow params index)
+        [(Param _ _ var)
+          (unless
+            (opt-gvn-stable-var? sources var)
+            (opt-licm-root-env-remove! (&mut roots) var))]))
     (opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
     (opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
     roots))
@@ -142026,7 +142049,7 @@
   [facts : (&mut OptAliasFacts)]
   [var : i64]
   [kind : OptAliasKind]) : unit
-  (when (< var 0) (return unit))
+  (when (or (< var 0) (opt-addr-taken-id? var)) (return unit))
   (let
     [code : i32 (cast (opt-alias-kind-encode kind) : i32)]
     [len : i64 (array-length (& facts.slots))]
@@ -144400,6 +144423,11 @@
   (match kind
     [(OptLoadLocUnknown) unit]
     [_
+      ;; A store through its address can make an address-taken var point
+      ;; elsewhere, so its definition gives it no address (#12573). Asked here
+      ;; and in opt-alias-bind!, where a fact is recorded: most instructions
+      ;; record none.
+      (when (opt-addr-taken-id? var) (return unit))
       (if kinds.dense?
         (when
           (and (>= var 0) (< var (array-length run.work.kinds)))
@@ -144710,8 +144738,14 @@
                     [sz : i64 (opt-load-loc-ir-type-size type-segment-bases ty)]
                     [canon-base : i64 (opt-load-canon-var canon bvar)]
                     [byte-off : i64 (* k sz)]
+                    ;; Nor may an address-taken base name a field: an earlier
+                    ;; `gep` of it can point into another object by now.
                     (when
-                      (and (> sz 0) (!= bvar dst) (!= canon-base dst))
+                      (and
+                        (> sz 0)
+                        (!= bvar dst)
+                        (!= canon-base dst)
+                        (not (opt-addr-taken-id? bvar)))
                       (let
                         [kind : OptLoadLocKind
                           (opt-load-loc-field-checked
@@ -145693,6 +145727,14 @@
   [key : OptLoadKey]
   [value : ir.CompilerIrValue]
   [epoch : i64]) : unit
+  (when
+    (match (& key)
+      [(Raw addr _ _) (opt-addr-taken-operand? addr)]
+      [(Field base _ _ _) (opt-addr-taken-id? base)]
+      [(ScaledField base index _ _ _ _)
+        (or (opt-addr-taken-id? base) (opt-addr-taken-id? index))]
+      [(GlobalField _ _ _ _) false])
+    (return unit))
   (let
     [found : i64
       (opt-load-table-find-index type-segment-bases (& (deref table)) (& key))]
