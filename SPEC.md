@@ -9129,8 +9129,11 @@ used to compute a non-resource result before cleanup runs.
 
 A reference to storage that outlives the scope, or a view of it (section 3.9),
 may be the result; it still refers to that storage, never to a copy. The result
-may not refer to storage a cleanup can write: a cleanup taking a `(&mut T)`, or a
-value holding one, writes what it refers to, as passing it to any function does.
+may not refer to storage a cleanup can write: a global the cleanup assigns, or
+what a `(&mut T)` refers to that the cleanup takes, alone or inside a value,
+written or not, as passing it to any function does. Any other result is a value
+the body read or moved out before the cleanups run. That includes a raw read
+(section 5.20): a cleanup writing through the same pointer does not change it.
 
 ```lisp test=ignore name=with-resource-reject-escape reason="negative example for scoped resource cleanup checks"
 (defstruct Handle (id i64))
