@@ -124562,7 +124562,7 @@
 
 (define (macro-unop-symbol-id [op : ast.AstUnOp]) : i64
   (match op
-    [(Neg) (cbi.compiler-builtin-ctfe "-")]
+    [(Neg) (ci.intern "neg")]
     [(Not) (cbi.compiler-builtin-ctfe "not")]
     [(BitNot) (cbi.compiler-builtin-ctfe "bit-not")]))
 
@@ -125457,7 +125457,7 @@
     [(LaneValue _) (ci.intern "lane-value")]
     [(Binary op _ _) (macro-binop-symbol-id op)]
     [(ArrayRef _ _) (cbi.compiler-builtin-ctfe "array-ref")]
-    [(Replace _ _) (cbi.compiler-builtin-ctfe "expr-replace")]
+    [(Replace _ _) (ci.intern "replace!")]
     [(ArrayPush _ _) (ci.intern "__tl_array-push!")]
     [(StringRef _ _) (cbi.compiler-builtin-ctfe "string-ref")]
     [(PtrWrite _ _) (cbi.compiler-builtin-ctfe "ptr-write!")]
