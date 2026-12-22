@@ -20,7 +20,8 @@
     [o (arena.make)]
     [h (wrap o)]
     [other (Holder (arena.current) 2)]
-    [slot (Slot "")]
+    [kept (Slot "")]
+    [slot (&mut kept)]
     [f
       (lambda ([x : (& Holder)] [store? : bool]) : i64
         (when store? (set! slot.s (in-arena x.a (string.append "ab" "cd"))))
