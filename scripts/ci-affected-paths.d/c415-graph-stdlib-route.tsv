@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c415-graph-stdlib-route.cases	stage2-c415-graph-stdlib-route	@corpus	Package graph stdlib route cases.
