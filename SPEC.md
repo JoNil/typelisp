@@ -3975,6 +3975,8 @@ On Linux that constructor also receives the program arguments, which
 only its startup code runs the constructor, so the program must be linked with
 both. With another C library, such as musl, or without the startup files
 (`-nostartfiles`, `-nostdlib`), a library that has a constructor fails to link.
+A shared library linked without those files does link, but fails to load on the
+undefined symbol `_init`.
 A library with no global to initialize has no constructor, and reading the
 arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.

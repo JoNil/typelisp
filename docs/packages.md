@@ -128,11 +128,12 @@ yet ([#12453](https://github.com/JoNil/typelisp/issues/12453)): the link fails
 on an undefined `tl_` or `__tl_` symbol. One that needs none of it may link, and
 then works, as `env.var-exists?` does at `-O2`. On Linux a library with globals
 to initialize needs a program linked with glibc and its normal startup code;
-with musl, `-nostartfiles` or `-nostdlib` the link fails. Reading the program
-arguments (`stdlib.args`, `io.arg-count`) needs the constructor, so a library
-with no global to initialize fails to link on `__tl_argc`. With the prebuilt
-stdlib that holds for any use of `stdlib.io`, even `io.println`. A `bin` that
-links the library still initializes each global once.
+with musl, `-nostartfiles` or `-nostdlib` the link fails. A shared library
+linked that way fails when it is loaded instead. Reading the program arguments
+(`stdlib.args`, `io.arg-count`) needs the constructor, so a library with no
+global to initialize fails to link on `__tl_argc`. With the prebuilt stdlib that
+holds for any use of `stdlib.io`, even `io.println`. A `bin` that links the
+library still initializes each global once.
 Libraries linked into one C program need distinct package names: symbols are named
 by package and module, so two packages with one name can silently share code and
 initializers.
