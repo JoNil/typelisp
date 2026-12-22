@@ -8,3 +8,26 @@ opt 0 1 2 s
 mode scalar sse2 avx2 avx512
 do link-run
 exit 42
+
+# With --debug -O0 a vector function has homes for its formals and a line for
+# each instruction beside its vector slots. `.Lmir_fn_end` is only in typed MIR.
+case c421-vector-debug-run
+source tests/spmd/{{each}}.tl
+each c421_vector_spills c433_sign_bit_load c433_load_fold_pressure
+opt 0
+mode scalar sse2 avx2 avx512
+args --debug
+do link-run
+exit 42
+in stderr
+empty
+in asm
+match \.loc |\.cv_loc
+
+case c421-vector-debug-typed
+source tests/spmd/c433_sign_bit_load.tl
+opt 0
+mode sse2 avx2 avx512
+args --debug
+in fn _tl_c433_sign_bit_load_rhs_eq1
+contains .Lmir_fn_end

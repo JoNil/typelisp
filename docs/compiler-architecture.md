@@ -78,9 +78,9 @@ scalar, frame-slot and cast, and `compiler_backend_calls`
 call and switch emission; all four use operands and program facts, scalar
 adds division planning, calls adds the phi helpers, SIMD and scalar.
 
-Legacy-emitted text (-O0 SPMD vector functions,
-other functions the typed-MIR precheck rejects as `precheck:instr-shape` or
-`precheck:instr-ok` in `TYPELISP_MIR_ROUTE_REPORT`, closure entry adapters,
+Legacy-emitted text (functions typed MIR rejects, listed with the reason in
+`TYPELISP_MIR_ROUTE_REPORT`: today mostly private SPMD helpers, their callers
+and vector operations it does not lower yet; closure entry adapters,
 runtime templates, copy thunks and the entry tail) is final as emitted: no
 text optimizer rewrites it. Function batches stream to the output with only
 their stack probes expanded and, on Win64, their unwind directives lowered

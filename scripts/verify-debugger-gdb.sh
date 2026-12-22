@@ -313,6 +313,47 @@ gdb -nx -q -batch -ex "break 'frames.tl::late'" -ex run "$@" \
 seen=$(awk -F '\t' -v checks=" $checks " '/^[0-9]+\t/ && index(checks, " " $1 " ") { print $1 }' "$WORK/frames.next" | xargs)
 [ "$seen" = "$checks" ] || fail_with "$WORK/frames.next" "next stops at '$seen' of the checks '$checks' of late"
 
+# A vector function spills vectors beside the homes of its formals. Both keep
+# their values, at a call after the loop and where a check of the loop aborts.
+# Every mode is built and verified, and runs where the CPU has it.
+fixture=$FIXTURES/vectors.tl
+loop_line=$(awk '/^ *\(\[i : i64 0 n\]\)/ { print NR; exit }' "$fixture")
+call_line=$(awk '/\(report \(array-ref out 0\)/ { print NR; exit }' "$fixture")
+[ -n "$loop_line" ] && [ -n "$call_line" ] || fail "vectors.tl has no loop or no call of report"
+# vector_formals FILE STOP ARGS LINE N: stop at STOP and check blend's frame, by
+# its number, and main below it.
+vector_formals() {
+    out=$1 run_args=$3
+    gdb -nx -q -batch -ex "break $2" -ex run -ex bt --args "$exe" $run_args > "$out" 2>&1
+    frame=$(sed -n 's/^#\([0-9][0-9]*\) .*vectors\.tl::blend (.*/\1/p' "$out")
+    [ -n "$frame" ] || fail_with "$out" "$mode: no frame of blend"
+    grep -Eq "^#$frame .*vectors\.tl::blend \(.*\) at .*vectors\.tl:$4\$" "$out" ||
+        fail_with "$out" "$mode: blend is not at line $4"
+    grep -Eq '^#[0-9]+ .* main \(' "$out" || fail_with "$out" "$mode: lost main below blend"
+    gdb -nx -q -batch -ex "break $2" -ex run -ex "frame $frame" -ex 'info args' \
+        --args "$exe" $run_args > "$out.args" 2>&1
+    for value in "n = $5" 'gain = 3' 'ratio = 2.5' 'bias = 71'; do
+        grep -Fxq "$value" "$out.args" || fail_with "$out.args" "$mode: blend has no '$value' in frame $frame"
+    done
+}
+for mode in sse2 avx2 avx512; do
+    exe="$WORK/vectors-$mode"
+    "$COMPILER" build "$fixture" --debug --opt-level 0 --backend-mode "$mode" -o "$exe"
+    llvm-dwarfdump --verify "$exe" > "$exe.verify" 2>&1 ||
+        fail_with "$exe.verify" "$mode: DWARF verification of the vector fixture failed"
+    objdump -d --no-show-raw-insn "$exe" > "$exe.dis"
+    awk '
+        /^[0-9a-f]+ </ { on = /<_tl_vectors_blend>/ }
+        on && /[xyz]mm/ && /\(%rsp\)/ { spills++ }
+        END { exit !(spills > 20) }
+    ' "$exe.dis" || fail "$mode: blend spills no vectors"
+    case $mode in avx2) isa=avx2 ;; avx512) isa=avx512dq ;; *) isa=sse2 ;; esac
+    grep -qw "$isa" /proc/cpuinfo || { echo "vectors.tl $mode: built and verified, not run"; continue; }
+    vector_formals "$exe.call" "'vectors.tl::report'" 1 "$call_line" 22
+    grep -Eq '^#0 .*report \(x=91, y=71\)' "$exe.call" || fail_with "$exe.call" "$mode: wrong lane sum"
+    vector_formals "$exe.abort" tl_oob_abort_at '1 2 3 4 5' "$loop_line" 26
+done
+
 # At the ret of an empty body the entry CFA is back, so the caller shows. An
 # optimized noop has no frame, skip keeps its own.
 "$COMPILER" build "$FIXTURES/frames.tl" --debug --opt-level 2 -o "$WORK/frames-2"
