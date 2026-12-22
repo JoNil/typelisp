@@ -7427,7 +7427,7 @@
     (let
       [g : (-> unit) (lambda () : unit (set! n 1))]
       (begin (g) n))))"
-      "typecheck: lambda cannot assign captured binding")
+      "typecheck: lambda cannot assign or mutably borrow captured binding `n`")
     (compiler-typecheck-error-ok?
       (compiler-typecheck-with-arena-source
         "(define (main) : i64
@@ -7438,7 +7438,7 @@
       (let
         [g : (-> unit) (lambda () : unit (with-escape scratch (set! n 1)))]
         (begin (g) n)))))")
-      "typecheck: lambda cannot assign captured binding")
+      "typecheck: lambda cannot assign or mutably borrow captured binding `n`")
     (compiler-typecheck-ok?
       "(defstruct Boxed (value i64))
 (define (score [n : i64] [box : Boxed]) : i64

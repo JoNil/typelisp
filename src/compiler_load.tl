@@ -2256,13 +2256,14 @@
       (unsafe
         (set!
           (deref
-            (int->ptr (cast addr : u64) : (MutPtr tli_hydrate.TliHydratedFacts))).projection-root
+            (int->ptr (cast addr : u64) : (MutPtr tli_hydrate.TliHydratedFacts))).projection-end
           -2)))))
 
-;; A closed entry has only named module access. Keep the ordinary full
-;; declaration route for open imports, generators and source dependencies.
-;; Exports need even unused externs for linker symbol collision checks, and
-;; SPMD callables and templates can introduce new references after expansion.
+;; A closed entry has only named access to the modules it imports. Keep the
+;; ordinary full declaration route for open imports, generators and source
+;; dependencies. Exports need even unused externs for linker symbol collision
+;; checks, and SPMD callables and templates can introduce new references after
+;; expansion.
 (define (compiler-load-entry-projection!
   [state : (& CompilerLoadSessionState)]
   [decls : (& ast.AstDeclList)]) : unit
@@ -2274,34 +2275,41 @@
       (let
         [holder : (MutPtr CompilerLoadTliCatalogBox)
           (int->ptr (cast addr : u64) : (MutPtr CompilerLoadTliCatalogBox))]
-        [root : i64 -1]
-        (unless (= (deref holder).facts.projection-root -2) (return unit))
-        (set! (deref holder).facts.projection-root -1)
-        (for [i (iterator.range 0 decls.len)]
-          (match (ast.ast-decl-list-ref-borrowed decls i)
-            [(Import _ (Spec (Module) path _ _ _))
-              (when (>= root 0) (return unit))
-              (let
-                [catalog : CompilerLoadTliCatalogBox
-                  (ptr-read
-                    (int->ptr
-                      (cast addr : u64)
-                      : (Ptr CompilerLoadTliCatalogBox)))]
-                (set!
-                  root
-                  (tli_hydrate.tli-multi-catalog-find-module
-                    (& catalog.multi)
-                    path)))
-              (when (< root 0) (return unit))]
-            [(DefFn _ _ params _ _ (No))
-              (when
-                (or
+        [roots : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+        (unless (= (deref holder).facts.projection-end -2) (return unit))
+        (set! (deref holder).facts.projection-end -1)
+        (let
+          [held : CompilerLoadTliCatalogBox
+            (ptr-read
+              (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
+          (for [i (iterator.range 0 decls.len)]
+            (match (ast.ast-decl-list-ref-borrowed decls i)
+              [(Import _ (Spec (Module) path _ _ _))
+                (let
+                  [root : i64
+                    (tli_hydrate.tli-multi-catalog-find-module
+                      (& held.multi)
+                      path)]
+                  (when (< root 0) (return unit))
+                  (__tl_array-push! roots root))]
+              [(DefFn _ _ params _ _ (No))
+                (when
+                  (or
+                    (ast.ast-decl-comptime-only?
+                      (ast.ast-decl-list-ref-borrowed decls i))
+                    (parser.ast-param-list-has-comptime? params))
+                  (return unit))]
+              [(or (Def _ _ _ _) (DefStruct _ _ _ _ _) (DefEnum _ _ _ _))
+                (when
                   (ast.ast-decl-comptime-only?
                     (ast.ast-decl-list-ref-borrowed decls i))
-                  (parser.ast-param-list-has-comptime? params))
-                (return unit))]
-            [_ (return unit)]))
-        (set! (deref holder).facts.projection-root root)))))
+                  (return unit))]
+              [_ (return unit)]))
+          (tli_hydrate.tli-multi-plan-deferral!
+            (&mut held.multi)
+            (&mut held.facts)
+            (& roots))
+          (ptr-write! holder held))))))
 
 (define (compiler-load-session-state-tli-catalog-ptr
   [state : (& CompilerLoadSessionState)]) : i64

@@ -17,12 +17,13 @@ count_matches() {
 
 # Runtime leaf composition has one registration at every selected fragment.
 # Each target registers its fragments through one render helper (one catalog
-# call plus the definition and 16 registrations). The Linux entry prefix has two
+# call plus the definition and 16 registrations; Linux also registers the host
+# hook of `libstdlib.a`). The Linux entry prefix has two
 # mutually exclusive construction arms, so its source contains three
 # registrations while one emitted program selects two.
 count_matches 1 'compiler-x64-template-render-assembly' src/compiler_backend_runtime_linux.tl
 count_matches 1 'compiler-x64-template-render-assembly' src/compiler_backend_runtime_windows.tl
-count_matches 17 'compiler-backend-runtime-linux-render' src/compiler_backend_runtime_linux.tl
+count_matches 18 'compiler-backend-runtime-linux-render' src/compiler_backend_runtime_linux.tl
 count_matches 17 'compiler-backend-runtime-windows-render' src/compiler_backend_runtime_windows.tl
 count_matches 3 'compiler-x64-template-render-assembly' src/compiler_backend.tl src/compiler_backend_div_magic.tl src/compiler_backend_state.tl src/compiler_backend_operands.tl src/compiler_backend_program_facts.tl src/compiler_backend_scalar.tl src/compiler_backend_calls.tl src/compiler_backend_peephole.tl src/compiler_backend_simd.tl src/compiler_backend_program_data.tl
 
@@ -38,8 +39,8 @@ count_matches 21 '\.globl' src/compiler_backend_runtime_common.tl
 count_matches 34 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
 count_matches 3 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
 count_matches 8 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
-count_matches 33 '\.globl' src/compiler_backend_runtime_linux.tl
-count_matches 34 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
+count_matches 34 '\.globl' src/compiler_backend_runtime_linux.tl
+count_matches 35 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
 count_matches 10 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
 count_matches 11 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
 count_matches 24 '\.globl' src/compiler_backend_runtime_windows.tl
@@ -94,9 +95,9 @@ if ! awk -F '\t' '
     $14 !~ /^[0-9]+$/ || $15 !~ /^-?[0-9]+$/ || $16 !~ /^-?[0-9]+$/ { exit 1 }
     seen_variant[$1]++ { exit 1 }
     seen_name[$2]++ { exit 1 }
-    END { if (NR != 73) exit 1 }
+    END { if (NR != 74) exit 1 }
 ' "$CATALOG_DATA"; then
-    fail "catalog data must contain 72 unique, typed 16-field rows"
+    fail "catalog data must contain 73 unique, typed 16-field rows"
 fi
 
 # Nullary enum tags are 0-based in declaration order (SPEC 3.5.1). Keep the
@@ -114,4 +115,4 @@ ENUM_VARIANTS=$(sed -n \
 count_matches 5 '^[[:space:]]+\.seh_proc (_tl_start|\.L_tl_main_fiber|\.L_tl_stack_overflow_filter|tl_tlci_call_(image|macro)_entry)$' src/compiler_backend_runtime_windows.tl
 count_matches 0 '^[[:space:]]+\.section \.rsrc,' src/compiler_backend_runtime_windows.tl
 
-echo "check-x64-executable-template-registry: 72 assembly variants covered"
+echo "check-x64-executable-template-registry: 73 assembly variants covered"
