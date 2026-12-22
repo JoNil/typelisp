@@ -10961,7 +10961,6 @@
   (ExplicitAtomic)
   (ScalarCrossLane)
   (MapShape)
-  (DuplicateDestination)
   (DependentStores)
   (MixedLaneShape)
   (ReductionValueShape)
@@ -11053,7 +11052,6 @@
       [(ExplicitAtomic) (ExplicitAtomic)]
       [(ScalarCrossLane) (ScalarCrossLane)]
       [(MapShape) (MapShape)]
-      [(DuplicateDestination) (DuplicateDestination)]
       [(DependentStores) (DependentStores)]
       [(MixedLaneShape) (MixedLaneShape)]
       [(ReductionValueShape) (ReductionValueShape)]
