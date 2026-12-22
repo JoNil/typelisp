@@ -1,0 +1,174 @@
+# An error about a declaration macro's output names the file of the call, not
+# the file being checked, and an error about a call that another macro wrote
+# names that macro's file (#11946). `forms` lists the last line of a module
+# that the root imports; the expected files list the code, the position and any
+# expansion frame of each form's error.
+do none
+target -
+opt -
+
+case macro-output-error-paths
+file forms
+one|(lib.num)
+indent|  (lib.num)
+form|(lib.bad-form)
+test|(lib.a-test)
+type|(lib.bad-type)
+dup|(lib.one-f)
+author|(lib.author)
+few|(lib.arg)
+many|(lib.num 1)
+expr|(lib.one)
+module|(lib.m-ok)
+function|(lib.helper)
+missing|(lib.nope)
+import|(import (lib.m-num) as q)
+import-two|(import (lib.m-two) as q)
+import-decls|(import (lib.num) as q)
+nested|(lib.nested)
+nested-import|(lib.nested-m-num)
+nested-import-two|(lib.nested-m-two)
+nested-module|(import (lib.nested-m-in-m) as q)
+end-file
+file package.expected
+one E0103 src/gen.tl:5:1
+indent E0103 src/gen.tl:5:3
+form E0103 src/gen.tl:5:1
+test E0503 src/gen.tl:5:1
+type E0206 src/lib.tl:8:49 src/gen.tl:5:1
+dup none src/gen.tl:5:1
+author E0505 src/gen.tl:5:1
+few E0502 src/gen.tl:5:1
+many E0502 src/gen.tl:5:10
+expr E0502 src/gen.tl:5:1
+module E0502 src/gen.tl:5:1
+function E0501 src/gen.tl:5:1
+missing E0501 src/gen.tl:5:1
+import E0103 src/gen.tl:5:9
+import-two E0503 src/gen.tl:5:9 src/gen.tl:5:9
+import-decls E0502 src/gen.tl:5:9
+nested E0103 src/lib.tl:11:36
+nested-import E0103 src/lib.tl:15:43
+nested-import-two E0503 src/lib.tl:16:43 src/lib.tl:16:43
+nested-module E0103 src/lib.tl:17:55
+end-file
+file single.expected
+one E0103 gen.tl:5:1
+indent E0103 gen.tl:5:3
+form E0103 gen.tl:5:1
+test E0503 gen.tl:5:1
+type E0206 lib.tl:8:49 gen.tl:5:1
+dup none gen.tl:5:1
+author E0505 gen.tl:5:1
+few E0502 gen.tl:5:1
+many E0502 gen.tl:5:10
+expr E0502 gen.tl:5:1
+module E0502 gen.tl:5:1
+function E0501 gen.tl:5:1
+missing E0501 gen.tl:5:1
+import E0103 gen.tl:5:9
+import-two E0503 gen.tl:5:9 gen.tl:5:9
+import-decls E0502 gen.tl:5:9
+nested E0103 lib.tl:11:36
+nested-import E0103 lib.tl:15:43
+nested-import-two E0503 lib.tl:16:43 lib.tl:16:43
+nested-module E0103 lib.tl:17:55
+end-file
+file package/typelisp.pkg
+(package (name "p") (version "1.0.0") (kind "bin"))
+end-file
+file package/src/lib.tl
+;; Line numbers here differ from the call sites' line, 5.
+(define (helper) : i64 1)
+(defmacro (one-f) : Decls `(define (f) : i64 1))
+(defmacro (one) : Expr `1)
+(defmacro (arg [x : i64]) : Decls `(define (g) : i64 ,x))
+(defmacro (num) : Decls (quote 42))
+(defmacro (bad-form) : Decls `(begin (define (g) : i64 1) (define)))
+(defmacro (bad-type) : Decls `(define (g) : i64 true))
+(defmacro (a-test) : Decls `(test "x" true))
+(defmacro (author) : Decls (comptime-error "author"))
+(defmacro (nested) : Decls `(begin (num)))
+(defmacro (m-num) : Module (quote 42))
+(defmacro (m-two) : Module `(begin (module a (define (g) : i64 1)) (module b)))
+(defmacro (m-ok) : Module `(module a (define (g) : i64 1)))
+(defmacro (nested-m-num) : Decls `(import (m-num) as q))
+(defmacro (nested-m-two) : Decls `(import (m-two) as q))
+(defmacro (nested-m-in-m) : Module `(module b (import (m-num) as q)))
+end-file
+file package/src/main.tl
+(import src.gen as gen)
+(define (main) : i64 (gen.f))
+end-file
+file single/lib.tl
+;; Line numbers here differ from the call sites' line, 5.
+(define (helper) : i64 1)
+(defmacro (one-f) : Decls `(define (f) : i64 1))
+(defmacro (one) : Expr `1)
+(defmacro (arg [x : i64]) : Decls `(define (g) : i64 ,x))
+(defmacro (num) : Decls (quote 42))
+(defmacro (bad-form) : Decls `(begin (define (g) : i64 1) (define)))
+(defmacro (bad-type) : Decls `(define (g) : i64 true))
+(defmacro (a-test) : Decls `(test "x" true))
+(defmacro (author) : Decls (comptime-error "author"))
+(defmacro (nested) : Decls `(begin (num)))
+(defmacro (m-num) : Module (quote 42))
+(defmacro (m-two) : Module `(begin (module a (define (g) : i64 1)) (module b)))
+(defmacro (m-ok) : Module `(module a (define (g) : i64 1)))
+(defmacro (nested-m-num) : Decls `(import (m-num) as q))
+(defmacro (nested-m-two) : Decls `(import (m-two) as q))
+(defmacro (nested-m-in-m) : Module `(module b (import (m-num) as q)))
+end-file
+file single/main.tl
+(import gen)
+(define (main) : i64 (gen.f))
+end-file
+step package
+sh cd "{{dir}}/package" && while IFS='|' read -r name form; do printf '(import src.lib as lib)\n\n(define (f) : i64 42)\n\n%s\n' "$form" > src/gen.tl; "{{compiler}}" check --manifest-path typelisp.pkg --message-format json 2>&1 | jq -r --arg name "$name" 'select(.kind == "diagnostic") | [$name, (.code // "none"), (.primary, .secondary[].span | "\(.path | gsub("\\\\"; "/")):\(.start.line):\(.start.column)")] | join(" ")'; done < "{{dir}}/forms" > "{{dir}}/package.actual"; diff "{{dir}}/package.expected" "{{dir}}/package.actual"
+step single
+sh cd "{{dir}}/single" && while IFS='|' read -r name form; do printf '(import lib as lib)\n\n(define (f) : i64 42)\n\n%s\n' "$form" > gen.tl; "{{compiler}}" check main.tl --message-format json 2>&1 | jq -r --arg name "$name" 'select(.kind == "diagnostic") | [$name, (.code // "none"), (.primary, .secondary[].span | "\(.path | gsub("\\\\"; "/")):\(.start.line):\(.start.column)")] | join(" ")'; done < "{{dir}}/forms" > "{{dir}}/single.actual"; diff "{{dir}}/single.expected" "{{dir}}/single.actual"
+
+# A dependency's native macro image, and the text form of the diagnostic.
+case macro-output-error-paths-dependency
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/lib.tl
+;; Line numbers here differ from the call sites' line, 5.
+(define (helper) : i64 1)
+(defmacro (one-f) : Decls `(define (f) : i64 1))
+(defmacro (one) : Expr `1)
+(defmacro (arg [x : i64]) : Decls `(define (g) : i64 ,x))
+(defmacro (num) : Decls (quote 42))
+(defmacro (bad-form) : Decls `(begin (define (g) : i64 1) (define)))
+(defmacro (bad-type) : Decls `(define (g) : i64 true))
+(defmacro (a-test) : Decls `(test "x" true))
+(defmacro (author) : Decls (comptime-error "author"))
+(defmacro (nested) : Decls `(begin (num)))
+(defmacro (m-num) : Module (quote 42))
+(defmacro (m-two) : Module `(begin (module a (define (g) : i64 1)) (module b)))
+(defmacro (m-ok) : Module `(module a (define (g) : i64 1)))
+(defmacro (nested-m-num) : Decls `(import (m-num) as q))
+(defmacro (nested-m-two) : Decls `(import (m-two) as q))
+(defmacro (nested-m-in-m) : Module `(module b (import (m-num) as q)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import src.gen as gen)
+(define (main) : i64 (gen.f))
+end-file
+file app/src/gen.tl
+(import dep.src.lib as lib)
+
+(define (f) : i64 42)
+
+(lib.num)
+end-file
+cwd {{dir}}/app
+run run --manifest-path typelisp.pkg
+exit 1
+stderr contains error[E0103]: parse: malformed declaration
+stderr match ^ *--> src[/\\]gen[.]tl:5:1$
