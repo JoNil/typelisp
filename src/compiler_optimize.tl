@@ -121046,20 +121046,11 @@
     (or absorbable? (= const-args param-count))
     true))
 
-;; Keep loop-bearing bounds callees behind the general acyclic gate. `vm-run`
-;; is the one exception: eliminating its hot dispatch-call boundary
-;; wins without changing the static bounds-check count. Match the exact IR leaf
-;; so similarly shaped package functions (notably `qs-partition`) stay refused.
-(define (opt-inline-vm-run-bounds-loop-exception? [callee-name : i64]) : bool
-  (let
-    [name : String (ir.compiler-ir-symbol-text callee-name)]
-    (opt-symbol-leaf-matches-from? name (opt-symbol-leaf-start name) "vm-run")))
-
 ;; --- loop-bearing bounds callee admission -----------------------------------
 ;;
 ;; A bounds-carrying callee whose body contains a loop is refused outside this
-;; admission and the `vm-run` name exception above. The shape the admission
-;; exists for is `intern_table`'s `it-load-word`: an eight-iteration
+;; admission. The shape the admission exists for is `intern_table`'s
+;; `it-load-word`: an eight-iteration
 ;; byte-compose loop that the constant-trip unroll and the
 ;; byte-compose-to-wide-load fold both rewrite into one 8-byte load as soon as
 ;; they can see it inside its caller. Retiring that call boundary lowers
@@ -122301,8 +122292,7 @@
       ctx.absorb-class
       ctx.callee-instrs
       blocks)
-    acyclic?
-    (opt-inline-vm-run-bounds-loop-exception? ctx.callee-name)))
+    acyclic?))
 
 ;; --- shared acyclic accessors -----------------------------------------------
 ;;
