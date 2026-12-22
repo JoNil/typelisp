@@ -1325,3 +1325,97 @@ done < forms
 end-file
 sh sh "{{dir}}/forms.sh" "{{dir}}"
 sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+
+# A library lambda reads (`.r`) or writes (`.w`) the global, or touches only
+# another one (`.ok`, with its exit code) (#12708). Rows of `lambdas`: name, exit
+# code, the library around BODY, how the program's callback runs it, and a
+# second package.
+case lent-globals-lambdas
+file dep.tl
+(import stdlib.string)
+(defenum Slot (Empty) (Full String) (Num i64))
+(define cell : Slot (Empty))
+(define priv : Slot (Empty))
+(define n : i64 5)
+(defstruct Box3 (a i64) (s Slot))
+(define box : Box3 (Box3 1 (Empty)))
+(define arr : (Array i64 4) (make-array i64 4))
+(define (setup) : unit (set! cell (Full (string.append "hello" "-there"))))
+(define (peek) : i64 (match (& cell) [(Full v) (string.string-length v)] [_ 0]))
+(define (peekp) : i64 (match (& priv) [(Full v) (string.string-length v)] [_ 0]))
+(define (peeku) : i64 (unsafe (match (& cell) [(Full v) (string.string-length v)] [_ 0])))
+(define (reset) : unit (set! cell (Num 7)))
+(define (resetp) : unit (set! priv (Num 7)))
+(define (get-n) : i64 n)
+(define (set-n) : unit (set! n 9))
+(define (len-slot [s : (& Slot)]) : i64 (match s [(Full v) (string.string-length v)] [_ 0]))
+(define other : i64 0)
+(define (lend [f : (-> (&mut Slot) i64 i64)]) : i64 (f (&mut cell) 1))
+(define (hold [f : (-> bool)]) : i64 (let [r (& cell)] [b (f)] (len-slot r)))
+end-file
+file lambdas
+arg|13|(define (twice [f : (-> i64 i64)]) : i64 (+ (f 1) (f 2))) (define (go) : i64 (twice (lambda ([x : i64]) : i64 (+ x BODY))))|(dep.go)|
+nested|26|(define (twice [f : (-> i64 i64)]) : i64 (+ (f 1) (f 2))) (define (go) : i64 (twice (lambda ([x : i64]) : i64 (twice (lambda ([y : i64]) : i64 (+ y BODY))))))|(dep.go)|
+nested-made|5|(define (mk) : (-> (-> i64)) (lambda () : (-> i64) (lambda () : i64 BODY))) (define (go) : i64 (let [a (mk)] [b (a)] (b)))|(dep.go)|
+field|5|(defstruct H (f (-> i64)) (n i64)) (define (mk) : H (H (lambda () : i64 BODY) 1)) (define (runh [h : (& H)]) : i64 (h.f))|(let [h (dep.mk)] (dep.runh (& h)))|
+field-app|5|(defstruct H (f (-> i64)) (n i64)) (define (mk) : H (H (lambda () : i64 BODY) 1))|(let [h (dep.mk)] (h.f))|
+returned|5|(define (mk) : (-> i64) (lambda () : i64 BODY))|(let [k (dep.mk)] (k))|
+returned-now|5|(define (mk) : (-> i64) (lambda () : i64 BODY))|((dep.mk))|
+macro|5|(defmacro (thunk [e : Expr]) : Expr `(lambda () : i64 ,e)) (define (run [f : (-> i64)]) : i64 (f)) (define (go) : i64 (run (thunk BODY)))|(dep.go)|
+macro-app|5|(define (body) : i64 BODY) (defmacro (thunk) : Expr `(lambda () : i64 (body)))|(let [k (dep.thunk)] (k))|
+second-pkg|5|(define (mk) : (-> i64) (lambda () : i64 BODY))|(mid.run (dep.mk))|(define (run [f : (-> i64)]) : i64 (f))
+second-pkg-kept|5|(define (mk) : (-> i64) (lambda () : i64 BODY))|(begin (mid.keep (dep.mk)) (mid.fire))|(define (z) : i64 0) (define hook : (-> i64) z) (define (keep [f : (-> i64)]) : unit (set! hook f)) (define (fire) : i64 (hook))
+global|5|(define hook : (-> i64) (lambda () : i64 BODY))|(let [k dep.hook] (k))|
+capture|9|(define (add [n : i64]) : (-> i64 i64) (lambda ([x : i64]) : i64 (+ x n BODY))) (define (go) : i64 (let [k (add 3)] (k 1)))|(dep.go)|
+noret|6|(define (go) : i64 (let [k (lambda ([x : i64]) (+ x BODY))] (k 1)))|(dep.go)|
+head|6|(define (go) : i64 ((lambda ([x : i64]) : i64 (+ x BODY)) 1))|(dep.go)|
+head-noret|6|(define (go) : i64 ((lambda ([x : i64]) (+ x BODY)) 1))|(dep.go)|
+generic|5|(define (apply [comptime T : type] [f : (-> T)]) : T (f)) (define (go) : i64 (apply (type i64) (lambda () : i64 BODY)))|(dep.go)|
+in-template|5|(define (run [f : (-> i64)]) : i64 (f)) (define (go2 [comptime T : type] [x : T]) : i64 (run (lambda () : i64 BODY)))|(dep.go2 (type i64) 1)|
+tuple|5|(define (mk) : (Tuple (-> i64) i64) (tuple (lambda () : i64 BODY) 1)) (define (go) : i64 (let [t (mk)] [k (tuple-ref t 0)] (k)))|(dep.go)|
+dispatch|5|(define (run [f : (-> i64)]) : i64 (f)) (define (one) : i64 (run (lambda () : i64 BODY))) (defdispatch pick (scalar one))|(dep.pick)|
+arena|5|(import stdlib.arena) (define (run [f : (-> i64)]) : i64 (f)) (define (go) : i64 (with-arena z (run (lambda () : i64 BODY))))|(dep.go)|
+in-arena|5|(import stdlib.arena) (define (go) : i64 (let [a (arena.make)] [k (lambda () : i64 BODY)] (in-arena a (k))))|(dep.go)|
+mutparam|5|(define (app2 [h : (-> (&mut i64) i64)] [p : (&mut i64)]) : i64 (h p)) (define (go) : i64 (let [n : i64 0] (app2 (lambda ([q : (&mut i64)]) : i64 (begin (set! (deref q) 1) BODY)) (&mut n))))|(dep.go)|
+end-file
+file lam.smash/base.tl
+(import stdlib.string)
+(defenum Slot (Empty) (Full String) (Num i64 i64))
+(define cell : Slot (Empty))
+(define (setup) : unit (set! cell (Full (string.append "hello" "-there"))))
+end-file
+file lam.smash/dep.tl
+(define (app2 [h : (-> (&mut Slot) i64)] [p : (&mut Slot)]) : i64 (h p))
+(define (poke [p : (&mut Slot)]) : i64
+  (app2
+    (lambda ([q : (&mut Slot)]) : i64
+      (match (& cell)
+        [(Full v) (begin (set! (deref q) (Num 12345 1000000)) (cast (string.string-ref v 0) : i64))]
+        [_ 77]))
+    p))
+(define (lend [f : (-> (&mut Slot) i64 i64)]) : i64 (f (&mut cell) 1))
+end-file
+file lam.smash/main.tl
+(define (g [p : (&mut dep.Slot)] [n : i64]) : i64 (dep.poke p))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+file lambdas.sh
+# usage: lambdas.sh DIR: write the rows of `lambdas` for table.sh
+cd "$1"
+row() {
+    mkdir "$1"
+    echo "$lib" | sed "s/BODY/$2/g" > "$1/dep.tl"
+    echo "$3 (define (main) : i64 (begin (dep.setup) ($4 g)))" > "$1/main.tl"
+    [ -z "$sib" ] || echo "$sib" > "$1/sib.tl"
+    echo "$1 $5" >> table
+}
+echo 'lam.smash E0222 E0222' > table
+while IFS='|' read -r name code lib run sib; do
+    lent="(define (g [p : (&mut dep.Slot)] [n : i64]) : i64 $run)"
+    row "$name.r" '(len-slot (\& cell))' "$lent" dep.lend 'E0222 E0222'
+    row "$name.w" '(begin (reset) 1)' "(define (g) : bool (= $run 0))" dep.hold 'E0222 E0222'
+    row "$name.ok" '(begin (set! other 5) other)' "$lent" dep.lend "ok ok $code"
+done < lambdas
+end-file
+sh sh "{{dir}}/lambdas.sh" "{{dir}}"
+sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
