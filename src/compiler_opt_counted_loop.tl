@@ -135,10 +135,8 @@
   (header i64 (:opaque))
   (latch i64 (:opaque))
   (preheader i64 (:opaque))
-  (exit i64 (:opaque))
   (counter i64 (:opaque))
   (seed ir.CompilerIrValue (:opaque))
-  (next i64 (:opaque))
   (limit ir.CompilerIrValue (:opaque))
   (step i64 (:opaque))
   (order ir.CompilerIrBinOp (:opaque))
@@ -157,18 +155,11 @@
 (define (loop-preheader [loop : (& loop CountedLoop)]) : i64
   loop.preheader)
 
-;; Where the latch leaves to. The body can have other exits.
-(define (loop-exit [loop : (& loop CountedLoop)]) : i64
-  loop.exit)
-
 (define (loop-counter [loop : (& loop CountedLoop)]) : i64
   loop.counter)
 
 (define (loop-seed [loop : (& loop CountedLoop)]) : (& loop ir.CompilerIrValue)
   (& loop.seed))
-
-(define (loop-next [loop : (& loop CountedLoop)]) : i64
-  loop.next)
 
 (define (loop-limit [loop : (& loop CountedLoop)]) : (& loop ir.CompilerIrValue)
   (& loop.limit))
@@ -176,7 +167,7 @@
 (define (loop-step [loop : (& loop CountedLoop)]) : i64
   loop.step)
 
-;; The loop goes round while `next ORDER limit`, compared as this type. A compare with
+;; The loop goes round while `counter + step ORDER limit`, compared as this type. A compare with
 ;; the limit on its left is not recognised.
 (define (loop-order [loop : (& loop CountedLoop)]) : (& loop ir.CompilerIrBinOp)
   (& loop.order))
@@ -268,16 +259,14 @@
                             latch
                             preheader
                             (& (loop-value body lhs)))
-                            [(Some counter seed next step)
+                            [(Some counter seed step)
                               (Some
                                 (CountedLoop
                                   header
                                   latch
                                   preheader
-                                  exit
                                   counter
                                   seed
-                                  next
                                   (loop-value body rhs)
                                   step
                                   order
@@ -287,10 +276,10 @@
                   [(No) (No)]))]
             [_ (No)]))])))
 
-;; The counter phi, its seed, its next value and the literal step.
+;; The counter phi, its seed and the literal step.
 (defenum LoopCounter
   (No)
-  (Some i64 ir.CompilerIrValue i64 i64))
+  (Some i64 ir.CompilerIrValue i64))
 
 ;; NEXT as `counter + step`, where the counter is a header phi that takes exactly this
 ;; value round the back edge.
@@ -317,7 +306,7 @@
                             (match (loop-value body back)
                               [(Var again)
                                 (if (and (= again next-var) (= at header-at))
-                                  (Some counter seed next-var amount)
+                                  (Some counter seed amount)
                                   (No))]
                               [_ (No)])]
                           [(No) (No)])]

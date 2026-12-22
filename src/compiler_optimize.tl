@@ -91825,6 +91825,7 @@
           [(Phi _ inputs _)
             (let
               [rise : i64 0]
+              ;; Its entry input would fail anyway; this says so at once.
               (when (= at scan.header-at) (return -1))
               (for [index (iterator.range 0 (cast inputs.len : i64))]
                 (let
@@ -91982,6 +91983,7 @@
 ;; Whether the loop may be copied: straight scalar code, every block ending in its own
 ;; jump or branch, so that nothing depends on the order of the blocks. None may leave to
 ;; the preheader (an outer loop's header can be both): the copy names the guard there.
+;; A block that only jumps there is not in the loop.
 (define (opt-counted-body-ok?
   [scan : (& (OptCountedScan blocks defs members doms))]
   [preheader : i64]
@@ -92003,7 +92005,7 @@
                     (ir.compiler-ir-instr-seq-borrow instrs index))
                   (return false)))
               (match (ir.compiler-ir-instr-seq-borrow instrs last)
-                [(Jump target) (when (= target preheader) (return false))]
+                [(Jump _) unit]
                 [(Branch _ yes no)
                   (when (or (= yes preheader) (= no preheader)) (return false))]
                 [_ (return false)])
@@ -92221,6 +92223,7 @@
   [edits : (&mut edits OptCloneSpans)]
   [blocks : ir.CompilerIrBlockList]
   [plan : OptCountedPlan]
+  [all-labels : (& OptLabelSet)]
   [cell : (&mut cell (__tl_dyn-array i64))]) : ir.CompilerIrBlockList
   (let
     [guard-label : i64 (opt-clone-suffixed plan.header "__bce_guard")]
@@ -92244,9 +92247,7 @@
                 (opt-bce-label-set-copy (& plan.labels))
                 false
                 plan.counter))
-            (opt-bce-mb-all-labels-from
-              (ir.compiler-ir-block-list-view (& blocks))
-              (Nil))
+            (opt-bce-label-set-copy all-labels)
             plan.preheader
             guard-label
             (& plan.keep)))]
@@ -92347,7 +92348,9 @@
                 (> header-at 0)
                 (>= latch-at 0)
                 (>= preheader-at 0)
+                ;; The loop analysis promises this jump, and the rewrite retargets it.
                 (opt-bce-mb-preheader-jumps-to-header? blocks preheader header)
+                ;; A copy that kept checks would only grow again.
                 (not (opt-label-has-marker? header (opt-label-marker-bce-fast)))
                 (not
                   (opt-cfg-block-exists?
@@ -92425,13 +92428,24 @@
           [name : i64 (opt-function-name (& func))]
           [current : ir.CompilerIrBlockList
             (opt-function-take-blocks! (&mut func))]
+          ;; A loop names only blocks of the function as it was, so one set serves
+          ;; every plan.
+          [all-labels : OptLabelSet
+            (opt-bce-mb-all-labels-from
+              (ir.compiler-ir-block-list-view (& current))
+              (Nil))]
           (for [at (iterator.range 0 (array-length plans))]
             (match (replace! (array-ref plans at) (OptMaybeCountedPlan.No))
               [(Some plan)
                 (opt-counted-trace! name (& plan))
                 (set!
                   current
-                  (opt-counted-rewrite edits current plan (&mut cell)))]
+                  (opt-counted-rewrite
+                    edits
+                    current
+                    plan
+                    (& all-labels)
+                    (&mut cell)))]
               [(No) unit]))
           (opt-use-cache-bump! uses-cache)
           (let
