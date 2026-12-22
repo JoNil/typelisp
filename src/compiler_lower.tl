@@ -18884,9 +18884,18 @@
   (compiler-lower-function-state-raw-address-free?
     (lower-state-function-state s)))
 
+;; The result `expr` of a form that runs something at its end (a `with`'s
+;; cleanups, the end of an arena), and that `body`, lowered in `scope`, gives.
+;; A value read before the end gets storage of its own when the end could still
+;; write or free what it was read from, through a reference or a raw pointer: a
+;; Copy value, a raw read (SPEC 5.20: a copy made at the read) and a value moved
+;; out of a local alike. Only a view is never copied. It is the viewed storage
+;; itself (SPEC 3.9), which outlives the form, and a copy would lose the view's
+;; writes and give its owned parts a second owner.
 (define (lower-snapshot-before-scope-exit
-  [c : tc_core.TcContext]
+  [scope : LowerExprScope]
   [expr : LowerExpr]
+  [body : (& body ast.AstExprList)]
   [mode : (& LowerResultMode)]
   [mark : i64]) : ResultLowerExpr
   (match expr
@@ -18896,25 +18905,49 @@
           [(Value) (lower-never-type? (& ty))]
           [_ true])
         (return (Ok (Expr s val ty))))
-      (if (lower-inline-aggregate-abi-copy-needed? c (& ty))
-        (if (if (< mark 0)
-          (or
-            (match (& val)
-              [(Var v) (>= (lower-state-storage-root s v) 0)]
-              [_ false])
-            (>= (lower-fresh-root-min s (& val) false) 0))
-          (>=
-            (lower-fresh-root-min s (& val) (lower-state-raw-address-free? s))
-            mark))
+      (if (lower-inline-aggregate-abi-copy-needed? scope.ctx (& ty))
+        (if (or
+          (if (< mark 0)
+            (or
+              (match (& val)
+                [(Var v) (>= (lower-state-storage-root s v) 0)]
+                [_ false])
+              (>= (lower-fresh-root-min s (& val) false) 0))
+            (>=
+              (lower-fresh-root-min s (& val) (lower-state-raw-address-free? s))
+              mark))
+          (lower-scope-result-view? scope s (& val) (& ty) body))
           (Ok (Expr s val ty))
-          (lower-copy-inline-aggregate-to-inline c s val (& ty)))
+          (lower-copy-inline-aggregate-to-inline scope.ctx s val (& ty)))
         (Ok
           (match (& val)
             [(or (Global _) (RuntimeGlobal _))
               (if (< mark 0)
                 (Expr s val ty)
-                (lower-snapshot-one-word c s (& val) (& ty)))]
+                (lower-snapshot-one-word scope.ctx s (& val) (& ty)))]
             [_ (Expr s val ty)])))]))
+
+;; Whether `value`, the result of `body`, is a view. A raw read never is, even
+;; one whose pointer's type names a lifetime.
+(define (lower-scope-result-view?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [value : (& value ir.CompilerIrValue)]
+  [ty : (& ty ast.AstType)]
+  [body : (& body ast.AstExprList)]) : bool
+  (and
+    (> body.len 0)
+    (not (tc_core.tc-type-copyable? scope.ctx (deref ty)))
+    (match value
+      [(ir.CompilerIrValue.Var v)
+        (< (lower-state-storage-raw-view-kind state v) 2)]
+      [_ true])
+    (=
+      (lower-match-view
+        scope.ctx
+        scope.type-env
+        (ast.ast-expr-list-get body (- body.len 1) -1))
+      1)))
 
 (define (lower-store-aggregate-bytes
   [c : tc_core.TcContext]
@@ -46699,28 +46732,39 @@
     [(or (= left 1) (= right 1)) 1]
     [else 0]))
 
-;; Whether the initializer `init-id` (through spans and macro expansions)
-;; reads or copies a mutable view, a view the checker certified a write goes
-;; through (`tc-selected-mutable-view?`): it is the viewed storage itself.
+;; Whether the initializer `init-id` reads or copies a mutable view, a view the
+;; checker certified a write goes through (`tc-selected-mutable-view?`): it is
+;; the viewed storage itself. The checker names the expression that reads the
+;; view, so a form that only passes its result on is looked through; its own type
+;; cannot tell when the view's lifetime is an arena, which arena values carry
+;; too. A mutable view never comes out of a join: the checker makes it shared.
 (define (lower-mutable-view-init? [ctx : tc_core.TcContext] [init-id : i64]) : bool
   (let
     [id : i64 init-id]
-    [found : bool false]
-    [steps : i64 0]
-    (while (and (not found) (>= id 0) (< steps 64))
-      (if (tc_core.tc-selected-mutable-view? ctx id)
-        (set! found true)
-        (set!
-          id
-          (let
-            [spanned : i64 (lower-context-span-wrapper-inner (& ctx) id)]
-            (if (>= spanned 0)
-              spanned
-              (match (tc_core.tc-context-expr-get ctx id)
-                [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
-                [_ -1])))))
-      (set! steps (+ steps 1)))
-    found))
+    (while (>= id 0)
+      (when (tc_core.tc-selected-mutable-view? ctx id) (return true))
+      (set! id (lower-passed-on-result ctx id)))
+    false))
+
+;; The expression whose value `expr-id` gives as its own, or -1.
+(define (lower-passed-on-result [ctx : tc_core.TcContext] [expr-id : i64]) : i64
+  (let
+    [spanned : i64 (lower-context-span-wrapper-inner (& ctx) expr-id)]
+    (if (>= spanned 0)
+      spanned
+      (match (tc_core.tc-context-expr-get ctx expr-id)
+        [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
+        [(ast.AstExpr.Let let-box)
+          (match (__tl-box-place let-box)
+            [(ast.AstLet.Let _ body) body])]
+        [(or (ast.AstExpr.Begin body) (ast.AstExpr.Unsafe body)
+             (ast.AstExpr.WithRegion _ body) (ast.AstExpr.InArena _ body))
+          (ast.ast-expr-list-get (& body) (- body.len 1) -1)]
+        [(ast.AstExpr.WithResource payload)
+          (match (__tl-box-place payload)
+            [(ast.AstWithResource.WithResource _ body)
+              (ast.ast-expr-list-get (& body) (- body.len 1) -1)])]
+        [_ -1]))))
 
 ;; Whose patterns a match on `scrutinee-id` binds: 1 a view's, a move-only
 ;; value read through a reference (an enum, struct, tuple or element) and
@@ -47590,7 +47634,8 @@
         [raw : LowerExpr
           (try (lower-begin-mode bscope binding-state body expected mode))]
         (match (if (> cleanups.count 0)
-          (try (lower-snapshot-before-scope-exit scope.ctx raw (& mode) mark))
+          (try
+            (lower-snapshot-before-scope-exit bscope raw (& body) (& mode) mark))
           raw)
           [(Expr body-state value body-ty)
             (if (lower-never-type? (& body-ty))
@@ -47977,8 +48022,9 @@
                         mode))]
                   (match (try
                     (lower-snapshot-before-scope-exit
-                      scope.ctx
+                      (LowerExprScope scope.ctx region-env region-type-env)
                       lowered
+                      (& body)
                       (& mode)
                       -1))
                     [(LowerExpr.Expr body-state value body-ty)
@@ -48039,7 +48085,12 @@
                 expected
                 mode))]
           (match (try
-            (lower-snapshot-before-scope-exit scope.ctx lowered (& mode) -1))
+            (lower-snapshot-before-scope-exit
+              (LowerExprScope scope.ctx region-env region-type-env)
+              lowered
+              (& body)
+              (& mode)
+              -1))
             [(LowerExpr.Expr body-state value body-ty)
               (if (lower-never-type? (& body-ty))
                 (ResultLowerExpr.Ok (LowerExpr.Expr body-state value body-ty))
@@ -48423,7 +48474,7 @@
               [(Expr restore-state _ _)
                 (match (try
                   (lower-snapshot-before-scope-exit
-                    scope.ctx
+                    scope
                     (try
                       (lower-clone-out-step
                         (LowerExprScope
@@ -48439,6 +48490,8 @@
                         body-value
                         body-ty
                         expected-ty))
+                    ;; A clone is an owned value, never a view.
+                    (& (ast.ast-expr-list-empty-shared))
                     (& (LowerResultMode.Value))
                     -1))
                   [(Expr escaped-state escaped-value escaped-ty)
