@@ -490,7 +490,8 @@
               (& settings.entry)
               settings.id.policy
               (byte_buf.as-bytes (& settings.id.manifest))
-              (byte_buf.as-bytes (& settings.id.profile))))))
+              (byte_buf.as-bytes (& settings.id.profile))
+              false))))
       (Ok))))
 
 ;; `--link-explain`/`--link-trace`: link through the graph with the ledger
@@ -675,7 +676,7 @@
       (let
         [t-after-gc : i64 (profile.now-ticks)]
         [ns-gc-select : i64 (- t-after-gc t-render-start)]
-        [p : layout.Plan (try (image.plan-selected! (&mut g) entry))]
+        [p : layout.Plan (try (image.plan-selected! (&mut g) entry false))]
         [t-after-plan : i64 (profile.now-ticks)]
         [ns-layout-plan : i64 (- t-after-plan t-after-gc)]
         [metadata : tables.Tables (try (tables.build (&mut g) (& p)))]

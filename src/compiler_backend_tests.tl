@@ -6024,34 +6024,18 @@ entry:
       (set! g-rpo-num (__tl_make-array i64 (+ n 1)))
       (kernel))))")
 
-;; Slice one emitted basic block: labels start a line, every instruction is
-;; indented, so the block runs from its label to the next line-initial dot.
-(define (compiler-backend-asm-label-block [body : String] [label : String]) : String
-  (let
-    [marker : String (str_cat.str-cat label ":\n")]
-    [start : i64 (backend.compiler-backend-string-find-from body marker 0)]
-    (if (< start 0)
-      ""
-      (let
-        [block-start : i64 (+ start (string.string-length marker))]
-        [next : i64
-          (backend.compiler-backend-string-find-from body "\n." block-start)]
-        [block-end : i64
-          (if (< next 0)
-            (string.string-length body)
-            next)]
-        (string.substring body block-start (- block-end block-start))))))
-
+;; The unrolled loop, over all its blocks: a bounds check ends a block, so one
+;; block holds only the first copies.
 (define (compiler-backend-fusion-pin-unroll-body [asm : String]) : String
   (let
     [body : String (compiler-backend-asm-function-body asm "_tl_kernel")]
-    [marker : i64
+    [start : i64
       (backend.compiler-backend-string-find-from body "__unroll_body:\n" 0)]
-    (if (< marker 0)
+    [end : i64
+      (backend.compiler-backend-string-find-from body "__unroll_done:\n" 0)]
+    (if (or (< start 0) (< end start))
       ""
-      (compiler-backend-asm-label-block
-        (string.substring body marker (- (string.string-length body) marker))
-        "__unroll_body"))))
+      (string.substring body start (- end start)))))
 
 (define (compiler-backend-fusion-pin-store-fusion-ok?) : bool
   (let
@@ -6066,10 +6050,13 @@ entry:
               (not (string.eq block ""))
               ;; Every unrolled clear store folds its address into an indexed
               ;; addressing mode: one instruction, no address temp at all.
-              (>= (backend.compiler-backend-string-count block ",8)\n") 64)
-              ;; No address is materialised, and no scratch register or gep
-              ;; result takes the round trip through a frame slot.
-              (= (backend.compiler-backend-string-count block "leaq") 0)
+              (= (backend.compiler-backend-string-count block ",8)\n") 64)
+              ;; No address is materialised: copies 2 to 15 each compute the
+              ;; index that their bounds check compares, and nothing else does.
+              ;; No scratch register or gep result takes the round trip
+              ;; through a frame slot.
+              (= (backend.compiler-backend-string-count block "leaq") 14)
+              (= (backend.compiler-backend-string-count block ",8), ") 0)
               (= (backend.compiler-backend-string-count block "(%rsp)") 0)))]
         [(Err _) false])]
     ok))
@@ -50076,6 +50063,41 @@ entry:
     (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active))))
+
+;; #12429: every GPR is occupied, so reloading the first array's spilled base
+;; borrows %r9, the second array's base. The borrow must end before the second
+;; load reads %r9.
+(test
+  backend-vector-load-pair-reads-both-bases
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [masks : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (for [i (iterator.range 0 8)]
+      (set! (array-ref masks i) -1))
+    (set-scratch-scavenge-ctx-occupied-masks!
+      (be_state.compiler-backend-state-function-state state)
+      masks)
+    (match (compiler-backend-emit-test-instrs-target-with-backend-state
+      (irt.instrs
+        "%4 = vector_load %0, %2 lanes 4 : i64
+         %5 = vector_load %1, %2 lanes 4 : i64
+         %6 = vector_add %4, %5 lanes 4 : i64
+         %7 = vector_add %6, %3 lanes 4 : i64")
+      (reg-homes
+        "%0=spill:-64 %1=%r9 %2=%r12 %3=%vec6 %4=%vec7 %5=%vec8 %6=%vec7 %7=%vec6")
+      8
+      (be_state.CompilerBackendTarget.Linux)
+      state)
+      [(Ok asm)
+        (test.assert-true
+          (string.eq
+            asm
+            "    movq %r9, %xmm4\n    movq -64(%rbp), %r9\n    vmovdqu (%r9,%r12,8), %ymm7\n    movq %xmm4, %r9\n    vpaddq (%r9,%r12,8), %ymm7, %ymm7\n    vpaddq %ymm6, %ymm7, %ymm6\n")
+          "the second load reads its own base after the borrowed one is restored")]
+      [(Err _) (test.assert-true false "vector load pair emission failed")])))
 
 (test
   backend-simd-float-nan-operand-order

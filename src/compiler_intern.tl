@@ -455,12 +455,15 @@
             (set! same false)))
         same))))
 
-;; Fast length + leading-underscore guard rejects >99.9% of identifiers in two
-;; instructions before touching any prefix literal.
+;; The length, the leading underscore and the 'm' of `__tl_macro_` reject nearly
+;; every identifier before any prefix literal is compared.
 (define (intern-private-macro-prefix-class [name : (& name str)]) : u8
   (let
     [len : i64 (intern-private-string-length name)]
-    (if (or (< len 17) (!= (intern-private-string-ref name 0) '_'))
+    (if (or
+      (< len 17)
+      (!= (intern-private-string-ref name 0) '_')
+      (!= (intern-private-string-ref name 5) 'm'))
       (cast (intern-macro-prefix-class-none) : u8)
       (cond
         [(intern-private-string-prefix? name (intern-macro-global-prefix))
@@ -2502,24 +2505,8 @@
     [dst : (MutPtr u8)
       (unsafe
         (__tl_array-data buf))]
-    [words : i64 (shr len 3)]
-    [sw : (Ptr i64)
-      (unsafe
-        (ptr-cast src : (Ptr i64)))]
-    [dw : (MutPtr i64)
-      (unsafe
-        (ptr-cast dst : (MutPtr i64)))]
-    [i : i64 0]
-    (while (< i words)
-      (unsafe
-        (ptr-write! (ptr-offset dw i) (ptr-read (ptr-offset sw i))))
-      (+= i 1))
-    (set! i (shl words 3))
-    (while (< i len)
-      (unsafe
-        (ptr-write! (ptr-offset dst i) (ptr-read (ptr-offset src i))))
-      (+= i 1))
     (unsafe
+      (string.string-bytes-copy! dst src len)
       (string-from-bytes (ptr-cast dst : (Ptr u8)) len))))
 
 (define (intern-core-persistent-substring
@@ -2562,23 +2549,7 @@
       (let
         [np : (Ptr u8) (string-data name)]
         [tp : (Ptr u8) (ptr-offset (string-data text) start)]
-        [words : i64 (shr len 3)]
-        [nw : (Ptr i64) (ptr-cast np : (Ptr i64))]
-        [tw : (Ptr i64) (ptr-cast tp : (Ptr i64))]
-        [i : i64 0]
-        (while (< i words)
-          (unless
-            (= (ptr-read (ptr-offset nw i)) (ptr-read (ptr-offset tw i)))
-            (return false))
-          (+= i 1))
-        (let
-          [j : i64 (shl words 3)]
-          (while (< j len)
-            (unless
-              (= (ptr-read (ptr-offset np j)) (ptr-read (ptr-offset tp j)))
-              (return false))
-            (+= j 1))
-          true)))
+        (string.string-bytes-eq np tp len)))
     false))
 
 (define (intern-private-last-slash [name : (& name str)]) : i64
@@ -3695,6 +3666,48 @@
     (intern-profile-sync-storage! (& (array-ref core-cell 0)))))
 
 ;; --- Core source interning, metadata, and lookup ---
+;; Whether the `n` bytes at `ptr` hold a '.' or a '/', testing a word at a time.
+;; The two differ only in bit 0, so a word with every bit 0 set has a byte equal
+;; to '/' exactly where the name has either.
+(define (intern-name-separator? [ptr : (Ptr u8)] [n : i64]) : bool
+  (let
+    [ones : u64 0x0101010101010101]
+    [i : i64 0]
+    (when
+      (>= n 8)
+      (while (< i n)
+        ;; The last word is read back from the end, over bytes already tested.
+        (let
+          [at : i64
+            (if (> i (- n 8))
+              (- n 8)
+              i)]
+          [x : u64
+            (bit-xor
+              (bit-or
+                (unsafe
+                  (ptr-read (ptr-cast (ptr-offset ptr at) : (Ptr u64))))
+                ones)
+              0x2f2f2f2f2f2f2f2f)]
+          (when
+            (!=
+              (bit-and (- x ones) (bit-and (bit-not x) 0x8080808080808080))
+              (cast 0 : u64))
+            (return true)))
+        (+= i 8))
+      (return false))
+    (while (< i n)
+      (when
+        (=
+          (bit-or
+            (unsafe
+              (ptr-read (ptr-offset ptr i)))
+            (cast 1 : u8))
+          (cast 47 : u8))
+        (return true))
+      (+= i 1))
+    false))
+
 (define (intern-core-record-qualified-metadata!
   [slot : i64]
   [core-address : u64]
@@ -3714,91 +3727,69 @@
     [slash : i64 -1]
     [dot : i64 -1]
     [last-dot : i64 -1]
-    [i : i64 0]
-    (while (< i n)
-      (let
-        [b : u8
-          (unsafe
-            (ptr-read (ptr-offset ptr i)))]
-        (when
-          (<= (- b (cast 46 : u8)) (cast 1 : u8))
-          (if (= b (cast 47 : u8))
-            (set! slash i)
-            (begin
-              (when (< dot 0) (set! dot i))
-              (set! last-dot i)))))
-      (+= i 1))
+    (when
+      (intern-name-separator? ptr n)
+      (for [i (iterator.range 0 n)]
+        (match (unsafe
+          (ptr-read (ptr-offset ptr i)))
+          [47 (set! slash i)]
+          [46
+            (when (< dot 0) (set! dot i))
+            (set! last-dot i)]
+          [_ unit])))
+    ;; Interning a part can grow the arrays, so this id's row is written after
+    ;; the last one. The parts are interned in this order, which fixes their ids.
     (let
-      [macro-class : u8
-        (if (and
-          (>= n 11)
-          (=
-            (unsafe
-              (ptr-read ptr))
-            (cast 95 : u8)))
-          (intern-private-macro-prefix-class name)
-          (cast 0 : u8))]
-      (let
-        [core (&mut (array-ref (array-ref intern-core-slots slot) 0))]
-        (intern-flat-write!
-          core.source-last-slash-slots
-          i32
+      [leading-dot-id : i64
+        (if (< dot 0)
+          -1
+          (intern-core-intern-slice-ready! slot core-address name 0 dot))]
+      [dotted-prefix-id : i64
+        (if (= last-dot dot)
+          leading-dot-id
+          (intern-core-intern-slice-ready! slot core-address name 0 last-dot))]
+      [module-id : i64
+        (if (< slash 0)
+          -1
+          (intern-core-intern-slice-ready! slot core-address name 0 slash))]
+      [base-start : i64
+        (+
+          1
+          (if (< slash 0)
+            dot
+            slash))]
+      [base-id : i64
+        (if (= base-start 0)
           id
-          (cast slash : i32))
-        (intern-flat-write! core.source-first-dot-slots i32 id (cast dot : i32))
-        (intern-flat-write!
-          core.source-macro-prefix-class-slots
-          u8
-          id
-          macro-class))
-      (let
-        [leading-dot-id : i64
-          (if (< dot 0)
-            -1
-            (intern-core-intern-slice-ready! slot core-address name 0 dot))]
-        [dotted-prefix-id : i64
-          (if (= last-dot dot)
-            leading-dot-id
-            (intern-core-intern-slice-ready! slot core-address name 0 last-dot))]
-        [core (&mut (array-ref (array-ref intern-core-slots slot) 0))]
-        (intern-flat-slot-id-write!
-          core.source-leading-dot-id-slots
-          id
-          leading-dot-id)
-        (intern-flat-slot-id-write!
-          core.source-dotted-prefix-id-slots
-          id
-          dotted-prefix-id))
-      (if (< slash 0)
-        (let
-          [base-id : i64
-            (if (< dot 0)
-              id
-              (intern-core-intern-slice-ready!
-                slot
-                core-address
-                name
-                (+ dot 1)
-                (- n (+ dot 1))))]
-          [core (&mut (array-ref (array-ref intern-core-slots slot) 0))]
-          (intern-flat-write! core.source-qualified-slots bool id false)
-          (intern-flat-slot-id-write! core.source-module-id-slots id -1)
-          (intern-flat-slot-id-write! core.source-base-id-slots id base-id))
-        (let
-          [base-start : i64 (+ slash 1)]
-          [mod-id : i64
-            (intern-core-intern-slice-ready! slot core-address name 0 slash)]
-          [base-id : i64
-            (intern-core-intern-slice-ready!
-              slot
-              core-address
-              name
-              base-start
-              (- n base-start))]
-          [core (&mut (array-ref (array-ref intern-core-slots slot) 0))]
-          (intern-flat-write! core.source-qualified-slots bool id true)
-          (intern-flat-slot-id-write! core.source-module-id-slots id mod-id)
-          (intern-flat-slot-id-write! core.source-base-id-slots id base-id))))))
+          (intern-core-intern-slice-ready!
+            slot
+            core-address
+            name
+            base-start
+            (- n base-start)))]
+      [core (&mut (array-ref (array-ref intern-core-slots slot) 0))]
+      (intern-flat-write! core.source-qualified-slots bool id (>= slash 0))
+      (intern-flat-write!
+        core.source-last-slash-slots
+        i32
+        id
+        (cast slash : i32))
+      (intern-flat-write! core.source-first-dot-slots i32 id (cast dot : i32))
+      (intern-flat-slot-id-write!
+        core.source-leading-dot-id-slots
+        id
+        leading-dot-id)
+      (intern-flat-slot-id-write!
+        core.source-dotted-prefix-id-slots
+        id
+        dotted-prefix-id)
+      (intern-flat-slot-id-write! core.source-module-id-slots id module-id)
+      (intern-flat-slot-id-write! core.source-base-id-slots id base-id)
+      (intern-flat-write!
+        core.source-macro-prefix-class-slots
+        u8
+        id
+        (intern-private-macro-prefix-class name)))))
 
 (define (intern-core-insert-new-source-entry!
   [core : (&mut core CompilerInternCore)]
