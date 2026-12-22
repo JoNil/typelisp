@@ -7,6 +7,7 @@
 (import native_link_manifest_wire as wire)
 (import native_link_manifest_binary as binary)
 (import native_link_manifest_binary_reader as reader)
+(import native_link_manifest_budget as budget)
 (import native_link_manifest_profiles as profiles)
 (import tests.native_link_manifest_test_support as support)
 (import tests.native_link_manifest_oracle as oracle)
@@ -16,6 +17,32 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
+
+;; One node costs 4096 and one string byte 256, against whichever of the work
+;; and retained-bytes limits is smaller. The exact cost fits; one less does not.
+(test
+  native-link-budget-exact-cost-boundary
+  (for [short (iterator.range 0 3)]
+    (let
+      [limits (binary.default-limits)]
+      [cost : i64 (+ (* 3 4096) (* 5 256))]
+      (set!
+        limits.max-work
+        (if (= short 1)
+          (- cost 1)
+          cost))
+      (set!
+        limits.max-retained-bytes
+        (if (= short 2)
+          (- cost 1)
+          cost))
+      (let
+        [check (budget.new (& limits))]
+        (budget.charge! (&mut check) 1 0)
+        (budget.charge! (&mut check) 2 5)
+        (test.assert-true (= check.ok (= short 0)) "exact budget cost")
+        (budget.charge! (&mut check) 0 1)
+        (test.assert-true (not check.ok) "one string byte past the budget")))))
 
 (test
   native-link-key-order-retains-duplicate-rows

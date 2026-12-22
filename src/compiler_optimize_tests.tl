@@ -43264,6 +43264,133 @@
       [(not (= (opt-pcf-count priced-blocks "pre") 1)) 10]
       [else 42])))
 
+;; --- the address-taken gate of both rewrites (#12454) -------------------------
+;;
+;; `func` with the address of `var` taken at its entry.
+(define (opt-test-take-address [func : ir.CompilerIrFunction] [var : i64]) : ir.CompilerIrFunction
+  (match func
+    [(Function name params ret-ty frame blocks function-abi cold?)
+      (let
+        [out : ir.CompilerIrBlockBuilder
+          (ir.compiler-ir-block-builder-with-capacity 8)]
+        [view (ir.compiler-ir-block-list-view (& blocks))]
+        (for [at (iterator.range 0 (array-length view))]
+          (match (& (array-ref view at))
+            [(Block label instrs)
+              (let
+                [builder : ir.CompilerIrInstrBuilder
+                  (ir.compiler-ir-instr-builder-with-capacity 4)]
+                (when
+                  (= at 0)
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut builder)
+                    (ir.CompilerIrInstr.AddrOf frame var 0)))
+                (for [index
+                  (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut builder)
+                    (ir.clone-compiler-ir-instr
+                      (ir.compiler-ir-instr-seq-borrow instrs index))))
+                (ir.compiler-ir-block-builder-push!
+                  (&mut out)
+                  (ir.CompilerIrBlock.Block
+                    label
+                    (ir.compiler-ir-instr-builder-to-seq builder))))]))
+        (Function
+          name
+          params
+          ret-ty
+          (+ frame 1)
+          (ir.compiler-ir-block-builder-to-list out)
+          function-abi
+          cold?))]))
+
+;; A loop that tests `sel` twice, stores through `%4` and adds parameter `%3`.
+(define (opt-licm-unswitch-store-test-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @unswitch_store(n=%0:i64, sel=%1:bool, other=%2:i64, q=%3:i64, p=%4:i64) -> i64 vars 12 {
+entry:
+  %5 = lt 0, %0 : i64
+  branch %5, pre, exit
+
+pre:
+  jump head
+
+head:
+  %6 = phi [0, pre], [%9, latch] : i64
+  %7 = phi [0, pre], [%8, latch] : i64
+  jump a
+
+a:
+  branch %1, a_t, a_f
+
+a_t:
+  jump b
+
+a_f:
+  jump b
+
+b:
+  %8 = add %7, %3 : i64
+  store_ptr %4, %6 : i64
+  branch %1, b_t, b_f
+
+b_t:
+  jump latch
+
+b_f:
+  jump latch
+
+latch:
+  %9 = add %6, 1 : i64
+  %10 = lt %9, %0 : i64
+  branch %10, head, exit
+
+exit:
+  %11 = phi [0, entry], [%8, latch] : i64
+  return %11
+}"))
+
+(define (opt-licm-unswitch-cloned? [func : ir.CompilerIrFunction]) : bool
+  (let
+    [next : ir.CompilerIrFunction (opt-licm-unswitch-test-run func)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& next))))
+      "the result verifies")
+    (opt-block-list-has-label?
+      (ir.compiler-ir-block-list-view (opt.opt-function-blocks next))
+      (ir.compiler-ir-label "head__licm_false"))))
+
+(test
+  opt-licm-unswitch-refuses-an-address-taken-loop
+  (test.assert-true
+    (opt-licm-unswitch-cloned? (opt-licm-unswitch-store-test-function))
+    "no address-taken value: the loop unswitches")
+  (test.assert-true
+    (opt-licm-unswitch-cloned?
+      (opt-test-take-address (opt-licm-unswitch-store-test-function) 2))
+    "an address-taken value the loop never names does not stop it")
+  (test.assert-true
+    (not
+      (opt-licm-unswitch-cloned?
+        (opt-test-take-address (opt-licm-unswitch-store-test-function) 3)))
+    "the loop reads the address-taken parameter")
+  ;; The predicate hoist shares the gate: `pre` keeps its lone jump.
+  (let
+    [hoisted : ir.CompilerIrFunction
+      (opt-licm-unswitch-test-run (opt-ph1-test-function 70))]
+    [taken : ir.CompilerIrFunction
+      (opt-licm-unswitch-test-run
+        (opt-test-take-address (opt-ph1-test-function 70) 0))]
+    (test.assert-i64-eq
+      (opt-pcf-count (opt.opt-function-blocks hoisted) "pre")
+      4
+      "the guard chain is hoisted")
+    (test.assert-i64-eq
+      (opt-pcf-count (opt.opt-function-blocks taken) "pre")
+      1
+      "not in a loop that branches on an address-taken value")))
+
 ;; --- the invariant dispatch chain -------------------------------------------
 ;;
 ;; `dispatch-a` and `dispatch-b` are the two-test dispatch an inlined, versioned
