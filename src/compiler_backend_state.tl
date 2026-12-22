@@ -1460,14 +1460,6 @@
       (deref (compiler-backend-state-ptr state)).startup-init-symbols
       symbols)))
 
-(define (compiler-backend-state-private-global?
-  [state : CompilerBackendState]
-  [id : i64]) : bool
-  (ci.intern-compat-state-generated-role-symbol?
-    (& (compiler-backend-state-intern state))
-    id
-    (ci.intern-generated-symbol-role-nullary-enum-object)))
-
 (define (compiler-backend-state-set-shared-object-code-model!
   [state : CompilerBackendState]
   [shared-object : bool]) : unit

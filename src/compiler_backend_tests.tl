@@ -3957,9 +3957,8 @@
           ;; sret ABI: aggregate returns write the caller's sret slot
           ;; instead of arena-allocating a 16-byte object.
           (not (compiler-backend-string-contains-alloc-size? asm 16))
-          (and
-            (asm-has? asm "_tl___enum_obj_Shape_Nothing:\n")
-            (asm-lacks? asm ".globl _tl___enum_obj_Shape_Nothing\n"))
+          ;; A payload-free variant is its inline tag, not a data object.
+          (asm-lacks? asm "_tl___enum_obj_Shape_Nothing")
           (asm-has? asm "    movq $1, (%r10)\n")
           (asm-has? asm "    movq $2, (%r10)\n")
           (asm-lacks? asm "    call _tl_Point\n")

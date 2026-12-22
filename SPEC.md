@@ -1260,6 +1260,8 @@ spelling.
 `pattern-list-bindings(prefix, count)` builds a dense ascending list of binding
 patterns named `prefix0` through `prefix<count - 1>`; a negative count is a
 compile-time diagnostic.
+Text that any of these builders makes a name of must be text the reader accepts
+as one symbol (section 2). Otherwise the macro call is rejected with `E0503`.
 Generated matches are still checked by the ordinary typechecker for variant
 resolution, payload arity, arm result types, and exhaustiveness after macro
 expansion.
@@ -4479,7 +4481,9 @@ is `(canonical-module-identity, declaration-identity)`. User TypeLisp linker
 symbols are deterministic assembler-safe encodings of both parts, with one
 special entry rule: the selected entry declaration named `main` emits the host
 entry symbol `main`, while any other declaration named `main` receives a normal
-module-prefixed TypeLisp symbol.
+module-prefixed TypeLisp symbol. Only an executable selects an entry: a `main`
+in a library (a `staticlib` package or `--no-entry` output) is such a
+declaration, for its own callers and for programs that link the library.
 
 Exact external FFI linker names are defined by `extern` metadata, not by this
 module model. `extern` declarations keep a TypeLisp declaration identity for
@@ -5656,9 +5660,9 @@ by-value read therefore never manufactures an untracked owning alias of
 mutable global storage. `extern` and raw static storage remain governed by
 their unsafe C boundary rather than this safe ordinary-global rule.
 
-While a reference derived from an ordinary global remains live, safe code
-cannot call a function that may assign, mutate, mutably borrow or take the
-address of that global. This includes transitive calls, recursion, later
+While a reference derived from a global, an `extern` value included, remains
+live, safe code cannot call a function that may assign, mutate, mutably borrow
+(a mutable subview is such a borrow) or take the address of that global. This includes transitive calls, recursion, later
 arguments, borrowed `match` scrutinees, automatic immutable borrows, and
 cleanup calls. A borrowed temporary is cleaned up after its call: ended
 call-argument loans permit cleanup, while returned references and live borrows
@@ -5668,13 +5672,18 @@ labels the original borrow. Writes only through an explicit `&mut` parameter
 retain the ordinary exclusivity rules; by-value Copy reads and calls that
 write a different global remain allowed.
 
-Direct callees use their transitive global write effects. A call through a
-function value or closure conservatively uses every function and lambda
-whose value is taken anywhere in the checked program. A package is checked
-against its own source globals. Dependency interfaces expose functions and
-types, not global places; a function with an unavailable package body also
-conservatively includes consumer callbacks. Raw `extern` calls remain the
-unsafe boundary. These rules do not change task-thread sharing (§6.5).
+Direct callees use their transitive global write and read effects. A call
+through a function value or closure conservatively uses every function and
+lambda of its type whose value is taken anywhere in the checked program.
+Package boundaries do not change the verdict. A dependency's interface names
+the globals its functions write and read, and those functions that may call a
+function value. It also names each borrow of a global that a body of the
+dependency holds across such a call, with the types called. The program that
+uses the dependency checks its own functions and lambdas of those types
+against these borrows, whether or not it calls the borrowing function. E0222
+then points at the function or lambda or, for a function of a dependency and a
+`defdispatch`, at an expression that takes its value. Raw `extern` calls remain
+the unsafe boundary. These rules do not change task-thread sharing (§6.5).
 
 **Move sites.** The checker treats these by-value positions as moves for
 move-only values and as copies for copyable values:
@@ -9153,6 +9162,14 @@ A resource-bound value may not escape its `with` scope. It cannot be returned
 as the result of the `with` form, stored into an outer binding or global, or
 captured by a closure whose lifetime outlives the scope. The resource may be
 used to compute a non-resource result before cleanup runs.
+
+A reference to storage that outlives the scope, or a view of it (section 3.9),
+may be the result; it still refers to that storage, never to a copy. The result
+may not refer to storage a cleanup can write: a global the cleanup assigns, or
+what a `(&mut T)` refers to that the cleanup takes, alone or inside a value,
+written or not, as passing it to any function does. Any other result is a value
+the body read or moved out before the cleanups run. That includes a raw read
+(section 5.20): a cleanup writing through the same pointer does not change it.
 
 ```lisp test=ignore name=with-resource-reject-escape reason="negative example for scoped resource cleanup checks"
 (defstruct Handle (id i64))

@@ -162,7 +162,10 @@
       (if (type-cleanup-owning? T)
         (type-cleanup-function T)
         "")]
-    [cleanup-function-expr : Expr (expr-var cleanup-function)]
+    [cleanup-function-expr : Expr
+      (if cleanup-owning
+        (expr-var cleanup-function)
+        `unit)]
     ;; Classify whether `T` is shallowly Copy so `get` can use a zero-overhead
     ;; safe read for Copy types and explicit deep cloning (or omission in core
     ;; mode when uncloneable) for move-only types, preventing `&Vec -> T`
