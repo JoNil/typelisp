@@ -1,0 +1,2 @@
+# Keep agreeing splices distinct when another occurrence disagrees (#12147).
+ctfe_splice_agreement|all|0,1,2|tests/integration/ctfe_splice_agreement.tl|42|-|-|stdlib/io.tl|-

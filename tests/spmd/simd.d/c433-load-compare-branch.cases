@@ -1,0 +1,10 @@
+# #12497: a load+compare+branch that borrows a register for a spilled pointer
+# must not take the register holding the compared value.
+target -
+
+case c433-load-compare-branch-runtime
+source tests/spmd/c433_load_compare_branch.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42

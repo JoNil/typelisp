@@ -1,2 +1,2 @@
 path	required	advisory	reason
-tests/codegen/runtime.d/*	stage2-global-initializers	@corpus	The host-native startup tests run through the codegen case runner.
+tests/codegen/runtime.d/*	stage2-global-initializers,ci-affected-selector-self-test	@corpus	The host-native startup tests run through the codegen case runner. A new case can name a fixture that has no owner in this map yet.
