@@ -764,10 +764,10 @@
 
 (cfg
   ir-exec
-  (define (opt-note-assumption! [name : i64]) : unit
+  (define (opt-note-assumption! [name : i64] [known : i64]) : unit
     (unless
       compiler-opt-debug-suppressed?
-      (ir_exec.hook-assumption! name ir_exec.settled))))
+      (ir_exec.hook-assumption! name known))))
 
 (define (compiler-opt-debug-observe-function!
   [type-segment-bases : i64]
@@ -60282,7 +60282,9 @@
         (begin
           (cfg
             ir-exec
-            (when (> (array-ref slots var) 0) (opt-note-assumption! -1)))
+            (when
+              (> (array-ref slots var) 0)
+              (opt-note-assumption! -1 ir_exec.settled)))
           (- (array-ref slots var) 1))
         (- 0 1))]
     [_ (- 0 1)]))
@@ -133621,7 +133623,7 @@
                 (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
               (when
                 (and (>= n 0) (opt-bounds-ir-length-slot? offset ty))
-                (cfg ir-exec (opt-note-assumption! name))
+                (cfg ir-exec (opt-note-assumption! name ir_exec.settled))
                 (opt-var-len-set! (&mut next) frame dst n)))]
           [_ unit])]
       [_ unit])
@@ -134164,7 +134166,7 @@
               (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
             (when
               (>= n 0)
-              (cfg ir-exec (opt-note-assumption! name))
+              (cfg ir-exec (opt-note-assumption! name ir_exec.settled))
               (opt-var-len-set! (&mut next) frame dst n))))]
       [_ unit])
     next))
@@ -137630,7 +137632,7 @@
       (if (= family 0)
         -1
         (opt-global-cell-row table (- 0 family) 32))]
-    (cfg ir-exec (when (>= r 0) (opt-note-assumption! name)))
+    (cfg ir-exec (when (>= r 0) (opt-note-assumption! name ir_exec.settled)))
     (if (>= r 0)
       (array-ref table.rows r).len-eq
       (- 0 1))))
@@ -137653,7 +137655,7 @@
   [name : i64]) : bool
   (let
     [fits? : bool (opt-len-eq-encoded-fits? (opt-len-eq-lookup table name))]
-    (cfg ir-exec (when fits? (ir_exec.hook-assumption! name ir_exec.counted)))
+    (cfg ir-exec (when fits? (opt-note-assumption! name ir_exec.counted)))
     fits?))
 
 ;; --- per-function value tables the writer analysis reads ---------------------
@@ -140853,7 +140855,7 @@
       (let
         [nonneg? : bool
           (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
-        (cfg ir-exec (when nonneg? (opt-note-assumption! name)))
+        (cfg ir-exec (when nonneg? (opt-note-assumption! name ir_exec.settled)))
         nonneg?)]
     [_ false]))
 

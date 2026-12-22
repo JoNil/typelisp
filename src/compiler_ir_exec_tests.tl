@@ -3,6 +3,7 @@
 (import compiler_ast_types as ast)
 (import compiler_ir_exec as exec)
 (import compiler_ir_text as irt)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
 
@@ -33,6 +34,35 @@
   (let
     [text (alarm before after)]
     (test.assert-true (string.contains (& text) (& difference)) name)))
+
+;; A program with something of each kind to call, and `f`.
+(define (with-callees [f : String]) : String
+  (str_cat.str-cat
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
+     entry:
+       store_ptr %0, 8 : i64
+       return
+     }
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
+     entry:
+       %1 = load %0 : i64
+       return %1
+     }
+     function @twice(a=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = mul %0, 2 : i64
+       return %1
+     }
+     "
+    f))
 
 (test
   ir-exec-undefined
@@ -544,36 +574,14 @@
   ir-exec-calls
   (same!
     "a repeated call without effects"
-    "global @len : i64 = 4
-     global @fixed : i64 = 9
-     extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
-     entry:
-       store_ptr %0, 8 : i64
-       return
-     }
-     function @shrink() -> unit vars 0 {
-     entry:
-       store @len, 1 : i64
-       return
-     }
-     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
-     entry:
-       %1 = load %0 : i64
-       return %1
-     }
-     function @twice(a=%0:i64) -> i64 vars 2 {
-     entry:
-       %1 = mul %0, 2 : i64
-       return %1
-     }
-     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+    (with-callees
+      "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        %2 = call twice(%0) : i64
        %3 = call twice(%0) : i64
        %4 = sub %2, %3 : i64
        return %4
-     }"
+     }")
     "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        return 0
@@ -581,34 +589,12 @@
   (differs!
     "a call that was seen outside is gone"
     "call out|"
-    "global @len : i64 = 4
-     global @fixed : i64 = 9
-     extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
-     entry:
-       store_ptr %0, 8 : i64
-       return
-     }
-     function @shrink() -> unit vars 0 {
-     entry:
-       store @len, 1 : i64
-       return
-     }
-     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
-     entry:
-       %1 = load %0 : i64
-       return %1
-     }
-     function @twice(a=%0:i64) -> i64 vars 2 {
-     entry:
-       %1 = mul %0, 2 : i64
-       return %1
-     }
-     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+    (with-callees
+      "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        %2 = call out(%0) : unit
        return 0
-     }"
+     }")
     "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        return 0
@@ -616,35 +602,13 @@
   (differs!
     "two calls changed places"
     "argument 0"
-    "global @len : i64 = 4
-     global @fixed : i64 = 9
-     extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
-     entry:
-       store_ptr %0, 8 : i64
-       return
-     }
-     function @shrink() -> unit vars 0 {
-     entry:
-       store @len, 1 : i64
-       return
-     }
-     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
-     entry:
-       %1 = load %0 : i64
-       return %1
-     }
-     function @twice(a=%0:i64) -> i64 vars 2 {
-     entry:
-       %1 = mul %0, 2 : i64
-       return %1
-     }
-     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+    (with-callees
+      "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        %2 = call out(1) : unit
        %3 = call out(2) : unit
        return 0
-     }"
+     }")
     "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        %3 = call out(2) : unit
@@ -654,35 +618,13 @@
   (differs!
     "a global kept across a callee that writes it"
     "return"
-    "global @len : i64 = 4
-     global @fixed : i64 = 9
-     extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
-     entry:
-       store_ptr %0, 8 : i64
-       return
-     }
-     function @shrink() -> unit vars 0 {
-     entry:
-       store @len, 1 : i64
-       return
-     }
-     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
-     entry:
-       %1 = load %0 : i64
-       return %1
-     }
-     function @twice(a=%0:i64) -> i64 vars 2 {
-     entry:
-       %1 = mul %0, 2 : i64
-       return %1
-     }
-     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+    (with-callees
+      "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        %2 = mov @len : i64
        %3 = call shrink() : unit
        return @len
-     }"
+     }")
     "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        %2 = mov @len : i64
@@ -692,30 +634,8 @@
   (differs!
     "a local kept across a callee that writes it"
     "return"
-    "global @len : i64 = 4
-     global @fixed : i64 = 9
-     extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
-     entry:
-       store_ptr %0, 8 : i64
-       return
-     }
-     function @shrink() -> unit vars 0 {
-     entry:
-       store @len, 1 : i64
-       return
-     }
-     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
-     entry:
-       %1 = load %0 : i64
-       return %1
-     }
-     function @twice(a=%0:i64) -> i64 vars 2 {
-     entry:
-       %1 = mul %0, 2 : i64
-       return %1
-     }
-     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+    (with-callees
+      "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        %2 = alloc i64
        %3 = addr_of %2
@@ -723,7 +643,7 @@
        %4 = call set(%3) : unit
        %5 = load %3 : i64
        return %5
-     }"
+     }")
     "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        %2 = alloc i64
@@ -734,30 +654,8 @@
      }")
   (same!
     "a local kept across a callee that reads it"
-    "global @len : i64 = 4
-     global @fixed : i64 = 9
-     extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
-     entry:
-       store_ptr %0, 8 : i64
-       return
-     }
-     function @shrink() -> unit vars 0 {
-     entry:
-       store @len, 1 : i64
-       return
-     }
-     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
-     entry:
-       %1 = load %0 : i64
-       return %1
-     }
-     function @twice(a=%0:i64) -> i64 vars 2 {
-     entry:
-       %1 = mul %0, 2 : i64
-       return %1
-     }
-     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+    (with-callees
+      "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        %2 = alloc i64
        %3 = addr_of %2
@@ -765,7 +663,7 @@
        %4 = call get(%3) : i64
        %5 = load %3 : i64
        return %5
-     }"
+     }")
     "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        %2 = alloc i64
@@ -777,35 +675,13 @@
   (differs!
     "the callee reads what is stored after it"
     "return"
-    "global @len : i64 = 4
-     global @fixed : i64 = 9
-     extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
-     entry:
-       store_ptr %0, 8 : i64
-       return
-     }
-     function @shrink() -> unit vars 0 {
-     entry:
-       store @len, 1 : i64
-       return
-     }
-     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
-     entry:
-       %1 = load %0 : i64
-       return %1
-     }
-     function @twice(a=%0:i64) -> i64 vars 2 {
-     entry:
-       %1 = mul %0, 2 : i64
-       return %1
-     }
-     function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+    (with-callees
+      "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
      entry:
        store_ptr %0, %1 : i64
        %2 = call get(%0) : i64
        return %2
-     }"
+     }")
     "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
      entry:
        %2 = call get(%0) : i64
@@ -814,37 +690,15 @@
      }")
   (same!
     "a copy for a callee that only reads"
-    "global @len : i64 = 4
-     global @fixed : i64 = 9
-     extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
-     entry:
-       store_ptr %0, 8 : i64
-       return
-     }
-     function @shrink() -> unit vars 0 {
-     entry:
-       store @len, 1 : i64
-       return
-     }
-     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
-     entry:
-       %1 = load %0 : i64
-       return %1
-     }
-     function @twice(a=%0:i64) -> i64 vars 2 {
-     entry:
-       %1 = mul %0, 2 : i64
-       return %1
-     }
-     function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+    (with-callees
+      "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
      entry:
        %2 = alloc i64
        %3 = addr_of %2
        copy_bytes %3, %0, 8
        %4 = call get(%3) : i64
        return %4
-     }"
+     }")
     "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
      entry:
        %4 = call get(%0) : i64
@@ -932,30 +786,8 @@
      }")
   (same!
     "a call of itself as a loop"
-    "global @len : i64 = 4
-     global @fixed : i64 = 9
-     extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
-     entry:
-       store_ptr %0, 8 : i64
-       return
-     }
-     function @shrink() -> unit vars 0 {
-     entry:
-       store @len, 1 : i64
-       return
-     }
-     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
-     entry:
-       %1 = load %0 : i64
-       return %1
-     }
-     function @twice(a=%0:i64) -> i64 vars 2 {
-     entry:
-       %1 = mul %0, 2 : i64
-       return %1
-     }
-     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+    (with-callees
+      "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        %2 = le %0, 0 : i64
        branch %2, done, more
@@ -965,7 +797,7 @@
        tailcall f(%4, %1) : i64
      done:
        return %1
-     }"
+     }")
     "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
        jump head
