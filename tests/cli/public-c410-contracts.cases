@@ -1815,3 +1815,531 @@ step own-bad-source
 run build --manifest-path "{{dir}}/own-bad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
 exit nonzero
 stderr contains error[E0205]
+
+# Closures that wrap closures: composed in a loop, middleware, parser
+# combinators, continuations and recursive builders. The storing callback is
+# innermost, comes late, or shares its wrappers with a safe one.
+case callback-contract-wrapped-closures
+file loop/l.tl
+(import stdlib.arena)
+(define (inc [f : (-> i64 i64)]) : (-> i64 i64) (lambda ([x : i64]) : i64 (+ 1 (f x))))
+(define (twice [f : (-> i64 i64)]) : (-> i64 i64) (lambda ([x : i64]) : i64 (f (f x))))
+end-file
+file loop/root.tl
+(import l)
+(define (main) : i64 0)
+end-file
+file app/loop-safe.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [f : (-> i64 i64) ok] [i 0] (while (< i 4) (set! f (l.inc (l.twice f))) (set! i (+ i 1))) (run f)))
+end-file
+file app/loop-plain.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [f : (-> i64 i64) bad] [i 0] (while (< i 4) (set! f (l.inc (l.twice f))) (set! i (+ i 1))) (runp f)))
+end-file
+file app/loop-bad.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [f : (-> i64 i64) bad] [i 0] (while (< i 4) (set! f (l.inc (l.twice f))) (set! i (+ i 1))) (run f)))
+end-file
+file app/loop-late.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [f : (-> i64 i64) ok] [i 0] (while (< i 4) (set! f (l.inc f)) (set! i (+ i 1))) (set! f (l.inc bad)) (while (< i 8) (set! f (l.inc f)) (set! i (+ i 1))) (run f)))
+end-file
+file app/loop-shared.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [f : (-> i64 i64) ok] [g : (-> i64 i64) bad] [i 0] (while (< i 4) (set! f (l.inc f)) (set! g (l.inc g)) (set! i (+ i 1))) (runp f) (run g)))
+end-file
+file middleware/l.tl
+(import stdlib.arena)
+(defstruct App (h (-> i64 i64)))
+(define (use [a : (&mut App)] [m : (-> (-> i64 i64) (-> i64 i64))]) : unit (set! (deref a).h (m (deref a).h)))
+(define (logged [n : (-> i64 i64)]) : (-> i64 i64) (lambda ([x : i64]) : i64 (n (+ x 1))))
+(define (auth [n : (-> i64 i64)]) : (-> i64 i64) (lambda ([x : i64]) : i64 (if (= x 0) 0 (n x))))
+end-file
+file middleware/root.tl
+(import l)
+(define (main) : i64 0)
+end-file
+file app/middleware-safe.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [a (l.App ok)] (l.use (&mut a) l.logged) (l.use (&mut a) l.auth) (l.use (&mut a) l.logged) (run a.h)))
+end-file
+file app/middleware-plain.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [a (l.App bad)] (l.use (&mut a) l.logged) (l.use (&mut a) l.auth) (l.use (&mut a) l.logged) (runp a.h)))
+end-file
+file app/middleware-bad.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [a (l.App bad)] (l.use (&mut a) l.logged) (l.use (&mut a) l.auth) (l.use (&mut a) l.logged) (run a.h)))
+end-file
+file app/middleware-late.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [a (l.App ok)] (l.use (&mut a) l.logged) (l.use (&mut a) l.auth) (l.use (&mut a) l.logged) (l.use (&mut a) (lambda ([n : (-> i64 i64)]) : (-> i64 i64) (lambda ([x : i64]) : i64 (bad (n x))))) (l.use (&mut a) l.auth) (run a.h)))
+end-file
+file app/middleware-shared.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [a (l.App ok)] [b (l.App bad)] (l.use (&mut a) l.logged) (l.use (&mut b) l.logged) (l.use (&mut a) l.auth) (l.use (&mut b) l.auth) (l.use (&mut a) l.logged) (l.use (&mut b) l.logged) (runp a.h) (run b.h)))
+end-file
+file parser/l.tl
+(import stdlib.arena)
+(defstruct P (run (-> i64 i64)))
+(define (lift [f : (-> i64 i64)]) : P (P f))
+(define (seq [a : P] [b : P]) : P (P (lambda ([x : i64]) : i64 (b.run (a.run x)))))
+(define (alt [a : P] [b : P]) : P (P (lambda ([x : i64]) : i64 (let [r (a.run x)] (if (= r -1) (b.run x) r)))))
+(define (many [a : P] [n : i64]) : P (if (= n 0) a (seq a (many a (- n 1)))))
+end-file
+file parser/root.tl
+(import l)
+(define (main) : i64 0)
+end-file
+file app/parser-safe.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [p (l.alt (l.seq (l.lift ok) (l.lift ok)) (l.seq (l.lift ok) (l.alt (l.lift ok) (l.lift ok))))] [q (l.many p 3)] (run q.run)))
+end-file
+file app/parser-plain.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [p (l.alt (l.seq (l.lift ok) (l.lift bad)) (l.seq (l.lift ok) (l.alt (l.lift ok) (l.lift ok))))] [q (l.many p 3)] (runp q.run)))
+end-file
+file app/parser-bad.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [p (l.alt (l.seq (l.lift ok) (l.lift bad)) (l.seq (l.lift ok) (l.alt (l.lift ok) (l.lift ok))))] [q (l.many p 3)] (run q.run)))
+end-file
+file app/parser-late.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [p (l.many (l.alt (l.seq (l.lift ok) (l.lift ok)) (l.lift ok)) 3)] [q (l.seq p (l.lift bad))] [r (l.many (l.alt q p) 2)] (run r.run)))
+end-file
+file app/parser-shared.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [p (l.many (l.seq (l.lift ok) (l.lift ok)) 3)] [q (l.many (l.seq (l.lift bad) (l.lift ok)) 3)] (runp p.run) (run q.run)))
+end-file
+file cps/l.tl
+(import stdlib.arena)
+(define (cps [n : i64] [k : (-> i64 i64)]) : i64 (if (= n 0) (k 1) (cps (- n 1) (lambda ([r : i64]) : i64 (k (* r n))))))
+(define (cps-in [n : i64] [k : (-> i64 i64)]) : i64
+  (if (= n 0) (with-arena z (k 1)) (cps-in (- n 1) (lambda ([r : i64]) : i64 (k (* r n))))))
+end-file
+file cps/root.tl
+(import l)
+(define (main) : i64 0)
+end-file
+file app/cps-safe.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (l.cps-in 5 ok))
+end-file
+file app/cps-plain.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (l.cps 5 bad))
+end-file
+file app/cps-bad.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (l.cps-in 5 bad))
+end-file
+file app/cps-late.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (begin (l.cps 5 ok) (with-arena z (l.cps 3 ok)) (l.cps-in 3 (lambda ([r : i64]) : i64 (l.cps 2 bad)))))
+end-file
+file app/cps-shared.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (begin (l.cps 4 bad) (l.cps-in 4 ok) (l.cps-in 4 bad)))
+end-file
+file builder/l.tl
+(import stdlib.arena)
+(define (rep [n : i64] [f : (-> i64 i64)]) : (-> i64 i64)
+  (if (= n 0) f (rep (- n 1) (lambda ([x : i64]) : i64 (+ 1 (f x))))))
+(define (even [n : i64] [f : (-> i64 i64)]) : (-> i64 i64) (if (= n 0) f (odd (- n 1) (lambda ([x : i64]) : i64 (f x)))))
+(define (odd [n : i64] [f : (-> i64 i64)]) : (-> i64 i64) (if (= n 0) f (even (- n 1) (lambda ([x : i64]) : i64 (f (+ x 1))))))
+end-file
+file builder/root.tl
+(import l)
+(define (main) : i64 0)
+end-file
+file app/builder-safe.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (run (l.even 4 (l.rep 3 ok))))
+end-file
+file app/builder-plain.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (runp (l.even 4 (l.rep 3 bad))))
+end-file
+file app/builder-bad.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (run (l.even 4 (l.rep 3 bad))))
+end-file
+file app/builder-late.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [f (l.rep 3 ok)] [g (l.even 3 f)] (run g) (run (l.rep 2 (lambda ([x : i64]) : i64 (g (bad x)))))))
+end-file
+file app/builder-shared.tl
+(import l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (bad [x : i64]) : i64 (set! saved (string.append "a" "b")) x)
+(define (ok [x : i64]) : i64 (+ x 1))
+(define (run [f : (-> i64 i64)]) : i64 (with-arena z (f 1)))
+(define (runp [f : (-> i64 i64)]) : i64 (f 1))
+(define (main) : i64 (let [f (l.rep 3 ok)] [g (l.rep 3 bad)] (runp f) (run g)))
+end-file
+step loop-emit
+run compile "{{dir}}/loop/root.tl" --emit-tli -o "{{dir}}/loop.tli" --target {{host-target}}
+exit 0
+step loop-safe
+run check "{{dir}}/app/loop-safe.tl" --stdlib-root "{{dir}}/loop" --target {{host-target}}
+exit 0
+step loop-safe-tli
+run compile "{{dir}}/app/loop-safe.tl" --extra-tli "{{dir}}/loop.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step loop-plain
+run check "{{dir}}/app/loop-plain.tl" --stdlib-root "{{dir}}/loop" --target {{host-target}}
+exit 0
+step loop-plain-tli
+run compile "{{dir}}/app/loop-plain.tl" --extra-tli "{{dir}}/loop.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step loop-bad
+run check "{{dir}}/app/loop-bad.tl" --stdlib-root "{{dir}}/loop" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loop-bad-tli
+run compile "{{dir}}/app/loop-bad.tl" --extra-tli "{{dir}}/loop.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loop-late
+run check "{{dir}}/app/loop-late.tl" --stdlib-root "{{dir}}/loop" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loop-late-tli
+run compile "{{dir}}/app/loop-late.tl" --extra-tli "{{dir}}/loop.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loop-shared
+run check "{{dir}}/app/loop-shared.tl" --stdlib-root "{{dir}}/loop" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loop-shared-tli
+run compile "{{dir}}/app/loop-shared.tl" --extra-tli "{{dir}}/loop.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step middleware-emit
+run compile "{{dir}}/middleware/root.tl" --emit-tli -o "{{dir}}/middleware.tli" --target {{host-target}}
+exit 0
+step middleware-safe
+run check "{{dir}}/app/middleware-safe.tl" --stdlib-root "{{dir}}/middleware" --target {{host-target}}
+exit 0
+step middleware-safe-tli
+run compile "{{dir}}/app/middleware-safe.tl" --extra-tli "{{dir}}/middleware.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step middleware-plain
+run check "{{dir}}/app/middleware-plain.tl" --stdlib-root "{{dir}}/middleware" --target {{host-target}}
+exit 0
+step middleware-plain-tli
+run compile "{{dir}}/app/middleware-plain.tl" --extra-tli "{{dir}}/middleware.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step middleware-bad
+run check "{{dir}}/app/middleware-bad.tl" --stdlib-root "{{dir}}/middleware" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step middleware-bad-tli
+run compile "{{dir}}/app/middleware-bad.tl" --extra-tli "{{dir}}/middleware.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step middleware-late
+run check "{{dir}}/app/middleware-late.tl" --stdlib-root "{{dir}}/middleware" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step middleware-late-tli
+run compile "{{dir}}/app/middleware-late.tl" --extra-tli "{{dir}}/middleware.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step middleware-shared
+run check "{{dir}}/app/middleware-shared.tl" --stdlib-root "{{dir}}/middleware" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step middleware-shared-tli
+run compile "{{dir}}/app/middleware-shared.tl" --extra-tli "{{dir}}/middleware.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step parser-emit
+run compile "{{dir}}/parser/root.tl" --emit-tli -o "{{dir}}/parser.tli" --target {{host-target}}
+exit 0
+step parser-safe
+run check "{{dir}}/app/parser-safe.tl" --stdlib-root "{{dir}}/parser" --target {{host-target}}
+exit 0
+step parser-safe-tli
+run compile "{{dir}}/app/parser-safe.tl" --extra-tli "{{dir}}/parser.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step parser-plain
+run check "{{dir}}/app/parser-plain.tl" --stdlib-root "{{dir}}/parser" --target {{host-target}}
+exit 0
+step parser-plain-tli
+run compile "{{dir}}/app/parser-plain.tl" --extra-tli "{{dir}}/parser.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step parser-bad
+run check "{{dir}}/app/parser-bad.tl" --stdlib-root "{{dir}}/parser" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step parser-bad-tli
+run compile "{{dir}}/app/parser-bad.tl" --extra-tli "{{dir}}/parser.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step parser-late
+run check "{{dir}}/app/parser-late.tl" --stdlib-root "{{dir}}/parser" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step parser-late-tli
+run compile "{{dir}}/app/parser-late.tl" --extra-tli "{{dir}}/parser.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step parser-shared
+run check "{{dir}}/app/parser-shared.tl" --stdlib-root "{{dir}}/parser" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step parser-shared-tli
+run compile "{{dir}}/app/parser-shared.tl" --extra-tli "{{dir}}/parser.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step cps-emit
+run compile "{{dir}}/cps/root.tl" --emit-tli -o "{{dir}}/cps.tli" --target {{host-target}}
+exit 0
+step cps-safe
+run check "{{dir}}/app/cps-safe.tl" --stdlib-root "{{dir}}/cps" --target {{host-target}}
+exit 0
+step cps-safe-tli
+run compile "{{dir}}/app/cps-safe.tl" --extra-tli "{{dir}}/cps.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step cps-plain
+run check "{{dir}}/app/cps-plain.tl" --stdlib-root "{{dir}}/cps" --target {{host-target}}
+exit 0
+step cps-plain-tli
+run compile "{{dir}}/app/cps-plain.tl" --extra-tli "{{dir}}/cps.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step cps-bad
+run check "{{dir}}/app/cps-bad.tl" --stdlib-root "{{dir}}/cps" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step cps-bad-tli
+run compile "{{dir}}/app/cps-bad.tl" --extra-tli "{{dir}}/cps.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step cps-late
+run check "{{dir}}/app/cps-late.tl" --stdlib-root "{{dir}}/cps" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step cps-late-tli
+run compile "{{dir}}/app/cps-late.tl" --extra-tli "{{dir}}/cps.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step cps-shared
+run check "{{dir}}/app/cps-shared.tl" --stdlib-root "{{dir}}/cps" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step cps-shared-tli
+run compile "{{dir}}/app/cps-shared.tl" --extra-tli "{{dir}}/cps.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step builder-emit
+run compile "{{dir}}/builder/root.tl" --emit-tli -o "{{dir}}/builder.tli" --target {{host-target}}
+exit 0
+step builder-safe
+run check "{{dir}}/app/builder-safe.tl" --stdlib-root "{{dir}}/builder" --target {{host-target}}
+exit 0
+step builder-safe-tli
+run compile "{{dir}}/app/builder-safe.tl" --extra-tli "{{dir}}/builder.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step builder-plain
+run check "{{dir}}/app/builder-plain.tl" --stdlib-root "{{dir}}/builder" --target {{host-target}}
+exit 0
+step builder-plain-tli
+run compile "{{dir}}/app/builder-plain.tl" --extra-tli "{{dir}}/builder.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step builder-bad
+run check "{{dir}}/app/builder-bad.tl" --stdlib-root "{{dir}}/builder" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step builder-bad-tli
+run compile "{{dir}}/app/builder-bad.tl" --extra-tli "{{dir}}/builder.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step builder-late
+run check "{{dir}}/app/builder-late.tl" --stdlib-root "{{dir}}/builder" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step builder-late-tli
+run compile "{{dir}}/app/builder-late.tl" --extra-tli "{{dir}}/builder.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step builder-shared
+run check "{{dir}}/app/builder-shared.tl" --stdlib-root "{{dir}}/builder" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step builder-shared-tli
+run compile "{{dir}}/app/builder-shared.tl" --extra-tli "{{dir}}/builder.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
