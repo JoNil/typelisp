@@ -95874,7 +95874,24 @@ exit:
        %9 = mov %17 : (&mut r (__tl_dyn-array i64))
        %12 = gep %9, 8 : u8")
     1
-    "a pointer that a global holds"))
+    "a pointer that a global holds")
+  ;; A later store of the pointer as an array's data says nothing about where it
+  ;; points.
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%9 = phi [%6, left], [%0, right] : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8
+       %17 = gep %0, 0 : u8
+       store_ptr %17, %9 : (&mut r (__tl_dyn-array i64))")
+    1
+    "a pointer that is stored as an array's data, for the load")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%12 = gep %6, 8 : u8
+       %17 = gep %0, 0 : u8
+       store_ptr %17, %7 : (MutPtr i64)")
+    1
+    "and for the store in the loop"))
 
 ;; A var whose address is taken has no kind and no root, and neither has its
 ;; address, unless the var is an `alloc`.

@@ -26913,10 +26913,13 @@
 ;; the string path emits `Gep arr 0 u8` -- a U8-only match would classify array
 ;; data-slot GEPs as Unknown, turning element stores into header-or-unknown
 ;; stores and blocking descriptor-load hoisting.
-;; LICM-GDP: the globals whose declared type is a header type, filled once per
-;; program by opt-global-cell-summary-build-with-call-memory from the same
-;; declared types the summary records, and read by the gep classifier (which
-;; carries the var types, but no global type oracle).
+;; LICM-GDP: the globals that designate an object of their own: 2 if its declared
+;; type is a header type, 1 for any other object the cell holds inline. A global
+;; that holds any other pointer can point at everything, the frame included, so
+;; it has no entry. Filled once per program by
+;; opt-global-cell-summary-build-with-call-memory from the same declared types
+;; the summary records, and read by the gep classifier (which carries the var
+;; types, but no global type oracle).
 (define opt-licm-global-headers : OptSymMap
   (opt-sym-map-empty))
 
@@ -26930,17 +26933,10 @@
 (define opt-licm-global-header-free-masks : OptSymMap
   (opt-sym-map-empty))
 
-;; The globals that designate an object of their own: the cell holds it inline,
-;; or holds the handle of an array. A global that holds any other pointer can
-;; point at everything, the frame included, so it is absent, and so is a global
-;; no table knows.
-(define opt-licm-global-objects : OptSymMap
-  (opt-sym-map-empty))
+(define (opt-licm-global-header? [global : i64]) : bool
+  (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 2))
 
 (define (opt-licm-global-object? [global : i64]) : bool
-  (opt-sym-map-contains? (& opt-licm-global-objects) global))
-
-(define (opt-licm-global-header? [global : i64]) : bool
   (opt-sym-map-contains? (& opt-licm-global-headers) global))
 
 (define (opt-licm-global-header-mask [global : i64]) : i64
@@ -27223,7 +27219,6 @@
 ;; The program entry starts both over, exactly as a fresh process does.
 (define (opt-licm-global-headers-reset!) : unit
   (set! opt-licm-global-data-slot-on false)
-  (set! opt-licm-global-objects (opt-sym-map-empty))
   (set! opt-licm-global-headers (opt-sym-map-empty))
   (set! opt-licm-global-header-masks (opt-sym-map-empty))
   (set! opt-licm-global-header-free-masks (opt-sym-map-empty)))
@@ -27234,7 +27229,6 @@
   [_capacity : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : unit
   (let
-    [objects : OptSymMap (opt-sym-map-for-globals globals)]
     [headers : OptSymMap (opt-sym-map-for-globals globals)]
     [masks : OptSymMap (opt-sym-map-for-globals globals)]
     [free-masks : OptSymMap (opt-sym-map-for-globals globals)]
@@ -27258,21 +27252,15 @@
                   type-segment-bases
                   (& ty)
                   representations))]
-            (when
-              (or
-                (match storage
-                  [(Inline _ _) true]
-                  [(Word) false])
-                (opt-licm-global-header-type? type-segment-bases (& ty)))
-              (opt-sym-map-insert! (&mut objects) sym 1))
-            (when
-              (opt-licm-global-header-type? type-segment-bases (& ty))
-              (opt-sym-map-insert! (&mut headers) sym 1))
+            (if (opt-licm-global-header-type? type-segment-bases (& ty))
+              (opt-sym-map-insert! (&mut headers) sym 2)
+              (match storage
+                [(Inline _ _) (opt-sym-map-insert! (&mut headers) sym 1)]
+                [(Word) unit]))
             (when (!= mask 0) (opt-sym-map-insert! (&mut masks) sym mask))
             (when
               (!= fmask 0)
               (opt-sym-map-insert! (&mut free-masks) sym fmask)))]))
-    (set! opt-licm-global-objects objects)
     (set! opt-licm-global-headers headers)
     (set! opt-licm-global-header-masks masks)
     (set! opt-licm-global-header-free-masks free-masks)))
@@ -28099,25 +28087,6 @@
         src
         ty
         representations)]
-    ;; Storing a raw buffer into a descriptor's data slot gives it the same
-    ;; element-storage class a subsequent load would have. This survives
-    ;; load-CSE forwarding without making an object identity claim.
-    [(or (StorePtr ptr value _) (StoreOwned ptr value _))
-      (match ptr
-        [(Var ptr-var)
-          (match (opt-licm-ptr-lookup (& state.ptrs) ptr-var)
-            [(or (DataSlot object) (InlineHeader object) (LocalHeader object))
-              (match value
-                [(Var var)
-                  (unless
-                    (opt-addr-taken-operand? value)
-                    (opt-licm-ptr-bind!
-                      (&mut state.ptrs)
-                      var
-                      (DataBuffer object)))]
-                [_ unit])]
-            [_ unit])]
-        [_ unit])]
     [(Alloc dst _) (opt-licm-ptr-bind! (&mut state.ptrs) dst (LocalObject dst))]
     [(AddrOf dst src _)
       (let
