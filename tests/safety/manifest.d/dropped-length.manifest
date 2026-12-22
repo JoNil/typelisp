@@ -1,0 +1,7 @@
+# Safety corpus cases: a bounds check guard must never read a length that was not loaded (#12438).
+# These run at -O1, where bounds-check versioning never runs, so they pin the abort but do not guard the bug.
+# tests/codegen/runtime.d/dropped-length.cases builds the same sources at -O2 as well, and that is what covers it.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+dropped_length_dominated_trap|run-trap|tests/safety/dropped_length_dominated_trap.tl|134|array index out of bounds: index=127 length=96
+dropped_length_family_trap|run-trap|tests/safety/dropped_length_family_trap.tl|134|array index out of bounds: index=96 length=96

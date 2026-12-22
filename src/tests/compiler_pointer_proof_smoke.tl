@@ -632,6 +632,7 @@
       true
       1
       driver.CompilerDriverAfterLoadObserver.None)
+      [(InvalidSysroot _) (io.panic "unexpected strict sysroot error")]
       [(Err error _)
         (let
           [message : diagnostic.CompilerDiagnostic (deref error)]

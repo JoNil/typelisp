@@ -1,0 +1,42 @@
+# An index mask computed signed before a loop and unsigned in it: the two differ
+# for a negative operand, so the bounds check must stay (#12434). The sources are
+# the safety corpus's. That corpus runs them at the default level only.
+do none
+target -
+opt 0 1 2 s
+
+case mask-sign-divide
+run build "{{root}}/tests/safety/mask_sign_divide_trap.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/mask{{exe}}"
+exit 0
+step read-negative
+exec "{{dir}}/mask{{exe}}" r -1
+exit nonzero
+stdout empty
+stderr contains array index out of bounds: index=80 length=8
+step write-negative
+exec "{{dir}}/mask{{exe}}" w -1
+exit nonzero
+stdout empty
+stderr contains array index out of bounds: index=80 length=8
+step write-in-range
+exec "{{dir}}/mask{{exe}}" w 5
+exit 42
+stderr empty
+
+case mask-sign-remainder
+run build "{{root}}/tests/safety/mask_sign_remainder_trap.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/mask{{exe}}"
+exit 0
+step read-negative
+exec "{{dir}}/mask{{exe}}" r -100
+exit nonzero
+stdout empty
+stderr contains array index out of bounds: index=16 length=8
+step write-negative
+exec "{{dir}}/mask{{exe}}" w -100
+exit nonzero
+stdout empty
+stderr contains array index out of bounds: index=16 length=8
+step write-in-range
+exec "{{dir}}/mask{{exe}}" w 5
+exit 42
+stderr empty

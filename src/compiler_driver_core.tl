@@ -307,6 +307,7 @@
     be_state.CompilerBackendState
     compiler_typecheck_core.TcJobState
     compiler_lower.CompilerLowerState)
+  (InvalidSysroot String)
   (Err
     (Box compiler_diagnostic.CompilerDiagnostic)
     compiler_diagnostic.CompilerAdvisoryList))
@@ -334,6 +335,7 @@
   (builtin-ids (__tl_dyn-array cbi.CompilerBuiltinIdsState))
   (lower-state-address (__tl_dyn-array i64))
   (load-session compiler_load.CompilerLoadSessionState)
+  (sysroot-strict bool)
   (typecheck-state compiler_typecheck_core.TcJobState)
   (backend-state be_state.CompilerBackendState)
   (typecheck-prefix-cache compiler_typecheck_core.TcPrefixSnapshotCacheState)
@@ -444,6 +446,7 @@
             builtin-cell
             lower-cell
             load-session
+            false
             typecheck-state
             backend-state
             (compiler_typecheck_core.tc-prefix-snapshot-cache-state-new)
@@ -1440,7 +1443,8 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]
-  [require-archive : bool]) : tli_cli.ResultTliCatalogOpen
+  [require-archive : bool]
+  [strict : bool]) : tli_cli.ResultTliCatalogOpen
   (compiler-driver-clear-last-hydrated-archive-path!)
   (tli_cli.tli-open-catalog-for-session!
     load-state
@@ -1449,7 +1453,8 @@
     stdlib-roots
     cfgs
     opt-level
-    require-archive))
+    require-archive
+    strict))
 
 (define (compiler-driver-open-package-tli-catalogs-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -1470,8 +1475,9 @@
     stdlib-roots
     cfgs
     opt-level
-    require-archive)
-    [(Err msg)
+    require-archive
+    false)
+    [(or (Err msg) (InvalidSysroot msg))
       (Err
         (box
           (compiler_diagnostic.compiler-diagnostic-at-start
@@ -3924,6 +3930,8 @@
         (compiler_ast_types.ast-node-pool-reader-clear!)
         (compiler-driver-restore-frontend-return-arena!)
         out)]
+    [(InvalidSysroot _)
+      (io.panic "compiler driver: unexpected strict sysroot error")]
     [(Err diag advisories)
       (compiler-driver-restore-frontend-return-arena!)
       (Emitted (Err diag) advisories)]))
@@ -5022,22 +5030,25 @@
     [load-start : i64 (events.compiler-phase-start)]
     ;; The sysroot archive is compiled for the executable code model (non-PIC),
     ;; so shared-object compiles stay on source stdlib.
-    (match (if (be_state.compiler-backend-state-shared-object-code-model?
-      (compiler-driver-state-backend state))
-      (begin
-        (compiler-driver-clear-last-hydrated-archive-path!)
-        (compiler_load.compiler-load-session-state-tli-release!
-          (& state.load-session))
-        tli_cli.ResultTliCatalogOpen.Ok)
-      (compiler-driver-open-tli-catalog-for-session!
-        (& state.load-session)
-        input-path
-        (compiler-driver-target-cfg-from-backend target)
-        (& stdlib-roots)
-        cfgs
-        opt-level
-        true))
-      [(Err tli-msg)
+    [opened : tli_cli.ResultTliCatalogOpen
+      (if (be_state.compiler-backend-state-shared-object-code-model?
+        (compiler-driver-state-backend state))
+        (begin
+          (compiler-driver-clear-last-hydrated-archive-path!)
+          (compiler_load.compiler-load-session-state-tli-release!
+            (& state.load-session))
+          tli_cli.ResultTliCatalogOpen.Ok)
+        (compiler-driver-open-tli-catalog-for-session!
+          (& state.load-session)
+          input-path
+          (compiler-driver-target-cfg-from-backend target)
+          (& stdlib-roots)
+          cfgs
+          opt-level
+          true
+          state.sysroot-strict))]
+    (match (& opened)
+      [(or (Err tli-msg) (InvalidSysroot tli-msg))
         (when
           (>= load-start -1)
           (events.compiler-phase-finish! load-start "load" input-path))
@@ -5052,12 +5063,15 @@
           ;; caller's arena before that arena is destroyed.
           (let
             [failed : ResultCompilerDriverLowered
-              (Err
-                (box
-                  (compiler_diagnostic.compiler-diagnostic-at-start
-                    (string.copy input-path)
-                    (string.copy (& tli-msg))))
-                (compiler-driver-state-advisories state))]
+              (match (& opened)
+                [(InvalidSysroot _) (InvalidSysroot (string.copy tli-msg))]
+                [_
+                  (Err
+                    (box
+                      (compiler_diagnostic.compiler-diagnostic-at-start
+                        (string.copy input-path)
+                        (string.copy tli-msg)))
+                    (compiler-driver-state-advisories state))])]
             (when
               route-source-allocations?
               (unsafe
@@ -6470,6 +6484,8 @@
         (compiler_ast_types.ast-node-pool-reader-clear!)
         (compiler-driver-restore-frontend-return-arena!)
         out)]
+    [(InvalidSysroot _)
+      (io.panic "compiler driver: unexpected strict sysroot error")]
     [(Err diag advisories)
       (compiler-driver-restore-frontend-return-arena!)
       (Err diag advisories)]))

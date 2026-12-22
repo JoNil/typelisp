@@ -130,7 +130,10 @@
         (return at))))
   -1)
 
-(define (mutations [object : String]) : graph.Status
+(define (compact-argument? [index : i64]) : bool
+  (and (> (io.arg-count) index) (string.eq (io.arg index) "compact")))
+
+(define (mutations [object : String] [compact? : bool]) : graph.Status
   (let
     [frames (try (canonical-frames "" false (cli-origins)))]
     [g : graph.Graph (graph.new)]
@@ -145,9 +148,16 @@
             "_tl_start"
             (build_id.Required 2)
             (byte_buf.as-bytes (& frames.manifest))
-            (byte_buf.as-bytes (& frames.profile))))]
+            (byte_buf.as-bytes (& frames.profile))
+            compact?))]
       [p : layout.Plan
-        (try (layout.plan! (&mut g) (graph.global (& g) "_tl_start")))]
+        (try
+          (layout.plan!
+            (&mut g)
+            (graph.global (& g) "_tl_start")
+            (if compact?
+              layout.compact-align
+              layout.page)))]
       [rw (load-header (& bytes) 6)]
       [rx (load-header (& bytes) 5)]
       [rw-file : i64 (+ rw 32)]
@@ -224,7 +234,8 @@
       (fixtures.check-semantic-bytes
         (io.read-file (string.copy (io.arg 2)))
         (io.read-file (string.copy (io.arg 3))))]
-    [(string.eq (io.arg 1) "--mutations") (mutations (string.copy (io.arg 2)))]
+    [(string.eq (io.arg 1) "--mutations")
+      (mutations (string.copy (io.arg 2)) (compact-argument? 3))]
     [(string.eq (io.arg 1) "--validate-image")
       (validate-image (string.copy (io.arg 2)))]
     [(string.eq (io.arg 1) "--compiler-frames")
@@ -238,6 +249,7 @@
         (io.arg 4)
         (linker.compiler-link-origins)
         (linker.RequireDwarf)
+        false
         false).result
         [(Linked) (graph.Status.Ok)]
         [(Failed failure) (graph.Status.Err failure.message)])]
@@ -252,7 +264,14 @@
     [(string.eq (io.arg 1) "--seal-semantic")
       (semantic-id (io.arg 2) (io.arg 3) (io.arg 4) (io.arg 5))]
     [else
-      (match (linker.link (io.arg 1) (io.arg 2) (io.arg 3) (cli-origins) false)
+      (match (linker.link-with-debug-sections
+        (io.arg 1)
+        (io.arg 2)
+        (io.arg 3)
+        (cli-origins)
+        (linker.Preserve)
+        (compact-argument? 4)
+        false).result
         [(Linked) (graph.Status.Ok)]
         [(Failed failure) (graph.Status.Err failure.message)])])
     [(Ok) 0]

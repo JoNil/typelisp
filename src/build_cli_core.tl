@@ -4714,6 +4714,7 @@
 
 (define (build-package-link-assembly
   [tools : (& native_tools.SourceToolBindings)]
+  [opt-level : i64]
   [debug? : bool]
   [kind : load.CompilerPkgKind]
   [name : (& str)]
@@ -4736,6 +4737,7 @@
         (string.copy obj-path)
         (string.copy artifact-path)
         link-inputs
+        opt-level
         debug?
         pdb-name
         external-fallback
@@ -8158,6 +8160,7 @@
                       [(Ok)
                         (build-package-link-assembly
                           tools
+                          opt-level
                           debug
                           kind
                           (& name)
@@ -8325,7 +8328,7 @@
                 lower-state)
               (build-package-runtime-scope-release! scope)
               (return 1))]
-          [(Err _ _) unit])]
+          [_ unit])]
       ;; Archive members may reference runtime entry points absent from the
       ;; consumer's IR. Preserve the runtime when linking those members.
       [_archive-runtime : unit
@@ -8734,37 +8737,86 @@
     (Failed String)))
 
 ;; A lib compile owns its instances of source stdlib templates: each takes the
-;; path row of the first declaration a module of BUNDLE owns, so its archive
-;; defines it under a package symbol unlike any importer's instance (#12342).
+;; path row of the first declaration of SOURCES, so its archive defines it under
+;; a package symbol unlike any importer's instance (#12342). An instance module
+;; is the library's when its modules import it, also through another instance,
+;; whichever stdlib file instantiated it first (#12445). An instance function
+;; keeps its template's module, which the interface does not list, so only
+;; lowering asks for FUNCTIONS?.
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-lib-instance-paths
     [decls : (& ast.AstDeclList)]
     [paths : ast.AstDeclPathList]
-    [bundle : (& tli.TliBundle)])
+    [sources : (& (__tl_dyn-array tli_extract.TliSource))]
+    [functions? : bool])
     (:cold) : ast.AstDeclPathList
     (let
       [len : i64 (ast.ast-decl-path-list-len (& paths))]
       [instances : (__tl_dyn-array bool) (__tl_make-array bool len)]
+      [imported : build_string_i64_map.Map
+        (build_string_i64_map.with-capacity 16)]
+      [grown : bool true]
       [found : bool false]
       [consumer : i64 -1]
-      (for [index
-        (iterator.range
-          0
-          (if (< len (ast.ast-decl-list-len decls))
-            len
-            (ast.ast-decl-list-len decls)))]
-        (match (ast.ast-decl-unwrapped-ref
-          (ast.ast-decl-list-ref-borrowed decls index))
-          [(DefFn _ name _ _ _ _)
-            (when
-              (and
-                (spec.spec-specialization-instance-id? name)
-                (load.compiler-load-stdlib-import?
-                  (& (ast.ast-decl-path-list-get (& paths) index ""))))
-              (set! (array-ref instances index) true)
-              (set! found true))]
-          [_ unit]))
+      (while grown
+        (set! grown false)
+        (let
+          [own? : bool false]
+          (for [index
+            (iterator.range
+              0
+              (if (< len (ast.ast-decl-list-len decls))
+                len
+                (ast.ast-decl-list-len decls)))]
+            (let
+              [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+              [stdlib? : bool (load.compiler-load-stdlib-import? (& path))]
+              (match (ast.ast-decl-unwrapped-ref
+                (ast.ast-decl-list-ref-borrowed decls index))
+                [(Module id)
+                  (let
+                    [module : String (ci.intern-str id)]
+                    (set!
+                      own?
+                      (and
+                        stdlib?
+                        (build_string_i64_map.contains?
+                          (& imported)
+                          (string.copy (& module)))
+                        (not
+                          (string.eq
+                            (&
+                              (load.compiler-load-canonical-module-id-from-path
+                                (& path)))
+                            (& module))))))]
+                [(Import _ (Spec _ name expected _ _))
+                  (when
+                    (or own? (not stdlib?))
+                    (let
+                      [module : String
+                        (match expected
+                          [(Some id) (ci.intern-str id)]
+                          [(No) (string.copy name)])]
+                      (unless
+                        (build_string_i64_map.contains?
+                          (& imported)
+                          (string.copy (& module)))
+                        (build_string_i64_map.insert-ref!
+                          (&mut imported)
+                          module
+                          1)
+                        (set! grown true))))]
+                [(DefFn _ name _ _ _ _)
+                  (when
+                    (and
+                      functions?
+                      stdlib?
+                      (spec.spec-specialization-instance-id? name))
+                    (set! (array-ref instances index) true))]
+                [_ unit])
+              (when (and own? stdlib?) (set! (array-ref instances index) true))
+              (when (array-ref instances index) (set! found true))))))
       (unless found (return paths))
       (for [index (iterator.range 0 len)]
         (let
@@ -8773,13 +8825,9 @@
             (and
               (< consumer 0)
               (not (load.compiler-load-stdlib-import? (& path))))
-            (let
-              [module : String
-                (load.compiler-load-canonical-module-id-from-path (& path))]
-              (for [m (iterator.range 0 (array-length bundle.modules))]
-                (when
-                  (string.eq (& (array-ref bundle.modules m).name) (& module))
-                  (set! consumer index)))))))
+            (when
+              (>= (tli_extract.tli-extract-source-for-path sources (& path)) 0)
+              (set! consumer index)))))
       (when (< consumer 0) (return paths))
       (let
         [out : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity len)]
@@ -8822,13 +8870,6 @@
     (let
       [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
       [checked-program : ast.AstProgram (tc_core.tc-context-program ctx)]
-      [checked-paths : ast.AstDeclPathList
-        (match (& checked-program)
-          [(ast.AstProgram.Program decls-box)
-            (build-package-lib-instance-paths
-              (& (deref decls-box))
-              checked-paths
-              (& (deref bundle)))])]
       [lower-state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
       [lower-mode : lower.CompilerLowerMode
         (compiler_driver_core.compiler-driver-lower-mode-for-target target mode)]
@@ -9395,6 +9436,12 @@
                     (build-package-clean-stage (& stage))
                     (events.report-error message)
                     (return 1)])]
+              [checked-paths : ast.AstDeclPathList
+                (build-package-lib-instance-paths
+                  (& checked-decls)
+                  checked-paths
+                  (& pre-sources)
+                  false)]
               [all-sources : (__tl_dyn-array tli_extract.TliSource)
                 (tli_extract.tli-extract-add-package-template-sources
                   (& templates)
@@ -9447,7 +9494,11 @@
                     (build-package-lib-lower-and-emit
                       ctx
                       env
-                      checked-paths
+                      (build-package-lib-instance-paths
+                        (& checked-decls)
+                        checked-paths
+                        (& pre-sources)
+                        true)
                       job
                       let-facts
                       (&mut bundle)
@@ -11653,9 +11704,8 @@
           (test_cli_core.tltest-inline-typecheck-file-with-cfg
             (& source)
             (& resolved.stdlib-bindings)
-            (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
-              target
-              (& resolved.values.cfgs))
+            target
+            (& resolved.values.cfgs)
             "typecheck-prefix-inline-build")]
         (if (= inline-test-status 0)
           (begin
@@ -12317,16 +12367,6 @@
         [else
           (set! source (string.copy (& args.arg)))
           (set! has-source true)]))
-    (unless
-      args.failed
-      (let
-        [sysroot-error : String
-          (tli_cli.tli-build-sysroot-error
-            (& options.paths.sysroot)
-            options.target)]
-        (when
-          (> (string.string-length (& sysroot-error)) 0)
-          (cli_option.cli-args-fail! (&mut args) sysroot-error))))
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)

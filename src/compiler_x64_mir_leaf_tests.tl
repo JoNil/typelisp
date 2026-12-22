@@ -10720,6 +10720,83 @@ good:
       "line row")
     (test.assert-i64-eq b.rows.len 4 "rows kept")))
 
+;; #12450: whatever form enters an emptied stub's block goes to the shared one,
+;; a `jmp` as well as a `jcc`; the same number elsewhere is no block and stays.
+(test
+  mir-every-entry-of-a-shared-abort-stub-moves
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [seen (lmap.with-capacity 4)]
+    [tramps (phi_tramps.new)]
+    [first : i64 3]
+    [oob "tl_oob_abort"]
+    [ops
+      (array
+        mir_obj.mir-op-jcc
+        mir_obj.mir-op-jmp
+        mir_obj.mir-op-blk-label
+        mir_obj.mir-op-jcc-local
+        mir_obj.mir-op-mov-ri)]
+    ;; Body blocks 0..2, all code in block 0: each form names block 2, the
+    ;; kept stub 3 and the emptied stub 4.
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [k (iterator.range 0 5)]
+      (for [t (iterator.range 2 5)]
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          (array-ref ops k)
+          8
+          0
+          0
+          0
+          0
+          0
+          0
+          (if (= k 2)
+            (bit-or (shl 7 20) t)
+            t))))
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [k (iterator.range 0 2)]
+      (phi_tramps.push-ref!
+        (&mut tramps)
+        (mir_leaf.PhiTramp
+          0
+          0
+          (abort-stub-block! (&mut b) (&mut seen) 0 oob -1 false)
+          true
+          0)))
+    (test.assert-i64-eq
+      (array-ref tramps.slots 1).mir-blk
+      first
+      "stub 4 shares stub 3")
+    (mir_leaf.enter-shared-stubs! (&mut b) first (& tramps))
+    (for [k (iterator.range 0 5)]
+      (let
+        [at : i64 (* k 3)]
+        [high : i64
+          (if (= k 2)
+            (shl 7 20)
+            0)]
+        (test.assert-i64-eq
+          (array-ref b.instrs.slots at).imm
+          (+ high 2)
+          "a body block stays")
+        (test.assert-i64-eq
+          (array-ref b.instrs.slots (+ at 1)).imm
+          (+ high 3)
+          "the kept stub stays")
+        (test.assert-i64-eq
+          (array-ref b.instrs.slots (+ at 2)).imm
+          (if (< k 3)
+            (+ high 3)
+            4)
+          "only a block operand moves to the kept stub")))
+    (let
+      [hit (mir_leaf.blk-targets (& b) b.block-starts.len)]
+      (test.assert-true (array-ref hit 3) "the kept stub is entered")
+      (test.assert-true (not (array-ref hit 4)) "the emptied block is not"))))
+
 (define (encode-len [ins : (& mir_obj.MirInstr)]) : i64
   (let
     [code (mir_obj.mir-code-new)]
@@ -15079,9 +15156,18 @@ entry:
 
 (test
   mir-fixed-zero-fill-linux-and-win64
+  ;; The loops that sum an array keep their bounds check while bce_version is
+  ;; off, so the program defines the abort helper the check calls.
   (let
     [src
-      "(define (zero-small [n : i64]) : i64
+      "(define (die [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (die code))
+(unsafe
+  (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
+    (:export-symbol \"tl_oob_abort_at\") : never
+    (die (+ 100 i))))
+(define (zero-small [n : i64]) : i64
   (let
     [buf : (Array i32 64) (make-array i32 64)]
     [i : i64 0]
@@ -15171,10 +15257,20 @@ entry:
               "zero-large-flat inlines tl_mem_fill8")
             (when
               (= lvl 2)
-              (test.assert-i64-eq
-                (unit-fn-op-count (& u) "zero_small" mir_obj.mir-op-call-sym)
-                0
-                "zero-small inlines tl_mem_fill8")
+              ;; Its only call is the bounds check's abort.
+              (let
+                [small : i64 (unit-find-fn (& u) "_tl_zero_small")]
+                (test.assert-true (>= small 0) "zero-small lowers through MIR")
+                (test.assert-i64-eq
+                  (unit-fn-op-count (& u) "zero_small" mir_obj.mir-op-call-sym)
+                  1
+                  "zero-small calls one symbol")
+                (test.assert-true
+                  (unit-fn-has-sym? (& u) small ".L_tl_abort_tl_oob_abort_at")
+                  "zero-small calls the bounds abort")
+                (test.assert-true
+                  (not (unit-fn-has-sym? (& u) small "tl_mem_fill8"))
+                  "zero-small inlines tl_mem_fill8"))
               (test.assert-i64-eq
                 (unit-fn-op-count (& u) "zero_small" mir_obj.mir-op-store-xmm)
                 16
