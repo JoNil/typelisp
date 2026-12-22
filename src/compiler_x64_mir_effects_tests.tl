@@ -805,6 +805,43 @@
     (spot (mk mo.mir-op-call-m 8 0 0 3 1 3 0 8) "call *8(%rbx,%rcx,8) >")
     (spot (mk mo.mir-op-ret 0 0 0 0 0 0 0 0) "ret > %rsp")))
 
+;; What reads a global's cell in place of a loaded value uses its other operand and
+;; nothing for the address.
+(test
+  x64-mir-effects-global-cell-operands
+  (let
+    [fp : i64 mo.mir-op-fp]
+    [add : i64 mo.mir-alu-add]
+    [rip : i64 mo.mir-rip-reg]
+    [sym : i64 0x100000000]
+    (for [ins
+      (array
+        (mk mo.mir-op-alu-rm-sym 8 add 3 0 0 0 0 0)
+        (mk mo.mir-op-imul-rm-sym 8 0 3 0 0 0 0 0)
+        (mk mo.mir-op-load-sym 8 0 3 0 0 0 0 0))]
+      (test.assert-string-eq (spell (fx.mir-instr-uses (& ins))) " %rbx" "uses")
+      (test.assert-string-eq
+        (spell (fx.mir-instr-writes (& ins)))
+        " %rbx"
+        "writes"))
+    (for [ins
+      (array
+        (mk mo.mir-op-alu-mr 8 add 3 rip no-reg 0 0 sym)
+        (mk mo.mir-op-cmp-mr 8 0 3 rip no-reg 0 0 sym))]
+      (test.assert-true (emits? (& ins)) "encodes")
+      (test.assert-string-eq (spell (fx.mir-instr-uses (& ins))) " %rbx" "uses")
+      (test.assert-string-eq (spell (fx.mir-instr-writes (& ins))) "" "writes"))
+    (for [ins
+      (array
+        (mk fp 8 mo.mir-fp-arith 3 rip no-reg 0 5 sym)
+        (mk fp 8 mo.mir-fp-load 3 rip no-reg 0 0 sym))]
+      (test.assert-true (emits? (& ins)) "encodes")
+      (test.assert-string-eq (spell (fx.mir-instr-uses (& ins))) " xmm3" "uses")
+      (test.assert-string-eq
+        (spell (fx.mir-instr-writes (& ins)))
+        " xmm3"
+        "writes"))))
+
 (test
   x64-mir-effects-spot-vector-rows
   (let
