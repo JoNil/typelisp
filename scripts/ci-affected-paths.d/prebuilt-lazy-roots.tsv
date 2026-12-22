@@ -1,2 +1,3 @@
 path	required	advisory	reason
 tests/cli/public-prebuilt-lazy-roots.cases	stage2-public-tool-cli-transcripts-4	@corpus	Deferred rows of several stdlib imports against the source stdlib, output and diagnostics.
+tests/cli/public-prebuilt-module-calls.cases	stage2-public-tool-cli-transcripts-4	@corpus	One call per stdlib module with aggregate types, compiled against the prebuilt stdlib.
