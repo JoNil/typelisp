@@ -77628,53 +77628,8 @@
         (set! eager.slots merged.slots)
         (set! eager.len merged.len))]))
 
-(define (lower-any-referenced-extern-has-inline-ir?
-  [facts-ptr : i64]
-  [needed-syms : (& lower_i64_i64_map.Map)]
-  [cur-externs : (& ir.CompilerIrExternBuilder)]) : bool
-  (if (= facts-ptr 0)
-    false
-    (unsafe
-      (let
-        [facts : tli_hydrate.TliHydratedFacts
-          (ptr-read
-            (int->ptr
-              (cast facts-ptr : u64)
-              : (Ptr tli_hydrate.TliHydratedFacts)))]
-        (for [ei (iterator.range 0 cur-externs.len)]
-          (match (& (array-ref cur-externs.slots ei))
-            [(ir.CompilerIrExtern.Extern ename _ _ _ _ elink _ provided _ _ _ _)
-              (when
-                (and
-                  (not provided)
-                  (>= elink 0)
-                  (lower_i64_i64_map.contains?
-                    needed-syms
-                    (ir.compiler-ir-symbol-id ename)))
-                (let
-                  [slot : i64
-                    (tli_hydrate.tli-hydrated-facts-fn-summary-slot-by-link
-                      (& facts)
-                      elink)]
-                  (when
-                    (>= slot 0)
-                    (let
-                      [eflags : i64
-                        (tli_hydrate.tli-hydrated-facts-fn-summary-at
-                          (& facts)
-                          slot).effect-flags]
-                      [ir-len : i64
-                        (tli_hydrate.tli-hydrated-facts-fn-summary-at
-                          (& facts)
-                          slot).inline-ir-len]
-                      (when
-                        (and
-                          (!= (bit-and eflags tli.tli-fn-has-inline-ir) 0)
-                          (> ir-len 0))
-                        (return true))))))]))
-        false))))
-
-;; An inlined body can bring in calls that nothing here declares. Its types'
+;; A hydrated extern's signature names types that no lowered body has laid out,
+;; and an inlined body can bring in calls that nothing here declares. Their
 ;; layouts must be known before the typecheck owner is retired.
 (define (lower-warm-hydrated-type-layouts! [ctx : tc_core.TcContext]) : unit
   (tc_core.tc-with-tli-facts
@@ -77981,13 +77936,7 @@
         eager-decl-indices
         (&mut mat-externs)
         (& mat-indices))
-      (when
-        (lower-any-referenced-extern-has-inline-ir?
-          (tc_core.tc-job-state-tli-facts-ptr
-            (tc_core.tc-context-job-state pass.ctx))
-          (& needed-syms)
-          (& (deref cur-externs)))
-        (lower-warm-hydrated-type-layouts! pass.ctx)))))
+      (lower-warm-hydrated-type-layouts! pass.ctx))))
 
 (define (lower-decls-record-hydrated-cleanup!
   [decl-ctx : tc_core.TcContext]
