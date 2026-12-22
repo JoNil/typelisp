@@ -1,10 +1,10 @@
-# Compile one program per stdlib module that declares a struct or enum, against
-# the prebuilt stdlib. Each imports only that module and calls one of its
-# functions. A type that only an inlined body reaches is named nowhere else, and
-# its layout must still be known.
+# Compile one program per stdlib module that declares a struct or enum, nested
+# modules included, against the prebuilt stdlib. Each names one function of its
+# module. A type that only a signature or an inlined body reaches is named
+# nowhere else, and its layout must still be known.
 do none
 target -
-opt 2 s
+opt 0 2 s
 
 case prebuilt-stdlib-module-calls
 file arena.tl
@@ -47,6 +47,31 @@ file byte_reader.tl
 (define (main) : i64
   (let [r (m.range-present? 3 3 3)] 42))
 end-file
+file compress_deflate.tl
+(import stdlib.compress.deflate as m)
+(define (main) : i64
+  (let  [r (m.default-limits)] 42))
+end-file
+file compress_deflate_encode.tl
+(import stdlib.compress.deflate_encode as m)
+(define (main) : i64
+  (let  [r (m.encode-tree-new 3)] 42))
+end-file
+file compress_zlib.tl
+(import stdlib.compress.zlib as m)
+(define (use [p0 : (m.DecodeMember state)] [p1 : (&mut staging bytes)] [p2 : (&mut source m.DecodeInput)] [p3 : (&mut output bytes)] [p4 : (& reader-input bytes)] [p5 : (-> (& reader-input bytes) (&mut chunk bytes) m.DecodeRead)] [p6 : bool]) : m.DecodeAdapterStep
+  (m.decode-pull! p0 p1 p2 p3 p4 p5 p6))
+(define g use)
+(define (main) : i64 42)
+end-file
+file compress_zlib_encode.tl
+(import stdlib.compress.zlib_encode as m)
+(import stdlib.compress.zlib)
+(define (use [p0 : (m.EncodeMember state)] [p1 : (&mut staging bytes)] [p2 : (&mut source zlib.DecodeInput)] [p3 : (&mut output bytes)] [p4 : (& reader-input bytes)] [p5 : (-> (& reader-input bytes) (&mut chunk bytes) zlib.DecodeRead)] [p6 : bool]) : m.EncodeAdapterStep
+  (m.encode-pull! p0 p1 p2 p3 p4 p5 p6))
+(define g use)
+(define (main) : i64 42)
+end-file
 file concurrency_registry.tl
 (import stdlib.concurrency_registry as m)
 (define (main) : i64
@@ -88,6 +113,23 @@ file crypto_ed25519.tl
 (import stdlib.crypto_ed25519 as m)
 (define (main) : i64
   (let [r (m.rejection 3)] 42))
+end-file
+file crypto_ed25519_load_base.tl
+(import stdlib.crypto_ed25519 as m)
+(define (use [p0 : m.Curve] [p1 : m.EdPoint]) : unit
+  (unsafe (m.load-base! p0 p1)))
+(define g use)
+(define (main) : i64 42)
+end-file
+file crypto_ed25519_scalar_mul_add.tl
+(import stdlib.crypto_ed25519 as m)
+(define (main) : i64
+  (let [a0 : (Array u8 32) (make-array u8 32)] [a1 : (Array u8 32) (make-array u8 32)] [a2 : (Array u8 32) (make-array u8 32)] [r (m.scalar-mul-add a0 a1 a2)] 42))
+end-file
+file crypto_ed25519_scalar_reduce.tl
+(import stdlib.crypto_ed25519 as m)
+(define (main) : i64
+  (let [a0 : (Array u8 64) (make-array u8 64)] [r (m.scalar-reduce a0)] 42))
 end-file
 file crypto_hkdf_sha256.tl
 (import stdlib.crypto_hkdf_sha256 as m)
@@ -189,6 +231,11 @@ file crypto_sha512.tl
 (define (main) : i64
   (let [r (m.new)] 42))
 end-file
+file crypto_sha512_initial_state.tl
+(import stdlib.crypto_sha512 as m)
+(define (main) : i64
+  (let [a0 : (Array u64 8) (make-array u64 8)] [r (m.initial-state a0)] 42))
+end-file
 file crypto_x25519.tl
 (import stdlib.crypto_x25519 as m)
 (define (use [p0 : (& m.Ephemeral)]) : unit
@@ -276,6 +323,11 @@ file local_ipc.tl
 (define (main) : i64
   (let [r (m.peer-unknown)] 42))
 end-file
+file local_ipc_connect.tl
+(import stdlib.local_ipc as m)
+(define g m.connect)
+(define (main) : i64 5)
+end-file
 file local_ipc_linux.tl
 (import stdlib.local_ipc_linux as m)
 (define (main) : i64
@@ -306,10 +358,218 @@ file net.tl
 (define (main) : i64
   (let [r (m.clock-error)] 42))
 end-file
+file net_connect.tl
+(import stdlib.net.connect as m)
+(import stdlib.net.resolver_query as query)
+(import stdlib.net)
+(define (use [p0 : net.TcpStream] [p1 : query.QueryError] [p2 : m.Attempts]) : m.Result
+  (m.stop-connected p0 p1 p2))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_dns_name.tl
+(import stdlib.net.dns_name as m)
+(define (main) : i64
+  (let  [r (m.parse "12")] 42))
+end-file
+file net_dns_wire.tl
+(import stdlib.net.dns.wire as m)
+(import stdlib.byte_buf)
+(define (use [p0 : byte_buf.ByteBuf] [p1 : i64]) : byte_buf.ByteBuf
+  (m.push-u16 p0 p1))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_auth.tl
+(import stdlib.net.http_auth as m)
+(define (use [p0 : (& budget m.AuthBudget)] [p1 : m.HttpAuthErrorKind] [p2 : i64]) : m.HttpAuthError
+  (m.auth-error p0 p1 p2))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_auth_wire.tl
+(import stdlib.net.http_auth_wire as m)
+(import stdlib.net.http_body_source as source)
+(import stdlib.net.http_exchange as exchange)
+(define (use [p0 : m.AuthFrame] [p1 : m.OpenResult] [p2 : (source.HttpBodySource input)] [p3 : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)] [p4 : (&mut i64)]) : m.SourceRound
+  (m.send-source-frame p0 p1 p2 p3 p4))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_auth_wire_send_frame.tl
+(import stdlib.net.http_auth_wire as m)
+(import stdlib.net.http_exchange as exchange)
+(define (use [p0 : m.AuthFrame] [p1 : m.AuthTransport] [p2 : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)] [p3 : (&mut i64)]) : m.Round
+  (m.send-frame p0 p1 p2 p3))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_body_decode.tl
+(import stdlib.net.http_body_decode as m)
+(import stdlib.net.http_types)
+(import stdlib.net.http_trailer)
+(define (use [p0 : http_types.HttpResponseBodyPlan] [p1 : m.HttpBodyTransport] [p2 : m.HttpBodyDecodeLimits] [p3 : m.HttpBodyChunkLimits] [p4 : http_trailer.HttpResponseTrailerParser]) : m.HttpBodyDecoderNewResult
+  (m.body-decoder-new-chunked p0 p1 p2 p3 p4))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_body_encode.tl
+(import stdlib.net.http_body_encode as m)
+(define (use [p0 : (&mut m.HttpRequestBodyEncoder)] [p1 : m.HttpRequestBodyPhase] [p2 : m.HttpRequestBodyErrorKind]) : m.HttpRequestBodyStep
+  (m.request-body-fail! p0 p1 p2))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_body_source.tl
+(import stdlib.net.http_body_source as m)
+(define (use [p0 : (m.HttpBodyFactory input)] [p1 : m.HttpBodyReplayToken] [p2 : m.HttpBodyCancellation]) : (m.HttpBodyFactoryStep input)
+  (m.body-factory-create p0 p1 p2))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_client.tl
+(import stdlib.net.http_client as m)
+(import stdlib.net.resolver_query as query)
+(import stdlib.net.http_origin_auth as oauth)
+(import stdlib.net.resolver)
+(import stdlib.net.http_pool as pool)
+(import stdlib.net.http_redirect as redirect)
+(define (use [p0 : (&mut m.HttpClient)] [p1 : (&mut resolver.Resolver)] [p2 : (&mut oauth.AuthSession)] [p3 : redirect.HttpRedirectRequest] [p4 : (m.AuthHeld input)] [p5 : (pool.HttpPoolAuthResult input)] [p6 : redirect.HttpRedirectHistory] [p7 : m.HttpClientProgress] [p8 : query.Capabilities]) : m.HttpClientResult
+  (m.settle-auth! p0 p1 p2 p3 p4 p5 p6 p7 p8))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_collect.tl
+(import stdlib.net.http_collect as m)
+(import stdlib.net.http_exchange as exchange)
+(define (use [p0 : exchange.HttpExchangeBody] [p1 : m.HttpCollectLimit]) : m.HttpCollectStep
+  (m.collect-start p0 p1))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_connector.tl
+(import stdlib.net.http_connector as m)
+(import stdlib.net)
+(define (use [p0 : net.TcpStream] [p1 : m.HttpTransportErrorKind] [p2 : m.HttpTransportRetrySafety] [p3 : String]) : m.HttpConnectResult
+  (m.rollback-connected p0 p1 p2 p3))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_exchange.tl
+(import stdlib.net.http_exchange as m)
+(import stdlib.net.http_body_decode as body)
+(define (use [p0 : i64] [p1 : (-> i64 (&mut buffer bytes) m.HttpExchangeIo)] [p2 : (-> i64 (& buffer bytes) m.HttpExchangeIo)] [p3 : (-> i64 unit)] [p4 : body.HttpBodyTransport]) : m.HttpExchangeAdapter
+  (m.exchange-adapter p0 p1 p2 p3 p4))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_head_codec.tl
+(import stdlib.net.http_head_codec as m)
+(import stdlib.net.http_types)
+(define (use [p0 : http_types.HttpMethod] [p1 : http_types.HttpRequestTarget] [p2 : http_types.HttpHeaders] [p3 : http_types.HttpRequestBodyIntent] [p4 : http_types.HttpHeadLimits]) : m.HttpRequestSerializeResult
+  (m.serialize-request-head p0 p1 p2 p3 p4))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_origin_auth.tl
+(import stdlib.net.http_origin_auth as m)
+(import stdlib.net.http_body_source as source)
+(import stdlib.net.http_auth_wire as wire)
+(import stdlib.net.http_exchange as exchange)
+(define (use [p0 : (&mut m.AuthSession)] [p1 : wire.AuthFrame] [p2 : wire.AuthTransport] [p3 : (source.HttpBodySource input)] [p4 : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]) : wire.SourceRound
+  (m.send-source-on-transport p0 p1 p2 p3 p4))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_pool.tl
+(import stdlib.net.http_pool as m)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_auth_wire as wire)
+(import stdlib.net.http_origin_auth as oauth)
+(import stdlib.net.url)
+(define (use [p0 : (&mut oauth.AuthSession)] [p1 : wire.AuthFrame] [p2 : wire.AuthTransport] [p3 : (m.PoolAuthBody input)] [p4 : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)] [p5 : (& url.HttpOrigin)]) : (m.AuthSent input)
+  (m.send-auth-body! p0 p1 p2 p3 p4 p5))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_redirect.tl
+(import stdlib.net.http_redirect as m)
+(import stdlib.net.http_types as http)
+(import stdlib.net.url)
+(define (use [p0 : url.HttpUrl] [p1 : http.HttpMethod] [p2 : http.HttpRequestBodyPlan] [p3 : http.HttpHeaders] [p4 : (& (Slice m.HttpRedirectProvenance))]) : m.HttpRedirectRequestResult
+  (m.redirect-request p0 p1 p2 p3 p4))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_redirect_chain.tl
+(import stdlib.net.http_redirect_chain as m)
+(import stdlib.net.http_body_encode as encode)
+(import stdlib.net.http_origin_auth as auth)
+(import stdlib.net.http_trailer_policy as policy)
+(import stdlib.net.http_redirect as redirect)
+(define (use [p0 : redirect.HttpRedirectRequest] [p1 : (m.ChainBodyInput input)] [p2 : redirect.HttpRedirectPolicy] [p3 : auth.DriverLimits] [p4 : encode.HttpRequestBodyLimits] [p5 : policy.HttpTrailerPolicy] [p6 : m.ChainDeadline] [p7 : auth.AuthCallbacks]) : m.ChainStep
+  (m.start-owned p0 p1 p2 p3 p4 p5 p6 p7))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_trailer.tl
+(import stdlib.net.http_trailer as m)
+(import stdlib.net.http_types)
+(import stdlib.net.http_trailer_policy)
+(define (use [p0 : m.HttpResponseTrailerLimits] [p1 : http_trailer_policy.HttpTrailerPolicy] [p2 : http_types.HttpHeaderNameSet]) : m.HttpResponseTrailerParserNewResult
+  (m.response-trailer-parser-new p0 p1 p2))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_trailer_policy.tl
+(import stdlib.net.http_trailer_policy as m)
+(import stdlib.net.http_types)
+(define (use [p0 : m.HttpTrailerPolicy] [p1 : http_types.HttpHeaderName] [p2 : http_types.HttpHeaderSensitivity] [p3 : m.HttpTrailerMultiplicity]) : m.HttpTrailerPolicyAddResult
+  (m.trailer-policy-add p0 p1 p2 p3))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_http_types.tl
+(import stdlib.net.http_types as m)
+(define (use [p0 : m.HttpHeaders] [p1 : m.HttpHeaderField]) : m.HttpHeaders
+  (m.headers-append p0 p1))
+(define g use)
+(define (main) : i64 42)
+end-file
 file net_idna.tl
 (import stdlib.net_idna as m)
 (define (main) : i64
   (let [r (m.to-ascii "12")] 42))
+end-file
+file net_idna_nfc.tl
+(import stdlib.net.idna_nfc as m)
+(define (main) : i64
+  (let  [r (m.compose 3 3)] 42))
+end-file
+file net_idna_punycode.tl
+(import stdlib.net.idna_punycode as m)
+(define (use [p0 : (& (Slice u8))] [p1 : (&mut m.Decoded)]) : m.DecodeResult
+  (m.decode! p0 p1))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_idna_rules.tl
+(import stdlib.net.idna_rules as m)
+(import stdlib.idna_unicode12 as ucd)
+(define (use [p0 : (& (Slice ucd.ScalarProperties))]) : m.Bidi
+  (m.bidi p0))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_ip.tl
+(import stdlib.net.ip as m)
+(define (main) : i64
+  (let [a0 : (Array u16 8) (make-array u16 8)] [r (m.ipv6-from-segments a0)] 42))
+end-file
+file net_ip_ipv6_from_segments.tl
+(import stdlib.net.ip as m)
+(define (main) : i64
+  (let [a0 : (Array u16 8) (make-array u16 8)] [r (m.ipv6-from-segments a0)] 42))
 end-file
 file net_linux.tl
 (import stdlib.net_linux as m)
@@ -325,6 +585,159 @@ file net_linux_sys.tl
 (import stdlib.net_linux_sys as m)
 (define (main) : i64
   (let [r (m.empty-native-address)] 42))
+end-file
+file net_resolver.tl
+(import stdlib.net.resolver as m)
+(import stdlib.net.resolver_query as query)
+(define (use [p0 : (&mut m.Resolver)] [p1 : (& str)] [p2 : m.Request] [p3 : query.Runtime]) : m.ResolveResult
+  (m.resolve! p0 p1 p2 p3))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_resolver_cache.tl
+(import stdlib.net.resolver_cache as m)
+(import stdlib.net.dns.wire)
+(define (use [p0 : (&mut m.Cache)] [p1 : (& wire.DnsQuestion)] [p2 : i64] [p3 : (& wire.DnsName)] [p4 : m.NegativeKind] [p5 : m.NegativeSoa]) : m.InsertResult
+  (m.insert-negative! p0 p1 p2 p3 p4 p5))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_resolver_config.tl
+(import stdlib.net.resolver_config as m)
+(define (use [p0 : m.ConfigSource] [p1 : i64] [p2 : i64] [p3 : m.ConfigErrorKind]) : m.ConfigError
+  (m.error-at p0 p1 p2 p3))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_resolver_config_adapters_windows.tl
+(import stdlib.net.resolver_config.adapters_windows as m)
+(import stdlib.net.resolver_config as config)
+(define (use [p0 : (__tl_dyn-array u64)] [p1 : u64] [p2 : i64] [p3 : config.HostsSnapshot]) : config.ResolverConfigResult
+  (m.decode p0 p1 p2 p3))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_resolver_config_linux.tl
+(import stdlib.net.resolver_config_linux as m)
+(import stdlib.net.resolver_config as config)
+(import stdlib.io)
+(define (use [p0 : config.ConfigSource] [p1 : io.FileHandle] [p2 : (-> (& io.FileHandle) i64 io.ResultIoRead)] [p3 : (-> io.FileHandle io.ResultIoUnit)]) : m.ConfigBytesResult
+  (m.read-open-source p0 p1 p2 p3))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_resolver_config_windows.tl
+(import stdlib.net.resolver_config_windows as m)
+(import stdlib.net.resolver_config as config)
+(define (use [p0 : (-> config.HostsSnapshotResult)] [p1 : (-> config.HostsSnapshot config.ResolverConfigResult)]) : config.ResolverConfigResult
+  (m.load-with p0 p1))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_resolver_hosts_windows.tl
+(import stdlib.net.resolver_hosts_windows as m)
+(define (main) : i64
+  (let  [r (m.failure 3)] 42))
+end-file
+file net_resolver_iphelper_windows.tl
+(import stdlib.net.resolver_iphelper_windows as m)
+(define (use [p0 : (& m.Loader)]) : m.LoadResult
+  (unsafe (m.candidate p0)))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_resolver_linux.tl
+(import stdlib.net.resolver_linux as m)
+(import stdlib.net.resolver_config)
+(define (use [p0 : resolver_config.ResolverConfigResult]) : m.OpenResult
+  (m.open p0))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_resolver_policy.tl
+(import stdlib.net.resolver_policy as m)
+(import stdlib.net.resolver_config as config)
+(define (use [p0 : (& snapshot config.ResolverConfig)] [p1 : m.Host] [p2 : m.FamilyPolicy]) : m.Plan
+  (m.plan-host p0 p1 p2))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_resolver_query.tl
+(import stdlib.net.resolver_query as m)
+(import stdlib.net)
+(define (use [p0 : (&mut m.QueryBudget)] [p1 : m.Attempt] [p2 : m.AnswerIdentity] [p3 : bool] [p4 : m.Transport] [p5 : net.NetAdapter] [p6 : (-> m.QueryId)]) : m.Exchange
+  (m.exchange-with-adapter p0 p1 p2 p3 p4 p5 p6))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_resolver_windows.tl
+(import stdlib.net.resolver_windows as m)
+(import stdlib.net.resolver_config)
+(define (use [p0 : resolver_config.ResolverConfigResult]) : m.OpenResult
+  (m.open p0))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_tls_client.tl
+(import stdlib.net.tls_client as m)
+(import stdlib.net.tls_wire as wire)
+(import stdlib.net.tls_client_hello as hello)
+(import stdlib.net.tls_transcript as transcript)
+(define (use [p0 : hello.Offer] [p1 : m.Authentication] [p2 : m.Randomness] [p3 : wire.TlsWireLimits] [p4 : transcript.TlsTranscriptLimits]) : m.Start
+  (m.start p0 p1 p2 p3 p4))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_tls_client_hello.tl
+(import stdlib.net.tls_client_hello as m)
+(import stdlib.byte_buf as buf)
+(define (use [p0 : (& m.Offer)] [p1 : (& bytes)] [p2 : (& bytes)] [p3 : (& bytes)]) : buf.ByteBuf
+  (m.encode p0 p1 p2 p3))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_tls_client_keys.tl
+(import stdlib.net.tls_client_keys as m)
+(import stdlib.tls_schedule as schedule)
+(define (use [p0 : schedule.TlsHandshake] [p1 : i64]) : m.Installed
+  (m.install p0 p1))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_tls_client_verify.tl
+(import stdlib.net.tls_client_verify as m)
+(define (use [p0 : (& m.PublicKey)] [p1 : i64] [p2 : (& bytes)] [p3 : (& bytes)]) : i64
+  (m.signature-alert p0 p1 p2 p3))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_tls_stream.tl
+(import stdlib.net.tls_stream as m)
+(define (use [p0 : m.TlsStream] [p1 : m.TlsError]) : m.TlsStream
+  (m.fail p0 p1))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_tls_transcript.tl
+(import stdlib.net.tls_transcript as m)
+(define (use [p0 : (Ptr m.TlsTranscriptHash)] [p1 : m.TlsTranscriptBoundary]) : m.TlsTranscriptDigestResult
+  (unsafe (m.boundary-digest p0 p1)))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_tls_wire.tl
+(import stdlib.net.tls_wire as m)
+(define (use [p0 : m.TlsWireLimits]) : m.TlsRecordReader
+  (m.record-reader-new p0))
+(define g use)
+(define (main) : i64 42)
+end-file
+file net_url.tl
+(import stdlib.net.url as m)
+(define (use [p0 : m.UrlErrorKind] [p1 : i64]) : m.UrlError
+  (m.url-error p0 p1))
+(define g use)
+(define (main) : i64 42)
 end-file
 file net_windows_socket.tl
 (import stdlib.net_windows_socket as m)
@@ -603,6 +1016,10 @@ file -x jobs.txt
 {{dir}}/byte_buf.tl|{{dir}}/byte_buf.s
 {{dir}}/byte_buf_core.tl|{{dir}}/byte_buf_core.s
 {{dir}}/byte_reader.tl|{{dir}}/byte_reader.s
+{{dir}}/compress_deflate.tl|{{dir}}/compress_deflate.s
+{{dir}}/compress_deflate_encode.tl|{{dir}}/compress_deflate_encode.s
+{{dir}}/compress_zlib.tl|{{dir}}/compress_zlib.s
+{{dir}}/compress_zlib_encode.tl|{{dir}}/compress_zlib_encode.s
 {{dir}}/concurrency_registry.tl|{{dir}}/concurrency_registry.s
 {{dir}}/crypto_aes128_gcm.tl|{{dir}}/crypto_aes128_gcm.s
 {{dir}}/crypto_aes256_ctr.tl|{{dir}}/crypto_aes256_ctr.s
@@ -611,6 +1028,9 @@ file -x jobs.txt
 {{dir}}/crypto_curve25519_field.tl|{{dir}}/crypto_curve25519_field.s
 {{dir}}/crypto_ecdsa.tl|{{dir}}/crypto_ecdsa.s
 {{dir}}/crypto_ed25519.tl|{{dir}}/crypto_ed25519.s
+{{dir}}/crypto_ed25519_load_base.tl|{{dir}}/crypto_ed25519_load_base.s
+{{dir}}/crypto_ed25519_scalar_mul_add.tl|{{dir}}/crypto_ed25519_scalar_mul_add.s
+{{dir}}/crypto_ed25519_scalar_reduce.tl|{{dir}}/crypto_ed25519_scalar_reduce.s
 {{dir}}/crypto_hkdf_sha256.tl|{{dir}}/crypto_hkdf_sha256.s
 {{dir}}/crypto_hmac_sha256.tl|{{dir}}/crypto_hmac_sha256.s
 {{dir}}/crypto_known_hosts_hmac_sha1.tl|{{dir}}/crypto_known_hosts_hmac_sha1.s
@@ -629,6 +1049,7 @@ file -x jobs.txt
 {{dir}}/crypto_sha1_git.tl|{{dir}}/crypto_sha1_git.s
 {{dir}}/crypto_sha256.tl|{{dir}}/crypto_sha256.s
 {{dir}}/crypto_sha512.tl|{{dir}}/crypto_sha512.s
+{{dir}}/crypto_sha512_initial_state.tl|{{dir}}/crypto_sha512_initial_state.s
 {{dir}}/crypto_x25519.tl|{{dir}}/crypto_x25519.s
 {{dir}}/env.tl|{{dir}}/env.s
 {{dir}}/ffi.tl|{{dir}}/ffi.s
@@ -646,16 +1067,63 @@ file -x jobs.txt
 {{dir}}/json.tl|{{dir}}/json.s
 {{dir}}/leb128.tl|{{dir}}/leb128.s
 {{dir}}/local_ipc.tl|{{dir}}/local_ipc.s
+{{dir}}/local_ipc_connect.tl|{{dir}}/local_ipc_connect.s
 {{dir}}/local_ipc_linux.tl|{{dir}}/local_ipc_linux.s
 {{dir}}/local_ipc_slots.tl|{{dir}}/local_ipc_slots.s
 {{dir}}/local_ipc_windows.tl|{{dir}}/local_ipc_windows.s
 {{dir}}/math.tl|{{dir}}/math.s
 {{dir}}/msvc.tl|{{dir}}/msvc.s
 {{dir}}/net.tl|{{dir}}/net.s
+{{dir}}/net_connect.tl|{{dir}}/net_connect.s
+{{dir}}/net_dns_name.tl|{{dir}}/net_dns_name.s
+{{dir}}/net_dns_wire.tl|{{dir}}/net_dns_wire.s
+{{dir}}/net_http_auth.tl|{{dir}}/net_http_auth.s
+{{dir}}/net_http_auth_wire.tl|{{dir}}/net_http_auth_wire.s
+{{dir}}/net_http_auth_wire_send_frame.tl|{{dir}}/net_http_auth_wire_send_frame.s
+{{dir}}/net_http_body_decode.tl|{{dir}}/net_http_body_decode.s
+{{dir}}/net_http_body_encode.tl|{{dir}}/net_http_body_encode.s
+{{dir}}/net_http_body_source.tl|{{dir}}/net_http_body_source.s
+{{dir}}/net_http_client.tl|{{dir}}/net_http_client.s
+{{dir}}/net_http_collect.tl|{{dir}}/net_http_collect.s
+{{dir}}/net_http_connector.tl|{{dir}}/net_http_connector.s
+{{dir}}/net_http_exchange.tl|{{dir}}/net_http_exchange.s
+{{dir}}/net_http_head_codec.tl|{{dir}}/net_http_head_codec.s
+{{dir}}/net_http_origin_auth.tl|{{dir}}/net_http_origin_auth.s
+{{dir}}/net_http_pool.tl|{{dir}}/net_http_pool.s
+{{dir}}/net_http_redirect.tl|{{dir}}/net_http_redirect.s
+{{dir}}/net_http_redirect_chain.tl|{{dir}}/net_http_redirect_chain.s
+{{dir}}/net_http_trailer.tl|{{dir}}/net_http_trailer.s
+{{dir}}/net_http_trailer_policy.tl|{{dir}}/net_http_trailer_policy.s
+{{dir}}/net_http_types.tl|{{dir}}/net_http_types.s
 {{dir}}/net_idna.tl|{{dir}}/net_idna.s
+{{dir}}/net_idna_nfc.tl|{{dir}}/net_idna_nfc.s
+{{dir}}/net_idna_punycode.tl|{{dir}}/net_idna_punycode.s
+{{dir}}/net_idna_rules.tl|{{dir}}/net_idna_rules.s
+{{dir}}/net_ip.tl|{{dir}}/net_ip.s
+{{dir}}/net_ip_ipv6_from_segments.tl|{{dir}}/net_ip_ipv6_from_segments.s
 {{dir}}/net_linux.tl|{{dir}}/net_linux.s
 {{dir}}/net_linux_core.tl|{{dir}}/net_linux_core.s
 {{dir}}/net_linux_sys.tl|{{dir}}/net_linux_sys.s
+{{dir}}/net_resolver.tl|{{dir}}/net_resolver.s
+{{dir}}/net_resolver_cache.tl|{{dir}}/net_resolver_cache.s
+{{dir}}/net_resolver_config.tl|{{dir}}/net_resolver_config.s
+{{dir}}/net_resolver_config_adapters_windows.tl|{{dir}}/net_resolver_config_adapters_windows.s
+{{dir}}/net_resolver_config_linux.tl|{{dir}}/net_resolver_config_linux.s
+{{dir}}/net_resolver_config_windows.tl|{{dir}}/net_resolver_config_windows.s
+{{dir}}/net_resolver_hosts_windows.tl|{{dir}}/net_resolver_hosts_windows.s
+{{dir}}/net_resolver_iphelper_windows.tl|{{dir}}/net_resolver_iphelper_windows.s
+{{dir}}/net_resolver_linux.tl|{{dir}}/net_resolver_linux.s
+{{dir}}/net_resolver_policy.tl|{{dir}}/net_resolver_policy.s
+{{dir}}/net_resolver_query.tl|{{dir}}/net_resolver_query.s
+{{dir}}/net_resolver_windows.tl|{{dir}}/net_resolver_windows.s
+{{dir}}/net_tls_client.tl|{{dir}}/net_tls_client.s
+{{dir}}/net_tls_client_hello.tl|{{dir}}/net_tls_client_hello.s
+{{dir}}/net_tls_client_keys.tl|{{dir}}/net_tls_client_keys.s
+{{dir}}/net_tls_client_verify.tl|{{dir}}/net_tls_client_verify.s
+{{dir}}/net_tls_stream.tl|{{dir}}/net_tls_stream.s
+{{dir}}/net_tls_transcript.tl|{{dir}}/net_tls_transcript.s
+{{dir}}/net_tls_wire.tl|{{dir}}/net_tls_wire.s
+{{dir}}/net_url.tl|{{dir}}/net_url.s
 {{dir}}/net_windows_socket.tl|{{dir}}/net_windows_socket.s
 {{dir}}/net_windows_winsock.tl|{{dir}}/net_windows_winsock.s
 {{dir}}/pem.tl|{{dir}}/pem.s
@@ -710,3 +1178,46 @@ end-file
 run compile --batch "{{dir}}/jobs.txt" --opt-level {{opt}}
 stderr empty
 stdout contains Wrote {{dir}}/x509_trust_windows_host.s
+
+# These functions take a fixed array by value and return an aggregate.
+case prebuilt-stdlib-array-params-run
+file main.tl
+(import stdlib.crypto_ed25519 as ed)
+(import stdlib.crypto_sha512 as sha)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.net.ip as ip)
+
+(define (main) : i64
+  (let
+    [words : (Array u64 8) (make-array u64 8)]
+    [wide : (Array u8 64) (make-array u8 64)]
+    [segments : (Array u16 8) (make-array u16 8)]
+    (for [i (iterator.range 0 8)]
+      (set! (array-ref words i) (cast (+ 11 i) : u64))
+      (set! (array-ref segments i) (cast (+ 0x2001 (* i 77)) : u16)))
+    (for [i (iterator.range 0 64)]
+      (set! (array-ref wide i) (cast (+ 100 i) : u8)))
+    (let
+      [state : sha.Sha512State (sha.initial-state words)]
+      [address : ip.Ipv6Addr (ip.ipv6-from-segments segments)]
+      [low : (Array u8 32) (ed.scalar-reduce wide)]
+      [sum : (Array u8 32) (ed.scalar-mul-add low low low)]
+      (set! (array-ref state.words 3) 99)
+      (io.println "{}" (ip.ipv6-to-string (& address)))
+      (for [i (iterator.range 0 8)]
+        (io.println "{} {}" (array-ref words i) (array-ref state.words i)))
+      (for [i (iterator.range 0 32)]
+        (io.println "{} {}" (array-ref low i) (array-ref sum i)))
+      42)))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+sh cp "{{stdout}}" "{{dir}}/prebuilt.txt"
+step source
+run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+same "{{dir}}/prebuilt.txt" "{{stdout}}"

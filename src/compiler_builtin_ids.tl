@@ -250,7 +250,6 @@
           (id compiler-builtin-id-char-at 50 "char-at")
           (id compiler-builtin-id-array-length 51 "array-length")
           (id compiler-builtin-id-private-array-length 64 "__tl_array-length")
-          (id compiler-builtin-id-cpuid 52 "cpuid")
           (id compiler-builtin-id-xgetbv 53 "xgetbv")
           (id compiler-builtin-id-arena-make 55 "arena-make")
           (id compiler-builtin-id-arena-make-atomic 56 "arena-make-atomic")
@@ -2258,10 +2257,6 @@
     name-id
     compiler-builtin-id-length
     compiler-builtin-id-tl-private-string-length))
-
-(define (compiler-builtin-lower-cpuid-id? [name-id : i64]) : bool
-  (compiler-builtin-refresh!)
-  (= name-id compiler-builtin-id-cpuid))
 
 (define (compiler-builtin-lower-float-sqrt-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)
