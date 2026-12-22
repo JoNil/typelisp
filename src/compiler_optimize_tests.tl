@@ -3085,8 +3085,8 @@
         last))))
 
 (define (opt-dense-test-ssa-rename-block-newest?
-  [blocks : (& blocks opt.OptSsaRenameBlocks)]) : bool
-  (match (opt.opt-ssa-rename-blocks-ref blocks 0)
+  [blocks : (&mut blocks opt.OptSsaRenameBlocks)]) : bool
+  (match (opt.opt-ssa-rename-blocks-take! blocks 0)
     [(RenameBlock label instrs)
       (and
         (= label 4)
@@ -3097,10 +3097,10 @@
     [_ false]))
 
 (define (opt-dense-test-ssa-rename-block-is?
-  [blocks : (& blocks opt.OptSsaRenameBlocks)]
+  [blocks : (&mut blocks opt.OptSsaRenameBlocks)]
   [index : i64]
   [expected-label : i64]) : bool
-  (match (opt.opt-ssa-rename-blocks-ref blocks index)
+  (match (opt.opt-ssa-rename-blocks-take! blocks index)
     [(RenameBlock label _) (= label expected-label)]
     [_ false]))
 
@@ -3503,9 +3503,9 @@
             (& ssa-renamed)
             8))
         41]
-      [(not (opt-dense-test-ssa-rename-block-newest? ssa-renamed)) 43]
-      [(not (opt-dense-test-ssa-rename-block-is? ssa-renamed 1 8)) 44]
-      [(not (opt-dense-test-ssa-rename-block-is? ssa-renamed 8 1)) 45]
+      [(not (opt-dense-test-ssa-rename-block-newest? (&mut ssa-renamed))) 43]
+      [(not (opt-dense-test-ssa-rename-block-is? (&mut ssa-renamed) 1 8)) 44]
+      [(not (opt-dense-test-ssa-rename-block-is? (&mut ssa-renamed) 8 1)) 45]
       [(not (= (array-length ssa-edges.vars) 6)) 46]
       [(not (opt-dense-test-ssa-edge-missing? ssa-edges 0)) 47]
       [(not (= (array-ref ssa-edges.offsets 0) 0)) 48]
@@ -8143,6 +8143,15 @@
      %2 = alloc i64
      return"))
 
+;; The dead `mov` leaves a gap above %1. %0 must still see its neighbour, or the
+;; sweep drops half of an adjacent pair.
+(define (opt-dce-alloc-run-above-dead-instrs) : ir.CompilerIrInstrSeq
+  (irt.instrs
+    "%0 = alloc i64
+     %1 = alloc i64
+     %2 = mov 0 : i64
+     return"))
+
 (define (opt-dce-clean-list-count [instrs : (& instrs ir.CompilerIrInstrSeq)]) : i64
   (let
     [used : opt_i64_i64_map.Map
@@ -8174,6 +8183,8 @@
       [(not (= (opt-dce-clean-array-count isolated) 1)) 4]
       [(not (= (opt-dce-clean-array-count used) 3)) 5]
       [(not (= (opt-dce-clean-array-count run) 4)) 6]
+      [(!= (opt-dce-clean-array-count (opt-dce-alloc-run-above-dead-instrs)) 3)
+        7]
       [else 42])))
 
 ;; Forward block order sees v0 before the later dead v1 that uses it. One DCE
@@ -8284,7 +8295,7 @@
           (ir.compiler-ir-label "entry")
           (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [dead-result : opt.OptBlockListPassResult
-      (opt.opt-dce-block-list-array-pass
+      (opt-dce-block-list-array-pass
         (&mut (opt.opt-collect-blocks-uses-array 8 dead-blocks))
         dead-blocks)]
     [live-blocks : ir.CompilerIrBlockList
@@ -8293,12 +8304,12 @@
           (ir.compiler-ir-label "entry")
           (ir.clone-compiler-ir-instr-seq (& cleaned))))]
     [live-result : opt.OptBlockListPassResult
-      (opt.opt-dce-block-list-array-pass
+      (opt-dce-block-list-array-pass
         (&mut (opt.opt-collect-blocks-uses-array 8 live-blocks))
         live-blocks)]
     [cross-blocks : ir.CompilerIrBlockList (opt-dce-cross-block-chain)]
     [cross-once : ir.CompilerIrBlockList
-      (match (opt.opt-dce-block-list-array-pass
+      (match (opt-dce-block-list-array-pass
         (&mut (opt.opt-collect-blocks-uses-array 2 cross-blocks))
         (ir.clone-compiler-ir-block-list (& cross-blocks)))
         [(Result next _) next])]
@@ -43417,6 +43428,145 @@ exit:
       (opt-pcf-count (opt.opt-function-blocks taken) "pre")
       1
       "not in a loop that branches on an address-taken value")))
+
+;; The loop stores to parameter `%3` through its address and never names it, so
+;; the gate admits it; the exit phi reads `%3` on the loop's edge. The clone's
+;; edge has to read it too, not a copy made before the loop.
+(test
+  opt-licm-unswitch-exit-phi-reads-an-address-taken-parameter
+  (let
+    [out : ir.CompilerIrFunction
+      (opt-licm-unswitch-test-run
+        (irt.func
+          "function @unswitch_exit_param(n=%0:i64, sel=%1:bool, other=%2:i64, q=%3:i64) -> i64 vars 12 {
+entry:
+  %4 = addr_of %3
+  %5 = lt 0, %0 : i64
+  branch %5, pre, exit
+
+pre:
+  jump head
+
+head:
+  %6 = phi [0, pre], [%7, latch] : i64
+  jump a
+
+a:
+  branch %1, a_t, a_f
+
+a_t:
+  jump b
+
+a_f:
+  jump b
+
+b:
+  store_ptr %4, %6 : i64
+  branch %1, b_t, b_f
+
+b_t:
+  jump latch
+
+b_f:
+  jump latch
+
+latch:
+  %7 = add %6, 1 : i64
+  %8 = lt %7, %0 : i64
+  branch %8, head, exit
+
+exit:
+  %9 = phi [0, entry], [%3, latch] : i64
+  %10 = phi [0, entry], [%2, latch] : i64
+  %11 = add %9, %10 : i64
+  return %11
+}"))]
+    [exit : ir.CompilerIrBlock
+      (opt-pcf-block-of (opt.opt-function-blocks out) "exit")]
+    [clone-latch : i64 (ir.compiler-ir-label "latch__licm_false")]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "the result verifies")
+    (test.assert-i64-eq
+      (opt-test-phi-edge-var (opt-block-instr-at exit 0) clone-latch)
+      3
+      "the clone's edge reads the parameter's storage")
+    (test.assert-true
+      (> (opt-test-phi-edge-var (opt-block-instr-at exit 1) clone-latch) 11)
+      "a parameter whose address is not taken still gets the clone's copy")))
+
+;; The var a phi reads on the edge from `label`, or -1.
+(define (opt-test-phi-edge-var [instr : (& ir.CompilerIrInstr)] [label : i64]) : i64
+  (match instr
+    [(Phi _ inputs _)
+      (for [at (iterator.range 0 (cast inputs.len : i64))]
+        (let
+          [input (ir.compiler-ir-phi-input-seq-borrow inputs at)]
+          (when
+            (= input.label label)
+            (match (& input.value)
+              [(Var var) (return var)]
+              [_ unit]))))
+      -1]
+    [_ -1]))
+
+;; Rotation replaces reads of a header phi after the loop with an exit phi. When
+;; the phi's address is taken there, the pointer would still name the header
+;; phi, which does not dominate the exit any more.
+(define (opt-rotate-ssa-addr-taken-rotated? [taken : i64]) : bool
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        (str_cat.str-cat
+          "function @rotate_phi_addr(n=%0:i64, q=%1:i64) -> i64 vars 8 {
+entry:
+  jump pre
+
+pre:
+  jump head
+
+head:
+  %2 = phi [0, pre], [%4, body] : i64
+  %3 = lt %2, %0 : i64
+  branch %3, body, exit
+
+body:
+  %4 = add %2, 1 : i64
+  jump head
+
+exit:
+  %5 = addr_of %"
+          (string.int->string taken)
+          "
+  store_ptr %5, 77 : i64
+  %6 = add %2, %1 : i64
+  return %6
+}"))]
+    [context : opt.OptCfgContext
+      (match (& func)
+        [(Function _ _ _ frame blocks _ _)
+          (opt.opt-function-addr-taken-install! frame blocks)
+          (opt.opt-cfg-context-build-borrowed blocks)])]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      "the input verifies")
+    (match (opt.opt-rotate-ssa-function-with-context-result context true func)
+      [(Result next _)
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& next))))
+          "the result verifies")
+        (opt-block-list-has-label?
+          (ir.compiler-ir-block-list-view (opt.opt-function-blocks next))
+          (ir.compiler-ir-label "head__rotate_land"))])))
+
+(test
+  opt-rotate-ssa-refuses-an-address-taken-header-phi
+  (test.assert-true
+    (opt-rotate-ssa-addr-taken-rotated? 1)
+    "another address-taken value does not stop the rotation")
+  (test.assert-true
+    (not (opt-rotate-ssa-addr-taken-rotated? 2))
+    "an address-taken header phi does"))
 
 ;; --- the invariant dispatch chain -------------------------------------------
 ;;
@@ -93204,7 +93354,7 @@ exit:
       want
       "map DCE preserves live values and possible count traps")
     (test.assert-bool-eq
-      (opt.opt-instr-dead-array? uses slots 1 0 (& instr))
+      (opt-instr-dead-array? uses slots 1 0 (& instr))
       want
       "array DCE agrees on typed shift bounds")))
 
@@ -102275,7 +102425,7 @@ i0.cont:
         (array-ref expected id)
         "count every operand occurrence, including raw AddrOf storage"))
     (let
-      [clean (opt.opt-dce-block-list-array-in-place uses blocks)]
+      [clean (opt-dce-block-list-array-in-place uses blocks)]
       [remaining (opt.opt-collect-blocks-uses-array 8 (& clean))]
       (for [id (iterator.range 0 3)]
         (test.assert-i64-eq
@@ -104277,7 +104427,7 @@ i0.cont:
     [used : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array 5 (& o1-cross-block))]
     [swept : ir.CompilerIrBlockList
-      (opt.opt-dce-block-list-array-in-place used o1-cross-block)]
+      (opt-dce-block-list-array-in-place used o1-cross-block)]
     (test.assert-i64-eq
       (opt-test-count-phis (& swept))
       0
@@ -114084,10 +114234,10 @@ i0.cont:
     [loop-label : i64 (ir.compiler-ir-label "loop")]
     [blocks (opt.opt-function-blocks (& out.func))]
     (test.assert-true
-      (!= out.memos.licm-noop-storage 0)
+      (!= out.memos.licm-noop-gen -1)
       "early licm (late?=false) must record its no-op memo on bitcast-only loop")
     (test.assert-true
-      (= out.memos.post-lftr-licm-noop-storage 0)
+      (= out.memos.post-lftr-licm-noop-gen -1)
       "post_lftr_licm (late?=true) must rewrite and leave its no-op memo unset")
     (test.assert-true
       (> (opt-test-count-bitcast-in-label blocks entry-label) 0)
@@ -114272,8 +114422,7 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.memos.licm-noop-storage before-storage)
-      (set! state.memos.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-gen before-gen)
       (let
         [taken : ir.CompilerIrBlockList (opt.opt-pass-take-blocks! state)]
         [after : opt.OptPassState
@@ -114295,11 +114444,7 @@ i0.cont:
           (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
           "copy_fwd edit must allocate fresh block storage")
         (test.assert-true
-          (not
-            (opt.opt-pass-same-body?
-              (& after.func)
-              after.memos.licm-noop-storage
-              after.memos.licm-noop-frame))
+          (!= after.body-gen after.memos.licm-noop-gen)
           "copy_fwd edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
@@ -114349,8 +114494,7 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.memos.licm-noop-storage before-storage)
-      (set! state.memos.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-gen before-gen)
       (let
         [taken : ir.CompilerIrBlockList (opt.opt-pass-take-blocks! state)]
         [after : opt.OptPassState
@@ -114374,11 +114518,7 @@ i0.cont:
           (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
           "nrvo edit must allocate fresh block storage")
         (test.assert-true
-          (not
-            (opt.opt-pass-same-body?
-              (& after.func)
-              after.memos.licm-noop-storage
-              after.memos.licm-noop-frame))
+          (!= after.body-gen after.memos.licm-noop-gen)
           "nrvo edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
@@ -114421,8 +114561,7 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.memos.licm-noop-storage before-storage)
-      (set! state.memos.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-gen before-gen)
       (let
         [taken : ir.CompilerIrBlockList (opt.opt-pass-take-blocks! state)]
         [after : opt.OptPassState
@@ -114444,11 +114583,7 @@ i0.cont:
           (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
           "slot_fwd join edit must allocate fresh block storage")
         (test.assert-true
-          (not
-            (opt.opt-pass-same-body?
-              (& after.func)
-              after.memos.licm-noop-storage
-              after.memos.licm-noop-frame))
+          (!= after.body-gen after.memos.licm-noop-gen)
           "slot_fwd join edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
@@ -114879,9 +115014,7 @@ i0.cont:
         8
         (opt.opt-function-blocks (& s0.func)))]
     [swept : ir.CompilerIrBlockList
-      (opt.opt-dce-block-list-array-in-place
-        used
-        (opt.opt-pass-take-blocks! s0))]
+      (opt-dce-block-list-array-in-place used (opt.opt-pass-take-blocks! s0))]
     [s1 : opt.OptPassState (opt.opt-pass-with-blocks swept s0)]
     [epoch-after-commit : i64
       (let
@@ -116075,16 +116208,128 @@ other:
         rewritten
         (ir.clone-compiler-ir-block-list blocks))]))
 
+(define (opt-test-licm-entry-addrs [def : String]) : i64
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @f(n=%0:i64, c=%1:bool) -> i64 vars 12 {
+             entry:
+               jump loop
+             loop:
+               %2 = phi [0, entry], [%6, loop] : i64
+               "
+          def
+          "
+               %4 = addr_of %3
+               %5 = load %4 : i64
+               %6 = add %2, %5 : i64
+               %7 = lt %6, %0 : i64
+               branch %7, loop, exit
+             exit:
+               return %6
+             }"))]
+    [count : i64 0]
+    (opt.opt-function-addr-taken-install!
+      (opt.opt-function-frame (& func))
+      (opt.opt-function-blocks (& func)))
+    (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
+      false
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-global-cell-summary-empty))
+      true
+      (&mut (opt.opt-use-cache-new))
+      (& func)
+      (& opt-test-representations))
+      [(Result next _)
+        (let
+          [view
+            (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& next)))]
+          (match (& (array-ref view 0))
+            [(Block _ instrs)
+              (for [i (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                  [(AddrOf _ _ _) (+= count 1)]
+                  [_ unit]))]))])
+    count))
+
+;; LICM keeps an `addr_of` in the loop only for the definition kinds
+;; `opt-bce-mb-def-index` reports for its storage; other kinds let it hoist.
+(test
+  c430-licm-addr-of-loop-storage
+  (test.assert-i64-eq
+    (opt-test-licm-entry-addrs "%3 = add %2, 7 : i64")
+    0
+    "an add of the storage keeps its address in the loop")
+  (test.assert-i64-eq
+    (opt-test-licm-entry-addrs "%3 = select %1, %2, 7 lanes 0 : i64")
+    1
+    "a select of the storage lets its address hoist")
+  (test.assert-i64-eq
+    (opt-test-licm-entry-addrs "%3 = alloc i64")
+    1
+    "an alloc of the storage lets its address hoist"))
+
+(define (opt-instr-dead-array?
+  [items : (__tl_dyn-array i32)]
+  [slots : (__tl_dyn-array ir.CompilerIrInstr)]
+  [count : i64]
+  [index : i64]
+  [_instr : (& ir.CompilerIrInstr)]) : bool
+  (match (opt.opt-dce-step! (&mut items) (& slots) count index true)
+    [(Dead) true]
+    [_ false]))
+
+(define (opt-dce-block-list-array-pass
+  [items : (&mut (__tl_dyn-array i32))]
+  [blocks : ir.CompilerIrBlockList]) : opt.OptBlockListPassResult
+  (if (opt.opt-dce-blocks-array-have-dead! items (& blocks))
+    (Result (opt.opt-dce-move-blocks items blocks) true)
+    (Result blocks false)))
+
+(define (opt-dce-block-list-array-in-place
+  [items : (__tl_dyn-array i32)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (let
+    [deleted? : bool false]
+    [swept : ir.CompilerIrBlockList
+      (match blocks
+        [(Array seq)
+          (let
+            [index : i64 (- seq.len 1)]
+            (while (>= index 0)
+              (match (ir.compiler-ir-block-seq-take! (&mut seq) index)
+                [(Block label instrs)
+                  (let
+                    [before : i64 instrs.len]
+                    (opt.opt-dce-compact-instr-seq! (&mut items) (&mut instrs))
+                    (when (< instrs.len before) (set! deleted? true))
+                    (set! (array-ref seq.slots index) (Block label instrs)))])
+              (-= index 1)))
+          (Array seq)])]
+    (opt.opt-level1-prune-remaining-dead-phis (&mut items) deleted? swept)))
+
 (define (opt-test-dce-instr-seq-array
   [items : (__tl_dyn-array i32)]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (opt.opt-dce-copy-instr-seq (opt.OptDceKeep.Copy) (&mut items) instrs))
+  (opt-test-dce-instr-seq-array-in-place!
+    items
+    (ir.clone-compiler-ir-instr-seq (& instrs))))
 
 (define (opt-test-dce-instr-seq-array-escape
   [pools : ast.AstNodePoolContext]
   [items : (__tl_dyn-array i32)]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (opt.opt-dce-copy-instr-seq (opt.OptDceKeep.Escape pools) (&mut items) instrs))
+  (match (opt.opt-dce-block-list-array-escape
+    pools
+    (&mut items)
+    (ir.compiler-ir-blocks (Block (ir.compiler-ir-label "entry") instrs)))
+    [(Array seq)
+      (match (ir.compiler-ir-block-seq-take! (&mut seq) 0)
+        [(Block _ escaped) escaped])]))
 
 (define (opt-test-dce-instr-seq-array-in-place!
   [items : (__tl_dyn-array i32)]
@@ -117339,17 +117584,13 @@ other:
           [(Function _ _ _ frame blocks _ _)
             (let
               [counts (opt.opt-collect-blocks-uses-array frame blocks)]
-              [_copied
-                (opt.opt-dce-copy-blocks
-                  (opt.OptDceKeep.Copy)
-                  (&mut counts)
-                  blocks)]
+              [_copied (opt.opt-dce-block-list-array (& counts) blocks)]
               [esc-counts (opt.opt-collect-blocks-uses-array frame blocks)]
               [_escaped
                 (opt.opt-dce-block-list-array-escape
                   pools
                   (&mut esc-counts)
-                  blocks)]
+                  (ir.clone-compiler-ir-block-list blocks))]
               unit)])]
       [not-copy : ir.CompilerIrFunction
         (opt.optimize-function-level1-with-summaries
@@ -117436,17 +117677,13 @@ other:
           [(Function _ _ _ frame blocks _ _)
             (let
               [counts (opt.opt-collect-blocks-uses-array frame blocks)]
-              [_copied
-                (opt.opt-dce-copy-blocks
-                  (opt.OptDceKeep.Copy)
-                  (&mut counts)
-                  blocks)]
+              [_copied (opt.opt-dce-block-list-array (& counts) blocks)]
               [esc-counts (opt.opt-collect-blocks-uses-array frame blocks)]
               [_escaped
                 (opt.opt-dce-block-list-array-escape
                   pools
                   (&mut esc-counts)
-                  blocks)]
+                  (ir.clone-compiler-ir-block-list blocks))]
               unit)])]
       [bit-copy : ir.CompilerIrFunction
         (opt.optimize-function-level1-with-summaries
@@ -117510,17 +117747,13 @@ other:
           [(Function _ _ _ frame blocks _ _)
             (let
               [counts (opt.opt-collect-blocks-uses-array frame blocks)]
-              [_copied
-                (opt.opt-dce-copy-blocks
-                  (opt.OptDceKeep.Copy)
-                  (&mut counts)
-                  blocks)]
+              [_copied (opt.opt-dce-block-list-array (& counts) blocks)]
               [esc-counts (opt.opt-collect-blocks-uses-array frame blocks)]
               [_escaped
                 (opt.opt-dce-block-list-array-escape
                   pools
                   (&mut esc-counts)
-                  blocks)]
+                  (ir.clone-compiler-ir-block-list blocks))]
               unit)])]
       [rot-copy : ir.CompilerIrFunction
         (opt.optimize-function-level1-with-summaries

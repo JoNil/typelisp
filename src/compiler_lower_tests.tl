@@ -19216,8 +19216,8 @@
   (let
     [cases : (Array String 2)
       (array
-        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_bad : (-> unit) (lambda () : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))"
-        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_ok : (-> unit) (lambda () : unit unit)] unit) (let [_bad : (-> unit) (lambda () : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))")]
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))"
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_ok : (-> unit) (lambda () : unit unit)] unit) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))")]
     (for [index (iterator.range 0 (array-length cases))]
       (let
         [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
@@ -21521,16 +21521,12 @@
   (let
     [ext-builder : lower.LowerDeferredHydratedExternBuilder
       (lower.lower-deferred-hydrated-extern-builder-new)]
-    [type-builder : lower.LowerDeferredHydratedTypeBuilder
-      (lower.lower-deferred-hydrated-type-builder-new)]
     [idx-builder : lower.LowerDeclIndexBuilder
       (lower.lower-decl-index-builder-with-capacity 0)]
     (test.assert-true
       (and
         (= ext-builder.len 0)
         (= (array-length ext-builder.slots) 0)
-        (= type-builder.len 0)
-        (= (array-length type-builder.slots) 0)
         (= idx-builder.len 0)
         (= (array-length idx-builder.slots) 0))
       "builders start empty with zero backing allocation")
@@ -21543,17 +21539,10 @@
           (lower.LowerDeferredHydratedKind.Extern)
           (+ i 1000)
           (+ i 2000))))
-    (for [i (iterator.range 0 100)]
-      (lower.lower-deferred-hydrated-type-builder-push!
-        (&mut type-builder)
-        (lower.LowerDeferredHydratedType (+ i 5) (+ i 500))))
     (for [i (iterator.range 0 50)]
       (lower.lower-decl-index-builder-push! (&mut idx-builder) (* i 7)))
     (test.assert-true
-      (and
-        (= ext-builder.len 200)
-        (= type-builder.len 100)
-        (= idx-builder.len 50))
+      (and (= ext-builder.len 200) (= idx-builder.len 50))
       "geometric builders track exact live lengths across doublings")
     (for [i (iterator.range 0 200)]
       (let
@@ -21566,12 +21555,6 @@
             (= row.symbol-id (+ i 1000))
             (= row.source-id (+ i 2000)))
           "deferred extern builder preserves insertion order")))
-    (for [i (iterator.range 0 100)]
-      (let
-        [row : lower.LowerDeferredHydratedType (array-ref type-builder.slots i)]
-        (test.assert-true
-          (and (= row.module-id (+ i 5)) (= row.name-id (+ i 500)))
-          "deferred type builder preserves insertion order")))
     (for [i (iterator.range 0 50)]
       (test.assert-true
         (= (array-ref idx-builder.slots i) (* i 7))

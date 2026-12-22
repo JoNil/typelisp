@@ -41700,7 +41700,10 @@
 ;; per variable it need not be the source's slot, so the "no-op" cast
 ;; materialises as a real staged slot-to-slot copy in front of every check.
 ;;
-;; Narrower operands keep their cast: those extensions are real work.
+;; A narrower index is extended here, once, by its own signedness. Callers use
+;; the returned value and type for both the check and the element address, so
+;; the two cannot disagree. A check must never read a narrow register directly:
+;; its upper bits are unspecified.
 (define (lower-bounds-operand-width-64? [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (I64) (U64)) true]
@@ -41712,7 +41715,7 @@
   [from-ty : (& ast.AstType)]) : LowerExpr
   (if (lower-bounds-operand-width-64? from-ty)
     (Expr state (deref value) (deref from-ty))
-    (lower-emit-cast state value from-ty (U64))))
+    (lower-emit-cast state value from-ty (I64))))
 
 (define (lower-emit-bounds-check
   [state : LowerState]
@@ -41771,8 +41774,8 @@
   [idx-ty : (& ast.AstType)]
   [elem-ty : (& ast.AstType)]) : LowerExpr
   (match (lower-emit-bounds-operand state idx-value idx-ty)
-    [(Expr s1 idx-u _)
-      (match (lower-emit-cast s1 idx-value idx-ty (I64))
+    [(Expr s1 idx-u idx-u-ty)
+      (match (lower-emit-cast s1 idx-u idx-u-ty (I64))
         [(Expr s2 idx-off _)
           (match (lower-emit-gep s2 (& arr-value) (I64 1) (& (I64)))
             [(Expr s3 len-gep _)
@@ -41811,8 +41814,8 @@
         (& (lower-register-word-type ctx slice-ty 1)))
         [(Expr s1 length-i64 _)
           (match (lower-emit-bounds-operand s1 (& idx-value) (& idx-ty))
-            [(Expr s2 idx-u _)
-              (match (lower-emit-cast s2 idx-value (& idx-ty) (I64))
+            [(Expr s2 idx-u idx-u-ty)
+              (match (lower-emit-cast s2 idx-u idx-u-ty (I64))
                 [(Expr s3 idx-off _)
                   (match (lower-emit-bounds-operand s3 length-i64 (& (I64)))
                     [(Expr s4 length-u _)
@@ -42333,8 +42336,8 @@
   [elem-ty : (& ast.AstType)]
   [elem-count : i64]) : LowerExpr
   (match (lower-emit-bounds-operand state (& idx-value) (& idx-ty))
-    [(Expr s1 idx-u _)
-      (match (lower-emit-cast s1 idx-value (& idx-ty) (I64))
+    [(Expr s1 idx-u idx-u-ty)
+      (match (lower-emit-cast s1 idx-u idx-u-ty (I64))
         [(Expr s2 idx-off _)
           (lower-emit-elem-addr-gep
             ctx
@@ -43189,9 +43192,10 @@
   (None)
   ;; The index as an unsigned bounds operand, and the length it must stay below.
   (Check ir.CompilerIrValue ir.CompilerIrValue)
-  ;; A dynamic element: the index as evaluated, and its type, checked against
-  ;; the array's current length. While the place is the element itself
-  ;; (`element?`), its own index is a placeholder normalized where it is used.
+  ;; A dynamic element: the index extended to 64 bits by
+  ;; `lower-emit-bounds-operand`, and its type, checked against the array's
+  ;; current length. While the place is the element itself (`element?`), its own
+  ;; index is a placeholder normalized where it is used.
   (Current ir.CompilerIrValue ast.AstType))
 
 (defstruct LowerStorePlace
@@ -43306,7 +43310,7 @@
         (LowerExpr.Expr addressed pointer place.ty)])))
 
 ;; Checks a dynamic place's element against its descriptor's current length:
-;; the index as evaluated while its check is pending, else the normalized
+;; the 64-bit index as captured while its check is pending, else the normalized
 ;; index. Typed descriptor words, as `lower-array-element-addr` reads them: the
 ;; optimizer's descriptor facts tell these header loads apart from element
 ;; stores, so a loop can keep the length and buffer in registers.
@@ -43858,21 +43862,28 @@
                                   addressed
                                   index-id
                                   later))
-                                [(LowerExpr.Expr indexed idx idx-ty)
-                                  (ResultLowerStorePlace.Ok
+                                [(LowerExpr.Expr indexed raw-idx raw-ty)
+                                  (match (lower-emit-bounds-operand
                                     indexed
-                                    (LowerStorePlace
-                                      true
-                                      (ir.CompilerIrValue.Bool true)
-                                      descriptor
-                                      (ir.CompilerIrValue.I64 0)
-                                      (ir.CompilerIrValue.I64 0)
-                                      (tc_core.tc-type-without-regions
-                                        (tc_core.tc-context-type-get
-                                          scope.ctx
-                                          elem))
-                                      true
-                                      (LowerPendingBounds.Current idx idx-ty)))])]))]
+                                    raw-idx
+                                    raw-ty)
+                                    [(LowerExpr.Expr widened idx idx-ty)
+                                      (ResultLowerStorePlace.Ok
+                                        widened
+                                        (LowerStorePlace
+                                          true
+                                          (ir.CompilerIrValue.Bool true)
+                                          descriptor
+                                          (ir.CompilerIrValue.I64 0)
+                                          (ir.CompilerIrValue.I64 0)
+                                          (tc_core.tc-type-without-regions
+                                            (tc_core.tc-context-type-get
+                                              scope.ctx
+                                              elem))
+                                          true
+                                          (LowerPendingBounds.Current
+                                            idx
+                                            idx-ty)))])])]))]
                       [(ResultLowerStorePlace.Err error)
                         (ResultLowerStorePlace.Err error)])]
                   [(ResultLowerStorePlace.Err error)
@@ -43979,8 +43990,12 @@
     (ResultLowerStorePlace.Err
       (lower-err "lower: an element's receiver still owes its bounds check"))
     (match (lower-emit-bounds-operand state (& index) (& index-ty))
-      [(LowerExpr.Expr converted unsigned-index _)
-        (match (lower-emit-cast converted index (& index-ty) (ast.AstType.I64))
+      [(LowerExpr.Expr converted unsigned-index unsigned-ty)
+        (match (lower-emit-cast
+          converted
+          unsigned-index
+          unsigned-ty
+          (ast.AstType.I64))
           [(LowerExpr.Expr casted signed-index _)
             (match (lower-store-place-fixed-element
               ctx
@@ -55282,8 +55297,8 @@
         (match (lower-sequence-len-value data-state sequence-var)
           [(Expr len-state length-i64 _)
             (match (lower-emit-bounds-operand len-state (& idx-value) idx-ty)
-              [(Expr index-state idx-u _)
-                (match (lower-emit-cast index-state idx-value idx-ty (I64))
+              [(Expr index-state idx-u idx-u-ty)
+                (match (lower-emit-cast index-state idx-u idx-u-ty (I64))
                   [(Expr cast-state idx-off _)
                     (match (lower-emit-bounds-operand
                       cast-state
@@ -77494,10 +77509,6 @@
   (symbol-id i64)
   (source-id i64))
 
-(defstruct LowerDeferredHydratedType
-  (module-id i64)
-  (name-id i64))
-
 (defstruct LowerDeferredHydratedExternBuilder
   (slots (__tl_dyn-array LowerDeferredHydratedExtern))
   (len i64))
@@ -77521,35 +77532,6 @@
             (* cap 2))]
         [next-slots : (__tl_dyn-array LowerDeferredHydratedExtern)
           (__tl_make-array LowerDeferredHydratedExtern next-cap)]
-        (for [i (iterator.range 0 builder.len)]
-          (set! (array-ref next-slots i) (array-ref builder.slots i)))
-        (set! builder.slots next-slots)))
-    (set! (array-ref builder.slots builder.len) item)
-    (+= builder.len 1)))
-
-(defstruct LowerDeferredHydratedTypeBuilder
-  (slots (__tl_dyn-array LowerDeferredHydratedType))
-  (len i64))
-
-(define (lower-deferred-hydrated-type-builder-new) : LowerDeferredHydratedTypeBuilder
-  (LowerDeferredHydratedTypeBuilder
-    (__tl_make-array LowerDeferredHydratedType 0)
-    0))
-
-(define (lower-deferred-hydrated-type-builder-push!
-  [builder : (&mut LowerDeferredHydratedTypeBuilder)]
-  [item : LowerDeferredHydratedType]) : unit
-  (let
-    [cap : i64 (array-length builder.slots)]
-    (when
-      (>= builder.len cap)
-      (let
-        [next-cap : i64
-          (if (< cap 1)
-            32
-            (* cap 2))]
-        [next-slots : (__tl_dyn-array LowerDeferredHydratedType)
-          (__tl_make-array LowerDeferredHydratedType next-cap)]
         (for [i (iterator.range 0 builder.len)]
           (set! (array-ref next-slots i) (array-ref builder.slots i)))
         (set! builder.slots next-slots)))
@@ -77585,15 +77567,11 @@
 (defenum LowerHydratedDeclPrecheck
   (Eager)
   (Skip)
-  (Defer LowerDeferredHydratedKind i64 i64)
-  (DeferType i64)
-  (DeferTypeAndCleanup LowerDeferredHydratedKind i64 i64))
+  (Defer LowerDeferredHydratedKind i64 i64))
 
 ;; Hydrated TypeLisp externs without link inputs or package/inline SPMD
 ;; metadata, plus hydrated cleanup hooks, are materialized only when actually
 ;; referenced (or potentially colliding with a defined/exported symbol).
-;; Runtime nominal type declarations are recorded so their aggregate layouts can
-;; be warmed if any referenced hydrated extern carries O2 compact inline IR.
 (define (lower-hydrated-decl-precheck [decl : (& ast.AstDecl)]) : LowerHydratedDeclPrecheck
   (match decl
     [(Unsafe inner) (lower-hydrated-decl-precheck inner)]
@@ -77611,53 +77589,22 @@
               (ci.intern-id-value symbol-id)
               name)
             (Eager))])]
-    [(or (DefEnum meta name cleanup _) (DefEnumLifetimes meta name _ cleanup _))
-      (let
-        [comptime-only? : bool
-          (match meta
-            [(ast.AstDeclMeta.Runtime _) false]
-            [(ast.AstDeclMeta.Rich value)
-              (match value
-                [(ast.AstDeclMetaValue.Comptime _ _) true]
-                [(ast.AstDeclMetaValue.Runtime _) false])])]
-        (match cleanup
-          [(No)
-            (if comptime-only?
-              (Skip)
-              (DeferType name))]
-          [(Fn cleanup-name)
-            (let
-              [cleanup-id : i64 (ci.intern-syntax-id-value cleanup-name)]
-              (if comptime-only?
-                (Defer (LowerDeferredHydratedKind.EnumCleanup) -1 cleanup-id)
-                (DeferTypeAndCleanup
-                  (LowerDeferredHydratedKind.EnumCleanup)
-                  name
-                  cleanup-id)))]))]
-    [(or (DefStruct meta name _ cleanup _)
-         (DefStructLifetimes meta name _ _ cleanup _))
-      (let
-        [comptime-only? : bool
-          (match meta
-            [(ast.AstDeclMeta.Runtime _) false]
-            [(ast.AstDeclMeta.Rich value)
-              (match value
-                [(ast.AstDeclMetaValue.Comptime _ _) true]
-                [(ast.AstDeclMetaValue.Runtime _) false])])]
-        (match cleanup
-          [(No)
-            (if comptime-only?
-              (Skip)
-              (DeferType name))]
-          [(Fn cleanup-name)
-            (let
-              [cleanup-id : i64 (ci.intern-syntax-id-value cleanup-name)]
-              (if comptime-only?
-                (Defer (LowerDeferredHydratedKind.StructCleanup) -1 cleanup-id)
-                (DeferTypeAndCleanup
-                  (LowerDeferredHydratedKind.StructCleanup)
-                  name
-                  cleanup-id)))]))]
+    [(or (DefEnum _ _ cleanup _) (DefEnumLifetimes _ _ _ cleanup _))
+      (match cleanup
+        [(No) (Skip)]
+        [(Fn cleanup-name)
+          (Defer
+            (LowerDeferredHydratedKind.EnumCleanup)
+            -1
+            (ci.intern-syntax-id-value cleanup-name))])]
+    [(or (DefStruct _ _ _ cleanup _) (DefStructLifetimes _ _ _ _ cleanup _))
+      (match cleanup
+        [(No) (Skip)]
+        [(Fn cleanup-name)
+          (Defer
+            (LowerDeferredHydratedKind.StructCleanup)
+            -1
+            (ci.intern-syntax-id-value cleanup-name))])]
     [(or (ModuleBody _ _) (DefMacro _ _ _ _ _) (Import _ _) (IncludeStr _ _)
          (IncludeStrComptime _ _) (IncludeStrLzss _ _) (IncludeBin _ _)
          (Test _ _ _ _))
@@ -77915,15 +77862,16 @@
                         (return true))))))]))
         false))))
 
-(define (lower-warm-deferred-hydrated-type-layouts!
-  [ctx : tc_core.TcContext]
-  [deferred-types : (& LowerDeferredHydratedTypeBuilder)]) : unit
-  (for [ti (iterator.range 0 deferred-types.len)]
-    (let
-      [item : LowerDeferredHydratedType (array-ref deferred-types.slots ti)]
-      [nominal-id : i64
-        (csym.compiler-symbol-module-key-id-by-id item.module-id item.name-id)]
-      (match (tc_core.tc-inline-aggregate-layout-for-id ctx nominal-id)
+;; An inlined body can bring in calls that nothing here declares. Its types'
+;; layouts must be known before the typecheck owner is retired.
+(define (lower-warm-hydrated-type-layouts! [ctx : tc_core.TcContext]) : unit
+  (tc_core.tc-with-tli-facts
+    [facts ctx]
+    unit
+    (for [i (iterator.range 0 facts.runtime-nominals.len)]
+      (match (tc_core.tc-inline-aggregate-layout-for-id
+        ctx
+        (array-ref facts.runtime-nominals.slots i))
         [(Ok _) unit]
         [(Err _) unit]))))
 
@@ -77981,7 +77929,6 @@
   [paths : (& ast.AstDeclPathList)]
   [entry-path : (& str)]
   [deferred : (& LowerDeferredHydratedExternBuilder)]
-  [deferred-types : (& LowerDeferredHydratedTypeBuilder)]
   [cur-globals : (& ir.CompilerIrGlobalBuilder)]
   [cur-functions : (& ir.CompilerIrFunctionBuilder)]
   [cur-externs : (&mut ir.CompilerIrExternBuilder)]
@@ -78223,17 +78170,12 @@
         (&mut mat-externs)
         (& mat-indices))
       (when
-        (> deferred-types.len 0)
-        (let
-          [facts-ptr : i64
-            (tc_core.tc-job-state-tli-facts-ptr
-              (tc_core.tc-context-job-state pass.ctx))]
-          (when
-            (lower-any-referenced-extern-has-inline-ir?
-              facts-ptr
-              (& needed-syms)
-              (& (deref cur-externs)))
-            (lower-warm-deferred-hydrated-type-layouts! pass.ctx deferred-types)))))))
+        (lower-any-referenced-extern-has-inline-ir?
+          (tc_core.tc-job-state-tli-facts-ptr
+            (tc_core.tc-context-job-state pass.ctx))
+          (& needed-syms)
+          (& (deref cur-externs)))
+        (lower-warm-hydrated-type-layouts! pass.ctx)))))
 
 (define (lower-decls-record-hydrated-cleanup!
   [decl-ctx : tc_core.TcContext]
@@ -78308,8 +78250,6 @@
       (lower-decl-index-builder-with-capacity cur-externs.len)]
     [deferred-hydrated : LowerDeferredHydratedExternBuilder
       (lower-deferred-hydrated-extern-builder-new)]
-    [deferred-hydrated-types : LowerDeferredHydratedTypeBuilder
-      (lower-deferred-hydrated-type-builder-new)]
     [cur-spans : ir.CompilerSourceSpans spans]
     [cur-name-cache : LowerNameCache name-cache]
     [cur-type-cache : LowerTypeCache type-cache]
@@ -78409,24 +78349,6 @@
                         cursor.module-id
                         defer-kind
                         defer-sym
-                        defer-src))
-                    false]
-                  [(DeferType type-name)
-                    (lower-deferred-hydrated-type-builder-push!
-                      (&mut deferred-hydrated-types)
-                      (LowerDeferredHydratedType cursor.module-id type-name))
-                    false]
-                  [(DeferTypeAndCleanup defer-kind type-name defer-src)
-                    (lower-deferred-hydrated-type-builder-push!
-                      (&mut deferred-hydrated-types)
-                      (LowerDeferredHydratedType cursor.module-id type-name))
-                    (lower-deferred-hydrated-extern-builder-push!
-                      (&mut deferred-hydrated)
-                      (LowerDeferredHydratedExtern
-                        cursor.index
-                        cursor.module-id
-                        defer-kind
-                        -1
                         defer-src))
                     false]
                   [(Eager) true])
@@ -79163,7 +79085,10 @@
       (&mut cur-globals)
       (&mut cur-functions))
     (when
-      (or (> deferred-hydrated.len 0) (> deferred-hydrated-types.len 0))
+      (!=
+        (tc_core.tc-job-state-tli-facts-ptr
+          (tc_core.tc-context-job-state pass.ctx))
+        0)
       (lower-flush-deferred-hydrated-externs!
         lower-state
         pass
@@ -79171,7 +79096,6 @@
         (& paths)
         entry-path
         (& deferred-hydrated)
-        (& deferred-hydrated-types)
         (& cur-globals)
         (& cur-functions)
         (&mut cur-externs)

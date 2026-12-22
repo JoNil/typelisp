@@ -8792,7 +8792,9 @@
     (while (>= index 0)
       (let
         [item : CompilerRegActive (array-ref slots index)]
-        (if (<= item.end start)
+        ;; A touch at point 0 overlaps (compiler-reg-interval-overlap?):
+        ;; every parameter's home is written in the prologue.
+        (if (and (<= item.end start) (!= start 0))
           unit
           (set! out (compiler-reg-active-insert out item))))
       (-= index 1))

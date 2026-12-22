@@ -1,0 +1,21 @@
+# Safety corpus cases: a lambda may not write or mutably borrow a by-value
+# capture (#12474).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+capture_write_field_reject|check-fail|tests/safety/capture_write_field_reject.tl|-|lambda cannot assign or mutably borrow captured binding `s.a`
+capture_write_small_reject|check-fail|tests/safety/capture_write_small_reject.tl|-|lambda cannot assign or mutably borrow captured binding `s.a`
+capture_write_element_reject|check-fail|tests/safety/capture_write_element_reject.tl|-|lambda cannot assign or mutably borrow captured binding `a`
+capture_write_dyn_element_reject|check-fail|tests/safety/capture_write_dyn_element_reject.tl|-|lambda cannot assign or mutably borrow captured binding `a`
+capture_write_box_reject|check-fail|tests/safety/capture_write_box_reject.tl|-|lambda cannot assign or mutably borrow captured binding `b`
+capture_write_foreach_reject|check-fail|tests/safety/capture_write_foreach_reject.tl|-|lambda cannot assign or mutably borrow captured binding `a`
+capture_write_replace_reject|check-fail|tests/safety/capture_write_replace_reject.tl|-|lambda cannot assign or mutably borrow captured binding `s.a`
+capture_write_nested_lambda_reject|check-fail|tests/safety/capture_write_nested_lambda_reject.tl|-|lambda cannot assign or mutably borrow captured binding `s.a`
+capture_write_macro_reject|check-fail|tests/safety/capture_write_macro_reject.tl|-|lambda cannot assign or mutably borrow captured binding `s.a`
+capture_write_task_reject|check-fail|tests/safety/capture_write_task_reject.tl|-|lambda cannot assign or mutably borrow captured binding `s.a`
+capture_write_pointer_reject|check-fail|tests/safety/capture_write_pointer_reject.tl|-|lambda cannot assign or mutably borrow captured binding `h.0`
+capture_write_mutable_borrow_reject|check-fail|tests/safety/capture_write_mutable_borrow_reject.tl|-|lambda cannot assign or mutably borrow captured binding `s`
+capture_write_vector_grow_reject|check-fail|tests/safety/capture_write_vector_grow_reject.tl|-|lambda cannot assign or mutably borrow captured binding `v`
+capture_write_reference_field_reject|check-fail|tests/safety/capture_write_reference_field_reject.tl|-|lambda cannot assign or mutably borrow captured binding `bx.value`
+capture_write_through_reference_ok|run-exit|tests/safety/capture_write_through_reference_ok.tl|42|-
+capture_write_through_pointer_ok|run-exit|tests/safety/capture_write_through_pointer_ok.tl|42|-
+capture_write_local_copy_ok|run-exit|tests/safety/capture_write_local_copy_ok.tl|42|-

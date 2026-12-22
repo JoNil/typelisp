@@ -1,0 +1,18 @@
+# #12514: the active mask and the varying bools of an out-of-line foreach helper
+# each arrive in their own opmask register. AVX-512 rejected the program at O1,
+# O2 and Os.
+target -
+source tests/spmd/c433_helper_mask_args.tl
+
+case c433-helper-mask-args
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# The helpers stay out of line, so the case above tests the call.
+case c433-helper-mask-args-call
+opt 0 1 2 s
+mode sse2 avx2 avx512
+do compile
+match call .*__tl_spmd_ret_varying_
