@@ -157,50 +157,58 @@
       (match (gh.git-http-endpoint (& link.repository))
         [(Ok endpoint) endpoint]
         [(Err) (return (Err (Transport (Refused))))])]
-    [step : gh.GitHttpStep
-      (match (link.connect)
-        [(Open connection)
-          (gh.git-http-start endpoint session link.limits connection)]
-        [(Unavailable) (return (Err (Transport (Refused))))])]
-    (while true
-      (match step
-        [(GitHttpWait interest transport)
-          (set! step (wait (& link) interest transport))]
-        [(GitHttpNeedConnection transport)
-          (set! step (connect (& link) transport))]
-        [(GitHttpProgress _ transport) (set! step (next (& link) transport))]
-        [(GitHttpRefs refs transport)
-          (let
-            [listed (gh.git-http-session (& transport))]
-            (match (acquire.open
-              (& request)
-              request.limits.pack
-              (& listed.advert)
-              (& refs)
-              report
-              observe)
-              [(Err error) (return (stop transport error))]
-              [(Ok fetch)
-                (return
-                  (receive
-                    (& link)
-                    (next (& link) transport)
-                    fetch
-                    (& request.limits)
-                    report
-                    observe))]))]
-        [(GitHttpFailed error) (return (Err (fault error)))]
-        [(GitHttpPack _ transport)
-          (return (stop transport (Protocol (UnexpectedPacket))))]
-        [(GitHttpShallow _ transport)
-          (return (stop transport (Protocol (UnexpectedPacket))))]
-        [(GitHttpNeedWants transport)
-          (return (stop transport (Protocol (UnexpectedPacket))))]
-        [(GitHttpComplete _ disposition)
-          (match disposition
-            [(HttpExchangeReusable connection)
-              (exchange.exchange-close connection)]
-            [(HttpExchangeClosed) unit])
-          (return (Err (Protocol (UnexpectedPacket))))]))
-    (gh.git-http-drop-step step)
-    (Err (Cancelled))))
+    [limits : gh.GitHttpLimits link.limits]
+    (when
+      (< request.limits.max-request-bytes limits.max-request-bytes)
+      (set! limits.max-request-bytes request.limits.max-request-bytes))
+    (when
+      (< request.limits.max-wire-bytes limits.max-body-wire-bytes)
+      (set! limits.max-body-wire-bytes request.limits.max-wire-bytes))
+    (let
+      [step : gh.GitHttpStep
+        (match (link.connect)
+          [(Open connection)
+            (gh.git-http-start endpoint session limits connection)]
+          [(Unavailable) (return (Err (Transport (Refused))))])]
+      (while true
+        (match step
+          [(GitHttpWait interest transport)
+            (set! step (wait (& link) interest transport))]
+          [(GitHttpNeedConnection transport)
+            (set! step (connect (& link) transport))]
+          [(GitHttpProgress _ transport) (set! step (next (& link) transport))]
+          [(GitHttpRefs refs transport)
+            (let
+              [listed (gh.git-http-session (& transport))]
+              (match (acquire.open
+                (& request)
+                request.limits.pack
+                (& listed.advert)
+                (& refs)
+                report
+                observe)
+                [(Err error) (return (stop transport error))]
+                [(Ok fetch)
+                  (return
+                    (receive
+                      (& link)
+                      (next (& link) transport)
+                      fetch
+                      (& request.limits)
+                      report
+                      observe))]))]
+          [(GitHttpFailed error) (return (Err (fault error)))]
+          [(GitHttpPack _ transport)
+            (return (stop transport (Protocol (UnexpectedPacket))))]
+          [(GitHttpShallow _ transport)
+            (return (stop transport (Protocol (UnexpectedPacket))))]
+          [(GitHttpNeedWants transport)
+            (return (stop transport (Protocol (UnexpectedPacket))))]
+          [(GitHttpComplete _ disposition)
+            (match disposition
+              [(HttpExchangeReusable connection)
+                (exchange.exchange-close connection)]
+              [(HttpExchangeClosed) unit])
+            (return (Err (Protocol (UnexpectedPacket))))]))
+      (gh.git-http-drop-step step)
+      (Err (Cancelled)))))
