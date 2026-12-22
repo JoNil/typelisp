@@ -102,6 +102,11 @@ lane_check() {
             jobs = split(matrix, job, ",")
             for (k = 1; k <= jobs; k++)
                 if (job[k] !~ /^(linux|windows)-[1-9]$/ || has_job[job[k]]++) fail("invalid ci.yml matrix lane: " job[k])
+                else { host = job[k]; sub(/-.*/, "", host); jobs_of[host]++ }
+            # finish expects lanes HOST-1..HOST-N.
+            for (host in jobs_of)
+                for (k = 1; k <= jobs_of[host]; k++)
+                    if (!((host "-" k) in has_job)) fail(host " lanes are not " host "-1.." host "-" jobs_of[host])
         }
         { sub(/\r$/, "") }
         FILENAME == ARGV[1] || FILENAME == ARGV[2] {

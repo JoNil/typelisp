@@ -839,6 +839,7 @@ lane_matrix_case() {
 lane_matrix_case missing-linux-lane-job '!/linux-3/' 'names lane linux-3, which has no job'
 lane_matrix_case missing-windows-lane-job '!/windows-4/' 'names lane windows-4, which has no job'
 lane_matrix_case lane-job-without-gate '{ print } /linux-3/ { sub(/3/, "4"); print }' 'lane linux-4 of the ci.yml matrix owns no gate'
+lane_matrix_case lane-gap '{ sub(/linux-3/, "linux-4"); print }' 'linux lanes are not linux-1..linux-3'
 lane_matrix_case repeated-lane-job '{ print } /windows-4/ { print }' 'invalid ci.yml matrix lane: windows-4'
 lane_matrix_case no-lane-jobs '/none/' 'which has no job'
 lane_check_case wrong-host-lane fixture-gate-b '$1 == "fixture-gate-b" { $10 = "windows-1" } { print }'

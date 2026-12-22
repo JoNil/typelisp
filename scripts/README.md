@@ -8,7 +8,7 @@ prefix alone does not determine whether a script is required by CI.
 
 The workflow files are authoritative:
 
-- `.github/workflows/ci.yml` runs each host's gates in two CI lane jobs
+- `.github/workflows/ci.yml` runs each host's gates in its CI lane jobs
   (`scripts/ci-gates.d/*.tsv`, [CI lanes](#ci-lanes)): every lane runs
   `ci-verify.sh --gates` with the gates it owns, and one lane per host also
   runs `check-implementation-languages.sh` and `check-gitignore.sh`. The lane
