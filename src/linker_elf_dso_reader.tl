@@ -866,16 +866,21 @@
       (__tl_make-array elf.ElfSection header.section-count)]
     [i : i64 0]
     (while (and check.ok (< i header.section-count))
+      (elf.decode-section!
+        data
+        header
+        (& check.identity)
+        i
+        (&mut (array-ref out i)))
       (let
-        [s : elf.ElfSection (elf.section-at data header (& check.identity) i)]
+        [s (& (array-ref out i))]
         (unless
           (or (= s.section-type 0) (= s.section-type 8))
           (require!
             check
             (elf.file-range? (array-length data) s.file-offset s.size)
             "sh_size"
-            (+ s.id.offset 32)))
-        (set! (array-ref out i) s))
+            (+ s.id.offset 32))))
       (set! i (+ i 1)))
     out))
 
