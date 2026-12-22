@@ -18866,6 +18866,13 @@
   (compiler-lower-function-state-raw-address-free?
     (lower-state-function-state s)))
 
+;; The result `expr` of a form that runs something at its end (a `with`'s
+;; cleanups, the end of an arena). A Copy result is the value the body read: it
+;; gets storage of its own when the end could still write or free what it was
+;; read from. A move-only result never does. It is either a value moved out,
+;; which nothing else reaches, or a view, which is the viewed storage itself
+;; (SPEC: views read through a reference): that outlives the form, and a copy
+;; would lose the view's writes and give its owned parts a second owner.
 (define (lower-snapshot-before-scope-exit
   [c : tc_core.TcContext]
   [expr : LowerExpr]
@@ -18879,15 +18886,17 @@
           [_ true])
         (return (Ok (Expr s val ty))))
       (if (lower-inline-aggregate-abi-copy-needed? c (& ty))
-        (if (if (< mark 0)
-          (or
-            (match (& val)
-              [(Var v) (>= (lower-state-storage-root s v) 0)]
-              [_ false])
-            (>= (lower-fresh-root-min s (& val) false) 0))
-          (>=
-            (lower-fresh-root-min s (& val) (lower-state-raw-address-free? s))
-            mark))
+        (if (or
+          (not (tc_core.tc-type-copyable? c (deref (& ty))))
+          (if (< mark 0)
+            (or
+              (match (& val)
+                [(Var v) (>= (lower-state-storage-root s v) 0)]
+                [_ false])
+              (>= (lower-fresh-root-min s (& val) false) 0))
+            (>=
+              (lower-fresh-root-min s (& val) (lower-state-raw-address-free? s))
+              mark)))
           (Ok (Expr s val ty))
           (lower-copy-inline-aggregate-to-inline c s val (& ty)))
         (Ok
