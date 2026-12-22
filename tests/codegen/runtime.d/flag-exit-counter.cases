@@ -144,6 +144,90 @@ file flag_exit_counter.tl
     bad))
 end-file
 
+# Nothing uses the result of these operators, but they can trap, so they still read
+# the counter after its last step. The loop ends with i = 2. Without arguments no
+# operator traps; with 1 to 4 arguments one of them must. A stale i = 1 gets both
+# wrong.
+file flag_exit_trap.tl
+(import stdlib.io)
+
+(define (unused-div [xs : (& (Array i64 8))] [n : i64] [k : i64]) : i64
+  (let [ok : bool true] [i : i64 0]
+    (while (and (< i n) ok)
+      (when (= (array-ref xs i) 13) (set! ok false))
+      (+= i 1))
+    (let [unused : i64 (/ 100 (- i k))] unit)
+    7))
+
+(define (unused-rem [xs : (& (Array i64 8))] [n : i64] [k : i64]) : i64
+  (let [ok : bool true] [i : i64 0]
+    (while (and (< i n) ok)
+      (when (= (array-ref xs i) 13) (set! ok false))
+      (+= i 1))
+    (let [unused : i64 (% 100 (- i k))] unit)
+    7))
+
+(define (unused-shift [xs : (& (Array i64 8))] [n : i64] [k : i64]) : i64
+  (let [ok : bool true] [i : i64 0]
+    (while (and (< i n) ok)
+      (when (= (array-ref xs i) 13) (set! ok false))
+      (+= i 1))
+    (let [unused : i64 (shl 1 (- i k))] unit)
+    7))
+
+(define (unused-chain [xs : (& (Array i64 8))] [n : i64] [k : i64]) : i64
+  (let [ok : bool true] [i : i64 0]
+    (while (and (< i n) ok)
+      (when (= (array-ref xs i) 13) (set! ok false))
+      (+= i 1))
+    (let [unused : i64 (+ (/ 100 (- (* i 2) (* k 2))) 1)] unit)
+    7))
+
+(define (main) : i64
+  (let
+    [xs : (Array i64 8) (array 0 13 26 7 20 1 14 27)]
+    [which : i64 (- (io.arg-count) 1)]
+    [n : i64 (+ which 6)]
+    (cond
+      [(= which 0)
+        (if (= (+
+              (unused-div (& xs) n 1)
+              (unused-rem (& xs) n 1)
+              (unused-shift (& xs) n 2)
+              (unused-chain (& xs) n 1))
+            28)
+          0
+          1)]
+      [(= which 1) (unused-div (& xs) n 2)]
+      [(= which 2) (unused-rem (& xs) n 2)]
+      [(= which 3) (unused-shift (& xs) n -62)]
+      [else (unused-chain (& xs) n 2)])))
+end-file
+
 case flag-exit-counter
 source {{work}}/flag_exit_counter.tl
 exit 0
+
+case flag-exit-unused-trap
+do none
+run build "{{work}}/flag_exit_trap.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 0
+step no-trap
+exec "{{dir}}/main{{exe}}"
+exit 0
+step div
+exec "{{dir}}/main{{exe}}" 1
+exit nonzero
+stderr contains divisor=0
+step rem
+exec "{{dir}}/main{{exe}}" 1 2
+exit nonzero
+stderr contains divisor=0
+step shift
+exec "{{dir}}/main{{exe}}" 1 2 3
+exit nonzero
+stderr contains shift
+step chain
+exec "{{dir}}/main{{exe}}" 1 2 3 4
+exit nonzero
+stderr contains divisor=0

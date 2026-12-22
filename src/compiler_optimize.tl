@@ -5322,6 +5322,22 @@
 ;; state and only ever feeds its result var, so when that var is unused the
 ;; whole computation is dead. These arms drop the dead length-load/address chain
 ;; that bounds-check elimination strands once a check is proven redundant.
+;;
+;; An operator that can trap stays, whatever reads it. This is the only statement
+;; of the rule: a pass that treats a reader as dead before DCE has run must ask
+;; here (#12622). `Alloc` has an extra condition and is decided in the sweep.
+(define (opt-dce-retires-unused? [instr : (& instr ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Load _ _ _)
+         (Phi _ _ _) (UnOp _ _ _ _) (LaneId _ _ _) (Splat _ _ _ _)
+         (VectorReduce _ _ _ _ _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
+         (MaskReduce _ _ _ _) (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _)
+         (VectorBinOp _) (VectorUnOp _) (VectorPrefix _) (VectorCompare _)
+         (Select _) (FloatMulAdd _))
+      true]
+    [(BinOp _ op _ rhs ty) (not (opt-dce-binop-traps? op rhs ty))]
+    [_ false]))
+
 (define (opt-dce-step!
   [items : (&mut (__tl_dyn-array i32))]
   [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
@@ -5330,8 +5346,9 @@
   [probe? : bool]) : OptDceStep
   (let
     [fuse? : bool false]
+    [instr (& (array-ref slots index))]
     [dead? : bool
-      (match (& (array-ref slots index))
+      (match instr
         [(Alloc dst _)
           (and
             (not (opt-used-array-contains items dst))
@@ -5339,15 +5356,9 @@
               (or
                 (opt-array-prev-adjacent-alloc? slots index dst)
                 (opt-array-next-adjacent-alloc? slots count index dst))))]
-        [(or (Mov dst _ _) (AddrOf dst _ _) (Gep dst _ _ _) (Cast dst _ _ _)
-             (Load dst _ _) (Phi dst _ _) (LaneId dst _ _) (Splat dst _ _ _)
-             (VectorReduce dst _ _ _ _) (MaskBinOp dst _ _ _ _)
-             (MaskNot dst _ _) (MaskReduce dst _ _ _) (TailMask dst _ _ _)
-             (Pack dst _ _) (Word dst _ _ _))
-          (not (opt-used-array-contains items dst))]
-        [(BinOp dst op lhs rhs ty)
+        [(BinOp dst op lhs rhs _)
           (if (not (opt-used-array-contains items dst))
-            (not (opt-dce-binop-traps? op rhs ty))
+            (opt-dce-retires-unused? instr)
             (begin
               (match op
                 [(BitOr) (set! fuse? true)]
@@ -5365,20 +5376,17 @@
               false))]
         [(UnOp dst (Not) (Var v) _)
           (if (not (opt-used-array-contains items dst))
-            true
+            (opt-dce-retires-unused? instr)
             (begin
               (when
                 (and (> index 0) (= (array-ref items v) 1))
                 (set! fuse? true))
               false))]
-        [(UnOp dst _ _ _) (not (opt-used-array-contains items dst))]
-        [(VectorBinOp p) (not (opt-used-array-contains items p.dst))]
-        [(VectorUnOp p) (not (opt-used-array-contains items p.dst))]
-        [(VectorPrefix p) (not (opt-used-array-contains items p.dst))]
-        [(VectorCompare p) (not (opt-used-array-contains items p.dst))]
-        [(Select p) (not (opt-used-array-contains items p.dst))]
-        [(FloatMulAdd p) (not (opt-used-array-contains items p.dst))]
-        [_ false])]
+        [_
+          (and
+            (opt-dce-retires-unused? instr)
+            (not
+              (opt-used-array-contains items (ir.compiler-ir-instr-dst instr))))])]
     (when
       dead?
       (unless probe? (opt-remove-instr-uses! items (& (array-ref slots index))))
@@ -38894,8 +38902,9 @@
                 (set! (array-ref defined dst) 1))]
             [(None) unit]))])))
 
-;; Does DCE retire this instruction? USES are the effective counts, and this is
-;; the rule that made them (`opt-gep-offset-settle-instrs!`).
+;; Does DCE retire this reader? USES are the effective counts, made with the same
+;; predicate, which asks DCE's rule. A division that nothing uses is a real
+;; reader: DCE keeps it, because it can trap.
 (define (opt-flag-exit-dead-reader?
   [uses : (& (__tl_dyn-array i32))]
   [instr : (& ir.CompilerIrInstr)]) : bool
@@ -92951,12 +92960,12 @@
           base0
           multi-base)])))
 
-;; Uses that the pipeline DCE retires before the backend sees them.
+;; Scalar readers that the pipeline DCE retires before the backend sees them.
 (define (opt-gep-offset-strandable? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Cast _ _ _ _) (Bitcast _ _ _ _) (Mov _ _ _) (UnOp _ _ _ _)
-         (BinOp _ _ _ _ _) (Gep _ _ _ _) (AddrOf _ _ _))
-      true]
+    [(or (Cast _ _ _ _) (Mov _ _ _) (UnOp _ _ _ _) (BinOp _ _ _ _ _)
+         (Gep _ _ _ _) (AddrOf _ _ _))
+      (opt-dce-retires-unused? instr)]
     [_ false]))
 
 (define (opt-gep-offset-settle-instrs!

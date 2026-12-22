@@ -89259,6 +89259,16 @@ exit:
     (test.assert-true
       (not (opt-flag-exit-converts? "" "  return %10\n"))
       "a read after the loop")
+    (for [op (array "div" "mod" "shl")]
+      (test.assert-true
+        (not
+          (opt-flag-exit-converts?
+            ""
+            (str_cat.str-cat
+              "  %23 = sub %10, %2 : i64\n  %24 = "
+              (string.copy (& op))
+              " 100, %23 : i64\n  return 0\n")))
+        "an operator that nothing uses but that can trap"))
     (test.assert-true
       (not (opt-flag-exit-converts? (string.copy (& copy)) "  return %10\n"))
       "a read after the loop beside a dead copy")
