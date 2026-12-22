@@ -1453,12 +1453,16 @@ case check-callable-reference-parameter
 file callable.tl
 (define (answer) : i64 42)
 
-(define (read-answer [_slot : (&mut slot (-> i64))] [value : (-> i64)]) : i64
+(define (nested [_value : (& a (& b i64))]) : i64 42)
+
+(define (read-answer
+  [_slot : (&mut slot (-> (& a (& b i64)) i64))]
+  [value : (-> i64)]) : i64
   (value))
 
 (define (main) : i64
   (cfg reachable
-    (let [slot : (-> i64) answer]
+    (let [slot : (-> (& a (& b i64)) i64) nested]
       (read-answer (&mut slot) answer))
     0))
 end-file
