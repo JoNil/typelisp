@@ -8,7 +8,9 @@ set -eu
 # compiler-owned payload bytes.
 
 usage() {
-    cat >&2 <<'EOF'
+    while IFS= read -r _usage_line; do
+        printf '%s\n' "$_usage_line"
+    done <<'EOF' >&2
 usage: scripts/analyze-stage0-size.sh [options] <stage0-binary>
        scripts/analyze-stage0-size.sh --self-test
 
@@ -32,12 +34,74 @@ measured independently on hosts with a compatible section reader.
 EOF
 }
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+case "$0" in
+    */*)
+        _script_dir=${0%/*}
+        [ -n "$_script_dir" ] || _script_dir=/
+        ;;
+    *) _script_dir=. ;;
+esac
+ROOT=$(CDPATH= cd -- "$_script_dir/.." && pwd)
 cd "$ROOT"
 . "$ROOT/scripts/lib-stage0-declarations.sh"
 . "$ROOT/scripts/lib-stage0-lzss.sh"
 
 tab=$(printf '\t')
+cr=$(printf '\r')
+
+trim_ws() {
+    _tw_result=$1
+    while :; do
+        case "$_tw_result" in
+            ' '* | "$tab"* | "$cr"*) _tw_result=${_tw_result#?} ;;
+            *) break ;;
+        esac
+    done
+    while :; do
+        case "$_tw_result" in
+            *' ' | *"$tab" | *"$cr") _tw_result=${_tw_result%?} ;;
+            *) break ;;
+        esac
+    done
+    TRIM_RESULT=$_tw_result
+}
+
+file_size() {
+    _fs_value=$(wc -c < "$1")
+    trim_ws "$_fs_value"
+    FILE_SIZE=$TRIM_RESULT
+}
+
+emit_padded_byte() {
+    _epb_byte=$1
+    _epb_count=$2
+    _epb_chunk=$_epb_byte
+    while [ "${#_epb_chunk}" -lt 64 ]; do
+        _epb_chunk=$_epb_chunk$_epb_chunk
+    done
+    while [ "$_epb_count" -ge 64 ]; do
+        printf '%s' "$_epb_chunk"
+        _epb_count=$((_epb_count - 64))
+    done
+    while [ "$_epb_count" -gt 0 ]; do
+        printf '%s' "$_epb_byte"
+        _epb_count=$((_epb_count - 1))
+    done
+}
+
+print_file() {
+    while IFS= read -r _pf_line || [ -n "$_pf_line" ]; do
+        printf '%s\n' "$_pf_line"
+    done < "$1"
+}
+
+print_prefixed_file() {
+    _ppf_prefix=$1
+    _ppf_file=$2
+    while IFS= read -r _ppf_line || [ -n "$_ppf_line" ]; do
+        printf '%s%s\n' "$_ppf_prefix" "$_ppf_line"
+    done < "$_ppf_file"
+}
 
 # Batch the payload portion of the report. Each manifest row gives a case ID,
 # binary, embedded declaration source and compiler declaration source. Paths
@@ -77,28 +141,130 @@ write_elf_fixture() {
     _wef_path=$1
     _wef_stripped_size=$2
     _wef_total_size=$3
-    printf '\177ELFSIZE=%s\n' "$_wef_stripped_size" > "$_wef_path"
-    _wef_have=$(wc -c < "$_wef_path" | tr -d ' \t\r\n')
-    _wef_pad=$((_wef_total_size - _wef_have))
-    head -c "$_wef_pad" /dev/zero | tr '\0' 'A' >> "$_wef_path"
+    _wef_pad=$((_wef_total_size - 10 - ${#_wef_stripped_size}))
+    {
+        printf '\177ELFSIZE=%s\n' "$_wef_stripped_size"
+        emit_padded_byte A "$_wef_pad"
+    } > "$_wef_path"
 }
 
 write_pe_fixture() {
     _wpf_path=$1
     _wpf_total_size=$2
-    printf 'MZPE\n' > "$_wpf_path"
-    _wpf_have=$(wc -c < "$_wpf_path" | tr -d ' \t\r\n')
-    _wpf_pad=$((_wpf_total_size - _wpf_have))
-    head -c "$_wpf_pad" /dev/zero | tr '\0' 'P' >> "$_wpf_path"
+    _wpf_pad=$((_wpf_total_size - 5))
+    {
+        printf 'MZPE\n'
+        emit_padded_byte P "$_wpf_pad"
+    } > "$_wpf_path"
+}
+
+file_has_line() {
+    _fhl_want=$2
+    _fhl_found=1
+    while IFS= read -r _fhl_line || [ -n "$_fhl_line" ]; do
+        if [ "$_fhl_line" = "$_fhl_want" ]; then
+            _fhl_found=0
+            break
+        fi
+    done < "$1"
+    return "$_fhl_found"
+}
+
+file_has_substring() {
+    _fhs_want=$2
+    _fhs_found=1
+    while IFS= read -r _fhs_line || [ -n "$_fhs_line" ]; do
+        case "$_fhs_line" in
+            *"$_fhs_want"*)
+                _fhs_found=0
+                break
+                ;;
+        esac
+    done < "$1"
+    return "$_fhs_found"
+}
+
+expect_line() {
+    if ! file_has_line "$1" "$2"; then
+        echo "[analyze-stage0-size self-test] missing line: $2" >&2
+        return 1
+    fi
+}
+
+reject_line() {
+    if file_has_line "$1" "$2"; then
+        echo "[analyze-stage0-size self-test] unexpected line: $2" >&2
+        return 1
+    fi
+}
+
+expect_substring() {
+    if ! file_has_substring "$1" "$2"; then
+        echo "[analyze-stage0-size self-test] missing substring: $2" >&2
+        return 1
+    fi
+}
+
+reject_substring() {
+    if file_has_substring "$1" "$2"; then
+        echo "[analyze-stage0-size self-test] unexpected substring: $2" >&2
+        return 1
+    fi
+}
+
+write_generated_file() {
+    while IFS= read -r _wgf_line; do
+        printf '%s\n' "$_wgf_line"
+    done > "$1"
+}
+
+extract_delta_sections() {
+    _eds_in_delta=0
+    _eds_in_section=0
+    while IFS= read -r _eds_line; do
+        if [ "$_eds_in_delta" -eq 0 ]; then
+            if [ "$_eds_line" = "stage0_size_delta" ]; then
+                _eds_in_delta=1
+            fi
+            continue
+        fi
+        if [ -z "$_eds_line" ]; then
+            break
+        fi
+        if [ "$_eds_in_section" -eq 0 ]; then
+            if [ "$_eds_line" = "section${tab}base_bytes${tab}candidate_bytes${tab}delta_bytes" ]; then
+                _eds_in_section=1
+            fi
+            continue
+        fi
+        printf '%s\n' "$_eds_line"
+    done < "$1"
+}
+
+extract_delta_block() {
+    _edb_print=0
+    while IFS= read -r _edb_line; do
+        if [ "$_edb_print" -eq 0 ]; then
+            if [ "$_edb_line" = "stage0_size_delta" ]; then
+                printf '%s\n' "$_edb_line"
+                _edb_print=1
+            fi
+            continue
+        fi
+        printf '%s\n' "$_edb_line"
+        if [ -z "$_edb_line" ]; then
+            break
+        fi
+    done < "$1"
 }
 
 run_self_test() {
     _st_root=${TMPDIR:-${TEMP:-$ROOT/target/exp/analyze-stage0-size-self-test}}
-    mkdir -p "$_st_root"
+    [ -d "$_st_root" ] || mkdir -p "$_st_root"
     _st_work=$(mktemp -d "$_st_root/tl-analyze-stage0-size-selftest.XXXXXX")
     trap 'rm -rf "$_st_work"' EXIT HUP INT TERM
 
-    mkdir -p "$_st_work/bin"
+    [ -d "$_st_work/bin" ] || mkdir -p "$_st_work/bin"
     printf 'A' > "$_st_work/payload.txt"
     printf '(include-str-lzss payload "payload.txt")\n' > "$_st_work/manifest.tl"
     {
@@ -114,37 +280,97 @@ run_self_test() {
         printf '(define (main) : i64 0)\n'
     } > "$_st_work/compiler.tl"
 
-    cat > "$_st_work/bin/fake-scanner" <<'EOF'
+    self_test_run() {
+        (
+            PATH="$_st_work/bin:$PATH"
+            STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner"
+            TMPDIR="$_st_work"
+            export PATH STAGE0_PAYLOAD_SCANNER TMPDIR
+            analyze_stage0_size "$@"
+        )
+    }
+
+    self_test_run_real() {
+        (
+            STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner"
+            TMPDIR="$_st_work"
+            export STAGE0_PAYLOAD_SCANNER TMPDIR
+            analyze_stage0_size "$@"
+        )
+    }
+
+    write_generated_file "$_st_work/bin/fake-scanner" <<'ST_EOF'
 #!/usr/bin/env sh
 printf '1 4 10 1 1 0 0 0 0\n'
-EOF
+ST_EOF
     chmod +x "$_st_work/bin/fake-scanner"
 
-    cat > "$_st_work/bin/strip" <<'EOF'
+    write_generated_file "$_st_work/bin/strip" <<'ST_EOF'
 #!/usr/bin/env sh
 set -eu
 target=$1
-magic=$(LC_ALL=C od -An -tx1 -N4 "$target" 2>/dev/null | tr -d ' \t\r\n')
-if [ "$magic" != "7f454c46" ]; then
-    echo "strip must not be invoked on non-ELF input: $target" >&2
-    exit 99
-fi
-size=$(LC_ALL=C sed -n '1s/.*SIZE=\([0-9][0-9]*\).*/\1/p' "$target")
-[ -n "$size" ] || { echo "missing SIZE tag in fixture: $target" >&2; exit 1; }
-head -c "$size" "$target" > "$target.stripped"
-mv -f "$target.stripped" "$target"
-EOF
+line=
+IFS= read -r line < "$target" || true
+case "$line" in
+    ?ELF*) ;;
+    *)
+        echo "strip must not be invoked on non-ELF input: $target" >&2
+        exit 99
+        ;;
+esac
+case "$line" in
+    *SIZE=*) size=${line##*SIZE=} ;;
+    *)
+        echo "missing SIZE tag in fixture: $target" >&2
+        exit 1
+        ;;
+esac
+case "$size" in
+    '' | *[!0-9]*)
+        echo "missing SIZE tag in fixture: $target" >&2
+        exit 1
+        ;;
+esac
+pad=$((size - ${#line} - 1))
+{
+    printf '%s\n' "$line"
+    _strip_chunk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    _strip_rest=$pad
+    while [ "$_strip_rest" -ge 64 ]; do
+        printf '%s' "$_strip_chunk"
+        _strip_rest=$((_strip_rest - 64))
+    done
+    while [ "$_strip_rest" -gt 0 ]; do
+        printf 'A'
+        _strip_rest=$((_strip_rest - 1))
+    done
+} > "$target"
+ST_EOF
     chmod +x "$_st_work/bin/strip"
 
-    cat > "$_st_work/bin/llvm-readobj" <<'EOF'
+    write_generated_file "$_st_work/bin/llvm-readobj" <<'ST_EOF'
 #!/usr/bin/env sh
 set -eu
 [ "${1:-}" = "--sections" ] || exit 2
 bin=$2
-bytes=$(wc -c < "$bin" | tr -d ' \t\r\n')
+bytes=0
+line=
+while :; do
+    if IFS= read -r line; then
+        bytes=$((bytes + ${#line} + 1))
+    else
+        [ -n "$line" ] && bytes=$((bytes + ${#line}))
+        break
+    fi
+done < "$bin"
+write_generated_file() {
+    while IFS= read -r _wgf_line; do
+        printf '%s\n' "$_wgf_line"
+    done
+}
 case "$bytes" in
     1000)
-        cat <<'OUT'
+        write_generated_file <<'OUT'
 Format: elf64-x86-64
 Section {
   Name:  (0)
@@ -179,7 +405,7 @@ Section {
 OUT
         ;;
     1500)
-        cat <<'OUT'
+        write_generated_file <<'OUT'
 Format: elf64-x86-64
 Section {
   Name: .text (1)
@@ -214,7 +440,7 @@ Section {
 OUT
         ;;
     1250)
-        cat <<'OUT'
+        write_generated_file <<'OUT'
 Format: elf64-x86-64
 Section {
   Name: .text (1)
@@ -239,7 +465,7 @@ Section {
 OUT
         ;;
     1550)
-        cat <<'OUT'
+        write_generated_file <<'OUT'
 Format: elf64-x86-64
 Section {
   Name: .text (1)
@@ -269,7 +495,7 @@ Section {
 OUT
         ;;
     2000)
-        cat <<'OUT'
+        write_generated_file <<'OUT'
 Format: COFF-x86-64
 Section {
   Name: .text (1)
@@ -304,7 +530,7 @@ Section {
 OUT
         ;;
     2300)
-        cat <<'OUT'
+        write_generated_file <<'OUT'
 Format: COFF-x86-64
 Section {
   Name: .text (1)
@@ -343,7 +569,7 @@ OUT
         exit 1
         ;;
 esac
-EOF
+ST_EOF
     chmod +x "$_st_work/bin/llvm-readobj"
 
     write_elf_fixture "$_st_work/base.elf" 1000 1000
@@ -359,86 +585,76 @@ EOF
     cp "$_st_work/cand.exe" "$_st_work/cand.exe.orig"
 
     # 1. Argument validation checks.
-    if PATH="$_st_work/bin:$PATH" STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner" \
-            TMPDIR="$_st_work" "$0" --max-delta-bytes 0 \
+    if self_test_run --max-delta-bytes 0 \
             --embedded-stdlib "$_st_work/manifest.tl" --compiler-sources "$_st_work/compiler.tl" \
             "$_st_work/base.elf" > "$_st_work/no-base.out" 2>&1; then
         echo "[analyze-stage0-size self-test] --max-delta-bytes without --compare-base unexpectedly passed" >&2
         return 1
     fi
-    grep -F -- '--max-delta-bytes requires --compare-base' "$_st_work/no-base.out" >/dev/null
+    expect_substring "$_st_work/no-base.out" '--max-delta-bytes requires --compare-base'
 
-    if PATH="$_st_work/bin:$PATH" STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner" \
-            TMPDIR="$_st_work" "$0" --compare-base "$_st_work/base.elf" --max-delta-bytes 1.5 \
+    if self_test_run --compare-base "$_st_work/base.elf" --max-delta-bytes 1.5 \
             --embedded-stdlib "$_st_work/manifest.tl" --compiler-sources "$_st_work/compiler.tl" \
             "$_st_work/base.elf" > "$_st_work/bad-max.out" 2>&1; then
         echo "[analyze-stage0-size self-test] non-integer --max-delta-bytes unexpectedly passed" >&2
         return 1
     fi
-    grep -F 'invalid --max-delta-bytes' "$_st_work/bad-max.out" >/dev/null
+    expect_substring "$_st_work/bad-max.out" 'invalid --max-delta-bytes'
 
-    if PATH="$_st_work/bin:$PATH" STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner" \
-            TMPDIR="$_st_work" "$0" --compare-base "$_st_work/missing.elf" \
+    if self_test_run --compare-base "$_st_work/missing.elf" \
             --embedded-stdlib "$_st_work/manifest.tl" --compiler-sources "$_st_work/compiler.tl" \
             "$_st_work/base.elf" > "$_st_work/missing-base.out" 2>&1; then
         echo "[analyze-stage0-size self-test] missing --compare-base unexpectedly passed" >&2
         return 1
     fi
+    expect_substring "$_st_work/missing-base.out" 'stage0 compare-base binary not found'
 
     # 2. Baseline mode (no --compare-base) preserves existing stdout schema without stage0_size_delta.
-    PATH="$_st_work/bin:$PATH" STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner" \
-        TMPDIR="$_st_work" "$0" \
+    self_test_run \
         --embedded-stdlib "$_st_work/manifest.tl" --compiler-sources "$_st_work/compiler.tl" \
         "$_st_work/base.elf" > "$_st_work/plain.out"
-    grep -Fx 'stage0_binary_size' "$_st_work/plain.out" >/dev/null
-    grep -Fx 'section_raw_sizes' "$_st_work/plain.out" >/dev/null
-    grep -Fx 'all_compiler_owned_payloads' "$_st_work/plain.out" >/dev/null
-    if grep -Fx 'stage0_size_delta' "$_st_work/plain.out" >/dev/null; then
+    expect_line "$_st_work/plain.out" stage0_binary_size
+    expect_line "$_st_work/plain.out" section_raw_sizes
+    expect_line "$_st_work/plain.out" all_compiler_owned_payloads
+    if file_has_line "$_st_work/plain.out" stage0_size_delta; then
         echo "[analyze-stage0-size self-test] unexpected stage0_size_delta without --compare-base" >&2
         return 1
     fi
 
     # 3. Unstripped ELF vs stripped ELF with identical stripped size:
     #    stripped_bytes delta == 0, inputs untouched, .symtab/.strtab excluded from delta table.
-    PATH="$_st_work/bin:$PATH" STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner" \
-        TMPDIR="$_st_work" "$0" \
+    self_test_run \
         --compare-base "$_st_work/base.elf" --max-delta-bytes 0 \
         --embedded-stdlib "$_st_work/manifest.tl" --compiler-sources "$_st_work/compiler.tl" \
         "$_st_work/same-unstripped.elf" > "$_st_work/same-unstripped.out"
     cmp "$_st_work/base.elf" "$_st_work/base.elf.orig"
     cmp "$_st_work/same-unstripped.elf" "$_st_work/same-unstripped.elf.orig"
-    grep -Fx 'stage0_size_delta' "$_st_work/same-unstripped.out" >/dev/null
-    grep -Fx "base_stripped_applied${tab}yes" "$_st_work/same-unstripped.out" >/dev/null
-    grep -Fx "candidate_stripped_applied${tab}yes" "$_st_work/same-unstripped.out" >/dev/null
-    grep -Fx "src_tl_lines${tab}10" "$_st_work/same-unstripped.out" >/dev/null
-    grep -Fx "bytes_per_src_line${tab}100.0000" "$_st_work/same-unstripped.out" >/dev/null
-    grep -Fx "text_bytes_per_src_line${tab}60.0000" "$_st_work/same-unstripped.out" >/dev/null
-    grep -Fx "total_bytes${tab}1000${tab}1500${tab}500" "$_st_work/same-unstripped.out" >/dev/null
-    grep -Fx "stripped_bytes${tab}1000${tab}1000${tab}0" "$_st_work/same-unstripped.out" >/dev/null
-    sed -n '/^stage0_size_delta$/,/^$/p' "$_st_work/same-unstripped.out" > "$_st_work/same-delta.tsv"
-    if grep -F '.symtab' "$_st_work/same-delta.tsv" >/dev/null; then
+    expect_line "$_st_work/same-unstripped.out" stage0_size_delta
+    expect_line "$_st_work/same-unstripped.out" "base_stripped_applied${tab}yes"
+    expect_line "$_st_work/same-unstripped.out" "candidate_stripped_applied${tab}yes"
+    expect_line "$_st_work/same-unstripped.out" "src_tl_lines${tab}10"
+    expect_line "$_st_work/same-unstripped.out" "bytes_per_src_line${tab}100.0000"
+    expect_line "$_st_work/same-unstripped.out" "text_bytes_per_src_line${tab}60.0000"
+    expect_line "$_st_work/same-unstripped.out" "total_bytes${tab}1000${tab}1500${tab}500"
+    expect_line "$_st_work/same-unstripped.out" "stripped_bytes${tab}1000${tab}1000${tab}0"
+    extract_delta_block "$_st_work/same-unstripped.out" > "$_st_work/same-delta.tsv"
+    if file_has_substring "$_st_work/same-delta.tsv" .symtab; then
         echo "[analyze-stage0-size self-test] unstripped .symtab leaked into stage0_size_delta" >&2
         return 1
     fi
-    grep -Fx ".text${tab}600${tab}600${tab}0" "$_st_work/same-delta.tsv" >/dev/null
+    expect_line "$_st_work/same-delta.tsv" ".text${tab}600${tab}600${tab}0"
 
     # 4. Grown ELF: verify |delta| desc sort order and --max-delta-bytes pass & fail.
-    PATH="$_st_work/bin:$PATH" STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner" \
-        TMPDIR="$_st_work" "$0" \
+    self_test_run \
         --compare-base "$_st_work/base.elf" --max-delta-bytes 250 \
         --embedded-stdlib "$_st_work/manifest.tl" --compiler-sources "$_st_work/compiler.tl" \
         "$_st_work/grown.elf" > "$_st_work/grown-pass.out"
     cmp "$_st_work/grown.elf" "$_st_work/grown.elf.orig"
-    grep -Fx "stripped_bytes${tab}1000${tab}1250${tab}250" "$_st_work/grown-pass.out" >/dev/null
-    grep -Fx "bytes_per_src_line${tab}125.0000" "$_st_work/grown-pass.out" >/dev/null
-    grep -Fx "text_bytes_per_src_line${tab}75.0000" "$_st_work/grown-pass.out" >/dev/null
-    LC_ALL=C awk -F '\t' '
-        /^stage0_size_delta$/ { in_delta = 1; next }
-        in_delta && /^$/ { exit }
-        in_delta && /^section\tbase_bytes\tcandidate_bytes\tdelta_bytes$/ { in_sec = 1; next }
-        in_sec { print $1 "\t" $2 "\t" $3 "\t" $4 }
-    ' "$_st_work/grown-pass.out" > "$_st_work/grown-sections.tsv"
-    cat > "$_st_work/expected-grown-sections.tsv" <<EOF
+    expect_line "$_st_work/grown-pass.out" "stripped_bytes${tab}1000${tab}1250${tab}250"
+    expect_line "$_st_work/grown-pass.out" "bytes_per_src_line${tab}125.0000"
+    expect_line "$_st_work/grown-pass.out" "text_bytes_per_src_line${tab}75.0000"
+    extract_delta_sections "$_st_work/grown-pass.out" > "$_st_work/grown-sections.tsv"
+    write_generated_file "$_st_work/expected-grown-sections.tsv" <<EOF
 .text${tab}600${tab}750${tab}150
 tl_abort_sites${tab}100${tab}220${tab}120
 .rodata${tab}200${tab}180${tab}-20
@@ -446,59 +662,51 @@ tl_abort_sites${tab}100${tab}220${tab}120
 EOF
     cmp "$_st_work/grown-sections.tsv" "$_st_work/expected-grown-sections.tsv"
 
-    if PATH="$_st_work/bin:$PATH" STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner" \
-            TMPDIR="$_st_work" "$0" \
+    if self_test_run \
             --compare-base "$_st_work/base.elf" --max-delta-bytes 249 \
             --embedded-stdlib "$_st_work/manifest.tl" --compiler-sources "$_st_work/compiler.tl" \
             "$_st_work/grown.elf" > "$_st_work/grown-fail.out" 2> "$_st_work/grown-fail.err"; then
         echo "[analyze-stage0-size self-test] exceeding --max-delta-bytes unexpectedly passed" >&2
         return 1
     fi
-    grep -F 'exceeding --max-delta-bytes 249 by 1 bytes' "$_st_work/grown-fail.err" >/dev/null
-    grep -F 'top offending sections:' "$_st_work/grown-fail.err" >/dev/null
-    grep -F ".text${tab}base=600${tab}candidate=750${tab}delta=+150" "$_st_work/grown-fail.err" >/dev/null
-    grep -F "tl_abort_sites${tab}base=100${tab}candidate=220${tab}delta=+120" "$_st_work/grown-fail.err" >/dev/null
-    if grep -F '.rodata' "$_st_work/grown-fail.err" >/dev/null; then
+    expect_substring "$_st_work/grown-fail.err" 'exceeding --max-delta-bytes 249 by 1 bytes'
+    expect_substring "$_st_work/grown-fail.err" 'top offending sections:'
+    expect_substring "$_st_work/grown-fail.err" ".text${tab}base=600${tab}candidate=750${tab}delta=+150"
+    expect_substring "$_st_work/grown-fail.err" "tl_abort_sites${tab}base=100${tab}candidate=220${tab}delta=+120"
+    if file_has_substring "$_st_work/grown-fail.err" .rodata; then
         echo "[analyze-stage0-size self-test] shrinking section .rodata listed as offending" >&2
         return 1
     fi
 
     # Negative --max-delta-bytes ratchet (enforcing size reduction).
-    PATH="$_st_work/bin:$PATH" STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner" \
-        TMPDIR="$_st_work" "$0" \
+    self_test_run \
         --compare-base "$_st_work/grown.elf" --max-delta-bytes -250 \
         --embedded-stdlib "$_st_work/manifest.tl" --compiler-sources "$_st_work/compiler.tl" \
         "$_st_work/base.elf" > "$_st_work/shrink-pass.out"
-    grep -Fx "stripped_bytes${tab}1250${tab}1000${tab}-250" "$_st_work/shrink-pass.out" >/dev/null
+    expect_line "$_st_work/shrink-pass.out" "stripped_bytes${tab}1250${tab}1000${tab}-250"
 
-    if PATH="$_st_work/bin:$PATH" STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner" \
-            TMPDIR="$_st_work" "$0" \
+    if self_test_run \
             --compare-base "$_st_work/grown.elf" --max-delta-bytes -251 \
             --embedded-stdlib "$_st_work/manifest.tl" --compiler-sources "$_st_work/compiler.tl" \
             "$_st_work/base.elf" > "$_st_work/shrink-fail.out" 2> "$_st_work/shrink-fail.err"; then
         echo "[analyze-stage0-size self-test] negative --max-delta-bytes violation unexpectedly passed" >&2
         return 1
     fi
+    expect_substring "$_st_work/shrink-fail.err" 'exceeding --max-delta-bytes -251 by 1 bytes'
 
     # 5. Windows PE fixture: raw bytes measured, strip never invoked, PE sections attributed.
-    PATH="$_st_work/bin:$PATH" STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner" \
-        TMPDIR="$_st_work" "$0" \
+    self_test_run \
         --compare-base "$_st_work/base.exe" --max-delta-bytes 300 \
         --embedded-stdlib "$_st_work/manifest.tl" --compiler-sources "$_st_work/compiler.tl" \
         "$_st_work/cand.exe" > "$_st_work/pe.out"
     cmp "$_st_work/base.exe" "$_st_work/base.exe.orig"
     cmp "$_st_work/cand.exe" "$_st_work/cand.exe.orig"
-    grep -Fx "base_stripped_applied${tab}no" "$_st_work/pe.out" >/dev/null
-    grep -Fx "candidate_stripped_applied${tab}no" "$_st_work/pe.out" >/dev/null
-    grep -Fx "total_bytes${tab}2000${tab}2300${tab}300" "$_st_work/pe.out" >/dev/null
-    grep -Fx "stripped_bytes${tab}2000${tab}2300${tab}300" "$_st_work/pe.out" >/dev/null
-    LC_ALL=C awk -F '\t' '
-        /^stage0_size_delta$/ { in_delta = 1; next }
-        in_delta && /^$/ { exit }
-        in_delta && /^section\tbase_bytes\tcandidate_bytes\tdelta_bytes$/ { in_sec = 1; next }
-        in_sec { print $1 "\t" $2 "\t" $3 "\t" $4 }
-    ' "$_st_work/pe.out" > "$_st_work/pe-sections.tsv"
-    cat > "$_st_work/expected-pe-sections.tsv" <<EOF
+    expect_line "$_st_work/pe.out" "base_stripped_applied${tab}no"
+    expect_line "$_st_work/pe.out" "candidate_stripped_applied${tab}no"
+    expect_line "$_st_work/pe.out" "total_bytes${tab}2000${tab}2300${tab}300"
+    expect_line "$_st_work/pe.out" "stripped_bytes${tab}2000${tab}2300${tab}300"
+    extract_delta_sections "$_st_work/pe.out" > "$_st_work/pe-sections.tsv"
+    write_generated_file "$_st_work/expected-pe-sections.tsv" <<EOF
 .pdata${tab}200${tab}390${tab}190
 .rdata\$TLAS${tab}150${tab}230${tab}80
 .text${tab}1000${tab}1050${tab}50
@@ -511,7 +719,7 @@ EOF
     # 6. Native Linux real-ELF check when host as/ld/strip are present.
     if [ "$(uname -s)" = Linux ] && command -v as >/dev/null 2>&1 \
             && command -v ld >/dev/null 2>&1 && command -v strip >/dev/null 2>&1; then
-        cat > "$_st_work/real-base.s" <<'ASM'
+        write_generated_file "$_st_work/real-base.s" <<'ASM'
 .section .text
 .globl _start
 _start:
@@ -527,7 +735,7 @@ base_ro:
 base_data:
     .space 16, 3
 ASM
-        cat > "$_st_work/real-cand.s" <<'ASM'
+        write_generated_file "$_st_work/real-cand.s" <<'ASM'
 .section .text
 .globl _start
 _start:
@@ -552,23 +760,22 @@ ASM
         as -o "$_st_work/real-cand.o" "$_st_work/real-cand.s"
         ld -o "$_st_work/real-cand.elf" "$_st_work/real-cand.o"
         cp "$_st_work/real-cand.elf" "$_st_work/real-cand.elf.orig"
-        STAGE0_PAYLOAD_SCANNER="$_st_work/bin/fake-scanner" TMPDIR="$_st_work" "$0" \
+        self_test_run_real \
             --compare-base "$_st_work/real-base.elf" --max-delta-bytes 0 \
             --embedded-stdlib "$_st_work/manifest.tl" --compiler-sources "$_st_work/compiler.tl" \
             "$_st_work/real-cand.elf" > "$_st_work/real.out"
         cmp "$_st_work/real-cand.elf" "$_st_work/real-cand.elf.orig"
-        grep -Fx "stripped_bytes${tab}$(wc -c < "$_st_work/real-base.elf" | tr -d ' \t\r\n')${tab}$(wc -c < "$_st_work/real-base.elf" | tr -d ' \t\r\n')${tab}0" "$_st_work/real.out" >/dev/null
-        grep -F "tl_abort_sites${tab}32${tab}32${tab}0" "$_st_work/real.out" >/dev/null
+        file_size "$_st_work/real-base.elf"
+        _st_real_bytes=$FILE_SIZE
+        expect_line "$_st_work/real.out" "stripped_bytes${tab}${_st_real_bytes}${tab}${_st_real_bytes}${tab}0"
+        expect_substring "$_st_work/real.out" "tl_abort_sites${tab}32${tab}32${tab}0"
     fi
 
     echo "stage0 size analyzer self-tests passed"
 }
 
-if [ "${1:-}" = --self-test ]; then
-    [ "$#" -eq 1 ] || { usage; exit 2; }
-    run_self_test
-    exit 0
-fi
+analyze_stage0_size() {
+cd "$ROOT"
 
 # Every compiler-owned compressed stream in the binary must be accounted for
 # here or the stream counts below reject the report. Source fallback modules use
@@ -696,214 +903,265 @@ if [ -z "$SECTION_TOOL_CANDIDATES" ]; then
 fi
 
 tmp_root=${TMPDIR:-${TEMP:-/tmp}}
-mkdir -p "$tmp_root"
+[ -d "$tmp_root" ] || mkdir -p "$tmp_root"
 tmp_dir=$(mktemp -d "$tmp_root/tl-stage0-size.XXXXXX")
 trap 'rm -rf "$tmp_dir"' EXIT HUP INT TERM
 
+strip_leading_ws() {
+    _slw_value=$1
+    while :; do
+        case "$_slw_value" in
+            ' '* | "$tab"*) _slw_value=${_slw_value#?} ;;
+            *) break ;;
+        esac
+    done
+    STRIPPED_LEADING=$_slw_value
+}
+
+value_after_colon() {
+    _vac_value=${1#*:}
+    trim_ws "$_vac_value"
+    COLON_VALUE=$TRIM_RESULT
+}
+
+hex_to_decimal() {
+    _htd_value=$1
+    case "$_htd_value" in
+        0[xX]*) _htd_value=${_htd_value#??} ;;
+    esac
+    _htd_result=0
+    while [ -n "$_htd_value" ]; do
+        _htd_char=${_htd_value%"${_htd_value#?}"}
+        _htd_value=${_htd_value#?}
+        case "$_htd_char" in
+            0) _htd_digit=0 ;;
+            1) _htd_digit=1 ;;
+            2) _htd_digit=2 ;;
+            3) _htd_digit=3 ;;
+            4) _htd_digit=4 ;;
+            5) _htd_digit=5 ;;
+            6) _htd_digit=6 ;;
+            7) _htd_digit=7 ;;
+            8) _htd_digit=8 ;;
+            9) _htd_digit=9 ;;
+            a | A) _htd_digit=10 ;;
+            b | B) _htd_digit=11 ;;
+            c | C) _htd_digit=12 ;;
+            d | D) _htd_digit=13 ;;
+            e | E) _htd_digit=14 ;;
+            f | F) _htd_digit=15 ;;
+            *) _htd_digit=0 ;;
+        esac
+        _htd_result=$((_htd_result * 16 + _htd_digit))
+    done
+    HEX_DECIMAL=$_htd_result
+}
+
+decimal_value() {
+    _dv_value=$1
+    trim_ws "$_dv_value"
+    _dv_value=$TRIM_RESULT
+    case "$_dv_value" in
+        0[xX]*)
+            hex_to_decimal "$_dv_value"
+            DECIMAL_VALUE=$HEX_DECIMAL
+            return 0
+            ;;
+    esac
+    while [ "${_dv_value#0}" != "$_dv_value" ] && [ "${#_dv_value}" -gt 1 ]; do
+        _dv_value=${_dv_value#0}
+    done
+    case "$_dv_value" in
+        '' | *[!0-9]*)
+            DECIMAL_VALUE=0
+            ;;
+        *)
+            DECIMAL_VALUE=$((_dv_value + 0))
+            ;;
+    esac
+}
+
 parse_llvm_readobj_sections() {
-    _tool=$1
-    _bin=$2
-    _out=$3
-    "$_tool" --sections "$_bin" | LC_ALL=C awk -v out="$_out" '
-function trim(value) {
-    sub(/\r$/, "", value)
-    sub(/^[ \t]+/, "", value)
-    sub(/[ \t]+$/, "", value)
-    return value
-}
-
-function decimal(value, s, i, c, digit, n) {
-    value = trim(value)
-    if (value ~ /^0[xX]/) {
-        s = substr(value, 3)
-        n = 0
-        for (i = 1; i <= length(s); i++) {
-            c = substr(s, i, 1)
-            if (c >= "0" && c <= "9") {
-                digit = c + 0
-            } else if (c >= "a" && c <= "f") {
-                digit = index("abcdef", c) + 9
-            } else if (c >= "A" && c <= "F") {
-                digit = index("ABCDEF", c) + 9
-            } else {
-                digit = 0
-            }
-            n = (n * 16) + digit
-        }
-        return n
+    _plr_tool=$1
+    _plr_bin=$2
+    _plr_out=$3
+    _plr_order=0
+    _plr_in_section=0
+    _plr_name=
+    _plr_type=
+    _plr_raw=
+    _plr_virtual=
+    _plr_size=
+    _plr_format=
+    "$_plr_tool" --sections "$_plr_bin" | {
+        while IFS= read -r _plr_line; do
+            _plr_line=${_plr_line%"$cr"}
+            strip_leading_ws "$_plr_line"
+            _plr_trimmed=$STRIPPED_LEADING
+            case "$_plr_line" in
+                Format:*)
+                    value_after_colon "$_plr_line"
+                    _plr_format=$COLON_VALUE
+                    continue
+                    ;;
+            esac
+            case "$_plr_trimmed" in
+                Section*)
+                    _plr_rest=${_plr_trimmed#Section}
+                    trim_ws "$_plr_rest"
+                    if [ "$TRIM_RESULT" = "{" ]; then
+                        _plr_name=
+                        _plr_type=
+                        _plr_raw=
+                        _plr_virtual=
+                        _plr_size=
+                        _plr_in_section=1
+                        continue
+                    fi
+                    ;;
+            esac
+            if [ "$_plr_in_section" -eq 1 ]; then
+                case "$_plr_trimmed" in
+                    Name:*)
+                        value_after_colon "$_plr_line"
+                        _plr_name=$COLON_VALUE
+                        case "$_plr_name" in
+                            *" ("*) _plr_name=${_plr_name%%" ("*} ;;
+                        esac
+                        continue
+                        ;;
+                    Type:*)
+                        value_after_colon "$_plr_line"
+                        _plr_type=$COLON_VALUE
+                        case "$_plr_type" in
+                            *'('*) _plr_type=${_plr_type%%'('*} ;;
+                        esac
+                        case "$_plr_type" in
+                            *"$tab"*) _plr_type=${_plr_type%%"$tab"*} ;;
+                        esac
+                        case "$_plr_type" in
+                            *' '*) _plr_type=${_plr_type%% *} ;;
+                        esac
+                        continue
+                        ;;
+                    RawDataSize:*)
+                        value_after_colon "$_plr_line"
+                        decimal_value "$COLON_VALUE"
+                        _plr_raw=$DECIMAL_VALUE
+                        continue
+                        ;;
+                    VirtualSize:*)
+                        value_after_colon "$_plr_line"
+                        decimal_value "$COLON_VALUE"
+                        _plr_virtual=$DECIMAL_VALUE
+                        continue
+                        ;;
+                    Size:*)
+                        value_after_colon "$_plr_line"
+                        decimal_value "$COLON_VALUE"
+                        _plr_size=$DECIMAL_VALUE
+                        continue
+                        ;;
+                esac
+                case "$_plr_trimmed" in
+                    '}'*)
+                        if [ -n "$_plr_name" ]; then
+                            if [ -z "$_plr_raw" ] && [ -n "$_plr_size" ]; then
+                                if [ "$_plr_type" = "SHT_NOBITS" ]; then
+                                    _plr_raw=0
+                                else
+                                    _plr_raw=$_plr_size
+                                fi
+                            fi
+                            if [ -z "$_plr_virtual" ] && [ -n "$_plr_size" ]; then
+                                _plr_virtual=$_plr_size
+                            fi
+                            if [ -n "$_plr_raw" ]; then
+                                _plr_virtual_out=$_plr_virtual
+                                [ -n "$_plr_virtual_out" ] || _plr_virtual_out=$_plr_raw
+                                _plr_order=$((_plr_order + 1))
+                                printf '%s\t%s\t%s\t%s\n' "$_plr_order" "$_plr_name" \
+                                    "$_plr_raw" "$_plr_virtual_out" >> "$_plr_out"
+                            fi
+                        fi
+                        _plr_in_section=0
+                        continue
+                        ;;
+                esac
+            fi
+        done
+        if [ -n "$_plr_format" ]; then
+            printf '%s\n' "$_plr_format" > "$_plr_out.format"
+        fi
     }
-    return value + 0
-}
-
-function value_after_colon(line, value) {
-    value = line
-    sub(/\r$/, "", value)
-    sub(/^[^:]+:[ \t]*/, "", value)
-    return trim(value)
-}
-
-function flush_section() {
-    if (!in_section || name == "") {
-        return
-    }
-    if (raw == "" && size != "") {
-        raw = size
-        if (type == "SHT_NOBITS") {
-            raw = 0
-        }
-    }
-    if (virtual == "" && size != "") {
-        virtual = size
-    }
-    if (raw == "") {
-        return
-    }
-    order += 1
-    print order "\t" name "\t" raw "\t" (virtual == "" ? raw : virtual) >> out
-}
-
-{ sub(/\r$/, "") }
-
-/^Format:/ {
-    format = value_after_colon($0)
-}
-
-/^[ \t]*Section[ \t]*\{/ {
-    name = ""
-    type = ""
-    raw = ""
-    virtual = ""
-    size = ""
-    in_section = 1
-    next
-}
-
-in_section && /^[ \t]*Name:/ {
-    name = value_after_colon($0)
-    sub(/[ \t]+\(.*$/, "", name)
-    next
-}
-
-in_section && /^[ \t]*Type:/ {
-    type = value_after_colon($0)
-    sub(/[ \t(].*$/, "", type)
-    next
-}
-
-in_section && /^[ \t]*RawDataSize:/ {
-    raw = decimal(value_after_colon($0))
-    next
-}
-
-in_section && /^[ \t]*VirtualSize:/ {
-    virtual = decimal(value_after_colon($0))
-    next
-}
-
-in_section && /^[ \t]*Size:/ {
-    size = decimal(value_after_colon($0))
-    next
-}
-
-in_section && /^[ \t]*\}/ {
-    flush_section()
-    in_section = 0
-    next
-}
-
-END {
-    if (format != "") {
-        print format > (out ".format")
-    }
-}
-'
 }
 
 parse_readelf_sections() {
-    _tool=$1
-    _bin=$2
-    _out=$3
-    "$_tool" -SW "$_bin" | LC_ALL=C awk -v out="$_out" '
-function decimal_hex(value, s, i, c, digit, n) {
-    s = value
-    sub(/^0[xX]/, "", s)
-    n = 0
-    for (i = 1; i <= length(s); i++) {
-        c = substr(s, i, 1)
-        if (c >= "0" && c <= "9") {
-            digit = c + 0
-        } else if (c >= "a" && c <= "f") {
-            digit = index("abcdef", c) + 9
-        } else if (c >= "A" && c <= "F") {
-            digit = index("ABCDEF", c) + 9
-        } else {
-            digit = 0
-        }
-        n = (n * 16) + digit
+    _pr_tool=$1
+    _pr_bin=$2
+    _pr_out=$3
+    _pr_order=0
+    "$_pr_tool" -SW "$_pr_bin" | {
+        while IFS= read -r _pr_line; do
+            _pr_line=${_pr_line%"$cr"}
+            strip_leading_ws "$_pr_line"
+            _pr_trimmed=$STRIPPED_LEADING
+            case "$_pr_trimmed" in
+                '['*)
+                    set -- $_pr_trimmed
+                    if [ "${1:-}" = "[" ]; then
+                        _pr_name=${3:-}
+                        _pr_type=${4:-}
+                        _pr_size_hex=${7:-}
+                    else
+                        _pr_name=${2:-}
+                        _pr_type=${3:-}
+                        _pr_size_hex=${6:-}
+                    fi
+                    if [ "$_pr_name" = "NULL" ] || [ "$_pr_name" = "Name" ] || [ "$_pr_type" = "Type" ]; then
+                        continue
+                    fi
+                    hex_to_decimal "$_pr_size_hex"
+                    _pr_size=$HEX_DECIMAL
+                    _pr_raw=$_pr_size
+                    if [ "$_pr_type" = "NOBITS" ]; then
+                        _pr_raw=0
+                    fi
+                    _pr_order=$((_pr_order + 1))
+                    printf '%s\t%s\t%s\t%s\n' "$_pr_order" "$_pr_name" "$_pr_raw" "$_pr_size" >> "$_pr_out"
+                    ;;
+            esac
+        done
     }
-    return n
-}
-
-{ sub(/\r$/, "") }
-
-/^[ \t]*\[/ {
-    if ($1 == "[") {
-        name = $3
-        type = $4
-        size = decimal_hex($7)
-    } else {
-        name = $2
-        type = $3
-        size = decimal_hex($6)
-    }
-    if (name == "NULL" || name == "Name" || type == "Type") {
-        next
-    }
-    order += 1
-    raw = size
-    if (type == "NOBITS") {
-        raw = 0
-    }
-    print order "\t" name "\t" raw "\t" size >> out
-}
-'
-    printf 'ELF (readelf)\n' > "$_out.format"
+    printf 'ELF (readelf)\n' > "$_pr_out.format"
 }
 
 parse_objdump_sections() {
-    _tool=$1
-    _bin=$2
-    _out=$3
-    "$_tool" -h "$_bin" | LC_ALL=C awk -v out="$_out" '
-function decimal_hex(value, s, i, c, digit, n) {
-    s = value
-    sub(/^0[xX]/, "", s)
-    n = 0
-    for (i = 1; i <= length(s); i++) {
-        c = substr(s, i, 1)
-        if (c >= "0" && c <= "9") {
-            digit = c + 0
-        } else if (c >= "a" && c <= "f") {
-            digit = index("abcdef", c) + 9
-        } else if (c >= "A" && c <= "F") {
-            digit = index("ABCDEF", c) + 9
-        } else {
-            digit = 0
-        }
-        n = (n * 16) + digit
+    _po_tool=$1
+    _po_bin=$2
+    _po_out=$3
+    _po_order=0
+    "$_po_tool" -h "$_po_bin" | {
+        while IFS= read -r _po_line; do
+            _po_line=${_po_line%"$cr"}
+            strip_leading_ws "$_po_line"
+            _po_trimmed=$STRIPPED_LEADING
+            case "$_po_trimmed" in
+                [0-9]*)
+                    set -- $_po_trimmed
+                    case "${1:-}" in
+                        '' | *[!0-9]*) continue ;;
+                    esac
+                    [ "$#" -ge 3 ] || continue
+                    _po_order=$((_po_order + 1))
+                    hex_to_decimal "${3:-}"
+                    _po_size=$HEX_DECIMAL
+                    printf '%s\t%s\t%s\t%s\n' "$_po_order" "${2:-}" "$_po_size" "$_po_size" >> "$_po_out"
+                    ;;
+            esac
+        done
     }
-    return n
-}
-
-{ sub(/\r$/, "") }
-
-/^[ \t]*[0-9]+[ \t]+/ {
-    order += 1
-    size = decimal_hex($3)
-    print order "\t" $2 "\t" size "\t" size >> out
-}
-'
-    printf 'object file (objdump)\n' > "$_out.format"
+    printf 'object file (objdump)\n' > "$_po_out.format"
 }
 
 parse_sections_with_tool() {
@@ -911,7 +1169,7 @@ parse_sections_with_tool() {
     _pswt_bin=$2
     _pswt_out=$3
     : > "$_pswt_out"
-    rm -f "$_pswt_out.format"
+    : > "$_pswt_out.format"
     case "$_pswt_tool" in
         llvm-readobj) parse_llvm_readobj_sections "$_pswt_tool" "$_pswt_bin" "$_pswt_out" ;;
         readelf) parse_readelf_sections "$_pswt_tool" "$_pswt_bin" "$_pswt_out" ;;
@@ -936,15 +1194,21 @@ parse_sections_for_binary() {
     for _psfb_cand in $SECTION_TOOL_CANDIDATES; do
         _psfb_err="$tmp_dir/sections-$_psfb_tag-$_psfb_cand.err"
         if [ -s "$_psfb_err" ]; then
-            sed "s/^/  $_psfb_cand: /" "$_psfb_err" >&2
+            print_prefixed_file "  $_psfb_cand: " "$_psfb_err" >&2
         fi
     done
     return 1
 }
 
 is_elf_binary() {
-    _magic=$(LC_ALL=C od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \t\r\n')
-    [ "$_magic" = "7f454c46" ]
+    _ieb_bin=$1
+    _ieb_magic=$(LC_ALL=C od -An -tx1 -N4 "$_ieb_bin" 2>/dev/null) || _ieb_magic=
+    set -- $_ieb_magic
+    _ieb_joined=
+    for _ieb_byte in "$@"; do
+        _ieb_joined=$_ieb_joined$_ieb_byte
+    done
+    [ "$_ieb_joined" = "7f454c46" ]
 }
 
 find_strip_tool() {
@@ -968,11 +1232,13 @@ prepare_measured_binary() {
             return 1
         }
         cp -- "$_pmb_in" "$_pmb_copy"
-        chmod u+w -- "$_pmb_copy" 2>/dev/null || true
+        if [ ! -w "$_pmb_copy" ]; then
+            chmod u+w -- "$_pmb_copy" 2>/dev/null || true
+        fi
         if ! "$_pmb_strip" "$_pmb_copy" > /dev/null 2> "$_pmb_copy.strip.err"; then
             echo "stage0 size analyzer: could not strip a copy of $_pmb_in using $_pmb_strip" >&2
             if [ -s "$_pmb_copy.strip.err" ]; then
-                sed 's/^/  /' "$_pmb_copy.strip.err" >&2
+                print_prefixed_file '  ' "$_pmb_copy.strip.err" >&2
             fi
             return 1
         fi
@@ -982,22 +1248,19 @@ prepare_measured_binary() {
         MEASURED_BINARY_PATH=$_pmb_in
         MEASURED_STRIPPED_APPLIED=no
     fi
-    MEASURED_BINARY_BYTES=$(wc -c < "$MEASURED_BINARY_PATH" | tr -d ' \t\r\n')
+    file_size "$MEASURED_BINARY_PATH"
+    MEASURED_BINARY_BYTES=$FILE_SIZE
 }
 
 count_compiler_source_lines() {
-    for _src_file in $COMPILER_SOURCES; do
-        [ -f "$_src_file" ] && printf '%s\n' "$_src_file"
-    done | LC_ALL=C awk '
-        {
-            f = $0
-            while ((getline line < f) > 0) {
-                lines++
-            }
-            close(f)
-        }
-        END { printf "%d\n", lines + 0 }
-    '
+    _csl_lines=0
+    for _csl_file in $COMPILER_SOURCES; do
+        [ -f "$_csl_file" ] || continue
+        while IFS= read -r _csl_line || [ -n "$_csl_line" ]; do
+            _csl_lines=$((_csl_lines + 1))
+        done < "$_csl_file"
+    done
+    printf '%d\n' "$_csl_lines"
 }
 
 sections_tsv="$tmp_dir/sections.tsv"
@@ -1015,21 +1278,31 @@ stage0_payload_reports "$tmp_dir/scanner-results.tsv" "$tmp_dir/source-list.tsv"
     "$tmp_dir/case-list.tsv" "$tmp_dir"
 IFS= read -r report_status < "$tmp_dir/binary.status"
 if [ "$report_status" != 0 ]; then
-    cat "$tmp_dir/binary.err" >&2
+    print_file "$tmp_dir/binary.err" >&2
     exit 1
 fi
 
-format=$(cat "$sections_tsv.format" 2>/dev/null || printf 'unknown')
-binary_bytes=$(wc -c < "$BINARY" | tr -d ' \t\r\n')
-section_raw_total=$(LC_ALL=C awk -F '\t' '{ total += $3 } END { printf "%d\n", total }' "$sections_tsv")
-section_virtual_total=$(LC_ALL=C awk -F '\t' '{ total += $4 } END { printf "%d\n", total }' "$sections_tsv")
+format=unknown
+if [ -s "$sections_tsv.format" ]; then
+    IFS= read -r format < "$sections_tsv.format"
+fi
+file_size "$BINARY"
+binary_bytes=$FILE_SIZE
+section_raw_total=0
+section_virtual_total=0
+while IFS=$tab read -r _srt_order _srt_name _srt_raw _srt_virtual; do
+    [ -n "$_srt_order" ] || continue
+    section_raw_total=$((section_raw_total + _srt_raw))
+    section_virtual_total=$((section_virtual_total + _srt_virtual))
+done < "$sections_tsv"
 
 delta_stripped_bytes=0
 base_stripped_bytes=0
 candidate_stripped_bytes=0
 
 if [ -n "$COMPARE_BASE" ]; then
-    base_total_bytes=$(wc -c < "$COMPARE_BASE" | tr -d ' \t\r\n')
+    file_size "$COMPARE_BASE"
+    base_total_bytes=$FILE_SIZE
     prepare_measured_binary "$COMPARE_BASE" "$tmp_dir/base-measured"
     base_measured_path=$MEASURED_BINARY_PATH
     base_stripped_applied=$MEASURED_STRIPPED_APPLIED
@@ -1042,7 +1315,10 @@ if [ -n "$COMPARE_BASE" ]; then
 
     base_sections_tsv="$tmp_dir/base-sections.tsv"
     parse_sections_for_binary "$base_measured_path" "$base_sections_tsv" base
-    base_format=$(cat "$base_sections_tsv.format" 2>/dev/null || printf 'unknown')
+    base_format=unknown
+    if [ -s "$base_sections_tsv.format" ]; then
+        IFS= read -r base_format < "$base_sections_tsv.format"
+    fi
 
     if [ "$cand_stripped_applied" = yes ]; then
         cand_delta_sections_tsv="$tmp_dir/cand-stripped-sections.tsv"
@@ -1054,9 +1330,16 @@ if [ -n "$COMPARE_BASE" ]; then
     delta_total_bytes=$((binary_bytes - base_total_bytes))
     delta_stripped_bytes=$((candidate_stripped_bytes - base_stripped_bytes))
     src_tl_lines=$(count_compiler_source_lines)
-    candidate_text_bytes=$(LC_ALL=C awk -F '\t' '$2 == ".text" { total += $3 } END { printf "%d\n", total + 0 }' "$cand_delta_sections_tsv")
-    bytes_per_src_line=$(LC_ALL=C awk -v b="$candidate_stripped_bytes" -v l="$src_tl_lines" 'BEGIN { printf "%.4f\n", (l > 0 ? b / l : 0) }')
-    text_bytes_per_src_line=$(LC_ALL=C awk -v b="$candidate_text_bytes" -v l="$src_tl_lines" 'BEGIN { printf "%.4f\n", (l > 0 ? b / l : 0) }')
+    candidate_text_bytes=0
+    while IFS=$tab read -r _ctb_order _ctb_name _ctb_raw _ctb_virtual; do
+        if [ "$_ctb_name" = ".text" ]; then
+            candidate_text_bytes=$((candidate_text_bytes + _ctb_raw))
+        fi
+    done < "$cand_delta_sections_tsv"
+    _ratio_values=$(LC_ALL=C awk -v b="$candidate_stripped_bytes" -v t="$candidate_text_bytes" -v l="$src_tl_lines" \
+        'BEGIN { printf "%.4f\t%.4f\n", (l > 0 ? b / l : 0), (l > 0 ? t / l : 0) }')
+    bytes_per_src_line=${_ratio_values%%"$tab"*}
+    text_bytes_per_src_line=${_ratio_values#*"$tab"}
 
     LC_ALL=C awk -F '\t' '
         FNR == NR {
@@ -1112,7 +1395,9 @@ echo
 echo "section_raw_sizes"
 printf 'section\traw_bytes\tvirtual_bytes\n'
 sort -n -t "$tab" -k1,1 "$sections_tsv" \
-    | awk -F '\t' '{ printf "%s\t%s\t%s\n", $2, $3, $4 }'
+    | while IFS=$tab read -r _srs_order _srs_name _srs_raw _srs_virtual; do
+        printf '%s\t%s\t%s\n' "$_srs_name" "$_srs_raw" "$_srs_virtual"
+    done
 
 if [ -n "$COMPARE_BASE" ]; then
     echo
@@ -1133,11 +1418,11 @@ if [ -n "$COMPARE_BASE" ]; then
     printf 'total_bytes\t%s\t%s\t%s\n' "$base_total_bytes" "$binary_bytes" "$delta_total_bytes"
     printf 'stripped_bytes\t%s\t%s\t%s\n' "$base_stripped_bytes" "$candidate_stripped_bytes" "$delta_stripped_bytes"
     printf 'section\tbase_bytes\tcandidate_bytes\tdelta_bytes\n'
-    cat "$tmp_dir/delta-sections.tsv"
+    print_file "$tmp_dir/delta-sections.tsv"
 fi
 
 echo
-cat "$tmp_dir/binary.out"
+print_file "$tmp_dir/binary.out"
 
 if [ -n "$MAX_DELTA_BYTES" ] && [ "$delta_stripped_bytes" -gt "$MAX_DELTA_BYTES" ]; then
     excess=$((delta_stripped_bytes - MAX_DELTA_BYTES))
@@ -1174,3 +1459,11 @@ if [ -n "$MAX_DELTA_BYTES" ] && [ "$delta_stripped_bytes" -gt "$MAX_DELTA_BYTES"
     ' "$tmp_dir/delta-sections.tsv" >&2
     exit 1
 fi
+}
+
+if [ "${1:-}" = --self-test ]; then
+    [ "$#" -eq 1 ] || { usage; exit 2; }
+    run_self_test
+    exit 0
+fi
+analyze_stage0_size "$@"

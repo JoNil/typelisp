@@ -9,7 +9,7 @@ target -
 opt -
 
 case backend-must-use-carriers
-file discarded.tl
+file findings.tl
 (import compiler_backend as backend)
 (import compiler_backend_calls as be_calls)
 (import compiler_backend_program_data as be_data)
@@ -73,6 +73,19 @@ file discarded.tl
   (f1)
   (f2)
   unit)
+
+(define (discard-outer-probe
+  [probe : (-> backend.CompilerBackendMaybeGepLoadPairAluEmission)]) : unit
+  (probe)
+  unit)
+
+(define (discard-inner-result) : unit
+  (match (backend.CompilerBackendMaybeGepLoadPairAluEmission.Some
+    (be_state.ResultCompilerBackend.Ok ""))
+    [(Some result)
+      result
+      unit]
+    [(No) unit]))
 end-file
 file handled.tl
 (import compiler_backend as backend)
@@ -222,27 +235,6 @@ file handled.tl
   (backend.CompilerBackendMaybePlacement.No)
   (be_calls.CompilerBackendMaybeArgMove.BackendNoArgMove)
   unit)
-end-file
-file nested-discard.tl
-(import compiler_backend as backend)
-(import compiler_backend_state as be_state)
-
-(define (discard-outer-probe
-  [probe : (-> backend.CompilerBackendMaybeGepLoadPairAluEmission)]) : unit
-  (probe)
-  unit)
-
-(define (discard-inner-result) : unit
-  (match (backend.CompilerBackendMaybeGepLoadPairAluEmission.Some
-    (be_state.ResultCompilerBackend.Ok ""))
-    [(Some result)
-      result
-      unit]
-    [(No) unit]))
-end-file
-file nested-handled.tl
-(import compiler_backend as backend)
-(import compiler_backend_state as be_state)
 
 (define (consume-inner-result) : i64
   (match (backend.CompilerBackendMaybeGepLoadPairAluEmission.Some
@@ -258,54 +250,54 @@ file nested-handled.tl
   (probe)
   unit)
 end-file
-step lint-discarded
-run lint "{{dir}}/discarded.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+step lint-findings
+run lint "{{dir}}/findings.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
 exit 0
 stderr empty
-stdout contains lint: 24 finding(s)
-stdout count-fixed = 24 unused must-use value of type
-stdout contains unused must-use value of type compiler_backend_state/ResultBackendReg
-stdout contains unused must-use value of type compiler_backend_state/ResultBackendRegId
-stdout contains unused must-use value of type compiler_backend_state/ResultBackendValue
-stdout contains unused must-use value of type compiler_backend_state/ResultBackendPhiCopies
-stdout contains unused must-use value of type compiler_backend_state/ResultBackendPhiReturnMatch
-stdout contains unused must-use value of type compiler_backend_state/ResultBackendVectorUse
-stdout contains unused must-use value of type compiler_backend_state/ResultBackendGatherAdjust
-stdout contains unused must-use value of type compiler_backend_state/ResultBackendMaskUse
-stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackend
-stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackendAddressBase
-stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackendSimdIndexedAddress
-stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackendPic
-stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackendBuffer
-stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackendSymbolValidation
-stdout contains unused must-use value of type compiler_backend_state/ResultBackendRuntimePlan
-stdout contains unused must-use value of type compiler_backend/ResultCompilerBackendPicSlots
-stdout contains unused must-use value of type compiler_backend/ResultCompilerBackendPicPatches
-stdout contains unused must-use value of type compiler_backend_calls/ResultCompilerBackendBranchEdges
-stdout contains unused must-use value of type compiler_backend_program_data/ResultCompilerBackendGlobals
-stdout contains unused must-use value of type compiler_backend_program_data/CompilerBackendSharedObjectLine
-stdout contains unused must-use value of type compiler_backend_simd/SimdBinaryOperands
-stdout contains unused must-use value of type compiler_x64_mir_object/ResultMirObjectUnit
-stdout contains unused must-use value of type compiler_x64_mir_object/ResultMirObjectEmit
-stdout contains unused must-use value of type compiler_x64_mir_object/ResultMirObjectWrite
+stdout contains lint: 26 finding(s)
+stdout count-fixed = 25 unused must-use value of type
+stdout count-fixed = 1 no-effect expression: value is discarded
+stdout contains findings.tl:74:7: unused must-use value of type compiler_backend_state/ResultCompilerBackend
+stdout contains findings.tl:62:3: unused must-use value of type compiler_x64_mir_object/ResultMirObjectWrite
+stdout contains findings.tl:61:3: unused must-use value of type compiler_x64_mir_object/ResultMirObjectEmit
+stdout contains findings.tl:60:3: unused must-use value of type compiler_x64_mir_object/ResultMirObjectUnit
+stdout contains findings.tl:53:3: unused must-use value of type compiler_backend_simd/SimdBinaryOperands
+stdout contains findings.tl:52:3: unused must-use value of type compiler_backend_program_data/CompilerBackendSharedObjectLine
+stdout contains findings.tl:51:3: unused must-use value of type compiler_backend_program_data/ResultCompilerBackendGlobals
+stdout contains findings.tl:50:3: unused must-use value of type compiler_backend_calls/ResultCompilerBackendBranchEdges
+stdout contains findings.tl:49:3: unused must-use value of type compiler_backend/ResultCompilerBackendPicPatches
+stdout contains findings.tl:48:3: unused must-use value of type compiler_backend/ResultCompilerBackendPicSlots
+stdout contains findings.tl:38:3: unused must-use value of type compiler_backend_state/ResultBackendRuntimePlan
+stdout contains findings.tl:37:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendSymbolValidation
+stdout contains findings.tl:36:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendBuffer
+stdout contains findings.tl:35:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendPic
+stdout contains findings.tl:34:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendSimdIndexedAddress
+stdout contains findings.tl:33:3: unused must-use value of type compiler_backend_state/ResultCompilerBackendAddressBase
+stdout contains findings.tl:32:3: unused must-use value of type compiler_backend_state/ResultCompilerBackend
+stdout contains findings.tl:31:3: unused must-use value of type compiler_backend_state/ResultBackendMaskUse
+stdout contains findings.tl:30:3: unused must-use value of type compiler_backend_state/ResultBackendGatherAdjust
+stdout contains findings.tl:29:3: unused must-use value of type compiler_backend_state/ResultBackendVectorUse
+stdout contains findings.tl:28:3: unused must-use value of type compiler_backend_state/ResultBackendPhiReturnMatch
+stdout contains findings.tl:27:3: unused must-use value of type compiler_backend_state/ResultBackendPhiCopies
+stdout contains findings.tl:26:3: unused must-use value of type compiler_backend_state/ResultBackendValue
+stdout contains findings.tl:25:3: unused must-use value of type compiler_backend_state/ResultBackendRegId
+stdout contains findings.tl:24:3: unused must-use value of type compiler_backend_state/ResultBackendReg
+stdout contains findings.tl:74:7: no-effect expression: value is discarded
+stdout not-contains unused must-use value of type compiler_backend/CompilerBackendMaybe
+
+step findings-check
+run lint "{{dir}}/findings.tl" --format flat --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr empty
+stdout contains lint: 26 finding(s)
+stdout count-fixed = 25 unused must-use value of type
+stdout count-fixed = 1 no-effect expression: value is discarded
+stdout contains findings.tl:74:7: unused must-use value of type compiler_backend_state/ResultCompilerBackend
+stdout contains findings.tl:74:7: no-effect expression: value is discarded
+stdout not-contains unused must-use value of type compiler_backend/CompilerBackendMaybe
 
 step handled-check
 run lint "{{dir}}/handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
-exit 0
-stderr empty
-stdout contains lint: 0 finding(s)
-
-step nested-discard-check
-run lint "{{dir}}/nested-discard.tl" --format flat --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
-exit nonzero
-stderr empty
-stdout contains lint: 2 finding(s)
-stdout count-fixed = 1 unused must-use value of type
-stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackend
-stdout not-contains unused must-use value of type compiler_backend/CompilerBackendMaybe
-
-step nested-handled-check
-run lint "{{dir}}/nested-handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
 exit 0
 stderr empty
 stdout contains lint: 0 finding(s)
