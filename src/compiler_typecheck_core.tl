@@ -10280,10 +10280,15 @@
             ;; match, or through a reference, stays a view.
             (when
               (and
-                handle?
+                (or handle? (tc-selected-tagged-value-type? ctx (& entry.ty)))
                 (match position
                   [(TcSelectedMaybePlace.Some place)
-                    (tc-selected-owned-source-place? ctx store lease place)]
+                    (tc-selected-owned-source-place?
+                      ctx
+                      (not handle?)
+                      store
+                      lease
+                      place)]
                   [(TcSelectedMaybePlace.No) false]))
               (match (typed.typed-binder-own-note! store lease (& binder))
                 [(typed.TypedResult.Err error)
@@ -11917,6 +11922,9 @@
   [value : typed.TypedOccurrenceId]
   [source : (& ownership.OwnershipSource)]
   [binder-kind : typed.TypedBinderKind]
+  ;; Whether the value is known to be the binder's own
+  ;; (`tc-selected-owned-source?`).
+  [owned? : bool]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]) : TcSelectedInitBinderResult
   (let
@@ -11962,6 +11970,13 @@
         [(typed.TypedBinderResult.Ok id) id]
         [(typed.TypedBinderResult.Err error)
           (return (TcSelectedInitBinderResult.Err error))])]
+    [_owned : unit
+      (when
+        owned?
+        (match (typed.typed-binder-own-note! store lease (& binder))
+          [(typed.TypedResult.Ok _) unit]
+          [(typed.TypedResult.Err error)
+            (return (TcSelectedInitBinderResult.Err error))]))]
     [place : typed.TypedPlaceId
       (match (typed.typed-place-add!
         store
@@ -12001,11 +12016,16 @@
       (if (tc-type-reaches-cleanup? ctx (deref (& ty)))
         (typed.TypedBinderKind.Owner (tc-whole-cleanup-owner-type? ctx (& ty)))
         typed.TypedBinderKind.Local)]
+    [owned? : bool
+      (and
+        (tc-selected-tagged-value-type? ctx (& ty))
+        (tc-selected-owned-source? ctx true cap.store cap.lease (& value)))]
     (match (tc-selected-init-binder-place!
       (& ty)
       value
       source
       kind
+      owned?
       cap.store
       cap.lease)
       [(TcSelectedInitBinderResult.Ok id place)
@@ -27620,6 +27640,7 @@
 ;; (`tc-selected-owned-handle-binder?`).
 (define (tc-selected-owned-source-binder?
   [ctx : TcContext]
+  [arena? : bool]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [binder : (& binder typed.TypedBinderId)]) : bool
@@ -27636,7 +27657,9 @@
         (match (& type)
           [(ast.AstType.Region _ _)
             (and
-              (tc-selected-branded-handle-type? ctx (& store) (& type))
+              (or
+                arena?
+                (tc-selected-branded-handle-type? ctx (& store) (& type)))
               (tc-selected-binder-owns? store lease binder))]
           [_ true])]
       [(typed.TypedTypeValueResult.Err _) false])))
@@ -27671,12 +27694,13 @@
 
 (define (tc-selected-owned-source-place?
   [ctx : TcContext]
+  [arena? : bool]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [id : (& id typed.TypedPlaceId)]) : bool
   (match (tc-selected-place-kind-copy store lease id)
     [(TcMaybeTypedPlaceKind.Some (typed.TypedPlaceKind.Root binder))
-      (tc-selected-owned-source-binder? ctx store lease (& binder))]
+      (tc-selected-owned-source-binder? ctx arena? store lease (& binder))]
     [(TcMaybeTypedPlaceKind.Some
         (typed.TypedPlaceKind.Projection parent projection))
       (and
@@ -27686,7 +27710,7 @@
               [(typed.TypedProjectionKind.Deref) false]
               [_ true])]
           [(typed.TypedProjectionView.Err _) false])
-        (tc-selected-owned-source-place? ctx store lease (& parent)))]
+        (tc-selected-owned-source-place? ctx arena? store lease (& parent)))]
     [(TcMaybeTypedPlaceKind.None) false]))
 
 ;; Whether place `id` lies in an owner discharged part by part (SPEC 4.7.1): a
@@ -27715,8 +27739,12 @@
 ;; storage, a call's result or a fresh `(&mut place)`. An `if`, a `match` and
 ;; a sequence yield their result children's values; a diverging form yields
 ;; none. Any other form is not known to (fail-closed: its taker stays a view).
+;; With `arena?` the value is a move-only one tagged with an arena's region,
+;; not a handle: a read through a reference into the arena has the same type,
+;; so an occurrence recorded as a view (`typed.TypedType.view?`) is none.
 (define (tc-selected-owned-source?
   [ctx : TcContext]
+  [arena? : bool]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [id : (& id typed.TypedOccurrenceId)]) : bool
@@ -27747,6 +27775,23 @@
         [(typed.TypedNodeResult.Ok node)
           (match (& node.operation)
             [(typed.TypedOperation.Call _) 1]
+            [(or (typed.TypedOperation.Literal _)
+                 (typed.TypedOperation.ReplacePlace _))
+              (if arena?
+                1
+                0)]
+            [(typed.TypedOperation.ArenaScope _)
+              (if arena?
+                2
+                0)]
+            [(typed.TypedOperation.Primitive primitive)
+              (cond
+                [(not arena?) 0]
+                [(match (& primitive)
+                    [(typed.TypedPrimitive.Cast) true]
+                    [_ false])
+                  2]
+                [else 1])]
             [(typed.TypedOperation.Borrow mutable?)
               (if mutable?
                 1
@@ -27761,16 +27806,22 @@
         [(typed.TypedNodeResult.Err _) (return false)])]
     (cond
       [never? true]
-      [(= form 1) true]
+      [(= form 1) (not (and arena? (tc-selected-child-view? store lease id)))]
       [(= form 2)
         (and
           (> count 0)
-          (tc-selected-owned-source-child? ctx store lease (& self) (- count 1)))]
+          (tc-selected-owned-source-child?
+            ctx
+            arena?
+            store
+            lease
+            (& self)
+            (- count 1)))]
       [(= form 3)
         (and
           (= count 3)
-          (tc-selected-owned-source-child? ctx store lease (& self) 1)
-          (tc-selected-owned-source-child? ctx store lease (& self) 2))]
+          (tc-selected-owned-source-child? ctx arena? store lease (& self) 1)
+          (tc-selected-owned-source-child? ctx arena? store lease (& self) 2))]
       [(= form 4)
         (let
           [index : i64 1]
@@ -27785,7 +27836,13 @@
                   (typed.typed-handle-copy (& id.handle)))
                 index)
                 [(typed.TypedChildResult.Ok arm)
-                  (tc-selected-owned-source-child? ctx store lease (& arm) 1)]
+                  (tc-selected-owned-source-child?
+                    ctx
+                    arena?
+                    store
+                    lease
+                    (& arm)
+                    1)]
                 [(typed.TypedChildResult.Err _) false]))
             (set! index (+ index 1)))
           owned?)]
@@ -27803,7 +27860,7 @@
               [_ TcSelectedBinder.Unrepresented])]
           [(typed.TypedNodeResult.Err _) TcSelectedBinder.Unrepresented])
           [(TcSelectedBinder.Found binder)
-            (tc-selected-owned-source-binder? ctx store lease (& binder))]
+            (tc-selected-owned-source-binder? ctx arena? store lease (& binder))]
           [(TcSelectedBinder.Unrepresented) false])]
       [(= form 6)
         (match (match (typed.typed-occurrence-get!
@@ -27823,13 +27880,105 @@
               [_ TcSelectedMaybePlace.No])]
           [(typed.TypedNodeResult.Err _) TcSelectedMaybePlace.No])
           [(TcSelectedMaybePlace.Some place)
-            (tc-selected-owned-source-place? ctx store lease (& place))]
+            (tc-selected-owned-source-place? ctx arena? store lease (& place))]
           [(TcSelectedMaybePlace.No) false])]
       [else false])))
+
+;; Whether `type` is a move-only value tagged with a region, no handle.
+(define (tc-selected-tagged-value-type?
+  [ctx : TcContext]
+  [type : (& type ast.AstType)]) : bool
+  (match type
+    [(ast.AstType.Region _ _)
+      (and
+        (not (tc-type-copyable-ref? ctx type))
+        (not (tc-selected-handle-type? ctx type)))]
+    [_ false]))
+
+;; Whether a `set!` of the variable bound at `origin`, of type `type`, is
+;; refused because it is a view: it stands for storage it was read from, and
+;; has none of its own to put a value in (SPEC 3.9). A move-only value tagged
+;; with a reference's lifetime always is one. Tagged with an arena's region it
+;; may instead be a value that lives there, but only where its binding is known
+;; to own it (`typed.typed-binder-owns?`). A handle `(in r (&mut r T))` is the
+;; reference itself, which a `set!` repoints.
+(define (tc-selected-set-view
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [origin : (& origin TcBindingOrigin)]
+  [type : (& type ast.AstType)]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedCounted
+    store
+    lease
+    intern
+    bind)
+  (let
+    [resolved : ast.AstType (tc-resolve-type-ref ctx type)]
+    [region : i64
+      (match (& resolved)
+        [(ast.AstType.Region region _) region]
+        [_ (return (TcSelectedCounted.Counted 0 sink))])]
+    (unless
+      (tc-selected-tagged-value-type? ctx (& resolved))
+      (return (TcSelectedCounted.Counted 0 sink)))
+    (match sink
+      ;; Only a captured body records its binders and arena regions.
+      [(TcSelectedSink.Query)
+        (TcSelectedCounted.Counted 0 TcSelectedSink.Query)]
+      [(TcSelectedSink.Capture cap)
+        (let
+          [owns? : bool
+            (and
+              (or
+                (tc-selected-arena-region? env region)
+                (typed.typed-arena-region? cap.store region)
+                (tc-selected-arena-region-in?
+                  ctx
+                  (& (tc-selected-no-i64s))
+                  region))
+              (match (tc-selected-binding-find!
+                cap.store
+                cap.lease
+                (&mut cap.bindings)
+                env
+                (deref origin))
+                [(TcSelectedBinderLookup.Ok (TcSelectedBinder.Found binder))
+                  (tc-selected-binder-owns? cap.store cap.lease (& binder))]
+                [_ false]))]
+          (TcSelectedCounted.Counted
+            (if owns?
+              0
+              1)
+            (TcSelectedSink.Capture cap)))])))
+
+(define (tc-set-view-message
+  [ctx : TcContext]
+  [name : i64]
+  [source : (& source ownership.OwnershipSource)])
+  (:cold) : String
+  (let
+    [message : String
+      (tc-kind-message
+        (BorrowViolation)
+        (str_cat.str-cat
+          "typecheck: cannot assign to `"
+          (tc-hygiene-name-text-id-for-session
+            (tc-context-structural-session ctx)
+            name)
+          "`: it is a view of borrowed storage, not a value of its own"))]
+    (if (< source.line 1)
+      message
+      (tc-selected-expansion-framed
+        source.expansion
+        (tc-rich-error-with-help
+          (tc-selected-source-span source)
+          message
+          "bind an owned value to assign it, or a reference `(& ...)` to make it point somewhere else; to replace the storage behind a mutable view, use `replace!`, or `set!` on the owner's place")))))
 
 ;; `tc-selected-owned-source?` of child `index` of occurrence `id`.
 (define (tc-selected-owned-source-child?
   [ctx : TcContext]
+  [arena? : bool]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [id : (& id typed.TypedOccurrenceId)]
@@ -27840,7 +27989,7 @@
     (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle)))
     index)
     [(typed.TypedChildResult.Ok child)
-      (tc-selected-owned-source? ctx store lease (& child))]
+      (tc-selected-owned-source? ctx arena? store lease (& child))]
     [(typed.TypedChildResult.Err _) false]))
 
 ;; Whether `type` is a handle's (`tc-selected-handle-region`): the only type a
@@ -28038,6 +28187,7 @@
     value
     source
     typed.TypedBinderKind.Temporary
+    false
     cap.store
     cap.lease)
     [(TcSelectedInitBinderResult.Ok initialize place)
@@ -77894,9 +78044,17 @@
                               (and
                                 (not with?)
                                 (not move-aware?)
-                                (tc-selected-handle-type? ctx (& binding-ty))
+                                (or
+                                  (tc-selected-handle-type? ctx (& binding-ty))
+                                  (tc-selected-tagged-value-type?
+                                    ctx
+                                    (& binding-ty)))
                                 (tc-selected-owned-source?
                                   ctx
+                                  (not
+                                    (tc-selected-handle-type?
+                                      ctx
+                                      (& binding-ty)))
                                   cap.store
                                   cap.lease
                                   (& child)))
@@ -100459,13 +100617,24 @@
           (TcSelectedResult.Err
             (tc-set-function-declaration-message ctx name)
             sink)
-          (match (tc-infer-selected-operand-id
+          (match (match (tc-selected-set-view
             ctx
             env
-            value-id
-            (ast.AstMaybeType.Some var-ty)
-            (& source)
+            (& origin)
+            (& var-ty)
             sink)
+            [(TcSelectedCounted.Counted view next)
+              (if (= view 0)
+                (tc-infer-selected-operand-id
+                  ctx
+                  env
+                  value-id
+                  (ast.AstMaybeType.Some var-ty)
+                  (& source)
+                  next)
+                (TcSelectedResult.Err
+                  (tc-set-view-message ctx name (& source))
+                  next))])
             [(TcSelectedResult.Err message next)
               (TcSelectedResult.Err message next)]
             [(TcSelectedResult.Ok value-ty child next)
