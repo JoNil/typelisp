@@ -14921,7 +14921,9 @@
 ;;   * no slot made so far: a slot is out of reach before its view is bound;
 ;;   * a slot smaller than the new view, which cannot lie inside it.
 ;; An assigned view's address has no storage root, so what is read through it is
-;; never shared or taken over.
+;; never shared or taken over. `set!` changes the view's var, so that var is no
+;; expression's or operand's value: a copy of the address is
+;; (`lower-settle-view-address`), which a later operand cannot change.
 ;; The index in `assigned-views` of the assigned view bound to `var-id`, or -1.
 ;; Only a `set!` of that view's own name asks: an address derived from it answers
 ;; the same, but a join of several does not.
@@ -14951,6 +14953,19 @@
   (if (lower-inline-aggregate-abi-copy-needed? ctx ty)
     (lower-one-word-register-storage-type ctx ty)
     (U64)))
+
+;; `value`, or a var of its own holding it if it is an assigned view's var.
+(define (lower-settle-view-address
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [value : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : LowerExpr
+  (match (& value)
+    [(Var id)
+      (if (>= (lower-state-assigned-view-index state id) 0)
+        (lower-snapshot-one-word ctx state (& value) ty)
+        (Expr state value (deref ty)))]
+    [_ (Expr state value (deref ty))]))
 
 ;; Whether the address in `var-id`, of a value of `size` bytes, lies in the slot
 ;; of an assigned view, as a bool computed when the program runs; `Unit` when no
@@ -28948,7 +28963,7 @@
             ordinary-call?
             (lower-call-argument-unstable? scope.ctx state (& value) ty))))]
     (if (not snapshot?)
-      (ResultLowerExpr.Ok (LowerExpr.Expr state value (ast.AstType.Unit)))
+      (ResultLowerExpr.Ok (lower-settle-view-address scope.ctx state value ty))
       (lower-snapshot-argument scope.ctx state (& value) ty true))))
 
 (define (lower-typed-args-as-at
@@ -32854,6 +32869,22 @@
       (lower-expr-with-type-unwrapped scope state expr origin expr-ty))))
 
 (define (lower-expr-with-type-unwrapped
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [expr : ast.AstExpr]
+  [origin : i64]
+  [expr-ty : ast.AstType]) : ResultLowerExpr
+  (let
+    [lowered : ResultLowerExpr
+      (lower-expr-form scope state expr origin expr-ty)]
+    (if (= (lower-state-assigned-view-count state) 0)
+      lowered
+      (match lowered
+        [(Ok (Expr value-state value ty))
+          (Ok (lower-settle-view-address scope.ctx value-state value (& ty)))]
+        [(Err error) (Err error)]))))
+
+(define (lower-expr-form
   [scope : LowerExprScope]
   [state : LowerState]
   [expr : ast.AstExpr]
