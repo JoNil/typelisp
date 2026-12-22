@@ -34511,7 +34511,14 @@
 ;; resolve them in order in the enclosing arena just before the tile retires.
 (defenum OptCloneSpan
   (Value i64 i64)
-  (Bounds i64 i64))
+  (Bounds i64 i64)
+  ;; bounds_dom moved the check `src` ahead of checks that ran before it, under
+  ;; the new label `dst`. The `Earlier` rows of `dst` follow.
+  (Widened i64 i64)
+  ;; The next check of the record of the widened check `label`, in program
+  ;; order: the label of the earlier check, and its index minus the index of
+  ;; the widened check.
+  (Earlier i64 i64 i64))
 
 (import (vector.vector OptCloneSpan core) as opt_clone_span_vec)
 
@@ -59914,9 +59921,9 @@
 ;; This peephole reorders each block before the fact walk: the run's
 ;; minimum-offset and maximum-offset checks move to the run's FIRST check
 ;; position, together with the index and length arithmetic they read. Nothing
-;; is deleted here and no instruction, var, or label is created -- the two checks are the
-;; run's own instructions with their own ok-labels -- and the fact walk then
-;; retires the rest.
+;; is deleted here and no instruction or var is created -- the two checks are the
+;; run's own instructions, under a new ok-label if they need a record (3) -- and
+;; the fact walk then retires the rest.
 ;;
 ;; THE SEMANTIC RULE, exactly. Reordering can only move a trap EARLIER, so it
 ;; must preserve (1) which runs trap at all and (2) every observable effect a
@@ -59938,15 +59945,22 @@
 ;; retired only where the brackets prove exactly what it proved. No store, no
 ;; call, no print, and no second trap site ever moves.
 ;;
-;; What is NOT preserved is WHICH failing index the abort reports: a run that
-;; would have aborted at `base + 2` now aborts at whichever bracket fails. The
-;; abort is the same runtime call at the same point in the observable-effect
-;; sequence; only the located variant's (index, length) pair and source span
-;; differ, and no execution can observe those without aborting.
+;; (3) The abort names the first access that fails in program order (SPEC, "Safe
+;; code"), and a bracket now runs before members it used to follow. So a bracket
+;; gets a new success label and a RECORD: the members that ran before it, in
+;; program order, each as its own label and its index minus the bracket's
+;; (`OptCloneSpan.Earlier`). The record goes with the label into the source-span
+;; table, and the bracket's abort stub reruns those checks before its own
+;; (`emit-earlier-checks!`), out of line, so the hot path pays nothing. All
+;; members compare `base + literal` with one length, so the stub needs nothing
+;; but the index and length it already reports. The second bracket leaves out
+;; the first, which has passed by then. A member that carries a record from an
+;; earlier widening brings the checks in it along.
 (defenum OptBoundsDomRun
   (No)
-  ;; first check position, minimum-offset position, maximum-offset position
-  (Some i64 i64 i64))
+  ;; first check position, minimum-offset position, maximum-offset position,
+  ;; and the success labels the two checks take
+  (Some i64 i64 i64 i64 i64))
 
 ;; Positions in this block that must move ahead of the run for a check to be
 ;; evaluated there: an operand's defining Add/Sub/Cast/Mov chain, ascending, -1
@@ -60051,13 +60065,172 @@
           (opt-bounds-dom-move-chain instrs first (& len) 3)))]
     [_ false]))
 
+;; The rows [lo, hi) of `edits` that hold the record of the check `label`, where
+;; only the first `below` rows count. A clone has the record of its original.
+(defenum OptBoundsDomRecord
+  (Rows i64 i64))
+
+(define (opt-bounds-dom-record-rows
+  [edits : (& OptCloneSpans)]
+  [label : i64]
+  [below : i64]) : OptBoundsDomRecord
+  (let
+    [at : i64 below]
+    [want : i64 label]
+    (while (> at 0)
+      (-= at 1)
+      (match (& (array-ref edits.rows.slots at))
+        [(Earlier owner _ _)
+          (when
+            (= owner want)
+            (let
+              [lo : i64 at]
+              (while (and
+                (> lo 0)
+                (match (& (array-ref edits.rows.slots (- lo 1)))
+                  [(Earlier other _ _) (= other want)]
+                  [_ false]))
+                (-= lo 1))
+              (return (Rows lo (+ at 1)))))]
+        [(Bounds src dst) (when (= dst want) (set! want src))]
+        [_ unit]))
+    (Rows 0 0)))
+
+;; Add the check `label`, whose index is the bracket's plus `offset`, to the
+;; record of `owner` that starts at row `from`, unless a check of the same index
+;; is there already. False when the abort stub cannot form the offsets: they and
+;; their differences must fit an address displacement.
+(define (opt-bounds-dom-record-add!
+  [edits : (&mut OptCloneSpans)]
+  [from : i64]
+  [owner : i64]
+  [label : i64]
+  [offset : i64]) : bool
+  (when (or (> offset 1073741823) (< offset -1073741824)) (return false))
+  (for [at (iterator.range from edits.rows.len)]
+    (match (& (array-ref edits.rows.slots at))
+      [(Earlier _ _ other) (when (= other offset) (return true))]
+      [_ unit]))
+  (opt_clone_span_vec.push-ref! (&mut edits.rows) (Earlier owner label offset))
+  true)
+
+(define (opt-bounds-dom-record-add-all!
+  [edits : (&mut OptCloneSpans)]
+  [from : i64]
+  [owner : i64]
+  [label : i64]
+  [offset : i64]
+  [passed : i64]) : bool
+  (match (opt-bounds-dom-record-rows edits label from)
+    [(Rows lo hi)
+      (for [at (iterator.range lo hi)]
+        (let
+          [check : i64 -1]
+          [delta : i64 0]
+          (match (& (array-ref edits.rows.slots at))
+            [(Earlier _ earlier distance)
+              (set! check earlier)
+              (set! delta distance)]
+            [_ unit])
+          (when
+            (and
+              (!= (+ offset delta) passed)
+              (not
+                (opt-bounds-dom-record-add!
+                  edits
+                  from
+                  owner
+                  check
+                  (+ offset delta))))
+            (return false))))
+      true]))
+
+;; Record the checks that run before the bracket at `pos` of the run that starts
+;; at `first`, and return the bracket's success label: a new one if there are
+;; any. `passed` is the position of the other bracket if it comes first, else
+;; -1. Returns -1 when the record cannot be kept.
+(define (opt-bounds-dom-record!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut OptCloneSpans)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [first : i64]
+  [pos : i64]
+  [passed : i64]) : i64
+  (let
+    [label : i64 (opt-bounds-dom-check-label instrs pos)]
+    [owner : i64 (ir.compiler-ir-widened-label label)]
+    [offset : i64 (opt-bounds-dom-check-offset blocks env instrs pos)]
+    ;; A check that had a record keeps one, so its label still tells the truth.
+    [skip : i64
+      (if (or (< passed 0) (ir.compiler-ir-widened-label? label))
+        -9223372036854775808
+        (- (opt-bounds-dom-check-offset blocks env instrs passed) offset))]
+    [mark : i64 edits.rows.len]
+    [_widened : unit
+      (opt_clone_span_vec.push-ref! (&mut edits.rows) (Widened label owner))]
+    [from : i64 edits.rows.len]
+    [ok? : bool true]
+    (for [at (iterator.range first (+ pos 1))]
+      (match (ir.compiler-ir-instr-seq-borrow instrs at)
+        [(BoundsCheck _ _ check)
+          (let
+            [delta : i64
+              (- (opt-bounds-dom-check-offset blocks env instrs at) offset)]
+            (set!
+              ok?
+              (and
+                ok?
+                (opt-bounds-dom-record-add-all!
+                  edits
+                  from
+                  owner
+                  check
+                  delta
+                  skip)
+                (or
+                  (= at pos)
+                  (= delta skip)
+                  (opt-bounds-dom-record-add! edits from owner check delta)))))]
+        [_ unit]))
+    (cond
+      [(and ok? (> edits.rows.len from)) owner]
+      [else
+        (set! edits.rows.len mark)
+        (if ok?
+          label
+          -1)])))
+
+(define (opt-bounds-dom-check-label
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [pos : i64]) : i64
+  (match (ir.compiler-ir-instr-seq-borrow instrs pos)
+    [(BoundsCheck _ _ label) label]
+    [_ -1]))
+
+;; The literal part of the index of the check at `pos`.
+(define (opt-bounds-dom-check-offset
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [env : (& env (OptBoundsDomEnv cfg))]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [pos : i64]) : i64
+  (match (ir.compiler-ir-instr-seq-borrow instrs pos)
+    [(BoundsCheck index _ _)
+      (opt-bounds-dom-term
+        blocks
+        env
+        (& (opt-bounds-dom-canon blocks env (& index)))).offset]
+    [_ 0]))
+
 ;; The run headed by the check at `start`: its members are the later checks of
 ;; the same (base, length) reached without crossing a barrier. Answers `Some`
 ;; only for a run of three or more whose brackets are not already its first two
-;; checks and whose index and length arithmetic can move.
+;; checks, whose index and length arithmetic can move, and whose brackets' records
+;; can be kept: they are then in `edits`.
 (define (opt-bounds-dom-run-from
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut OptCloneSpans)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [start : i64]) : OptBoundsDomRun
   (match (ir.compiler-ir-instr-seq-borrow instrs start)
@@ -60123,16 +60296,48 @@
           [(and (= max-pos start) (= min-pos second-pos)) (No)]
           [(not (opt-bounds-dom-check-movable? instrs start min-pos)) (No)]
           [(not (opt-bounds-dom-check-movable? instrs start max-pos)) (No)]
-          [else (Some start min-pos max-pos)]))]
+          [else
+            (let
+              [mark : i64 edits.rows.len]
+              [low? : bool (< min-pos max-pos)]
+              [min-label : i64
+                (opt-bounds-dom-record!
+                  blocks
+                  env
+                  edits
+                  instrs
+                  start
+                  min-pos
+                  (if low?
+                    -1
+                    max-pos))]
+              [max-label : i64
+                (opt-bounds-dom-record!
+                  blocks
+                  env
+                  edits
+                  instrs
+                  start
+                  max-pos
+                  (if low?
+                    min-pos
+                    -1))]
+              (if (or (< min-label 0) (< max-label 0))
+                (begin
+                  (set! edits.rows.len mark)
+                  (No))
+                (Some start min-pos max-pos min-label max-label)))]))]
     [_ (No)]))
 
 (define (opt-bounds-dom-run-scan
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut OptCloneSpans)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : OptBoundsDomRun
   (for [pos (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-    (match (opt-bounds-dom-run-from blocks env instrs pos)
-      [(Some first min-pos max-pos) (return (Some first min-pos max-pos))]
+    (match (opt-bounds-dom-run-from blocks env edits instrs pos)
+      [(Some first min-pos max-pos min-label max-label)
+        (return (Some first min-pos max-pos min-label max-label))]
       [(No) unit]))
   (No))
 
@@ -60158,6 +60363,8 @@
   [first : i64]
   [min-pos : i64]
   [max-pos : i64]
+  [min-label : i64]
+  [max-label : i64]
   [moved : (& (__tl_dyn-array bool))]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
@@ -60175,22 +60382,24 @@
           (ir.clone-compiler-ir-instr
             (ir.compiler-ir-instr-seq-borrow instrs pos)))
         unit))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
-      (ir.clone-compiler-ir-instr
-        (ir.compiler-ir-instr-seq-borrow
+    (for [turn (iterator.range 0 2)]
+      (let
+        [min? : bool (= (= turn 0) (< min-pos max-pos))]
+        (match (ir.compiler-ir-instr-seq-borrow
           instrs
-          (if (< min-pos max-pos)
+          (if min?
             min-pos
-            max-pos))))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
-      (ir.clone-compiler-ir-instr
-        (ir.compiler-ir-instr-seq-borrow
-          instrs
-          (if (< min-pos max-pos)
-            max-pos
-            min-pos))))
+            max-pos))
+          [(BoundsCheck index length _)
+            (ir.compiler-ir-instr-builder-push!
+              (&mut builder)
+              (BoundsCheck
+                index
+                length
+                (if min?
+                  min-label
+                  max-label)))]
+          [_ unit])))
     (for [pos (iterator.range first count)]
       (if (or (array-ref moved pos) (= pos min-pos) (= pos max-pos))
         unit
@@ -60219,7 +60428,9 @@
   [instrs : (& ir.CompilerIrInstrSeq)]
   [first : i64]
   [min-pos : i64]
-  [max-pos : i64]) : ir.CompilerIrInstrSeq
+  [max-pos : i64]
+  [min-label : i64]
+  [max-label : i64]) : ir.CompilerIrInstrSeq
   (let
     [moved : (__tl_dyn-array bool)
       (__tl_make-array bool (ir.compiler-ir-instr-seq-count instrs))]
@@ -60227,7 +60438,14 @@
       (opt-bounds-dom-widen-mark-check! instrs first min-pos (&mut moved))]
     [_mark-max : unit
       (opt-bounds-dom-widen-mark-check! instrs first max-pos (&mut moved))]
-    (opt-bounds-dom-widen-rebuild instrs first min-pos max-pos (& moved))))
+    (opt-bounds-dom-widen-rebuild
+      instrs
+      first
+      min-pos
+      max-pos
+      min-label
+      max-label
+      (& moved))))
 
 ;; Widen every run of this block, one rewrite at a time. `fuel` bounds the
 ;; rewrites; each one leaves its run bracketed at the front, which the scan then
@@ -60235,17 +60453,29 @@
 (define (opt-bounds-dom-widen-instrs
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut OptCloneSpans)]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [fuel : i64]) : OptMaybeInstrSeq
   (if (<= fuel 0)
     (No)
-    (match (opt-bounds-dom-run-scan blocks env instrs)
+    (match (opt-bounds-dom-run-scan blocks env edits instrs)
       [(No) (No)]
-      [(Some first min-pos max-pos)
+      [(Some first min-pos max-pos min-label max-label)
         (let
           [next : ir.CompilerIrInstrSeq
-            (opt-bounds-dom-widen-run instrs first min-pos max-pos)]
-          (match (opt-bounds-dom-widen-instrs blocks env (& next) (- fuel 1))
+            (opt-bounds-dom-widen-run
+              instrs
+              first
+              min-pos
+              max-pos
+              min-label
+              max-label)]
+          (match (opt-bounds-dom-widen-instrs
+            blocks
+            env
+            edits
+            (& next)
+            (- fuel 1))
             [(Some final) (Some final)]
             [(No) (Some next)]))])))
 
@@ -62218,6 +62448,7 @@
 (define (opt-bounds-dom-rewrite-id-body
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut edits OptCloneSpans)]
   [children : (& children OptCfgCsr)]
   [slice-lengths : (& slice-lengths OptBoundsDomVarRows)]
   [len-eq : (& len-eq (OptLenEqUse cells))]
@@ -62285,6 +62516,7 @@
           (opt-bounds-dom-rewrite-id
             blocks
             env
+            edits
             children
             slice-lengths
             len-eq
@@ -62300,6 +62532,7 @@
 (define (opt-bounds-dom-rewrite-id
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut edits OptCloneSpans)]
   [children : (& children OptCfgCsr)]
   [slice-lengths : (& slice-lengths OptBoundsDomVarRows)]
   [len-eq : (& len-eq (OptLenEqUse cells))]
@@ -62323,11 +62556,17 @@
                 (let
                   [facts-mark : i64 facts.len]
                   [cmp-mark : i64 cmp-facts.len]
-                  (match (opt-bounds-dom-widen-instrs blocks env raw-instrs 4)
+                  (match (opt-bounds-dom-widen-instrs
+                    blocks
+                    env
+                    edits
+                    raw-instrs
+                    4)
                     [(Some widened)
                       (match (opt-bounds-dom-rewrite-id-body
                         blocks
                         env
+                        edits
                         children
                         slice-lengths
                         len-eq
@@ -62353,6 +62592,7 @@
                       (match (opt-bounds-dom-rewrite-id-body
                         blocks
                         env
+                        edits
                         children
                         slice-lengths
                         len-eq
@@ -62468,6 +62708,7 @@
   [blocks : ir.CompilerIrBlockList]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : ir.CompilerIrBlockList
   (match (opt-bounds-dom-blocks-with-borrowed-context
+    (&mut (opt-clone-spans-empty))
     type-segment-bases
     context
     params
@@ -62754,6 +62995,7 @@
   (Some ir.CompilerIrBlockList i64))
 
 (define (opt-bounds-dom-blocks-with-borrowed-context-inner
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [context : (&mut context OptCfgContext)]
   [params : (& ir.CompilerIrParamSeq)]
@@ -62832,6 +63074,7 @@
             (opt-bounds-dom-rewrite-id
               (& blocks)
               (& env)
+              edits
               (& children)
               (& slice-lengths)
               len-eq
@@ -62849,6 +63092,7 @@
       (OptMaybeBoundsDomResult.No blocks))))
 
 (define (opt-bounds-dom-blocks-with-borrowed-context-and-analysis
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [context : (&mut context OptCfgContext)]
   [params : (& ir.CompilerIrParamSeq)]
@@ -62863,6 +63107,7 @@
   (match reused
     [(OptMaybeGvnAnalysis.Some sources length-header)
       (opt-bounds-dom-blocks-with-borrowed-context-inner
+        edits
         type-segment-bases
         context
         params
@@ -62886,6 +63131,7 @@
             frame
             representations)]
         (opt-bounds-dom-blocks-with-borrowed-context-inner
+          edits
           type-segment-bases
           context
           params
@@ -62899,6 +63145,7 @@
           representations))]))
 
 (define (opt-bounds-dom-blocks-with-borrowed-context
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [context : (&mut context OptCfgContext)]
   [params : (& ir.CompilerIrParamSeq)]
@@ -62909,6 +63156,7 @@
   [blocks : ir.CompilerIrBlockList]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptMaybeBoundsDomResult
   (opt-bounds-dom-blocks-with-borrowed-context-and-analysis
+    edits
     type-segment-bases
     context
     params
@@ -62939,6 +63187,7 @@
 ;; The sweep runs only where it can do something: with no families, or in a
 ;; function that may itself reset one, `on?` is false and nothing happens.
 (define (opt-len-eq-late-sweep-verified
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [cells : (& OptGlobalCellSummary)]
   [use-args? : bool]
@@ -62967,6 +63216,7 @@
             [taken : ir.CompilerIrBlockList
               (opt-function-take-blocks! (&mut func))]
             (match (opt-bounds-dom-blocks-with-borrowed-context
+              edits
               type-segment-bases
               context
               (opt-function-params (& func))
@@ -68602,7 +68852,28 @@
             (ir.compiler-source-spans-transfer!
               spans
               (Bounds sym src)
-              (Bounds sym dst))])))))
+              (Bounds sym dst))]
+          ;; Its own record, if it had one, is part of the new one.
+          [(Widened src dst)
+            (ir.compiler-source-spans-transfer-location!
+              spans
+              (Bounds sym src)
+              (Bounds sym dst))]
+          [(Earlier label check offset)
+            (let
+              [location : ir.CompilerMaybeSourceLocation
+                (ir.compiler-source-spans-lookup-bounds-location
+                  spans
+                  sym
+                  check)]
+              (set!
+                (deref spans)
+                (ir.compiler-source-spans-insert-earlier
+                  (replace! (deref spans) (ir.compiler-source-spans-empty))
+                  sym
+                  label
+                  offset
+                  location)))])))))
 
 (define (opt-clone-bounds-label!
   [edits : (&mut OptCloneSpans)]
@@ -99605,6 +99876,7 @@
     s))
 
 (define (opt-round-stage-2
+  [edits : (&mut edits OptCloneSpans)]
   [summaries : (& OptProgramSummaries)]
   [size-opt? : bool]
   [s : OptPassState]
@@ -99681,6 +99953,7 @@
             (match (opt-pass-with-ctx-mut
               s
               (opt-bounds-dom-blocks-with-borrowed-context-and-analysis
+                edits
                 type-segment-bases
                 ctx
                 (opt-pass-params s)
@@ -100073,6 +100346,7 @@
                       (let
                         [next-func : ir.CompilerIrFunction
                           (opt-len-eq-late-sweep-verified
+                            edits
                             type-segment-bases
                             (& summaries.global-cell)
                             false
@@ -100091,6 +100365,7 @@
                         [le-empty : OptCfgContext (opt-cfg-context-empty)]
                         [next-func : ir.CompilerIrFunction
                           (opt-len-eq-late-sweep-verified
+                            edits
                             type-segment-bases
                             (& summaries.global-cell)
                             false
@@ -100540,7 +100815,7 @@
         round-idx
         s
         representations)]
-    [s (opt-round-stage-2 summaries sz? s representations)]
+    [s (opt-round-stage-2 (&mut edits) summaries sz? s representations)]
     [s
       (opt-round-stage-3 (&mut edits) summaries sz? round-idx s representations)]
     (opt-round-stage-4 (&mut edits) summaries sz? round-idx s)))
@@ -100678,6 +100953,7 @@
 ;; the CFG context and the sweep itself are built only where a fact can
 ;; actually decide something.
 (define (opt-arg-global-final-sweep
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [summaries : (& OptProgramSummaries)]
   [cache : (&mut OptUseCache)]
@@ -100696,6 +100972,7 @@
             [ctx : OptCfgContext
               (opt-cfg-context-build-with-mode blocks tail-only?)]
             (opt-len-eq-late-sweep-verified
+              edits
               type-segment-bases
               (& summaries.global-cell)
               true
@@ -101689,6 +101966,7 @@
         0
         s
         (opt-arg-global-final-sweep
+          edits
           type-segment-bases
           summaries
           (&mut s.uses)
@@ -102486,7 +102764,13 @@
                       ri
                       s
                       representations)]
-                  [2 (opt-round-stage-2 sum t.size-opt? s representations)]
+                  [2
+                    (opt-round-stage-2
+                      (&mut t.edits)
+                      sum
+                      t.size-opt?
+                      s
+                      representations)]
                   [3
                     (opt-round-stage-3
                       (&mut t.edits)
@@ -128029,6 +128313,21 @@
         span)]
     [(No) spans]))
 
+;; A widened bounds check keeps its record.
+(define (opt-remap-record
+  [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
+  [spans : ir.CompilerSourceSpans]
+  [function : ir.CompilerIrSymbolId]
+  [instr : (& ir.CompilerIrInstr)]) : ir.CompilerSourceSpans
+  (match instr
+    [(BoundsCheck _ _ label)
+      (ir.compiler-source-spans-insert-record
+        spans
+        (& (ir.compiler-source-spans-record instr-entries function.value label))
+        function.value
+        label)]
+    [_ spans]))
+
 (define (opt-remap-spans-instr-seq
   [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
   [out : ir.CompilerSourceSpans]
@@ -128053,7 +128352,8 @@
             [_ debug?])
           (match (ir.compiler-source-spans-instr-key function instr)
             [(Some key) (set! spans (opt-remap-span instr-entries spans key))]
-            [(No) unit]))))
+            [(No) unit])
+          (set! spans (opt-remap-record instr-entries spans function instr)))))
     spans))
 
 (define (opt-remap-spans-blocks

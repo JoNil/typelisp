@@ -136,7 +136,7 @@ this table.
 | Integer shift counts | Deterministic runtime trap | `shl`/`shr` trap when the count is negative or not less than the left operand's bit width. See section 5.4. |
 | Scalar numeric casts | Defined result | Integer/integer, integer/`char`, `f64` ↔ `f32`, and integer/`char` ↔ float casts use defined truncation, sign/zero-extension, and round-to-nearest/truncate-toward-zero rules. See section 3.8. |
 | Non-numeric casts | Static reject | Casts touching non-numeric types are rejected before lowering. See section 3.8. |
-| Array, string, slice, and generated collection bounds | Deterministic runtime trap | Out-of-bounds indexing, invalid slice ranges, invalid buffer lengths, and allocation byte-count overflow trap through the bounds-check abort path. SPMD inactive tail lanes perform no bounds checks or memory accesses. See sections 5.15 and 6.1. |
+| Array, string, slice, and generated collection bounds | Deterministic runtime trap | Out-of-bounds indexing, invalid slice ranges, invalid buffer lengths, and allocation byte-count overflow trap through the bounds-check abort path. A bounds abort names the first failing access in program order, at every optimization level. SPMD inactive tail lanes perform no bounds checks or memory accesses. See sections 5.15 and 6.1. |
 | Initialized-before-use and no use-after-move | Static reject | Safe code cannot read an uninitialized place or a place whose move-only value has been moved. Move-only aggregate semantics are specified in section 4.7.2. |
 | Borrow/reference validity and arena escape | Static reject | References and region-tagged values cannot outlive their lifetime/arena, be returned or stored into a longer-lived slot, or be captured by an escaping closure. Non-lexical last-use shortening applies to straight-line sequences, path-sensitive `if`/`match` joins, and bounded scalar-loop exit/backedge summaries. See sections 3.9, 3.10, 4.7.2, 5.16, and 7.3. |
 | Mutation through shared references | Static reject | Safe code cannot write through an immutable/shared reference; mutable-reference writes require exclusive access. Aggregate-handle mutation is governed by the move and aliasing rules in sections 4.7.2 and 7.6. |
@@ -9540,7 +9540,9 @@ while allocating operations return owned `String`.
 `replace!`, the imported
 `string-ref`, and `substring` / `string-slice` / `substring-view` perform
 runtime bounds checks. An out-of-bounds access calls the `tl_oob_abort`
-runtime trap, which writes to stderr and exits with code 134. Slice views also
+runtime trap, which writes to stderr and exits with code 134. A bounds abort
+names the first failing access in program order, at every optimization level:
+its index, length, file, line and column are that access's. Slice views also
 reject a negative `start` or `len`, `start` greater than the source length, and
 `len` greater than the remaining range; the checks are ordered to avoid signed
 overflow. Slice splits reject a negative midpoint or one past the input length,

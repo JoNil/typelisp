@@ -10859,14 +10859,22 @@
   (comptime (size-of (type CompilerSourceSpansInstrKey))))
 
 ;; An instruction's span. The key is stored flat -- its function, its value,
-;; name or label id, and its variant as `kind` -- so the record's 44 bytes of
+;; name or label id, and its variant as `kind` -- so the record's 48 bytes of
 ;; fields fill a 48-byte slot instead of a 24-byte tagged key plus the rest.
+;;
+;; An entry of kind `earlier` belongs to a widened bounds check, one that
+;; bounds_dom moved ahead of checks that ran before it. `id` is that check's
+;; success label, the location is the earlier check's, and `offset` is the
+;; earlier check's index minus the widened check's, modulo 2^64. A check's
+;; entries stand in program order: together they are its record, which the
+;; abort stub reruns to name the first access that fails.
 (defstruct CompilerSourceSpansInstrEntry
   (function CompilerIrSymbolId)
   (id i64)
   (path-id i64)
   (span ast.AstSourceSpan)
-  (kind i32))
+  (kind i32)
+  (offset i32))
 
 ;; `kind` values of the key variants.
 (define (compiler-source-spans-instr-kind-value) : i32
@@ -10877,6 +10885,9 @@
 
 (define (compiler-source-spans-instr-kind-bounds) : i32
   (cast 2 : i32))
+
+(define (compiler-source-spans-instr-kind-earlier) : i32
+  (cast 3 : i32))
 
 (define (compiler-source-spans-instr-entry
   [key : CompilerSourceSpansInstrKey]
@@ -10889,21 +10900,24 @@
         id
         path-id
         span
-        (compiler-source-spans-instr-kind-value))]
+        (compiler-source-spans-instr-kind-value)
+        (cast 0 : i32))]
     [(Store function id)
       (CompilerSourceSpansInstrEntry
         function
         id
         path-id
         span
-        (compiler-source-spans-instr-kind-store))]
+        (compiler-source-spans-instr-kind-store)
+        (cast 0 : i32))]
     [(Bounds function id)
       (CompilerSourceSpansInstrEntry
         function
         id
         path-id
         span
-        (compiler-source-spans-instr-kind-bounds))]))
+        (compiler-source-spans-instr-kind-bounds)
+        (cast 0 : i32))]))
 
 (define (compiler-source-spans-instr-entry-key
   [entry : (& entry CompilerSourceSpansInstrEntry)]) : CompilerSourceSpansInstrKey
@@ -11607,6 +11621,176 @@
         (+ instr-count 1)
         spmd)]))
 
+(define (clone-compiler-source-spans-instr-entry
+  [entry : (& CompilerSourceSpansInstrEntry)]) : CompilerSourceSpansInstrEntry
+  (CompilerSourceSpansInstrEntry
+    (CompilerIrSymbolId entry.function.value)
+    entry.id
+    entry.path-id
+    (clone-ast-source-span (& entry.span))
+    entry.kind
+    entry.offset))
+
+(define (compiler-source-spans-append-instr-entry
+  [spans : CompilerSourceSpans]
+  [entry : CompilerSourceSpansInstrEntry]) : CompilerSourceSpans
+  (match spans
+    [(Spans entries instr-entries instr-count spmd)
+      (Spans
+        entries
+        (compiler-source-spans-instr-entry-list-append instr-entries entry)
+        (+ instr-count 1)
+        spmd)]))
+
+;; Add an earlier check to the record of the widened check `label`.
+(define (compiler-source-spans-insert-earlier
+  [spans : CompilerSourceSpans]
+  [function : CompilerIrSymbolId]
+  [label : i64]
+  [offset : i64]
+  [location : CompilerMaybeSourceLocation]) : CompilerSourceSpans
+  (match location
+    [(Some (CompilerSourceLocation path-id span))
+      (compiler-source-spans-append-instr-entry
+        spans
+        (CompilerSourceSpansInstrEntry
+          function
+          label
+          path-id
+          span
+          (compiler-source-spans-instr-kind-earlier)
+          (cast offset : i32)))]
+    ;; The earlier check still has to run: it aborts without a location.
+    [(No)
+      (compiler-source-spans-insert-earlier
+        spans
+        function
+        label
+        offset
+        (Some (CompilerSourceLocation 0 (ast.AstSourceSpan 0 0 0 0))))]))
+
+(define (compiler-source-spans-earlier?
+  [entry : (& CompilerSourceSpansInstrEntry)]
+  [function : i64]
+  [label : i64]) : bool
+  (and
+    (= entry.id label)
+    (= entry.function.value function)
+    (= entry.kind (compiler-source-spans-instr-kind-earlier))))
+
+;; The last slot below `below` that may belong to the record of `label`, or -1.
+(define (compiler-source-spans-earlier-slot
+  [entries : (& CompilerSourceSpansInstrEntryList)]
+  [function : i64]
+  [label : i64]
+  [below : i64]) : i64
+  (let
+    [next-base : i64
+      (- (array-length entries.index) (array-length entries.slots))]
+    [slot : i64 below]
+    (while true
+      (set!
+        slot
+        (cond
+          [(= (array-length entries.index) 0) (- slot 1)]
+          [(< slot entries.len)
+            (- (array-ref entries.index (+ next-base slot)) 1)]
+          [else
+            (-
+              (array-ref
+                entries.index
+                (compiler-source-spans-instr-bucket
+                  function
+                  label
+                  (compiler-source-spans-instr-kind-earlier)
+                  next-base))
+              1)]))
+      (when
+        (or
+          (< slot 0)
+          (and
+            (< slot entries.len)
+            (compiler-source-spans-earlier?
+              (& (array-ref entries.slots slot))
+              function
+              label)))
+        (return slot)))
+    -1))
+
+;; The record of the widened check `label`, in program order. Empty for every
+;; other check.
+(define (compiler-source-spans-record
+  [entries : (& CompilerSourceSpansInstrEntryList)]
+  [function : i64]
+  [label : i64]) : CompilerSourceSpansInstrEntryList
+  (let
+    [last : i64
+      (compiler-source-spans-earlier-slot entries function label entries.len)]
+    [count : i64 0]
+    [slot : i64 last]
+    (while (>= slot 0)
+      (+= count 1)
+      (set!
+        slot
+        (compiler-source-spans-earlier-slot entries function label slot)))
+    (let
+      [slots : (__tl_dyn-array CompilerSourceSpansInstrEntry)
+        (__tl_make-array CompilerSourceSpansInstrEntry count)]
+      [at : i64 count]
+      (set! slot last)
+      (while (> at 0)
+        (-= at 1)
+        (set!
+          (array-ref slots at)
+          (clone-compiler-source-spans-instr-entry
+            (& (array-ref entries.slots slot))))
+        (set!
+          slot
+          (compiler-source-spans-earlier-slot entries function label slot)))
+      (compiler-source-spans-instr-entry-list-from-slots
+        slots
+        count
+        entries.debug?))))
+
+;; Add `record` to `spans` as the record of `label` of `function`.
+(define (compiler-source-spans-insert-record
+  [spans : CompilerSourceSpans]
+  [record : (& CompilerSourceSpansInstrEntryList)]
+  [function : i64]
+  [label : i64]) : CompilerSourceSpans
+  (let
+    [out : CompilerSourceSpans spans]
+    (for [at (iterator.range 0 record.len)]
+      (let
+        [entry : CompilerSourceSpansInstrEntry
+          (clone-compiler-source-spans-instr-entry
+            (& (array-ref record.slots at)))]
+        (set! entry.function (CompilerIrSymbolId function))
+        (set! entry.id label)
+        (set! out (compiler-source-spans-append-instr-entry out entry))))
+    out))
+
+;; The success label of a widened check that has a record ends in this, before
+;; the suffixes of its clones. The stub's emitter holds every such check to its
+;; record, so losing one is an internal error and not a wrong message.
+(define (compiler-ir-widened-label [label : i64]) : i64
+  (compiler-ir-label
+    (& (str_cat.str-cat (compiler-ir-label-text label) "__run"))))
+
+(define (compiler-ir-widened-label? [label : i64]) : bool
+  (and
+    (>= label 0)
+    (< label compiler-ir-label-count)
+    (string.contains (& (array-ref compiler-ir-label-slots label)) "__run")))
+
+(define (compiler-source-spans-lookup-bounds-location
+  [spans : (& CompilerSourceSpans)]
+  [function : CompilerIrSymbolId]
+  [label : i64]) : CompilerMaybeSourceLocation
+  (match spans
+    [(Spans _ entries _ _)
+      (compiler-source-spans-lookup-bounds entries function label)]))
+
 (define (compiler-source-spans-insert-instr
   [spans : CompilerSourceSpans]
   [function : CompilerIrSymbolId]
@@ -11616,7 +11800,34 @@
 
 ;; Apply clone edits in creation order. The original key may itself have
 ;; come from an earlier clone, even if neither instruction survives pruning.
+;; A bounds check's clone takes its record along.
 (define (compiler-source-spans-transfer!
+  [spans : (&mut CompilerSourceSpans)]
+  [source : CompilerSourceSpansInstrKey]
+  [target : CompilerSourceSpansInstrKey]) : unit
+  (match source
+    [(Bounds function label)
+      (match target
+        [(Bounds target-function target-label)
+          (let
+            [record : CompilerSourceSpansInstrEntryList
+              (match (& (deref spans))
+                [(Spans _ entries _ _)
+                  (compiler-source-spans-record entries function.value label)])]
+            (when
+              (> record.len 0)
+              (set!
+                (deref spans)
+                (compiler-source-spans-insert-record
+                  (replace! (deref spans) (compiler-source-spans-empty))
+                  (& record)
+                  target-function.value
+                  target-label))))]
+        [_ unit])]
+    [_ unit])
+  (compiler-source-spans-transfer-location! spans source target))
+
+(define (compiler-source-spans-transfer-location!
   [spans : (&mut CompilerSourceSpans)]
   [source : CompilerSourceSpansInstrKey]
   [target : CompilerSourceSpansInstrKey]) : unit
@@ -11862,11 +12073,9 @@
                   (& (array-ref instructions.slots index))]
                 (set!
                   out
-                  (compiler-source-spans-insert-instr-entry-located
+                  (compiler-source-spans-append-instr-entry
                     out
-                    (compiler-source-spans-instr-entry-key entry)
-                    entry.path-id
-                    (clone-ast-source-span (& entry.span))))))
+                    (clone-compiler-source-spans-instr-entry entry)))))
             (set!
               out
               (match out

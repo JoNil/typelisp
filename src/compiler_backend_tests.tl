@@ -14400,6 +14400,42 @@ entry:
             (= (ast.ast-source-span-start-col span) 5))]
         [(No) false]))))
 
+;; #12658: the backend's renumbering of values keeps every bounds entry and the
+;; record of a widened check as they are.
+(test
+  backend-remap-keeps-the-record-of-a-widened-check
+  (let
+    [name : i64 (ci.intern "remap-record")]
+    [label : i64 (ir.compiler-ir-label "remap__run")]
+    [spans : ir.CompilerSourceSpans
+      (ir.compiler-source-spans-insert-earlier
+        (ir.compiler-source-spans-insert-instr-entry-located
+          (ir.compiler-source-spans-empty)
+          (Value (ir.compiler-ir-symbol-typed-id name) 0)
+          4
+          (compiler-backend-test-span 10 1))
+        (ir.compiler-ir-symbol-typed-id name)
+        label
+        -3
+        (Some (ir.CompilerSourceLocation 4 (compiler-backend-test-span 11 2))))]
+    [remap : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref remap 0) 17)
+    (match (be_state.compiler-backend-remap-source-spans spans name remap)
+      [(Spans _ entries _ _)
+        (let
+          [record (ir.compiler-source-spans-record (& entries) name label)]
+          (test.assert-i64-eq (array-ref entries.slots 0).id 17 "value")
+          (test.assert-i64-eq record.len 1 "record")
+          (test.assert-i64-eq
+            (cast (array-ref record.slots 0).offset : i64)
+            -3
+            "distance")
+          (test.assert-i64-eq
+            (ast.ast-source-span-start-line
+              (ir.clone-ast-source-span (& (array-ref record.slots 0).span)))
+            11
+            "line"))])))
+
 ;; Debug file numbering is a sparse, state-owned path map.  Disabled debug
 ;; info must stay allocation-free (`No`), while enabled info preserves exact
 ;; source-span lookups and assigns deterministic one-based numbers even for a

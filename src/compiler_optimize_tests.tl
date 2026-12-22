@@ -36,6 +36,7 @@
 (import (vector.vector opt.OptSsaDenseEntry core) as opt_ssa_dense_vec)
 (import (vector.vector opt.OptGlobalFact core) as opt_global_fact_vec)
 (import (vector.vector opt.OptNaturalLoop core) as opt_natural_loop_vec)
+(import (vector.vector opt.OptCloneSpan core) as opt_clone_span_vec)
 (import compiler_builtin_ids as cbi)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -15102,6 +15103,277 @@
     (compiler-optimize-bounds-run-self-test)
     42
     "a constant-offset run against one length keeps only its two bracketing checks with the widest bracket hoisted to the run's front, while a store between the checks blocks the reordering, two lengths bracket nothing, and an offset below the run needs a dominating nonnegative fact"))
+
+;; --- the record of a widened check -------------------------------------------
+;;
+;; One block that checks `idx + offset` for each of OFFSETS under the labels
+;; c0, c1, ..., widened with the rows of EDITS so far. Answers the labels of the
+;; checks that are left, then `owner<check@distance` for each new record row.
+(define (opt-bounds-record-blocks [offsets : (& (Slice i64))]) : ir.CompilerIrBlockList
+  (let
+    [builder : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity 16)]
+    (for [at (iterator.range 0 (array-length offsets))]
+      (ir.compiler-ir-instr-builder-push!
+        (&mut builder)
+        (opt-bounds-run-add (+ at 4) (array-ref offsets at)))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut builder)
+        (opt-bounds-run-check
+          (Var (+ at 4))
+          (Var 2)
+          (str_cat.str-cat "c" (string.int->string at)))))
+    (ir.compiler-ir-instr-builder-push! (&mut builder) (irt.instr "return %1"))
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-builder-to-seq builder)))))
+
+(define (opt-bounds-record-rows-text
+  [edits : (& opt.OptCloneSpans)]
+  [from : i64]) : String
+  (let
+    [out : String ""]
+    (for [at (iterator.range from edits.rows.len)]
+      (match (& (array-ref edits.rows.slots at))
+        [(Earlier owner check distance)
+          (set!
+            out
+            (str_cat.str-cat
+              out
+              " "
+              (ir.compiler-ir-label-text owner)
+              "<"
+              (ir.compiler-ir-label-text check)
+              (str_cat.str-cat "@" (string.int->string distance))))]
+        [_ unit]))
+    out))
+
+(define (opt-bounds-record-text
+  [edits : (&mut opt.OptCloneSpans)]
+  [offsets : (& (Slice i64))]) : String
+  (let
+    [from : i64 edits.rows.len]
+    [blocks : ir.CompilerIrBlockList (opt-bounds-record-blocks offsets)]
+    [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& blocks))]
+    [cells : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
+    [next : ir.CompilerIrBlockList
+      (match (opt.opt-bounds-dom-blocks-with-borrowed-context
+        edits
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (&mut ctx)
+        (& (opt-bounds-dom-test-params))
+        24
+        (& cells)
+        (& (opt.opt-len-eq-use-empty (& cells)))
+        (&mut (opt.opt-use-cache-new))
+        (ir.clone-compiler-ir-block-list (& blocks))
+        (& opt-test-representations))
+        [(Some result _) result]
+        [(No same) same])]
+    [out : String ""]
+    (for [block (ir.compiler-ir-block-list-view next)]
+      (match block
+        [(Block _ instrs)
+          (for [at (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (match (ir.compiler-ir-instr-seq-borrow instrs at)
+              [(BoundsCheck _ _ label)
+                (set!
+                  out
+                  (str_cat.str-cat out (ir.compiler-ir-label-text label) " "))]
+              [_ unit]))]))
+    (str_cat.str-cat out "|" (opt-bounds-record-rows-text edits from))))
+
+(define (opt-bounds-record-fresh [offsets : (& (Slice i64))]) : String
+  (let
+    [edits : opt.OptCloneSpans (opt.opt-clone-spans-empty)]
+    (opt-bounds-record-text (&mut edits) offsets)))
+
+(test
+  bounds-dom-widened-check-records-the-checks-before-it
+  (test.assert-owned-string-eq
+    (opt-bounds-record-fresh (& (array 0 1 2 3)))
+    "c0 c3__run | c3__run<c1@-2 c3__run<c2@-1"
+    "ascending: the first bracket is first anyway and has passed")
+  (test.assert-owned-string-eq
+    (opt-bounds-record-fresh (& (array 3 2 1 0)))
+    "c0 c3__run | c3__run<c1@2 c3__run<c2@1"
+    "descending")
+  (test.assert-owned-string-eq
+    (opt-bounds-record-fresh (& (array 1 1 3 1 0)))
+    "c2__run c4__run | c4__run<c0@1 c2__run<c0@-2"
+    "each bracket has its own record, with an index once")
+  (test.assert-owned-string-eq
+    (opt-bounds-record-fresh (& (array 0 5 1073741824)))
+    "c0 c2__run | c2__run<c1@-1073741819"
+    "the largest literal offset")
+  (test.assert-owned-string-eq
+    (opt-bounds-record-fresh (& (array 0 1073741824 -1073741824)))
+    "c0 c1 c2 |"
+    "a distance no displacement holds: not widened"))
+
+;; A second widening meets a bracket of the first, here a clone of it: the
+;; checks that ran before the clone come before it in the new record.
+(test
+  bounds-dom-second-widening-keeps-the-first-record
+  (let
+    [edits : opt.OptCloneSpans (opt.opt-clone-spans-empty)]
+    [c1 : i64 (ir.compiler-ir-label "c1")]
+    [old : i64 (ir.compiler-ir-label "old__run")]
+    [e1 : i64 (ir.compiler-ir-label "e1")]
+    [e2 : i64 (ir.compiler-ir-label "e2")]
+    (for [row
+      (array
+        (opt.OptCloneSpan.Earlier old e1 -2)
+        (opt.OptCloneSpan.Earlier old e2 -1)
+        (opt.OptCloneSpan.Bounds old c1))]
+      (opt_clone_span_vec.push-ref! (&mut edits.rows) row))
+    (test.assert-owned-string-eq
+      (opt-bounds-record-text (&mut edits) (& (array 0 3 4 7)))
+      "c0 c3__run | c3__run<e1@-6 c3__run<e2@-5 c3__run<c1@-4 c3__run<c2@-3"
+      "c1 stands for e1, e2 and itself")))
+
+(define (opt-bounds-record-span [line : i64]) : ast.AstSourceSpan
+  (ast.ast-source-span line 7 line 9))
+
+;; `line@offset` of each check in the record of LABEL.
+(define (opt-bounds-record-lines
+  [spans : (& ir.CompilerSourceSpans)]
+  [function : i64]
+  [label : i64]) : String
+  (match spans
+    [(Spans _ entries _ _)
+      (let
+        [record (ir.compiler-source-spans-record entries function label)]
+        [out : String ""]
+        (for [at (iterator.range 0 record.len)]
+          (let
+            [entry (& (array-ref record.slots at))]
+            (set!
+              out
+              (str_cat.str-cat
+                out
+                (string.int->string entry.path-id)
+                ":"
+                (string.int->string
+                  (ast.ast-source-span-start-line
+                    (ir.clone-ast-source-span (& entry.span))))
+                (str_cat.str-cat
+                  "@"
+                  (string.int->string (cast entry.offset : i64))
+                  " ")))))
+        out)]))
+
+;; The record goes with its check through every step that copies the span table
+;; or renames a check, for a short table and for an indexed one.
+(test
+  bounds-record-survives-every-span-step
+  (for [table (iterator.range 0 2)]
+    (let
+      [filler : i64 (* table 60)]
+      [name : i64 (opt-test-symbol "main")]
+      [other : i64 (ci.intern "record-target")]
+      [a : i64 (ir.compiler-ir-label "ra")]
+      [b : i64 (ir.compiler-ir-label "rb")]
+      [c : i64 (ir.compiler-ir-label "rc")]
+      [run : i64 (ir.compiler-ir-label "rc__run")]
+      [copy : i64 (ir.compiler-ir-label "rc__run__u1")]
+      [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+      [edits : opt.OptCloneSpans (opt.opt-clone-spans-empty)]
+      [want : String "3:11@-2 0:0@-1 "]
+      (for [at (iterator.range 0 filler)]
+        (set!
+          spans
+          (ir.compiler-source-spans-insert-instr-entry-located
+            spans
+            (Value (ir.compiler-ir-symbol-typed-id name) at)
+            1
+            (opt-bounds-record-span at))))
+      (set! spans (ir.compiler-source-spans-index-instrs spans))
+      (set!
+        spans
+        (ir.compiler-source-spans-insert-instr-entry-located
+          spans
+          (Bounds (ir.compiler-ir-symbol-typed-id name) a)
+          3
+          (opt-bounds-record-span 11)))
+      (set!
+        spans
+        (ir.compiler-source-spans-insert-instr-entry-located
+          spans
+          (Bounds (ir.compiler-ir-symbol-typed-id name) c)
+          3
+          (opt-bounds-record-span 13)))
+      (for [row
+        (array
+          (opt.OptCloneSpan.Widened c run)
+          (opt.OptCloneSpan.Earlier run a -2)
+          ;; An earlier check without a location of its own.
+          (opt.OptCloneSpan.Earlier run b -1)
+          (opt.OptCloneSpan.Bounds run copy))]
+        (opt_clone_span_vec.push-ref! (&mut edits.rows) row))
+      (let
+        [blocks : ir.CompilerIrBlockList
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (opt-test-instr-seq-prepend
+                (BoundsCheck (Var 1) (Var 2) copy)
+                (opt-bounds-run-return))))]
+        [func : ir.CompilerIrFunction
+          (Function
+            name
+            (opt-bounds-dom-test-params)
+            (I64)
+            16
+            blocks
+            Ordinary
+            false)]
+        (opt.opt-clone-spans-commit! (&mut spans) (& func) (& edits))
+        (test.assert-owned-string-eq
+          (opt-bounds-record-lines (& spans) name run)
+          (string.copy (& want))
+          "commit")
+        (test.assert-owned-string-eq
+          (opt-bounds-record-lines (& spans) name copy)
+          (string.copy (& want))
+          "a clone's record")
+        (test.assert-owned-string-eq
+          (opt-bounds-record-lines (& spans) name c)
+          ""
+          "the old label has none")
+        (ir.compiler-source-spans-transfer!
+          (&mut spans)
+          (Bounds (ir.compiler-ir-symbol-typed-id name) copy)
+          (Bounds (ir.compiler-ir-symbol-typed-id other) copy))
+        (test.assert-owned-string-eq
+          (opt-bounds-record-lines (& spans) other copy)
+          (string.copy (& want))
+          "a function of its own")
+        (let
+          [escaped : ir.CompilerSourceSpans
+            (ir.compiler-source-spans-escape (& spans))]
+          [joined : ir.CompilerSourceSpans
+            (ir.compiler-source-spans-append-new
+              (ir.compiler-source-spans-empty)
+              (& escaped))]
+          [program : ir.CompilerIrProgram
+            (opt-spans-program
+              (opt-test-instrs (BoundsCheck (Var 0) (Var 1) copy)))]
+          [mapped : ir.CompilerSourceSpans
+            (opt.opt-remap-spans-program joined (& program))]
+          (test.assert-owned-string-eq
+            (opt-bounds-record-lines (& escaped) name copy)
+            (string.copy (& want))
+            "escape")
+          (test.assert-owned-string-eq
+            (opt-bounds-record-lines (& mapped) name copy)
+            (string.copy (& want))
+            "append and remap")
+          (test.assert-owned-string-eq
+            (opt-bounds-record-lines (& mapped) name run)
+            ""
+            "a check that is gone leaves no record"))))))
 
 ;; #7145: equivalent lengths can have distinct definitions inside the run.
 ;; Both bracket operands must be available after widening, in either order.
@@ -102640,6 +102912,7 @@ i0.cont:
               (let
                 [cache : opt.OptUseCache (opt.opt-use-cache-new)]
                 (match (opt.opt-bounds-dom-blocks-with-borrowed-context
+                  (&mut (opt.opt-clone-spans-empty))
                   tsb
                   (&mut ctx)
                   (& params)
@@ -105685,6 +105958,7 @@ i0.cont:
         (let
           [fresh-out : opt.OptMaybeBoundsDomResult
             (opt.opt-bounds-dom-blocks-with-borrowed-context
+              (&mut (opt.opt-clone-spans-empty))
               tsb
               (&mut ctx)
               (& params)
@@ -105696,6 +105970,7 @@ i0.cont:
               (& opt-test-representations))]
           [shared-out : opt.OptMaybeBoundsDomResult
             (opt.opt-bounds-dom-blocks-with-borrowed-context-and-analysis
+              (&mut (opt.opt-clone-spans-empty))
               tsb
               (&mut ctx)
               (& params)
@@ -106897,6 +107172,7 @@ other:
   (let
     [cache : opt.OptUseCache (opt.opt-use-cache-new)]
     (match (opt.opt-bounds-dom-blocks-with-borrowed-context
+      (&mut (opt.opt-clone-spans-empty))
       type-segment-bases
       (&mut context)
       params
@@ -106924,6 +107200,7 @@ other:
   (let
     [cache : opt.OptUseCache (opt.opt-use-cache-new)]
     (opt.opt-len-eq-late-sweep-verified
+      (&mut (opt.opt-clone-spans-empty))
       type-segment-bases
       cells
       use-args?
