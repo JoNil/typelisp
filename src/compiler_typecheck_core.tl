@@ -89467,7 +89467,6 @@
             (return
               (ResultTcField.Err
                 (tc-field-opacity-message
-                  ctx
                   name
                   "cannot access a private field of"))))]
         [_ unit])]
@@ -97214,7 +97213,7 @@
     (match (& resolved)
       [(or (Struct name) (StructArgs name _))
         (if (tc-foreign-field-zero? ctx name)
-          (Err (tc-field-opacity-message ctx name "cannot initialize"))
+          (Err (tc-field-opacity-message name "cannot initialize"))
           (match (try (tc-struct-decl-id ctx name))
             [(TcStructDecl _ _ fields)
               (let
@@ -97290,8 +97289,7 @@
           [(or (Struct name) (StructArgs name _))
             (when
               (tc-foreign-field-zero? ctx name)
-              (return
-                (Err (tc-field-opacity-message ctx name "cannot initialize"))))]
+              (return (Err (tc-field-opacity-message name "cannot initialize"))))]
           [_ unit]))]
     [sealed : i64 (tc-sealed-handle-foreign-element ctx env (& elem))]
     [_
@@ -103967,76 +103965,23 @@
           (csym.compiler-symbol-handle-index handle)
           -1)))))
 
-;; Whether struct NAME is a generated vector's consuming iterator.
-(define (tc-generated-into-iter? [name : i64])
+;; Whether NAME is the struct with display suffix KIND of a generated vector.
+(define (tc-generated-vector-struct? [name : i64] [kind : String])
   (:cold) : bool
   (let
     [display : String (tc-nominal-name-id-display name)]
     (and
       (ctfe_support.ctfe-string-prefix? (& display) "stdlib.vector.generated.")
-      (ctfe_support.ctfe-string-suffix? (& display) "/IntoIter"))))
+      (ctfe_support.ctfe-string-suffix? (& display) kind))))
 
 ;; Whether zero-initializing struct NAME here would forge its private fields. A
 ;; zeroed consuming iterator is one with nothing left to yield (#12626).
 (define (tc-foreign-field-zero? [ctx : TcContext] [name : i64]) : bool
   (and
     (tc-foreign-field-construction? ctx name)
-    (not (tc-generated-into-iter? name))))
+    (not (tc-generated-vector-struct? name "/IntoIter"))))
 
-;; What to use instead of a private field of a generated vector or its consuming
-;; iterator, as "; use its module's `len`, `slots`": the functions its module has
-;; that take that type. Looked up by name, so a prebuilt dependency reports what
-;; its source would. Other types get no hint.
-(define (tc-opaque-field-api-hint [ctx : TcContext] [name : i64])
-  (:cold) : String
-  (let
-    [functions : (Array String 8)
-      (array
-        "into-next"
-        "len"
-        "slots"
-        "view"
-        "view-mut"
-        "set-ref!"
-        "push-ref!"
-        "pop-ref!")]
-    [display : String (tc-nominal-name-id-display name)]
-    [iterator? : bool (tc-generated-into-iter? name)]
-    [start : i64
-      (if iterator?
-        0
-        1)]
-    [end : i64
-      (if (and
-        (ctfe_support.ctfe-string-prefix?
-          (& display)
-          "stdlib.vector.generated.")
-        (ctfe_support.ctfe-string-suffix? (& display) "/Vec"))
-        8
-        1)]
-    [hint : String ""]
-    (for [i (iterator.range start end)]
-      (when
-        (csym.compiler-symbols-handle-found?
-          (tc-move-nominal-module-value-handle
-            ctx
-            name
-            (ci.intern-borrowed (& (array-ref functions i)))))
-        (set!
-          hint
-          (str_cat.str-cat
-            hint
-            (if (= (string.string-length hint) 0)
-              "; use its module's `"
-              ", `")
-            (& (array-ref functions i))
-            "`"))))
-    hint))
-
-(define (tc-field-opacity-message
-  [ctx : TcContext]
-  [name : i64]
-  [operation : String])
+(define (tc-field-opacity-message [name : i64] [operation : String])
   (:cold) : String
   (tc-kind-message
     (OpaqueRepresentation)
@@ -104046,11 +103991,17 @@
       " "
       (tc-nominal-name-id-display name)
       " with an opaque field outside its module family"
-      (tc-opaque-field-api-hint ctx name))))
+      ;; Functions of its module that take the type itself.
+      (cond
+        [(tc-generated-vector-struct? name "/Vec")
+          "; use its module's `len`, `slots`, `view`, `view-mut`, `set-ref!`, `push-ref!`"]
+        [(tc-generated-vector-struct? name "/IntoIter")
+          "; use its module's `into-next`"]
+        [else ""]))))
 
 (define (tc-struct-pattern-opacity-ok [ctx : TcContext] [name : i64]) : ResultTcUnit
   (if (tc-foreign-field-construction? ctx name)
-    (Err (tc-field-opacity-message ctx name "cannot match"))
+    (Err (tc-field-opacity-message name "cannot match"))
     (tc-opaque-name-representation-ok ctx name "cannot match the")))
 
 ;; The name of TY when TY is a struct or enum declared (:opaque) whose module
@@ -104588,7 +104539,7 @@
         (>= nominal 0)
         (tc-foreign-field-construction? ctx nominal)
         (tc-sealed-constructor-name? ctx name nominal))
-      (return (Err (tc-field-opacity-message ctx nominal "cannot construct"))))
+      (return (Err (tc-field-opacity-message nominal "cannot construct"))))
     (when
       (and
         (>= nominal 0)
