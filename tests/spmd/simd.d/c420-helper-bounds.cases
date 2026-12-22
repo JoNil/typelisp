@@ -88,6 +88,17 @@ file c420_helper_divide.tl
   (let [a : (__tl_dyn-array i64) (__tl_make-array i64 18)] (run (&mut a) 16) 7))
 end-file
 
+file c420_index_literal_cast.tl
+(define (run [a : (&mut a (__tl_dyn-array i64))] [b : (& b (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (> i 1) (set! (array-ref a i) (array-ref b (+ i (cast (cast 300 : u8) : i64)))) (set! (array-ref a i) 1))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 20)] [b : (__tl_dyn-array i64) (__tl_make-array i64 400)] [k : i64 0]
+    (while (< k 400) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut a) (& b) 20)
+    (if (= (array-ref a 10) 54) 7 1)))
+end-file
+
 # Every active lane in bounds, whatever the inactive lanes index.
 case c420-helper-bounds-valid
 source tests/spmd/c420_helper_bounds.tl
@@ -412,3 +423,227 @@ in stdout
 empty
 in stderr
 contains array index out of bounds
+
+# --- #12534: casts of the index that may change it ---
+
+case c420-index-cast-body-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-body
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-body-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-body
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-body-short-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-body --cfg short
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-body-short-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-body --cfg short
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-widened-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-widened
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-widened-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-widened
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-widened-short-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-widened --cfg short
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-widened-short-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-widened --cfg short
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-helper-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-helper
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-helper-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-helper
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-helper-short-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-helper --cfg short
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-helper-short-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-helper --cfg short
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-body-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do compile
+args --cfg cast-{{each}} --cfg loop-body
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c420-index-cast-widened-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do compile
+args --cfg cast-{{each}} --cfg loop-widened
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c420-index-cast-helper-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do compile
+args --cfg cast-{{each}} --cfg loop-helper
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c420-index-cast-store-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do compile
+args --cfg cast-{{each}} --cfg loop-store
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+# A negative index in arrays that a zero-extended one would fit. SSE2 runs these
+# loops as scalar code, where loads trap. Stores do not until #12533, so scalar
+# and SSE2 stores have no case here.
+case c420-index-cast-negative-load-{{each}}
+source tests/spmd/c420_index_casts.tl
+each i8 i16
+do link-run
+args --cfg cast-{{each}} --cfg loop-helper --cfg negative
+opt 0 2
+mode sse2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-index-cast-negative-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each i8 i16
+do compile
+args --cfg cast-{{each}} --cfg loop-helper --cfg negative
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c420-index-cast-negative-store-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each i8 i16
+do compile
+args --cfg cast-{{each}} --cfg loop-store --cfg negative
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c420-index-cast-literal
+source {{work}}/c420_index_literal_cast.tl
+do link-run
+opt 0 2
+mode scalar sse2
+exit 7
+
+case c420-index-cast-literal-reject
+source {{work}}/c420_index_literal_cast.tl
+do compile
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]

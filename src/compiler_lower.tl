@@ -51257,16 +51257,24 @@
           unit)))
     max-offset))
 
+;; VALUE, or -1 when a cast to TY may change the i64 index it describes.
+(define (lower-index-cast-value [ty : ast.AstType] [value : i64]) : i64
+  (if (lower-bounds-operand-width-64? (& ty))
+    value
+    -1))
+
 (define (lower-masked-vector-index-literal-offset
   [ctx : tc_core.TcContext]
   [expr : ast.AstExpr]) : i64
   (match (ast.ast-expr-unspan-owned-with-segment-bases
     (tc_core.tc-context-expr-bases ctx)
     expr)
-    [(or (Ann inner-box _) (Cast inner-box _))
+    [(or (Ann inner-box ty-id) (Cast inner-box ty-id))
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-masked-vector-index-literal-offset ctx inner))]
+        (lower-index-cast-value
+          (tc_core.tc-resolve-type ctx (tc_core.tc-context-type-get ctx ty-id))
+          (lower-masked-vector-index-literal-offset ctx inner)))]
     [(Literal (Int n text-id))
       (let
         [value : i64 (ast.ast-lit-int-value n text-id)]
@@ -51306,10 +51314,14 @@
         (tc_core.tc-context-expr-bases ctx)
         expr)]
     (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(or (Ann inner-box _) (Cast inner-box _))
+      [(or (Ann inner-box ty-id) (Cast inner-box ty-id))
         (let
           [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-          (lower-index-offset ctx index bound (& inner)))]
+          (lower-index-cast-value
+            (tc_core.tc-resolve-type
+              ctx
+              (tc_core.tc-context-type-get ctx ty-id))
+            (lower-index-offset ctx index bound (& inner))))]
       [(Var name)
         (if (and
           (not (lower_i64_i64_map.contains? bound name))
