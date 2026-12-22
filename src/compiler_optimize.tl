@@ -28052,7 +28052,21 @@
   [instr : (& ir.CompilerIrInstr)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : unit
   (match (opt-instr-def-var instr)
-    [(Some dst) (opt-licm-ptr-unbind! (&mut state.ptrs) dst)]
+    [(Some dst)
+      (opt-licm-ptr-unbind! (&mut state.ptrs) dst)
+      ;; A store through its address can replace the pointer an address-taken
+      ;; var holds, so its definition gives it no kind and no root. Its
+      ;; `addr_of` below then copies none: that is the address of the pointer,
+      ;; not of the object pointed at. Only an `alloc` is that object itself.
+      (when
+        (and
+          (opt-addr-taken-write? instr)
+          (match instr
+            [(Alloc _ _) false]
+            [_ true]))
+        (opt-licm-root-env-set-offset! (&mut state.roots) dst (LookupMissing))
+        (opt-licm-root-env-remove! (&mut state.roots) dst)
+        (return unit))]
     [(None) unit])
   (opt-licm-root-env-update-instr!
     (&mut state.roots)
@@ -28107,7 +28121,12 @@
             [(or (DataSlot object) (InlineHeader object) (LocalHeader object))
               (match value
                 [(Var var)
-                  (opt-licm-ptr-bind! (&mut state.ptrs) var (DataBuffer object))]
+                  (unless
+                    (opt-addr-taken-operand? value)
+                    (opt-licm-ptr-bind!
+                      (&mut state.ptrs)
+                      var
+                      (DataBuffer object)))]
                 [_ unit])]
             [_ unit])]
         [_ unit])]
@@ -28361,6 +28380,15 @@
         (&mut roots)
         sret-index
         params)]
+    ;; The same holds for a parameter whose address is taken.
+    [_taken-params : unit
+      (for [position (iterator.range 0 params.len)]
+        (match (ir.compiler-ir-param-seq-borrow params position)
+          [(Param _ _ var)
+            (when
+              (opt-addr-taken-operand? (& (ir.CompilerIrValue.Var var)))
+              (opt-licm-root-env-set-offset! (&mut roots) var (LookupMissing))
+              (opt-licm-root-env-remove! (&mut roots) var))]))]
     [state (OptLicmProvenance (opt-licm-ptr-env-new) roots)]
     (opt-licm-provenance-scan!
       type-segment-bases
