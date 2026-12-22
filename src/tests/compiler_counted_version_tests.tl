@@ -111,6 +111,25 @@
     (str_cat.str-cat "%7 = add %6, 1 : i64
        %8 = lt %7, " limit " : i64")))
 
+;; The branch leaves on true: the loop goes round while COMPARE is false.
+(define (leaving-loop [compare : String]) : i64
+  (copy-checks
+    (str_cat.str-cat
+      "function @leaving(n=%0:i64, len=%1:i64) -> i64 vars 12 {
+       entry:
+       jump loop
+       loop:
+       %6 = phi [0, entry], [%7, loop] : i64
+       bounds_check %6, %1 message \"leaving_ok\"
+       %7 = add %6, 1 : i64
+       %8 = "
+      compare
+      " %7, %0 : i64
+       branch %8, exit, loop
+       exit:
+       return 0
+       }")))
+
 (define (takes [checks : i64] [what : String]) : unit
   (test.assert-i64-eq checks 0 what))
 
@@ -176,6 +195,11 @@
     "a test of another value"))
 
 (test
+  counted-version-branch-direction
+  (takes (leaving-loop "ge") "leaves when next >= limit")
+  (refuses (leaving-loop "lt") "leaves when next < limit"))
+
+(test
   counted-version-operand-rules
   (refuses
     (tail-loop
@@ -186,6 +210,8 @@
   (refuses
     (one-loop "" "0" "" "%20 = load %3 : i64" "%6" "%20" (plain-tail))
     "a length loaded in the loop")
+  (takes (entry-loop "" "0" "100" "100") "literals that fit")
+  (refuses (entry-loop "" "0" "20" "100") "literals that never fit")
   (refuses (entry-loop "" "0" "%1" "@limit_cell") "a limit read from a global")
   (refuses
     (entry-loop "" "0" "@length_cell" "%0")
