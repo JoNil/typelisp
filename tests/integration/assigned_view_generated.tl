@@ -1,7 +1,8 @@
 ;; #12628: assigning a view gives it a new value and never changes the owner.
 ;; Generated combinations. `main` returns 42, or the number of the first case
-;; that failed. The line above a case lists its combination:
-;; view, assign, value, reader, made, pre, post, read, after, payload, use.
+;; that failed. The line above a case lists its combination (via and bind only
+;; when they aren't direct and let):
+;; view, assign, value, reader, made, pre, post, read, after, payload, use, via, bind.
 (define four : i64
   4)
 
@@ -857,6 +858,153 @@
     [n : i64 1]
     (run-22 true n)))
 
+(define (run-23 [_early : bool] [trips : i64]) : i64
+  (let
+    [total : i64 1]
+    (let
+      [g (make-owner 1)]
+      (let
+        [u (& g).m]
+        (set! u (make-item 3))
+        (let
+          [v
+            (if (= trips 1)
+              u
+              (& g).o)]
+          (set! u (make-item 6))
+          (set!
+            total
+            (%
+              (+
+                (* 7 total)
+                (+ (+ v.s.a (* 2 v.s.b) (* 3 v.s.c)) (* 5 (deref v.p))))
+              113))))
+      (set! total (% (+ (* 7 total) (item-sum (& g.m))) 113)))
+    total))
+
+;; shared reassign fresh viewcopy before none none none none i64 direct ifother let
+(define (case-23) : i64
+  (let
+    [n : i64 1]
+    (run-23 true n)))
+
+(defstruct S2
+  (a (Box i64)))
+
+(defstruct M3
+  (s S2))
+
+(defstruct G3
+  (m M3)
+  (o M3))
+
+(define (make-part-3 [n : i64]) : S2
+  (S2 (box n)))
+
+(define (make-item-3 [n : i64]) : M3
+  (M3 (make-part-3 n)))
+
+(define (make-owner-3 [n : i64]) : G3
+  (G3 (make-item-3 n) (make-item-3 2)))
+
+(define (drop-part-3 [_s : S2]) : unit
+  unit)
+
+(define (part-sum-3 [s0 : (& S2)]) : i64
+  (deref s0.a))
+
+(define (item-sum-3 [m0 : (& M3)]) : i64
+  (part-sum-3 (& m0.s)))
+
+(define (run-24 [_early : bool] [trips : i64]) : i64
+  (let
+    [total : i64 1]
+    (let
+      [g (make-owner-3 1)]
+      (let
+        [u (& g).m]
+        (set! u (make-item-3 3))
+        (let
+          [v
+            (let
+              [y1
+                (if (= trips 1)
+                  u
+                  (& g).o)]
+              y1)]
+          (set! u (make-item-3 6))
+          (set! total (% (+ (* 7 total) (deref v.s.a)) 113))))
+      (set! total (% (+ (* 7 total) (item-sum-3 (& g.m))) 113)))
+    total))
+
+;; shared reassign fresh viewcopy before none none none none word direct letjoin let
+(define (case-24) : i64
+  (let
+    [n : i64 1]
+    (run-24 true n)))
+
+(define (run-25 [_early : bool] [trips : i64]) : i64
+  (let
+    [total : i64 1]
+    (let
+      [g (make-owner-3 1)]
+      (let
+        [u (& g).m]
+        [k : i64 0]
+        (while (< k (- trips -1))
+          (begin
+            (let
+              [v
+                (if (= trips 1)
+                  (match trips
+                    [1 u]
+                    [_ (& g).o])
+                  (& g).o)]
+              (begin
+                (set! u (make-item-3 (+ 3 k)))
+                (set! total (% (+ (* 7 total) (item-sum-3 (& v))) 113))))
+            (set! k (+ k 1)))))
+      (set! total (% (+ (* 7 total) (item-sum-3 (& g.m))) 113)))
+    total))
+
+;; shared loop2 fresh viewcopy trip none none none none word byref joinjoin let
+(define (case-25) : i64
+  (let
+    [n : i64 1]
+    (run-25 true n)))
+
+(defmacro (pick! [n : Expr] [x : Expr] [y : Expr]) : Expr
+  `(if (= ,n 1)
+    ,x
+    ,y))
+
+(define (run-26 [early : bool] [trips : i64]) : i64
+  (let
+    [total : i64 1]
+    (let
+      [g (make-owner 1)]
+      (let
+        [u (&mut g).m]
+        (when early (set! u (make-item 3)))
+        (let
+          [v (pick! trips u (&mut g).o)]
+          (set! u (make-item 6))
+          (set!
+            total
+            (%
+              (+
+                (* 7 total)
+                (+ (+ v.s.a (* 2 v.s.b) (* 3 v.s.c)) (* 5 (deref v.p))))
+              113))))
+      (set! total (% (+ (* 7 total) (item-sum (& g.m))) 113)))
+    total))
+
+;; mut armreassign fresh viewcopy before none none none none i64 direct macrojoin let
+(define (case-26) : i64
+  (let
+    [n : i64 1]
+    (run-26 true n)))
+
 (define failed : i64
   0)
 
@@ -886,6 +1034,10 @@
   (want 20 (case-20) 97)
   (want 21 (case-21) 31)
   (want 22 (case-22) 94)
+  (want 23 (case-23) 59)
+  (want 24 (case-24) 71)
+  (want 25 (case-25) 75)
+  (want 26 (case-26) 59)
   (if (= failed 0)
     42
     failed))

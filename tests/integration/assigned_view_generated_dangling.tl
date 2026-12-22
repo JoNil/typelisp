@@ -1,7 +1,8 @@
 ;; #12628: assigning a view never rewrites a payload that is still viewed.
 ;; Generated combinations. `main` returns 42, or the number of the first case
-;; that failed. The line above a case lists its combination:
-;; view, assign, value, reader, made, pre, post, read, after, payload, use.
+;; that failed. The line above a case lists its combination (via and bind only
+;; when they aren't direct and let):
+;; view, assign, value, reader, made, pre, post, read, after, payload, use, via, bind.
 (define four : i64
   4)
 
@@ -350,6 +351,115 @@
     [n : i64 1]
     (run-5 true n (& n))))
 
+(define (run-6 [_early : bool] [trips : i64]) : i64
+  (let
+    [total : i64 1]
+    (let
+      [g (make-owner 1)]
+      (let
+        [u (& g).m]
+        (set! u (make-item 3))
+        (let
+          [v
+            (if (= trips 1)
+              u
+              (& g).o)]
+          (match (& v.s)
+            [(FA q)
+              (begin
+                (set! u (make-variant 6))
+                (set! total (% (+ (* 7 total) (payload-sum q)) 113)))]
+            [(FB _ b1 _)
+              (begin
+                (begin
+                  (set! u (make-variant 6))
+                  (set! total (% (+ (* 7 total) b1) 113)))
+                unit)])))
+      (set! total (% (+ (* 7 total) (item-sum (& g.m))) 113)))
+    total))
+
+;; shared reassign fresh selfpayload before none none none none enumbox byref ifother let
+(define (case-6) : i64
+  (let
+    [n : i64 1]
+    (run-6 true n)))
+
+(defstruct S3
+  (a (Box i64)))
+
+(defenum F3
+  (FA3 S3)
+  (FB3 i64))
+
+(defstruct M3
+  (s F3)
+  (p (Box i64)))
+
+(defstruct G3
+  (m M3)
+  (o M3))
+
+(define (make-part-3 [n : i64]) : F3
+  (FA3 (S3 (box n))))
+
+(define (make-item-3 [n : i64]) : M3
+  (M3 (make-part-3 n) (box n)))
+
+(define (make-variant-3 [n : i64]) : M3
+  (M3 (FB3 n) (box n)))
+
+(define (make-owner-3 [n : i64]) : G3
+  (G3 (make-item-3 n) (make-variant-3 2)))
+
+(define (drop-part-3 [_s : F3]) : unit
+  unit)
+
+(define (payload-sum-3 [q0 : (& S3)]) : i64
+  (deref q0.a))
+
+(define (part-sum-3 [s0 : (& F3)]) : i64
+  (match s0
+    [(FA3 w0) (deref w0.a)]
+    [(FB3 b0) (+ 40 b0)]))
+
+(define (item-sum-3 [m0 : (& M3)]) : i64
+  (+ (part-sum-3 (& m0.s)) (* 5 (deref m0.p))))
+
+(define (run-7 [early : bool] [trips : i64]) : i64
+  (let
+    [total : i64 1]
+    (let
+      [g (make-owner-3 1)]
+      (let
+        [u (& g).m]
+        (set! u (make-item-3 3))
+        (let
+          [v
+            (if (= trips 1)
+              (if early
+                u
+                (& g).o)
+              (return total))]
+          (match (& v.s)
+            [(FA3 q)
+              (begin
+                (set! u (make-variant-3 6))
+                (set! total (% (+ (* 7 total) (payload-sum-3 q)) 113)))]
+            [(FB3 b1)
+              (begin
+                (begin
+                  (set! u (make-variant-3 6))
+                  (set! total (% (+ (* 7 total) b1) 113)))
+                unit)])))
+      (set! total (% (+ (* 7 total) (item-sum-3 (& g.m))) 113)))
+    total))
+
+;; shared reassign fresh selfpayload before none none none none enumword byref joinreturn let
+(define (case-7) : i64
+  (let
+    [n : i64 1]
+    (run-7 true n)))
+
 (define failed : i64
   0)
 
@@ -362,6 +472,8 @@
   (want 3 (case-3) 90)
   (want 4 (case-4) 25)
   (want 5 (case-5) 54)
+  (want 6 (case-6) 67)
+  (want 7 (case-7) 76)
   (if (= failed 0)
     42
     failed))
