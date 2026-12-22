@@ -97,6 +97,61 @@ file c439_narrow_scan_end.tl
 (define (main) : i64 (begin (run (cast 5 : i32)) 0))
 end-file
 
+file c439_literal_foreach_start.tl
+(define (main) : i64
+  (let [a (make-array i64 12)]
+    (foreach ([i : i64 (- 1 5) 0]) (set! (array-ref a (+ i 9)) 1))
+    (spmd-reduce sum ([i : i64 0 12]) 0 (array-ref a i))))
+end-file
+
+file c439_literal_foreach_end.tl
+(define (main) : i64
+  (let [a (make-array i64 12)]
+    (foreach ([i : i64 -9 (- 1 5)]) (set! (array-ref a (+ i 9)) 1))
+    (spmd-reduce sum ([i : i64 0 12]) 0 (array-ref a i))))
+end-file
+
+file c439_literal_foreach_empty.tl
+(define (main) : i64
+  (let [a (make-array i64 12)]
+    (foreach ([i : i64 0 (- 1 5)]) (set! (array-ref a (+ i 9)) 1))
+    (spmd-reduce sum ([i : i64 0 12]) 0 (array-ref a i))))
+end-file
+
+file c439_literal_reduce_start.tl
+(define (main) : i64 (spmd-reduce sum ([i : i64 (- 1 5) 0]) (cast 0 : i64) (cast 1 : i64)))
+end-file
+
+file c439_literal_reduce_end.tl
+(define (main) : i64 (spmd-reduce sum ([i : i64 -9 (- 1 5)]) (cast 0 : i64) (cast 1 : i64)))
+end-file
+
+file c439_literal_reduce_empty.tl
+(define (main) : i64 (spmd-reduce sum ([i : i64 0 (- 1 5)]) (cast 0 : i64) (cast 1 : i64)))
+end-file
+
+file c439_literal_scan_start.tl
+(define (main) : i64
+  (let [xs (make-array i64 12)] [out (make-array i64 12)] [k : i64 0]
+    (while (< k 12) (set! (array-ref xs k) (+ k 1)) (set! k (+ k 1)))
+    (spmd-scan sum ([i : i64 (- 1 5) 0] [p : i64 0]) (array-ref xs (+ i 4)) (set! (array-ref out (+ i 4)) p))
+    (array-ref out 3)))
+end-file
+
+file c439_literal_scan_end.tl
+(define (main) : i64
+  (let [xs (make-array i64 12)] [out (make-array i64 12)] [k : i64 0]
+    (while (< k 12) (set! (array-ref xs k) (+ k 1)) (set! k (+ k 1)))
+    (spmd-scan sum ([i : i64 -9 (- 1 5)] [p : i64 0]) (array-ref xs (+ i 9)) (set! (array-ref out (+ i 9)) p))
+    (array-ref out 4)))
+end-file
+
+file c439_literal_scan_empty.tl
+(define (run [xs : (& (Slice i64))] [out : (&mut (Slice i64))]) (:cold) : unit
+  (spmd-scan sum ([i : i64 0 (- 1 5)] [p : i64 7]) (array-ref xs i) (set! (array-ref out i) p)))
+(define (main) : i64 (let [xs (make-array i64 12)] [out (make-array i64 12)] (run (& xs) (&mut out)) (array-ref out 0)))
+end-file
+
 case c439-range-foreach
 source {{work}}/c439_range_foreach.tl
 exit 10
@@ -112,6 +167,45 @@ exit 27
 case c439-range-past-u8
 source {{work}}/c439_range_past_u8.tl
 exit 42
+
+# A bound of literals alone is computed as an i64 too. The SIMD spmd-reduce and
+# spmd-scan read a negative 32-bit result at 64 bits at O0, so a range ran too
+# short, or an empty one ran.
+case c439-literal-foreach-start
+source {{work}}/c439_literal_foreach_start.tl
+exit 4
+
+case c439-literal-foreach-end
+source {{work}}/c439_literal_foreach_end.tl
+exit 5
+
+case c439-literal-foreach-empty
+source {{work}}/c439_literal_foreach_empty.tl
+exit 0
+
+case c439-literal-reduce-start
+source {{work}}/c439_literal_reduce_start.tl
+exit 4
+
+case c439-literal-reduce-end
+source {{work}}/c439_literal_reduce_end.tl
+exit 5
+
+case c439-literal-reduce-empty
+source {{work}}/c439_literal_reduce_empty.tl
+exit 0
+
+case c439-literal-scan-start
+source {{work}}/c439_literal_scan_start.tl
+exit 10
+
+case c439-literal-scan-end
+source {{work}}/c439_literal_scan_end.tl
+exit 15
+
+case c439-literal-scan-empty
+source {{work}}/c439_literal_scan_empty.tl
+exit 0
 
 case c439-narrow-foreach-index
 source {{work}}/c439_narrow_foreach_index.tl

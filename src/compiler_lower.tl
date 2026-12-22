@@ -56424,6 +56424,8 @@
   (Ok LowerSpmdRange)
   (Err (Box cdiag.CompilerDiagnostic)))
 
+;; Both bounds are `i64` (SPEC 5.15), and so is a bound of literals alone, which
+;; without an expected type would lower as `i32`.
 (define (lower-spmd-range
   [scope : LowerSpmdScope]
   [state : LowerState]
@@ -56440,15 +56442,19 @@
       init-id))
     [(Expr init-state init-value _)
       (match (try
-        (lower-expr-id
+        (lower-expr-expected-id
           (LowerExprScope scope.ctx scope.env scope.type-env)
           init-state
+          end-id
+          (& (I64))
           end-id))
         [(Expr end-state end-value _)
           (match (try
-            (lower-expr-id
+            (lower-expr-expected-id
               (LowerExprScope scope.ctx scope.env scope.type-env)
               end-state
+              start-id
+              (& (I64))
               start-id))
             [(Expr start-state start-value _)
               (Ok (LowerSpmdRange start-state init-value end-value start-value))])])]))
