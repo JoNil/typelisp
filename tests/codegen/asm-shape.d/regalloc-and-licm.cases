@@ -67,6 +67,8 @@ match ^[[:space:]]+movq %rsi, %r(12|13|14|15|bx|bp)$
 not-match \(%rsp\)|\(%rbp\)
 
 # ...a handle argument too, and neither it nor %rdi is reloaded from a slot.
+# With bce_version off the loop has one copy and so one call, which passes the
+# register itself instead of going through an entry the two calls share.
 case handle-arg-csr
 source tests/integration/handle_arg_csr.tl
 in asm

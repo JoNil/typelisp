@@ -4928,6 +4928,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "load_combine") (Shared)]
       [(string.eq pass "lftr") (Taint)]
       [(string.eq pass "post_lftr_licm") (Shared)]
+      [(string.eq pass "licm_unswitch") (Taint)]
       [(string.eq pass "gep_offset") (Taint)]
       [(string.eq pass "phi_pre") (Shared)]
       [(string.eq pass "global_gvn") (Shared)]

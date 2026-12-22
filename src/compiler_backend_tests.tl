@@ -37163,6 +37163,7 @@ entry:
       target
       (reg-homes homes)
       (& (irt.params params))
+      index
       vars
       backend-state)))
 
@@ -37213,6 +37214,76 @@ entry:
         (asm-has? text "    vmovdqu 32(%r10), %ymm2\n")
         (asm-lacks? text ", %xmm2\n"))]
     [(Err _) false]))
+
+;; #12477: float homes are written before the special loads, which may overwrite
+;; an unread incoming XMM, and integer homes after them: the loads read the
+;; caller's block through %r10.
+(define (compiler-backend-spmd-entry-special-order-ok?) : bool
+  (match (compiler-backend-spmd-entry-copy-spills
+    (be_state.CompilerBackendTarget.Linux)
+    (Avx2)
+    "__tl_spmd_active_mask_avx2=%0:bool, a=%1:i64, b=%2:f64, __tl_spmd_varying_arg_avx2_x=%3:f64"
+    "%0=spill:-32 %1=%r10 %2=%xmm12 %3=%ymm2"
+    4)
+    [(Ok text)
+      (let
+        [float-home : i64
+          (backend.compiler-backend-string-find-from
+            text
+            "movsd %xmm0, %xmm12\n"
+            0)]
+        [special : i64
+          (backend.compiler-backend-string-find-from
+            text
+            "    vmovdqu 32(%r10), %ymm2\n"
+            0)]
+        [int-home : i64
+          (backend.compiler-backend-string-find-from
+            text
+            "    movq %rdi, %r10\n"
+            0)]
+        (and (>= float-home 0) (> special float-home) (> int-home special)))]
+    [(Err _) false]))
+
+(test
+  backend-spmd-entry-special-order
+  (test.assert-true
+    (compiler-backend-spmd-entry-special-order-ok?)
+    "private SPMD entry must home floats, then load special parameters, then home integers"))
+
+;; #12477: a uniform slice takes two argument words in a private helper, as it
+;; does at the call. After five integers Windows splits it between %rdi and the
+;; stack, so the index base is the second stack word. System V moves the whole
+;; slice to the stack and leaves %r9 to the index base.
+(define (compiler-backend-spmd-entry-slice-words-ok?
+  [target : be_state.CompilerBackendTarget]
+  [ptr : String]
+  [len : String]
+  [base : String]) : bool
+  (asm-ok?
+    (compiler-backend-spmd-entry-copy-spills
+      target
+      (Avx2)
+      "__tl_spmd_active_mask_avx2=%0:bool, a=%1:i64, b=%2:i64, c=%3:i64, d=%4:i64, e=%5:i64, s=%6:(& r (Slice i64)), __tl_spmd_varying_arg_avx2_x=%7:i64, base=%8:i64"
+      "%1=spill:-208 %2=spill:-216 %3=spill:-224 %4=spill:-232 %5=spill:-240 %6=%r14/%r15 %7=%ymm2 %8=spill:-248"
+      9)
+    (has ptr len base "    vmovdqu 32(%r10), %ymm2\n")))
+
+(test
+  backend-spmd-entry-slice-words
+  (test.assert-true
+    (and
+      (compiler-backend-spmd-entry-slice-words-ok?
+        (be_state.CompilerBackendTarget.Windows)
+        "    movq %rdi, %r14\n"
+        "    movq 16(%rbp), %r15\n"
+        "    movq 24(%rbp), %rax\n    movq %rax, -248(%rbp)\n")
+      (compiler-backend-spmd-entry-slice-words-ok?
+        (be_state.CompilerBackendTarget.Linux)
+        "    movq 16(%rbp), %r14\n"
+        "    movq 24(%rbp), %r15\n"
+        "    movq %r9, -248(%rbp)\n"))
+    "a uniform slice must take two argument words in a private SPMD helper"))
 
 ;; Windows Internal AVX2: a..f fill the six positional registers. The frame-homed
 ;; f64 g and f32 h copy through RAX/EAX before varying inputs and register homes.
