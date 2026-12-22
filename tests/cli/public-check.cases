@@ -2850,13 +2850,15 @@ stderr contains error[E0201]: typecheck: unbound name x
 stderr contains main.tl:5:9
 stderr not-contains <structural
 
-# A builtin in a template stays the builtin under a use-site alias, while the
-# alias keeps its meaning in the caller's own code.
+# A selected function in a template keeps its definition-site identity under
+# a use-site alias, which keeps its own meaning in the caller.
 case run-macro-template-builtin-under-use-site-alias
 file dep.tl
 (define (answer) : i64 42)
 end-file
 file mac.tl
+(import stdlib.cpu.cpuid)
+
 (defmacro (leaf) : i64
   `(cast (tuple-ref (cpuid 0 0) 0) : i64))
 end-file
@@ -2870,10 +2872,12 @@ end-file
 run run "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
 exit 42
 
-# A builtin, intrinsic or prelude macro in a template under a caller local that
+# A builtin, imported function or prelude macro in a template under a caller local that
 # shares its spelling.
 case run-macro-template-builtin-under-caller-local
 file mac.tl
+(import stdlib.cpu.cpuid)
+
 (defmacro (len [v : Expr]) : i64
   `(array-length ,v))
 
