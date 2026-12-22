@@ -13059,7 +13059,7 @@
                                   (compiler_optimize.opt-rewrite-operands
                                     (&mut rw)
                                     (& rename)
-                                    (& instr))
+                                    instr)
                                   instr))))
                           (set!
                             (array-ref seq.slots b)

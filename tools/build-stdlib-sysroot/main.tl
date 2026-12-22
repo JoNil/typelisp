@@ -114,7 +114,8 @@
             false
             (= pass 1)
             true
-            true))
+            true)
+          (linux.compiler-backend-runtime-host-arena-init))
         backend-target)]
     (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
     (io.append-file
@@ -328,7 +329,8 @@
                           opt-level
                           3)
                         true
-                        false)
+                        false
+                        (& (__tl_make-array String 0)))
                         [(Err message) (io.panic message)]
                         [(Ok emitted)
                           (io.println

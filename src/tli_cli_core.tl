@@ -1261,6 +1261,14 @@
         (pkg_profile.package-profile-name profile))
       file)))
 
+;: Where a dependency build writes the archive or assembly that a root build
+;: writes at PATH. The two differ: only a root archive serves a C program, with
+;: the stdlib providers and the constructor that a bin supplies itself (#12406).
+(define (tli-package-dependency-path [path : (& str)]) : String
+  (compiler_load.compiler-load-join-root-path
+    (compiler_load.compiler-load-join-root-path (fs.dirname path) "deps")
+    (fs.basename path)))
+
 (defenum ResultTliPackageCatalogOpen
   (:must-use)
   (Ok)
@@ -1431,11 +1439,13 @@
           (string.copy manifest-dir)
           (string.copy package-name))]
       [archive-path : String
-        (tli-package-archive-path
-          (compiler_load.compiler-load-session-package-profile load-state)
-          manifest-dir
-          package-name
-          target)]
+        (tli-package-dependency-path
+          (&
+            (tli-package-archive-path
+              (compiler_load.compiler-load-session-package-profile load-state)
+              manifest-dir
+              package-name
+              target)))]
       [triple : String (tli-sysroot-target-triple target)]
       (when
         (and

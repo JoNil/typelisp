@@ -5107,7 +5107,7 @@
 
 (define (compiler-typecheck-smoke-macro-no-change-signal-ok?) : bool
   ;; An unused defmacro forces the full declaration walk while every output
-  ;; declaration remains shared with the compact input program.
+  ;; declaration remains shared with the input program.
   (compiler-typecheck-smoke-macro-change-signal-source-ok?
     "(defmacro (one) : i64 `1)
 (test ignored-test true)
@@ -5121,8 +5121,8 @@
     true))
 
 (define (compiler-typecheck-smoke-macro-decl-change-signal-ok?) : bool
-  ;; Declaration splices must miss the retain-source fast path even if their
-  ;; generated body contains no expression node that would serve as a proxy.
+  ;; Declaration splices note a change even if their generated body contains no
+  ;; expression node that would serve as a proxy.
   (compiler-typecheck-smoke-macro-change-signal-source-ok?
     "(defmacro (items) : Decls
   `(begin (defstruct Marker (value i64))))

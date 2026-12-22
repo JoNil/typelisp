@@ -113,12 +113,31 @@ build-host image `<name>.tlci`, beside the runtime artifact but independent of
 its selected runtime target. `kind "bin"` builds the executable; `kind
 "staticlib"` builds the archive. When both are omitted, `bin` is inferred from
 `src/main.tl` and `staticlib` from `src/lib.tl`.
+A library built as a dependency writes its archive to `target/<profile>/deps/`
+instead, for the `bin` that links it; `typelisp metadata` reports that path. Link
+only a root build's archive into a C program.
 A library archive built as the `build` root also carries the source stdlib
 code it calls (`--no-prebuilt-stdlib`). With the prebuilt stdlib, a C consumer
 links `<sysroot>/lib/<target>/libstdlib.a` after it (`libstdlib-s.a` for
 `-Os`), as a `bin` does.
-If that code reaches a stdlib global that needs startup init, as `stdlib.env`
-does, the archive carries none of it: only a TypeLisp `bin` can link it.
+A library with a C export initializes its globals before the C program's `main`:
+the archive holds a constructor that runs with the image, ahead of ordinary C
+and C++ constructors. Nothing needs to be called. On Windows the program must
+link the C runtime, which runs that constructor. A library that needs TypeLisp's
+own runtime, for example to allocate, does not link into a C program on Windows
+yet ([#12453](https://github.com/JoNil/typelisp/issues/12453)): the link fails
+on an undefined `tl_` or `__tl_` symbol. One that needs none of it links and
+works. On Linux a library with globals to initialize needs a program linked with
+glibc and its normal startup code; with musl, `-nostartfiles` or `-nostdlib` the
+link fails. A shared library linked that way fails when it is loaded instead.
+Reading the program arguments (`stdlib.args`, `io.arg-count`) needs the
+constructor, so a library with no global to initialize fails to link on
+`__tl_argc`. With the prebuilt stdlib that holds for any use of `stdlib.io`,
+even `io.println`. A `bin` that links the library still initializes each global
+once.
+Libraries linked into one C program need distinct package names: symbols are named
+by package and module, so two packages with one name can silently share code and
+initializers.
 
 Package `build`, `run`, `check`, `test`, `lint`, and `doc` accept
 `--profile dev|release`. `--release` is shorthand for `--profile release`.
@@ -620,7 +639,8 @@ kept. Top-level fields:
   `version` are `null` unless the manifest was read. `targets` holds the one
   implicit target per package, `{id, kind, artifacts}`, whose `runtime`, `tli`
   and `tlci` are the paths a build of the selected profile and target would
-  write; they need not exist.
+  write; they need not exist. A dependency's `runtime` is under
+  `target/<profile>/deps/`.
 - `edges`: each declared dependency in manifest order: `id` (`root/<alias>`),
   `from`, `to` (a package id), `alias`, `declared` (the source as written),
   `test_only`, `normal` and `test` (`{active, reason}` for that context), and

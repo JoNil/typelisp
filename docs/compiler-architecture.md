@@ -218,6 +218,23 @@ definition. Inline allocators reference this handler directly, including
 those emitted by published seeds. A consumer of the runtime member declares
 the same dependency with `.extern`, even when user code imports no modules.
 
+A library with a C export has no `_tl_start`, so its export-bearing objects emit
+`tl_library_init`, a constructor that calls the run-once initializer of every
+module (or, for one whole `--no-entry` program, its initializers). On Linux the
+same object defines `__tl_argc`, `__tl_argv` and `__tl_envp`, and the
+constructor fills them from the arguments glibc passes to it. The definitions
+are weak, so a TypeLisp executable's own cells win and are filled before its
+`main`. `libstdlib.a` never defines them: a library without a constructor that
+reads them must fail to link. `tl_runtime.o` defines `tl_host_arena_init`, which
+gives the loading thread the null arena `_tl_start` would have installed. The
+constructor refers to it weakly: a library that allocates already links the
+runtime member through `tl_alloc`, and one that does not still links without
+`libstdlib.a`. The object also refers to `gnu_get_libc_version` and `_init`,
+which only glibc and the C startup files define, as a COFF object refers to
+`__xc_a`: where nothing would run the constructor, the program does not link.
+Windows has no runtime member, so there a C program cannot link an allocating
+library yet.
+
 The [sysroot resolver](../src/tli_cli_core.tl) resolves the requested target
 before opening a TLI catalog. In automatic mode an absent foreign target
 directory leaves the source loader active. A present target directory still

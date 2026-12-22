@@ -27,8 +27,10 @@
           (ok
             (ti.spawn
               (lambda () : i64
-                (v64.set-ref! (&mut items) 0 5)
-                (v64.len (& items))))))]
+                (let
+                  [own items]
+                  (v64.set-ref! (&mut own) 0 5)
+                  (v64.len (& own)))))))]
       (let
         [a (mk)]
         [b (mk)]
