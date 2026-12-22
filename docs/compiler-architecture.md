@@ -224,12 +224,12 @@ module (or, for one whole `--no-entry` program, its initializers). On Linux the
 same object defines `__tl_argc`, `__tl_argv` and `__tl_envp`, and the
 constructor fills them from the arguments glibc passes to it. The definitions
 are weak, so a TypeLisp executable's own cells win and are filled before its
-`main`. `libstdlib.a` never defines them: a library without a constructor that
+`main`. Neither stdlib archive defines them: a library without a constructor that
 reads them must fail to link. `tl_runtime.o` defines `tl_host_arena_init`, which
 gives the loading thread the null arena `_tl_start` would have installed. The
 constructor refers to it weakly: a library that allocates already links the
 runtime member through `tl_alloc`, and one that does not still links without
-`libstdlib.a`. The object also refers to `gnu_get_libc_version` and `_init`,
+a stdlib archive. The object also refers to `gnu_get_libc_version` and `_init`,
 which only glibc and the C startup files define, as a COFF object refers to
 `__xc_a`: where nothing would run the constructor, the program does not link.
 Windows has no runtime member, so there a C program cannot link an allocating

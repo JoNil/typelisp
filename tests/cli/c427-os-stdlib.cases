@@ -356,6 +356,42 @@ exec sh shape.sh "{{compiler}}"
 stdout contains libstdlib-s.a 1 0
 stdout contains libstdlib.a 0 1
 
+# A C program links an -Os library with the -Os archive, whose runtime member
+# also gives the thread its arena before the library's constructor allocates.
+case c427-size-library-in-c
+hosts linux
+file typelisp.pkg
+(package (name "c427lib") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.env)
+(import stdlib.str_cat)
+(import stdlib.string)
+(define (length [name : (& str)]) : i64
+  (string.string-length (& (str_cat.str-cat (env.var-value name) "!"))))
+(define early : i64 (length "C427_VALUE"))
+(define (answer) (:export-symbol "c427_length") : i64
+  (+ (* 10 early) (length "C427_VALUE")))
+end-file
+file main.c
+extern long long c427_length(void);
+int main(void) { return (int)c427_length(); }
+end-file
+file link.sh
+sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu
+cc -no-pie "$1/main.c" "$1/target/dev/libc427lib.a" "$sysroot/libstdlib-s.a" -o "$1/prog"
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" -Os
+stderr empty
+in file {{dir}}/target/dev/libc427lib.a.runtime-inputs
+contains stdlib-mode 8:prebuilt
+step link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}"
+step run
+exec env C427_VALUE=sixsix "{{dir}}/prog"
+exit 77
+
 # A check that always fails becomes a plain jump to its abort, in the program
 # and in the archive. An archive function reports no location.
 case c427-divide-abort
