@@ -1,0 +1,307 @@
+# A limit or an index saved from another package's global stays what it was, even when the
+# loop has more live values than registers and changes the global: through a pointer, through
+# a call, and through the package's setter (#12603). The register allocator once read the
+# global again in place of the saved value. In a loop whose checks are proven by a guard
+# in front, that new limit runs past the array. The loop itself must compute the -O0 value.
+do none
+target -
+opt 0 1 2 s
+
+case counted-version-package-global
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "staticlib"))
+end-file
+file dep/src/lib.tl
+(define cell : i64 4)
+(define table : (__tl_dyn-array i64) (__tl_make-array i64 8))
+(define (cell-address) : (MutPtr i64)
+  (unsafe (ptr-cast (ptr-addr-of cell) : (MutPtr i64))))
+(define (set-cell! [value : i64]) : unit (set! cell value))
+(define (raise! [by : i64]) (:cold) : i64
+  (begin (set! cell (+ cell by)) cell))
+end-file
+file app/typelisp.pkg
+(package (name "limits_app") (version "0.1.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.io)
+(import stdlib.string)
+(import dep.src.lib as dep)
+(define (num [at : i64]) : i64 (string.>int (io.arg at)))
+(define (limit-pointer [xs : (& (Slice i64))] [p : (MutPtr i64)] [a : i64] [by : i64] [n : i64]) : i64
+  (let [lim : i64 dep.cell] [i : i64 0] [x : i64 0]
+    [v0 : i64 (+ a 0)] [v1 : i64 (+ a 1)] [v2 : i64 (+ a 2)] [v3 : i64 (+ a 3)] [v4 : i64 (+ a 4)] [v5 : i64 (+ a 5)] [v6 : i64 (+ a 6)] [v7 : i64 (+ a 7)] [v8 : i64 (+ a 8)] [v9 : i64 (+ a 9)] [v10 : i64 (+ a 10)] [v11 : i64 (+ a 11)] [v12 : i64 (+ a 12)] [v13 : i64 (+ a 13)] [v14 : i64 (+ a 14)] [v15 : i64 (+ a 15)]
+    (while (< i lim)
+      (set! x (array-ref xs i))
+      (set! v0 (+ (* v0 3) (bit-xor v5 x))) (set! v0 (bit-xor (+ v0 v3) (* v0 5)))
+      (set! v1 (+ (* v1 3) (bit-xor v6 x))) (set! v1 (bit-xor (+ v1 v4) (* v1 5)))
+      (set! v2 (+ (* v2 3) (bit-xor v7 x))) (set! v2 (bit-xor (+ v2 v5) (* v2 5)))
+      (set! v3 (+ (* v3 3) (bit-xor v8 x))) (set! v3 (bit-xor (+ v3 v6) (* v3 5)))
+      (set! v4 (+ (* v4 3) (bit-xor v9 x))) (set! v4 (bit-xor (+ v4 v7) (* v4 5)))
+      (set! v5 (+ (* v5 3) (bit-xor v10 x))) (set! v5 (bit-xor (+ v5 v8) (* v5 5)))
+      (set! v6 (+ (* v6 3) (bit-xor v11 x))) (set! v6 (bit-xor (+ v6 v9) (* v6 5)))
+      (set! v7 (+ (* v7 3) (bit-xor v12 x))) (set! v7 (bit-xor (+ v7 v10) (* v7 5)))
+      (set! v8 (+ (* v8 3) (bit-xor v13 x))) (set! v8 (bit-xor (+ v8 v11) (* v8 5)))
+      (set! v9 (+ (* v9 3) (bit-xor v14 x))) (set! v9 (bit-xor (+ v9 v12) (* v9 5)))
+      (set! v10 (+ (* v10 3) (bit-xor v15 x))) (set! v10 (bit-xor (+ v10 v13) (* v10 5)))
+      (set! v11 (+ (* v11 3) (bit-xor v0 x))) (set! v11 (bit-xor (+ v11 v14) (* v11 5)))
+      (set! v12 (+ (* v12 3) (bit-xor v1 x))) (set! v12 (bit-xor (+ v12 v15) (* v12 5)))
+      (set! v13 (+ (* v13 3) (bit-xor v2 x))) (set! v13 (bit-xor (+ v13 v0) (* v13 5)))
+      (set! v14 (+ (* v14 3) (bit-xor v3 x))) (set! v14 (bit-xor (+ v14 v1) (* v14 5)))
+      (set! v15 (+ (* v15 3) (bit-xor v4 x))) (set! v15 (bit-xor (+ v15 v2) (* v15 5)))
+      (unsafe (ptr-write! p (+ (ptr-read p) by)))
+      (+= i 1))
+    (+ (+ (* 7 x) 0) (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9) v10) v11) v12) v13) v14) v15))))
+(define (index-pointer [xs : (& (Slice i64))] [p : (MutPtr i64)] [a : i64] [by : i64] [n : i64]) : i64
+  (let [at : i64 dep.cell] [i : i64 0] [x : i64 0]
+    [v0 : i64 (+ a 0)] [v1 : i64 (+ a 1)] [v2 : i64 (+ a 2)] [v3 : i64 (+ a 3)] [v4 : i64 (+ a 4)] [v5 : i64 (+ a 5)] [v6 : i64 (+ a 6)] [v7 : i64 (+ a 7)] [v8 : i64 (+ a 8)] [v9 : i64 (+ a 9)] [v10 : i64 (+ a 10)] [v11 : i64 (+ a 11)] [v12 : i64 (+ a 12)] [v13 : i64 (+ a 13)] [v14 : i64 (+ a 14)] [v15 : i64 (+ a 15)]
+    (while (< i n)
+      (set! x (array-ref xs (+ at i)))
+      (set! v0 (+ (* v0 3) (bit-xor v5 x))) (set! v0 (bit-xor (+ v0 v3) (* v0 5)))
+      (set! v1 (+ (* v1 3) (bit-xor v6 x))) (set! v1 (bit-xor (+ v1 v4) (* v1 5)))
+      (set! v2 (+ (* v2 3) (bit-xor v7 x))) (set! v2 (bit-xor (+ v2 v5) (* v2 5)))
+      (set! v3 (+ (* v3 3) (bit-xor v8 x))) (set! v3 (bit-xor (+ v3 v6) (* v3 5)))
+      (set! v4 (+ (* v4 3) (bit-xor v9 x))) (set! v4 (bit-xor (+ v4 v7) (* v4 5)))
+      (set! v5 (+ (* v5 3) (bit-xor v10 x))) (set! v5 (bit-xor (+ v5 v8) (* v5 5)))
+      (set! v6 (+ (* v6 3) (bit-xor v11 x))) (set! v6 (bit-xor (+ v6 v9) (* v6 5)))
+      (set! v7 (+ (* v7 3) (bit-xor v12 x))) (set! v7 (bit-xor (+ v7 v10) (* v7 5)))
+      (set! v8 (+ (* v8 3) (bit-xor v13 x))) (set! v8 (bit-xor (+ v8 v11) (* v8 5)))
+      (set! v9 (+ (* v9 3) (bit-xor v14 x))) (set! v9 (bit-xor (+ v9 v12) (* v9 5)))
+      (set! v10 (+ (* v10 3) (bit-xor v15 x))) (set! v10 (bit-xor (+ v10 v13) (* v10 5)))
+      (set! v11 (+ (* v11 3) (bit-xor v0 x))) (set! v11 (bit-xor (+ v11 v14) (* v11 5)))
+      (set! v12 (+ (* v12 3) (bit-xor v1 x))) (set! v12 (bit-xor (+ v12 v15) (* v12 5)))
+      (set! v13 (+ (* v13 3) (bit-xor v2 x))) (set! v13 (bit-xor (+ v13 v0) (* v13 5)))
+      (set! v14 (+ (* v14 3) (bit-xor v3 x))) (set! v14 (bit-xor (+ v14 v1) (* v14 5)))
+      (set! v15 (+ (* v15 3) (bit-xor v4 x))) (set! v15 (bit-xor (+ v15 v2) (* v15 5)))
+      (unsafe (ptr-write! p (+ (ptr-read p) by)))
+      (+= i 1))
+    (+ (+ (* 7 x) at) (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9) v10) v11) v12) v13) v14) v15))))
+(define (limit-call [xs : (& (Slice i64))] [p : (MutPtr i64)] [a : i64] [by : i64] [n : i64]) : i64
+  (let [lim : i64 dep.cell] [i : i64 0] [x : i64 0]
+    [v0 : i64 (+ a 0)] [v1 : i64 (+ a 1)] [v2 : i64 (+ a 2)] [v3 : i64 (+ a 3)] [v4 : i64 (+ a 4)] [v5 : i64 (+ a 5)] [v6 : i64 (+ a 6)] [v7 : i64 (+ a 7)] [v8 : i64 (+ a 8)] [v9 : i64 (+ a 9)] [v10 : i64 (+ a 10)] [v11 : i64 (+ a 11)] [v12 : i64 (+ a 12)] [v13 : i64 (+ a 13)] [v14 : i64 (+ a 14)] [v15 : i64 (+ a 15)]
+    (while (< i lim)
+      (set! x (array-ref xs i))
+      (set! v0 (+ (* v0 3) (bit-xor v5 x))) (set! v0 (bit-xor (+ v0 v3) (* v0 5)))
+      (set! v1 (+ (* v1 3) (bit-xor v6 x))) (set! v1 (bit-xor (+ v1 v4) (* v1 5)))
+      (set! v2 (+ (* v2 3) (bit-xor v7 x))) (set! v2 (bit-xor (+ v2 v5) (* v2 5)))
+      (set! v3 (+ (* v3 3) (bit-xor v8 x))) (set! v3 (bit-xor (+ v3 v6) (* v3 5)))
+      (set! v4 (+ (* v4 3) (bit-xor v9 x))) (set! v4 (bit-xor (+ v4 v7) (* v4 5)))
+      (set! v5 (+ (* v5 3) (bit-xor v10 x))) (set! v5 (bit-xor (+ v5 v8) (* v5 5)))
+      (set! v6 (+ (* v6 3) (bit-xor v11 x))) (set! v6 (bit-xor (+ v6 v9) (* v6 5)))
+      (set! v7 (+ (* v7 3) (bit-xor v12 x))) (set! v7 (bit-xor (+ v7 v10) (* v7 5)))
+      (set! v8 (+ (* v8 3) (bit-xor v13 x))) (set! v8 (bit-xor (+ v8 v11) (* v8 5)))
+      (set! v9 (+ (* v9 3) (bit-xor v14 x))) (set! v9 (bit-xor (+ v9 v12) (* v9 5)))
+      (set! v10 (+ (* v10 3) (bit-xor v15 x))) (set! v10 (bit-xor (+ v10 v13) (* v10 5)))
+      (set! v11 (+ (* v11 3) (bit-xor v0 x))) (set! v11 (bit-xor (+ v11 v14) (* v11 5)))
+      (set! v12 (+ (* v12 3) (bit-xor v1 x))) (set! v12 (bit-xor (+ v12 v15) (* v12 5)))
+      (set! v13 (+ (* v13 3) (bit-xor v2 x))) (set! v13 (bit-xor (+ v13 v0) (* v13 5)))
+      (set! v14 (+ (* v14 3) (bit-xor v3 x))) (set! v14 (bit-xor (+ v14 v1) (* v14 5)))
+      (set! v15 (+ (* v15 3) (bit-xor v4 x))) (set! v15 (bit-xor (+ v15 v2) (* v15 5)))
+      (set! x (+ x (dep.raise! by)))
+      (+= i 1))
+    (+ (+ (* 7 x) 0) (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9) v10) v11) v12) v13) v14) v15))))
+(define (index-call [xs : (& (Slice i64))] [p : (MutPtr i64)] [a : i64] [by : i64] [n : i64]) : i64
+  (let [at : i64 dep.cell] [i : i64 0] [x : i64 0]
+    [v0 : i64 (+ a 0)] [v1 : i64 (+ a 1)] [v2 : i64 (+ a 2)] [v3 : i64 (+ a 3)] [v4 : i64 (+ a 4)] [v5 : i64 (+ a 5)] [v6 : i64 (+ a 6)] [v7 : i64 (+ a 7)] [v8 : i64 (+ a 8)] [v9 : i64 (+ a 9)] [v10 : i64 (+ a 10)] [v11 : i64 (+ a 11)] [v12 : i64 (+ a 12)] [v13 : i64 (+ a 13)] [v14 : i64 (+ a 14)] [v15 : i64 (+ a 15)]
+    (while (< i n)
+      (set! x (array-ref xs (+ at i)))
+      (set! v0 (+ (* v0 3) (bit-xor v5 x))) (set! v0 (bit-xor (+ v0 v3) (* v0 5)))
+      (set! v1 (+ (* v1 3) (bit-xor v6 x))) (set! v1 (bit-xor (+ v1 v4) (* v1 5)))
+      (set! v2 (+ (* v2 3) (bit-xor v7 x))) (set! v2 (bit-xor (+ v2 v5) (* v2 5)))
+      (set! v3 (+ (* v3 3) (bit-xor v8 x))) (set! v3 (bit-xor (+ v3 v6) (* v3 5)))
+      (set! v4 (+ (* v4 3) (bit-xor v9 x))) (set! v4 (bit-xor (+ v4 v7) (* v4 5)))
+      (set! v5 (+ (* v5 3) (bit-xor v10 x))) (set! v5 (bit-xor (+ v5 v8) (* v5 5)))
+      (set! v6 (+ (* v6 3) (bit-xor v11 x))) (set! v6 (bit-xor (+ v6 v9) (* v6 5)))
+      (set! v7 (+ (* v7 3) (bit-xor v12 x))) (set! v7 (bit-xor (+ v7 v10) (* v7 5)))
+      (set! v8 (+ (* v8 3) (bit-xor v13 x))) (set! v8 (bit-xor (+ v8 v11) (* v8 5)))
+      (set! v9 (+ (* v9 3) (bit-xor v14 x))) (set! v9 (bit-xor (+ v9 v12) (* v9 5)))
+      (set! v10 (+ (* v10 3) (bit-xor v15 x))) (set! v10 (bit-xor (+ v10 v13) (* v10 5)))
+      (set! v11 (+ (* v11 3) (bit-xor v0 x))) (set! v11 (bit-xor (+ v11 v14) (* v11 5)))
+      (set! v12 (+ (* v12 3) (bit-xor v1 x))) (set! v12 (bit-xor (+ v12 v15) (* v12 5)))
+      (set! v13 (+ (* v13 3) (bit-xor v2 x))) (set! v13 (bit-xor (+ v13 v0) (* v13 5)))
+      (set! v14 (+ (* v14 3) (bit-xor v3 x))) (set! v14 (bit-xor (+ v14 v1) (* v14 5)))
+      (set! v15 (+ (* v15 3) (bit-xor v4 x))) (set! v15 (bit-xor (+ v15 v2) (* v15 5)))
+      (set! x (+ x (dep.raise! by)))
+      (+= i 1))
+    (+ (+ (* 7 x) at) (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9) v10) v11) v12) v13) v14) v15))))
+(define (limit-setter [xs : (& (Slice i64))] [p : (MutPtr i64)] [a : i64] [by : i64] [n : i64]) : i64
+  (let [lim : i64 dep.cell] [i : i64 0] [x : i64 0]
+    [v0 : i64 (+ a 0)] [v1 : i64 (+ a 1)] [v2 : i64 (+ a 2)] [v3 : i64 (+ a 3)] [v4 : i64 (+ a 4)] [v5 : i64 (+ a 5)] [v6 : i64 (+ a 6)] [v7 : i64 (+ a 7)] [v8 : i64 (+ a 8)] [v9 : i64 (+ a 9)] [v10 : i64 (+ a 10)] [v11 : i64 (+ a 11)] [v12 : i64 (+ a 12)] [v13 : i64 (+ a 13)] [v14 : i64 (+ a 14)] [v15 : i64 (+ a 15)]
+    (while (< i lim)
+      (set! x (array-ref xs i))
+      (set! v0 (+ (* v0 3) (bit-xor v5 x))) (set! v0 (bit-xor (+ v0 v3) (* v0 5)))
+      (set! v1 (+ (* v1 3) (bit-xor v6 x))) (set! v1 (bit-xor (+ v1 v4) (* v1 5)))
+      (set! v2 (+ (* v2 3) (bit-xor v7 x))) (set! v2 (bit-xor (+ v2 v5) (* v2 5)))
+      (set! v3 (+ (* v3 3) (bit-xor v8 x))) (set! v3 (bit-xor (+ v3 v6) (* v3 5)))
+      (set! v4 (+ (* v4 3) (bit-xor v9 x))) (set! v4 (bit-xor (+ v4 v7) (* v4 5)))
+      (set! v5 (+ (* v5 3) (bit-xor v10 x))) (set! v5 (bit-xor (+ v5 v8) (* v5 5)))
+      (set! v6 (+ (* v6 3) (bit-xor v11 x))) (set! v6 (bit-xor (+ v6 v9) (* v6 5)))
+      (set! v7 (+ (* v7 3) (bit-xor v12 x))) (set! v7 (bit-xor (+ v7 v10) (* v7 5)))
+      (set! v8 (+ (* v8 3) (bit-xor v13 x))) (set! v8 (bit-xor (+ v8 v11) (* v8 5)))
+      (set! v9 (+ (* v9 3) (bit-xor v14 x))) (set! v9 (bit-xor (+ v9 v12) (* v9 5)))
+      (set! v10 (+ (* v10 3) (bit-xor v15 x))) (set! v10 (bit-xor (+ v10 v13) (* v10 5)))
+      (set! v11 (+ (* v11 3) (bit-xor v0 x))) (set! v11 (bit-xor (+ v11 v14) (* v11 5)))
+      (set! v12 (+ (* v12 3) (bit-xor v1 x))) (set! v12 (bit-xor (+ v12 v15) (* v12 5)))
+      (set! v13 (+ (* v13 3) (bit-xor v2 x))) (set! v13 (bit-xor (+ v13 v0) (* v13 5)))
+      (set! v14 (+ (* v14 3) (bit-xor v3 x))) (set! v14 (bit-xor (+ v14 v1) (* v14 5)))
+      (set! v15 (+ (* v15 3) (bit-xor v4 x))) (set! v15 (bit-xor (+ v15 v2) (* v15 5)))
+      (dep.set-cell! (+ dep.cell by))
+      (+= i 1))
+    (+ (+ (* 7 x) 0) (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9) v10) v11) v12) v13) v14) v15))))
+(define (index-setter [xs : (& (Slice i64))] [p : (MutPtr i64)] [a : i64] [by : i64] [n : i64]) : i64
+  (let [at : i64 dep.cell] [i : i64 0] [x : i64 0]
+    [v0 : i64 (+ a 0)] [v1 : i64 (+ a 1)] [v2 : i64 (+ a 2)] [v3 : i64 (+ a 3)] [v4 : i64 (+ a 4)] [v5 : i64 (+ a 5)] [v6 : i64 (+ a 6)] [v7 : i64 (+ a 7)] [v8 : i64 (+ a 8)] [v9 : i64 (+ a 9)] [v10 : i64 (+ a 10)] [v11 : i64 (+ a 11)] [v12 : i64 (+ a 12)] [v13 : i64 (+ a 13)] [v14 : i64 (+ a 14)] [v15 : i64 (+ a 15)]
+    (while (< i n)
+      (set! x (array-ref xs (+ at i)))
+      (set! v0 (+ (* v0 3) (bit-xor v5 x))) (set! v0 (bit-xor (+ v0 v3) (* v0 5)))
+      (set! v1 (+ (* v1 3) (bit-xor v6 x))) (set! v1 (bit-xor (+ v1 v4) (* v1 5)))
+      (set! v2 (+ (* v2 3) (bit-xor v7 x))) (set! v2 (bit-xor (+ v2 v5) (* v2 5)))
+      (set! v3 (+ (* v3 3) (bit-xor v8 x))) (set! v3 (bit-xor (+ v3 v6) (* v3 5)))
+      (set! v4 (+ (* v4 3) (bit-xor v9 x))) (set! v4 (bit-xor (+ v4 v7) (* v4 5)))
+      (set! v5 (+ (* v5 3) (bit-xor v10 x))) (set! v5 (bit-xor (+ v5 v8) (* v5 5)))
+      (set! v6 (+ (* v6 3) (bit-xor v11 x))) (set! v6 (bit-xor (+ v6 v9) (* v6 5)))
+      (set! v7 (+ (* v7 3) (bit-xor v12 x))) (set! v7 (bit-xor (+ v7 v10) (* v7 5)))
+      (set! v8 (+ (* v8 3) (bit-xor v13 x))) (set! v8 (bit-xor (+ v8 v11) (* v8 5)))
+      (set! v9 (+ (* v9 3) (bit-xor v14 x))) (set! v9 (bit-xor (+ v9 v12) (* v9 5)))
+      (set! v10 (+ (* v10 3) (bit-xor v15 x))) (set! v10 (bit-xor (+ v10 v13) (* v10 5)))
+      (set! v11 (+ (* v11 3) (bit-xor v0 x))) (set! v11 (bit-xor (+ v11 v14) (* v11 5)))
+      (set! v12 (+ (* v12 3) (bit-xor v1 x))) (set! v12 (bit-xor (+ v12 v15) (* v12 5)))
+      (set! v13 (+ (* v13 3) (bit-xor v2 x))) (set! v13 (bit-xor (+ v13 v0) (* v13 5)))
+      (set! v14 (+ (* v14 3) (bit-xor v3 x))) (set! v14 (bit-xor (+ v14 v1) (* v14 5)))
+      (set! v15 (+ (* v15 3) (bit-xor v4 x))) (set! v15 (bit-xor (+ v15 v2) (* v15 5)))
+      (dep.set-cell! (+ dep.cell by))
+      (+= i 1))
+    (+ (+ (* 7 x) at) (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9) v10) v11) v12) v13) v14) v15))))
+(define (length-pointer [xs : (& (Slice i64))] [p : (MutPtr i64)] [a : i64] [by : i64] [n : i64]) : i64
+  (let [lim : i64 (array-length dep.table)] [i : i64 0] [x : i64 0]
+    [v0 : i64 (+ a 0)] [v1 : i64 (+ a 1)] [v2 : i64 (+ a 2)] [v3 : i64 (+ a 3)] [v4 : i64 (+ a 4)] [v5 : i64 (+ a 5)] [v6 : i64 (+ a 6)] [v7 : i64 (+ a 7)] [v8 : i64 (+ a 8)] [v9 : i64 (+ a 9)] [v10 : i64 (+ a 10)] [v11 : i64 (+ a 11)] [v12 : i64 (+ a 12)] [v13 : i64 (+ a 13)] [v14 : i64 (+ a 14)] [v15 : i64 (+ a 15)]
+    (while (< i lim)
+      (set! x (array-ref xs i))
+      (set! v0 (+ (* v0 3) (bit-xor v5 x))) (set! v0 (bit-xor (+ v0 v3) (* v0 5)))
+      (set! v1 (+ (* v1 3) (bit-xor v6 x))) (set! v1 (bit-xor (+ v1 v4) (* v1 5)))
+      (set! v2 (+ (* v2 3) (bit-xor v7 x))) (set! v2 (bit-xor (+ v2 v5) (* v2 5)))
+      (set! v3 (+ (* v3 3) (bit-xor v8 x))) (set! v3 (bit-xor (+ v3 v6) (* v3 5)))
+      (set! v4 (+ (* v4 3) (bit-xor v9 x))) (set! v4 (bit-xor (+ v4 v7) (* v4 5)))
+      (set! v5 (+ (* v5 3) (bit-xor v10 x))) (set! v5 (bit-xor (+ v5 v8) (* v5 5)))
+      (set! v6 (+ (* v6 3) (bit-xor v11 x))) (set! v6 (bit-xor (+ v6 v9) (* v6 5)))
+      (set! v7 (+ (* v7 3) (bit-xor v12 x))) (set! v7 (bit-xor (+ v7 v10) (* v7 5)))
+      (set! v8 (+ (* v8 3) (bit-xor v13 x))) (set! v8 (bit-xor (+ v8 v11) (* v8 5)))
+      (set! v9 (+ (* v9 3) (bit-xor v14 x))) (set! v9 (bit-xor (+ v9 v12) (* v9 5)))
+      (set! v10 (+ (* v10 3) (bit-xor v15 x))) (set! v10 (bit-xor (+ v10 v13) (* v10 5)))
+      (set! v11 (+ (* v11 3) (bit-xor v0 x))) (set! v11 (bit-xor (+ v11 v14) (* v11 5)))
+      (set! v12 (+ (* v12 3) (bit-xor v1 x))) (set! v12 (bit-xor (+ v12 v15) (* v12 5)))
+      (set! v13 (+ (* v13 3) (bit-xor v2 x))) (set! v13 (bit-xor (+ v13 v0) (* v13 5)))
+      (set! v14 (+ (* v14 3) (bit-xor v3 x))) (set! v14 (bit-xor (+ v14 v1) (* v14 5)))
+      (set! v15 (+ (* v15 3) (bit-xor v4 x))) (set! v15 (bit-xor (+ v15 v2) (* v15 5)))
+      (unsafe (ptr-write! p (+ (ptr-read p) by)))
+      (+= i 1))
+    (+ (+ (* 7 x) 0) (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9) v10) v11) v12) v13) v14) v15))))
+(define (main) : i64
+  (let [k : String (io.arg 1)] [store : (__tl_dyn-array i64) (__tl_make-array i64 16)] [j : i64 0]
+      [p (dep.cell-address)] [a : i64 (num 2)] [by : i64 (num 3)] [n : i64 (num 4)]
+    (while (< j 16) (set! (array-ref store j) (+ (* j 11) 1)) (+= j 1))
+    (io.println "start")
+    (let [xs (slice-view store 0 8)]
+      (io.println "sum={};" (cond
+        [(string.eq k "limit-pointer") (limit-pointer xs p a by n)]
+        [(string.eq k "index-pointer") (index-pointer xs p a by n)]
+        [(string.eq k "limit-call") (limit-call xs p a by n)]
+        [(string.eq k "index-call") (index-call xs p a by n)]
+        [(string.eq k "limit-setter") (limit-setter xs p a by n)]
+        [(string.eq k "index-setter") (index-setter xs p a by n)]
+        [(string.eq k "length-pointer") (length-pointer xs p a by n)]
+        [else 0])))
+    0))
+end-file
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 0
+step limit-pointer-1
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" limit-pointer 3 1 4
+exit 0
+stdout contains sum=206808684;
+step limit-pointer-2
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" limit-pointer 1 100000000 3
+exit 0
+stdout contains sum=126239644;
+step limit-pointer-3
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" limit-pointer 4 -1 4
+exit 0
+stdout contains sum=224491998;
+step index-pointer-1
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" index-pointer 3 1 4
+exit 0
+stdout contains sum=338541796;
+step index-pointer-2
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" index-pointer 1 100000000 3
+exit 0
+stdout contains sum=8563302;
+step index-pointer-3
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" index-pointer 4 -1 4
+exit 0
+stdout contains sum=419901350;
+step index-pointer-4
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" index-pointer 2 0 5
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step limit-call-1
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" limit-call 3 1 4
+exit 0
+stdout contains sum=206808740;
+step limit-call-2
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" limit-call 1 100000000 3
+exit 0
+stdout contains sum=2926239672;
+step limit-call-3
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" limit-call 4 -1 4
+exit 0
+stdout contains sum=224491998;
+step index-call-1
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" index-call 3 1 4
+exit 0
+stdout contains sum=338541852;
+step index-call-2
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" index-call 1 100000000 3
+exit 0
+stdout contains sum=2108563330;
+step index-call-3
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" index-call 4 -1 4
+exit 0
+stdout contains sum=419901350;
+step limit-setter-1
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" limit-setter 3 1 4
+exit 0
+stdout contains sum=206808684;
+step limit-setter-2
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" limit-setter 1 100000000 3
+exit 0
+stdout contains sum=126239644;
+step limit-setter-3
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" limit-setter 4 -1 4
+exit 0
+stdout contains sum=224491998;
+step index-setter-1
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" index-setter 3 1 4
+exit 0
+stdout contains sum=338541796;
+step index-setter-2
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" index-setter 1 100000000 3
+exit 0
+stdout contains sum=8563302;
+step index-setter-3
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" index-setter 4 -1 4
+exit 0
+stdout contains sum=419901350;
+step length-pointer-1
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" length-pointer 3 1 4
+exit 0
+stdout contains sum=179260935364101;
+step length-pointer-2
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" length-pointer 1 100000000 3
+exit 0
+stdout contains sum=86098015508901;
+step length-pointer-3
+exec "{{dir}}/app/target/dev/limits_app{{exe}}" length-pointer 4 -1 4
+exit 0
+stdout contains sum=201443630875431;
