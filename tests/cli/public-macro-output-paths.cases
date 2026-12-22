@@ -124,9 +124,9 @@ file single/main.tl
 (define (main) : i64 (gen.f))
 end-file
 step package
-sh cd "{{dir}}/package" && while IFS='|' read -r name form; do printf '(import src.lib as lib)\n\n(define (f) : i64 42)\n\n%s\n' "$form" > src/gen.tl; "{{compiler}}" check --manifest-path typelisp.pkg --message-format json 2>&1 | jq -r --arg name "$name" 'select(.kind == "diagnostic") | [$name, (.code // "none"), (.primary, .secondary[].span | "\(.path | gsub("\\\\"; "/")):\(.start.line):\(.start.column)")] | join(" ")'; done < "{{dir}}/forms" > "{{dir}}/package.actual"; diff "{{dir}}/package.expected" "{{dir}}/package.actual"
+sh cd "{{dir}}/package" && while IFS='|' read -r name form; do printf '(import src.lib as lib)\n\n(define (f) : i64 42)\n\n%s\n' "$form" > src/gen.tl; "{{compiler}}" check --manifest-path typelisp.pkg --message-format json 2>&1 | jq -br --arg name "$name" 'select(.kind == "diagnostic") | [$name, (.code // "none"), (.primary, .secondary[].span | "\(.path | gsub("\\\\"; "/")):\(.start.line):\(.start.column)")] | join(" ")'; done < "{{dir}}/forms" > "{{dir}}/package.actual"; diff "{{dir}}/package.expected" "{{dir}}/package.actual" >&2
 step single
-sh cd "{{dir}}/single" && while IFS='|' read -r name form; do printf '(import lib as lib)\n\n(define (f) : i64 42)\n\n%s\n' "$form" > gen.tl; "{{compiler}}" check main.tl --message-format json 2>&1 | jq -r --arg name "$name" 'select(.kind == "diagnostic") | [$name, (.code // "none"), (.primary, .secondary[].span | "\(.path | gsub("\\\\"; "/")):\(.start.line):\(.start.column)")] | join(" ")'; done < "{{dir}}/forms" > "{{dir}}/single.actual"; diff "{{dir}}/single.expected" "{{dir}}/single.actual"
+sh cd "{{dir}}/single" && while IFS='|' read -r name form; do printf '(import lib as lib)\n\n(define (f) : i64 42)\n\n%s\n' "$form" > gen.tl; "{{compiler}}" check main.tl --message-format json 2>&1 | jq -br --arg name "$name" 'select(.kind == "diagnostic") | [$name, (.code // "none"), (.primary, .secondary[].span | "\(.path | gsub("\\\\"; "/")):\(.start.line):\(.start.column)")] | join(" ")'; done < "{{dir}}/forms" > "{{dir}}/single.actual"; diff "{{dir}}/single.expected" "{{dir}}/single.actual" >&2
 
 # A dependency's native macro image, and the text form of the diagnostic.
 case macro-output-error-paths-dependency
