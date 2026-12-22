@@ -6932,7 +6932,10 @@
             (unless
               (string.eq (& why) "")
               (io.print-error (& (str_cat.str-cat "test: " why "\n")))
-              (return 1))))
+              (return 1)))
+          (tli_cli.tli-sysroot-settle-archive!
+            (&mut cli-options.paths.sysroot)
+            (& resolved.values)))
         (set! cli-options.paths.debug-info resolved.values.debug)
         (compiler_load.compiler-command-session-finish
           (build_run_core.source-tool-enter-package-session!
