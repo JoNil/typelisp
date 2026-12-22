@@ -17,6 +17,7 @@
 ;; compiler_x64_mir_object applies the fold and tail plans while encoding.
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_outline_miner as miner)
+(import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_object as mir_obj)
 (import stdlib.hashmap)
 (import stdlib.iterator)
@@ -664,8 +665,6 @@
 ;; A private helper uses no ABI entry, spills or nested calls. The call/ret
 ;; pair preserves flags and registers, and rebasing restores the original
 ;; memory alignment. Only the original instructions may clobber live state.
-;; XMM register operands (`dst` of xorps/load-xmm, `src2` of store-xmm) are
-;; distinct from %rsp (4).
 (define (outlinable? [ins : mir_obj.MirInstr]) : bool
   (let
     [op : i64 (cast ins.op : i64)]
@@ -684,19 +683,12 @@
         (= op mir_obj.mir-op-pop-r)
         (= op mir_obj.mir-op-leave)
         (= op mir_obj.mir-op-ud2)
-        (and
-          (= (cast ins.dst : i64) rsp)
-          (!= op mir_obj.mir-op-xorps-zero)
-          (!= op mir_obj.mir-op-load-xmm)
-          (or (!= op mir_obj.mir-op-fp) (mir_obj.mir-fp-dst-gp? ins)))
-        (and
-          (= (cast ins.src2 : i64) rsp)
-          (!= op mir_obj.mir-op-store-xmm)
-          (or (!= op mir_obj.mir-op-fp) (mir_obj.mir-fp-src2-gp? ins)))
+        (and (= (cast ins.dst : i64) rsp) (fx.mir-field-gp? (& ins) 2))
+        (and (= (cast ins.src2 : i64) rsp) (fx.mir-field-gp? (& ins) 0))
         (and
           (= (cast ins.src1 : i64) rsp)
           (not (mir_obj.mir-instr-mem? ins))
-          (or (!= op mir_obj.mir-op-fp) (mir_obj.mir-fp-src1-gp? ins)))))))
+          (fx.mir-field-gp? (& ins) 1))))))
 
 ;; `ins` as a helper runs it: the return address lies between %rsp and the
 ;; caller's slots.
@@ -883,18 +875,10 @@
 ;; A 7-byte push %rbx / call / pop %rbx leaf site shifts %rsp by 16 and
 ;; restores %rbx after returning, so its outlined run must touch neither.
 (define (leaf-wrap-op? [ins : mir_obj.MirInstr]) : bool
-  (let
-    [op : i64 (cast ins.op : i64)]
-    (and
-      (outlinable? ins)
-      (or
-        (!= (cast ins.src1 : i64) rsp)
-        (and (= op mir_obj.mir-op-fp) (not (mir_obj.mir-fp-src1-gp? ins))))
-      (or
-        (!= (cast ins.dst : i64) rbx)
-        (= op mir_obj.mir-op-xorps-zero)
-        (= op mir_obj.mir-op-load-xmm)
-        (and (= op mir_obj.mir-op-fp) (not (mir_obj.mir-fp-dst-gp? ins)))))))
+  (and
+    (outlinable? ins)
+    (or (!= (cast ins.src1 : i64) rsp) (not (fx.mir-field-gp? (& ins) 1)))
+    (or (!= (cast ins.dst : i64) rbx) (not (fx.mir-field-gp? (& ins) 2)))))
 
 (define (unit-helper-count [units : (& mir_fn_units.Vec)]) : i64
   (let
