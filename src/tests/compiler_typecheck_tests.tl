@@ -13934,6 +13934,331 @@
         "(define (main) (:c-export \"tc_main\") : i64 0)"
         "main cannot use :c-export"))))
 
+;; The spellings of the checker's hidden environment markers: every
+;; `compiler-builtin-id-tc-*` row of the fixed builtin table, read from its
+;; source so that a row added later is covered too.
+(define (compiler-typecheck-hidden-marker-names) : svec.Vec
+  (let
+    [table : String
+      (byte_buf.to-string (io.read-file "src/compiler_builtin_ids.tl"))]
+    [row : String "(id\n            compiler-builtin-id-tc-"]
+    [short-row : String "(id compiler-builtin-id-tc-"]
+    [names : svec.Vec (svec.new)]
+    (for [at (iterator.range 0 (string.string-length table))]
+      (when
+        (or
+          (string.is-string-prefix-at (& table) (& row) at)
+          (string.is-string-prefix-at (& table) (& short-row) at))
+        (let
+          [start : i64
+            (+ (string.index-of-byte (& table) at (cast '"' : u8)) 1)]
+          [end : i64 (string.index-of-byte (& table) start (cast '"' : u8))]
+          (svec.push-ref!
+            (&mut names)
+            (string.replace
+              (string.substring (& table) start (- end start))
+              "\\n"
+              "\n")))))
+    names))
+
+;; SRC's first diagnostic with its code and position, or "" when it checks.
+(define (compiler-typecheck-first-diagnostic-text [src : String]) : String
+  (match (tc_api.typecheck-compiler-source src)
+    [(Err diag)
+      (let
+        [first : cdiag.CompilerDiagnostic
+          (cdiag.compiler-diagnostic-list-first (deref diag))]
+        (str_cat.str-cat
+          (cdiag.compiler-diagnostic-code-or-empty (& first))
+          ":"
+          (string.int->string (cdiag.compiler-diagnostic-line (& first)))
+          ":"
+          (string.int->string (cdiag.compiler-diagnostic-col (& first)))
+          ":"
+          (cdiag.compiler-diagnostic-message (& first))))]
+    [(Ok _) ""]))
+
+;; Programs whose checking reads hidden state, with `@` where a user may
+;; write any name. Everything reported sits left of or below `@`.
+(define (compiler-typecheck-hidden-marker-programs) : svec.Vec
+  (let
+    [programs : svec.Vec (svec.new)]
+    ;; Ordinary uses: local, parameter, function, field, import alias, module.
+    (svec.push-ref!
+      (&mut programs)
+      "(module @)
+(defstruct P (@ i64))
+(define (main) : i64
+  (let [@ : i64 40] [p : P (P 2)] (+ @ p.@)))")
+    (svec.push-ref!
+      (&mut programs)
+      "(import stdlib.string as @)
+(define (f [@ : i64]) : i64 @)
+(define (main) : i64 (f 42))")
+    (svec.push-ref!
+      (&mut programs)
+      "(define (@ [x : i64]) : i64 x)
+(define (main) : i64 (@ 42))")
+    ;; Break outside a loop.
+    (svec.push-ref!
+      (&mut programs)
+      "(define (main) : i64
+  (let [@ : i64 1]
+    (break) 42))")
+    (svec.push-ref!
+      (&mut programs)
+      "(define (f [@ : i64]) : i64
+  (begin (break) 42))
+(define (main) : i64 (f 1))")
+    ;; An operation outside `unsafe`.
+    (svec.push-ref!
+      (&mut programs)
+      "(define (f [p : (Ptr i64)]) : i64
+  (let [@ : unit unit]
+    (ptr-read p)))")
+    ;; An allocation that leaves its arena.
+    (svec.push-ref!
+      (&mut programs)
+      "(define (main) : i64
+  (let [k : i64 2] [f : (Box i64) (box 1)]
+    (with-arena a
+      (let [@ : i64 0]
+        (set! f (box k)) unit))
+    (deref f)))")
+    (svec.push-ref!
+      (&mut programs)
+      "(defstruct S (x i64))
+(define (main) : i64
+  (with-arena S
+    (let [k : i64 2] [f : (Box i64) (box 1)]
+      (with-arena b
+        (let [@ : S (S 0)]
+          (set! f (box k)) unit))
+      (deref f))))")
+    programs))
+
+;; A function that shadows a builtin, called where `@` is a local, a parameter
+;; or an import alias. The call must stay the function's, not the builtin's.
+(define (compiler-typecheck-hidden-boundary-programs) : svec.Vec
+  (let
+    [builtins : (Array String 4)
+      (array
+        "length"
+        "__tl_string_length"
+        "__tl_string_eq"
+        "__tl_string_to_int")]
+    [starts : (Array String 3)
+      (array
+        "(define (main) : unit
+  (let [a (arena.make)] [n : (Box i64) (box 77)] [@ : i64 0]"
+        "(define (f [@ : i64]) : unit
+  (let [a (arena.make)] [n : (Box i64) (box 77)]"
+        "(import stdlib.string as @)
+(define (main) : unit
+  (let [a (arena.make)] [n : (Box i64) (box 77)]")]
+    [programs : svec.Vec (svec.new)]
+    (for [builtin (iterator.range 0 (array-length builtins))]
+      (for [start (iterator.range 0 (array-length starts))]
+        (let
+          [name : String (string.copy (& (array-ref builtins builtin)))]
+          (svec.push-ref!
+            (&mut programs)
+            (str_cat.str-cat
+              "(import stdlib.arena)
+(define ("
+              (string.copy (& name))
+              " [b : (Box i64)]) : (Box i64) b)
+"
+              (string.copy (& (array-ref starts start)))
+              "
+    (with-arena t
+      (let [m : (Box i64) (box 7)]
+        (set! n (in-arena a ("
+              name
+              " m)))
+        unit))))")))))
+    programs))
+
+;; `return` with a local whose type is the returned value's, for each pair of
+;; a declared and an actual return type.
+(define (compiler-typecheck-hidden-return-programs) : svec.Vec
+  (let
+    [pairs : (Array String 38)
+      (array
+        "i64"
+        "i32"
+        "i32"
+        "i64"
+        "i64"
+        "u64"
+        "u64"
+        "i64"
+        "u8"
+        "u32"
+        "i8"
+        "u8"
+        "f64"
+        "f32"
+        "f32"
+        "f64"
+        "i64"
+        "f64"
+        "f64"
+        "i64"
+        "char"
+        "i64"
+        "i64"
+        "char"
+        "bool"
+        "i64"
+        "i64"
+        "bool"
+        "bool"
+        "Two"
+        "Two"
+        "bool"
+        "(Ptr i64)"
+        "u64"
+        "(MutPtr i64)"
+        "(Ptr i64)"
+        "(& a i64)"
+        "(& b i64)")]
+    [programs : svec.Vec (svec.new)]
+    (for [pair (iterator.range 0 19)]
+      (svec.push-ref!
+        (&mut programs)
+        (str_cat.str-cat
+          "(defenum Two (One) (Other))
+(define (f [x : (& a i64)] [y : "
+          (string.copy (& (array-ref pairs (+ (* pair 2) 1))))
+          "]) : "
+          (string.copy (& (array-ref pairs (* pair 2))))
+          "
+  (let [@ y]
+    (return y)))")))
+    (svec.push-ref!
+      (&mut programs)
+      "(define (f [n : i64]) : i64
+  (let [@ : unit unit]
+    (return unit)))")
+    (svec.push-ref!
+      (&mut programs)
+      "(define (f [n : i64]) : unit
+  (let [@ : i64 0]
+    (return n)))")
+    (svec.push-ref!
+      (&mut programs)
+      "(define (f [y : (& a i64)]) : (&mut a i64)
+  (let [@ : (& a i64) y]
+    (return y)))")
+    (svec.push-ref!
+      (&mut programs)
+      "(define (f [y : (&mut a i64)] [z : (& a i64)]) : (& a i64)
+  (let [@ : (&mut a i64) y]
+    (return @)))")
+    programs))
+
+;; TEMPLATE with every `@` replaced by NAME.
+(define (compiler-typecheck-with-name
+  [template : (& template str)]
+  [name : (& name str)]) : String
+  (let
+    [at : i64 (string.index-of-byte template 0 (cast '@' : u8))]
+    (if (< at 0)
+      (string.copy template)
+      (str_cat.str-cat
+        (string.substring template 0 at)
+        (string.copy name)
+        (compiler-typecheck-with-name
+          (string.substring-view
+            template
+            (+ at 1)
+            (- (string.string-length template) (+ at 1)))
+          name)))))
+
+(define (compiler-typecheck-hidden-marker-programs-ok?
+  [programs : (& programs svec.Vec)]
+  [names : (& names svec.Vec)]
+  [accepted : i64]) : bool
+  (let
+    [ok? : bool true]
+    (for [index (iterator.range 0 (svec.len programs))]
+      (let
+        [template : String (svec.get programs index "")]
+        [control : String
+          (compiler-typecheck-first-diagnostic-text
+            (compiler-typecheck-with-name (& template) "plain"))]
+        (unless
+          (= (string.eq control "") (< index accepted))
+          (io.println "unexpected control `{}` for:\n{}" control template)
+          (set! ok? false))
+        (for [name-index (iterator.range 0 (svec.len names))]
+          (let
+            [name : String (svec.get names name-index "")]
+            [got : String
+              (compiler-typecheck-first-diagnostic-text
+                (compiler-typecheck-with-name (& template) (& name)))]
+            (unless
+              (string.eq got control)
+              (io.println
+                "name {} gives `{}`, not `{}`, for:\n{}"
+                name
+                got
+                control
+                template)
+              (set! ok? false))))))
+    ok?))
+
+;; No source symbol can name a hidden marker, and every name a user can type
+;; that looks like one, now or before #12591, is an ordinary name.
+(define (compiler-typecheck-hidden-markers-ok?) : bool
+  (let
+    [markers : svec.Vec (compiler-typecheck-hidden-marker-names)]
+    [names : svec.Vec (svec.new)]
+    [former : (Array String 10)
+      (array
+        "__tl_default_boundary"
+        "__tl_active_region"
+        "__tl_return_type"
+        "__tl_loop_target"
+        "__tl_hygiene_global_boundary"
+        "__tl_unsafe_context"
+        "__tl_cleanup_owner"
+        "__tl_ordinary_arena_owner"
+        "__tl_atomic_arena_owner"
+        "<temporary>")]
+    [ok? : bool (= (svec.len (& markers)) 17)]
+    (for [index (iterator.range 0 (array-length former))]
+      (svec.push-ref! (&mut names) (string.copy (& (array-ref former index)))))
+    (for [index (iterator.range 0 (svec.len (& markers)))]
+      (let
+        [marker : String (svec.get (& markers) index "")]
+        (unless
+          (string.is-string-prefix-at (& marker) "\n" 0)
+          (io.println "hidden marker {} can be written in source" marker)
+          (set! ok? false))
+        (svec.push-ref! (&mut names) (string.trim (& marker)))))
+    ;; The first three programs check. The rest are rejected.
+    (unless
+      (compiler-typecheck-hidden-marker-programs-ok?
+        (& (compiler-typecheck-hidden-marker-programs))
+        (& names)
+        3)
+      (set! ok? false))
+    (unless
+      (compiler-typecheck-hidden-marker-programs-ok?
+        (& (compiler-typecheck-hidden-boundary-programs))
+        (& names)
+        0)
+      (set! ok? false))
+    (unless
+      (compiler-typecheck-hidden-marker-programs-ok?
+        (& (compiler-typecheck-hidden-return-programs))
+        (& names)
+        0)
+      (set! ok? false))
+    ok?))
+
 (define (compiler-typecheck-self-test) : i64
   (if (compiler-typecheck-lazy-table-storage-ok?)
     unit
@@ -13957,6 +14282,9 @@
   (compiler-typecheck-self-test-diagnostics)
   (compiler-typecheck-self-test-models)
   (compiler-typecheck-self-test-builtins)
+  (if (compiler-typecheck-hidden-markers-ok?)
+    unit
+    (io.panic "typecheck: hidden marker name test failed"))
   (if (compiler-typecheck-c-export-validation-ok?)
     unit
     (io.panic "typecheck: :c-export validation test failed"))

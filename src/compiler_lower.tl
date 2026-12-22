@@ -878,6 +878,11 @@
   [debug-formals
     : ir.CompilerDebugFormals
     (unobserved ir.CompilerDebugFormals.None)]
+  ;; Where the entry `main` declares its first parameter. Only an executable
+  ;; rejects one, so the backend decides and this is just the location.
+  [entry-parameter-span
+    : ir.CompilerMaybeSourceSpan
+    (unobserved ir.CompilerMaybeSourceSpan.No)]
   [program-has-in-arena : i64 (unobserved -1)]
   [profile : profile_state.CompilerProfileState (unobserved seed.profile-state)])
 
@@ -9282,6 +9287,7 @@
   (compiler-lower-state-set-debug-formals!
     lower-state
     (ir.CompilerDebugFormals.None))
+  (compiler-lower-state-set-entry-parameter-span! lower-state (No))
   (compiler-lower-checked-dest-pools-clear! lower-state))
 
 (define (lower-reset-file-state!) : unit
@@ -33336,31 +33342,44 @@
                     retain?)))])]
         (match ptr-snapshot
           [(Expr ptr-state ptr-value ptr-ty)
-            (match (try
-              (lower-expr-expected-id
-                scope
-                ptr-state
-                offset-box
-                (& (I64))
-                offset-box))
-              [(Expr offset-state offset-value _)
-                (match (tc_core.tc-type-strip-region
-                  (tc_core.tc-resolve-type scope.ctx ptr-ty))
-                  [(or (Ptr elem-ty) (MutPtr elem-ty))
-                    (match (lower-emit-elem-addr-gep
-                      scope.ctx
-                      offset-state
-                      ptr-value
-                      offset-value
-                      (& (tc_core.tc-context-type-get scope.ctx elem-ty)))
-                      [(Expr gep-state gep-value _)
-                        (Ok (Expr gep-state gep-value expr-ty))])]
-                  [_
-                    (Err
-                      (lower-err-at-id
-                        scope.ctx
-                        origin
-                        "lower: ptr-offset requires raw pointer"))])])]))]
+            (match (lower-index-result-type-or-check-id
+              scope
+              ptr-state
+              offset-box)
+              [(tc_core.ResultTcType.Err message)
+                (Err (lower-err-at-id scope.ctx offset-box message))]
+              [(tc_core.ResultTcType.Ok index-ty)
+                (match (try
+                  (lower-expr-expected-id
+                    scope
+                    ptr-state
+                    offset-box
+                    (& index-ty)
+                    offset-box))
+                  [(Expr offset-state offset-value offset-ty)
+                    (match (tc_core.tc-type-strip-region
+                      (tc_core.tc-resolve-type scope.ctx ptr-ty))
+                      [(or (Ptr elem-ty) (MutPtr elem-ty))
+                        (match (lower-emit-bounds-operand
+                          offset-state
+                          offset-value
+                          offset-ty)
+                          [(Expr wide-state wide-offset _)
+                            (match (lower-emit-elem-addr-gep
+                              scope.ctx
+                              wide-state
+                              ptr-value
+                              wide-offset
+                              (&
+                                (tc_core.tc-context-type-get scope.ctx elem-ty)))
+                              [(Expr gep-state gep-value _)
+                                (Ok (Expr gep-state gep-value expr-ty))])])]
+                      [_
+                        (Err
+                          (lower-err-at-id
+                            scope.ctx
+                            origin
+                            "lower: ptr-offset requires raw pointer"))])])])]))]
     [(or (PtrCast ptr-box _) (PtrToInt ptr-box) (IntToPtr ptr-box _))
       (match (try (lower-expr-id scope state ptr-box))
         [(Expr ptr-state ptr-value ptr-ty)
@@ -41604,6 +41623,9 @@
 ;; the returned value and type for both the check and the element address, so
 ;; the two cannot disagree. A check must never read a narrow register directly:
 ;; its upper bits are unspecified.
+;;
+;; `ptr-offset` has no check, but its offset is extended here too, before it is
+;; scaled.
 (define (lower-bounds-operand-width-64? [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (I64) (U64)) true]
@@ -78493,6 +78515,30 @@
                               logical-module-id
                               name
                               (lower-name-id-text lower-state name))]
+                          [_entry-parameter : unit
+                            (when
+                              (and
+                                (= logical-id cbi.compiler-builtin-id-fix-main)
+                                (> params.len 0))
+                              (compiler-lower-state-set-entry-parameter-span!
+                                lower-state
+                                (Some
+                                  (ffi_abi.ffi-abi-span-ast
+                                    (&
+                                      (ffi_abi.ffi-abi-decl-span
+                                        (&
+                                          (ffi_abi.ffi-abi-decl-source-for-error
+                                            ""
+                                            ""
+                                            (&
+                                              (lower-decl-location-path
+                                                true
+                                                (& paths)
+                                                cursor.index
+                                                (& decl-path)))))
+                                        (& decls)
+                                        cursor.index
+                                        0))))))]
                           [logical-name : String
                             (if (= logical-id cbi.compiler-builtin-id-fix-main)
                               "main"
