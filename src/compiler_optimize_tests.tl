@@ -89213,6 +89213,115 @@ done:
         40]
       [else 42])))
 
+;; Does flag_exit convert a search loop with IN-LOOP added to its body and AFTER
+;; as its merge block? The gate's branch on the flag is gone when it does.
+(define (opt-flag-exit-converts? [in-loop : String] [after : String]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @flag_exit_reads(p=%0:u64, n=%1:i64, x=%2:i64) -> i64 vars 30 {
+entry:
+  jump loop
+loop:
+  %10 = phi [0, entry], [%14, latch] : i64
+  %11 = phi [true, entry], [%13, latch] : bool
+  %12 = lt %10, %1 : bool
+  branch %12, gate, done_full
+gate:
+  branch %11, body, done_early
+body:
+"
+          in-loop
+          "  %15 = gep %0, %10 : i64
+  %16 = load %15 : i64
+  %17 = eq %16, %2 : bool
+  branch %17, hit, miss
+hit:
+  jump latch
+miss:
+  jump latch
+latch:
+  %13 = phi [false, hit], [%11, miss] : bool
+  %14 = add %10, 1 : i64
+  jump loop
+done_early:
+  jump exit
+done_full:
+  jump exit
+exit:
+"
+          after
+          "}"))]
+    [out : ir.CompilerIrFunction (opt-flag-exit-function (& func))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "flag_exit output verifies")
+    (match (opt.opt-cfg-find-block-ref
+      (opt.opt-function-blocks out)
+      (ir.compiler-ir-label "gate"))
+      [(No) true]
+      [(Some block)
+        (match block
+          [(Block _ instrs)
+            (match (ir.compiler-ir-instr-seq-borrow
+              instrs
+              (- (ir.compiler-ir-instr-seq-count instrs) 1))
+              [(Branch _ _ _) false]
+              [_ true])])])))
+
+;; A loop value read after the loop needs an exit phi or refuses the loop. Dead
+;; readers in the loop must not hide such a read (#12622), and dead readers
+;; anywhere must not refuse a loop.
+(test
+  flag-exit-reads-after-loop
+  (let
+    [copy "  %20 = mov %10 : i64\n"]
+    [chain
+      "  %20 = mov %10 : i64\n  %21 = add %20, %10 : i64\n  %22 = mul %21, %10 : i64\n"]
+    (test.assert-true
+      (opt-flag-exit-converts? (string.copy (& copy)) "  return 0\n")
+      "nothing read after the loop")
+    (test.assert-true
+      (opt-flag-exit-converts?
+        (string.copy (& copy))
+        "  %23 = add %10, 1 : i64\n  return 0\n")
+      "a dead read after the loop")
+    (test.assert-true
+      (not (opt-flag-exit-converts? "" "  return %10\n"))
+      "a read after the loop")
+    (for [op (array "div" "mod" "shl")]
+      (test.assert-true
+        (not
+          (opt-flag-exit-converts?
+            ""
+            (str_cat.str-cat
+              "  %23 = sub %10, %2 : i64\n  %24 = "
+              (string.copy (& op))
+              " 100, %23 : i64\n  return 0\n")))
+        "an operator that nothing uses but that can trap"))
+    (test.assert-true
+      (not (opt-flag-exit-converts? (string.copy (& copy)) "  return %10\n"))
+      "a read after the loop beside a dead copy")
+    (test.assert-true
+      (not
+        (opt-flag-exit-converts?
+          chain
+          "  %23 = add %10, %10 : i64\n  return %23\n"))
+      "two reads after the loop beside a dead chain")
+    (test.assert-true
+      (not
+        (opt-flag-exit-converts?
+          (string.copy (& copy))
+          "  %23 = phi [%10, done_early], [%10, done_full] : i64\n  return 0\n"))
+      "a phi after the loop, although nothing reads it")
+    (test.assert-true
+      (not
+        (opt-flag-exit-converts?
+          copy
+          "  bounds_check %10, 8 message \"after\"\n  return 0\n"))
+      "a check after the loop")))
+
 (test
   flag-exit-sentinel-loop-exit
   (test.assert-i64-eq
