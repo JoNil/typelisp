@@ -67928,9 +67928,12 @@
   (:cold) : TcUnboundSuggestion
   (let
     [migration : String
-      (if (string.eq name "string->int")
-        "string->int was removed — add (import stdlib.string) and use string.>int"
-        "")]
+      (cond
+        [(string.eq name "string->int")
+          "string->int was removed — add (import stdlib.string) and use string.>int"]
+        [(string.eq name "int->string")
+          "int->string is provided by stdlib.string — add (import stdlib.string.int->string)"]
+        [else ""])]
     (if (> (string.string-length migration) 0)
       (Help migration)
       (let
@@ -74310,29 +74313,38 @@
           result)
         (tc-ctfe-helper-callee ctx env func-id message))]))
 
-;; Inside a comptime body a callee no binding or declaration claims may be a
-;; compile-time helper; otherwise the callee's typing error MESSAGE stands. A
-;; name qualified by a module other than the stdlib's denotes that module's
-;; function, so it stays unbound here as at runtime.
+;; Only compile-time helpers may supply a missing callee in a checked body.
+;; The runtime call dispatch already resolved string builtins and declarations
+;; in the caller's scope. Their macro signatures belong to transformers only.
 (define (tc-ctfe-helper-callee
   [ctx : TcContext]
   [env : TcTypeEnv]
   [func-id : i64]
   [message : String]) : ResultTcType
   (let
+    [kinds : i64 (tc-context-shared-field ctx ctfe-int-kinds i64)]
+    [_ : unit (when (= kinds 0) (return (Err message)))]
     [name : i64
       (tc-expr-var-name-id
         (tc-context-expr-segment-bases ctx)
         (& (tc-context-expr-get ctx func-id)))]
     [helper : i64
       (if (< name 0)
-        -1
+        (return (Err message))
         (ctfe_support.ctfe-comptime-helper-call-name-id name))]
     [found : ast.AstMaybeType ast.AstMaybeType.No]
     (when
       (and
-        (>= name 0)
-        (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
+        (or
+          (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? helper)
+          (= helper cbi.compiler-builtin-id-length)
+          (= helper cbi.compiler-builtin-id-string-to-int)
+          (ctfe_support.ctfe-builtin-int-to-string-id? helper))
+        (ctfe_support.ctfe-call-targets-checked? kinds))
+      ;; Specialization reports the error before the body suggestion pass.
+      (return (Err (tc-unbound-finalize-located-error message))))
+    (when
+      (and
         (not (tc-name-lexically-bound-id? env name))
         (or
           (< (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0)
