@@ -9,7 +9,6 @@ The checked tables in this directory, and the gates and scripts that own them:
 | `insn-exec-declarations/pr-<N>.tsv` | PR N's declared TypeLisp instruction-count regression ceiling (`scripts/check-instruction-counts.sh`) |
 | `compiler-scaling-budgets.tsv` | `linux-compiler-scaling-budgets` (`scripts/check-compiler-scaling.sh`) |
 | `spmd-mode-insn-baseline.tsv`, `spmd-mode-support.tsv` | opt-in `scripts/measure-spmd-mode-instruction-counts.sh` |
-| `codegen-cycle-report.md` | Same-host realistic-kernel, FP and AVX2 SPMD hardware measurements |
 | `linker-benchmark-report.md` | Same-host Linux x86-64 static ELF linker benchmark baseline (`scripts/benchmark-linker.sh`) |
 | `self-compile-declarations/pr-<N>.tsv` | PR N's acknowledged `self_compile` cost (`scripts/self-compile.sh check`) |
 | `self-compile-ledger-resolutions.tsv`, `self-compile-ledger-checkpoint.tsv` | reviewed `self_compile` ledger resolutions and checkpoint (`scripts/self-compile.sh ledger`), when present |
@@ -477,9 +476,7 @@ counts). On hosts with fewer than six free PMCs (such as 5 free PMCs when
 un-multiplexed split groups (`5+1`, `3+3`, `2+2+2`, or `1x6`), keeping
 `cycles:u` and `instructions:u` together whenever at least two PMCs are free,
 and records `events` and `counter_groups` in `cycle-metadata.tsv`. Each sample
-run must match the Cachegrind run's observable output and exit status. See the
-[checked-in cycle report](codegen-cycle-report.md) for the commands, host
-details and results.
+run must match the Cachegrind run's observable output and exit status.
 
 The main measurement prints TypeLisp/Clang Ir geomeans for the
 `realistic-kernel` cases listed in the benchmark manifest, with the pair
