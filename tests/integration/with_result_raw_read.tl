@@ -66,7 +66,7 @@
         (unsafe
           (ptr-read q)))]
     (match (& e)
-      [(E.A m) (sum (& m))]
+      [(E.A m) (sum m)]
       [(E.B _ _ _ _) 1])))
 
 (define (read-in-arm [p : (MutPtr M)] [raw? : bool]) : M
