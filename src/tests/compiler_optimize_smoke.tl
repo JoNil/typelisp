@@ -4123,6 +4123,13 @@
     "a load-and-store counted loop unrolls twice while a store-only body keeps sixteen"))
 
 (test
+  unroll-multiblock-entry-proof
+  (test.assert-i64-eq
+    (ot.compiler-optimize-unroll-mb-entry-self-test)
+    42
+    "a versioned diamond's label does not stand in for its own entry proof"))
+
+(test
   unroll-versioned-multiblock-quicksort-shape
   (test.assert-i64-eq
     (ot.compiler-optimize-unroll-mb-self-test)
@@ -4531,6 +4538,8 @@
 (test lftr (smoke-require-42 (ot.compiler-optimize-lftr-self-test)))
 
 (test lftr-sum (smoke-require-42 (ot.compiler-optimize-lftr-sum-self-test)))
+
+(test lftr-wrap (smoke-require-42 (ot.compiler-optimize-lftr-wrap-self-test)))
 
 (test
   inline-converted-leaf

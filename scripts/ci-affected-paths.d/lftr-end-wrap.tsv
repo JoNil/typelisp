@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/lftr_address_wrap.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The -Os run is asm-shape.d/lftr-end-wrap.cases.
+tests/integration/lftr_sum_wrap.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The -Os run is asm-shape.d/lftr-end-wrap.cases.
