@@ -1,7 +1,10 @@
 ;; compiler_dirty_arena_test_support.tl - Reusable dirty-arena test support.
 ;; Test-only helpers for driving compiler buffers over rewound arena storage
 ;; with a deliberate non-zero byte pattern, plus checked slot-index guards.
+(import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.str_cat_runtime as str_cat)
+(import stdlib.string)
 (cfg test (import stdlib.test))
 
 (extern (tl_arena_poison_enable) : unit)
@@ -43,6 +46,12 @@
   (unsafe
     (ptr-read (int->ptr address : (Ptr u8)))))
 
+(define (test-dirty-arena-alloc-address [bytes : i64]) : u64
+  (let
+    [raw : (MutPtr u8) (tl_alloc bytes)]
+    (unsafe
+      (ptr->int (ptr-cast raw : (Ptr u8))))))
+
 (define (test-dirty-arena-span [bytes : i64] [pattern : u8]) : TestDirtyArenaSpan
   (tl_arena_poison_enable)
   (let
@@ -51,16 +60,20 @@
     (unsafe
       ;; lint-allow: raw-arena-op -- the test fills and rewinds its own arena.
       (tl_arena_set arena))
-    ;; Establish the first arena chunk before the mark, then keep the dirty
-    ;; span small enough that it stays inside that same chunk. Rewinding to
-    ;; the mark therefore retains the chunk for the refill and the reuse.
+    ;; Establish the arena chunk before the mark, then keep the dirty span
+    ;; inside that same chunk. Rewinding to the mark therefore retains the
+    ;; chunk for the refill and the reuse. A span wider than the room left in
+    ;; the current chunk opens a larger one, so try again there until the span
+    ;; directly follows its prefix.
     (let
-      [_prefix : (MutPtr u8) (tl_alloc 16)]
+      [prefix : u64 (test-dirty-arena-alloc-address 16)]
       [mark : i64 (tl_region_mark)]
-      [raw : (MutPtr u8) (tl_alloc bytes)]
-      [start : u64
-        (unsafe
-          (ptr->int (ptr-cast raw : (Ptr u8))))]
+      [start : u64 (test-dirty-arena-alloc-address bytes)]
+      [_adjacent : unit
+        (while (!= start (+ prefix (cast 16 : u64)))
+          (set! prefix (test-dirty-arena-alloc-address 16))
+          (set! mark (tl_region_mark))
+          (set! start (test-dirty-arena-alloc-address bytes)))]
       [end : u64 (+ start (cast bytes : u64))]
       (test-dirty-arena-fill-range! start bytes pattern)
       (unsafe
@@ -110,6 +123,25 @@
     (tl_arena_destroy span.arena))
   unit)
 
+;; Comparisons over whole tables stop at the first difference: continuing
+;; assertions would flood the test output limit and hide the message.
+(define (test-dirty-require [condition : bool] [message : (& str)]) : unit
+  (unless condition (io.panic (string.copy message))))
+
+(define (test-dirty-require-i64-eq
+  [actual : i64]
+  [expected : i64]
+  [message : (& str)]) : unit
+  (unless
+    (= actual expected)
+    (io.panic
+      (str_cat.str-cat
+        message
+        ": expected "
+        (string.int->string expected)
+        ", found "
+        (string.int->string actual)))))
+
 (define (test-checked-slot-index [index : i64] [length : i64]) : i64
   (if (and (>= index 0) (< index length))
     index
@@ -125,9 +157,8 @@
     index
     (- 0 1)))
 
-(define (test-dirty-arena-pattern-control-ok?) : bool
+(define (test-dirty-arena-pattern-control-ok? [bytes : i64]) : bool
   (let
-    [bytes : i64 256]
     [ok : bool true]
     (for [p (iterator.range 0 2)]
       (let
@@ -136,10 +167,7 @@
             (cast 0xA5 : u8)
             (cast 0x01 : u8))]
         [span : TestDirtyArenaSpan (test-dirty-arena-span bytes pattern)]
-        [raw : (MutPtr u8) (tl_alloc bytes)]
-        [address : u64
-          (unsafe
-            (ptr->int (ptr-cast raw : (Ptr u8))))]
+        [address : u64 (test-dirty-arena-alloc-address bytes)]
         (unless
           (test-dirty-arena-range-matches? (& span) address bytes)
           (set! ok false))
@@ -151,5 +179,8 @@
   (test
     dirty-arena-pattern-survives-allocation
     (test.assert-true
-      (test-dirty-arena-pattern-control-ok?)
-      "dirty arena pattern survives rewind and tl_alloc handoff")))
+      (test-dirty-arena-pattern-control-ok? 256)
+      "dirty arena pattern survives rewind and tl_alloc handoff")
+    (test.assert-true
+      (test-dirty-arena-pattern-control-ok? 2097152)
+      "the pattern survives across a wide span")))

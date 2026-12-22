@@ -35756,15 +35756,21 @@
             [(None) (No)])]
         [_ (No)])]))
 
-;; Induction runs without a hoisted set, so GEP-base loop-invariance is
-;; `opt-licm-value-invariant?` with an empty `hoisted` map: a var is invariant
-;; iff it is not defined inside the loop body.
+;; Whether VALUE is the same on every trip of the loop that defines LOOP-DEFS.
+;; A var is when the loop does not define it. `Global` and `RuntimeGlobal`
+;; operands read a cell that the loop may store to, so they never are;
+;; `opt-licm-value-invariant?` can admit a `Global` because LICM first proves
+;; that the loop writes no global, and nothing proves that here (#12449). Every
+;; other variant is a literal or a link-time address.
 (define (opt-induction-value-base-invariant?
   [loop-defs : (& loop-defs opt_i64_i64_map.Map)]
   [value : (& value ir.CompilerIrValue)]) : bool
   (match value
     [(Var var) (not (opt-used-contains loop-defs var))]
-    [_ true]))
+    [(or (Global _) (RuntimeGlobal _)) false]
+    [(or (GlobalAddr _) (Function _) (I64 _) (F64 _) (Bool _) (Char _)
+         (String _) (StrDesc _) (Bytes _) (Unit) (StaticArray _))
+      true]))
 
 ;; IND-BASE. The (invariant, var) split of an i64 `add` or `sub`: one operand
 ;; a var defined outside the loop, the other a var; `No` otherwise.
@@ -58807,6 +58813,7 @@
     [(Var var)
       (or
         (opt-nonneg-phis-member? phis var)
+        (and ctx.nonneg? (opt-nonneg-phis-member? phis (- -1 var)))
         (opt-bounds-dom-checked-in-range?
           blocks
           env
@@ -58857,8 +58864,27 @@
             bound)))]
     [_ false]))
 
+;; Is `bound` one value for every trip through the phi at `home`?
+(define (opt-bounds-dom-bound-fixed?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [env : (& env (OptBoundsDomEnv cfg))]
+  [home : i64]
+  [bound : (& ir.CompilerIrValue)]) : bool
+  (match bound
+    [(Var var)
+      (match (opt-bounds-dom-def
+        blocks
+        (& env.context.doms.index)
+        (& env.defs)
+        var)
+        [(Some _ label)
+          (and (!= label home) (opt-dom-dominates? env.context.doms label home))]
+        [(No) true])]
+    [_ true]))
+
 ;; The value's own definition: a phi (every input discharged on its own edge) or
-;; an affine step off one.
+;; an affine step off one. A phi entered with `nonneg?` known only from its edge
+;; is assumed below `bound`, not in range: `p - k` may wrap from a negative `p`.
 (define (opt-bounds-dom-induct-def?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
@@ -58875,9 +58901,14 @@
           (and
             (= dst var)
             (opt-integer-type? ty)
+            (opt-bounds-dom-bound-fixed? blocks env label bound)
             (let
               [mark : i64 phis.len]
-              (opt-nonneg-phis-push! phis var)
+              (opt-nonneg-phis-push!
+                phis
+                (if ctx.nonneg?
+                  (- -1 var)
+                  var))
               (let
                 [ok? : bool
                   (opt-bounds-dom-induct-inputs?

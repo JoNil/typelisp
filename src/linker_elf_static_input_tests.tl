@@ -28,28 +28,33 @@
     input.backtrace-map
     "map"))
 
-;; Assemble each word bytewise, ending the last one exactly at the name end.
+;; Assemble the word at `at` bytewise in little-endian order.
+(define (name-word [name : (& str)] [at : i64]) : i64
+  (let
+    [word : i64 0]
+    (for [j (iterator.range 1 9)]
+      (set!
+        word
+        (bit-or
+          (shl word 8)
+          (cast (string.string-ref name (+ at (- 8 j))) : i64))))
+    word))
+
+;; Mirror bucket's length plus bounded first, middle and last words.
 (define (name-hash [name : (& str)]) : i64
   (let
     [n (string.string-length name)]
     [h n]
     (if (< n 8)
+      (for [i (iterator.range 0 n)]
+        (set! h (bit-or (shl h 8) (cast (string.string-ref name i) : i64))))
       (begin
-        (for [i (iterator.range 0 n)]
-          (set! h (bit-or (shl h 8) (cast (string.string-ref name i) : i64))))
-        (set! h (* h -4658895280553007687)))
-      (for [i (iterator.range 0 (/ (+ n 7) 8))]
-        (let
-          [end (* (+ i 1) 8)]
-          [word : i64 0]
-          (when (> end n) (set! end n))
-          (for [j (iterator.range 1 9)]
-            (set!
-              word
-              (bit-or
-                (shl word 8)
-                (cast (string.string-ref name (- end j)) : i64))))
-          (set! h (* (bit-xor h word) -4658895280553007687)))))
+        (set! h (* (bit-xor h (name-word name 0)) -4658895280553007687))
+        (set!
+          h
+          (* (bit-xor h (name-word name (shr (- n 8) 1))) -4658895280553007687))
+        (set! h (bit-xor h (name-word name (- n 8))))))
+    (set! h (* h -4658895280553007687))
     (bit-xor h (shr h 49))))
 
 (test
@@ -82,7 +87,7 @@
               at
               n)
             (name-hash (string.substring-view (& text) (+ base at) n))
-            "full hash at every view and name alignment"))))))
+            "bounded hash at every view and name alignment"))))))
 
 ;; A one-bucket chain forces a collision. Only the exact matches leave the
 ;; chain, even when they straddle another spelling and a pass boundary.
