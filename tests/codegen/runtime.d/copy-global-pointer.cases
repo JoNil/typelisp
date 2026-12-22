@@ -1,0 +1,182 @@
+# A copy loop whose own writes change the global it reads its address from
+# (#12488). Copy_call once turned it into one block copy from the first address,
+# so at -O2 the writes went past the pointer into the globals stored after it.
+# The source and offset cases copy one byte at a time into the global itself.
+# None of these functions is cold: a cold function skips the pass. The fixed
+# case pins a pointer that keeps its value.
+target -
+opt 0 1 2 s
+
+file destination.tl
+(import stdlib.io)
+
+(define dst : (MutPtr i64)
+  (unsafe
+    (ptr-null : (MutPtr i64))))
+(define next1 : (MutPtr i64)
+  (unsafe
+    (ptr-null : (MutPtr i64))))
+(define next2 : (MutPtr i64)
+  (unsafe
+    (ptr-null : (MutPtr i64))))
+
+(define (copy-up [src : (& (Array i64 4))] [n : i64]) : unit
+  (let
+    [i : i64 0]
+    (while (< i n)
+      (unsafe
+        (ptr-write! (ptr-offset dst i) (array-ref src i)))
+      (+= i 1))))
+
+(define (main) : i64
+  (let
+    [table : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [src : (Array i64 4) (array 0 11 12 13)]
+    (set!
+      (array-ref src 0)
+      (cast
+        (unsafe
+          (ptr->int (__tl_array-data table)))
+        : i64))
+    (set!
+      dst
+      (unsafe
+        (ptr-cast (ptr-addr-of dst) : (MutPtr i64))))
+    (copy-up (& src) (+ (io.arg-count) 3))
+    (io.println
+      "table={} {} {} next={} {}"
+      (array-ref table 1)
+      (array-ref table 2)
+      (array-ref table 3)
+      (unsafe
+        (ptr->int next1))
+      (unsafe
+        (ptr->int next2)))
+    ;; The same loop with a pointer that keeps its value.
+    (copy-up (& (array 1 2 3 4)) (+ (io.arg-count) 3))
+    (io.println "fixed={} {}" (array-ref table 0) (array-ref table 3))
+    0))
+end-file
+
+file source.tl
+(import stdlib.io)
+(import stdlib.iterator)
+
+(define src : (MutPtr u8)
+  (unsafe
+    (ptr-null : (MutPtr u8))))
+(define offset : i64
+  0)
+
+(define (copy-from-src
+  [checked : (& (Array u8 8))]
+  [dst : (MutPtr u8)]
+  [n : i64]) : unit
+  (let
+    [i : i64 0]
+    (while (< i n)
+      (let
+        [_checked : u8 (array-ref checked i)]
+        (unsafe
+          (ptr-write! (ptr-offset dst i) (ptr-read (ptr-offset src i)))))
+      (+= i 1))))
+
+(define (copy-from-offset
+  [checked : (& (Array u8 8))]
+  [dst : (MutPtr u8)]
+  [from : (MutPtr u8)]
+  [n : i64]) : unit
+  (let
+    [i : i64 0]
+    (while (< i n)
+      (let
+        [_checked : u8 (array-ref checked i)]
+        (unsafe
+          (ptr-write!
+            (ptr-offset dst i)
+            (ptr-read (ptr-offset from (+ i offset))))))
+      (+= i 1))))
+
+(define (main) : i64
+  (let
+    [bytes : (__tl_dyn-array u8) (__tl_make-array u8 512)]
+    [checked : (Array u8 8) (make-array u8 8)]
+    [data
+      (unsafe
+        (__tl_array-data bytes))]
+    [address : i64
+      (cast
+        (unsafe
+          (ptr->int data))
+        : i64)]
+    ;; Both tables lie in one 256-byte block, so their addresses differ only in
+    ;; the first byte, and the copy moves `src` from one to the other with it.
+    [first : i64 (bit-and (- 0 address) 255)]
+    [second : i64 (+ first 16)]
+    [n : i64 (+ (io.arg-count) 7)]
+    (for [k (iterator.range 0 8)]
+      (set! (array-ref bytes (+ first k)) (cast 85 : u8))
+      (set!
+        (array-ref bytes (+ second k))
+        (cast (bit-and (shr (+ address second) (* k 8)) 255) : u8)))
+    (set! (array-ref bytes first) (array-ref bytes second))
+    (set!
+      src
+      (unsafe
+        (ptr-offset data first)))
+    (copy-from-src
+      (& checked)
+      (unsafe
+        (ptr-cast (ptr-addr-of src) : (MutPtr u8)))
+      n)
+    (io.println
+      "src={}"
+      (-
+        (cast
+          (unsafe
+            (ptr->int src))
+          : i64)
+        (+ address first)))
+    ;; The first byte sets `offset` to 16, where the other bytes are zero.
+    (for [k (iterator.range 0 32)]
+      (set!
+        (array-ref bytes k)
+        (cast
+          (if (< k 16)
+            85
+            0)
+          : u8)))
+    (set! (array-ref bytes 0) (cast 16 : u8))
+    (copy-from-offset
+      (& checked)
+      (unsafe
+        (ptr-cast (ptr-addr-of offset) : (MutPtr u8)))
+      data
+      n)
+    (io.println "offset={}" offset)
+    0))
+end-file
+
+case copy-global-pointer-destination
+source {{work}}/destination.tl
+do build-run
+exit 0
+stdout contains table=11 12 13 next=0 0
+
+case copy-global-pointer-fixed
+source {{work}}/destination.tl
+do build-run
+exit 0
+stdout contains fixed=1 4
+
+case copy-global-pointer-source
+source {{work}}/source.tl
+do build-run
+exit 0
+stdout contains src=16
+
+case copy-global-pointer-offset
+source {{work}}/source.tl
+do build-run
+exit 0
+stdout contains offset=16
