@@ -51,12 +51,9 @@ should use a `benchmark-`, `measure-`, or `analyze-` name.
 
 The shared `.github/actions/linux-instruction-count-tools` action installs
 valgrind and libc6-dbg in required Linux CI and the self-compile reference
-measurement. The ledger first runs `self-compile.sh ledger --prepare` to
-validate its reference and PR records. Only a required fallback or reproduction
-runs the shared action, before `self-compile.sh ledger` probes the installed
-runner identity or measures anything. The prepared inputs stay in this job's
-workspace, bound to its commit, run and attempt; they are never a package cache.
-Record-only ledgers skip package resolution, restore, transfer and installation.
+measurement. The ledger job first runs `check-instruction-counts.sh main-check
+--prepare`, and runs the shared action only when that requires a benchmark
+measurement. `self_compile` needs none of these packages.
 On Ubuntu noble, libc6-dbg is a hard dependency of valgrind;
 `--no-install-recommends` excludes gdb, not libc6-dbg. Windows is unchanged.
 
@@ -108,7 +105,7 @@ in #8664. See [Intel's download and license page](https://www.intel.com/content/
 `lib-simd-execution.sh` keeps the native CPUID/OS probe unchanged. The codegen,
 SPMD comparison, package-call and cross-mode differential harnesses select
 native execution when available, or SDE's Sapphire Rapids (`-spr`) model for AVX-512. Compiler
-builds and performance measurements stay native. Existing cases, optimization
+builds stay native; the only performance measurement under SDE is `self_compile` (`perf/README.md`). Existing cases, optimization
 levels, exit statuses, stderr assertions and negative paths remain required.
 Each AVX-512 execution has a route receipt; each execution harness reports
 native, emulated and skipped totals. Cross-mode checks validate the producing
@@ -502,7 +499,7 @@ Keep these at the top level while their owning gate references them.
   the `TYPELISP_BIN`/stage0 compiler resolution most gate scripts share;
   `lib-c-provenance.sh` owns C benchmark producer records, validation and
   diagnostics. It is loaded only for benchmarks or their self-tests, keeping
-  the two-file `self_compile` procedure usable over older checkouts.
+  the overlaid `self_compile` procedure usable over older checkouts.
   `lib-benchmark.sh` holds the benchmark harnesses' metadata, build and
   Cachegrind helpers and the CI benchmark case manifest reader.
 - `generate-*` scripts refresh reviewed test vectors or other checked inputs.
