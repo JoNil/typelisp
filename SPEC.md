@@ -4042,9 +4042,10 @@ arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.
 
 On Linux an exported function may allocate on any thread of the C program, with
-or without a constructor, if the program links the sysroot `libstdlib.a`. The
-thread that calls it has no current arena at first, like a new TypeLisp thread
-(`arena.current` is null), and its first allocation outside a scope makes one.
+or without a constructor, if the program links the sysroot `libstdlib.a`
+(`libstdlib-s.a` for `-Os`). The thread that calls it has no current arena at
+first, like a new TypeLisp thread (`arena.current` is null), and its first
+allocation outside a scope makes one.
 No TypeLisp code runs when a thread that C created exits, so that arena is never
 freed. `with-scratch` and `with-arena` free what their body allocated, as they
 do elsewhere. On Windows a library that allocates does not link into a C program.
@@ -6884,6 +6885,8 @@ Semantics:
   for each integer `i` in the half-open range `[start, end)`. `start` and
   `end` are uniform `i64` expressions evaluated once before the loop; if
   `end <= start`, the loop has zero logical iterations.
+- In rank-1 `foreach`, `spmd-reduce`, and `spmd-scan`, the index and both
+  bounds have type `i64`; a body that needs another type casts the index.
 - `body` must have type `unit`; the `foreach` expression has type `unit`.
 - `replace!` is rejected in every SPMD expression context; no lane-wise
   replacement or silent scalarization is defined.
@@ -11773,10 +11776,10 @@ After every row succeeds, the compiler writes
 `coff-object` or `assembly`. An object uses reason `none`, a forced row
 uses `forced-assembly`, and an automatic no-entry row uses
 `missing-entry-symbol`. `archive` is `stdlib-archive` when lowering used
-the prebuilt stdlib, so the linker must include the sysroot `libstdlib.a`.
-Other rows use `none`. Each row is loaded, checked, lowered, and optimized
-once. A compile, assembly, or file-write error aborts the batch before it
-publishes the result plan.
+the prebuilt stdlib, so the linker must include the sysroot `libstdlib.a`
+(`libstdlib-s.a` for `-Os`). Other rows use `none`. Each row is loaded,
+checked, lowered, and optimized once. A compile, assembly, or file-write error
+aborts the batch before it publishes the result plan.
 
 A compiler built with `--cfg compile-profile` additionally writes
 `compile-batch-profile` rows to stderr at stable per-entry boundaries: entry
@@ -11844,9 +11847,10 @@ native library), `--link-search <dir>` (linker search directory), and
 `--link-arg <arg>` (raw linker argument). A library name has no path separator
 (`/`, and `\` for a Windows target); its directory goes in `--link-search`.
 Every library name, search path and raw argument, from the command line, an
-`extern` or a package, is at most 16,384 bytes without a NUL byte, and one link
-takes at most 8,192 of them and 4 MiB in all. A static library has at most 8,192
-archive members.
+`extern` or a package, is at most 16,384 bytes without a NUL byte. One link
+takes at most 2,048 link inputs and 1 MiB in all, where each input counts its
+value, the names and paths of its declaration and those of the root package. A
+static library has at most 8,192 archive members.
 
 `fmt --check` reports files that would change without writing them and
 prints each file's unified diff (three context lines) to stderr. The diff

@@ -12091,6 +12091,11 @@
     (let
       [why : String (native_tools.selection-problem (& tools))]
       (unless (string.eq (& why) "") (events.report-error why) (return 1)))
+    (unless
+      (build-package-kind-lib? (load.clone-compiler-pkg-kind (& manifest.kind)))
+      (tli_cli.tli-sysroot-settle-archive!
+        (&mut graph-options.paths.sysroot)
+        (& resolved.values)))
     ;; The graph holds the root's test-validation view. Production emission,
     ;; catalogs, and link inputs later narrow it to the normal view.
     (match (build-package-resolve-manifest-deps

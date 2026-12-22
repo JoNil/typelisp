@@ -1317,6 +1317,72 @@
         (compiler-reg-call-hole-return?
           (ir.compiler-ir-instr-seq-borrow join 4))))))
 
+;; The phis of a swap (#12675): `%3` reads `%2` on the back edge and nothing else
+;; in the loop does, while the phi above it defines `%2` again. The read is part
+;; of `latch`'s exit, so both values need their register back after `call f`.
+;; `%6` crosses no call and keeps a caller-saved home.
+(cfg
+  test
+  (define (compiler-reg-call-hole-swap-function) : ir.CompilerIrFunction
+    (irt.func
+      "function @call_hole_swap(a=%0:i64, b=%1:i64) -> i64 vars 9 {
+       entry:
+         jump head
+       head:
+         %2 = phi [%3, latch], [%0, entry] : i64
+         %3 = phi [%2, latch], [%1, entry] : i64
+         %4 = phi [%7, latch], [0, entry] : i64
+         %5 = lt %4, 4 : i64
+         branch %5, arm, exit
+       arm:
+         %8 = call f() : i64
+         jump latch
+       latch:
+         %6 = mul %4, %4 : i64
+         %7 = add %4, %6 : i64
+         jump head
+       exit:
+         return %2
+       }")))
+
+(cfg
+  test
+  (define (compiler-reg-call-hole-swap-ok?) : bool
+    (and
+      (all? [var (iterator.range 2 4)]
+        (let
+          [arm : ir.CompilerIrInstrSeq
+            (compiler-reg-call-hole-test-block
+              (&
+                (compiler-reg-call-hole-test-rewrite
+                  (compiler-reg-call-hole-swap-function)
+                  (compiler-reg-call-hole-test-selection var)
+                  1))
+              2)]
+          (and
+            ;; store, call, reload, jump
+            (= (ir.compiler-ir-instr-seq-count arm) 4)
+            (compiler-reg-cold-call-test-mov?
+              (ir.compiler-ir-instr-seq-borrow arm 0)
+              9
+              var)
+            (compiler-reg-call-hole-call?
+              (ir.compiler-ir-instr-seq-borrow arm 1))
+            (compiler-reg-cold-call-test-mov?
+              (ir.compiler-ir-instr-seq-borrow arm 2)
+              var
+              9))))
+      (let
+        [func : ir.CompilerIrFunction (compiler-reg-call-hole-swap-function)]
+        [plan : reg.CompilerRegPlan
+          (compiler-reg-plan-function-scalar (& func))]
+        (match (reg.compiler-reg-assignment-lookup
+          (reg.compiler-reg-plan-assignments (& plan))
+          6)
+          [(Some (Register home))
+            (not (reg.compiler-reg-call-hole-callee-saved-reg? Linux home))]
+          [_ false])))))
+
 ;; A redefinition of the value between two crossings takes the carrier's claim
 ;; away even though the two crossings sit in different blocks, so the second
 ;; crossing stores again. The multiplication at the head of `next` is what keeps
@@ -17579,6 +17645,7 @@
     (cfg test (compiler-reg-call-hole-rewrite-shape-ok?) true)
     (cfg test (compiler-reg-call-hole-cross-block-ok?) true)
     (cfg test (compiler-reg-call-hole-join-ok?) true)
+    (cfg test (compiler-reg-call-hole-swap-ok?) true)
     (cfg test (compiler-reg-call-hole-redef-ok?) true)
     (cfg test (compiler-reg-call-hole-flow-conservative-ok?) true)
     (cfg test (compiler-reg-call-hole-drop-ok?) true)
