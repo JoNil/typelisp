@@ -3657,8 +3657,9 @@
   ;; Arena owning this shared block, active comptime kinds map, and checks cache.
   (owner-arena i64)
   (ctfe-int-kinds i64)
-  ;; -1 during an identity probe, including its nested comptime checks.
-  (ctfe-checks i64))
+  (ctfe-checks i64)
+  ;; Ordinary operand's facts map, -1 for a syntax probe, 0 outside identity.
+  (identity-probe i64))
 
 ;; A typecheck context is a Copy handle: the address of its TcContextShared
 ;; block, the body's job state (the most frequently read capability) and the
@@ -4474,6 +4475,7 @@
         -1
         0
         0
+        0
         0))
     job-state
     module-id
@@ -4531,6 +4533,7 @@
           observer
           (cload.compiler-load-provider-unknown)
           -1
+          0
           0
           0
           0))
@@ -66246,7 +66249,7 @@
               defmacro-transformer-active)))
         (return (Err (string.copy (& check.err)))))]
     [ctfe-env : ctfe_support.CtfeEnv
-      (if (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
+      (if (tc-ctfe-body? ctx)
         (return
           (match check.ty
             [(No) (Err (string.copy (& check.err)))]
@@ -74186,10 +74189,18 @@
         -1
         (ctfe_support.ctfe-comptime-helper-call-name-id name))]
     [found : ast.AstMaybeType ast.AstMaybeType.No]
+    [kinds (tc-context-shared-field ctx ctfe-int-kinds i64)]
+    ;; A macro author diagnostic aborts evaluation. Let it run, but remember
+    ;; the ordinary lookup failure in case its branch isn't taken.
+    [author?
+      (and
+        (!= kinds 0)
+        (= kinds (tc-context-shared-field ctx identity-probe i64))
+        (ctfe_support.ctfe-builtin-comptime-error-id? helper))]
     (when
       (and
         (>= name 0)
-        (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
+        (or author? (tc-ctfe-body? ctx))
         (not (tc-name-lexically-bound-id? env name))
         (or
           (< (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0)
@@ -74208,6 +74219,11 @@
         unit))
     (match found
       [(Some ty)
+        ;; Slot -1 lies between expression ids and nested maps (<= -2).
+        ;; Its first callee id follows the same rollback as other facts.
+        (when
+          (and author? (= (ctfe_support.ctfe-kinds-get kinds -1 0) 0))
+          (ctfe_support.ctfe-kinds-put! kinds -1 (+ func-id 1)))
         (tc-body-type-fact-record! (tc-context-body-state ctx) func-id ty)
         (tc-ctfe-callee-record! ctx env func-id name -1 name)
         (Ok ty)]
@@ -88096,15 +88112,24 @@
     mark
     commit?))
 
+;; Recording facts for an ordinary macro operand doesn't make it a comptime
+;; body. An explicit nested comptime installs its own facts map.
+(define (tc-ctfe-body? [ctx : TcContext]) : bool
+  (let
+    [kinds (tc-context-shared-field ctx ctfe-int-kinds i64)]
+    (and
+      (!= kinds 0)
+      (!= kinds (tc-context-shared-field ctx identity-probe i64)))))
+
 (define (tc-ctfe-query-allowed? [ctx : TcContext]) : bool
   (or
     (tc-macro-walk-field
       (tc-context-macro-state ctx)
       defmacro-transformer-active)
-    (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)))
+    (tc-ctfe-body? ctx)))
 
-;; Type comptime body ID in ENV at EXPECTED, recording its facts into KINDS.
-(define (tc-ctfe-comptime-query
+;; Check ID in ENV at EXPECTED, recording its facts into KINDS.
+(define (tc-ctfe-query-with-facts
   [ctx : TcContext]
   [env : TcTypeEnv]
   [id : i64]
@@ -88128,7 +88153,7 @@
   (let
     [kinds : i64
       (ctfe_support.ctfe-kinds-new
-        (if (< (tc-context-shared-field ctx ctfe-checks i64) 0)
+        (if (!= (tc-context-shared-field ctx identity-probe i64) 0)
           (arena.tl_arena_current)
           (tc-context-shared-field ctx owner-arena i64))
         -1)]
@@ -88154,7 +88179,7 @@
         [(No) true]
         [(Some _) false])]
     (set! (deref kinds) (tc-ctfe-facts-new ctx))
-    (match (tc-ctfe-comptime-query
+    (match (tc-ctfe-query-with-facts
       ctx
       env
       id
@@ -88167,7 +88192,7 @@
         (if none?
           (begin
             (set! (deref kinds) (tc-ctfe-facts-new ctx))
-            (tc-ctfe-comptime-query ctx env id expected (deref kinds)))
+            (tc-ctfe-query-with-facts ctx env id expected (deref kinds)))
           (Err message))])))
 
 ;; Check comptime body ID once per expected type into TcContextShared's arena.
@@ -88203,7 +88228,8 @@
             (tc-type-env-scoped-runtime-current env).sidecar.stack.slot-count
             0)))]
     [cache?
-      (not (or mac? local? (< (tc-context-shared-field ctx ctfe-checks i64) 0)))]
+      (not
+        (or mac? local? (!= (tc-context-shared-field ctx identity-probe i64) 0)))]
     [checks
       (if cache?
         (tc-context-shared-field ctx ctfe-checks i64)
@@ -88262,7 +88288,6 @@
     ctx
     id
     expected
-    (ctfe_support.ctfe-fuel-limit)
     (tc-ctfe-comptime-check ctx env id expected)))
 
 ;; Comptime body ID evaluated from CHECK, its check at EXPECTED.
@@ -88270,20 +88295,32 @@
   [ctx : TcContext]
   [id : i64]
   [expected : ast.AstMaybeType]
-  [fuel : i64]
   [check : TcCtfeCheck]) : ctfe_support.ResultCtfe
+  (match check.ty
+    [(No) (Err (tc-diag-at-expr-id ctx id (string.copy (& check.err))))]
+    [(Some _)
+      (tc-ctfe-eval-with-facts
+        ctx
+        id
+        expected
+        (ctfe_support.ctfe-fuel-limit)
+        check.kinds)]))
+
+(define (tc-ctfe-eval-with-facts
+  [ctx : TcContext]
+  [id : i64]
+  [expected : ast.AstMaybeType]
+  [fuel : i64]
+  [kinds : i64]) : ctfe_support.ResultCtfe
   (let
     [ctfe-env : ctfe_support.CtfeEnv
       (tc-ctfe-env-for-comptime ctx (& (tc-context-expr-get ctx id)))]
-    (match check.ty
-      [(No) (Err (tc-diag-at-expr-id ctx id (string.copy (& check.err))))]
-      [(Some _)
-        (set! ctfe-env.int-kinds check.kinds)
-        (ctfe_support.compiler-ctfe-eval-id-in-context
-          id
-          (& ctfe-env)
-          fuel
-          (& expected))])))
+    (set! ctfe-env.int-kinds kinds)
+    (ctfe_support.compiler-ctfe-eval-id-in-context
+      id
+      (& ctfe-env)
+      fuel
+      (& expected))))
 
 ;; MESSAGE as a diagnostic, at expression ID unless it carries a location.
 (define (tc-diag-at-expr-id [ctx : TcContext] [id : i64] [message : String]) : (Box
@@ -88425,12 +88462,7 @@
               [(No) ""])]
           [result : ctfe_support.ResultCtfe
             (if (= (string.string-length (& mismatch)) 0)
-              (tc-ctfe-comptime-eval-check
-                mctx
-                arg.expr
-                (No)
-                (ctfe_support.ctfe-fuel-limit)
-                check)
+              (tc-ctfe-comptime-eval-check mctx arg.expr (No) check)
               (Err
                 (box
                   (spec.spec-diagnostic-at-expr
@@ -122257,20 +122289,41 @@
   [expected : ast.AstMaybeType]
   [fuel : i64]) : spec.ResultGenKey
   (let
-    [check (tc-ctfe-comptime-check ctx env arg-id expected)]
+    [kinds : i64 0]
     (match expected
       [(Some want)
+        (set! kinds (tc-ctfe-facts-new ctx))
+        (tc-context-shared-i64-set!
+          ctx.shared
+          (comptime (offset-of (type TcContextShared) identity-probe))
+          kinds)
         (try
           (macro-checked-operand-result
             ctx
             arg-id
             want
-            (match check.ty
-              [(Some actual) (ResultTcType.Ok actual)]
-              [(No) (ResultTcType.Err (string.copy (& check.err)))])))]
-      [(No) unit])
-    (match (tc-ctfe-comptime-eval-check ctx arg-id expected fuel check)
+            (tc-ctfe-query-with-facts ctx env arg-id expected kinds)))]
+      [(No)
+        (match (tc-ctfe-comptime-run ctx env arg-id expected (&mut kinds))
+          [(Ok _) unit]
+          [(Err message) (return (Err (tc-diag-at-expr-id ctx arg-id message)))])])
+    (match (tc-ctfe-eval-with-facts ctx arg-id expected fuel kinds)
       [(Ok value next-fuel)
+        (let
+          [unbound (- (ctfe_support.ctfe-kinds-get kinds -1 0) 1)]
+          (when
+            (>= unbound 0)
+            (return
+              (Err
+                (tc-diag-at-expr-id
+                  ctx
+                  unbound
+                  (str_cat.str-cat
+                    (tc-unbound-name-message-prefix)
+                    (ci.intern-str
+                      (tc-expr-var-name-id
+                        (tc-context-expr-bases ctx)
+                        (& (tc-context-expr-get ctx unbound))))))))))
         (match value
           [(String text _) (Ok (spec.spec-string-key (& text)) next-fuel)]
           [(Name text _) (Ok (spec.spec-string-key (& text)) next-fuel)]
@@ -122361,6 +122414,15 @@
         (macro-identity-key-sexpr (macro-sexpr-session owner) sexpr))
       fuel)))
 
+(define (macro-identity-syntax-type? [ty : (& ty ast.AstType)]) : bool
+  (or
+    (tc-type-eq-ref ty (& (Expr)))
+    (tc-type-eq-ref ty (& (ExprList)))
+    (tc-macro-expr-clause-type? ty)
+    (tc-macro-expr-clause-list-type? (deref ty))
+    (tc-macro-expr-binding-clause-type? ty)
+    (tc-macro-expr-binding-clause-list-type? (deref ty))))
+
 ;; Syntax operands have no expected runtime type and can fall back to a
 ;; structural key. Ordinary operands take their signature type as in capture.
 (define (macro-identity-param-expected
@@ -122375,13 +122437,7 @@
         fallback-module
         fallback-module-id
         ty)]
-    (if (or
-      (tc-type-eq-ref (& resolved) (& (Expr)))
-      (tc-type-eq-ref (& resolved) (& (ExprList)))
-      (tc-macro-expr-clause-type? (& resolved))
-      (tc-macro-expr-clause-list-type? resolved)
-      (tc-macro-expr-binding-clause-type? (& resolved))
-      (tc-macro-expr-binding-clause-list-type? resolved))
+    (if (macro-identity-syntax-type? (& resolved))
       (No)
       (Some resolved))))
 
@@ -122398,16 +122454,16 @@
     ;; local even if checking succeeds and evaluation fails.
     [state (tc-context-macro-state ctx)]
     [mark (tc-dotted-macro-journal-start! state)]
-    [checks (tc-context-shared-field ctx ctfe-checks i64)]
+    [probe (tc-context-shared-field ctx identity-probe i64)]
     [kinds (tc-context-shared-field ctx ctfe-int-kinds i64)]
-    [coff (comptime (offset-of (type TcContextShared) ctfe-checks))]
+    [poff (comptime (offset-of (type TcContextShared) identity-probe))]
     [koff (comptime (offset-of (type TcContextShared) ctfe-int-kinds))]
-    (tc-context-shared-i64-set! ctx.shared coff -1)
+    (tc-context-shared-i64-set! ctx.shared poff -1)
     (tc-context-shared-i64-set! ctx.shared koff 0)
     (let
       [result (macro-identity-key-string-expr ctx env arg-id expected fuel)]
       (tc-context-shared-i64-set! ctx.shared koff kinds)
-      (tc-context-shared-i64-set! ctx.shared coff checks)
+      (tc-context-shared-i64-set! ctx.shared poff probe)
       (tc-dotted-macro-journal-restore-to! state mark)
       (tc-context-publish-newer-pools! ctx)
       (match result
@@ -133392,38 +133448,6 @@
       ctx)
     (& ty)))
 
-(define (macro-check-operand
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [fallback-module : (& str)]
-  [fallback-module-id : i64]
-  [expected : ast.AstType]
-  [arg : (& ast.AstExpr)]
-  [arg-id : i64]) : ResultMacroCheck
-  (if (tc-macro-type-param-kind? (& expected))
-    (let
-      [_
-        (try
-          (macro-type-arg
-            ctx
-            (&
-              (match (tc-context-program ctx)
-                [(Program decls-box) (deref decls-box)]))
-            arg))]
-      Ok)
-    (macro-check-operand-with-resolved
-      ctx
-      env
-      (&
-        (macro-resolve-signature-type-id
-          ctx
-          fallback-module
-          fallback-module-id
-          expected))
-      arg
-      arg-id
-      false)))
-
 ;; The main typecheck gives an `if` condition the verdict a `bool` operand
 ;; check would (`tc-type-compatible-ref?`). In code it checks as written (see
 ;; `macro-bool-operands-main-checked`), and outside another macro's operand,
@@ -133617,38 +133641,6 @@
                 (tc-message-with-prefix
                   "typecheck: macro operand typecheck failed: "
                   message))))))]))
-
-(define (macro-check-variadic-operands-at
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [fallback-module : (& str)]
-  [fallback-module-id : i64]
-  [expected : ast.AstType]
-  [args : (& args ast.AstExprList)]
-  [index : i64]) : ResultMacroCheck
-  (if (>= index args.len)
-    Ok
-    (let
-      [head : ast.AstExpr
-        (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0))]
-      [_
-        (try
-          (macro-check-operand
-            ctx
-            env
-            fallback-module
-            fallback-module-id
-            expected
-            (& head)
-            (ast.ast-expr-list-get args index 0)))]
-      (macro-check-variadic-operands-at
-        ctx
-        env
-        fallback-module
-        fallback-module-id
-        expected
-        args
-        (+ index 1)))))
 
 (define (macro-check-variadic-operands-resolved-at
   [ctx : TcContext]
@@ -134090,6 +134082,7 @@
   [args : (& ast.AstExprList)]
   [env : ctfe_support.CtfeEnv]
   [syntax-pools : ctfe_support.CtfeMaybeSyntaxPools]
+  [identity-checked? : bool]
   [capture-expr-types : bool]) : ResultMacroCapturedValue
   (cond
     [(tc-macro-type-param-kind? (& ty))
@@ -134152,32 +134145,23 @@
             clauses)))]
     [else
       (let
-        [_
+        [expected
+          (macro-resolve-signature-type-id
+            ctx
+            fallback-module
+            fallback-module-id
+            ty)]
+        (when
+          (or
+            (not identity-checked?)
+            (macro-identity-syntax-type? (& expected)))
           (try
-            (let
-              [env : TcTypeEnv type-env]
-              [expected : ast.AstType ty]
-              (if (tc-macro-type-param-kind? (& expected))
-                (macro-check-variadic-operands-at
-                  ctx
-                  env
-                  fallback-module
-                  fallback-module-id
-                  expected
-                  args
-                  0)
-                ;; Resolve the shared signature type once for the whole operand list
-                ;; instead of once per operand.
-                (macro-check-variadic-operands-resolved-at
-                  ctx
-                  env
-                  (macro-resolve-signature-type-id
-                    ctx
-                    fallback-module
-                    fallback-module-id
-                    expected)
-                  args
-                  0))))]
+            (macro-check-variadic-operands-resolved-at
+              ctx
+              type-env
+              expected
+              args
+              0)))
         (Ok
           (let
             [syntax-pools : ctfe_support.CtfeMaybeSyntaxPools
@@ -134214,6 +134198,7 @@
   [ty : ast.AstType]
   [args : (& ast.AstExprList)]
   [env : ctfe_support.CtfeEnv]
+  [identity-checked? : bool]
   [capture-expr-types : bool]) : ResultMacroEnv
   (let
     [value : ctfe_support.CompilerCtfeValue
@@ -134228,6 +134213,7 @@
           args
           env
           (ctfe_support.ctfe-env-syntax-pools env)
+          identity-checked?
           capture-expr-types))]
     ;; Binding-clause values carry child expression IDs but no pool-bearing
     ;; value variant. Rebase after operand typing so CTFE builders cannot
@@ -134400,6 +134386,7 @@
   [type-kinds : ast.AstMacroTypeKindList]
   [arg-id : i64]
   [arg-expr : ast.AstExpr]
+  [identity-checked? : bool]
   [capture-expr-types : bool]) : ResultMacroCapturedValue
   (cond
     [(tc-macro-type-param-kind? (& ty))
@@ -134458,14 +134445,18 @@
           [else
             (let
               [_
-                (try
-                  (macro-check-operand-with-resolved
-                    ctx
-                    type-env
-                    (& resolved-expected)
-                    (& arg-expr)
-                    arg-id
-                    true))]
+                (when
+                  (or
+                    (not identity-checked?)
+                    (macro-identity-syntax-type? (& resolved-expected)))
+                  (try
+                    (macro-check-operand-with-resolved
+                      ctx
+                      type-env
+                      (& resolved-expected)
+                      (& arg-expr)
+                      arg-id
+                      true)))]
               [record-caller-origin : bool
                 (not (macro-private-place-bridge-name? macro-name))]
               [node : i64
@@ -134520,6 +134511,7 @@
   [param-index : i64]
   [arg-index : i64]
   [env : ctfe_support.CtfeEnv]
+  [identity-checked? : bool]
   [capture-expr-types : bool]
   [call-expr : (& ast.AstExpr)]) : ResultMacroEnv
   (let
@@ -134545,6 +134537,7 @@
                   pty
                   (& (ast.ast-expr-list-tail-from-ref args ai))
                   cur-env
+                  identity-checked?
                   capture-expr-types))
               (if (macro-param-expr-binding-clause?
                 ctx
@@ -134614,6 +134607,7 @@
                       type-kinds
                       arg
                       arg-expr
+                      identity-checked?
                       capture-expr-types))]
                 (tc-context-install-pools! ctx)
                 (set!
@@ -134672,6 +134666,7 @@
                       (& (ast.ast-expr-list-tail-from-ref args ai))
                       env
                       syntax-pools
+                      false
                       capture-expr-types))]
                 (set!
                   syntax-pools
@@ -134745,6 +134740,7 @@
                       type-kinds
                       arg
                       arg-expr
+                      false
                       capture-expr-types))]
                 (tc-context-install-pools! ctx)
                 (set! (array-ref operands pi) value)
@@ -137267,6 +137263,7 @@
   [macro-name : (& str)]
   [params : (& ast.AstMacroParamList)]
   [expanded-args : (& ast.AstExprList)]
+  [identity-checked? : bool]
   [call-expr : (& ast.AstExpr)]) : ResultMacroEnv
   (macro-prepare-transformer-pools! ctx)
   (let
@@ -137294,6 +137291,7 @@
         0
         0
         (tc-ctfe-env ctx)
+        identity-checked?
         uses-expr-type?
         call-expr)]
     (begin
@@ -137401,8 +137399,9 @@
           native)]
       [(Ok _ _) native])))
 
-;; Run a macro transformer via CTFE. Module/declaration macro expansion also
-;; needs the bound CTFE environment while normalizing generated import operands.
+;; Declaration expansion has already checked ordinary operands for the identity.
+;; Capture still validates syntax operands and binds the environment used to
+;; normalize generated imports.
 (define (macro-eval-transformer-expanded-with-env
   [ctx : TcContext]
   [decls : (& ast.AstDeclList)]
@@ -137417,6 +137416,7 @@
   [body : ast.AstExpr]
   [depth : i64]
   [expanded-args : (& ast.AstExprList)]
+  [identity-checked? : bool]
   [call-id : i64]
   [call-expr : (& ast.AstExpr)]) : ResultMacroValueEnv
   (let
@@ -137433,6 +137433,7 @@
           macro-name
           params
           expanded-args
+          identity-checked?
           call-expr))]
     [invocation-span : TcMaybeAstSourceSpan
       (macro-expansion-site-span-id ctx call-id)]
@@ -137680,6 +137681,7 @@
           macro-name
           params
           expanded-args
+          false
           call-expr)
           ;; Operands that bind put the failure in the transformer's body.
           [(Ok env)
@@ -137732,6 +137734,7 @@
               macro-name
               params
               expanded-args
+              false
               call-expr))]
         (macro-eval-transformer-interpreted-value
           ctx
@@ -137761,6 +137764,7 @@
         body
         depth
         expanded-args
+        false
         call-id
         call-expr)
         [(Ok value _) (Ok value)]
@@ -142985,9 +142989,14 @@
                       module-id
                       env
                       tc-module-view-pending-name
-                      (if carry?
-                        (tc-macro-module-env-seen-own top-env (& seen))
-                        (tc-macro-module-env-empty-seen top-env))
+                      ;; The segmented walk builds seen in the current arena.
+                      (cond
+                        [(not carry?) (tc-macro-module-env-empty-seen top-env)]
+                        [(=
+                            (arena.tl_arena_current)
+                            (tc-chain-store-owner store-handle))
+                          seen]
+                        [else (tc-macro-module-env-seen-own top-env (& seen))])
                       (if carry?
                         1
                         0))
@@ -143907,6 +143916,7 @@
                                 body
                                 0
                                 expanded-args
+                                true
                                 call-id
                                 call-expr)
                                 [(Ok value macro-env)
@@ -146040,25 +146050,33 @@
           module-id))]
     (Ok (tc-env-with-cache-layer-over-explicit splice-env))))
 
-;; New ordinary function names cannot change the module's earlier shadowing
-;; decisions. Dotted names, repeated names and all other declaration forms
-;; keep the canonical rebuild, including imports and nominal type changes.
+;; Fresh functions and explicitly typed globals don't need the old view to
+;; infer their type. Only functions may carry an unsafe wrapper.
 (define (macro-module-env-splice-fresh?
   [ctx : TcContext]
   [seen : (& seen tc_i64_i64_map.Map)]
   [decls : (& decls ast.AstDeclList)]) : bool
   (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-    (unless
-      (match (ast.ast-decl-list-unwrapped-ref-at decls index)
-        [(DefFn _ name _ _ _ _)
-          (and
-            (not (ci.intern-dotted? name))
-            (not
-              (tc_i64_i64_map.contains?
-                seen
-                (tc-env-name-key-id (tc-context-structural-session ctx) name))))]
-        [_ false])
-      (return false)))
+    (let
+      [decl (ast.ast-decl-list-ref-borrowed decls index)]
+      [name
+        (match decl
+          [(Def _ name (Some ty) _)
+            (when
+              (tc-type-needs-resolution-for-context? ctx (& ty))
+              (return false))
+            name]
+          [_
+            (match (ast.ast-decl-unwrapped-ref decl)
+              [(DefFn _ name _ _ _ _) name]
+              [_ (return false)])])]
+      (when
+        (or
+          (ci.intern-dotted? name)
+          (tc_i64_i64_map.contains?
+            seen
+            (tc-env-name-key-id (tc-context-structural-session ctx) name)))
+        (return false))))
   true)
 
 (define (macro-module-env-add-rows

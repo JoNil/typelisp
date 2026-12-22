@@ -1104,7 +1104,8 @@ A splice keeps its old payload unpublished until the commit validates its
 proof and restores readiness; qualified lookups need no repeated proof scan.
 
 A cached segmented module view may continue across a splice containing only
-fresh, undotted function declarations in that non-root module. The first carry
+fresh, undotted functions and ordinary globals with explicit types that need
+no resolution in that non-root module. Only functions may be unsafe. The first carry
 clones the old local overlay into the persistent store owner over the new top
 environment. Later carries copy only the top-environment delta above that
 owned view, then apply the new rows through the canonical local binder. A

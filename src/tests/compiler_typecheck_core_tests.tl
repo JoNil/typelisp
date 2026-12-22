@@ -128,6 +128,11 @@
         "fresh"
         "unsafe"
         "growth"
+        "global"
+        "inferred"
+        "global-collision"
+        "global-dotted"
+        "global-unresolved"
         "collision"
         "dotted"
         "nominal"
@@ -169,6 +174,13 @@
         [source : String
           (cond
             [(string.eq mode "unsafe") "(unsafe (define (fresh) : bool true))"]
+            [(string.eq mode "global") "(define fresh : bool true)"]
+            [(string.eq mode "inferred") "(define fresh true)"]
+            [(string.eq mode "global-collision") "(define kept : bool true)"]
+            [(string.eq mode "global-dotted")
+              "(define other.fresh : bool true)"]
+            [(string.eq mode "global-unresolved")
+              "(define fresh : later.T true)"]
             [(string.eq mode "collision") "(define (kept) : bool true)"]
             [(string.eq mode "dotted") "(define (other.fresh) : bool true)"]
             [(string.eq mode "nominal") "(defstruct NewType (x i64))"]
@@ -283,7 +295,7 @@
               (= data.macro-cache-store top.store)
               (= data.macro-cache-head top.head)
               (= data.macro-cache-len 1))]
-          [expected-carry? : bool (< case-index 3)]
+          [expected-carry? : bool (< case-index 4)]
           (test.assert-true (= carried? expected-carry?) (string.copy mode))
           (when
             carried?

@@ -1,0 +1,3 @@
+generated_identity_comptime|check-fail|tests/safety/generated_identity/comptime.tl|tests/safety/generated_identity/comptime.tl:10:15|error[E0218]: typecheck: macro operand typecheck failed: typecheck: size-of is compile-time only
+generated_identity_comptime_decls|check-fail|tests/safety/generated_identity/comptime_decls.tl|tests/safety/generated_identity/comptime_decls.tl:7:12|error[E0218]: typecheck: macro operand typecheck failed: typecheck: size-of is compile-time only
+generated_identity_comptime_explicit|run-exit|tests/safety/generated_identity/comptime_explicit.tl|42|-
