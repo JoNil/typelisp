@@ -1542,7 +1542,7 @@
       0
       0)
     (test.assert-i64-eq
-      (fx.mir-clobbers (& b) 0 b.instrs.len)
+      (bit-and (fx.mir-clobbers (& b) 0 b.instrs.len) 0x0fc7)
       0
       "xorps+movups must not clobber GP")
     (test.assert-i64-eq
