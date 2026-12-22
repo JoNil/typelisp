@@ -1,7 +1,9 @@
 ;; #12541: a binding whose initializer itself assigns the variable it then reads
 ;; still owns its value. The assignment gives the variable a new home; neither
-;; `let`, `with` nor another assignment may take that home over.
+;; `let`, `with` nor another assignment may take that home over, also when the
+;; assignment is on a path not taken.
 (import stdlib.io)
+(import stdlib.iterator)
 
 (defstruct S
   (a i64)
@@ -21,6 +23,14 @@
   (c i64)
   (p (Box i64)))
 
+(defstruct A
+  (xs (Array S 2))
+  (n i64))
+
+(defstruct G
+  (m M)
+  (s S))
+
 (define cleaned : i64
   0)
 (define failures : i64
@@ -34,6 +44,12 @@
 
 (define (make-m [n : i64]) : M
   (M n 2 3 (box n)))
+
+(define (make-a [n : i64]) : A
+  (A (array (make n) (make 6)) 0))
+
+(define (make-g [n : i64]) : G
+  (G (make-m n) (make n)))
 
 (define (note [value : i64]) : unit
   (set! cleaned (+ (* cleaned 10) value)))
@@ -396,6 +412,277 @@
       (set! m w))
     (deref m.p)))
 
+;; The element's address is taken before its index runs, and the index assigns
+;; the array's variable on a path not taken: it still lives in the old home.
+(define (untaken-if [c : bool]) : i64
+  (let
+    [h (make-a 1)]
+    [o
+      (begin
+        (set! h (make-a 5))
+        (array-ref
+          h.xs
+          (if c
+            (begin
+              (set! h (make-a 7))
+              1)
+            0)))]
+    (set! o.a 9)
+    (+ (* 10 o.a) (array-ref h.xs 0).a)))
+
+(define (untaken-match [k : i64]) : i64
+  (let
+    [h (make-a 1)]
+    [o
+      (begin
+        (set! h (make-a 5))
+        (array-ref
+          h.xs
+          (match k
+            [1
+              (begin
+                (set! h (make-a 7))
+                1)]
+            [_ 0])))]
+    (set! o.a 9)
+    (+ (* 10 o.a) (array-ref h.xs 0).a)))
+
+(define (untaken-and [c : bool]) : i64
+  (let
+    [h (make-a 1)]
+    [o
+      (begin
+        (set! h (make-a 5))
+        (array-ref
+          h.xs
+          (if (and
+            c
+            (begin
+              (set! h (make-a 7))
+              true))
+            1
+            0)))]
+    (set! o.a 9)
+    (+ (* 10 o.a) (array-ref h.xs 0).a)))
+
+(define (untaken-or [c : bool]) : i64
+  (let
+    [h (make-a 1)]
+    [o
+      (begin
+        (set! h (make-a 5))
+        (array-ref
+          h.xs
+          (if (or
+            c
+            (begin
+              (set! h (make-a 7))
+              true))
+            0
+            1)))]
+    (set! o.a 9)
+    (+ (* 10 o.a) (array-ref h.xs 0).a)))
+
+(define (untaken-loop [c : bool]) : i64
+  (let
+    [h (make-a 1)]
+    [o
+      (begin
+        (set! h (make-a 5))
+        (array-ref
+          h.xs
+          (begin
+            (while c
+              (set! h (make-a 7))
+              (set! c false))
+            0)))]
+    (set! o.a 9)
+    (+ (* 10 o.a) (array-ref h.xs 0).a)))
+
+(define (untaken-return [c : bool]) : i64
+  (let
+    [h (make-a 1)]
+    [o
+      (begin
+        (set! h (make-a 5))
+        (array-ref
+          h.xs
+          (begin
+            (when c (set! h (make-a 7)) (return 3))
+            0)))]
+    (set! o.a 9)
+    (+ (* 10 o.a) (array-ref h.xs 0).a)))
+
+(define (untaken-inner-let [c : bool]) : i64
+  (let
+    [h (make-a 1)]
+    [o
+      (begin
+        (set! h (make-a 5))
+        (array-ref
+          h.xs
+          (let
+            [at
+              (if c
+                (begin
+                  (set! h (make-a 7))
+                  1)
+                0)]
+            at)))]
+    (set! o.a 9)
+    (+ (* 10 o.a) (array-ref h.xs 0).a)))
+
+(define (untaken-source [c : bool]) : i64
+  (let
+    [h (make-a 1)]
+    [o
+      (begin
+        (set! h (make-a 5))
+        (array-ref
+          h.xs
+          (if c
+            (begin
+              (set! h (make-a 7))
+              1)
+            0)))]
+    (set! (array-ref h.xs 0).a 9)
+    (+ (* 10 o.a) (array-ref h.xs 0).a)))
+
+(define (make-rows [n : i64]) : (Array (Array S 2) 2)
+  (array (array (make n) (make 6)) (array (make n) (make 6))))
+
+(define (untaken-row [c : bool]) : i64
+  (let
+    [h (make-rows 1)]
+    [o
+      (begin
+        (set! h (make-rows 5))
+        (array-ref
+          (array-ref h 0)
+          (if c
+            (begin
+              (set! h (make-rows 7))
+              1)
+            0)))]
+    (set! o.a 9)
+    (+ (* 10 o.a) (array-ref (array-ref h 0) 0).a)))
+
+(define (untaken-assigned [c : bool]) : i64
+  (let
+    [h (make-a 1)]
+    [o (make 1)]
+    (set!
+      o
+      (begin
+        (set! h (make-a 5))
+        (array-ref
+          h.xs
+          (if c
+            (begin
+              (set! h (make-a 7))
+              1)
+            0))))
+    (set! o.a 9)
+    (+ (* 10 o.a) (array-ref h.xs 0).a)))
+
+(define (untaken-with [c : bool]) : i64
+  (let
+    [h (make-a 1)]
+    (with
+      ([o
+          (begin
+            (set! h (make-a 5))
+            (array-ref
+              h.xs
+              (if c
+                (begin
+                  (set! h (make-a 7))
+                  1)
+                0)))
+          drop-s])
+      (set! o.a 9)
+      (+ (* 10 o.a) (array-ref h.xs 0).a))))
+
+(define (untaken-cleanup [c : bool]) : i64
+  (let
+    [h (make-a 1)]
+    (with
+      ([o
+          (begin
+            (set! h (make-a 5))
+            (array-ref
+              h.xs
+              (if c
+                (begin
+                  (set! h (make-a 7))
+                  1)
+                0)))
+          drop-s])
+      (set! (array-ref h.xs 0).a 9))
+    (array-ref h.xs 0).a))
+
+;; A view of a variable's part, bound again or assigned, is not the variable's
+;; storage to take: the variable still owns it after the view ends.
+(define (view-bound) : i64
+  (let
+    [g (make-g 1)]
+    (let
+      [u (& g).m]
+      [t u]
+      t.a)
+    (let
+      [o g.s]
+      (set! g.s.a 9)
+      (+ (* 10 o.a) g.s.a))))
+
+(define (view-bound-reassigned [c : bool]) : i64
+  (let
+    [g (make-g 1)]
+    [o
+      (begin
+        (set! g (make-g 5))
+        (let
+          [u (& g).m]
+          [t u]
+          (if c
+            t.a
+            0))
+        g.s)]
+    (set! o.a 9)
+    (+ (* 10 o.a) g.s.a)))
+
+(define (view-assigned [c : bool]) : i64
+  (let
+    [g (make-g 1)]
+    [o
+      (begin
+        (set! g (make-g 5))
+        (let
+          [u (& g).m]
+          (set!
+            u
+            (if c
+              (make-m 3)
+              (make-m 4)))
+          u.a)
+        g.s)]
+    (set! o.a 9)
+    (+ (* 10 o.a) g.s.a)))
+
+;; The owner moved in the first round is cleaned up, not the one that refills it.
+(define (view-bound-moved) : i64
+  (let
+    [g (make-g 1)]
+    [seen : i64 0]
+    (for [i (iterator.range 0 2)]
+      (set! g (make-g (+ i 1)))
+      (let
+        [u (& g).m]
+        [t u]
+        (+= seen t.a))
+      (when (= i 0) (with ([o g.m drop-m]) (set! g (make-g 8)))))
+    (+ (* 10 seen) g.m.a)))
+
 (define (main) : i64
   (begin
     (check "let begin" (let-begin) 95 0)
@@ -432,6 +719,24 @@
     (check "with moved" (with-moved) 7 5)
     (check "with moved if" (with-moved-if true) 7 5)
     (check "with moved if else" (with-moved-if false) 7 8)
+    (check "untaken if" (untaken-if false) 95 0)
+    (check "untaken match" (untaken-match 2) 95 0)
+    (check "untaken and" (untaken-and false) 95 0)
+    (check "untaken or" (untaken-or true) 95 0)
+    (check "untaken loop" (untaken-loop false) 95 0)
+    (check "untaken return" (untaken-return false) 95 0)
+    (check "untaken inner-let" (untaken-inner-let false) 95 0)
+    (check "untaken source" (untaken-source false) 59 0)
+    (check "untaken row" (untaken-row false) 95 0)
+    (check "untaken assigned" (untaken-assigned false) 95 0)
+    (check "untaken with" (untaken-with false) 95 9)
+    (check "untaken cleanup" (untaken-cleanup false) 9 5)
+    (check "taken if" (untaken-if true) 97 0)
+    (check "taken with" (untaken-with true) 97 9)
+    (check "view bound" (view-bound) 19 0)
+    (check "view bound reassigned" (view-bound-reassigned true) 95 0)
+    (check "view assigned" (view-assigned true) 95 0)
+    (check "view bound moved" (view-bound-moved) 32 1)
     (if (= failures 0)
       42
       1)))

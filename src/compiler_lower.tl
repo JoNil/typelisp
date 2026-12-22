@@ -14853,6 +14853,11 @@
 ;; made it, holds it. An assignment inside that expression gives an outer local
 ;; a new home too (`lower-local-assignment-rebind?`), and that home stays the
 ;; outer local's whichever inner name its value was read through.
+;; The root's name answers this, not the roots `env`'s variables have now: an
+;; assignment in a branch moves its local's root on the other path too. A home
+;; given by an assignment keeps the local's name while that is bound: a binding
+;; takes over only an unshared root, and a moved value only when its root's
+;; owner is never written.
 (define (lower-fresh-root-unshared?
   [s : LowerState]
   [env : (& sym_i64_env.SymI64Env)]
@@ -14862,23 +14867,9 @@
     (< root mark)
     (!= (lower-state-storage-root-kind s root) lower-storage-kind-fresh))
     false
-    ;; Only a binding names a root, so an unnamed one is held by none.
-    (if (< (lower-state-storage-root-name s root) 0)
-      true
-      (let
-        [cursor : i64 env.head]
-        (while (>= cursor 0)
-          (let
-            [binding : sym_i64_env.SymI64Binding
-              (sym_i64_env.sym-i64-head-binding-or
-                (&
-                  (sym_i64_env.SymI64Env env.store-address cursor env.key-bloom))
-                -1)]
-            (when
-              (= (lower-state-storage-root s binding.value) root)
-              (return false))
-            (set! cursor binding.parent)))
-        true))))
+    (let
+      [owner : i64 (lower-state-storage-root-name s root)]
+      (or (< owner 0) (not (sym_i64_env.sym-i64-contains-id env owner))))))
 
 ;; True when `var-id` is bound to `name` as the owner of its own storage: the
 ;; var points into a root whose owning binding is exactly `name`.
@@ -32802,11 +32793,15 @@
                                           assign-state
                                           id
                                           (& assign-ir))
+                                        ;; Not `id`'s root: a branch's value has
+                                        ;; none, and `id` may be a view whose
+                                        ;; old root is another local's.
                                         (lower-state-storage-root-name-note!
                                           assign-state
-                                          (lower-state-storage-root
+                                          (lower-fresh-root-min
                                             assign-state
-                                            id)
+                                            (& assign-ir)
+                                            true)
                                           name-id)
                                         (lower-state-emit-at-id
                                           scope.ctx
@@ -46249,7 +46244,8 @@
 ;; A `let` initialized by moving a whole move-only binding may take over its
 ;; storage instead of copying it (move elision): the graph has checked that the
 ;; moved binding is never read again, and the written-roots scan shows it is
-;; never reassigned, so no other name reaches that storage afterwards. A raw
+;; never reassigned, so no other name reaches that storage afterwards. A view's
+;; storage is another binding's, whose name must not be written either. A raw
 ;; address escaping the body could still reach it, so the body must have none.
 ;; A parameter's incoming storage (a `param` root) never qualifies: a by-value
 ;; aggregate arrives as the address of its caller's argument, which may be a
@@ -46263,18 +46259,21 @@
   [source : i64]
   [init-ty : (& ast.AstType)]
   [var-id : i64]) : bool
-  (and
-    (lower-moved-storage-adoptable?
-      ctx
-      state
-      init-ty
-      (lower-state-storage-root state var-id))
-    (>= source 0)
-    (not (tc_core.tc-dotted-place-name-id? ctx type-env source))
-    (not
-      (compiler-lower-function-state-name-written?
-        (lower-state-function-state state)
-        source))))
+  (let
+    [function-state : CompilerLowerFunctionState
+      (lower-state-function-state state)]
+    [root : i64 (lower-state-storage-root state var-id)]
+    (and
+      (lower-moved-storage-adoptable? ctx state init-ty root)
+      (>= source 0)
+      (not (tc_core.tc-dotted-place-name-id? ctx type-env source))
+      (not (compiler-lower-function-state-name-written? function-state source))
+      (let
+        [owner : i64 (lower-state-storage-root-name state root)]
+        (or
+          (< owner 0)
+          (not
+            (compiler-lower-function-state-name-written? function-state owner)))))))
 
 ;; What `let` and `with` both ask of a moved value's storage `root` before the
 ;; new binding takes it over. Each then shows that nothing writes it by the old
