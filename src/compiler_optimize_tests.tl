@@ -113511,10 +113511,10 @@ i0.cont:
     [loop-label : i64 (ir.compiler-ir-label "loop")]
     [blocks (opt.opt-function-blocks (& out.func))]
     (test.assert-true
-      (!= out.memos.licm-noop-storage 0)
+      (!= out.memos.licm-noop-gen -1)
       "early licm (late?=false) must record its no-op memo on bitcast-only loop")
     (test.assert-true
-      (= out.memos.post-lftr-licm-noop-storage 0)
+      (= out.memos.post-lftr-licm-noop-gen -1)
       "post_lftr_licm (late?=true) must rewrite and leave its no-op memo unset")
     (test.assert-true
       (> (opt-test-count-bitcast-in-label blocks entry-label) 0)
@@ -113699,8 +113699,7 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.memos.licm-noop-storage before-storage)
-      (set! state.memos.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-gen before-gen)
       (let
         [taken : ir.CompilerIrBlockList (opt.opt-pass-take-blocks! state)]
         [after : opt.OptPassState
@@ -113722,11 +113721,7 @@ i0.cont:
           (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
           "copy_fwd edit must allocate fresh block storage")
         (test.assert-true
-          (not
-            (opt.opt-pass-same-body?
-              (& after.func)
-              after.memos.licm-noop-storage
-              after.memos.licm-noop-frame))
+          (!= after.body-gen after.memos.licm-noop-gen)
           "copy_fwd edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
@@ -113776,8 +113771,7 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.memos.licm-noop-storage before-storage)
-      (set! state.memos.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-gen before-gen)
       (let
         [taken : ir.CompilerIrBlockList (opt.opt-pass-take-blocks! state)]
         [after : opt.OptPassState
@@ -113801,11 +113795,7 @@ i0.cont:
           (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
           "nrvo edit must allocate fresh block storage")
         (test.assert-true
-          (not
-            (opt.opt-pass-same-body?
-              (& after.func)
-              after.memos.licm-noop-storage
-              after.memos.licm-noop-frame))
+          (!= after.body-gen after.memos.licm-noop-gen)
           "nrvo edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
@@ -113848,8 +113838,7 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.memos.licm-noop-storage before-storage)
-      (set! state.memos.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-gen before-gen)
       (let
         [taken : ir.CompilerIrBlockList (opt.opt-pass-take-blocks! state)]
         [after : opt.OptPassState
@@ -113871,11 +113860,7 @@ i0.cont:
           (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
           "slot_fwd join edit must allocate fresh block storage")
         (test.assert-true
-          (not
-            (opt.opt-pass-same-body?
-              (& after.func)
-              after.memos.licm-noop-storage
-              after.memos.licm-noop-frame))
+          (!= after.body-gen after.memos.licm-noop-gen)
           "slot_fwd join edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))

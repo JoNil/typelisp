@@ -5474,7 +5474,7 @@
       [_ (Keep)])))
 
 ;; Sweep owned blocks inside their instruction arrays. The block array is fresh,
-;; because the no-op memos (`opt-pass-block-storage`) name a body by its address.
+;; because stages tell a changed body by its address (`opt-pass-block-storage`).
 (define (opt-dce-move-blocks
   [items : (&mut (__tl_dyn-array i32))]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
@@ -110807,11 +110807,9 @@
   (verdict OptSsaVerdict))
 
 (defstruct OptPassMemos
-  ;; Exact no-op body memos for licm and post_lftr_licm across rounds.
-  (licm-noop-storage u64)
-  (licm-noop-frame i64)
-  (post-lftr-licm-noop-storage u64)
-  (post-lftr-licm-noop-frame i64)
+  ;; The `body-gen` licm and post_lftr_licm last left unchanged, -1 for none.
+  (licm-noop-gen i64)
+  (post-lftr-licm-noop-gen i64)
   ;; Optional caller-owned reusable scratch arena handle for cvp_range (0 = standalone).
   (range-scratch i64))
 
@@ -110870,7 +110868,7 @@
       changed?
       false
       false
-      (OptPassMemos 0 -1 0 -1 0))))
+      (OptPassMemos -1 -1 0))))
 
 (define (opt-pass-analysis-valid? [analysis : (& OptAnalysisCache)]) : bool
   (match analysis
@@ -112705,10 +112703,7 @@
             (or
               (opt-verify-diagnostics-active?)
               compiler-opt-debug-trace-passes))
-          (opt-pass-same-body?
-            (& s.func)
-            s.memos.licm-noop-storage
-            s.memos.licm-noop-frame))
+          (= licm-gen s.memos.licm-noop-gen))
           s
           (opt-loop-only
             s
@@ -112731,10 +112726,7 @@
                   representations)))))
         "licm")]
     [_licm-memo : unit
-      (when
-        (= s.body-gen licm-gen)
-        (set! s.memos.licm-noop-storage (opt-pass-body-storage (& s.func)))
-        (set! s.memos.licm-noop-frame (opt-pass-frame s)))]
+      (when (= s.body-gen licm-gen) (set! s.memos.licm-noop-gen licm-gen))]
     ;; The lowerer's checked moves into owned places arrive as `store_owned`;
     ;; everything below LICM reads them as the ordinary `store_ptr` they are.
     [s
@@ -112983,10 +112975,7 @@
       (if (and
         (not
           (or (opt-verify-diagnostics-active?) compiler-opt-debug-trace-passes))
-        (opt-pass-same-body?
-          (& s.func)
-          s.memos.post-lftr-licm-noop-storage
-          s.memos.post-lftr-licm-noop-frame))
+        (= post-licm-gen s.memos.post-lftr-licm-noop-gen))
         (opt-pass-observed s "post_lftr_licm")
         (opt-stage-ssa-loop
           "post_lftr_licm"
@@ -113006,10 +112995,7 @@
     [_post-licm-memo : unit
       (when
         (= s.body-gen post-licm-gen)
-        (set!
-          s.memos.post-lftr-licm-noop-storage
-          (opt-pass-body-storage (& s.func)))
-        (set! s.memos.post-lftr-licm-noop-frame (opt-pass-frame s)))]
+        (set! s.memos.post-lftr-licm-noop-gen post-licm-gen))]
     ;; Invariant-offset Gep splitting. Two orderings pin it here. It has to
     ;; follow bce_version, because only the fast clone drops the BoundsCheck
     ;; that keeps the `invariant + counter` Add multi-use, and a split that
