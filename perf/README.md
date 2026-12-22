@@ -76,8 +76,9 @@ scripts/check-instruction-counts.sh --update-c-baseline --benchmarks <case>
 
 ### `self_compile`
 
-`self_compile/compile_cli_opt1` is the Cachegrind `Ir` of the bootstrap
-fixpoint compiler compiling `src/main.tl` at opt1. Unlike the benchmark rows it
+`self_compile/compile_cli_opt1` is the number of user-space instructions the
+bootstrap fixpoint compiler executes to compile `src/main.tl` at opt1, counted
+by the pinned Intel SDE (`-icount`, `scripts/fetch-sde.sh`). Unlike the benchmark rows it
 deliberately measures the full compiler process, and its absolute count depends
 on the environment. On one host and checkout path it is bit-identical from run
 to run, but the path alone changes it: a checkout path 52 characters longer
@@ -90,17 +91,23 @@ of any committed baseline. Since #9307 it is gated main-relative.
 command line, so its values compare directly with earlier hosted runs, and
 writes a record: the value and its measurement identity. The identity is:
 
-- the measured argv (from Cachegrind's `cmd:` line), cwd and environment;
-- a hash of the measurement harness (`scripts/measure-instruction-counts.sh`
-  and `scripts/lib-benchmark.sh`);
+- the measured argv (the count file's `cmd:` line), cwd and environment;
+- a hash of the measurement harness (`scripts/measure-instruction-counts.sh`,
+  `scripts/lib-benchmark.sh` and `scripts/fetch-sde.sh`);
 - the SHA-256 of the measured compiler, and the source commit stamped into it,
   which must be the measured commit;
-- the environment reuse key: ImageOS, valgrind, `as`, `ld`, workspace path
-  and architecture.
+- the environment reuse key: ImageOS, the SDE release, archive hash and
+  emulated chip, `as`, `ld`, workspace path and architecture.
+
+The compiler runs natively under SDE's Haswell model with address-space
+randomization off, so neither the runner's CPU features nor its random address
+layout reaches the count. A count file that is missing, truncated or names any
+thread but the first fails the measurement. A record counted by Cachegrind,
+before SDE, stays readable but compares with nothing, so its commit is measured
+again.
 
 The image version, kernel and CPU model are recorded but are not part of the
-key: Cachegrind counts guest user-space instructions of a static binary, and
-hosted runners alternate kernels (`-aws`, `-azure`), so a kernel difference
+key: SDE counts user-space instructions of a static binary, and hosted runners alternate kernels (`-aws`, `-azure`), so a kernel difference
 reuses the reference instead of re-measuring it. A record published before the
 kernel was recorded as `info.kernel` (it then carried `key.kernel`) stays
 readable: a missing kernel is recorded as unknown and never blocks reuse.
@@ -512,7 +519,7 @@ Disposable output directories must remain inside the checkout's `target/`;
 the scripts validate that boundary before clearing a previous output.
 
 The required CI lane that runs the Linux instruction-count gates
-(`scripts/ci-gates.d/*.tsv`; today `CI lane linux-2`) uploads
+(`scripts/ci-gates.d/*.tsv`; today `CI lane linux-1`) uploads
 `c-comparison-provenance-<lane>-r<run>-a<attempt>` on success or failure, with
 both suites' records, summaries, checked rows and numerical diffs. Its
 recorded repository, workflow, run ID, attempt, job and commit identify the
@@ -748,7 +755,7 @@ with phases `body`, `dce_escape`, `compact`, `clone`, and `restore`.
 Pull-request CI uploads one `ci-timing-Linux` and one `ci-timing-Windows`
 artifact per run (`target/ci-timing/<host>.tsv`, written by `ci-verify.sh` when
 `TYPELISP_CI_TIMING=1`). Each host's required-check aggregator merges them
-from its two CI lanes (`scripts/README.md`, CI lanes): each gate's rows come
+from its CI lanes (`scripts/README.md`, CI lanes): each gate's rows come
 from the lane that owns it, and the complete-verification row is the slowest
 lane's verification time. Each lane also uploads its own rows as
 `ci-timing-<lane>-r<run>-a<attempt>`. They record every gate's wall time and

@@ -1,0 +1,2 @@
+prebound_selected_return_reject|check-fail|tests/safety/prebound_imports/selected_reject.tl|tests/safety/prebound_imports/selected.tl:4:3|error[E0206]: typecheck: return type mismatch: expected i64, found bool
+prebound_aliased_arity_reject|check-fail|tests/safety/prebound_imports/aliased_reject.tl|tests/safety/prebound_imports/aliased.tl:5:15|error[E0202]: typecheck: call arity mismatch: cpuid expected 1 argument, got 2 arguments

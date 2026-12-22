@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/mir_zero_divisor_shared_stub.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The -Os run and the jump targets are checked through asm-shape.d/mir-zero-divisor-shared-stub.cases.

@@ -118,9 +118,10 @@ payloads by value and a `(Box T)` payload as `(& T)`.
 
 `Slice` is an unsized borrowed referent, so only `(& r (Slice t))` and
 `(&mut r (Slice t))` are runtime forms; a bare `(Slice t)` cannot be a value,
-field, or ordinary parameter. At an exact typed call boundary, an explicit
-fixed-array borrow unsizes to the same-mutability Slice parameter (`(& items)`
-to `& Slice`, or `(&mut items)` to `&mut Slice`); a bare array is never
+field, or ordinary parameter. As an argument of a typed call or of a struct or
+enum constructor, an explicit fixed-array borrow unsizes to the same-mutability
+Slice parameter or field (`(& items)` to `& Slice`, or `(&mut items)` to
+`&mut Slice`); a bare array is never
 auto-borrowed for this conversion. The checked `slice-view` and
 `slice-mut-view` builtins accept fixed arrays or private dynamic buffers,
 suitable references, or existing Slice views and return allocation-free,
@@ -365,8 +366,9 @@ descriptor values. Non-capturing lambdas use static descriptors; capturing
 lambdas snapshot supported captures (scalars, function values, `String`,
 aggregates, fixed arrays — recursively deep-copied) into heap environments
 that outlive the creating frame. Local non-escaping closures may capture
-immutable references; escaping closures reject reference captures, and
-mutation of captured names is rejected by design. A borrow of a by-value
+immutable references; escaping closures reject reference captures. A lambda
+may not write or mutably borrow a by-value capture or a part of it: copy it into
+a `let` in the lambda, or capture a `&mut` reference. A borrow of a by-value
 capture borrows the lambda's own copy, so it cannot outlive the call; capture
 a reference to the enclosing binding to return or store a borrow of it.
 Direct, mutual, and supported indirect function-value tail calls are optimized

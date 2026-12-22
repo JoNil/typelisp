@@ -1695,14 +1695,14 @@
       [initial-spilled : i64
         (compiler-reg-call-hole-spilled-value-count (& plan) count)]
       [split-res : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           (ast.ast-node-pool-reader-type-segment-bases)
           Linux
           (& func)
           (- 0 1)
           type-info
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [split-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split-res)]
       [rw : reg.CompilerRegCallSaveRewrite
@@ -5670,14 +5670,14 @@
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           func
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       (match (& sp)
         [(Split _ _ splan _ _) (test-rewritten-ir-no-interference? func splan)]))))
 
@@ -7460,10 +7460,61 @@
 
 ;; W3 step (c). The frozen-global answer is a PROGRAM fact the backend seeds, so
 ;; the gates are: unseeded (the default) refuses; seeded-and-not-a-cell-writer
-;; admits; a global the seeding walk saw written or address-taken refuses; and a
-;; narrow var type refuses (the cell read is always a full word, a narrow slot
+;; admits; a global the seeding walk saw written or address-taken refuses; a cell
+;; another object can name refuses (#12603); and a narrow var type refuses (the cell read is always a full word, a narrow slot
 ;; reloads extended). Both spellings of the read -- `mov %v <- Global g` and
 ;; `load %v, @g` -- must retain their respective operand interpretations.
+(cfg
+  test
+  (define (compiler-reg-seed-frozen-globals! [text : String]) : unit
+    (match (irt.program text)
+      [(Program globals functions externs _)
+        (begin
+          (reg.compiler-reg-frozen-globals-begin!)
+          (reg.compiler-reg-frozen-globals-finish!
+            (& globals)
+            (& functions)
+            (& externs)))])))
+
+;; Only a cell that this program alone can name is frozen: not one another object
+;; defines, not one it provides to a linked archive, and none of a library.
+(cfg
+  test
+  (define (compiler-reg-shared-global-not-frozen-ok?) : bool
+    (let
+      [cell : i64
+        (ir.compiler-ir-symbol-id (ir.compiler-ir-test-symbol "frozen"))]
+      [own "global @frozen : i64 = 7\n"]
+      [other "global @other : i64 = 7\n"]
+      [declare "extern @frozen symbol \"frozen\" : i64 abi typelisp"]
+      [main "\nfunction @main() -> unit vars 0 {\nentry:\nreturn\n}"]
+      [exported "\nfunction @exported() -> unit vars 0 {\nentry:\nreturn\n}"]
+      [own-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals! (str_cat.str-cat (& own) (& main)))
+          (reg.compiler-reg-global-frozen? cell))]
+      [foreign-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals!
+            (str_cat.str-cat (& other) (& declare) (& main)))
+          (reg.compiler-reg-global-frozen? cell))]
+      [provided-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals!
+            (str_cat.str-cat (& own) (& declare) " weak" (& main)))
+          (reg.compiler-reg-global-frozen? cell))]
+      [library-frozen? : bool
+        (begin
+          (compiler-reg-seed-frozen-globals!
+            (str_cat.str-cat (& own) (& exported)))
+          (reg.compiler-reg-global-frozen? cell))]
+      (reg.compiler-reg-frozen-globals-begin!)
+      (and
+        own-frozen?
+        (not foreign-frozen?)
+        (not provided-frozen?)
+        (not library-frozen?)))))
+
 (cfg
   test
   (define (compiler-reg-remat-frozen-global-ok?) : bool
@@ -7477,8 +7528,8 @@
             (& cell)
             (& (compiler-reg-i64-ty))
             false))]
-      (reg.compiler-reg-frozen-globals-begin!)
-      (reg.compiler-reg-frozen-globals-finish!)
+      (compiler-reg-seed-frozen-globals!
+        "global @frozen : i64 = 7\nfunction @main() -> unit vars 0 {\nentry:\nreturn\n}")
       (let
         [seeded? : bool
           (reg.compiler-reg-remat-recompute-value?
@@ -8549,6 +8600,32 @@
             (& vector-pool))
           (cabi.compiler-abi-vector-register-id 6))))))
 
+;; #12514: two mask parameters last read by the first instruction are both
+;; live in the prologue, so they need two homes.
+(cfg
+  test
+  (define (compiler-reg-mask-entry-touch-home [pre-end : i64] [end : i64]) : i64
+    (compiler-reg-xmm-ownership-fixed-home
+      (cabi.compiler-abi-mask-register-id 1)
+      (& (compiler-reg-xmm-ownership-intervals 0 pre-end 0 end))
+      0
+      end
+      (& (reg.compiler-reg-mask-registers)))))
+
+(cfg
+  test
+  (define (compiler-reg-mask-entry-touch-ok?) : bool
+    (and
+      (=
+        (compiler-reg-mask-entry-touch-home 0 0)
+        (cabi.compiler-abi-mask-register-id 2))
+      (=
+        (compiler-reg-mask-entry-touch-home 0 4)
+        (cabi.compiler-abi-mask-register-id 2))
+      (=
+        (compiler-reg-mask-entry-touch-home 4 0)
+        (cabi.compiler-abi-mask-register-id 2)))))
+
 (cfg
   test
   (define (compiler-reg-dense-mask-on-vector-homes-ok?) : bool
@@ -9538,6 +9615,14 @@
     (test.assert-true
       (compiler-reg-xmm-physical-ownership-ok?)
       "XMM-family physical ownership rejects overlap and permits liveness holes")))
+
+(cfg
+  test
+  (test
+    regalloc-mask-entry-touch
+    (test.assert-true
+      (compiler-reg-mask-entry-touch-ok?)
+      "Mask parameters last read by the first instruction take separate homes")))
 
 (cfg
   test
@@ -17504,6 +17589,7 @@
     (cfg test (compiler-reg-remat-recompute-classifier-ok?) true)
     (cfg test (compiler-reg-remat-literal-assignment-ok?) true)
     (cfg test (compiler-reg-remat-frozen-global-ok?) true)
+    (cfg test (compiler-reg-shared-global-not-frozen-ok?) true)
     (cfg test (compiler-reg-remat-discount-weights-ok?) true)
     (cfg test (compiler-reg-remat-spill-weight-eviction-ok?) true)
     (cfg test (compiler-reg-remat-parameters-poisoned-ok?) true)
@@ -23023,14 +23109,14 @@
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types (& func))]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& func)
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-x : bool false]
@@ -23133,25 +23219,25 @@
          }")]
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [sp-c : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& f-call)
           (- 0 1)
           (compiler-reg-function-var-types (& f-call))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [p-c (reg.compiler-reg-call-hole-split-plan sp-c)]
       [le-c (reg.compiler-reg-plan-caller-save-loop-edit (& p-c))]
       [sp-a : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& f-addr)
           (- 0 1)
           (compiler-reg-function-var-types (& f-addr))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [p-a (reg.compiler-reg-call-hole-split-plan sp-a)]
       [le-a (reg.compiler-reg-plan-caller-save-loop-edit (& p-a))]
       [c-has-xmm : bool false]
@@ -23233,14 +23319,14 @@
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types (& func))]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Windows
           (& func)
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-xmm : bool false]
@@ -23298,14 +23384,14 @@
          }")]
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& func)
           (- 0 1)
           (compiler-reg-function-var-types (& func))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [p (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& p))]
       (test.assert-true

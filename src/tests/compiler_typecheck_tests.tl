@@ -7427,7 +7427,7 @@
     (let
       [g : (-> unit) (lambda () : unit (set! n 1))]
       (begin (g) n))))"
-      "typecheck: lambda cannot assign captured binding")
+      "typecheck: lambda cannot assign or mutably borrow captured binding `n`")
     (compiler-typecheck-error-ok?
       (compiler-typecheck-with-arena-source
         "(define (main) : i64
@@ -7438,7 +7438,7 @@
       (let
         [g : (-> unit) (lambda () : unit (with-escape scratch (set! n 1)))]
         (begin (g) n)))))")
-      "typecheck: lambda cannot assign captured binding")
+      "typecheck: lambda cannot assign or mutably borrow captured binding `n`")
     (compiler-typecheck-ok?
       "(defstruct Boxed (value i64))
 (define (score [n : i64] [box : Boxed]) : i64
@@ -13416,6 +13416,10 @@
     (compiler-typecheck-error-ok?
       (compiler-typecheck-with-cpu-source
         "(define (main) : i64 (begin (cpuid \"x\" 0) 0))")
+      "typecheck: unbound name cpuid")
+    (compiler-typecheck-error-ok?
+      "(import stdlib.cpu.cpuid)
+(define (main) : i64 (begin (cpuid \"x\" 0) 0))"
       "typecheck: call `cpuid` argument 1 (parameter `leaf`) type mismatch: expected i64, found String")
     (compiler-typecheck-runtime-stdlib-no-import-tests-ok?)
     (compiler-typecheck-stdlib-error-ok?

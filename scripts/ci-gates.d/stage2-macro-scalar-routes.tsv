@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-macro-scalar-routes	2	all	stage2 macro scalar routes	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/macro-scalar-routes.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that macro bodies with scalar arithmetic of every integer type give the same result from the native TLCI code of a dependency and from source CTFE, cold and prebuilt, at O0 to Os (#12475).

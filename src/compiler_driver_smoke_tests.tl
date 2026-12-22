@@ -1101,11 +1101,13 @@
                     level)))]
             (ast.ast-node-pool-reader-use! restore-reader)
             ok)]
+        [(InvalidSysroot _) (io.panic "unexpected strict sysroot error")]
         [(Err diag _)
           (compiler-driver-reader-context-smoke-fail
             (str_cat.str-cat
               "state B lower failed: "
               (cdiag.compiler-diagnostic-render (deref diag))))])]
+    [(InvalidSysroot _) (io.panic "unexpected strict sysroot error")]
     [(Err diag _)
       (compiler-driver-reader-context-smoke-fail
         (str_cat.str-cat
@@ -1323,6 +1325,7 @@
                     (driver.compiler-driver-state-typecheck state-b)
                     (driver.compiler-driver-state-owned-lower-state state-b))
                   level))]
+            [(InvalidSysroot _) (io.panic "unexpected strict sysroot error")]
             [(Err diag _)
               (compiler-driver-reader-context-smoke-fail
                 (str_cat.str-cat
@@ -1547,6 +1550,8 @@
 ;; the struct node. Both carry the nominal display name, a view into
 ;; intern-owned storage. Compiling the same file again on a reused debug state,
 ;; after another state ran in between, must render names the debug graph owns.
+;; The rows are matched from the line start: the `.macro` preamble always holds
+;; the bare directive names.
 (define (compiler-driver-debug-recursive-nominal-ok?) : bool
   (let
     [paths : cli.CompilerInvocationPaths (cli.compiler-invocation-paths)]
@@ -1579,14 +1584,10 @@
         false)]
     (and
       (> (string.string-length other) 0)
-      (compiler-driver-pic-smoke-contains?
-        (& first)
-        "    .tl_dwarf_type 0, 16, ")
-      (compiler-driver-pic-smoke-contains?
-        (& again)
-        "    .tl_dwarf_type 0, 16, ")
+      (compiler-driver-pic-smoke-contains? (& first) "\n.tl_dwarf_type 0, 16, ")
+      (compiler-driver-pic-smoke-contains? (& again) "\n.tl_dwarf_type 0, 16, ")
       (compiler-driver-pic-smoke-contains? (& again) "\"Node\"\n")
-      (compiler-driver-pic-smoke-contains? (& again) "    .tl_dwarf_member ")
+      (compiler-driver-pic-smoke-contains? (& again) "\n.tl_dwarf_member ")
       (string.eq first again))))
 
 (define (compiler-driver-debug-recursive-nominal-smoke-main) : i64
@@ -1649,7 +1650,7 @@
           (>= level 1)
           level)
           [(Ok _ _ _ _ _ _ _) true]
-          [(Err _ _) false]))]
+          [_ false]))]
     ;; Mirror the outer emit boundary: retire pending source storage, drop the
     ;; retained reader, and return from a frontend only if one was installed.
     [_emit-boundary : unit

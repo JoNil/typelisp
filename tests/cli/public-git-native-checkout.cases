@@ -228,6 +228,8 @@ done
 attempt staging '' staging 0
 printf 'HTTP/1.1 401 private\r\nX-Private: https://private@example.invalid\r\nContent-Length: 0\r\n\r\n' > "$root/FETCH"
 attempt authentication '' authentication 2
+printf 'HTTP/1.1 200 OK\r\nContent-Type: application/x-git-upload-pack-result\r\nContent-Length: 100663296\r\n\r\n' > "$root/FETCH"
+attempt wire-limit 'exceeded the fetch limits' limit 2
 rm "$root/FETCH"
 if [ "$6" = linux-x86_64 ]; then
     for fault in cancel swapped-file swapped-dir publication cleanup; do
@@ -339,7 +341,7 @@ sh grep -Fq '1 | (package (name "broken")' "{{dir}}/manifest.human"
 sh grep -q 'typelisp.pkg' "{{dir}}/manifest.human" && ! grep -Eq '_staging|dep-[0-9]+-[0-9]+' "{{dir}}/manifest.human" "{{dir}}/manifest.events"
 test ! -e "{{dir}}/m/typelisp.lock"
 sh test -z "$(find "{{dir}}/m/target/typelisp/cache/packages/v2" -mindepth 2 -type d -print -quit)"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 step connection-refused
 exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/p/typelisp.pkg" > "{{dir}}/events"

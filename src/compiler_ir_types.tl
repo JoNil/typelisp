@@ -4677,6 +4677,57 @@
       (+= index 1))
     found))
 
+;; The global cells this unit defines, by symbol id, except those it provides to
+;; a linked archive. Only `compiler-ir-own-cells` may take that for "nobody else
+;; can write them".
+(define (compiler-ir-defined-cells
+  [globals : (& CompilerIrGlobalSeq)]
+  [externs : (& CompilerIrExternSeq)]) : ir_i64_i64_map.Map
+  (let
+    [provided : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity 8)]
+    [own : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity globals.len)]
+    (for [index (iterator.range 0 externs.len)]
+      (match (& (array-ref externs.slots index))
+        [(Extern name _ _ _ _ _ _ provided? _ _ _ _)
+          (when
+            provided?
+            (ir_i64_i64_map.insert-ref!
+              (&mut provided)
+              (compiler-ir-symbol-id name)
+              1))]))
+    (for [index (iterator.range 0 globals.len)]
+      (match (& (array-ref globals.slots index))
+        [(Global name _ _ _)
+          (let
+            [id : i64 (compiler-ir-symbol-id name)]
+            (unless
+              (ir_i64_i64_map.contains? (& provided) id)
+              (ir_i64_i64_map.insert-ref! (&mut own) id 1)))]))
+    own))
+
+(define (compiler-ir-function-seq-defines-main?
+  [functions : (& CompilerIrFunctionSeq)]) : bool
+  (for [index (iterator.range 0 functions.len)]
+    (match (& (array-ref functions.slots index))
+      [(Function name _ _ _ _ _ _)
+        (when (string.eq (compiler-ir-symbol-text name) "main") (return true))]))
+  false)
+
+;; The global cells that no other object can write, by symbol id: the defined cells
+;; of a closed program. Every other cell can change by name or through an address
+;; taken in a package, the stdlib or C, and no walk of this unit sees that. A unit
+;; without `main` gets no cell at all, whether or not it holds a store: a program
+;; compiled later can name each of its globals, and an instance of its own
+;; `comptime` or generic function is compiled there too. The optimizer and the
+;; register allocator both ask here before they call a cell unwritten.
+(define (compiler-ir-own-cells
+  [globals : (& CompilerIrGlobalSeq)]
+  [functions : (& CompilerIrFunctionSeq)]
+  [externs : (& CompilerIrExternSeq)]) : ir_i64_i64_map.Map
+  (if (compiler-ir-function-seq-defines-main? functions)
+    (compiler-ir-defined-cells globals externs)
+    (ir_i64_i64_map.with-capacity 8)))
+
 (define (compiler-ir-spmd-private-call-callee-error
   [functions : (& CompilerIrFunctionSeq)]
   [private-index : (& private-index ir_i64_i64_map.Map)]

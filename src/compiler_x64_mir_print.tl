@@ -15,6 +15,7 @@
 (import compiler_linux_asm_reader as reader)
 (import compiler_object_archive as archive)
 (import compiler_x64_encode_bytes as enc)
+(import compiler_x64_encode_vector_forms as forms)
 (import compiler_x64_mir_debug as mir_dbg)
 (import compiler_x64_mir_object as mir_obj)
 (import stdlib.arena)
@@ -446,336 +447,78 @@
     [signed (line2 "movsbq" mem (reg-name dst 8))]
     [else (line2 "movzbl" mem (reg-name dst 4))]))
 
-;; Mnemonics of `mir-fp-vop` / `mir-fp-vimm` operations.
-(define (vop-name [k : i64]) : String
-  (cond
-    [(= k mir_obj.mir-vop-paddq) "paddq"]
-    [(= k mir_obj.mir-vop-psubq) "psubq"]
-    [(= k mir_obj.mir-vop-pmuludq) "pmuludq"]
-    [(= k mir_obj.mir-vop-pand) "pand"]
-    [(= k mir_obj.mir-vop-pandn) "pandn"]
-    [(= k mir_obj.mir-vop-por) "por"]
-    [(= k mir_obj.mir-vop-pxor) "pxor"]
-    [(= k mir_obj.mir-vop-pcmpeqd) "pcmpeqd"]
-    [(= k mir_obj.mir-vop-punpcklqdq) "punpcklqdq"]
-    [(= k mir_obj.mir-vop-addps) "addps"]
-    [(= k mir_obj.mir-vop-subps) "subps"]
-    [(= k mir_obj.mir-vop-mulps) "mulps"]
-    [(= k mir_obj.mir-vop-divps) "divps"]
-    [else "sqrtps"]))
-
-(define (vimm-name [k : i64]) : String
-  (cond
-    [(= k mir_obj.mir-vimm-pshufd) "pshufd"]
-    [(= k mir_obj.mir-vimm-shufps) "shufps"]
-    [(= k mir_obj.mir-vimm-psrlq) "psrlq"]
-    [(= k mir_obj.mir-vimm-psllq) "psllq"]
-    [(= k mir_obj.mir-vimm-pslld) "pslld"]
-    [(= k mir_obj.mir-vimm-psrad) "psrad"]
-    [else "psrldq"]))
-
-(define (vex-vop-name [k : i64]) : String
-  (cond
-    [(< k mir_obj.mir-vop-count) (str_cat.str-cat "v" (vop-name k))]
-    [(= k mir_obj.mir-vop-vpbroadcastq) "vpbroadcastq"]
-    [(= k mir_obj.mir-vop-vbroadcastss) "vbroadcastss"]
-    [(= k mir_obj.mir-vop-vpcmpeqq) "vpcmpeqq"]
-    [(= k mir_obj.mir-vop-vpcmpgtq) "vpcmpgtq"]
-    [(or
-        (= k mir_obj.mir-vop-vpmaskmovq-load)
-        (= k mir_obj.mir-vop-vpmaskmovq-store))
-      "vpmaskmovq"]
-    [(= k mir_obj.mir-vop-vblendvpd) "vblendvpd"]
-    [(= k mir_obj.mir-vop-vpunpckhqdq) "vpunpckhqdq"]
-    [else "vmaskmovps"]))
-
-(define (line3 [name : String] [a : String] [b : String] [c : String]) : String
-  (if (or
-    (= (string.string-length (& a)) 0)
-    (= (string.string-length (& b)) 0)
-    (= (string.string-length (& c)) 0))
-    ""
-    (str_cat.str-cat name " " a ", " b ", " c)))
-
-;; Format one VEX `mir-op-fp` instruction (`width` = `mir-fp-vex-width`).
-(define (format-vex-instr
-  [cc : i64]
-  [dst : i64]
-  [src1 : i64]
-  [src2 : i64]
-  [scale : i64]
-  [flags : i64]
-  [imm : i64]
-  [sym-name : (& str)]
-  [rip-disp : i64]) : String
-  (let
-    [float? : bool (= flags mir_obj.mir-fp-vec-float-flag)]
-    [vec? : bool (or float? (= flags mir_obj.mir-fp-vec-int-flag))]
-    [mov-name : String
-      (if float?
-        "vmovups"
-        "vmovdqu")]
-    (cond
-      [(and (= cc mir_obj.mir-fp-load) vec?)
-        (line2
-          mov-name
-          (mem-text src1 src2 scale imm sym-name rip-disp)
-          (reg-name dst 32))]
-      [(and (= cc mir_obj.mir-fp-store) vec?)
-        (line2
-          mov-name
-          (reg-name src2 32)
-          (mem-text-ext src1 dst scale imm sym-name rip-disp true false))]
-      [(and (= cc mir_obj.mir-fp-mov) vec?)
-        (line2 mov-name (reg-name src1 32) (reg-name dst 32))]
-      [(= cc mir_obj.mir-fp-vop)
-        (let
-          [k : i64 (bit-and flags 63)]
-          [mem? : bool (!= (bit-and flags mir_obj.mir-vop-mem-flag) 0)]
-          [w : i64
-            (if (= (bit-and flags mir_obj.mir-vex-l0-flag) 0)
-              32
-              16)]
-          [code : i64 (mir_obj.mir-fp-vop-vex-code k)]
-          [two? : bool (!= (bit-and (shr code 24) 1) 0)]
-          [name : String (vex-vop-name k)]
-          [vv : String (reg-name (bit-and (shr scale 3) 15) w)]
-          [src : String
-            (if mem?
-              (mem-text src1 src2 (bit-and scale 3) imm sym-name rip-disp)
-              "")]
-          (cond
-            [(= k mir_obj.mir-vop-vzeroupper)
-              (if (and (not mem?) (= w 32))
-                "vzeroupper"
-                "")]
-            [(or
-                (< code 0)
-                (and (mir_obj.mir-vop-mem-only? k) (not mem?))
-                (and (not mem?) (or (> src1 15) (> src2 15))))
-              ""]
-            [(mir_obj.mir-vop-mask-store? k)
-              (line3 name (reg-name dst w) vv src)]
-            [(= k mir_obj.mir-vop-vblendvpd)
-              (if (or mem? (< imm 0) (> imm 15))
-                ""
-                (str_cat.str-cat
-                  (line3
-                    name
-                    (reg-name imm w)
-                    (reg-name src2 w)
-                    (reg-name src1 w))
-                  ", "
-                  (reg-name dst w)))]
-            [(and two? mem?) (line2 name src (reg-name dst w))]
-            [two?
-              (line2
-                name
-                (reg-name
-                  src1
-                  (if (or
-                    (= k mir_obj.mir-vop-vpbroadcastq)
-                    (= k mir_obj.mir-vop-vbroadcastss))
-                    16
-                    w))
-                (reg-name dst w))]
-            [mem? (line3 name src vv (reg-name dst w))]
-            [else
-              (line3 name (reg-name src2 w) (reg-name src1 w) (reg-name dst w))]))]
-      [(= cc mir_obj.mir-fp-vimm)
-        (let
-          [k : i64 (bit-and flags 63)]
-          [w : i64
-            (if (= (bit-and flags mir_obj.mir-vex-l0-flag) 0)
-              32
-              16)]
-          (cond
-            [(or (< imm 0) (> imm 255)) ""]
-            [(and (= k mir_obj.mir-vimm-vextracti128) (= w 32))
-              (line3
-                "vextracti128"
-                (imm-text imm)
-                (reg-name src1 32)
-                (reg-name dst 16))]
-            [(= k mir_obj.mir-vimm-pslldq)
-              (line3
-                "vpslldq"
-                (imm-text imm)
-                (reg-name src1 w)
-                (reg-name dst w))]
-            [(and (= k mir_obj.mir-vimm-vpermq) (= w 32))
-              (line3
-                "vpermq"
-                (imm-text imm)
-                (reg-name src1 32)
-                (reg-name dst 32))]
-            [(and (= k mir_obj.mir-vimm-vperm2i128) (= w 32))
-              (str_cat.str-cat
-                (line3
-                  "vperm2i128"
-                  (imm-text imm)
-                  (reg-name src1 32)
-                  (reg-name src2 32))
-                ", "
-                (reg-name dst 32))]
-            [(not (mir_obj.mir-fp-vimm-vex? k)) ""]
-            [else
-              (line3
-                (str_cat.str-cat "v" (vimm-name k))
-                (imm-text imm)
-                (reg-name src1 w)
-                (reg-name dst w))]))]
-      [else ""])))
-
 ;; Opmask register `k` (0..7), or "".
 (define (k-name [k : i64]) : String
   (if (and (>= k 0) (< k 8))
     (str_cat.str-cat "%k" (string.int->string k))
     ""))
 
-;; `a` with the opmask suffix of EVEX `width` (`{%kN}` and `{z}`).
-(define (masked [a : String] [width : i64]) : String
+;; The opmask suffix of vector `width`: "", `{%kN}` or `{%kN}{z}`.
+(define (mask-suffix [width : i64]) : String
   (let
     [m : i64 (- width mir_obj.mir-fp-evex-width)]
     (cond
-      [(= (string.string-length (& a)) 0) ""]
-      [(= (bit-and m 7) 0) (pick-str (= m 0) a "")]
-      [(>= m 8) (str_cat.str-cat a "{" (k-name (bit-and m 7)) "}{z}")]
-      [else (str_cat.str-cat a "{" (k-name m) "}")])))
+      [(<= m 0) ""]
+      [(>= m 8) (str_cat.str-cat "{" (k-name (bit-and m 7)) "}{z}")]
+      [else (str_cat.str-cat "{" (k-name m) "}")])))
 
-(define (pick-str [c : bool] [a : String] [b : String]) : String
-  (if c
-    a
-    b))
-
-(define (evex-vop-name [k : i64]) : String
-  (cond
-    [(= k mir_obj.mir-vop-paddq) "vpaddq"]
-    [(= k mir_obj.mir-vop-psubq) "vpsubq"]
-    [(= k mir_obj.mir-vop-pand) "vpandq"]
-    [(= k mir_obj.mir-vop-pandn) "vpandnq"]
-    [(= k mir_obj.mir-vop-por) "vporq"]
-    [(= k mir_obj.mir-vop-pxor) "vpxord"]
-    [(= k mir_obj.mir-vop-addps) "vaddps"]
-    [(= k mir_obj.mir-vop-subps) "vsubps"]
-    [(= k mir_obj.mir-vop-mulps) "vmulps"]
-    [(= k mir_obj.mir-vop-sqrtps) "vsqrtps"]
-    [(= k mir_obj.mir-vop-vbroadcastss) "vbroadcastss"]
-    [(= k mir_obj.mir-vop-vpmullq) "vpmullq"]
-    [(= k mir_obj.mir-vop-vpcmpeqq-k) "vpcmpq $0,"]
-    [else "vpbroadcastq"]))
-
-;; Format one EVEX `mir-op-fp` instruction (`mir_obj.mir-fp-evex?` widths).
-(define (format-evex-instr
-  [width : i64]
-  [cc : i64]
-  [dst : i64]
-  [src1 : i64]
-  [src2 : i64]
-  [scale : i64]
-  [flags : i64]
-  [imm : i64]
+;; Format a `mir-fp-vec` or `mir-fp-vec-mem` from its table row.
+(define (format-vec-instr
+  [ins : (& mir_obj.MirInstr)]
   [sym-name : (& str)]
   [rip-disp : i64]) : String
   (let
-    [m : i64 (- width mir_obj.mir-fp-evex-width)]
-    [float? : bool (= flags mir_obj.mir-fp-vec-float-flag)]
-    [vec? : bool (or float? (= flags mir_obj.mir-fp-vec-int-flag))]
-    [mov-name : String
-      (if float?
-        "vmovups"
-        "vmovdqu64")]
-    (cond
-      [(and (= cc mir_obj.mir-fp-load) vec?)
-        (line2
-          mov-name
-          (mem-text src1 src2 scale imm sym-name rip-disp)
-          (masked (reg-name dst 64) width))]
-      [(and (= cc mir_obj.mir-fp-store) vec? (< m 8))
-        (line2
-          mov-name
-          (reg-name src2 64)
-          (masked
-            (mem-text-ext src1 dst scale imm sym-name rip-disp true false)
-            width))]
-      [(and (= cc mir_obj.mir-fp-mov) vec?)
-        (line2 mov-name (reg-name src1 64) (masked (reg-name dst 64) width))]
-      [(= cc mir_obj.mir-fp-vop)
-        (let
-          [k : i64 (bit-and flags 63)]
-          [mem? : bool (!= (bit-and flags mir_obj.mir-vop-mem-flag) 0)]
-          [code : i64 (mir_obj.mir-fp-vop-evex-code k)]
-          [two? : bool (!= (bit-and (shr code 24) 1) 0)]
-          [name : String (evex-vop-name k)]
-          [kd? : bool (mir_obj.mir-vop-k-dst? k)]
-          [dn : String
-            (if kd?
-              (pick-str (= m 0) (k-name dst) "")
-              (masked (reg-name dst 64) width))]
-          [vv : String (reg-name (bit-and (shr scale 3) 15) 64)]
-          [src : String
-            (if mem?
-              (mem-text src1 src2 (bit-and scale 3) imm sym-name rip-disp)
-              "")]
-          (cond
-            [(and
-                (or
-                  (= k mir_obj.mir-vop-kandw)
-                  (= k mir_obj.mir-vop-kmovw-g2k)
-                  (= k mir_obj.mir-vop-kmovw-k2k))
-                (or mem? (!= m 0)))
-              ""]
-            [(= k mir_obj.mir-vop-kandw)
-              (line3 "kandw" (k-name src2) (k-name src1) (k-name dst))]
-            [(= k mir_obj.mir-vop-kmovw-g2k)
-              (line2 "kmovw" (reg-name src1 4) (k-name dst))]
-            [(= k mir_obj.mir-vop-kmovw-k2k)
-              (line2 "kmovw" (k-name src1) (k-name dst))]
-            [(or
-                (< code 0)
-                (and mem? (= k mir_obj.mir-vop-vpbroadcastq-gp))
-                (and (not mem?) (or (> src1 15) (> src2 15))))
-              ""]
-            [(and two? mem?) (line2 name src dn)]
-            [two?
-              (line2
-                name
-                (reg-name
-                  src1
-                  (cond
-                    [(= k mir_obj.mir-vop-vpbroadcastq-gp) 8]
-                    [(or
-                        (= k mir_obj.mir-vop-vpbroadcastq)
-                        (= k mir_obj.mir-vop-vbroadcastss))
-                      16]
-                    [else 64]))
-                dn)]
-            [mem? (line3 name src vv dn)]
-            [else (line3 name (reg-name src2 64) (reg-name src1 64) dn)]))]
-      [(= cc mir_obj.mir-fp-vimm)
-        (let
-          [k : i64 (bit-and flags 63)]
-          (cond
-            [(or (< imm 0) (> imm 255)) ""]
-            [(and (= k mir_obj.mir-vimm-valignq) (<= dst 15))
-              (str_cat.str-cat
-                (line3
-                  "valignq"
-                  (imm-text imm)
-                  (reg-name src2 64)
-                  (reg-name src1 64))
-                ", "
-                (masked (reg-name dst 64) width))]
-            [(and (= k mir_obj.mir-vimm-vextracti64x4) (= m 0))
-              (line3
-                "vextracti64x4"
-                (imm-text imm)
-                (reg-name src1 64)
-                (reg-name dst 32))]
-            [else ""]))]
-      [else ""])))
+    [form (& (array-ref forms.vector-forms (mir_obj.mir-vec-row ins)))]
+    [width : i64 (cast ins.width : i64)]
+    [sig : mir_obj.MirVecSignature
+      (mir_obj.mir-vec-signature
+        form
+        width
+        (= (cast ins.cc : i64) mir_obj.mir-fp-vec-mem))]
+    [out : String (string.copy (& form.name))]
+    ;; Zeroing without an opmask has no spelling.
+    (when
+      (or (< sig.start 0) (= width (+ mir_obj.mir-fp-evex-width 8)))
+      (return ""))
+    (for [at (iterator.range 0 sig.count)]
+      (let
+        [class : char (string.string-ref (& form.signatures) (+ sig.start at))]
+        [reg : i64 (mir_obj.mir-vec-operand ins at sig.count)]
+        [text : String
+          (match class
+            ['i'
+              (if (and (>= ins.imm 0) (<= ins.imm 255))
+                (imm-text ins.imm)
+                "")]
+            ;; A plain store spells a zero displacement, as every store does.
+            ['m'
+              (mem-text-ext
+                (cast ins.src1 : i64)
+                (cast ins.src2 : i64)
+                (bit-and (cast ins.scale : i64) 3)
+                ins.imm
+                sym-name
+                rip-disp
+                (and (= at 1) (= sig.count 2))
+                false)]
+            ['k' (k-name reg)]
+            ['d' (reg-name reg 4)]
+            ['q' (reg-name reg 8)]
+            ['x' (reg-name reg 16)]
+            ['y' (reg-name reg 32)]
+            [_ (reg-name reg 64)])]
+        (when (= (string.string-length (& text)) 0) (return ""))
+        (set!
+          out
+          (str_cat.str-cat
+            out
+            (if (= at 0)
+              " "
+              ", ")
+            text))))
+    (str_cat.str-cat out (mask-suffix width))))
 
-;; Format one `mir-op-fp` instruction (sub-ops 0..18).
+;; Format one `mir-op-fp` instruction but a vector table one.
 (define (format-fp-instr
   [width : i64]
   [cc : i64]
@@ -787,24 +530,6 @@
   [imm : i64]
   [sym-name : (& str)]
   [rip-disp : i64]) : String
-  (when
-    (= width mir_obj.mir-fp-vex-width)
-    (return
-      (format-vex-instr cc dst src1 src2 scale flags imm sym-name rip-disp)))
-  (when
-    (mir_obj.mir-fp-evex? width)
-    (return
-      (format-evex-instr
-        width
-        cc
-        dst
-        src1
-        src2
-        scale
-        flags
-        imm
-        sym-name
-        rip-disp)))
   (let
     [w48? : bool (or (= width 4) (= width 8))]
     [ss : String
@@ -851,33 +576,6 @@
           [(and (= width 8) (= flags mir_obj.mir-fp-vec-flag))
             (line2 "movdqa" (reg-name src1 16) (reg-name dst 16))]
           [else ""])]
-      [(= cc mir_obj.mir-fp-vop)
-        (if (and (or w48? (= width 16)) (>= (mir_obj.mir-fp-vop-code flags) 0))
-          (line2 (vop-name flags) (reg-name src1 16) (reg-name dst 16))
-          "")]
-      [(= cc mir_obj.mir-fp-vimm)
-        (let
-          [code : i64 (mir_obj.mir-fp-vimm-code flags)]
-          (cond
-            [(or (not (or w48? (= width 16))) (< code 0) (< imm 0) (> imm 255))
-              ""]
-            [(= (bit-and (shr code 8) 0xff) 8)
-              (let
-                [r1 : String (reg-name src1 16)]
-                [r0 : String (reg-name dst 16)]
-                (if (or
-                  (= (string.string-length (& r1)) 0)
-                  (= (string.string-length (& r0)) 0))
-                  ""
-                  (str_cat.str-cat
-                    (vimm-name flags)
-                    " "
-                    (imm-text imm)
-                    ", "
-                    r1
-                    ", "
-                    r0)))]
-            [else (line2 (vimm-name flags) (imm-text imm) (reg-name dst 16))]))]
       [(= cc mir_obj.mir-fp-arith)
         (if (and w48? (= (bit-and flags (bit-not 7)) 0))
           (let
@@ -1376,17 +1074,22 @@
       [(= opcode mir_obj.mir-op-leave) "leave"]
       [(= opcode mir_obj.mir-op-ud2) "ud2"]
       [(= opcode mir_obj.mir-op-fp)
-        (format-fp-instr
-          width
-          cc
-          dst
-          src1
-          src2
-          scale
-          flags
-          imm
-          sym-name
-          rip-disp)]
+        (cond
+          [(or (= cc mir_obj.mir-fp-vec) (= cc mir_obj.mir-fp-vec-mem))
+            (format-vec-instr ins sym-name rip-disp)]
+          [(= cc mir_obj.mir-fp-vzeroupper) "vzeroupper"]
+          [else
+            (format-fp-instr
+              width
+              cc
+              dst
+              src1
+              src2
+              scale
+              flags
+              imm
+              sym-name
+              rip-disp)])]
       [else ""])))
 
 ;; Public single-instruction formatter using `"sym"` as placeholder symbol,
@@ -1556,6 +1259,7 @@
     (push-nl! out))
   (when
     (!= dbg-unit.dwarf-primary-file 0)
+    (push-str! out (& (mir_dbg.mir-debug-dwarf-macros)))
     (push-str! out ".tl_dwarf_unit ")
     (push-i64! out dbg-unit.dwarf-primary-file)
     (push-nl! out))
@@ -1623,26 +1327,58 @@
     [file : i64 (shr packed 40)]
     [line : i64 (bit-and (shr packed 16) 0xffffff)]
     [col : i64 (bit-and packed 0xffff)]
-    (if coff
-      (when
-        (and (>= function-id 0) (< function-id cv-fn-count))
-        (push-str! out "    .cv_loc ")
-        (push-i64! out function-id)
-        (push-char! out ' ')
-        (push-i64! out file)
-        (push-char! out ' ')
-        (push-i64! out line)
-        (push-char! out ' ')
-        (push-i64! out col)
-        (push-nl! out))
-      (begin
+    (cond
+      [coff
+        (when
+          (and (>= function-id 0) (< function-id cv-fn-count))
+          (push-str! out "    .cv_loc ")
+          (push-i64! out function-id)
+          (push-char! out ' ')
+          (push-i64! out file)
+          (push-char! out ' ')
+          (push-i64! out line)
+          (push-char! out ' ')
+          (push-i64! out col)
+          (push-nl! out))]
+      [(= packed mir_dbg.mir-debug-loc-home)
+        (push-str! out "    .tl_dwarf_home\n")]
+      [else
         (push-str! out "    .loc ")
         (push-i64! out file)
         (push-char! out ' ')
         (push-i64! out line)
         (push-char! out ' ')
         (push-i64! out col)
-        (push-nl! out)))))
+        (push-nl! out)])))
+
+;; The DWARF5 subprogram and formals of framed function `f`, around its
+;; `.cfi_startproc`.
+(define (print-frame-start!
+  [out : (&mut buf.ByteBufBuilder)]
+  [dbg-unit : (& u mir_dbg.MirDebugUnit)]
+  [f : (& mir_dbg.MirDebugFn)]) : unit
+  (when
+    (> f.decl-file 0)
+    (push-str! out "    .tl_dwarf_function ")
+    (push-i64! out f.decl-file)
+    (push-str! out ", ")
+    (push-quoted-str! out (& f.decl-name))
+    (push-nl! out))
+  (push-str! out "    .cfi_startproc\n")
+  (for [i (iterator.range f.param-start (+ f.param-start f.param-count))]
+    (let
+      [p : (& u mir_dbg.MirDebugParam) (& (array-ref dbg-unit.params.slots i))]
+      (push-str! out "    .tl_dwarf_parameter ")
+      (push-i64! out p.type)
+      (push-str! out ", ")
+      (push-i64! out p.first)
+      (push-str! out ", ")
+      (push-i64! out p.second)
+      (push-str! out ", ")
+      (push-i64! out p.indirect)
+      (push-str! out ", ")
+      (push-quoted-str! out (& p.name))
+      (push-nl! out))))
 
 (define (print-loc-rows-through!
   [out : (&mut buf.ByteBufBuilder)]
@@ -1685,6 +1421,7 @@
   [kind : i64]
   [reg : i64]) : unit
   (unless (>= st.fn 0) (return unit))
+  (mir_dbg.mir-debug-end-prologue! st kind)
   (cond
     [st.prologue?
       (cond
@@ -1701,8 +1438,10 @@
           (push-i64! out (* (+ st.pushes 2) 8))
           (push-nl! out)
           (+= st.pushes 1)]
-        [else (when (> st.pushes 0) (set! st.prologue? false))])]
+        [else unit])]
     [(< st.pushes 1) unit]
+    [(= kind mir_dbg.mir-debug-kind-free)
+      (when st.homes? (push-str! out "    .tl_dwarf_home_end\n"))]
     [(= kind mir_dbg.mir-debug-kind-leave)
       (push-str! out "    .cfi_def_cfa_register %rsp\n")
       (push-str! out "    .cfi_def_cfa_offset 8\n")
@@ -2326,16 +2065,8 @@
           [df : (& u mir_dbg.MirDebugFn)
             (& (array-ref object-unit.debug.fns.slots fn-unit.debug-fn))]
           [frame? : bool (and df.frame? (not coff))]
-          (when frame? (push-str! out "    .cfi_startproc\n"))
-          (set!
-            dst
-            (mir_dbg.MirDebugEmit
-              fn-unit.debug-fn
-              (* df.loc-start 2)
-              (* (+ df.loc-start df.loc-count) 2)
-              frame?
-              0
-              0))
+          (when frame? (print-frame-start! out (& object-unit.debug) df))
+          (set! dst (mir_dbg.mir-debug-emit-new fn-unit.debug-fn df frame?))
           unit))
       (let
         [bcount : i64 fn-unit.block-count]

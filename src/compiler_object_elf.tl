@@ -72,11 +72,14 @@
             (<= spec.align layout.compiler-object-max-file-size)
             (>= size 0)
             (<= size layout.compiler-object-max-file-size)
-            (=
-              ty
-              (if nobits
-                8
-                1))
+            (or
+              (=
+                ty
+                (if nobits
+                  8
+                  1))
+              ;; SHT_INIT_ARRAY
+              (and (= ty 14) (not nobits)))
             (= (bit-and flags 0x6b7) flags)
             (= (!= (bit-and flags 128) 0) (> link 0))
             (= (!= (bit-and flags 16) 0) (> entry-size 0))

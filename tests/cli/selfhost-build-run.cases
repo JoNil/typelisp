@@ -539,7 +539,7 @@ in file {{note}}
 contains ordinary checkout data
 sh CCV_checkout=$(dirname "$(dirname "{{note}}")")
 test ! -e "{{checkout}}/target/typelisp/locks/package-lock.writer-lock"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # The package cache: a first fetch fills it, an offline rebuild hits it, a
@@ -850,7 +850,7 @@ exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config"
 stderr empty
 stdout contains Fresh {{native-dir}}/root/target/dev/gc_root{{exe}}
 sh cc_dir_unlink "{{entry}}/target/outside-link"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # typelisp.lock: --locked needs an entry, the first build writes it, an
@@ -1118,7 +1118,7 @@ contains lock changed since resolution; rerun against the current lock
 in file {{dir}}/root/typelisp.lock
 contains (commit "{{rev3}}")
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # A shared dependency of two dependencies is built once.
@@ -1183,9 +1183,9 @@ step package-graph-shallow-parallel
 exec env XDG_CONFIG_HOME="{{native-dir}}/parallel-config" APPDATA="{{native-dir}}/parallel-config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/parallel.out"
 stderr empty
 in file {{dir}}/parallel.out
-count-fixed = 1 Built {{native-dir}}/shared/target/dev/{{lib-prefix}}shallow_shared{{lib-suffix}}
-contains Built {{native-dir}}/left/target/dev/{{lib-prefix}}shallow_left{{lib-suffix}}
-contains Built {{native-dir}}/right/target/dev/{{lib-prefix}}shallow_right{{lib-suffix}}
+count-fixed = 1 Built {{native-dir}}/shared/target/dev/deps/{{lib-prefix}}shallow_shared{{lib-suffix}}
+contains Built {{native-dir}}/left/target/dev/deps/{{lib-prefix}}shallow_left{{lib-suffix}}
+contains Built {{native-dir}}/right/target/dev/deps/{{lib-prefix}}shallow_right{{lib-suffix}}
 contains Built {{native-dir}}/root/target/dev/shallow_root{{exe}}
 sh cmp "{{dir}}/serial.out" "{{dir}}/parallel.out"
 step package-graph-shallow-program
@@ -1302,7 +1302,7 @@ test -z "{{entry}}"
 sh CCV_staged=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/_staging" -mindepth 1 -print -quit)
 test -z "{{staged}}"
 test ! -e "{{dir}}/root/typelisp.lock"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case selfhost-cli-package-graph-bad-kind
@@ -1717,37 +1717,50 @@ run run --manifest-path "{{dir}}/pkg/typelisp.pkg" --opt-level 0
 exit 1
 stderr contains unbound name probe
 
-# Changing commit metadata may change only the named forty-byte provenance
-# field. Exercise the production identity module, both version inputs and the
-# ordinary unstamped source-tool fallback at every optimization level.
+# Changing the commit, tree or embedded source identity may change only its named
+# forty-byte field: no literal shares those bytes, so the compile-profile gate
+# may replace them in a linked compiler. Exercise the production identity
+# modules, all three inputs and the ordinary unstamped source-tool fallback at
+# every optimization level.
 case compiler-commit-stamp-field
 opt 0 1 2
 file identity/src/main.tl
 (import compiler_build_identity as identity)
+(import compiler_embedded_stdlib_tlci_payload as payload)
 (import stdlib.io)
 (import stdlib.string)
 (define (main) : i64
-  (io.print-format "{}\n{}\n"
+  (io.print-format "{}\n{}\n{}\n"
     (string.copy (& identity.compiler-build-git-hash))
-    (identity.compiler-build-producer-identity))
+    (identity.compiler-build-producer-identity)
+    (payload.embedded-stdlib-tlci-source-hash))
   0)
 end-file
 file identity/target/build-stage0/tree-hash.txt
 0123456789abcdef0123456789abcdef01234567
 end-file
+file identity/target/embedded-stdlib-tlci/source-hash.txt
+89abcdef0123456789abcdef0123456789abcdef
+end-file
+file identity/target/embedded-stdlib-tlci/stdlib.tlci.tlch
+image
+end-file
 file stamp-a.expected
 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 0123456789abcdef0123456789abcdef01234567
+89abcdef0123456789abcdef0123456789abcdef
 end-file
 file stamp-b.expected
 ffffffffffffffffffffffffffffffffffffffff
-0123456789abcdef0123456789abcdef01234567
+66a5dc5e4813f24824c34931bd6a47b526e23193
+e687afcf0c0ffda75eea3ac04de3c3be4aeca533
 end-file
 file unstamped.expected
 unknown
 unknown
+e687afcf0c0ffda75eea3ac04de3c3be4aeca533
 end-file
-sh cp "{{root}}/src/compiler_build_identity.tl" "{{dir}}/identity/src/compiler_build_identity.tl"
+sh cp "{{root}}/src/compiler_build_identity.tl" "{{root}}/src/compiler_embedded_stdlib_tlci_payload.tl" "{{dir}}/identity/src/"
 sh printf '%s' 0123456789abcdef0123456789abcdef01234567 > "{{dir}}/identity/target/build-stage0/tree-hash.txt"
 sh printf '%s' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "{{dir}}/identity/target/build-stage0/git-hash.txt"
 run compile "{{dir}}/identity/src/main.tl" -o "{{dir}}/a.s" --target {{host-target}} --opt-level {{opt}} --cfg compiler-build-identity --stdlib-root "{{dir}}/identity/src"
@@ -1759,6 +1772,8 @@ exec "{{dir}}/stamp-a{{exe}}"
 stderr empty
 same "{{stdout}}" "{{dir}}/stamp-a.expected"
 sh printf '%s\r\n' ffffffffffffffffffffffffffffffffffffffff > "{{dir}}/identity/target/build-stage0/git-hash.txt"
+sh printf '%s' 66a5dc5e4813f24824c34931bd6a47b526e23193 > "{{dir}}/identity/target/build-stage0/tree-hash.txt"
+sh printf '%s' e687afcf0c0ffda75eea3ac04de3c3be4aeca533 > "{{dir}}/identity/target/embedded-stdlib-tlci/source-hash.txt"
 run compile "{{dir}}/identity/src/main.tl" -o "{{dir}}/b.s" --target {{host-target}} --opt-level {{opt}} --cfg compiler-build-identity --stdlib-root "{{dir}}/identity/src"
 stderr empty
 stdout match Wrote[ ]
@@ -1767,16 +1782,16 @@ stderr empty
 exec "{{dir}}/stamp-b{{exe}}"
 stderr empty
 same "{{stdout}}" "{{dir}}/stamp-b.expected"
-test "$(grep -c '^_tl_.*compiler_build_commit_bytes:$' "{{dir}}/a.s")" = 1
-test "$(grep -c '^_tl_.*compiler_build_commit_bytes:$' "{{dir}}/b.s")" = 1
-sh sed '/^_tl_.*compiler_build_commit_bytes:$/,/^    \.balign 8$/ { /^    \.byte /d; }' "{{dir}}/a.s" > "{{dir}}/a-normal.s"
-sh sed '/^_tl_.*compiler_build_commit_bytes:$/,/^    \.balign 8$/ { /^    \.byte /d; }' "{{dir}}/b.s" > "{{dir}}/b-normal.s"
+test "$(grep -Ec '^_tl_.*(compiler_build_(commit|tree)_bytes|embedded_stdlib_tlci_source_hash_bytes):$' "{{dir}}/a.s")" = 3
+test "$(grep -Ec '^_tl_.*(compiler_build_(commit|tree)_bytes|embedded_stdlib_tlci_source_hash_bytes):$' "{{dir}}/b.s")" = 3
+sh sed -E '/^_tl_.*(compiler_build_(commit|tree)_bytes|embedded_stdlib_tlci_source_hash_bytes):$/,/^    \.balign 8$/ { /^    \.byte /d; }' "{{dir}}/a.s" > "{{dir}}/a-normal.s"
+sh sed -E '/^_tl_.*(compiler_build_(commit|tree)_bytes|embedded_stdlib_tlci_source_hash_bytes):$/,/^    \.balign 8$/ { /^    \.byte /d; }' "{{dir}}/b.s" > "{{dir}}/b-normal.s"
 test "$(grep -c '^    \.byte ' "{{dir}}/a.s")" -gt "$(grep -c '^    \.byte ' "{{dir}}/a-normal.s")"
 sh cmp "{{dir}}/a-normal.s" "{{dir}}/b-normal.s"
 sh printf '%s' gggggggggggggggggggggggggggggggggggggggg > "{{dir}}/identity/target/build-stage0/git-hash.txt"
 run compile "{{dir}}/identity/src/main.tl" -o "{{dir}}/invalid.s" --target {{host-target}} --opt-level {{opt}} --cfg compiler-build-identity --stdlib-root "{{dir}}/identity/src"
 exit 1
-stderr contains compiler commit must be a full Git object name
+stderr contains compiler identity must be a full Git object name
 run build "{{dir}}/identity/src/main.tl" -o "{{dir}}/unstamped{{exe}}" --target {{host-target}} --opt-level {{opt}} --stdlib-root "{{dir}}/identity/src"
 stderr empty
 exec "{{dir}}/unstamped{{exe}}"

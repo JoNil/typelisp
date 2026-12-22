@@ -739,19 +739,13 @@
           cfgs)]
       (if (= doctest-status 0)
         (let
-          ;; The target cfgs (and their builtin-id table) are built only for
-          ;; a file with inline tests to check.
           [inline-test-status : i64
-            (if (and
-              inline-preflight
-              (test_cli_core.tltest-readable-source-has-inline-tests?
-                input-path))
+            (if inline-preflight
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
                 input-path
                 (& stdlib-roots)
-                (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
-                  target
-                  cfgs)
+                target
+                cfgs
                 "typecheck-prefix-inline-compile")
               0)]
           [_preflight-end : unit
@@ -773,6 +767,9 @@
               (be_state.compiler-backend-state-set-shared-object-code-model!
                 (compiler_driver_core.compiler-driver-state-backend state)
                 request.shared-object)
+              (be_state.compiler-backend-state-set-no-entry!
+                (compiler_driver_core.compiler-driver-state-backend state)
+                request.no-entry)
               (let
                 [previous-debug : opt.CompilerOptDebugScope
                   (opt.compiler-opt-debug-enter!
@@ -1123,9 +1120,8 @@
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
                 (& input-path)
                 stdlib-roots
-                (compiler_driver_core.compiler-driver-target-cfgs
-                  target
-                  (target_cfg.compiler-target-user-cfgs cfgs))
+                target
+                cfgs
                 "typecheck-prefix-inline-compile-batch")))
           0)]
       ;; `compiler-load-default-session-use!` copies the active session wrapper
@@ -2280,6 +2276,9 @@
               (be_state.compiler-backend-state-set-shared-object-code-model!
                 (compiler_driver_core.compiler-driver-state-backend (& state))
                 request.shared-object)
+              (be_state.compiler-backend-state-set-no-entry!
+                (compiler_driver_core.compiler-driver-state-backend (& state))
+                request.no-entry)
               (let
                 [remove-status : i64
                   (if has-windows-coff-plan
@@ -2505,8 +2504,9 @@
             (& stdlib-roots)
             emit-cfgs
             0
+            false
             false)
-            [(Err tli-msg)
+            [(or (Err tli-msg) (InvalidSysroot tli-msg))
               (compiler_driver_core.compiler-driver-finish-tli-hydrated-serial-session!)
               (events.report-error tli-msg)
               1]

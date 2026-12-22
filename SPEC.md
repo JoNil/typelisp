@@ -2340,12 +2340,18 @@ Borrow expressions:
   `(& arena (in arena T))`; for `(in arena String)`, the reference type is
   `(& arena str)`.
 
-**Fixed-array Slice unsizing at typed calls.** At an exact typed TypeLisp call
-boundary, an explicit fixed-array borrow may unsize to a Slice formal while
-preserving mutability: `(& array)` can satisfy `(& lifetime (Slice T))`, and
-`(&mut array)` can satisfy `(&mut lifetime (Slice T))`. The conversion is only
-for a fixed-array borrow at that boundary; there is no bare-array auto-borrow,
-and no cross-mutability strengthening or weakening. The element type must match
+**Fixed-array Slice unsizing at typed calls and constructors.** An argument of
+a typed TypeLisp call, or of a struct or enum constructor, may unsize a
+fixed-array borrow to a Slice formal or field while preserving mutability:
+`(& array)` can satisfy `(& lifetime (Slice T))`, and `(&mut array)` can satisfy
+`(&mut lifetime (Slice T))`. The argument may also be any expression whose type
+is such a reference, for example a variable that holds one. The resulting view
+covers the whole array, so its length is the array's `N`. The conversion happens
+only in those argument positions: a `let` annotation, assignment, `replace!`,
+function result, tuple or array element, `box` operand and extern argument do not
+convert, and neither does one branch of an `if` or `match` whose other branch is
+already a Slice (E0206); use `slice-view` or `slice-mut-view` there. There is no
+bare-array auto-borrow, and no cross-mutability strengthening or weakening. The element type must match
 the formal's `T` exactly, except that through a shared borrow it may shorten
 the lifetimes it stores, as the variance rules in section 3.10.3 allow for a
 shared Slice: an `(Array (Item text) N)` borrow satisfies
@@ -3322,8 +3328,8 @@ A function named at module level owns every lifetime of its signature except
 `program`; any other function value is read in the scope of the call.
 
 **Borrowing a by-value capture.** Section 3.10's "storage outlives its
-borrows" applies to captures. A capture that is not a reference is a snapshot,
-read into storage of each invocation, not the enclosing source binding.
+borrows" applies to captures. A capture that is not a reference is a read-only
+snapshot, lent to each invocation, not the enclosing source binding.
 Borrowing it, or an owned field or element of it, borrows the snapshot, so the
 borrow cannot outlive the lambda invocation, whatever lifetime name the
 reference type spells; the same restriction applies to a by-value lambda
@@ -3352,6 +3358,46 @@ enclosing binding outside the lambda and capture that reference.
     ; Rejected: `(& x)` borrows the lambda's own copy of `x`.
     [f (lambda () : (& x i64) (& x))]
     (deref (f))))
+```
+
+**Writing a by-value capture.** Every call of a closure, and every copy of it,
+reads its captures from one environment, so a write by one call would change
+storage that another call, still running, borrows. A lambda body therefore may
+not write or mutably borrow a place rooted at a by-value capture (E0207):
+"lambda cannot assign or mutably borrow captured binding `s.a`". The place may
+be the capture, a field, a tuple slot, an element (one behind a private
+dynamic-array handle included) or the contents of a captured `Box`, and the
+form may be `set!`, `replace!`, `&mut`, an implicit mutable borrow or anything
+that expands to one. The size and type of the capture do not matter. To change
+the value, bind it to a `let` local of the lambda and write that; a move-only
+capture then moves, so the closure is consuming. To change the enclosing
+binding, capture a mutable reference to it: a place behind a captured `&mut` or
+raw pointer is not rooted at the capture and stays writable under the rules of
+that reference or pointer.
+
+```lisp test=run name=closure-capture-local-copy-write exit=42 stdout=""
+(define (main) : i64
+  (let
+    [a : (Array i64 2) (array 20 0)]
+    [f
+      (lambda () : i64
+        (let
+          [own a]
+          (set! (array-ref own 0) (+ (array-ref own 0) 1))
+          (array-ref own 0)))]
+    (+ (f) (f))))
+```
+
+```lisp test=ignore name=closure-capture-write-reject reason="negative example for the capture write rule"
+(define (main) : i64
+  (let
+    [a : (Array i64 2) (array 20 0)]
+    [f
+      (lambda () : i64
+        ; Rejected: both calls would write the closure's one copy of `a`.
+        (set! (array-ref a 0) (+ (array-ref a 0) 1))
+        (array-ref a 0))]
+    (+ (f) (f))))
 ```
 
 The source function type `(-> args ... ret)` does not encode captured
@@ -3774,6 +3820,12 @@ functions when static data emission is not sufficient. Those initializer
 functions run before the selected `main`, in declaration order within a module
 and after the initializers of the modules it imports.
 
+In a library with a C export (a `staticlib` archive or `--no-entry` output with
+a function that has `:export-symbol` or `:c-export`), the same functions run
+once when the image that links it loads, before ordinary C and C++ constructors
+(§4.3). A raw `--pic` image has no such step, so it rejects a global that needs
+a runtime initializer, even one nothing reads.
+
 An initializer that names another global, directly or through `ann`, `cast`,
 an import alias or a generated module, reads that global's value like any
 other by-value use, so only Copy globals qualify (see Global places in §4.7.2).
@@ -3964,6 +4016,25 @@ arguments into the corresponding integer argument registers. An 8- or 16-bit
 integer, `bool` or `char` in the tail is promoted to a 32-bit integer, which C
 code reads back as `int`.
 
+When C hosts TypeLisp code, a library with a function that has
+`:export-symbol` or `:c-export` brings a constructor. It runs each of the
+library's global initializers (§4.1) once, on the thread that loads the image.
+On Linux it is an `.init_array` entry at priority 101; on Windows it is in
+`.CRT$XCL`, the slot of `#pragma init_seg(lib)`, so the program must link the C
+runtime. Both precede constructors of ordinary priority, so one of those may
+call an export. A C constructor at an equal or earlier priority may run first
+and read the globals as zero.
+On Linux that constructor also receives the program arguments, which
+`program-argc`, `stdlib.args` and `stdlib.env` read. Only glibc passes them, and
+only its startup code runs the constructor, so the program must be linked with
+both. With another C library, such as musl, or without the startup files
+(`-nostartfiles`, `-nostdlib`), a library that has a constructor fails to link.
+A shared library linked without those files does link, but fails to load on the
+undefined symbol `_init`.
+A library with no global to initialize has no constructor, and reading the
+arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
+unless another library in the program has one. `stdlib.env` has such a global.
+
 Example:
 ```lisp test=check name=extern-declaration
 (extern (foreign-add [a : i64] [b : i64]) : i64)
@@ -4032,7 +4103,9 @@ the ordinary `(-> ...)` value would erase the checker-only unsafe-call effect.
 This fail-closed rule covers inferred and annotated locals and globals,
 branches, arguments and returns, assignment, aggregates, and captures. A
 field or payload `(:cleanup ...)` hook, which the compiler calls implicitly,
-cannot name an unsafe declaration either.
+cannot name an unsafe declaration either. Nor can a `defdispatch` variant
+(E0219), since calls through the dispatch are ordinary safe calls; it names a
+safe wrapper instead.
 
 An unsafe function body is still checked as ordinary safe code unless the body
 itself uses `(unsafe ...)`. The same safe boundary applies to a lambda body:
@@ -6743,17 +6816,14 @@ longer view, so the match is exhaustive without `_`.
 - Lambda literals can return the same value categories as named function
   returns, including `String`, enums, structs, private dynamic buffers,
   tuples, and fixed arrays.
-- `set!` to captured names is rejected by design. A lambda may assign its own
-  parameters and locals, including a local that shadows an outer name, but it
-  may not assign a lexical binding captured from an enclosing scope. Captures
-  are by-value snapshots, so implicit rebinding would either mutate a hidden
-  environment copy or require capture-by-reference semantics that the
-  function type does not expose.
-- Captured-name assignment is distinct from mutation through explicit storage
-  reached by a captured value: `(set! (array-ref buffer index) value)` on a
-  captured private dynamic buffer handle is legal when the receiver is
-  otherwise mutable, and `Box` and
-  mutable-reference APIs define their own explicit storage mutation rules.
+- A lambda may not write a by-value capture, or any storage it owns (a field,
+  an element, private dynamic-buffer elements, `Box` contents), nor borrow it
+  mutably (section 3.10.4). It may assign its own parameters and locals,
+  including a local that shadows an outer name. Captures are by-value snapshots
+  that all calls share, so a write would mutate a hidden environment copy;
+  capture-by-reference semantics would need a function type that exposes them.
+- A write through a captured mutable reference or raw pointer reaches its
+  referent, not the capture, and follows the rules of that reference or pointer.
 - Reference captures follow §3.10.4: a local, non-escaping closure may capture
   immutable references or move a mutable reference into its environment.
   Shared, mutable, and consuming call capabilities remain checker-only facts;
@@ -7590,6 +7660,10 @@ Rules:
   `scalar`.
 - All variants must be top-level functions with identical parameter and
   return types; the logical dispatch name has that same function type.
+- A variant must not be an unsafe declaration (§4.3.1), whether a function or
+  an `extern`: a call to the logical name needs no `unsafe` context, so it
+  would skip the variant's own check. The rejection is E0219 and names the
+  variant function.
 - The scalar variant is compiled in scalar mode. ISA variants are compiled
   with their declared backend mode; unsupported body shapes produce
   backend-mode diagnostics rather than silently changing semantics.
@@ -7617,8 +7691,9 @@ Rules:
   functions are ordinary values reachable the same way.
 - Diagnostics must cover missing scalar fallback, duplicate variants for the
   same ISA, unsupported ISA names, unknown variant function names, mismatched
-  signatures, using the logical dispatch name as one of its own variants, and
-  using another dispatch declaration as a variant. The last two rules exclude
+  signatures, an unsafe variant, using the logical dispatch name as one of its
+  own variants, and using another dispatch declaration as a variant. The last
+  two rules exclude
   recursive dispatch declarations, whose resolver cycles have no specified
   model.
 
@@ -9267,9 +9342,17 @@ Other unbound names receive a `did you mean NAME?` help diagnostic when a
 deterministic best candidate is within the checker's bounded spelling distance
 among names visible at that source location.
 
-**CPU intrinsics.** The low-level CPU instruction forms `cpuid-eax`,
-`cpuid-ebx`, `cpuid-ecx`, `cpuid-edx`, and `xgetbv` are compiler intrinsics.
-Public CPU capability checks use `stdlib.cpu`. The private polymorphic
+**CPU intrinsics.** The compiler recognizes `cpuid-eax`, `cpuid-ebx`,
+`cpuid-ecx`, `cpuid-edx` and `xgetbv` only as call heads when no visible
+binding claims the name. The register queries take two integer arguments
+(leaf and subleaf) and `xgetbv` takes one integer index. All five return
+`i64`. They have no intrinsic function value and cannot run at compile time.
+
+The tuple-returning `cpuid` is an ordinary function. Use
+`(import stdlib.cpu.cpuid)` for the bare name or `(import stdlib.cpu)` for
+`cpu.cpuid` and the public CPU capability checks.
+
+The private polymorphic
 `__tl_float_sqrt` intrinsic accepts exactly one `f64` or `f32` and lowers to
 SSE2 `sqrtsd` or `sqrtss` in scalar code, and to packed `sqrtpd`/`sqrtps`
 (SSE2) or `vsqrtpd`/`vsqrtps` (AVX2, AVX-512) inside eligible SIMD `foreach`
@@ -11141,7 +11224,7 @@ in documentation passes.
 - Borrowed `Slice` references with checked shared/mutable `slice-view` and
   `slice-mut-view` subviews, range-disjoint `slice-split-at` /
   `slice-split-at-mut`, explicit fixed-array whole-view unsizing at typed
-  call boundaries, and allocation-free pointer/length handling; reflection
+  calls and constructors, and allocation-free pointer/length handling; reflection
   (`TypeInfo.Slice`, `type-kind`, and `type-key`) plus the internal two-word
   ABI and 16/8 layout are covered. C externs continue to use explicit raw
   pointer-plus-length contracts rather than Slice parameters.
@@ -11263,7 +11346,7 @@ scalarized extensions.
 | Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases end by identity at `arena.rewind-safe!`, and what calls move out of an arena is followed (#11653). Between distinct brand parameters the brands stay invariant (E0206). |
 | SIMD early exits | Deferred; varying `while` provides per-lane loop exit, while source `return`/`break`/`continue` from SIMD regions remain unsupported. |
 | Public vector/mask/varying source value types | Deferred by design. |
-| Fact-erasing closure flows; mutation of captured names | Rejected by design: closure captures are by-value snapshots. All-Copy closures may copy while preserving reference provenance; non-Copy closures may move through checker-known local facts; mutable/consuming capabilities and required lifetime/ownership facts fail closed when erased. |
+| Fact-erasing closure flows; writes of by-value captures | Rejected by design: closure captures are by-value snapshots. All-Copy closures may copy while preserving reference provenance; non-Copy closures may move through checker-known local facts; mutable/consuming capabilities and required lifetime/ownership facts fail closed when erased. |
 | Dotted module imports everywhere | Implemented: imports accept dotted module identities only. |
 | Fixed-size-only public `Array` | Implemented: unsized `(Array T)` is rejected; private compiler/runtime buffers use `__tl_dyn-array`. |
 | Qualified short stdlib names | Migration in progress: module-name-prefixed helpers remain during the rename. |

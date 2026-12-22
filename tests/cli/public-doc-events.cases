@@ -79,7 +79,7 @@ step load-example-human
 run doc --load broken-example.tl absent.md
 exit 1
 stdout empty
-stderr contains error[E0501]: :2:9: typecheck: unknown qualified name does.not.exist
+stderr contains error[E0501]: broken-example.tl.doc-examples.tl:2:9: typecheck: unknown qualified name does.not.exist
 step help
 exec "{{compiler}}" doc --help --message-format json > "{{dir}}/help"
 exit 0
@@ -397,7 +397,7 @@ exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config"
 exit 1
 stderr contains another package identity than 'bare@0.1.0 path:vendor/bare'
 test ! -e "{{dir}}/app/target/doc/index.html"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # --no-deps removes the dependency sites an earlier run wrote under

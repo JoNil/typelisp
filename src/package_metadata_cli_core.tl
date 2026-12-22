@@ -15,9 +15,11 @@
 (import cli_event_core as events)
 (import build_cli_core as build)
 (import build_run_core)
+(import native_link_facts as nlf)
 (import compiler_backend_state as be_state)
 (import compiler_load as load)
 (import config_cli_core as config)
+(import tli_cli_core as tli_cli)
 (import package_dep_core)
 (import package_profile_core as pkg_profile)
 (import package_tree_cli_core as tree)
@@ -90,6 +92,11 @@
     [artifacts : jmvec.Vec (jmvec.new)]
     [record : jmvec.Vec (jmvec.new)]
     [out : jvec.Vec (jvec.new)]
+    (unless
+      (string.eq id "root")
+      (set!
+        paths.runtime
+        (tli_cli.tli-package-dependency-path (& paths.runtime))))
     (put! (&mut artifacts) "runtime" (json-text (& paths.runtime)))
     (put! (&mut artifacts) "tli" (json-opt (& paths.tli)))
     (put! (&mut artifacts) "tlci" (json-opt (& paths.tlci)))
@@ -261,42 +268,37 @@
 (define (metadata-native-link
   [root-path : (& str)]
   [manifest : (& load.CompilerPkgManifest)]
-  [dep-inputs : (& build_run_core.SourceToolLinkInputs)]
+  [dep-inputs : (& build_run_core.SourceToolNativeLink)]
   [complete : bool]
   [target : be_state.CompilerBackendTarget]) : json.Json
   (let
-    [inputs : build_run_core.SourceToolLinkInputs
+    [inputs : build_run_core.SourceToolNativeLink
       (build.build-package-effective-link-inputs
         (&
           (build_run_core.build-package-manifest-link-inputs
             (& manifest.link)
             (& (load.compiler-load-dirname (string.copy root-path)))
-            (&
-              (build_run_core.build-package-link-owner
-                (& manifest.name)
-                root-path))
+            (& manifest.name)
+            root-path
             (be_state.clone-compiler-backend-target (& target))))
         (& (build_run_core.source-tool-link-inputs-empty))
         dep-inputs)]
-    [origins : build_run_core.SourceToolLinkOrigins
-      (build_run_core.source-tool-link-inputs-origins (& inputs))]
+    [declared : nlf.NativeLinkFacts (nlf.native-link-declared (& inputs.facts))]
     [entries : jvec.Vec (jvec.new)]
     [record : jmvec.Vec (jmvec.new)]
-    (for [index (iterator.range 0 (process.args-count origins.kinds))]
+    (for [index (iterator.range 0 (nlf.native-link-facts-len (& declared)))]
       (let
+        [fact (nlf.native-link-facts-ref (& declared) index)]
         [entry : jmvec.Vec (jmvec.new)]
         (put!
           (&mut entry)
           "kind"
-          (json-text (& (process.args-ref origins.kinds index))))
-        (put!
-          (&mut entry)
-          "value"
-          (json-text (& (process.args-ref origins.values index))))
+          (json-text (& (nlf.native-link-kind-name (& fact.kind)))))
+        (put! (&mut entry) "value" (json-text (& fact.value)))
         (put!
           (&mut entry)
           "declared_by"
-          (json-text (& (process.args-ref origins.declared-by index))))
+          (json-text (& (nlf.native-link-declared-by fact))))
         (jvec.push-ref! (&mut entries) (json-object entry))))
     (put! (&mut record) "scope" (json.JsonString "manifest"))
     (put! (&mut record) "complete" (json.JsonBool complete))
@@ -368,7 +370,7 @@
           (build.build-package-print-failure failure)
           (set! (deref failed) true)
           (return (json.JsonNull))])]
-    [dep-inputs : build_run_core.SourceToolLinkInputs
+    [dep-inputs : build_run_core.SourceToolNativeLink
       (match (build.build-package-graph-link-inputs
         force-source?
         true

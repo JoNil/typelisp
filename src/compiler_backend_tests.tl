@@ -2004,6 +2004,45 @@
         (asm-has? output.fixups "data 0 _tl_table .L_tl_array_data__tl_table\n"))]
     [(Err _) false]))
 
+;; One label's run holds several slots, with other words and bytes between them.
+(define (compiler-backend-pic-shared-label-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (backend.compiler-backend-pic-asm
+    ".data\n.L_a:\n    .byte 1\n.L_b:\n    .byte 2,3,4,5,6,7,8\n.L_slots:\n    .quad .L_a\n    .quad 1\n    .quad .L_b\n    .byte 9,0,0,0,0,0,0,0\n    .quad .L_a\n    .balign 8\n.L_next:\n    .quad .L_b\n"
+    target)
+    [(Ok output)
+      (and
+        (string.eq
+          (& output.fixups)
+          "typelisp-pic-fixups v1\ndata 8 .L_slots .L_a\ndata 24 .L_slots .L_b\ndata 40 .L_slots .L_a\ndata 48 .L_next .L_b\n")
+        (asm-has?
+          output.asm
+          ".L_slots:\n    .quad 0\n    .quad 1\n    .quad 0\n    .byte 9,0,0,0,0,0,0,0\n    .quad 0\n"
+          ".L_next:\n    .quad 0\n"))]
+    [(Err _) false]))
+
+(define (compiler-backend-pic-string-array-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (backend.compiler-backend-emit-source-pic-for-target
+    "(define names : (Array String 4) (array \"left\" \"\" \"right\" \"left\"))
+(define (main) : i64 (length (array-ref names 0)))"
+    target)
+    [(Ok output)
+      (let
+        [left (be_facts.compiler-backend-string-data-label "left")]
+        [right (be_facts.compiler-backend-string-data-label "right")]
+        [site " .L_tl_array_data__tl_names "]
+        (and
+          (=
+            (backend.compiler-backend-string-count
+              output.fixups
+              " .L_tl_array_data__tl_names .L_tl_str_data_")
+            3)
+          (asm-has? output.fixups (str_cat.str-cat "data 8" site left "\n"))
+          (asm-has? output.fixups (str_cat.str-cat "data 40" site right "\n"))
+          (asm-has? output.fixups (str_cat.str-cat "data 56" site left "\n"))))]
+    [(Err _) false]))
+
 (define (compiler-backend-pic-invalid-slot-rejected?
   [target : be_state.CompilerBackendTarget]
   [text : (& str)]) : bool
@@ -2021,6 +2060,8 @@
     (compiler-backend-pic-extern-reject-ok? target)
     (compiler-backend-pic-final-layout-ok? target)
     (compiler-backend-pic-static-array-ok? target)
+    (compiler-backend-pic-shared-label-ok? target)
+    (compiler-backend-pic-string-array-ok? target)
     (compiler-backend-pic-invalid-slot-rejected?
       target
       ".data\n.L_target:\n    .byte 0\n.L_slot:\n    .quad .L_target\n")
@@ -2032,7 +2073,10 @@
       ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .long .L_target\n")
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n    .quad .L_target\n")
+      ".data\n.L_target:\n    .quad 0\n    .balign 8\n    .quad .L_target\n")
+    (compiler-backend-pic-invalid-slot-rejected?
+      target
+      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .quad  .L_target\n")
     (compiler-backend-pic-invalid-slot-rejected?
       target
       ".text\n.L_target:\n    .quad .L_target\n")))
@@ -6024,34 +6068,18 @@ entry:
       (set! g-rpo-num (__tl_make-array i64 (+ n 1)))
       (kernel))))")
 
-;; Slice one emitted basic block: labels start a line, every instruction is
-;; indented, so the block runs from its label to the next line-initial dot.
-(define (compiler-backend-asm-label-block [body : String] [label : String]) : String
-  (let
-    [marker : String (str_cat.str-cat label ":\n")]
-    [start : i64 (backend.compiler-backend-string-find-from body marker 0)]
-    (if (< start 0)
-      ""
-      (let
-        [block-start : i64 (+ start (string.string-length marker))]
-        [next : i64
-          (backend.compiler-backend-string-find-from body "\n." block-start)]
-        [block-end : i64
-          (if (< next 0)
-            (string.string-length body)
-            next)]
-        (string.substring body block-start (- block-end block-start))))))
-
+;; The unrolled loop, over all its blocks: a bounds check ends a block, so one
+;; block holds only the first copies.
 (define (compiler-backend-fusion-pin-unroll-body [asm : String]) : String
   (let
     [body : String (compiler-backend-asm-function-body asm "_tl_kernel")]
-    [marker : i64
+    [start : i64
       (backend.compiler-backend-string-find-from body "__unroll_body:\n" 0)]
-    (if (< marker 0)
+    [end : i64
+      (backend.compiler-backend-string-find-from body "__unroll_done:\n" 0)]
+    (if (or (< start 0) (< end start))
       ""
-      (compiler-backend-asm-label-block
-        (string.substring body marker (- (string.string-length body) marker))
-        "__unroll_body"))))
+      (string.substring body start (- end start)))))
 
 (define (compiler-backend-fusion-pin-store-fusion-ok?) : bool
   (let
@@ -6066,10 +6094,13 @@ entry:
               (not (string.eq block ""))
               ;; Every unrolled clear store folds its address into an indexed
               ;; addressing mode: one instruction, no address temp at all.
-              (>= (backend.compiler-backend-string-count block ",8)\n") 64)
-              ;; No address is materialised, and no scratch register or gep
-              ;; result takes the round trip through a frame slot.
-              (= (backend.compiler-backend-string-count block "leaq") 0)
+              (= (backend.compiler-backend-string-count block ",8)\n") 64)
+              ;; No address is materialised: copies 2 to 15 each compute the
+              ;; index that their bounds check compares, and nothing else does.
+              ;; No scratch register or gep result takes the round trip
+              ;; through a frame slot.
+              (= (backend.compiler-backend-string-count block "leaq") 14)
+              (= (backend.compiler-backend-string-count block ",8), ") 0)
               (= (backend.compiler-backend-string-count block "(%rsp)") 0)))]
         [(Err _) false])]
     ok))
@@ -24365,6 +24396,48 @@ entry:
     (compiler-backend-gep-load-cmp-branch-emergency-preserved-ok?)
     "a GAP9 compare's emergency base scratch clobbered the register rhs"))
 
+;; #12497: the same for the plain load+compare+branch fold.
+(test
+  backend-load-cmp-branch-emergency-scratch-preserves-operand
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-emergency-ctx-asm
+        "load_cmp_branch_emergency"
+        (irt.instrs
+          "%1 = mov 1 : i64
+           %2 = mov 2 : i64
+           %3 = mov 3 : i64
+           %4 = mov 4 : i64
+           %5 = mov 5 : i64
+           %6 = mov 6 : i64
+           %7 = mov 7 : i64
+           %8 = mov 8 : i64
+           %9 = mov 9 : i64
+           %21 = load %0 : i64
+           %22 = lt %21, %1 : i64
+           branch %22, lo, hi")
+        (irt.blocks
+          "lo:
+             %30 = mov %1 : i64
+             %31 = mov %2 : i64
+             %32 = mov %3 : i64
+             %33 = mov %4 : i64
+             %34 = mov %5 : i64
+             %35 = mov %6 : i64
+             %36 = mov %7 : i64
+             %37 = mov %8 : i64
+             %38 = mov %9 : i64
+             return
+           hi:
+             return")
+        (reg-homes
+          "%1=%r9 %2=%rcx %3=%rdx %4=%r10 %5=%r11 %6=%r8 %7=%rsi %8=%rdi %9=%rax")
+        40
+        13)
+      (has "    cmpq %r9, (%")
+      (lacks "    movq -8(%rbp), %r9\n" "    cmpq %r9, (%r9)\n"))
+    "a load compare's emergency pointer scratch clobbered the register rhs"))
+
 (define (compiler-backend-copy-bytes-direct-home-shape-ok?) : bool
   (let
     [assignments : regalloc.CompilerRegAssignmentTable
@@ -37176,6 +37249,7 @@ entry:
       target
       (reg-homes homes)
       (& (irt.params params))
+      index
       vars
       backend-state)))
 
@@ -37226,6 +37300,76 @@ entry:
         (asm-has? text "    vmovdqu 32(%r10), %ymm2\n")
         (asm-lacks? text ", %xmm2\n"))]
     [(Err _) false]))
+
+;; #12477: float homes are written before the special loads, which may overwrite
+;; an unread incoming XMM, and integer homes after them: the loads read the
+;; caller's block through %r10.
+(define (compiler-backend-spmd-entry-special-order-ok?) : bool
+  (match (compiler-backend-spmd-entry-copy-spills
+    (be_state.CompilerBackendTarget.Linux)
+    (Avx2)
+    "__tl_spmd_active_mask_avx2=%0:bool, a=%1:i64, b=%2:f64, __tl_spmd_varying_arg_avx2_x=%3:f64"
+    "%0=spill:-32 %1=%r10 %2=%xmm12 %3=%ymm2"
+    4)
+    [(Ok text)
+      (let
+        [float-home : i64
+          (backend.compiler-backend-string-find-from
+            text
+            "movsd %xmm0, %xmm12\n"
+            0)]
+        [special : i64
+          (backend.compiler-backend-string-find-from
+            text
+            "    vmovdqu 32(%r10), %ymm2\n"
+            0)]
+        [int-home : i64
+          (backend.compiler-backend-string-find-from
+            text
+            "    movq %rdi, %r10\n"
+            0)]
+        (and (>= float-home 0) (> special float-home) (> int-home special)))]
+    [(Err _) false]))
+
+(test
+  backend-spmd-entry-special-order
+  (test.assert-true
+    (compiler-backend-spmd-entry-special-order-ok?)
+    "private SPMD entry must home floats, then load special parameters, then home integers"))
+
+;; #12477: a uniform slice takes two argument words in a private helper, as it
+;; does at the call. After five integers Windows splits it between %rdi and the
+;; stack, so the index base is the second stack word. System V moves the whole
+;; slice to the stack and leaves %r9 to the index base.
+(define (compiler-backend-spmd-entry-slice-words-ok?
+  [target : be_state.CompilerBackendTarget]
+  [ptr : String]
+  [len : String]
+  [base : String]) : bool
+  (asm-ok?
+    (compiler-backend-spmd-entry-copy-spills
+      target
+      (Avx2)
+      "__tl_spmd_active_mask_avx2=%0:bool, a=%1:i64, b=%2:i64, c=%3:i64, d=%4:i64, e=%5:i64, s=%6:(& r (Slice i64)), __tl_spmd_varying_arg_avx2_x=%7:i64, base=%8:i64"
+      "%1=spill:-208 %2=spill:-216 %3=spill:-224 %4=spill:-232 %5=spill:-240 %6=%r14/%r15 %7=%ymm2 %8=spill:-248"
+      9)
+    (has ptr len base "    vmovdqu 32(%r10), %ymm2\n")))
+
+(test
+  backend-spmd-entry-slice-words
+  (test.assert-true
+    (and
+      (compiler-backend-spmd-entry-slice-words-ok?
+        (be_state.CompilerBackendTarget.Windows)
+        "    movq %rdi, %r14\n"
+        "    movq 16(%rbp), %r15\n"
+        "    movq 24(%rbp), %rax\n    movq %rax, -248(%rbp)\n")
+      (compiler-backend-spmd-entry-slice-words-ok?
+        (be_state.CompilerBackendTarget.Linux)
+        "    movq 16(%rbp), %r14\n"
+        "    movq 24(%rbp), %r15\n"
+        "    movq %r9, -248(%rbp)\n"))
+    "a uniform slice must take two argument words in a private SPMD helper"))
 
 ;; Windows Internal AVX2: a..f fill the six positional registers. The frame-homed
 ;; f64 g and f32 h copy through RAX/EAX before varying inputs and register homes.
@@ -50076,6 +50220,41 @@ entry:
     (& (cdiag.compiler-diagnostic-at-start "" ""))
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active))))
+
+;; #12429: every GPR is occupied, so reloading the first array's spilled base
+;; borrows %r9, the second array's base. The borrow must end before the second
+;; load reads %r9.
+(test
+  backend-vector-load-pair-reads-both-bases
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [masks : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (for [i (iterator.range 0 8)]
+      (set! (array-ref masks i) -1))
+    (set-scratch-scavenge-ctx-occupied-masks!
+      (be_state.compiler-backend-state-function-state state)
+      masks)
+    (match (compiler-backend-emit-test-instrs-target-with-backend-state
+      (irt.instrs
+        "%4 = vector_load %0, %2 lanes 4 : i64
+         %5 = vector_load %1, %2 lanes 4 : i64
+         %6 = vector_add %4, %5 lanes 4 : i64
+         %7 = vector_add %6, %3 lanes 4 : i64")
+      (reg-homes
+        "%0=spill:-64 %1=%r9 %2=%r12 %3=%vec6 %4=%vec7 %5=%vec8 %6=%vec7 %7=%vec6")
+      8
+      (be_state.CompilerBackendTarget.Linux)
+      state)
+      [(Ok asm)
+        (test.assert-true
+          (string.eq
+            asm
+            "    movq %r9, %xmm4\n    movq -64(%rbp), %r9\n    vmovdqu (%r9,%r12,8), %ymm7\n    movq %xmm4, %r9\n    vpaddq (%r9,%r12,8), %ymm7, %ymm7\n    vpaddq %ymm6, %ymm7, %ymm6\n")
+          "the second load reads its own base after the borrowed one is restored")]
+      [(Err _) (test.assert-true false "vector load pair emission failed")])))
 
 (test
   backend-simd-float-nan-operand-order

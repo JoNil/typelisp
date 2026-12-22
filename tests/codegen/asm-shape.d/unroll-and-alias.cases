@@ -28,7 +28,9 @@ in fn main
 metric self-loop-jmps >= 1
 
 # Selects read the compare's flags directly (cmov under its cmp, no setcc/
-# movzb/cmovne); gep indexes are not staged through copies; scaled leas.
+# movzb/cmovne); gep indexes are not staged through copies; scaled leas. With
+# bce_version off each scan is one loop with one select, the second cmov is the
+# limit bounds_narrow computes ahead of it, and the scales are in the loads.
 case select-flags-lea
 source tests/integration/select_flags_lea.tl
 in fn tl_sfl_min_scan
@@ -37,116 +39,146 @@ count = 0 ^[[:space:]]+movzb[lq] %r[a-z0-9]+b,[ ]
 count = 0 ^[[:space:]]+cmovne[ ]
 count = 2 ^[[:space:]]+cmov(l|ge)[ ]
 count = 2 ^[[:space:]]+cmov
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
+not-contains __bce_
+narrow ranges:^\.L[^ ]*_while_body\.1:$~^[[:space:]]+jb \.L
+count = 1 ^[[:space:]]+cmov(l|ge)[ ]
 metric cmov-under-cmp = ok
 in fn tl_sfl_max_scan
 count = 0 ^[[:space:]]+set[a-z]+[ ]
 count = 0 ^[[:space:]]+movzb[lq] %r[a-z0-9]+b,[ ]
 count = 0 ^[[:space:]]+cmovne[ ]
-count = 2 ^[[:space:]]+cmov(g|le)[ ]
+count = 1 ^[[:space:]]+cmov(g|le)[ ]
 count = 2 ^[[:space:]]+cmov
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
+not-contains __bce_
+narrow ranges:^\.L[^ ]*_while_body\.1:$~^[[:space:]]+jb \.L
+count = 1 ^[[:space:]]+cmov(g|le)[ ]
 metric cmov-under-cmp = ok
 in fn tl_sfl_umin_scan
 count = 0 ^[[:space:]]+set[a-z]+[ ]
 count = 0 ^[[:space:]]+movzb[lq] %r[a-z0-9]+b,[ ]
 count = 0 ^[[:space:]]+cmovne[ ]
-count = 2 ^[[:space:]]+cmov(b|ae)[ ]
+count = 1 ^[[:space:]]+cmov(b|ae)[ ]
 count = 2 ^[[:space:]]+cmov
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
+not-contains __bce_
+narrow ranges:^\.L[^ ]*_while_body\.1:$~^[[:space:]]+jb \.L
+count = 1 ^[[:space:]]+cmov(b|ae)[ ]
 metric cmov-under-cmp = ok
 in asm
 metric staged-index-copies = 0
 in fn tl_sfl_scales
-match ^[[:space:]]+leaq \(%r[a-z0-9]+,%r[a-z0-9]+,8\),[ ]
-match ^[[:space:]]+leaq \(%r[a-z0-9]+,%r[a-z0-9]+,4\),[ ]
-match ^[[:space:]]+leaq \(%r[a-z0-9]+,%r[a-z0-9]+,2\),[ ]
+match ^[[:space:]]+addq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r
+match ^[[:space:]]+movslq \(%r[a-z0-9]+,%r[a-z0-9]+,4\), %r
+match ^[[:space:]]+movswq \(%r[a-z0-9]+,%r[a-z0-9]+,2\), %r
+match ^[[:space:]]+movzbl \(%r[a-z0-9]+,%r[a-z0-9]+,1\), %e
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
+not-contains __bce_
 in fn tl_sfl_copy
 match ^[[:space:]]+(addq %r[a-z0-9]+, %r[a-z0-9]+|leaq \(%r[a-z0-9]+,%r[a-z0-9]+,1\), %r[a-z0-9]+)$
 
 # Read-modify-write of array words folds into memory-destination ALU ops;
-# shifted, reused, interposed and byte forms refuse.
+# shifted, reused, interposed and byte forms refuse. With bce_version off each
+# kernel is one loop, so one instruction.
 case mem-dest-rmw-fold
 source tests/integration/mem_dest_rmw_fold.tl
 in fn _tl_mem_dest_rmw_fold_merge_or
-count = 6 ^[[:space:]]+(orq|andq|addq) (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+count = 1 ^[[:space:]]+(orq|andq|addq) (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 count = 0 ^[[:space:]]+(orq|andq|addq) -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 in fn _tl_mem_dest_rmw_fold_merge_and
-count = 6 ^[[:space:]]+(orq|andq|addq) (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+count = 1 ^[[:space:]]+(orq|andq|addq) (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 count = 0 ^[[:space:]]+(orq|andq|addq) -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 in fn _tl_mem_dest_rmw_fold_merge_add
-count = 6 ^[[:space:]]+(orq|andq|addq) (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+count = 1 ^[[:space:]]+(orq|andq|addq) (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 count = 0 ^[[:space:]]+(orq|andq|addq) -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 in fn _tl_mem_dest_rmw_fold_merge_reg
-count = 6 ^[[:space:]]+(orq|andq|addq) (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+count = 1 ^[[:space:]]+(orq|andq|addq) (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 count = 0 ^[[:space:]]+(orq|andq|addq) -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 not-match ^[[:space:]]+movq -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r
 in fn _tl_mem_dest_rmw_fold_merge_shifted
 count = 0 ^[[:space:]]+(orq|andq|addq) (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
-count = 6 ^[[:space:]]+(orq|andq|addq) -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
+count = 1 ^[[:space:]]+(orq|andq|addq) -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 in fn _tl_mem_dest_rmw_fold_merge_reused
 count = 0 ^[[:space:]]+(orq|andq|addq) (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
-count = 6 ^[[:space:]]+(orq|andq|addq) -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
+count = 1 ^[[:space:]]+(orq|andq|addq) -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 in fn _tl_mem_dest_rmw_fold_merge_interposed
 count = 0 ^[[:space:]]+(orq|andq|addq) (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
-count = 6 ^[[:space:]]+(orq|andq|addq) -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
+count = 1 ^[[:space:]]+(orq|andq|addq) -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 in fn _tl_mem_dest_rmw_fold_merge_bytes
 count = 0 ^[[:space:]]+orq (%r[a-z0-9]+|\$-?[0-9]+), -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,1\)$
 match ^[[:space:]]+orb[ ]
 
-# The same kernels unroll: x4 word groups, x2 byte and mixed groups.
+# The same kernels unroll: x4 word groups, x2 byte and mixed groups. That needs
+# a check-free loop, so with bce_version off they step by one and stay checked.
 case word-merge-unroll
 source tests/integration/mem_dest_rmw_fold.tl
 in fn _tl_mem_dest_rmw_fold_merge_or
-narrow unroll-body
-count = 4 ^[[:space:]]+orq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
-contains addq $4,
+not-contains __unroll_body
+count = 1 ^[[:space:]]+orq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+count = 1 ^[[:space:]]+incq %r[a-z0-9]+$
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
 in fn _tl_mem_dest_rmw_fold_merge_bytes
-narrow unroll-body
-count = 2 ^[[:space:]]+orb[ ]
-contains addq $2,
+not-contains __unroll_body
+count = 1 ^[[:space:]]+orb[ ]
+count = 1 ^[[:space:]]+incq %r[a-z0-9]+$
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
 in fn _tl_mem_dest_rmw_fold_merge_mixed
-narrow unroll-body
-contains addq $2,
-count = 2 ^[[:space:]]+orq \$1, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+not-contains __unroll_body
+count = 1 ^[[:space:]]+incq %r[a-z0-9]+$
+count = 1 ^[[:space:]]+orq \$1, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
 
 # A descending shift loop unrolls x4 with loads before stores (LSLSLSLS), one
-# latch, an adding guard and a scalar remainder.
+# latch, an adding guard and a scalar remainder. With bce_version off it is the
+# scalar loop alone, still checked.
 case descending-shift-unroll
 source tests/integration/unroll_descending_shift.tl
 in fn _tl_unroll_descending_shift_ud_shift_words_bang
-narrow unroll-body
-count = 4 ^[[:space:]]+movq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
-count = 4 ^[[:space:]]+movq -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
-contains addq $-4,
+not-contains __unroll_body
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
+narrow ranges:^\.L[^ ]*_while_body\.1:$~^[[:space:]]+jge \.L
+count = 1 ^[[:space:]]+movq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+count = 1 ^[[:space:]]+movq -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
+not-contains addq $-4,
 count = 1 ^[[:space:]]+jge[ ]
-metric memory-order = LSLSLSLS
+metric memory-order = LS
 in fn _tl_unroll_descending_shift_ud_shift_words_bang
-narrow labeled-block:__unroll_guard:
-match leaq 3\(%r
+not-contains __unroll_guard
 not-match subq \$4,
 in fn _tl_unroll_descending_shift_ud_shift_words_bang
 match ^[[:space:]]+(subq \$1, %r[a-z0-9]+|decq %r[a-z0-9]+)$
 
 # Word copies become one call of the word-copy helper (after the checked
 # store); fixed counts pass the count; short or halfword copies refuse; byte
-# copies use the byte tier; the helper has a scalar and a wide arm.
+# copies use the byte tier; the helper has a scalar and a wide arm. All of that
+# needs a check-free fast copy: with bce_version off each copy is a loop, checked
+# unless its count is fixed, and no program part pulls in the word helper.
 case copy-call-word
 source tests/integration/copy_call_word.tl
 args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src --no-prebuilt-stdlib
 in fn _tl_copy_call_word_copy_words
-count-fixed = 1 call tl_mem_copy8_fwd
+count-fixed = 0 call tl_mem_copy8_fwd
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 in fn _tl_copy_call_word_shift_up
-count-fixed = 1 call tl_mem_copy8_fwd
+count-fixed = 0 call tl_mem_copy8_fwd
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 in fn _tl_copy_call_word_shift_down
-count-fixed = 1 call tl_mem_copy8_fwd
+count-fixed = 0 call tl_mem_copy8_fwd
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 in fn _tl_copy_call_word_copy_fixed8
-count-fixed = 1 call tl_mem_copy8_fwd
-count = 0 ^[[:space:]]+movq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
-contains movl $8, %edx
+count-fixed = 0 call tl_mem_copy8_fwd
+count = 4 ^[[:space:]]+movq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+not-contains movl $8, %edx
+contains __unroll_body:
+count = 1 ^[[:space:]]+cmpq \$5, %r[a-z0-9]+$
 in fn _tl_copy_call_word_copy_fixed4
-count-fixed = 1 call tl_mem_copy8_fwd
-count = 0 ^[[:space:]]+movq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+count-fixed = 0 call tl_mem_copy8_fwd
+count = 1 ^[[:space:]]+movq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+count = 1 ^[[:space:]]+cmpq \$4, %r[a-z0-9]+$
 in fn _tl_copy_call_word_copy_fixed3
 not-contains call tl_mem_copy8_fwd
 not-contains call tl_mem_copy_fwd
@@ -154,10 +186,12 @@ in fn _tl_copy_call_word_copy_halfwords
 not-contains call tl_mem_copy8_fwd
 not-contains call tl_mem_copy_fwd
 in fn _tl_copy_call_word_copy_bytes
-count-fixed = 1 call tl_mem_copy_fwd
+count-fixed = 0 call tl_mem_copy_fwd
+count = 1 ^[[:space:]]+movb %[a-z0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,1\)$
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
 not-contains call tl_mem_copy8_fwd
 in asm
-contains .Ltl_mem_copy8_fwd_loop:
+not-contains .Ltl_mem_copy8_fwd_loop:
 match [ ]{4}rep movsq
 
 # A copy loop that bumps its counter before the body indexes both geps by the
@@ -166,13 +200,16 @@ match [ ]{4}rep movsq
 case copy-call-next-index
 source tests/integration/copy_call_next_index.tl
 in fn _tl_copy_call_next_index_grow
-count-fixed = 1 call tl_mem_copy8_fwd
+count-fixed = 0 call tl_mem_copy8_fwd
+count = 1 ^[[:space:]]+movq %r[a-z0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
 
 case copy-call-word-peephole
 source benchmarks/peephole_lines/bench.tl
 in fn _tl_bench_pl_run_chunk
-count-fixed = 2 call tl_mem_copy8_fwd
-count-fixed = 2 movl $25, %edx
+count-fixed = 0 call tl_mem_copy8_fwd
+count-fixed = 0 movl $25, %edx
+count = 2 ^[[:space:]]+cmpq \$25, %r[a-z0-9]+$
 
 # Alias rows: a global read that overflows the alias table stays out of the
 # loop body, which still calls the predicate.
@@ -204,37 +241,45 @@ count = 1 ^[[:space:]]+movq %r[a-z0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 match call (\.L_tl_abort_tl_oob_abort_at$|tl_abort_thunk\.o\.)
 
 # The versioned global shift loop's fast self-loop is check-free with a folded
-# +24 store and no global reload.
+# +24 store and no global reload. With bce_version off the one loop has one
+# grouped bounds test and is otherwise the same.
 case alias-global-shift
 source tests/integration/alias_global_shift.tl
 in fn main
-narrow fast-self-loop:, 24(
+not-contains __bce_
+narrow ranges:^\.L[^ ]*_i3\.while_body\.1:$~^[[:space:]]+jns \.L
 not-contains _tl_alias_global_shift_al_vec(%rip)
 not-match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
-count = 0 ^[[:space:]]+j(ae|b)[ ]
+count = 1 ^[[:space:]]+j(ae|b)[ ]
+count = 1 ^[[:space:]]+jae \.L[^ ]*__bg_slow$
 count = 1 ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, 24\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 count = 0 ^[[:space:]]+leaq[ ]
 match ^[[:space:]]+(subq \$1, %r[a-z0-9]+|decq %r[a-z0-9]+)$
 
-# Value-tracked offsets and derived strides version their loops check-free.
+# Value-tracked offsets and derived strides version their loops check-free. With
+# bce_version off each is one loop with both bounds tests.
 case vt-offset-copy
 source tests/integration/vt_offset_copy.tl
 in fn main
-narrow fast-region:,8), %r
+not-contains __bce_
+narrow ranges:^\.L[^ ]*_i5\.while_body\.1:$~^[[:space:]]+jl \.L
 not-match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
-count = 0 ^[[:space:]]+j(ae|b)[ ]
+count = 2 ^[[:space:]]+j(ae|b)[ ]
+count = 2 ^[[:space:]]+jae \.L[^ ]*bounds_ok[^ ]*$
 count = 1 ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 in fn main
-match ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+count = 0 ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
 
 case vt-derived-stride
 source tests/integration/vt_derived_stride.tl
 in fn main
-narrow fast-region:movq 8(%r
+not-contains __bce_
+narrow ranges:^\.L[^ ]*_i4\.while_body\.1:$~^[[:space:]]+jl \.L
 not-match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
-count = 0 ^[[:space:]]+j(ae|b)[ ]
+count = 2 ^[[:space:]]+j(ae|b)[ ]
+count = 2 ^[[:space:]]+jae \.L[^ ]*__bg_slow$
 count = 1 ^[[:space:]]+movq 8\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, 16\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
 match ^[[:space:]]+addq \$3, %r[a-z0-9]+$

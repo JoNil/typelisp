@@ -4,15 +4,19 @@
 args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
 
 
-# #5238: an immutable global mask reaches the same BCE-versioned x16 unrolled
-# fast path as the literal spelling.
+# #5238: an immutable global mask reaches the same x16 unrolled loop as the
+# literal spelling. With bce_version off that loop keeps its bounds checks.
 case const-global-mask-unroll
 source tests/integration/const_global_mask_unroll.tl
 in fn _tl_const_global_mask_unroll_mask_sum
-contains __bce_fast__unroll_body
-contains __bce_fast__unroll_guard
+contains _while_body.1__unroll_body
+contains _while_body.1__unroll_guard
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
+not-contains __bce_
 in fn _tl_const_global_mask_unroll_mask_sum_literal
-contains __bce_fast__unroll_body
+contains _while_body.1__unroll_body
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
+not-contains __bce_
 
 # CB-2(c): the measured tier copies the hash leaf into its loop-depth-0 site;
 # the cold second reference still calls it.

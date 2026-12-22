@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-pic-relocations.sh	stage2-pic-relocation-verifier	@compiler	The owning gate checks and runs --pic assembly with its fixup table.
+tests/fixtures/pic/*	stage2-pic-relocation-verifier	@corpus	Programs the PIC gate compiles, relocates and runs.

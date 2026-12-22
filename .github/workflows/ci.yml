@@ -21,7 +21,7 @@ jobs:
   # published at or before the tested merge's main parent. It runs the
   # stage1->stage2->stage3 bootstrap fixpoint over src/main.tl (with a stage4
   # fallback when needed), then runs its gates on the converged compiler.
-  # Each host's gates run in CI lanes (#7767 slice 2; two Linux, three Windows): scripts/ci-gates.d/*.tsv
+  # Each host's gates run in CI lanes (#7767 slice 2; three Linux, four Windows): scripts/ci-gates.d/*.tsv
   # defines every gate and assigns it to exactly one lane per host, and each
   # lane runs scripts/ci-verify.sh --gates with its own gates, their needs and
   # its own bootstrap. No compiler passes between jobs. The gate is
@@ -37,14 +37,19 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        # Lane names only; scripts/ci-gates.d/*.tsv owns their gates. host_checks
-        # runs the host-wide source and editor checks once per host.
+        # Lane names only; scripts/ci-gates.d/*.tsv owns their gates, and
+        # scripts/ci-lane.sh check requires a gate in every lane listed here.
+        # host_checks runs the host-wide source and editor checks once per host.
         include:
           - lane: linux-1
             os: ubuntu-24.04
             timeout_minutes: 150
             host_checks: true
           - lane: linux-2
+            os: ubuntu-24.04
+            timeout_minutes: 150
+            host_checks: false
+          - lane: linux-3
             os: ubuntu-24.04
             timeout_minutes: 150
             host_checks: false
@@ -57,6 +62,10 @@ jobs:
             timeout_minutes: 120
             host_checks: false
           - lane: windows-3
+            os: windows-latest
+            timeout_minutes: 120
+            host_checks: false
+          - lane: windows-4
             os: windows-latest
             timeout_minutes: 120
             host_checks: false
@@ -213,10 +222,10 @@ jobs:
         env:
           SDE_TOOLS: ${{ steps.plan.outputs.sde_tools }}
         run: |
-          # Lanes with stage2-sde-fallback-* always require SDE (even on native
-          # AVX-512 hosts). Other lanes still run AVX-512 cases (e.g. ISPC and
-          # public CLI dispatch transcripts), so skip SDE only when the runner
-          # already executes AVX-512 natively.
+          # Lanes with stage2-sde-fallback-* or the self_compile measurement
+          # always require SDE (even on native AVX-512 hosts). Other lanes still
+          # run AVX-512 cases (e.g. ISPC and public CLI dispatch transcripts),
+          # so skip SDE only when the runner already executes AVX-512 natively.
           if [ "$SDE_TOOLS" = 1 ]; then
             echo 'needed=1' >> "$GITHUB_OUTPUT"
           elif [ "$RUNNER_OS" = Linux ]; then
@@ -243,6 +252,21 @@ jobs:
           sde_bin=$(sh scripts/fetch-sde.sh)
           printf 'TYPELISP_SDE_BIN=%s\n' "$sde_bin" >> "$GITHUB_ENV"
 
+      # TEMPORARY: samples the machine beside the gates, because a windows-2
+      # runner that dies takes its log along. It only informs: errors are
+      # ignored and its check run is completed/neutral from the start. Remove
+      # this step, "Stop windows-2 heartbeat" and the script once the cause is
+      # fixed, or on 5 January 2027 at the latest.
+      - name: Start windows-2 heartbeat
+        if: matrix.lane == 'windows-2' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci-windows-2-heartbeat.ps1 -Mode start
+
       # Checkout depth 2 includes the tested merge's base parent for lane
       # scope, immutable stage0 selection and the cached self_compile check.
       - name: CI verification
@@ -251,11 +275,32 @@ jobs:
         env:
           TYPELISP_CI_TIMING: '1'
           TYPELISP_CI_COMPILER_ENVELOPES: '1'
+          TYPELISP_BOOTSTRAP_OVERLAP: '1'
           LANE_GATES: ${{ steps.plan.outputs.gates }}
           GH_TOKEN: ${{ github.token }} # Authenticates stage0 release-list and compare requests.
           TYPELISP_SELF_COMPILE_PR_NUMBER: ${{ github.event.pull_request.number }}
           TYPELISP_SELF_COMPILE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: scripts/ci-verify.sh --gates "$LANE_GATES" --jobs 4 --memory-mib 14336
+
+      # Only asks it to stop: it publishes its last samples beside the steps below.
+      - name: Stop windows-2 heartbeat
+        if: always() && matrix.lane == 'windows-2'
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          cat "$RUNNER_TEMP/ci-heartbeat/status.txt" || true
+          touch "$RUNNER_TEMP/ci-heartbeat/stop" || true
+
+      - name: Measure git checkout costs
+        if: matrix.host_checks && contains(github.event.pull_request.body, '[measure-git-checkout]')
+        shell: bash
+        run: |
+          compiler=$(tr -d '\r' < target/ci-verify-stage2.path)
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            compiler=$(cygpath -w "$compiler")
+          fi
+          pwsh -NoProfile -File scripts/measure-git-checkout.ps1 -Compiler "$compiler"
 
       # scripts/ci-gates.d/ci-compiler-artifact-envelope-self-tests.tsv.
       - name: Upload compiler envelope fixture evidence

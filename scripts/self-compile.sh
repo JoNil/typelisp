@@ -3,8 +3,8 @@ set -eu
 
 # self-compile.sh - the main-relative self_compile gate (#9307).
 #
-# self_compile/compile_cli_opt1 is the Cachegrind Ir of the fixpoint compiler
-# compiling src/main.tl at opt1. Its absolute value depends on the host, so no
+# self_compile/compile_cli_opt1 is the instruction count (Intel SDE) of the fixpoint
+# compiler compiling src/main.tl at opt1. Its absolute value depends on the host, so no
 # checked row carries it. Instead:
 #
 #   measure    The `linux-self-compile-measurement` gate: measure the compiler
@@ -40,16 +40,15 @@ SC_RETRY_DELAY=${TYPELISP_SELF_COMPILE_RETRY_DELAY:-10}
 SC_WALK_LIMIT=${TYPELISP_SELF_COMPILE_WALK_LIMIT:-200}
 SC_OUT=target/self-compile
 SC_GATE_RECORD=$SC_OUT/measurement/record.tsv
-SC_COMPILER_CACHE_MISSES=0
+SC_SDE_CACHE=target/sde
 
 usage() {
     cat <<'EOF'
 usage:
-  scripts/self-compile.sh measure --compiler PATH [--compiler-cache-misses]
+  scripts/self-compile.sh measure --compiler PATH
   scripts/self-compile.sh check [--cached-base-only]  (GitHub Actions pull_request, Linux)
   scripts/self-compile.sh reference    (GitHub Actions push or dry run, Linux)
-  scripts/self-compile.sh ledger --prepare  (validate records; output needs-tools)
-  scripts/self-compile.sh ledger       (finish the prepared ledger)
+  scripts/self-compile.sh ledger       (GitHub Actions push, Linux)
   scripts/self-compile.sh --self-test
 
 measure runs the self_compile measurement on PATH (the bootstrap fixpoint
@@ -152,7 +151,7 @@ sc_authority() {
 # The reuse key of this host, plus recorded-but-unbound information.
 sc_identity_lines() {
     sc_record_line key.image_os "${ImageOS:-unknown}"
-    sc_record_line key.valgrind "$(sc_first_line valgrind --version)"
+    sc_record_line key.sde "$(sh scripts/fetch-sde.sh --identity) $(sed -n 's/^SDE_CHIP=//p' scripts/measure-instruction-counts.sh)"
     sc_record_line key.as "$(sc_first_line as --version)"
     sc_record_line key.ld "$(sc_first_line ld --version)"
     sc_record_line key.workspace "$(pwd -P)"
@@ -160,7 +159,6 @@ sc_identity_lines() {
     sc_record_line info.image_version "${ImageVersion:-unknown}"
     sc_record_line info.cpu "$(sc_cpu_model)"
     sc_record_line info.kernel "$(uname -r)"
-    sc_record_line info.valgrind_package "$(dpkg-query -W -f='${Version}' valgrind 2>/dev/null || echo unknown)"
     sc_record_line info.runner_environment "${RUNNER_ENVIRONMENT:-local}"
     sc_record_line authority "$(sc_authority)"
 }
@@ -188,8 +186,6 @@ sc_measure_into() {
         Linux*) ;;
         *) sc_fail "self_compile is measured on Linux only" ;;
     esac
-    command -v valgrind >/dev/null 2>&1 ||
-        sc_fail "valgrind is required to measure self_compile; install it (scripts/ci-host-tools.tsv)"
     case "$_smi_compiler" in
         /*) ;;
         *) _smi_compiler="$ROOT/$_smi_compiler" ;;
@@ -197,26 +193,23 @@ sc_measure_into() {
     [ -x "$_smi_compiler" ] || sc_fail "compiler is not executable: $_smi_compiler"
     # The harness clears the environment of the measured process itself; this
     # env -i only keeps the harness from inheriting CI variables.
-    grep -F 'env -i LC_ALL=C "$VALGRIND"' scripts/measure-instruction-counts.sh >/dev/null ||
-        sc_fail "the harness no longer runs Cachegrind under env -i LC_ALL=C; update the recorded env"
+    grep -F 'setarch -R env -i LC_ALL=C "$SDE" "$SDE_CHIP"' scripts/measure-instruction-counts.sh >/dev/null ||
+        sc_fail "the harness no longer runs SDE as recorded (env, chip, no ASLR); update the record"
     set -- --runs 1 --self-compile-only --opt-level 1 --output "$SC_HARNESS_OUTPUT"
-    if [ "$SC_COMPILER_CACHE_MISSES" -eq 1 ]; then
-        set -- "$@" --compiler-cache-misses
-    fi
-    env -i PATH="$PATH" HOME="${HOME:-}" LC_ALL=C \
+    env -i PATH="$PATH" HOME="${HOME:-}" LC_ALL=C TYPELISP_SDE_CACHE="$SC_SDE_CACHE" \
         scripts/measure-instruction-counts.sh "$@" "$_smi_compiler" ||
         sc_fail "self_compile measurement failed"
     _smi_ir=$(awk -F '\t' '$1 == "self_compile" && $2 == "compile_cli_opt1" { print $3 }' \
         "$SC_HARNESS_OUTPUT/summary.tsv")
     sc_is_count "$_smi_ir" || sc_fail "no self_compile count in $SC_HARNESS_OUTPUT/summary.tsv"
-    _smi_cg="$SC_HARNESS_OUTPUT/logs/$SC_HARNESS_LOG"
-    [ -s "$_smi_cg" ] || sc_fail "missing Cachegrind output $_smi_cg"
-    _smi_argv=$(sed -n 's/^cmd: //p' "$_smi_cg" | sed -n 1p)
-    # Keep the Cachegrind output beside the record: the benchmark gate resets
+    _smi_log="$SC_HARNESS_OUTPUT/logs/$SC_HARNESS_LOG"
+    [ -s "$_smi_log" ] || sc_fail "missing count file $_smi_log"
+    _smi_argv=$(sed -n 's/^cmd: //p' "$_smi_log" | sed -n 1p)
+    # Keep the count file beside the record: the benchmark gate resets
     # the shared harness directory after this gate.
     mkdir -p "$(dirname -- "$_smi_record")"
-    cp "$_smi_cg" "$(dirname -- "$_smi_record")/$_smi_role.cachegrind.out"
-    [ -n "$_smi_argv" ] || sc_fail "no cmd: line in $_smi_cg"
+    cp "$_smi_log" "$(dirname -- "$_smi_record")/$_smi_role.icount.out"
+    [ -n "$_smi_argv" ] || sc_fail "no cmd: line in $_smi_log"
     # argv[0] is the compiler path; its length does not affect the count
     # (perf/README.md) while the fixpoint may converge at stage3 or stage4.
     _smi_argv_normalized=$(printf '%s\n' "$_smi_argv" | awk '{ $1 = "<compiler>"; print }')
@@ -258,10 +251,6 @@ sc_cmd_measure() {
                 [ "$#" -ge 2 ] || sc_fail "missing value for --compiler"
                 _scm_compiler=$2
                 shift 2
-                ;;
-            --compiler-cache-misses)
-                SC_COMPILER_CACHE_MISSES=1
-                shift
                 ;;
             *) usage >&2; exit 2 ;;
         esac
@@ -517,6 +506,7 @@ sc_cmd_fallback() {
     if [ -d target ]; then
         mv target "$_scf_hold/head-target"
         _scf_moved=1
+        SC_SDE_CACHE=$_scf_hold/head-target/sde
     fi
     sc_log "fallback: measuring $_scf_base in place ($_scf_role), harness from $_scf_head"
     if git -c advice.detachedHead=false checkout --quiet --detach "$_scf_base"; then
@@ -561,7 +551,7 @@ sc_cmd_fallback() {
     cp "$_scf_hold/record.tsv" "$_scf_record"
     if [ -s "$_scf_hold/base-target/instruction-count-check/measure/logs/$SC_HARNESS_LOG" ]; then
         cp "$_scf_hold/base-target/instruction-count-check/measure/logs/$SC_HARNESS_LOG" \
-            "$(dirname -- "$_scf_record")/$_scf_role.cachegrind.out"
+            "$(dirname -- "$_scf_record")/$_scf_role.icount.out"
     fi
     rm -rf -- "$_scf_hold"
 }
@@ -989,8 +979,6 @@ sc_pr_record_binding() {
 # sc_this_runner_record DEST LIKE  ->  the identity a measurement taken on
 # this runner of the checkout would have, with LIKE's measured argv.
 sc_this_runner_record() {
-    [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] ||
-        sc_fail "install the shared Linux instruction-count tools before probing the ledger runner"
     {
         sc_record_line schema "$SC_RECORD_SCHEMA"
         sc_record_line metric "$SC_METRIC"
@@ -1086,11 +1074,10 @@ sc_ledger_pair_references() {
         SC_LEDGER_INFRA="resolving the parent reference failed"
         return 1
     fi
-    # No runner identity is needed until the workflow has installed its tools.
     return 4
 }
 
-# Continue the prepared pair after the shared package action has succeeded.
+# Measure the pair sc_ledger_pair_references could not take from references.
 sc_ledger_pair_measure() {
     _slp_c=$1
     _slp_p=$2
@@ -1461,8 +1448,8 @@ sc_ledger_backfill_child() (
     [ -n "$_slbc_found" ] || { echo "no first-parent gap at $3"; return 2; }
 
     if [ "$_slbc_found" = "$1" ]; then
-        # The preparation and pair paths may have checked this same SHA.
-        for _slbc_dir in "$4"/pair/parent-reference-* "$4"/parent-ledger; do
+        # The pair lookup may have checked this same SHA.
+        for _slbc_dir in "$4"/pair/parent-reference-*; do
             [ -d "$_slbc_dir" ] || continue
             _slbc_state=$(sc_reference_runs_state "$_slbc_dir/runs.json") || {
                 echo "preparing the push run lookup for $3 failed"
@@ -1513,11 +1500,10 @@ sc_ledger_backfill_entry() (
     if [ -f "$_slbe_cp" ]; then
         cp "$_slbe_cp" "$_slbe_in/landed.tsv" || return 2
     else
-        [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] &&
-            sc_run_fallback "$_slbe_m" "$_slbe_head" "$_slbe_in/landed.tsv" parent-fallback >&2 || {
-                echo "could not measure $_slbe_m"
-                return 2
-            }
+        sc_run_fallback "$_slbe_m" "$_slbe_head" "$_slbe_in/landed.tsv" parent-fallback >&2 || {
+            echo "could not measure $_slbe_m"
+            return 2
+        }
         _slbe_source="remeasured against the boundary recorded by $_slbe_c"
     fi
     sc_record_validate "$_slbe_in/landed.tsv" gate parent-fallback >/dev/null &&
@@ -1566,8 +1552,7 @@ sc_ledger_backfill_entry() (
         ok) cp "$_slbe_work/reference/record.tsv" "$_slbe_in/parent.tsv" || return 2 ;;
     esac
     if [ ! -f "$_slbe_in/parent.tsv" ] || ! sc_ledger_pr_comparable "$_slbe_in"; then
-        [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] &&
-            sc_this_runner_record "$_slbe_work/runner.tsv" "$_slbe_in/landed.tsv" &&
+        sc_this_runner_record "$_slbe_work/runner.tsv" "$_slbe_in/landed.tsv" &&
             sc_records_comparable "$_slbe_in/landed.tsv" "$_slbe_work/runner.tsv" >/dev/null || {
                 echo "the ledger runner cannot reproduce the measurement identity of $_slbe_m"
                 return 2
@@ -1698,10 +1683,6 @@ sc_ledger_reproduce_repair() {
     _slrr_art_in=$_slrr_dir/artifact/entry-inputs
     _slrr_in=$_slrr_dir/reproduced/inputs
     _slrr_work=$_slrr_dir/reproduced/work
-    [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] || {
-        sc_log "cannot repair $_slrr_c: measurement tools are not installed"
-        return 1
-    }
     case "$(sc_record_get "$_slrr_old" outcome 2>/dev/null || true)" in
         comparability-failure | comparability-failure+numerical-failure) ;;
         *) return 1 ;;
@@ -1817,15 +1798,7 @@ sc_ledger_reattribute() {
         sc_record_get "$2/reattributed/entry.tsv" own >/dev/null 2>&1
 }
 
-# sc_account_has_repairable_comparability ACCOUNT  ->  succeeds when ACCOUNT
-# carries an entry whose step was measured, whose own cost is missing, and
-# whose outcome is an unreproduced comparability failure (alone or paired with
-# numerical-failure from landed-gate-window).
-sc_account_has_repairable_comparability() {
-    awk -F '\t' '$1 == "entry" && ($5 == "comparability-failure" || $5 == "comparability-failure+numerical-failure") && $6 != "-" && $7 == "-" { found = 1; exit } END { exit found ? 0 : 1 }' "$1"
-}
-
-sc_cmd_ledger_prepare() {
+sc_cmd_ledger() {
     sc_require_actions ledger
     [ "${GITHUB_EVENT_NAME:-}" = push ] || sc_fail "the ledger runs on pushes to main"
     _scl_c=$(git rev-parse HEAD)
@@ -1887,77 +1860,6 @@ sc_cmd_ledger_prepare() {
             cp "$_scl_work/pr/attribution-problem" "$_scl_in/attribution-problem" 2>/dev/null || true
         fi
     fi
-    _scl_tools=no
-    if [ "$_scl_pair_rc" -eq 4 ] || {
-        [ -z "$_scl_outcome" ] && [ -f "$_scl_in/pr.tsv" ] && ! sc_ledger_pr_comparable "$_scl_in"
-    }; then
-        _scl_tools=yes
-    fi
-    if [ "$_scl_tools" = no ] && [ -z "$_scl_outcome" ] &&
-        git cat-file -e "$_scl_eff_p:$SC_REFERENCE_WORKFLOW" 2>/dev/null; then
-        sc_fetch_run_artifact ledger "$_scl_eff_p" "$SC_LEDGER_JOB_NAME" "$SC_LEDGER_ARTIFACT" "$_scl_work/parent-ledger"
-        if [ "$SC_RUN_STATUS" = ok ] &&
-            [ "$(sc_record_get "$_scl_work/parent-ledger/artifact/producer.tsv" commit 2>/dev/null || true)" = "$_scl_eff_p" ] &&
-            [ "$(sc_record_get "$_scl_work/parent-ledger/artifact/producer.tsv" run.id 2>/dev/null || true)" = "$SC_RUN_ID" ] &&
-            [ "$(sc_record_get "$_scl_work/parent-ledger/artifact/producer.tsv" run.attempt 2>/dev/null || true)" = "$SC_RUN_ATTEMPT" ] &&
-            [ -f "$_scl_work/parent-ledger/artifact/account.tsv" ] &&
-            sc_account_valid "$_scl_work/parent-ledger/artifact/account.tsv" "$_scl_eff_p"; then
-            if sc_account_has_repairable_comparability "$_scl_work/parent-ledger/artifact/account.tsv"; then
-                _scl_tools=yes
-            fi
-        else
-            # Parent's ledger is pending, unavailable, or lacks a valid
-            # account.tsv (so completion will wait for it or walk back to an
-            # ancestor / checkpoint); request tools conservatively so any
-            # repairable comparability-failure can be reproduced.
-            _scl_tools=yes
-        fi
-    fi
-    {
-        sc_record_line pair_rc "$_scl_pair_rc"
-        sc_record_line pair_source "${SC_PAIR_SOURCE:-}"
-        sc_record_line reference_status "${SC_REF_STATUS:-}"
-        sc_record_line reference_proven_buildable "${SC_REF_PROVEN_BUILDABLE:-no}"
-        sc_record_line outcome "$_scl_outcome"
-        sc_record_line detail "$_scl_detail"
-        sc_record_line needs_tools "$_scl_tools"
-    } > "$_scl_work/preparation.tsv"
-    if [ -n "${GITHUB_OUTPUT:-}" ]; then
-        printf 'needs-tools=%s\n' "$_scl_tools" >> "$GITHUB_OUTPUT"
-    fi
-    sc_log "ledger records prepared; measurement tools needed: $_scl_tools"
-}
-
-sc_cmd_ledger() {
-    sc_require_actions ledger
-    [ "${GITHUB_EVENT_NAME:-}" = push ] || sc_fail "the ledger runs on pushes to main"
-    _scl_out=$SC_OUT/ledger
-    _scl_work=$SC_OUT/ledger-work
-    if [ ! -f "$_scl_work/preparation.tsv" ]; then
-        sc_cmd_ledger_prepare
-    fi
-    _scl_c=$(git rev-parse HEAD)
-    _scl_p=$(git rev-parse HEAD^1)
-    [ "$_scl_c" = "${GITHUB_SHA:-}" ] || sc_fail "checkout is not GITHUB_SHA"
-    [ ! -e "$_scl_out/entry.tsv" ] || sc_fail "the prepared ledger has already been completed"
-    [ "$(sc_record_get "$_scl_out/producer.tsv" commit)" = "$_scl_c" ] &&
-        [ "$(sc_record_get "$_scl_out/producer.tsv" run.id)" = "$GITHUB_RUN_ID" ] &&
-        [ "$(sc_record_get "$_scl_out/producer.tsv" run.attempt)" = "$GITHUB_RUN_ATTEMPT" ] ||
-        sc_fail "ledger preparation belongs to another commit or run attempt"
-    _scl_in=$_scl_out/entry-inputs
-    _scl_outcome=$(sc_record_get "$_scl_work/preparation.tsv" outcome)
-    _scl_detail=$(sc_record_get "$_scl_work/preparation.tsv" detail)
-    _scl_pair_rc=$(sc_record_get "$_scl_work/preparation.tsv" pair_rc)
-    SC_PAIR_SOURCE=$(sc_record_get "$_scl_work/preparation.tsv" pair_source)
-    SC_REF_STATUS=$(sc_record_get "$_scl_work/preparation.tsv" reference_status)
-    SC_REF_PROVEN_BUILDABLE=$(sc_record_get "$_scl_work/preparation.tsv" reference_proven_buildable 2>/dev/null || echo no)
-    if [ "$(sc_record_get "$_scl_work/preparation.tsv" needs_tools)" = yes ]; then
-        # This value is set only by the workflow's successful shared action.
-        # Never predict valgrind's identity from a reference or package plan.
-        [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] ||
-            sc_fail "ledger measurement requires the successful shared Linux instruction-count tools action"
-    fi
-    _scl_eff_p=$(cat "$_scl_in/parent")
     SC_WALK_COALESCED=no
     if [ "$_scl_pair_rc" -eq 4 ]; then
         _scl_pm_rc=0
@@ -2259,14 +2161,7 @@ case "${1:-}" in
     measure) shift; sc_cmd_measure "$@" ;;
     check) shift; sc_cmd_check "$@" ;;
     reference) shift; sc_cmd_reference "$@" ;;
-    ledger)
-        shift
-        case "$*" in
-            --prepare) sc_cmd_ledger_prepare ;;
-            "") sc_cmd_ledger ;;
-            *) usage >&2; exit 2 ;;
-        esac
-        ;;
+    ledger) shift; [ "$#" -eq 0 ] || { usage >&2; exit 2; }; sc_cmd_ledger ;;
     fallback) shift; sc_cmd_fallback "$@" ;;
     --self-test)
         # The fixtures assume every TYPELISP_* knob is at its default. The

@@ -101,6 +101,7 @@
         (be_state.CompilerBackendMode.Sse2)
         (sym_i64_env.sym-i64-empty)
         (build.SourceToolLint.Disabled)
+        false
         (&mut links))
         [(Err message)
           (io.print-error (& message))
@@ -148,6 +149,7 @@
                 (string.copy (& object))
                 (string.copy (& link-exe))
                 hydrated
+                level
                 false
                 ""
                 (&mut fallback)
@@ -182,6 +184,7 @@
       (be_state.CompilerBackendMode.Sse2)
       (sym_i64_env.sym-i64-empty)
       (build.SourceToolLint.Disabled)
+      false
       (&mut links))
       [(Err message)
         (io.print-error (& message))

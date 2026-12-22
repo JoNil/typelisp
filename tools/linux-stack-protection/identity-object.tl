@@ -13,7 +13,7 @@
   (when (not (= (io.arg-count) 7)) (return 2))
   (let
     [search : roots.Vec (roots.new)]
-    [link-inputs : build.SourceToolLinkInputs
+    [link-inputs : build.SourceToolNativeLink
       (build.source-tool-link-inputs-empty)]
     [target : be_state.CompilerBackendTarget
       (if (string.eq (io.arg 1) "windows")
@@ -26,7 +26,8 @@
       (build.SourceToolProgram.Source
         search
         (cfg.sym-i64-empty)
-        build.SourceToolLint.Disabled)
+        build.SourceToolLint.Disabled
+        false)
       target
       (string.>int (io.arg 3))
       (be_state.CompilerBackendMode.Scalar)

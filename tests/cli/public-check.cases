@@ -1453,12 +1453,16 @@ case check-callable-reference-parameter
 file callable.tl
 (define (answer) : i64 42)
 
-(define (read-answer [_slot : (&mut slot (-> i64))] [value : (-> i64)]) : i64
+(define (nested [_value : (& a (& b i64))]) : i64 42)
+
+(define (read-answer
+  [_slot : (&mut slot (-> (& a (& b i64)) i64))]
+  [value : (-> i64)]) : i64
   (value))
 
 (define (main) : i64
   (cfg reachable
-    (let [slot : (-> i64) answer]
+    (let [slot : (-> (& a (& b i64)) i64) nested]
       (read-answer (&mut slot) answer))
     0))
 end-file
@@ -2846,13 +2850,56 @@ stderr contains error[E0201]: typecheck: unbound name x
 stderr contains main.tl:5:9
 stderr not-contains <structural
 
-# A builtin in a template stays the builtin under a use-site alias, while the
-# alias keeps its meaning in the caller's own code.
+# Comptime purity rejects direct and imported CPU queries. An empty root
+# falls back to embedded modules. Comments keep the source copies distinct
+# from the embedded catalog.
+case check-cpu-ctfe
+each embedded source
+file ctfe_scalar.tl
+(import stdlib.comptime)
+
+(defmacro (host) : Expr
+  (comptime.expr-int (xgetbv 0)))
+
+(define (main) : i64
+  0)
+end-file
+file ctfe_tuple.tl
+(import stdlib.comptime)
+(import stdlib.cpu.cpuid)
+
+(defmacro (host) : Expr
+  (comptime.expr-int (cast (tuple-ref (cpuid 0 0) 0) : i64)))
+
+(define (main) : i64
+  0)
+end-file
+cwd {{dir}}
+sh mkdir -p "{{dir}}/embedded" "{{dir}}/source" && for module in comptime cpu; do { cat "{{root}}/stdlib/$module.tl" && printf '\n;; source route\n'; } > "{{dir}}/source/$module.tl" || exit 1; done
+step scalar
+exec env -u TYPELISP_STDLIB_ROOT "{{compiler}}" check ctfe_scalar.tl --no-prebuilt-stdlib --stdlib-root "{{dir}}/{{each}}"
+exit 1
+stdout empty
+stderr count = 1 ^error\[
+stderr match ^error\[E0200\]: typecheck: comptime purity rejects host CPU query; reference path: host -> xgetbv$
+stderr match ^  --> (.*[/\\])?ctfe_scalar[.]tl:4:3$
+step tuple
+exec env -u TYPELISP_STDLIB_ROOT "{{compiler}}" check ctfe_tuple.tl --no-prebuilt-stdlib --stdlib-root "{{dir}}/{{each}}"
+exit 1
+stdout empty
+stderr count = 1 ^error\[
+stderr match ^error\[E0200\]: typecheck: comptime purity rejects host CPU query; reference path: host -> cpuid -> cpuid-eax32 -> cpuid-eax$
+stderr match ^  --> (.*[/\\])?ctfe_tuple[.]tl:5:3$
+
+# A selected function in a template keeps its definition-site identity under
+# a use-site alias, which keeps its own meaning in the caller.
 case run-macro-template-builtin-under-use-site-alias
 file dep.tl
 (define (answer) : i64 42)
 end-file
 file mac.tl
+(import stdlib.cpu.cpuid)
+
 (defmacro (leaf) : i64
   `(cast (tuple-ref (cpuid 0 0) 0) : i64))
 end-file
@@ -2866,10 +2913,12 @@ end-file
 run run "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
 exit 42
 
-# A builtin, intrinsic or prelude macro in a template under a caller local that
+# A builtin, imported function or prelude macro in a template under a caller local that
 # shares its spelling.
 case run-macro-template-builtin-under-caller-local
 file mac.tl
+(import stdlib.cpu.cpuid)
+
 (defmacro (len [v : Expr]) : i64
   `(array-length ,v))
 
