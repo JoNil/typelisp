@@ -26477,12 +26477,16 @@ tl_shared_object_init:
 ;; Only this object defines them: a library without a constructor that reads them
 ;; fails to link instead of finding none. The thread has no current arena either:
 ;; the runtime member installs one if some reference already linked it. That
-;; reference is weak, so the initializer itself never needs `libstdlib.a`.
+;; reference is weak, so the initializer itself never needs `libstdlib.a`. Nothing
+;; reads the last two slots: only glibc defines the first and only the startup files
+;; the second, so an ELF object does not link where the constructor would not run.
+;; The loader always runs a shared object's, so that model omits the second.
 ;; Windows has no runtime member, so no C program links an allocating library
 ;; there. `__xc_a` keeps a COFF object from linking without the CRT that walks
 ;; the table.
 (define (compiler-backend-library-init
   [target : be_state.CompilerBackendTarget]
+  [shared-object? : bool]
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [calls : (& str)])
   (:cold) : String
@@ -26490,7 +26494,11 @@ tl_shared_object_init:
     [(or (string.eq calls "") (not (compiler-backend-c-export? externs))) ""]
     [(be_state.compiler-backend-target-elf? target)
       (str_cat.str-cat
-        "    .section .init_array.00101,\"aw\",@init_array\n    .balign 8\n    .quad tl_library_init\n    .section .bss.tl_host_args,\"aw\",@nobits\n    .balign 8\n    .weak __tl_argc\n__tl_argc:\n    .zero 8\n    .weak __tl_argv\n__tl_argv:\n    .zero 8\n    .weak __tl_envp\n__tl_envp:\n    .zero 8\n    .data\n    .balign 8\n.L_tl_library_init_host:\n    .weak tl_host_arena_init\n    .quad tl_host_arena_init, __tl_argc, __tl_argv, __tl_envp\n    .text\ntl_library_init:\n    subq $8, %rsp\n    movslq %edi, %rdi\n    movq .L_tl_library_init_host+8(%rip), %rax\n    movq %rdi, (%rax)\n    movq .L_tl_library_init_host+16(%rip), %rax\n    movq %rsi, (%rax)\n    movq .L_tl_library_init_host+24(%rip), %rax\n    movq %rdx, (%rax)\n    movq .L_tl_library_init_host(%rip), %rax\n    testq %rax, %rax\n    je .L_tl_library_init_calls\n    call *%rax\n.L_tl_library_init_calls:\n"
+        "    .section .init_array.00101,\"aw\",@init_array\n    .balign 8\n    .quad tl_library_init\n    .section .bss.tl_host_args,\"aw\",@nobits\n    .balign 8\n    .weak __tl_argc\n__tl_argc:\n    .zero 8\n    .weak __tl_argv\n__tl_argv:\n    .zero 8\n    .weak __tl_envp\n__tl_envp:\n    .zero 8\n    .data\n    .balign 8\n.L_tl_library_init_host:\n    .weak tl_host_arena_init\n    .quad tl_host_arena_init, __tl_argc, __tl_argv, __tl_envp, gnu_get_libc_version"
+        (if shared-object?
+          ""
+          ", _init")
+        "\n    .text\ntl_library_init:\n    subq $8, %rsp\n    movslq %edi, %rdi\n    movq .L_tl_library_init_host+8(%rip), %rax\n    movq %rdi, (%rax)\n    movq .L_tl_library_init_host+16(%rip), %rax\n    movq %rsi, (%rax)\n    movq .L_tl_library_init_host+24(%rip), %rax\n    movq %rdx, (%rax)\n    movq .L_tl_library_init_host(%rip), %rax\n    testq %rax, %rax\n    je .L_tl_library_init_calls\n    call *%rax\n.L_tl_library_init_calls:\n"
         calls
         "    addq $8, %rsp\n    ret\n")]
     [else
@@ -26982,6 +26990,7 @@ tl_shared_object_init:
                                     backend-state)
                                   (compiler-backend-library-init
                                     target
+                                    target-policy.shared-object
                                     externs
                                     (&
                                       (if (be_state.compiler-backend-state-no-entry?

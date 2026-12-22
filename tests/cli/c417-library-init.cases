@@ -329,11 +329,20 @@ file lib/src/reader.tl
         1
         0)]
     [(args.ErrArgsParsed _) 0]))
+;; The environment follows the arguments and their null terminator.
+(define (envp-found) : i64
+  (unsafe
+    (if (=
+      (ptr->int (program-envp))
+      (ptr->int (ptr-offset (program-argv) (+ (program-argc) 1))))
+      1
+      0)))
 (define (all) : i64
   (+ (* 1 (io.arg-count))
     (* 10 (program-argc))
-    (+ (* 100 (parsed-output))
-      (if (env.var-exists? "C417_VALUE") 1000 0))))
+    (* 100 (parsed-output))
+    (* 1000 (if (env.var-exists? "C417_VALUE") 1 0))
+    (* 10000 (envp-found))))
 end-file
 file lib/src/lib.tl
 (import reader)
@@ -343,7 +352,7 @@ file lib/src/lib.tl
 end-file
 file main.c
 extern long long c417_arguments(void);
-int main(void) { return c417_arguments() == 1133 ? 42 : 1; }
+int main(void) { return c417_arguments() == 11133 ? 42 : 1; }
 end-file
 file link.sh
 # usage: link.sh DIR COMPILER OUTPUT INPUT...; `libstdlib.a` comes last
@@ -375,6 +384,51 @@ step prebuilt-collected
 exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" prebuilt-gc -Wl,--gc-sections "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc417arguments.a"
 step prebuilt-collected-run
 exec env C417_VALUE=1 "{{dir}}/prebuilt-gc" --output seven77
+exit 42
+
+# Only glibc's own startup code runs the constructor and passes it arguments. A
+# host without it must fail to link, never run with zeroed globals: one with its
+# own `_start` and no C library, and one that skips only the startup files.
+case c417-host-needs-startup-code
+hosts linux
+file typelisp.pkg
+(package (name "c417start") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(define (seed) : i64 9)
+(define g : i64 (seed))
+(define (answer) (:export-symbol "c417_start") : i64 (+ (* 10 g) (program-argc)))
+end-file
+file start.c
+long long c417_start(void);
+void _start(void) { c417_start(); for (;;) { } }
+end-file
+file main.c
+long long c417_start(void);
+int main(void) { return c417_start() == 93 ? 42 : 1; }
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step nostdlib
+exec cc -nostdlib -static "{{dir}}/start.c" "{{dir}}/target/dev/libc417start.a" -o "{{dir}}/none"
+exit nonzero
+stderr contains gnu_get_libc_version
+step nostartfiles
+exec cc -nostartfiles -no-pie "{{dir}}/start.c" "{{dir}}/target/dev/libc417start.a" -o "{{dir}}/none"
+exit nonzero
+stderr contains _init
+step ordinary-link
+exec cc "{{dir}}/main.c" "{{dir}}/target/dev/libc417start.a" -o "{{dir}}/prog"
+step ordinary-run
+exec "{{dir}}/prog" one two
+exit 42
+step shared-link
+exec cc -shared -fPIC -Wl,-Bsymbolic -Wl,--whole-archive "{{dir}}/target/dev/libc417start.a" -Wl,--no-whole-archive -o "{{dir}}/libshared.so"
+step shared-host
+exec cc "{{dir}}/main.c" "{{dir}}/libshared.so" -o "{{dir}}/with-shared"
+step shared-run
+exec "{{dir}}/with-shared" one two
 exit 42
 
 # Only a constructor receives the arguments. A library without a global to

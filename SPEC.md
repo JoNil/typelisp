@@ -3971,9 +3971,10 @@ runtime. Both precede constructors of ordinary priority, so one of those may
 call an export. A C constructor at an equal or earlier priority may run first
 and read the globals as zero.
 On Linux that constructor also receives the program arguments, which
-`program-argc`, `stdlib.args` and `stdlib.env` read. It needs glibc: other C
-libraries, such as musl, pass a constructor nothing, and those reads are then
-undefined.
+`program-argc`, `stdlib.args` and `stdlib.env` read. Only glibc passes them, and
+only its startup code runs the constructor, so the program must be linked with
+both. With another C library, such as musl, or without the startup files
+(`-nostartfiles`, `-nostdlib`), a library that has a constructor fails to link.
 A library with no global to initialize has no constructor, and reading the
 arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.
