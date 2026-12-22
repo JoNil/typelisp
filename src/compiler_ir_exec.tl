@@ -585,7 +585,7 @@
   (let
     [slot (+ local-base x.local-count)]
     (when
-      (or (>= slot slot-count) (or (< size 0) (>= size open-size)))
+      (or (>= slot slot-count) (< size 0) (>= size open-size))
       (fail! x end-unknown (reason! x "allocation size or count"))
       (return 0))
     (+= x.local-count 1)
@@ -1000,7 +1000,7 @@
     (when
       (and (access! x dst 255 n) (access! x src 255 n))
       (let
-        [backward? (and (not forward?) (and (> dst src) (< dst (+ src n))))]
+        [backward? (and (not forward?) (> dst src) (< dst (+ src n)))]
         [done : i64 0]
         (while (< done n)
           (let
@@ -1020,9 +1020,7 @@
                 0)]
             (cond
               [(and aligned? (= part 8)) (write! x (+ dst at) 8 v x.rmask)]
-              [(and
-                  aligned?
-                  (and (= x.rmask m-input) (untouched? x (+ dst at))))
+              [(and aligned? (= x.rmask m-input) (untouched? x (+ dst at)))
                 (set-word! x (+ dst at) v (+ m-input (- (shl 1 part) 1)))]
               [else
                 (let
@@ -1396,10 +1394,10 @@
         (record! x op-phi dst ty n)
         (for [i (iterator.range 0 n)]
           (let
-            [input (ir.compiler-ir-phi-input-seq-ref (& inputs) i)]
+            [input (ir.compiler-ir-phi-input-seq-ref inputs i)]
             (operand! x (& input.value) ty)))
         (for [i (iterator.range 0 n)]
-          (label! x (ir.compiler-ir-phi-input-seq-ref (& inputs) i).label)))]
+          (label! x (ir.compiler-ir-phi-input-seq-ref inputs i).label)))]
     [(Pack dst values ty)
       (if (!= values.len 2)
         (unsupported! x dst "wide pack")
@@ -1542,10 +1540,10 @@
         (set! x.fix-count 0)
         (set! x.const-count 0)
         (for [i (iterator.range 0 params.len)]
-          (match (ir.compiler-ir-param-seq-borrow (& params) i)
+          (match (ir.compiler-ir-param-seq-borrow params i)
             [(Param _ ty var)
               (set! (array-ref x.var-types var) (type-code x (& ty)))]))
-        (for [block (ir.compiler-ir-block-list-view (& blocks))]
+        (for [block (ir.compiler-ir-block-list-view blocks)]
           (match block
             [(Block label instrs)
               (imap.insert-ref! (&mut starts) label x.len)
@@ -1593,9 +1591,9 @@
     [(Function name params _ vars _ abi _)
       (let
         [list (words (* 2 params.len))]
-        [output (output-index (& abi))]
+        [output (output-index abi)]
         (for [i (iterator.range 0 params.len)]
-          (match (ir.compiler-ir-param-seq-borrow (& params) i)
+          (match (ir.compiler-ir-param-seq-borrow params i)
             [(Param _ _ var)
               (set! (array-ref list (* 2 i)) var)
               (set!
@@ -1634,7 +1632,7 @@
   (cond
     [(or (= b 0) (= a b)) a]
     [(= a 0) b]
-    [(and (> a 1) (and (> b 1) (= (address-slot a) (address-slot b))))
+    [(and (> a 1) (> b 1) (= (address-slot a) (address-slot b)))
       (bit-or a anywhere)]
     [else 1]))
 
@@ -1650,7 +1648,8 @@
       [(= kind k-var) (array-ref places v)]
       [(and
           (= kind k-const)
-          (and (live-slot? x (address-slot v)) (global? x (address-slot v))))
+          (live-slot? x (address-slot v))
+          (global? x (address-slot v)))
         v]
       [else 0])))
 
@@ -1670,7 +1669,8 @@
     (when
       (and
         (= (effect own i 0) write)
-        (and (= (effect own i 1) place) (= (effect own i 2) size)))
+        (= (effect own i 1) place)
+        (= (effect own i 2) size))
       (return unit)))
   (let
     [at (* 3 own.effect-count)]
@@ -1743,7 +1743,7 @@
             (if (= (array-ref f.code (+ o 2)) k-const)
               (* (array-ref f.code e) (array-ref f.code (+ o 3)))
               -1)))]
-      [(or (= op op-phi) (or (= op op-select) (= op op-pack)))
+      [(or (= op op-phi) (= op op-select) (= op op-pack))
         (for [i (iterator.range 0 n)]
           (set! place (merged place (operand-place x f places (+ o (* 2 i))))))]
       [(and (= op op-word) (= (array-ref f.code e) 0)) (set! place first)]
@@ -1931,7 +1931,8 @@
 (define (move! [x : (&mut Exec)] [var : i64] [ty : i64] [v : i64]) : unit
   (if (and
     (= x.rmask m-input)
-    (and (= (bit-and ty (+ t-ptr t-nominal)) 0) (= (width (word-type ty)) 8)))
+    (= (bit-and ty (+ t-ptr t-nominal)) 0)
+    (= (width (word-type ty)) 8))
     (define! x var ty v)
     (let
       [v (norm (used-as! x v ty) ty)]
@@ -1971,7 +1972,7 @@
     [op (array-ref f.code pc)]
     [ty (array-ref f.code (+ pc 3))]
     [extra (array-ref f.code (+ pc 9))]
-    [shift? (or (= op op-shl) (or (= op op-shr) (= op op-rotr)))]
+    [shift? (or (= op op-shl) (= op op-shr) (= op op-rotr))]
     [signed? (has? ty t-signed)]
     [a (norm (value! x f (+ pc 5)) ty)]
     [am (norm-mask (bit-and x.rmask 255) ty)]
@@ -2002,7 +2003,7 @@
       [(= op op-xor)
         (set! out (bit-xor a b))
         (set! mask (bit-and am bm))]
-      [(or shift? (or (= op op-div) (= op op-mod)))
+      [(or shift? (= op op-div) (= op op-mod))
         (cond
           [(not (defined! x bm)) unit]
           [(and shift? (or (< b 0) (>= b (* 8 (width ty)))))
@@ -2013,7 +2014,8 @@
                 (= b 0)
                 (and
                   signed?
-                  (and (= b -1) (= a (norm (shl 1 (- (* 8 (width ty)) 1)) ty))))))
+                  (= b -1)
+                  (= a (norm (shl 1 (- (* 8 (width ty)) 1)) ty)))))
             ;; Without its guard the division is a fault nothing checks.
             (fail!
               x
@@ -2212,7 +2214,8 @@
         (when
           (and
             (= (address-slot word) slot)
-            (and (>= word start) (written? x at slot)))
+            (>= word start)
+            (written? x at slot))
           (let
             [raw (raw-word! x word)]
             [same?
@@ -2255,9 +2258,8 @@
     (when
       (and
         (= name indirect)
-        (and
-          (live-slot? x (address-slot target))
-          (= (array-ref x.obj-kind (address-slot target)) obj-function)))
+        (live-slot? x (address-slot target))
+        (= (array-ref x.obj-kind (address-slot target)) obj-function))
       (set! name (- (array-ref x.obj-name (address-slot target)) 1))
       (set! index (imap.get-value-or (& x.callee-index) name -1)))
     (let
@@ -2313,7 +2315,8 @@
   (or
     (= i sret)
     (and
-      (and (known? x index) (live-slot? x (address-slot (array-ref x.args i))))
+      (known? x index)
+      (live-slot? x (address-slot (array-ref x.args i)))
       (any? [k (iterator.range 0 (array-ref x.callees index).effect-count)]
         (=
           (address-slot (effect (& (array-ref x.callees index)) k 1))
@@ -2334,9 +2337,8 @@
     [slot (address-slot address)]
     [fine?
       (and
-        (and
-          (live-slot? x slot)
-          (< (address-offset address) (array-ref x.obj-size slot)))
+        (live-slot? x slot)
+        (< (address-offset address) (array-ref x.obj-size slot))
         (if read?
           (!= (address-slot place) (+ param-slots callee.output))
           (!= (array-ref x.obj-kind slot) obj-static)))]
@@ -2480,13 +2482,12 @@
       (=
         (array-ref f.code (+ pc (+ 5 (* 2 (array-ref f.code (+ pc 4))))))
         f.name)
-      (and
-        (= (array-ref f.code next) op-return)
-        (or
-          (= (width f.ret) 0)
-          (and
-            (= (array-ref f.code (+ next 5)) k-var)
-            (= (array-ref f.code (+ next 6)) (array-ref f.code (+ pc 2)))))))))
+      (= (array-ref f.code next) op-return)
+      (or
+        (= (width f.ret) 0)
+        (and
+          (= (array-ref f.code (+ next 5)) k-var)
+          (= (array-ref f.code (+ next 6)) (array-ref f.code (+ pc 2))))))))
 
 (define (restart! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : unit
   (let
@@ -2941,13 +2942,12 @@
           [(or (>= i x.before.count) (>= j x.log.count)) (break)]
           [(and
             (= (cell (& x.before) i 0) (cell (& x.log) j 0))
-            (and
-              (= (cell (& x.before) i 1) (cell (& x.log) j 1))
-              (kept?
-                (cell (& x.before) i 2)
-                (cell (& x.before) i 3)
-                (cell (& x.log) j 2)
-                (cell (& x.log) j 3))))
+            (= (cell (& x.before) i 1) (cell (& x.log) j 1))
+            (kept?
+              (cell (& x.before) i 2)
+              (cell (& x.before) i 3)
+              (cell (& x.log) j 2)
+              (cell (& x.log) j 3)))
             (+= i 1)
             (+= j 1)]
           [else (return (alarm! x i j))])))
@@ -2958,7 +2958,8 @@
         (cond
           [(or
               (= x.log.end end-unknown)
-              (or (= x.before.end end-unknown) (= x.before.end end-wild)))
+              (= x.before.end end-unknown)
+              (= x.before.end end-wild))
             (return verdict-unknown)]
           ;; After a fault nothing checks, anything goes.
           [(not (or (fine-end? x.before.end) (= x.before.end end-steps)))
@@ -2973,10 +2974,10 @@
             true]
           [else
             (or
-              (or more-a? more-b?)
-              (or
-                (!= x.before.end x.log.end)
-                (and (= x.before.end end-trap) (!= x.before.info x.log.info))))])]
+              more-a?
+              more-b?
+              (!= x.before.end x.log.end)
+              (and (= x.before.end end-trap) (!= x.before.info x.log.info)))])]
       (if wrong?
         (alarm! x i j)
         verdict-same))))
@@ -3223,10 +3224,10 @@
       [(Function name params ret _ _ abi _)
         (let
           [callee (callee-new name (type-code x (& ret)))]
-          (set! callee.output (output-index (& abi)))
+          (set! callee.output (output-index abi))
           (set! callee.params (words params.len))
           (for [p (iterator.range 0 params.len)]
-            (match (ir.compiler-ir-param-seq-borrow (& params) p)
+            (match (ir.compiler-ir-param-seq-borrow params p)
               [(Param _ ty _)
                 (set! (array-ref callee.params p) (type-code x (& ty)))]))
           (add-callee! x callee)
@@ -3288,7 +3289,8 @@
             [slot (address-slot (array-ref f.code (+ at 1)))]
             (when
               (and
-                (and (= (array-ref f.code at) k-const) (live-slot? x slot))
+                (= (array-ref f.code at) k-const)
+                (live-slot? x slot)
                 (= (array-ref x.obj-kind slot) obj-function))
               (let
                 [taken
@@ -3394,11 +3396,12 @@
 (defstruct Hook
   ;; 0 not asked yet, 1 off, 2 on, 3 on and only report
   (state i64)
-  (arena i64)
+  (arena arena.Arena)
+  ;; one state while a program is compiled, else none
   (exec (__tl_dyn-array Exec)))
 
 (define hook : Hook
-  (Hook 0 0 (__tl_make-array Exec 0)))
+  (Hook 0 (arena.make) (__tl_make-array Exec 0)))
 
 (define (enabled?) : bool
   (when
@@ -3411,23 +3414,6 @@
         [_ 2])))
   (> hook.state 1))
 
-;; Enter the module's arena; the arena to go back to.
-(define (enter!) : i64
-  (let
-    [home (arena.tl_arena_current)]
-    (unsafe
-      (when
-        (= hook.arena 0)
-        (set! hook.arena (arena.tl_arena_make))
-        (arena.tl_arena_set hook.arena)
-        (set! hook.exec (exec-new)))
-      (arena.tl_arena_set hook.arena))
-    home))
-
-(define (leave! [home : i64]) : unit
-  (unsafe
-    (arena.tl_arena_set home)))
-
 (define (hook-program!
   [bases : i64]
   [globals : (& ir.CompilerIrGlobalSeq)]
@@ -3436,22 +3422,26 @@
   [representations : (& ir.CompilerIrRepresentationIndex)]) : unit
   (when
     (enabled?)
-    (let
-      [home (enter!)]
-      (set! (array-ref hook.exec 0).reps (own-representations representations))
-      (program! (&mut (array-ref hook.exec 0)) bases globals functions externs)
-      (leave! home))))
+    (in-arena
+      hook.arena
+      (begin
+        (when (= (array-length hook.exec) 0) (set! hook.exec (exec-new)))
+        (set!
+          (array-ref hook.exec 0).reps
+          (own-representations representations))
+        (program!
+          (&mut (array-ref hook.exec 0))
+          bases
+          globals
+          functions
+          externs)))))
 
 (define (own-representations [from : (& ir.CompilerIrRepresentationIndex)]) : ir.CompilerIrRepresentationIndex
   (let
     [own (ir.compiler-ir-representation-index-empty)]
+    [n (array-length from.class-masks)]
     (set! own.word-counts (imap.clone-map (& from.word-counts)))
-    (set!
-      own.class-masks
-      (resized
-        (& from.class-masks)
-        (array-length from.class-masks)
-        (array-length from.class-masks)))
+    (set! own.class-masks (resized (& from.class-masks) n n))
     own))
 
 (define (hook-pass!
@@ -3459,25 +3449,24 @@
   [pass : (& str)]
   [func : (& ir.CompilerIrFunction)]) : unit
   (when
-    (enabled?)
-    (let
-      [home (enter!)]
-      (io.print-error (pass! (&mut (array-ref hook.exec 0)) bases pass func))
-      (leave! home))))
+    (and (enabled?) (> (array-length hook.exec) 0))
+    (in-arena
+      hook.arena
+      (io.print-error (pass! (&mut (array-ref hook.exec 0)) bases pass func)))))
 
 ;; Ends the compile with exit status 3 when there was an alarm, unless the
 ;; variable's value is `report`.
 (define (hook-finish!) : unit
   (when
     (enabled?)
-    (let
-      [home (enter!)]
-      (io.print-error (summary-text (& (array-ref hook.exec 0))))
-      (when
-        (and (= hook.state 2) (> (array-ref hook.exec 0).alarms 0))
-        (io.platform-exit 3))
-      (leave! home)
-      ;; `enter!` makes a new state before anything looks at this one.
-      (unsafe
-        (arena.tl_arena_destroy hook.arena))
-      (set! hook.arena 0))))
+    (in-arena
+      hook.arena
+      (io.print-error (summary-text (& (array-ref hook.exec 0)))))
+    (when
+      (and (= hook.state 2) (> (array-ref hook.exec 0).alarms 0))
+      (io.platform-exit 3))
+    (set! hook.exec (__tl_make-array Exec 0))
+    (unsafe
+      ;; The state above was the only use of this arena.
+      ;; lint-allow: raw-arena-op -- the owner is a field, not a local.
+      (arena.destroy (replace! hook.arena (arena.make))))))

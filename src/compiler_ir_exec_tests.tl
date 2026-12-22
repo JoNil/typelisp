@@ -3,7 +3,6 @@
 (import compiler_ast_types as ast)
 (import compiler_ir_exec as exec)
 (import compiler_ir_text as irt)
-(import compiler_ir_types as ir)
 (import stdlib.string)
 (import stdlib.test)
 
