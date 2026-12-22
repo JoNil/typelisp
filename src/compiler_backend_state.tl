@@ -1036,6 +1036,7 @@
   (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
   (debug-formals compiler_ir_types.CompilerDebugFormals)
   (debug-types CompilerBackendDebugTypes)
+  (entry-parameter-span compiler_ir_types.CompilerMaybeSourceSpan)
   ;; Direct %rsp FPO operand cache (owned by lazy-table-arena, invalidated by slot-cache-epoch).
   (rsp-offset-cache-values (__tl_dyn-array String))
   (rsp-offset-cache-epochs (__tl_dyn-array i64))
@@ -1276,6 +1277,7 @@
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
         (CompilerBackendDebugTypes.None)
+        compiler_ir_types.CompilerMaybeSourceSpan.No
         (__tl_make-array String 0)
         (__tl_make-array i64 0)
         0))
@@ -1604,6 +1606,18 @@
       [data (compiler-backend-state-ptr state)]
       (set! (deref data).debug-formals formals)
       (set! (deref data).debug-types types))))
+
+;; Where the program's `main` declares its first parameter, if lowering knows.
+(define (compiler-backend-state-set-entry-parameter-span!
+  [state : CompilerBackendState]
+  [span : compiler_ir_types.CompilerMaybeSourceSpan]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).entry-parameter-span span)))
+
+(define (compiler-backend-state-entry-parameter-span
+  [state : CompilerBackendState]) : compiler_ir_types.CompilerMaybeSourceSpan
+  (unsafe
+    (deref (compiler-backend-state-view state)).entry-parameter-span))
 
 (define (compiler-backend-state-debug-types [state : CompilerBackendState]) : CompilerBackendDebugTypes
   (unsafe

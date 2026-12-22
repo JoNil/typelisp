@@ -3866,6 +3866,9 @@ Defines a named function.
   Library, check, documentation, lint, format and no-entry (`--no-entry`,
   `--pic`) paths accept it and emit no entry symbol, and `typelisp test`
   supplies its own private harness entry.
+  An executable's `main` takes no parameters: those same commands reject one
+  that declares any, at the first parameter, and a program reads its arguments
+  with `arg-count` and `arg` from `stdlib.io`.
 - Recursion is supported.
 - Varargs are **not** supported.
 
@@ -7643,10 +7646,10 @@ compiled for one backend mode.
   (avx2 add-arrays-avx2)
   (avx512 add-arrays-avx512))
 
-(define (main [a : (& (Slice i64))]
-              [b : (& (Slice i64))]
-              [out : (&mut (Slice i64))]
-              [n : i64]) : unit
+(define (sum-into [a : (& (Slice i64))]
+                  [b : (& (Slice i64))]
+                  [out : (&mut (Slice i64))]
+                  [n : i64]) : unit
   (add-arrays a b out n))
 ```
 
