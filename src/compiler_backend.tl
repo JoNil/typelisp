@@ -11405,109 +11405,6 @@
             cursor
             out)))]))
 
-;; The register operand of a dual-load memory fold: the single-use loads
-;; LOAD-DST (the current instruction) and LOAD2-DST (at CURSOR) feed one
-;; associative, commutative integer op at CURSOR + 1, whose single-use result
-;; feeds the same op at CURSOR + 2 with that operand. No when the shape fails,
-;; or when the outer op is a `bit_and` whose compare at CURSOR + 3 the AVX2
-;; sign-bit plan rewrote: that compare is emitted by the `bit_and` step.
-(defenum CompilerBackendVectorDualLoadSide
-  (No)
-  (Left)
-  (Right))
-
-(define (compiler-backend-vector-dual-load-fold-value
-  [backend-state : be_state.CompilerBackendState]
-  [type-segment-bases : i64]
-  [use-counts : (& use-counts (__tl_dyn-array i64))]
-  [load-dst : i64]
-  [load2-dst : i64]
-  [lanes : i64]
-  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
-  [cursor : i64]) : CompilerBackendVectorDualLoadSide
-  (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs (+ cursor 1))
-    [(VectorBinOp t1)
-      (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-        instrs
-        (+ cursor 2))
-        [(VectorBinOp t2)
-          (let
-            [t1-dst : i64 t1.dst]
-            [op1 (& t1.op)]
-            [t1-lhs (& t1.lhs)]
-            [t1-rhs (& t1.rhs)]
-            [t1-lanes : i64 t1.lanes]
-            [t1-ty (& t1.ty)]
-            [op2 (& t2.op)]
-            [t2-lhs (& t2.lhs)]
-            [t2-rhs (& t2.rhs)]
-            [t2-lanes : i64 t2.lanes]
-            [t2-ty (& t2.ty)]
-            [side : CompilerBackendVectorDualLoadSide
-              (if (be_operand.compiler-backend-branch-uses-var? t2-lhs t1-dst)
-                (Right)
-                (if (be_operand.compiler-backend-branch-uses-var? t2-rhs t1-dst)
-                  (Left)
-                  (No)))]
-            (if (and
-              (or
-                (and
-                  (be_operand.compiler-backend-branch-uses-var? t1-lhs load-dst)
-                  (be_operand.compiler-backend-branch-uses-var?
-                    t1-rhs
-                    load2-dst))
-                (and
-                  (be_operand.compiler-backend-branch-uses-var?
-                    t1-lhs
-                    load2-dst)
-                  (be_operand.compiler-backend-branch-uses-var? t1-rhs load-dst)))
-              (= t1-lanes lanes)
-              (= t2-lanes lanes)
-              (be_simd.compiler-backend-var-single-use? use-counts t1-dst)
-              (be_simd.compiler-backend-vector-binop-assoc-comm-int? op1 t1-ty)
-              (be_simd.compiler-backend-vector-binop-op-eq? op1 op2)
-              (compiler_optimize.opt-type-eq type-segment-bases elem-ty t1-ty)
-              (compiler_optimize.opt-type-eq type-segment-bases elem-ty t2-ty)
-              (be_simd.compiler-backend-vector-binop-memory-source-supported?
-                op1
-                t2-lanes
-                t2-ty)
-              (not
-                (and
-                  (match op2
-                    [(BitAnd) true]
-                    [_ false])
-                  (>
-                    (compiler-backend-vector-sign-bit-mode-at
-                      backend-state
-                      instrs
-                      (+ cursor 3))
-                    0))))
-              (let
-                [reg-value
-                  (match side
-                    [(Left) t2-lhs]
-                    [_ t2-rhs])]
-                (match side
-                  [(No) (No)]
-                  [_
-                    (if (or
-                      (be_operand.compiler-backend-branch-uses-var?
-                        reg-value
-                        load-dst)
-                      (be_operand.compiler-backend-branch-uses-var?
-                        reg-value
-                        load2-dst)
-                      (be_operand.compiler-backend-branch-uses-var?
-                        reg-value
-                        t1-dst))
-                      (No)
-                      side)]))
-              (No)))]
-        [_ (No)])]
-    [_ (No)]))
-
 (define (compiler-backend-emit-vector-load-step
   [ctx : (& ctx (be_state.CompilerBackendEmissionContext ctx_l))]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
@@ -11620,82 +11517,6 @@
                                 backend-state))
                             after-next
                             out))])))]
-              [(VectorLoad load2-dst base2 index2 lanes2 elem-ty2)
-                (let
-                  [side : CompilerBackendVectorDualLoadSide
-                    (if (and
-                      (< (+ cursor 2) instrs.len)
-                      (= lanes lanes2)
-                      (be_simd.compiler-backend-var-single-use?
-                        use-counts
-                        load-dst)
-                      (be_simd.compiler-backend-var-single-use?
-                        use-counts
-                        load2-dst)
-                      (compiler_optimize.opt-type-eq
-                        type-segment-bases
-                        elem-ty
-                        (& (be-ir-ty elem-ty2))))
-                      (compiler-backend-vector-dual-load-fold-value
-                        backend-state
-                        type-segment-bases
-                        use-counts
-                        load-dst
-                        load2-dst
-                        lanes
-                        (& elem-ty)
-                        instrs
-                        cursor)
-                      (No))]
-                  (match side
-                    [(No) unit]
-                    [_
-                      (let
-                        [op2-instr
-                          (compiler_ir_types.compiler-ir-instr-seq-borrow
-                            instrs
-                            (+ cursor 2))]
-                        (match op2-instr
-                          [(VectorBinOp t2)
-                            (let
-                              [t2-dst : i64 t2.dst]
-                              [op (& t2.op)]
-                              [t2-lanes : i64 t2.lanes]
-                              [ty (& t2.ty)]
-                              [reg-value
-                                (match side
-                                  [(Left) (& t2.lhs)]
-                                  [_ (& t2.rhs)])]
-                              [fused : be_state.ResultCompilerBackend
-                                (be_simd.compiler-backend-emit-vector-binop-dual-memory-source
-                                  (be_operand.compiler-backend-vector-mode
-                                    ty
-                                    t2-lanes)
-                                  type-segment-bases
-                                  assignments
-                                  t2-dst
-                                  op
-                                  reg-value
-                                  base
-                                  index
-                                  base2
-                                  index2
-                                  t2-lanes
-                                  ty
-                                  (&
-                                    (be_state.compiler-backend-instr-diagnostic-ref
-                                      spans
-                                      source-function
-                                      op2-instr))
-                                  backend-state)]
-                              (return
-                                (compiler-backend-emit-fused-result-rest
-                                  function-state
-                                  backend-state
-                                  fused
-                                  (+ cursor 3)
-                                  out)))]
-                          [_ unit]))]))]
               [(VectorBinOp vb)
                 (let
                   [bin-dst : i64 vb.dst]
@@ -22275,7 +22096,8 @@
                   walk-types
                   -1)
                 (compiler_liveness.compiler-live-function-empty)
-                false)))]
+                false
+                (__tl_make-array i64 0))))]
         [walk-blocks : compiler_ir_types.CompilerIrBlockList
           (match walk-func
             [(Function _ walk-params _ _ b walk-abi _)

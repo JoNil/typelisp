@@ -10720,6 +10720,83 @@ good:
       "line row")
     (test.assert-i64-eq b.rows.len 4 "rows kept")))
 
+;; #12450: whatever form enters an emptied stub's block goes to the shared one,
+;; a `jmp` as well as a `jcc`; the same number elsewhere is no block and stays.
+(test
+  mir-every-entry-of-a-shared-abort-stub-moves
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [seen (lmap.with-capacity 4)]
+    [tramps (phi_tramps.new)]
+    [first : i64 3]
+    [oob "tl_oob_abort"]
+    [ops
+      (array
+        mir_obj.mir-op-jcc
+        mir_obj.mir-op-jmp
+        mir_obj.mir-op-blk-label
+        mir_obj.mir-op-jcc-local
+        mir_obj.mir-op-mov-ri)]
+    ;; Body blocks 0..2, all code in block 0: each form names block 2, the
+    ;; kept stub 3 and the emptied stub 4.
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [k (iterator.range 0 5)]
+      (for [t (iterator.range 2 5)]
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          (array-ref ops k)
+          8
+          0
+          0
+          0
+          0
+          0
+          0
+          (if (= k 2)
+            (bit-or (shl 7 20) t)
+            t))))
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [k (iterator.range 0 2)]
+      (phi_tramps.push-ref!
+        (&mut tramps)
+        (mir_leaf.PhiTramp
+          0
+          0
+          (abort-stub-block! (&mut b) (&mut seen) 0 oob -1 false)
+          true
+          0)))
+    (test.assert-i64-eq
+      (array-ref tramps.slots 1).mir-blk
+      first
+      "stub 4 shares stub 3")
+    (mir_leaf.enter-shared-stubs! (&mut b) first (& tramps))
+    (for [k (iterator.range 0 5)]
+      (let
+        [at : i64 (* k 3)]
+        [high : i64
+          (if (= k 2)
+            (shl 7 20)
+            0)]
+        (test.assert-i64-eq
+          (array-ref b.instrs.slots at).imm
+          (+ high 2)
+          "a body block stays")
+        (test.assert-i64-eq
+          (array-ref b.instrs.slots (+ at 1)).imm
+          (+ high 3)
+          "the kept stub stays")
+        (test.assert-i64-eq
+          (array-ref b.instrs.slots (+ at 2)).imm
+          (if (< k 3)
+            (+ high 3)
+            4)
+          "only a block operand moves to the kept stub")))
+    (let
+      [hit (mir_leaf.blk-targets (& b) b.block-starts.len)]
+      (test.assert-true (array-ref hit 3) "the kept stub is entered")
+      (test.assert-true (not (array-ref hit 4)) "the emptied block is not"))))
+
 (define (encode-len [ins : (& mir_obj.MirInstr)]) : i64
   (let
     [code (mir_obj.mir-code-new)]
@@ -19464,6 +19541,134 @@ entry:
   [must-be-mir : (& (__tl_dyn-array String))]) : i64
   (run-ir-linux-at stem text stub must-be-mir 1))
 
+;; Whether function `f` of `text` keeps the -O2 plan made after
+;; `fold-gep-offsets`: only that plan records Gep displacements.
+(define (o2-keeps-gep-folds? [text : (& str)] [f : i64]) : bool
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [prog (ir-text-program text false)]
+    (be_state.compiler-backend-state-set-opt-level! st 2)
+    (be_state.compiler-backend-state-set-closed-link! st true)
+    (match (& prog)
+      [(Program _ fns exts _)
+        (let
+          [pi
+            (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+              st
+              bases
+              (& (ir.compiler-ir-global-seq-empty))
+              fns
+              exts
+              (profile_state.compiler-profile-state-new))]
+          [plan
+            (mir_leaf.prepare-o2-plan
+              bases
+              (be_state.CompilerBackendTarget.Linux)
+              pi
+              (ir.compiler-ir-function-seq-borrow fns f)
+              0
+              0)]
+          (> (array-length plan.gep-disp) 0))])))
+
+;; A function under register pressure whose Geps share the foldable `%2`, in a
+;; loop that `latch` may enclose in a second one. `attrs` may mark it cold;
+;; `simd?` trades one of the live values for a vector load.
+(define (gep-loop-text [attrs : (& str)] [simd? : bool] [latch : (& str)]) : String
+  (str_cat.str-cat
+    "function @gep_loop(base=%0:(Ptr f64), x=%1:i64) -> i64 vars 46 "
+    attrs
+    "{
+entry:
+  jump outer
+outer:
+  jump body
+body:
+  %10 = add %1, 2 : i64
+  %11 = add %1, 3 : i64
+  %12 = add %1, 4 : i64
+  %13 = add %1, 5 : i64
+  %14 = add %1, 6 : i64
+  %15 = add %1, 7 : i64
+  %16 = add %1, 8 : i64
+  %17 = add %1, 9 : i64
+  %18 = add %1, 10 : i64
+  %19 = add %1, 11 : i64
+  %20 = add %1, 12 : i64
+"
+    (if simd?
+      ""
+      "  %21 = add %1, 13 : i64
+")
+    "  %2 = add %1, 1 : i64
+  %3 = gep %0, %2 : f64
+  %4 = load %3 : f64
+  %5 = gep %0, %2 : f64
+  %6 = load %5 : f64
+  %7 = gep %0, %2 : f64
+  %8 = load %7 : f64
+  %22 = add %4, %6 : f64
+  %23 = add %22, %8 : f64
+  %24 = cast %23 : f64 to i64
+  %25 = add %10, %11 : i64
+  %26 = add %12, %13 : i64
+  %27 = add %14, %15 : i64
+  %28 = add %16, %17 : i64
+  %29 = add %18, %19 : i64
+"
+    (if simd?
+      "  %21 = vector_load %0, 0 lanes 2 : f64
+  %30 = add %20, 13 : i64
+"
+      "  %30 = add %20, %21 : i64
+")
+    "  %31 = add %25, %26 : i64
+  %32 = add %27, %28 : i64
+  %33 = add %29, %30 : i64
+  %34 = add %31, %32 : i64
+  %35 = add %34, %33 : i64
+  %36 = add %35, %24 : i64
+  %37 = lt %1, 0 : i64
+  branch %37, body, latch
+latch:
+  %38 = lt %1, 0 : i64
+"
+    latch
+    "
+done:
+  return %36
+}"))
+
+;; The second plan costs a whole register allocation, so only a fold in a
+;; nested loop of a function that is not cold buys it. The SIMD plan knows no
+;; loop depths, so there any fold does.
+(test
+  mir-fold-gep-offsets-needs-nested-loop
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [once (gep-loop-text "" false "  jump done")]
+    [nested (gep-loop-text "" false "  branch %38, outer, done")]
+    [cold (gep-loop-text "cold " false "  branch %38, outer, done")]
+    [simd (gep-loop-text "" true "  jump done")]
+    [cold-simd (gep-loop-text "cold " true "  jump done")]
+    (test.assert-true
+      (not (o2-keeps-gep-folds? (& once) 0))
+      "a fold at loop depth 1 does not plan again")
+    (test.assert-true
+      (o2-keeps-gep-folds? (& nested) 0)
+      "a fold at loop depth 2 plans again and keeps the folded plan")
+    (test.assert-true
+      (not (o2-keeps-gep-folds? (& cold) 0))
+      "a cold function does not plan again")
+    (test.assert-true
+      (o2-keeps-gep-folds? (& simd) 0)
+      "a SIMD function plans again whatever the loop depth")
+    (test.assert-true
+      (o2-keeps-gep-folds? (& cold-simd) 0)
+      "a cold SIMD function plans again too")))
+
 ;; Regression (Bug 1): when `plan-o2` caller-save/loop shadow rewrites remap
 ;; `(Gep g base (Var x) f64)` to `(Gep w base' (Var x') f64)` (`w >= orig-vars`),
 ;; the pre-regalloc folded displacement `gep-disp[g]` must propagate to `w`
@@ -19480,157 +19685,157 @@ entry:
   %1 = add %0, 1 : i64
   return %1
 }
-function @shadow_gep_wave(base=%0:(Ptr f64), x=%1:i64, a0=%2:i64, a1=%3:i64, a2=%4:i64, a3=%5:i64, a4=%6:i64, a5=%7:i64, a6=%8:i64) -> i64 vars 84 {
+function @shadow_gep_wave(base=%0:(Ptr f64), x=%1:i64, a0=%2:i64, a1=%3:i64, a2=%4:i64, a3=%5:i64, a4=%6:i64, a5=%7:i64) -> i64 vars 67 {
 entry:
-  %43 = add %2, 1 : i64
-  %44 = add %3, 2 : i64
-  %45 = add %4, 3 : i64
-  %46 = add %5, 4 : i64
-  %47 = add %6, 5 : i64
-  %48 = add %7, 6 : i64
-  %49 = add %8, 7 : i64
-  %64 = add %2, 8 : i64
-  %65 = add %3, 9 : i64
-  %66 = add %4, 10 : i64
-  %71 = add %1, 1 : i64
-  %58 = gep %0, %71 : f64
-  %59 = gep %0, %71 : f64
-  %72 = gep %0, %71 : f64
-  %60 = load %58 : f64
-  %61 = load %59 : f64
-  %73 = load %72 : f64
-  %62 = sub %60, %61 : f64
-  %74 = sub %73, %60 : f64
-  %75 = add %62, %74 : f64
-  %50 = add %43, %44 : i64
-  %51 = add %45, %46 : i64
-  %52 = add %47, %48 : i64
-  %67 = add %64, %65 : i64
-  %68 = add %67, %66 : i64
-  %53 = add %50, %51 : i64
-  %54 = add %52, %49 : i64
-  %69 = add %53, %54 : i64
-  %55 = add %69, %68 : i64
-  %9 = add %1, 1 : i64
-  %10 = gep %0, %9 : f64
-  %11 = load %10 : f64
-  %12 = add %11, %11 : f64
-  %63 = add %12, %75 : f64
-  store_ptr %10, %63 : f64
-  %13 = load %10 : f64
-  store_ptr %10, %13 : f64
-  %32 = load %10 : f64
-  %14 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
-  %15 = call ext_clobber(%8, %2, %3, %4, %5, %6) : i64
-  %33 = call ext_clobber(%7, %8, %2, %3, %4, %5) : i64
-  %34 = call ext_clobber(%6, %7, %8, %2, %3, %4) : i64
-  %35 = call ext_clobber(%5, %6, %7, %8, %2, %3) : i64
-  %36 = call ext_clobber(%4, %5, %6, %7, %8, %2) : i64
-  %16 = load %10 : f64
-  %17 = add %32, %16 : f64
-  %18 = cast %17 : f64 to i64
-  %19 = add %18, %14 : i64
-  %20 = add %19, %15 : i64
-  %37 = add %20, %33 : i64
-  %38 = add %37, %34 : i64
-  %39 = add %38, %35 : i64
-  %40 = add %39, %36 : i64
-  %56 = add %40, %55 : i64
-  jump loop
-loop:
-  %21 = phi [0, entry], [%30, loop] : i64
-  %22 = phi [%56, entry], [%29, loop] : i64
-  %23 = add %22, %2 : i64
-  %24 = add %23, %3 : i64
-  %25 = add %24, %4 : i64
-  %26 = add %25, %5 : i64
-  %27 = add %26, %6 : i64
-  %28 = add %27, %7 : i64
-  %29 = add %28, %8 : i64
-  %30 = add %21, 1 : i64
-  %31 = lt %30, 1 : i64
-  branch %31, loop, done
+  jump outer
+outer:
+  jump inner
+inner:
+  %8 = add %1, 2 : i64
+  %9 = add %1, 3 : i64
+  %10 = add %1, 4 : i64
+  %11 = add %1, 5 : i64
+  %12 = add %1, 6 : i64
+  %13 = add %1, 7 : i64
+  %14 = add %1, 8 : i64
+  %15 = add %1, 9 : i64
+  %16 = add %1, 1 : i64
+  %17 = gep %0, %16 : f64
+  %18 = load %17 : f64
+  %19 = gep %0, %16 : f64
+  %20 = load %19 : f64
+  %21 = gep %0, %16 : f64
+  %22 = load %21 : f64
+  %23 = sub %18, %20 : f64
+  %24 = sub %22, %18 : f64
+  %25 = add %23, %24 : f64
+  %26 = add %8, %9 : i64
+  %27 = add %10, %11 : i64
+  %28 = add %12, %13 : i64
+  %29 = add %14, %15 : i64
+  %30 = add %26, %27 : i64
+  %31 = add %28, %29 : i64
+  %32 = add %30, %31 : i64
+  %33 = add %1, 1 : i64
+  %34 = gep %0, %33 : f64
+  %35 = load %34 : f64
+  %36 = add %35, %35 : f64
+  %37 = add %36, %25 : f64
+  store_ptr %34, %37 : f64
+  %38 = load %34 : f64
+  %39 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %40 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %41 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %42 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %43 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %44 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %45 = load %34 : f64
+  %46 = add %38, %45 : f64
+  %47 = cast %46 : f64 to i64
+  %48 = add %47, %39 : i64
+  %49 = add %48, %40 : i64
+  %50 = add %49, %41 : i64
+  %51 = add %50, %42 : i64
+  %52 = add %51, %43 : i64
+  %53 = add %52, %44 : i64
+  %54 = add %53, %32 : i64
+  jump hot
+hot:
+  %56 = phi [%54, inner], [%62, hot] : i64
+  %57 = add %56, %2 : i64
+  %58 = add %57, %3 : i64
+  %59 = add %58, %4 : i64
+  %60 = add %59, %5 : i64
+  %61 = add %60, %6 : i64
+  %62 = add %61, %7 : i64
+  %63 = lt %1, 0 : i64
+  branch %63, hot, tail
+tail:
+  %64 = sub %62, 50 : i64
+  %65 = lt %1, 0 : i64
+  branch %65, inner, latch
+latch:
+  %66 = lt %1, 0 : i64
+  branch %66, outer, done
 done:
-  %57 = sub %29, 65 : i64
-  %70 = add %57, %1 : i64
-  return %70
+  return %64
 }
-function @shadow_gep_direct(base=%0:(Ptr f64), x=%1:i64, a0=%2:i64, a1=%3:i64, a2=%4:i64, a3=%5:i64, a4=%6:i64, a5=%7:i64, a6=%8:i64) -> i64 vars 86 {
+function @shadow_gep_direct(base=%0:(Ptr f64), x=%1:i64, a0=%2:i64, a1=%3:i64, a2=%4:i64, a3=%5:i64, a4=%6:i64, a5=%7:i64) -> i64 vars 69 {
 entry:
-  %41 = call shadow_gep_wave(%0, %1, %2, %3, %4, %5, %6, %7, %8) : i64
-  %43 = add %2, 1 : i64
-  %44 = add %3, 2 : i64
-  %45 = add %4, 3 : i64
-  %46 = add %5, 4 : i64
-  %47 = add %6, 5 : i64
-  %48 = add %7, 6 : i64
-  %49 = add %8, 7 : i64
-  %64 = add %2, 8 : i64
-  %65 = add %3, 9 : i64
-  %66 = add %4, 10 : i64
-  %71 = add %1, 1 : i64
-  %58 = gep %0, %71 : f64
-  %59 = gep %0, %71 : f64
-  %72 = gep %0, %71 : f64
-  %60 = load %58 : f64
-  %61 = load %59 : f64
-  %73 = load %72 : f64
-  %62 = sub %60, %61 : f64
-  %74 = sub %73, %60 : f64
-  %75 = add %62, %74 : f64
-  %50 = add %43, %44 : i64
-  %51 = add %45, %46 : i64
-  %52 = add %47, %48 : i64
-  %67 = add %64, %65 : i64
-  %68 = add %67, %66 : i64
-  %53 = add %50, %51 : i64
-  %54 = add %52, %49 : i64
-  %69 = add %53, %54 : i64
-  %55 = add %69, %68 : i64
-  %9 = add %1, 1 : i64
-  %10 = gep %0, %9 : f64
-  %11 = load %10 : f64
-  %12 = add %11, %11 : f64
-  %63 = add %12, %75 : f64
-  store_ptr %10, %63 : f64
-  %13 = load %10 : f64
-  store_ptr %10, %13 : f64
-  %32 = load %10 : f64
-  %14 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
-  %15 = call ext_clobber(%8, %2, %3, %4, %5, %6) : i64
-  %33 = call ext_clobber(%7, %8, %2, %3, %4, %5) : i64
-  %34 = call ext_clobber(%6, %7, %8, %2, %3, %4) : i64
-  %35 = call ext_clobber(%5, %6, %7, %8, %2, %3) : i64
-  %36 = call ext_clobber(%4, %5, %6, %7, %8, %2) : i64
-  %16 = load %10 : f64
-  %17 = add %32, %16 : f64
-  %18 = cast %17 : f64 to i64
-  %19 = add %18, %14 : i64
-  %20 = add %19, %15 : i64
-  %37 = add %20, %33 : i64
-  %38 = add %37, %34 : i64
-  %39 = add %38, %35 : i64
-  %40 = add %39, %36 : i64
-  %56 = add %40, %55 : i64
-  jump loop
-loop:
-  %21 = phi [0, entry], [%30, loop] : i64
-  %22 = phi [%56, entry], [%29, loop] : i64
-  %23 = add %22, %2 : i64
-  %24 = add %23, %3 : i64
-  %25 = add %24, %4 : i64
-  %26 = add %25, %5 : i64
-  %27 = add %26, %6 : i64
-  %28 = add %27, %7 : i64
-  %29 = add %28, %8 : i64
-  %30 = add %21, 1 : i64
-  %31 = lt %30, 1 : i64
-  branch %31, loop, done
+  %8 = call shadow_gep_wave(%0, %1, %2, %3, %4, %5, %6, %7) : i64
+  jump outer
+outer:
+  jump inner
+inner:
+  %9 = add %1, 2 : i64
+  %10 = add %1, 3 : i64
+  %11 = add %1, 4 : i64
+  %12 = add %1, 5 : i64
+  %13 = add %1, 6 : i64
+  %14 = add %1, 7 : i64
+  %15 = add %1, 8 : i64
+  %16 = add %1, 9 : i64
+  %17 = add %1, 1 : i64
+  %18 = gep %0, %17 : f64
+  %19 = load %18 : f64
+  %20 = gep %0, %17 : f64
+  %21 = load %20 : f64
+  %22 = gep %0, %17 : f64
+  %23 = load %22 : f64
+  %24 = sub %19, %21 : f64
+  %25 = sub %23, %19 : f64
+  %26 = add %24, %25 : f64
+  %27 = add %9, %10 : i64
+  %28 = add %11, %12 : i64
+  %29 = add %13, %14 : i64
+  %30 = add %15, %16 : i64
+  %31 = add %27, %28 : i64
+  %32 = add %29, %30 : i64
+  %33 = add %31, %32 : i64
+  %34 = add %1, 1 : i64
+  %35 = gep %0, %34 : f64
+  %36 = load %35 : f64
+  %37 = add %36, %36 : f64
+  %38 = add %37, %26 : f64
+  store_ptr %35, %38 : f64
+  %39 = load %35 : f64
+  %40 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %41 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %42 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %43 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %44 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %45 = call ext_clobber(%2, %3, %4, %5, %6, %7) : i64
+  %46 = load %35 : f64
+  %47 = add %39, %46 : f64
+  %48 = cast %47 : f64 to i64
+  %49 = add %48, %40 : i64
+  %50 = add %49, %41 : i64
+  %51 = add %50, %42 : i64
+  %52 = add %51, %43 : i64
+  %53 = add %52, %44 : i64
+  %54 = add %53, %45 : i64
+  %55 = add %54, %33 : i64
+  jump hot
+hot:
+  %57 = phi [%55, inner], [%63, hot] : i64
+  %58 = add %57, %2 : i64
+  %59 = add %58, %3 : i64
+  %60 = add %59, %4 : i64
+  %61 = add %60, %5 : i64
+  %62 = add %61, %6 : i64
+  %63 = add %62, %7 : i64
+  %64 = lt %1, 0 : i64
+  branch %64, hot, tail
+tail:
+  %65 = sub %63, 50 : i64
+  %66 = lt %1, 0 : i64
+  branch %66, inner, latch
+latch:
+  %67 = lt %1, 0 : i64
+  branch %67, outer, done
 done:
-  %57 = sub %29, 65 : i64
-  %70 = add %57, %1 : i64
-  %42 = add %70, %41 : i64
-  return %42
+  %68 = add %65, %8 : i64
+  return %68
 }
 function @test_shadow_gep() -> i64 vars 12 {
 entry:
@@ -19645,16 +19850,18 @@ entry:
   %8 = cast 5 : i64 to f64
   store_ptr %5, %7 : f64
   store_ptr %6, %8 : f64
-  %9 = call shadow_gep_direct(%4, 0, 1, 1, 1, 1, 1, 1, 1) : i64
+  %9 = call shadow_gep_direct(%4, 0, 1, 1, 1, 1, 1, 1) : i64
   return %9
 }"]
     ;; buf[0] = 1.0, buf[1] = 5.0; x = 0 so gep(base, x+1) targets buf[1].
-    ;; %55 = sum(a0+1 .. a6+7) = 35, cancelled by `sub %29, 35`.
-    ;; %9 = add %1, 1 spans 16 live GP values (%0..%8 + %43..%49), so folding
-    ;; %9 eliminates a spill and activates `fold-gep-offsets`, while %10 spans
-    ;; 6 calls and gets an M-G2b shadow var `w >= orig-vars`.
-    ;; shadow_gep_wave doubles buf[1] (5 -> 10), returns 10+10 + 7 = 27.
-    ;; shadow_gep_direct doubles buf[1] (10 -> 20), returns 20+20 + 7 + 27 = 74.
+    ;; The 8 sums add 2 + 3 + .. + 9 = 44 and `hot` adds a0 + .. + a5 = 6,
+    ;; cancelled by `sub _, 50`. The sums, %0, %1 and the six arguments leave no
+    ;; register for the offset that three Geps share in the nested loop, so
+    ;; folding it eliminates spills and the folded plan is kept. The Gep that
+    ;; the arguments keep on the stack across 6 calls gets an M-G2b shadow var
+    ;; `w >= orig-vars` before them.
+    ;; shadow_gep_wave doubles buf[1] (5 -> 10) and returns 10 + 10 = 20.
+    ;; shadow_gep_direct doubles buf[1] (10 -> 20) and returns 20 + 20 + 20 = 60.
     [stub
       ".text
 .globl ext_clobber
@@ -19671,12 +19878,16 @@ _tl_start:
     [fns (__tl_make-array String 2)]
     (set! (array-ref fns 0) "_tl_shadow_gep_wave")
     (set! (array-ref fns 1) "_tl_shadow_gep_direct")
+    (for [f (iterator.range 1 3)]
+      (test.assert-true
+        (o2-keeps-gep-folds? (& text) f)
+        "the folded plan is the one emitted"))
     (let
       [got : i64 (run-ir-o2-linux "shadow_gep" (& text) (& stub) (& fns))]
       (test.assert-i64-eq
         got
         (if (cfg linux true false)
-          74
+          60
           42)
         "caller-save shadow remapping preserves folded GEP displacement"))))
 
@@ -19688,8 +19899,12 @@ _tl_start:
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
-      "function @gep_addrof_src_single(base=%0:(Ptr i64), x=%1:i64, y=%2:i64) -> i64 vars 60 {
+      "function @gep_addrof_src_single(base=%0:(Ptr i64), x=%1:i64, y=%2:i64) -> i64 vars 62 {
 entry:
+  jump outer
+outer:
+  jump inner
+inner:
   %3 = addr_of %1
   %4 = add %2, 1 : i64
   %5 = add %2, 2 : i64
@@ -19731,10 +19946,20 @@ entry:
   %34 = sub %33, %28 : i64
   %35 = add %34, %44 : i64
   %51 = add %35, %2 : i64
+  %60 = lt %2, 0 : i64
+  branch %60, inner, latch
+latch:
+  %61 = lt %2, 0 : i64
+  branch %61, outer, tail
+tail:
   return %51
 }
-function @gep_addrof_src_multi(base=%0:(Ptr i64), init=%1:i64, y=%2:i64) -> i64 vars 60 {
+function @gep_addrof_src_multi(base=%0:(Ptr i64), init=%1:i64, y=%2:i64) -> i64 vars 62 {
 entry:
+  jump outer
+outer:
+  jump inner
+inner:
   %3 = mov %1 : i64
   %4 = mov 99 : i64
   %5 = addr_of %4 storage 2
@@ -19777,6 +20002,12 @@ entry:
   %37 = sub %36, %31 : i64
   %38 = add %37, %47 : i64
   %54 = add %38, %2 : i64
+  %60 = lt %2, 0 : i64
+  branch %60, inner, latch
+latch:
+  %61 = lt %2, 0 : i64
+  branch %61, outer, tail
+tail:
   return %54
 }
 function @test_addrof_src() -> i64 vars 20 {
@@ -19806,7 +20037,7 @@ entry:
   return %15
 }"]
     ;; Both must read buf[1] = 21 (sum = 42), not post-store buf[5] = 99.
-    ;; High GP pressure ensures spill-gated `fold-gep-offsets` runs and is
+    ;; High GP pressure in a nested loop ensures `fold-gep-offsets` runs and is
     ;; adopted for the legal sibling offset `%17`/`%20` while rejecting the
     ;; `AddrOf`-mutated source `%1`/`%3`.
     [stub
@@ -19821,6 +20052,10 @@ _tl_start:
     [fns (__tl_make-array String 2)]
     (set! (array-ref fns 0) "_tl_gep_addrof_src_single")
     (set! (array-ref fns 1) "_tl_gep_addrof_src_multi")
+    (for [f (iterator.range 0 2)]
+      (test.assert-true
+        (o2-keeps-gep-folds? (& text) f)
+        "the folded plan is the one emitted"))
     (let
       [got : i64 (run-ir-o2-linux "addrof_src" (& text) (& stub) (& fns))]
       (test.assert-i64-eq
@@ -19891,8 +20126,12 @@ entry:
   %33 = call ext_sink(%16) : i64
   return %33
 }
-function @gep_addrof_tmp_single(base=%0:(Ptr i64), x=%1:i64) -> i64 vars 60 {
+function @gep_addrof_tmp_single(base=%0:(Ptr i64), x=%1:i64) -> i64 vars 62 {
 entry:
+  jump outer
+outer:
+  jump inner
+inner:
   %10 = add %1, 2 : i64
   %11 = add %1, 3 : i64
   %12 = add %1, 4 : i64
@@ -19936,10 +20175,20 @@ entry:
   %36 = add %7, %33 : i64
   %37 = sub %36, %33 : i64
   %38 = add %37, %47 : i64
+  %60 = lt %1, 0 : i64
+  branch %60, inner, latch
+latch:
+  %61 = lt %1, 0 : i64
+  branch %61, outer, tail
+tail:
   return %38
 }
-function @gep_addrof_tmp_multi(base=%0:(Ptr i64), x=%1:i64) -> i64 vars 60 {
+function @gep_addrof_tmp_multi(base=%0:(Ptr i64), x=%1:i64) -> i64 vars 62 {
 entry:
+  jump outer
+outer:
+  jump inner
+inner:
   %10 = add %1, 2 : i64
   %11 = add %1, 3 : i64
   %12 = add %1, 4 : i64
@@ -19985,6 +20234,12 @@ entry:
   %36 = add %9, %33 : i64
   %37 = sub %36, %33 : i64
   %38 = add %37, %47 : i64
+  %60 = lt %1, 0 : i64
+  branch %60, inner, latch
+latch:
+  %61 = lt %1, 0 : i64
+  branch %61, outer, tail
+tail:
   return %38
 }
 function @test_addrof_tmp() -> i64 vars 16 {
@@ -20028,6 +20283,10 @@ _tl_start:
     [fns (__tl_make-array String 2)]
     (set! (array-ref fns 0) "_tl_gep_addrof_tmp_single")
     (set! (array-ref fns 1) "_tl_gep_addrof_tmp_multi")
+    (for [f (iterator.range 1 3)]
+      (test.assert-true
+        (o2-keeps-gep-folds? (& text) f)
+        "the folded plan is the one emitted"))
     (let
       [got : i64 (run-ir-o2-linux "addrof_tmp" (& text) (& stub) (& fns))]
       (test.assert-i64-eq

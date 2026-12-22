@@ -43253,6 +43253,133 @@
       [(not (= (opt-pcf-count priced-blocks "pre") 1)) 10]
       [else 42])))
 
+;; --- the address-taken gate of both rewrites (#12454) -------------------------
+;;
+;; `func` with the address of `var` taken at its entry.
+(define (opt-test-take-address [func : ir.CompilerIrFunction] [var : i64]) : ir.CompilerIrFunction
+  (match func
+    [(Function name params ret-ty frame blocks function-abi cold?)
+      (let
+        [out : ir.CompilerIrBlockBuilder
+          (ir.compiler-ir-block-builder-with-capacity 8)]
+        [view (ir.compiler-ir-block-list-view (& blocks))]
+        (for [at (iterator.range 0 (array-length view))]
+          (match (& (array-ref view at))
+            [(Block label instrs)
+              (let
+                [builder : ir.CompilerIrInstrBuilder
+                  (ir.compiler-ir-instr-builder-with-capacity 4)]
+                (when
+                  (= at 0)
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut builder)
+                    (ir.CompilerIrInstr.AddrOf frame var 0)))
+                (for [index
+                  (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut builder)
+                    (ir.clone-compiler-ir-instr
+                      (ir.compiler-ir-instr-seq-borrow instrs index))))
+                (ir.compiler-ir-block-builder-push!
+                  (&mut out)
+                  (ir.CompilerIrBlock.Block
+                    label
+                    (ir.compiler-ir-instr-builder-to-seq builder))))]))
+        (Function
+          name
+          params
+          ret-ty
+          (+ frame 1)
+          (ir.compiler-ir-block-builder-to-list out)
+          function-abi
+          cold?))]))
+
+;; A loop that tests `sel` twice, stores through `%4` and adds parameter `%3`.
+(define (opt-licm-unswitch-store-test-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @unswitch_store(n=%0:i64, sel=%1:bool, other=%2:i64, q=%3:i64, p=%4:i64) -> i64 vars 12 {
+entry:
+  %5 = lt 0, %0 : i64
+  branch %5, pre, exit
+
+pre:
+  jump head
+
+head:
+  %6 = phi [0, pre], [%9, latch] : i64
+  %7 = phi [0, pre], [%8, latch] : i64
+  jump a
+
+a:
+  branch %1, a_t, a_f
+
+a_t:
+  jump b
+
+a_f:
+  jump b
+
+b:
+  %8 = add %7, %3 : i64
+  store_ptr %4, %6 : i64
+  branch %1, b_t, b_f
+
+b_t:
+  jump latch
+
+b_f:
+  jump latch
+
+latch:
+  %9 = add %6, 1 : i64
+  %10 = lt %9, %0 : i64
+  branch %10, head, exit
+
+exit:
+  %11 = phi [0, entry], [%8, latch] : i64
+  return %11
+}"))
+
+(define (opt-licm-unswitch-cloned? [func : ir.CompilerIrFunction]) : bool
+  (let
+    [next : ir.CompilerIrFunction (opt-licm-unswitch-test-run func)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& next))))
+      "the result verifies")
+    (opt-block-list-has-label?
+      (ir.compiler-ir-block-list-view (opt.opt-function-blocks next))
+      (ir.compiler-ir-label "head__licm_false"))))
+
+(test
+  opt-licm-unswitch-refuses-an-address-taken-loop
+  (test.assert-true
+    (opt-licm-unswitch-cloned? (opt-licm-unswitch-store-test-function))
+    "no address-taken value: the loop unswitches")
+  (test.assert-true
+    (opt-licm-unswitch-cloned?
+      (opt-test-take-address (opt-licm-unswitch-store-test-function) 2))
+    "an address-taken value the loop never names does not stop it")
+  (test.assert-true
+    (not
+      (opt-licm-unswitch-cloned?
+        (opt-test-take-address (opt-licm-unswitch-store-test-function) 3)))
+    "the loop reads the address-taken parameter")
+  ;; The predicate hoist shares the gate: `pre` keeps its lone jump.
+  (let
+    [hoisted : ir.CompilerIrFunction
+      (opt-licm-unswitch-test-run (opt-ph1-test-function 70))]
+    [taken : ir.CompilerIrFunction
+      (opt-licm-unswitch-test-run
+        (opt-test-take-address (opt-ph1-test-function 70) 0))]
+    (test.assert-i64-eq
+      (opt-pcf-count (opt.opt-function-blocks hoisted) "pre")
+      4
+      "the guard chain is hoisted")
+    (test.assert-i64-eq
+      (opt-pcf-count (opt.opt-function-blocks taken) "pre")
+      1
+      "not in a loop that branches on an address-taken value")))
+
 ;; --- the invariant dispatch chain -------------------------------------------
 ;;
 ;; `dispatch-a` and `dispatch-b` are the two-test dispatch an inlined, versioned
@@ -91979,8 +92106,7 @@ exit:
             (ir.clone-compiler-ir-param-seq params)
             ty
             frame
-            (opt.opt-bool-branch-clone-blocks
-              (ir.clone-compiler-ir-block-list blocks))
+            (ir.clone-compiler-ir-block-list blocks)
             (ir.clone-compiler-ir-function-abi function-abi)
             cold?)])]
     [context : opt.OptCfgContext
@@ -92008,8 +92134,7 @@ exit:
           [blocks : ir.CompilerIrBlockList
             (let
               [blocks (opt.opt-function-blocks (& func))]
-              (opt.opt-bool-branch-clone-blocks
-                (ir.clone-compiler-ir-block-list blocks)))]
+              (ir.clone-compiler-ir-block-list blocks))]
           (set! called? true)
           (opt.OptBlockRewriteResult.Result
             (opt-branch-transaction-test-edit blocks reject?)
@@ -92097,8 +92222,7 @@ exit:
       (opt-branch-transaction-test-edit
         (let
           [blocks (opt.opt-function-blocks func)]
-          (opt.opt-bool-branch-clone-blocks
-            (ir.clone-compiler-ir-block-list blocks)))
+          (ir.clone-compiler-ir-block-list blocks))
         true)]
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
@@ -108919,7 +109043,7 @@ i0.cont:
   [remaining : i64]) : opt.OptBlockListPassResult
   (opt-test-bool-branch-fuse-blocks-raw
     type-segment-bases
-    (opt.opt-bool-branch-clone-blocks (ir.clone-compiler-ir-block-list blocks))
+    (ir.clone-compiler-ir-block-list blocks)
     frame
     remaining
     (&mut (opt.opt-use-cache-new))))
@@ -116100,7 +116224,7 @@ other:
         (cast (ptr->int (__tl_array-data seq.slots)) : i64))]))
 
 (test
-  c361-cfg-cow-no-change-identity-and-non-mutation
+  c361-cfg-no-change-identity-and-in-place-fold
   (let
     [no-fold-instrs : ir.CompilerIrInstrSeq
       (irt.instrs "%1 = add %0, 1 : i64
@@ -116112,9 +116236,6 @@ other:
       (irt.instrs "%1 = add %0, 1 : i64
          branch true, left, right")]
     [fold-ptr : i64 (c361-instr-slots-ptr (& fold-instrs))]
-    [fold-orig-ref : ir.CompilerIrInstr
-      (ir.clone-compiler-ir-instr
-        (ir.compiler-ir-instr-seq-borrow fold-instrs 1))]
     [fold-out : ir.CompilerIrInstrSeq
       (opt.opt-cfg-fold-branches-instr-seq fold-instrs)]
     [no-change-blocks : ir.CompilerIrBlockList
@@ -116158,14 +116279,10 @@ other:
       (c361-instr-slots-ptr (& no-fold-out))
       no-fold-ptr
       "fold-branches-instr-seq returns original slots unchanged when no branch folds")
-    (test.assert-true
-      (!= (c361-instr-slots-ptr (& fold-out)) fold-ptr)
-      "fold-branches-instr-seq copies slots on first foldable branch")
-    (test.assert-true
-      (match (& fold-orig-ref)
-        [(Branch (Bool true) _ _) true]
-        [_ false])
-      "fold-branches-instr-seq leaves original input unmutated")
+    (test.assert-i64-eq
+      (c361-instr-slots-ptr (& fold-out))
+      fold-ptr
+      "fold-branches-instr-seq folds in the slots it owns")
     (test.assert-true
       (match (ir.compiler-ir-instr-seq-borrow fold-out 1)
         [(Jump target) (= target (ir.compiler-ir-label "left"))]
@@ -116244,24 +116361,16 @@ other:
     [used : (__tl_dyn-array i32) (opt.opt-used-array-new 16)]
     [out : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks-in-place blocks (&mut used))]
-    ;; Untouched blocks keep their original instruction slots; join gets a fresh
-    ;; COW copy with surviving phis hoisted before the folded Mov.
+    ;; Every block keeps the instruction slots it owns; join is cleaned in place
+    ;; with surviving phis hoisted before the folded Mov.
     (test.assert-i64-eq
       (c361-block-instr-slots-ptr (& out) 1)
       left-ptr
       "untouched sibling block keeps original instruction slots when another block cleans")
-    (test.assert-true
-      (!= (c361-block-instr-slots-ptr (& out) 3) join-ptr)
-      "cleaned join block allocates COW instruction slots")
-    (test.assert-true
-      (match (unsafe
-        (ptr-read
-          (ptr-offset
-            (int->ptr (cast join-ptr : u64) : (Ptr ir.CompilerIrInstr))
-            1)))
-        [(Phi 11 _ _) true]
-        [_ false])
-      "original join block remains unmutated")
+    (test.assert-i64-eq
+      (c361-block-instr-slots-ptr (& out) 3)
+      join-ptr
+      "cleaned join block keeps the instruction slots it owns")
     (match (& out)
       [(Array out-seq)
         (match (ir.compiler-ir-block-seq-borrow out-seq 3)
@@ -116285,6 +116394,41 @@ other:
       (cast (array-ref used 0) : i64)
       4
       "post-clean used count reflects Mov %0 instead of two phi inputs")))
+
+;; The BCE fast clone group is rewritten while its source blocks stay in the
+;; function, so a write into a stub's call arguments must not reach the source.
+(test
+  c425-bce-stub-blocks-own-nested-containers
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %1 = call f(%0, 2, 3) : i64
+           return %1")]
+    [snapshot : ir.CompilerIrBlockList (ir.clone-compiler-ir-block-list blocks)]
+    [out : ir.CompilerIrBlockBuilder (ir.compiler-ir-block-builder-new)]
+    [wrote? : bool false]
+    (opt.opt-bce-mb-stub-blocks-from!
+      (&mut out)
+      (& blocks)
+      (opt.opt-label-cons (ir.compiler-ir-label "entry") (Nil)))
+    (match (ir.compiler-ir-block-array-take! (&mut out.slots) 0)
+      [(Block _ instrs)
+        (match (ir.compiler-ir-instr-seq-take! (&mut instrs) 0)
+          [(Call _ _ args _)
+            (match args
+              [(Array values)
+                (set! (array-ref values 1) (I64 99))
+                (set! wrote? true)]
+              [_ unit])]
+          [_ unit])])
+    (test.assert-true wrote? "the stub call carries an argument array")
+    (test.assert-true
+      (opt.opt-block-list-eq
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& blocks)
+        (& snapshot))
+      "a write into the stub leaves the source call arguments alone")))
 
 (test
   c361-cfg-index-packed-label-map-duplicates-and-range-guard
