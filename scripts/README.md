@@ -549,9 +549,9 @@ Before moving or deleting a script:
 
 ## CI lanes
 
-Required CI runs each host's gates in lane jobs, `CI lane linux-1`,
-`CI lane linux-2`, `CI lane windows-1`, `CI lane windows-2` and
-`CI lane windows-3` (#7767 slice 2).
+Required CI runs each host's gates in lane jobs, `CI lane linux-1` to
+`linux-3` and `CI lane windows-1` to `windows-4` (#7767 slice 2). The lanes are
+the `lane:` entries of the `.github/workflows/ci.yml` job matrix.
 Each gate fragment `scripts/ci-gates.d/<id>.tsv`
 holds the one assignment: every gate, on each host it runs on, has exactly one
 owning lane (`linux_lane` and `windows_lane`). A lane
@@ -571,8 +571,8 @@ Standalone and mutation bootstraps run their own embedded parity checks.
 `ci-lane.sh check` validates the affected-path map. It also fails when a gate
 is unassigned, assigned twice, unknown or assigned to a host it does not run
 on, when a duplicate is undeclared or a
-declaration is stale, when a host's lanes are not `HOST-1`..`HOST-N` with N
-at most three, or when
+declaration is stale, when a gate names a lane without a job in the
+`ci.yml` matrix or a job's lane owns no gate, or when
 `SC_CI_JOB_NAME` (`lib-self-compile.sh`) does not name the lane that runs
 `linux-self-compile-measurement`. Every lane runs it, so a new
 `scripts/ci-gates.d/<id>.tsv` file needs a lane before CI can pass. `ci-lane.sh setup LANE`
@@ -620,10 +620,14 @@ into the host's `ci-timing-<host>` artifact: each gate's rows from its owning
 lane in table order, the lanes' ungated rows, and one complete-verification
 row timed as the slowest lane (`partial-verification` rows mark lane runs).
 
-The assignment follows the D-C42 scheduler replay of measured gate times
-(`ci-verify.sh --jobs 4 --memory-mib 14336`, validated against hosted runs).
-Rebalance by editing the lane columns in `scripts/ci-gates.d/*.tsv`; keep a lane's duplicates small, because
-each duplicated gate costs runner time in every run.
+The assignment follows a replay of the scheduler (C429) in which running gates
+share the runner's CPUs, fitted to hosted runs. Lanes are bound by CPU, not by
+their memory reservations: a slot left free by a reservation speeds up the
+gates that run. Balance lanes by CPU time, and add a lane rather than more
+gates at once. Rebalance by editing the lane columns in
+`scripts/ci-gates.d/*.tsv`; to add a lane, add its job to the `ci.yml` matrix
+and give it gates. Keep a lane's duplicates small, because each duplicated gate
+costs runner time in every run.
 
 ## Same-run compiler stage envelopes (D-C27 slice 1)
 
