@@ -284,18 +284,18 @@
   [kind : ArErrorKind]) : i64
   (unless check.ok (return start))
   (when (>= start end) (fail! check kind end (cast 0 : u64)) (return start))
-  ;; One bulk search over the span. Each inspected byte still costs one work
-  ;; unit, so an exhausted budget fails at the byte a byte scan would stop at.
+  ;; Each inspected byte costs one work unit; an exhausted budget fails there.
   (let
-    [found : i64 (string.index-of-byte data start (cast 0 : u8))]
-    [stop : i64
-      (if (or (< found 0) (>= found end))
-        end
-        found)]
+    [found : i64
+      (unsafe
+        (string.string-runtime-index-of-byte
+          (ptr-offset (string-data data) start)
+          (- end start)
+          (cast 0 : u8)))]
     [span : i64
-      (if (< stop end)
-        (+ (- stop start) 1)
-        (- end start))]
+      (if (< found 0)
+        (- end start)
+        (+ found 1))]
     (when
       (> span check.work-left)
       (fail!
@@ -306,9 +306,8 @@
       (set! check.work-left 0)
       (return start))
     (-= check.work-left span)
-    (when (< stop end) (return stop))
-    (fail! check kind end (cast 0 : u64))
-    start))
+    (when (< found 0) (fail! check kind end (cast 0 : u64)) (return start))
+    (+ start found)))
 
 (define (check-long-table!
   [check : (&mut c ArCheck)]
@@ -473,8 +472,7 @@
             (set! at (+ at 1)))))
       (ArMember kind start size content content-size))))
 
-;; Decode an unsigned word only after proving the entire span. Reject values
-;; outside the signed offset domain before multiplication or pointer arithmetic.
+;; Decode a proved-present word; reject values past the signed offset domain.
 (define (word!
   [check : (&mut c ArCheck)]
   [data : (& d str)]
@@ -487,36 +485,28 @@
     (fail! check (IndexSize) at (cast width : u64))
     (return 0))
   (unless (charge! check width at) (return 0))
-  (when
-    (and (= width 4) (not little))
-    (return
-      (bit-or
-        (bit-or
-          (shl (cast (string.string-ref data at) : i64) 24)
-          (shl (cast (string.string-ref data (+ at 1)) : i64) 16))
-        (bit-or
-          (shl (cast (string.string-ref data (+ at 2)) : i64) 8)
-          (cast (string.string-ref data (+ at 3)) : i64)))))
-  (let
-    [value : u64 (cast 0 : u64)]
-    [i : i64 0]
-    (while (< i width)
-      (let
-        [index : i64
-          (if little
-            (- (- width 1) i)
-            i)]
-        (set!
-          value
-          (bit-or
-            (shl value 8)
-            (cast (string.string-ref data (+ at index)) : u64))))
-      (set! i (+ i 1)))
-    (when
-      (> value (cast 9223372036854775807 : u64))
-      (fail! check (NumberOverflow) at value)
-      (return 0))
-    (cast value : i64)))
+  (unsafe
+    (let
+      [p : (Ptr u8) (ptr-offset (string-data data) at)]
+      [i : i64 0]
+      [value : u64 (cast 0 : u64)]
+      (while (< i width)
+        (let
+          [index : i64
+            (if little
+              (- (- width 1) i)
+              i)]
+          (set!
+            value
+            (bit-or
+              (shl value (cast 8 : u64))
+              (cast (ptr-read (ptr-offset p index)) : u64))))
+        (set! i (+ i 1)))
+      (when
+        (> value (cast 9223372036854775807 : u64))
+        (fail! check (NumberOverflow) at value)
+        (return 0))
+      (cast value : i64))))
 
 (define (symbol-end!
   [check : (&mut c ArCheck)]
@@ -609,6 +599,9 @@
             [strings : i64 (+ (+ start width) (* count stride))]
             [strings-end : i64 end]
             [at : i64 0]
+            [base : (Ptr u8)
+              (unsafe
+                (string-data directory.bytes))]
             (when
               bsd
               (let
@@ -635,6 +628,8 @@
               [next-name : i64 strings]
               [last-offset : i64 -1]
               [last-cost : i64 0]
+              [last-id : archive.ArchiveMemberId
+                (array-ref directory.members 0).id]
               (while (and check.ok (< at count))
                 (set! check.error.entry at)
                 (let
@@ -655,11 +650,73 @@
                       (if bsd
                         (+ row width)
                         row)]
+                    ;; The count check proved every row present. An index member
+                    ;; is only 2-aligned, so copy the row's bytes.
                     [offset : i64
-                      (word! check directory.bytes offset-at end width little)]
-                    [name-end : i64
-                      (symbol-end! check directory.bytes name strings-end)]
-                    (unless check.ok (return empty))
+                      (if (and (= width 4) (not little))
+                        (let
+                          [raw : u32 0]
+                          (unsafe
+                            (ptr-write!
+                              (ptr-cast
+                                (ptr-addr-of raw)
+                                : (MutPtr (Array u8 4)))
+                              (ptr-read
+                                (ptr-cast
+                                  (ptr-offset base offset-at)
+                                  : (Ptr (Array u8 4))))))
+                          (when
+                            (> 4 check.work-left)
+                            (fail!
+                              check
+                              (Container (WorkLimit))
+                              offset-at
+                              (cast 4 : u64))
+                            (return empty))
+                          (-= check.work-left 4)
+                          (let
+                            [even : u32 (bit-and raw (cast 0x00ff00ff : u32))]
+                            [odd : u32 (bit-xor raw even)]
+                            (cast
+                              (bit-or
+                                (bit-or
+                                  (shr odd (cast 24 : u64))
+                                  (shl odd (cast 8 : u64)))
+                                (bit-or
+                                  (shr even (cast 8 : u64))
+                                  (shl even (cast 24 : u64))))
+                              : i64)))
+                        (word! check directory.bytes offset-at end width little))]
+                    [found : i64
+                      (unsafe
+                        (string.string-runtime-index-of-byte
+                          (ptr-offset base name)
+                          (- strings-end name)
+                          (cast 0 : u8)))]
+                    [span : i64
+                      (if (< found 0)
+                        (if (< name strings-end)
+                          (- strings-end name)
+                          0)
+                        (+ found 1))]
+                    (when
+                      (> span check.work-left)
+                      (fail!
+                        check
+                        (Container (WorkLimit))
+                        (+ name check.work-left)
+                        (cast 1 : u64))
+                      (set! check.work-left 0)
+                      (return empty))
+                    (-= check.work-left span)
+                    (when
+                      (< found 0)
+                      (fail!
+                        check
+                        (UnterminatedSymbol)
+                        strings-end
+                        (cast 0 : u64))
+                      (return empty))
                     (set! session.work-left check.work-left)
                     ;; A member's rows are adjacent: a repeated offset reuses
                     ;; the previous row's id and charges what its search did.
@@ -670,11 +727,9 @@
                       (begin
                         (+= session.index-entries 1)
                         (-= session.work-left last-cost)
-                        (match (array-ref hints (- at 1)).target
-                          [id
-                            (set!
-                              (array-ref hints at)
-                              (ArSymbolHint name (- name-end name) id))]))
+                        (set!
+                          (array-ref hints at)
+                          (ArSymbolHint name found last-id)))
                       (match (archive.map-index! directory session offset true)
                         [(IndexFailed error)
                           (fail!
@@ -685,9 +740,10 @@
                         [(IndexMapped id)
                           (set! last-offset offset)
                           (set! last-cost (- check.work-left session.work-left))
+                          (set! last-id id)
                           (set!
                             (array-ref hints at)
-                            (ArSymbolHint name (- name-end name) id))]))
+                            (ArSymbolHint name found id))]))
                     (set! check.work-left session.work-left)
                     (when
                       (and
@@ -701,7 +757,7 @@
                             (& (array-ref hints (- at 1)))
                             (& (array-ref hints at)))))
                       (fail! check (UnsortedIndex) row (cast at : u64)))
-                    (set! next-name (+ name-end 1))))
+                    (set! next-name (+ name found 1))))
                 (set! at (+ at 1)))
               (when check.ok (set! check.error.entry -1))
               ;; LLVM writes a four-byte zero count plus four zero bytes
