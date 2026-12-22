@@ -175,6 +175,9 @@ Everything the call allocated is then freed when it returns. The limits:
   thread that allocated without a scope leaves about 4 KiB of memory and 64
   MiB of reserved address space. Threads that allocated only inside a scope
   leave nothing that adds up.
+- A thread that the library itself starts has no C thread-local data. A C
+  function called on such a thread must not use `errno` or a `__thread`
+  variable; many functions of the C library set `errno`.
 - A library that allocates needs `libstdlib.a` after it on both stdlib routes,
   because that holds the allocator. Without it the link fails on an undefined
   `tl_` symbol.

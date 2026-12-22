@@ -11,6 +11,8 @@
 ;; that a CRT or the dynamic loader builds copies the `.tdata` initial value,
 ;; so a freestanding image keeps the arena word in `.tbss`. It then has no
 ;; `.tdata` and no RELRO page to pad for it.
+;; `stdlib.thread` sizes a worker's block from `tl_thread_local_word`: the arena
+;; slot is the word before it, and nothing the runtime uses lies lower.
 ;; The runtime MEMBER of `libstdlib.a` also serves C programs, where no TypeLisp
 ;; code starts a thread. Its slot therefore starts at a null arena that is complete
 ;; and read-only. A TypeLisp executable's own cells override these weak ones, which
@@ -30,8 +32,6 @@
     .weak tl_current_arena
 tl_current_arena:
     .quad __tl_null_arena
-    .section .tbss.tl_thread_local_word,\"awT\",@nobits
-    .balign 8
     .weak tl_thread_local_word
 tl_thread_local_word:
     .zero 8
@@ -53,9 +53,7 @@ tl_current_arena:
     (if freestanding
       "    .zero 8\n"
       "    .quad .L_tl_null_arena\n")
-    "    .section .tbss,\"awT\",@nobits
-    .balign 8
-    .globl tl_thread_local_word
+    "    .globl tl_thread_local_word
 tl_thread_local_word:
     .zero 8
 "

@@ -7,7 +7,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 | Question | Current disposition |
 |---|---|
 | Is the report consistent with this checkout? | The `trusted-boundary-report` gate regenerates it, resolves its marked evidence references, and compares the bytes. |
-| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners remain. Blocked proofs remain. Submitted proofs await substantive review. Other production roots remain unassessed. |
+| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 84 of 84 distinct observed operations match the surface policy. Unreviewed owners remain. Blocked proofs remain. Submitted proofs await substantive review. Other production roots remain unassessed. |
 | Is the language ready for safety stabilization? | **Blocked.** Complete dispositions, resolved findings, substantive witnesses and passing gates for both supported hosts are required. |
 
 | Required input | Coverage in this report |
@@ -664,7 +664,7 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `extern:stdlib.thread/thread-linux-clone` (unsafe-public-api, blocked). Applicability: G3. Issue: JoNil-Botta/typelisp#7470.
 
-- `extern:stdlib.thread/thread-linux-runtime-init` (safe-wrapper, blocked). Applicability: G3. Issue: JoNil-Botta/typelisp#7470.
+- `extern:stdlib.thread/thread-linux-private-word` (unsafe-public-api, blocked). Applicability: G3. Issue: JoNil-Botta/typelisp#7470.
 
 - `extern:stdlib.thread/thread-windows-active-processor-count` (safe-wrapper, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7470.
 
@@ -3657,6 +3657,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 - `function:stdlib.thread/linux-spawn-protected` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7470.
 
 - `function:stdlib.thread/linux-stack-unmap` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7470.
+
+- `function:stdlib.thread/linux-thread-block-size` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7470.
 
 - `function:stdlib.thread/linux-wait-for` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7470.
 

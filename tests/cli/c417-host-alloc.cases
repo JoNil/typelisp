@@ -130,8 +130,118 @@ step prebuilt-check
 exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"
 stdout contains 45 checks
 
+# A thread that the library starts itself, in a C program with thread-local data
+# of its own. The linker may put the arena slot below all of that data, so the
+# block that the library makes for the thread must reach that far. It once was
+# one page: with 5,000 bytes of C data the worker crashed, or wrote into whatever
+# C had mapped below the page. `main` therefore leaves one-page holes in memory
+# that it filled, checks that memory and its thread-local data after each call,
+# and calls from its own thread and from one that C made. `nested` starts the
+# thread from another one of the library's.
+case c417-host-worker-thread
+file typelisp.pkg
+(package (name "c417worker") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.str_cat as sc)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as worker)
+(define (text [n : i64]) : i64
+  (string.string-length (& (sc.str-cat "abc" (string.int->string n)))))
+(define (joined [started : worker.SpawnResult]) : i64
+  (match started
+    [(worker.I64SpawnErr _) -1]
+    [(worker.I64SpawnOk thread)
+      (match (worker.join thread)
+        [(worker.I64JoinOk value) value]
+        [(worker.I64JoinErr _) -2])]))
+(define (start [n : i64]) (:export-symbol "c417_worker") : i64
+  (joined (worker.spawn (lambda () : i64 (text n)))))
+(define (nested [n : i64]) (:export-symbol "c417_nested") : i64
+  (joined (worker.spawn (lambda () : i64 (+ (text n) (start n))))))
+end-file
+file data.c
+static __thread unsigned char data[SIZE];
+static __thread long set = 1234;
+void data_fill(void) { for (long i = 0; i < SIZE; i++) data[i] = (unsigned char)(i * 7 + 1); }
+int data_kept(void) {
+    for (long i = 0; i < SIZE; i++) if (data[i] != (unsigned char)(i * 7 + 1)) return 0;
+    return set == 1234;
+}
+end-file
+file main.c
+#include <pthread.h>
+#include <string.h>
+#include <sys/mman.h>
+long long c417_worker(long long), c417_nested(long long);
+void data_fill(void);
+int data_kept(void);
+enum { PAGE = 4096, PAGES = 768, HOLES = 32 };
+static unsigned char *memory;
+static int hole(int page) { return page >= PAGES - 2 * HOLES && page % 2; }
+static int memory_kept(void) {
+    static unsigned char expected[PAGE];
+    memset(expected, 0xa5, PAGE);
+    for (int page = 0; page < PAGES; page++)
+        if (!hole(page) && memcmp(memory + (long)page * PAGE, expected, PAGE)) return 0;
+    return 1;
+}
+static void *calls(void *result) {
+    data_fill();
+    if (c417_worker(1234) != 7 || c417_nested(1234) != 14) *(int *)result = 2;
+    else if (!data_kept()) *(int *)result = 3;
+    else if (!memory_kept()) *(int *)result = 4;
+    return 0;
+}
+int main(void) {
+    int result = 0;
+    pthread_t thread;
+    memory = mmap(0, (long)PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (memory == MAP_FAILED) return 1;
+    memset(memory, 0xa5, (long)PAGES * PAGE);
+    for (int page = 0; page < PAGES; page++) if (hole(page)) munmap(memory + (long)page * PAGE, PAGE);
+    calls(&result);
+    if (result) return result;
+    if (pthread_create(&thread, 0, calls, &result)) return 5;
+    pthread_join(thread, 0);
+    return result ? 10 + result : 42;
+}
+end-file
+file check.sh
+# usage: check.sh DIR COMPILER; reports each failure on stderr, then prints the count
+cd "$1" || exit 1
+ulimit -c 0
+library="target/dev/libc417worker.a $(dirname "$2")/lib/x86_64-unknown-linux-gnu/libstdlib.a" count=0 failed=0
+for size in 1 5000 1048576; do
+    for mode in -no-pie -static; do
+        for order in "data.c $library" "$library data.c"; do
+            cc $mode -pthread -DSIZE=$size main.c $order -o prog || exit 1
+            ./prog
+            status=$?
+            count=$((count + 1))
+            [ "$status" = 42 ] || { failed=1; echo "$size bytes, $mode, $order: status $status" >&2; }
+        done
+    done
+done
+echo "$count programs"
+exit "$failed"
+end-file
+step source
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-check
+exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"
+stdout contains 12 programs
+step prebuilt
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-check
+exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"
+stdout contains 12 programs
+
 # `with-scratch` or `with-arena` around an export's body frees what a call used:
-# a million calls that each allocate must not grow the program. `plain` shows
+# 200,000 calls that each allocate must not grow the program. `plain` shows
 # that the same calls do grow it without a scope (docs/packages.md).
 case c417-host-scoped-memory
 file typelisp.pkg
@@ -160,13 +270,13 @@ static long resident_kib(void) {
 }
 static long growth(long long (*call)(long long)) {
     long before = resident_kib();
-    for (int i = 0; i < 1000000; i++) if (call(1234567) != 10) return -1;
+    for (int i = 0; i < 200000; i++) if (call(1234567) != 10) return -1;
     return resident_kib() - before;
 }
 int main(void) {
     long scratch = growth(c417_scratch), arena = growth(c417_arena), plain = growth(c417_plain);
     printf("growth in KiB: scratch %ld, arena %ld, plain %ld\n", scratch, arena, plain);
-    return scratch >= 0 && scratch < 2048 && arena >= 0 && arena < 2048 && plain > 8192 ? 42 : 1;
+    return scratch >= 0 && scratch < 512 && arena >= 0 && arena < 512 && plain > 3072 ? 42 : 1;
 }
 end-file
 file link.sh
