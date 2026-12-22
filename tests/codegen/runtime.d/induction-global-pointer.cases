@@ -1,0 +1,243 @@
+# A global pointer that a loop reassigns must be read again on every trip
+# (#12449). Induction once computed the address from the pointer's first value,
+# so writes went past the small table into `other` and reads came from the wrong
+# rows. The limit case pins the loop-end rewrite, which shares the check, and
+# the fixed case a pointer that the loop never reassigns.
+target -
+opt 0 1 2 s
+
+file write.tl
+(import stdlib.io)
+(import stdlib.iterator)
+
+(defstruct Row
+  (a i64)
+  (b i64)
+  (c i64))
+
+(define rows : (MutPtr Row)
+  (unsafe
+    (ptr-null : (MutPtr Row))))
+
+(define (fill [n : i64] [large : (MutPtr Row)])
+  (:cold) : unit
+  (let
+    [i : i64 0]
+    (while (< i n)
+      (when (= i 4) (set! rows large))
+      (unsafe
+        (ptr-write! (ptr-offset rows i) (Row i i i)))
+      (+= i 1))))
+
+(define (main) : i64
+  (let
+    [small : (__tl_dyn-array Row) (__tl_make-array Row 4)]
+    [other : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+    [large : (__tl_dyn-array Row) (__tl_make-array Row 8)]
+    [changed : i64 0]
+    (set!
+      rows
+      (unsafe
+        (__tl_array-data small)))
+    (fill
+      8
+      (unsafe
+        (__tl_array-data large)))
+    (for [k (iterator.range 0 16)]
+      (when (!= (array-ref other k) 0) (+= changed 1)))
+    (io.println "large={} other changed={}" (array-ref large 7).a changed)
+    0))
+end-file
+
+file callee.tl
+(import stdlib.io)
+(import stdlib.iterator)
+
+(defstruct Row
+  (a i64)
+  (b i64)
+  (c i64))
+
+(define rows : (MutPtr Row)
+  (unsafe
+    (ptr-null : (MutPtr Row))))
+
+(define (use-table! [table : (MutPtr Row)]) : unit
+  (set! rows table))
+
+(define (fill [n : i64] [large : (MutPtr Row)])
+  (:cold) : unit
+  (let
+    [i : i64 0]
+    (while (< i n)
+      (when (= i 4) (use-table! large))
+      (unsafe
+        (ptr-write! (ptr-offset rows i) (Row i i i)))
+      (+= i 1))))
+
+(define (main) : i64
+  (let
+    [small : (__tl_dyn-array Row) (__tl_make-array Row 4)]
+    [other : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+    [large : (__tl_dyn-array Row) (__tl_make-array Row 8)]
+    [changed : i64 0]
+    (use-table!
+      (unsafe
+        (__tl_array-data small)))
+    (fill
+      8
+      (unsafe
+        (__tl_array-data large)))
+    (for [k (iterator.range 0 16)]
+      (when (!= (array-ref other k) 0) (+= changed 1)))
+    (io.println "large={} other changed={}" (array-ref large 7).a changed)
+    0))
+end-file
+
+file read.tl
+(import stdlib.io)
+(import stdlib.iterator)
+
+(defstruct Row
+  (a i64)
+  (b i64)
+  (c i64))
+
+(define rows : (MutPtr Row)
+  (unsafe
+    (ptr-null : (MutPtr Row))))
+
+(define (sum [n : i64] [next : (MutPtr Row)])
+  (:cold) : i64
+  (let
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i n)
+      (set!
+        s
+        (+
+          (* s 3)
+          (unsafe
+            (ptr-read (ptr-offset rows i))).b))
+      (when (= i 3) (set! rows next))
+      (+= i 1))
+    s))
+
+;; `rows` keeps one value here, so the address may be stepped.
+(define (sum-fixed [n : i64])
+  (:cold) : i64
+  (let
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i n)
+      (set!
+        s
+        (+
+          (* s 3)
+          (unsafe
+            (ptr-read (ptr-offset rows i))).b))
+      (+= i 1))
+    s))
+
+(define (main) : i64
+  (let
+    [first : (__tl_dyn-array Row) (__tl_make-array Row 8)]
+    [second : (__tl_dyn-array Row) (__tl_make-array Row 8)]
+    (for [k (iterator.range 0 8)]
+      (set! (array-ref first k) (Row k (+ k 10) k))
+      (set! (array-ref second k) (Row k (+ k 1000) k)))
+    (set!
+      rows
+      (unsafe
+        (__tl_array-data first)))
+    (io.println "fixed={}" (sum-fixed 8))
+    (io.println
+      "moved={}"
+      (sum
+        8
+        (unsafe
+          (__tl_array-data second))))
+    0))
+end-file
+
+file limit.tl
+(import stdlib.io)
+
+(define limit : i64
+  0)
+
+(define (raise-limit!) : unit
+  (set! limit 12))
+
+(define (direct [p : (MutPtr i64)])
+  (:cold) : i64
+  (let
+    [i : i64 0]
+    (while (< i limit)
+      (unsafe
+        (ptr-write! (ptr-offset p i) i))
+      (when (= i 5) (set! limit 9))
+      (+= i 1))
+    i))
+
+(define (called [p : (MutPtr i64)])
+  (:cold) : i64
+  (let
+    [i : i64 0]
+    (while (< i limit)
+      (unsafe
+        (ptr-write! (ptr-offset p i) i))
+      (when (= i 5) (raise-limit!))
+      (+= i 1))
+    i))
+
+(define (main) : i64
+  (let
+    [words : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    (set! limit 7)
+    (io.println
+      "direct={}"
+      (direct
+        (unsafe
+          (__tl_array-data words))))
+    (set! limit 7)
+    (io.println
+      "called={}"
+      (called
+        (unsafe
+          (__tl_array-data words))))
+    (io.println "last={} {}" (array-ref words 11) (array-ref words 12))
+    0))
+end-file
+
+case induction-global-pointer-write
+source {{work}}/write.tl
+do build-run
+exit 0
+stdout contains large=7 other changed=0
+
+case induction-global-pointer-callee
+source {{work}}/callee.tl
+do build-run
+exit 0
+stdout contains large=7 other changed=0
+
+case induction-global-pointer-read
+source {{work}}/read.tl
+do build-run
+exit 0
+stdout contains moved=74036
+
+case induction-global-pointer-fixed
+source {{work}}/read.tl
+do build-run
+exit 0
+stdout contains fixed=34436
+
+case induction-global-pointer-limit
+source {{work}}/limit.tl
+do build-run
+exit 0
+stdout contains direct=9
+stdout contains called=12
+stdout contains last=11 0

@@ -102345,6 +102345,15 @@ i0.cont:
                                   [(Mul) (* a b)]
                                   [(ShrI64) (shr a b)]
                                   [(BitAnd) (bit-and a b)]
+                                  [(And) (bit-and a b)]
+                                  [(Eq)
+                                    (if (= a b)
+                                      1
+                                      0)]
+                                  [(Le)
+                                    (if (<= a b)
+                                      1
+                                      0)]
                                   [(Gt)
                                     (if (> a b)
                                       1
@@ -102364,6 +102373,14 @@ i0.cont:
                                 (set!
                                   (array-ref vars dst)
                                   (opt-promote-value (& vars) (& input.value))))))]
+                        [(BoundsCheck index len _)
+                          (let
+                            [i : i64 (opt-promote-value (& vars) index)]
+                            (unless
+                              (and
+                                (>= i 0)
+                                (< i (opt-promote-value (& vars) len)))
+                              (return -1)))]
                         [(Jump target) (set! next target)]
                         [(Branch cond yes no)
                           (set!
