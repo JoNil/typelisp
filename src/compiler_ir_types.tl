@@ -3106,35 +3106,40 @@
     [(Var id) (compiler-ir-id-push! ids id)]
     [_ unit]))
 
-(define (compiler-ir-call-args-push-var-ids!
-  [ids : (&mut ids CompilerIrIdList)]
-  [args : (& args CompilerIrCallArgs)]) : unit
-  (match args
+;; `(visit ctx... role value)` per call argument, in argument order.
+(defmacro (compiler-ir-call-args-visit-uses
+  [args : Expr]
+  [visit : Expr]
+  [contexts : Expr ...]) : unit
+  `(match ,args
     [(Nil) unit]
-    [(One value) (compiler-ir-value-push-var-id! ids value)]
+    [(One value) (,visit ,@contexts (CallArg) value)]
     [(Two pair)
-      (compiler-ir-value-push-var-id! ids (& pair.first))
-      (compiler-ir-value-push-var-id! ids (& pair.second))]
+      (,visit ,@contexts (CallArg) (& pair.first))
+      (,visit ,@contexts (CallArg) (& pair.second))]
     [(or (Array _) (Sret _))
-      (match (compiler-ir-call-args-slice args)
+      (match (compiler-ir-call-args-slice ,args)
         [(Some values)
           (let
             [count : i64 (array-length values)]
             [index : i64 0]
             (while (< index count)
-              (compiler-ir-value-push-var-id! ids (& (array-ref values index)))
+              (,visit ,@contexts (CallArg) (& (array-ref values index)))
               (set! index (+ index 1))))]
         [(None) unit])]))
 
-;; Collect var ids for non-short instruction shapes directly through borrowed
-;; references (no value copies, no shared-view bridge, and no giant stack frame
-;; on the short-use fast path of `compiler-ir-instr-use-var-ids-into!`).
-(define (compiler-ir-instr-complex-use-var-ids-into!
-  [instr : (& instr CompilerIrInstr)]
-  [out : (&mut out CompilerIrIdList)]) : unit
-  (match instr
+;; The operand order of every shape the short decoder does not take:
+;; `(visit ctx... role value)` per operand and `(visit-args ctx... args)` for
+;; the call arguments. No wildcard arm, so a new instruction does not compile
+;; until it is listed here or with the short shapes.
+(defmacro (compiler-ir-instr-visit-complex-uses
+  [instr : Expr]
+  [visit : Expr]
+  [visit-args : Expr]
+  [contexts : Expr ...]) : unit
+  `(match ,instr
     [(or (Call _ _ args _) (TailCall _ args _) (Syscall _ args))
-      (compiler-ir-call-args-push-var-ids! out args)]
+      (,visit-args ,@contexts args)]
     [(Phi _ inputs _)
       (let
         [count : i64 (compiler-ir-phi-input-seq-count inputs)]
@@ -3142,88 +3147,92 @@
         (while (< index count)
           (let
             [inp (compiler-ir-phi-input-seq-borrow inputs index)]
-            (compiler-ir-value-push-var-id! out (& inp.value)))
+            (,visit ,@contexts (PhiInput) (& inp.value)))
           (set! index (+ index 1))))]
     [(Return maybe)
       (match maybe
-        [(Some value) (compiler-ir-value-push-var-id! out value)]
+        [(Some value) (,visit ,@contexts (Scalar) value)]
         [(No) unit])]
     [(Pack _ words _)
       (let
         [index : i64 0]
         (while (< index words.len)
-          (compiler-ir-value-push-var-id! out (& (array-ref words.slots index)))
+          (,visit ,@contexts (Scalar) (& (array-ref words.slots index)))
           (set! index (+ index 1))))]
     [(TailCallIndirect callee args _)
-      (compiler-ir-value-push-var-id! out callee)
-      (compiler-ir-call-args-push-var-ids! out args)]
+      (,visit ,@contexts (Address) callee)
+      (,visit-args ,@contexts args)]
     [(CallIndirect payload)
-      (compiler-ir-value-push-var-id! out (& payload.callee))
-      (compiler-ir-call-args-push-var-ids! out (& payload.args))]
+      (,visit ,@contexts (Address) (& payload.callee))
+      (,visit-args ,@contexts (& payload.args))]
     [(CallIndirectC payload)
-      (compiler-ir-value-push-var-id! out (& payload.callee))
-      (compiler-ir-call-args-push-var-ids! out (& payload.args))]
+      (,visit ,@contexts (Address) (& payload.callee))
+      (,visit-args ,@contexts (& payload.args))]
     [(CallCAbiStoreResult payload)
-      (compiler-ir-value-push-var-id! out (& payload.base))
-      (compiler-ir-call-args-push-var-ids! out (& payload.args))]
+      (,visit ,@contexts (Address) (& payload.base))
+      (,visit-args ,@contexts (& payload.args))]
     [(CallIndirectCAbiStoreResult payload)
-      (compiler-ir-value-push-var-id! out (& payload.base))
-      (compiler-ir-value-push-var-id! out (& payload.callee))
-      (compiler-ir-call-args-push-var-ids! out (& payload.args))]
+      (,visit ,@contexts (Address) (& payload.base))
+      (,visit ,@contexts (Address) (& payload.callee))
+      (,visit-args ,@contexts (& payload.args))]
     [(SpmdCall payload)
-      (compiler-ir-value-push-var-id! out (& payload.active-mask))
+      (,visit ,@contexts (Mask) (& payload.active-mask))
       (let
         [index : i64 0]
         (while (< index payload.args.len)
           (match (& (array-ref payload.args.slots index))
-            [(Arg _ value _) (compiler-ir-value-push-var-id! out value)])
+            [(Arg class value _)
+              (,visit
+                ,@contexts
+                (compiler-ir-spmd-value-class-role class)
+                value)])
           (set! index (+ index 1))))]
     [(VectorBinOp payload)
-      (compiler-ir-value-push-var-id! out (& payload.lhs))
-      (compiler-ir-value-push-var-id! out (& payload.rhs))]
+      (,visit ,@contexts (Vector) (& payload.lhs))
+      (,visit ,@contexts (Vector) (& payload.rhs))]
     [(VectorUnOp payload)
-      (compiler-ir-value-push-var-id! out (& payload.src))
+      (,visit ,@contexts (Vector) (& payload.src))
       (match (& payload.mask)
-        [(Some mask) (compiler-ir-value-push-var-id! out mask)]
+        [(Some mask) (,visit ,@contexts (Mask) mask)]
         [(No) unit])]
     [(VectorPrefix payload)
-      (compiler-ir-value-push-var-id! out (& payload.src))
-      (compiler-ir-value-push-var-id! out (& payload.carry))]
+      (,visit ,@contexts (Vector) (& payload.src))
+      (,visit ,@contexts (Scalar) (& payload.carry))]
     [(VectorCompare payload)
-      (compiler-ir-value-push-var-id! out (& payload.lhs))
-      (compiler-ir-value-push-var-id! out (& payload.rhs))]
+      (,visit ,@contexts (Vector) (& payload.lhs))
+      (,visit ,@contexts (Vector) (& payload.rhs))]
     [(Select payload)
-      (compiler-ir-value-push-var-id! out (& payload.mask))
-      (compiler-ir-value-push-var-id! out (& payload.on-true))
-      (compiler-ir-value-push-var-id! out (& payload.on-false))]
+      (,visit ,@contexts (Mask) (& payload.mask))
+      (,visit ,@contexts (Vector) (& payload.on-true))
+      (,visit ,@contexts (Vector) (& payload.on-false))]
     [(FloatMulAdd payload)
-      (compiler-ir-value-push-var-id! out (& payload.a))
-      (compiler-ir-value-push-var-id! out (& payload.b))
-      (compiler-ir-value-push-var-id! out (& payload.c))]
+      (,visit ,@contexts (Scalar) (& payload.a))
+      (,visit ,@contexts (Scalar) (& payload.b))
+      (,visit ,@contexts (Scalar) (& payload.c))]
     [(VectorStore payload)
-      (compiler-ir-value-push-var-id! out (& payload.base))
-      (compiler-ir-value-push-var-id! out (& payload.index))
-      (compiler-ir-value-push-var-id! out (& payload.value))]
+      (,visit ,@contexts (Address) (& payload.base))
+      (,visit ,@contexts (Scalar) (& payload.index))
+      (,visit ,@contexts (Vector) (& payload.value))]
     [(PredicatedStore payload)
-      (compiler-ir-value-push-var-id! out (& payload.base))
-      (compiler-ir-value-push-var-id! out (& payload.index))
-      (compiler-ir-value-push-var-id! out (& payload.value))
-      (compiler-ir-value-push-var-id! out (& payload.mask))]
+      (,visit ,@contexts (Address) (& payload.base))
+      (,visit ,@contexts (Scalar) (& payload.index))
+      (,visit ,@contexts (Vector) (& payload.value))
+      (,visit ,@contexts (Mask) (& payload.mask))]
     [(PredicatedLoad payload)
-      (compiler-ir-value-push-var-id! out (& payload.base))
-      (compiler-ir-value-push-var-id! out (& payload.index))
-      (compiler-ir-value-push-var-id! out (& payload.mask))]
+      (,visit ,@contexts (Address) (& payload.base))
+      (,visit ,@contexts (Scalar) (& payload.index))
+      (,visit ,@contexts (Mask) (& payload.mask))]
     [(GatherLoad payload)
-      (compiler-ir-value-push-var-id! out (& payload.base))
-      (compiler-ir-value-push-var-id! out (& payload.index-base))
-      (compiler-ir-value-push-var-id! out (& payload.index))]
+      (,visit ,@contexts (Address) (& payload.base))
+      (,visit ,@contexts (Address) (& payload.index-base))
+      (,visit ,@contexts (Scalar) (& payload.index))]
     [(VectorShuffle payload)
-      (compiler-ir-value-push-var-id! out (& payload.source))
-      (compiler-ir-value-push-var-id! out (& payload.selector-low))
+      (,visit ,@contexts (Vector) (& payload.source))
+      (,visit ,@contexts (Vector) (& payload.selector-low))
       (match (& payload.selector-high)
-        [(Some value) (compiler-ir-value-push-var-id! out value)]
+        [(Some value) (,visit ,@contexts (Vector) value)]
         [(No) unit])
-      (compiler-ir-value-push-var-id! out (& payload.active-lanes))]
+      (,visit ,@contexts (Scalar) (& payload.active-lanes))]
     [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
          (EntryArgv _) (EntryEnvp _) (Gep _ _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (BinOp _ _ _ _ _)
@@ -3234,6 +3243,30 @@
          (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
          (VectorReduce _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _))
       unit]))
+
+;; The id projection of a visited operand: the role is dropped unevaluated.
+(defmacro (compiler-ir-value-visit-var-id
+  [ids : Expr]
+  [_role : Expr]
+  [value : Expr]) : unit
+  `(compiler-ir-value-push-var-id! ,ids ,value))
+
+(define (compiler-ir-call-args-push-var-ids!
+  [ids : (&mut ids CompilerIrIdList)]
+  [args : (& args CompilerIrCallArgs)]) : unit
+  (compiler-ir-call-args-visit-uses args compiler-ir-value-visit-var-id ids))
+
+;; Collect var ids for non-short instruction shapes directly through borrowed
+;; references (no value copies, no shared-view bridge, and no giant stack frame
+;; on the short-use fast path of `compiler-ir-instr-use-var-ids-into!`).
+(define (compiler-ir-instr-complex-use-var-ids-into!
+  [instr : (& instr CompilerIrInstr)]
+  [out : (&mut out CompilerIrIdList)]) : unit
+  (compiler-ir-instr-visit-complex-uses
+    instr
+    compiler-ir-value-visit-var-id
+    compiler-ir-call-args-push-var-ids!
+    out))
 
 ;: The var uses of an instruction with at most two operands, in operand order:
 ;: `first` then `second`, each a var id, or negative for an operand that is not
@@ -3516,155 +3549,23 @@
   [out : (&mut out CompilerIrUseList)]
   [vars? : bool]
   [args : (& args CompilerIrCallArgs)]) : unit
-  (match args
-    [(Nil) unit]
-    [(One value) (compiler-ir-use-borrowed-push! out vars? (CallArg) value)]
-    [(Two pair)
-      (compiler-ir-use-borrowed-push! out vars? (CallArg) (& pair.first))
-      (compiler-ir-use-borrowed-push! out vars? (CallArg) (& pair.second))]
-    [(or (Array _) (Sret _))
-      (match (compiler-ir-call-args-slice args)
-        [(Some values)
-          (let
-            [count : i64 (array-length values)]
-            [index : i64 0]
-            (while (< index count)
-              (compiler-ir-use-borrowed-push!
-                out
-                vars?
-                (CallArg)
-                (& (array-ref values index)))
-              (set! index (+ index 1))))]
-        [(None) unit])]))
+  (compiler-ir-call-args-visit-uses
+    args
+    compiler-ir-use-borrowed-push!
+    out
+    vars?))
 
 ;: Collect uses after the short decoder has reported a complex instruction.
 (define (compiler-ir-instr-complex-uses-into!
   [instr : (& instr CompilerIrInstr)]
   [vars? : bool]
   [out : (&mut out CompilerIrUseList)]) : unit
-  (match instr
-    [(or (Call _ _ args _) (TailCall _ args _) (Syscall _ args))
-      (compiler-ir-call-args-borrowed-uses-push! out vars? args)]
-    [(Phi _ inputs _)
-      (let
-        [count : i64 (compiler-ir-phi-input-seq-count inputs)]
-        [index : i64 0]
-        (while (< index count)
-          (let
-            [inp (compiler-ir-phi-input-seq-borrow inputs index)]
-            (compiler-ir-use-borrowed-push! out vars? (PhiInput) (& inp.value)))
-          (set! index (+ index 1))))]
-    [(Return maybe)
-      (match maybe
-        [(Some value) (compiler-ir-use-borrowed-push! out vars? (Scalar) value)]
-        [(No) unit])]
-    [(Pack _ words _)
-      (let
-        [index : i64 0]
-        (while (< index words.len)
-          (compiler-ir-use-borrowed-push!
-            out
-            vars?
-            (Scalar)
-            (& (array-ref words.slots index)))
-          (set! index (+ index 1))))]
-    [(TailCallIndirect callee args _)
-      (compiler-ir-use-borrowed-push! out vars? (Address) callee)
-      (compiler-ir-call-args-borrowed-uses-push! out vars? args)]
-    [(CallIndirect payload)
-      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.callee))
-      (compiler-ir-call-args-borrowed-uses-push! out vars? (& payload.args))]
-    [(CallIndirectC payload)
-      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.callee))
-      (compiler-ir-call-args-borrowed-uses-push! out vars? (& payload.args))]
-    [(CallCAbiStoreResult payload)
-      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
-      (compiler-ir-call-args-borrowed-uses-push! out vars? (& payload.args))]
-    [(CallIndirectCAbiStoreResult payload)
-      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
-      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.callee))
-      (compiler-ir-call-args-borrowed-uses-push! out vars? (& payload.args))]
-    [(SpmdCall payload)
-      (compiler-ir-use-borrowed-push! out vars? (Mask) (& payload.active-mask))
-      (let
-        [index : i64 0]
-        (while (< index payload.args.len)
-          (match (& (array-ref payload.args.slots index))
-            [(Arg class value _)
-              (compiler-ir-use-borrowed-push!
-                out
-                vars?
-                (compiler-ir-spmd-value-class-role class)
-                value)])
-          (set! index (+ index 1))))]
-    [(VectorBinOp payload)
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.lhs))
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.rhs))]
-    [(VectorUnOp payload)
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))
-      (match (& payload.mask)
-        [(Some mask) (compiler-ir-use-borrowed-push! out vars? (Mask) mask)]
-        [(No) unit])]
-    [(VectorPrefix payload)
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))
-      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.carry))]
-    [(VectorCompare payload)
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.lhs))
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.rhs))]
-    [(Select payload)
-      (compiler-ir-use-borrowed-push! out vars? (Mask) (& payload.mask))
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.on-true))
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.on-false))]
-    [(FloatMulAdd payload)
-      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.a))
-      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.b))
-      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.c))]
-    [(VectorStore payload)
-      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
-      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.index))
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.value))]
-    [(PredicatedStore payload)
-      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
-      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.index))
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.value))
-      (compiler-ir-use-borrowed-push! out vars? (Mask) (& payload.mask))]
-    [(PredicatedLoad payload)
-      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
-      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.index))
-      (compiler-ir-use-borrowed-push! out vars? (Mask) (& payload.mask))]
-    [(GatherLoad payload)
-      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
-      (compiler-ir-use-borrowed-push!
-        out
-        vars?
-        (Address)
-        (& payload.index-base))
-      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.index))]
-    [(VectorShuffle payload)
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.source))
-      (compiler-ir-use-borrowed-push!
-        out
-        vars?
-        (Vector)
-        (& payload.selector-low))
-      (match (& payload.selector-high)
-        [(Some value) (compiler-ir-use-borrowed-push! out vars? (Vector) value)]
-        [(No) unit])
-      (compiler-ir-use-borrowed-push!
-        out
-        vars?
-        (Scalar)
-        (& payload.active-lanes))]
-    [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
-         (EntryArgv _) (EntryEnvp _) (Gep _ _ _ _) (StorePtr _ _ _)
-         (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (BinOp _ _ _ _ _)
-         (BoundsCheck _ _ _) (TailMask _ _ _ _) (CpuId _ _ _ _)
-         (CopyBytes _ _ _) (MaskBinOp _ _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
-         (UnOp _ _ _ _) (Word _ _ _ _) (Store _ _ _) (Bitcast _ _ _ _)
-         (Splat _ _ _ _) (Xgetbv _ _) (Load _ _ _) (Branch _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
-         (VectorReduce _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _))
-      unit]))
+  (compiler-ir-instr-visit-complex-uses
+    instr
+    compiler-ir-use-borrowed-push!
+    compiler-ir-call-args-borrowed-uses-push!
+    out
+    vars?))
 
 ;; The uses of `instr`, in operand order: its var uses too when `vars?`.
 (define (compiler-ir-instr-uses-with-into!

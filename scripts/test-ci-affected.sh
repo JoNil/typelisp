@@ -17,7 +17,7 @@ fail() { echo "ci-affected self-test: $* (evidence: $work)" >&2; exit 1; }
 unset GITHUB_ACTIONS TYPELISP_BIN TYPELISP_STAGE0_DIR TYPELISP_INLINE_TEST_WORKERS \
     TYPELISP_BUILD_INVARIANCE_WORKERS TYPELISP_INTEGRATION_WORKERS TYPELISP_COMPILE_MANIFEST_WORKERS \
     TYPELISP_CI_LOCAL_CACHE TYPELISP_CI_LOCAL_SCOPE_PATHS TYPELISP_INTEGRATION_LOCAL_CHANGED_FILES
-has_gate() { grep -Fx "$2" "$1" >/dev/null || fail "missing $2 in $1${3:+ for $3}"; }
+has_gate() { grep -Fx "$2" "$1" >/dev/null || fail "missing $2 in $1"; }
 case "$work" in
     "$ROOT/target/exp/ci-affected-test/run."??????) ;;
     *) fail "unexpected self-test scratch directory" ;;
@@ -187,31 +187,72 @@ for affected_inventory in tests/apps/*.cases; do printf '%s\tstage2-app-workflow
 inventory_inputs() {
     # Reuse the canonical DSL translator for defaults and {{each}} expansion.
     # --list builds no compiler and writes only under our fresh scratch root.
+    # Usage: inventory_inputs ROOT PLANS [BATCH-LIMIT]
+    inventory_root=$1
+    inventory_plans=$2
     mkdir -p "$2" || return
     cut -f 1 "$work/inventory-owners.tsv" > "$2/inventories.raw" || return
     sort -u "$2/inventories.raw" > "$2/inventories" || return
-    while IFS= read -r affected_inventory; do
-        case "$affected_inventory" in
+    # One lister call names plans by file basename and rejects a repeated case
+    # ID, so basenames must be unique and a repeated ID starts another batch.
+    # Fixture inventories have their own lister mode and stay alone.
+    awk -v root="$1" -v limit="${3:-0}" '
+        /[^A-Za-z0-9_.\/-]/ { print "unsupported inventory name: " $0 > "/dev/stderr"; bad=1; exit 1 }
+        {
+            fixtures=($0 ~ /\.fixtures\.cases$/)
+            name=$0; sub(/.*\//, "", name)
+            if (!fixtures && name in plans) {
+                print "inventory plans collide: " plans[name] " and " $0 > "/dev/stderr"; bad=1; exit 1
+            }
+            if (!fixtures) plans[name]=$0
+            split_here=(fixtures || alone || (limit && used >= limit))
+            file=root "/" $0; n=0
+            while ((getline line < file) > 0) {
+                gsub(/\r/, "", line); split(line, words, " ")
+                if (words[1] != "case") continue
+                ids[++n]=words[2]
+                if (batch_of[words[2]] == batch) split_here=1
+            }
+            close(file)
+            if (NR == 1 || split_here) { if (NR > 1) print ""; batch++; used=0 }
+            for (i=1; i<=n; i++) batch_of[ids[i]]=batch
+            printf "%s%s", (used++ ? " " : ""), $0
+            alone=fixtures
+        }
+        END { if (!bad) print "" }
+    ' "$2/inventories" > "$2/batches" || return
+    # A dropped inventory would vanish from the LF and CRLF audits alike.
+    tr ' ' '\n' < "$2/batches" | cmp - "$2/inventories" >&2 || return
+    while IFS= read -r inventory_batch; do
+        case "$inventory_batch" in
             *.fixtures.cases)
-                "$ROOT/scripts/verify-codegen-cases.sh" --list-fixtures "$1/$affected_inventory" > "$2/fixtures.tsv" || return
-                awk -F '\t' -v inventory="$affected_inventory" '
+                "$ROOT/scripts/verify-codegen-cases.sh" --list-fixtures "$inventory_root/$inventory_batch" > "$inventory_plans/fixtures.tsv" || return
+                awk -F '\t' -v inventory="$inventory_batch" '
                     FILENAME == ARGV[1] {if($1 == inventory) owners[$2]=1; next}
                     {for(gate in owners) print $2 "\t" gate}
-                ' "$work/inventory-owners.tsv" "$2/fixtures.tsv" || return
+                ' "$work/inventory-owners.tsv" "$inventory_plans/fixtures.tsv" || return
                 continue ;;
         esac
-        CODEGEN_CASES_WORKDIR="$2" "$ROOT/scripts/verify-codegen-cases.sh" --list "$1/$affected_inventory" >/dev/null || return
-        affected_name=$(basename "$affected_inventory" .cases)
-        awk -F '\t' -v inventory="$affected_inventory" -v tracked_file="$work/tracked-inputs" -v directory_file="$work/tracked-directories" '
+        set --
+        for affected_inventory in $inventory_batch; do set -- "$@" "$inventory_root/$affected_inventory"; done
+        CODEGEN_CASES_WORKDIR="$inventory_plans" "$ROOT/scripts/verify-codegen-cases.sh" --list "$@" >/dev/null || return
+        # Read each inventory, then its plan, so events resolve to its lines.
+        awk -F '\t' -v batch="$inventory_batch" -v root="$inventory_root" -v plans="$inventory_plans" -v tracked_file="$work/tracked-inputs" -v directory_file="$work/tracked-directories" '
             BEGIN {
                 while ((getline path < tracked_file) > 0) tracked[path]=1
                 while ((getline path < directory_file) > 0) tracked[path]=1
+                n=split(batch, names, " ")
+                for(i=1;i<=n;i++) {
+                    ARGV[ARGC++]=root "/" names[i]; inventory[root "/" names[i]]=names[i]
+                    plan=names[i]; sub(/.*\//, "", plan); sub(/\.cases$/, "", plan)
+                    ARGV[ARGC++]=plans "/" plan "/plan.sh"
+                }
             }
             function each_value(text, value, at) {
                 while ((at=index(text, "{{each}}"))) text=substr(text,1,at-1) value substr(text,at+8)
                 return text
             }
-            function paths(text, bare, artifact, fixtures_only, token, gate, absolute) {
+            function paths(text, bare, artifact, fixtures_only, token, g, absolute) {
                 # Search roots and outputs are supporting paths, not primaries.
                 gsub(/--stdlib-root[[:space:]]+("[^"]*"|\047[^\047]*\047|[^[:space:]]+)/,"",text)
                 gsub(/(^|[[:space:]])(-o|--output|--out-dir)[[:space:]]+("[^"]*"|\047[^\047]*\047|[^[:space:]]+)/,"",text)
@@ -227,11 +268,18 @@ inventory_inputs() {
                     if (!absolute && (!bare || !(token in tracked))) continue
                     if (artifact && token == "src/main.tl") continue
                     if (fixtures_only && token !~ /^(tests|src\/tests|stdlib\/tests)\//) continue
-                    for (gate in owners) print token "\t" gate
+                    for (g=1;g<=gate_count;g++) print token "\t" gates[g]
                 }
             }
-            FILENAME == ARGV[1] {if($1 == inventory) owners[$2]=1; next}
-            FILENAME == ARGV[2] {
+            FILENAME == ARGV[1] {if(!seen[$1,$2]++) owners[$1]=owners[$1] " " $2; next}
+            FNR == 1 {
+                reading_plan=!(FILENAME in inventory)
+                if (!reading_plan) {
+                    gate_count=split(owners[inventory[FILENAME]], gates, " ")
+                    split("", original); split("", count); embedded=0; function_name=""
+                }
+            }
+            !reading_plan {
                 sub(/\r$/, ""); original[FNR]=$0
                 # Fixed root-qualified fixture references include copied and batch inputs.
                 if ($0 !~ /^[[:space:]]*#/) paths($0,0,0,1)
@@ -267,20 +315,20 @@ inventory_inputs() {
                     }
                 }
             }
-        ' "$work/inventory-owners.tsv" "$1/$affected_inventory" "$2/$affected_name/plan.sh" || return
-    done < "$2/inventories"
-    manifest_concat_dir "$1/tests/integration/manifest.d" > "$2/integration-manifest.combined" || return
+        ' "$work/inventory-owners.tsv" || return
+    done < "$2/batches"
+    manifest_concat_dir "$inventory_root/tests/integration/manifest.d" > "$inventory_plans/integration-manifest.combined" || return
     awk -F '|' '{sub(/\r$/, "")} !/^#/ && NF >= 4 {
         print $4 "\tstage2-native-integration-corpus"
         for(i=10;i<=NF;i++) if($i ~ /^suite-members:/) {
             members=substr($i,15); n=split(members,names," ")
             for(j=1;j<=n;j++) if(names[j] != "") print "src/tests/" names[j] "\tstage2-native-integration-corpus"
         }
-    }' "$2/integration-manifest.combined" || return
-    manifest_concat_dir "$1/tests/safety/manifest.d" > "$2/safety-manifest.combined" || return
-    awk -F '|' '{sub(/\r$/, "")} !/^#/ && NF >= 3 {print $3 "\tstage2-safety-corpus"}' "$2/safety-manifest.combined" || return
-    manifest_concat_dir "$1/src/compile_manifest.d" > "$2/compile-manifest.combined" || return
-    awk -F '|' '{sub(/\r$/, "")} $1 == "case" {print $3 "\tstage2-selfhost-compile-manifest"}' "$2/compile-manifest.combined" || return
+    }' "$inventory_plans/integration-manifest.combined" || return
+    manifest_concat_dir "$inventory_root/tests/safety/manifest.d" > "$inventory_plans/safety-manifest.combined" || return
+    awk -F '|' '{sub(/\r$/, "")} !/^#/ && NF >= 3 {print $3 "\tstage2-safety-corpus"}' "$inventory_plans/safety-manifest.combined" || return
+    manifest_concat_dir "$inventory_root/src/compile_manifest.d" > "$inventory_plans/compile-manifest.combined" || return
+    awk -F '|' '{sub(/\r$/, "")} $1 == "case" {print $3 "\tstage2-selfhost-compile-manifest"}' "$inventory_plans/compile-manifest.combined" || return
 }
 inventory_inputs "$ROOT" "$work/inventory-plans" > "$work/primary.raw" || fail 'primary input extraction failed'
 sort -u "$work/primary.raw" > "$work/primary-inputs.tsv"
@@ -305,43 +353,39 @@ for malformed in empty missing-source unsupported; do
         fail "$malformed fixture inventory accepted"
     fi
 done
-# Functions invoked as conditions cannot rely on errexit. Check early and late
-# translator failures with every other input present, so a later manifest error
-# cannot mask missing in-loop failure propagation. Omit rather than delete files.
-IFS= read -r first_inventory < "$work/inventory-plans/inventories"
-second_inventory=$(sed -n '2p' "$work/inventory-plans/inventories")
-[ -n "$second_inventory" ] || fail 'failure regression needs two inventories'
-manifest_list_dir "$ROOT/tests/integration/manifest.d" | sed "s#^$ROOT/##" > "$work/manifest-fragment-files" || fail 'integration manifest list failed'
-manifest_list_dir "$ROOT/src/compile_manifest.d" | sed "s#^$ROOT/##" >> "$work/manifest-fragment-files" || fail 'compile manifest list failed'
-manifest_list_dir "$ROOT/tests/safety/manifest.d" | sed "s#^$ROOT/##" >> "$work/manifest-fragment-files" || fail 'safety manifest list failed'
-cat "$work/inventory-plans/inventories" "$work/manifest-fragment-files" > "$work/failure-inputs"
-for failure_kind in missing partial; do
-    omitted_inventory=$first_inventory
-    [ "$failure_kind" != partial ] || omitted_inventory=$second_inventory
-    while IFS= read -r affected_inventory; do
-        [ "$affected_inventory" != "$omitted_inventory" ] || continue
-        mkdir -p "$work/$failure_kind-root/$(dirname "$affected_inventory")"
-        cp "$ROOT/$affected_inventory" "$work/$failure_kind-root/$affected_inventory"
-    done < "$work/failure-inputs"
-    if inventory_inputs "$work/$failure_kind-root" "$work/$failure_kind-plans" > "$work/$failure_kind.raw" 2> "$work/$failure_kind.err"; then
-        fail "$failure_kind inventory extraction hid a translator failure"
-    fi
-    grep -F "missing case file: $work/$failure_kind-root/$omitted_inventory" "$work/$failure_kind.err" >/dev/null || fail 'failure regression missed its intended case file'
-done
-[ -s "$work/partial.raw" ] || fail 'late extraction failure probe emitted no initial ownership'
+for manifest_dir in tests/integration/manifest.d src/compile_manifest.d tests/safety/manifest.d; do
+    manifest_list_dir "$ROOT/$manifest_dir" > "$work/manifest-fragments" || fail "manifest list failed: $manifest_dir"
+    sed "s#^$ROOT/##" "$work/manifest-fragments"
+done > "$work/manifest-fragment-files"
 # Exercise the same inventory reader against Git actual Windows checkout bytes.
-mkdir -p "$work/crlf-inputs"
-{ cut -f 1 "$work/inventory-owners.tsv"; cat "$work/manifest-fragment-files"; } | sort -u > "$work/inventory-files"
-sed 's,/[^/]*$,,' "$work/inventory-files" | sort -u > "$work/inventory-dirs"
-while IFS= read -r affected_dir; do
-    mkdir -p "$work/crlf-inputs/$affected_dir"
-done < "$work/inventory-dirs"
+# Older Git reports a path missing from the index without a failing status.
+cat "$work/inventory-plans/inventories" "$work/manifest-fragment-files" > "$work/inventory-files"
+git -c core.autocrlf=true checkout-index --prefix="$work/crlf-inputs/" --stdin < "$work/inventory-files"
 while IFS= read -r affected_inventory; do
-    git -c core.autocrlf=true cat-file --filters --path="$affected_inventory" ":$affected_inventory" > "$work/crlf-inputs/$affected_inventory"
+    [ -f "$work/crlf-inputs/$affected_inventory" ] || fail "Windows checkout omitted $affected_inventory"
 done < "$work/inventory-files"
 inventory_inputs "$work/crlf-inputs" "$work/crlf-plans" > "$work/primary-crlf.raw" || fail 'Windows primary input extraction failed'
 sort -u "$work/primary-crlf.raw" > "$work/primary-crlf.tsv"
 cmp "$work/primary-inputs.tsv" "$work/primary-crlf.tsv" || fail 'Windows checkout changed primary input ownership'
+# Functions invoked as conditions cannot rely on errexit. Check early and late
+# translator failures with every other input present, so a later manifest error
+# cannot mask missing in-loop failure propagation. The early probe omits a file
+# of the first full batch; the late one runs single-file batches and omits the
+# second, after the first emitted its ownership.
+second_inventory=$(sed -n '2p' "$work/inventory-plans/inventories")
+[ -n "$second_inventory" ] || fail 'failure regression needs two inventories'
+IFS= read -r first_inventory < "$work/inventory-plans/inventories"
+for failure_kind in missing partial; do
+    omitted_inventory=$first_inventory batch_limit=0
+    [ "$failure_kind" != partial ] || omitted_inventory=$second_inventory batch_limit=1
+    mv "$work/crlf-inputs/$omitted_inventory" "$work/omitted-inventory"
+    if inventory_inputs "$work/crlf-inputs" "$work/$failure_kind-plans" "$batch_limit" > "$work/$failure_kind.raw" 2> "$work/$failure_kind.err"; then
+        fail "$failure_kind inventory extraction hid a translator failure"
+    fi
+    grep -F "missing case file: $work/crlf-inputs/$omitted_inventory" "$work/$failure_kind.err" >/dev/null || fail 'failure regression missed its intended case file'
+    mv "$work/omitted-inventory" "$work/crlf-inputs/$omitted_inventory"
+done
+[ -s "$work/partial.raw" ] || fail 'late extraction failure probe emitted no initial ownership'
 # Check every declared edge without thousands of recursive planner calls.
 # Allowed map globs contain only literal characters, dots and stars, so this
 # matches the selector case patterns. The witnesses below also replay plans.
@@ -350,19 +394,22 @@ cmp "$work/primary-inputs.tsv" "$work/primary-crlf.tsv" || fail 'Windows checkou
     awk -F '\t' '
         FILENAME == ARGV[1] {
             if (/^#/ || $1 == "path" || $2 == "-") next
-            pattern=$1; gsub(/\./, "\\.", pattern); gsub(/\*/, ".*", pattern)
-            patterns[++rows]="^" pattern "$"; gates[rows]="," $2 ","
+            if ($1 == "@always") always=always "," $2 ","
+            else if ($1 !~ /\*/) literal[$1]=literal[$1] "," $2 ","
+            else {
+                pattern=$1; gsub(/\./, "\\.", pattern); gsub(/\*/, ".*", pattern)
+                patterns[++rows]="^" pattern "$"; gates[rows]="," $2 ","
+            }
             next
         }
         FILENAME == ARGV[2] {directories[$0]=1; next}
         {
             path=($1 in directories ? $1 "/__ci_affected_directory_probe__.tl" : $1)
-            known=0; covered=0
-            for(i=1;i<=rows;i++) if(path ~ patterns[i] || patterns[i] == "^@always$") {
-                if(patterns[i] != "^@always$") known=1
-                if(gates[i] == ",*," || index(gates[i], "," $2 ",")) covered=1
+            if(path != matched_path) {
+                matched_path=path; owned=(path in literal ? literal[path] : "")
+                for(i=1;i<=rows;i++) if(path ~ patterns[i]) owned=owned gates[i]
             }
-            if(known && !covered) {
+            if(owned != "" && !index(owned always, ",*,") && !index(owned always, "," $2 ",")) {
                 print "missing required primary owner: " $1 " -> " $2 > "/dev/stderr"
                 failed=1
             }
@@ -376,44 +423,85 @@ ownership_pid=$!
 # libraries they source, for benchmark sources they read by name: a literal
 # benchmarks/<name>/bench.tl, or benchmarks/$v/bench.tl in a `for v in <names>`
 # loop. Every such source must select that gate.
-scan_benchmark_readers() {
-    for gate_tsv in scripts/ci-gates.d/*.tsv; do
-        sed '1d; /^#/d' "$gate_tsv" | while IFS=$TAB read -r gate _ _ _ _ _ _ _ gate_run _; do
-            case "$gate_run" in
-                gate_*) gate_text=$(awk -v head="${gate_run%% *}() {" '$0 == head { body = 1; next } body && /^}/ { exit } body' scripts/ci-verify.sh) ;;
-                *) gate_text=$gate_run ;;
-            esac
-            [ -n "$gate_text" ] || printf 'unresolved\t%s\n' "$gate"
-            pending=$(printf '%s\n' "$gate_text" | grep -o 'scripts/[A-Za-z0-9_.-]*\.sh' || :)
-            seen=
-            while [ -n "$pending" ]; do
-                sourced=
-                for script in $pending; do
-                    case " $seen " in *" $script "*) continue ;; esac
-                    [ -f "$script" ] || continue
-                    seen="$seen $script"
-                    for lib in $(sed -n 's/^[[:space:]]*\.[[:space:]].*[/"]\([A-Za-z0-9_.-]*\.sh\)"\{0,1\}[[:space:]]*$/\1/p' "$script"); do
-                        sourced="$sourced scripts/$lib"
-                    done
-                done
-                pending=$sourced
-            done
-            for script in $seen; do
-                names=$(grep -v '>[[:space:]]*"\{0,1\}[$A-Za-z0-9_{}/]*benchmarks/' "$script" |
-                    sed -n 's|.*benchmarks/\([a-z0-9_]*\)/bench\.tl.*|\1|p')
-                for var in $(sed -n 's|.*benchmarks/\${\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)}\{0,1\}/bench\.tl.*|\1|p' "$script" | sort -u); do
-                    names="$names $(sed -n "s/^[[:space:]]*for[[:space:]][[:space:]]*$var[[:space:]][[:space:]]*in[[:space:]]\\([a-z0-9_ ]*\\)\\(;.*\\)\\{0,1\\}\$/\\1/p" "$script")"
-                done
-                for name in $names; do
-                    [ ! -f "benchmarks/$name/bench.tl" ] || printf 'benchmarks/%s/bench.tl\t%s\n' "$name" "$gate"
-                done
-            done
-        done
-    done | sort -u
-}
-scan_benchmark_readers > "$work/bench-readers.tsv"
+awk -F '\t' '
+    function enqueue(text, script) {
+        while (match(text, /scripts\/[A-Za-z0-9_.-]*\.sh/)) {
+            script=substr(text, RSTART, RLENGTH); text=substr(text, RSTART+RLENGTH)
+            if (!queued[script]++) queue[++total]=script
+        }
+    }
+    function scan(script, line, rest, n, i, words, loops, vars) {
+        if (script in readers) return
+        readers[script]=libs[script]=vars=""; split("", loops)
+        while ((getline line < script) > 0) {
+            if (line ~ /^[[:space:]]*\.[[:space:]].*[\/"][A-Za-z0-9_.-]*\.sh"?[[:space:]]*$/) {
+                rest=line; sub(/"?[[:space:]]*$/, "", rest); sub(/.*[\/"]/, "", rest)
+                libs[script]=libs[script] " scripts/" rest
+            }
+            if (line ~ /^[[:space:]]*for[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]+in[[:space:]][a-z0-9_ ]*(;.*)?$/) {
+                rest=line; sub(/;.*/, "", rest); n=split(rest, words, " ")
+                for (i=4; i<=n; i++) loops[words[2]]=loops[words[2]] " " words[i]
+            }
+            # A redirection into a benchmark path writes it; a loop still reads.
+            rest=(line ~ />[[:space:]]*"?[$A-Za-z0-9_{}\/]*benchmarks\// ? "" : line)
+            while (match(rest, /benchmarks\/[a-z0-9_]*\/bench\.tl/)) {
+                readers[script]=readers[script] " " substr(rest, RSTART+11, RLENGTH-20)
+                rest=substr(rest, RSTART+RLENGTH)
+            }
+            while (match(line, /benchmarks\/\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\/bench\.tl/)) {
+                rest=substr(line, RSTART+12, RLENGTH-21); gsub(/[{}]/, "", rest)
+                vars=vars " " rest; line=substr(line, RSTART+RLENGTH)
+            }
+        }
+        close(script)
+        n=split(vars, words, " ")
+        for (i=1; i<=n; i++) readers[script]=readers[script] loops[words[i]]
+    }
+    {sub(/\r$/, "")}
+    FILENAME == ARGV[1] {
+        if (/^gate_[A-Za-z0-9_]+\(\) \{$/) {name=$0; sub(/\(.*/, "", name); next}
+        if (/^}/) name=""
+        if (name != "") body[name]=body[name] "\n" $0
+        next
+    }
+    $1 == "id" || /^#/ {next}
+    {
+        text=run=$9
+        if (run ~ /^gate_/) {sub(/ .*/, "", run); text=body[run]}
+        if (text !~ /[^\n]/) print "unresolved\t" $1
+        split("", queued); total=0; enqueue(text)
+        for (at=1; at<=total; at++) {
+            scan(queue[at]); enqueue(libs[queue[at]])
+            n=split(readers[queue[at]], names, " ")
+            for (i=1; i<=n; i++) {
+                source="benchmarks/" names[i] "/bench.tl"
+                if ((getline unused < source) >= 0) print source "\t" $1
+                close(source)
+            }
+        }
+    }
+' scripts/ci-verify.sh "$work/gates-full.tsv" > "$work/bench-readers.raw" || fail 'benchmark reader scan failed'
+sort -u "$work/bench-readers.raw" > "$work/bench-readers.tsv"
 ! grep -n '^unresolved' "$work/bench-readers.tsv" >&2 || fail 'gate command not found'
 grep -q '^benchmarks/' "$work/bench-readers.tsv" || fail 'gate scripts read no benchmark source by name'
+
+# Every gate that metadata routes a benchmark source to: its perf/benchmarks
+# suites, its C pair, its optimization corpus row and the case files that
+# compile it.
+for bench_tl in benchmarks/*/bench.tl; do
+    [ -f "$bench_tl" ] || fail 'no benchmark sources found'
+    bench_dir=${bench_tl%/bench.tl}
+    bench_suites=$(awk -F '\t' '$1 == "suites" { print $2; exit }' "perf/benchmarks/${bench_dir#benchmarks/}.tsv" 2>/dev/null) || bench_suites=
+    case ",$bench_suites," in *,instruction-main,*) printf '%s\tlinux-instruction-count-baseline\n' "$bench_tl" ;; esac
+    case ",$bench_suites," in *,instruction-heavy,*) printf '%s\tlinux-heavy-instruction-count-baseline\n' "$bench_tl" ;; esac
+    [ ! -f "$bench_dir/baseline.c" ] || printf '%s\tstage2-benchmark-comparison-correctness\n' "$bench_tl"
+    [ ! -f "$bench_dir/optimization.tsv" ] ||
+        printf "$bench_tl\t%s\n" stage2-optimization-corpus-correctness stage2-optimization-corpus-opt2-runtime-correctness
+    ! grep -qF "$bench_tl" tests/codegen/asm-shape.d/*.cases || printf '%s\tstage2-regalloc-backend-asm-shape-gates\n' "$bench_tl"
+    ! grep -qF "$bench_tl" tests/spmd/simd.d/*.cases ||
+        printf "$bench_tl\t%s\n" stage2-spmd-simd-comparison stage2-sde-fallback-spmd-simd
+done > "$work/bench-gates.tsv"
+cat "$work/bench-readers.tsv" >> "$work/bench-gates.tsv"
 
 verify_host_plans() {
     host=$1
@@ -508,32 +596,18 @@ verify_host_plans() {
         printf '%s\t%s\t%s\n' "$batched" "$path" "$gate" >> "$work/$host-replay.rows"
     done
 
-    # Each benchmark source alone selects, without the full table, every gate
-    # its metadata routes it to: its perf/benchmarks suites, its C pair, its
-    # optimization corpus row and the case files that compile it.
-    bench_idx=0
+    # Each benchmark source alone selects its gates without the full table.
     : > "$work/$host-bench.rows"
     for bench_tl in benchmarks/*/bench.tl; do
-        bench_dir=${bench_tl%/bench.tl}
-        bench_suites=$(awk -F '\t' '$1 == "suites" { print $2; exit }' "perf/benchmarks/${bench_dir#benchmarks/}.tsv" 2>/dev/null) || bench_suites=
-        bench_gates=
-        case ",$bench_suites," in *,instruction-main,*) bench_gates="$bench_gates linux-instruction-count-baseline" ;; esac
-        case ",$bench_suites," in *,instruction-heavy,*) bench_gates="$bench_gates linux-heavy-instruction-count-baseline" ;; esac
-        [ ! -f "$bench_dir/baseline.c" ] || bench_gates="$bench_gates stage2-benchmark-comparison-correctness"
-        [ ! -f "$bench_dir/optimization.tsv" ] ||
-            bench_gates="$bench_gates stage2-optimization-corpus-correctness stage2-optimization-corpus-opt2-runtime-correctness"
-        ! grep -qF "$bench_tl" tests/codegen/asm-shape.d/*.cases || bench_gates="$bench_gates stage2-regalloc-backend-asm-shape-gates"
-        ! grep -qF "$bench_tl" tests/spmd/simd.d/*.cases || bench_gates="$bench_gates stage2-spmd-simd-comparison stage2-sde-fallback-spmd-simd"
-        bench_gates="$bench_gates $(awk -F '\t' -v source="$bench_tl" '$1 == source { print $2 }' "$work/bench-readers.tsv")"
-        bench_idx=$((bench_idx + 1))
-        printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-bench-$bench_idx.ids" "$bench_tl" >> "$work/$host-replay.batch"
-        printf '%s\t%s\t-\n' "$bench_idx" "$bench_tl" >> "$work/$host-bench.rows"
-        for gate in $bench_gates; do
-            grep -Fx "$gate" "$work/$host.full" >/dev/null || continue
-            printf '%s\t%s\t%s\n' "$bench_idx" "$bench_tl" "$gate" >> "$work/$host-bench.rows"
-        done
+        batched=$((batched + 1))
+        printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-replay.$batched.ids" "$bench_tl" >> "$work/$host-replay.batch"
+        printf '%s\t%s\n' "$batched" "$bench_tl" >> "$work/$host-bench.rows"
     done
-    [ "$bench_idx" -gt 0 ] || fail 'no benchmark sources found'
+    awk -F '\t' '
+        FILENAME == ARGV[1] { active[$0] = 1; next }
+        FILENAME == ARGV[2] { record[$2] = $1; next }
+        $2 in active { print record[$1] "\t" $1 "\t" $2 }
+    ' "$work/$host.full" "$work/$host-bench.rows" "$work/bench-gates.tsv" >> "$work/$host-replay.rows"
 
     # Batch advisory parity, dependency-closure, union, unmapped, advisory-only,
     # harness, docs and large-source probes alongside the replay records above.
@@ -618,14 +692,15 @@ verify_host_plans() {
         }
     ' "$work/$host-replay.rows")
     [ -z "$missing" ] || fail "$missing"
-    while IFS=$TAB read -r bench_idx bench_tl gate; do
-        if [ "$gate" = - ]; then
-            [ "$(wc -l < "$work/$host-bench-$bench_idx.ids")" -lt "$(wc -l < "$work/$host.full")" ] ||
-                fail "benchmark source selected the full table: $bench_tl"
-        else
-            has_gate "$work/$host-bench-$bench_idx.ids" "$gate" "$bench_tl"
-        fi
-    done < "$work/$host-bench.rows"
+    missing=$(awk -F '\t' -v prefix="$work/$host-replay." -v full="$(wc -l < "$work/$host.full")" '
+        {
+            file = prefix $1 ".ids"
+            for (selected = 0; (getline id < file) > 0; selected++);
+            close(file)
+            if (!selected || selected >= full) { print $2; exit }
+        }
+    ' "$work/$host-bench.rows")
+    [ -z "$missing" ] || fail "benchmark source selected no gates or the full table: $missing"
     # A batched record must match its single-query replay, in both tiers.
     IFS=$TAB read -r batched path gate < "$work/$host-replay.rows"
     printf '%s\n' "$path" > "$work/$host-paths"

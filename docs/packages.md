@@ -113,6 +113,11 @@ build-host image `<name>.tlci`, beside the runtime artifact but independent of
 its selected runtime target. `kind "bin"` builds the executable; `kind
 "staticlib"` builds the archive. When both are omitted, `bin` is inferred from
 `src/main.tl` and `staticlib` from `src/lib.tl`.
+A library archive built as the `build` root also carries the source stdlib
+code it calls (`--no-prebuilt-stdlib`). With the prebuilt stdlib, a C consumer
+links `<sysroot>/lib/<target>/libstdlib.a` after it, as a `bin` does.
+If that code reaches a stdlib global that needs startup init, as `stdlib.env`
+does, the archive carries none of it: only a TypeLisp `bin` can link it.
 
 Package `build`, `run`, `check`, `test`, `lint`, and `doc` accept
 `--profile dev|release`. `--release` is shorthand for `--profile release`.
@@ -170,7 +175,9 @@ setting on each node. `--debug` enables debug info.
 Cfgs and stdlib roots are additive. The compiler keeps the first occurrence
 in CLI, target-specific, then package-wide order. Relative manifest paths
 resolve from the declaring manifest directory. Relative CLI paths resolve from
-the invocation directory.
+the invocation directory. When any package in the graph has a stdlib root that
+overrides a bundled module, the whole graph builds as under
+`--no-prebuilt-stdlib`.
 
 A `stdlib.<name>` import resolves to one source for the whole load, whatever
 the importer and the import order. The order is the local stdlib tree, then
