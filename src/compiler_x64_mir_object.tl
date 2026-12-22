@@ -3260,19 +3260,16 @@
     (for [at (iterator.range 0 sig.count)]
       (let
         [class : char (string.string-ref (& form.signatures) (+ sig.start at))]
+        [value : i64
+          (cond
+            [(= class 'i') ins.imm]
+            [(= class 'm') 0]
+            [else (mir-vec-operand ins at sig.count)])]
         (when
-          (and (!= class 'i') (!= class 'm'))
-          (let
-            [r : i64 (mir-vec-operand ins at sig.count)]
-            (when
-              (or
-                (< r 0)
-                (>
-                  r
-                  (if (= class 'k')
-                    7
-                    15)))
-              (set! c.valid false))))))
+          (or
+            (< value 0)
+            (> value (cond [(= class 'i') 255] [(= class 'k') 7] [else 15])))
+          (set! c.valid false))))
     (let
       [reg : i64
         (if (< (cast form.fields.reg : i64) 0)
