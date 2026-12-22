@@ -19,6 +19,10 @@
 #   counted per line: a line with two calls needs both placed. A word it
 #   cannot place fails the gate, so a call form it does not yet know cannot be
 #   skipped silently.
+# - Kills (every host): a plain `kill` or `taskkill` in a *.sh, *.cases or
+#   *.yml file fails; scripts/lib-native-kill.sh says why. native_kill is the
+#   replacement. `kill -0` and a shell signalling itself pass, and `kill` rows
+#   of the table exempt an exact count per file.
 # The hosted runners' tools are the reference; their versions are pinned in
 # scripts/hosted-runner-syntax.tsv and checked on GitHub Actions after the
 # tree check, which always runs first. There a jq whose major.minor differs
@@ -127,6 +131,33 @@ check_tree() {
     fi
     say "inventory: $(awk '{ n += $2 } END { print n + 0 }' "$_ct_out/grep-hits") grep hit words; collector rows by kind: $(cut -f3 "$_ct_out/jq.tsv" | sort | uniq -c | awk '{ printf "%s%s=%s", s, $2, $1; s = " " }')"
 
+    # Kills: MSYS2 ends a native program with every process below it by parent PID.
+    (cd "$_ct_root" && tr '\n' '\0' < "$_ct_list" | xargs -0 grep -n -H -w -E 'kill|pkill|killall|taskkill(\.exe)?' /dev/null) |
+        awk -v table="$ROOT/$TABLE" -v list="$_ct_list" '
+            BEGIN {
+                FS = "\t"
+                while ((getline < table) > 0) if ($1 == "kill") want[$2] = $3
+                FS = ":"
+            }
+            {
+                line = $0; sub(/^[^:]*:[0-9]+:/, "", line)
+                if (line ~ /^[ \t]*#/) next
+                gsub(/kill -0/, "", line)
+                gsub(/kill (-s )?-?[A-Z0-9]+ "?\$\$/, "", line)
+                if (line !~ /(^|[^A-Za-z0-9_-])(kill|taskkill(\.exe)?)[ \t]+(["$%\/-]|0([^0-9]|$))/ &&
+                    line !~ /(^|[^A-Za-z0-9_-])(pkill|killall)[ \t]|xargs[ \t]([^|]*[ \t])?kill([ \t]|$)/) next
+                n[$1]++; text[$1] = text[$1] "  " $1 ":" $2 ": " line "\n"
+            }
+            END {
+                while ((getline f < list) > 0) if (n[f] + 0 != want[f] + 0)
+                    printf "%s: %d plain kills, %d in the table\n%s", f, n[f], want[f], text[f]
+            }' > "$_ct_out/kills"
+    if [ -s "$_ct_out/kills" ]; then
+        echo "plain kills can take the Windows services down (use native_kill of scripts/lib-native-kill.sh; for a Linux-only or MSYS2-only target set the kill row of $TABLE):" >&2
+        sed 's/^/  /' "$_ct_out/kills" >&2
+        _ct_bad=1
+    fi
+
     # jq: one program compiles every filter; a failure is narrowed per filter.
     awk -F'\t' -v dir="$_ct_out" '
         function unesc(s,   r, i, c) {
@@ -214,6 +245,7 @@ jq -n '.e'
 MOCK
 jq --version >/dev/null && jq -h && jq --help
 a=$(jq '.i' x) b=${c:-$(jq '.j' y)}
+kill -0 "$1" && native_kill "$1"; kill -s USR1 "$$"
 EOF
     printf 'sh jq -s %s {{dir}}/x\nfile f.jq\n.g\nend-file\nsh jq -f f.jq {{dir}}/x\n' "'.f'" > "$_st/tree/t/b.cases"
     printf 'jobs:\n  a:\n    steps:\n      - run: |\n          jq -r %s x\n      - run: |2-\n            jq %s x\n        name: n\n' "'.h'" "'.k'" > "$_st/tree/t/c.yml"
@@ -282,6 +314,14 @@ jobs:
     steps:
       - run: echo a
           | jq .x
+== kill.sh
+server=1; trap 'kill "$server"' EXIT
+== taskkill.cases
+sh taskkill //F //PID 1
+== pkill.sh
+pkill -f server
+== xargs-kill.sh
+pidof server | xargs kill
 == heredoc.sh
 cat <<'END'
 #!/bin/sh
@@ -296,6 +336,10 @@ EOF
     }
     _st_case unknown.sh || fail "self-test: a jq call behind an unknown command passes"
     _st_case quoted.sh || fail "self-test: a jq call in a quoted script passes"
+    _st_case kill.sh || fail "self-test: a plain kill passes"
+    _st_case taskkill.cases || fail "self-test: a taskkill passes"
+    _st_case pkill.sh || fail "self-test: pkill.sh passes"
+    _st_case xargs-kill.sh || fail "self-test: xargs-kill.sh passes"
     _st_case bad.cases || fail "self-test: an invalid jq filter passes"
     _st_case two.sh || fail "self-test: an invalid second jq filter on a line passes"
     _st_case count.sh || fail "self-test: an unplaced second jq word on a line passes"

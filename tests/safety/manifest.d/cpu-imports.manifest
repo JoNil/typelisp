@@ -1,0 +1,17 @@
+# The same entry shadows with an explicit import in the dependency.
+cpu_imported_wildcard|run-exit|tests/safety/cpu_names/imported/wildcard.tl|42|-
+cpu_imported_item|run-exit|tests/safety/cpu_names/imported/item.tl|42|-
+cpu_imported_alias|run-exit|tests/safety/cpu_names/imported/alias.tl|42|-
+cpu_imported_c2|run-exit|tests/safety/cpu_names/imported/c2.tl|42|-
+cpu_imported_c2b|check-fail|tests/safety/cpu_names/imported/c2b.tl|tests/safety/cpu_names/imported/c2b_dep.tl:4:3|error[E0206]: typecheck: return type mismatch: expected i64, found (Tuple i32 i32 i32 i32)
+cpu_imported_c8|run-exit|tests/safety/cpu_names/imported/c8.tl|42|-
+cpu_bare_xgetbv_user_define|check-fail|tests/safety/cpu_names/bare/xgetbv_user_define.tl|tests/safety/cpu_names/bare/cpu_query_intrinsics_dep.tl:3:17|error[E0201]: typecheck: unbound name cpuid
+cpu_bare_cpuid_register_user_defines|check-fail|tests/safety/cpu_names/bare/cpuid_register_user_defines.tl|tests/safety/cpu_names/bare/cpu_query_intrinsics_dep.tl:3:17|error[E0201]: typecheck: unbound name cpuid
+cpu_bare_cpu_query_selected_import|check-fail|tests/safety/cpu_names/bare/cpu_query_selected_import.tl|tests/safety/cpu_names/bare/cpu_query_intrinsics_dep.tl:3:17|error[E0201]: typecheck: unbound name cpuid
+cpu_template_alias|check-fail|tests/safety/cpu_names/template/alias/main.tl|tests/safety/cpu_names/template/alias/mac.tl:2:22|error[E0201]: typecheck: unbound name cpuid
+cpu_template_alias_help|check-fail|tests/safety/cpu_names/template/alias/main.tl|tests/safety/cpu_names/template/alias/mac.tl:2:22|help: add (import stdlib.cpu.cpuid) to use cpuid
+cpu_template_local|check-fail|tests/safety/cpu_names/template/local/main.tl|tests/safety/cpu_names/template/local/mac.tl:5:22|error[E0201]: typecheck: unbound name cpuid
+cpu_template_local_help|check-fail|tests/safety/cpu_names/template/local/main.tl|tests/safety/cpu_names/template/local/mac.tl:5:22|help: add (import stdlib.cpu.cpuid) to use cpuid
+prebound_imported_defaults_ok|check-ok|tests/safety/prebound_imports/imported_defaults_ok.tl|-|-
+prebound_imported_call_reject|check-fail|tests/safety/prebound_imports/imported_sibling_call_reject.tl|tests/safety/prebound_imports/imported_sibling_call.tl:4:10|error[E0206]: typecheck: call `cpuid` argument 1 (parameter `leaf`) type mismatch: expected i64, found bool
+prebound_imported_capture_reject|check-fail|tests/safety/prebound_imports/imported_sibling_capture_reject.tl|tests/safety/prebound_imports/imported_sibling_capture.tl:5:28|error[E0206]: typecheck: let binding `query` type mismatch: expected (-> bool i64), found (-> i64 i64); function parameter/result variance failed
