@@ -46714,28 +46714,39 @@
     [(or (= left 1) (= right 1)) 1]
     [else 0]))
 
-;; Whether the initializer `init-id` (through spans and macro expansions)
-;; reads or copies a mutable view, a view the checker certified a write goes
-;; through (`tc-selected-mutable-view?`): it is the viewed storage itself.
+;; Whether the initializer `init-id` reads or copies a mutable view, a view the
+;; checker certified a write goes through (`tc-selected-mutable-view?`): it is
+;; the viewed storage itself. The checker names the expression that reads the
+;; view, so a form that only passes its result on is looked through; its own type
+;; cannot tell when the view's lifetime is an arena, which arena values carry
+;; too. A mutable view never comes out of a join: the checker makes it shared.
 (define (lower-mutable-view-init? [ctx : tc_core.TcContext] [init-id : i64]) : bool
   (let
     [id : i64 init-id]
-    [found : bool false]
-    [steps : i64 0]
-    (while (and (not found) (>= id 0) (< steps 64))
-      (if (tc_core.tc-selected-mutable-view? ctx id)
-        (set! found true)
-        (set!
-          id
-          (let
-            [spanned : i64 (lower-context-span-wrapper-inner (& ctx) id)]
-            (if (>= spanned 0)
-              spanned
-              (match (tc_core.tc-context-expr-get ctx id)
-                [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
-                [_ -1])))))
-      (set! steps (+ steps 1)))
-    found))
+    (while (>= id 0)
+      (when (tc_core.tc-selected-mutable-view? ctx id) (return true))
+      (set! id (lower-passed-on-result ctx id)))
+    false))
+
+;; The expression whose value `expr-id` gives as its own, or -1.
+(define (lower-passed-on-result [ctx : tc_core.TcContext] [expr-id : i64]) : i64
+  (let
+    [spanned : i64 (lower-context-span-wrapper-inner (& ctx) expr-id)]
+    (if (>= spanned 0)
+      spanned
+      (match (tc_core.tc-context-expr-get ctx expr-id)
+        [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
+        [(ast.AstExpr.Let let-box)
+          (match (__tl-box-place let-box)
+            [(ast.AstLet.Let _ body) body])]
+        [(or (ast.AstExpr.Begin body) (ast.AstExpr.Unsafe body)
+             (ast.AstExpr.WithRegion _ body) (ast.AstExpr.InArena _ body))
+          (ast.ast-expr-list-get (& body) (- body.len 1) -1)]
+        [(ast.AstExpr.WithResource payload)
+          (match (__tl-box-place payload)
+            [(ast.AstWithResource.WithResource _ body)
+              (ast.ast-expr-list-get (& body) (- body.len 1) -1)])]
+        [_ -1]))))
 
 ;; Whose patterns a match on `scrutinee-id` binds: 1 a view's, a move-only
 ;; value read through a reference (an enum, struct, tuple or element) and
