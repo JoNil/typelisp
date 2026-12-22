@@ -617,7 +617,9 @@
         [else unit])]
     [(< st.pushes 1) unit]
     [(= kind mir-debug-kind-free)
-      (when st.homes? (dbg.record-action! debug image (dbg.Action.HomeEnd)))]
+      (when
+        st.homes?
+        (dbg.record-action! debug image (dbg.Action.Home dbg.home-end)))]
     [(= kind mir-debug-kind-leave)
       (dbg.record-action! debug image (dbg.Action.Leave))
       (set! st.epilogue 1)]

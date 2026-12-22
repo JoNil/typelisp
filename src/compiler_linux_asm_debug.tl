@@ -14,12 +14,15 @@
 (import stdlib.fs)
 (import stdlib.vector)
 
+;; The `Home` offset that ends the homes with the frame; `Resume` reopens them.
+(define home-end : i64
+  -1)
+
 (defenum Action
   (Line i64 i64 i64)
   (Function i64 String)
   (Parameter i64 i64 i64 i64 String)
   (Home i64)
-  (HomeEnd)
   (Leave)
   (Resume)
   (Start)
@@ -146,20 +149,18 @@
           (and (= debug.primary-file 0) (> file 0) (<= file debug.paths.len))
           (return (Err "invalid DWARF primary file")))
         (set! debug.primary-file file))]
-    [(string.eq word ".tl_dwarf_home")
+    [(or
+      (string.eq word ".tl_dwarf_home")
+      (string.eq word ".tl_dwarf_home_end"))
       (unless debug.in-function (return (Err "DWARF home outside function")))
       (record-action!
         debug
         image
         (Home
-          (if debug.rbp?
-            debug.cfa-offset
-            0)))]
-    [(string.eq word ".tl_dwarf_home_end")
-      (unless
-        debug.in-function
-        (return (Err "DWARF home end outside function")))
-      (record-action! debug image (HomeEnd))]
+          (cond
+            [(string.eq word ".tl_dwarf_home_end") home-end]
+            [debug.rbp? debug.cfa-offset]
+            [else 0])))]
     [else
       (let
         [i : i64 0]
@@ -436,9 +437,9 @@
       (let
         [row : (& rows Event) (& (array-ref rows.slots i))]
         (match row.action
-          [(Home _)
+          [(Home offset)
             (when
-              started
+              (and started (!= offset home-end))
               (let
                 [at (asm.label-address code (& row.at))]
                 (unless
@@ -532,9 +533,7 @@
         [row : (& rows Event) (& (array-ref rows.slots i))]
         [at (asm.label-address code (& row.at))]
         (match row.action
-          [(or (Line _ _ _) (Function _ _) (Parameter _ _ _ _ _) (Home _)
-               (HomeEnd))
-            unit]
+          [(or (Line _ _ _) (Function _ _) (Parameter _ _ _ _ _) (Home _)) unit]
           [(Start)
             (when (>= fde 0) (return (Err "nested .cfi_startproc")))
             (set! fde s.raw.len)
@@ -845,6 +844,7 @@
     (for [i (iterator.range 0 rows.len)]
       (let
         [row : (& rows Event) (& (array-ref rows.slots i))]
+        [at (asm.label-address code (& row.at))]
         (match (& row.action)
           [(Function _ _)
             (set! fn i)
@@ -853,26 +853,17 @@
             (set! cfa-offset 0)
             (set! has-params? false)]
           [(Parameter _ _ _ _ _) (set! has-params? true)]
+          [(or (Home -1) (Leave) (CfaRegister 7))
+            (v5-close-home! (&mut ranges) home at)
+            (set! home -1)]
           [(Home offset)
             (set! cfa-offset offset)
-            (when (> offset 0) (set! home (asm.label-address code (& row.at))))]
-          [(or (HomeEnd) (Leave) (CfaRegister 7))
-            (v5-close-home!
-              (&mut ranges)
-              home
-              (asm.label-address code (& row.at)))
-            (set! home -1)]
-          [(or (Resume) (CfaRegister 6))
-            (when
-              (> cfa-offset 0)
-              (set! home (asm.label-address code (& row.at))))]
+            (when (> offset 0) (set! home at))]
+          [(or (Resume) (CfaRegister 6)) (when (> cfa-offset 0) (set! home at))]
           [(End)
             (when
               (>= fn 0)
-              (v5-close-home!
-                (&mut ranges)
-                home
-                (asm.label-address code (& row.at)))
+              (v5-close-home! (&mut ranges) home at)
               (v5-function!
                 info
                 locs
