@@ -18,7 +18,7 @@
 
 (define (skip-one
   [a : (&mut (Slice i64))]
-  [g : One]
+  [_g : One]
   [b : (& (Slice i64))]
   [i : i64]
   [v : i64]) : unit
@@ -77,7 +77,7 @@
 
 (define (skip-ints
   [a : (&mut (Slice i64))]
-  [g : Ints]
+  [_g : Ints]
   [b : (& (Slice i64))]
   [i : i64]
   [v : i64]) : unit
@@ -136,7 +136,7 @@
 
 (define (skip-floats
   [a : (&mut (Slice i64))]
-  [g : Floats]
+  [_g : Floats]
   [b : (& (Slice i64))]
   [i : i64]
   [v : i64]) : unit
@@ -195,7 +195,7 @@
 
 (define (skip-mixed
   [a : (&mut (Slice i64))]
-  [g : Mixed]
+  [_g : Mixed]
   [b : (& (Slice i64))]
   [i : i64]
   [v : i64]) : unit
@@ -254,7 +254,7 @@
 
 (define (skip-big
   [a : (&mut (Slice i64))]
-  [g : Big]
+  [_g : Big]
   [b : (& (Slice i64))]
   [i : i64]
   [v : i64]) : unit
@@ -313,7 +313,7 @@
 
 (define (skip-view
   [a : (&mut (Slice i64))]
-  [g : (View r)]
+  [_g : (View r)]
   [b : (& (Slice i64))]
   [i : i64]
   [v : i64]) : unit
