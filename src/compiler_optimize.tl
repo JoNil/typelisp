@@ -55696,38 +55696,23 @@
       [(Block _ instrs)
         (for [at (iterator.range 0 instrs.len)]
           (opt-gvn-sources-instr!
-            true
             (&mut out)
             (ir.compiler-ir-instr-seq-borrow instrs at)))]))
   out)
 
-;; `addr-taken?`: whether an `addr_of` source counts as two sources. A store
-;; through its address changes it with no instruction naming it, so an
-;; address-taken var never holds one value (#8785). Call-memory roots count
-;; defs only. That is not exact: a pointer held in an address-taken local can
-;; be replaced through its address, so the root it names may change. It is
-;; conservative today only because callers treat every parameter as possibly
-;; aliasing any other.
+;; An `addr_of` source counts as two sources. A store through its address changes
+;; it with no instruction naming it, so an address-taken var never holds one
+;; value (#8785).
 (define (opt-gvn-sources-instr!
-  [addr-taken? : bool]
   [out : (&mut out OptValueSources)]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (let
     [dst : i64 (ir.compiler-ir-instr-dst instr)]
     (when (opt-gvn-record-candidate? instr) (opt-gvn-defs-add! out -1 1))
     (when (!= dst -1) (opt-gvn-defs-add! out dst 1))
-    (when
-      addr-taken?
-      (match instr
-        [(AddrOf _ src _) (opt-gvn-defs-add! out src 2)]
-        [_ unit]))))
-
-(define (opt-gvn-sources-instr
-  [addr-taken? : bool]
-  [acc : OptValueSources]
-  [instr : (& ir.CompilerIrInstr)]) : OptValueSources
-  (opt-gvn-sources-instr! addr-taken? (&mut acc) instr)
-  acc)
+    (match instr
+      [(AddrOf _ src _) (opt-gvn-defs-add! out src 2)]
+      [_ unit])))
 
 ;; Candidate count shares the map's -1 no-destination sentinel. Var ids are
 ;; non-negative, so stability queries never observe this reserved entry.
@@ -56859,7 +56844,7 @@
                 (for [at (iterator.range 0 instrs.len)]
                   (let
                     [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
-                    (opt-gvn-sources-instr! true (&mut sources) instr)
+                    (opt-gvn-sources-instr! (&mut sources) instr)
                     (opt-dom-cell-note-store! (&mut stored) instr)
                     (when
                       (< class 2)
@@ -130658,8 +130643,10 @@
 ;; Summary construction runs before register-value SSA. Track roots only
 ;; through vars
 ;; with one whole-function source, so textual block order or a reused lowered
-;; var can never manufacture provenance. A second scan resolves same-root phis
-;; and later-listed definitions without weakening that single-source gate.
+;; var can never manufacture provenance. An address-taken var is no such var: a
+;; store through its address can make it point elsewhere (#12574). A second scan
+;; resolves same-root phis and later-listed definitions without weakening that
+;; single-source gate.
 (define (opt-call-memory-root-update-instr!
   [sources : (& sources OptValueSources)]
   [roots : (&mut roots OptLicmRootEnv)]
@@ -130671,16 +130658,16 @@
         (opt-licm-root-env-remove! roots dst)
         (match instr
           [(Alloc _ _) (opt-licm-root-env-bind! roots dst (Fresh dst))]
-          ;; SRET-SITE: the address of an object this function allocated
-          ;; designates that object, exactly as LICM's provenance reads it
-          ;; (the AddrOf arm of opt-licm-root-env-update-instr!). Without this
-          ;; arm every address-taken local was unrooted here, so a callee's
-          ;; stores into its OWN frame -- the temporaries every
+          ;; SRET-SITE: `addr_of` always names storage of this function's own
+          ;; frame: the object of an `alloc`, or the home of any other var.
+          ;; Without this arm every address-taken local was unrooted here, so a
+          ;; callee's stores into its OWN frame -- the temporaries every
           ;; aggregate-building function fills before copying them out -- were
           ;; unknown writes in its row, and the row made the callee a full
           ;; barrier at every call site. A write into the callee's frame is
-          ;; invisible to the caller.
-          [(AddrOf _ src _) (opt-licm-root-env-copy! roots dst (& (Var src)))]
+          ;; invisible to the caller. It says nothing about the object a
+          ;; pointer in such a home points at.
+          [(AddrOf _ src _) (opt-licm-root-env-bind! roots dst (Fresh src))]
           [(or (Gep _ base _ _) (Mov _ base _) (Cast _ base _ _)
                (Bitcast _ base _ _))
             (opt-licm-root-env-copy! roots dst (& base))]
@@ -130712,11 +130699,9 @@
 (define (opt-call-memory-sources
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : OptValueSources
-  (opt-blocks-fold
+  (opt-gvn-sources-blocks
     blocks
-    (opt-gvn-sources-params params (opt-value-sources-new))
-    opt-gvn-sources-instr
-    false))
+    (opt-gvn-sources-params params (opt-value-sources-new))))
 
 (define (opt-call-memory-roots-with-sources
   [type-segment-bases : i64]
@@ -130731,6 +130716,12 @@
       (&mut roots)
       sret-index
       params)
+    (for [index (iterator.range 0 params.len)]
+      (match (ir.compiler-ir-param-seq-borrow params index)
+        [(Param _ _ var)
+          (unless
+            (opt-gvn-stable-var? sources var)
+            (opt-licm-root-env-remove! (&mut roots) var))]))
     (opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
     (opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
     roots))
