@@ -25352,6 +25352,13 @@
       [(Var id) (opt-addr-taken-var? (& opt-function-addr-taken.marks) id)]
       [_ false])))
 
+;; opt-addr-taken-operand? for a var id at hand.
+(define (opt-addr-taken-id? [id : i64]) : bool
+  (cfg test (opt-addr-taken-require-current! "opt-addr-taken-id?"))
+  (and
+    (> (opt-addr-taken-count) 0)
+    (opt-addr-taken-var? (& opt-function-addr-taken.marks) id)))
+
 (define (opt-addr-taken-def?
   [marks : (& marks (__tl_dyn-array bool))]
   [instr : (& instr ir.CompilerIrInstr)]) : bool
@@ -55719,38 +55726,23 @@
       [(Block _ instrs)
         (for [at (iterator.range 0 instrs.len)]
           (opt-gvn-sources-instr!
-            true
             (&mut out)
             (ir.compiler-ir-instr-seq-borrow instrs at)))]))
   out)
 
-;; `addr-taken?`: whether an `addr_of` source counts as two sources. A store
-;; through its address changes it with no instruction naming it, so an
-;; address-taken var never holds one value (#8785). Call-memory roots count
-;; defs only. That is not exact: a pointer held in an address-taken local can
-;; be replaced through its address, so the root it names may change. It is
-;; conservative today only because callers treat every parameter as possibly
-;; aliasing any other.
+;; An `addr_of` source counts as two sources. A store through its address changes
+;; it with no instruction naming it, so an address-taken var never holds one
+;; value (#8785).
 (define (opt-gvn-sources-instr!
-  [addr-taken? : bool]
   [out : (&mut out OptValueSources)]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (let
     [dst : i64 (ir.compiler-ir-instr-dst instr)]
     (when (opt-gvn-record-candidate? instr) (opt-gvn-defs-add! out -1 1))
     (when (!= dst -1) (opt-gvn-defs-add! out dst 1))
-    (when
-      addr-taken?
-      (match instr
-        [(AddrOf _ src _) (opt-gvn-defs-add! out src 2)]
-        [_ unit]))))
-
-(define (opt-gvn-sources-instr
-  [addr-taken? : bool]
-  [acc : OptValueSources]
-  [instr : (& ir.CompilerIrInstr)]) : OptValueSources
-  (opt-gvn-sources-instr! addr-taken? (&mut acc) instr)
-  acc)
+    (match instr
+      [(AddrOf _ src _) (opt-gvn-defs-add! out src 2)]
+      [_ unit])))
 
 ;; Candidate count shares the map's -1 no-destination sentinel. Var ids are
 ;; non-negative, so stability queries never observe this reserved entry.
@@ -56882,7 +56874,7 @@
                 (for [at (iterator.range 0 instrs.len)]
                   (let
                     [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
-                    (opt-gvn-sources-instr! true (&mut sources) instr)
+                    (opt-gvn-sources-instr! (&mut sources) instr)
                     (opt-dom-cell-note-store! (&mut stored) instr)
                     (when
                       (< class 2)
@@ -64673,6 +64665,7 @@
             type-segment-bases
             (& hs)
             (opt-cfg-entry-label blocks))]
+        [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
         [seed-facts : OptAliasFacts
           (opt-alias-seed-params type-segment-bases params)]
         ;; One frame-sized dense workspace per pass, rather than sparse
@@ -64682,7 +64675,6 @@
           (opt-load-kinds-dense-work-with-size frame)]
         ;; One pair of block CSE tables per pass, cleared by each block's walk.
         [tables : OptBlockExprTables (opt-block-expr-tables-new)]
-        [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
         [next : OptBlockListPassResult
           (match blocks
             [(Array seq)
@@ -131507,8 +131499,10 @@
 ;; Summary construction runs before register-value SSA. Track roots only
 ;; through vars
 ;; with one whole-function source, so textual block order or a reused lowered
-;; var can never manufacture provenance. A second scan resolves same-root phis
-;; and later-listed definitions without weakening that single-source gate.
+;; var can never manufacture provenance. An address-taken var is no such var: a
+;; store through its address can make it point elsewhere (#12574). A second scan
+;; resolves same-root phis and later-listed definitions without weakening that
+;; single-source gate.
 (define (opt-call-memory-root-update-instr!
   [sources : (& sources OptValueSources)]
   [roots : (&mut roots OptLicmRootEnv)]
@@ -131520,16 +131514,16 @@
         (opt-licm-root-env-remove! roots dst)
         (match instr
           [(Alloc _ _) (opt-licm-root-env-bind! roots dst (Fresh dst))]
-          ;; SRET-SITE: the address of an object this function allocated
-          ;; designates that object, exactly as LICM's provenance reads it
-          ;; (the AddrOf arm of opt-licm-root-env-update-instr!). Without this
-          ;; arm every address-taken local was unrooted here, so a callee's
-          ;; stores into its OWN frame -- the temporaries every
+          ;; SRET-SITE: `addr_of` always names storage of this function's own
+          ;; frame: the object of an `alloc`, or the home of any other var.
+          ;; Without this arm every address-taken local was unrooted here, so a
+          ;; callee's stores into its OWN frame -- the temporaries every
           ;; aggregate-building function fills before copying them out -- were
           ;; unknown writes in its row, and the row made the callee a full
           ;; barrier at every call site. A write into the callee's frame is
-          ;; invisible to the caller.
-          [(AddrOf _ src _) (opt-licm-root-env-copy! roots dst (& (Var src)))]
+          ;; invisible to the caller. It says nothing about the object a
+          ;; pointer in such a home points at.
+          [(AddrOf _ src _) (opt-licm-root-env-bind! roots dst (Fresh src))]
           [(or (Gep _ base _ _) (Mov _ base _) (Cast _ base _ _)
                (Bitcast _ base _ _))
             (opt-licm-root-env-copy! roots dst (& base))]
@@ -131561,11 +131555,9 @@
 (define (opt-call-memory-sources
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : OptValueSources
-  (opt-blocks-fold
+  (opt-gvn-sources-blocks
     blocks
-    (opt-gvn-sources-params params (opt-value-sources-new))
-    opt-gvn-sources-instr
-    false))
+    (opt-gvn-sources-params params (opt-value-sources-new))))
 
 (define (opt-call-memory-roots-with-sources
   [type-segment-bases : i64]
@@ -131580,6 +131572,12 @@
       (&mut roots)
       sret-index
       params)
+    (for [index (iterator.range 0 params.len)]
+      (match (ir.compiler-ir-param-seq-borrow params index)
+        [(Param _ _ var)
+          (unless
+            (opt-gvn-stable-var? sources var)
+            (opt-licm-root-env-remove! (&mut roots) var))]))
     (opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
     (opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
     roots))
@@ -142769,7 +142767,7 @@
   [facts : (&mut OptAliasFacts)]
   [var : i64]
   [kind : OptAliasKind]) : unit
-  (when (< var 0) (return unit))
+  (when (or (< var 0) (opt-addr-taken-id? var)) (return unit))
   (let
     [code : i32 (cast (opt-alias-kind-encode kind) : i32)]
     [len : i64 (array-length (& facts.slots))]
@@ -145143,6 +145141,11 @@
   (match kind
     [(OptLoadLocUnknown) unit]
     [_
+      ;; A store through its address can make an address-taken var point
+      ;; elsewhere, so its definition gives it no address (#12573). Asked here
+      ;; and in opt-alias-bind!, where a fact is recorded: most instructions
+      ;; record none.
+      (when (opt-addr-taken-id? var) (return unit))
       (if kinds.dense?
         (when
           (and (>= var 0) (< var (array-length run.work.kinds)))
@@ -145453,8 +145456,14 @@
                     [sz : i64 (opt-load-loc-ir-type-size type-segment-bases ty)]
                     [canon-base : i64 (opt-load-canon-var canon bvar)]
                     [byte-off : i64 (* k sz)]
+                    ;; Nor may an address-taken base name a field: an earlier
+                    ;; `gep` of it can point into another object by now.
                     (when
-                      (and (> sz 0) (!= bvar dst) (!= canon-base dst))
+                      (and
+                        (> sz 0)
+                        (!= bvar dst)
+                        (!= canon-base dst)
+                        (not (opt-addr-taken-id? bvar)))
                       (let
                         [kind : OptLoadLocKind
                           (opt-load-loc-field-checked
@@ -146436,6 +146445,14 @@
   [key : OptLoadKey]
   [value : ir.CompilerIrValue]
   [epoch : i64]) : unit
+  (when
+    (match (& key)
+      [(Raw addr _ _) (opt-addr-taken-operand? addr)]
+      [(Field base _ _ _) (opt-addr-taken-id? base)]
+      [(ScaledField base index _ _ _ _)
+        (or (opt-addr-taken-id? base) (opt-addr-taken-id? index))]
+      [(GlobalField _ _ _ _) false])
+    (return unit))
   (let
     [found : i64
       (opt-load-table-find-index type-segment-bases (& (deref table)) (& key))]
