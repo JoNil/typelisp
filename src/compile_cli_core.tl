@@ -2505,6 +2505,7 @@
             (& stdlib-roots)
             emit-cfgs
             0
+            false
             false)
             [(Err tli-msg)
               (compiler_driver_core.compiler-driver-finish-tli-hydrated-serial-session!)

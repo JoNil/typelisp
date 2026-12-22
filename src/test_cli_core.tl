@@ -2642,7 +2642,8 @@
         stdlib-roots
         (tltest-stdlib-tli-cfgs cfgs)
         opt-level
-        require-archive)
+        require-archive
+        false)
         [(Ok)
           (compiler_load.compiler-load-session-state-tli-prefer-readable-sources!
             (& load-state)

@@ -446,7 +446,9 @@
   [env-stdlib-root : (& str)]
   [cfg-digest : (& (Array u8 32))]
   [require-archive : bool]
-  [override-checked : bool]) : TliSysrootOpenCatalog
+  [override-checked : bool]
+  [strict : bool]
+  [check-cfg : bool]) : TliSysrootOpenCatalog
   (cfg (not embedded-stdlib-tlci) (return Inactive))
   (when options.disabled (return Inactive))
   ;; Settle every sysroot-independent fallback before discovery: discovery
@@ -454,6 +456,7 @@
   ;; installed, and a job that keeps the source stdlib must not pay it.
   (when
     (and
+      (not strict)
       (not override-checked)
       (tli-sysroot-stdlib-roots-override-cached?
         roots
@@ -469,24 +472,32 @@
         [bundle-path : String (tli-sysroot-bundle-path (& dir))]
         [archive-path : String (tli-sysroot-archive-path (& dir))]
         [triple : String (tli-sysroot-target-triple target)]
-        (when
-          (and require-archive (not (tli-sysroot-archive-exists? (& dir))))
-          (if explicit?
-            (return
-              (Error
-                (str_cat.str-cat
-                  "sysroot: missing prebuilt stdlib archive: "
-                  archive-path
-                  "\n")))
-            (return Inactive)))
+        [error-prefix : String
+          (if strict
+            "build: "
+            "sysroot: ")]
+        (unless
+          strict
+          (when
+            (and require-archive (not (tli-sysroot-archive-exists? (& dir))))
+            (if explicit?
+              (return
+                (Error
+                  (str_cat.str-cat
+                    "sysroot: missing prebuilt stdlib archive: "
+                    archive-path
+                    "\n")))
+              (return Inactive))))
         (match (tli-sysroot-directory
           (& bundle-path)
           (& triple)
-          (tli-sysroot-trust options))
+          (if (and strict explicit?)
+            tli_codec.TliTrust.Verify
+            (tli-sysroot-trust options)))
           [(Err message)
-            (if explicit?
+            (if (or strict explicit?)
               (Error
-                (str_cat.str-cat "sysroot: " bundle-path ": " message "\n"))
+                (str_cat.str-cat error-prefix bundle-path ": " message "\n"))
               Inactive)]
           [(Ok directory)
             (when
@@ -496,10 +507,10 @@
               (tli_codec.TliDirectoryResult.Ok directory)
               cfg-digest)
               [(Err error)
-                (if explicit?
+                (if (or strict explicit?)
                   (Error
                     (str_cat.str-cat
-                      "sysroot: "
+                      error-prefix
                       bundle-path
                       ": "
                       (tli-sysroot-decode-message (& error))
@@ -507,21 +518,45 @@
                   Inactive)]
               [(Ok catalog)
                 ;; Every command loads core_macros as part of its prelude.
-                (match (hydrate.tli-catalog-hydrate!
+                (match (hydrate.tli-catalog-hydrate-inner!
                   (&mut catalog)
-                  "stdlib.core_macros")
-                  [(Ok _) (Active catalog dir archive-path)]
+                  "stdlib.core_macros"
+                  check-cfg)
+                  [(Ok _)
+                    (when
+                      (and
+                        (not override-checked)
+                        (tli-sysroot-stdlib-roots-override-cached?
+                          roots
+                          roots-len
+                          env-stdlib-root))
+                      (return Inactive))
+                    (when
+                      (and
+                        require-archive
+                        (not (tli-sysroot-archive-exists? (& dir))))
+                      (if explicit?
+                        (return
+                          (Error
+                            (str_cat.str-cat
+                              "sysroot: missing prebuilt stdlib archive: "
+                              archive-path
+                              "\n")))
+                        (return Inactive)))
+                    (Active catalog dir archive-path)]
                   [(Err failure)
                     (match failure.kind
                       [(CfgFingerprintMismatch) Inactive]
                       [_
-                        (if explicit?
+                        (if (or strict explicit?)
                           (Error
                             (str_cat.str-cat
-                              "sysroot: "
+                              error-prefix
                               bundle-path
                               ": "
-                              failure.message
+                              (if strict
+                                (tli-sysroot-decode-message (& failure))
+                                failure.message)
                               "\n"))
                           Inactive)])])])]))]))
 
@@ -536,7 +571,8 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [_opt-level : i64]
-  [require-archive : bool]) : TliSysrootOpenCatalog
+  [require-archive : bool]
+  [strict : bool]) : TliSysrootOpenCatalog
   (let
     [env-stdlib-root : String (string.copy (& options.environment-stdlib-root))]
     [cfg-digest : (Array u8 32) (hydrate.tli-hydrate-stdlib-cfg-digest cfgs)]
@@ -548,7 +584,9 @@
       (& env-stdlib-root)
       (& cfg-digest)
       require-archive
-      false)))
+      false
+      strict
+      true)))
 
 (define (tli-batch-catalog-entry-matches?
   [entry : (& TliBatchCatalogEntry)]
@@ -649,6 +687,8 @@
               (& env-stdlib-root)
               cfg-digest
               require-archive
+              true
+              false
               true))]
         [outcome : TliBatchCatalogOutcome
           (match opened
@@ -1064,7 +1104,8 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]
-  [require-archive : bool]) : ResultTliCatalogOpen
+  [require-archive : bool]
+  [strict : bool]) : ResultTliCatalogOpen
   (compiler_load.compiler-load-session-state-tli-release! load-state)
   ;; A prebuilt stdlib serves stdlib modules without reading a configured root,
   ;; and a source under one still has the stdlib provider (#8733).
@@ -1072,7 +1113,7 @@
     load-state
     stdlib-roots)
   (when
-    tli-batch-cache-enabled
+    (and tli-batch-cache-enabled (not strict))
     (let
       [cfg-digest : (Array u8 32) (hydrate.tli-hydrate-stdlib-cfg-digest cfgs)]
       [slot : i64
@@ -1147,7 +1188,8 @@
           stdlib-roots
           cfgs
           opt-level
-          require-archive)]
+          require-archive
+          strict)]
       (unsafe
         ;; lint-allow: raw-arena-op -- moved from the audited compiler_driver_core module.
         (arena.tl_arena_set enclosing))
@@ -1945,34 +1987,18 @@
 (define (tli-build-sysroot-error-in-job
   [options : (& cli.TliSysrootOptions)]
   [target : target_cfg.CompilerTargetCfg]) : String
-  (match (tli-sysroot-discover options target)
-    [(Found dir)
-      (let
-        [path : String (tli-sysroot-bundle-path (& dir))]
-        [triple : String (tli-sysroot-target-triple target)]
-        [message : String
-          (match (tli-sysroot-directory
-            (& path)
-            (& triple)
-            (if (tli-sysroot-options-explicit? options)
-              tli_codec.TliTrust.Verify
-              (tli-sysroot-trust options)))
-            [(Err error) error]
-            [(Ok directory)
-              (let
-                [cfg-digest : (Array u8 32) (make-array u8 32)]
-                (match (hydrate.tli-catalog-open-from-directory
-                  (tli_codec.TliDirectoryResult.Ok directory)
-                  (& cfg-digest))
-                  [(Err error) (tli-sysroot-decode-message (& error))]
-                  [(Ok catalog)
-                    ;; The compile job checks cfgs using its effective options.
-                    (match (hydrate.tli-catalog-check-prelude catalog)
-                      [(Ok _) ""]
-                      [(Err error) (tli-sysroot-decode-message (& error))])]))])]
-        (if (= (string.string-length (& message)) 0)
-          ""
-          (str_cat.str-cat "build: " path ": " message "\n")))]
+  (match (tli-sysroot-open-catalog-with-digest
+    options
+    target
+    (& (__tl_make-array String 0))
+    0
+    ""
+    (& (make-array u8 32))
+    false
+    true
+    true
+    false)
+    [(Error message) (string.copy (& message))]
     [_ ""]))
 
 (define (tli-build-sysroot-error

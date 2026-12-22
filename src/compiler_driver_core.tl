@@ -334,6 +334,7 @@
   (builtin-ids (__tl_dyn-array cbi.CompilerBuiltinIdsState))
   (lower-state-address (__tl_dyn-array i64))
   (load-session compiler_load.CompilerLoadSessionState)
+  (sysroot-strict bool)
   (typecheck-state compiler_typecheck_core.TcJobState)
   (backend-state be_state.CompilerBackendState)
   (typecheck-prefix-cache compiler_typecheck_core.TcPrefixSnapshotCacheState)
@@ -444,6 +445,7 @@
             builtin-cell
             lower-cell
             load-session
+            false
             typecheck-state
             backend-state
             (compiler_typecheck_core.tc-prefix-snapshot-cache-state-new)
@@ -1440,7 +1442,8 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]
-  [require-archive : bool]) : tli_cli.ResultTliCatalogOpen
+  [require-archive : bool]
+  [strict : bool]) : tli_cli.ResultTliCatalogOpen
   (compiler-driver-clear-last-hydrated-archive-path!)
   (tli_cli.tli-open-catalog-for-session!
     load-state
@@ -1449,7 +1452,8 @@
     stdlib-roots
     cfgs
     opt-level
-    require-archive))
+    require-archive
+    strict))
 
 (define (compiler-driver-open-package-tli-catalogs-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -1470,7 +1474,8 @@
     stdlib-roots
     cfgs
     opt-level
-    require-archive)
+    require-archive
+    false)
     [(Err msg)
       (Err
         (box
@@ -5036,7 +5041,8 @@
         (& stdlib-roots)
         cfgs
         opt-level
-        true))
+        true
+        state.sysroot-strict))
       [(Err tli-msg)
         (when
           (>= load-start -1)
@@ -5055,7 +5061,9 @@
               (Err
                 (box
                   (compiler_diagnostic.compiler-diagnostic-at-start
-                    (string.copy input-path)
+                    (if (string.is-string-prefix-at (& tli-msg) "build: " 0)
+                      ""
+                      (string.copy input-path))
                     (string.copy (& tli-msg))))
                 (compiler-driver-state-advisories state))]
             (when

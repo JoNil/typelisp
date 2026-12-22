@@ -12311,16 +12311,6 @@
         [else
           (set! source (string.copy (& args.arg)))
           (set! has-source true)]))
-    (unless
-      args.failed
-      (let
-        [sysroot-error : String
-          (tli_cli.tli-build-sysroot-error
-            (& options.paths.sysroot)
-            options.target)]
-        (when
-          (> (string.string-length (& sysroot-error)) 0)
-          (cli_option.cli-args-fail! (&mut args) sysroot-error))))
     (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (compiler_driver_core.compiler-driver-use-error-limit!
       options.paths.max-errors)

@@ -1084,6 +1084,7 @@
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
   [lint : SourceToolLint]
+  [strict : bool]
   [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : mir_obj.ResultMirObjectEmit
   ;; One source-tool compile is one job: it owns a pooled driver state,
@@ -1095,6 +1096,7 @@
       (cfg_core.compiler-cfg-snapshot-from-env cfgs)]
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope
       (compiler_driver_core.compiler-driver-package-runtime-scope-new home)]
+    [_strict : unit (set! scope.state.sysroot-strict strict)]
     [result : mir_obj.ResultMirObjectEmit
       (compiler_driver_core.compiler-driver-profile-total
         (compiler_driver_core.compiler-driver-state-profile (& scope.state))
@@ -1169,6 +1171,13 @@
               (source-tool-report-lint rendered)
               (Ok "")))]
         [(Err rendered) (Err rendered)])]
+    (match (& lowered)
+      [(Err diag _)
+        (when
+          (string.eq (& (deref diag).primary.path) "")
+          (events.report-error (string.copy (& (deref diag).message)))
+          (return (Err "")))]
+      [_ unit])
     (match report
       [(Ok _) unit]
       [(Err rendered)
@@ -2915,7 +2924,7 @@
 ;; environment, a program the caller already lowered (the test harness), or
 ;; assembly the caller already emitted (doctests).
 (defenum SourceToolProgram
-  (Source cli_svec.Vec sym_i64_env.SymI64Env SourceToolLint)
+  (Source cli_svec.Vec sym_i64_env.SymI64Env SourceToolLint bool)
   (Lowered
     ir.CompilerIrProgram
     ir.CompilerSourceSpans
@@ -2992,7 +3001,7 @@
   [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : mir_obj.ResultMirObjectEmit
   (match program
-    [(Source stdlib-roots cfgs lint)
+    [(Source stdlib-roots cfgs lint strict)
       (source-tool-emit-assembly
         source
         target
@@ -3001,6 +3010,7 @@
         mode
         cfgs
         lint
+        strict
         link-inputs)]
     [(Lowered lowered spans lower-state harness-entry?)
       (match (compiler_driver_core.compiler-driver-emit-lowered-fresh
@@ -3343,7 +3353,8 @@
             (Source
               stdlib-roots
               (target_cfg.compiler-target-user-cfgs (& cfg-names))
-              lint)
+              lint
+              true)
             target
             opt-level
             mode
@@ -3470,7 +3481,8 @@
         (Source
           stdlib-roots
           (target_cfg.compiler-target-user-cfgs (& cfg-names))
-          lint)
+          lint
+          false)
         target
         opt-level
         mode
