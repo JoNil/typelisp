@@ -1,0 +1,2 @@
+benchmark/typelisp/ownership_worklist_dfa	+1500000	the counted_version guard runs in front of loops that make only a few trips, so its tests cost more than the bounds checks they save. Measured +1382050, rounded up
+benchmark/typelisp/ray_bvh_trace	+1500000	the counted_version guard runs in front of loops that make only a few trips, so its tests cost more than the bounds checks they save. Measured +1415948, rounded up
