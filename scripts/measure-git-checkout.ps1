@@ -4,8 +4,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Compiler,
   [string]$Git = '',
   [int]$Repeats = 5,
-  [int]$TimeoutSeconds = 600,
-  [switch]$SkipHostReference
+  [int]$TimeoutSeconds = 600
 )
 
 Set-StrictMode -Version Latest
@@ -427,7 +426,7 @@ function Resolve-RealGit([string]$Found) {
   Assert-Exit $result 'git exec-path'
   $execPath = $result.Stdout.Trim()
   $trace = Join-Path $Scratch 'plat/git-trace.json'
-  $candidates = @((Join-Path $execPath "../../bin/git$Exe"), (Join-Path $execPath "git$Exe"), $Found)
+  $candidates = @($Found, (Join-Path $execPath "../../bin/git$Exe"), (Join-Path $execPath "git$Exe"))
   foreach ($candidate in $candidates) {
     if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
       continue
@@ -1180,8 +1179,6 @@ $TypeDefs = @(
   }
 )
 
-$RequiredDefs = @($TypeDefs | Where-Object { -not ($SkipHostReference -and $_.Key -eq 'host-git') })
-
 function New-SampleSet {
   $set = @{}
   foreach ($definition in $TypeDefs) {
@@ -1191,7 +1188,7 @@ function New-SampleSet {
 }
 
 function Get-UnreadPeakArms([hashtable]$Samples) {
-  return @($RequiredDefs | ForEach-Object { $_.Key } | Where-Object {
+  return @($TypeDefs | ForEach-Object { $_.Key } | Where-Object {
     @($Samples[$_] | Where-Object { $null -eq $_.Peak -or $_.Peak -le 0 }).Count -gt 0
   })
 }
@@ -1211,12 +1208,12 @@ function Test-PeakRead([string]$TouchExe) {
   $failed = Read-ExitedPeak ([IntPtr]::Zero) (Join-Path $Scratch 'plat/absent')
   Check ($null -eq $failed.Bytes -and $failed.Error -match 'GetProcessMemoryInfo failed|report missing') "failed-read control: '$($failed.Bytes)' '$($failed.Error)'"
   $samples = New-SampleSet
-  foreach ($definition in $RequiredDefs) {
+  foreach ($definition in $TypeDefs) {
     foreach ($peak in @($peaks[1], $failed.Bytes)) {
       $samples[$definition.Key].Add([pscustomobject]@{ Peak = $peak })
     }
   }
-  Check (@(Get-UnreadPeakArms $samples).Count -eq $RequiredDefs.Count) 'failed-read control arms'
+  Check (@(Get-UnreadPeakArms $samples).Count -eq $TypeDefs.Count) 'failed-read control arms'
   return [ordered]@{ touched_bytes = $PeakControlBytes; idle_peak_bytes = $peaks[0]; touched_peak_bytes = $peaks[1] }
 }
 
@@ -1275,7 +1272,9 @@ function Write-Measurement(
   if ($Definition.Kind -eq 'native') {
     $row.pack_received_bytes_median = Get-Median @($Samples | ForEach-Object { $_.PackReceivedBytes }) 0
     $row.object_count = [int64]$Samples[0].Objects
-    $row.object_logical_bytes = [int64]$Fixture.object_bytes
+    if ($Definition.Mode -eq 'native-cold') {
+      $row.object_logical_bytes = [int64]$Fixture.object_bytes
+    }
     $row.entries = [int64]$Samples[0].Entries
     $row.inventory_bytes = [int64]$Samples[0].InventoryBytes
     $row.inventory_sha256 = $Samples[0].InventorySha256
@@ -1362,18 +1361,12 @@ try {
       $hostPack = $null
       if ($iteration % 2 -eq 1) {
         $nativePack = Measure-NativePair $fixture $server $project $Compiler $samples $fixtureDigest
-        if (-not $SkipHostReference) {
-          $hostPack = Measure-HostPair $fixture $server $clone $fixtureDigest $samples
-        }
+        $hostPack = Measure-HostPair $fixture $server $clone $fixtureDigest $samples
       } else {
-        if (-not $SkipHostReference) {
-          $hostPack = Measure-HostPair $fixture $server $clone $fixtureDigest $samples
-        }
+        $hostPack = Measure-HostPair $fixture $server $clone $fixtureDigest $samples
         $nativePack = Measure-NativePair $fixture $server $project $Compiler $samples $fixtureDigest
       }
-      if (-not $SkipHostReference) {
-        Check ($nativePack -eq $hostPack) "$($fixture.name) pair $iteration host pack file bytes $hostPack != native cold received bytes $nativePack"
-      }
+      Check ($nativePack -eq $hostPack) "$($fixture.name) pair $iteration host pack file bytes $hostPack != native cold received bytes $nativePack"
 
       $allocProject = New-NativeProject (Join-Path $Scratch "p/na-$($fixture.name)-$iteration") $fixture.name
       Measure-AllocationPair $fixture $server $allocProject $probeExe $fixtureDigest $samples
@@ -1401,15 +1394,12 @@ try {
     $platform['native-profile-cold'] = Get-PlatformRef $fixture $server 'native' 'cold' $profileProject '' $probeExe $true 'native-profile-cold'
     $platform['native-profile-cache-hit'] = Get-PlatformRef $fixture $server 'native' 'hit' $profileProject '' $probeExe $true 'native-profile-cache-hit'
 
-    $hostAllocation = $null
-    if (-not $SkipHostReference) {
-      $platformClone = Assert-ScratchPath (Join-Path $Scratch "c/plat-$($fixture.name)")
-      $platform['host-git'] = Get-PlatformRef $fixture $server 'host' 'cold' '' $platformClone '' $false 'host-git'
-      Check ((Get-ContentDigest $platformClone @('.git')) -eq $fixtureDigest) "$($fixture.name) platform host content"
-      $hostAllocation = Get-HostAllocationEvidence $fixture $server $fixtureDigest
-    }
+    $platformClone = Assert-ScratchPath (Join-Path $Scratch "c/plat-$($fixture.name)")
+    $platform['host-git'] = Get-PlatformRef $fixture $server 'host' 'cold' '' $platformClone '' $false 'host-git'
+    Check ((Get-ContentDigest $platformClone @('.git')) -eq $fixtureDigest) "$($fixture.name) platform host content"
+    $hostAllocation = Get-HostAllocationEvidence $fixture $server $fixtureDigest
 
-    foreach ($definition in $RequiredDefs) {
+    foreach ($definition in $TypeDefs) {
       $platformRef = $platform[$definition.Key]
       $row = Write-Measurement $fixture $definition $samples[$definition.Key].ToArray() $platformRef $hostAllocation
       Write-Output ($row | ConvertTo-Json -Compress -Depth 4)
@@ -1428,7 +1418,6 @@ try {
       host_git_version = $script:HostGitVersion
       host_git_path = $Git
       peak_read_control = $peakControl
-      host_reference = (-not $SkipHostReference)
       fixtures = @($Fixtures | ForEach-Object { $_.name })
       inventory_sha256 = @{}
       checkout_content_sha256 = @{}

@@ -14,10 +14,10 @@ body from the event that started the run, so editing the body or rerunning the j
 pwsh -NoProfile -File scripts/measure-git-checkout.ps1 -Compiler <typelisp-path>
 ```
 
-It builds the loopback fixture server and allocation probe, alternates deterministic native cold/hit and optional
+It builds the loopback fixture server and allocation probe, alternates deterministic native cold/hit and
 host-Git clone arms across small, many, 1 MiB large and small-sha256 fixtures (host Git is fixture/reference only;
 native runs with empty `PATH`), uses fresh projects for allocation, removes `target/exp/gcm/<run>`, and emits JSON
-`git-checkout-measure` rows plus `git-checkout-verify`. `-SkipHostReference` omits host and its probes;
+`git-checkout-measure` rows plus `git-checkout-verify`.
 `-TimeoutSeconds` kills timed-out process trees. Inherited `GIT_*` environment variables are always stripped before
 explicit per-child overrides.
 
@@ -36,10 +36,10 @@ values. `platform_peak_memory_bytes` separately requires Linux cgroup-v2 peak or
 runtime allocation totals/peak live bytes (excluding startup and event serialization). Native
 `pack_received_bytes_median` and host `pack_file_bytes_median` are receipt/file bytes (not wire bytes); host
 `object_logical_bytes` sums `git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectsize)'`.
-With host reference enabled, each timed pair also requires equal native cold received pack bytes and host pack file
-bytes. Git for Windows puts `cmd\git.exe` on `PATH`, a launcher that starts the real Git. The script takes the first
-`git` beside or under `git --exec-path` whose own trace names the started process, records it as `host_git_path`, and
-fails if it finds only a launcher. Host-git rows report the actual `host_git_version` and
+Each timed pair also requires equal native cold received pack bytes and host pack file
+bytes. Git for Windows puts `cmd\git.exe` on `PATH`, a launcher that starts the real Git. The script takes the
+given `git`, or else one beside or under its `--exec-path`: the first whose own trace names the started process. It
+records that as `host_git_path` and fails if it finds only a launcher. Host-git rows report the actual `host_git_version` and
 `allocation_largest_observed_request_bytes` with scope
 `host_git_client_wrapper_guarded_single_request_limit_test_evidence_not_total_or_peak_live`. Those untimed fresh-clone
 probes inject `GIT_ALLOC_LIMIT` only into that child's filtered Git environment, start at 4096, allow at most 16
