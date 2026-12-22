@@ -31435,6 +31435,8 @@
       [(Expr source-state value ty)
         (let
           [owner : i64 (lower-value-storage-owner source-state (& value))]
+          [read-from : i64
+            (lower-snapshot-owned-local-root scope source-state source-id)]
           [budget : i64 lower-snapshot-scan-budget]
           (if (lower-hidden-owner-keeps-storage!
             scope.ctx
@@ -31444,13 +31446,19 @@
             mark
             (and
               (>= owner 0)
-              (lower-snapshot-writes-root?
-                scope.ctx
-                scope.type-env
-                body-id
-                owner
-                (&mut budget)
-                false))
+              ;; Read from another name (a view of the owner), the storage may
+              ;; be written by that name, which a scan for the owner misses.
+              (if (= read-from owner)
+                (lower-snapshot-writes-root?
+                  scope.ctx
+                  scope.type-env
+                  body-id
+                  owner
+                  (&mut budget)
+                  false)
+                (compiler-lower-function-state-name-written?
+                  (lower-state-function-state source-state)
+                  owner)))
             false)
             (Ok (Expr source-state value ty))
             (lower-local-storage-value scope.ctx source-state value (& ty))))])))
