@@ -29,13 +29,28 @@ done
 ld -static -e _tl_start --gc-sections -z start-stop-gc "$D/0.o" -o "$D/gnu"
 for exe in gnu 0.elf; do
     gdb -nx -q -batch -ex "break 'helper.tl::helper/probe'" -ex run -ex 'info args' \
-        -ex bt -ex 'info line' -ex next -ex 'info line' --args "$D/$exe" >"$D/$exe.gdb" 2>&1
+        -ex bt -ex 'info line' -ex next -ex 'info line' -ex next -ex 'info line' \
+        -ex next -ex 'info line' -ex next -ex 'info line' -ex next -ex 'info line' \
+        --args "$D/$exe" >"$D/$exe.gdb" 2>&1
     grep -Eq '^#0 .*helper/probe' "$D/$exe.gdb"
     grep -Eq '^#1 .*main' "$D/$exe.gdb"
     sed -n -e '/^[a-z]* = /p' -e 's/^Line \([0-9][0-9]*\) of .*helper.tl.*/line \1/p' "$D/$exe.gdb" >"$D/$exe.values"
     grep -Fx 'h = 18000000000000000001' "$D/$exe.values"
     grep -Fx 'line 12' "$D/$exe.values"
+    grep -Fx 'line 13' "$D/$exe.values"
+    grep -Fx 'line 14' "$D/$exe.values"
     grep -Fx 'line 17' "$D/$exe.values"
+    # Each let binding is a stop of its own, in source order; between them the
+    # let itself (line 12) may come up again.
+    awk '$1 == "line" { if (!n++ && $2 != 12) exit 1; if ($2 != 12) seen = seen " " $2; if ($2 == 17) exit }
+        END { exit seen != " 13 14 17" }' "$D/$exe.values"
+    gdb -nx -q -batch -ex 'break helper.tl:13' -ex 'break helper.tl:14' -ex run -ex continue \
+        --args "$D/$exe" >"$D/$exe.breaks" 2>&1
+    for line in 13 14; do
+        id=$((line - 12))
+        grep -Eq "^Breakpoint $id at .*helper\.tl, line $line\.\$" "$D/$exe.breaks"
+        grep -Eq "^Breakpoint $id, .*helper/probe .*helper\.tl:$line\$" "$D/$exe.breaks"
+    done
 done
 cmp "$D/gnu.values" "$D/0.elf.values"
 probe_address() { nm "$1" | awk '$3 == "_tl_helper_helper_probe" { print $1 }'; }

@@ -4,6 +4,7 @@ set -eu
 compiler=$1
 app=$2
 work=$3
+. "$(dirname -- "$0")/lib-native-kill.sh"
 . "$(dirname -- "$0")/lib-lsp-client.sh"
 . "$(dirname -- "$0")/../tests/public-tools/lib-result-checks.sh"
 fail() { echo "csvstat LSP replay: $*" >&2; exit 1; }
