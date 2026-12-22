@@ -1,0 +1,12 @@
+# Safety corpus cases: a typed macro operand is checked where the caller wrote it, whatever the expansion does with it.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_typed_operand_dropped_reject|check-fail|tests/safety/macro_typed_operand_dropped_reject.tl|tests/safety/macro_typed_operand_dropped_reject.tl:6:15|error[E0206]: typecheck: macro operand type mismatch: expected i64, got bool
+macro_typed_operand_dropped_rest_reject|check-fail|tests/safety/macro_typed_operand_dropped_rest_reject.tl|tests/safety/macro_typed_operand_dropped_rest_reject.tl:6:15|error[E0206]: typecheck: macro operand type mismatch: expected unit, got i32
+macro_typed_operand_rest_not_last_reject|check-fail|tests/safety/macro_typed_operand_rest_not_last_reject.tl|tests/safety/macro_typed_operand_rest_not_last_reject.tl:8:14|error[E0206]: typecheck: macro operand type mismatch: expected unit, got i32
+macro_typed_operand_nested_when_condition_reject|check-fail|tests/safety/macro_typed_operand_nested_when_condition_reject.tl|tests/safety/macro_typed_operand_nested_when_condition_reject.tl:6:24|error[E0206]: typecheck: macro operand type mismatch: expected bool, got i32
+macro_typed_operand_expansion_binder_reject|check-fail|tests/safety/macro_typed_operand_expansion_binder_reject.tl|tests/safety/macro_typed_operand_expansion_binder_reject.tl:10:23|error[E0201]: typecheck: unbound name i
+macro_typed_operand_retyped_literal_reject|check-fail|tests/safety/macro_typed_operand_retyped_literal_reject.tl|tests/safety/macro_typed_operand_retyped_literal_reject.tl:7:21|error[E0206]: typecheck: macro operand type mismatch: expected i64, got f64
+macro_typed_operand_unless_nonunit_reject|check-fail|tests/safety/macro_typed_operand_unless_nonunit_reject.tl|tests/safety/macro_typed_operand_unless_nonunit_reject.tl:5:21|error[E0206]: typecheck: macro operand type mismatch: expected unit, got String
+macro_typed_operand_untyped_let_reject|check-fail|tests/safety/macro_typed_operand_untyped_let_reject.tl|tests/safety/macro_typed_operand_untyped_let_reject.tl:8:9|error[E0206]: typecheck: macro operand type mismatch: expected String, got i32
+macro_typed_operand_when_nonunit_reject|check-fail|tests/safety/macro_typed_operand_when_nonunit_reject.tl|tests/safety/macro_typed_operand_when_nonunit_reject.tl:5:19|error[E0206]: typecheck: macro operand type mismatch: expected unit, got i32
