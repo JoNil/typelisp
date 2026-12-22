@@ -568,9 +568,7 @@
           ;; be allocated behind a checked length, so the size cannot overflow.
           (define (slot-words [count : i64]) : i64
             (cast
-              (/
-                (+ (cast (* count (comptime (size-of (type ,T)))) : u64) 7)
-                8)
+              (/ (+ (cast (* count (comptime (size-of (type ,T)))) : u64) 7) 8)
               : i64))
           (define (push-slot! [v : (&mut v Vec)] [value : ,T]) : unit
             (let
@@ -602,9 +600,7 @@
                       (unsafe
                         (stdlib.vector.vector-copy-bytes!
                           (ptr-cast (__tl_array-data block) : (MutPtr u8))
-                          (ptr-cast
-                            (__tl_array-data v.state.slots)
-                            : (Ptr u8))
+                          (ptr-cast (__tl_array-data v.state.slots) : (Ptr u8))
                           (* count (comptime (size-of (type ,T))))))
                       (set!
                         data

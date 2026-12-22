@@ -1,0 +1,4 @@
+# #11384: cleanup-owning Vec growth is linear, moves every element size whole and leaves no stale array header.
+vector_cleanup_growth_alloc|all|0,1,2|tests/integration/vector_cleanup_growth_alloc.tl|42|-|-|-|-
+vector_cleanup_shapes|all|0,1,2|tests/integration/vector_cleanup_shapes.tl|42|-|-|-|-
+vector_cleanup_header_reads|all|0,1,2|tests/integration/vector_cleanup_header_reads.tl|42|-|-|-|-
