@@ -15156,9 +15156,18 @@ entry:
 
 (test
   mir-fixed-zero-fill-linux-and-win64
+  ;; The loops that sum an array keep their bounds check while bce_version is
+  ;; off, so the program defines the abort helper the check calls.
   (let
     [src
-      "(define (zero-small [n : i64]) : i64
+      "(define (die [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (die code))
+(unsafe
+  (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
+    (:export-symbol \"tl_oob_abort_at\") : never
+    (die (+ 100 i))))
+(define (zero-small [n : i64]) : i64
   (let
     [buf : (Array i32 64) (make-array i32 64)]
     [i : i64 0]
@@ -15248,10 +15257,20 @@ entry:
               "zero-large-flat inlines tl_mem_fill8")
             (when
               (= lvl 2)
-              (test.assert-i64-eq
-                (unit-fn-op-count (& u) "zero_small" mir_obj.mir-op-call-sym)
-                0
-                "zero-small inlines tl_mem_fill8")
+              ;; Its only call is the bounds check's abort.
+              (let
+                [small : i64 (unit-find-fn (& u) "_tl_zero_small")]
+                (test.assert-true (>= small 0) "zero-small lowers through MIR")
+                (test.assert-i64-eq
+                  (unit-fn-op-count (& u) "zero_small" mir_obj.mir-op-call-sym)
+                  1
+                  "zero-small calls one symbol")
+                (test.assert-true
+                  (unit-fn-has-sym? (& u) small ".L_tl_abort_tl_oob_abort_at")
+                  "zero-small calls the bounds abort")
+                (test.assert-true
+                  (not (unit-fn-has-sym? (& u) small "tl_mem_fill8"))
+                  "zero-small inlines tl_mem_fill8"))
               (test.assert-i64-eq
                 (unit-fn-op-count (& u) "zero_small" mir_obj.mir-op-store-xmm)
                 16

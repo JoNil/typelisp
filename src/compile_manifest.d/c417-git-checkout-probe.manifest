@@ -1,0 +1,6 @@
+# The programs that scripts/measure-git-checkout.ps1 builds on demand.
+case|git_checkout_alloc_probe|tools/git-checkout-alloc-probe/main.tl|assembly|exactly-one|direct
+end
+
+case|git_checkout_peak_control|tools/git-checkout-alloc-probe/touch.tl|assembly|exactly-one|direct
+end

@@ -2340,12 +2340,18 @@ Borrow expressions:
   `(& arena (in arena T))`; for `(in arena String)`, the reference type is
   `(& arena str)`.
 
-**Fixed-array Slice unsizing at typed calls.** At an exact typed TypeLisp call
-boundary, an explicit fixed-array borrow may unsize to a Slice formal while
-preserving mutability: `(& array)` can satisfy `(& lifetime (Slice T))`, and
-`(&mut array)` can satisfy `(&mut lifetime (Slice T))`. The conversion is only
-for a fixed-array borrow at that boundary; there is no bare-array auto-borrow,
-and no cross-mutability strengthening or weakening. The element type must match
+**Fixed-array Slice unsizing at typed calls and constructors.** An argument of
+a typed TypeLisp call, or of a struct or enum constructor, may unsize a
+fixed-array borrow to a Slice formal or field while preserving mutability:
+`(& array)` can satisfy `(& lifetime (Slice T))`, and `(&mut array)` can satisfy
+`(&mut lifetime (Slice T))`. The argument may also be any expression whose type
+is such a reference, for example a variable that holds one. The resulting view
+covers the whole array, so its length is the array's `N`. The conversion happens
+only in those argument positions: a `let` annotation, assignment, `replace!`,
+function result, tuple or array element, `box` operand and extern argument do not
+convert, and neither does one branch of an `if` or `match` whose other branch is
+already a Slice (E0206); use `slice-view` or `slice-mut-view` there. There is no
+bare-array auto-borrow, and no cross-mutability strengthening or weakening. The element type must match
 the formal's `T` exactly, except that through a shared borrow it may shorten
 the lifetimes it stores, as the variance rules in section 3.10.3 allow for a
 shared Slice: an `(Array (Item text) N)` borrow satisfies
@@ -4024,7 +4030,9 @@ the ordinary `(-> ...)` value would erase the checker-only unsafe-call effect.
 This fail-closed rule covers inferred and annotated locals and globals,
 branches, arguments and returns, assignment, aggregates, and captures. A
 field or payload `(:cleanup ...)` hook, which the compiler calls implicitly,
-cannot name an unsafe declaration either.
+cannot name an unsafe declaration either. Nor can a `defdispatch` variant
+(E0219), since calls through the dispatch are ordinary safe calls; it names a
+safe wrapper instead.
 
 An unsafe function body is still checked as ordinary safe code unless the body
 itself uses `(unsafe ...)`. The same safe boundary applies to a lambda body:
@@ -7582,6 +7590,10 @@ Rules:
   `scalar`.
 - All variants must be top-level functions with identical parameter and
   return types; the logical dispatch name has that same function type.
+- A variant must not be an unsafe declaration (§4.3.1), whether a function or
+  an `extern`: a call to the logical name needs no `unsafe` context, so it
+  would skip the variant's own check. The rejection is E0219 and names the
+  variant function.
 - The scalar variant is compiled in scalar mode. ISA variants are compiled
   with their declared backend mode; unsupported body shapes produce
   backend-mode diagnostics rather than silently changing semantics.
@@ -7609,8 +7621,9 @@ Rules:
   functions are ordinary values reachable the same way.
 - Diagnostics must cover missing scalar fallback, duplicate variants for the
   same ISA, unsupported ISA names, unknown variant function names, mismatched
-  signatures, using the logical dispatch name as one of its own variants, and
-  using another dispatch declaration as a variant. The last two rules exclude
+  signatures, an unsafe variant, using the logical dispatch name as one of its
+  own variants, and using another dispatch declaration as a variant. The last
+  two rules exclude
   recursive dispatch declarations, whose resolver cycles have no specified
   model.
 
@@ -11133,7 +11146,7 @@ in documentation passes.
 - Borrowed `Slice` references with checked shared/mutable `slice-view` and
   `slice-mut-view` subviews, range-disjoint `slice-split-at` /
   `slice-split-at-mut`, explicit fixed-array whole-view unsizing at typed
-  call boundaries, and allocation-free pointer/length handling; reflection
+  calls and constructors, and allocation-free pointer/length handling; reflection
   (`TypeInfo.Slice`, `type-kind`, and `type-key`) plus the internal two-word
   ABI and 16/8 layout are covered. C externs continue to use explicit raw
   pointer-plus-length contracts rather than Slice parameters.

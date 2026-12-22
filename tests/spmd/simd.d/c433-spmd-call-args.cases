@@ -1,0 +1,138 @@
+# Argument moves of calls to out-of-line foreach helpers.
+target -
+opt 0 1 2 s
+
+# --- The caller loaded uniform floats into %xmm0..%xmm7 before it read the
+# varying arguments, whose homes include %zmm2..%zmm13 (#12513).
+
+# seven, eight and nine uniform f64 arguments, permuted and spilled
+case c433-call-args-f64
+source tests/spmd/c433_call_args_f64.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c433-call-args-f32
+source tests/spmd/c433_call_args_f32.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# uniform floats and integers with varying floats and integers
+case c433-call-args-mixed
+source tests/spmd/c433_call_args_mixed.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# a store guarded by a varying argument wrote past the end of the array
+case c433-call-args-guard
+source tests/spmd/c433_call_args_guard.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# The helpers above stay out of line at every level, so the cases test the call.
+case c433-call-args-f64-call
+source tests/spmd/c433_call_args_f64.tl
+mode sse2 avx2 avx512
+do compile
+match call .*__tl_spmd_ret_varying_
+
+case c433-call-args-f32-call
+source tests/spmd/c433_call_args_f32.tl
+mode sse2 avx2 avx512
+do compile
+match call .*__tl_spmd_ret_varying_
+
+case c433-call-args-mixed-call
+source tests/spmd/c433_call_args_mixed.tl
+mode sse2 avx2 avx512
+do compile
+match call .*__tl_spmd_ret_varying_
+
+case c433-call-args-guard-call
+source tests/spmd/c433_call_args_guard.tl
+mode sse2 avx2 avx512
+do compile
+match call .*__tl_spmd_
+
+# --- A scalar call to another package's helper passes its overflow arguments in
+# the caller's outgoing area. The frame planner looked for the helper's hidden
+# signature, which only the helper's own package has, and reserved nothing
+# (#12515). `l0`..`l5` live across the calls beside that area.
+case c433-package-call-stack-args
+mode scalar sse2 avx512
+
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(define (six [a : i64] [b : i64] [c : i64] [v : i64] [d : i64] [i : i64])
+  (:spmd-callable
+    (specialization (lanes 8)
+      (args uniform uniform uniform varying uniform varying)
+      (result varying) (index-param 5))) : i64
+  (+ a (+ (* b 10) (+ (* c 100) (+ (* d 1000) (+ (* v 100000) i))))))
+(define (seven [a : i64] [b : i64] [c : i64] [v : i64] [d : i64] [e : i64] [i : i64])
+  (:spmd-callable
+    (specialization (lanes 8)
+      (args uniform uniform uniform varying uniform uniform varying)
+      (result varying) (index-param 6))) : i64
+  (+ a (+ (* b 10) (+ (* c 100) (+ (* d 1000) (+ (* e 10000) (+ (* v 100000) i)))))))
+(define (twelve
+    [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64]
+    [h : i64] [p : i64] [q : i64] [v : i64] [i : i64])
+  (:spmd-callable
+    (specialization (lanes 8)
+      (args uniform uniform uniform uniform uniform uniform uniform uniform uniform uniform varying varying)
+      (result varying) (index-param 11))) : i64
+  (+ a (+ (* b 2) (+ (* c 4) (+ (* d 8) (+ (* e 16) (+ (* f 32) (+ (* g 64)
+    (+ (* h 128) (+ (* p 256) (+ (* q 512) (+ (* v 100000) i))))))))))))
+;; Eight floats fill the registers, so `h` and `p` take stack slots.
+(define (floats
+    [a : f64] [b : f64] [c : f64] [d : f64] [e : f64] [f : f64] [g : f64]
+    [q : f64] [h : f64] [p : f64] [i : i64])
+  (:spmd-callable
+    (specialization (lanes 8)
+      (args uniform uniform uniform uniform uniform uniform uniform uniform uniform uniform varying)
+      (result varying) (index-param 10))) : i64
+  (+ (if (< a b) i 1000)
+    (+ (if (< c d) 1 2000)
+      (+ (if (< e f) 10 3000)
+        (+ (if (< g q) 100 4000) (if (< q h) (if (< h p) 5 6000) 7000))))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import provider.src.lib as lib)
+(define (check [s : i64]) : i64
+  (let
+    [z (make-array i64 32)] [k : i64 0]
+    [l0 : i64 (* s 3)] [l1 : i64 (* s 4)] [l2 : i64 (* s 5)]
+    [l3 : i64 (* s 6)] [l4 : i64 (* s 7)] [l5 : i64 (* s 8)]
+    (foreach ([i : i64 0 29]) (set! (array-ref z i) (lib.six s 2 3 (* i 13) 4 i)))
+    (while (< k 29) (when (!= (array-ref z k) (+ 4321 (* k 1300001))) (return 1)) (set! k (+ k 1)))
+    (foreach ([i : i64 0 29]) (set! (array-ref z i) (lib.seven s 2 3 (* i 13) 4 5 i)))
+    (set! k 0)
+    (while (< k 29) (when (!= (array-ref z k) (+ 54321 (* k 1300001))) (return 2)) (set! k (+ k 1)))
+    (foreach ([i : i64 0 29])
+      (set! (array-ref z i) (lib.twelve s 2 3 4 5 6 7 8 9 10 (* i 13) i)))
+    (set! k 0)
+    (while (< k 29) (when (!= (array-ref z k) (+ 9217 (* k 1300001))) (return 3)) (set! k (+ k 1)))
+    (foreach ([i : i64 0 29])
+      (set! (array-ref z i) (lib.floats 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0 i)))
+    (set! k 0)
+    (while (< k 29) (when (!= (array-ref z k) (+ 116 k)) (return 4)) (set! k (+ k 1)))
+    (when (!= (array-ref z 30) 0) (return 5))
+    (if (= (+ l0 (+ (* l1 2) (+ (* l2 4) (+ (* l3 8) (+ (* l4 16) (* l5 32)))))) (* s 447)) 42 6)))
+(define (main) : i64
+  (check 1))
+end-file
+do none
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
+exit 0
+sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
