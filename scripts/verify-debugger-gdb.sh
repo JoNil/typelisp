@@ -255,31 +255,46 @@ llvm-dwarfdump --verify "$WORK/frames-0" > "$WORK/frames.verify" 2>&1 || {
     cat "$WORK/frames.verify"
     fail "frame fixture DWARF verification failed"
 }
-abort_formals() {
-    gdb -nx -q -batch -ex "break $1" -ex run -ex bt -ex "frame function 'frames.tl::$2'" -ex 'info args' \
-        --args "$WORK/frames-0" $3 > "$WORK/frames.$2" 2>&1
-    grep -Eq "^#[0-9]+ .*frames\.tl::$2 \(.*$4" "$WORK/frames.$2" ||
-        fail "backtrace of the aborting $2 has no $4"
-    grep -Eq '^#[0-9]+ .* main \(' "$WORK/frames.$2" || fail "lost main below the aborting $2"
+# fail_with FILE MESSAGE: what the tool printed, then the failure.
+fail_with() {
+    sed 's/^/    /' "$1" >&2
+    fail "$2"
 }
-abort_formals tl_oob_abort_at pick 1 'i=92, .*k=63'
-grep -Fx 'i = 92' "$WORK/frames.pick"
-grep -Fx 'k = 63' "$WORK/frames.pick"
-abort_formals tl_div_abort_at divide '1 2' 'a=71, b=0'
-grep -Fx 'a = 71' "$WORK/frames.divide"
-grep -Fx 'b = 0' "$WORK/frames.divide"
+# abort_formals STOP NAME ARGS BT-PATTERN VALUE...: stop in the abort handler and
+# check NAME's frame in the backtrace, then each `info args` line there. The
+# frame goes by its number: gdb 15 finds none for `frame function 'file::name'`.
+abort_formals() {
+    stop=$1 name=$2 run_args=$3 pattern=$4 out="$WORK/frames.$2"
+    shift 4
+    gdb -nx -q -batch -ex "break $stop" -ex run -ex bt --args "$WORK/frames-0" $run_args > "$out" 2>&1
+    grep -Eq "^#[0-9]+ .*frames\.tl::$name \(.*$pattern" "$out" ||
+        fail_with "$out" "backtrace of the aborting $name has no $pattern"
+    grep -Eq '^#[0-9]+ .* main \(' "$out" || fail_with "$out" "lost main below the aborting $name"
+    frame=$(sed -n "s/^#\([0-9][0-9]*\) .*frames\.tl::$name (.*/\1/p" "$out")
+    gdb -nx -q -batch -ex "break $stop" -ex run -ex "frame $frame" -ex 'info args' \
+        --args "$WORK/frames-0" $run_args > "$out.args" 2>&1
+    for value; do
+        grep -Fxq "$value" "$out.args" || fail_with "$out.args" "the aborting $name has no '$value' in frame $frame"
+    done
+}
+abort_formals tl_oob_abort_at pick 1 'i=92, .*k=63' 'i = 92' 'k = 63'
+abort_formals tl_div_abort_at divide '1 2' 'a=71, b=0' 'a = 71' 'b = 0'
 
 # Each failed check of late reports its own line and formals there, and the line
 # of its call in main.
-line_of() { awk -v text="$1" 'index($0, text) { print NR; n++ } END { exit n != 1 }' "$FIXTURES/frames.tl"; }
-late_abort() {
-    abort_formals "$1" late "$2" "$3\) at .*frames\.tl:$(line_of "$4")\$"
-    grep -Eq "^#[0-9]+ .* main \(\) at .*frames\.tl:$(line_of "$5")\$" "$WORK/frames.late" ||
-        fail "main has the wrong line below late at $4"
+line_of() {
+    awk -v text="$1" 'index($0, text) { print NR; n++ } END { exit n != 1 }' "$FIXTURES/frames.tl" ||
+        fail "frames.tl does not have one line with $1"
 }
-late_abort tl_oob_abort_at '1 2 3' 'i=92, d=7, n=1' '(array-ref xs i)]' 'late (& xs) 92 7 1'
-late_abort tl_div_abort_at '1 2 3 4' 'i=0, d=0, n=1' '(/ (+ a 9) d)]' 'late (& xs) 0 0 1'
-late_abort tl_shift_abort_at '1 2 3 4 5' 'i=0, d=7, n=64' '(shl b n)]' 'late (& xs) 0 7 64'
+late_abort() {
+    check_line=$(line_of "$3") call_line=$(line_of "late (& xs) $4 $5 $6")
+    abort_formals "$1" late "$2" "i=$4, d=$5, n=$6\) at .*frames\.tl:$check_line\$" "i = $4" "d = $5" "n = $6"
+    grep -Eq "^#[0-9]+ .* main \(\) at .*frames\.tl:$call_line\$" "$WORK/frames.late" ||
+        fail_with "$WORK/frames.late" "main is not at line $call_line below late at line $check_line"
+}
+late_abort tl_oob_abort_at '1 2 3' '(array-ref xs i)]' 92 7 1
+late_abort tl_div_abort_at '1 2 3 4' '(/ (+ a 9) d)]' 0 0 1
+late_abort tl_shift_abort_at '1 2 3 4 5' '(shl b n)]' 0 7 64
 # The rows behind the body add no stops: when no check fails, each of its lines
 # is one breakpoint location, hit once, and next visits them in order.
 checks="$(line_of '(array-ref xs i)]') $(line_of '(/ (+ a 9) d)]') $(line_of '(shl b n)]')"
@@ -290,13 +305,13 @@ gdb -nx -q -batch "$@" -ex run -ex continue -ex continue -ex continue \
 [ "$(sed -n 's/^Breakpoint [0-9]* at 0x.*, line \([0-9]*\)\.$/\1/p' "$WORK/frames.breaks" | xargs)" = "$checks" ] &&
     [ "$(sed -n 's/^\([0-9][0-9]*\)'"$(printf '\t')"'.*/\1/p' "$WORK/frames.breaks" | xargs)" = "$checks" ] &&
     grep -Eq '^\[Inferior 1 .* exited' "$WORK/frames.breaks" ||
-    fail "breakpoints on the checks of late are not hit once each"
+    fail_with "$WORK/frames.breaks" "breakpoints on lines $checks of late are not hit once each"
 set --
 for line in $checks x x x x x x; do set -- "$@" -ex next; done
 gdb -nx -q -batch -ex "break 'frames.tl::late'" -ex run "$@" \
     --args "$WORK/frames-0" 1 2 3 4 5 6 > "$WORK/frames.next" 2>&1
 seen=$(awk -F '\t' -v checks=" $checks " '/^[0-9]+\t/ && index(checks, " " $1 " ") { print $1 }' "$WORK/frames.next" | xargs)
-[ "$seen" = "$checks" ] || fail "next stops at '$seen' of the checks '$checks' of late"
+[ "$seen" = "$checks" ] || fail_with "$WORK/frames.next" "next stops at '$seen' of the checks '$checks' of late"
 
 # At the ret of an empty body the entry CFA is back, so the caller shows. An
 # optimized noop has no frame, skip keeps its own.
@@ -310,10 +325,10 @@ for level in 0 2; do
             on && $2 ~ /^push/ { framed = 1 }
             on && $2 ~ /^retq?$/ { print substr($1, 1, length($1) - 1), framed + 0; exit }
         ' "$exe.dis")
-        case $level-$name in 0-noop | 2-skip) [ "${ret#* }" = 1 ] || fail "O$level $name has no frame" ;; esac
+        case $level-$name in 0-noop | 2-skip) [ "${ret#* }" = 1 ] || fail_with "$exe.dis" "O$level $name has no frame" ;; esac
         gdb -nx -q -batch -ex "break *0x${ret% *}" -ex run -ex 'bt 2' "$exe" > "$exe.$name" 2>&1
         grep -Eq "^#0 .*$name" "$exe.$name" && grep -Eq '^#1 .* (_tl_)?main \(' "$exe.$name" ||
-            fail "O$level backtrace at the ret of $name lost its caller"
+            fail_with "$exe.$name" "O$level backtrace at the ret of $name lost its caller"
     done
 done
 
@@ -346,7 +361,7 @@ awk '
         }
     }
     END { print ends + 0, "freed frames,", exits + 0, "exits"; exit !(!bad && ends == 5 && exits == 5) }
-' "$WORK/frames.locations" "$WORK/frames-0.dis" || fail "a home outlives its frame"
+' "$WORK/frames.locations" "$WORK/frames-0.dis" || fail_with "$WORK/frames.locations" "a home outlives its frame"
 
 "$COMPILER" compile "$FIXTURES/structs.tl" --debug --verify-ir --opt-level 0 -o "$WORK/structs.s"
 "$COMPILER" build "$FIXTURES/structs.tl" --debug --opt-level 0 -o "$WORK/structs"
