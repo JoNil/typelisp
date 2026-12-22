@@ -113984,11 +113984,28 @@
               [target (array-ref program (+ at 1))]
               (when
                 (tli.tli-contract-reference? tag)
-                (set! target (tc_i64_i64_map.get-value-or (& ids) target -1))
-                (when
-                  (< target 0)
-                  (set! tag tli.demand-overflow)
-                  (set! target 0)))
+                (let
+                  [index (tc_i64_i64_map.get-value-or (& ids) target -1)]
+                  (when
+                    (< index 0)
+                    (set!
+                      index
+                      (tli_hydrate.tli-deferred-by-canonical (& facts) target))
+                    ;; The program may not have loaded a function whose contract
+                    ;; is empty. Nothing is known of any other missing one.
+                    (set!
+                      tag
+                      (if (and
+                        (>= index 0)
+                        (!=
+                          (bit-and
+                            (array-ref facts.deferred.slots index).effect-flags
+                            tli.tli-fn-empty-contract)
+                          0))
+                        tli.demand-empty
+                        tli.demand-overflow))
+                    (set! index 0))
+                  (set! target index)))
               (effect_words.push-ref! (&mut copy) tag)
               (effect_words.push-ref! (&mut copy) target)
               (for [word (iterator.range 2 5)]
