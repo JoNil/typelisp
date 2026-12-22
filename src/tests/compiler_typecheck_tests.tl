@@ -8905,7 +8905,8 @@
 (define (compiler-typecheck-reflection-tests-ok?) : bool
   (and
     (compiler-typecheck-ok?
-      "(defstruct Point (x i64) (flag bool))
+      "(import stdlib.string)
+(defstruct Point (x i64) (flag bool))
 (defenum Maybe (None) (Some String))
 (define (field-count-helper [comptime T : type]) : i64
   (comptime (struct-field-count (type T))))
