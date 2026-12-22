@@ -20260,7 +20260,11 @@
 (define triple : Triple (Triple (seed 1) 2 3))
 (define pair : (Tuple i64 i64) (tuple (seed 4) 5))
 (define count : i64 (seed 6))
-(define (main) : i64 (+ triple.c (+ (tuple-ref pair 1) count)))")
+(define table : (Array i32 3) (array 1 2 3))
+(define nothing : (Array i64 0) (array))
+(define (main) : i64
+  (+ (cast (array-ref table 2) : i64)
+     (+ (array-length nothing) (+ triple.c (+ (tuple-ref pair 1) count)))))")
 
 ;; The storage of global `name` as "word", "inline:<size>:<align>" or "missing",
 ;; and its runtime initializer's symbol text ("" without one).
@@ -20328,6 +20332,12 @@
                   "inline:16:8")
                 (string.eq
                   (lower-test-global-storage-at (& globals) "count")
+                  "word")
+                (string.eq
+                  (lower-test-global-storage-at (& globals) "table")
+                  "inline:12:4")
+                (string.eq
+                  (lower-test-global-storage-at (& globals) "nothing")
                   "word")
                 (lower-test-inline-global-init-ok?
                   (& functions)
@@ -20620,7 +20630,7 @@
           (string.copy (& mod-name))
           "used-cell"
           big-ty
-          4
+          0
           false
           (__tl_make-array tli.TliExternLinkInput 0)
           (tli.TliConst.None))
@@ -21196,7 +21206,7 @@
         false)]
     (test.assert-true
       (and (tuple-ref r 5) (not (tuple-ref r 6)) (not (tuple-ref r 2)))
-      "referenced imported runtime-cell global materializes inline storage while unused cell stays omitted")))
+      "a referenced imported global has inline storage whatever its initializer is, and an unused one stays omitted")))
 
 (test
   compiler-lower-lazy-hydrated-cleanup-and-startup

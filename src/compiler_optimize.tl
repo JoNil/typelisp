@@ -14756,11 +14756,13 @@
           (set! i (+ i 1)))
         (ResultCompilerOptimizeVerify.Ok))]))
 
-;; An inline global cell is written by its initializer through the leading
-;; sret pointer, so:
-;; - only a `RuntimeGlobal` may have `Inline` storage;
-;; - every `Inline` global's initializer must exist in `functions` and declare
-;;   `ReturnStorage` matching the cell's byte size and alignment;
+;; An inline global cell is static data, or is written by its initializer through
+;; the leading sret pointer, so:
+;; - static data with bytes has `Inline` storage of exactly those bytes, since a
+;;   `Word` cell's read would load its first word;
+;; - no other constant has `Inline` storage;
+;; - every `Inline` `RuntimeGlobal`'s initializer must exist in `functions` and
+;;   declare `ReturnStorage` matching the cell's byte size and alignment;
 ;; - no `Word` `RuntimeGlobal`'s initializer may declare `ReturnStorage`;
 ;; - no `Store` instruction may target an `Inline` global.
 (define (opt-verify-inline-global-storage
@@ -14781,7 +14783,8 @@
             (&mut inline-globals)
             (ir.compiler-ir-symbol-id name)
             index)]
-        [(Global _ _ (RuntimeGlobal _) _) (set! has-runtime-or-inline? true)]
+        [(Global _ _ (or (RuntimeGlobal _) (StaticArray _) (Bytes _)) _)
+          (set! has-runtime-or-inline? true)]
         [_ unit]))
     (unless has-runtime-or-inline? (return (Ok)))
     (for [index (iterator.range 0 functions.len)]
@@ -14793,7 +14796,7 @@
             index)]))
     (for [index (iterator.range 0 globals.len)]
       (match (ir.compiler-ir-global-seq-borrow globals index)
-        [(Global _ _ value (Inline size align))
+        [(Global name _ value (Inline size align))
           (match value
             [(RuntimeGlobal init)
               (let
@@ -14826,9 +14829,13 @@
                             (ir.compiler-ir-symbol-text name)
                             " does not declare the cell's storage"))))]))]
             [_
-              (return
-                (Err
-                  "optimizer verify: inline global storage without a runtime initializer"))])]
+              (when
+                (!= (ir.compiler-ir-static-value-size value) size)
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "optimizer verify: initializer does not fill inline global @"
+                      (ir.compiler-ir-symbol-text name)))))])]
         [(Global _ _ (RuntimeGlobal init) (Word))
           (let
             [fn-idx : i64
@@ -14850,7 +14857,14 @@
                           "optimizer verify: word global initializer @"
                           (ir.compiler-ir-symbol-text name)
                           " declares return storage"))))])))]
-        [_ unit]))
+        [(Global name _ value (Word))
+          (when
+            (> (ir.compiler-ir-static-value-size value) 0)
+            (return
+              (Err
+                (str_cat.str-cat
+                  "optimizer verify: static data in word global @"
+                  (ir.compiler-ir-symbol-text name)))))]))
     (when
       (> (opt_i64_i64_map.len (& inline-globals)) 0)
       (for [findex (iterator.range 0 functions.len)]

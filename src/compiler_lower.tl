@@ -18765,12 +18765,12 @@
       [(Err _) 0])
     0))
 
-;; A memory-class `RuntimeGlobal` is stored inline: its cell is the aggregate
-;; and its initializer writes through a leading hidden result pointer to it.
-;; Every other global keeps a word cell (a register group keeps its words).
-(define (lower-runtime-global-storage
-  [ctx : tc_core.TcContext]
-  [ty : ast.AstType]) : ir.CompilerIrGlobalStorage
+;; The storage of a global of type `ty`, defined here or by another object. A
+;; memory-class value is stored inline: static data is the cell's bytes, and a
+;; `RuntimeGlobal` initializer writes the cell through a leading hidden result
+;; pointer. Every other global keeps a word cell (a register group keeps its
+;; words, and a value without bytes a zero word).
+(define (lower-global-storage [ctx : tc_core.TcContext] [ty : ast.AstType]) : ir.CompilerIrGlobalStorage
   (if (> (lower-global-init-sret-size ctx (deref (& ty))) 0)
     (ir.CompilerIrGlobalStorage.Inline
       (lower-type-size ctx (& ty))
@@ -74309,13 +74309,13 @@
   (lower-global-value-ref ctx mode (& names) expr ty))
 
 ;; A compile-time-constant fixed array is static data (#8369): the global's cell
-;; points at the array's exact inline bytes instead of at storage a startup
-;; initializer fills one store at a time. Its leaves are scalar literals of
+;; is the array's exact inline bytes instead of storage a startup initializer
+;; fills one store at a time. Its leaves are scalar literals of
 ;; their element's or field's kind and string literals; its inner nodes are
 ;; array literals and struct and enum constructors. Anything else is an
 ;; unsupported global initializer, for which the caller builds a runtime
 ;; initializer with its conversions. A struct or enum global keeps its runtime
-;; initializer: its value lives inline in its cell, never behind a pointer.
+;; initializer.
 (define (lower-global-static-array
   [ctx : tc_core.TcContext]
   [names : (& LowerNameCache)]
@@ -77487,18 +77487,15 @@
             source-ty)]
         [storage : ir.CompilerIrReturnStorage
           (lower-return-storage-extern decl-ctx c-mode (& signature) abi)]
-        ;; C data, or another TypeLisp object's runtime-initialized global: a
-        ;; memory-class value is that object's inline cell.
+        ;; Another object's global: a memory-class value is that object's inline
+        ;; cell.
         [cell : ir.CompilerIrGlobalStorage
-          (if (and
-            (match (& kind)
-              [(Value) true]
-              [(Function) false])
-            (or c-abi? (ast.ast-extern-metadata-runtime-cell? metadata)))
-            (lower-runtime-global-storage
-              decl-ctx
-              (tc_core.tc-type-without-regions (deref (& resolved-ty))))
-            (ir.CompilerIrGlobalStorage.Word))]
+          (match (& kind)
+            [(Value)
+              (lower-global-storage
+                decl-ctx
+                (tc_core.tc-type-without-regions (deref (& resolved-ty))))]
+            [(Function) (ir.CompilerIrGlobalStorage.Word)])]
         [ir-ty : ast.AstType
           (if c-abi?
             signature
@@ -78318,23 +78315,13 @@
                                     [(Ok value) value])]
                                 (ir.compiler-ir-global-builder-push!
                                   (&mut cur-globals)
-                                  (match (& value)
-                                    [(RuntimeGlobal _)
-                                      (ir.CompilerIrGlobal.Global
-                                        global-symbol
-                                        (lower-global-cell-type
-                                          decl-ctx
-                                          (& global-ty))
-                                        value
-                                        (lower-runtime-global-storage
-                                          decl-ctx
-                                          global-ty))]
-                                    [_
-                                      (ir.CompilerIrGlobal.Global
-                                        global-symbol
-                                        (deref (& global-ty))
-                                        value
-                                        (Word))]))
+                                  (ir.CompilerIrGlobal.Global
+                                    global-symbol
+                                    (lower-global-cell-type
+                                      decl-ctx
+                                      (& global-ty))
+                                    value
+                                    (lower-global-storage decl-ctx global-ty)))
                                 (when
                                   (lower-provider-root? global-symbol)
                                   (match (&
