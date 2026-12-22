@@ -5484,3 +5484,65 @@ exit 0
 step slot-safe-tli
 run compile "{{dir}}/app/slot-safe.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
 exit 0
+
+# A lambda written inside `in-arena` allocates where it runs, also when it leaves
+# the body through a global or as its result.
+case callback-contract-lambda-leaves-in-arena
+file slot.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define home : arena.Arena (arena.current))
+(define (nop) : unit unit)
+(define slot : (-> unit) nop)
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (main) : i64 (in-arena home (set! slot (lambda () : unit (keep)))) (with-arena z (slot)) (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
+end-file
+file let.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define home : arena.Arena (arena.current))
+(define (nop) : unit unit)
+(define slot : (-> unit) nop)
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (main) : i64 (let [f : (-> unit) (in-arena home (lambda () : unit (keep)))] (with-arena z (f)) (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7)))))
+end-file
+file store.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define home : arena.Arena (arena.current))
+(define (nop) : unit unit)
+(define slot : (-> unit) nop)
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (main) : i64 (in-arena home (set! slot (lambda () : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb"))))) (with-arena z (slot)) (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
+end-file
+file safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define home : arena.Arena (arena.current))
+(define (nop) : unit unit)
+(define slot : (-> unit) nop)
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (main) : i64 (in-arena home (set! slot (lambda () : unit (keep)))) (slot) (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
+end-file
+step slot
+run check "{{dir}}/slot.tl"
+exit nonzero
+stderr contains error[E0205]
+step let
+run check "{{dir}}/let.tl"
+exit nonzero
+stderr contains error[E0205]
+step store
+run check "{{dir}}/store.tl"
+exit nonzero
+stderr contains error[E0205]
+step safe
+run check "{{dir}}/safe.tl"
+exit 0
+step safe-run
+run run "{{dir}}/safe.tl" --target {{host-target}}
+exit 0
