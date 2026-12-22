@@ -1,0 +1,5 @@
+# A generated cleanup is callable through its descriptor. Its owner's constructor still requires a lambda (#12715).
+cleanup_function_values|run-exit|tests/safety/cleanup_function_values.tl|42|-
+cleanup_function_imports|run-exit|tests/safety/cleanup_function_imports.tl|42|-
+cleanup_function_stdlib|run-exit|tests/safety/cleanup_function_stdlib.tl|42|-
+cleanup_constructor_value_reject|check-fail|tests/safety/cleanup_constructor_value_reject.tl|tests/safety/cleanup_constructor_value_reject.tl:4:3|error[E0206]: typecheck: constructor provider.Handle cannot be used as a function value; wrap it in a lambda
