@@ -44420,11 +44420,19 @@
       (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
       false
       (&mut uses)
-      (& func))
+      (& func)
+      (& (ir.compiler-ir-representation-index-empty)))
       [(Result next _) next])))
 
-(define (opt-lftr-entry-block) : ir.CompilerIrBlock
-  (irt.block "entry:
+;; The rotated entry: `lt 0, n` is what proves that the loop runs `n` trips.
+(define (opt-lftr-entry-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "guard:
+       %15 = lt 0, %1 : i64
+       branch %15, entry, skip
+     skip:
+       return 0
+     entry:
        %4 = gep %2, 0 : u8
        jump loop"))
 
@@ -44470,17 +44478,18 @@
   [extra : ir.CompilerIrInstrSeq]
   [compare-lhs : ir.CompilerIrValue]
   [result : ir.CompilerIrValue]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (opt-lftr-entry-block)
-    (opt-lftr-header-block)
-    (opt-lftr-body-block prefix stride extra compare-lhs)
-    (opt-lftr-exit-block result)))
+  (opt.opt-blocks-append
+    (opt-lftr-entry-blocks)
+    (ir.compiler-ir-blocks
+      (opt-lftr-header-block)
+      (opt-lftr-body-block prefix stride extra compare-lhs)
+      (opt-lftr-exit-block result))))
 
 ;; `cmp i + 1, n`: the rotated latch form the bytecode dispatch loop uses.
 (define (opt-lftr-next-form-blocks) : ir.CompilerIrBlockList
   (opt-lftr-blocks
     (ir.compiler-ir-instr-seq-empty)
-    (I64 16)
+    (I64 15)
     (ir.compiler-ir-instr-seq-empty)
     (Var 6)
     (Var 9)))
@@ -44489,7 +44498,7 @@
 (define (opt-lftr-phi-form-blocks) : ir.CompilerIrBlockList
   (opt-lftr-blocks
     (ir.compiler-ir-instr-seq-empty)
-    (I64 16)
+    (I64 15)
     (ir.compiler-ir-instr-seq-empty)
     (Var 3)
     (Var 9)))
@@ -44507,7 +44516,7 @@
 (define (opt-lftr-extra-use-blocks) : ir.CompilerIrBlockList
   (opt-lftr-blocks
     (ir.compiler-ir-instr-seq-empty)
-    (I64 16)
+    (I64 15)
     (irt.instrs "%13 = mul %3, 5 : i64")
     (Var 6)
     (Var 13)))
@@ -44522,13 +44531,12 @@
     (Var 6)
     (Var 9)))
 
-;; A surviving bounds check reads the counter, so the trip count is NOT yet
-;; known to be inside the walked allocation: the no-wrap precondition for the
-;; preheader end address fails and the loop is left alone.
+;; A surviving bounds check is a live reader of the counter, so the loop is
+;; left alone.
 (define (opt-lftr-bounds-check-blocks) : ir.CompilerIrBlockList
   (opt-lftr-blocks
     (irt.instrs "bounds_check %3, %1 message \"bounds_ok.0\"")
-    (I64 16)
+    (I64 15)
     (ir.compiler-ir-instr-seq-empty)
     (Var 6)
     (Var 9)))
@@ -44610,8 +44618,16 @@
   [compare-lhs : ir.CompilerIrValue]
   [checked? : bool]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
-    (irt.blocks "exit:
-             return %9")
+    (irt.blocks
+      "exit:
+             return %9
+           skip:
+             return 0")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "guard")
+      (opt-test-instrs
+        (ir.ir-binop 15 (Lt) counter-seed (Var 1) (I64))
+        (irt.instr "branch %15, entry, skip")))
     (irt.block "entry:
          %4 = add %2, 5 : i64
          jump loop")
@@ -44651,8 +44667,8 @@
 
 ;; LFTR-SUM: the counter retires onto the sum phi's advanced value -- with a
 ;; literal seed and the increment in the compare, and with a VAR seed and the
-;; increment's copy hop in the compare; a bounds check reading the sum keeps
-;; the loop as it is.
+;; increment's copy hop in the compare. A bounds check reading the sum is no
+;; obstacle: the end test is exact whatever the check decides.
 (define (compiler-optimize-lftr-sum-self-test) : i64
   (let
     [lit-func : ir.CompilerIrFunction
@@ -44709,13 +44725,102 @@
               0)
             8))
         8]
-      [(not
-          (=
-            (opt-count-phi-blocks
-              (ir.compiler-ir-block-list-view checked-blocks))
-            2))
+      [(!=
+          (opt-count-phi-blocks (ir.compiler-ir-block-list-view checked-blocks))
+          1)
         9]
       [else 42])))
+
+;; Which partners may carry the exit test when nothing bounds the values they
+;; reach. `mode` picks the entry, the partner and the bound; the counter runs
+;; 0, 1, ... and is retired when only the partner's phi is left.
+;;   0 sum + 3       1 sum + 3, loop entered unguarded
+;;   2 sum + 2       3 sum + 4 (2^62 trips come back to the same sum)
+;;   4 gep 16, n     5 gep 16, literal bound
+;;   6 gep 16, bound = length of the walked array
+;;   7 gep 16, bound = length of another array
+;;   8 sum + 3 under `le`
+(define (opt-lftr-wrap-function [mode : i64]) : ir.CompilerIrFunction
+  (let
+    [pointer? : bool (and (>= mode 4) (<= mode 7))]
+    [bound : String
+      (cond [(= mode 5) "9"] [(or (= mode 6) (= mode 7)) "%5"] [else "%0"])]
+    (irt.func
+      (str_cat.str-cat
+        "function @lftr_wrap(n=%0:i64, q=%1:i64, a=%2:(__tl_dyn-array i64), b=%3:(__tl_dyn-array i64)) -> i64 vars 20 {
+         guard:
+         %4 = gep "
+        (if (= mode 7)
+          "%3"
+          "%2")
+        ", 1 : i64
+         %5 = load %4 : i64
+         %6 = gep %2, 0 : i64
+         %7 = load %6 : u64
+         %8 = gep %7, 0 : u8\n"
+        (if (= mode 1)
+          "jump entry\n"
+          (str_cat.str-cat
+            "%9 = lt 0, "
+            (& bound)
+            " : i64\nbranch %9, entry, skip\n"))
+        "skip:
+         return 0
+         entry:
+         jump loop
+         loop:
+         %10 = phi [0, entry], [%12, loop] : i64
+         %11 = phi ["
+        (if pointer?
+          "%8"
+          "%1")
+        ", entry], [%13, loop] : i64
+         %12 = add %10, 1 : i64
+         %13 = "
+        (if pointer?
+          "gep %11, 16 : u8"
+          (cond
+            [(= mode 2) "add %11, 2 : i64"]
+            [(= mode 3) "add %11, 4 : i64"]
+            [else "add %11, 3 : i64"]))
+        "\n%14 = "
+        (if (= mode 8)
+          "le"
+          "lt")
+        " %12, "
+        (& bound)
+        " : i64
+         branch %14, loop, exit
+         exit:
+         return %11
+         }"))))
+
+(define (compiler-optimize-lftr-wrap-self-test) : i64
+  (for [mode (iterator.range 0 9)]
+    (let
+      [func (opt-lftr-wrap-function mode)]
+      [uses : opt.OptUseCache (opt.opt-use-cache-new)]
+      [out
+        (match (opt.opt-lftr-function-with-context-result
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
+          false
+          (&mut uses)
+          (& func)
+          (& (ir.compiler-ir-representation-index-empty)))
+          [(Result next _) next])]
+      [retired? : bool (or (= mode 0) (= mode 2) (= mode 5) (= mode 6))]
+      (unless
+        (and
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+          (=
+            (opt-count-phi-blocks
+              (ir.compiler-ir-block-list-view (opt.opt-function-blocks out)))
+            (if retired?
+              1
+              2)))
+        (return (+ mode 1)))))
+  42)
 
 (define (compiler-optimize-lftr-self-test) : i64
   (let
@@ -44783,7 +44888,7 @@
               1)
             34))
         8]
-      ;; end = seed + n * 16, so a multiply plus the gep land in the preheader.
+      ;; end = seed + n * 15, so a multiply plus the gep land in the preheader.
       [(not
           (=
             (opt-lftr-def-count-blocks
@@ -96364,6 +96469,10 @@ return 5
     (compiler-optimize-lftr-sum-self-test)
     42
     "compiler-optimize-lftr-sum-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-lftr-wrap-self-test)
+    42
+    "compiler-optimize-lftr-wrap-self-test")
   (test.assert-i64-eq
     (compiler-optimize-lftr-self-test)
     42

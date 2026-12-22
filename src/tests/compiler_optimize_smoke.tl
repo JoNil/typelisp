@@ -3816,6 +3816,8 @@
 
 (test lftr-sum (smoke-require-42 (ot.compiler-optimize-lftr-sum-self-test)))
 
+(test lftr-wrap (smoke-require-42 (ot.compiler-optimize-lftr-wrap-self-test)))
+
 (test
   inline-converted-leaf
   (smoke-require-42 (ot.compiler-optimize-inline-converted-leaf-self-test)))
