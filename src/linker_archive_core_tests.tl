@@ -48,6 +48,32 @@
         (test.assert-i64-eq (array-length directory.members) 0 "empty archive")]
       [_ (test.assert-true false "empty archive must scan")])))
 
+(test
+  archive-directory-of-many-members
+  (let
+    [one : String (one-member)]
+    [data : String "!<arch>\n"]
+    [policy : archive.ArchiveProfile (profile)]
+    [caps : archive.ArchiveLimits (limits)]
+    (for [_ (iterator.range 0 300)]
+      (set! data (cat.str-cat data (string.substring (& one) 8 64))))
+    (set! caps.max-members 300)
+    (match (archive.scan (& data) (identity) (& policy) caps)
+      [(Scanned directory)
+        (test.assert-i64-eq (array-length directory.members) 300 "every member")
+        (for [i (iterator.range 0 300)]
+          (let
+            [m (& (array-ref directory.members i))]
+            (test.assert-i64-eq m.id.ordinal i "ordinal")
+            (test.assert-i64-eq m.id.header-offset (+ 8 (* 64 i)) "header")
+            (test.assert-i64-eq m.payload-offset (+ 68 (* 64 i)) "payload")
+            (test.assert-i64-eq m.payload-size 3 "size")
+            (test.assert-i64-eq
+              (cast (array-ref m.raw-name 3) : i64)
+              47
+              "raw name")))]
+      [_ (test.assert-true false "many members")])))
+
 (define (assert-open) : unit
   (let
     [data : String (one-member)]

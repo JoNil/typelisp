@@ -296,6 +296,18 @@
         (return (ProfileFailed (InvalidProfile) index))))
     (ProfileReady (- (- work 13) (* patterns 17)))))
 
+;; A copy of the first `count` members in an array of `capacity`.
+(define (resized
+  [from : (& (__tl_dyn-array ArchiveMember))]
+  [count : i64]
+  [capacity : i64]) : (__tl_dyn-array ArchiveMember)
+  (let
+    [out : (__tl_dyn-array ArchiveMember)
+      (__tl_make-array ArchiveMember capacity)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref out i) (array-ref from i)))
+    out))
+
 (define (scan
   [data : (& input str)]
   [identity : ArchiveIdentity]
@@ -312,6 +324,7 @@
     [ordinal : i64 0]
     [specials : i64 0]
     [cursor : i64 8]
+    [members : (__tl_dyn-array ArchiveMember) (__tl_make-array ArchiveMember 0)]
     (unless
       (valid-limits? (& limits))
       (return (ScanFailed (ArchiveError (InvalidLimits) identity -1 0))))
@@ -334,9 +347,8 @@
         (>= ordinal (/ limits.max-retained-bytes retained-member-bytes))
         (return
           (ScanFailed (ArchiveError (RetainedLimit) identity ordinal cursor))))
-      ;; Two header reads, one sixteen-byte name copy, one padding byte,
-      ;; optional SDK timestamp comparisons, and two comparisons per pattern. This
-      ;; reserves the fill pass before allocating the exact-size directory.
+      ;; Two charges per header byte, one sixteen-byte name copy, one padding
+      ;; byte, optional SDK timestamp comparisons, and two comparisons per pattern.
       (when
         (or (< work header-work) (> patterns (/ (- work header-work) 32)))
         (return (ScanFailed (ArchiveError (WorkLimit) identity ordinal cursor))))
@@ -364,6 +376,22 @@
                   (ScanFailed
                     (ArchiveError (SpecialLimit) identity ordinal cursor))))
               (+= specials 1))
+            (when
+              (= ordinal (array-length members))
+              (set! members (resized (& members) ordinal (+ (* ordinal 4) 1))))
+            ;; `read-header` ran on a complete sixty-byte header.
+            (set!
+              (array-ref members ordinal)
+              (ArchiveMember
+                (ArchiveMemberId identity ordinal cursor)
+                payload
+                size
+                (unsafe
+                  (ptr-read
+                    (ptr-cast
+                      (ptr-offset (string-data data) cursor)
+                      : (Ptr (Array u8 16)))))
+                special))
             (set! cursor (+ payload size))
             (when
               (!= (% cursor 2) 0)
@@ -378,37 +406,14 @@
                       (ArchiveError (BadPadding) identity ordinal cursor))))
                 (+= cursor 1))))])
       (+= ordinal 1))
-    (let
-      [members : (__tl_dyn-array ArchiveMember)
-        (__tl_make-array ArchiveMember ordinal)]
-      [at : i64 8]
-      (for [index (iterator.range 0 ordinal)]
-        (match (read-header data at profile)
-          [(HeaderFailed kind offset)
-            (return (ScanFailed (ArchiveError kind identity index offset)))]
-          [(Header size special)
-            (let
-              [name : (Array u8 16) (make-array u8 16)]
-              [byte : i64 0]
-              [end : i64 (+ (+ at 60) size)]
-              (for [byte (iterator.range 0 16)]
-                (set!
-                  (array-ref name byte)
-                  (cast (string.string-ref data (+ at byte)) : u8)))
-              (set!
-                (array-ref members index)
-                (ArchiveMember
-                  (ArchiveMemberId identity index at)
-                  (+ at 60)
-                  size
-                  name
-                  special))
-              (set!
-                at
-                (if (and (< end length) (!= (% end 2) 0))
-                  (+ end 1)
-                  end)))]))
-      (Scanned (ArchiveDirectory data identity profile.tag members limits work)))))
+    (Scanned
+      (ArchiveDirectory
+        data
+        identity
+        profile.tag
+        (resized (& members) ordinal ordinal)
+        limits
+        work))))
 
 ;; A session is the single load-once owner for one consumer's archive input.
 ;; It stores claim bits, never parsed objects, symbols or resolver decisions.

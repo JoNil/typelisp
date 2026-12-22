@@ -39272,9 +39272,21 @@
           (tc-env-after-cache-expanded-prefix env prefix-count))]
       [else (tc-env-with-cache-mode env false)])))
 
+;; Whether ENV is itself one explicit cache of its whole spine.
+(define (tc-env-flat-cache? [env : TcTypeEnv]) : bool
+  (and
+    (< env.head -1)
+    (let
+      [cache : TcTypeEnvCache
+        (tc-type-env-cache-at
+          (tc-type-env-cache-ptr env.store (tc-type-env-cache-index env.head)))]
+      (and (not cache.scan-through) (not cache.partial)))))
+
 ;; Explicit top-env/module caches: marker scans terminate here.
 (define (tc-env-with-cache [env : TcTypeEnv]) : TcTypeEnv
-  (tc-env-with-cache-mode env false))
+  (if (tc-env-flat-cache? env)
+    env
+    (tc-env-with-cache-mode env false)))
 
 ;; Threshold-compaction caches inside function-body spines: partial lookup
 ;; cache for the newest bind window; marker scans keep scanning the full spine.
@@ -43852,6 +43864,14 @@
     (match (tc-context-program ctx)
       [(Program decls-box)
         (tc-stdlib-check-comptime-declaration-surface-list (deref decls-box) "")]))
+  ;; This compiler build checked the shapes when it wrote the interface.
+  (when
+    (>=
+      (tc-tli-hydrated-module-provenance-id
+        ctx
+        cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+      0)
+    (return Ok))
   (try
     (tc-stdlib-check-enum
       ctx
@@ -51503,6 +51523,14 @@
   (tc-lazy-import-stub-storage-ensure-for-state!
     (tc-job-state-lazy-import state)))
 
+(define (tc-lazy-import-stub-home [importer-module-id : i64] [alias-id : i64]) : i64
+  (bit-and
+    (+ (* importer-module-id 2654435761) (* alias-id 40503))
+    (- tc-lazy-import-stub-capacity 1)))
+
+(define (tc-lazy-import-alias-home [alias-id : i64]) : i64
+  (bit-and (* alias-id 40503) (- tc-lazy-import-stub-capacity 1)))
+
 ;; Return either the matching slot or the first empty slot. Slots store
 ;; interleaved `(module-id + 1, alias-id, target-id)` triples so lookups hit
 ;; one cache line instead of chasing three separate record arrays.
@@ -51515,10 +51543,7 @@
       (unsafe
         (deref data).index-slots)]
     [module-key : i64 (+ importer-module-id 1)]
-    [cursor : i64
-      (bit-and
-        (+ (* importer-module-id 2654435761) (* alias-id 40503))
-        (- tc-lazy-import-stub-capacity 1))]
+    [cursor : i64 (tc-lazy-import-stub-home importer-module-id alias-id)]
     [probes : i64 0]
     [out : i64 -1]
     [done : bool false]
@@ -51556,8 +51581,7 @@
     [alias-ids : (__tl_dyn-array i64)
       (unsafe
         (deref data).alias-ids)]
-    [cursor : i64
-      (bit-and (* alias-id 40503) (- tc-lazy-import-stub-capacity 1))]
+    [cursor : i64 (tc-lazy-import-alias-home alias-id)]
     [probes : i64 0]
     [out : i64 -1]
     [done : bool false]
@@ -51575,18 +51599,31 @@
             (+= probes 1)))))
     out))
 
+;; Empty the slots the records filled. Probing is linear and never deletes, so a
+;; record's entry lies in the filled run that starts at its home slot, and
+;; clearing to the end of the run leaves no entry past a hole.
 (define (tc-lazy-import-stub-index-reset! [state : TcLazyImportState]) : unit
   (let
     [data : (Ptr TcLazyImportStateData) (tc-lazy-import-state-view state)]
-    [slots : (__tl_dyn-array i64)
-      (unsafe
-        (deref data).index-slots)]
-    [alias-slots : (__tl_dyn-array i64)
-      (unsafe
-        (deref data).alias-slots)]
-    (for [slot (iterator.range 0 tc-lazy-import-stub-capacity)]
-      (set! (array-ref slots (* slot 3)) 0)
-      (set! (array-ref alias-slots slot) 0))))
+    [mask : i64 (- tc-lazy-import-stub-capacity 1)]
+    (unsafe
+      (let
+        [slots : (__tl_dyn-array i64) (deref data).index-slots]
+        [alias-slots : (__tl_dyn-array i64) (deref data).alias-slots]
+        (for [index (iterator.range 0 (deref data).record-count)]
+          (let
+            [alias-id : i64 (array-ref (deref data).alias-ids index)]
+            [cursor : i64
+              (tc-lazy-import-stub-home
+                (array-ref (deref data).module-ids index)
+                alias-id)]
+            [alias-cursor : i64 (tc-lazy-import-alias-home alias-id)]
+            (while (!= (array-ref slots (* cursor 3)) 0)
+              (set! (array-ref slots (* cursor 3)) 0)
+              (set! cursor (bit-and (+ cursor 1) mask)))
+            (while (!= (array-ref alias-slots alias-cursor) 0)
+              (set! (array-ref alias-slots alias-cursor) 0)
+              (set! alias-cursor (bit-and (+ alias-cursor 1) mask)))))))))
 
 (define (tc-lazy-import-stubs-reset-for-state! [state : TcMacroState]) : unit
   (macro-alias-index-invalidate! state)
@@ -51597,10 +51634,7 @@
       (tc-lazy-import-state-ptr lazy-state)]
     [source-names : ci.InternSourceNameSessionHandle
       (tc-macro-state-source-names state)]
-    ;; Index slots are written only with a record, so with none they are zero.
-    [recorded? : bool
-      (unsafe
-        (> (deref data).record-count 0))]
+    (tc-lazy-import-stub-index-reset! lazy-state)
     (unsafe
       (set! (deref data).record-count 0)
       (set! (deref data).summary-backed-count 0)
@@ -51610,8 +51644,7 @@
         (ci.intern-source-name-session-handle-table-id source-names))
       (set!
         (deref data).intern-generation
-        (ci.intern-source-name-session-handle-reset-generation source-names)))
-    (when recorded? (tc-lazy-import-stub-index-reset! lazy-state))))
+        (ci.intern-source-name-session-handle-reset-generation source-names)))))
 
 (define (tc-lazy-import-stubs-reset-for-job! [state : TcJobState]) : unit
   (tc-lazy-import-stubs-reset-for-state! (tc-job-state-macro-state state)))
@@ -85326,8 +85359,8 @@
 ;; The free-name walkers: whether an expression names one of `names` where
 ;; `bound` does not shadow it, as a read or a `set!` target. With `sets-only?`
 ;; only assignments count (a `set!` target or the root of a `replace` place);
-;; lambda capture checks use that to reject mutation of captured bindings while
-;; allowing local parameter/let assignment inside the lambda.
+;; the spawn capture check uses that to reject mutation of captured bindings
+;; while allowing local parameter/let assignment inside the lambda.
 (define (tc-expr-uses-free-names?
   [expr-bases : i64]
   [expr : (& ast.AstExpr)]
@@ -85735,14 +85768,6 @@
                 (& bound)
                 false)
               (cond
-                [(tc-expr-uses-free-name-ref?
-                    expr-bases
-                    (& body)
-                    (& name)
-                    (& bound)
-                    true)
-                  (return
-                    (Err "typecheck: lambda cannot assign captured binding"))]
                 [(tc-type-env-scoped-carrier-cleanup-owner-active? carrier key)
                   (return
                     (tc-err-unit
@@ -119613,10 +119638,9 @@
       unit
       (macro-generation-destroy! retired))))
 
-;; The checked-lowering pipeline compacts its parsed program before macro
-;; expansion.  Keep an explicit proof of whether expansion changed the program
-;; so lowering can retain that first compact generation when the walk only
-;; shared declarations.  This is deliberately independent of dispatch counts:
+;; Keep an explicit proof of whether expansion changed the program, so a walk
+;; that only shared declarations returns its input. This is deliberately
+;; independent of dispatch counts:
 ;; declaration/import splices, generated-file loads, compatibility rewrites,
 ;; and post-walk generated-declaration normalization all note the same signal.
 (cfg
@@ -124603,7 +124627,7 @@
 
 (define (macro-unop-symbol-id [op : ast.AstUnOp]) : i64
   (match op
-    [(Neg) (cbi.compiler-builtin-ctfe "-")]
+    [(Neg) (ci.intern "neg")]
     [(Not) (cbi.compiler-builtin-ctfe "not")]
     [(BitNot) (cbi.compiler-builtin-ctfe "bit-not")]))
 
@@ -125498,7 +125522,7 @@
     [(LaneValue _) (ci.intern "lane-value")]
     [(Binary op _ _) (macro-binop-symbol-id op)]
     [(ArrayRef _ _) (cbi.compiler-builtin-ctfe "array-ref")]
-    [(Replace _ _) (cbi.compiler-builtin-ctfe "expr-replace")]
+    [(Replace _ _) (ci.intern "replace!")]
     [(ArrayPush _ _) (ci.intern "__tl_array-push!")]
     [(StringRef _ _) (cbi.compiler-builtin-ctfe "string-ref")]
     [(PtrWrite _ _) (cbi.compiler-builtin-ctfe "ptr-write!")]
@@ -144617,9 +144641,8 @@
 ;; directly instead of recursively visiting every already-stable declaration.
 ;;
 ;; When the structural-change proof says the walk rebuilt only temporary list
-;; spines, return the original stable program and paths directly. This is the
-;; same proof used by lower's retain-macro-source fast path, applied early
-;; enough that specialization never observes a scratch-backed result.
+;; spines, return the original stable program and paths directly, early enough
+;; that specialization never observes a scratch-backed result.
 ;; Move one expansion result out of its generation and into the committed pool.
 ;; Everything the survivor still owns in the generation is rebuilt in the pool's
 ;; base arena; every node id below the shared bases is left alone. Leaves the
@@ -145711,6 +145734,130 @@
         (ast.ast-decl-list-ref-borrowed decls index)))
       (+= index 1))
     (- index start)))
+
+;; Drop the hydrated expression macros nothing after expansion can name, so the
+;; later phases never visit them. The checks that remain look a macro up by its
+;; bare name in the module being checked (a callable binding may not hide one),
+;; through a selected or flat import, or as the generator of a declaration. So
+;; the prelude, every module such an import targets, a module that also holds
+;; source or template rows, and every declaration-emitting macro keep theirs.
+(define (macro-program-drop-spent
+  [job : TcJobState]
+  [expr-bases : i64]
+  [decls : ast.AstDeclList]
+  [paths : ast.AstDeclPathList]) : MacroSegmentedProgramFlatView
+  (when
+    (= (tc-job-state-tli-facts-ptr job) 0)
+    (return (MacroSegmentedProgramFlatView decls paths)))
+  (let
+    [facts : tli_hydrate.TliHydratedFacts
+      (unsafe
+        (ptr-read
+          (int->ptr
+            (cast (tc-job-state-tli-facts-ptr job) : u64)
+            : (Ptr tli_hydrate.TliHydratedFacts))))]
+    [count : i64 (ast.ast-decl-list-len (& decls))]
+    [kept-modules : tc_i64_i64_map.Map (tc_i64_i64_map.new)]
+    [spent : i64 0]
+    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
+    [run-end : i64 0]
+    (tc_i64_i64_map.insert-ref!
+      (&mut kept-modules)
+      cbi.compiler-builtin-id-core-macros-module
+      1)
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+        [(Module next)
+          (set! module-id next)
+          (set!
+            run-end
+            (+
+              index
+              1
+              (macro-hydrated-inert-run-length
+                expr-bases
+                (& decls)
+                (& paths)
+                0
+                (+ index 1)
+                count
+                next
+                (tli_hydrate.tli-hydrated-facts-module-provenance-id
+                  (& facts)
+                  next))))]
+        [_
+          (when
+            (>= index run-end)
+            (tc_i64_i64_map.insert-ref! (&mut kept-modules) module-id 1))
+          (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+            [(DefMacro _ _ _ _ _) (+= spent 1)]
+            ;; A nested body may hold imports of its own.
+            [(ModuleBody _ _)
+              (return (MacroSegmentedProgramFlatView decls paths))]
+            [(Import _ (Spec kind _ (Some target) (Some alias) _))
+              (when
+                (or
+                  (= alias cbi.compiler-builtin-id-fix-empty)
+                  (match kind
+                    [(ModuleItem _) true]
+                    [_ false]))
+                (tc_i64_i64_map.insert-ref! (&mut kept-modules) target 1))]
+            [_ unit])]))
+    ;; Dropping copies every row kept, so a few macros in a large program are
+    ;; cheaper to carry along.
+    (when
+      (<= (* spent 8) count)
+      (return (MacroSegmentedProgramFlatView decls paths)))
+    (let
+      [out : ast.AstDeclList (ast.ast-decl-list-with-capacity count)]
+      [out-paths : ast.AstDeclPathList
+        (ast.ast-decl-path-list-with-capacity count)]
+      [run-start : i64 0]
+      (set! module-id cbi.compiler-builtin-id-fix-empty)
+      (for [index (iterator.range 0 (+ count 1))]
+        (let
+          [keep? : bool
+            (and
+              (< index count)
+              (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+                [(Module next)
+                  (set! module-id next)
+                  true]
+                [(DefMacro _ _ _ ret _)
+                  (or
+                    (tc-macro-result-decl-emitting? ret)
+                    (tc_i64_i64_map.contains? (& kept-modules) module-id))]
+                [_ true]))]
+          (if keep?
+            (begin
+              (ast.ast-decl-list-push-from
+                (&mut out)
+                (& decls.slots)
+                (+ decls.offset index))
+              (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                (&mut out-paths)
+                (ast.ast-decl-path-list-get (& paths) index "")
+                (ast.ast-decl-path-list-owner-id
+                  (& paths)
+                  index
+                  cbi.compiler-builtin-id-fix-empty)
+                (ast.ast-decl-path-list-provenance-id
+                  (& paths)
+                  index
+                  cbi.compiler-builtin-id-fix-empty)))
+            (begin
+              ;; Each kept run keeps its rows' source positions.
+              (when
+                (< run-start index)
+                (parser.compiler-parse-decl-origin-register-alias-record!
+                  (& out)
+                  (- (ast.ast-decl-list-len (& out)) (- index run-start))
+                  (- index run-start)
+                  (parser.compiler-parse-decl-list-storage-key (& decls))
+                  (+ decls.offset run-start)
+                  false))
+              (set! run-start (+ index 1))))))
+      (MacroSegmentedProgramFlatView out out-paths))))
 
 ;; The pre-expansion CTFE prescan records two whole-program facts in the macro
 ;; state:
@@ -147831,47 +147978,90 @@
         (ResultMacroSpliceApply.Ok next-ctx next-top-env)]
       [(Err diag) (ResultMacroSpliceApply.Err diag)])))
 
-;; Every macro is known and no template is specialized away yet.
+;; Whether a hydrated module also holds rows of another provider, such as a root
+;; that declares `(module stdlib.string)`, or the prelude holds any its interface
+;; does not.
+(define (macro-program-joins-hydrated?
+  [ctx : TcContext]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]) : bool
+  (let
+    [provenance-id : i64 -1]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(ModuleBody _ _) (return true)]
+        [(Module next)
+          (set! provenance-id (tc-tli-hydrated-module-provenance-id ctx next))
+          (when
+            (and
+              (< provenance-id 0)
+              (or
+                (= next cbi.compiler-builtin-id-core-macros-module)
+                (= next cbi.compiler-builtin-id-core-macros-legacy-module)))
+            (return true))]
+        [_ unit])
+      (when
+        (and
+          (>= provenance-id 0)
+          (!=
+            (ast.ast-decl-path-list-provenance-id paths index -1)
+            provenance-id))
+        (return true)))
+    false))
+
+;; Every macro is known and no template is specialized away yet. The producer
+;; checked the names of a hydrated module against the macros its rows can see:
+;; its own, the prelude's, and those its imports bind, all hydrated too. A row
+;; that joins any of them can hide a name, so then every module is checked.
 (define (macro-check-declared-names
   [ctx : TcContext]
   [env : TcTypeEnv]
   [result : ResultMacroDeclsWithPaths]) : ResultMacroDeclsWithPaths
   (match (& result)
     [(Ok decls paths)
-      (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-        (let
-          [decl (ast.ast-decl-list-ref-borrowed decls index)]
-          (match decl
-            [(Module next)
-              (set!
-                ctx
-                (tc-context-with-module-id
+      (let
+        [joined? : bool (macro-program-joins-hydrated? ctx decls paths)]
+        [checked? : bool false]
+        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+          (let
+            [decl (ast.ast-decl-list-ref-borrowed decls index)]
+            (match decl
+              [(Module next)
+                (set!
+                  checked?
+                  (and
+                    (not joined?)
+                    (>= (tc-tli-hydrated-module-provenance-id ctx next) 0)))
+                (set!
                   ctx
-                  (if (csym.compiler-symbol-root-module-id? next)
+                  (tc-context-with-module-id
+                    ctx
+                    (if (csym.compiler-symbol-root-module-id? next)
+                      ""
+                      (tc-env-key-name-text next))
+                    next))]
+              [_ unit])
+            (when checked? (continue))
+            (match (tc-declared-names-check ctx env decl)
+              [(Err message)
+                ;; A name an import binds too is reported at the import.
+                (try
+                  (cload.compiler-load-check-expanded-unqualified-imports
                     ""
-                    (tc-env-key-name-text next))
-                  next))]
-            [_ unit])
-          (match (tc-declared-names-check ctx env decl)
-            [(Err message)
-              ;; A name an import binds too is reported at the import.
-              (try
-                (cload.compiler-load-check-expanded-unqualified-imports
-                  ""
-                  decls
-                  paths))
-              (return
-                (Err
-                  (box
-                    (tc-typecheck-diag-with-origin-and-path
-                      (tc-context-pools-ref ctx)
-                      (parser.compiler-parse-decl-list-storage-key decls)
-                      (+ decls.offset index)
-                      decl
-                      (ast.ast-decl-path-list-get paths index "")
-                      ;; 1:1 stands for the declaration's own position.
-                      (tc-located-error (ast.ast-source-span 1 1 1 1) message)))))]
-            [(Ok) unit])))]
+                    decls
+                    paths))
+                (return
+                  (Err
+                    (box
+                      (tc-typecheck-diag-with-origin-and-path
+                        (tc-context-pools-ref ctx)
+                        (parser.compiler-parse-decl-list-storage-key decls)
+                        (+ decls.offset index)
+                        decl
+                        (ast.ast-decl-path-list-get paths index "")
+                        ;; 1:1 stands for the declaration's own position.
+                        (tc-located-error (ast.ast-source-span 1 1 1 1) message)))))]
+              [(Ok) unit]))))]
     [(Err _) unit])
   result)
 
@@ -157986,7 +158176,9 @@
       (and
         (>= prov 0)
         (= (ast.ast-decl-path-list-provenance-id paths marker-index -1) prov)
-        (= (tc-context-semantic-observer ctx).address 0)
+        (not
+          (tc-semantic-observer-expression-active?
+            (tc-context-semantic-observer ctx)))
         (not (macro-segmented-program-active? (tc-context-job-state ctx)))
         (not (tc-checked-let-binding-facts-complete-required? facts)))
       (return (TcInertRunSkip -1 run-summary)))
@@ -159054,7 +159246,6 @@
   [job-state : TcJobState]) : unit
   (let
     [macro-state : TcMacroState (tc-job-state-macro-state job-state)]
-    ;; Checked lowering can retire the load/source pools before its macro pass.
     ;; Surface summaries are about to be destroyed, but lazy macro bodies may
     ;; still need their definition-site import aliases. Distill those aliases
     ;; into the id-only stub table while the summary strings are alive.

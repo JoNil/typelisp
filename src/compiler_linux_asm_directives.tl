@@ -116,6 +116,7 @@
       [ty : i64
         (cond
           [(string.eq (& type-text) "@nobits") 8]
+          [(string.eq (& type-text) "@init_array") 14]
           [(or
               (string.eq (& type-text) "")
               (string.eq (& type-text) "@progbits"))

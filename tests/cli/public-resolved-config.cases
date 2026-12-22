@@ -339,9 +339,9 @@ in file {{dir}}/worker.log
 contains worker intercepted
 in file {{dir}}/doctest-worker.log
 contains doctest worker intercepted
-sh cmp "{{dir}}/dep/target/dev/libworker_dep.a" "{{dir}}/serial/libworker_dep.a"
-sh cmp "{{dir}}/dep/target/dev/libworker_dep.a.runtime-inputs" "{{dir}}/serial/libworker_dep.a.runtime-inputs"
-sh ! grep -Fq original-native-input "{{dir}}/dep/target/dev/libworker_dep.a.runtime-inputs" "{{dir}}/target/dev/worker_parent.runtime-inputs"
+sh cmp "{{dir}}/dep/target/dev/deps/libworker_dep.a" "{{dir}}/serial/deps/libworker_dep.a"
+sh cmp "{{dir}}/dep/target/dev/deps/libworker_dep.a.runtime-inputs" "{{dir}}/serial/deps/libworker_dep.a.runtime-inputs"
+sh ! grep -Fq original-native-input "{{dir}}/dep/target/dev/deps/libworker_dep.a.runtime-inputs" "{{dir}}/target/dev/worker_parent.runtime-inputs"
 end-if
 
 # A native link input switches the bin to the C-runtime link, which still
@@ -388,7 +388,7 @@ in file {{dir}}/typelisp.pkg
 contains invalid
 in file {{dir}}/dep/typelisp.pkg
 contains invalid
-in file {{dir}}/dep/target/dev/libworker_dep.a.runtime-inputs
+in file {{dir}}/dep/target/dev/deps/libworker_dep.a.runtime-inputs
 contains archive-profile 9:gnu-ar-v1
 contains archive-route 28:in-process-assembler-exports
 not-contains runtime artifact tool
