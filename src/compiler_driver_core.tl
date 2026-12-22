@@ -3327,9 +3327,9 @@
         (be_state.compiler-backend-state-set-optimize-for-size!
           backend-state
           (opt_level.opt-level-size? opt-level))
-        (be_state.compiler-backend-state-set-entry-parameter-span!
+        (be_state.compiler-backend-state-set-entry-span!
           backend-state
-          (compiler_lower.compiler-lower-state-entry-parameter-span lower-state))
+          (compiler_lower.compiler-lower-state-entry-span lower-state))
         ;; Ordinary emission and Windows COFF batches share this last walk
         ;; over the surviving startup globals and post-specialization bodies.
         (Program

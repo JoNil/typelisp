@@ -878,9 +878,9 @@
   [debug-formals
     : ir.CompilerDebugFormals
     (unobserved ir.CompilerDebugFormals.None)]
-  ;; Where the entry `main` declares its first parameter. Only an executable
-  ;; rejects one, so the backend decides and this is just the location.
-  [entry-parameter-span
+  ;; Where the entry `main` declares its first parameter, else a return type an
+  ;; executable rejects. The backend decides, so this is just the location.
+  [entry-span
     : ir.CompilerMaybeSourceSpan
     (unobserved ir.CompilerMaybeSourceSpan.No)]
   [program-has-in-arena : i64 (unobserved -1)]
@@ -9287,7 +9287,7 @@
   (compiler-lower-state-set-debug-formals!
     lower-state
     (ir.CompilerDebugFormals.None))
-  (compiler-lower-state-set-entry-parameter-span! lower-state (No))
+  (compiler-lower-state-set-entry-span! lower-state (No))
   (compiler-lower-checked-dest-pools-clear! lower-state))
 
 (define (lower-reset-file-state!) : unit
@@ -78858,12 +78858,14 @@
                               logical-module-id
                               name
                               (lower-name-id-text lower-state name))]
-                          [_entry-parameter : unit
+                          [_entry : unit
                             (when
                               (and
                                 (= logical-id cbi.compiler-builtin-id-fix-main)
-                                (> params.len 0))
-                              (compiler-lower-state-set-entry-parameter-span!
+                                (or
+                                  (> params.len 0)
+                                  (not (ast.ast-type-entry-result? (& ret)))))
+                              (compiler-lower-state-set-entry-span!
                                 lower-state
                                 (Some
                                   (ffi_abi.ffi-abi-span-ast

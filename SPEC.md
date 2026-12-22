@@ -3877,7 +3877,8 @@ Defines a named function.
   supplies its own private harness entry.
   An executable's `main` takes no parameters: those same commands reject one
   that declares any, at the first parameter, and a program reads its arguments
-  with `arg-count` and `arg` from `stdlib.io`.
+  with `arg-count` and `arg` from `stdlib.io`. They reject any other return
+  type of `main`, including `never` and a struct around an `i64`, at that type.
 - Recursion is supported.
 - Varargs are **not** supported.
 
