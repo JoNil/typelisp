@@ -556,7 +556,6 @@
             (set!
               (array-ref g.symbols.slots b).size
               (array-ref g.symbols.slots id).size)
-            (set! (deref g).winners-current false)
             (when
               (and
                 (= (graph.winner g b) b)

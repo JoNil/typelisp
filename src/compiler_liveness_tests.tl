@@ -7,10 +7,12 @@
 ;; production module keeps only the analyzer itself.
 (import stdlib.iterator)
 (import compiler_liveness as live)
+(import compiler_dirty_arena_test_support as dirty_support)
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
 (import compiler_ast_types as ast)
 (import stdlib.io)
+(cfg test (import stdlib.test))
 
 (define (compiler-live-set5 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64]) : live.CompilerLiveI64Set
   (let
@@ -869,6 +871,88 @@
       (live.compiler-live-set-contains? uses 7)
       (not (live.compiler-live-set-contains? uses 9)))))
 
+(define (compiler-live-test-initialized-label-map [count : i64]) : live.CompilerLiveLabelMap
+  (let
+    [need : i64 (* count 2)]
+    [cap : i64 2]
+    (while (< cap need)
+      (set! cap (shl cap 1)))
+    (live.CompilerLiveLabelMap
+      (__tl_make-array i64 cap)
+      (__tl_make-array i32 cap)
+      (- cap 1))))
+
+(define (compiler-live-test-label-map-keys-contained?
+  [span : (& span dirty_support.TestDirtyArenaSpan)]
+  [map : (& map live.CompilerLiveLabelMap)]) : bool
+  (dirty_support.test-dirty-arena-contains?
+    span
+    (unsafe
+      (ptr->int (__tl_array-data map.keys)))
+    (* (array-length map.keys) (comptime (size-of (type i64))))))
+
+(define (compiler-live-test-label-map-vals-clear?
+  [map : (& map live.CompilerLiveLabelMap)]) : bool
+  (let
+    [vals : (__tl_dyn-array i32) map.vals]
+    [length : i64 (array-length vals)]
+    [ok : bool true]
+    (for [index (iterator.range 0 length)]
+      (let
+        [checked : i64 (dirty_support.test-checked-slot-index index length)]
+        (when
+          (or (< checked 0) (!= (array-ref vals checked) (cast 0 : i32)))
+          (set! ok false))))
+    ok))
+
+(define (compiler-live-label-map-dirty-pattern-ok? [pattern : u8]) : bool
+  (let
+    [count : i64 3]
+    [ref : live.CompilerLiveLabelMap
+      (compiler-live-test-initialized-label-map count)]
+    [_r0 : unit (live.compiler-live-label-map-insert! (&mut ref) 100 0 true)]
+    [_r1 : unit (live.compiler-live-label-map-insert! (&mut ref) -7 1 true)]
+    [_r2 : unit (live.compiler-live-label-map-insert! (&mut ref) 1000 2 true)]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 32768 pattern)]
+    [actual : live.CompilerLiveLabelMap
+      (live.compiler-live-label-map-new count)]
+    [keys-contained? : bool
+      (compiler-live-test-label-map-keys-contained? (& span) (& actual))]
+    [mask-ok? : bool (= actual.mask ref.mask)]
+    [metadata-ok? : bool
+      (and
+        mask-ok?
+        (= (array-length actual.vals) (array-length ref.vals))
+        (compiler-live-test-label-map-vals-clear? (& actual)))]
+    [inserted : bool
+      (if (and keys-contained? metadata-ok?)
+        (begin
+          (live.compiler-live-label-map-insert! (&mut actual) 1000 2 true)
+          (live.compiler-live-label-map-insert! (&mut actual) 100 0 true)
+          (live.compiler-live-label-map-insert! (&mut actual) -7 1 true)
+          true)
+        false)]
+    [lookups-ok? : bool
+      (and
+        inserted
+        (= (live.compiler-live-label-id-map-get (& actual) 100) 0)
+        (= (live.compiler-live-label-id-map-get (& actual) -7) 1)
+        (= (live.compiler-live-label-id-map-get (& actual) 1000) 2)
+        (= (live.compiler-live-label-id-map-get (& actual) 424242) -1)
+        (= (live.compiler-live-label-id-map-get (& actual) 999999) -1)
+        (= (live.compiler-live-label-id-map-get (& ref) 100) 0)
+        (= (live.compiler-live-label-id-map-get (& ref) -7) 1)
+        (= (live.compiler-live-label-id-map-get (& ref) 1000) 2))]
+    [ok? : bool (and keys-contained? metadata-ok? lookups-ok?)]
+    (dirty_support.test-dirty-arena-release (& span))
+    ok?))
+
+(define (compiler-live-label-map-dirty-ok?) : bool
+  (and
+    (compiler-live-label-map-dirty-pattern-ok? (cast 0xA5 : u8))
+    (compiler-live-label-map-dirty-pattern-ok? (cast 0x01 : u8))))
+
 (define (compiler-live-self-test) : i64
   (if (and
     (compiler-live-set-ops-ok?)
@@ -885,9 +969,18 @@
     (compiler-live-phi-ok?)
     (compiler-live-phi-edge-precise-ok?)
     (compiler-live-switch-ok?)
-    (compiler-live-ep-from-baseline-and-fill-at-ok?))
+    (compiler-live-ep-from-baseline-and-fill-at-ok?)
+    (compiler-live-label-map-dirty-ok?))
     42
     (io.panic "liveness: smoke mismatch")))
+
+(cfg
+  test
+  (test
+    compiler-live-label-map-dirty-reuse
+    (test.assert-true
+      (compiler-live-label-map-dirty-ok?)
+      "label map new/insert/get ignore dirty key storage and keep zero metadata")))
 
 (define (compiler-live-set-remove [set : live.CompilerLiveI64Set] [value : i64]) : live.CompilerLiveI64Set
   (if (< value 0)
