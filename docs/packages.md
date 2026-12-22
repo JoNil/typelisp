@@ -116,27 +116,9 @@ its selected runtime target. `kind "bin"` builds the executable; `kind
 A library built as a dependency writes its archive to `target/<profile>/deps/`
 instead, for the `bin` that links it; `typelisp metadata` reports that path. Link
 only a root build's archive into a C program.
-A library archive built as the `build` root also carries the source stdlib
-code it calls (`--no-prebuilt-stdlib`). With the prebuilt stdlib, a C consumer
-links `<sysroot>/lib/<target>/libstdlib.a` after it, as a `bin` does.
-A library with a C export initializes its globals before the C program's `main`:
-the archive holds a constructor that runs with the image, ahead of ordinary C
-and C++ constructors. Nothing needs to be called. On Windows the program must
-link the C runtime, which runs that constructor. A library that needs TypeLisp's
-own runtime, for example to allocate, does not link into a C program on Windows
-yet ([#12453](https://github.com/JoNil/typelisp/issues/12453)): the link fails
-on an undefined `tl_` or `__tl_` symbol. One that needs none of it links and
-works. On Linux a library with globals to initialize needs a program linked with
-glibc and its normal startup code; with musl, `-nostartfiles` or `-nostdlib` the
-link fails. A shared library linked that way fails when it is loaded instead.
-Reading the program arguments (`stdlib.args`, `io.arg-count`) needs the
-constructor, so a library with no global to initialize fails to link on
-`__tl_argc`. With the prebuilt stdlib that holds for any use of `stdlib.io`,
-even `io.println`. A `bin` that links the library still initializes each global
-once.
-Libraries linked into one C program need distinct package names: symbols are named
-by package and module, so two packages with one name can silently share code and
-initializers.
+A library archive built as the `build` root also carries the source stdlib code
+it calls (`--no-prebuilt-stdlib`). With the prebuilt stdlib, a C consumer links
+`<sysroot>/lib/<target>/libstdlib.a` after it, as a `bin` does.
 
 Package `build`, `run`, `check`, `test`, `lint`, and `doc` accept
 `--profile dev|release`. `--release` is shorthand for `--profile release`.
@@ -152,6 +134,69 @@ size optimization. User cfgs and configured stdlib roots default to empty lists.
 The selected profile controls the artifact directory for every dependency.
 Local HTML documentation goes into `target/doc/`. Package `clean` removes
 artifacts for both profiles.
+
+### Libraries in C programs
+
+A library with a C export initializes its globals before the C program's `main`:
+the archive holds a constructor that runs with the image, ahead of ordinary C
+and C++ constructors. Nothing needs to be called. On Windows the program must
+link the C runtime, which runs that constructor. On Linux a library with globals
+to initialize needs a program linked with glibc and its normal startup code;
+with musl, `-nostartfiles` or `-nostdlib` the link fails. A shared library
+linked that way fails when it is loaded instead. Reading the program arguments
+(`stdlib.args`, `io.arg-count`) needs the constructor, so a library with no
+global to initialize fails to link on `__tl_argc`. With the prebuilt stdlib that
+holds for any use of `stdlib.io`, even `io.println`. A `bin` that links the
+library still initializes each global once.
+
+On Linux an exported function may allocate on any thread, including one that C
+created, and needs no setup call. Wrap the body of such a function in
+`with-scratch` or `with-arena`, and return a scalar or copy the result into the
+caller's memory:
+
+```lisp
+(import stdlib.str_cat as sc)
+(import stdlib.string)
+
+(define (label-length [n : i64])
+  (:export-symbol "label_length") : i64
+  (with-scratch
+    (string.string-length (& (sc.str-cat "item " (string.int->string n))))))
+```
+
+Everything the call allocated is then freed when it returns. The limits:
+
+- Memory that an export allocates without such a scope belongs to the calling
+  thread's own arena and is never freed. A million calls that each build two
+  short strings grew a program by 23 MiB, and by less than 0.1 MiB with
+  `with-scratch`.
+- A thread's arena is not freed when the thread exits
+  ([#12600](https://github.com/JoNil/typelisp/issues/12600)). Each exited
+  thread that allocated without a scope leaves about 4 KiB of memory and 64
+  MiB of reserved address space. Threads that allocated only inside a scope
+  leave nothing that adds up.
+- A thread that the library itself starts has no C thread-local data. A C
+  function called on such a thread must not use `errno` or a `__thread`
+  variable; many functions of the C library set `errno`.
+- A library that allocates needs `libstdlib.a` after it on both stdlib routes,
+  because that holds the allocator. Without it the link fails on an undefined
+  `tl_` symbol.
+- Two libraries built with `--no-prebuilt-stdlib` can fail to link into one
+  program, with `multiple definition` of a stdlib function, depending on their
+  order ([#12598](https://github.com/JoNil/typelisp/issues/12598)). Build both
+  with the prebuilt stdlib instead, and link `libstdlib.a` once, after them.
+- A C shared library (`.so`) that contains a library that allocates does not
+  link. One that does not allocate links with `-Wl,-Bsymbolic` or
+  `-Wl,--exclude-libs,ALL`, and then works when a program links it or opens it
+  with `dlopen`.
+- On Windows a library that needs TypeLisp's own runtime, for example to
+  allocate, does not link into a C program yet
+  ([#12599](https://github.com/JoNil/typelisp/issues/12599)): the link fails
+  on an undefined `tl_` or `__tl_` symbol. One that needs none of it links and
+  works.
+- Libraries linked into one C program need distinct package names: symbols are
+  named by package and module, so two packages with one name can silently
+  share code and initializers.
 
 ### Build settings
 
