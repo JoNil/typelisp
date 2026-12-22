@@ -1,0 +1,16 @@
+[
+  {"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{},"rootUri":"${{TMP_URI}}/root"},"id":1},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/root/shapes.tl","languageId":"typelisp","version":1,"text":"(module shapes)\n(defstruct A (num i64) (other i64))\n(defstruct B (num i64) (other i64))\n(define (read-a [v : A]) : i64 v.num)\n(define (read-b [v : B]) : i64 v.num)\n"}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl","languageId":"typelisp","version":1,"text":"(module main)\n(import first)\n(import shapes)\n(import stdlib.comptime)\n(defmacro (local [body : Expr] [a : Expr] [b : Expr]) : Expr\n  `(+ (cast ,(comptime.expr-let-scope \"x\" a body) : i64)\n      (cast ,(comptime.expr-let-scope \"x\" b body) : i64)))\n(define (main) : i64\n  (begin (local (let [foo x] [bar (shapes.A 3 2)] \"ä🙂\" (+ (if true foo (return 0)).num bar.other)) (shapes.A 36 0) (shapes.B 2 0))))\n(define (read-first [v : first.A]) : i64 v.num)\n"}}},
+  {"jsonrpc":"2.0","method":"tl/check","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"}},"id":2},
+  {"jsonrpc":"2.0","method":"textDocument/hover","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":8,"character":84}},"id":3},
+  {"jsonrpc":"2.0","method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":8,"character":84}},"id":4},
+  {"jsonrpc":"2.0","method":"textDocument/prepareRename","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":8,"character":84}},"id":5},
+  {"jsonrpc":"2.0","method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":8,"character":84},"newName":"fresh"},"id":6},
+  {"jsonrpc":"2.0","method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/root/shapes.tl"},"position":{"line":1,"character":14},"newName":"fresh"},"id":7},
+  {"jsonrpc":"2.0","method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/root/shapes.tl"},"position":{"line":2,"character":14},"newName":"fresh"},"id":8},
+  {"jsonrpc":"2.0","method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":8,"character":92},"newName":"fresh"},"id":9},
+  {"jsonrpc":"2.0","method":"textDocument/rename","id":10,"params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":9,"character":43},"newName":"fresh"}},
+  {"jsonrpc":"2.0","method":"shutdown","params":null,"id":11},
+  {"jsonrpc":"2.0","method":"exit","params":null}
+]

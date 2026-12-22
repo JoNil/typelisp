@@ -1624,6 +1624,30 @@
     [owned (tc_core.TcCheckedLetBindingTransition 2 91)]
     (tc_core.tc-checked-let-binding-facts-begin! facts true)
     (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 7)
+    ;; Disabled outside editor checks. A discarded attempt restores the
+    ;; preceding selection, including its chain after table growth.
+    (test.assert-true
+      (< (tc_core.tc-checked-field-mark ctx) 0)
+      "no field journal by default")
+    (tc_core.tc-checked-fields-begin! facts)
+    (let
+      [a (tc_core.TcFieldIdentity.Nominal 2 0)]
+      [b (tc_core.TcFieldIdentity.Nominal 3 0)]
+      (tc_core.tc-checked-field-record! ctx 10 5 (& a))
+      (let
+        [mark (tc_core.tc-checked-field-mark ctx)]
+        (for [i (iterator.range 0 128)]
+          (tc_core.tc-checked-field-record! ctx 10 5 (& b))
+          (tc_core.tc-checked-field-record! ctx (+ 20 i) 5 (& a)))
+        (test.assert-true
+          (= (tc_core.tc-checked-field-mark ctx) 130)
+          "distinct checked projections")
+        (tc_core.tc-checked-field-rollback! ctx mark)
+        (tc_core.tc-checked-field-record! ctx 10 5 (& a))
+        (tc_core.tc-checked-field-record! ctx 10 5 (& b))
+        (test.assert-true
+          (= (tc_core.tc-checked-field-mark ctx) 2)
+          "rolled back field is no longer in the chain")))
     ;; Reuse the same inner node under many parents. Include agreeing writers
     ;; and a contradiction in a non-primary occurrence.
     (for [i (iterator.range 0 128)]
@@ -1673,11 +1697,11 @@
         [inner (tc_core.tc-checked-let-splice-enter! ctx -1 4 false)]
         (test.assert-true
           (match (tc_core.tc-checked-let-binding-fact-lookup facts 7 11 0 13 17)
-            [(Mixed (Bool) transition _)
+            [(Mixed (Bool) transition)
               (and
                 (= i 97)
                 (tc_core.tc-checked-let-binding-transition-eq? transition owned))]
-            [(Mixed (I64) transition _)
+            [(Mixed (I64) transition)
               (and
                 (>= i 0)
                 (< i 128)

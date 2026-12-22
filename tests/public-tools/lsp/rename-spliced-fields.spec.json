@@ -1,0 +1,15 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_checks": [
+    {"jsonpath_id": 2, "json_contains": "\"success\":true"},
+    {"jsonpath_id": 3, "json_contains": "\"result\":null", "jsonpath_result": null},
+    {"jsonpath_id": 4, "json_contains": "\"result\":null", "jsonpath_result": null},
+    {"jsonpath_id": 5, "json_contains": "\"error\":{\"code\":-32803,\"message\":\"This use resolves to more than one field\"}", "raw_not_contains": "documentChanges"},
+    {"jsonpath_id": 6, "json_contains": "\"error\":{\"code\":-32803,\"message\":\"This use resolves to more than one field\"}", "raw_not_contains": "documentChanges"},
+    {"jsonpath_id": 7, "json_contains": "\"error\":{\"code\":-32803,\"message\":\"Cannot rename a field with a shared or generated use\"}", "raw_not_contains": "documentChanges"},
+    {"jsonpath_id": 8, "json_contains": "\"error\":{\"code\":-32803,\"message\":\"Cannot rename a field with a shared or generated use\"}", "raw_not_contains": "documentChanges"},
+    {"jsonpath_id": 9, "raw_contains": "\"textDocument\":{\"uri\":\"${{TMP_URI}}/root/main.tl\",\"version\":1},\"edits\":[{\"range\":{\"start\":{\"line\":8,\"character\":92},\"end\":{\"line\":8,\"character\":97}},\"newText\":\"fresh\"}]", "json_contains": "\"uri\":\"${{TMP_URI}}/root/shapes.tl\""},
+    {"jsonpath_id": 10, "raw_contains": "\"uri\":\"${{TMP_URI}}/root/first.tl\"", "json_contains": "\"newText\":\"fresh\"", "raw_not_contains": "shapes.tl"}
+  ]
+}

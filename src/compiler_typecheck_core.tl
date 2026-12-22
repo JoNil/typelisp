@@ -250,7 +250,6 @@
   (init-id i64)
   (binding-ty ast.AstType)
   (splice i64)
-  (sibling i64)
   (mixed bool)
   (inconsistent bool)
   (transition TcCheckedLetBindingTransition)
@@ -260,7 +259,7 @@
 
 (defenum TcMaybeCheckedLetBindingFact
   (Hit ast.AstType TcCheckedLetBindingTransition)
-  (Mixed ast.AstType TcCheckedLetBindingTransition i64)
+  (Mixed ast.AstType TcCheckedLetBindingTransition)
   (Missing)
   (Inconsistent))
 
@@ -283,6 +282,15 @@
   (symbol-revision csym.CompilerSymbolMapRevision)
   (field-revision csym.CompilerSymbolMapRevision))
 
+;; Each projection has a receiver edge, including each segment of a
+;; normalized dotted name. The edge survives by-value reads of the outer
+;; expression. Keep only distinct nominal selections, never receiver types.
+(defstruct TcCheckedFieldUse
+  (key i64)
+  (field i64)
+  (handle i64)
+  (previous i64))
+
 (defstruct TcCheckedLetBindingFactStateData
   (enabled bool)
   (complete-required bool)
@@ -294,6 +302,9 @@
   (by-hash tc_i64_i64_map.Map)
   (splice i64)
   (splices tc_i64_i64_map.Map)
+  (field-heads tc_i64_i64_map.Map)
+  (fields (__tl_dyn-array TcCheckedFieldUse))
+  (field-count i64)
   (declaration-ordinals tc_i64_i64_map.Map)
   ;; These tables own their storage so growth can release superseded buckets
   ;; and freezing can retain them while compacting the binding facts.
@@ -934,6 +945,9 @@
         (tc-empty-index-map)
         0
         (tc-empty-index-map)
+        (tc-empty-index-map)
+        (__tl_make-array TcCheckedFieldUse 0)
+        -1
         (tc-empty-index-map)
         (__tl_make-array TcCheckedBinaryFact 0)
         0
@@ -2809,6 +2823,9 @@
             (set! (deref data).by-hash (tc-empty-index-map))
             (set! (deref data).splice 0)
             (set! (deref data).splices (tc-empty-index-map))
+            (set! (deref data).field-heads (tc-empty-index-map))
+            (set! (deref data).fields (__tl_make-array TcCheckedFieldUse 0))
+            (set! (deref data).field-count -1)
             (set! (deref data).declaration-ordinals (tc-empty-index-map))
             (set!
               (deref data).binary-facts
@@ -2879,6 +2896,97 @@
           (set! (deref data).payload-arena payload)
           (set! (deref data).return-arena return-arena))))))
 
+;; The index enables this journal only during checking. The consumer reads
+;; it in the same generation, before the binding payload arena is retired.
+(define (tc-checked-fields-begin! [state : TcCheckedLetBindingFactState]) : unit
+  (unsafe
+    (set! (deref (tc-checked-let-binding-fact-state-ptr state)).field-count 0)))
+
+(define (tc-checked-fields-end! [state : TcCheckedLetBindingFactState]) : unit
+  (unsafe
+    (set! (deref (tc-checked-let-binding-fact-state-ptr state)).recording false)))
+
+(define (tc-checked-field-key [decl : i64] [receiver : i64]) : i64
+  (+ (shl decl 32) receiver))
+
+(define (tc-checked-field-mark [ctx : TcContext]) : i64
+  (unsafe
+    (deref
+      (tc-checked-let-binding-fact-state-view
+        (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx)))).field-count))
+
+(define (tc-checked-field-rollback! [ctx : TcContext] [mark : i64]) : unit
+  (when (< mark 0) (return unit))
+  (let
+    [facts (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-ptr facts)]
+    (unsafe
+      (while (> (deref data).field-count mark)
+        (set! (deref data).field-count (- (deref data).field-count 1))
+        (let
+          [row (array-ref (deref data).fields (deref data).field-count)]
+          [heads (deref data).field-heads]
+          (in-arena
+            (arena.from-raw-handle (deref data).payload-arena)
+            (tc_i64_i64_map.insert-ref! (&mut heads) row.key row.previous))
+          (set! (deref data).field-heads heads))))))
+
+(define (tc-checked-field-record!
+  [ctx : TcContext]
+  [receiver : i64]
+  [field : i64]
+  [identity : (& TcFieldIdentity)]) : unit
+  (when (or (< receiver 0) (< (tc-checked-field-mark ctx) 0)) (return unit))
+  (let
+    [handle
+      (match identity
+        [(Nominal owner ordinal)
+          (csym.compiler-registry-make-handle
+            (csym.compiler-symbol-kind-struct-field)
+            owner
+            ordinal)]
+        [(Intrinsic) (return unit)])]
+    [facts (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [data (tc-checked-let-binding-fact-state-ptr facts)]
+    (unsafe
+      (let
+        [decl (deref data).current-declaration-ordinal]
+        [slot (deref data).field-count]
+        [key (tc-checked-field-key decl receiver)]
+        [heads (deref data).field-heads]
+        [head (tc_i64_i64_map.get-value-or (& heads) key -1)]
+        [at head]
+        (when
+          (or
+            (< decl 0)
+            (not (deref data).recording)
+            (>
+              (tc-macro-walk-field
+                (tc-context-macro-state ctx)
+                dotted-macro-journal-depth)
+              0))
+          (return unit))
+        (while (>= at 0)
+          (let
+            [row (array-ref (deref data).fields at)]
+            (when (and (= row.field field) (= row.handle handle)) (return unit))
+            (set! at row.previous)))
+        (in-arena
+          (arena.from-raw-handle (deref data).payload-arena)
+          (when
+            (= slot (array-length (deref data).fields))
+            (let
+              [rows (__tl_make-array TcCheckedFieldUse (+ 64 (* 2 slot)))]
+              (for [i (iterator.range 0 slot)]
+                (set! (array-ref rows i) (array-ref (deref data).fields i)))
+              (set! (deref data).fields rows)))
+          (set!
+            (array-ref (deref data).fields slot)
+            (TcCheckedFieldUse key field handle head))
+          (tc_i64_i64_map.insert-ref! (&mut heads) key slot)
+          (set! (deref data).field-heads heads)
+          (set! (deref data).field-count (+ slot 1)))))))
+
 (define (tc-checked-let-binding-facts-finish!
   [state : TcCheckedLetBindingFactState]) : unit
   (tc-checked-let-binding-fact-state-release-storage! state))
@@ -2936,7 +3044,6 @@
                       fact.init-id
                       (deref (& fact.binding-ty))
                       fact.splice
-                      fact.sibling
                       fact.mixed
                       fact.inconsistent
                       (TcCheckedLetBindingTransition
@@ -2956,6 +3063,10 @@
                 (tc-clone-id-map (& data.by-hash))
                 0
                 (tc-clone-id-map (& data.splices))
+                ;; Only the live source index consumes the selection journal.
+                (tc-empty-index-map)
+                (__tl_make-array TcCheckedFieldUse 0)
+                -1
                 (tc-clone-id-map (& data.declaration-ordinals))
                 data.binary-facts
                 data.binary-fact-count
@@ -3186,26 +3297,19 @@
               init
               persisted
               ready.splice
-              -1
               false
               false
               transition
               slots.head))
-          ;; The group links only its own siblings, independently of hash collisions.
           (in-arena
             (unsafe
               (arena.from-raw-handle ready.payload-arena))
             (if (< first 0)
               (tc_i64_i64_map.insert-ref! (&mut ready.by-hash) slots.key slot)
-              (begin
-                (set!
-                  (array-ref ready.facts slot).sibling
-                  (array-ref ready.facts first).sibling)
-                (set! (array-ref ready.facts first).sibling slot)
-                (tc_i64_i64_map.insert-ref!
-                  (&mut ready.splices)
-                  (tc-checked-let-sibling-key first ready.splice)
-                  slot))))
+              (tc_i64_i64_map.insert-ref!
+                (&mut ready.splices)
+                (tc-checked-let-sibling-key first ready.splice)
+                slot)))
           (set! ready.len (+ slot 1))
           (tc-checked-let-binding-fact-state-data-set! state ready)))
       unit)))
@@ -3231,7 +3335,7 @@
       (let
         [fact (array-ref data.facts slots.exact)]
         (if (array-ref data.facts slots.first).mixed
-          (Mixed fact.binding-ty fact.transition slots.first)
+          (Mixed fact.binding-ty fact.transition)
           (Hit fact.binding-ty fact.transition))))))
 
 (define (tc-macro-call-site-state-enabled? [state : TcMacroCallSiteState]) : bool
@@ -4956,8 +5060,8 @@
   (Err String (TcSelectedSink store lease intern bind)))
 
 (defenum TcSelectedProbe
-  (Query i64 i64)
-  (Attempt typed.TypedAttemptId i64))
+  (Query i64 i64 i64)
+  (Attempt typed.TypedAttemptId i64 i64))
 
 (defenum TcSelectedProbeStart
   (:lifetimes store lease intern bind)
@@ -7079,6 +7183,7 @@
                   (tc-selected-place-field
                     ctx
                     env
+                    receiver
                     field
                     frame.source
                     (if place?
@@ -10811,6 +10916,7 @@
             (tc-type-env-scoped-runtime-current env).sidecar.stack.slot-count
             -1)]
         [arm-mark : i64 (tc-ctfe-probe! ctx -2 false)]
+        [fields (tc-checked-field-mark ctx)]
         [result : (TcMatchArmResult store lease intern bind)
           (match (tc-bind-match-pattern
             ctx
@@ -10931,7 +11037,9 @@
           arm-mark
           (match (& result)
             [(TcMatchArmResult.Ok _ _) true]
-            [_ false]))
+            [_
+              (tc-checked-field-rollback! ctx fields)
+              false]))
         (tc-type-env-scoped-runtime-restore! saved)
         (when
           observed?
@@ -19623,7 +19731,7 @@
               env
               (tc-context-expr-get ctx receiver)
               message)]))]
-    (tc-struct-get-result-type-id ctx (TcMaybeTypeEnv.Some env) ty field)))
+    (tc-struct-projection-type ctx (TcMaybeTypeEnv.Some env) receiver ty field)))
 
 ;; A field of an evaluated owned value (a call result, a raw read, an unsafe
 ;; block): the value is consumed and the field is the result. Values holding
@@ -19649,9 +19757,10 @@
     sink)
     [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
     [(TcSelectedResult.Ok receiver-ty occurrence next)
-      (match (tc-struct-get-result-type-id
+      (match (tc-struct-projection-type
         ctx
         (TcMaybeTypeEnv.Some env)
+        receiver
         receiver-ty
         field)
         [(ResultTcType.Err message) (TcSelectedResult.Err message next)]
@@ -26702,6 +26811,7 @@
 (define (tc-selected-place-field
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [receiver-id : i64]
   [field : i64]
   [source : (& source ownership.OwnershipSource)]
   [receiver : (TcSelectedPlaceResult store lease intern bind)]) : (TcSelectedPlaceResult
@@ -26757,6 +26867,11 @@
             [(ResultTcField.Err message)
               (TcSelectedPlaceResult.Err message sink)]
             [(ResultTcField.Ok selected)
+              (tc-checked-field-record!
+                ctx
+                receiver-id
+                field
+                (& selected.identity))
               (let
                 ;; A region-tagged struct (an aggregate read through a reference)
                 ;; is a place of the struct itself: the tag constrains the value's
@@ -27410,6 +27525,7 @@
               (tc-selected-place-field
                 ctx
                 env
+                receiver
                 field
                 (& source)
                 (tc-infer-selected-receiver-place
@@ -28614,6 +28730,7 @@
             (match (tc-struct-mutable-field-type-id
               ctx
               env
+              receiver-id
               (deref (& receiver-ty))
               field)
               [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
@@ -28671,6 +28788,7 @@
                         (tc-selected-place-field
                           ctx
                           env
+                          receiver-id
                           field
                           (& source)
                           receiver-place))))
@@ -63711,7 +63829,10 @@
             (tc-context-shared-field ctx ctfe-int-kinds i64)
             0)]
         (TcSelectedProbeStart.Ok
-          (TcSelectedProbe.Query k (ctfe_support.ctfe-kinds-probe! k -2 false))
+          (TcSelectedProbe.Query
+            k
+            (ctfe_support.ctfe-kinds-probe! k -2 false)
+            (tc-checked-field-mark ctx))
           TcSelectedSink.Query))]
     [(TcSelectedSink.Capture cap)
       (if attempt?
@@ -63725,13 +63846,17 @@
               (TcSelectedSink.Capture cap))]
           [(typed.TypedAttemptResult.Ok attempt)
             (TcSelectedProbeStart.Ok
-              (TcSelectedProbe.Attempt attempt cap.bindings.len)
+              (TcSelectedProbe.Attempt
+                attempt
+                cap.bindings.len
+                (tc-checked-field-mark ctx))
               (TcSelectedSink.Capture cap))])
         (TcSelectedProbeStart.Ok
-          (TcSelectedProbe.Query 0 -3)
+          (TcSelectedProbe.Query 0 -3 -1)
           (TcSelectedSink.Capture cap)))]))
 
 (define (tc-selected-probe-finish
+  [ctx : TcContext]
   [probe : TcSelectedProbe]
   [selected? : bool]
   [result : (TcSelectedResult store lease intern bind)]) : (TcSelectedResult
@@ -63740,10 +63865,12 @@
     intern
     bind)
   (match probe
-    [(TcSelectedProbe.Query kinds mark)
+    [(TcSelectedProbe.Query kinds mark fields)
+      (unless selected? (tc-checked-field-rollback! ctx fields))
       (ctfe_support.ctfe-kinds-probe! kinds mark selected?)
       result]
-    [(TcSelectedProbe.Attempt attempt count)
+    [(TcSelectedProbe.Attempt attempt count fields)
+      (unless selected? (tc-checked-field-rollback! ctx fields))
       (tc-selected-attempt-finish
         attempt
         count
@@ -63774,6 +63901,7 @@
   (match result
     [(TcSelectedResult.Err message sink)
       (match (tc-selected-probe-finish
+        ctx
         probe
         false
         (TcSelectedResult.Err message sink))
@@ -63806,6 +63934,7 @@
                 (tc-binop-types-from-right ctx op left right-actual))]
             [right : (TcSelectedResult store lease intern bind)
               (tc-selected-probe-finish
+                ctx
                 probe
                 true
                 (TcSelectedResult.Ok right-actual right-child sink))]
@@ -63832,6 +63961,7 @@
                               right-child
                               ready)])])])]))
           (match (tc-selected-probe-finish
+            ctx
             probe
             false
             (TcSelectedResult.Ok right-actual right-child sink))
@@ -64936,6 +65066,7 @@
         started)
         [(TcSelectedBinOpResult.Err message next)
           (tc-selected-probe-finish
+            ctx
             probe
             false
             (TcSelectedResult.Err message next))]
@@ -64945,10 +65076,11 @@
               (cond
                 [(and
                     (match (& probe)
-                      [(TcSelectedProbe.Attempt _ _) true]
+                      [(TcSelectedProbe.Attempt _ _ _) true]
                       [_ false])
                     (not (tc-type-copyable-ref? ctx (& left-ty))))
                   (match (tc-selected-probe-finish
+                    ctx
                     probe
                     false
                     (TcSelectedResult.Ok
@@ -64987,6 +65119,7 @@
                     (& right-ty)
                     (& result-ty))
                   (tc-selected-probe-finish
+                    ctx
                     probe
                     true
                     (tc-selected-publish-binary
@@ -65158,6 +65291,7 @@
                               (& right-ty)
                               (& result-ty))))
                         (tc-selected-probe-finish
+                          ctx
                           probe
                           true
                           (tc-selected-publish-binary
@@ -65175,6 +65309,7 @@
                             ready))]
                       [(ResultTcType.Err _)
                         (match (tc-selected-probe-finish
+                          ctx
                           probe
                           false
                           (TcSelectedResult.Ok
@@ -65197,11 +65332,13 @@
                               after)])])]
                   [(TcSelectedResult.Err message ready)
                     (tc-selected-probe-finish
+                      ctx
                       probe
                       false
                       (TcSelectedResult.Err message ready))])]
               [(TcSelectedResult.Err message next)
                 (tc-selected-probe-finish
+                  ctx
                   probe
                   false
                   (TcSelectedResult.Err message next))])])])))
@@ -65328,6 +65465,7 @@
           [(ast.AstMaybeType.Some operand-ty)
             (let
               [ctfe-mark : i64 (tc-ctfe-probe! ctx -2 false)]
+              [fields (tc-checked-field-mark ctx)]
               (match (tc-infer-selected
                 ctx
                 env
@@ -65338,6 +65476,7 @@
                 false
                 sink)
                 [(TcSelectedResult.Err message next)
+                  (tc-checked-field-rollback! ctx fields)
                   (tc-ctfe-probe! ctx ctfe-mark false)
                   (TcSelectedResult.Err message next)]
                 [(TcSelectedResult.Ok type child next)
@@ -65355,6 +65494,7 @@
                         child
                         next)]
                     [(ResultTcType.Err _)
+                      (tc-checked-field-rollback! ctx fields)
                       (tc-ctfe-probe! ctx ctfe-mark false)
                       ;; Preserve the canonical rejected contextual attempt and
                       ;; noncontextual retry; its failed child is never selected.
@@ -65668,6 +65808,7 @@
         ast.AstMaybeType.No
         (let
           [m (tc-ctfe-probe! ctx -2 false)]
+          [fields (tc-checked-field-mark ctx)]
           [res
             (match (tc-expr-id ctx env other-id)
               [(ResultTcType.Ok other)
@@ -65684,6 +65825,7 @@
                       [(ResultTcType.Err _) ast.AstMaybeType.No])]
                   [(ResultTcType.Err _) ast.AstMaybeType.No])]
               [(ResultTcType.Err _) ast.AstMaybeType.No])]
+          (tc-checked-field-rollback! ctx fields)
           (tc-ctfe-probe! ctx m false)
           res))]))
 
@@ -84021,6 +84163,7 @@
                         (tc-struct-mutable-field-type-id
                           ctx
                           env
+                          -1
                           receiver-ty
                           field))]
                     [write-class : TcSpmdClass
@@ -89797,22 +89940,32 @@
           (tc-type-render
             (tc-type-strip-region (tc-resolve-type ctx receiver-ty)))))]))
 
+(define (tc-struct-projection-type
+  [ctx : TcContext]
+  [env : TcMaybeTypeEnv]
+  [receiver : i64]
+  [receiver-ty : ast.AstType]
+  [field-id : i64]) : ResultTcType
+  (when
+    (tc-job-state-opaque-program? (tc-context-job-state ctx))
+    (match (tc-opaque-representation-ok
+      ctx
+      (& (tc-type-strip-region (tc-resolve-type-ref ctx (& receiver-ty))))
+      "cannot access a field of the")
+      [(Ok) unit]
+      [(Err message) (return (Err message))]))
+  (match (tc-struct-get-selected-id ctx env receiver-ty field-id)
+    [(Ok selected)
+      (tc-checked-field-record! ctx receiver field-id (& selected.identity))
+      (Ok selected.type)]
+    [(Err message) (Err message)]))
+
 (define (tc-struct-get-result-type-id
   [ctx : TcContext]
   [env : TcMaybeTypeEnv]
   [receiver-ty : ast.AstType]
   [field-id : i64]) : ResultTcType
-  (if (not (tc-job-state-opaque-program? (tc-context-job-state ctx)))
-    (tc-field-type-only
-      (tc-struct-get-selected-id ctx env receiver-ty field-id))
-    (match (tc-opaque-representation-ok
-      ctx
-      (& (tc-type-strip-region (tc-resolve-type-ref ctx (& receiver-ty))))
-      "cannot access a field of the")
-      [(Ok)
-        (tc-field-type-only
-          (tc-struct-get-selected-id ctx env receiver-ty field-id))]
-      [(Err message) (Err message)])))
+  (tc-struct-projection-type ctx env -1 receiver-ty field-id))
 
 (define (tc-reference-containing-place-borrow-ok? [ty : (& ty ast.AstType)]) : bool
   (match (tc-type-strip-region-ref ty)
@@ -96730,6 +96883,7 @@
   [expected : ast.AstMaybeType]) : ResultTcType
   (let
     [m : i64 (tc-ctfe-probe! ctx -2 false)]
+    [fields (tc-checked-field-mark ctx)]
     [actual : ResultTcType
       (if (or
         take?
@@ -96751,6 +96905,7 @@
                   [(ast.AstType.Box _) true]
                   [_ false])]))])]
     [_ : i64 (tc-ctfe-probe! ctx m (not box-context?))]
+    [_ (when box-context? (tc-checked-field-rollback! ctx fields))]
     [receiver-ty
       (try
         (if box-context?
@@ -99461,6 +99616,7 @@
             (tc-struct-mutable-field-type-id
               ctx
               env
+              -1
               (deref (& receiver-ty))
               field)
             (tc-struct-set-field-type-id ctx receiver-ty field)))]
@@ -99874,9 +100030,10 @@
 (define (tc-struct-mutable-field-type-id
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [receiver : i64]
   [receiver-ty : ast.AstType]
   [field-id : i64]) : ResultTcType
-  (match (tc-struct-set-field-type-id ctx receiver-ty field-id)
+  (match (tc-struct-store-type ctx receiver receiver-ty field-id)
     [(ResultTcType.Ok field-ty)
       (match (tc-struct-field-mutation-admission ctx env receiver-ty field-id)
         [(ResultTcUnit.Ok) (ResultTcType.Ok field-ty)]
@@ -99887,6 +100044,13 @@
   [ctx : TcContext]
   [receiver-ty : ast.AstType]
   [field-id : i64]) : ResultTcType
+  (tc-struct-store-type ctx -1 receiver-ty field-id))
+
+(define (tc-struct-store-type
+  [ctx : TcContext]
+  [receiver : i64]
+  [receiver-ty : ast.AstType]
+  [field-id : i64]) : ResultTcType
   (if (ast.ast-tuple-set-field-id? field-id)
     (tc-tuple-set-element-type
       ctx
@@ -99894,9 +100058,10 @@
       (ast.ast-tuple-set-index-from-field-id field-id))
     (match (tc-type-strip-region (tc-resolve-type-ref ctx (& receiver-ty)))
       [(or (Struct _) (StructArgs _ _) (MutRef _ _))
-        (tc-struct-get-result-type-id
+        (tc-struct-projection-type
           ctx
           TcMaybeTypeEnv.No
+          receiver
           receiver-ty
           field-id)]
       [(Ref _ _)
@@ -139556,7 +139721,7 @@
                   (tc-context-expr-get ctx receiver-id)))]
             (match receiver-ty-result
               [(Ok receiver-ty)
-                (tc-struct-mutable-field-type-id ctx env receiver-ty field)]
+                (tc-struct-mutable-field-type-id ctx env -1 receiver-ty field)]
               [(Err message) (Err message)]))))]
     [(ArraySet array-id)
       (macro-expected-from-type-result
@@ -139635,6 +139800,7 @@
                           (tc-struct-mutable-field-type-id
                             ctx
                             env
+                            -1
                             receiver-ty
                             field)]
                         [(Err message) (Err message)])]

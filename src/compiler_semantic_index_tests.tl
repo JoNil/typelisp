@@ -2380,11 +2380,15 @@
     [prefix
       "(import stdlib.comptime)
 (defmacro (id [a : Expr]) : Expr a)
+(defmacro (dup [v : Expr]) : Expr `(begin ,v ,v))
 (defmacro (local [body : Expr] [a : Expr] [b : Expr]) : Expr
   `(+ (cast ,(comptime.expr-let-scope \"x\" a body) : i64)
       (cast ,(comptime.expr-let-scope \"x\" b body) : i64)))
 (defstruct A (num i64) (other i64))
 (defstruct B (num i64) (other i64))
+(defstruct P (mid A))
+(defstruct Q (mid B))
+(defstruct R (mid A))
 (define (main) : i64 "]
     [mixed "(local (let [foo x] (bit-not foo)) (ann 1 : u8) (ann 1 : i64))"]
     [equal
@@ -2398,7 +2402,7 @@
       [(Ok _ first)
         (let
           [ok (splice-let-records-ok? (& first) path "i64")]
-          (for [i (iterator.range 0 11)]
+          (for [i (iterator.range 0 23)]
             (let
               [expr
                 (cond
@@ -2420,9 +2424,37 @@
                     "(comptime (local (match 0 [0 (let [foo x] (begin foo 1))] [_ (ann 1 : u8)]) (ann 1 : u8) (ann 1 : i64)))"]
                   ;; A multi-form cond arm has a bare expansion node.
                   [(= i 9) "(cond [true (let [foo 42] foo) 42] [else 0])"]
+                  [(= i 11)
+                    "(local (dup (let [foo x] foo)).num (A 40 0) (B 2 0))"]
+                  [(= i 12)
+                    "(local (let [foo x] (array-ref foo 0).num) (array (B 2 0)) (array (A 40 0)))"]
+                  [(= i 13)
+                    "(local (let [foo x] (match foo [bar bar.num])) (A 40 0) (B 2 0))"]
+                  [(= i 14)
+                    "(local (let [foo x] (if true foo (return 0)).num) (B 2 0) (A 40 0))"]
+                  [(= i 15)
+                    "(local (let [foo x] (set! (array-ref foo 0).num 3) 21) (array (A 40 0)) (array (B 2 0)))"]
+                  [(= i 16)
+                    "(local (let [foo x] (set! foo.num 1) 21) (B 2 0) (A 40 0))"]
+                  [(= i 17)
+                    "(local (let [foo x] (begin \"ä🙂\" foo).num) (B 2 0) (A 40 0))"]
+                  [(= i 18)
+                    "(local (dup (let [foo x] foo)).num (A 40 0) (A 2 0))"]
+                  [(= i 19)
+                    "(local (let [foo x] [bar (A 1 2)] (begin foo bar.other)) (A 40 0) (B 2 0))"]
+                  [(= i 20)
+                    "(let [x (array (A 1 0))] (local (let [foo x] (+= (array-ref foo 0).num 1) 21) (array (A 40 0)) (array (B 2 0))))"]
+                  [(= i 21)
+                    "(local (let [foo x] foo.mid.num) (P (A 40 0)) (Q (B 2 0)))"]
+                  [(= i 22)
+                    "(local (let [foo x] (array-ref foo 0).mid.num) (array (R (A 2 0))) (array (P (A 40 0))))"]
                   [else (string.copy (& equal))])]
               [ty
-                (cond [(or (= i 7) (= i 9)) "i32"] [(= i 10) "i64"] [else ""])]
+                (cond
+                  [(or (= i 7) (= i 9)) "i32"]
+                  [(= i 10) "i64"]
+                  [(= i 18) "A"]
+                  [else ""])]
               [source (string.concat3-borrowed prefix expr ")")]
               (match (compiler-check-source-index-with-roots
                 (string.copy (& path))
@@ -2436,12 +2468,14 @@
                     ok
                     (and ok (> i 0) (splice-let-records-ok? (& index) path ty)))
                   (when
-                    (or (= i 5) (= i 6))
+                    (or (= i 5) (= i 6) (>= i 11))
                     ;; Both field targets must block partial renames. The
                     ;; exact receiver in the same scope stays editable.
                     (let
                       [first : i64 -1]
-                      [blocked : i64 0]
+                      [targets : i64 0]
+                      [mids : i64 0]
+                      [same-owner? (or (= i 18) (= i 22))]
                       [exact : i64 0]
                       (for [j (iterator.range 0 index.len)]
                         (let
@@ -2456,7 +2490,7 @@
                               [(string.eq r.display-name "num")
                                 (when
                                   (or
-                                    r.editable
+                                    (!= r.editable same-owner?)
                                     (= first r.canonical-index)
                                     (not
                                       (compiler-semantic-record-spells?
@@ -2465,7 +2499,18 @@
                                         "num")))
                                   (set! ok false))
                                 (set! first r.canonical-index)
-                                (+= blocked 1)]
+                                (+= targets 1)]
+                              [(string.eq r.display-name "mid")
+                                (when
+                                  (or
+                                    r.editable
+                                    (not
+                                      (compiler-semantic-record-spells?
+                                        source
+                                        r
+                                        "mid")))
+                                  (set! ok false))
+                                (+= mids 1)]
                               [(string.eq r.display-name "other")
                                 (unless
                                   (and
@@ -2477,7 +2522,23 @@
                                   (set! ok false))
                                 (+= exact 1)]
                               [else unit]))))
-                      (set! ok (and ok (= blocked 2) (= exact 1)))))
+                      (set!
+                        ok
+                        (and
+                          ok
+                          (=
+                            mids
+                            (if (>= i 21)
+                              2
+                              0))
+                          (=
+                            targets
+                            (cond [same-owner? 1] [(= i 19) 0] [else 2]))
+                          (=
+                            exact
+                            (if (or (< i 11) (= i 19))
+                              1
+                              0))))))
                   (sem.compiler-semantic-source-index-release! (&mut index))]
                 [(Partial _ index)
                   (set!

@@ -343,16 +343,14 @@
   ;; Partial indexes deliberately omit locals after the first missing fact;
   ;; complete callers turn this flag into an owned diagnostic and no index.
   (checked-let-fact-mismatch bool)
-  ;; Only a use of the actual mixed binder starts a projection. The owners
-  ;; travel from that expression to its field access, never to a sibling.
-  (mixed-bindings id_map.Map)
-  (alternate-owners id_map.Map)
   ;; Exact parser occurrences are a contiguous run per flattened declaration.
   ;; One cursor per origin kind makes claiming an occurrence amortized O(1)
   ;; while allowing the semantic AST walk to interleave type, member, and
   ;; module references differently from the parser's capture code.
   (semantic-origin-run parse_core.CompilerParseMaybeSemanticOriginRun)
-  (semantic-origin-cursors (__tl_dyn-array i64)))
+  (semantic-origin-cursors (__tl_dyn-array i64))
+  (projection-origins id_map.Map)
+  (suffix-start i64))
 
 ;; The checker context and environment are immutable capability records.
 (define (walk-context [state : (& CompilerSemanticWalkState)])
@@ -376,7 +374,43 @@
     [index : i64 0]
     (while (< index (array-length state.semantic-origin-cursors))
       (set! (array-ref state.semantic-origin-cursors index) 0)
-      (+= index 1))))
+      (+= index 1)))
+  ;; Splicing can visit arguments in a different order than their parser
+  ;; origins. A dotted token has both qualified-name and field candidates.
+  ;; Start each walk at its own token, then consume its components in order.
+  (id_map.clear-ref! (&mut state.projection-origins))
+  (set! state.suffix-start -1)
+  (match state.semantic-origin-run
+    [(None) unit]
+    [(Some run)
+      (for [i
+        (iterator.range
+          0
+          (parse_core.compiler-parse-semantic-origin-run-len (& run)))]
+        (let
+          [origin
+            (parse_core.compiler-parse-semantic-origin-run-get
+              (& run)
+              i
+              (parse_core.compiler-parse-semantic-origin-fallback))]
+          (match origin.kind
+            [(or (ValueQualifier) (StructFieldUse))
+              (id_map.insert-ref!
+                (&mut state.projection-origins)
+                (ast.ast-source-span-start-packed origin.span)
+                i)]
+            [_ unit])))]))
+
+(define (seek-origin!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [kind : parse_core.CompilerParseSemanticOriginKind]
+  [index : i64])
+  (:cold) : unit
+  (set!
+    (array-ref
+      state.semantic-origin-cursors
+      (parse_core.compiler-parse-semantic-origin-kind-tag kind))
+    index))
 
 (define (origin-take!
   [state : (&mut CompilerSemanticWalkState)]
@@ -2179,7 +2213,9 @@
     ":"
     value))
 
-(define (canonical-top-key [record : (& record CompilerSemanticRecord)])
+(define (canonical-top-key
+  [ctx : tc.TcContext]
+  [record : (& record CompilerSemanticRecord)])
   (:cold) : String
   (let
     [module-identity : String
@@ -2193,7 +2229,23 @@
     [kind-tag : String (string.int->string (canonical-kind-tag record.kind))]
     [scoped-name : String
       (match record.kind
-        [(or (Field) (EnumMember))
+        ;; Import order can change registry indices between documents. Resolve
+        ;; the checked owner even when this index has no parent source record.
+        [(Field)
+          (match (decl-symbol
+            (&
+              (handle-decl
+                ctx
+                (field-owner-handle record.symbol.declaration-ordinal))))
+            [(Some name (Struct))
+              (str_cat.str-cat
+                (canonical-key-field
+                  (tc.tc-env-key-name-text-for-session
+                    (tc.tc-context-structural-session ctx)
+                    name))
+                (canonical-key-field record.display-name))]
+            [_ (return "")])]
+        [(EnumMember)
           (string.concat3-borrowed
             (string.int->string
               (csym.compiler-registry-handle-owner-index
@@ -2254,6 +2306,7 @@
       (* (+ symbol.local-ordinal 2) 2654435761))))
 
 (define (canonical-build
+  [ctx : tc.TcContext]
   [records : (&mut records (__tl_dyn-array CompilerSemanticRecord))]
   [record-len : i64])
   (:cold) : CompilerSemanticCanonicalBuildResult
@@ -2354,7 +2407,7 @@
                           (canonical-local-key
                             (array-ref symbols parent-canonical-index)
                             record)
-                          (canonical-top-key record)))]
+                          (canonical-top-key ctx record)))]
                     (set! assigned canonical-len)
                     (set! (array-ref symbols canonical-len) owned-key)
                     (set!
@@ -2419,20 +2472,6 @@
   [span : CompilerSemanticSpan]
   [access : CompilerSemanticAccess])
   (:cold) : unit
-  (let
-    [slot (id_map.get-value-or (& state.mixed-bindings) binding-index -1)]
-    (when
-      (>= slot 0)
-      (let
-        [facts
-          (tc.tc-job-state-checked-let-binding-facts
-            (tc.tc-context-job-state (walk-context state)))]
-        [data (tc.tc-checked-let-binding-fact-state-data facts)]
-        (while (>= slot 0)
-          (let
-            [other (& (array-ref data.facts slot))]
-            (note-alternate-owner! state other.binding-ty)
-            (set! slot other.sibling))))))
   (let
     [binding : (& state CompilerSemanticBinding)
       (& (array-ref state.bindings.items binding-index))]
@@ -2613,7 +2652,6 @@
 (define (record-name-use!
   [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
-  [env : tc.TcTypeEnv]
   [name-id : i64]
   [maybe-span : CompilerSemanticMaybeSpan]
   [call-head? : bool])
@@ -2641,9 +2679,6 @@
         [use-span (value-use-span! state name-id span module-id false)]
         [_ (record-item-use! state module-id name-id macro-handle use-span)]
         (return unit)))
-    (when
-      (record-dotted-local-use! state scope env name-id maybe-span Read)
-      (return unit))
     (let
       [binding-index : i64
         (binding-lookup (& state.bindings.items) scope.head -1 name-id)]
@@ -2771,25 +2806,34 @@
       (< (ci.intern-first-dot written-id) 0)
       (tc.macro-hygiene-global-id? session source-name-id))
       fallback
-      (match (origin-take! state ValueName)
-        [(None) fallback]
-        [(Some origin)
-          (let
-            [final-span : CompilerSemanticSpan
-              (exact-span-from-origin state origin)]
-            [first-qualifier : CompilerSemanticMaybeOrigin
-              (record-value-qualifiers-before!
-                state
-                origin.ordinal
-                target-module-id)]
-            (if component-only
-              final-span
-              (match first-qualifier
-                [(Some qualifier)
-                  (span-through
-                    (exact-span-from-origin state qualifier)
-                    final-span)]
-                [(None) final-span])))]))))
+      (let
+        [at
+          (id_map.get-value-or
+            (& state.projection-origins)
+            (ast.ast-source-span-start-packed fallback.source)
+            -1)]
+        (when (< at 0) (return fallback))
+        (seek-origin! state ValueQualifier at)
+        (seek-origin! state ValueName at)
+        (match (origin-take! state ValueName)
+          [(None) fallback]
+          [(Some origin)
+            (let
+              [final-span : CompilerSemanticSpan
+                (exact-span-from-origin state origin)]
+              [first-qualifier : CompilerSemanticMaybeOrigin
+                (record-value-qualifiers-before!
+                  state
+                  origin.ordinal
+                  target-module-id)]
+              (if component-only
+                final-span
+                (match first-qualifier
+                  [(Some qualifier)
+                    (span-through
+                      (exact-span-from-origin state qualifier)
+                      final-span)]
+                  [(None) final-span])))])))))
 
 (define (type-name-handle [ctx : tc.TcContext] [name-id : i64])
   (:cold) : i64
@@ -3053,7 +3097,7 @@
         name-id
         init-id)]
     (match fact
-      [(or (Hit binding-ty transition) (Mixed binding-ty transition _))
+      [(or (Hit binding-ty transition) (Mixed binding-ty transition))
         (let
           ;; The source is indexed once. Its binding has a single identity
           ;; even when the exact checked transitions differ between splices.
@@ -3071,15 +3115,6 @@
               recorded-maybe-ty
               search-start
               search-limit)]
-          (match (& fact)
-            [(Mixed _ _ first)
-              (when
-                (>= (struct-name-for-type state (& binding-ty)) 0)
-                (id_map.insert-ref!
-                  (&mut state.mixed-bindings)
-                  bound.scope.head
-                  first))]
-            [_ unit])
           (match maybe-ty
             [(Some ty) (walk-type! state ty)]
             [(No) unit])
@@ -3601,175 +3636,160 @@
     (record-name-use-span! state scope name-id span Write)
     (walk-node! state scope env value-id)))
 
-(define (record-field-use-for-type!
-  [state : (&mut state CompilerSemanticWalkState)]
-  [receiver-ty : ast.AstType]
-  [field-name-id : i64]
-  [origin : parse_core.CompilerParseSemanticOrigin]
-  [access : CompilerSemanticAccess])
-  (:cold) : unit
-  (match receiver-ty
-    [(or (Struct struct-name-id) (StructArgs struct-name-id _))
-      (record-field-use!
-        state
-        struct-name-id
-        field-name-id
-        (FieldOrigin origin)
-        access)
-      unit]
-    [(or (Ref _ inner) (MutRef _ inner))
-      (record-field-use-for-type!
-        state
-        (tc.tc-context-type-get (walk-context state) inner)
-        field-name-id
-        origin
-        access)]
-    [_ unit]))
-
-(defenum CompilerSemanticFieldUseSite
-  (FieldOrigin parse_core.CompilerParseSemanticOrigin)
-  (FieldSpan CompilerSemanticSpan))
-
-;; A shared source projection can name several fields. Follow its owner
-;; alternatives through successive projections, including explicit StructGet.
-(define (note-alternate-owner!
-  [state : (&mut state CompilerSemanticWalkState)]
-  [ty : (& ast.AstType)]) : unit
-  (let
-    [other (struct-name-for-type state ty)]
-    (when
-      (>= other 0)
-      (id_map.insert-ref! (&mut state.alternate-owners) other other))))
-
-;; A non-editable use for each possible target prevents declaration-only
-;; renames, including from other documents, without hiding other exact uses.
-(define (guard-shared-field!
-  [state : (&mut state CompilerSemanticWalkState)]
-  [owner : i64]
-  [field : i64]
-  [record : (&mut CompilerSemanticRecord)]) : unit
-  (when (id_map.is-empty? (& state.alternate-owners)) (return unit))
-  (let
-    [owners (replace! state.alternate-owners (id_map.new))]
-    [cursor : i64 0]
-    (for [_ (iterator.range 0 (id_map.len (& owners)))]
-      (set! cursor (id_map.next-occupied (& owners) cursor))
-      (let
-        [other (id_map.entry-value-or (id_map.entry-at (& owners) cursor) -1)]
-        (+= cursor 1)
-        (when (= other owner) (continue))
-        (let
-          [ctx (walk-context state)]
-          [alt
-            (csym.compiler-registries-lookup-struct-field-id-or
-              (tc.tc-context-registries ctx)
-              other
-              field
-              -1)]
-          (when (< alt 0) (continue))
-          (set! record.editable false)
-          (set! record.resolved-type "")
-          (let
-            [extra
-              (walk-record
-                state
-                (member-symbol ctx (field-owner-handle alt) alt)
-                Use
-                (deref (& record.access))
-                Field
-                (string.copy (& record.display-name))
-                ""
-                (span-copy record.span))]
-            (set! extra.editable false)
-            (compiler-semantic-record-vec-push! (&mut state.records) extra))
-          (match (tc.tc-struct-field-type-id ctx other field)
-            [(Ok ty) (note-alternate-owner! state ty)]
-            [_ unit]))))))
-
 (define (record-field-use!
   [state : (&mut state CompilerSemanticWalkState)]
-  [struct-name-id : i64]
-  [field-name-id : i64]
-  [site : CompilerSemanticFieldUseSite]
-  [access : CompilerSemanticAccess])
-  (:cold) : bool
-  (match (csym.compiler-registries-lookup-struct-field-id
-    (tc.tc-context-registries state.ctx)
-    struct-name-id
-    field-name-id)
-    [(None) false]
-    [(Some handle)
-      (when
-        (not
-          (member-visible?
-            (walk-context state)
-            (field-owner-handle handle)
-            (csym.compiler-registry-handle-child-index handle)))
-        (return false))
-      (let
-        [owner-handle : i64 (field-owner-handle handle)]
-        [symbol : CompilerSemanticSymbolId
-          (member-symbol (walk-context state) owner-handle handle)]
-        [display-name : String
+  [handle : i64]
+  [field : i64]
+  [span : CompilerSemanticSpan]
+  [access : CompilerSemanticAccess]
+  [shared? : bool])
+  (:cold) : unit
+  (let
+    [ctx (walk-context state)]
+    [owner (field-owner-handle handle)]
+    (unless
+      (member-visible?
+        ctx
+        owner
+        (csym.compiler-registry-handle-child-index handle))
+      (return unit))
+    (let
+      [record
+        (walk-record
+          state
+          (member-symbol ctx owner handle)
+          Use
+          (if state.generated
+            None
+            access)
+          Field
           (tc.tc-env-key-name-text-for-session
-            (tc.tc-context-structural-session (walk-context state))
-            field-name-id)]
-        [type-text : String
-          (match (tc.tc-struct-field-type-id
-            (walk-context state)
-            struct-name-id
-            field-name-id)
-            [(Ok ty) (tc.tc-type-render ty)]
-            [(Err _) ""])]
-        [span : CompilerSemanticSpan
-          (match site
-            [(FieldOrigin origin)
-              (let
-                [span : CompilerSemanticSpan
-                  (exact-span-from-origin state origin)]
-                (record-module-origins-before!
-                  state
-                  origin.ordinal
-                  symbol.module-id)
-                span)]
-            [(FieldSpan span) span])]
-        [record
-          (walk-record
-            state
-            symbol
-            Use
-            (if state.generated
-              None
-              access)
-            Field
-            display-name
-            type-text
-            span)]
-        (guard-shared-field! state struct-name-id field-name-id (&mut record))
-        (compiler-semantic-record-vec-push! (&mut state.records) record)
-        true)]))
+            (tc.tc-context-structural-session ctx)
+            field)
+          (if shared?
+            ""
+            (match (csym.compiler-registries-struct-field-type-indexed
+              (tc.tc-context-symbols ctx)
+              handle)
+              [(Ok ty)
+                (tc.tc-type-render
+                  (tc.tc-resolve-type
+                    (tc.tc-context-with-nominal-owner-index-module
+                      ctx
+                      (csym.compiler-registry-handle-owner-index handle))
+                    ty))]
+              [(Err _) ""]))
+          span)]
+      (when shared? (set! record.editable false))
+      (compiler-semantic-record-vec-push! (&mut state.records) record))))
 
-(define (record-struct-field-use!
+(define (walk-projection!
   [state : (&mut state CompilerSemanticWalkState)]
+  [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
-  [target-id : i64]
-  [field-name-id : i64]
+  [maybe-span : CompilerSemanticMaybeSpan]
+  [target : i64]
+  [field : i64]
   [access : CompilerSemanticAccess])
   (:cold) : unit
-  (if (ast.ast-tuple-set-field-id? field-name-id)
-    unit
-    (match (origin-take! state StructFieldUse)
+  (let
+    [suffix : i64 -1]
+    (match maybe-span
       [(None) unit]
-      [(Some origin)
-        (match (tc.tc-expr-id (walk-context state) env target-id)
-          [(Ok receiver-ty)
-            (record-field-use-for-type!
-              state
-              (tc.tc-resolve-type (walk-context state) receiver-ty)
-              field-name-id
-              origin
-              access)]
-          [(Err _) unit])])))
+      [(Some span)
+        (let
+          [start (ast.ast-source-span-start-packed span)]
+          [at (id_map.get-value-or (& state.projection-origins) start -1)]
+          (if (>= at 0)
+            ;; Dotted normalization introduces unspanned receiver nodes.
+            (begin
+              (seek-origin! state ValueQualifier at)
+              (seek-origin! state StructFieldUse at))
+            ;; The reader merges the receiver with the suffix token.
+            ;; A set! wrapper spans the whole form, so use its receiver.
+            (let
+              [end
+                (match access
+                  [(Write)
+                    (match (ast.ast-expr-view-span target)
+                      [(Some receiver) receiver]
+                      [_ span])]
+                  [_ span])]
+              [col (+ 1 (ast.ast-source-span-end-col end))]
+              [line (ast.ast-source-span-end-line end)]
+              (set!
+                suffix
+                (ast.ast-source-span-start-packed
+                  (ast.ast-source-span line col line col)))
+              (when
+                (and
+                  (match access
+                    [(Write) true]
+                    [_ false])
+                  (<
+                    (id_map.get-value-or (& state.projection-origins) suffix -1)
+                    0))
+                (+= suffix 1)))))])
+    (walk-node! state scope env target)
+    (when
+      (and (>= suffix 0) (!= state.suffix-start suffix))
+      (let
+        [at (id_map.get-value-or (& state.projection-origins) suffix -1)]
+        (when (>= at 0) (seek-origin! state StructFieldUse at))
+        (set! state.suffix-start suffix)))
+    (record-struct-field-use! state target field access)))
+
+;; A declaration rename sees every possible target, including those in other
+;; documents. Only a source projection with one checked target is editable.
+(define (record-struct-field-use!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [target-id : i64]
+  [field : i64]
+  [access : CompilerSemanticAccess])
+  (:cold) : unit
+  (when (ast.ast-tuple-set-field-id? field) (return unit))
+  (match (origin-take! state StructFieldUse)
+    [(None) unit]
+    [(Some origin)
+      (let
+        [ctx (walk-context state)]
+        [facts
+          (tc.tc-job-state-checked-let-binding-facts
+            (tc.tc-context-job-state ctx))]
+        [data (tc.tc-checked-let-binding-fact-state-data facts)]
+        [key
+          (tc.tc-checked-field-key state.checked-declaration-ordinal target-id)]
+        [head (id_map.get-value-or (& data.field-heads) key -1)]
+        [at head]
+        [count : i64 0]
+        (unless (= field origin.written-name) (return unit))
+        (while (>= at 0)
+          (let
+            [row (& (array-ref data.fields at))]
+            (when (= row.field field) (+= count 1))
+            (set! at row.previous)))
+        (set! at head)
+        (while (>= at 0)
+          (let
+            [row (& (array-ref data.fields at))]
+            (when
+              (= row.field field)
+              (let
+                [span (exact-span-from-origin state origin)]
+                (when
+                  (= count 1)
+                  (record-module-origins-before!
+                    state
+                    origin.ordinal
+                    (handle-module-id ctx (field-owner-handle row.handle))))
+                (record-field-use!
+                  state
+                  row.handle
+                  field
+                  span
+                  (deref (& access))
+                  (> count 1))))
+            (set! at row.previous))))]))
 
 (define (record-variant-pattern-use!
   [state : (&mut state CompilerSemanticWalkState)]
@@ -4329,228 +4349,6 @@
                   (expr-visibility-end-offset state init bound.next-search)))))]))
     (walk-expr-list! state next-scope next-env body)))
 
-(define (dotted-field-count [remaining-id : i64])
-  (:cold) : i64
-  (if (< remaining-id 0)
-    0
-    (+ 1 (dotted-field-count (ci.intern-dotted-tail-id remaining-id)))))
-
-(define (struct-name-for-type
-  [state : (& state CompilerSemanticWalkState)]
-  [ty : (& ty ast.AstType)])
-  (:cold) : i64
-  (match (tc.tc-resolve-type (walk-context state) (deref ty))
-    [(or (Struct name-id) (StructArgs name-id _)) name-id]
-    [(or (Ref _ inner) (MutRef _ inner))
-      (struct-name-for-type
-        state
-        (& (tc.tc-context-type-get (walk-context state) inner)))]
-    [_ -1]))
-
-(define (dotted-component-span
-  [state : (& state CompilerSemanticWalkState)]
-  [origin : ast.AstSourceSpan]
-  [start : i64]
-  [end : i64]
-  [column-offset : i64])
-  (:cold) : CompilerSemanticSpan
-  (span-from-byte-range
-    state.path
-    state.source
-    start
-    end
-    (ast.ast-source-span
-      (ast.ast-source-span-start-line origin)
-      (+ (ast.ast-source-span-start-col origin) column-offset)
-      (ast.ast-source-span-start-line origin)
-      (+ (ast.ast-source-span-start-col origin) column-offset (- end start)))))
-
-(define (dotted-use-span!
-  [state : (&mut state CompilerSemanticWalkState)]
-  [source-name-id : i64]
-  [fallback : CompilerSemanticMaybeSpan])
-  (:cold) : CompilerSemanticMaybeSpan
-  (let
-    [session : cis.InternStructuralSessionHandle
-      (tc.tc-context-structural-session (walk-context state))]
-    [written-id : i64 (tc.tc-dotted-name-source-id session source-name-id)]
-    (if (or
-      (< written-id 0)
-      (>= written-id (ci.intern-capacity))
-      (< (ci.intern-first-dot written-id) 0))
-      None
-      (match (origin-take! state StructFieldUse)
-        [(Some origin) (Some origin.span)]
-        [(None) fallback]))))
-
-;; Dotted syntax is ambiguous until checked resolution: the parser records a
-;; field candidate for both `value.field` and `module.value`. Only consume that
-;; candidate after the leading component is proven to be a struct-typed value;
-;; otherwise the qualified-value walker owns the exact component origins.
-(define (dotted-local-candidate?
-  [state : (& state CompilerSemanticWalkState)]
-  [env : tc.TcTypeEnv]
-  [source-name-id : i64])
-  (:cold) : bool
-  (let
-    [session : cis.InternStructuralSessionHandle
-      (tc.tc-context-structural-session (walk-context state))]
-    [written-id : i64 (tc.tc-dotted-name-source-id session source-name-id)]
-    (if (or
-      (< written-id 0)
-      (>= written-id (ci.intern-capacity))
-      (< (ci.intern-first-dot written-id) 0))
-      false
-      (let
-        [root-source-id : i64 (ci.intern-leading-dot-id written-id)]
-        [recv-id : i64
-          (tc.tc-dotted-name-with-source-id
-            session
-            source-name-id
-            root-source-id)]
-        (if (< recv-id 0)
-          false
-          (match (tc.tc-lookup-visible-id (walk-context state) env recv-id)
-            [(Err _) false]
-            [(Ok recv-ty) (>= (struct-name-for-type state recv-ty) 0)]))))))
-
-(define (record-dotted-local-use!
-  [state : (&mut state CompilerSemanticWalkState)]
-  [scope : CompilerSemanticBindingSnapshot]
-  [env : tc.TcTypeEnv]
-  [source-name-id : i64]
-  [maybe-span : CompilerSemanticMaybeSpan]
-  [last-access : CompilerSemanticAccess])
-  (:cold) : bool
-  (if (not (dotted-local-candidate? state env source-name-id))
-    false
-    (match (dotted-use-span! state source-name-id maybe-span)
-      [(None) false]
-      [(Some origin)
-        (let
-          [session : cis.InternStructuralSessionHandle
-            (tc.tc-context-structural-session (walk-context state))]
-          [written-id : i64
-            (tc.tc-dotted-name-source-id session source-name-id)]
-          [root-source-id : i64 (ci.intern-leading-dot-id written-id)]
-          [remaining-id : i64 (ci.intern-dotted-tail-id written-id)]
-          [depth : i64 (dotted-field-count remaining-id)]
-          (if (or (< root-source-id 0) (< remaining-id 0) (< depth 1))
-            false
-            (let
-              [recv-id : i64
-                (tc.tc-dotted-name-with-source-id
-                  session
-                  source-name-id
-                  root-source-id)]
-              [fields : (__tl_dyn-array i64) (__tl_make-array i64 depth)]
-              [next-remaining : i64 remaining-id]
-              [recv-text : String (ci.intern-str root-source-id)]
-              [expected-len : i64 (string.string-length recv-text)]
-              (for [fill (iterator.range 0 depth)]
-                (let
-                  [tail-id : i64 (ci.intern-dotted-tail-id next-remaining)]
-                  [field : i64
-                    (if (>= tail-id 0)
-                      (ci.intern-leading-dot-id next-remaining)
-                      next-remaining)]
-                  (set! (array-ref fields fill) field)
-                  (set!
-                    expected-len
-                    (+
-                      expected-len
-                      1
-                      (string.string-length (ci.intern-str field))))
-                  (set! next-remaining tail-id)))
-              (let
-                [start : i64
-                  (state-source-offset
-                    state
-                    (ast.ast-source-span-start-line origin)
-                    (ast.ast-source-span-start-col origin))]
-                [end : i64
-                  (state-source-offset
-                    state
-                    (ast.ast-source-span-end-line origin)
-                    (ast.ast-source-span-end-col origin))]
-                (if (or
-                  (< depth 1)
-                  (< recv-id 0)
-                  (!= expected-len (- end start)))
-                  false
-                  (begin
-                    (record-name-use-span!
-                      state
-                      scope
-                      recv-id
-                      (dotted-component-span
-                        state
-                        origin
-                        start
-                        (+ start (string.string-length recv-text))
-                        0)
-                      Read)
-                    (match (tc.tc-lookup-visible-id
-                      (walk-context state)
-                      env
-                      recv-id)
-                      [(Err _) unit]
-                      [(Ok first-ty)
-                        (let
-                          [current-ty : ast.AstType first-ty]
-                          [field-index : i64 0]
-                          [cursor : i64
-                            (+ start (string.string-length recv-text))]
-                          [stop : bool false]
-                          (while (and (not stop) (< field-index depth))
-                            (let
-                              [field-id : i64 (array-ref fields field-index)]
-                              [field-text : String
-                                (tc.tc-env-key-name-text-for-session
-                                  (tc.tc-context-structural-session
-                                    (walk-context state))
-                                  field-id)]
-                              [struct-name-id : i64
-                                (struct-name-for-type state current-ty)]
-                              [field-start : i64 (+ cursor 1)]
-                              [field-end : i64
-                                (+
-                                  field-start
-                                  (string.string-length field-text))]
-                              (if (< struct-name-id 0)
-                                (set! stop true)
-                                (begin
-                                  (when
-                                    (not
-                                      (record-field-use!
-                                        state
-                                        struct-name-id
-                                        field-id
-                                        (FieldSpan
-                                          (dotted-component-span
-                                            state
-                                            origin
-                                            field-start
-                                            field-end
-                                            (- field-start start)))
-                                        (if (= field-index (- depth 1))
-                                          last-access
-                                          Read)))
-                                    (set! stop true))
-                                  (if (and
-                                    (not stop)
-                                    (< field-index (- depth 1)))
-                                    (match (tc.tc-struct-field-type-id
-                                      (walk-context state)
-                                      struct-name-id
-                                      field-id)
-                                      [(Ok next-ty) (set! current-ty next-ty)]
-                                      [(Err _) (set! stop true)])
-                                    unit)
-                                  (set! cursor field-end)
-                                  (+= field-index 1))))))])
-                    true))))))])))
-
 (define (walk-node!
   [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
@@ -4567,7 +4365,6 @@
   [maybe-span : CompilerSemanticMaybeSpan]
   [call-head? : bool])
   (:cold) : unit
-  (id_map.clear-ref! (&mut state.alternate-owners))
   (when
     (or
       (< node-id 0)
@@ -4606,10 +4403,8 @@
             callee
             None
             (not state.runtime-checked-body?))
-          (walk-expr-list! state scope env args)
-          (id_map.clear-ref! (&mut state.alternate-owners))]
-        [(Var name)
-          (record-name-use! state scope env name maybe-span call-head?)]
+          (walk-expr-list! state scope env args)]
+        [(Var name) (record-name-use! state scope name maybe-span call-head?)]
         [(Let payload)
           (match (__tl-box-place payload)
             [(Let bindings body)
@@ -4724,11 +4519,9 @@
                 body
                 maybe-span)])]
         [(StructGet target field)
-          (walk-node! state scope env target)
-          (record-struct-field-use! state env target field Read)]
+          (walk-projection! state scope env maybe-span target field Read)]
         [(StructSet target field value)
-          (walk-node! state scope env target)
-          (record-struct-field-use! state env target field Write)
+          (walk-projection! state scope env maybe-span target field Write)
           (walk-node! state scope env value)]
         [(WithResource payload)
           (match (__tl-box-place payload)
@@ -5942,6 +5735,8 @@
     [owner : i64 (arena.tl_arena_make)]
     [previous-provider : i64 (tc.tc-context-provider-id ctx)]
     [previous-provenance : i64 (tc.tc-context-provider-provenance-id ctx)]
+    (tc.tc-checked-fields-end!
+      (tc.tc-job-state-checked-let-binding-facts (tc.tc-context-job-state ctx)))
     (+= compiler-semantic-source-index-live-owners 1)
     (in-arena
       (unsafe
@@ -6002,10 +5797,10 @@
               (ast.ast-node-pool-context-expr-len (tc.tc-context-pools ctx)))
             0
             false
-            (id_map.new)
-            (id_map.new)
             None
-            (__tl_make-array i64 13))]
+            (__tl_make-array i64 13)
+            (id_map.new)
+            -1)]
         [cached-path : String ""]
         [cached-embedded? : bool false]
         [cached-omissions : ces.CompilerEmbeddedStdlibTestRanges (Unscannable)]
@@ -6314,7 +6109,7 @@
           [record-items : (__tl_dyn-array CompilerSemanticRecord)
             state.records.items]
           [canonical-build : CompilerSemanticCanonicalBuildResult
-            (canonical-build (&mut record-items) record-count)]
+            (canonical-build ctx (&mut record-items) record-count)]
           [binding-count : i64 state.bindings.len]
           [binding-items : (__tl_dyn-array CompilerSemanticBinding)
             state.bindings.items]
@@ -6412,6 +6207,7 @@
           (tc.tc-job-state-unused-unsafe job-state)
           (string.copy (& path))))
       (tc.tc-checked-let-binding-facts-begin! let-facts true)
+      (tc.tc-checked-fields-begin! let-facts)
       (tc.tc-macro-call-site-state-set-enabled! macro-sites true)
       (cfg compile-profile (check_core.compiler-check-profile-start))
       ;; An observer the caller installed on the job sees this check.

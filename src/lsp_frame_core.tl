@@ -221,6 +221,7 @@
 
 (defenum LspRenameTargetLookup
   (Found LspRenameTarget)
+  (AmbiguousField)
   (Missing))
 
 (defenum LspRenameSourceLookup
@@ -9645,7 +9646,7 @@
               [width : i64 (- edit-end edit-start)]
               (when
                 (and
-                  (lsp-semantic-record-exact-editable? record)
+                  (lsp-semantic-record-exact-span? record)
                   (string.eq
                     (lsp-normalized-absolute-path
                       (string.copy (& record.span.path)))
@@ -9654,6 +9655,13 @@
                   (>= byte-position edit-start)
                   (< byte-position edit-end)
                   (< width best-width))
+                ;; Multiple checked fields can share one source span. Do not
+                ;; choose a declaration just to start a rename query.
+                (unless
+                  record.editable
+                  (match record.kind
+                    [(Field) (return AmbiguousField)]
+                    [_ (continue)]))
                 (let
                   [canonical-key : String
                     (sem.compiler-semantic-source-index-record-canonical-key
@@ -9994,6 +10002,14 @@
                   (lsp-workspace-semantic-fact-definition? fact)
                   (+= definitions 1))
                 (cond
+                  [(and
+                      (not fact.editable)
+                      (match fact.kind
+                        [(Field) true]
+                        [_ false]))
+                    (set!
+                      error
+                      "Cannot rename a field with a shared or generated use")]
                   [(not (lsp-rename-fact-workspace-editable? state (& fact)))
                     (set!
                       error
@@ -14822,6 +14838,12 @@
                   offset)
                   [(Missing)
                     (lsp-write-response id JsonNull)
+                    state]
+                  [(AmbiguousField)
+                    (lsp-write-error
+                      id
+                      -32803
+                      "This use resolves to more than one field")
                     state]
                   [(Found target)
                     (let
