@@ -77529,9 +77529,13 @@
                     (>= slot 0)
                     (let
                       [eflags : i64
-                        (array-ref facts.fn-summaries.slots slot).effect-flags]
+                        (tli_hydrate.tli-hydrated-facts-fn-summary-at
+                          (& facts)
+                          slot).effect-flags]
                       [ir-len : i64
-                        (array-ref facts.fn-summaries.slots slot).inline-ir-len]
+                        (tli_hydrate.tli-hydrated-facts-fn-summary-at
+                          (& facts)
+                          slot).inline-ir-len]
                       (when
                         (and
                           (!= (bit-and eflags tli.tli-fn-has-inline-ir) 0)

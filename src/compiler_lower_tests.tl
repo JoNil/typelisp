@@ -20853,6 +20853,7 @@
           compact-pair-type
           compact-maybe-f64-type)
         fns
+        (tli.tli-fn-rows-empty)
         vals
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
@@ -20896,6 +20897,7 @@
             (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))
             (tli.TliType.I64)
             0))
+        (tli.tli-fn-rows-empty)
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
@@ -23981,6 +23983,7 @@
         (__tl_make-array tli.TliParam 0)
         (tli.TliType.I64)
         0))
+    (tli.tli-fn-rows-empty)
     (__tl_make-array tli.TliValueDecl 0)
     (__tl_make-array tli.TliMacroHandle 0)
     (__tl_make-array tli.TliDispatchDecl 0)
