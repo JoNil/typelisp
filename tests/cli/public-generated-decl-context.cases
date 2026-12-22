@@ -1,0 +1,140 @@
+# A declaration macro's output is part of the program for whatever expands after
+# it (#12621): type reflection, imports written before it, and renamed macros.
+do none
+target -
+opt -
+
+case generated-decl-context
+file gen.tl
+(import reflect)
+(defmacro (first) : Decls
+  `(begin
+    (defstruct S0 (a i64) (b i64) (c i64))
+    (defenum E0 (Xa) (Xb) (Xc))))
+(defmacro (second) : Decls
+  `(begin
+    (defstruct S2 (a i64))
+    (import reflect as again)))
+(defmacro (repeat) : Decls
+  `(import payload as payload-again))
+(defmacro (renamed) : Decls
+  `(begin
+    (import payload.three! as triple!)
+    (define (value) : i64 (triple! 5))))
+(defmacro (scope) : Module
+  `(begin
+    (module generated.scope)
+    (import payload.three! as scoped!)
+    (define (value) : i64 (scoped! 4))))
+(defmacro (more) : Decls
+  `(begin
+    (defstruct Late (p i64) (q i64))
+    (define (late-fn) : i64 5)))
+(defmacro (aliased) : Decls
+  `(begin
+    (defstruct S3 (a i64))
+    (import model as mm)))
+(defmacro (ambiguous) : Decls
+  `(begin
+    (defenum En (Aa) (Bb))
+    (defenum En2 (Aa) (Cc))
+    (define (value) : i64 (reflect.nvariants-of (Aa)))))
+end-file
+file other.tl
+(defstruct S0 (a i64) (b i64))
+(defenum E0 (Xa))
+end-file
+file payload.tl
+(define answer : i64 14)
+(defmacro (three! [x : i64]) : i64 `(* ,x 3))
+end-file
+file reflect.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defmacro (nfields [t : type]) : i64 (comptime.expr-int (struct-field-count t)))
+(defmacro (nvariants [t : type]) : i64 (comptime.expr-int (enum-variant-count t)))
+(defmacro (nmodule [t : type]) : i64
+  (comptime.expr-int (string.string-length (type-nominal-module t))))
+(defmacro (nvariants-of [e : Expr]) : i64
+  (comptime.expr-int (enum-variant-count (comptime.expr-type e))))
+end-file
+file model.tl
+(import gen)
+(gen.more)
+end-file
+file cyclic.tl
+(import reader as r)
+(import gen)
+(gen.more)
+end-file
+file reader.tl
+(import cyclic.late-fn as lf)
+(import cyclic.Late as LS)
+(import reflect)
+(defmacro (read) : i64 `(+ (reflect.nfields LS) (lf)))
+end-file
+file queries
+(reflect.nfields S0)|3
+(reflect.nvariants E0)|3
+(reflect.nmodule S0)|0
+(reflect.nmodule E0)|0
+(+ s.c (reflect.nfields S0))|12
+s.c|9
+end-file
+file programs
+renamed|15|(gen.renamed)|(value)
+scope|12|(import (gen.scope) as s)|(s.value)
+wildcard|2|(import stdlib.option)(import model.*)(import (option.option Late) as late)|(reflect.nfields Late)
+wildcard-value|5|(import model.*)|(late-fn)
+alias|8|(import model as mm)|(+ (reflect.nfields mm.Late) (+ (reflect.nmodule mm.Late) (- (mm.late-fn) 4)))
+generated-alias|2|(import model)(gen.aliased)|(reflect.nfields mm.Late)
+selected|7|(import cyclic)(import reader)|(reader.read)
+end-file
+file ambiguous.tl
+(import gen)
+(import reflect)
+(gen.ambiguous)
+(define (main) : i64 (value))
+end-file
+file ambiguous.expected
+error[E0201]: typecheck: ambiguous variant `Aa`; qualify as En.Aa or En2.Aa
+end-file
+file run-row
+# run-row EXPECTED LABEL: compile and run main.tl, and compare its exit status.
+status=0
+"$TYPELISP_UNDER_TEST" run main.tl < /dev/null > out.txt 2>&1 || status=$?
+[ "$status" = "$1" ] && exit 0
+echo "$2: exit $status, expected $1" >&2
+cat main.tl out.txt >&2
+exit 1
+end-file
+file reflection
+# Each query answers for the generated types, whatever else declares their names.
+failed=0
+for order in '(import reflect)(import other)' '(import other)(import reflect)'; do
+    for splices in '(gen.first)' '(gen.first)(gen.second)' '(gen.first)(gen.repeat)' '(gen.repeat)(gen.first)(gen.second)'; do
+        while IFS='|' read -r query expected; do
+            printf '(import gen)(import payload)%s%s\n(define (main) : i64 (let [s : S0 (S0 7 8 9)] %s))\n' "$order" "$splices" "$query" > main.tl
+            sh run-row "$expected" "$order $splices $query" || failed=1
+        done < queries
+    done
+done
+exit $failed
+end-file
+file names
+# Each program accepts the same names with and without a repeated import.
+failed=0
+while IFS='|' read -r name expected decls value; do
+    for repeat in '' '(gen.repeat)'; do
+        printf '(import gen)(import reflect)(import payload)%s%s\n(define (main) : i64 %s)\n' "$repeat" "$decls" "$value" > main.tl
+        sh run-row "$expected" "$name $repeat" || failed=1
+    done
+done < programs
+exit $failed
+end-file
+step reflection
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh reflection
+step names
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh names
+step candidates
+sh cd "{{dir}}" && "{{compiler}}" check ambiguous.tl 2>&1 | tr -d '\r' | head -1 | diff ambiguous.expected - >&2

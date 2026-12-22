@@ -10632,7 +10632,7 @@
       [complete : i64 (tc_core.tc-macro-import-index-control macro-state 6)]
       (tc_core.macro-alias-cache-build-segmented!
         state
-        tc_core.BindImportedMacros)
+        tc_core.BindImportedNames)
       (set!
         ok
         (and

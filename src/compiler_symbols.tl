@@ -2196,38 +2196,46 @@
     importer-module
     alias))
 
-;; Bind the macros a wildcard import of `target-module-id` brings into the
-;; importer, over just the handles appended from `first` on.
-(define (compiler-symbols-replay-module-macro-import
+;; Bind what a wildcard import of `target-module-id` brings into the importer,
+;; over just the handles appended from `first` on.
+(define (compiler-symbols-replay-module-import
   [symbols : CompilerSymbols]
   [first : i64]
   [target-module-id : i64]
   [importer-module-id : i64]) : CompilerSymbols
-  (match symbols
-    [(CompilerSymbols values types macros decls owners count)
-      (for [index
-        (iterator.range
-          (if (< first 0)
-            0
-            first)
-          count)]
-        (when
-          (= (array-ref owners index) target-module-id)
-          (match (ast.ast-decl-unwrapped-ref (& (array-ref decls index)))
-            [(DefMacro _ name _ _ _)
-              (let
-                [_ : bool
-                  (compiler-symbol-map-put-if-absent!
-                    (&mut macros)
-                    (compiler-symbol-module-key-id-by-id
-                      importer-module-id
-                      name)
-                    (compiler-symbol-make-handle
-                      (compiler-symbol-kind-defmacro)
-                      index))]
-                unit)]
-            [_ unit])))
-      (CompilerSymbols values types macros decls owners count)]))
+  (for [index (iterator.range first (compiler-symbols-decl-count (& symbols)))]
+    (when
+      (=
+        (array-ref (compiler-symbols-owner-module-ids (& symbols)) index)
+        target-module-id)
+      (set!
+        symbols
+        (compiler-symbols-add-decl-alias-at-index
+          symbols
+          importer-module-id
+          index))))
+  symbols)
+
+;; The registry aliases of the same import.
+(define (compiler-registries-replay-module-import
+  [registries : CompilerRegistries]
+  [symbols : (& CompilerSymbols)]
+  [first : i64]
+  [target-module-id : i64]
+  [importer-module-id : i64]) : CompilerRegistries
+  (for [index (iterator.range first (compiler-symbols-decl-count symbols))]
+    (when
+      (=
+        (array-ref (compiler-symbols-owner-module-ids symbols) index)
+        target-module-id)
+      (set!
+        registries
+        (compiler-registries-add-decl-alias-in-module
+          registries
+          importer-module-id
+          (compiler-symbols-decl-ref-at-index symbols index)
+          index))))
+  registries)
 
 (define (compiler-symbols-add-selected-item-alias
   [symbols : CompilerSymbols]

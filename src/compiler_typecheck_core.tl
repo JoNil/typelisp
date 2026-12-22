@@ -93833,8 +93833,6 @@
             (tc-module-decl-index-state-ptr (tc-context-macro-state ctx))]
           [_ensure : unit
             (tc-module-decl-index-ensure! (tc-context-macro-state ctx) decls)]
-          [session : cis.InternStructuralSessionHandle
-            (tc-context-structural-session ctx)]
           [module-id : i64 (tc-context-module-id ctx)]
           [slot : i64
             (tc-module-decl-index-slot
@@ -93851,13 +93849,7 @@
           [import-positions : (__tl_dyn-array i64)
             (deref module-index).import-positions]
           [candidates : String
-            (tc-bare-variant-module-candidates
-              (ptr-cast module-index : (Ptr TcModuleDeclIndexStateData))
-              session
-              decls
-              module-id
-              name-id
-              "")]
+            (tc-bare-variant-module-candidates ctx module-id name-id "")]
           (for [j (iterator.range start end)]
             (let
               [target : i64
@@ -93869,9 +93861,7 @@
                 (set!
                   candidates
                   (tc-bare-variant-module-candidates
-                    (ptr-cast module-index : (Ptr TcModuleDeclIndexStateData))
-                    session
-                    decls
+                    ctx
                     target
                     name-id
                     candidates)))))
@@ -93912,41 +93902,31 @@
 
 ;; `A.V or B.V` over the enums of `module-id` that declare `name-id`.
 (define (tc-bare-variant-module-candidates
-  [index : (Ptr TcModuleDeclIndexStateData)]
-  [session : cis.InternStructuralSessionHandle]
-  [decls : (& decls ast.AstDeclList)]
+  [ctx : TcContext]
   [module-id : i64]
   [name-id : i64]
-  [prefix : String]) : String
-  (unsafe
-    (let
-      [slot : i64 (tc-module-decl-index-slot index module-id)]
-      [start : i64
-        (if (< slot 0)
-          0
-          (array-ref (deref index).starts slot))]
-      [end : i64
-        (if (< slot 0)
-          0
-          (array-ref (deref index).ends slot))]
-      [positions : (__tl_dyn-array i64) (deref index).positions]
-      [out : String prefix]
-      (for [j (iterator.range start end)]
-        (match (ast.ast-decl-list-unwrapped-ref-at
-          decls
-          (array-ref positions j))
+  [out : String]) : String
+  (let
+    [symbols (tc-context-symbols ctx)]
+    (for [index (iterator.range 0 (csym.compiler-symbols-decl-count symbols))]
+      (when
+        (=
+          (macro-source-module-id
+            (array-ref (csym.compiler-symbols-owner-module-ids symbols) index))
+          (macro-source-module-id module-id))
+        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index symbols index)
           [(or (DefEnum _ enum-name _ variants)
                (DefEnumLifetimes _ enum-name _ _ variants))
             (set!
               out
               (tc-bare-variant-candidate-append
-                session
+                (tc-context-structural-session ctx)
                 out
                 enum-name
                 variants
                 name-id))]
-          [_ unit]))
-      out)))
+          [_ unit])))
+    out))
 
 (define (tc-raw-deref-place?
   [ctx : TcContext]
@@ -118001,6 +117981,9 @@
   (macro-live-prescan-needs-expansion bool)
   (macro-live-prescan-summary-import bool)
   (macro-live-prescan-visible-names TcNameIdList)
+  ;; The modules a wildcard or selected import names: a splice that adds names
+  ;; to one replays the program's imports.
+  (macro-live-import-targets tc_i64_i64_map.Map)
   (macro-expand-scratch-enabled bool)
   (macro-expand-scratch-arena i64)
   (macro-decl-generation-arena i64)
@@ -118184,6 +118167,7 @@
     false
     false
     (Nil)
+    (tc_i64_i64_map.with-capacity 0)
     false
     0
     0
@@ -119122,6 +119106,10 @@
     (tc-macro-walk-set! state macro-live-prescan-has-defmacro has-defmacro)
     (tc-macro-walk-set!
       state
+      macro-live-import-targets
+      (tc_i64_i64_map.with-capacity 64))
+    (tc-macro-walk-set!
+      state
       macro-live-prescan-expr-type-names
       (if has-defmacro
         (macro-collect-expr-type-macro-names-in
@@ -119183,6 +119171,23 @@
           (macro-live-prescan-ensure-current! state decls)))
       (macro-live-prescan-ensure-current! state decls))))
 
+;; Whether `decls` add a name to a module that a wildcard or selected import of
+;; the program targets.
+(define (macro-splice-feeds-import?
+  [state : TcMacroState]
+  [decls : (& ast.AstDeclList)]
+  [module-id : i64]) : bool
+  (let
+    [targets : tc_i64_i64_map.Map
+      (tc-macro-walk-field state macro-live-import-targets)]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module next) (set! module-id next)]
+        [(or (Import _ _) (Test _ _ _ _)) unit]
+        [_
+          (when (tc_i64_i64_map.contains? (& targets) module-id) (return true))]))
+    false))
+
 ;; Publish a generated declaration segment directly into the hoisted prescan.
 ;; The splice walk will visit the delta itself, so this updates only the
 ;; whole-program facts and name sets that later declarations consult.
@@ -119215,12 +119220,23 @@
       (or
         (tc-macro-walk-field state macro-live-prescan-summary-import)
         (macro-program-has-summary-macro-import? decls)))
+    ;; A selected import can rename a macro, so names come from every splice.
+    (tc-macro-walk-set!
+      state
+      macro-live-prescan-visible-names
+      (macro-collect-macro-names-in
+        state
+        decls
+        module-id
+        (tc-macro-walk-field state macro-live-prescan-visible-names)))
     (when
-      delta-has-defmacro
+      (macro-splice-feeds-import? state decls module-id)
       ;; Replay retained wildcard and item imports over the new symbols before
       ;; exposing them to the next expansion. The pass visits only
       ;; module/import events.
-      (macro-alias-cache-build-segmented! job-state BindImportedMacros)
+      (macro-alias-cache-build-segmented! job-state BindImportedNames))
+    (when
+      delta-has-defmacro
       (tc-macro-walk-set!
         state
         macro-live-prescan-expr-type-names
@@ -119229,14 +119245,6 @@
           decls
           module-id
           (tc-macro-walk-field state macro-live-prescan-expr-type-names)))
-      (tc-macro-walk-set!
-        state
-        macro-live-prescan-visible-names
-        (macro-collect-macro-names-in
-          state
-          decls
-          module-id
-          (tc-macro-walk-field state macro-live-prescan-visible-names)))
       (macro-expand-set-expr-type-macro-names!
         state
         (tc-macro-walk-field state macro-live-prescan-expr-type-names))
@@ -126459,11 +126467,25 @@
         module-id
         name)
       (tc-name-id-list-add acc name)]
-    [(Import decl-meta (Spec (ModuleItem _) _ _ (Some alias) _))
-      ;; Selected imports can rename a macro. Include the local spelling in
-      ;; the prescan so the call reaches normal symbol-table resolution; a
-      ;; selected value/type is harmless here and resolves as a non-macro.
-      (tc-name-id-list-add acc alias)]
+    [(Import _ (Spec kind _ (Some target) (Some alias) _))
+      (let
+        [item? : bool
+          (match kind
+            [(ModuleItem _) true]
+            [_ false])]
+        (when
+          (or item? (= alias cbi.compiler-builtin-id-fix-empty))
+          (let
+            [targets : tc_i64_i64_map.Map
+              (tc-macro-walk-field state macro-live-import-targets)]
+            (tc_i64_i64_map.insert-ref! (&mut targets) target 1)
+            (tc-macro-walk-set! state macro-live-import-targets targets)))
+        ;; Selected imports can rename a macro. Include the local spelling in
+        ;; the prescan so the call reaches normal symbol-table resolution; a
+        ;; selected value/type is harmless here and resolves as a non-macro.
+        (if item?
+          (tc-name-id-list-add acc alias)
+          acc))]
     [(Unsafe inner-box) (macro-collect-decl-name state inner-box module-id acc)]
     [_ acc]))
 
@@ -131849,11 +131871,11 @@
 
 (defenum MacroAliasReplay
   (IndexModuleAliases)
-  (BindImportedMacros))
+  (BindImportedNames))
 
 ;; Import replay shares the alias index's event traversal, with symbol-map
 ;; publication confined to the generated-delta path.
-(define (macro-imported-macro-alias-replay-at!
+(define (macro-import-replay-at!
   [state : TcMacroState]
   [decls : (& decls ast.AstDeclList)]
   [index : i64]
@@ -131861,33 +131883,39 @@
   (match (ast.ast-decl-list-unwrapped-ref-at decls index)
     [(Module next-module) next-module]
     [(Import _ (Spec (ModuleItem item) _ (Some target) (Some alias) _))
-      (when
-        (csym.compiler-symbols-handle-found?
-          (csym.compiler-symbols-module-own-macro-handle
-            (& (tc-macro-walk-field state macro-live-symbols-value))
-            target
-            item))
-        (tc-macro-walk-set!
-          state
-          macro-live-symbols-value
-          (csym.compiler-symbols-add-selected-item-alias
-            (tc-macro-walk-field state macro-live-symbols-value)
-            target
-            item
-            cur-module-id
-            alias)))
+      (tc-macro-walk-set!
+        state
+        macro-live-symbols-value
+        (csym.compiler-symbols-add-selected-item-alias
+          (tc-macro-walk-field state macro-live-symbols-value)
+          target
+          item
+          cur-module-id
+          alias))
       cur-module-id]
     [(Import _ (Spec _ _ (Some target) (Some alias) _))
       (when
         (= alias cbi.compiler-builtin-id-fix-empty)
-        (tc-macro-walk-set!
-          state
-          macro-live-symbols-value
-          (csym.compiler-symbols-replay-module-macro-import
-            (tc-macro-walk-field state macro-live-symbols-value)
-            (tc-macro-walk-field state macro-live-symbols-last-insert-index)
-            target
-            cur-module-id)))
+        (let
+          [first : i64
+            (tc-macro-walk-field state macro-live-symbols-last-insert-index)]
+          [symbols : csym.CompilerSymbols
+            (csym.compiler-symbols-replay-module-import
+              (tc-macro-walk-field state macro-live-symbols-value)
+              first
+              target
+              cur-module-id)]
+          [cell : (__tl_dyn-array csym.CompilerRegistries)
+            (tc-macro-walk-field state macro-live-registries-cell)]
+          (set!
+            (array-ref cell 0)
+            (csym.compiler-registries-replay-module-import
+              (replace! (array-ref cell 0) (csym.compiler-registries-empty))
+              (& symbols)
+              first
+              target
+              cur-module-id))
+          (tc-macro-walk-set! state macro-live-symbols-value symbols)))
       cur-module-id]
     [_ cur-module-id]))
 
@@ -132018,7 +132046,7 @@
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
             cur-module-id
             true)
-          (macro-imported-macro-alias-replay-at!
+          (macro-import-replay-at!
             state
             (& prefix)
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
@@ -132061,7 +132089,7 @@
                         (array-ref aliases (+ base 2))))
                     cur-module-id]
                   [else cur-module-id]))
-              (macro-imported-macro-alias-replay-at!
+              (macro-import-replay-at!
                 state
                 (& decls)
                 (- (array-ref events (* next-event 2)) decls.offset)
@@ -146647,6 +146675,37 @@
         (return false)))
     true))
 
+;; `ctx` over the walk's program as spliced so far. An appended splice keeps the
+;; program of the last whole-program rebuild; whatever reads that program for the
+;; splice's own rows needs this one instead.
+(define (macro-context-with-spliced-program [ctx : TcContext]) : TcContext
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    (tc-module-decl-index-reset! state)
+    (tc-program-enum-index-reset!)
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle (macro-expand-scratch-arena-get state)))
+      (tc-context-with-program
+        ctx
+        (ast.ast-program
+          (macro-segmented-program-flatten-raw (tc-context-job-state ctx)).decls)))))
+
+;; Whether resolving names of the rows' own module reads their imports from the
+;; program: a wildcard, a selected item, or the string helpers.
+(define (macro-decls-open-import? [decls : (& ast.AstDeclList)]) : bool
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (when
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Import _ (Spec (ModuleItem _) _ _ _ _)) true]
+        [(Import _ (Spec _ _ (Some target) (Some alias) _))
+          (or
+            (= alias cbi.compiler-builtin-id-fix-empty)
+            (= target cbi.compiler-builtin-id-fix-stdlib_dot_string))]
+        [_ false])
+      (return true)))
+  false)
+
 (define (macro-expand-rebuild-context-for-splice
   [cur-ctx : TcContext]
   [next-decls : ast.AstDeclList]
@@ -146668,7 +146727,15 @@
         (not (tc-macro-walk-field state macro-live-registries-fallback)))]
     [next-program : ast.AstProgram
       (if reuse-segmented?
-        (tc-context-program cur-ctx)
+        (tc-context-program
+          (if (or
+            (macro-decls-open-import? splice-decls)
+            (and
+              (tc-macro-walk-field state ctfe-needs-metadata)
+              (not
+                (tc-macro-walk-field state macro-expand-ctfe-env-has-metadata))))
+            (macro-context-with-spliced-program cur-ctx)
+            cur-ctx))
         (if (tc-macro-walk-field state macro-expand-scratch-enabled)
           (in-arena
             (unsafe
@@ -147896,6 +147963,9 @@
             (tc-context-registries next-ctx)
             ctfe-build-generation-before)
             [(or (SemanticRejected) (CacheUnavailable))
+              (when
+                incremental?
+                (set! next-ctx (macro-context-with-spliced-program next-ctx)))
               (compiler-typecheck-ctfe-env-rebuild-for-splice!
                 next-ctx
                 (if from-import?
