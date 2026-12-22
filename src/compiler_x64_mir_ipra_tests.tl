@@ -1,4 +1,5 @@
 ;; compiler_x64_mir_ipra_tests.tl - Unit tests for the IPRA clobber scanner and fold.
+(import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_backend_state as be_state)
@@ -9,6 +10,12 @@
 (import stdlib.string)
 (import stdlib.text_buf)
 (import stdlib.test)
+
+(define (clobber-gp [b : (& mir_obj.MirFnBuilder)]) : i64
+  (bit-and (fx.mir-clobbers b 0 b.instrs.len) 0xffff))
+
+(define (clobber-xmm [b : (& mir_obj.MirFnBuilder)]) : i64
+  (shr (fx.mir-clobbers b 0 b.instrs.len) 16))
 
 (define (mir-ipra-test-fold-single-fn-fails? [body-asm : String]) : bool
   (let
@@ -439,39 +446,39 @@
       0
       0)
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-call-r))
+      (clobber-gp (& b-call-r))
       0x0fc7
       "call-r clobbers all caller-saved GP regs")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-xmm (& b-call-r))
+      (clobber-xmm (& b-call-r))
       0xffff
       "call-r clobbers all XMM regs")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-call-m))
+      (clobber-gp (& b-call-m))
       0x0fc7
       "call-m clobbers all caller-saved GP regs")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-xmm (& b-call-m))
+      (clobber-xmm (& b-call-m))
       0xffff
       "call-m clobbers all XMM regs")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-syscall))
+      (clobber-gp (& b-syscall))
       0x0803
       "syscall clobbers rax/rcx/r11")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-xmm (& b-syscall))
+      (clobber-xmm (& b-syscall))
       0
       "syscall clobbers 0 XMM regs")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-cpuid))
+      (clobber-gp (& b-cpuid))
       0x000f
       "cpuid clobbers rax/rbx/rcx/rdx")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-xgetbv))
+      (clobber-gp (& b-xgetbv))
       0x0005
       "xgetbv clobbers rax/rdx"))
   ;; mir-op-sys cc=3 (TLS load) and cc=4 (TLS store) report exact GP clobbers
-  ;; (and written-reg) with 0 XMM clobbers, including shared-object %rax scratch.
+  ;; with 0 XMM clobbers, including shared-object %rax scratch.
   (let
     [b-tls-ld (mir_obj.mir-fn-builder-new)]
     [b-tls-st-lin (mir_obj.mir-fn-builder-new)]
@@ -522,35 +529,27 @@
       4
       0)
     (test.assert-i64-eq
-      (mir_obj.mir-instr-written-reg (array-ref b-tls-ld.instrs.slots 0))
-      0
-      "mir-op-sys cc=3 written-reg is %rax")
-    (test.assert-i64-eq
-      (mir_obj.mir-instr-written-reg (array-ref b-tls-st-lin.instrs.slots 0))
-      -1
-      "mir-op-sys cc=4 writes multiple regs so written-reg is -1")
-    (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-tls-ld))
+      (clobber-gp (& b-tls-ld))
       0x0001
       "TLS load clobbers only %rax")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-xmm (& b-tls-ld))
+      (clobber-xmm (& b-tls-ld))
       0
       "TLS load clobbers 0 XMM regs")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-tls-st-lin))
+      (clobber-gp (& b-tls-st-lin))
       0x0880
       "Linux TLS store clobbers %r11 and %rdi")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-tls-st-win))
+      (clobber-gp (& b-tls-st-win))
       0x0802
       "Win64 TLS store clobbers %r11 and %rcx")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-tls-st-so))
+      (clobber-gp (& b-tls-st-so))
       0x0881
       "shared-object TLS store also clobbers %rax scratch")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-xmm (& b-tls-st-so))
+      (clobber-xmm (& b-tls-st-so))
       0
       "TLS store clobbers 0 XMM regs"))
   ;; rep-stosq and atomic ops report exact GP clobbers and 0 XMM clobbers.
@@ -616,31 +615,31 @@
       0
       0)
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-stosq))
+      (clobber-gp (& b-stosq))
       0x0082
       "rep stosq clobbers rcx/rdi")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-xmm (& b-stosq))
+      (clobber-xmm (& b-stosq))
       0
       "rep stosq clobbers 0 XMM regs")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-xchg))
+      (clobber-gp (& b-xchg))
       0x0040
       "atomic xchg clobbers its reg operand")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-ladd))
+      (clobber-gp (& b-ladd))
       0
       "atomic lock add clobbers 0 GP regs")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-xadd))
+      (clobber-gp (& b-xadd))
       0x0001
       "atomic lock xadd clobbers its reg operand")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b-cas))
+      (clobber-gp (& b-cas))
       0x0001
       "atomic lock cmpxchg clobbers rax only")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-xmm (& b-cas))
+      (clobber-xmm (& b-cas))
       0
       "atomic ops clobber 0 XMM regs"))
   ;; Recording a fail-closed MIR summary marks scc-fail so callers fail closed.

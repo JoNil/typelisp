@@ -1044,8 +1044,9 @@
     buf))
 
 ;; Inline aggregate globals. The lowerer owns the decision: a memory-class
-;; `RuntimeGlobal` has `Inline size align` IR storage, its cell IS the
-;; aggregate, and its initializer writes it through the leading sret pointer.
+;; global has `Inline size align` IR storage, its cell IS the aggregate, and
+;; static data fills it or its initializer writes it through the leading sret
+;; pointer.
 ;; The backend only publishes that storage, so every `Global g` read of such a
 ;; cell -- including a read of another object's TypeLisp data symbol through
 ;; an extern -- materialises the symbol's address.
@@ -1169,7 +1170,6 @@
   [type-segment-bases : i64]
   [ty : compiler_ast_types.AstType]
   [value : compiler_ir_types.CompilerIrValue]
-  [symbol : (& str)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (match value
     ;; A register-group global stores its value inline (16 bytes), so its
@@ -1193,22 +1193,14 @@
           (string.int->string (be_state.compiler-backend-char-code c))
           "\n"))]
     [(F64 bits) (Ok (compiler-backend-float-bits-directive ty bits))]
-    ;; A static-array global (#8369) is a cell holding the address of the
-    ;; element bytes that follow it: writable, one copy per global (never
-    ;; deduplicated, so a store through one global's elements cannot show
-    ;; through another's), and padded to 8 bytes so the next global stays
-    ;; aligned. The cell keeps the pointer every `(Array T N)` value is. A
-    ;; string literal's data word is its address.
+    ;; A static-array global (#8369) is its element bytes: writable, one copy
+    ;; per global (never deduplicated, so a store through one global's elements
+    ;; cannot show through another's), and padded to 8 bytes so the next global
+    ;; stays aligned. A string literal's data word is its address.
     [(StaticArray bytes)
       (let
         [bytes : String (compiler_ir_types.compiler-ir-payload-text bytes)]
-        [payload (str_cat.str-cat ".L_tl_array_data_" (string.copy symbol))]
-        (Ok
-          (compiler-backend-static-data-asm
-            (& bytes)
-            (text_buf.append
-              (text_buf.empty)
-              (str_cat.str-cat "    .quad " payload "\n" payload ":\n")))))]
+        (Ok (compiler-backend-static-data-asm (& bytes) (text_buf.empty))))]
     [(or (Global name) (GlobalAddr name))
       (Ok
         (str_cat.str-cat
@@ -1243,7 +1235,9 @@
         (Ok
           (str_cat.str-cat
             "    .quad "
-            (be_operand.compiler-backend-bytes-fat-label (& text))
+            (be_facts.compiler-backend-bytes-data-label (& text))
+            "\n    .quad "
+            (string.int->string (string.string-length (& text)))
             "\n")))]
     [_
       (Err
@@ -1361,7 +1355,6 @@
                     type-segment-bases
                     ty
                     value
-                    (& symbol)
                     program-index)))]
             (Ok
               (str_cat.str-cat
@@ -1652,7 +1645,6 @@
   [type-segment-bases : i64]
   [ty : (& compiler_ast_types.AstType)]
   [value : (& compiler_ir_types.CompilerIrValue)]
-  [symbol : (& str)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackendBuffer
   (match value
     [(Unit)
@@ -1692,10 +1684,6 @@
     [(StaticArray bytes)
       (let
         [bytes : String (compiler_ir_types.compiler-ir-payload-text bytes)]
-        [payload : String
-          (str_cat.str-cat ".L_tl_array_data_" (string.copy symbol))]
-        (mir_obj.mir-data-sink-push-word-symbol! sink (& payload) 0 8)
-        (mir_obj.mir-data-sink-push-label! sink (& payload))
         (compiler-backend-emit-static-data-direct! sink (& bytes))
         (Ok (text_buf.empty)))]
     [(or (Global name) (GlobalAddr name))
@@ -1730,9 +1718,13 @@
     [(Bytes text)
       (let
         [text : String (compiler_ir_types.compiler-ir-payload-text text)]
-        [fat-label : String
-          (be_operand.compiler-backend-bytes-fat-label (& text))]
-        (mir_obj.mir-data-sink-push-word-symbol! sink (& fat-label) 0 8)
+        [data-label : String
+          (be_facts.compiler-backend-bytes-data-label (& text))]
+        (mir_obj.mir-data-sink-push-word-symbol! sink (& data-label) 0 8)
+        (mir_obj.mir-data-sink-push-word-const!
+          sink
+          (string.string-length (& text))
+          8)
         (Ok (text_buf.empty)))]
     [_
       (Err
@@ -1836,7 +1828,6 @@
                           type-segment-bases
                           ty
                           value
-                          (& symbol)
                           program-index))]
                     unit))
                 (mir_obj.mir-data-sink-end-unit! sink (& section) 0 item-start))))]))

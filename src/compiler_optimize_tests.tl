@@ -24,6 +24,7 @@
 (import compiler_profile_state as profile_state)
 (import stdlib.io)
 (import stdlib.byte_buf)
+(import stdlib.byte_buf_core)
 (import stdlib.arena)
 (import stdlib.comptime)
 (import stdlib.hashmap)
@@ -21120,7 +21121,12 @@
          }")]
     [summary (opt.opt-inline-callee-summary-compute (& callee) false 0)]
     [small (irt.blocks "entry:\n%1 = call fits(%0, 3) : bool\nreturn %1")]
-    [small-facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
+    [small-facts
+      (opt.opt-inline-context
+        (opt-inline-pos-caller-name)
+        false
+        false
+        (& small))]
     [buf (byte_buf.append-string (byte_buf.new) "entry:\n")]
     (opt.opt-inline-checked-record-literals!
       (& small)
@@ -21154,7 +21160,12 @@
       [large
         (irt.blocks
           (byte_buf.to-string (byte_buf.append-string buf "return %1")))]
-      [large-facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
+      [large-facts
+        (opt.opt-inline-context
+          (opt-inline-pos-caller-name)
+          false
+          false
+          (& large))]
       (test.assert-true
         (not
           (opt.opt-inline-short-predicate?
@@ -21164,7 +21175,7 @@
             (& callee)
             (& summary)))
         "many small groups cannot flood candidate ranking")
-      (opt.opt-inline-caller-walk-unpublish!))
+      (opt.opt-inline-checked-literal-table-reset!))
     (opt.opt-inline-checked-record-literals!
       (& small)
       (& (ir.CompilerIrCallArgs.Nil)))))
@@ -21483,8 +21494,7 @@
 ;; sites inside were scanned once in the absorbed body's own text, where the
 ;; depth floor refused every one of them, and in the caller nothing offered a
 ;; verdict on them at all. So a caller whose first walk absorbed a body is
-;; rescanned exactly as a caller whose rounds kept one is
-;; (opt-inline-checked-absorb-exposed-sites?).
+;; rescanned when the pass returns a seed for the next generation.
 ;;
 ;; The absorbed body is the wide single-site callee of the absorb fixtures --
 ;; ten parameters, 220 instructions, a loop -- padded past the cost band's
@@ -21707,7 +21717,12 @@
 (define (compiler-optimize-inline-rescan-loop-nest-ok?) : bool
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
-    [facts (opt.opt-inline-context symbols.main false)]
+    [facts
+      (opt.opt-inline-context
+        symbols.main
+        false
+        false
+        (& (ir.compiler-ir-block-list-empty)))]
     [_reset : unit (opt.opt-inline-static-caller-begin!)]
     [cyclic : ir.CompilerIrBlockList
       (let
@@ -24708,7 +24723,12 @@
 (define (opt-inline-pos-site [mode : i64] [position : i64] [name : String]) : i64
   (let
     [blocks : ir.CompilerIrBlockList (opt-inline-pos-blocks mode)]
-    [facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
+    [facts
+      (opt.opt-inline-context
+        (opt-inline-pos-caller-name)
+        false
+        false
+        (& blocks))]
     (set! facts.site.label (ir.compiler-ir-label (& name)))
     (opt.opt-inline-checked-position-class (&mut facts) (& blocks) position)))
 
@@ -28672,9 +28692,10 @@
         callee-name
         (opt-inline-loop-site-entry-instrs))]
     ;; Interleave three walks with the same symbol but different bodies.
-    [flat (opt.opt-inline-context symbols.main false)]
-    [recursive (opt.opt-inline-context symbols.main false)]
-    [loop (opt.opt-inline-context symbols.main false)]
+    [flat (opt.opt-inline-context symbols.main false false (& flat-blocks))]
+    [recursive
+      (opt.opt-inline-context symbols.main false false (& recursive-blocks))]
+    [loop (opt.opt-inline-context symbols.main false false (& loop-blocks))]
     (set! loop.site.label (ir.compiler-ir-label "body"))
     (and
       (opt.opt-inline-caller-loop-free? (&mut flat) (& flat-blocks))
@@ -93059,6 +93080,62 @@ i0.cont:
       [(Ok) false]
       [(Err message) (string.contains (& message) needle)])))
 
+;; Verifies one `(Array u64 2)` global whose static data has `bytes` bytes.
+(define (opt-verify-static-global
+  [bytes : i64]
+  [storage : ir.CompilerIrGlobalStorage]) : String
+  (let
+    [payload : byte_buf_core.ByteBufBuilder
+      (byte_buf_core.byte-buf-builder-new)]
+    [builder : ir.CompilerIrGlobalBuilder
+      (ir.compiler-ir-global-builder-with-capacity 1)]
+    (for [_ (iterator.range 0 bytes)]
+      (byte_buf_core.byte-buf-builder-push (&mut payload) (cast 0 : u8)))
+    (for [byte (iterator.range 0 8)]
+      (byte_buf_core.byte-buf-builder-push
+        (&mut payload)
+        (cast (bit-and (shr bytes (* 8 byte)) 255) : u8)))
+    (ir.compiler-ir-global-builder-push!
+      (&mut builder)
+      (ir.CompilerIrGlobal.Global
+        (opt-test-symbol "static_cell")
+        (ast.ast-ty-array (& (U64)) 2)
+        (StaticArray
+          (ir.compiler-ir-payload
+            (& (byte_buf_core.byte-buf-builder-finish-string (& payload)))))
+        storage))
+    (match (opt-verify-program
+      (&
+        (opt-verify-program-authorized
+          (Program
+            (ir.compiler-ir-global-builder-to-seq builder)
+            (ir.compiler-ir-function-seq-empty)
+            (ir.compiler-ir-extern-seq-empty)
+            (ir.CompilerIrReturnStorageAuthority.None)))))
+      [(Ok) ""]
+      [(Err message) message])))
+
+(test
+  verify-static-data-global-storage
+  (test.assert-owned-string-eq
+    (opt-verify-static-global 16 (ir.CompilerIrGlobalStorage.Inline 16 8))
+    ""
+    "static data that fills its inline cell verifies")
+  (test.assert-owned-string-eq
+    (opt-verify-static-global 0 (ir.CompilerIrGlobalStorage.Word))
+    ""
+    "static data without bytes keeps a word cell")
+  (test.assert-true
+    (string.contains
+      (& (opt-verify-static-global 8 (ir.CompilerIrGlobalStorage.Inline 16 8)))
+      "does not fill inline global @static_cell")
+    "static data smaller than its inline cell is rejected")
+  (test.assert-true
+    (string.contains
+      (& (opt-verify-static-global 16 (ir.CompilerIrGlobalStorage.Word)))
+      "static data in word global @static_cell")
+    "static data in a word cell is rejected"))
+
 (test
   verify-inline-global-storage-and-sret-soundness
   ;; Control: valid inline global, matching ReturnStorage initializer, valid
@@ -96982,6 +97059,97 @@ i0.cont:
       [(Program result _) result])))
 
 (test
+  inline-walk-rescan-keeps-label-free-site
+  ;; The first generation clones inline_loop at i0, then splices identity
+  ;; without emitting an i1 label. A rescan seeded from the blocks would
+  ;; reuse i1 for inline_nonleaf.
+  (let
+    [chain (opt-inline-rescan-chain-functions (opt-inline-multi-test-symbols))]
+    [active? opt.opt-inline-checked-active?]
+    (set!
+      (array-ref chain.slots 0)
+      (irt.func
+        "function @main(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 7 {
+         entry:
+           %3 = mov 0 : i64
+           jump header
+         header:
+           %4 = phi [%3, entry], [%5, latch] : i64
+           branch %0, body, exit
+         body:
+           %5 = call inline_loop(%1, %0, %2) : i64
+           jump latch
+         latch:
+           jump header
+         exit:
+           %6 = call identity(%4) : i64
+           return %6
+         }"))
+    (opt.opt-inline-checked-set-active! true)
+    (let
+      [result
+        (opt-test-inline-program-functions
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (ir.compiler-ir-function-seq-prepend
+            (irt.func
+              "function @identity(x=%0:i64) -> i64 vars 1 {
+                       entry:
+                         return %0
+                       }")
+            chain)
+          2)]
+      (opt.opt-inline-checked-set-active! active?)
+      (match (opt-function-seq-find (& result) "main")
+        [(Some main)
+          (let
+            [blocks (opt.opt-function-blocks main)]
+            (test.assert-true
+              (opt-inline-blocks-has-bounds-label? blocks "i2.switch_bounds_ok")
+              "the second generation keeps the caller's next site ID")
+            (test.assert-true
+              (opt.opt-inline-structure-ok? blocks)
+              "rescan repairs the incoming edges"))]
+        [(No) (test.assert-true false "missing rescan caller")]))))
+
+(test
+  inline-walk-tiny-leaf-site-ids-are-per-caller
+  (match (irt.program
+    "function @first(x=%0:i64, n=%1:i64) -> i64 vars 4 {
+     entry:
+       bounds_check %0, %1 message \"i7.ok\"
+       %2 = call leaf(%0, %1) : i64
+       jump next
+     next:
+       %3 = call leaf(%2, %1) : i64
+       return %3
+     }
+     function @second(x=%0:i64, n=%1:i64) -> i64 vars 3 {
+     entry:
+       %2 = call leaf(%0, %1) : i64
+       return %2
+     }
+     function @leaf(x=%0:i64, n=%1:i64) -> i64 vars 2 {
+     entry:
+       bounds_check %0, %1 message \"ok\"
+       return %0
+     }")
+    [(Program _ functions _ _)
+      (let
+        [result
+          (opt-test-inline-program-functions
+            (ast.ast-node-pool-reader-type-segment-bases)
+            functions
+            1)]
+        [first (opt.opt-function-blocks (& (array-ref result.slots 0)))]
+        [second (opt.opt-function-blocks (& (array-ref result.slots 1)))]
+        (test.assert-true
+          (and
+            (opt-inline-blocks-has-bounds-label? first "i8.ok")
+            (opt-inline-blocks-has-bounds-label? first "i9.ok")
+            (opt-inline-blocks-has-bounds-label? second "i0.ok"))
+          "tiny leaves share the sequence across blocks and reseed for each caller"))]))
+
+(test
   inline-nested-three-level-and-repeated-runs-labels-unique
   ;; 1) 3-level nested absorption (`main` -> `mid1` -> `mid2` -> `leaf`) must
   ;;    name sites compactly with `i<N>` without re-embedding enclosing caller
@@ -99105,7 +99273,12 @@ i0.cont:
                         (let
                           [bl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
-                          [facts (opt.opt-inline-context big-caller-id false)]
+                          [facts
+                            (opt.opt-inline-context
+                              big-caller-id
+                              false
+                              false
+                              bc-blocks)]
                           [admit-big : (opt.OptInlineAdmitCtx bc-blocks)
                             (opt.OptInlineAdmitCtx
                               big-leaf-id
@@ -99123,7 +99296,7 @@ i0.cont:
                               false
                               false
                               bc-blocks)]
-                          (opt.opt-inline-caller-walk-begin! bc-blocks false)
+                          (opt.opt-inline-checked-literal-table-reset!)
                           (opt.opt-inline-static-set-program-instrs! 0)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
@@ -99151,7 +99324,12 @@ i0.cont:
                         (let
                           [sl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs sl-blocks)]
-                          [facts (opt.opt-inline-context big-caller-id false)]
+                          [facts
+                            (opt.opt-inline-context
+                              big-caller-id
+                              false
+                              false
+                              bc-blocks)]
                           [admit-small : (opt.OptInlineAdmitCtx bc-blocks)
                             (opt.OptInlineAdmitCtx
                               small-leaf-id
@@ -99192,7 +99370,12 @@ i0.cont:
                         (let
                           [bl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
-                          [facts (opt.opt-inline-context tiny-wrapper-id false)]
+                          [facts
+                            (opt.opt-inline-context
+                              tiny-wrapper-id
+                              false
+                              false
+                              tw-blocks)]
                           [admit-tiny : (opt.OptInlineAdmitCtx tw-blocks)
                             (opt.OptInlineAdmitCtx
                               big-leaf-id
@@ -99210,7 +99393,7 @@ i0.cont:
                               false
                               false
                               tw-blocks)]
-                          (opt.opt-inline-caller-walk-begin! tw-blocks false)
+                          (opt.opt-inline-checked-literal-table-reset!)
                           (opt.opt-inline-static-set-program-instrs! 262144)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
@@ -99222,7 +99405,7 @@ i0.cont:
                             "scale>=4 preserves loop leaf in tiny <8b/<40i loop-free wrapper"))])]
                   [(None) (test.assert-true false "big_loop_leaf slot missing")])])]
           [(None) (test.assert-true false "tiny_wrapper slot missing")])
-        (opt.opt-inline-caller-walk-unpublish!)
+        (opt.opt-inline-checked-literal-table-reset!)
         (opt.opt-inline-callee-summaries-reset!))]))
 
 (test
@@ -99374,7 +99557,7 @@ i0.cont:
             (match (& (array-ref index.values cslot))
               [(Function _ _ _ _ cblocks _ _)
                 (let
-                  [facts (opt.opt-inline-context caller-id false)]
+                  [facts (opt.opt-inline-context caller-id false false cblocks)]
                   [site-ctx
                     (opt.OptInlineSpanSiteCtx
                       (&mut facts)
@@ -99387,7 +99570,7 @@ i0.cont:
                       0
                       false
                       cblocks)]
-                  (opt.opt-inline-caller-walk-begin! cblocks false)
+                  (opt.opt-inline-checked-literal-table-reset!)
                   ;; 1) const_heavy (30 instrs, 8 const args): admitted at scale=0, refused at scale=4
                   (match (opt.opt-function-index-slot
                     (& index)
@@ -99595,7 +99778,7 @@ i0.cont:
                               "scale>=4 preserves call-free getter at in-loop=0")]))]
                     [(None) (test.assert-true false "pure_getter slot missing")]))])]
           [(None) (test.assert-true false "caller slot missing")])
-        (opt.opt-inline-caller-walk-unpublish!)
+        (opt.opt-inline-checked-literal-table-reset!)
         (opt.opt-inline-callee-summaries-reset!))]))
 
 (test
@@ -99661,7 +99844,7 @@ i0.cont:
                 (array-ref scc.scc-of 0)
                 (ir.compiler-source-spans-empty)
                 (& opt-test-representations))]
-            (opt.opt-inline-caller-walk-unpublish!)
+            (opt.opt-inline-checked-literal-table-reset!)
             (opt.opt-inline-callee-summaries-reset!)
             (opt.opt-inline-checked-set-active! armed?)
             (match (match (& result)

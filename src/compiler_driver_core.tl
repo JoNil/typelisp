@@ -120,8 +120,6 @@
       compiler_ir_types.CompilerSpmdReason.ScalarCrossLane]
     [(compiler_ir_types.CompilerSpmdReason.MapShape)
       compiler_ir_types.CompilerSpmdReason.MapShape]
-    [(compiler_ir_types.CompilerSpmdReason.DuplicateDestination)
-      compiler_ir_types.CompilerSpmdReason.DuplicateDestination]
     [(compiler_ir_types.CompilerSpmdReason.DependentStores)
       compiler_ir_types.CompilerSpmdReason.DependentStores]
     [(compiler_ir_types.CompilerSpmdReason.MixedLaneShape)
