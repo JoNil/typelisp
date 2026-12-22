@@ -116176,6 +116176,23 @@
         (return false))))
   true)
 
+;; Whether function value `id`, which call `at` runs, may store into a global.
+(define (tc-flow-called-keeps?
+  [ctx : TcContext]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [at : i64]
+  [id : i64]
+  [arity : i64]) : bool
+  (let
+    [ty (tc-global-effect-known-type ctx c id c.bindings.len)]
+    (cond
+      [(!= c.subject -2) (tc-flow-value-keeps? ctx ty arity)]
+      [(tc-flow-takes-handle? ctx ty) true]
+      ;; The reader of a row knows which functions there are.
+      [else
+        (tc-flow-add! c at 0 tli.tli-call-flow-values)
+        false])))
+
 ;; Record what the call of `func` with `args` does, and return its origin.
 (define (tc-flow-call!
   [ctx : TcContext]
@@ -116279,21 +116296,7 @@
               [(not calls?) true]
               [(>= function 0) true]
               [builtin? false]
-              ;; The reader of a row knows which functions there are.
-              [(and
-                (= c.subject -2)
-                (not
-                  (tc-flow-takes-handle?
-                    ctx
-                    (tc-global-effect-known-type ctx c site c.bindings.len))))
-                (tc-flow-add! c at 0 tli.tli-call-flow-values)
-                false]
-              [(= c.subject -2) true]
-              [else
-                (tc-flow-value-keeps?
-                  ctx
-                  (tc-global-effect-known-type ctx c site c.bindings.len)
-                  args.len)]))])
+              [else (tc-flow-called-keeps? ctx c at site args.len)]))])
       (for [index (iterator.range 0 args.len)]
         (let
           [arg : i64
@@ -116348,7 +116351,15 @@
               (when
                 (and calls? (< passed -1) (!= (tc-flow-read! c passed 1) 0))
                 (tc-flow-add! c c.function tc-flow-aliased tc-flow-unknown))]
-            [else (tc-flow-unfollowed! c at held true)])))
+            [else
+              (tc-flow-unfollowed! c at held true)
+              ;; Whatever function it is, it allocates in the arena selected here.
+              (when
+                (and
+                  calls?
+                  (!= (bit-and c.selected tc-flow-seen) 0)
+                  (tc-flow-called-keeps? ctx c at arg 0))
+                (tc-flow-unfollowed! c at (tc-flow-allocated c) true))])))
       (unless (= kind 2) (tc-flow-add! c c.function tc-flow-locals held))
       (tc-flow-add! c c.function tc-flow-called own)
       (for [sink (iterator.range 0 2)]

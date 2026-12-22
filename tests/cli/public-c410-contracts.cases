@@ -5129,3 +5129,358 @@ exit 0
 step reads-tli
 run compile "{{dir}}/app/reads.tl" --extra-tli "{{dir}}/visitor.tli" -o "{{dir}}/out.s" --target {{host-target}}
 exit 0
+
+# A callback need not be written where it is passed on. Under a handle whose arena
+# the caller ends, a local, a field, a global or a result may be any function of its
+# type.
+case callback-contract-own-callbacks
+file lib/root.tl
+(import own)
+(define (main) : i64 0)
+end-file
+file lib/own.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(defstruct Job (n i64) (f (-> unit)))
+(define (noop) : unit unit)
+(define (run [f : (-> unit)]) : unit (f))
+(define (second [f : (-> unit)] [g : (-> unit)]) : unit (f) (g))
+(define (copy [a : (& arena.Arena)]) : arena.Arena (deref a))
+(define (same [f : (-> unit)]) : (-> unit) f)
+(define slot : (-> unit) noop)
+(define (install [f : (-> unit)]) : unit (set! slot f))
+(define (run-slot [a : (& arena.Arena)]) : unit (in-arena (deref a) (run slot)))
+end-file
+file app/deref-name.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (& arena.Arena)]) : unit (let [k : (-> unit) keep] (in-arena (deref h) (l.run k))))
+(define (main) : i64 (let [a (arena.make)] (go (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-lambda.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (& arena.Arena)]) : unit (let [k : (-> unit) (lambda () : unit (set! saved (string.append "a" "b")))] (in-arena (deref h) (l.run k))))
+(define (main) : i64 (let [a (arena.make)] (go (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-copy.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (& arena.Arena)]) : unit (let [j : (-> unit) keep] (let [k j] (in-arena (deref h) (l.run k)))))
+(define (main) : i64 (let [a (arena.make)] (go (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-set.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (& arena.Arena)]) : unit (let [k : (-> unit) l.noop] (set! k keep) (in-arena (deref h) (l.run k))))
+(define (main) : i64 (let [a (arena.make)] (go (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-field.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (& arena.Arena)]) : unit (let [j (l.Job 1 keep)] (in-arena (deref h) (l.run j.f))))
+(define (main) : i64 (let [a (arena.make)] (go (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-second.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (& arena.Arena)]) : unit (let [k : (-> unit) keep] (in-arena (deref h) (l.second l.noop k))))
+(define (main) : i64 (let [a (arena.make)] (go (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-result.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (& arena.Arena)]) : unit (in-arena (deref h) (l.run (l.same keep))))
+(define (main) : i64 (let [a (arena.make)] (go (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-global.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (& arena.Arena)]) : unit (begin (set! held keep) (in-arena (deref h) (l.run held))))
+(define (main) : i64 (let [a (arena.make)] (go (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-safe.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (& arena.Arena)]) : unit (let [k : (-> unit) l.noop] (in-arena (deref h) (l.run k))) (let [k : (-> unit) (lambda () : unit unit)] (in-arena (deref h) (l.run k))) (let [j : (-> unit) l.noop] (let [k j] (in-arena (deref h) (l.run k)))) (let [k : (-> unit) l.noop] (set! k l.noop) (in-arena (deref h) (l.run k))) (let [j (l.Job 1 l.noop)] (in-arena (deref h) (l.run j.f))) (let [k : (-> unit) l.noop] (in-arena (deref h) (l.second l.noop k))) (in-arena (deref h) (l.run (l.same l.noop))) (begin (set! held l.noop) (in-arena (deref h) (l.run held))))
+(define (main) : i64 (let [a (arena.make)] (go (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file app/handle-name.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : l.Handle]) : unit (let [k : (-> unit) keep] (in-arena h.h (l.run k))))
+(define (main) : i64 (let [a (arena.make)] (go (l.Handle (l.copy (& a)))) (arena.destroy-safe! a)) 0)
+end-file
+file app/handle-global.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : l.Handle]) : unit (begin (set! held keep) (in-arena h.h (l.run held))))
+(define (main) : i64 (let [a (arena.make)] (go (l.Handle (l.copy (& a)))) (arena.destroy-safe! a)) 0)
+end-file
+file app/handle-safe.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : l.Handle]) : unit (let [k : (-> unit) l.noop] (in-arena h.h (l.run k))) (let [k : (-> unit) (lambda () : unit unit)] (in-arena h.h (l.run k))) (let [j : (-> unit) l.noop] (let [k j] (in-arena h.h (l.run k)))) (let [k : (-> unit) l.noop] (set! k l.noop) (in-arena h.h (l.run k))) (let [j (l.Job 1 l.noop)] (in-arena h.h (l.run j.f))) (let [k : (-> unit) l.noop] (in-arena h.h (l.second l.noop k))) (in-arena h.h (l.run (l.same l.noop))) (begin (set! held l.noop) (in-arena h.h (l.run held))))
+(define (main) : i64 (let [a (arena.make)] (go (l.Handle (l.copy (& a)))) (arena.destroy-safe! a)) 0)
+end-file
+file app/loan-name.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (l.Loan r)]) : unit (let [k : (-> unit) keep] (in-arena (deref h.h) (l.run k))))
+(define (main) : i64 (let [a (arena.make)] (go (l.Loan (& a))) (arena.destroy-safe! a)) 0)
+end-file
+file app/loan-global.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (l.Loan r)]) : unit (begin (set! held keep) (in-arena (deref h.h) (l.run held))))
+(define (main) : i64 (let [a (arena.make)] (go (l.Loan (& a))) (arena.destroy-safe! a)) 0)
+end-file
+file app/loan-safe.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define held : (-> unit) l.noop)
+(define (go [h : (l.Loan r)]) : unit (let [k : (-> unit) l.noop] (in-arena (deref h.h) (l.run k))) (let [k : (-> unit) (lambda () : unit unit)] (in-arena (deref h.h) (l.run k))) (let [j : (-> unit) l.noop] (let [k j] (in-arena (deref h.h) (l.run k)))) (let [k : (-> unit) l.noop] (set! k l.noop) (in-arena (deref h.h) (l.run k))) (let [j (l.Job 1 l.noop)] (in-arena (deref h.h) (l.run j.f))) (let [k : (-> unit) l.noop] (in-arena (deref h.h) (l.second l.noop k))) (in-arena (deref h.h) (l.run (l.same l.noop))) (begin (set! held l.noop) (in-arena (deref h.h) (l.run held))))
+(define (main) : i64 (let [a (arena.make)] (go (l.Loan (& a))) (arena.destroy-safe! a)) 0)
+end-file
+file app/copied-result.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (let [h (l.copy (& a))] (in-arena h (l.run (l.same keep)))) (arena.destroy-safe! a)) 0)
+end-file
+file app/slot.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (begin (l.install keep) (let [a (arena.make)] (l.run-slot (& a)) (arena.destroy-safe! a))) 0)
+end-file
+file app/slot-safe.tl
+(import own as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (begin (l.install l.noop) (let [a (arena.make)] (l.run-slot (& a)) (arena.destroy-safe! a))) 0)
+end-file
+step emit
+run compile "{{dir}}/lib/root.tl" --emit-tli -o "{{dir}}/own.tli" --target {{host-target}}
+exit 0
+step deref-name
+run check "{{dir}}/app/deref-name.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-name-tli
+run compile "{{dir}}/app/deref-name.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-lambda
+run check "{{dir}}/app/deref-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-lambda-tli
+run compile "{{dir}}/app/deref-lambda.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-copy
+run check "{{dir}}/app/deref-copy.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-copy-tli
+run compile "{{dir}}/app/deref-copy.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-set
+run check "{{dir}}/app/deref-set.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-set-tli
+run compile "{{dir}}/app/deref-set.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-field
+run check "{{dir}}/app/deref-field.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-field-tli
+run compile "{{dir}}/app/deref-field.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-second
+run check "{{dir}}/app/deref-second.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-second-tli
+run compile "{{dir}}/app/deref-second.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-result
+run check "{{dir}}/app/deref-result.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-result-tli
+run compile "{{dir}}/app/deref-result.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-global
+run check "{{dir}}/app/deref-global.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-global-tli
+run compile "{{dir}}/app/deref-global.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-safe
+run check "{{dir}}/app/deref-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step deref-safe-tli
+run compile "{{dir}}/app/deref-safe.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step handle-name
+run check "{{dir}}/app/handle-name.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step handle-name-tli
+run compile "{{dir}}/app/handle-name.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step handle-global
+run check "{{dir}}/app/handle-global.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step handle-global-tli
+run compile "{{dir}}/app/handle-global.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step handle-safe
+run check "{{dir}}/app/handle-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step handle-safe-tli
+run compile "{{dir}}/app/handle-safe.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step loan-name
+run check "{{dir}}/app/loan-name.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-name-tli
+run compile "{{dir}}/app/loan-name.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-global
+run check "{{dir}}/app/loan-global.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-global-tli
+run compile "{{dir}}/app/loan-global.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-safe
+run check "{{dir}}/app/loan-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step loan-safe-tli
+run compile "{{dir}}/app/loan-safe.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step copied-result
+run check "{{dir}}/app/copied-result.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step copied-result-tli
+run compile "{{dir}}/app/copied-result.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step slot
+run check "{{dir}}/app/slot.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step slot-tli
+run compile "{{dir}}/app/slot.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step slot-safe
+run check "{{dir}}/app/slot-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step slot-safe-tli
+run compile "{{dir}}/app/slot-safe.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
