@@ -1682,21 +1682,21 @@ E0710: unsupported reference representation
 
 Description:
     Lowering cannot represent this reference in the selected signature or storage
-    place. For example, a mutable reference to a callable parameter needs an
-    unsupported representation.
+    place. For example, a callable whose signature takes a reference to a
+    reference has no supported representation.
 
 Minimal failing example:
-    (define (answer) : i64 42)
-    (define (read [slot : (&mut slot (-> i64))]) : i64 42)
-    (define (main) : i64 (let [f : (-> i64) answer] (read (&mut f))))
+    (define (nested [value : (& a (& b i64))]) : i64 42)
+    (define (read [slot : (&mut slot (-> (& a (& b i64)) i64))]) : i64 42)
+    (define (main) : i64 (let [f nested] (read (&mut f))))
 
 Fix:
-    Pass the callable by value and call it directly.
+    Take a single reference to the value.
 
 Corrected example:
-    (define (answer) : i64 42)
-    (define (read [f : (-> i64)]) : i64 (f))
-    (define (main) : i64 (read answer))
+    (define (single [value : (& a i64)]) : i64 (deref value))
+    (define (read [slot : (&mut slot (-> (& a i64) i64))]) : i64 42)
+    (define (main) : i64 (let [f single] (read (&mut f))))
 
 See also:
     docs/language-guide.md, expression forms and callable values. Both x86-64
