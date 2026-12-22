@@ -1,0 +1,5 @@
+# Native integration cases: a by-value read keeps its value when the storage it was read from gets a new owner (#12572).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+moved_owner_shared_read|all|0,1,2|tests/integration/moved_owner_shared_read.tl|42|-|-|stdlib/comptime.tl|-
+hidden_owner_storage|all|0,1,2|tests/integration/hidden_owner_storage.tl|42|-|-|-|-
+moved_owner_dangling|all|0,1,2|tests/integration/moved_owner_dangling.tl|42|-|-|-|-
