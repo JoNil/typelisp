@@ -5979,7 +5979,7 @@
     [body : i64 (ir.compiler-ir-label "bce_span_probe_body")]
     [body-labels : opt.OptLabelSet (opt.opt-label-add (Nil) body)]
     (and
-      (string.eq (opt.opt-bce-mb-suffix false) "__bce_fast")
+      (string.eq (opt.opt-bce-mb-suffix) "__bce_fast")
       (string.eq
         (ir.compiler-ir-label-text
           (opt.opt-licm-unswitch-clone-label body-labels body))
@@ -66644,7 +66644,7 @@ done:
 ;;   * `opt-loop-call-pred-in-version-namespace?` forced true -> code 30 (F4
 ;;     wrongly rewrites).
 ;;   * `opt-loop-call-shape-step`'s `(= step 1)` dropped -> code 50 (F6).
-;;   * `opt-loop-call-shape-cond`'s `opt-unroll-invariant-bound?` forced true
+;;   * `opt-loop-call-shape-cond`'s `opt-var-set-invariant-bound?` forced true
 ;;     -> code 60 (F7).
 ;;   * `opt-loop-call-shape-scan` given the unroller's extra "the compare's only
 ;;     in-block use is the terminator" gate -> code 41 (F5 stops rewriting)
@@ -69953,11 +69953,6 @@ done:
       (& func)
       (& opt-test-representations))
       [(Result next _) next])))
-
-(define (opt-lp-has-block? [blocks : ir.CompilerIrBlockList] [label : String]) : bool
-  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label (& label)))
-    [(No) false]
-    [(Some _) true]))
 
 ;; --- promotion across a summarized global-clean call -------------------------
 ;;
@@ -77513,8 +77508,7 @@ return 0" true)
     false))
 
 ;; loop_k of the single-block bce fixture: i/acc phis, acc += i, one derivable
-;; counter BoundsCheck, i += 1, i' < n -- the shape the pass versions
-;; check-free (variant 1 of opt-bce-version-test-blocks).
+;; counter BoundsCheck, i += 1, i' < n.
 (define (opt-loop-budget-bce-loop-block [k : i64] [exit-label : i64]) : ir.CompilerIrBlock
   (let
     [c : i64 (+ 3 (* 6 k))]

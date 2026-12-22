@@ -21877,11 +21877,8 @@
 ;; --- preheader synthesis tracing ---------------------------------------------
 ;;
 ;; BCE-3. Without this tracer a loop that reached the versioner without a
-;; preheader could not be told apart from a loop this pass refused:
-;; `bce-version|...|refuse|shape:no-preheader` names the VERSIONER's clause,
-;; not the synthesis clause that left the shape behind, and it is a large
-;; refusal class on guard-heavy code. One line per natural loop this pass
-;; EXAMINES:
+;; preheader could not be told apart from a loop this pass refused, a large
+;; class on guard-heavy code. One line per natural loop this pass EXAMINES:
 ;;
 ;;   preheader|<function>|<header>|<verdict>|<reason>|outside=<n>
 ;;
@@ -21920,7 +21917,8 @@
 ;; This pass's own candidate scan already finds exactly one safe preheader among
 ;; the outside predecessors, so synthesis declines. That scan drops preds the
 ;; header dominates, which `opt-natural-loop-find-preheader` still counts, so
-;; this is the one refusal that can coexist with a versioner `no-preheader`.
+;; this is the one refusal that can leave a loop without a preheader the
+;; versioner accepts.
 (define (opt-preheader-reason-existing-safe) : i64
   3)
 
@@ -66062,8 +66060,8 @@
 ;; literal REMAINDER smaller than that never takes it, and the clone is then
 ;; statically dead code -- and worse than dead, because the versioner cannot take
 ;; the loop afterwards: the clone leaves the header with three non-latch
-;; predecessors (`__unroll_guard`, its and-chain block, `__unroll_body`) and
-;; The versioner splices its guard onto a single preheader edge.
+;; predecessors (`__unroll_guard`, its and-chain block, `__unroll_body`), and
+;; the versioner splices its guard onto a single preheader edge.
 ;;
 ;; A hash function's byte tail is the case. It runs after a word loop that
 ;; exits on `i >= len - 7`, so at most 7 bytes are left, and an x16 clone of it
@@ -77598,10 +77596,8 @@
             [_ false])))]))
 
 ;; --- fast-clone emission --------------------------------------------------------
-(define (opt-bce-mb-suffix [part? : bool]) : String
-  (if part?
-    "__bce_fast_part"
-    "__bce_fast"))
+(define (opt-bce-mb-suffix) : String
+  "__bce_fast")
 
 ;; Pass A: allocate a fresh id for every def in the loop BEFORE any clone
 ;; substitutes (loop-carried references cross blocks in both directions).
@@ -77642,7 +77638,6 @@
   (:lifetimes remap)
   (remap (& remap (__tl_dyn-array ir.CompilerIrValue)))
   (body-labels OptLabelSet)
-  (part? bool)
   (iphi i64))
 
 ;; Every block label in the function: a kept check's ok-label that names a
@@ -77700,12 +77695,11 @@
   (let
     [out : ir.CompilerIrBlockBuilder
       (ir.compiler-ir-block-builder-with-capacity (array-length blocks))]
-    [suffix : String (opt-bce-mb-suffix clone.part?)]
     [labels : OptCloneLabels
       (Region
         (opt-bce-label-set-copy (& clone.body-labels))
         all-labels
-        suffix
+        (opt-bce-mb-suffix)
         preheader
         guard-label)]
     (for [bi (iterator.range 0 (array-length blocks))]
@@ -77718,7 +77712,7 @@
                 (&
                   (str_cat.str-cat
                     (ir.compiler-ir-label-text label)
-                    (opt-bce-mb-suffix clone.part?))))
+                    (opt-bce-mb-suffix))))
               (opt-bce-mb-counter-phi-first
                 (array-length blocks)
                 (opt-bce-mb-remap-dst clone.remap clone.iphi)
@@ -78431,7 +78425,6 @@
               (OptBceMbCloneInputs
                 (& remap)
                 (opt-bce-label-set-copy (& plan.labels))
-                false
                 plan.counter))
             (opt-bce-label-set-copy all-labels)
             plan.preheader
