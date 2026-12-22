@@ -32,7 +32,7 @@ count = 1 ^[[:space:]]+movq %[a-z0-9]+, 8\(%rsp\)$
 count = 1 ^[[:space:]]+v?movsd [0-9]+\(%r[bs]p\), %xmm0$
 # The words of two structs and one double are in vector registers.
 in fn _tl_c_abi_two_word_struct_args_call_variadic_fits
-count = 1 ^[[:space:]]+movb \$4, %al$
+count = 1 ^[[:space:]]+movl \$4, %eax$
 
 case c326-two-word-struct-args-linux-opt0
 source tests/integration/c_abi_two_word_struct_args.tl
@@ -48,7 +48,7 @@ count = 1 ^[[:space:]]+movq %[a-z0-9]+, -104\(%rbp\)$
 count = 1 ^[[:space:]]+v?movsd -[0-9]+\(%rbp\), %xmm0$
 # The words of two structs and one double are in vector registers.
 in fn _tl_c_abi_two_word_struct_args_call_variadic_fits
-count = 1 ^[[:space:]]+movb \$4, %al$
+count = 1 ^[[:space:]]+movl \$4, %eax$
 
 # Win64 passes the address of a copy.
 case c326-two-word-struct-args-win64
