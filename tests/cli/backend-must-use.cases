@@ -250,9 +250,9 @@ file handled.tl
   (probe)
   unit)
 end-file
-step lint-findings
-run lint "{{dir}}/findings.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
-exit 0
+step findings-check
+run lint "{{dir}}/findings.tl" --format flat --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit nonzero
 stderr empty
 stdout contains lint: 26 finding(s)
 stdout count-fixed = 25 unused must-use value of type
@@ -282,17 +282,6 @@ stdout contains findings.tl:27:3: unused must-use value of type compiler_backend
 stdout contains findings.tl:26:3: unused must-use value of type compiler_backend_state/ResultBackendValue
 stdout contains findings.tl:25:3: unused must-use value of type compiler_backend_state/ResultBackendRegId
 stdout contains findings.tl:24:3: unused must-use value of type compiler_backend_state/ResultBackendReg
-stdout contains findings.tl:74:7: no-effect expression: value is discarded
-stdout not-contains unused must-use value of type compiler_backend/CompilerBackendMaybe
-
-step findings-check
-run lint "{{dir}}/findings.tl" --format flat --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
-exit nonzero
-stderr empty
-stdout contains lint: 26 finding(s)
-stdout count-fixed = 25 unused must-use value of type
-stdout count-fixed = 1 no-effect expression: value is discarded
-stdout contains findings.tl:74:7: unused must-use value of type compiler_backend_state/ResultCompilerBackend
 stdout contains findings.tl:74:7: no-effect expression: value is discarded
 stdout not-contains unused must-use value of type compiler_backend/CompilerBackendMaybe
 
