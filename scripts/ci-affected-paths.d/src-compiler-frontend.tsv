@@ -11,10 +11,10 @@ src/compiler_load.tl	stage2-selfhost-compile-manifest,stage2-inline-typelisp-tes
 src/compiler_module_name.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_parse_core.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_semantic_index.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/compiler_semantic_lint_facts.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_semantic_lint_facts.tl	stage2-selfhost-compile-manifest,stage2-public-tool-cli-transcripts-3	@compiler	Direct tracked input named by its owning verifier or compile manifest. The lint fix transcripts report these facts.
 src/compiler_state_schema.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_symbols.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/compiler_typecheck_core.tl	stage2-selfhost-compile-manifest,stage2-must-use-metadata-and-abi-codegen	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_typecheck_core.tl	stage2-selfhost-compile-manifest,stage2-must-use-metadata-and-abi-codegen,linux-compiler-scaling-budgets,stage2-public-tool-cli-transcripts-4	@compiler	Direct tracked input named by its owning verifier or compile manifest. Import identity transcripts and check scaling have failed on edits here.
 src/tests/compiler_ast_types_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
 src/tests/compiler_bounds_check_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
 src/tests/compiler_check_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.
