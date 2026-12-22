@@ -106,30 +106,41 @@
     b))
 
 ;; The registers `ins` writes: a bit for each general register, from bit 16 on
-;; for each vector register, from bit 32 on for each opmask.
+;; for each vector register, from bit 32 on for each opmask. Several passes ask
+;; for every instruction: most of them end in the first arm.
 (define (mir-instr-writes [ins : (& mo.MirInstr)]) : i64
   (let
     [op : i64 (cast ins.op : i64)]
+    (if (< op mo.mir-op-sys)
+      (row-writes
+        (array-ref (array-ref op-rows (shr op 2)) (bit-and op 3))
+        (cast ins.dst : i64))
+      (rare-writes ins))))
+
+;; `row`'s implicit registers and, if its digit 2 has `wr`, `dst`: 16 further up
+;; if that digit has 8.
+(define (row-writes [row : i64] [dst : i64]) : i64
+  (let
+    [role : i64 (shr row 9)]
+    (bit-or
+      (shr row 40)
+      (shl (bit-and role 1) (+ (bit-and dst 15) (* 4 (bit-and role 4)))))))
+
+(define (rare-writes [ins : (& mo.MirInstr)]) : i64
+  (let
+    [op : i64 (cast ins.op : i64)]
     [cc : i64 (cast ins.cc : i64)]
-    (when
-      (and (= op mo.mir-op-fp) (>= cc mo.mir-fp-vec))
-      (return (vec-writes ins)))
-    (let
-      [row : i64 (row-of op cc)]
-      [role : i64 (digit row 2)]
-      [writes : i64
-        (bit-or
-          (shr row 40)
-          (shl
-            (bit-and (shr role 1) 1)
-            (+ (bit-and (cast ins.dst : i64) 15) (* 2 (bit-and role 8)))))]
-      ;; The arena store replaces a null `src1`, and in a shared object finds
-      ;; the variable through %rax (`compiler-backend-shared-object-tls-line`).
-      (if (and (= op mo.mir-op-sys) (= cc 4))
-        (bit-or
-          (bit-or writes (shr (bit-and (cast ins.flags : i64) 4) 2))
-          (read-bit rd (cast ins.src1 : i64)))
-        writes))))
+    (if (and (= op mo.mir-op-fp) (>= cc mo.mir-fp-vec))
+      (vec-writes ins)
+      (let
+        [writes : i64 (row-writes (row-of op cc) (cast ins.dst : i64))]
+        ;; The arena store replaces a null `src1`, and in a shared object finds
+        ;; the variable by %rax (`compiler-backend-shared-object-tls-line`).
+        (if (and (= op mo.mir-op-sys) (= cc 4))
+          (bit-or
+            (bit-or writes (shr (bit-and (cast ins.flags : i64) 4) 2))
+            (read-bit rd (cast ins.src1 : i64)))
+          writes)))))
 
 ;; Bit `reg`, as in `mir-instr-writes`, of a field used as `role` if it is read.
 (define (read-bit [role : i64] [reg : i64]) : i64
