@@ -1323,6 +1323,49 @@
       (compiler-symbol-root-module-id? owner-id)
       (= owner-id module-id))))
 
+;; The module that `handle`, which `module-id` binds to a name, belongs to for an
+;; importer of `module-id`. Only `module-id` itself is in reach: a name that it
+;; imports from another module is not re-exported (SPEC 4.4.3). The items of a
+;; flat generated import count as the importer's own.
+(define (compiler-symbols-item-owner
+  [symbols : (& symbols CompilerSymbols)]
+  [handle : i64]
+  [module-id : i64]) : i64
+  (let
+    [owner-id : i64
+      (compiler-symbols-owner-module-id-at-index-or
+        symbols
+        (compiler-symbols-handle-decl-index handle)
+        (compiler-symbol-root-module-id))]
+    (if (or
+      (= owner-id module-id)
+      (compiler-symbols-handle-declared-in? symbols handle module-id)
+      (ci.intern-generated-id-active? owner-id))
+      module-id
+      owner-id)))
+
+;; The value, type or macro that `module-id` binds to `name-id`, or -1. A module
+;; cannot declare a name that it also imports (SPEC 4.4), so one of them tells
+;; whether the module declares the name.
+(define (compiler-symbols-item-handle
+  [symbols : (& symbols CompilerSymbols)]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (let
+    [key-id : i64 (compiler-symbol-module-key-id-by-id module-id name-id)]
+    [value : i64 (compiler-symbols-lookup-value-id-or symbols key-id -1)]
+    [item : i64
+      (if (>= value 0)
+        value
+        (compiler-symbols-lookup-type-id-or symbols key-id -1))]
+    (if (>= item 0)
+      item
+      (compiler-symbols-lookup-macro-in-module-id-or
+        symbols
+        module-id
+        name-id
+        -1))))
+
 ;; The declaration index of `module-id`'s own value declaration of `name-id`,
 ;; or -1 when the module's binding of that name is missing or an import alias.
 ;; Such a declaration shadows the same name brought in by an unaliased

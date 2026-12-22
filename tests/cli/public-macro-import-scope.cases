@@ -270,4 +270,4 @@ stderr contains error[E0201]: typecheck: unbound name bar
 step qualified
 run check "{{dir}}/qualified.tl"
 exit 1
-stderr contains error[E0501]: typecheck: missing macro midstar/bar
+stderr contains error[E0201]: typecheck: qualified name midstar.bar is not declared by module `midstar`, which only imports it; import module `mlib` instead

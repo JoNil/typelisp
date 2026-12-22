@@ -1,7 +1,7 @@
 ;; The enum `Values` has no variant `C`, so `Values.C` is the value that the
-;; aliased module imports.
+;; aliased module declares.
 (import star_enums)
-(import reach_star as Values)
+(import star_plain as Values)
 
 (defenum Values
   (A i64))

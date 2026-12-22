@@ -1,5 +1,5 @@
-;; `Values` only imports the global `C`. No enum is named `Values`, so it stays a
-;; global, though another enum has a variant `C`.
+;; `Values` only imports the global `C`, so it does not reach it, and no enum is
+;; named `Values`.
 (import clash)
 (import reimport as Values)
 

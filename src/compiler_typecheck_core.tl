@@ -51954,7 +51954,7 @@
                           ctx
                           current-module-id
                           name-id
-                          lookup-id)
+                          (bit-or lookup-id tc-item-key-mark))
                         (Some lookup-name)))]
                   [(No)
                     (tc-context-source-dotted-alias-key-cache-put!
@@ -51965,7 +51965,7 @@
                     (No)])]))
           (if (< cached 0)
             (No)
-            (Some (tc-nominal-name-id-display cached))))))))
+            (Some (tc-nominal-name-id-display (tc-unmarked-item-key-id cached)))))))))
 
 (define (tc-source-alias-display-key
   [ctx : TcContext]
@@ -52133,7 +52133,7 @@
               ctx
               current-module-id
               name-id
-              lookup-id)
+              (bit-or lookup-id tc-item-key-mark))
             (Some lookup-name))
           (begin
             (tc-context-source-dotted-full-path-key-cache-put!
@@ -52144,7 +52144,93 @@
             (No))))
       (if (< cached 0)
         (No)
-        (Some (tc-nominal-name-id-display cached))))))
+        (Some (tc-nominal-name-id-display (tc-unmarked-item-key-id cached)))))))
+
+;; The dotted-key caches mark a key until `tc-dotted-name-lookup` finds that its
+;; module declares the item. Symbols can still be added after that, but a declared
+;; item stays declared.
+(define tc-item-key-mark : i64
+  2305843009213693952)
+
+(define (tc-unmarked-item-key-id [cached : i64]) : i64
+  (if (< cached 0)
+    cached
+    (bit-and cached (bit-not tc-item-key-mark))))
+
+;; Whether the module that `key-id` names is not known to only import the item.
+(define (tc-item-key-in-reach? [ctx : TcContext] [key-id : i64]) : bool
+  (let
+    [owner-id : i64 (tc-item-key-owner ctx key-id)]
+    (or (= owner-id -2) (= owner-id (tc-item-key-module-id key-id)))))
+
+;; An item of the entry module has a bare key.
+(define (tc-item-key-module-id [key-id : i64]) : i64
+  (if (csym.compiler-composite-pair-key-id? key-id)
+    (csym.compiler-composite-pair-left-id key-id)
+    (csym.compiler-symbol-root-module-id)))
+
+;; `compiler-symbols-item-owner` of the item that the key `key-id` leads to, or
+;; -2 for an unknown item. A module's own path also reaches what it imports.
+(define (tc-item-key-owner [ctx : TcContext] [key-id : i64]) : i64
+  (let
+    [module-id : i64 (tc-item-key-module-id key-id)]
+    [item-id : i64
+      (if (csym.compiler-symbol-root-module-id? module-id)
+        key-id
+        (csym.compiler-composite-pair-right-id key-id))]
+    (if (tc-module-ids-same? module-id (tc-context-module-id ctx))
+      module-id
+      (let
+        [handle : i64
+          (csym.compiler-symbols-item-handle
+            (tc-context-symbols ctx)
+            module-id
+            (if (< (ci.intern-first-dot item-id) 0)
+              item-id
+              (ci.intern-leading-dot-id item-id)))]
+        (if (< handle 0)
+          -2
+          (csym.compiler-symbols-item-owner
+            (tc-context-symbols ctx)
+            handle
+            module-id))))))
+
+(define (tc-import-only-name-prefix) : String
+  "typecheck: qualified name ")
+
+;; The error for the dotted name `name-id` of the key `key-id` when the module that
+;; it names only imports the item.
+(define (tc-import-only-key-message
+  [ctx : TcContext]
+  [name-id : i64]
+  [key-id : i64]) : TcMaybeString
+  (if (or (< key-id 0) (tc-item-key-in-reach? ctx key-id))
+    (No)
+    (Some
+      (str_cat.str-cat
+        (cdiag.compiler-diagnostic-typecheck-tag (UnboundName))
+        (tc-import-only-name-prefix)
+        (ci.intern-str name-id)
+        " is not declared by module `"
+        (tc-module-display (tc-item-key-module-id key-id))
+        "`, which only imports it; import module `"
+        (tc-module-display (tc-item-key-owner ctx key-id))
+        "` instead"))))
+
+;; That error for a name which may come from a macro template.
+(define (tc-import-only-name-message [ctx : TcContext] [name-id : i64])
+  (:cold) : TcMaybeString
+  (match (tc-dotted-lookup-source ctx name-id)
+    [(TcDottedLookupSource.Source source module)
+      (let
+        [owner : TcContext (tc-dotted-lookup-context ctx module)]
+        (if (< (ci.intern-first-dot source) 0)
+          (No)
+          (tc-import-only-key-message
+            owner
+            source
+            (tc-dotted-module-item-key-id owner source))))]
+    [_ (No)]))
 
 (define (tc-unresolved-dotted-name-prefix) : String
   "typecheck: unknown qualified name ")
@@ -52155,77 +52241,73 @@
     name
     "; import the module or use a visible dotted module alias"))
 
+;; Either error of a dotted name that reaches no declaration.
 (define (tc-unresolved-dotted-name-message? [message : (& message str)]) : bool
-  (tc-message-text-prefix? message (tc-unresolved-dotted-name-prefix)))
+  (or
+    (tc-message-text-prefix? message (tc-unresolved-dotted-name-prefix))
+    (tc-message-text-prefix? message (tc-import-only-name-prefix))))
 
-;; Variant taking the already-interned `name-id`; reads the first-dot position
-;; from id-keyed metadata instead of re-hashing `name`.
-(define (tc-dotted-type-name-lookup-key-from-id
+;; The item that the dotted source name `name-id` spells in the current module: its
+;; key and the key's display. With `check?`, an error when the module that the
+;; name goes through only imports the item.
+(define (tc-dotted-name-lookup
   [ctx : TcContext]
   [name : (& str)]
-  [name-id : i64]) : ResultTcString
-  (let
-    [first-dot : i64
-      (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)]
-    (if (< first-dot 0)
-      (Ok (string.copy name))
-      (let
-        [current-module-id : i64 (tc-context-module-id ctx)]
-        (match (tc-source-dotted-alias-key
-          ctx
-          name
-          name-id
-          first-dot
-          current-module-id)
-          [(Some key) (Ok key)]
-          [(No)
-            (match (tc-source-dotted-full-path-key-from-id
-              ctx
-              name
-              name-id
-              current-module-id)
-              [(Some key) (Ok key)]
-              [(No)
-                (Err (tc-unresolved-dotted-name-message (string.copy name)))])])))))
-
-(define (tc-dotted-resolved-key-id-or
-  [ctx : TcContext]
   [name-id : i64]
-  [fallback : i64]) : i64
+  [first-dot : i64]
+  [check? : bool]) : TcNameLookup
   (let
     [module-id : i64 (tc-context-module-id ctx)]
-    [alias-key-id : i64
-      (tc-context-source-dotted-alias-key-cache-get ctx module-id name-id)]
-    (if (>= alias-key-id 0)
-      alias-key-id
-      (let
-        [full-key-id : i64
-          (tc-context-source-dotted-full-path-key-cache-get
+    [alias? : bool true]
+    [key : String
+      (match (tc-source-dotted-alias-key ctx name name-id first-dot module-id)
+        [(Some key) key]
+        [(No)
+          (set! alias? false)
+          (match (tc-source-dotted-full-path-key-from-id
+            ctx
+            name
+            name-id
+            module-id)
+            [(Some key) key]
+            [(No)
+              (return
+                (Err (tc-unresolved-dotted-name-message (string.copy name))))])])]
+    [cached : i64
+      (if alias?
+        (tc-context-source-dotted-alias-key-cache-get ctx module-id name-id)
+        (tc-context-source-dotted-full-path-key-cache-get ctx module-id name-id))]
+    [key-id : i64 (tc-unmarked-item-key-id cached)]
+    (when
+      (and check? (!= cached key-id))
+      (match (tc-import-only-key-message ctx name-id key-id)
+        [(Some message) (return (Err message))]
+        [(No) unit])
+      (when
+        (= (tc-item-key-owner ctx key-id) (tc-item-key-module-id key-id))
+        (if alias?
+          (tc-context-source-dotted-alias-key-cache-put!
             ctx
             module-id
-            name-id)]
-        (if (>= full-key-id 0)
-          full-key-id
-          fallback)))))
+            name-id
+            key-id)
+          (tc-context-source-dotted-full-path-key-cache-put!
+            ctx
+            module-id
+            name-id
+            key-id))))
+    (Ok key key-id)))
 
 (define (tc-dotted-type-name-lookup-from-id
   [ctx : TcContext]
   [name : String]
   [name-id : i64]) : TcNameLookup
-  (if (< (tc-name-first-dot-id (tc-context-structural-session ctx) name-id) 0)
-    (Ok name name-id)
-    (let
-      [key (try (tc-dotted-type-name-lookup-key-from-id ctx (& name) name-id))]
-      [resolved-key-id : i64 (tc-dotted-resolved-key-id-or ctx name-id -1)]
-      [key-id : i64
-        (if (>= resolved-key-id 0)
-          resolved-key-id
-          (if (string.eq key name)
-            name-id
-            -1))]
-      (if (>= key-id 0)
-        (Ok key key-id)
-        (Err "typecheck: resolved type name has no interned identity")))))
+  (let
+    [first-dot : i64
+      (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)]
+    (if (< first-dot 0)
+      (Ok name name-id)
+      (tc-dotted-name-lookup ctx (& name) name-id first-dot true))))
 
 (define (tc-source-type-name-lookup-key
   [ctx : TcContext]
@@ -52235,9 +52317,9 @@
     [session (tc-context-structural-session ctx)]
     (if (tc-source-slash-qualified-id? session name name-id)
       (Err (tc-source-slash-qualified-message name))
-      (if (< (tc-name-first-dot-id session name-id) 0)
-        (Ok name)
-        (tc-dotted-type-name-lookup-key-from-id ctx (& name) name-id)))))
+      (match (tc-dotted-type-name-lookup-from-id ctx name name-id)
+        [(Ok key _) (Ok key)]
+        [(Err message) (Err message)]))))
 
 (define (tc-source-type-name-lookup-from-id
   [ctx : TcContext]
@@ -52469,26 +52551,22 @@
 ;; import alias comes first, then the root file's own path.
 (define (tc-source-dotted-item-key-id [ctx : TcContext] [name-id : i64]) : i64
   (let
-    [alias-module-id : i64
-      (tc-source-alias-target-id-or ctx (ci.intern-leading-dot-id name-id) -1)]
     [root-item-id : i64
-      (if (< alias-module-id 0)
+      (if (<
+        (tc-source-alias-target-id-or ctx (ci.intern-leading-dot-id name-id) -1)
+        0)
         (tc-root-path-item-id ctx name-id)
         -1)]
-    (if (>= root-item-id 0)
-      root-item-id
-      (match (tc-dotted-type-name-lookup-from-id
-        ctx
-        (ci.intern-str name-id)
-        name-id)
-        [(TcNameLookup.Ok _ key-id) key-id]
-        [(TcNameLookup.Err _)
-          ;; A generated module's import can still be only a lazy stub.
-          (if (< alias-module-id 0)
-            -1
-            (tc-qualified-name-key-id
-              alias-module-id
-              (ci.intern-dotted-tail-id name-id)))]))))
+    [key-id : i64
+      (if (>= root-item-id 0)
+        root-item-id
+        (tc-dotted-module-item-key-id ctx name-id))]
+    (if (or
+      (< key-id 0)
+      (= key-id root-item-id)
+      (tc-item-key-in-reach? ctx key-id))
+      key-id
+      -1)))
 
 ;; The module that the current module's import alias `alias-id` names.
 (define (tc-source-alias-target-id-or
@@ -52548,8 +52626,7 @@
   [name : String]
   [name-id : i64]
   [first-dot : i64]
-  [check-local-field : bool]
-  [source-lookup? : bool]) : TcNameLookup
+  [check-local-field : bool]) : TcNameLookup
   (when
     (and
       check-local-field
@@ -52571,44 +52648,12 @@
   (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
     [(Some _) (return (Ok name name-id))]
     [(None) unit])
-  (let
-    [current-module-id : i64 (tc-context-module-id ctx)]
-    (match (tc-source-dotted-alias-key
-      ctx
-      name
-      name-id
-      first-dot
-      current-module-id)
-      [(Some key)
-        (return
-          (Ok
-            key
-            (if source-lookup?
-              (tc-context-source-dotted-alias-key-cache-get
-                ctx
-                current-module-id
-                name-id)
-              -1)))]
-      [(No) unit])
-    (match (tc-source-dotted-full-path-key-from-id
-      ctx
-      name
-      name-id
-      current-module-id)
-      [(Some key)
-        (return
-          (Ok
-            key
-            (if source-lookup?
-              (tc-context-source-dotted-full-path-key-cache-get
-                ctx
-                current-module-id
-                name-id)
-              -1)))]
-      [(No) unit])
-    (if (tc-source-name-bound-exact-id? env name-id)
-      (Ok name name-id)
-      (Err (tc-unresolved-dotted-name-message (string.copy name))))))
+  (match (tc-dotted-name-lookup ctx (& name) name-id first-dot true)
+    [(Ok key key-id) (Ok key key-id)]
+    [(Err message)
+      (if (tc-source-name-bound-exact-id? env name-id)
+        (Ok name name-id)
+        (Err message))]))
 
 (define (tc-source-name-lookup-key-core
   [ctx : TcContext]
@@ -52645,8 +52690,7 @@
           name
           name-id
           first-dot
-          check-local-field
-          source-lookup?)))))
+          check-local-field)))))
 
 (define (tc-source-name-lookup-key-with-field-check
   [ctx : TcContext]
@@ -53504,14 +53548,15 @@
               (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)
               0)
               name-id
-              (match (tc-dotted-type-name-lookup-key-from-id
+              (match (tc-dotted-name-lookup
                 ctx
                 (& name)
-                name-id)
-                [(Ok key)
-                  (if (string.eq key name)
-                    name-id
-                    (tc-dotted-resolved-key-id-or ctx name-id name-id))]
+                name-id
+                (tc-name-first-dot-id
+                  (tc-context-structural-session ctx)
+                  name-id)
+                false)
+                [(Ok _ key-id) key-id]
                 [(Err _)
                   (let
                     [first-dot : i64
@@ -53634,6 +53679,22 @@
                         (tc-resolved-nominal-type-id name-id handle)))]))])
           (let
             [canonical-id : i64 (tc-nominal-owner-id-or ctx handle lookup-id)]
+            ;; The module that the name goes through can only import the type.
+            (when
+              (and
+                (!= canonical-id lookup-id)
+                (>=
+                  (tc-name-first-dot-id
+                    (tc-context-structural-session ctx)
+                    name-id)
+                  0)
+                (match (tc-import-only-name-message ctx name-id)
+                  [(Some _) true]
+                  [(No) false]))
+              (return
+                (if has-args
+                  (ast.ast-ty-var-args name-id lifetimes)
+                  (Var name-id))))
             (match (tc-stdlib-comptime-syntax-type-id canonical-id)
               [(Some syntax-ty) syntax-ty]
               [(No)
@@ -54361,6 +54422,16 @@
         name
         "; TypeLisp has no source-level type parameters; use comptime-generated concrete declarations instead")]))
 
+(define (tc-source-type-name-policy-message [ctx : TcContext] [name-id : i64])
+  (:cold) : String
+  (match (tc-import-only-name-message ctx name-id)
+    [(Some message) message]
+    [(No)
+      (tc-source-type-policy-message
+        (tc-nominal-name-id-display-for-session
+          (tc-context-structural-session ctx)
+          name-id))]))
+
 (define (tc-nominal-decl-name-id-matches?
   [session : cis.InternStructuralSessionHandle]
   [lookup-id : i64]
@@ -54844,12 +54915,7 @@
                         "#"
                         (string.int->string name-id)))]))]
             inlined-result)]
-        [(VarArgs name _)
-          (Err
-            (tc-source-type-policy-message
-              (tc-nominal-name-id-display-for-session
-                (tc-context-structural-session ctx)
-                name)))]
+        [(VarArgs name _) (Err (tc-source-type-name-policy-message ctx name))]
         [(Var name)
           (if (or
             (= name cbi.compiler-builtin-id-fix-ExprClause)
@@ -54861,11 +54927,7 @@
             (= name cbi.compiler-builtin-id-fix-MatchArm)
             (= name cbi.compiler-builtin-id-fix-MatchArmList))
             Ok
-            (Err
-              (tc-source-type-policy-message
-                (tc-nominal-name-id-display-for-session
-                  (tc-context-structural-session ctx)
-                  name))))]
+            (Err (tc-source-type-name-policy-message ctx name)))]
         [_ Ok]))))
 
 (define (tc-source-maybe-type-policy-ok
@@ -68192,7 +68254,8 @@
     [(and
         (or
           (tc-message-text-prefix? (& message) "typecheck: ambiguous `")
-          (tc-message-text-prefix? (& message) "typecheck: ambiguous variant `"))
+          (tc-message-text-prefix? (& message) "typecheck: ambiguous variant `")
+          (tc-message-text-prefix? (& message) (tc-import-only-name-prefix)))
         (not (tc-encoded-error? message)))
       (match (& inner)
         [(or (Var _) (Call _ _)) (Err (tc-located-error span message))]
@@ -90459,7 +90522,13 @@
         [(ResultTcType.Err message)
           (match (tc-var-expr-after-local-field-check ctx env name)
             [(ResultTcType.Ok ty) (tc-borrow-place-var env name ty box-step)]
-            [(ResultTcType.Err _) (ResultTcBorrowPlace.Err message)])]))))
+            [(ResultTcType.Err source-message)
+              (ResultTcBorrowPlace.Err
+                (if (tc-message-text-prefix?
+                  (& source-message)
+                  (tc-import-only-name-prefix))
+                  source-message
+                  message))])]))))
 
 (define (tc-borrow-place
   [ctx : TcContext]
@@ -92419,11 +92488,14 @@
               ", not "
               (tc-nominal-name-id-display enum-name-id)))))
       (Err
-        (str_cat.str-cat
-          "typecheck: unknown variant "
-          (tc-env-key-display
-            (tc-context-structural-session ctx)
-            variant-name-id))))))
+        (match (tc-import-only-name-message ctx variant-name-id)
+          [(Some message) message]
+          [(No)
+            (str_cat.str-cat
+              "typecheck: unknown variant "
+              (tc-env-key-display
+                (tc-context-structural-session ctx)
+                variant-name-id))])))))
 
 (define (tc-bind-variant-pattern-with-mode
   [ctx : TcContext]
@@ -103572,10 +103644,11 @@
         source
         module-id)
         [(TcMaybeString.Some _)
-          (tc-context-source-dotted-full-path-key-cache-get
-            ctx
-            module-id
-            source)]
+          (tc-unmarked-item-key-id
+            (tc-context-source-dotted-full-path-key-cache-get
+              ctx
+              module-id
+              source))]
         [(TcMaybeString.No) -1]))))
 
 ;; The variant that `name-id`, which is no local here, constructs in an

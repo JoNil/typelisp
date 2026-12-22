@@ -8,10 +8,10 @@ value_over_variant_cleanup_hook|all|0,1,2|tests/integration/value_over_variant/c
 value_over_variant_star_alias|all|0,1,2|tests/integration/value_over_variant/star_entry.tl|42|-|-|star.tl star_enums.tl star_plain.tl star_owned.tl|-
 value_over_variant_module|all|0,1,2|tests/integration/value_over_variant/module_entry.tl|42|-|-|module_user.tl nest.tl nest/Grade.tl Mark.tl|-
 # A value that the named module only imports, or lacks, leaves the name to the
-# variant; with no variant it is that value.
+# variant. With no variant, only a value that the module declares is reached.
 value_over_variant_reach|all|0,1,2|tests/integration/value_over_variant/reach_entry.tl|42|-|-|reach.tl reach_star.tl star_enums.tl star_plain.tl star_owned.tl Owned.tl|-
 value_over_variant_reach_module|all|0,1,2|tests/integration/value_over_variant/reach_module_entry.tl|42|-|-|reach.tl reach_star.tl star_enums.tl star_plain.tl star_owned.tl Owned.tl|-
 value_over_variant_reach_local|all|0,1,2|tests/integration/value_over_variant/reach_local_entry.tl|42|-|-|reach_local.tl reach_item.tl reach_none.tl reach_star.tl star_enums.tl star_plain.tl star_owned.tl|-
 value_over_variant_reach_macro|all|0,1,2|tests/integration/value_over_variant/reach_macro_entry.tl|42|-|-|reach.tl reach_star.tl star_enums.tl star_plain.tl star_owned.tl Owned.tl|-
-value_over_variant_reach_value|all|0,1,2|tests/integration/value_over_variant/reach_value_entry.tl|42|-|-|reach_star.tl star_enums.tl star_plain.tl star_owned.tl|-
+value_over_variant_reach_value|all|0,1,2|tests/integration/value_over_variant/reach_value_entry.tl|42|-|-|star_enums.tl star_plain.tl|-
 value_over_variant_macro_head|all|0,1,2|tests/integration/value_over_variant/macro_head_entry.tl|42|-|-|macro_head.tl nest.tl|-

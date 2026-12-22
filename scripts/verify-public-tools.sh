@@ -144,6 +144,7 @@ cli_transcripts_files() {
                 tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-extra-tli-inline-test-cfg.cases \
                 tests/cli/public-extra-tli-qualified-enum.cases \
+                tests/cli/public-import-only-names.cases \
                 tests/cli/public-dotted-pattern.cases \
                 tests/cli/public-loader-import-identity.cases \
                 tests/cli/public-parser-must-use.cases \

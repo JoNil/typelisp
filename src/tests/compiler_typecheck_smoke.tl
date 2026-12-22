@@ -4406,7 +4406,7 @@
                       "helper.Choice.Full"))
                     [(Ok _) true]
                     [(Err _) false])
-                  (match (tc_core.tc-dotted-type-name-lookup-key-from-id
+                  (match (tc_core.tc-source-type-name-lookup-key
                     entry-ctx
                     "helper.Item"
                     (compiler-typecheck-smoke-required-parsed-id

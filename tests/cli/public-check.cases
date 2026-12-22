@@ -1133,14 +1133,12 @@ exit 1
 stdout empty
 stderr contains error[E0214]: typecheck: spmd-scan sum requires an i32 or i64 type
 stderr not-contains unknown type
+# A module does not re-export what it imports (SPEC 4.4.3).
 step check-reexported-item
 run check "{{dir}}/reexport-call.tl" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib"
-stderr empty
-stdout contains Type checking passed!
-step compile-reexported-item
-run compile "{{dir}}/reexport-call.tl" -o "{{dir}}/reexport-call.s" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib"
-stderr empty
-stdout match Wrote[ ]
+exit 1
+stdout empty
+stderr contains error[E0201]: typecheck: qualified name pkg.reexport_fn.answer is not declared by module `pkg.reexport_fn`, which only imports it; import module `pkg.orig_fn` instead
 step check-braced-body-generated-member
 run check "{{dir}}/braced-body-call.tl" --stdlib-root "{{dir}}/root" --stdlib-root "{{root}}/stdlib"
 stderr empty

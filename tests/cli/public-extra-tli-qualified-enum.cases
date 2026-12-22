@@ -391,7 +391,7 @@ exit 1
 stderr contains unknown variant TypeInfo.Struct
 
 # An enum that a module imports by name, used through its alias in the module's
-# macros and through the module elsewhere.
+# macros. No other module reaches it through that module (SPEC 4.4.3).
 case qualified-enum-selected-import
 file lib/gen.tl
 (defenum E
@@ -514,12 +514,12 @@ exit 0
 stderr empty
 step prebuilt-reexport
 run compile "{{dir}}/use/reexport.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
-exit 0
-stderr empty
+exit 1
+stderr contains qualified name mm.E is not declared by module `mm`, which only imports it; import module `gen` instead
 step prebuilt-star-reexport
 run compile "{{dir}}/use/star_reexport.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
-exit 0
-stderr empty
+exit 1
+stderr contains qualified name star.E.A is not declared by module `star`, which only imports it; import module `gen` instead
 step source-macro-pattern
 sh cp "{{dir}}/lib/gen.tl" "{{dir}}/lib/other.tl" "{{dir}}/lib/mm.tl" "{{dir}}/lib/star.tl" "{{dir}}/use/"
 run run "{{dir}}/use/macro_pattern.tl"
@@ -528,18 +528,20 @@ step source-macro-constructor
 run run "{{dir}}/use/macro_constructor.tl"
 exit 42
 step source-reexport
-run run "{{dir}}/use/reexport.tl"
-exit 42
+run check "{{dir}}/use/reexport.tl"
+exit 1
+stderr contains qualified name mm.E is not declared by module `mm`, which only imports it; import module `gen` instead
 step source-selected
 run run "{{dir}}/use/selected.tl"
 exit 42
 step source-star-reexport
-run run "{{dir}}/use/star_reexport.tl"
-exit 42
+run check "{{dir}}/use/star_reexport.tl"
+exit 1
+stderr contains qualified name star.E.A is not declared by module `star`, which only imports it; import module `gen` instead
 step reexport-reject
 run check "{{dir}}/use/reexport_reject.tl"
 exit 1
-stderr contains unknown variant mm.E.C
+stderr contains qualified name mm.E.C is not declared by module `mm`, which only imports it; import module `gen` instead
 step not-reexported-reject
 run check "{{dir}}/use/not_reexported_reject.tl"
 exit 1

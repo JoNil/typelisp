@@ -4326,6 +4326,29 @@ Qualified lookup applies to:
 - Generated declarations: generated family keys include the generator module
   identity plus the generated declaration identity.
 
+An import does not re-export: `alias.name` reaches only what the aliased module
+itself declares, so a name that this module merely imported (`.item`, `.item as
+x` or `.*`) is a source-located error that names the module to import instead.
+This holds for every kind of item above. Inside a module, including in its macro
+templates, the module's own path also reaches what it imports. The items of a
+flat generated import (§3.7) count as the importer's own.
+
+```lisp test=ignore name=qualified-import-not-reexported reason="multi-file example"
+;; shapes.tl
+(define (area) : i64 42)
+
+;; relay.tl
+(import shapes.area)
+(define (twice) : i64 (* 2 (area)))
+
+;; main.tl
+(import relay)
+(import shapes)
+(define (main) : i64
+  ;; (relay.area) ; error: `relay` only imports `area`; import `shapes` instead
+  (+ (relay.twice) (shapes.area)))
+```
+
 Missing module aliases, ambiguous aliases, missing qualified members, and using
 a value-qualified name where a type is required are source-located errors.
 
