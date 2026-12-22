@@ -35756,15 +35756,21 @@
             [(None) (No)])]
         [_ (No)])]))
 
-;; Induction runs without a hoisted set, so GEP-base loop-invariance is
-;; `opt-licm-value-invariant?` with an empty `hoisted` map: a var is invariant
-;; iff it is not defined inside the loop body.
+;; Whether VALUE is the same on every trip of the loop that defines LOOP-DEFS.
+;; A var is when the loop does not define it. `Global` and `RuntimeGlobal`
+;; operands read a cell that the loop may store to, so they never are;
+;; `opt-licm-value-invariant?` can admit a `Global` because LICM first proves
+;; that the loop writes no global, and nothing proves that here (#12449). Every
+;; other variant is a literal or a link-time address.
 (define (opt-induction-value-base-invariant?
   [loop-defs : (& loop-defs opt_i64_i64_map.Map)]
   [value : (& value ir.CompilerIrValue)]) : bool
   (match value
     [(Var var) (not (opt-used-contains loop-defs var))]
-    [_ true]))
+    [(or (Global _) (RuntimeGlobal _)) false]
+    [(or (GlobalAddr _) (Function _) (I64 _) (F64 _) (Bool _) (Char _)
+         (String _) (StrDesc _) (Bytes _) (Unit) (StaticArray _))
+      true]))
 
 ;; IND-BASE. The (invariant, var) split of an i64 `add` or `sub`: one operand
 ;; a var defined outside the loop, the other a var; `No` otherwise.

@@ -28,7 +28,7 @@
   [s : (& graph.LinkSection)]
   [r : (& graph.LinkEdge)]) : graph.Status
   (let
-    [idx : i64 (graph.resolved g r.symbol)]
+    [idx : i64 (graph.winner g r.symbol)]
     [value : i64 0]
     [tls : bool false]
     [width : i64
@@ -348,8 +348,6 @@
     ;; GNU's `__start_<name>`/`__stop_<name>` of C-identifier sections.
     (try (plan.provide-boundaries! g))
     (try (dwarf.prepare! g (&mut p)))
-    ;; Boundary definitions are the last symbols of the link.
-    (graph.resolve-winners! g)
     (try (graph.check-defined! g))
     (Ok p)))
 
@@ -357,7 +355,6 @@
   [g : (& g graph.Graph)]
   [p : (& plan.Plan)]
   [metadata : (& tables.Tables)]) : ResultImage
-  (unless g.winners-current (return (Err "stale static ELF symbol winners")))
   (let
     [out : (__tl_dyn-array u8) (__tl_make-array u8 metadata.end)]
     [written

@@ -762,7 +762,6 @@
       [b : i64 (bounds-section! (&mut g) "mysec" input.data)]
       (bounds-ref! (&mut g) "__start_mysec")
       (bounds-ref! (&mut g) "__stop_mysec")
-      (graph.resolve-winners! (&mut g))
       (retain-bounded! (&mut g))
       (match (graph.mark! (&mut g))
         [(Ok) unit]
@@ -779,7 +778,6 @@
       (match (provide-section-bounds! (&mut g))
         [(Ok) unit]
         [(Err why) (test.assert-owned-string-eq why "" "provide")])
-      (graph.resolve-winners! (&mut g))
       (let
         [start : i64 (graph.global (& g) "__start_mysec")]
         [stop : i64 (graph.global (& g) "__stop_mysec")]
@@ -800,7 +798,6 @@
       [_a : i64 (bounds-section! (&mut g) "mysec" input.data)]
       [_b : i64 (bounds-section! (&mut g) "mysec" input.rodata)]
       (bounds-ref! (&mut g) "__start_mysec")
-      (graph.resolve-winners! (&mut g))
       (retain-bounded! (&mut g))
       (match (graph.mark! (&mut g))
         [(Ok) unit]
@@ -873,7 +870,6 @@
         [(Err why) (test.assert-owned-string-eq why "" "add definition")])
       (bounds-ref! (&mut g) "__start_mysec")
       (bounds-ref! (&mut g) "__stop_mysec")
-      (graph.resolve-winners! (&mut g))
       (retain-bounded! (&mut g))
       (match (graph.mark! (&mut g))
         [(Ok) unit]
@@ -882,7 +878,6 @@
       (match (provide-section-bounds! (&mut g))
         [(Ok) unit]
         [(Err why) (test.assert-owned-string-eq why "" "provide")])
-      (graph.resolve-winners! (&mut g))
       (let
         [start : i64 (graph.global (& g) "__start_mysec")]
         [stop : i64 (graph.global (& g) "__stop_mysec")]
