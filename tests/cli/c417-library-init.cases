@@ -122,8 +122,9 @@ step app
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
 exit 41
 
-# A dependency's archive has no constructor, because its bin initializes it.
-# A root build must not take that archive for its own, nor the reverse.
+# A root archive and a dependency's archive of one library are different files:
+# a bin-only build leaves none for a C program, and alternating builds keep both
+# right and fresh. The dependency's has no constructor, as its bin initializes it.
 case c417-root-and-dependency
 hosts linux
 file lib/typelisp.pkg
@@ -146,37 +147,62 @@ file main.c
 extern long long c417_both(void);
 int main(void) { return (int)c417_both(); }
 end-file
-step dependency
+step bin-only
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
 exit 41
+step bin-only-link
+exec cc "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc417both.a" -o "{{dir}}/prog"
+exit 1
+stderr contains libc417both.a
 step dependency-symbols
-exec nm "{{dir}}/lib/target/dev/libc417both.a"
+exec nm "{{dir}}/lib/target/dev/deps/libc417both.a"
 in stdout
 not-contains tl_library_init
-step root
+step prebuilt-root
 run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
 stdout contains Built
-step root-link
-exec cc "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc417both.a" -o "{{dir}}/prog"
-step root-run
-exec "{{dir}}/prog"
-exit 41
-step root-again
+step prebuilt-bin
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+step prebuilt-root-again
 run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
 stdout contains Fresh
-step dependency-again
+stdout not-contains Built
+step prebuilt-bin-again
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
-stdout contains Built {{dir}}/lib/target/dev/libc417both.a
-step dependency-again-run
+stdout contains Fresh {{dir}}/lib/target/dev/deps/libc417both.a
+stdout not-contains Built
+step prebuilt-link
+exec cc "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc417both.a" -o "{{dir}}/prog"
+step prebuilt-c
+exec "{{dir}}/prog"
+exit 41
+step prebuilt-bin-run
 exec "{{dir}}/app/target/dev/app"
 exit 41
-step dependency-again-symbols
-exec nm "{{dir}}/lib/target/dev/libc417both.a"
-in stdout
-not-contains tl_library_init
-step dependency-fresh
-run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
-stdout contains Fresh {{dir}}/lib/target/dev/libc417both.a
+step source-root
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-bin
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+step source-root-again
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Fresh
+stdout not-contains Built
+step source-bin-again
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Fresh {{dir}}/lib/target/dev/deps/libc417both.a
+stdout not-contains Built
+step source-link
+exec cc "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc417both.a" -o "{{dir}}/prog"
+step source-c
+exec "{{dir}}/prog"
+exit 41
+step source-bin-run
+exec "{{dir}}/app/target/dev/app"
+exit 41
+step clean
+run clean --manifest-path "{{dir}}/lib/typelisp.pkg"
+test ! -e "{{dir}}/lib/target/dev"
 
 # `stdlib.env` allocates in its own initializer and finds the environment
 # beside the program arguments, which a C program's loader hands to the

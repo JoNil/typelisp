@@ -145,7 +145,10 @@ TL
         --no-prebuilt-stdlib --opt-level 0 --message-format json
     "$@" > "$case_dir/initial.ndjson"
     out="$lib/target/dev"
-    for file in archive_cancel.s archive_cancel.tli archive_cancel.tlci "$archive" "$archive.runtime-inputs"; do
+    # The batch mode builds the library as a dependency.
+    deps=
+    [ "$mode" != batch ] || deps=deps/
+    for file in "${deps}archive_cancel.s" archive_cancel.tli archive_cancel.tlci "$deps$archive" "$deps$archive.runtime-inputs"; do
         [ -f "$out/$file" ] || fail "initial build did not produce $file"
     done
     cp -R "$lib/target" "$case_dir/before-lib"
@@ -244,7 +247,7 @@ GDB
 
     "$@" > "$case_dir/rebuilt.ndjson"
     grep '"artifact_kind":"static-library".*"state":"rebuilt"' "$case_dir/rebuilt.ndjson"
-    if cmp -s "$case_dir/before-lib/dev/$archive" "$out/$archive"; then
+    if cmp -s "$case_dir/before-lib/dev/$deps$archive" "$out/$deps$archive"; then
         fail "retry kept the old archive"
     fi
     [ ! -e "$out/archive_cancel.tlci" ] || fail "retry failed to retire the TLCI"

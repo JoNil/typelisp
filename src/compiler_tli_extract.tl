@@ -73,9 +73,7 @@
   (emitted-modules i64)
   (skipped-modules i64)
   ;; The `source-provider` runtime input fields of its consumer (#11970).
-  (provider-records String)
-  ;; Whether a C program that enters the library needs its initializers.
-  (library-init? bool))
+  (provider-records String))
 
 (defenum ResultTliPartitionedEmit
   (Ok TliPartitionedEmitResult)
@@ -5205,7 +5203,7 @@
             ;; prebuilt module imports a source one, and lowering puts each source
             ;; module after its imports.
             (when
-              (backend.compiler-backend-c-export? (& whole-externs))
+              embed-providers?
               (for [i (iterator.range 0 (array-length prebuilt-inits))]
                 (strings.push-ref!
                   (&mut init-symbols)
@@ -5676,5 +5674,4 @@
                 (tli-partition-strings (& emitted-files))
                 emitted-modules
                 skipped-modules
-                (tli-partition-provider-records (& provider-symbols))
-                (> init-symbols.len 0)))))])))
+                (tli-partition-provider-records (& provider-symbols))))))])))

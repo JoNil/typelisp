@@ -43,7 +43,7 @@ run build --manifest-path "{{native-dir}}/cue project/typelisp.pkg"
 stdout match ^Built .*{{lib-prefix}}levels\{{lib-suffix}}$
 stdout match ^Built .*dimmer
 stderr empty
-test -s "{{dir}}/cue project/vendor/levels/target/dev/{{lib-prefix}}levels{{lib-suffix}}"
+test -s "{{dir}}/cue project/vendor/levels/target/dev/deps/{{lib-prefix}}levels{{lib-suffix}}"
 test -f "{{dir}}/cue project/target/dev/dimmer{{exe}}"
 step run-from-outside
 run run --manifest-path "{{native-dir}}/cue project/typelisp.pkg" -- 0958

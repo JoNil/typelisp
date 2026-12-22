@@ -4773,12 +4773,20 @@
   (:cold) : BuildPackageArtifactPaths
   (match (& node.manifest)
     [(fields name kind)
-      (build-package-artifact-paths
-        (& (load.compiler-load-dirname (& node.manifest-path)))
-        name
-        kind
-        profile
-        target)]))
+      (let
+        [paths : BuildPackageArtifactPaths
+          (build-package-artifact-paths
+            (& (load.compiler-load-dirname (& node.manifest-path)))
+            name
+            kind
+            profile
+            target)]
+        (unless
+          (string.eq (& paths.tli) "")
+          (set!
+            paths.runtime
+            (tli_cli.tli-package-dependency-path (& paths.runtime))))
+        paths)]))
 
 (define (build-package-validate-graph-checkouts-from
   [nodes : (& BuildPackageGraphNodeVec)])
@@ -6857,61 +6865,6 @@
           "archive-member-count"
           (string.int->string count))))))
 
-;: The runtime input of a library archive that a C program must initialize, by
-;: whether it is the build's root.
-(define (build-package-library-init-field [root : bool])
-  (:cold) : String
-  (build-package-transcript-field
-    "library-init"
-    (if root
-      "root"
-      "dependency")))
-
-;: Whether the runtime inputs OLD record the archive a build that
-;: EMBED-PROVIDERS publishes: a root library carries every source stdlib
-;: provider it reaches, and a dependency drops each for its bin (#12395). Only
-;: the root's has the constructor that initializes it for a C program (#12406).
-(define (build-package-lib-providers-fit?
-  [old : (& str)]
-  [embed-providers : bool])
-  (:cold) : bool
-  (when
-    (string.contains
-      old
-      (& (build-package-library-init-field (not embed-providers))))
-    (return false))
-  (if embed-providers
-    (let
-      [fields : String (load.compiler-load-provider-fields old)]
-      [at : i64 (string.index-of-byte (& fields) 0 (cast 10 : u8))]
-      ;; A module record ends with `/`; a dropped provider names its symbol.
-      (while (> at 0)
-        (unless (= (string.string-ref (& fields) (- at 1)) '/') (return false))
-        (set! at (string.index-of-byte (& fields) (+ at 1) (cast 10 : u8))))
-      true)
-    (let
-      [stem : String
-        (str_cat.str-cat "_" (tli_extract.tli-partition-providers-module) ".")]
-      [at : i64 0]
-      ;; Only an `archive-member` record names the member, never a path.
-      (while (>= at 0)
-        (let
-          [end : i64 (string.index-of-byte old at (cast 10 : u8))]
-          (when
-            (and
-              (> end at)
-              (string.is-string-prefix-at old "archive-member " at)
-              (string.contains
-                (string.substring-view old at (- end at))
-                (& stem)))
-            (return false))
-          (set!
-            at
-            (if (< end 0)
-              -1
-              (+ end 1)))))
-      true)))
-
 (defenum BuildPackageArchiveFreshness
   (Fresh String cli_svec.Vec)
   (Stale))
@@ -6923,8 +6876,7 @@
   [artifact-path : (& str)]
   [tlci-path : (& str)]
   [fingerprint-path : (& str)]
-  [windows? : bool]
-  [embed-providers : bool])
+  [windows? : bool])
   (:cold) : BuildPackageArchiveFreshness
   (unless
     (and
@@ -6944,20 +6896,11 @@
           (match (load.compiler-load-try-read-file-text fingerprint-path)
             [(OkIoString text) text]
             [(ErrIoString _) (return (Stale))])]
-        (unless
-          (build-package-lib-providers-fit? (& old) embed-providers)
-          (return (Stale)))
         (match (build-package-lib-output-fingerprint
-          ;; A retained archive keeps the providers it was built with.
+          ;; Its emission recorded the providers it leaves to its consumer.
           (str_cat.str-cat
             input-transcript
-            (load.compiler-load-provider-fields (& old))
-            (let
-              [field : String
-                (build-package-library-init-field embed-providers)]
-              (if (string.contains (& old) (& field))
-                field
-                "")))
+            (load.compiler-load-provider-fields (& old)))
           tli-path
           asm-path
           digest
@@ -8903,7 +8846,9 @@
                   (load.compiler-load-session-state-tli-facts-ptr load-session)
                   pools
                   whole-program
-                  1)]
+                  (if request.embed-providers
+                    1
+                    0))]
               [prebuilt-inits : (__tl_dyn-array String)
                 (compact_ir.tli-filter-startup-init-symbols
                   (& planned.startup-plan)
@@ -9213,10 +9158,7 @@
           stage
           (str_cat.str-cat
             input-transcript
-            (string.copy (& emitted.provider-records))
-            (if emitted.library-init?
-              (build-package-library-init-field request.embed-providers)
-              ""))
+            (string.copy (& emitted.provider-records)))
           (& fingerprint-path)
           (& members)
           tlci-text
@@ -9860,7 +9802,13 @@
     [check-closure : bool])
     (:cold) : ResultBuildPackageEmit
     (let
-      [output-dir : String (fs.dirname (& request.artifact-path))]
+      ;; A dependency's archive has its own directory but shares the interface,
+      ;; so both kinds of build take the lock of the directory that holds that.
+      [archive-dir : String (fs.dirname (& request.artifact-path))]
+      [output-dir : String
+        (if (string.eq (& request.tli-path) "")
+          (string.copy (& archive-dir))
+          (fs.dirname (& request.tli-path)))]
       [guard : String (build-package-profile-lock-path (& output-dir))]
       [lock : fs.FsFileLock
         (match (fs.file-lock-acquire (& guard))
@@ -9872,7 +9820,9 @@
                 (io.error-message error)))
             (return (Finished 1))])]
       [result : ResultBuildPackageEmit
-        (if (build-mkdir-ok? (& output-dir))
+        (if (and
+          (build-mkdir-ok? (& output-dir))
+          (build-mkdir-ok? (& archive-dir)))
           (match (build-package-emit-attempt-unlocked
             request
             check-closure
@@ -10119,10 +10069,7 @@
               (string.eq
                 (string.substring-view (& text) 0 base)
                 (& request.lib-input-transcript))
-              (build-package-transcript-sources-unchanged? (& text) base)
-              (build-package-lib-providers-fit?
-                (& text)
-                request.embed-providers)))]))))
+              (build-package-transcript-sources-unchanged? (& text) base)))]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10261,8 +10208,7 @@
                             (& request.artifact-path)))
                         (match (& request.target)
                           [(Windows) true]
-                          [(Linux) false])
-                        request.embed-providers)
+                          [(Linux) false]))
                         [(Fresh digest members)
                           (if (build-package-lint-stamp-replayed!
                             (& request.artifact-path)
@@ -10590,6 +10536,8 @@
           (string.copy (& manifest.entry)))]
       [name : String (string.copy (& manifest.name))]
       [kind : load.CompilerPkgKind manifest.kind]
+      [dependency? : bool
+        (and (build-package-kind-lib? kind) (not embed-providers))]
       [asm-path : String
         (build-package-asm-path-profile (& manifest-dir) (& name) profile)]
       [obj-path : String
@@ -10607,6 +10555,13 @@
           target)]
       [artifact-path : String
         (build-package-runtime-artifact-path (& artifact-paths))]
+      [_ : unit
+        (when
+          dependency?
+          (set! asm-path (tli_cli.tli-package-dependency-path (& asm-path)))
+          (set!
+            artifact-path
+            (tli_cli.tli-package-dependency-path (& artifact-path))))]
       [tli-path : String (string.copy (& artifact-paths.tli))]
       [tlci-path : String
         (build-package-host-tlci-artifact-path artifact-paths)]

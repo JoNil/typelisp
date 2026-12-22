@@ -412,7 +412,7 @@ ROOT_RUNTIME="$ROOT_OUT/fresh_root$EXE_SUFFIX"
 ROOT_TLCI="$ROOT_OUT/fresh_root.tlci"
 ROOT_INPUTS="$ROOT_RUNTIME.runtime-inputs"
 DEP_TLI="$DEP_OUT/fresh_dep.tli"
-DEP_RUNTIME="$DEP_OUT/${LIB_PREFIX}fresh_dep$LIB_SUFFIX"
+DEP_RUNTIME="$DEP_OUT/deps/${LIB_PREFIX}fresh_dep$LIB_SUFFIX"
 DEP_TLCI="$DEP_OUT/fresh_dep.tlci"
 DEP_INPUTS="$DEP_RUNTIME.runtime-inputs"
 
@@ -549,12 +549,12 @@ run_serial serial-initial
 [ "$code" -eq 0 ] || fail "serial worker build failed: $(cat "$err")"
 SERIAL_OUT="$WORK/serial/target/dev"
 SERIAL_TLI="$SERIAL_OUT/fresh_serial.tli"
-SERIAL_RUNTIME="$SERIAL_OUT/${LIB_PREFIX}fresh_serial$LIB_SUFFIX"
+SERIAL_RUNTIME="$SERIAL_OUT/deps/${LIB_PREFIX}fresh_serial$LIB_SUFFIX"
 [ -s "$SERIAL_TLI" ] || fail "serial worker build did not emit fresh_serial.tli"
 [ ! -e "$SERIAL_OUT/fresh_serial.tlci" ] || fail "pure library fresh_serial unexpectedly emitted .tlci"
 snapshot "$WORK/serial.before" \
     "$SERIAL_TLI" \
-    "$SERIAL_OUT/fresh_serial.s" \
+    "$SERIAL_OUT/deps/fresh_serial.s" \
     "$SERIAL_RUNTIME" \
     "$SERIAL_RUNTIME.runtime-inputs"
 sleep 1
@@ -563,7 +563,7 @@ run_serial serial-noop
 assert_artifact_role "$out" Fresh "${LIB_PREFIX}fresh_serial$LIB_SUFFIX"
 snapshot "$WORK/serial.after" \
     "$SERIAL_TLI" \
-    "$SERIAL_OUT/fresh_serial.s" \
+    "$SERIAL_OUT/deps/fresh_serial.s" \
     "$SERIAL_RUNTIME" \
     "$SERIAL_RUNTIME.runtime-inputs"
 assert_same "$WORK/serial.before" "$WORK/serial.after"
@@ -580,7 +580,7 @@ grep -F 'invalid archive export name at symbol' "$err" >/dev/null ||
     fail "archive failure did not report the export limit: $(cat "$err")"
 snapshot "$WORK/serial.failure" \
     "$SERIAL_TLI" \
-    "$SERIAL_OUT/fresh_serial.s" \
+    "$SERIAL_OUT/deps/fresh_serial.s" \
     "$SERIAL_RUNTIME" \
     "$SERIAL_RUNTIME.runtime-inputs"
 assert_same "$WORK/serial.before" "$WORK/serial.failure"
