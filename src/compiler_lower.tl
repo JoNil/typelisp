@@ -14613,16 +14613,17 @@
 ;;     under the written-roots proof (`lower-bind-owned-pattern-name`) or get
 ;;     their own fresh root.
 ;;   * Moving a value hands its storage to a new owner, which may write it by
-;;     another name: a `let` that adopts it, the callee of a by-value argument,
-;;     a `for` over an owned array or a borrowed temporary. No written-name
-;;     proof sees that write. So a root is `lent` from the moment a Copy value
-;;     read out of it stays in place, as a binding or as an operand waiting for
-;;     later ones (`lower-state-storage-lend!`), and a move out of a lent root
-;;     takes a copy instead of the storage (`lower-storage-lent-move?`). A
-;;     value that shares storage is bound before the move is lowered: a name
-;;     that outlives one trip of a loop is bound outside the loop, and a value
-;;     moved inside a loop body belongs to that trip. A move itself never lends:
-;;     its source is dead, so the storage still has one reader.
+;;     another name: a `let` or `with` that adopts it, the callee of a by-value
+;;     argument, a `for` over an owned array or a borrowed temporary. No
+;;     written-name proof sees that write. So a root is `lent` from the moment
+;;     a Copy value read out of it stays in place, as a binding or as an operand
+;;     waiting for later ones (`lower-state-storage-lend!`), and a move out of a
+;;     lent root takes a copy instead of the storage
+;;     (`lower-storage-lent-move?`). A value that shares storage is bound before
+;;     the move is lowered: a name that outlives one trip of a loop is bound
+;;     outside the loop, and a value moved inside a loop body belongs to that
+;;     trip. A move itself never lends: its source is dead, so the storage still
+;;     has one reader.
 (define lower-storage-kind-fresh : i64
   1)
 (define lower-storage-kind-param : i64
@@ -14914,9 +14915,10 @@
 ;; outer local's whichever inner name its value was read through.
 ;; The root's name answers this, not the roots `env`'s variables have now: an
 ;; assignment in a branch moves its local's root on the other path too. A home
-;; given by an assignment keeps the local's name while that is bound, since a
-;; binding takes over only an unshared root, and a moved value only when its
-;; root's owner is never written; or its local has no root to read it through.
+;; given by an assignment keeps the local's name while that is bound: a binding
+;; names only an unshared root, or a moved value's whose owner is never written
+;; (`let`; a `with` checks only its own scope and leaves the name). Or its local
+;; has no root to read it through.
 (define (lower-fresh-root-unshared?
   [s : LowerState]
   [env : (& sym_i64_env.SymI64Env)]
