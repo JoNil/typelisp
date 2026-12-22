@@ -2991,7 +2991,8 @@
   [count : i64]
   [target : be_state.CompilerBackendTarget]
   [roots : cli_svec.Vec]
-  [invocation : (& TestInvocation)])
+  [invocation : (& TestInvocation)]
+  [announce : bool])
   (:cold) : i64
   (let
     [cache-scope : String
@@ -3015,11 +3016,13 @@
           cache-scope
           (tc_core.TcSemanticObserver 0))])
       [(Ok _)
-        (cli_option.cli-tool-write-report
-          (str_cat.str-cat
-            "TypeLisp test typecheck passed: "
-            (string.int->string count)
-            " test(s)\n"))
+        (when
+          announce
+          (cli_option.cli-tool-write-report
+            (str_cat.str-cat
+              "TypeLisp test typecheck passed: "
+              (string.int->string count)
+              " test(s)\n")))
         0]
       [(Err diag)
         (io.print-error
@@ -5860,7 +5863,7 @@
                   (and
                     (>= head-end 0)
                     (lexer.symbol-slice-eq? text j head-end "test"))))
-              (return 0)]
+              (return -2)]
             [(or (= c '(') (= c '['))
               (set!
                 j
@@ -5874,8 +5877,7 @@
                   macro?))]
             [(or (= c ')') (= c ']')) (return -1)]
             [else (set! j (tltest-inline-skip-form text j n head? macro?))])
-          (when (< j 0) (return -1))
-          (when (= j 0) (return 0))
+          (when (<= j 0) (return j))
           (set! head? false))))
     -1))
 
@@ -5984,7 +5986,8 @@
 ;;   unsafe - parse-ast-unsafe-decl (compiler_parse_core.tl:11362); only
 ;;            define/extern are valid inside it, but descend so a test there
 ;;            still reaches the parser's rejection.
-;; Result: -1 unscannable, 0 test found, or the index after the form.
+;; Result: -1 unscannable, -2 macro/helper test marker, 0 direct test, or
+;; the index after the form.
 (define (tltest-inline-walk-wrapper
   [text : (& text str)]
   [after : i64]
@@ -6012,8 +6015,9 @@
           (let
             [end : i64 (tltest-inline-walk-form text decl-start n)]
             (cond
-              [(< end 0) -1]
               [(= end 0) 0]
+              [(= end -2) -2]
+              [(< end 0) -1]
               [else
                 (let
                   [close : i64 (tltest-inline-trivia-end text end n)]
@@ -6043,8 +6047,9 @@
               (let
                 [end : i64 (tltest-inline-walk-form text j n)]
                 (cond
-                  [(< end 0) (return -1)]
                   [(= end 0) (return 0)]
+                  [(= end -2) (return -2)]
+                  [(< end 0) (return -1)]
                   [else (set! j end)]))]))))
     -1))
 
@@ -6101,6 +6106,36 @@
                         n
                         ')'
                         (> body-start 0)))]
+                  [(lexer.symbol-slice-eq? text head-start head-end "import")
+                    ;; A list operand is a module macro import; scan it as a call.
+                    (let
+                      [operand : i64 (tltest-inline-trivia-end text head-end n)]
+                      (tltest-inline-skip-list
+                        text
+                        (+ start 1)
+                        n
+                        ')'
+                        (and
+                          (< operand n)
+                          (= (string.string-ref text operand) '('))))]
+                  [(lexer.symbol-slice-eq? text head-start head-end "define")
+                    ;; A define helper may hold test syntax; scan its body.
+                    (let
+                      [name-start : i64
+                        (tltest-inline-trivia-end text head-end n)]
+                      (if (>= name-start n)
+                        -1
+                        (let
+                          [name-end : i64
+                            (tltest-inline-skip-form
+                              text
+                              name-start
+                              n
+                              false
+                              false)]
+                          (if (< name-end 0)
+                            -1
+                            (tltest-inline-skip-list text name-end n ')' true)))))]
                   [else
                     ;; Any other non-declaration head may be a macro call
                     ;; whose operands expand to a test.
@@ -6148,6 +6183,15 @@
 ;; Optional preflight leaves source read diagnostics to the actual load.
 (define (tltest-readable-source-has-inline-tests? [source : (& str)]) : bool
   (tltest-scan-source-for-inline-tests? source false))
+
+(define (tltest-source-has-macro-inline-tests? [source : (& str)]) : bool
+  (with-scratch
+    (match (compiler_load.compiler-load-try-read-file-text source)
+      [(OkIoString text)
+        (let
+          [n : i64 (string.string-length (& text))]
+          (= (tltest-inline-walk-decls (& text) 0 n '\0') -2))]
+      [(ErrIoString _) false])))
 
 (define (tltest-package-tests-prefix [manifest-dir : (& str)])
   (:cold) : String
@@ -6293,6 +6337,27 @@
   (:cold) : ResultTestPackageTotals
   (match (tltest-build-file-harness (& source) (& decls) (& paths) invocation)
     [(Harness program harness-paths count tests)
+      (when
+        (and
+          (= count 0)
+          (tltest-source-has-macro-inline-tests?
+            (& diagnostic-source.physical-path)))
+        (let
+          [status : i64
+            (tltest-check-only
+              source
+              diagnostic-source
+              program
+              harness-paths
+              0
+              backend-target
+              roots
+              invocation
+              false)]
+          (return
+            (if (= status 0)
+              (Ok 0 0)
+              (Err status)))))
       (if invocation.tool.list-only
         (let
           [listed : i64 (tltest-list-tests-from (& tests))]
@@ -6332,7 +6397,8 @@
                       count
                       backend-target
                       roots
-                      invocation)]
+                      invocation
+                      true)]
                   [(Run)
                     (tltest-run-direct-with-entry
                       (string.copy (& source))
@@ -7056,7 +7122,8 @@
                 count
                 backend-target
                 roots
-                invocation))
+                invocation
+                true))
             (tltest-run-direct-with-entry
               (string.copy (& source))
               (string.copy (& source))

@@ -470,14 +470,23 @@ end-file
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0609]
-stderr contains discovered inline test marker but no inline tests in macro_body_marker/src/extra.tl
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/extra.tl:3:1
 stdout not-contains passed:
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/extra.tl:3:1
+stdout not-contains listed:
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0609]
-stderr contains discovered inline test marker but no inline tests in macro_body_marker/src/extra.tl
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/extra.tl:3:1
 stdout not-contains passed:
 
 case package-inline-test-cfg-wrapper-broken
@@ -766,14 +775,23 @@ end-file
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0609]
-stderr contains discovered inline test marker but no inline tests in wrap_pkg/src/x.tl
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/x.tl:2:1
 stdout not-contains passed:
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/x.tl:2:1
+stdout not-contains listed:
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0609]
-stderr contains discovered inline test marker but no inline tests in wrap_pkg/src/x.tl
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/x.tl:2:1
 stdout not-contains passed:
 
 case package-inline-test-begin-operand
@@ -799,3 +817,213 @@ exit 1
 stderr contains error[E0103]
 stderr contains parse: expected declaration
 stdout not-contains passed:
+
+case package-test-list-macro-generated-entry
+file typelisp.pkg
+(package (name "gen_entry") (version "1") (kind bin))
+end-file
+file src/main.tl
+(defmacro (mk) : Decls `(begin (test t unit)))
+(mk)
+(define (main) : i64 0)
+end-file
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/main.tl:2:1
+stdout not-contains listed:
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/main.tl:2:1
+stdout not-contains passed:
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/main.tl:2:1
+stdout not-contains passed:
+
+case package-test-import-module-macro-generated
+file typelisp.pkg
+(package (name "gen_import") (version "1") (kind bin))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(defmacro (mk [d : Expr]) : Module `(begin (module gen.m) ,d))
+(import (mk
+  (test t unit)) as g)
+end-file
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/x.tl:2:9
+stdout not-contains listed:
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/x.tl:2:9
+stdout not-contains passed:
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/x.tl:2:9
+stdout not-contains passed:
+
+case package-test-helper-macro-generated
+file typelisp.pkg
+(package (name "gen_helper") (version "1") (kind bin))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(import stdlib.comptime)
+(define (helper) : Expr
+  (quote (test hidden unit)))
+(defmacro (mk) : Decls
+  (if false
+    (helper)
+    (comptime.expr-call
+      (comptime.expr-var "test")
+      (comptime.expr-list-empty))))
+(mk)
+end-file
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/x.tl:10:1
+stdout not-contains listed:
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/x.tl:10:1
+stdout not-contains passed:
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/x.tl:10:1
+stdout not-contains passed:
+
+case package-test-discovery-control-macro-no-test
+file typelisp.pkg
+(package (name "control_macro") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (helper) : Expr
+  (quote (test hidden unit)))
+(defmacro (m) : Decls
+  `(define (answer) : i64 42))
+(m)
+(define (main) : i64 (answer))
+end-file
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+stderr empty
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp package tests listed: 0 test(s) in 0 file(s)
+stderr empty
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp package tests passed: 0 test(s) in 0 file(s)
+stderr empty
+
+case package-test-discovery-control-flat-import
+file typelisp.pkg
+(package (name "control_flat_import") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(import stdlib.vector)
+(import (vector.vector i64))
+(define (main) : i64 0)
+end-file
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+stderr empty
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp package tests listed: 0 test(s) in 0 file(s)
+stderr empty
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp package tests passed: 0 test(s) in 0 file(s)
+stderr empty
+
+case package-test-discovery-control-string-comment
+file typelisp.pkg
+(package (name "control_text") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define text : String "(test fake unit)")
+; (test comment fake unit)
+(define (main) : i64 0)
+end-file
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+stderr empty
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp package tests listed: 0 test(s) in 0 file(s)
+stderr empty
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp package tests passed: 0 test(s) in 0 file(s)
+stderr empty
+
+case package-test-discovery-control-parse-error
+file typelisp.pkg
+(package (name "control_parse") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/bad.tl
+(define (broken) : i64
+end-file
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0101]
+stderr contains reader: unterminated list
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0101]
+stderr contains reader: unterminated list
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0101]
+stderr contains reader: unterminated list
