@@ -55935,6 +55935,22 @@
         (tc-job-state-field state policy-type-ordinal i64)
         -1))))
 
+;; The names the parser recorded for the declaration at storage slot TARGET of
+;; DECLS. A job without a parser capability has no origins to read.
+(define (tc-decl-origin-run
+  [ctx : TcContext]
+  [decls : (& ast.AstDeclList)]
+  [target : i64])
+  (:cold) : parser.CompilerParseMaybeSemanticOriginRun
+  (let
+    [control : i64 (tc-job-state-parser-control (tc-context-job-state ctx))]
+    (if (= control 0)
+      parser.CompilerParseMaybeSemanticOriginRun.None
+      (parser.compiler-parse-semantic-origin-run-key-slot-in-state
+        control
+        (parser.compiler-parse-decl-list-storage-key decls)
+        target))))
+
 ;; The span of occurrence ORDINAL of NAME's type among the type names the
 ;; parser recorded for the head declaration of DECLS, widened over the module
 ;; path written right before it. A recorded name is an occurrence when it is
@@ -55951,15 +55967,7 @@
   [ordinal : i64]
   [visits : i64])
   (:cold) : TcMaybeAstSourceSpan
-  (match (let
-    [control : i64 (tc-job-state-parser-control (tc-context-job-state ctx))]
-    ;; A job without a parser capability has no origins to read.
-    (if (= control 0)
-      parser.CompilerParseMaybeSemanticOriginRun.None
-      (parser.compiler-parse-semantic-origin-run-key-slot-in-state
-        control
-        (parser.compiler-parse-decl-list-storage-key decls)
-        decl-offset)))
+  (match (tc-decl-origin-run ctx decls decl-offset)
     [(parser.CompilerParseMaybeSemanticOriginRun.None) (No)]
     [(parser.CompilerParseMaybeSemanticOriginRun.Some run)
       (let
@@ -61178,35 +61186,30 @@
   [slot : i64]
   [target : i64])
   (:cold) : TcMaybeAstSourceSpan
-  (let
-    [control : i64 (tc-job-state-parser-control (tc-context-job-state ctx))]
-    (when (= control 0) (return No))
-    (match (parser.compiler-parse-semantic-origin-run-in-state
-      control
-      decls
-      slot)
-      [(None) No]
-      [(Some run)
-        (for [i
-          (iterator.range
-            0
-            (parser.compiler-parse-semantic-origin-run-len (& run)))]
-          (let
-            [origin
-              (parser.compiler-parse-semantic-origin-run-get
-                (& run)
-                i
-                (parser.compiler-parse-semantic-origin-fallback))]
-            (match origin.kind
-              [(DispatchFunction)
-                (when (= target 0) (return (Some origin.span)))
-                (-= target 1)]
-              [_ unit])))
-        No])))
+  (match (tc-decl-origin-run ctx decls (+ decls.offset slot))
+    [(Some run)
+      (for [i
+        (iterator.range
+          0
+          (parser.compiler-parse-semantic-origin-run-len (& run)))]
+        (let
+          [origin
+            (parser.compiler-parse-semantic-origin-run-get
+              (& run)
+              i
+              (parser.compiler-parse-semantic-origin-fallback))]
+          (match origin.kind
+            [(DispatchFunction)
+              (when (= target 0) (return (Some origin.span)))
+              (-= target 1)]
+            [_ unit])))]
+    [(None) unit])
+  No)
 
-;; A call through a dispatch is an ordinary safe call, so no variant of the
-;; declaration in SLOT of DECLS may be an unsafe one. The symbol table indexes
-;; declarations without their `unsafe` wrapper, so the binding's marker answers.
+;; A call through a dispatch is an ordinary safe call, so every variant of the
+;; declaration in SLOT of DECLS must be known to be safe. The declaration is the
+;; one lowering calls; the symbol table indexes it without its `unsafe` wrapper,
+;; so its binding's marker answers, and a missing marker is an error.
 (define (tc-dispatch-variants-safe
   [ctx : TcContext]
   [top-env : TcTypeEnv]
@@ -61218,15 +61221,18 @@
         (match (& (array-ref variants.slots i))
           [(Variant _ name)
             (let
-              [index : i64 (tc-dispatch-variant-decl-index ctx name)]
+              [why : String
+                (match (tc-lookup-unsafe-key-id
+                  top-env
+                  (tc-tli-hydrated-decl-canonical-id
+                    ctx
+                    (tc-dispatch-variant-decl-index ctx name)))
+                  [(Ok _ false) ""]
+                  [(Ok _ _)
+                    " is an unsafe callable, which safe code could call through the dispatch; name a safe function that calls it inside unsafe"]
+                  [(Err _) " is not known to be a safe callable"])]
               (when
-                (and
-                  (>= index 0)
-                  (match (tc-lookup-unsafe-key-id
-                    top-env
-                    (tc-tli-hydrated-decl-canonical-id ctx index))
-                    [(Ok _ unsafe) unsafe]
-                    [(Err _) false]))
+                (> (string.string-length why) 0)
                 (let
                   [message
                     (str_cat.str-cat
@@ -61235,7 +61241,7 @@
                       "typecheck: defdispatch variant "
                       (tc-env-key-name-text
                         (tc-dispatch-name-source-id ctx name))
-                      " is an unsafe callable, which safe code could call through the dispatch; name a safe function that calls it inside unsafe")]
+                      why)]
                   (return
                     (Err
                       (match (tc-dispatch-variant-span ctx decls slot i)
@@ -158415,14 +158421,13 @@
                   (set! prev-sp (tc-selected-source-path-set! dctx dp))
                   (set!
                     checked
-                    (match (tc-dispatch-variants-safe dctx top-env decls ci)
-                      [(Ok)
-                        (tc-check-decl-with-global-env
-                          dctx
-                          le
-                          ge
-                          decl
-                          (&mut tile))]
+                    (match (tc-check-decl-with-global-env
+                      dctx
+                      le
+                      ge
+                      decl
+                      (&mut tile))
+                      [(Ok) (tc-dispatch-variants-safe dctx top-env decls ci)]
                       [(Err message) (Err message)]))
                   (when bo? (tc-obs-tile! obs.address 0))
                   (when skip? (tc-context-set-semantic-observer! dctx obs))
