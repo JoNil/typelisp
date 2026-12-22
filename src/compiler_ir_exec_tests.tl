@@ -1,0 +1,939 @@
+;; IR pairs with a known verdict. A pair states a program and what a pass made
+;; of its function `f`; the verdict follows from the IR, not from a pass.
+(import compiler_ast_types as ast)
+(import compiler_ir_exec as exec)
+(import compiler_ir_text as irt)
+(import compiler_ir_types as ir)
+(import stdlib.string)
+(import stdlib.test)
+
+(define (alarm [before : String] [after : String]) : String
+  (let
+    [x (exec.exec-new)]
+    [a (exec.log-new)]
+    [b (exec.log-new)]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [changed (irt.func after)]
+    (match (irt.program before)
+      [(Program globals functions externs _)
+        (exec.program! (&mut x) bases (& globals) (& functions) (& externs))])
+    (exec.pass! (&mut x) bases "changed" (& changed) (&mut a) (&mut b))))
+
+(define (same! [name : String] [before : String] [after : String]) : unit
+  (test.assert-string-eq (alarm before after) "" name))
+
+;; `difference` is what the first difference reads like on both sides.
+(define (differs!
+  [name : String]
+  [difference : String]
+  [before : String]
+  [after : String]) : unit
+  (let
+    [text (alarm before after)]
+    (test.assert-true (string.contains (& text) (& difference)) name)))
+
+(test
+  ir-exec-undefined
+  (same!
+    "an undefined result may become anything"
+    "function @f() -> i64 vars 20 {
+     entry:
+       %0 = alloc i64
+       %1 = addr_of %0
+       %2 = load %1 : i64
+       return %2
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       return 7
+     }")
+  (differs!
+    "a result lost its definition"
+    "return 7|return undefined"
+    "function @f() -> i64 vars 20 {
+     entry:
+       return 7
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       return %0
+     }")
+  (differs!
+    "a branch on a var nothing defines"
+    "|undefined value used"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = lt %0, %1 : i64
+       branch %2, yes, no
+     yes:
+       return 1
+     no:
+       return 1
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       branch %3, yes, no
+     yes:
+       return 1
+     no:
+       return 1
+     }")
+  (same!
+    "padding is copied, then dropped"
+    "function @f(p=%0:(MutPtr u8), a=%1:i32) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2
+       store_ptr %3, %1 : i32
+       copy_bytes %0, %3, 8
+       return
+     }"
+    "function @f(p=%0:(MutPtr u8), a=%1:i32) -> unit vars 20 {
+     entry:
+       store_ptr %0, %1 : i32
+       return
+     }")
+  (differs!
+    "padding was memory the caller had"
+    "undefined"
+    "function @f(p=%0:(MutPtr u8), a=%1:i32) -> unit vars 20 {
+     entry:
+       store_ptr %0, %1 : i32
+       return
+     }"
+    "function @f(p=%0:(MutPtr u8), a=%1:i32) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2
+       store_ptr %3, %1 : i32
+       copy_bytes %0, %3, 8
+       return
+     }"))
+
+(test
+  ir-exec-values
+  (same!
+    "two small numbers in one word are no address"
+    "function @f(p=%0:(MutPtr u8)) -> unit vars 20 {
+     entry:
+       %1 = alloc i64
+       %2 = addr_of %1
+       store_ptr %0, 1 : i32
+       %3 = gep %0, 4 : u8
+       store_ptr %3, 65537 : i32
+       return
+     }"
+    "function @f(p=%0:(MutPtr u8)) -> unit vars 20 {
+     entry:
+       store_ptr %0, 281479271677953 : i64
+       return
+     }")
+  (differs!
+    "signed for unsigned compare"
+    "return"
+    "function @f(a=%0:u64, b=%1:u64) -> bool vars 20 {
+     entry:
+       %2 = lt %0, %1 : u64
+       return %2
+     }"
+    "function @f(a=%0:u64, b=%1:u64) -> bool vars 20 {
+     entry:
+       %2 = lt %0, %1 : i64
+       return %2
+     }")
+  (differs!
+    "a narrow sum that no longer wraps"
+    "return"
+    "function @f(a=%0:u8) -> i64 vars 20 {
+     entry:
+       %1 = add %0, 250 : u8
+       %2 = cast %1 : u8 to i64
+       return %2
+     }"
+    "function @f(a=%0:u8) -> i64 vars 20 {
+     entry:
+       %1 = cast %0 : u8 to i64
+       %2 = add %1, 250 : i64
+       return %2
+     }")
+  (same!
+    "phis read before they write"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       jump loop
+     loop:
+       %2 = phi [%0, entry], [%3, loop] : i64
+       %3 = phi [%1, entry], [%2, loop] : i64
+       %4 = phi [0, entry], [%5, loop] : i64
+       %5 = add %4, 1 : i64
+       %6 = lt %5, 3 : i64
+       branch %6, loop, done
+     done:
+       return %2
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       return %0
+     }")
+  (differs!
+    "the exit reads the counter before its last step"
+    "return"
+    "function @f(n=%0:i64) -> i64 vars 20 {
+     entry:
+       jump loop
+     loop:
+       %1 = phi [0, entry], [%2, loop] : i64
+       %2 = add %1, 1 : i64
+       %3 = lt %2, %0 : i64
+       branch %3, loop, done
+     done:
+       return %2
+     }"
+    "function @f(n=%0:i64) -> i64 vars 20 {
+     entry:
+       jump loop
+     loop:
+       %1 = phi [0, entry], [%2, loop] : i64
+       %2 = add %1, 1 : i64
+       %3 = lt %2, %0 : i64
+       branch %3, loop, done
+     done:
+       return %1
+     }"))
+
+(test
+  ir-exec-traps
+  (differs!
+    "an unused division still traps"
+    "trap division|return 0"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = div %0, %1 : i64
+       return 0
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       return 0
+     }")
+  (same!
+    "a trap by its check or by its own abort"
+    "function @f(i=%0:i64) -> i64 vars 20 {
+     entry:
+       bounds_check %0, 4 message \"m\"
+       return 0
+     }"
+    "function @f(i=%0:i64) -> i64 vars 20 {
+     entry:
+       %1 = lt %0, 4 : u64
+       branch %1, ok, bad
+     bad:
+       %2 = call tl_oob_abort() : never
+     ok:
+       return 0
+     }")
+  (differs!
+    "another kind of trap"
+    "trap bounds|trap division"
+    "function @f(i=%0:i64) -> i64 vars 20 {
+     entry:
+       bounds_check %0, 4 message \"m\"
+       return 0
+     }"
+    "function @f(i=%0:i64) -> i64 vars 20 {
+     entry:
+       %1 = lt %0, 4 : u64
+       branch %1, ok, bad
+     bad:
+       %2 = call tl_div_abort() : never
+     ok:
+       return 0
+     }")
+  (same!
+    "after an access outside its object anything goes"
+    "function @f() -> i64 vars 20 {
+     entry:
+       %0 = alloc i64
+       %1 = addr_of %0
+       %2 = gep %1, 1 : i64
+       %3 = load %2 : i64
+       return 1
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       return 2
+     }")
+  (differs!
+    "an access that left its object"
+    "|access outside its object"
+    "function @f() -> i64 vars 20 {
+     entry:
+       return 2
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       %0 = alloc i64
+       %1 = addr_of %0
+       %2 = gep %1, 1 : i64
+       %3 = load %2 : i64
+       return 2
+     }")
+  (differs!
+    "an access through a number"
+    "|stopped: integer used as an address"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       return 2
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = load 64 : i64
+       return 2
+     }"))
+
+(test
+  ir-exec-memory
+  (same!
+    "one store for two halves"
+    "function @f(p=%0:(MutPtr i32)) -> unit vars 20 {
+     entry:
+       store_ptr %0, 5 : i32
+       %1 = gep %0, 1 : i32
+       store_ptr %1, 1 : i32
+       return
+     }"
+    "function @f(p=%0:(MutPtr i32)) -> unit vars 20 {
+     entry:
+       store_ptr %0, 4294967301 : i64
+       return
+     }")
+  (differs!
+    "a store the caller sees is gone"
+    "= 5"
+    "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       store_ptr %0, 5 : i64
+       return 0
+     }"
+    "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       return 0
+     }")
+  (same!
+    "a store another one covers"
+    "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       store_ptr %0, 5 : i64
+       store_ptr %0, %1 : i64
+       return 0
+     }"
+    "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       store_ptr %0, %1 : i64
+       return 0
+     }")
+  (differs!
+    "a load that moved across a store"
+    "return"
+    "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       store_ptr %0, %1 : i64
+       %2 = load %0 : i64
+       return %2
+     }"
+    "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = load %0 : i64
+       store_ptr %0, %1 : i64
+       return %2
+     }")
+  (same!
+    "a pointer loaded as a number"
+    "function @f(p=%0:(MutPtr (MutPtr i64))) -> i64 vars 20 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       %2 = load %1 : i64
+       return %2
+     }"
+    "function @f(p=%0:(MutPtr (MutPtr i64))) -> i64 vars 20 {
+     entry:
+       %1 = load %0 : u64
+       %3 = alloc i64
+       %4 = addr_of %3
+       store_ptr %4, %1 : u64
+       %5 = load %4 : (MutPtr i64)
+       %2 = load %5 : i64
+       return %2
+     }")
+  (differs!
+    "a home written through its address"
+    "return 6|return 5"
+    "function @f() -> i64 vars 20 {
+     entry:
+       %0 = mov 5 : i64
+       %1 = addr_of %0
+       store_ptr %1, 6 : i64
+       return %0
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       %0 = mov 5 : i64
+       %1 = addr_of %0
+       store_ptr %1, 6 : i64
+       return 5
+     }"))
+
+(test
+  ir-exec-globals
+  (differs!
+    "a loop bound the loop changes"
+    "return"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     function @f(n=%0:i64) -> i64 vars 20 {
+     entry:
+       jump head
+     head:
+       %1 = phi [0, entry], [%2, next] : i64
+       %3 = lt %1, @len : i64
+       branch %3, body, done
+     body:
+       %4 = eq %1, %0 : i64
+       branch %4, cut, next
+     cut:
+       store @len, 3 : i64
+       jump next
+     next:
+       %2 = add %1, 1 : i64
+       jump head
+     done:
+       return %1
+     }"
+    "function @f(n=%0:i64) -> i64 vars 20 {
+     entry:
+       %5 = mov @len : i64
+       jump head
+     head:
+       %1 = phi [0, entry], [%2, next] : i64
+       %3 = lt %1, %5 : i64
+       branch %3, body, done
+     body:
+       %4 = eq %1, %0 : i64
+       branch %4, cut, next
+     cut:
+       store @len, 3 : i64
+       jump next
+     next:
+       %2 = add %1, 1 : i64
+       jump head
+     done:
+       return %1
+     }")
+  (same!
+    "a global nothing writes keeps its value"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     function @f() -> i64 vars 20 {
+     entry:
+       return @fixed
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       return 9
+     }")
+  (differs!
+    "a global with a writer does not"
+    "return"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     function @w() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @f() -> i64 vars 20 {
+     entry:
+       return @len
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       return 4
+     }")
+  (same!
+    "the cell and its address"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     function @f() -> i64 vars 20 {
+     entry:
+       store @len, 1 : i64
+       %0 = add @len, 1 : i64
+       return %0
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       store_ptr &@len, 1 : i64
+       %1 = load &@len : i64
+       %0 = add %1, 1 : i64
+       return %0
+     }"))
+
+(test
+  ir-exec-calls
+  (same!
+    "a repeated call without effects"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
+     entry:
+       store_ptr %0, 8 : i64
+       return
+     }
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
+     entry:
+       %1 = load %0 : i64
+       return %1
+     }
+     function @twice(a=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = mul %0, 2 : i64
+       return %1
+     }
+     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = call twice(%0) : i64
+       %3 = call twice(%0) : i64
+       %4 = sub %2, %3 : i64
+       return %4
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       return 0
+     }")
+  (differs!
+    "a call that was seen outside is gone"
+    "call out|"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
+     entry:
+       store_ptr %0, 8 : i64
+       return
+     }
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
+     entry:
+       %1 = load %0 : i64
+       return %1
+     }
+     function @twice(a=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = mul %0, 2 : i64
+       return %1
+     }
+     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = call out(%0) : unit
+       return 0
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       return 0
+     }")
+  (differs!
+    "two calls changed places"
+    "argument 0"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
+     entry:
+       store_ptr %0, 8 : i64
+       return
+     }
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
+     entry:
+       %1 = load %0 : i64
+       return %1
+     }
+     function @twice(a=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = mul %0, 2 : i64
+       return %1
+     }
+     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = call out(1) : unit
+       %3 = call out(2) : unit
+       return 0
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %3 = call out(2) : unit
+       %2 = call out(1) : unit
+       return 0
+     }")
+  (differs!
+    "a global kept across a callee that writes it"
+    "return"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
+     entry:
+       store_ptr %0, 8 : i64
+       return
+     }
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
+     entry:
+       %1 = load %0 : i64
+       return %1
+     }
+     function @twice(a=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = mul %0, 2 : i64
+       return %1
+     }
+     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = mov @len : i64
+       %3 = call shrink() : unit
+       return @len
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = mov @len : i64
+       %3 = call shrink() : unit
+       return %2
+     }")
+  (differs!
+    "a local kept across a callee that writes it"
+    "return"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
+     entry:
+       store_ptr %0, 8 : i64
+       return
+     }
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
+     entry:
+       %1 = load %0 : i64
+       return %1
+     }
+     function @twice(a=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = mul %0, 2 : i64
+       return %1
+     }
+     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2
+       store_ptr %3, %0 : i64
+       %4 = call set(%3) : unit
+       %5 = load %3 : i64
+       return %5
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2
+       store_ptr %3, %0 : i64
+       %4 = call set(%3) : unit
+       return %0
+     }")
+  (same!
+    "a local kept across a callee that reads it"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
+     entry:
+       store_ptr %0, 8 : i64
+       return
+     }
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
+     entry:
+       %1 = load %0 : i64
+       return %1
+     }
+     function @twice(a=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = mul %0, 2 : i64
+       return %1
+     }
+     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2
+       store_ptr %3, %0 : i64
+       %4 = call get(%3) : i64
+       %5 = load %3 : i64
+       return %5
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2
+       store_ptr %3, %0 : i64
+       %4 = call get(%3) : i64
+       return %0
+     }")
+  (differs!
+    "the callee reads what is stored after it"
+    "return"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
+     entry:
+       store_ptr %0, 8 : i64
+       return
+     }
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
+     entry:
+       %1 = load %0 : i64
+       return %1
+     }
+     function @twice(a=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = mul %0, 2 : i64
+       return %1
+     }
+     function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       store_ptr %0, %1 : i64
+       %2 = call get(%0) : i64
+       return %2
+     }"
+    "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = call get(%0) : i64
+       store_ptr %0, %1 : i64
+       return %2
+     }")
+  (same!
+    "a copy for a callee that only reads"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
+     entry:
+       store_ptr %0, 8 : i64
+       return
+     }
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
+     entry:
+       %1 = load %0 : i64
+       return %1
+     }
+     function @twice(a=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = mul %0, 2 : i64
+       return %1
+     }
+     function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2
+       copy_bytes %3, %0, 8
+       %4 = call get(%3) : i64
+       return %4
+     }"
+    "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       %4 = call get(%0) : i64
+       return %4
+     }")
+  (same!
+    "a copy for a callee that reads somewhere in it"
+    "function @any(p=%0:(Ptr i64), i=%1:i64) -> i64 vars 4 {
+     entry:
+       %2 = gep %0, %1 : i64
+       %3 = load %2 : i64
+       return %3
+     }
+     function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = alloc i64
+       %5 = alloc i64
+       %3 = addr_of %5 storage 2
+       copy_bytes %3, %0, 12
+       %4 = call any(%3, %1) : i64
+       return %4
+     }"
+    "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       %4 = call any(%0, %1) : i64
+       return %4
+     }")
+  (differs!
+    "a changed copy for a callee that reads somewhere in it"
+    "return"
+    "function @any(p=%0:(Ptr i64), i=%1:i64) -> i64 vars 4 {
+     entry:
+       %2 = gep %0, %1 : i64
+       %3 = load %2 : i64
+       return %3
+     }
+     function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = alloc i64
+       %5 = alloc i64
+       %3 = addr_of %5 storage 2
+       copy_bytes %3, %0, 16
+       %6 = gep %3, 1 : i64
+       store_ptr %6, 77 : i64
+       %4 = call any(%3, %1) : i64
+       return %4
+     }"
+    "function @f(p=%0:(MutPtr i64), a=%1:i64) -> i64 vars 20 {
+     entry:
+       %4 = call any(%0, %1) : i64
+       return %4
+     }")
+  (same!
+    "a call of itself as a loop"
+    "global @len : i64 = 4
+     global @fixed : i64 = 9
+     extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @set(p=%0:(MutPtr i64)) -> unit vars 1 {
+     entry:
+       store_ptr %0, 8 : i64
+       return
+     }
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @get(p=%0:(Ptr i64)) -> i64 vars 2 {
+     entry:
+       %1 = load %0 : i64
+       return %1
+     }
+     function @twice(a=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = mul %0, 2 : i64
+       return %1
+     }
+     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = le %0, 0 : i64
+       branch %2, done, more
+     more:
+       %3 = call out(%1) : unit
+       %4 = sub %0, 1 : i64
+       tailcall f(%4, %1) : i64
+     done:
+       return %1
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       jump head
+     head:
+       %5 = phi [%0, entry], [%4, more] : i64
+       %2 = le %5, 0 : i64
+       branch %2, done, more
+     more:
+       %3 = call out(%1) : unit
+       %4 = sub %5, 1 : i64
+       jump head
+     done:
+       return %1
+     }"))
+
+(test
+  ir-exec-steps
+  (same!
+    "both sides still running"
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       jump loop
+     loop:
+       %2 = call out(1) : unit
+       jump loop
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %3 = mov 1 : i64
+       jump loop
+     loop:
+       %2 = call out(1) : unit
+       jump loop
+     }")
+  (differs!
+    "it returned before the calls the other side made"
+    "call out|end"
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @f() -> unit vars 20 {
+     entry:
+       jump loop
+     loop:
+       %0 = call out(1) : unit
+       jump loop
+     }"
+    "function @f() -> unit vars 20 {
+     entry:
+       return
+     }")
+  (differs!
+    "the unfinished side already differs"
+    "argument 0 = 1|argument 0 = 2"
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       jump loop
+     loop:
+       %2 = call out(1) : unit
+       jump loop
+     }"
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       jump loop
+     loop:
+       %2 = call out(2) : unit
+       jump loop
+     }"))

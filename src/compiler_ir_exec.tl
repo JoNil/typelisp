@@ -13,7 +13,7 @@
 ;; but never blames a right one.
 ;;
 ;; Values. A var holds two words and a mask with one bit per defined byte. An
-;; address is (slot + 1) << 32 plus an offset, so address arithmetic is plain
+;; address is (slot + address-base) << 32 plus an offset, so address arithmetic is plain
 ;; arithmetic and an access names its object. Slots below `local-base` are input
 ;; objects; they are interned by what they are (a parameter, a global, the
 ;; pointer found at an address, a call result), so both versions agree on them.
@@ -73,13 +73,18 @@
 (define t-inline-cell : i64
   16384)
 
-;; Bits 16 and up: the pointee's size when it is a scalar.
+;; A parameter that points at the memory for the result.
+(define t-output : i64
+  32768)
 
+;; Bits 16 and up: the pointee's size when it is a scalar.
 ;; The mask of a word nobody computed; the word is the address of the input
 ;; word it is. It turns into a value when something uses it, and only then is it
-;; known whether it has to be a pointer.
+;; known whether it has to be a pointer. Low bits, if any, are the defined bytes
+;; of a word copied in part.
 (define m-input : i64
   65536)
+
 ;; A record of flat code is [op, next pc, dst, type, n, n operands, extras]; an
 ;; operand is [kind, payload]. Extras are named at the decoder.
 (numbered k-var k-const k-cell k-text)
@@ -156,10 +161,17 @@
 
 (numbered rec-call rec-value rec-word rec-memory rec-return)
 
-(numbered obj-input obj-static obj-local obj-function)
+;; `obj-output` is the memory a function's result goes to: visible like an input
+;; object, but undefined at first.
+(numbered obj-input obj-static obj-local obj-function obj-output)
 
 (define local-base : i64
   65536)
+
+;; The upper half of slot 0's address: no small number, no pair of them packed
+;; into a word and no float near one looks like it.
+(define address-base : i64
+  0x2b5a0000)
 (define slot-count : i64
   131072)
 (define memory-size : i64
@@ -168,8 +180,15 @@
   32768)
 (define step-limit : i64
   20000)
-(define seed-count : i64
+
+;; Every pair runs on `seed-least` inputs, and on up to `seed-most` as long as
+;; both versions together take fewer than `work-limit` steps.
+(define seed-least : i64
   24)
+(define seed-most : i64
+  120)
+(define work-limit : i64
+  40000)
 (define no-offset : i64
   -1)
 (define root-local : i64
@@ -285,6 +304,7 @@
   (rmask i64)
   (run i64)
   (seed i64)
+  (work i64)
   (events i64)
   (quiet imap.Map)
   (fault i64)
@@ -360,6 +380,7 @@
     (words 64)
     (words 64)
     (words memory-size)
+    0
     0
     0
     0
@@ -498,10 +519,10 @@
 
 ;; --- objects ----------------------------------------------------------------
 (define (slot-address [slot : i64]) : i64
-  (shl (+ slot 1) 32))
+  (shl (+ slot address-base) 32))
 
 (define (address-slot [address : i64]) : i64
-  (- (shr address 32) 1))
+  (- (shr address 32) address-base))
 
 (define (address-offset [address : i64]) : i64
   (bit-and address 4294967295))
@@ -756,6 +777,8 @@
         (set! x.rhi (some-length h))
         (set! x.rmask 65535)
         (pointer! x (mix 6 id) false)]
+      [(has? ty t-output)
+        (slot-address (object! x (mix 16 id) obj-output open-size))]
       [(has? ty t-ptr) (pointer! x (mix 6 id) (has? ty t-desc))]
       [(and (= (width ty) 8) (has? ty t-nominal))
         (if (= (bit-and x.seed 1) 0)
@@ -796,7 +819,7 @@
       [(= kind obj-static)
         (set! x.rmask 255)
         (static-word x slot address)]
-      [(= kind obj-local)
+      [(or (= kind obj-local) (= kind obj-output))
         (set! x.rmask 0)
         0]
       [else address])))
@@ -841,9 +864,13 @@
 
 ;; `v` with the mask in `rmask`, but with an input word replaced by its value.
 (define (resolved! [x : (&mut Exec)] [v : i64]) : i64
-  (if (= x.rmask m-input)
+  (if (has? x.rmask m-input)
     (begin
-      (set! x.rmask 255)
+      (set!
+        x.rmask
+        (if (= x.rmask m-input)
+          255
+          (- x.rmask m-input)))
       (generated-word! x v))
     v))
 
@@ -936,9 +963,7 @@
     [plain? (and (= w 8) (= (bit-and ty (+ t-ptr t-nominal)) 0))]
     (unless (access! x address mask w) (return 0))
     (set! x.rhi 0)
-    (when
-      (and plain? (= (bit-and address 7) 0))
-      (return (raw-word! x address)))
+    (when (and plain? (= (bit-and address 7) 0)) (return (raw-word! x address)))
     (hint-at! x address ty false)
     (when (> w 8) (hint-at! x (+ address 8) ty true))
     (let
@@ -954,13 +979,11 @@
 (define (hint-at! [x : (&mut Exec)] [address : i64] [ty : i64] [second? : bool]) : unit
   (let
     [v (raw-word! x address)]
-    (when
-      (= x.rmask m-input)
-      (hint! x (+ v (bit-and address 7)) ty second?))))
+    (when (= x.rmask m-input) (hint! x (+ v (bit-and address 7)) ty second?))))
 
 ;; `v` with the mask in `rmask`, about to be used as a `ty`.
 (define (used-as! [x : (&mut Exec)] [v : i64] [ty : i64]) : i64
-  (when (= x.rmask m-input) (hint! x v ty false))
+  (when (has? x.rmask m-input) (hint! x v ty false))
   (resolved! x v))
 
 (define (store!
@@ -1006,7 +1029,7 @@
     (when
       (and (access! x dst 255 n) (access! x src 255 n))
       (let
-        [backward? (and (not forward?) (> dst src))]
+        [backward? (and (not forward?) (and (> dst src) (< dst (+ src n))))]
         [done : i64 0]
         (while (< done n)
           (let
@@ -1018,14 +1041,27 @@
               (if backward?
                 (- (- n done) part)
                 done)]
+            [aligned?
+              (and (> step 1) (= (bit-and (bit-or (+ src at) (+ dst at)) 7) 0))]
             [v
-              (if (and
-                (= part 8)
-                (= (bit-and (bit-or (+ src at) (+ dst at)) 7) 0))
+              (if aligned?
                 (raw-word! x (+ src at))
-                (read! x (+ src at) part))]
-            (write! x (+ dst at) part v x.rmask)
+                0)]
+            (cond
+              [(and aligned? (= part 8)) (write! x (+ dst at) 8 v x.rmask)]
+              [(and
+                  aligned?
+                  (and (= x.rmask m-input) (untouched? x (+ dst at))))
+                (set-word! x (+ dst at) v (+ m-input (- (shl 1 part) 1)))]
+              [else
+                (let
+                  [v (read! x (+ src at) part)]
+                  (write! x (+ dst at) part v x.rmask))])
             (+= done part)))))))
+
+(define (untouched? [x : (&mut Exec)] [address : i64]) : bool
+  (raw-word! x address)
+  (= x.rmask 0))
 
 ;; Drop what the run wrote to an object.
 (define (forget! [x : (&mut Exec)] [slot : i64]) : unit
@@ -1272,12 +1308,14 @@
           [(Sret sret) sret.index]
           [_ -1]))
       (for [i (iterator.range 0 n)]
-        (put!
-          x
-          (parameter-type x index signature i))))))
+        (put! x (parameter-type x index signature i))))))
 
 ;; Argument `i` of a known callee, or of an indirect call's signature.
-(define (parameter-type [x : (& Exec)] [index : i64] [signature : i64] [i : i64]) : i64
+(define (parameter-type
+  [x : (& Exec)]
+  [index : i64]
+  [signature : i64]
+  [i : i64]) : i64
   (cond
     [(>= index 0)
       (if (< i (array-length (array-ref x.callees index).params))
@@ -1587,16 +1625,27 @@
     out))
 
 ;; The function `decode!` just read, as a form that can be kept.
+;; The parameter that points at the memory for the result, or -1.
+(define (output-index [abi : (& ir.CompilerIrFunctionAbi)]) : i64
+  (match abi
+    [(ReturnStorage storage) storage.index]
+    [_ -1]))
+
 (define (form [x : (& Exec)] [func : (& ir.CompilerIrFunction)] [pass : String]) : ExecFn
   (match func
-    [(Function name params _ vars _ _ _)
+    [(Function name params _ vars _ abi _)
       (let
         [list (words (* 2 params.len))]
+        [output (output-index (& abi))]
         (for [i (iterator.range 0 params.len)]
           (match (ir.compiler-ir-param-seq-borrow (& params) i)
             [(Param _ _ var)
               (set! (array-ref list (* 2 i)) var)
-              (set! (array-ref list (+ (* 2 i) 1)) (array-ref x.var-types var))]))
+              (set!
+                (array-ref list (+ (* 2 i) 1))
+                (if (= i output)
+                  (+ 8 (+ t-ptr t-output))
+                  (array-ref x.var-types var)))]))
         (ExecFn
           name
           (+ vars 1)
@@ -2169,6 +2218,7 @@
 (define (log-range!
   [x : (&mut Exec)]
   [log : (&mut ExecLog)]
+  [key : i64]
   [address : i64]
   [n : i64]) : unit
   (let
@@ -2185,13 +2235,7 @@
               (- n at)
               8)]
           [v (read! x (+ address at) part)]
-          (log-value!
-            x
-            log
-            rec-word
-            (canonical! x (+ address at))
-            v
-            (norm-mask x.rmask part))
+          (log-value! x log rec-word (+ key at) v (norm-mask x.rmask part))
           (+= at part))))))
 
 ;; Log the words that differ from the object's initial contents, by address.
@@ -2213,7 +2257,9 @@
             (= (array-ref x.mem-gen at) (array-ref x.obj-gen owner))
             (if (< slot 0)
               (and
-                (= (array-ref x.obj-kind owner) obj-input)
+                (or
+                  (= (array-ref x.obj-kind owner) obj-input)
+                  (= (array-ref x.obj-kind owner) obj-output))
                 (not (unread? x owner)))
               (and (= owner slot) (> (+ (address-offset address) 8) from))))
           (set! (array-ref x.found count) address)
@@ -2279,13 +2325,15 @@
 (define (argument-type [f : (& ExecFn)] [e : i64] [i : i64]) : i64
   (array-ref f.code (+ (+ e 3) i)))
 
-;; Everything a call to known code reads, folded into one number that is the
-;; same whenever the calls would do the same.
+;; What `size` bytes hold, or everything from `address` on when the size is not
+;; known, as one number. An unchanged copy of input memory gives the number that
+;; memory itself gives.
 (define (contents! [x : (&mut Exec)] [address : i64] [size : i64]) : i64
   (let
     [slot (address-slot address)]
+    [source (raw-word! x (bit-and address -8))]
+    [input? (has? x.rmask m-input)]
     [sum : i64 0]
-    (when (not (live-slot? x slot)) (return 0))
     (if (and (> size 0) (<= size 256))
       (for [i (iterator.range 0 size)]
         (when
@@ -2293,21 +2341,31 @@
           (let
             [v (read! x (+ address i) 1)]
             (when (= x.rmask 1) (+= sum (mix v i))))))
-      (for [i (iterator.range 0 x.mem-count)]
-        (let
-          [at (array-ref x.mem-used i)]
-          [word (shl (- (array-ref x.mem-key at) 1) 3)]
-          (when
-            (and
-              (= (address-slot word) slot)
-              (= (array-ref x.mem-gen at) (array-ref x.obj-gen slot)))
-            (let
-              [raw (initial-word! x word)]
-              [initial (resolved! x raw)]
-              [v (word! x word)]
-              (when
-                (and (!= v initial) (= x.rmask 255))
-                (+= sum (mix v (- word address)))))))))
+      (begin
+        (set!
+          sum
+          (cond
+            [input? (mix source (bit-and address 7))]
+            [(local-address? x address) 0]
+            [else address]))
+        (for [i (iterator.range 0 x.mem-count)]
+          (let
+            [at (array-ref x.mem-used i)]
+            [word (shl (- (array-ref x.mem-key at) 1) 3)]
+            [from (- word (bit-and address -8))]
+            (when
+              (and
+                (= (address-slot word) slot)
+                (and (>= from 0) (written? x at slot)))
+              (let
+                [raw (raw-word! x word)]
+                (unless
+                  (and
+                    input?
+                    (and (has? x.rmask m-input) (= raw (+ source from))))
+                  (let
+                    [v (resolved! x raw)]
+                    (when (= x.rmask 255) (+= sum (mix v from)))))))))))
     sum))
 
 (define (run-call!
@@ -2354,7 +2412,9 @@
         (begin
           (for [i (iterator.range 0 n)]
             (unless
-              (or (= i sret) (local-address? x (array-ref x.args i)))
+              (or
+                (hidden? x index i sret)
+                (local-address? x (array-ref x.args i)))
               (set!
                 id
                 (mix id (mix (array-ref x.args i) (array-ref x.arg-hi i))))))
@@ -2375,7 +2435,7 @@
           (record-log! x log rec-call name n 255 0 0)
           (for [i (iterator.range 0 n)]
             (unless
-              (= i sret)
+              (hidden? x index i sret)
               (log-value!
                 x
                 log
@@ -2406,16 +2466,28 @@
                         [(= write 1)
                           (havoc! x address size (effect-source! x index i id))]
                         [(and (> size 0) (<= size 4096))
-                          (log-range! x log address size)]
+                          (log-range! x log (shl i 32) address size)]
                         [else
-                          (log-object!
+                          (record-log!
                             x
                             log
-                            (address-slot address)
-                            (address-offset address))])]
+                            rec-word
+                            (shl i 32)
+                            (contents! x address size)
+                            255
+                            0
+                            0)])]
                     [(None) unit]))))
             (opaque-call! x f e n sret (= name -2) log))))
-      (when (has? ty t-never) (fail! x end-trap trap-abort) (return unit))
+      ;; 60 and 231 are Linux's two exit system calls.
+      (when
+        (or
+          (has? ty t-never)
+          (and
+            (= name -1)
+            (or (= (array-ref x.args 0) 60) (= (array-ref x.args 0) 231))))
+        (fail! x end-trap trap-abort)
+        (return unit))
       (let
         [root
           (if known?
@@ -2443,6 +2515,18 @@
           [else (set! v (input-value! x ty id))])
         (define! x dst ty v x.rhi x.rmask)))))
 
+;; Whether the callee cannot tell which address argument `i` is: it returns its
+;; result there, or it only reads and writes through it. What it finds there is
+;; compared instead.
+(define (hidden? [x : (& Exec)] [index : i64] [i : i64] [sret : i64]) : bool
+  (when (= i sret) (return true))
+  (when (or (< index 0) (not (has-body? x index))) (return false))
+  (when (not (live-slot? x (address-slot (array-ref x.args i)))) (return false))
+  (let
+    [callee (& (array-ref x.callees index))]
+    (any? [k (iterator.range 0 callee.effect-count)]
+      (= (array-ref callee.effects (+ (* 4 k) 1)) (+ i 1)))))
+
 (defenum ExecRange
   (None)
   (Range i64 i64))
@@ -2454,9 +2538,7 @@
     [effects (& (array-ref x.callees index).effects)]
     [root (array-ref effects (+ (* 4 i) 1))]
     [offset (array-ref effects (+ (* 4 i) 2))]
-    (+
-      (pointer! x (mix (mix 14 id) root) false)
-      (larger 0 (bit-and offset -8)))))
+    (+ (pointer! x (mix (mix 14 id) root) false) (larger 0 (bit-and offset -8)))))
 
 ;; Where effect `i` of a callee lands for these arguments.
 (define (effect-range [x : (& Exec)] [index : i64] [i : i64] [n : i64]) : ExecRange
@@ -2547,13 +2629,12 @@
 (define (length! [x : (&mut Exec)] [f : (& ExecFn)] [at : i64] [ty : i64]) : i64
   (let
     [v (raw-value! x f at)]
-    (when
-      (= x.rmask m-input)
-      (hint! x v (bit-and ty t-pair) true))
+    (when (has? x.rmask m-input) (hint! x v (bit-and ty t-pair) true))
     (resolved! x v)))
 
 ;; Define a var by a value that is only moved, which may be an input word.
-(define (define-as! [x : (&mut Exec)]
+(define (define-as!
+  [x : (&mut Exec)]
   [var : i64]
   [ty : i64]
   [v : i64]
@@ -2562,9 +2643,7 @@
   (set! x.rmask mask)
   (if (and
     (= mask m-input)
-    (and
-      (= (bit-and ty (+ t-ptr t-nominal)) 0)
-      (= (width (word-type ty)) 8)))
+    (and (= (bit-and ty (+ t-ptr t-nominal)) 0) (= (width (word-type ty)) 8)))
     (define! x var ty v hi mask)
     (let
       [v (used-as! x v ty)]
@@ -2790,10 +2869,8 @@
         (set! pc next)
         (when
           (and (< pc 0) (= x.fault end-none))
-          (fail!
-            x
-            end-unknown
-            (reason! x "jump to a missing block")))))
+          (fail! x end-unknown (reason! x "jump to a missing block")))))
+    (+= x.work steps)
     (set! log.end x.fault)
     (set! log.info x.info)))
 
@@ -2819,11 +2896,7 @@
     (for [i (iterator.range 0 n)]
       (set!
         (array-ref x.args i)
-        (typed!
-          x
-          f
-          (+ pc (+ 7 (* 2 i)))
-          (array-ref f.params (+ (* 2 i) 1))))
+        (typed! x f (+ pc (+ 7 (* 2 i))) (array-ref f.params (+ (* 2 i) 1))))
       (set! (array-ref x.arg-hi i) x.rhi)
       (set! (array-ref x.arg-mask i) x.rmask))
     (for [var (iterator.range 0 f.vars)]
@@ -2874,9 +2947,7 @@
         (for [i (iterator.range 0 n)]
           (when
             (= (array-ref f.code (+ e i)) from)
-            (set!
-              (array-ref x.tmp count)
-              (raw-value! x f (+ pc (+ 5 (* 2 i)))))
+            (set! (array-ref x.tmp count) (raw-value! x f (+ pc (+ 5 (* 2 i)))))
             (set! (array-ref x.tmp (+ count 1)) x.rhi)
             (set! (array-ref x.tmp (+ count 2)) x.rmask)))
         (+= count 3)
@@ -2927,7 +2998,13 @@
     [n (array-ref f.code (- o 1))]
     [a
       (if (> n 0)
-        (typed! x f o (if (= op op-heap) 0 t-ptr))
+        (typed!
+          x
+          f
+          o
+          (if (= op op-heap)
+            0
+            t-ptr))
         0)]
     [am : i64 x.rmask]
     [b
@@ -2936,7 +3013,9 @@
           x
           f
           (+ o 2)
-          (if (or (= op op-move) (or (= op op-copy1) (or (= op op-copy8) (= op op-copy-bytes))))
+          (if (or
+            (= op op-move)
+            (or (= op op-copy1) (or (= op op-copy8) (= op op-copy-bytes))))
             t-ptr
             0))
         0)]
@@ -3111,15 +3190,18 @@
       [tag (cell log i 0)]
       [key (cell log i 1)]
       [value
-        (if (= (cell log i 3) 0)
-          "undefined"
-          (value-text x (cell log i 2)))]
+        (cond
+          [(= (cell log i 3) 0) "undefined"]
+          [(= (cell log i 3) 255) (value-text x (cell log i 2))]
+          [else
+            (str_cat.str-cat (value-text x (cell log i 2)) " partly undefined")])]
       (cond
         [(= tag rec-call)
           (str_cat.str-cat "call " (ir.compiler-ir-symbol-text key))]
         [(= tag rec-value)
           (str_cat.str-cat "argument " (string.int->string key) " = " value)]
         [(= tag rec-return) (str_cat.str-cat "return " value)]
+        [(= tag rec-word) (str_cat.str-cat "callee reads " value)]
         [else (str_cat.str-cat (value-text x key) " = " value)]))))
 
 (define (end-text [x : (& Exec)] [log : (& ExecLog)]) : String
@@ -3167,7 +3249,9 @@
     [result : i64 verdict-same]
     (small-values! x (& before.consts))
     (+= x.comparisons 1)
-    (for [seed (iterator.range 0 seed-count)]
+    (set! x.work 0)
+    (for [seed (iterator.range 0 seed-most)]
+      (when (and (>= seed seed-least) (> x.work work-limit)) (break))
       (set! x.seed seed)
       ;; A load can reveal that an input word is a pointer. Then both versions
       ;; start again, so that they agree on the input.
@@ -3318,9 +3402,7 @@
       [(Function name params ret _ _ abi _)
         (let
           [callee (callee-new name (type-code x (& ret)))]
-          (match abi
-            [(ReturnStorage storage) (set! callee.output storage.index)]
-            [_ unit])
+          (set! callee.output (output-index (& abi)))
           (set! callee.params (words params.len))
           (for [p (iterator.range 0 params.len)]
             (match (ir.compiler-ir-param-seq-borrow (& params) p)
@@ -3579,9 +3661,7 @@
     (let
       [home (enter!)]
       (io.print-error (summary-text (& hook.exec)))
-      (when
-        (and (= hook.state 2) (> hook.exec.alarms 0))
-        (io.platform-exit 3))
+      (when (and (= hook.state 2) (> hook.exec.alarms 0)) (io.platform-exit 3))
       (leave! home)
       ;; `enter!` makes a new state before anything looks at this one.
       (unsafe
