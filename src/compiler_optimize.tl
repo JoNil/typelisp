@@ -91682,8 +91682,8 @@
         [(No) false])]
     [_ false]))
 
-;; A var must also not be a phi of a global: `opt-phi-uniform-value-from` can replace
-;; such a phi by the cell, which the loop may have written since (#12510).
+;; A phi of a global is refused as well: a fold can turn it into a copy of the cell
+;; (#12510). The guard and the loop would still read that one copy; this is a second lock.
 (define (opt-counted-operand-ok?
   [scan : (& (OptCountedScan blocks defs members doms))]
   [value : (& value ir.CompilerIrValue)]) : bool
