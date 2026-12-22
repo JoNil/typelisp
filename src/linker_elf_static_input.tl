@@ -1006,36 +1006,34 @@
     (= winner graph.undefined)
     (and (>= winner 0) (array-ref g.symbols.slots winner).common)))
 
-;; Bucket of the `n` name bytes at `start`, hashed a word at a time: index
-;; names average ~60 bytes, and every one is hashed once per archive.
+;; Bucket by length and bounded first/middle/last words; callers prove the span.
 (define (bucket [q : (& Requests)] [text : (& str)] [start : i64] [n : i64]) : i64
-  (string.substring-bounds-check text start n)
   (let
     [h : i64 n]
-    [i : i64 0]
     (unsafe
       (let
         [p : (Ptr u8) (ptr-offset (string-data text) start)]
-        ;; Both the start and the overlapping tail can be unaligned. Copy
-        ;; eight bytes at a time into a local word, as in byte_le.read-u64.
         (if (>= n 8)
           (let
+            [middle (shr (- n 8) 1)]
             [last (- n 8)]
-            [word : i64 0]
-            [dst (ptr-cast (ptr-addr-of word) : (MutPtr (Array u8 8)))]
-            (while (< i last)
-              (ptr-write!
-                dst
-                (ptr-read (ptr-cast (ptr-offset p i) : (Ptr (Array u8 8)))))
-              (set! h (* (bit-xor h word) -4658895280553007687))
-              (+= i 8))
-            (ptr-write!
-              dst
-              (ptr-read (ptr-cast (ptr-offset p last) : (Ptr (Array u8 8)))))
-            (set! h (bit-xor h word)))
-          (while (< i n)
-            (set! h (bit-or (shl h 8) (cast (ptr-read (ptr-offset p i)) : i64)))
-            (+= i 1)))))
+            (set!
+              h
+              (*
+                (bit-xor h (ptr-read (ptr-cast p : (Ptr i64))))
+                -4658895280553007687))
+            (set!
+              h
+              (*
+                (bit-xor
+                  h
+                  (ptr-read (ptr-cast (ptr-offset p middle) : (Ptr i64))))
+                -4658895280553007687))
+            (set!
+              h
+              (bit-xor h (ptr-read (ptr-cast (ptr-offset p last) : (Ptr i64))))))
+          (for [i (iterator.range 0 n)]
+            (set! h (bit-or (shl h 8) (cast (ptr-read (ptr-offset p i)) : i64)))))))
     (set! h (* h -4658895280553007687))
     (bit-and (bit-xor h (shr h 49)) q.mask)))
 
@@ -1200,12 +1198,13 @@
           (let
             [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
             [b : i64 (bucket (& q) bytes hint.name-offset hint.name-size)]
-            (set!
-              (array-ref previous i)
-              (array-ref states hint.target.ordinal).first-hint)
-            (set! (array-ref states hint.target.ordinal).first-hint (+ i 1))
-            (set! (array-ref q.next i) (array-ref q.heads b))
-            (set! (array-ref q.heads b) (+ i 1))))
+            [state : (&mut states MemberState)
+              (&mut (array-ref states hint.target.ordinal))]
+            [head : (&mut q i64) (&mut (array-ref q.heads b))]
+            (set! (array-ref previous i) state.first-hint)
+            (set! state.first-hint (+ i 1))
+            (set! (array-ref q.next i) (deref head))
+            (set! (deref head) (+ i 1))))
         (schedule! (&mut q) g (& lib) bytes 0 -1)
         (with
           ([scratch (arena.make) arena.destroy-safe!])
