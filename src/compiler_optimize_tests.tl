@@ -21111,6 +21111,7 @@
          }")]
     [summary (opt.opt-inline-callee-summary-compute (& callee) false 0)]
     [small (irt.blocks "entry:\n%1 = call fits(%0, 3) : bool\nreturn %1")]
+    [small-facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
     [buf (byte_buf.append-string (byte_buf.new) "entry:\n")]
     (opt.opt-inline-checked-record-literals!
       (& small)
@@ -21118,9 +21119,13 @@
         (ir.compiler-ir-call-args-two
           (StrDesc (ir.compiler-ir-payload "tag"))
           (I64 3))))
-    (opt-inline-pos-install! (& small))
     (test.assert-true
-      (opt.opt-inline-short-predicate? (& small) base (& callee) (& summary))
+      (opt.opt-inline-short-predicate?
+        (&mut small-facts)
+        (& small)
+        base
+        (& callee)
+        (& summary))
       "a small caller can specialize a length-guarded loop")
     ;; Each group fits separately. Together they exceed the ranking bound.
     (for [i (iterator.range 0 (+ (opt.opt-inline-checked-max-body) 1))]
@@ -21140,10 +21145,11 @@
       [large
         (irt.blocks
           (byte_buf.to-string (byte_buf.append-string buf "return %1")))]
-      (opt-inline-pos-install! (& large))
+      [large-facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
       (test.assert-true
         (not
           (opt.opt-inline-short-predicate?
+            (&mut large-facts)
             (& large)
             base
             (& callee)
@@ -21692,6 +21698,7 @@
 (define (compiler-optimize-inline-rescan-loop-nest-ok?) : bool
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
+    [facts (opt.opt-inline-context symbols.main false)]
     [_reset : unit (opt.opt-inline-static-caller-begin!)]
     [cyclic : ir.CompilerIrBlockList
       (let
@@ -21707,12 +21714,15 @@
       (= opt.opt-inline-checked-generation 1)
       (not
         (opt.opt-inline-checked-rescan-loop-import?
+          (&mut facts)
           (& (ir.compiler-ir-block-list-empty))
           cyclic))
       (not
         (opt.opt-inline-checked-rescan-loop-import?
+          (&mut facts)
           (& (ir.compiler-ir-block-list-empty))
           acyclic))
+      (not facts.ready?)
       ;; ...and the shape it separates: a loop behind the bounds check, against
       ;; the same body with none.
       (not (opt.opt-inline-tiny-predicate-acyclic? (& cyclic)))
@@ -21814,7 +21824,7 @@
     (opt.opt-inline-static-caller-begin!)
     (let
       [selected : i64
-        (opt.opt-inline-static-select-candidates! (&mut cands) 4 10 0)]
+        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 4 10 0)]
       [sel-a? : bool (opt.opt-inline-static-selected? a 100 0)]
       [sel-b? : bool (opt.opt-inline-static-selected? b 101 0)]
       [sel-c? : bool (opt.opt-inline-static-selected? c 102 0)]
@@ -21858,7 +21868,7 @@
     (opt.opt-inline-static-caller-begin!)
     (let
       [selected : i64
-        (opt.opt-inline-static-select-candidates! (&mut cands) 5 10 0)]
+        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 5 10 0)]
       [sel-hi? : bool (opt.opt-inline-static-selected? b 102 5)]
       [sel-tie? : bool (opt.opt-inline-static-selected? b 101 3)]
       [sel-lo? : bool (opt.opt-inline-static-selected? a 100 0)]
@@ -21940,7 +21950,7 @@
     (opt.opt-inline-static-caller-begin!)
     (let
       [selected : i64
-        (opt.opt-inline-static-select-candidates! (&mut cands) 25 10 0)]
+        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 25 10 0)]
       [all-24-recorded? : bool true]
       (for [i (iterator.range 0 24)]
         (unless
@@ -22198,12 +22208,12 @@
     (opt.opt-inline-static-generation-begin!)
     (let
       [sel23 : i64
-        (opt.opt-inline-static-select-candidates! (&mut arr23) 2 10 0)]
+        (opt.opt-inline-static-select-candidates! 0 (&mut arr23) 2 10 0)]
       (opt.opt-inline-static-caller-begin!)
       (opt.opt-inline-static-generation-begin!)
       (let
         [sel24 : i64
-          (opt.opt-inline-static-select-candidates! (&mut arr24) 2 10 0)]
+          (opt.opt-inline-static-select-candidates! 0 (&mut arr24) 2 10 0)]
         ;; 3(b): bounds-checked loop-nest penalty is monotonic across 60 -> 61.
         [s-b60 : opt.OptInlineCalleeSummary
           (opt.OptInlineCalleeSummary
@@ -22815,33 +22825,33 @@
       "compact non-specializing max-caller-instrs remains 960")
     (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut dup0) 3 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut dup0) 3 10 0)
       3
       "gen-1 penalty-0 freq>=512 loop callee <=80 instrs admits 3 copies")
     (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut dup-pen) 3 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut dup-pen) 3 10 0)
       2
       "penalty>0 loop callee stays capped at 2 copies")
     (opt.opt-inline-static-caller-begin!)
     (opt.opt-inline-static-generation-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut dup0) 3 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut dup0) 3 10 0)
       2
       "gen-2 loop callee stays capped at 2 copies even with penalty 0")
     (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut heavy-hot) 2 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut heavy-hot) 2 10 0)
       2
       "freq>=512 heavy/has-alloc loop callee admits 2 copies")
     (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut heavy-warm) 2 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut heavy-warm) 2 10 0)
       1
       "freq<512 heavy/has-alloc loop callee stays capped at 1 copy")
     (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut hot-leaves) 30 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut hot-leaves) 30 10 0)
       30
       "hot tiny call-free acyclic leaves use extended 36-site caller cap")
     (opt.opt-inline-static-caller-begin!)))
@@ -23491,7 +23501,7 @@
       (set! (array-ref cands 0) c-ok)
       (set! (array-ref cands 1) c-hi)
       (test.assert-i64-eq
-        (opt.opt-inline-static-select-candidates! (&mut cands) 2 10 0)
+        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 2 10 0)
         1
         "only the low-pressure pure-leaf site is selected")
       (test.assert-true
@@ -24753,48 +24763,16 @@
           (ir.compiler-ir-label "nb_miss")
           (opt-test-instrs (opt-inline-pos-return-literal))))]))
 
-;; The shape as a function, so the caller facts the clause reads -- the natural
-;; loop set and the self-recursion flag -- can be installed for it. INL-8's
-;; reading of the post class is a caller FACT rather than a property of the
-;; block list, so a fixture that asked the class without installing them would
-;; be asking about whichever caller the walk installed last.
 (define (opt-inline-pos-caller-name) : i64
   (opt-test-symbol "pos_caller"))
-
-(define (opt-inline-pos-function [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrFunction
-  (Function
-    (opt-inline-pos-caller-name)
-    (opt-inline-switch-params)
-    (I64)
-    8
-    (ir.clone-compiler-ir-block-list blocks)
-    Ordinary
-    false))
-
-(define (opt-inline-pos-install! [blocks : (& ir.CompilerIrBlockList)]) : unit
-  (let
-    [functions : ir.CompilerIrFunctionSeq
-      (ir.compiler-ir-function-seq-prepend
-        (opt-inline-pos-function blocks)
-        (ir.compiler-ir-function-seq-empty))]
-    [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
-    [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
-    (opt.opt-inline-caller-facts-install!
-      index
-      census
-      (opt-inline-pos-caller-name)
-      blocks
-      false)))
 
 ;; The position class the checked inliner gives the site labelled `name`.
 (define (opt-inline-pos-site [mode : i64] [position : i64] [name : String]) : i64
   (let
     [blocks : ir.CompilerIrBlockList (opt-inline-pos-blocks mode)]
-    [_install : unit (opt-inline-pos-install! (& blocks))]
-    (opt.opt-inline-checked-position-class
-      (& blocks)
-      position
-      (ir.compiler-ir-label (& name)))))
+    [facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
+    (set! facts.site.label (ir.compiler-ir-label (& name)))
+    (opt.opt-inline-checked-position-class (&mut facts) (& blocks) position)))
 
 ;; The floor as the depth clause reads it: entry-equivalent and call-free at one
 ;; census weight stands it down to zero, and anything else leaves it standing.
@@ -24854,9 +24832,12 @@
         (ir.compiler-ir-label "entry")
         (ir.compiler-ir-label "arm_work")))
     (opt.opt-inline-checked-dispatch-arm-site?
+      (&
+        (opt.OptInlineLocation
+          (opt-inline-pos-caller-name)
+          (ir.compiler-ir-label "arm_work")))
       (& (opt-inline-pos-blocks 4))
-      (ir.compiler-ir-label "entry")
-      (ir.compiler-ir-label "arm_work"))
+      (ir.compiler-ir-label "entry"))
     ;; ...the second call is the TAIL CALL's allowance alone: the same two calls
     ;; under a sibling that returns are refused
     (= (opt-inline-pos-site 7 1 "arm_work") (opt.opt-inline-checked-pos-none))
@@ -28742,61 +28723,36 @@
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [callee-name : i64 symbols.inline-switch]
-    [functions : ir.CompilerIrFunctionSeq
-      (opt-inline-recursive-caller-chain
-        (opt-inline-shared-caller-names symbols 1)
-        callee-name
-        (ir.compiler-ir-function-seq-prepend
-          (opt-inline-dup-leaf-plain callee-name)
-          (ir.compiler-ir-function-seq-empty)))]
-    [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
-    [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
     [flat-blocks : ir.CompilerIrBlockList
       (let
         [func (opt-inline-switch-caller-named symbols callee-name)]
         (opt.opt-function-take-blocks! (&mut func)))]
-    [_install-flat : unit
-      (opt.opt-inline-caller-facts-install!
-        index
-        census
-        symbols.main
-        (& flat-blocks)
-        false)]
-    [flat-loop-free? : bool (opt.opt-inline-caller-loop-free? (& flat-blocks))]
-    [flat-recursive? : bool (opt.opt-inline-caller-recursive? (& flat-blocks))]
     [recursive-blocks : ir.CompilerIrBlockList
       (opt-inline-recursive-caller-blocks symbols.main callee-name)]
-    [_install-recursive : unit
-      (opt.opt-inline-caller-facts-install!
-        index
-        census
-        symbols.main
-        (& recursive-blocks)
-        false)]
-    [recursive-loop-free? : bool
-      (opt.opt-inline-caller-loop-free? (& recursive-blocks))]
-    [recursive-recursive? : bool
-      (opt.opt-inline-caller-recursive? (& recursive-blocks))]
     [loop-blocks : ir.CompilerIrBlockList
       (opt-inline-loop-site-caller-blocks
         callee-name
         (opt-inline-loop-site-entry-instrs))]
-    [_install-loop : unit
-      (opt.opt-inline-caller-facts-install!
-        index
-        census
-        symbols.main
-        (& loop-blocks)
-        false)]
-    [loop-loop-free? : bool (opt.opt-inline-caller-loop-free? (& loop-blocks))]
-    [loop-recursive? : bool (opt.opt-inline-caller-recursive? (& loop-blocks))]
+    ;; Interleave three walks with the same symbol but different bodies.
+    [flat (opt.opt-inline-context symbols.main false)]
+    [recursive (opt.opt-inline-context symbols.main false)]
+    [loop (opt.opt-inline-context symbols.main false)]
+    (set! loop.site.label (ir.compiler-ir-label "body"))
     (and
-      flat-loop-free?
-      (not flat-recursive?)
-      (not recursive-loop-free?)
-      recursive-recursive?
-      (not loop-loop-free?)
-      (not loop-recursive?))))
+      (opt.opt-inline-caller-loop-free? (&mut flat) (& flat-blocks))
+      (not (opt.opt-inline-caller-recursive? (&mut flat) (& flat-blocks)))
+      (not recursive.ready?)
+      (not recursive.recursion-known?)
+      (not
+        (opt.opt-inline-caller-loop-free? (&mut recursive) (& recursive-blocks)))
+      (opt.opt-inline-caller-recursive? (&mut recursive) (& recursive-blocks))
+      (not (opt.opt-inline-caller-loop-free? (&mut loop) (& loop-blocks)))
+      (not loop.recursion-known?)
+      (opt.opt-inline-bounds-loop-site-in-loop? (&mut loop) (& loop-blocks))
+      (= flat.site.label (ir.compiler-ir-label-none))
+      (not (opt.opt-inline-caller-recursive? (&mut loop) (& loop-blocks)))
+      (opt.opt-inline-caller-loop-free? (&mut flat) (& flat-blocks))
+      (opt.opt-inline-caller-recursive? (&mut recursive) (& recursive-blocks)))))
 
 ;; A caller that loops, but whose call sits in the loop's EXIT block: no site
 ;; tier fires -- the site is not in the loop, the caller is not loop-free, and
@@ -107994,9 +107950,9 @@ i0.cont:
                         (let
                           [bl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
+                          [facts (opt.opt-inline-context big-caller-id false)]
                           [admit-big : (opt.OptInlineAdmitCtx bc-blocks)
                             (opt.OptInlineAdmitCtx
-                              big-caller-id
                               big-leaf-id
                               0
                               5
@@ -108012,17 +107968,13 @@ i0.cont:
                               false
                               false
                               bc-blocks)]
-                          (opt.opt-inline-caller-facts-install!
-                            (& index)
-                            (& census)
-                            big-caller-id
-                            bc-blocks
-                            false)
+                          (opt.opt-inline-caller-walk-begin! bc-blocks false)
                           (opt.opt-inline-static-set-program-instrs! 0)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
                               (& index)
                               (& census)
+                              (&mut facts)
                               (& admit-big)
                               bl-blocks)
                             "scale<4 admits big loop leaf into large loop-free caller")
@@ -108032,6 +107984,7 @@ i0.cont:
                               (opt.opt-inline-hot-loop-leaf-ok?
                                 (& index)
                                 (& census)
+                                (&mut facts)
                                 (& admit-big)
                                 bl-blocks))
                             "scale>=4 refuses big multi-site loop leaf in >=8-block loop-free caller"))])]
@@ -108043,9 +107996,9 @@ i0.cont:
                         (let
                           [sl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs sl-blocks)]
+                          [facts (opt.opt-inline-context big-caller-id false)]
                           [admit-small : (opt.OptInlineAdmitCtx bc-blocks)
                             (opt.OptInlineAdmitCtx
-                              big-caller-id
                               small-leaf-id
                               2
                               2
@@ -108066,6 +108019,7 @@ i0.cont:
                             (opt.opt-inline-hot-loop-leaf-ok?
                               (& index)
                               (& census)
+                              (&mut facts)
                               (& admit-small)
                               sl-blocks)
                             "scale>=4 preserves <=3-ref <=36i/8b loop leaf in loop-free caller"))])]
@@ -108083,9 +108037,9 @@ i0.cont:
                         (let
                           [bl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
+                          [facts (opt.opt-inline-context tiny-wrapper-id false)]
                           [admit-tiny : (opt.OptInlineAdmitCtx tw-blocks)
                             (opt.OptInlineAdmitCtx
-                              tiny-wrapper-id
                               big-leaf-id
                               0
                               5
@@ -108101,17 +108055,13 @@ i0.cont:
                               false
                               false
                               tw-blocks)]
-                          (opt.opt-inline-caller-facts-install!
-                            (& index)
-                            (& census)
-                            tiny-wrapper-id
-                            tw-blocks
-                            false)
+                          (opt.opt-inline-caller-walk-begin! tw-blocks false)
                           (opt.opt-inline-static-set-program-instrs! 262144)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
                               (& index)
                               (& census)
+                              (&mut facts)
                               (& admit-tiny)
                               bl-blocks)
                             "scale>=4 preserves loop leaf in tiny <8b/<40i loop-free wrapper"))])]
@@ -108269,11 +108219,11 @@ i0.cont:
             (match (& (array-ref index.values cslot))
               [(Function _ _ _ _ cblocks _ _)
                 (let
-                  [site-ctx : (opt.OptInlineSpanSiteCtx cblocks)
+                  [facts (opt.opt-inline-context caller-id false)]
+                  [site-ctx
                     (opt.OptInlineSpanSiteCtx
-                      caller-id
+                      (&mut facts)
                       1
-                      0
                       0
                       0
                       0
@@ -108282,12 +108232,7 @@ i0.cont:
                       0
                       false
                       cblocks)]
-                  (opt.opt-inline-caller-facts-install!
-                    (& index)
-                    (& census)
-                    caller-id
-                    cblocks
-                    false)
+                  (opt.opt-inline-caller-walk-begin! cblocks false)
                   ;; 1) const_heavy (30 instrs, 8 const args): admitted at scale=0, refused at scale=4
                   (match (opt.opt-function-index-slot
                     (& index)
@@ -108314,7 +108259,7 @@ i0.cont:
                                 cvars
                                 cblocks
                                 cret
-                                (& site-ctx))
+                                (&mut site-ctx))
                               "scale<4 admits >20i const-arg single-block callee")
                             (opt.opt-inline-static-set-program-instrs! 262144)
                             (test.assert-true
@@ -108334,7 +108279,7 @@ i0.cont:
                                   cvars
                                   cblocks
                                   cret
-                                  (& site-ctx)))
+                                  (&mut site-ctx)))
                               "scale>=4 refuses >20i const-arg single-block dup at in-loop=0")]))]
                     [(None) (test.assert-true false "const_heavy slot missing")])
                   ;; 2) call_heavy (body-cost=9, non-trap call): admitted at scale=0, refused at scale=4
@@ -108363,7 +108308,7 @@ i0.cont:
                                 cvars
                                 cblocks
                                 cret
-                                (& site-ctx))
+                                (&mut site-ctx))
                               "scale<4 admits >8i non-trap call single-block callee")
                             (opt.opt-inline-static-set-program-instrs! 262144)
                             (test.assert-true
@@ -108383,7 +108328,7 @@ i0.cont:
                                   cvars
                                   cblocks
                                   cret
-                                  (& site-ctx)))
+                                  (&mut site-ctx)))
                               "scale>=4 refuses >8i non-trap call single-block dup at in-loop=0")]))]
                     [(None) (test.assert-true false "call_heavy slot missing")])
                   ;; 3) call_tiny (body-cost=2, non-trap call): admitted at both scale=0 and scale=4
@@ -108412,7 +108357,7 @@ i0.cont:
                                 cvars
                                 cblocks
                                 cret
-                                (& site-ctx))
+                                (&mut site-ctx))
                               "scale>=4 preserves <=8i tiny call wrapper at in-loop=0")]))]
                     [(None) (test.assert-true false "call_tiny slot missing")])
                   ;; 4) bounds_heavy (body-cost=30, bounds-leaf): admitted at scale=0, refused at scale=4
@@ -108441,7 +108386,7 @@ i0.cont:
                                 cvars
                                 cblocks
                                 cret
-                                (& site-ctx))
+                                (&mut site-ctx))
                               "scale<4 admits >12i bounds-leaf single-block callee")
                             (opt.opt-inline-static-set-program-instrs! 262144)
                             (test.assert-true
@@ -108461,7 +108406,7 @@ i0.cont:
                                   cvars
                                   cblocks
                                   cret
-                                  (& site-ctx)))
+                                  (&mut site-ctx)))
                               "scale>=4 refuses >12i bounds-leaf dup at in-loop=0")]))]
                     [(None)
                       (test.assert-true false "bounds_heavy slot missing")])
@@ -108491,7 +108436,7 @@ i0.cont:
                                 cvars
                                 cblocks
                                 cret
-                                (& site-ctx))
+                                (&mut site-ctx))
                               "scale>=4 preserves call-free getter at in-loop=0")]))]
                     [(None) (test.assert-true false "pure_getter slot missing")]))])]
           [(None) (test.assert-true false "caller slot missing")])

@@ -6,6 +6,7 @@
 (import stdlib.string)
 (import compiler_diagnostic as cdiag)
 (import compiler_intern as ci)
+(import compiler_builtin_ids as cbi)
 (import stdlib.str_cat_runtime as str_cat)
 
 (define (tc-lifetime-subst-must-bind
@@ -426,6 +427,7 @@
   compiler-typecheck-call-lifetime-solve-order-independent
   ;; Formal 7 against unrelated names 70 and 71 and the extreme lifetimes:
   ;; the unconstrained lifetime outlives all, the call temporary none.
+  (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [lifetimes : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
     [top : i64 (tc_core.tc-unconstrained-lifetime-id)]
