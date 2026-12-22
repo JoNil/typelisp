@@ -1153,7 +1153,9 @@ in file {{dir}}/lld.log
 contains tl_alloc_zeroed
 
 # `env.var-exists?` allocates nothing and asks the operating system directly. At
-# O2 it needs no TypeLisp runtime, so it links and must answer correctly.
+# O2 it needs no TypeLisp runtime, so it links and must answer correctly. A build
+# that finds a `stdlib/` in its directory also carries stdlib code that does, so
+# this one runs away from the repository root.
 case c417-env-exists-windows
 hosts windows
 opt 2
@@ -1170,6 +1172,7 @@ extern long long c417_w(void);
 int main(void) { return (int)c417_w(); }
 end-file
 step build
+cwd {{dir}}
 run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
 stdout contains Built
 step link
