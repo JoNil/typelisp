@@ -8757,16 +8757,17 @@
 (define (compiler-lower-condition-branch-source) : String
   "(define (value [a : bool] [b : bool] [c : bool]) : i64
   (let
-    [x : i64 (if (and a (or b (not c))) 1 2)]
+    [x : i64 (if (if a (if b true (not c)) false) 1 2)]
     (+ x 1)))
 (define (tail [a : bool] [b : bool] [c : bool]) : i64
-  (if (or (not a) (if b c (not c))) 1 2))
+  (if (if (not a) true (if b c (not c))) 1 2))
 (define (constant [a : bool]) : i64 (if (if a true true) 1 2))
 (define (never [a : bool] [b : bool]) : i64
-  (if (and a (or b (return 7))) 1 2))")
+  (if (if a (if b true (return 7)) false) 1 2))")
 
-;; Each part of a condition is one branch: only `value`'s own result needs a
-;; phi, and `not` and the constant arms compute nothing.
+;; `and` and `or` are spelled as the `if` they expand to: this route has no
+;; prelude. Each part of a condition is one branch: only `value`'s own result
+;; needs a phi, and `not` and the constant arms compute nothing.
 (test
   compiler-lower-condition-branch-shape
   (test.assert-true
