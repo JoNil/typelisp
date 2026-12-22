@@ -2423,7 +2423,8 @@ run_logged "$PENDING_LAYOUT_STDOUT" "$PENDING_LAYOUT_STDERR" "profiled waiting l
 
 # 42 types wait for `Late`: each layout is computed once while it waits and once
 # more when `Late` arrives, however deep they nest and however many of the 16
-# other calls come in between (122 in all; 29,177 when each reuse recomputed).
+# other calls come in between: 122 in all. Before the cache kept them and a
+# splice left them alone (#12679), the count was 29,177.
 profile_rows "$PENDING_LAYOUT_STDOUT" "$PENDING_LAYOUT_STDERR" <<'ROWS'
 c typecheck.macro.walk_layouts_computed <= 140
 ROWS
