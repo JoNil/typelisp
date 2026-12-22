@@ -70232,8 +70232,6 @@
           [text : String (tc-env-key-name-text key)]
           (and
             (> (string.string-length (& text)) 0)
-            (not (tc-string-prefix? (& text) "__"))
-            (not (tc-string-prefix? (& text) " "))
             (not (tc-string-prefix? (& text) "\n"))))
         (not (tc-type-carries-own-lifetime? (& ty) key))
         (tc-name-lexically-bound-id? env key)

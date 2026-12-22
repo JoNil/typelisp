@@ -14033,6 +14033,48 @@
       (deref f))))")
     programs))
 
+;; A function that shadows a builtin, called where `@` is a local, a parameter
+;; or an import alias. The call must stay the function's, not the builtin's.
+(define (compiler-typecheck-hidden-boundary-programs) : svec.Vec
+  (let
+    [builtins : (Array String 4)
+      (array
+        "length"
+        "__tl_string_length"
+        "__tl_string_eq"
+        "__tl_string_to_int")]
+    [starts : (Array String 3)
+      (array
+        "(define (main) : unit
+  (let [a (arena.make)] [n : (Box i64) (box 77)] [@ : i64 0]"
+        "(define (f [@ : i64]) : unit
+  (let [a (arena.make)] [n : (Box i64) (box 77)]"
+        "(import stdlib.string as @)
+(define (main) : unit
+  (let [a (arena.make)] [n : (Box i64) (box 77)]")]
+    [programs : svec.Vec (svec.new)]
+    (for [builtin (iterator.range 0 (array-length builtins))]
+      (for [start (iterator.range 0 (array-length starts))]
+        (let
+          [name : String (string.copy (& (array-ref builtins builtin)))]
+          (svec.push-ref!
+            (&mut programs)
+            (str_cat.str-cat
+              "(import stdlib.arena)
+(define ("
+              (string.copy (& name))
+              " [b : (Box i64)]) : (Box i64) b)
+"
+              (string.copy (& (array-ref starts start)))
+              "
+    (with-arena t
+      (let [m : (Box i64) (box 7)]
+        (set! n (in-arena a ("
+              name
+              " m)))
+        unit))))")))))
+    programs))
+
 ;; `return` with a local whose type is the returned value's, for each pair of
 ;; a declared and an actual return type.
 (define (compiler-typecheck-hidden-return-programs) : svec.Vec
@@ -14169,8 +14211,9 @@
   (let
     [markers : svec.Vec (compiler-typecheck-hidden-marker-names)]
     [names : svec.Vec (svec.new)]
-    [former : (Array String 9)
+    [former : (Array String 10)
       (array
+        "__tl_default_boundary"
         "__tl_active_region"
         "__tl_return_type"
         "__tl_loop_target"
@@ -14186,20 +14229,23 @@
     (for [index (iterator.range 0 (svec.len (& markers)))]
       (let
         [marker : String (svec.get (& markers) index "")]
-        ;; C435 removes this fallback marker (#12382).
         (unless
-          (string.eq marker "__tl_default_boundary")
-          (unless
-            (string.is-string-prefix-at (& marker) "\n" 0)
-            (io.println "hidden marker {} can be written in source" marker)
-            (set! ok? false))
-          (svec.push-ref! (&mut names) (string.trim (& marker))))))
+          (string.is-string-prefix-at (& marker) "\n" 0)
+          (io.println "hidden marker {} can be written in source" marker)
+          (set! ok? false))
+        (svec.push-ref! (&mut names) (string.trim (& marker)))))
     ;; The first three programs check. The rest are rejected.
     (unless
       (compiler-typecheck-hidden-marker-programs-ok?
         (& (compiler-typecheck-hidden-marker-programs))
         (& names)
         3)
+      (set! ok? false))
+    (unless
+      (compiler-typecheck-hidden-marker-programs-ok?
+        (& (compiler-typecheck-hidden-boundary-programs))
+        (& names)
+        0)
       (set! ok? false))
     (unless
       (compiler-typecheck-hidden-marker-programs-ok?

@@ -562,13 +562,13 @@
             232
             "stdlib.core-macros")
           (id compiler-builtin-id-fix-slots 233 "slots")
-          (id
-            compiler-builtin-id-tc-default-boundary
-            234
-            "__tl_default_boundary")
           ;; The checker's hidden environment markers (`tc-*` rows) share the
           ;; environment with user names, so each spelling starts with a newline,
           ;; which no source symbol can contain.
+          (id
+            compiler-builtin-id-tc-default-boundary
+            234
+            "\n__typelisp_default_boundary")
           (id
             compiler-builtin-id-tc-active-region
             235
