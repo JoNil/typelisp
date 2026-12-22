@@ -7450,11 +7450,16 @@
   (lower-entry-main-module-set! lower-state module)
   (compiler-lower-state-set-entry-main-module-id! lower-state module-id))
 
+;; The one function a program is entered through, or -1 to keep every function:
+;; a library's callers can reach any of them.
 (define (lower-entry-main-logical-id
+  [lower-state : CompilerLowerState]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]) : i64
-  (if (lower_i64_i64_map.contains?
-    (& all-functions)
-    cbi.compiler-builtin-id-fix-main)
+  (if (and
+    (not (compiler-lower-state-no-entry lower-state))
+    (lower_i64_i64_map.contains?
+      (& all-functions)
+      cbi.compiler-builtin-id-fix-main))
     cbi.compiler-builtin-id-fix-main
     -1))
 
@@ -13939,7 +13944,8 @@
               paths
               entry-path
               name-cache)]
-          [main-id : i64 (lower-entry-main-logical-id all-functions)]
+          [main-id : i64
+            (lower-entry-main-logical-id lower-state all-functions)]
           [provider-roots : svec.Vec (load.compiler-load-provider-roots)]
           [result : LowerPrunedModeResult
             (if (>= main-id 0)

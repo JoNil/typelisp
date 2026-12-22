@@ -69,7 +69,7 @@ run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no
 exit 71
 
 # A library defines and calls its `main` under its module's symbol, for both
-# targets on either host.
+# targets on either host. Nothing is pruned for not being reached from `main`.
 case c428-library-symbols
 each linux-x86_64 windows-x86_64
 file one/typelisp.pkg
@@ -82,6 +82,7 @@ end-file
 file loose.tl
 (define (main [x : i64]) : i64 (+ x 1))
 (define (twice [x : i64]) (:export-symbol "c428_twice") : i64 (* 2 (main x)))
+(define (thrice [x : i64]) : i64 (* 3 (main x)))
 end-file
 file named.tl
 (module main)
@@ -99,6 +100,7 @@ step no-entry
 run compile "{{dir}}/loose.tl" --target {{each}} --no-entry --opt-level {{opt}} -o "{{dir}}/loose.s"
 in file {{dir}}/loose.s
 match ^_tl_loose_main:$
+match ^_tl_loose_thrice:$
 not-match ^main:$
 not-match (call|jmp) main$
 step no-entry-module-main
