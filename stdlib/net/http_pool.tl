@@ -346,8 +346,8 @@
 
 ;: Owned idle-slot table cleaned up deterministically when the pool is closed.
 (defstruct PoolSlotTable
-  (slots (__tl_dyn-array PoolSlot))
-  (live (__tl_dyn-array bool))
+  (slots (__tl_dyn-array PoolSlot) (:opaque))
+  (live (__tl_dyn-array bool) (:opaque))
   (meta (__tl_dyn-array PoolSlotMeta)))
 
 ;: Create an empty idle-slot table in the active arena.

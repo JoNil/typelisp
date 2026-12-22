@@ -1,0 +1,19 @@
+# A narrow ptr-offset offset is extended before it is scaled, also inside foreach (#12587).
+
+target -
+opt -
+
+case narrow-ptr-offset-foreach
+source tests/spmd/narrow_ptr_offset_foreach.tl
+do link-run
+mode scalar sse2 avx2 avx512
+opt 0 1 2 s
+exit 42
+
+# tests/integration/manifest.d/narrow-ptr-offset.manifest runs the other levels.
+case narrow-ptr-offset-size
+source tests/integration/narrow_ptr_offset.tl
+do link-run
+mode scalar
+opt s
+exit 42

@@ -5100,6 +5100,27 @@
             [(ast.AstType.Never) true]
             [_ false]))])))
 
+;; Whether occurrence `id` is a `__tl_array-take!`, alone in its `unsafe`.
+(define (tc-selected-occurrence-take!
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : typed.TypedOccurrenceId]) : TcSelectedBoolResult
+  (match (typed.typed-occurrence-get! store lease id)
+    [(typed.TypedNodeResult.Err error) (TcSelectedBoolResult.Err error)]
+    [(typed.TypedNodeResult.Ok node)
+      (match (& node.operation)
+        [(typed.TypedOperation.Primitive (typed.TypedPrimitive.Builtin code _))
+          (TcSelectedBoolResult.Ok (= code (tc-selected-form-code-array-take)))]
+        [(typed.TypedOperation.Sequence)
+          (if (= node.child-count 1)
+            (match (typed.typed-child-get! store lease id 0)
+              [(typed.TypedChildResult.Ok child)
+                (tc-selected-occurrence-take! store lease child)]
+              [(typed.TypedChildResult.Err error)
+                (TcSelectedBoolResult.Err error)])
+            (TcSelectedBoolResult.Ok false))]
+        [_ (TcSelectedBoolResult.Ok false)])]))
+
 ;; Whether occurrence `id` diverges (its own type is Never), with the sink
 ;; handed back; a query knows nothing and says no.
 (defenum TcSelectedNeverCheck
@@ -34671,6 +34692,7 @@
     (cond
       ;; No written lifetime can name the unconstrained one (#8998).
       [(= lifetime-name-id (tc-unconstrained-lifetime-id)) "_"]
+      [(= lifetime-name-id (tc-call-temporary-lifetime-id)) "<temporary>"]
       [(tc-scratch-region-id? lifetime-name-id) "<scratch>"]
       [(ci.intern-renderable-id? lifetime-name-id)
         (tc-binder-lifetime-display-name (ci.intern-str lifetime-name-id))]
@@ -35883,21 +35905,9 @@
   -1)
 (define tc-shadow-memo-value : bool
   false)
-(define tc-binder-lifetime-active-gen : i64
-  -1)
-(define tc-binder-lifetime-active-id : i64
-  -1)
 
 (define (tc-binder-lifetime-active-marker-id) : i64
-  (let
-    [generation : i64 (ci.intern-generation)]
-    (if (= tc-binder-lifetime-active-gen generation)
-      tc-binder-lifetime-active-id
-      (let
-        [marker-id : i64 (ci.intern "\n__typelisp_binder_lifetime_active")]
-        (set! tc-binder-lifetime-active-id marker-id)
-        (set! tc-binder-lifetime-active-gen generation)
-        marker-id))))
+  cbi.compiler-builtin-id-tc-binder-lifetime-active)
 
 ;; Negative ids form an allocation-free binder-lifetime alias namespace (#8890):
 ;; - Non-structural ids (< 2^62): negative even ids in (-2^62, -4], disjoint
@@ -38059,30 +38069,6 @@
             target-lifetime-id
             result))))))
 
-;; This private marker is stable only within an intern generation.  Remember its
-;; canonical ID without carrying it through every recursive environment walk.
-(define tc-intern-marker-generations : (Array i64 6)
-  (array -1 -1 -1 -1 -1 -1))
-(define tc-intern-marker-caches : (Array i64 6)
-  (array -1 -1 -1 -1 -1 -1))
-
-(define (tc-intern-cached-marker-id-fill
-  [slot : i64]
-  [text : String]
-  [generation : i64]) : i64
-  (let
-    [marker-id : i64 (ci.intern text)]
-    (set! (array-ref tc-intern-marker-caches slot) marker-id)
-    (set! (array-ref tc-intern-marker-generations slot) generation)
-    marker-id))
-
-(defmacro (tc-intern-cached-marker-id [slot : Expr] [text : Expr]) : Expr
-  `(let
-    [generation : i64 (ci.intern-generation)]
-    (if (= (array-ref tc-intern-marker-generations ,slot) generation)
-      (array-ref tc-intern-marker-caches ,slot)
-      (tc-intern-cached-marker-id-fill ,slot ,text generation))))
-
 ;; Set when a call argument is typed as a borrowed temporary, so the call can
 ;; check its temporaries afterwards without classifying every argument
 ;; (`tc-call-temporary-borrow-scope-exit`).
@@ -39689,16 +39675,13 @@
   cbi.compiler-builtin-id-tc-active-region)
 
 (define (tc-signature-lifetime-marker-id) : i64
-  (tc-intern-cached-marker-id 0 "\n__typelisp_signature_lifetime_marker"))
+  cbi.compiler-builtin-id-tc-signature-lifetime)
 
 (define (tc-call-temporary-lifetime-id) : i64
-  (tc-intern-cached-marker-id 1 "<temporary>"))
+  cbi.compiler-builtin-id-tc-temporary-lifetime)
 
 (define (tc-unconstrained-lifetime-id) : i64
-  (tc-intern-cached-marker-id 2 (tc-unconstrained-lifetime-name)))
-
-(define (tc-unconstrained-lifetime-name) : String
-  "\n__typelisp_unconstrained_lifetime")
+  cbi.compiler-builtin-id-tc-unconstrained-lifetime)
 
 (define (tc-cleanup-owner-marker-id) : i64
   cbi.compiler-builtin-id-tc-cleanup-owner)
@@ -40993,11 +40976,11 @@
     [(No) false]))
 
 (define (tc-lambda-level-marker-id) : i64
-  (tc-intern-cached-marker-id 3 "\n__typelisp_lambda_level_marker"))
+  cbi.compiler-builtin-id-tc-lambda-level)
 
 ;; Bound in the scope a spawn task body is checked in.
 (define (tc-spawn-task-marker-id) : i64
-  (tc-intern-cached-marker-id 5 "\n__typelisp_spawn_task_marker"))
+  cbi.compiler-builtin-id-tc-spawn-task)
 
 ;; How many lambda bodies enclose the scope ENV (#9098): a lambda body binds
 ;; its level as the length of a marker array type.
@@ -60416,7 +60399,7 @@
   0)
 
 (define (tc-invalidate-marker-id) : i64
-  (tc-intern-cached-marker-id 4 "\n__typelisp_invalidate_marker"))
+  cbi.compiler-builtin-id-tc-invalidate)
 
 ;; The (lifetime, parameter) pairs of a parameter list's `:invalidate` effects.
 (define (tc-param-list-invalidate-pairs [params : (& params ast.AstParamList)]) : ast.AstLifetimeList
@@ -67437,10 +67420,12 @@
     [i : i64 0]
     [ok : bool (> n 0)]
     ;; Compiler-private names are implementation details, not useful fixes.
-    (if (and
-      (> n 1)
-      (string.char-eq (string.string-ref name 0) '_')
-      (string.char-eq (string.string-ref name 1) '_'))
+    (if (or
+      (and (> n 0) (string.char-eq (string.string-ref name 0) '\n'))
+      (and
+        (> n 1)
+        (string.char-eq (string.string-ref name 0) '_')
+        (string.char-eq (string.string-ref name 1) '_')))
       (set! ok false)
       unit)
     (while (and ok (< i n))
@@ -70205,8 +70190,6 @@
           [text : String (tc-env-key-name-text key)]
           (and
             (> (string.string-length (& text)) 0)
-            (not (tc-string-prefix? (& text) "__"))
-            (not (tc-string-prefix? (& text) " "))
             (not (tc-string-prefix? (& text) "\n"))))
         (not (tc-type-carries-own-lifetime? (& ty) key))
         (tc-name-lexically-bound-id? env key)
@@ -77783,23 +77766,11 @@
                 (and
                   (tc-type-reaches-cleanup? ctx binding-ty)
                   (not
-                    (match (let
-                      [id : typed.TypedOccurrenceId
-                        (typed.TypedOccurrenceId
-                          (typed.typed-handle-copy (& child.handle)))]
-                      (match (typed.typed-occurrence-get!
-                        cap.store
-                        cap.lease
-                        id)
-                        [(typed.TypedNodeResult.Err error)
-                          (TcSelectedBoolResult.Err error)]
-                        [(typed.TypedNodeResult.Ok node)
-                          (TcSelectedBoolResult.Ok
-                            (match (& node.operation)
-                              [(typed.TypedOperation.Primitive
-                                  (typed.TypedPrimitive.Builtin code _))
-                                (= code (tc-selected-form-code-array-take))]
-                              [_ false]))]))
+                    (match (tc-selected-occurrence-take!
+                      cap.store
+                      cap.lease
+                      (typed.TypedOccurrenceId
+                        (typed.typed-handle-copy (& child.handle))))
                       [(TcSelectedBoolResult.Ok value) value]
                       [(TcSelectedBoolResult.Err error)
                         (return (tc-selected-failed error cap))])))]
@@ -89496,6 +89467,7 @@
             (return
               (ResultTcField.Err
                 (tc-field-opacity-message
+                  ctx
                   name
                   "cannot access a private field of"))))]
         [_ unit])]
@@ -97242,7 +97214,7 @@
     (match (& resolved)
       [(or (Struct name) (StructArgs name _))
         (if (tc-foreign-field-construction? ctx name)
-          (Err (tc-field-opacity-message name "cannot initialize"))
+          (Err (tc-field-opacity-message ctx name "cannot initialize"))
           (match (try (tc-struct-decl-id ctx name))
             [(TcStructDecl _ _ fields)
               (let
@@ -97318,7 +97290,8 @@
           [(or (Struct name) (StructArgs name _))
             (when
               (tc-foreign-field-construction? ctx name)
-              (return (Err (tc-field-opacity-message name "cannot initialize"))))]
+              (return
+                (Err (tc-field-opacity-message ctx name "cannot initialize"))))]
           [_ unit]))]
     [sealed : i64 (tc-sealed-handle-foreign-element ctx env (& elem))]
     [_
@@ -97635,7 +97608,7 @@
 ;; step, so one portable name serves every form. The leading newline makes it
 ;; unspellable in user source, matching `tc-scratch-region-name-prefix`.
 (define (tc-clone-out-result-name) : i64
-  (ci.intern "\n__tl-scratch-result"))
+  cbi.compiler-builtin-id-tc-scratch-result)
 
 (define (tc-scratch-region-id? [region : i64]) : bool
   (and
@@ -103994,7 +103967,45 @@
           (csym.compiler-symbol-handle-index handle)
           -1)))))
 
-(define (tc-field-opacity-message [name : i64] [operation : String])
+;; What to use instead of a private field of struct NAME: the collection
+;; functions its module has, as "; use its module's `len`, `slots`". Looked up by
+;; name, so a prebuilt dependency reports what its source would.
+(define (tc-opaque-field-api-hint [ctx : TcContext] [name : i64])
+  (:cold) : String
+  (let
+    [functions : (Array String 8)
+      (array
+        "len"
+        "slots"
+        "view"
+        "view-mut"
+        "set-ref!"
+        "push-ref!"
+        "pop-ref!"
+        "into-next")]
+    [hint : String ""]
+    (for [i (iterator.range 0 8)]
+      (when
+        (csym.compiler-symbols-handle-found?
+          (tc-move-nominal-module-value-handle
+            ctx
+            name
+            (ci.intern-borrowed (& (array-ref functions i)))))
+        (set!
+          hint
+          (str_cat.str-cat
+            hint
+            (if (= (string.string-length hint) 0)
+              "; use its module's `"
+              ", `")
+            (& (array-ref functions i))
+            "`"))))
+    hint))
+
+(define (tc-field-opacity-message
+  [ctx : TcContext]
+  [name : i64]
+  [operation : String])
   (:cold) : String
   (tc-kind-message
     (OpaqueRepresentation)
@@ -104003,11 +104014,12 @@
       operation
       " "
       (tc-nominal-name-id-display name)
-      " with an opaque field outside its module family")))
+      " with an opaque field outside its module family"
+      (tc-opaque-field-api-hint ctx name))))
 
 (define (tc-struct-pattern-opacity-ok [ctx : TcContext] [name : i64]) : ResultTcUnit
   (if (tc-foreign-field-construction? ctx name)
-    (Err (tc-field-opacity-message name "cannot match"))
+    (Err (tc-field-opacity-message ctx name "cannot match"))
     (tc-opaque-name-representation-ok ctx name "cannot match the")))
 
 ;; The name of TY when TY is a struct or enum declared (:opaque) whose module
@@ -104545,7 +104557,7 @@
         (>= nominal 0)
         (tc-foreign-field-construction? ctx nominal)
         (tc-sealed-constructor-name? ctx name nominal))
-      (return (Err (tc-field-opacity-message nominal "cannot construct"))))
+      (return (Err (tc-field-opacity-message ctx nominal "cannot construct"))))
     (when
       (and
         (>= nominal 0)
@@ -159091,7 +159103,6 @@
   (compiler-typecheck-reset-file-state-for-job! (tc-serial-job-state)))
 
 (define (compiler-typecheck-reset-intern-owned-state!) : unit
-  (set! (array-ref tc-intern-marker-generations 0) -1)
   (tc-source-dotted-alias-key-cache-reset!)
   (tc-source-dotted-full-path-key-cache-reset!)
   (tc-source-qualified-variant-key-cache-reset!))
