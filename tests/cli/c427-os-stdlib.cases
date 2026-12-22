@@ -167,6 +167,92 @@ stderr empty
 in file {{dir}}/speed.s
 contains .extern _tl_stdlib_
 
+# Every command links the archive of its level. An explicit sysroot never uses
+# the source stdlib, so a build that succeeds with one used the archive. Without
+# that archive an explicit sysroot is an error, and a sysroot from the
+# environment gives the build of the source stdlib.
+case c427-archive-is-used
+opt 2 s
+cwd .
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file app/src/main.tl
+(import stdlib.io)
+(define (main) : i64
+  (io.println "used {}" 7)
+  42)
+(test prints (io.println "in a test"))
+end-file
+file setup.sh
+set -eu
+mkdir full other
+cp -r "$(dirname "$1")/lib" full/lib
+cp -r full/lib other/lib
+rm other/lib/*/"$2"
+end-file
+step setup
+sh if [ "{{opt}}" = s ]; then CCV_archive=libstdlib-s.a; else CCV_archive=libstdlib.a; fi
+exec sh setup.sh "{{compiler}}" {{archive}}
+step used-file
+run build app/src/main.tl --opt-level {{opt}} --sysroot full -o used{{exe}}
+stderr empty
+step used-package
+run build --manifest-path app/typelisp.pkg --opt-level {{opt}} --sysroot full
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+contains {{archive}}
+step used-run
+run run app/src/main.tl --opt-level {{opt}} --sysroot full
+exit 42
+stdout contains used 7
+stderr empty
+step used-test
+run test app/src/main.tl --opt-level {{opt}} --sysroot full
+stderr contains 1 passed; 0 failed
+step missing-file
+run build app/src/main.tl --opt-level {{opt}} --sysroot other -o missing{{exe}}
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains {{archive}}
+step missing-package
+run build --manifest-path app/typelisp.pkg --opt-level {{opt}} --sysroot other
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains {{archive}}
+step missing-run
+run run app/src/main.tl --opt-level {{opt}} --sysroot other
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains {{archive}}
+step missing-test
+run test app/src/main.tl --opt-level {{opt}} --sysroot other
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains {{archive}}
+step automatic-file
+exec env TYPELISP_SYSROOT=other "{{compiler}}" build app/src/main.tl --opt-level {{opt}} -o automatic{{exe}}
+stderr empty
+step automatic-package
+exec env TYPELISP_SYSROOT=other "{{compiler}}" build --manifest-path app/typelisp.pkg --opt-level {{opt}}
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 6:source
+not-contains libstdlib
+step automatic-run
+exec env TYPELISP_SYSROOT=other "{{compiler}}" run app/src/main.tl --opt-level {{opt}}
+exit 42
+stdout contains used 7
+stderr empty
+step automatic-test
+exec env TYPELISP_SYSROOT=other "{{compiler}}" test app/src/main.tl --opt-level {{opt}}
+stderr contains 1 passed; 0 failed
+step source
+run build app/src/main.tl --opt-level {{opt}} --no-prebuilt-stdlib -o source{{exe}}
+stderr empty
+sh cmp "{{dir}}/automatic{{exe}}" "{{dir}}/source{{exe}}" && ! cmp -s "{{dir}}/used{{exe}}" "{{dir}}/source{{exe}}"
+
 # Worker threads use the archive's runtime, allocator and thread-exit paths.
 case c427-size-threads
 cwd .
@@ -209,10 +295,9 @@ stdout contains libstdlib-s.a 1 0
 stdout contains libstdlib.a 0 1
 
 # A check that always fails becomes a plain jump to its abort, in the program
-# and in the archive. An archive function reports no location. The division
-# joins -O2 when #12450 is fixed.
+# and in the archive. An archive function reports no location.
 case c427-divide-abort
-opt s
+opt 2 s
 cwd .
 file divide.tl
 (import stdlib.io)
