@@ -2553,15 +2553,20 @@
             (compiler_load.compiler-load-tli-release!)
             result)]))))
 
+;; Typecheck the inline tests of `source` for another command. A file without
+;; any builds no target cfgs, whose builtin-id table fills an intern table that
+;; the command's own compile does not use.
 (define (tltest-inline-typecheck-file-with-cfg
   [source : (& source str)]
   [roots : (& roots cli_svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
+  [target : be_state.CompilerBackendTarget]
+  [cfg-names : (& cfg-names cli_svec.Vec)]
   [cache-scope-prefix : String]) : i64
+  (unless (tltest-readable-source-has-inline-tests? source) (return 0))
   (match (tltest-inline-typecheck-file-with-cfg-result
     source
     roots
-    cfgs
+    (driver.compiler-driver-fresh-inline-test-cfgs target cfg-names)
     cache-scope-prefix
     compiler_check_core.CompilerCheckObserver.Unobserved)
     [(ResultTlTestInlineCheck.Ok) 0]
