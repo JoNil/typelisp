@@ -30961,9 +30961,7 @@
               (not (opt-addr-taken-write? instr))
               (match instr
                 [(AddrOf _ src _)
-                  (match (opt-loop-body-find-def blocks index body src)
-                    [(No) true]
-                    [_ false])]
+                  (not (opt-bce-mb-loop-defines? blocks index body src))]
                 [_ true])
               (opt-licm-candidate?
                 cfg
@@ -44325,44 +44323,41 @@
 (define (opt-bool-branch-apply-fuse
   [blocks : ir.CompilerIrBlockList]
   [index : (& OptCfgIndex)]
-  [inputs : (& ir.CompilerIrPhiInputSeq)]
-  [branch : i64]
-  [yes : i64]
-  [yes-preds : OptLabelSet]
-  [no : i64]
-  [no-preds : OptLabelSet]
-  [repair-phis? : bool]) : ir.CompilerIrBlockList
-  (match blocks
-    [(Array seq)
-      (for [i (iterator.range 0 (cast inputs.len : i64))]
-        (let
-          [inp (ir.compiler-ir-phi-input-seq-ref inputs i)]
-          (match (opt-cfg-index-id index inp.label)
-            [(Some bid)
-              (match (ir.compiler-ir-block-seq-take! (&mut seq) bid)
-                [(Block blabel ins)
-                  (set!
-                    (array-ref ins.slots (- ins.len 1))
-                    (match (& inp.value)
-                      [(Bool k)
-                        (Jump
-                          (if k
-                            yes
-                            no))]
-                      [_ (Branch inp.value yes no)]))
-                  (set! (array-ref seq.slots bid) (Block blabel ins))])]
-            [(None) unit])))
-      (when
-        repair-phis?
-        (opt-bool-branch-repair-targets!
-          (&mut seq.slots)
-          seq.len
-          branch
-          yes
-          yes-preds
-          no
-          no-preds))
-      (Array seq)]))
+  [fuse : OptBoolBranchFuse]) : ir.CompilerIrBlockList
+  (match fuse
+    [(No) blocks]
+    [(Some inputs branch yes yes-preds no no-preds repair-phis?)
+      (match blocks
+        [(Array seq)
+          (for [i (iterator.range 0 (cast inputs.len : i64))]
+            (let
+              [inp (ir.compiler-ir-phi-input-seq-ref (& inputs) i)]
+              (match (opt-cfg-index-id index inp.label)
+                [(Some bid)
+                  (match (ir.compiler-ir-block-seq-take! (&mut seq) bid)
+                    [(Block blabel ins)
+                      (set!
+                        (array-ref ins.slots (- ins.len 1))
+                        (match (& inp.value)
+                          [(Bool k)
+                            (Jump
+                              (if k
+                                yes
+                                no))]
+                          [_ (Branch inp.value yes no)]))
+                      (set! (array-ref seq.slots bid) (Block blabel ins))])]
+                [(None) unit])))
+          (when
+            repair-phis?
+            (opt-bool-branch-repair-targets!
+              (&mut seq.slots)
+              seq.len
+              branch
+              yes
+              yes-preds
+              no
+              no-preds))
+          (Array seq)])]))
 
 ;; A merge phi and the branch that consumes it do not have to share a block. The
 ;; front end routinely emits the boolean merge and the `if` it feeds as two
@@ -44507,8 +44502,11 @@
               blocks
               first-index
               (opt-use-cache-counts cache frame blocks)))]
-        (match fused
-          [(Some inputs branch yes yes-preds no no-preds repair-phis?)
+        (if (match (& fused)
+          [(No) true]
+          [_ false])
+          (set! left 0)
+          (begin
             (opt-use-cache-bump! cache)
             ;; The caller keeps `blocks` as its fallback, so the first fuse
             ;; copies them; `cur` is this pass's own from then on.
@@ -44522,13 +44520,7 @@
                 (if changed?
                   (& cur-ctx.doms.index)
                   first-index)
-                (& inputs)
-                branch
-                yes
-                yes-preds
-                no
-                no-preds
-                repair-phis?))
+                fused))
             (match (opt-cfg-simplify-blocks-with-context-result-mode
               (Result cur (opt-cfg-context-empty) false)
               tail-only?)
@@ -44539,8 +44531,7 @@
                   (opt-cfg-index-no-mid-term? (& cur-ctx.doms.index))
                   (set! tail-only? true))])
             (set! changed? true)
-            (-= left 1)]
-          [(No) (set! left 0)])))
+            (-= left 1)))))
     (Result cur changed?)))
 
 ;; Gate before building a CFG. Either the phi feeds the branch directly,
@@ -53416,8 +53407,7 @@
   [skip : OptLabelSet]) : OptSwitchRewriteResult
   (let
     [copies : OptSwitchCopyEnv (Empty)]
-    [changed? : bool false]
-    ;; First block not yet in `out`; nothing is copied without a chain.
+    ;; First block not yet in `out`; 0 until a chain is rewritten.
     [next : i64 0]
     (for [at (iterator.range 0 (array-length remaining))]
       (match (& (array-ref remaining at))
@@ -53425,8 +53415,7 @@
           (if (opt-label-contains skip label)
             (begin
               (opt-switch-copy-blocks! out remaining next at)
-              (set! next (+ at 1))
-              (set! changed? true))
+              (set! next (+ at 1)))
             (let
               [chain-items : OptSwitchCandidateList (Nil)]
               (match (opt-switch-collect-chain
@@ -53472,13 +53461,12 @@
                           max-tag
                           default-label
                           items
-                          head-prefix))))
-                  (set! changed? true)]
+                          head-prefix))))]
                 [(No) unit])))]))
     (when
-      changed?
+      (> next 0)
       (opt-switch-copy-blocks! out remaining next (array-length remaining)))
-    (Result skip changed?)))
+    (Result skip (> next 0))))
 
 ;; A switch chain can only start from a two-instruction compare-and-branch
 ;; block, or join three lone branches on `Eq`s in dominating blocks. Most
@@ -79675,6 +79663,18 @@
             (>= index 0)
             (return (Some (ir.compiler-ir-instr-seq-borrow instrs index)))))]))
   (No))
+
+;; `opt-bce-mb-find-def` over a loop's borrowed blocks, for the kinds it sees.
+(define (opt-bce-mb-loop-defines?
+  [blocks : (& ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]
+  [body : (& OptLoopBody)]
+  [var : i64]) : bool
+  (for [k (iterator.range 0 (opt-loop-body-block-count body))]
+    (match (opt-loop-body-block-at blocks index body k)
+      [(Block _ instrs)
+        (when (>= (opt-bce-mb-def-index instrs var) 0) (return true))]))
+  false)
 
 ;; Resolve through Mov copies and 64-bit int reinterpret casts anywhere in
 ;; the loop.

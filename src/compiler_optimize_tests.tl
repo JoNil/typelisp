@@ -115380,6 +115380,71 @@ other:
         rewritten
         (ir.clone-compiler-ir-block-list blocks))]))
 
+(define (opt-test-licm-entry-addrs [def : String]) : i64
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @f(n=%0:i64, c=%1:bool) -> i64 vars 12 {
+             entry:
+               jump loop
+             loop:
+               %2 = phi [0, entry], [%6, loop] : i64
+               "
+          def
+          "
+               %4 = addr_of %3
+               %5 = load %4 : i64
+               %6 = add %2, %5 : i64
+               %7 = lt %6, %0 : i64
+               branch %7, loop, exit
+             exit:
+               return %6
+             }"))]
+    [count : i64 0]
+    (opt.opt-function-addr-taken-install!
+      (opt.opt-function-frame (& func))
+      (opt.opt-function-blocks (& func)))
+    (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& func))))
+      false
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-sym-map-empty))
+      (& (opt.opt-global-cell-summary-empty))
+      true
+      (&mut (opt.opt-use-cache-new))
+      (& func)
+      (& opt-test-representations))
+      [(Result next _)
+        (let
+          [view
+            (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& next)))]
+          (match (& (array-ref view 0))
+            [(Block _ instrs)
+              (for [i (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                  [(AddrOf _ _ _) (+= count 1)]
+                  [_ unit]))]))])
+    count))
+
+;; LICM keeps an `addr_of` in the loop only for the definition kinds
+;; `opt-bce-mb-def-index` reports for its storage; other kinds let it hoist.
+(test
+  c430-licm-addr-of-loop-storage
+  (test.assert-i64-eq
+    (opt-test-licm-entry-addrs "%3 = add %2, 7 : i64")
+    0
+    "an add of the storage keeps its address in the loop")
+  (test.assert-i64-eq
+    (opt-test-licm-entry-addrs "%3 = select %1, %2, 7 lanes 0 : i64")
+    1
+    "a select of the storage lets its address hoist")
+  (test.assert-i64-eq
+    (opt-test-licm-entry-addrs "%3 = alloc i64")
+    1
+    "an alloc of the storage lets its address hoist"))
+
 (define (opt-instr-dead-array?
   [items : (__tl_dyn-array i32)]
   [slots : (__tl_dyn-array ir.CompilerIrInstr)]
