@@ -1,6 +1,11 @@
 // C side of tests/integration/c421_scalar_c_calls.tl.
 #include <stdarg.h>
 
+#if defined(_WIN32)
+/* MSVC ABI float-use marker for the freestanding -NODEFAULTLIB link. */
+int _fltused = 0;
+#endif
+
 int tl_c421_floats(float a, double b, int c, float d) {
     return (int)(a * 100) + (int)(b * 10) + c + (int)(d * 1000);
 }
