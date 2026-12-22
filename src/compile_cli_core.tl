@@ -2498,8 +2498,9 @@
             (& stdlib-roots)
             emit-cfgs
             0
+            false
             false)
-            [(Err tli-msg)
+            [(or (Err tli-msg) (InvalidSysroot tli-msg))
               (compiler_driver_core.compiler-driver-finish-tli-hydrated-serial-session!)
               (events.report-error tli-msg)
               1]

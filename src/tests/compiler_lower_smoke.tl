@@ -338,7 +338,7 @@
             (ast.ast-node-pool-reader-clear!)
             (driver.compiler-driver-restore-frontend-return-arena!)
             true]
-          [(Err _ _)
+          [_
             (driver.compiler-driver-restore-frontend-return-arena!)
             false]))]
     (driver.compiler-driver-package-runtime-scope-release! (&mut scope))
@@ -398,6 +398,7 @@
               (ast.ast-node-pool-reader-clear!)
               (driver.compiler-driver-restore-frontend-return-arena!)
               false]
+            [(InvalidSysroot _) (io.panic "unexpected strict sysroot error")]
             [(Err diag-box _)
               (driver.compiler-driver-restore-frontend-return-arena!)
               (let
