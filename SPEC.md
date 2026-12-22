@@ -4472,7 +4472,9 @@ is `(canonical-module-identity, declaration-identity)`. User TypeLisp linker
 symbols are deterministic assembler-safe encodings of both parts, with one
 special entry rule: the selected entry declaration named `main` emits the host
 entry symbol `main`, while any other declaration named `main` receives a normal
-module-prefixed TypeLisp symbol.
+module-prefixed TypeLisp symbol. Only an executable selects an entry: a `main`
+in a library (a `staticlib` package or `--no-entry` output) is such a
+declaration, for its own callers and for programs that link the library.
 
 Exact external FFI linker names are defined by `extern` metadata, not by this
 module model. `extern` declarations keep a TypeLisp declaration identity for

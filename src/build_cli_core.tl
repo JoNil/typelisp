@@ -4645,8 +4645,8 @@
         "compiler-surface-producer")
       cfgs)))
 
-;; Package lowering names declarations by owned `<package>/...` paths and the
-;; entry `main` by none. Report the declaring file as `check` does.
+;; Package lowering names declarations by owned `<package>/...` paths and an
+;; executable's entry `main` by none. Report the declaring file as `check` does.
 (define (build-package-diagnostic-physical-path
   [source : (& test_cli_core.TlTestDiagnosticSource)]
   [path : String])
@@ -10373,6 +10373,7 @@
                   (& request.manifest-dir)
                   (& request.resolved.stdlib-bindings)
                   (& request.entry-path)
+                  request.emit-entry
                   (& decls)
                   (& paths))]
               (if is-lib
