@@ -1,0 +1,18 @@
+# Buffered file writer and reader (stdlib.io.buffered). The broken-stream rows
+# run io_std_write_fail.tl: an error cleanup finds first exits 134, one the
+# program already received does not.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+buffered_io|all|0,2|tests/integration/buffered_io.tl|42|-|-|stdlib/io/buffered.tl|-
+buffered_io_cleanup_closed_linux|linux|-|tests/integration/io_std_write_fail.tl|134|ab|buffered cleanup closed|stdlib/io/buffered.tl|expected-stderr:io: system error 9: buffered write: output lost in BufWriter cleanup\n
+buffered_io_cleanup_epipe_linux|linux|-|tests/integration/io_std_write_fail.tl|134|ab|buffered cleanup epipe|stdlib/io/buffered.tl|expected-stderr:io: system error 32: buffered write: output lost in BufWriter cleanup\n
+buffered_io_cleanup_closed_windows|windows|-|tests/integration/io_std_write_fail.tl|134|ab|buffered cleanup closed|stdlib/io/buffered.tl|expected-stderr:io: system error 6: buffered write: output lost in BufWriter cleanup\n
+buffered_io_cleanup_epipe_windows|windows|-|tests/integration/io_std_write_fail.tl|134|ab|buffered cleanup epipe|stdlib/io/buffered.tl|expected-stderr:io: system error 232: buffered write: output lost in BufWriter cleanup\n
+buffered_io_seen_closed|all|-|tests/integration/io_std_write_fail.tl|1|ab|buffered seen closed|stdlib/io/buffered.tl|expected-stderr:reported\n
+buffered_io_seen_epipe|all|-|tests/integration/io_std_write_fail.tl|1|ab|buffered seen epipe|stdlib/io/buffered.tl|expected-stderr:reported\n
+buffered_io_finish_closed|all|-|tests/integration/io_std_write_fail.tl|1|ab|buffered finish closed|stdlib/io/buffered.tl|expected-stderr:reported\n
+buffered_io_finish_epipe|all|-|tests/integration/io_std_write_fail.tl|1|ab|buffered finish epipe|stdlib/io/buffered.tl|expected-stderr:reported\n
+buffered_io_stderr_closed|all|-|tests/integration/io_std_write_fail.tl|134|-|buffered stderr closed|stdlib/io/buffered.tl|expected-stderr:ab
+buffered_io_order|all|-|tests/integration/io_std_write_fail.tl|0|direct\nab\nlater\n|buffered order none|stdlib/io/buffered.tl|-
+buffered_io_exit_drops|all|-|tests/integration/io_std_write_fail.tl|3|ab|buffered exit none|stdlib/io/buffered.tl|-
+buffered_io_file_limit|linux|-|tests/integration/io_std_write_fail.tl|1|-|buffered limit none|stdlib/io/buffered.tl|expected-stderr:reported\n

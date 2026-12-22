@@ -136,7 +136,7 @@ so this section only maps the modules by area. Import a module with
   `concurrency_registry`.
 - Numbers, time and randomness: `math` (see
   [`MATH_LICENSES.md`](MATH_LICENSES.md)), `random`, `crypto_random`, `time`.
-- Files, processes and the host: `io`, `io_core`, `io_caller_result`, `fs`,
+- Files, processes and the host: `io`, `io/buffered`, `io_core`, `io_caller_result`, `fs`,
   `fs_rooted`, `fs_rooted_linux`, `fs_rooted_windows`, `env`, `args`, `process`, `process_borrowed`,
   `process_harness`, `process_harness_record`, `process_runtime`, `local_ipc`, `local_ipc_fake`, `local_ipc_linux`, `local_ipc_slots`, `local_ipc_windows`, `msvc`.
 - Unicode protocol data: `idna_unicode12`, with immutable tables in
@@ -792,6 +792,8 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `file-open`, `file-close` | `file-open` returns `ResultIoFile` with an opaque stdlib-managed `FileHandle` for `OpenRead`, `OpenWriteTruncate`, `OpenWriteAppend`, and exclusive `OpenWriteCreateNew` on Linux and Windows. The stdlib copies the path into active-arena storage for the host call and tracks handle state in a process-global table. Create-new never opens an existing path. `FileHandle` is sealed and move-only: only `stdlib.io` can construct it or see its generation-checked token. `file-close` consumes the handle, releases the slot after one host close attempt and reports any host failure. A handle whose file is no longer open returns `IoUnsupported`. |
 | `file-read-chunk`, `file-read-bytes`, `file-read-eof?` | `file-read-chunk` reads up to the requested byte count from a borrowed read-mode `(& FileHandle)` and returns `ResultIoRead` with an active-arena `ByteBuf` plus the sticky EOF flag. For a valid read-mode handle, a positive request allocates its full byte count before host I/O; a short read or host error does not reclaim that storage. Repeated readers should use the [bounded scratch pattern](#streaming-file-read-allocation). Negative counts return `IoInvalidPath`; write-only handles and handles whose file is no longer open return `IoUnsupported`. The accessors are non-allocating field reads on `FileRead`. |
 | `file-write`, `file-write-handle-status`, `file-flush` | `file-write` writes a borrowed `bytes` view through a borrowed write-mode handle, retrying host short writes until complete or an error is reported. `file-write-handle-status` returns the same outcome as a host status code. `file-flush` calls `fsync` on Linux and `FlushFileBuffers` on Windows. Read-only handles and handles whose file is no longer open return `IoUnsupported`. Flushing a file does not flush its containing directory. |
+| `io/buffered`: `stdout-writer`, `stderr-writer`, `file-writer`, `write`, `flush`, `finish` | A `BufWriter` holds one fixed buffer in an arena it owns and writes it to the host when it fills. `write` and `format.write!` copy into it without allocating, apart from the strings that rendered operands need in the active arena; `write`, `flush` and `finish` allocate only an error's text. |
+| `io/buffered`: `file-reader`, `read-line`, `read-bytes` | A `BufReader` fills one fixed buffer, in an arena it owns, with one host read at a time. Each call returns a `ResultIoRead` whose `ByteBuf` is copied into the active arena, so a loop should give each call its own `with-arena`. |
 | `read-file-or` | Returns a successful `ByteBuf` or the caller-provided `ByteBuf` fallback for every structured error. `io_caller_result.tl` provides an explicitly textual result shape for callers that deliberately materialize file bytes as `String`. |
 | `append-file` | Panic-on-error borrowed-`bytes` wrapper over `try-append-file`; preserves existing contents and creates missing files through host append mode. |
 | `file-nonempty?` | Convenience wrapper over `try-read-file`; allocates a temporary active-arena `ByteBuf` only when the path exists. |
@@ -1046,6 +1048,14 @@ handle's own cleanup closes a still-open file once and ignores the result.
 Read, write and flush borrow the handle. All handle helpers reuse the
 `IoError` model: mode violations, stale handles, and unsupported
 operations return structured `IoError` results rather than panicking.
+
+For many small writes or line-by-line reads, import `stdlib.io.buffered`
+(`SPEC.md` §6.4, "Buffered streams"). A `BufWriter` sends output to stdout, stderr or
+a file it owns, and accepts `format.write!` and `format.writeln!`; a
+`BufReader` returns lines or byte counts from a file it owns. Call `finish`
+to see a writer's last error. A process exit, a panic or an abort drops its
+unwritten bytes, and `io.println` output lands between its flushes. See
+[`examples/buffered_io.tl`](../examples/buffered_io.tl).
 
 ### Portable rooted exclusive creation
 

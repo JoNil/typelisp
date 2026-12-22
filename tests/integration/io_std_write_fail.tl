@@ -4,7 +4,15 @@
 ;# at a pipe whose read end is closed, with SIGPIPE ignored on Linux (#11214).
 ;# Each run writes a known prefix, breaks the stream and calls the macro again,
 ;# which must terminate before anything else is written.
+;#
+;# macro buffered runs `BufWriter` instead: form cleanup, finish or stderr
+;# breaks the stream under unwritten bytes, and form seen gets the error from a
+;# write before cleanup. Forms order, exit and limit break no stream; limit
+;# makes Linux accept only part of a write.
+(import stdlib.byte_buf)
+(import stdlib.format)
 (import stdlib.io)
+(import stdlib.io.buffered)
 (import stdlib.string)
 
 (cfg
@@ -186,11 +194,123 @@
         (linux-ignore-sigpipe)
         (linux-break-with-pipe fd)])))
 
+;: Message of a writer result, or "" for success.
+(define (write-message [result : io.ResultIoUnit]) : String
+  (match result
+    [(OkIoUnit) ""]
+    [(ErrIoUnit error) (io.error-message error)]))
+
+(define (buffer-text! [out : (&mut out buffered.BufWriter)] [text : (& str)]) : String
+  (write-message (buffered.write out (byte_buf.str-as-bytes text))))
+
+;: Report a received error the way a program would: one line and status 1.
+(define (reported [message : (& str)]) : i64
+  (when (string.eq message "") (io.panic "io_std_write_fail: no error\n"))
+  (io.eprintln "reported")
+  1)
+
+;: Limit files this process writes to `bytes` and ignore SIGXFSZ.
+(define (linux-limit-files [bytes : i64]) : unit
+  (let
+    [action : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [limit : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    (set! (array-ref action 0) 1)
+    (set! (array-ref limit 0) bytes)
+    (set! (array-ref limit 1) bytes)
+    (unsafe
+      (when
+        (or
+          (!=
+            (syscall
+              13
+              25
+              (io.linux-ptr-arg (ptr-cast (__tl_array-data action) : (Ptr u8)))
+              0
+              8)
+            0)
+          (!=
+            (syscall
+              160
+              1
+              (io.linux-ptr-arg (ptr-cast (__tl_array-data limit) : (Ptr u8))))
+            0))
+        (io.panic "io_std_write_fail: setrlimit failed\n")))))
+
+;: The host accepts 10 of 16 bytes, then fails the retry for the rest.
+(define (buffered-limit) : i64
+  (let
+    [path : String "target/io-std-write-fail-limit.tmp"]
+    (linux-limit-files 10)
+    (match (io.file-open path (io.OpenWriteTruncate))
+      [(ErrIoFile _) (io.panic "io_std_write_fail: open failed\n")]
+      [(OkIoFile file)
+        (let
+          [out (buffered.file-writer file 64)]
+          [_held : String (buffer-text! (&mut out) "0123456789abcdef")]
+          [message : String (write-message (buffered.finish out))]
+          [kept : String (byte_buf.to-string (io.read-file path))]
+          (unless
+            (string.eq (& kept) "0123456789")
+            (io.panic "io_std_write_fail: partial write lost\n"))
+          (reported (& message)))])))
+
+(define (buffered-case [form : (& form str)] [mode : (& mode str)]) : i64
+  (when (string.eq form "limit") (return (buffered-limit)))
+  (let
+    [stderr? : bool (string.eq form "stderr")]
+    [out
+      (if stderr?
+        (buffered.stderr-writer 4)
+        (buffered.stdout-writer 4))]
+    [_held : String (buffer-text! (&mut out) "ab")]
+    (when
+      (string.eq form "order")
+      (io.println "direct")
+      (let
+        [_line (format.writeln! out "")]
+        [_flushed : String (write-message (buffered.flush (&mut out)))]
+        (io.println "later")
+        (buffered.cleanup-buf-writer out)
+        (return 0)))
+    (let
+      [_flushed : String (write-message (buffered.flush (&mut out)))]
+      [_lost : String (buffer-text! (&mut out) "cd")]
+      (cond [(string.eq form "exit") (io.platform-exit 3)] [else unit])
+      (break-stream
+        (if stderr?
+          2
+          1)
+        mode)
+      (cond
+        [(string.eq form "finish")
+          (let
+            [message : String (write-message (buffered.finish out))]
+            (reported (& message)))]
+        [(string.eq form "seen")
+          (let
+            [first : String (buffer-text! (&mut out) "ef")]
+            [again : String (buffer-text! (&mut out) "g")]
+            (unless
+              (string.eq (& first) (& again))
+              (io.panic "io_std_write_fail: error changed\n"))
+            (match (format.write! out "h")
+              [(FormatOk) (io.panic "io_std_write_fail: format succeeded\n")]
+              [(FormatErr _) unit])
+            (buffered.cleanup-buf-writer out)
+            (reported (& first)))]
+        [else
+          (buffered.cleanup-buf-writer out)
+          0]))))
+
 (define (main) : i64
   (let
     [macro-name : String (io.arg 1)]
     [form : String (io.arg 2)]
     [mode : String (io.arg 3)]
+    [_buffered : unit
+      (when
+        (string.eq (& macro-name) "buffered")
+        (return (buffered-case (& form) (& mode))))]
     [macro : i64 (macro-id (& macro-name))]
     [fd : i64
       (if (< macro 2)
