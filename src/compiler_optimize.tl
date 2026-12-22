@@ -66211,7 +66211,12 @@
             iphi)
           (match (opt-unroll-split-phi-inputs (& inputs) loop-label)
             [(Split init back split-pred)
-              (if (= split-pred pred-label)
+              ;; Each copy reads this phi as the previous copy's back value
+              ;; (opt-unroll-write-phi-seeds), so that value must be a var or
+              ;; fixed: a `Global` would be read again in every copy.
+              (if (and
+                (= split-pred pred-label)
+                (opt-loop-value-fixed? (& back) false))
                 (match (opt-unroll-collect-other-phis
                   instrs
                   (+ index 1)
@@ -102433,18 +102438,20 @@
     [(or (I64 _) (Bool _) (Char _) (F64 _) (Unit)) true]
     [_ false]))
 
+;; Only a literal is kept below, so no address-taken var matters and TAKEN is
+;; empty.
 (define (opt-uniform-phi-collect-seq
   [env : OptCopyEnv]
   [outside : (& outside OptVarSet)]
+  [taken : (& OptVarSet)]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [at : i64]) : OptCopyEnv
   (if (>= at (ir.compiler-ir-instr-seq-count instrs))
     env
     (match (ir.compiler-ir-instr-seq-borrow instrs at)
       [(Phi dst inputs _)
-        ;; Only a literal is kept below, so no address-taken var matters.
-        (match (opt-phi-uniform-value (& inputs) dst (& (opt-var-set-new 0)))
-          [(No) (opt-uniform-phi-collect-seq env outside instrs (+ at 1))]
+        (match (opt-phi-uniform-value (& inputs) dst taken)
+          [(No) (opt-uniform-phi-collect-seq env outside taken instrs (+ at 1))]
           [(Some value)
             (if (and
               (opt-uniform-phi-literal? value)
@@ -102452,9 +102459,10 @@
               (opt-uniform-phi-collect-seq
                 (opt-copy-env-push env (OptCopyEntry.Copy dst value))
                 outside
+                taken
                 instrs
                 (+ at 1))
-              (opt-uniform-phi-collect-seq env outside instrs (+ at 1)))])]
+              (opt-uniform-phi-collect-seq env outside taken instrs (+ at 1)))])]
       [_ env])))
 
 ;; IN SERVICE OF SINKING, and the phrase is the admission rule rather than a
@@ -102541,7 +102549,12 @@
                 (opt-rotate-ssa-uses-outside-body
                   (ir.compiler-ir-block-list-view blocks)
                   (opt-natural-loop-body loop))]
-              (opt-uniform-phi-collect-seq env (& outside) instrs 0))])])))
+              (opt-uniform-phi-collect-seq
+                env
+                (& outside)
+                (& (opt-var-set-new 0))
+                instrs
+                0))])])))
 
 (define (opt-uniform-phi-collect-loops
   [env : OptCopyEnv]
@@ -130623,6 +130636,7 @@
   (call-memory i64)
   (call-clean i64)
   (return-alias i64)
+  ;; -1 stands for a global it only reads.
   (global-write-ids (__tl_dyn-array i64)))
 
 (defstruct OptExternalSummaries
@@ -130729,12 +130743,14 @@
             [writes-local? : bool false]
             [gw-count : i64
               (array-length (array-ref src.entries i).global-write-ids)]
-            (when
-              (and (not noreturn?) (> gw-count 0))
-              (opt_i64_i64_map.insert-ref! (&mut hgw-map) id 1))
             (unless
               noreturn?
               (for [wi (iterator.range 0 gw-count)]
+                (when
+                  (>=
+                    (array-ref (array-ref src.entries i).global-write-ids wi)
+                    0)
+                  (opt_i64_i64_map.insert-ref! (&mut hgw-map) id 1))
                 (when
                   (opt_i64_i64_map.contains?
                     (& global-set)

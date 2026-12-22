@@ -871,6 +871,8 @@
   [debug-bindings
     : ir.CompilerDebugBindings
     (unobserved (ir.compiler-debug-bindings-empty))]
+  ;; A `--no-entry` program: its `main` is a library's own declaration.
+  [no-entry : bool false]
   [module-ownership-enabled : bool false]
   [module-ownership
     : LowerModuleOwnershipCell
@@ -1013,30 +1015,6 @@
                 (lower_i64_i64_map.insert-ref!
                   (&mut table.function-owners)
                   (ir.compiler-ir-symbol-id fn-name)
-                  owner-module-id)]))]))))
-
-(define (lower-module-ownership-record-globals-range!
-  [state : CompilerLowerState]
-  [globals : (& ir.CompilerIrGlobalBuilder)]
-  [start : i64]
-  [owner-module-id : i64]) : unit
-  (when
-    (and
-      (compiler-lower-state-module-ownership-enabled state)
-      (< start globals.len))
-    (let
-      [ownership : (Box LowerModuleOwnershipCell)
-        (compiler-lower-state-module-ownership-box state)]
-      [ownership-ref (&mut (__tl-box-place ownership))]
-      (match ownership-ref.value
-        [(Disabled) unit]
-        [(Enabled table)
-          (for [index (iterator.range start globals.len)]
-            (match (& (array-ref globals.slots index))
-              [(ir.CompilerIrGlobal.Global global-name _ _ _)
-                (lower_i64_i64_map.insert-ref!
-                  (&mut table.global-owners)
-                  (ir.compiler-ir-symbol-id global-name)
                   owner-module-id)]))]))))
 
 ;; The module name a startup wrapper of OWNER-ID is spelled with.
@@ -6629,7 +6607,7 @@
         source-id
         source-name)
       logical-id
-      (= logical-id cbi.compiler-builtin-id-fix-main))))
+      (lower-entry-main-id? lower-state logical-id))))
 
 (define (lower-name-env-add-module-extern-binding-id
   [state : CompilerLowerState]
@@ -6772,7 +6750,9 @@
   [logical-id : i64]
   [source-id : i64]
   [logical-name : (& str)]) : i64
-  (if (= logical-id cbi.compiler-builtin-id-fix-main)
+  (if (lower-entry-main-id?
+    (compiler-lower-state-from-name-cache names)
+    logical-id)
     source-id
     (lower-name-cache-ir-symbol names logical-id source-id logical-name)))
 
@@ -7180,14 +7160,10 @@
   [entry-path : (& str)]
   [decl-path : String]
   [source-name : String]) : String
-  (if (and
-    (string.eq source-name "main")
-    (lower-normalized-paths-equal? lower-state (& decl-path) entry-path))
-    "main"
-    (str_cat.str-cat
-      (lower-module-id lower-state entry-path decl-path)
-      "::"
-      source-name)))
+  (str_cat.str-cat
+    (lower-module-id lower-state entry-path decl-path)
+    "::"
+    source-name))
 
 (define (lower-entry-main-module-active-current
   [lower-state : CompilerLowerState]) : bool
@@ -7218,6 +7194,7 @@
   [module : (& str)]
   [source-name : (& str)]) : bool
   (and
+    (not (compiler-lower-state-no-entry lower-state))
     (string.eq source-name "main")
     (lower-entry-main-module-match? lower-state module)
     (lower-normalized-paths-equal? lower-state decl-path entry-path)))
@@ -7238,6 +7215,15 @@
     source-name)
     cbi.compiler-builtin-id-fix-main
     (lower-module-name-key-id-by-id module-id source-id)))
+
+;; Is LOGICAL-ID the entry `main` of an executable, the one declaration whose
+;; symbol is `main`? A module-less `main` has the same id in every program.
+(define (lower-entry-main-id?
+  [lower-state : CompilerLowerState]
+  [logical-id : i64]) : bool
+  (and
+    (= logical-id cbi.compiler-builtin-id-fix-main)
+    (not (compiler-lower-state-no-entry lower-state))))
 
 (define (lower-decl-entry-path?
   [lower-state : CompilerLowerState]
@@ -7440,11 +7426,16 @@
   (lower-entry-main-module-set! lower-state module)
   (compiler-lower-state-set-entry-main-module-id! lower-state module-id))
 
+;; The one function a program is entered through, or -1 to keep every function:
+;; a library's callers can reach any of them.
 (define (lower-entry-main-logical-id
+  [lower-state : CompilerLowerState]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]) : i64
-  (if (lower_i64_i64_map.contains?
-    (& all-functions)
-    cbi.compiler-builtin-id-fix-main)
+  (if (and
+    (not (compiler-lower-state-no-entry lower-state))
+    (lower_i64_i64_map.contains?
+      (& all-functions)
+      cbi.compiler-builtin-id-fix-main))
     cbi.compiler-builtin-id-fix-main
     -1))
 
@@ -7488,7 +7479,7 @@
         module-id
         source-id
         source-name)]
-    (if (= logical-id cbi.compiler-builtin-id-fix-main)
+    (if (lower-entry-main-id? lower-state logical-id)
       "main"
       (let
         [qualified : String
@@ -7532,7 +7523,7 @@
         source-id
         source-name)
       logical-id
-      (= logical-id cbi.compiler-builtin-id-fix-main))))
+      (lower-entry-main-id? lower-state logical-id))))
 
 (define (lower-current-decl-logical-name-cache-id
   [names : (& names LowerNameCache)]
@@ -7739,11 +7730,12 @@
       (str_cat.str-cat module "/" source-name))))
 
 (define (lower-alias-logical-symbol-direct?
+  [lower-state : CompilerLowerState]
   [logical-id : i64]
   [source-id : i64]
   [path-aware : bool]) : bool
   (if path-aware
-    (= logical-id cbi.compiler-builtin-id-fix-main)
+    (lower-entry-main-id? lower-state logical-id)
     (lower-logical-symbol-id-direct? logical-id source-id)))
 
 (define (lower-import-alias-key-id [importer-module-id : i64] [alias-id : i64]) : i64
@@ -7901,6 +7893,7 @@
                               path-aware)]
                           [direct : bool
                             (lower-alias-logical-symbol-direct?
+                              lower-state
                               logical-id
                               name
                               path-aware)]
@@ -13927,7 +13920,8 @@
               paths
               entry-path
               name-cache)]
-          [main-id : i64 (lower-entry-main-logical-id all-functions)]
+          [main-id : i64
+            (lower-entry-main-logical-id lower-state all-functions)]
           [provider-roots : svec.Vec (load.compiler-load-provider-roots)]
           [result : LowerPrunedModeResult
             (if (>= main-id 0)
@@ -17416,58 +17410,6 @@
         extent)
       8)))
 
-(define (lower-nullary-variant-object-symbol
-  [intern-state : (&mut intern-state ci.InternCompatState)]
-  [enum-name-id : i64]
-  [variant-name-id : i64]) : i64
-  (let
-    [components : i64
-      (ci.intern-compat-state-composite-pair-id
-        intern-state
-        enum-name-id
-        variant-name-id)]
-    (ci.intern-compat-state-generated-role-symbol-id
-      intern-state
-      (ci.intern-generated-symbol-role-nullary-enum-object)
-      components)))
-
-(define (lower-nullary-variant-globals
-  [intern-state : (&mut intern-state ci.InternCompatState)]
-  [enum-name-id : i64]
-  [enum-name : String]
-  [variants : (& variants ast.AstVariantDefList)]
-  [tag : i64]
-  [globals : (&mut globals ir.CompilerIrGlobalBuilder)]) : unit
-  (if (>= tag variants.len)
-    unit
-    (match (ast.ast-variant-def-list-get
-      (& variants)
-      tag
-      (ast.ast-variant-def-fallback))
-      [(Def variant-name fields _)
-        (when
-          (ast.ast-type-list-empty? (& fields))
-          (let
-            [object-name : i64
-              (lower-nullary-variant-object-symbol
-                intern-state
-                enum-name-id
-                variant-name)]
-            (ir.compiler-ir-global-builder-push!
-              globals
-              (ir.CompilerIrGlobal.Global
-                object-name
-                (I64)
-                (I64 tag)
-                (ir.CompilerIrGlobalStorage.Word)))))
-        (lower-nullary-variant-globals
-          intern-state
-          enum-name-id
-          enum-name
-          variants
-          (+ tag 1)
-          globals)])))
-
 (define (lower-struct-fields-at-handle
   [ctx : tc_core.TcContext]
   [handle : i64]
@@ -18866,9 +18808,18 @@
   (compiler-lower-function-state-raw-address-free?
     (lower-state-function-state s)))
 
+;; The result `expr` of a form that runs something at its end (a `with`'s
+;; cleanups, the end of an arena), and that `body`, lowered in `scope`, gives.
+;; A value read before the end gets storage of its own when the end could still
+;; write or free what it was read from, through a reference or a raw pointer: a
+;; Copy value, a raw read (SPEC 5.20: a copy made at the read) and a value moved
+;; out of a local alike. Only a view is never copied. It is the viewed storage
+;; itself (SPEC 3.9), which outlives the form, and a copy would lose the view's
+;; writes and give its owned parts a second owner.
 (define (lower-snapshot-before-scope-exit
-  [c : tc_core.TcContext]
+  [scope : LowerExprScope]
   [expr : LowerExpr]
+  [body : (& body ast.AstExprList)]
   [mode : (& LowerResultMode)]
   [mark : i64]) : ResultLowerExpr
   (match expr
@@ -18878,25 +18829,49 @@
           [(Value) (lower-never-type? (& ty))]
           [_ true])
         (return (Ok (Expr s val ty))))
-      (if (lower-inline-aggregate-abi-copy-needed? c (& ty))
-        (if (if (< mark 0)
-          (or
-            (match (& val)
-              [(Var v) (>= (lower-state-storage-root s v) 0)]
-              [_ false])
-            (>= (lower-fresh-root-min s (& val) false) 0))
-          (>=
-            (lower-fresh-root-min s (& val) (lower-state-raw-address-free? s))
-            mark))
+      (if (lower-inline-aggregate-abi-copy-needed? scope.ctx (& ty))
+        (if (or
+          (if (< mark 0)
+            (or
+              (match (& val)
+                [(Var v) (>= (lower-state-storage-root s v) 0)]
+                [_ false])
+              (>= (lower-fresh-root-min s (& val) false) 0))
+            (>=
+              (lower-fresh-root-min s (& val) (lower-state-raw-address-free? s))
+              mark))
+          (lower-scope-result-view? scope s (& val) (& ty) body))
           (Ok (Expr s val ty))
-          (lower-copy-inline-aggregate-to-inline c s val (& ty)))
+          (lower-copy-inline-aggregate-to-inline scope.ctx s val (& ty)))
         (Ok
           (match (& val)
             [(or (Global _) (RuntimeGlobal _))
               (if (< mark 0)
                 (Expr s val ty)
-                (lower-snapshot-one-word c s (& val) (& ty)))]
+                (lower-snapshot-one-word scope.ctx s (& val) (& ty)))]
             [_ (Expr s val ty)])))]))
+
+;; Whether `value`, the result of `body`, is a view. A raw read never is, even
+;; one whose pointer's type names a lifetime.
+(define (lower-scope-result-view?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [value : (& value ir.CompilerIrValue)]
+  [ty : (& ty ast.AstType)]
+  [body : (& body ast.AstExprList)]) : bool
+  (and
+    (> body.len 0)
+    (not (tc_core.tc-type-copyable? scope.ctx (deref ty)))
+    (match value
+      [(ir.CompilerIrValue.Var v)
+        (< (lower-state-storage-raw-view-kind state v) 2)]
+      [_ true])
+    (=
+      (lower-match-view
+        scope.ctx
+        scope.type-env
+        (ast.ast-expr-list-get body (- body.len 1) -1))
+      1)))
 
 (define (lower-store-aggregate-bytes
   [c : tc_core.TcContext]
@@ -46681,28 +46656,39 @@
     [(or (= left 1) (= right 1)) 1]
     [else 0]))
 
-;; Whether the initializer `init-id` (through spans and macro expansions)
-;; reads or copies a mutable view, a view the checker certified a write goes
-;; through (`tc-selected-mutable-view?`): it is the viewed storage itself.
+;; Whether the initializer `init-id` reads or copies a mutable view, a view the
+;; checker certified a write goes through (`tc-selected-mutable-view?`): it is
+;; the viewed storage itself. The checker names the expression that reads the
+;; view, so a form that only passes its result on is looked through; its own type
+;; cannot tell when the view's lifetime is an arena, which arena values carry
+;; too. A mutable view never comes out of a join: the checker makes it shared.
 (define (lower-mutable-view-init? [ctx : tc_core.TcContext] [init-id : i64]) : bool
   (let
     [id : i64 init-id]
-    [found : bool false]
-    [steps : i64 0]
-    (while (and (not found) (>= id 0) (< steps 64))
-      (if (tc_core.tc-selected-mutable-view? ctx id)
-        (set! found true)
-        (set!
-          id
-          (let
-            [spanned : i64 (lower-context-span-wrapper-inner (& ctx) id)]
-            (if (>= spanned 0)
-              spanned
-              (match (tc_core.tc-context-expr-get ctx id)
-                [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
-                [_ -1])))))
-      (set! steps (+ steps 1)))
-    found))
+    (while (>= id 0)
+      (when (tc_core.tc-selected-mutable-view? ctx id) (return true))
+      (set! id (lower-passed-on-result ctx id)))
+    false))
+
+;; The expression whose value `expr-id` gives as its own, or -1.
+(define (lower-passed-on-result [ctx : tc_core.TcContext] [expr-id : i64]) : i64
+  (let
+    [spanned : i64 (lower-context-span-wrapper-inner (& ctx) expr-id)]
+    (if (>= spanned 0)
+      spanned
+      (match (tc_core.tc-context-expr-get ctx expr-id)
+        [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
+        [(ast.AstExpr.Let let-box)
+          (match (__tl-box-place let-box)
+            [(ast.AstLet.Let _ body) body])]
+        [(or (ast.AstExpr.Begin body) (ast.AstExpr.Unsafe body)
+             (ast.AstExpr.WithRegion _ body) (ast.AstExpr.InArena _ body))
+          (ast.ast-expr-list-get (& body) (- body.len 1) -1)]
+        [(ast.AstExpr.WithResource payload)
+          (match (__tl-box-place payload)
+            [(ast.AstWithResource.WithResource _ body)
+              (ast.ast-expr-list-get (& body) (- body.len 1) -1)])]
+        [_ -1]))))
 
 ;; Whose patterns a match on `scrutinee-id` binds: 1 a view's, a move-only
 ;; value read through a reference (an enum, struct, tuple or element) and
@@ -47572,7 +47558,8 @@
         [raw : LowerExpr
           (try (lower-begin-mode bscope binding-state body expected mode))]
         (match (if (> cleanups.count 0)
-          (try (lower-snapshot-before-scope-exit scope.ctx raw (& mode) mark))
+          (try
+            (lower-snapshot-before-scope-exit bscope raw (& body) (& mode) mark))
           raw)
           [(Expr body-state value body-ty)
             (if (lower-never-type? (& body-ty))
@@ -47959,8 +47946,9 @@
                         mode))]
                   (match (try
                     (lower-snapshot-before-scope-exit
-                      scope.ctx
+                      (LowerExprScope scope.ctx region-env region-type-env)
                       lowered
+                      (& body)
                       (& mode)
                       -1))
                     [(LowerExpr.Expr body-state value body-ty)
@@ -48021,7 +48009,12 @@
                 expected
                 mode))]
           (match (try
-            (lower-snapshot-before-scope-exit scope.ctx lowered (& mode) -1))
+            (lower-snapshot-before-scope-exit
+              (LowerExprScope scope.ctx region-env region-type-env)
+              lowered
+              (& body)
+              (& mode)
+              -1))
             [(LowerExpr.Expr body-state value body-ty)
               (if (lower-never-type? (& body-ty))
                 (ResultLowerExpr.Ok (LowerExpr.Expr body-state value body-ty))
@@ -48405,7 +48398,7 @@
               [(Expr restore-state _ _)
                 (match (try
                   (lower-snapshot-before-scope-exit
-                    scope.ctx
+                    scope
                     (try
                       (lower-clone-out-step
                         (LowerExprScope
@@ -48421,6 +48414,8 @@
                         body-value
                         body-ty
                         expected-ty))
+                    ;; A clone is an owned value, never a view.
+                    (& (ast.ast-expr-list-empty-shared))
                     (& (LowerResultMode.Value))
                     -1))
                   [(Expr escaped-state escaped-value escaped-ty)
@@ -76522,20 +76517,6 @@
                 intern-state
                 components)))
           "")]
-      [(= role (ci.intern-generated-symbol-role-nullary-enum-object))
-        (if (ci.intern-compat-state-composite-pair-id? intern-state components)
-          (str_cat.str-cat
-            "__enum_obj_"
-            (tc_core.tc-nominal-name-id-display
-              (ci.intern-compat-state-composite-left-id-unchecked
-                intern-state
-                components))
-            "_"
-            (tc_core.tc-env-key-name-text
-              (ci.intern-compat-state-composite-right-id-unchecked
-                intern-state
-                components)))
-          "")]
       [(= role (ci.intern-generated-symbol-role-spmd-identity))
         (lower-spmd-package-identity-render lower-state components)]
       [(= role (ci.intern-generated-symbol-role-spmd-package-symbol))
@@ -78885,7 +78866,7 @@
                                         cursor.index
                                         0))))))]
                           [logical-name : String
-                            (if (= logical-id cbi.compiler-builtin-id-fix-main)
+                            (if (lower-entry-main-id? lower-state logical-id)
                               "main"
                               (lower-current-decl-logical-name-cache-id
                                 (& cur-name-cache)
@@ -79194,77 +79175,45 @@
                             (csym.compiler-symbol-module-key-id-by-id
                               cursor.module-id
                               name)]
-                          (if (or
-                            (lower-comptime-runtime-skip-module? cur-module)
-                            row-hydrated?)
-                            unit
-                            (let
-                              [globals-before : i64 cur-globals.len]
-                              [intern-box : (Box ci.InternCompatState)
-                                (compiler-lower-state-interns-box lower-state)]
-                              (lower-nullary-variant-globals
-                                (&mut (__tl-box-place intern-box))
-                                (lower-name-cache-lookup-logical-id
-                                  (& cur-name-cache)
-                                  (lower-module-name-key-id-by-id
-                                    logical-module-id
-                                    name)
-                                  (lower-module-name-key-id-by-id
-                                    logical-module-id
-                                    name))
-                                (lower-current-decl-logical-name-cache-id
-                                  (& cur-name-cache)
-                                  logical-module
-                                  (lower-name-id-text lower-state name)
-                                  name)
-                                variants
-                                0
-                                (&mut cur-globals))
-                              (lower-module-ownership-record-globals-range!
-                                lower-state
-                                (& cur-globals)
-                                globals-before
-                                logical-module-id)))
-                          (let
-                            [enum-ty : ast.AstType
-                              (match (ast.ast-decl-unwrapped-ref
-                                (ast.ast-decl-list-ref-borrowed
-                                  (& decls)
-                                  cursor.index))
-                                [(DefEnumLifetimes _ _ lifetimes _ _)
-                                  (ast.ast-ty-enum-args
-                                    enum-id
-                                    (ast.ast-lifetime-list-copy lifetimes))]
-                                [_ (Enum enum-id)])]
-                            (if row-hydrated?
-                              (lower-decls-record-hydrated-cleanup!
+                          [enum-ty : ast.AstType
+                            (match (ast.ast-decl-unwrapped-ref
+                              (ast.ast-decl-list-ref-borrowed
+                                (& decls)
+                                cursor.index))
+                              [(DefEnumLifetimes _ _ lifetimes _ _)
+                                (ast.ast-ty-enum-args
+                                  enum-id
+                                  (ast.ast-lifetime-list-copy lifetimes))]
+                              [_ (Enum enum-id)])]
+                          (if row-hydrated?
+                            (lower-decls-record-hydrated-cleanup!
+                              decl-ctx
+                              pass.mode
+                              logical-name
+                              enum-ty
+                              (&mut cur-externs)
+                              (&mut eager-decl-indices)
+                              cursor.index)
+                            (match (lower-enum-cleanup-decl
+                              (LowerDeclPassContext
                                 decl-ctx
-                                pass.mode
-                                logical-name
-                                enum-ty
-                                (&mut cur-externs)
-                                (&mut eager-decl-indices)
-                                cursor.index)
-                              (match (lower-enum-cleanup-decl
-                                (LowerDeclPassContext
-                                  decl-ctx
-                                  cur-local-top-env
-                                  pass.mode)
-                                (&mut cur-type-cache)
-                                logical-name
-                                cleanup
-                                enum-ty
-                                variants
-                                cur-spans
-                                (&mut cur-name-cache))
-                                [(Ok cleanup-functions cleanup-spans)
-                                  (lower-decls-record-cleanup-functions!
-                                    lower-state
-                                    logical-module-id
-                                    (&mut cur-functions)
-                                    cleanup-functions)
-                                  (set! cur-spans cleanup-spans)]
-                                [(Err message) (return (Err message))]))))]
+                                cur-local-top-env
+                                pass.mode)
+                              (&mut cur-type-cache)
+                              logical-name
+                              cleanup
+                              enum-ty
+                              variants
+                              cur-spans
+                              (&mut cur-name-cache))
+                              [(Ok cleanup-functions cleanup-spans)
+                                (lower-decls-record-cleanup-functions!
+                                  lower-state
+                                  logical-module-id
+                                  (&mut cur-functions)
+                                  cleanup-functions)
+                                (set! cur-spans cleanup-spans)]
+                              [(Err message) (return (Err message))])))]
                       [(or (DefStruct _ name _ cleanup fields)
                            (DefStructLifetimes _ name _ _ cleanup fields))
                         (let
