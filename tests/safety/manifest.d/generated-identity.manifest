@@ -1,0 +1,7 @@
+# The explicit imports (emit -128) and (emit 128) conflict at the second import.
+generated_identity_module|check-fail|tests/safety/generated_identity/module.tl|tests/safety/generated_identity/module.tl:8:9|error[E0503]: typecheck: Module macro output for generated identity :emit(i64:128) has incompatible payload
+generated_identity_module_reverse|check-fail|tests/safety/generated_identity/module_reverse.tl|tests/safety/generated_identity/module_reverse.tl:13:9|error[E0503]: typecheck: Module macro output for generated identity :emit(i64:-128) has incompatible payload
+generated_identity_equal|run-exit|tests/safety/generated_identity/equal.tl|42|-
+generated_identity_distinct|check-fail|tests/safety/generated_identity/distinct.tl|tests/safety/generated_identity/distinct.tl:16:1|duplicate value declaration answer
+generated_identity_shadow|check-fail|tests/safety/generated_identity/shadow.tl|tests/safety/generated_identity/shadow.tl:11:10|error[E0506]: unsupported compile-time call string-length: it calls a declaration
+generated_identity_splice|check-fail|tests/safety/generated_identity/splice.tl|tests/safety/generated_identity/splice_dep.tl:15:17|error[E0506]: unsupported compile-time call string-length: it calls a declaration
