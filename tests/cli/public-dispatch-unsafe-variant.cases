@@ -1,0 +1,351 @@
+# A defdispatch variant may not be an unsafe declaration (#12490): a call through
+# the dispatch is an ordinary safe call. The error is E0219 at the variant, for
+# every ISA, whatever route names the function and however its module is loaded.
+do none
+target -
+opt 0 1 2 s
+mode scalar avx2 avx512
+
+case dispatch-unsafe-variant-safe-wrapper-runs
+file main.tl
+(unsafe (define (bump [x : i64]) : i64 (+ x 1)))
+(define (wrapped [x : i64]) : i64 (unsafe (bump x)))
+(define (plain [x : i64]) : i64 (+ x 1))
+
+(defdispatch pick (scalar wrapped) (avx2 plain) (avx512 wrapped))
+
+(define (main) : i64
+  (pick 41))
+end-file
+run build "{{dir}}/main.tl" --opt-level {{opt}} --backend-mode {{mode}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 42
+
+case dispatch-unsafe-variant-repro-rejected
+file main.tl
+(unsafe (define (fa [p : (Ptr i64)]) : i64 (unsafe (ptr-read p))))
+(defdispatch pick (avx2 fa) (scalar fa))
+(define (main) : i64 (pick (ptr-null : (Ptr i64))))
+end-file
+step check
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant fa is an unsafe callable
+stderr contains main.tl:2:25
+step build
+run build "{{dir}}/main.tl" --opt-level {{opt}} --backend-mode {{mode}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant fa is an unsafe callable
+stderr contains main.tl:2:
+
+case dispatch-unsafe-variant-each-isa
+opt -
+mode -
+each scalar avx2 avx512
+file main.tl
+(unsafe (define (bad [x : i64]) : i64 x))
+(define (good [x : i64]) : i64 x)
+(cfg isa-scalar (defdispatch pick (avx2 good) (avx512 good) (scalar bad)))
+(cfg isa-avx2 (defdispatch pick (scalar good) (avx512 good) (avx2 bad)))
+(cfg isa-avx512 (defdispatch pick (scalar good) (avx2 good) (avx512 bad)))
+(define (main) : i64 (pick 3))
+end-file
+run check "{{dir}}/main.tl" --cfg isa-{{each}}
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant bad is an unsafe callable
+
+case dispatch-unsafe-variant-named-routes
+opt -
+mode -
+file lib.tl
+(unsafe (define (bad [x : i64]) : i64 x))
+(define (good [x : i64]) : i64 x)
+(defmacro (gen-dispatch) : Decls
+  `(defdispatch gen-pick (scalar good) (avx2 bad)))
+end-file
+file owner.tl
+(define (good [x : i64]) : i64 x)
+(defdispatch pick (scalar good) (avx2 bad))
+(unsafe (define (bad [x : i64]) : i64 x))
+end-file
+file qualified.tl
+(import lib as l)
+(defdispatch pick (scalar l.good) (avx2 l.bad))
+(define (main) : i64 (pick 3))
+end-file
+file renamed.tl
+(import lib.good)
+(import lib.bad as worse)
+(defdispatch pick (scalar good) (avx2 worse))
+(define (main) : i64 (pick 3))
+end-file
+file imported-dispatch.tl
+(import owner)
+(define (main) : i64 (owner.pick 3))
+end-file
+file extern.tl
+(unsafe (extern (foreign [x : i64]) : i64 (:symbol "labs")))
+(defdispatch pick (scalar foreign))
+(define (main) : i64 (pick 3))
+end-file
+file macro-function.tl
+(defmacro (gen-bad) : Decls
+  `(unsafe (define (bad [x : i64]) : i64 x)))
+(gen-bad)
+(defdispatch pick (scalar bad))
+(define (main) : i64 (pick 3))
+end-file
+file macro-dispatch.tl
+(import lib)
+(lib.gen-dispatch)
+(define (main) : i64 (gen-pick 3))
+end-file
+file shadowed.tl
+(import lib)
+(define (bad [x : i64]) : i64 x)
+(defdispatch pick (scalar bad) (avx2 bad))
+(define (main) : i64 (pick (lib.good 3)))
+end-file
+step qualified
+run check "{{dir}}/qualified.tl"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant l.bad is an unsafe callable
+stderr contains qualified.tl:2:43
+step renamed
+run check "{{dir}}/renamed.tl"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant worse is an unsafe callable
+stderr contains renamed.tl:3:39
+step forward-reference-in-module
+run check "{{dir}}/imported-dispatch.tl"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant bad is an unsafe callable
+stderr contains owner.tl:2:39
+step extern
+run check "{{dir}}/extern.tl"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant foreign is an unsafe callable
+stderr contains extern.tl:2:27
+step macro-generated-function
+run check "{{dir}}/macro-function.tl"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant bad is an unsafe callable
+stderr contains macro-function.tl:4:27
+step macro-generated-dispatch
+run check "{{dir}}/macro-dispatch.tl"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant bad is an unsafe callable
+stderr contains macro-dispatch.tl:2:1
+step safe-shadow
+run check "{{dir}}/shadowed.tl"
+stderr empty
+
+case dispatch-unsafe-variant-prebuilt
+opt -
+mode -
+file lib/raw.tl
+(unsafe (define (bad [x : i64]) : i64 x))
+(define (good [x : i64]) : i64 x)
+end-file
+file lib/root.tl
+(import raw)
+(define (main) : i64 (raw.good 0))
+end-file
+file use/tli.tl
+(import raw)
+(defdispatch pick (scalar raw.bad))
+(define (main) : i64 (pick 3))
+end-file
+file use/std.tl
+(import stdlib.arena)
+(defdispatch pick (scalar arena.tl_arena_set))
+(define (main) : i64 0)
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "staticlib"))
+end-file
+file dep/src/lib.tl
+(unsafe (define (bad [x : i64]) : i64 x))
+(define (good [x : i64]) : i64 x)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as d)
+(defdispatch pick (scalar d.bad))
+(define (main) : i64 (pick 3))
+end-file
+step emit-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/raw.tli"
+stderr empty
+step prebuilt-interface
+run compile "{{dir}}/use/tli.tl" --extra-tli "{{dir}}/raw.tli" --target {{host-target}} -o "{{dir}}/tli.s"
+exit nonzero
+stderr contains error[E0219]: typecheck: defdispatch variant raw.bad is an unsafe callable
+step prebuilt-stdlib
+run build "{{dir}}/use/std.tl" -o "{{dir}}/std{{exe}}"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant arena.tl_arena_set is an unsafe callable
+step source-stdlib
+run build "{{dir}}/use/std.tl" --no-prebuilt-stdlib -o "{{dir}}/std{{exe}}"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant arena.tl_arena_set is an unsafe callable
+step package-dependency
+run build --manifest-path "{{dir}}/app/typelisp.pkg"
+exit nonzero
+stderr contains error[E0219]: typecheck: defdispatch variant d.bad is an unsafe callable
+
+# One bare name declared safe and unsafe in different modules. The function with
+# a String parameter ahead of each dispatch is one the declaration walk batches,
+# whose pending state once hid the dispatch's error.
+case dispatch-unsafe-variant-same-name
+opt -
+mode -
+each scalar avx2 avx512
+file mods/u.tl
+(unsafe (define (fa [x : i64]) : i64 x))
+end-file
+file mods/s.tl
+(define (fa [x : i64]) : i64 (+ x 1))
+end-file
+file mods/root.tl
+(import u)
+(import s)
+(define (main) : i64 (s.fa 0))
+end-file
+file use/local-safe.tl
+(import u)
+(define (fa [x : i64]) : i64 (+ x 1))
+(define (batched [s : String]) : i64 2)
+(defdispatch pick (scalar @scalar@) (avx2 @avx2@) (avx512 @avx512@))
+(define (main) : i64 (pick 41))
+end-file
+file use/local-unsafe.tl
+(import s)
+(unsafe (define (fa [x : i64]) : i64 x))
+(define (batched [s : String]) : i64 2)
+(defdispatch pick (scalar @scalar@) (avx2 @avx2@) (avx512 @avx512@))
+(define (main) : i64 (pick 41))
+end-file
+file use/two-modules.tl
+(import u)
+(import s)
+(define (batched [s : String]) : i64 2)
+(defdispatch pick (scalar @scalar@) (avx2 @avx2@) (avx512 @avx512@))
+(define (main) : i64 (pick 41))
+end-file
+file use/control.tl
+(import s)
+(define (fa [x : i64]) : i64 (+ x 1))
+(define (batched [s : String]) : i64 2)
+(defdispatch pick (scalar s.fa) (avx2 fa) (avx512 fa))
+(define (main) : i64 (pick 41))
+end-file
+file du/typelisp.pkg
+(package (name "du") (version "0.1.0") (kind "staticlib"))
+end-file
+file du/src/lib.tl
+(unsafe (define (fa [x : i64]) : i64 x))
+end-file
+file ds/typelisp.pkg
+(package (name "ds") (version "0.1.0") (kind "staticlib"))
+end-file
+file ds/src/lib.tl
+(define (fa [x : i64]) : i64 (+ x 1))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin")
+  (dependencies (du "../du") (ds "../ds")))
+end-file
+file app/src/main.tl
+(import du.src.lib as u)
+(import ds.src.lib as s)
+(define (fa [x : i64]) : i64 (+ x 1))
+(define (batched [s : String]) : i64 2)
+(defdispatch pick (scalar @scalar@) (avx2 @avx2@) (avx512 @avx512@))
+(define (main) : i64 (+ (- (s.fa 0) 1) (pick 41)))
+end-file
+file app/control.tl
+(import ds.src.lib as s)
+(define (fa [x : i64]) : i64 (+ x 1))
+(define (batched [s : String]) : i64 2)
+(defdispatch pick (scalar s.fa) (avx2 fa) (avx512 fa))
+(define (main) : i64 (pick 41))
+end-file
+sh cd "{{dir}}" && sed -i "s/@{{each}}@/u.fa/; s/@[a-z0-9]*@/fa/g" use/local-safe.tl app/src/main.tl && sed -i "s/@{{each}}@/fa/; s/@[a-z0-9]*@/s.fa/g" use/local-unsafe.tl && sed -i "s/@{{each}}@/u.fa/; s/@[a-z0-9]*@/s.fa/g" use/two-modules.tl && mkdir from-source && cp use/local-safe.tl use/local-unsafe.tl use/two-modules.tl use/control.tl mods/u.tl mods/s.tl from-source
+step source-local-safe
+run check "{{dir}}/from-source/local-safe.tl"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant u.fa is an unsafe callable
+step source-local-unsafe
+run check "{{dir}}/from-source/local-unsafe.tl"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant fa is an unsafe callable
+step source-two-modules
+run check "{{dir}}/from-source/two-modules.tl"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant u.fa is an unsafe callable
+step source-control
+run build "{{dir}}/from-source/control.tl" -o "{{dir}}/control{{exe}}"
+stderr empty
+exec "{{dir}}/control{{exe}}"
+exit 42
+step emit-tli
+run compile "{{dir}}/mods/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/mods.tli"
+stderr empty
+step prebuilt-local-safe
+run compile "{{dir}}/use/local-safe.tl" --extra-tli "{{dir}}/mods.tli" --target {{host-target}} -o "{{dir}}/a.s"
+exit nonzero
+stderr contains error[E0219]: typecheck: defdispatch variant u.fa is an unsafe callable
+step prebuilt-local-unsafe
+run compile "{{dir}}/use/local-unsafe.tl" --extra-tli "{{dir}}/mods.tli" --target {{host-target}} -o "{{dir}}/b.s"
+exit nonzero
+stderr contains error[E0219]: typecheck: defdispatch variant fa is an unsafe callable
+step prebuilt-two-modules
+run compile "{{dir}}/use/two-modules.tl" --extra-tli "{{dir}}/mods.tli" --target {{host-target}} -o "{{dir}}/c.s"
+exit nonzero
+stderr contains error[E0219]: typecheck: defdispatch variant u.fa is an unsafe callable
+step prebuilt-control
+run compile "{{dir}}/use/control.tl" --extra-tli "{{dir}}/mods.tli" --target {{host-target}} -o "{{dir}}/d.s"
+exit 0
+stderr empty
+step package
+run build --manifest-path "{{dir}}/app/typelisp.pkg"
+exit nonzero
+stderr contains error[E0219]: typecheck: defdispatch variant u.fa is an unsafe callable
+step package-control
+sh cp "{{dir}}/app/control.tl" "{{dir}}/app/src/main.tl"
+run run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 42
+
+case dispatch-unsafe-variant-same-name-pointer
+opt -
+mode -
+file m.tl
+(module m)
+(unsafe (define (fa [p : (Ptr i64)]) : i64 (unsafe (ptr-read p))))
+end-file
+file main.tl
+(import m)
+(define (fa [p : (Ptr i64)]) : i64 2)
+(defdispatch pick (avx2 m.fa) (scalar fa))
+(define (main) : i64 (pick (ptr-null : (Ptr i64))))
+end-file
+run build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant m.fa is an unsafe callable
+
+case dispatch-unsafe-wrapper-rejected
+opt -
+mode -
+file main.tl
+(define (good [x : i64]) : i64 x)
+(unsafe (defdispatch pick (scalar good)))
+(define (main) : i64 (pick 3))
+end-file
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0103]: parse: unsafe declaration accepts only function define or extern
