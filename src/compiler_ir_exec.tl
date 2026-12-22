@@ -179,16 +179,16 @@
 (define record-count : i64
   32768)
 (define step-limit : i64
-  20000)
+  4000)
 
 ;; Every pair runs on `seed-least` inputs, and on up to `seed-most` as long as
 ;; both versions together take fewer than `work-limit` steps.
 (define seed-least : i64
   24)
 (define seed-most : i64
-  120)
+  200)
 (define work-limit : i64
-  40000)
+  60000)
 (define no-offset : i64
   -1)
 (define root-local : i64
@@ -667,11 +667,11 @@
         33
         40
         0
-        1
-        2
-        5
         -1
         -2
+        -3
+        -5
+        -8
         255
         65535
         4294967295
