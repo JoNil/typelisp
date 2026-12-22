@@ -82,12 +82,14 @@
         [_addr-taken : unit
           (opt.opt-function-addr-taken-install! frame (& blocks))]
         [ctx : opt.OptCfgContext (opt.opt-cfg-context-build (& blocks))]
-        (match (opt.opt-cvp-range-blocks-with-context
+        (match (opt.opt-range-blocks-with-context
           (ast.ast-node-pool-reader-type-segment-bases)
           (&mut ctx)
           (& params)
           frame
           (& (opt.opt-sym-map-empty))
+          0
+          true
           blocks)
           [(opt_range.Result next next-frame)
             (Function name params ret next-frame next abi cold?)]))]))

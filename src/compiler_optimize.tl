@@ -4500,7 +4500,7 @@
     (let
       [count-ty : ast.AstType (ir.compiler-ir-binop-shift-count-type op)]
       (not (opt-dce-shift-count-valid? rhs (& count-ty) ty)))
-    (ir.compiler-ir-binop-may-fault? op)))
+    (ir.compiler-ir-binop-operands-may-fault? op rhs ty)))
 
 ;; `make-array` already returns zeroed memory, so a fresh use-count array needs
 ;; no initialising pass. 32-bit counts halve L1d/zeroing footprint (4 B/var).
@@ -23513,7 +23513,8 @@
       [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (UnOp _ _ _ _)
            (Load _ (GlobalAddr _) _))
         true]
-      [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
+      [(BinOp _ op _ rhs ty)
+        (not (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty))]
       [_ false])))
 
 (define (opt-loop-rotation-header-prefix-ok?
@@ -29517,7 +29518,8 @@
          (StorePtr _ _ _) (StoreOwned _ _ _) (Store _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _) (Jump _) (Branch _ _ _))
       false]
-    [(BinOp _ op _ _ _) (ir.compiler-ir-binop-may-fault? (& op))]
+    [(BinOp _ op _ rhs ty)
+      (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty)]
     [_ true]))
 
 (define (opt-licm-deref-def
@@ -31239,10 +31241,10 @@
           (& cfg.loop.loop-defs)
           hoisted
           (& src)))]
-    [(BinOp dst op lhs rhs _)
+    [(BinOp dst op lhs rhs ty)
       (and
         (opt-used-array-contains (& cfg.loop.hot-uses) dst)
-        (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
+        (not (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty))
         (opt-licm-global-values-invariant?
           (& cfg.loop.globals)
           (& cfg.loop.loop-defs)
@@ -31301,7 +31303,7 @@
         (opt-used-array-contains (& cfg.loop.hot-uses) payload.dst)
         ;; A checked vector div/mod/shift may still trap when executed.  Do
         ;; not speculate it into a preheader for a zero-trip loop.
-        (ir.compiler-ir-binop-speculatable? (& payload.op) (& payload.rhs))
+        (not (ir.compiler-ir-binop-may-fault? (& payload.op)))
         (opt-licm-global-values-invariant?
           (& cfg.loop.globals)
           (& cfg.loop.loop-defs)
@@ -31556,7 +31558,8 @@
          (Gep _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Splat _ _ _ _)
          (Select _))
       true]
-    [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
+    [(BinOp _ op _ rhs ty)
+      (not (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty))]
     [_ false]))
 
 (define (opt-licm-filter-classify-seq!
@@ -33987,13 +33990,13 @@
       (and late? (opt-licm-seed-value? loop-defs (& src)))]
     [(or (Word _ src _ _) (UnOp _ _ src _) (Splat _ src _ _) (Load _ src _))
       (opt-licm-seed-value? loop-defs (& src))]
-    [(BinOp _ op lhs rhs _)
+    [(BinOp _ op lhs rhs ty)
       (and
-        (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
+        (not (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty))
         (opt-licm-seed-values? loop-defs (& lhs) (& rhs)))]
     [(VectorBinOp payload)
       (and
-        (ir.compiler-ir-binop-speculatable? (& payload.op) (& payload.rhs))
+        (not (ir.compiler-ir-binop-may-fault? (& payload.op)))
         (opt-licm-seed-values? loop-defs (& payload.lhs) (& payload.rhs)))]
     [(VectorCompare payload)
       (opt-licm-seed-values? loop-defs (& payload.lhs) (& payload.rhs))]
@@ -42520,9 +42523,9 @@
     [(or (Mov dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _) (Gep dst _ _ _)
          (UnOp dst _ _ _))
       (not (opt-used-array-contains uses dst))]
-    [(BinOp dst op _ _ _)
+    [(BinOp dst op _ rhs ty)
       (and
-        (not (ir.compiler-ir-binop-may-fault? (& op)))
+        (not (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty))
         (not (opt-used-array-contains uses dst)))]
     [_ false]))
 
@@ -63521,6 +63524,25 @@
   [nonneg : (& OptSymMap)]
   [range-scratch : i64]
   [blocks : ir.CompilerIrBlockList]) : opt_range.OptRangeResult
+  (opt-range-blocks-with-context
+    type-segment-bases
+    context
+    params
+    frame
+    nonneg
+    range-scratch
+    false
+    blocks))
+
+(define (opt-range-blocks-with-context
+  [type-segment-bases : i64]
+  [context : (&mut OptCfgContext)]
+  [params : (& ir.CompilerIrParamSeq)]
+  [frame : i64]
+  [nonneg : (& OptSymMap)]
+  [range-scratch : i64]
+  [divides-only? : bool]
+  [blocks : ir.CompilerIrBlockList]) : opt_range.OptRangeResult
   (let
     [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
     [_refresh : unit
@@ -63553,6 +63575,7 @@
         (& nonneg.ir-vals)
         (& nonneg.fallback))
       range-scratch
+      divides-only?
       blocks)))
 
 (define (opt-cvp-range-blocks-with-context
@@ -72438,16 +72461,12 @@
 ;; operation that can fault must not appear in it: a division whose divisor, or
 ;; a shift whose count, only leaves its valid range on a later index would fault
 ;; in the loop and not in the call. `opt-dce-binop-traps?` is the shared fault
-;; classification (a literal in-range shift count cannot fault); the proven
-;; `SafeDiv`/`SafeMod` forms are refused as well.
+;; classification (a literal in-range shift count or divisor cannot fault).
 (define (opt-loop-call-binop-ok?
   [op : (& ir.CompilerIrBinOp)]
   [rhs : (& ir.CompilerIrValue)]
   [ty : ir.CompilerIrType]) : bool
-  (not
-    (or
-      (ir.compiler-ir-binop-guard-proven? op rhs)
-      (opt-dce-binop-traps? op rhs ty))))
+  (not (opt-dce-binop-traps? op rhs ty)))
 
 ;; Locate `ptr-var`'s defining `gep base, iphi` and check that it steps by the
 ;; fill's eight bytes and that the base is loop-invariant (defined outside).
@@ -87667,13 +87686,11 @@
   (builder ir.CompilerIrInstrBuilder)
   (origins (__tl_dyn-array i64)))
 
-;; Sinking runs an operator on fewer paths, so only its own faults matter. The
-;; proven division forms stay where they are even with a literal divisor: the
-;; moved divide does not pay for itself in the successor.
+;; Sinking runs an operator on fewer paths, so only its own faults matter. A
+;; division stays where it is even with a literal divisor: the moved divide does
+;; not pay for itself in the successor.
 (define (opt-successor-sink-binop? [op : (& op ir.CompilerIrBinOp)]) : bool
-  (match op
-    [(or (SafeDiv) (SafeMod)) false]
-    [_ (not (ir.compiler-ir-binop-may-fault? op))]))
+  (not (ir.compiler-ir-binop-may-fault? op)))
 
 ;; `Global`/`RuntimeGlobal` operands are implicit mutable reads, not stable
 ;; scalar values. The listed instruction forms are pure only when their value
@@ -102881,13 +102898,57 @@
         false
         s
         (opt-switch-strip-redundant-casts-final-pass (&mut s.uses) func))]
-    (if run-bg?
-      (let
-        [func : ir.CompilerIrFunction s.func]
-        (opt-pass-rebind-func
-          s
-          (opt-bg-function type-segment-bases s.no-mid-term? func)))
-      s)))
+    (opt-divide-proofs-final
+      summaries
+      (if run-bg?
+        (let
+          [func : ir.CompilerIrFunction s.func]
+          (opt-pass-rebind-func
+            s
+            (opt-bg-function type-segment-bases s.no-mid-term? func)))
+        s))))
+
+(define (opt-instr-divide-checked? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(BinOp _ (or (Div) (Mod)) _ rhs ty)
+      (and
+        (> (ir.ir-type-int-width ty) 0)
+        (not (ir.compiler-ir-literal-divisor-safe? (& rhs) ty)))]
+    [_ false]))
+
+;; Mark the divides whose fault check the value ranges make redundant, for the
+;; backend to leave out. The mark is true only where the divide stands, and the
+;; divide does not name what proves it, so this runs below every pass that
+;; moves, clones or merges code. Few functions divide by a value, and only
+;; those pay for the range analysis.
+(define (opt-divide-proofs-final
+  [summaries : (& OptProgramSummaries)]
+  [s : OptPassState]) : OptPassState
+  (if (not
+    (match (& s.func)
+      [(Function _ params _ frame blocks _ _)
+        (and
+          (opt-blocks-any-borrowed? blocks opt-instr-divide-checked?)
+          (opt-verify-single-defs? params frame blocks))]))
+    s
+    (let
+      [type-segment-bases : i64 s.type-segment-bases]
+      [ctx : OptCfgContext
+        (opt-cfg-context-build-with-mode (opt-pass-blocks s) s.no-mid-term?)]
+      [frame : i64 (opt-pass-frame s)]
+      [taken : ir.CompilerIrBlockList (opt-pass-take-blocks! s)]
+      (match (opt-range-blocks-with-context
+        type-segment-bases
+        (&mut ctx)
+        (opt-pass-params s)
+        frame
+        (& summaries.nonneg-globals)
+        s.memos.range-scratch
+        true
+        taken)
+        [(Result marked _)
+          (opt-pass-restore-blocks! (&mut s) marked)
+          s]))))
 
 ;; Levels 2 and s run the full optimizer with different code growth policies.
 (define (optimize-function-with-level-and-summaries-pass-with-scratch

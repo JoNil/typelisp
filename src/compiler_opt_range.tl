@@ -139,7 +139,9 @@
   (tout (& c (__tl_dyn-array i32)))
   (pred-off (& c (__tl_dyn-array i32)))
   (pred-edges (& c (__tl_dyn-array i32)))
-  (nonneg-globals (OptRangeNonneg g)))
+  (nonneg-globals (OptRangeNonneg g))
+  ;; Only mark proven divides (`opt-range-divide-proofs`), rewrite nothing else.
+  (divides-only? bool))
 
 (define (opt-range-i64-arr [n : i64]) : (__tl_dyn-array i64)
   (__tl_make-array i64 n))
@@ -1098,8 +1100,10 @@
 
 ;; An integer Div/Mod whose divisor excludes 0 cannot fault on a zero divisor.
 ;; A signed one also needs the divisor to exclude -1, unless (64-bit) the
-;; dividend's range excludes MIN: only `MIN / -1` overflows. Either way the backend may then drop
-;; its trap guard (`SafeDiv`/`SafeMod`).
+;; dividend's range excludes MIN: only `MIN / -1` overflows. Either way the
+;; backend may then drop its trap guard (`SafeDiv`/`SafeMod`). The proof holds
+;; only where the divide stands, so the marks are made after the last pass that
+;; can move it.
 (define (opt-range-divmod-safe?
   [st : (& st OptRangeState)]
   [a-in : (& OptRangeVal)]
@@ -3359,9 +3363,8 @@
           ;;   8 = fold mask -> Mov dst lhs
           ;;   9 = fold mask -> Mov dst rhs
           ;;  10 = fold mask -> Mov dst (I64 0)
-          ;;  11 = retype signed Div/Mod/SafeDiv/SafeMod -> U64
+          ;;  11 = retype signed Div/Mod -> U64
           ;;  12 = Div/Mod -> SafeDiv/SafeMod (opt-range-divmod-safe?)
-          ;;  13 = both 11 and 12
           ;;  14 = shift count proven in [0, width) -> mask it (see
           ;;       opt-range-shift-count-maskable?)
           [actions : (__tl_dyn-array i64) (opt-range-i64-arr n)]
@@ -3455,9 +3458,11 @@
                               [_ false]))]
                         [safe? : bool
                           (and
-                            (match (& op)
-                              [(or (Div) (Mod)) true]
-                              [_ false])
+                            cfg.divides-only?
+                            (not
+                              (ir.compiler-ir-literal-divisor-safe?
+                                (& rhs)
+                                raw-ty))
                             ;; A storage-backed operand is no value fact.
                             (not (opt-range-value-addr-taken? st (& lhs)))
                             (not (opt-range-value-addr-taken? st (& rhs)))
@@ -3475,13 +3480,9 @@
                           (or retype? safe?)
                           (set!
                             (array-ref actions pos)
-                            (+
-                              (if retype?
-                                11
-                                12)
-                              (if (and retype? safe?)
-                                2
-                                0)))
+                            (if safe?
+                              12
+                              11))
                           (set! changed? true)))]
                     [(and
                         (not (opt-range-addr-taken? st dst))
@@ -3587,6 +3588,13 @@
           ;; Record the per-instruction rewrite plan in the caller's outer
           ;; arena ONLY when changed; the final pass consumes the owned block
           ;; sequence in place rather than copying from its borrowed view.
+          (when
+            cfg.divides-only?
+            (set! changed? false)
+            (for [pos (iterator.range 0 n)]
+              (if (= (array-ref actions pos) 12)
+                (set! changed? true)
+                (set! (array-ref actions pos) 0))))
           (when
             changed?
             (in-arena
@@ -3706,7 +3714,7 @@
         [(= act 9) (ir.CompilerIrInstr.Mov dst rhs (ir-ty ty))]
         [(= act 10) (ir.CompilerIrInstr.Mov dst (I64 0) (ir-ty ty))]
         [(= act 11) (ir.ir-binop dst op lhs rhs (U64))]
-        [(or (= act 12) (= act 13))
+        [(= act 12)
           (ir.CompilerIrInstr.BinOp
             dst
             (match op
@@ -3715,9 +3723,7 @@
               [_ op])
             lhs
             rhs
-            (if (= act 13)
-              (ir.CompilerIrType 9)
-              ty))]
+            ty)]
         [else (ir.CompilerIrInstr.BinOp dst op lhs rhs ty)])]
     [(Branch c t f)
       (cond
@@ -3999,6 +4005,7 @@
   [addr-taken-marks : (& (__tl_dyn-array bool))]
   [nonneg-globals : (OptRangeNonneg g)]
   [scratch-handle : i64]
+  [divides-only? : bool]
   [blocks : ir.CompilerIrBlockList]) : OptRangeResult
   (when
     (or
@@ -4032,6 +4039,7 @@
           addr-taken-marks
           nonneg-globals
           (arena.raw-handle scratch)
+          divides-only?
           blocks)]
       (arena.destroy-safe! scratch)
       (return res)))
@@ -4047,7 +4055,8 @@
         tout
         pred-off
         pred-edges
-        nonneg-globals)]
+        nonneg-globals
+        divides-only?)]
     [cfg (& cfg-view)]
     [outer : arena.Arena
       (unsafe

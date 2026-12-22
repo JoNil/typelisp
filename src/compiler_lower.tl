@@ -51303,12 +51303,12 @@
           (I64)))
       join-label
       pos-div-label)
-    ;; Larger positive stride (> x_span): safe_div(INT64_MAX, stride) cannot divide by zero or -1.
+    ;; Larger positive stride (> x_span): the divisor is neither zero nor -1 here.
     (let
       [q : i64
         (lower-row-origin-binop
           s
-          SafeDiv
+          Div
           (I64 9223372036854775807)
           (Var stride-var)
           (I64))]

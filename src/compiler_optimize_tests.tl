@@ -89957,7 +89957,7 @@ exit:
 ;; flag_exit's skipped path and fill_call/copy_call's run-once body classify a
 ;; BinOp through the shared DCE fault rule (#8451): a literal in-range shift is
 ;; admissible there, while a dynamic or out-of-range count and a division can
-;; fault. The run-once body also refuses the proven SafeDiv/SafeMod forms.
+;; fault.
 (define (opt-fault-rule-case?
   [op : ir.CompilerIrBinOp]
   [rhs : (& ir.CompilerIrValue)]
@@ -89996,8 +89996,11 @@ exit:
       (opt-fault-rule-case? (Div) (& dynamic) false false)
       "a division can fault")
     (test.assert-true
-      (opt-fault-rule-case? (SafeDiv) (& dynamic) true false)
-      "a proven division is skippable but not run once")
+      (opt-fault-rule-case? (SafeDiv) (& dynamic) false false)
+      "a division whose check the backend drops still can fault")
+    (test.assert-true
+      (opt-fault-rule-case? (Div) (& (I64 10)) true true)
+      "a division by a safe literal cannot fault")
     (test.assert-true
       (opt-fault-rule-case? (Add) (& dynamic) true true)
       "an addition cannot fault")))
