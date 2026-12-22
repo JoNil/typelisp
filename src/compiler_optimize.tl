@@ -23600,6 +23600,11 @@
     [recs : OptRotateSsaPhiRecs (Nil)]
     [index : i64 (- (ir.compiler-ir-instr-seq-count phis) 1)]
     (while (>= index 0)
+      ;; Rotation moves reads of the phi after the loop to an exit phi, but a
+      ;; pointer to an address-taken one would still name this phi.
+      (when
+        (opt-addr-taken-write? (ir.compiler-ir-instr-seq-borrow phis index))
+        (return (No)))
       (match (ir.compiler-ir-instr-seq-borrow phis index)
         [(Phi dst inputs ty)
           (match (opt-phi-edge-values inputs preheader latch)
@@ -24418,17 +24423,6 @@
         (when (opt-used-array-contains outside-uses dst) (return true))]))
   false)
 
-;; Whether the address of a header phi is taken. Rotation replaces what reads
-;; the phi after the loop with an exit phi, but a pointer to it would still name
-;; the header phi, which the zero-trip path no longer sets.
-(define (opt-rotate-ssa-phi-addr-taken? [recs : (& recs OptRotateSsaPhiRecs)]) : bool
-  (and
-    (> (opt-addr-taken-count) 0)
-    (any? [i (iterator.range 0 (opt-rotate-ssa-phi-rec-count recs))]
-      (match (opt-rotate-ssa-phi-rec-ref recs i)
-        [(Rec dst _ _ _)
-          (opt-addr-taken-var? (& opt-function-addr-taken.marks) dst)]))))
-
 (define (opt-rotate-ssa-apply
   [blocks : (& ir.CompilerIrBlockList)]
   [pred-map : (& pred-map OptCfgIndex)]
@@ -24499,7 +24493,6 @@
         (OptRotateSsaUseRows (opt-used-array-new 0) (opt-used-array-new 0)))]
     (if (and
       multi-exit-ok?
-      (not (opt-rotate-ssa-phi-addr-taken? (& shape.recs)))
       (not (= exit-label ids.preheader))
       (not (opt-cfg-block-exists? blocks land-label))
       (opt-rotate-ssa-only-label?
