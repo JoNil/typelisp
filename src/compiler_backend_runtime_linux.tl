@@ -1176,17 +1176,9 @@ tl_alloc_zeroed:
         body))
     ""))
 
-;; What `_tl_start` does for a TypeLisp program's main thread, for a library
-;; whose constructor runs before `main`. Generated code never names it, so the
-;; constructor may refer to it weakly. glibc passes a constructor `main`'s
-;; arguments. The sysroot's runtime MEMBER serves a C program; its weak cells
-;; yield to those of a TypeLisp executable. An executable that enters through the
-;; C runtime defines its own copy: its cells and its thread's arena exist already.
-(define (compiler-backend-runtime-host-arena-init [member? : bool])
-  (:cold) : String
-  (str_cat.str-cat
-    (if member?
-      "    .section .bss.tl_host_args,\"aw\",@nobits
+;; The runtime member's argument cells; a TypeLisp executable's own replace them.
+(define (compiler-backend-runtime-host-cells) : String
+  "    .section .bss.tl_host_args,\"aw\",@nobits
     .balign 8
     .weak __tl_argc
 __tl_argc:
@@ -1197,8 +1189,18 @@ __tl_argv:
     .weak __tl_envp
 __tl_envp:
     .zero 8
-"
-      "")
+")
+
+;; What `_tl_start` does for the main thread, for a library whose constructor runs
+;; before `main`: glibc passes it `main`'s arguments. Generated code never names
+;; it, so the constructor may refer to it weakly. The runtime member has it for C
+;; programs, and a CRT-entry executable, whose thread has an arena, has its own.
+(define (compiler-backend-runtime-host-arena-init)
+  (:cold) : String
+  (compiler-backend-runtime-linux-render
+    false
+    true
+    (LinuxRuntimeHostInit)
     "    .section .text.tl_host_arena_init,\"ax\",@progbits
     .globl tl_host_arena_init
     .type tl_host_arena_init,@function
@@ -1207,17 +1209,13 @@ tl_host_arena_init:
     movq %rdi, __tl_argc(%rip)
     movq %rsi, __tl_argv(%rip)
     movq %rdx, __tl_envp(%rip)
-"
-    (if member?
-      "    movb $17, __tl_null_arena+48(%rip)
     cmpq $0, %fs:tl_current_arena@tpoff
     jne .L_tl_host_arena_init_done
+    movb $17, __tl_null_arena+48(%rip)
     leaq __tl_null_arena(%rip), %rax
     movq %rax, %fs:tl_current_arena@tpoff
 .L_tl_host_arena_init_done:
-"
-      "")
-    "    ret
+    ret
     .size tl_host_arena_init, . - tl_host_arena_init
     .text
 "))
