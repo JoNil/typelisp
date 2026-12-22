@@ -36,10 +36,9 @@ extern:stdlib.thread/thread-linux-clone	data-race-ordering	-	-
 extern:stdlib.thread/thread-linux-clone	lifetime-ownership	-	-
 extern:stdlib.thread/thread-linux-clone	memory-validity	-	-
 extern:stdlib.thread/thread-linux-clone	resource-state	-	-
-extern:stdlib.thread/thread-linux-runtime-init	abi-callback	-	-
-extern:stdlib.thread/thread-linux-runtime-init	data-race-ordering	-	-
-extern:stdlib.thread/thread-linux-runtime-init	lifetime-ownership	-	-
-extern:stdlib.thread/thread-linux-runtime-init	resource-state	-	-
+extern:stdlib.thread/thread-linux-private-word	abi-callback	-	-
+extern:stdlib.thread/thread-linux-private-word	data-race-ordering	-	-
+extern:stdlib.thread/thread-linux-private-word	lifetime-ownership	-	-
 extern:stdlib.thread/thread-windows-active-processor-count	abi-callback	-	-
 extern:stdlib.thread/thread-windows-active-processor-count	resource-state	-	-
 extern:stdlib.thread/thread-windows-close-handle	abi-callback	-	-
@@ -220,6 +219,10 @@ function:stdlib.thread/linux-stack-unmap	data-race-ordering	-	-
 function:stdlib.thread/linux-stack-unmap	lifetime-ownership	-	-
 function:stdlib.thread/linux-stack-unmap	memory-validity	-	-
 function:stdlib.thread/linux-stack-unmap	resource-state	-	-
+function:stdlib.thread/linux-thread-block-size	abi-callback	-	-
+function:stdlib.thread/linux-thread-block-size	data-race-ordering	-	-
+function:stdlib.thread/linux-thread-block-size	lifetime-ownership	-	-
+function:stdlib.thread/linux-thread-block-size	memory-validity	-	-
 function:stdlib.thread/linux-wait-for	abi-callback	-	-
 function:stdlib.thread/linux-wait-for	data-race-ordering	-	-
 function:stdlib.thread/linux-wait-for	lifetime-ownership	-	-
