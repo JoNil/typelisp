@@ -560,7 +560,7 @@
           kind
           (opt-dirty-cell (!= kind 0) (& r.arg1) var)
           (opt-dirty-cell (and (!= kind 0) (!= kind 7)) (& r.arg2) var)
-          (opt-dirty-cell (or (= kind 1) (= kind 2)) (& r.arg3) var)
+          (opt-dirty-cell (or (= kind 1) (= kind 2) (= kind 4)) (& r.arg3) var)
           (opt-dirty-cell (= kind 1) (& r.mul-var) var))))
     (text_buf.append!
       out
@@ -614,12 +614,17 @@
          branch %4, left, right
        left:
          bounds_check %1, %3 message \"left\"
+         %24 = mul %1, 56 : i64
+         %25 = gep %0, %24 : u8
          jump join
        right:
          bounds_check %2, %3 message \"right\"
+         %26 = mul %2, 56 : i64
+         %27 = gep %0, %26 : u8
          jump join
        join:
          %19 = phi [%1, left], [%2, right] : i64
+         %28 = phi [%25, left], [%27, right] : u64
          bounds_check %19, %3 message \"join\"
          %20 = mul %19, 56 : i64
          %21 = gep %0, %20 : u8
@@ -667,6 +672,7 @@
         (string.contains text "\nvar 0 5 1 0 1 56 9\n")
         (string.contains text "\nvar 0 2 2 0 1 8 -1\n")
         (string.contains text "var 0 0 3 0 0 -1 -1\n")
+        (string.contains text " 4 0 19 56 -1\n")
         (string.contains text "\nvar 0 6 5 1 1 -1 -1\n")
         (string.contains text "\nvar 0 4 6 1 56 -1 -1\n")
         (string.contains text "\nvar 0 12 7 16 -1 -1 -1\n"))
