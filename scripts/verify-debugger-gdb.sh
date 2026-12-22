@@ -269,6 +269,35 @@ abort_formals tl_div_abort_at divide '1 2' 'a=71, b=0'
 grep -Fx 'a = 71' "$WORK/frames.divide"
 grep -Fx 'b = 0' "$WORK/frames.divide"
 
+# Each failed check of late reports its own line and formals there, and the line
+# of its call in main.
+line_of() { awk -v text="$1" 'index($0, text) { print NR; n++ } END { exit n != 1 }' "$FIXTURES/frames.tl"; }
+late_abort() {
+    abort_formals "$1" late "$2" "$3\) at .*frames\.tl:$(line_of "$4")\$"
+    grep -Eq "^#[0-9]+ .* main \(\) at .*frames\.tl:$(line_of "$5")\$" "$WORK/frames.late" ||
+        fail "main has the wrong line below late at $4"
+}
+late_abort tl_oob_abort_at '1 2 3' 'i=92, d=7, n=1' '(array-ref xs i)]' 'late (& xs) 92 7 1'
+late_abort tl_div_abort_at '1 2 3 4' 'i=0, d=0, n=1' '(/ (+ a 9) d)]' 'late (& xs) 0 0 1'
+late_abort tl_shift_abort_at '1 2 3 4 5' 'i=0, d=7, n=64' '(shl b n)]' 'late (& xs) 0 7 64'
+# The rows behind the body add no stops: when no check fails, each of its lines
+# is one breakpoint location, hit once, and next visits them in order.
+checks="$(line_of '(array-ref xs i)]') $(line_of '(/ (+ a 9) d)]') $(line_of '(shl b n)]')"
+set --
+for line in $checks; do set -- "$@" -ex "break frames.tl:$line"; done
+gdb -nx -q -batch "$@" -ex run -ex continue -ex continue -ex continue \
+    --args "$WORK/frames-0" 1 2 3 4 5 6 > "$WORK/frames.breaks" 2>&1
+[ "$(sed -n 's/^Breakpoint [0-9]* at 0x.*, line \([0-9]*\)\.$/\1/p' "$WORK/frames.breaks" | xargs)" = "$checks" ] &&
+    [ "$(sed -n 's/^\([0-9][0-9]*\)'"$(printf '\t')"'.*/\1/p' "$WORK/frames.breaks" | xargs)" = "$checks" ] &&
+    grep -Eq '^\[Inferior 1 .* exited' "$WORK/frames.breaks" ||
+    fail "breakpoints on the checks of late are not hit once each"
+set --
+for line in $checks x x x x x x; do set -- "$@" -ex next; done
+gdb -nx -q -batch -ex "break 'frames.tl::late'" -ex run "$@" \
+    --args "$WORK/frames-0" 1 2 3 4 5 6 > "$WORK/frames.next" 2>&1
+seen=$(awk -F '\t' -v checks=" $checks " '/^[0-9]+\t/ && index(checks, " " $1 " ") { print $1 }' "$WORK/frames.next" | xargs)
+[ "$seen" = "$checks" ] || fail "next stops at '$seen' of the checks '$checks' of late"
+
 # At the ret of an empty body the entry CFA is back, so the caller shows. An
 # optimized noop has no frame, skip keeps its own.
 "$COMPILER" build "$FIXTURES/frames.tl" --debug --opt-level 2 -o "$WORK/frames-2"

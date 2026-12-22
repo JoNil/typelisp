@@ -20567,6 +20567,8 @@
     [clob : ClobberAcc (ClobberAcc 0 0 false)]
     [ret-gp : i64 0]
     [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
+    ;; -O0 --debug: code after the body keeps lines of its own too.
+    [lines? : bool (and dbg? (bs.compiler-backend-state-unoptimized? st))]
     [merge-ud2? : bool
       (and
         (not dbg?)
@@ -20794,6 +20796,22 @@
                     tr.dst-bi
                     (- (array-length (array-ref busy.regs fb)) 1))]
                 (scratch-at! (&mut ctx) busy fb fi (+ fi 1))))
+            ;; A stub has the line of its failed check, as in the message; an
+            ;; edge must not take the line of the stub before it.
+            (when
+              lines?
+              (mo.mir-fn-builder-note-loc!
+                b
+                (if tr.abort?
+                  (let
+                    [checks (blk-instrs seq tr.from-lbl)]
+                    (dbg-instr-loc
+                      span-index
+                      ispans
+                      ctx.fname
+                      floc
+                      (& (array-ref checks.slots tr.dst-bi))))
+                  floc)))
             (unless
               (if tr.abort?
                 (emit-abort-stub! b (& ctx) fa pi seq tr)
@@ -20852,7 +20870,10 @@
               (&mut tails))
             (if tr.abort?
               (let
-                [shared : i64 (share-abort-stub! b (&mut seen) tr.mir-blk r0)]
+                [shared : i64
+                  (if lines?
+                    tr.mir-blk
+                    (share-abort-stub! b (&mut seen) tr.mir-blk r0))]
                 (set! (array-ref tramps.slots ti).mir-blk shared)
                 (if (= shared tr.mir-blk)
                   (begin
@@ -20917,9 +20938,7 @@
     ;; own. `drop-idle-saves!` moves instructions, so `tails` holds until then.
     (drop-dead-spill-stores! b dse (&mut tails) ctx.anchor?)
     ;; At -O0 each copy of a tail keeps its own lines.
-    (unless
-      (and dbg? (bs.compiler-backend-state-unoptimized? st))
-      (merge-tails! b (& tails)))
+    (unless lines? (merge-tails! b (& tails)))
     (drop-idle-saves! b (& ctx))
     (reuse-bases!
       b
