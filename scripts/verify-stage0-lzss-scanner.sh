@@ -36,9 +36,10 @@ STAGE0_PAYLOAD_SCANNER=${STAGE0_PAYLOAD_SCANNER:-$(stage0_payload_scanner "$comp
 export STAGE0_PAYLOAD_SCANNER
 finish_phase fixtures scanner-build
 
-# Bind the four byte streams to their source symbols via the literal descriptor
-# relocations. Unwind records and unrelated .byte directives are outside those
-# labels. Both compilers must emit exactly the same bytes for each binding.
+# Bind the four byte streams to their source symbols via the relocation in each
+# global's own first word. Unwind records and unrelated .byte directives are
+# outside those labels. Both compilers must emit exactly the same bytes for each
+# binding.
 compile_frames() {
     dir=$1
     printf A > "$dir/a.txt"
@@ -62,10 +63,9 @@ SOURCE
                 name = $1
                 sub(/^_tl_payloads_/, "", name)
                 sub(/:$/, "", name)
-                if (name in references || getline <= 0 || $1 != ".quad" || $2 !~ /^[.]L_tl_bin_/) exit 1
+                if (name in references || getline <= 0 || $1 != ".quad" || $2 !~ /^[.]L_tl_bin_data_/) exit 1
                 sub(/\r$/, "", $2)
                 references[name] = $2
-                sub(/^[.]L_tl_bin_/, ".L_tl_bin_data_", references[name])
                 next
             }
             /^[.]L_tl_bin_data_[^:]+:[[:space:]]*$/ {
