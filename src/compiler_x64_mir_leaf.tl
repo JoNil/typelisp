@@ -11244,7 +11244,7 @@
         (ir.CompilerMaybeSourceLocation.No))]
     [rt : i64 (ty-of bases pi ret-ty true)]
     [sections? : bool (bs.compiler-backend-state-function-sections? st target)]
-    [drec : mir_dbg.MirDebugFn (dbg-record st pi fname (& fsrc) false)]
+    [drec : mir_dbg.MirDebugFn (dbg-record st pi fname (& fsrc) false 0)]
     (mo.mir-fn-builder-begin-block! (&mut b))
     (mo.mir-fn-builder-note-loc! (&mut b) (dbg-loc span-index (& fsrc)))
     (emit-inline-mem-op! (&mut b) tp.abi (Internal) imem)
@@ -21519,8 +21519,14 @@
         (return (None)))
       (let
         [imem : String (bf.compiler-backend-inline-memory-helper pi fname)]
+        ;; -O0 --debug: an ordinary function around the inline form, so that a
+        ;; debugger finds its frame, its lines and its parameters.
         (unless
-          (str.eq (& imem) "")
+          (or
+            (str.eq (& imem) "")
+            (and
+              (bs.compiler-backend-state-debug-info? st)
+              (bs.compiler-backend-state-unoptimized? st)))
           (return
             (Some
               (commit-inline-mem-fn!
