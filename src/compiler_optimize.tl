@@ -91500,6 +91500,9 @@
                   [(Ok) (Result next next-context)]
                   [(Err _) (Result saved context)])))])))))
 
+(define (opt-bce-version-enabled?) : bool
+  false)
+
 (define (opt-bce-version-function-verified-with-context-result
   [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
@@ -112833,7 +112836,10 @@
     [bce-version-start-ms : i64 (cfg compile-profile (profile.now-ms) 0)]
     [bce-gen : i64 s.body-gen]
     [s
-      (if size-opt?
+      ;; Off at every level, and with it the check hoist, tighten and guard
+      ;; merge it runs. Three versioning guards let safe code past a bounds
+      ;; check (#12432, #12434, #12438). Each part returns once it is audited.
+      (if (or size-opt? (not (opt-bce-version-enabled?)))
         s
         (opt-pass-observed
           (opt-loop-only

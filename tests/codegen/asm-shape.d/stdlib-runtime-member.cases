@@ -44,4 +44,5 @@ source tests/integration/copy_call_word.tl
 opt 2
 not-contains tl_mem_copy8_fwd:
 in fn _tl_copy_call_word_copy_words
-count-fixed = 1 call tl_mem_copy8_fwd
+count-fixed = 0 call tl_mem_copy8_fwd
+match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
