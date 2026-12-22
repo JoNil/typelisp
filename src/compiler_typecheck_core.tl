@@ -5100,6 +5100,27 @@
             [(ast.AstType.Never) true]
             [_ false]))])))
 
+;; Whether occurrence `id` is a `__tl_array-take!`, alone in its `unsafe`.
+(define (tc-selected-occurrence-take!
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : typed.TypedOccurrenceId]) : TcSelectedBoolResult
+  (match (typed.typed-occurrence-get! store lease id)
+    [(typed.TypedNodeResult.Err error) (TcSelectedBoolResult.Err error)]
+    [(typed.TypedNodeResult.Ok node)
+      (match (& node.operation)
+        [(typed.TypedOperation.Primitive (typed.TypedPrimitive.Builtin code _))
+          (TcSelectedBoolResult.Ok (= code (tc-selected-form-code-array-take)))]
+        [(typed.TypedOperation.Sequence)
+          (if (= node.child-count 1)
+            (match (typed.typed-child-get! store lease id 0)
+              [(typed.TypedChildResult.Ok child)
+                (tc-selected-occurrence-take! store lease child)]
+              [(typed.TypedChildResult.Err error)
+                (TcSelectedBoolResult.Err error)])
+            (TcSelectedBoolResult.Ok false))]
+        [_ (TcSelectedBoolResult.Ok false)])]))
+
 ;; Whether occurrence `id` diverges (its own type is Never), with the sink
 ;; handed back; a query knows nothing and says no.
 (defenum TcSelectedNeverCheck
@@ -77882,23 +77903,11 @@
                 (and
                   (tc-type-reaches-cleanup? ctx binding-ty)
                   (not
-                    (match (let
-                      [id : typed.TypedOccurrenceId
-                        (typed.TypedOccurrenceId
-                          (typed.typed-handle-copy (& child.handle)))]
-                      (match (typed.typed-occurrence-get!
-                        cap.store
-                        cap.lease
-                        id)
-                        [(typed.TypedNodeResult.Err error)
-                          (TcSelectedBoolResult.Err error)]
-                        [(typed.TypedNodeResult.Ok node)
-                          (TcSelectedBoolResult.Ok
-                            (match (& node.operation)
-                              [(typed.TypedOperation.Primitive
-                                  (typed.TypedPrimitive.Builtin code _))
-                                (= code (tc-selected-form-code-array-take))]
-                              [_ false]))]))
+                    (match (tc-selected-occurrence-take!
+                      cap.store
+                      cap.lease
+                      (typed.TypedOccurrenceId
+                        (typed.typed-handle-copy (& child.handle))))
                       [(TcSelectedBoolResult.Ok value) value]
                       [(TcSelectedBoolResult.Err error)
                         (return (tc-selected-failed error cap))])))]
