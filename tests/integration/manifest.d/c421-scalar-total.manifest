@@ -1,0 +1,7 @@
+# Scalar functions that every backend route has to lower: `unit` values, literal
+# addresses, wide offsets, C calls and a `main` with arguments.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c421_scalar_values|all|0,1,2|tests/integration/c421_scalar_values.tl|42|-|-|-|-
+c421_scalar_c_calls|all|0,1,2|tests/integration/c421_scalar_c_calls.tl|42|-|-|benchmarks/c421_scalar_c_calls/baseline.c|-
+c421_main_args_init|windows|0,1,2|tests/integration/c421_main_args_init.tl|33|-|x y|-|-

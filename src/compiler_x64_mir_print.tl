@@ -1069,6 +1069,7 @@
           (line2 "movq" (reg-name src1 8) (reg-name dst 8)))]
       [(= opcode mir_obj.mir-op-mov-ri)
         (cond
+          [(= flags 2) (line2 "movb" (imm-text imm) (reg-name dst 1))]
           [(and (= imm 0) (= flags 0))
             (line2 "xorl" (reg-name dst 4) (reg-name dst 4))]
           [(and (>= imm 0) (<= imm 4294967295))

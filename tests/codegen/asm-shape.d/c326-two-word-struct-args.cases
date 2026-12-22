@@ -23,13 +23,29 @@ exit 42
 case c326-two-word-struct-args-linux
 source tests/integration/c_abi_two_word_struct_args.tl
 target linux-x86_64
-opt 0 1 2 s
+opt 1 2 s
 mode scalar avx2
 # Both words are on the stack, and the double takes the first vector register.
 in fn _tl_c_abi_two_word_struct_args_call_mixed
 count = 1 ^[[:space:]]+movq %[a-z0-9]+, 0\(%rsp\)$
 count = 1 ^[[:space:]]+movq %[a-z0-9]+, 8\(%rsp\)$
 count = 1 ^[[:space:]]+v?movsd [0-9]+\(%r[bs]p\), %xmm0$
+# The words of two structs and one double are in vector registers.
+in fn _tl_c_abi_two_word_struct_args_call_variadic_fits
+count = 1 ^[[:space:]]+movb \$4, %al$
+
+case c326-two-word-struct-args-linux-opt0
+source tests/integration/c_abi_two_word_struct_args.tl
+target linux-x86_64
+opt 0
+mode scalar avx2
+# As above. The -O0 frame is addressed off %rbp, 112 bytes above %rsp: -112 and
+# -104 are the first two argument words.
+in fn _tl_c_abi_two_word_struct_args_call_mixed
+count = 1 ^[[:space:]]+leaq 112\(%rsp\), %rbp$
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, -112\(%rbp\)$
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, -104\(%rbp\)$
+count = 1 ^[[:space:]]+v?movsd -[0-9]+\(%rbp\), %xmm0$
 # The words of two structs and one double are in vector registers.
 in fn _tl_c_abi_two_word_struct_args_call_variadic_fits
 count = 1 ^[[:space:]]+movb \$4, %al$

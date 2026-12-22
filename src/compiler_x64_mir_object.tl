@@ -4058,6 +4058,11 @@
           false)]
       [(= opcode mir-op-mov-ri)
         (cond
+          ;; Flags 2: the low byte alone, of a register that needs no REX.
+          [(= flags 2)
+            (when (> dst 3) (set! c.valid false))
+            (mir-code-plus-r! c 1 0xb0 dst)
+            (mir-code-le! c imm 1)]
           [(and (= imm 0) (= flags 0))
             (mir-code-rr! c 4 0 0x31 dst false dst false)]
           [(and (>= imm 0) (<= imm 4294967295))
