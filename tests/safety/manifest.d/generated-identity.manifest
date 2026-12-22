@@ -5,3 +5,5 @@ generated_identity_equal|run-exit|tests/safety/generated_identity/equal.tl|42|-
 generated_identity_distinct|check-fail|tests/safety/generated_identity/distinct.tl|tests/safety/generated_identity/distinct.tl:16:1|duplicate value declaration answer
 generated_identity_shadow|check-fail|tests/safety/generated_identity/shadow.tl|tests/safety/generated_identity/shadow.tl:11:10|error[E0506]: unsupported compile-time call string-length: it calls a declaration
 generated_identity_splice|check-fail|tests/safety/generated_identity/splice.tl|tests/safety/generated_identity/splice_dep.tl:15:17|error[E0506]: unsupported compile-time call string-length: it calls a declaration
+generated_identity_mismatch|check-fail|tests/safety/generated_identity/mismatch.tl|tests/safety/generated_identity/mismatch.tl:8:15|error[E0206]: typecheck: macro operand type mismatch: expected i64, got i8
+generated_identity_syntax|check-fail|tests/safety/generated_identity/syntax.tl|tests/safety/generated_identity/syntax.tl:13:1|duplicate value declaration answer
