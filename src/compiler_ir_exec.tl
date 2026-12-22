@@ -7,6 +7,11 @@
 ;; are compared. A difference names the pass:
 ;;   ir-exec|ALARM|function|pass before|pass after|input|before|after
 ;;
+;; Build the compiler with `typelisp build src/main.tl --cfg ir-exec`, then
+;; compile with TYPELISP_IR_EXEC=1. A compile with an alarm exits with status 3;
+;; TYPELISP_IR_EXEC=report only reports, which suits `compile --batch`.
+;; Owned by the C436 campaign. Delete it if that ends without a CI gate.
+;;
 ;; The module keeps its own arithmetic, sizes and effect scan. Asking the
 ;; optimizer for a fact would hide the mistakes this is meant to find. Where the
 ;; scan is unsure it assumes the callee does less, which can miss a wrong pass
@@ -3424,17 +3429,9 @@
     (enabled?)
     (in-arena
       hook.arena
-      (begin
-        (when (= (array-length hook.exec) 0) (set! hook.exec (exec-new)))
-        (set!
-          (array-ref hook.exec 0).reps
-          (own-representations representations))
-        (program!
-          (&mut (array-ref hook.exec 0))
-          bases
-          globals
-          functions
-          externs)))))
+      (when (= (array-length hook.exec) 0) (set! hook.exec (exec-new)))
+      (set! (array-ref hook.exec 0).reps (own-representations representations))
+      (program! (&mut (array-ref hook.exec 0)) bases globals functions externs))))
 
 (define (own-representations [from : (& ir.CompilerIrRepresentationIndex)]) : ir.CompilerIrRepresentationIndex
   (let
