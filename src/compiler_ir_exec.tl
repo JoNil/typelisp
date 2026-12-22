@@ -189,10 +189,18 @@
   200)
 (define work-limit : i64
   60000)
-(define no-offset : i64
+
+;; `obj-canon` of a global no function reads, `obj-type` of a var's frame home.
+(define unread : i64
+  1)
+(define frame-home : i64
+  1)
+
+;; Call names without a symbol.
+(define syscall : i64
   -1)
-(define root-local : i64
-  4611686018427387904)
+(define indirect : i64
+  -2)
 (define open-size : i64
   2147483648)
 
@@ -221,11 +229,9 @@
   (event bool)
   (allocates bool)
   (address-taken bool)
-  ;; 0 none yet, i + 1 parameter i plus ret-offset, -slot - 10 a global's
-  ;; address, -1 mixed, -2 a value of its own
-  (ret-root i64)
-  (ret-offset i64)
-  ;; [write?, root, offset or -1, size or -1], roots as in `ret-root`
+  ;; The place of its result, or -1 when that differs between returns.
+  (result i64)
+  ;; [write?, place, size or -1]
   (effects (__tl_dyn-array i64))
   (effect-count i64))
 
@@ -262,7 +268,7 @@
   (local-count i64)
   (obj-kind (__tl_dyn-array i64))
   (obj-size (__tl_dyn-array i64))
-  ;; a global's type code, t-desc for a descriptor, 1 for a var's frame home
+  ;; a global's type code, or t-desc for a descriptor
   (obj-type (__tl_dyn-array i64))
   (obj-name (__tl_dyn-array i64))
   (obj-text (__tl_dyn-array i64))
@@ -270,7 +276,7 @@
   ;; the input memory a call put into the whole object, and the run it did so
   (obj-source (__tl_dyn-array i64))
   (obj-run (__tl_dyn-array i64))
-  ;; a local's number once it is visible; 1 for a global no function reads
+  ;; a local's number once it is visible
   (obj-canon (__tl_dyn-array i64))
   (canon (__tl_dyn-array i64))
   (canon-count i64)
@@ -298,15 +304,20 @@
   (args (__tl_dyn-array i64))
   (arg-hi (__tl_dyn-array i64))
   (arg-mask (__tl_dyn-array i64))
+  (arg-types (__tl_dyn-array i64))
   (found (__tl_dyn-array i64))
   ;; second word and mask of the value a helper just returned
   (rhi i64)
   (rmask i64)
+  ;; size of the effect a helper just returned
+  (size i64)
   (run i64)
   (seed i64)
   (work i64)
   (events i64)
   (quiet imap.Map)
+  (before ExecLog)
+  (log ExecLog)
   (fault i64)
   (info i64)
   ;; report
@@ -324,84 +335,51 @@
 (define (words [n : i64]) : (__tl_dyn-array i64)
   (__tl_make-array i64 n))
 
-(define (exec-new) : Exec
-  (Exec
-    0
-    (ir.compiler-ir-representation-index-empty)
-    (__tl_make-array ExecFn 0)
-    0
-    (imap.new)
-    (__tl_make-array ExecCallee 0)
-    0
-    (imap.new)
-    (imap.new)
-    (words 1024)
-    0
-    -1
-    (words 256)
-    0
-    (words 32)
-    0
-    (words 0)
-    (words 0)
-    (imap.new)
-    0
-    0
-    (words slot-count)
-    (words slot-count)
-    (words slot-count)
-    (words slot-count)
-    (words slot-count)
-    (words slot-count)
-    (words slot-count)
-    (words slot-count)
-    (words slot-count)
-    (words slot-count)
-    0
-    (__tl_make-array String 256)
-    0
-    (imap.new)
-    (imap.new)
-    false
-    (words 96)
-    0
-    (words memory-size)
-    (words memory-size)
-    (words memory-size)
-    (words memory-size)
-    (words memory-size)
-    0
-    (words 0)
-    (words 0)
-    (words 0)
-    (words 0)
-    (words 1024)
-    (words 64)
-    (words 64)
-    (words 64)
-    (words memory-size)
-    0
-    0
-    0
-    0
-    0
-    0
-    (imap.new)
-    0
-    0
-    (__tl_make-array String 128)
-    (words 128)
-    0
-    0
-    0
-    0
-    0
-    (imap.new)
-    (imap.new)
-    ""))
-
-(define (log-new) : ExecLog
-  (ExecLog (words (* 6 record-count)) 0 0 0))
+;; One state, zero but for the storage of fixed size.
+(define (exec-new) : (__tl_dyn-array Exec)
+  (let
+    [cell (__tl_make-array Exec 1)]
+    [x (&mut (array-ref cell 0))]
+    (set! x.form-index (imap.new))
+    (set! x.callee-index (imap.new))
+    (set! x.links (imap.new))
+    (set! x.ids (imap.new))
+    (set! x.fixed (imap.new))
+    (set! x.hints (imap.new))
+    (set! x.quiet (imap.new))
+    (set! x.seen (imap.new))
+    (set! x.partial (imap.new))
+    (set! x.buf (words 1024))
+    (set! x.fixes (words 256))
+    (set! x.consts (words 32))
+    (set! x.pool (words 96))
+    (set! x.tmp (words 1024))
+    (set! x.args (words 64))
+    (set! x.arg-hi (words 64))
+    (set! x.arg-mask (words 64))
+    (set! x.arg-types (words 64))
+    (set! x.reason-hits (words 128))
+    (set! x.obj-kind (words slot-count))
+    (set! x.obj-size (words slot-count))
+    (set! x.obj-type (words slot-count))
+    (set! x.obj-name (words slot-count))
+    (set! x.obj-text (words slot-count))
+    (set! x.obj-gen (words slot-count))
+    (set! x.obj-source (words slot-count))
+    (set! x.obj-run (words slot-count))
+    (set! x.obj-canon (words slot-count))
+    (set! x.canon (words slot-count))
+    (set! x.mem-key (words memory-size))
+    (set! x.mem-val (words memory-size))
+    (set! x.mem-mask (words memory-size))
+    (set! x.mem-gen (words memory-size))
+    (set! x.mem-used (words memory-size))
+    (set! x.found (words memory-size))
+    (set! x.texts (__tl_make-array String 256))
+    (set! x.reasons (__tl_make-array String 128))
+    (set! x.before.records (words (* 6 record-count)))
+    (set! x.log.records (words (* 6 record-count)))
+    cell))
 
 (define (mix [a : i64] [b : i64]) : i64
   (let
@@ -624,7 +602,7 @@
     (and (>= slot 0) (< slot x.obj-count))
     (and (>= slot local-base) (< slot (+ local-base x.local-count)))))
 
-(define (local-address? [x : (& Exec)] [v : i64]) : bool
+(define (local? [x : (& Exec)] [v : i64]) : bool
   (let
     [slot (address-slot v)]
     (and (>= slot local-base) (live-slot? x slot))))
@@ -632,7 +610,7 @@
 ;; An address as both versions see it: a local object is known by the order in
 ;; which such objects first became visible, not by when it was made.
 (define (canonical! [x : (&mut Exec)] [v : i64]) : i64
-  (if (not (local-address? x v))
+  (if (not (local? x v))
     v
     (let
       [slot (address-slot v)]
@@ -991,25 +969,18 @@
   [address : i64]
   [amask : i64]
   [ty : i64]
-  [v : i64]
-  [hi : i64]
-  [mask : i64]) : unit
+  [v : i64]) : unit
   (let
     [w (width ty)]
-    (when
-      (and (> w 0) (access! x address amask w))
-      (if (= (array-ref x.obj-kind (address-slot address)) obj-static)
-        (fail! x end-unknown (reason! x "write to a constant"))
-        (begin
-          (write!
-            x
-            address
-            (if (> w 8)
-              8
-              w)
-            v
-            mask)
-          (when (> w 8) (write! x (+ address 8) 8 hi (shr mask 8))))))))
+    [hi x.rhi]
+    [mask x.rmask]
+    (cond
+      [(or (= w 0) (not (access! x address amask w))) unit]
+      [(= (array-ref x.obj-kind (address-slot address)) obj-static)
+        (fail! x end-unknown (reason! x "write to a constant"))]
+      [else
+        (write! x address (smaller w 8) v mask)
+        (when (> w 8) (write! x (+ address 8) 8 hi (shr mask 8)))])))
 
 ;; `step` is the unit the copy moves at a time; overlap shows for the forward
 ;; copies, which are the loops they replace.
@@ -1101,16 +1072,24 @@
     b))
 
 ;; --- decoding ---------------------------------------------------------------
+(define (resized [from : (& (__tl_dyn-array i64))] [n : i64] [size : i64]) : (__tl_dyn-array
+    i64)
+  (let
+    [out (words size)]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref out i) (array-ref from i)))
+    out))
+
 (define (put! [x : (&mut Exec)] [v : i64]) : unit
   (when
     (>= x.len (array-length x.buf))
-    (let
-      [bigger (words (* 2 x.len))]
-      (for [i (iterator.range 0 x.len)]
-        (set! (array-ref bigger i) (array-ref x.buf i)))
-      (set! x.buf bigger)))
+    (set! x.buf (resized (& x.buf) x.len (* 2 x.len))))
   (set! (array-ref x.buf x.len) v)
   (+= x.len 1))
+
+(define (pair! [x : (&mut Exec)] [kind : i64] [v : i64]) : unit
+  (put! x kind)
+  (put! x v))
 
 (define (record! [x : (&mut Exec)] [op : i64] [dst : i64] [ty : i64] [n : i64]) : unit
   (when (>= x.open 0) (set! (array-ref x.buf (+ x.open 1)) x.len))
@@ -1128,60 +1107,45 @@
 (define (label! [x : (&mut Exec)] [label : i64]) : unit
   (when
     (>= x.fix-count (array-length x.fixes))
-    (let
-      [bigger (words (* 2 x.fix-count))]
-      (for [i (iterator.range 0 x.fix-count)]
-        (set! (array-ref bigger i) (array-ref x.fixes i)))
-      (set! x.fixes bigger)))
+    (set! x.fixes (resized (& x.fixes) x.fix-count (* 2 x.fix-count))))
   (set! (array-ref x.fixes x.fix-count) x.len)
   (+= x.fix-count 1)
   (put! x label))
 
-(define (const! [x : (&mut Exec)] [v : i64]) : unit
-  (put! x k-const)
-  (put! x v))
-
 (define (operand! [x : (&mut Exec)] [value : (& ir.CompilerIrValue)] [ty : i64]) : unit
   (match value
-    [(Var id)
-      (put! x k-var)
-      (put! x id)]
+    [(Var id) (pair! x k-var id)]
     [(Global name)
       (let
         [slot (global! x name)]
         (if (has? (array-ref x.obj-type slot) t-inline-cell)
-          (const! x (slot-address slot))
-          (begin
-            (put! x k-cell)
-            (put! x slot))))]
-    [(GlobalAddr name) (const! x (slot-address (global! x name)))]
-    [(Function name) (const! x (slot-address (function! x name)))]
+          (pair! x k-const (slot-address slot))
+          (pair! x k-cell slot)))]
+    [(GlobalAddr name) (pair! x k-const (slot-address (global! x name)))]
+    [(Function name) (pair! x k-const (slot-address (function! x name)))]
     [(I64 v)
       (when
         (< x.const-count 32)
         (set! (array-ref x.consts x.const-count) v)
         (+= x.const-count 1))
-      (const! x v)]
+      (pair! x k-const v)]
     [(F64 bits)
-      (const!
+      (pair!
         x
+        k-const
         (if (and (has? ty t-float) (= (width ty) 4))
           (cast
             (cfloat.compiler-float-f32-bits-from-f64 (math.f64-from-bits bits))
             : i64)
           (cast bits : i64)))]
-    [(Bool b)
-      (const!
-        x
-        (if b
-          1
-          0))]
-    [(Char c) (const! x (cast c : i64))]
+    [(Bool b) (pair! x k-const (truth b))]
+    [(Char c) (pair! x k-const (cast c : i64))]
     [(or (String payload) (Bytes payload))
-      (put! x k-text)
-      (put! x (text! x payload))]
-    [(StrDesc payload) (const! x (slot-address (descriptor! x payload)))]
-    [(or (Unit) (RuntimeGlobal _) (StaticArray _)) (const! x 0)]))
+      (let
+        [slot (text! x payload)]
+        (pair! x k-text slot))]
+    [(StrDesc payload) (pair! x k-const (slot-address (descriptor! x payload)))]
+    [(or (Unit) (RuntimeGlobal _) (StaticArray _)) (pair! x k-const 0)]))
 
 (define (unsupported! [x : (&mut Exec)] [dst : i64] [reason : String]) : unit
   (record! x op-unsupported dst 0 0)
@@ -1279,7 +1243,7 @@
     [n (ir.compiler-ir-call-args-count args)]
     [index (imap.get-value-or (& x.callee-index) name -1)]
     [special
-      (if (and (>= name 0) (or (< index 0) (not (has-body? x index))))
+      (if (and (>= name 0) (or (< index 0) (not (known? x index))))
         (runtime-op (& (link-name x name)))
         -100)]
     (cond
@@ -1323,12 +1287,6 @@
         0)]
     [(< signature 0) 0]
     [else (listed-type x signature i)]))
-
-(define (has-body? [x : (& Exec)] [index : i64]) : bool
-  (contains-form? x (array-ref x.callees index).name))
-
-(define (contains-form? [x : (& Exec)] [name : i64]) : bool
-  (imap.contains? (& x.form-index) name))
 
 (define (listed-type [x : (& Exec)] [list : i64] [i : i64]) : i64
   (if (< i (ast.ast-type-list-store-len x.bases list))
@@ -1420,7 +1378,7 @@
     [(EntryEnvp dst)
       (record! x op-input dst (+ 8 t-ptr) 0)
       (put! x 2)]
-    [(Syscall dst args) (call! x dst -1 (& (Unit)) args (+ 8 t-signed) -1)]
+    [(Syscall dst args) (call! x dst syscall (& (Unit)) args (+ 8 t-signed) -1)]
     [(Call dst name args ty)
       (call!
         x
@@ -1469,7 +1427,14 @@
       (let
         [signature (ir.ir-type-unpack ty)]
         [result (type-code x (& (ir.compiler-ir-signature-result signature)))]
-        (call! x vars -2 (& callee) args result (parameter-list (& signature)))
+        (call!
+          x
+          vars
+          indirect
+          (& callee)
+          args
+          result
+          (parameter-list (& signature)))
         (one! x op-return -1 result (& (Var vars))))]
     ;; extra: the global
     [(Store name value ty)
@@ -1512,7 +1477,7 @@
       (call!
         x
         payload.dst
-        -2
+        indirect
         (& payload.callee)
         (& payload.args)
         (type-code x (& payload.ty))
@@ -1521,7 +1486,7 @@
       (call!
         x
         payload.dst
-        -2
+        indirect
         (& payload.callee)
         (& payload.args)
         (type-code x (& payload.ty))
@@ -1616,14 +1581,6 @@
     a
     b))
 
-(define (first-words [from : (& (__tl_dyn-array i64))] [n : i64]) : (__tl_dyn-array
-    i64)
-  (let
-    [out (words n)]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref out i) (array-ref from i)))
-    out))
-
 ;; The function `decode!` just read, as a form that can be kept.
 ;; The parameter that points at the memory for the result, or -1.
 (define (output-index [abi : (& ir.CompilerIrFunctionAbi)]) : i64
@@ -1651,332 +1608,265 @@
           (+ vars 1)
           (array-ref x.var-types vars)
           pass
-          (first-words (& x.buf) x.len)
+          (resized (& x.buf) x.len x.len)
           list
-          (first-words (& x.var-types) (+ vars 1))
-          (first-words (& x.homes) (+ vars 1))
-          (first-words (& x.consts) x.const-count)))]))
+          (resized (& x.var-types) (+ vars 1) (+ vars 1))
+          (resized (& x.homes) (+ vars 1) (+ vars 1))
+          (resized (& x.consts) x.const-count x.const-count)))]))
 
 ;; --- what a call can do -----------------------------------------------------
-(define (operand-root
+;; A place is what the scan knows of a pointer: 0 nothing, 1 memory of the
+;; function's own, else an address. Slots from `param-slots` on stand for the
+;; parameters, the offset `anywhere` for one that is not known.
+(define param-slots : i64
+  1048576)
+(define anywhere : i64
+  4294967295)
+
+(define (moved [place : i64] [delta : i64]) : i64
+  (cond
+    [(<= place 1) place]
+    [(or (< delta 0) (= (address-offset place) anywhere))
+      (bit-or place anywhere)]
+    [else (+ place delta)]))
+
+(define (merged [a : i64] [b : i64]) : i64
+  (cond
+    [(or (= b 0) (= a b)) a]
+    [(= a 0) b]
+    [(and (> a 1) (and (> b 1) (= (address-slot a) (address-slot b))))
+      (bit-or a anywhere)]
+    [else 1]))
+
+(define (operand-place
   [x : (& Exec)]
   [f : (& ExecFn)]
-  [roots : (& (__tl_dyn-array i64))]
+  [places : (& (__tl_dyn-array i64))]
   [at : i64]) : i64
   (let
     [v (array-ref f.code (+ at 1))]
+    [kind (array-ref f.code at)]
     (cond
-      [(= (array-ref f.code at) k-var) (array-ref roots (* 2 v))]
+      [(= kind k-var) (array-ref places v)]
       [(and
-          (= (array-ref f.code at) k-const)
-          (and
-            (live-slot? x (address-slot v))
-            (global-slot? x (address-slot v))))
-        (- -10 (address-slot v))]
+          (= kind k-const)
+          (and (live-slot? x (address-slot v)) (global? x (address-slot v))))
+        v]
       [else 0])))
 
-(define (operand-offset
-  [f : (& ExecFn)]
-  [roots : (& (__tl_dyn-array i64))]
-  [at : i64]) : i64
-  (let
-    [v (array-ref f.code (+ at 1))]
-    (if (= (array-ref f.code at) k-var)
-      (array-ref roots (+ (* 2 v) 1))
-      (address-offset v))))
-
-(define (global-slot? [x : (& Exec)] [slot : i64]) : bool
+(define (global? [x : (& Exec)] [slot : i64]) : bool
   (and
     (!= (array-ref x.obj-name slot) 0)
     (!= (array-ref x.obj-kind slot) obj-function)))
 
-;; Merge a root into what is known of `var`: another root is no root, another
-;; offset of the same root is an unknown offset.
-(define (note-root!
-  [roots : (&mut (__tl_dyn-array i64))]
-  [var : i64]
-  [root : i64]
-  [offset : i64]) : unit
-  (let
-    [at (* 2 var)]
-    [old (array-ref roots at)]
-    (cond
-      [(= root 0) unit]
-      [(= old 0)
-        (set! (array-ref roots at) root)
-        (set! (array-ref roots (+ at 1)) offset)]
-      [(!= old root) (set! (array-ref roots at) root-local)]
-      [(!= (array-ref roots (+ at 1)) offset)
-        (set! (array-ref roots (+ at 1)) no-offset)]
-      [else unit])))
-
 (define (add-effect!
-  [callee : (&mut ExecCallee)]
+  [own : (&mut ExecCallee)]
   [write : i64]
-  [root : i64]
-  [offset : i64]
-  [size : i64]) : bool
-  (when (= root root-local) (return false))
-  (when
-    (= root 0)
-    (let
-      [new? (and (= write 1) (not callee.event))]
-      (when new? (set! callee.event true))
-      (return new?)))
-  (for [i (iterator.range 0 callee.effect-count)]
+  [place : i64]
+  [size : i64]) : unit
+  (when (or (= place 1) (and (= place 0) (= write 0))) (return unit))
+  (when (= write 1) (set! own.event true))
+  (for [i (iterator.range 0 own.effect-count)]
     (when
       (and
-        (= (array-ref callee.effects (* 4 i)) write)
-        (= (array-ref callee.effects (+ (* 4 i) 1)) root)
-        (= (array-ref callee.effects (+ (* 4 i) 2)) offset)
-        (= (array-ref callee.effects (+ (* 4 i) 3)) size))
-      (return false)))
-  (when (= write 1) (set! callee.event true))
+        (= (effect own i 0) write)
+        (and (= (effect own i 1) place) (= (effect own i 2) size)))
+      (return unit)))
   (let
-    [at (* 4 callee.effect-count)]
-    (when
-      (>= at (array-length callee.effects))
-      (let
-        [new? (not callee.event)]
-        (set! callee.event true)
-        (return new?)))
-    (set! (array-ref callee.effects at) write)
-    (set! (array-ref callee.effects (+ at 1)) root)
-    (set! (array-ref callee.effects (+ at 2)) offset)
-    (set! (array-ref callee.effects (+ at 3)) size)
-    (+= callee.effect-count 1)
-    true))
+    [at (* 3 own.effect-count)]
+    (if (or (= place 0) (>= at (array-length own.effects)))
+      (set! own.event true)
+      (begin
+        (set! (array-ref own.effects at) write)
+        (set! (array-ref own.effects (+ at 1)) place)
+        (set! (array-ref own.effects (+ at 2)) size)
+        (+= own.effect-count 1)))))
 
-(define (joined-offset [a : i64] [b : i64]) : i64
-  (if (or (< a 0) (< b 0))
-    no-offset
-    (+ a b)))
+(define (effect [callee : (& ExecCallee)] [i : i64] [field : i64]) : i64
+  (array-ref callee.effects (+ (* 3 i) field)))
 
-;; One round over function `index`; whether its summary grew.
+;; One round over function `index`; whether its summary changed.
 (define (scan! [x : (&mut Exec)] [index : i64]) : bool
   (let
     [f (& (array-ref x.forms index))]
-    [roots (words (* 2 f.vars))]
+    [places (words f.vars)]
     [own (replace! (array-ref x.callees index) (callee-new f.name f.ret))]
-    [changed? : bool false]
-    (set! own.ret-root 0)
+    [old (summary-key (& own))]
+    (set! own.result 0)
     (for [i (iterator.range 0 (/ (array-length f.params) 2))]
-      (set! (array-ref roots (* 2 (array-ref f.params (* 2 i)))) (+ i 1)))
+      (set!
+        (array-ref places (array-ref f.params (* 2 i)))
+        (slot-address (+ param-slots i))))
+    ;; Twice for the places a loop carries round, then once for the effects.
     (for [round (iterator.range 0 3)]
       (let
-        [last? (= round 2)]
         [pc : i64 0]
         (while (< pc (array-length f.code))
-          (let
-            [op (array-ref f.code pc)]
-            [dst (array-ref f.code (+ pc 2))]
-            [w (width (array-ref f.code (+ pc 3)))]
-            [n (array-ref f.code (+ pc 4))]
-            [o (+ pc 5)]
-            [e (+ o (* 2 n))]
-            [root
-              (if (> n 0)
-                (operand-root x f (& roots) o)
-                0)]
-            [offset
-              (if (> n 0)
-                (operand-offset f (& roots) o)
-                0)]
-            (when
-              last?
-              (for [i (iterator.range 0 n)]
-                (when
-                  (= (array-ref f.code (+ o (* 2 i))) k-cell)
-                  (when
-                    (add-effect!
-                      (&mut own)
-                      0
-                      (- -10 (array-ref f.code (+ (+ o (* 2 i)) 1)))
-                      0
-                      -1)
-                    (set! changed? true)))))
-            (cond
-              [(or (= op op-copy) (= op op-cast))
-                (note-root! (&mut roots) dst root offset)]
-              [(or (= op op-addr) (= op op-heap))
-                (when (= op op-heap) (set! own.allocates true))
-                (note-root! (&mut roots) dst root-local 0)]
-              [(= op op-gep)
-                (note-root!
-                  (&mut roots)
-                  dst
-                  root
-                  (if (= (array-ref f.code (+ o 2)) k-const)
-                    (joined-offset
-                      offset
-                      (* (array-ref f.code e) (array-ref f.code (+ o 3))))
-                    no-offset))]
-              [(or (= op op-phi) (or (= op op-select) (= op op-pack)))
-                (for [i (iterator.range 0 n)]
-                  (let
-                    [at (+ o (* 2 i))]
-                    (note-root!
-                      (&mut roots)
-                      dst
-                      (operand-root x f (& roots) at)
-                      (operand-offset f (& roots) at))))]
-              [(and (= op op-word) (= (array-ref f.code e) 0))
-                (note-root! (&mut roots) dst root offset)]
-              [(= op op-call)
-                (when
-                  (scan-call! x f (&mut own) (&mut roots) pc last?)
-                  (set! changed? true))]
-              [(not last?) unit]
-              [(= op op-load)
-                (when
-                  (and (!= root 0) (add-effect! (&mut own) 0 root offset w))
-                  (set! changed? true))]
-              [(= op op-store)
-                (when
-                  (add-effect! (&mut own) 1 root offset w)
-                  (set! changed? true))]
-              [(= op op-store-cell)
-                (when
-                  (add-effect! (&mut own) 1 (- -10 (array-ref f.code e)) 0 w)
-                  (set! changed? true))]
-              [(or (= op op-copy-bytes) (and (>= op op-zero) (<= op op-copy8)))
-                (let
-                  [size
-                    (if (= op op-copy-bytes)
-                      (array-ref f.code e)
-                      -1)]
-                  [from (operand-root x f (& roots) (+ o 2))]
-                  (when
-                    (add-effect! (&mut own) 1 root offset size)
-                    (set! changed? true))
-                  (when
-                    (and (!= op op-zero) (and (!= op op-fill8) (!= from 0)))
-                    (when
-                      (add-effect!
-                        (&mut own)
-                        0
-                        from
-                        (operand-offset f (& roots) (+ o 2))
-                        size)
-                      (set! changed? true))))]
-              [(= op op-unsupported)
-                (unless own.event (set! changed? true))
-                (set! own.event true)]
-              [(= op op-return) (note-result! (&mut own) root offset)]
-              [else unit])
-            (set! pc (array-ref f.code (+ pc 1)))))))
-    (set! (array-ref x.callees index) own)
-    changed?))
+          (scan-places! x f (&mut places) pc)
+          (when (= round 2) (scan-effects! x f (&mut own) (& places) pc))
+          (set! pc (array-ref f.code (+ pc 1))))))
+    (let
+      [changed? (!= old (summary-key (& own)))]
+      (set! (array-ref x.callees index) own)
+      changed?)))
 
-(define (note-result! [own : (&mut ExecCallee)] [root : i64] [offset : i64]) : unit
-  (let
-    [root
-      (if (or (= root 0) (= root root-local))
-        -2
-        root)]
-    (cond
-      [(= own.ret-root 0)
-        (set! own.ret-root root)
-        (set! own.ret-offset offset)]
-      [(or (!= own.ret-root root) (and (!= root -2) (!= own.ret-offset offset)))
-        (set! own.ret-root -1)]
-      [else unit])
-    (when
-      (and (!= own.ret-root -2) (< own.ret-offset 0))
-      (set! own.ret-root -1))))
+(define (summary-key [own : (& ExecCallee)]) : i64
+  (mix
+    (mix own.effect-count own.result)
+    (+ (truth own.event) (* 2 (truth own.allocates)))))
 
-(define (import-effects!
+(define (scan-places!
   [x : (& Exec)]
   [f : (& ExecFn)]
-  [own : (&mut ExecCallee)]
-  [roots : (& (__tl_dyn-array i64))]
-  [args : i64]
-  [n : i64]
-  [callee : (& ExecCallee)]) : bool
+  [places : (&mut (__tl_dyn-array i64))]
+  [pc : i64]) : unit
   (let
-    [changed? : bool
-      (or
-        (and callee.allocates (not own.allocates))
-        (and callee.event (not own.event)))]
-    (when callee.allocates (set! own.allocates true))
-    (when callee.event (set! own.event true))
-    (for [i (iterator.range 0 callee.effect-count)]
-      (let
-        [write (array-ref callee.effects (* 4 i))]
-        [root (array-ref callee.effects (+ (* 4 i) 1))]
-        [offset (array-ref callee.effects (+ (* 4 i) 2))]
-        [size (array-ref callee.effects (+ (* 4 i) 3))]
-        [at (+ args (* 2 (- root 1)))]
-        (when
-          (cond
-            [(< root 0) (add-effect! own write root offset size)]
-            [(> root n) false]
-            [(and (= write 0) (= (operand-root x f roots at) 0)) false]
-            [else
-              (add-effect!
-                own
-                write
-                (operand-root x f roots at)
-                (joined-offset (operand-offset f roots at) offset)
-                size)])
-          (set! changed? true))))
-    changed?))
-
-(define (scan-call!
-  [x : (& Exec)]
-  [f : (& ExecFn)]
-  [own : (&mut ExecCallee)]
-  [roots : (&mut (__tl_dyn-array i64))]
-  [pc : i64]
-  [last? : bool]) : bool
-  (let
-    [n (- (array-ref f.code (+ pc 4)) 1)]
-    [args (+ pc 7)]
-    [e (+ args (* 2 n))]
+    [op (array-ref f.code pc)]
     [dst (array-ref f.code (+ pc 2))]
-    [index (array-ref f.code (+ e 1))]
-    [sret (array-ref f.code (+ e 2))]
-    [changed? : bool false]
-    [known? (and (>= index 0) (has-body? x index))]
-    (when
-      (>= sret 0)
-      (note-root! roots dst (operand-root x f roots (+ args (* 2 sret))) 0))
-    (when
-      known?
-      (let
-        [ret-root (array-ref x.callees index).ret-root]
-        [at (+ args (* 2 (- ret-root 1)))]
-        (when
-          (and (> ret-root 0) (<= ret-root n))
-          (note-root!
-            roots
-            dst
-            (operand-root x f roots at)
-            (joined-offset
-              (operand-offset f roots at)
-              (array-ref x.callees index).ret-offset)))))
-    (unless last? (return false))
-    (when
-      known?
-      (return
-        (import-effects! x f own roots args n (& (array-ref x.callees index)))))
-    ;; Code without a body can read and write what its arguments point at.
-    (unless own.event (set! changed? true))
-    (set! own.event true)
+    [n (array-ref f.code (+ pc 4))]
+    [o (+ pc 5)]
+    [e (+ o (* 2 n))]
+    [first
+      (if (> n 0)
+        (operand-place x f places o)
+        0)]
+    [place : i64 0]
+    (when (< dst 0) (return unit))
+    (cond
+      [(or (= op op-copy) (= op op-cast)) (set! place first)]
+      [(or (= op op-addr) (= op op-heap)) (set! place 1)]
+      [(= op op-gep)
+        (set!
+          place
+          (moved
+            first
+            (if (= (array-ref f.code (+ o 2)) k-const)
+              (* (array-ref f.code e) (array-ref f.code (+ o 3)))
+              -1)))]
+      [(or (= op op-phi) (or (= op op-select) (= op op-pack)))
+        (for [i (iterator.range 0 n)]
+          (set! place (merged place (operand-place x f places (+ o (* 2 i))))))]
+      [(and (= op op-word) (= (array-ref f.code e) 0)) (set! place first)]
+      [(= op op-call)
+        (let
+          [index (array-ref f.code (+ e 1))]
+          [sret (array-ref f.code (+ e 2))]
+          (cond
+            [(>= sret 0)
+              (set! place (operand-place x f places (+ o (* 2 (+ sret 1)))))]
+            [(and (>= index 0) (> (array-ref x.callees index).result 1))
+              (set!
+                place
+                (in-caller x f places o n (array-ref x.callees index).result))]
+            [else unit]))]
+      [else unit])
+    (set! (array-ref places dst) (merged (array-ref places dst) place))))
+
+;; A place of a callee as its caller sees it, for the call with operands at `o`.
+(define (in-caller
+  [x : (& Exec)]
+  [f : (& ExecFn)]
+  [places : (& (__tl_dyn-array i64))]
+  [o : i64]
+  [n : i64]
+  [place : i64]) : i64
+  (let
+    [i (- (address-slot place) param-slots)]
+    [offset (address-offset place)]
+    (cond
+      [(< i 0) place]
+      [(>= (+ i 1) n) 1]
+      [else
+        (moved
+          (operand-place x f places (+ o (* 2 (+ i 1))))
+          (if (= offset anywhere)
+            -1
+            offset))])))
+
+(define (scan-effects!
+  [x : (& Exec)]
+  [f : (& ExecFn)]
+  [own : (&mut ExecCallee)]
+  [places : (& (__tl_dyn-array i64))]
+  [pc : i64]) : unit
+  (let
+    [op (array-ref f.code pc)]
+    [w (width (array-ref f.code (+ pc 3)))]
+    [n (array-ref f.code (+ pc 4))]
+    [o (+ pc 5)]
+    [e (+ o (* 2 n))]
+    [first
+      (if (> n 0)
+        (operand-place x f places o)
+        0)]
     (for [i (iterator.range 0 n)]
-      (let
-        [root (operand-root x f roots (+ args (* 2 i)))]
-        [offset (operand-offset f roots (+ args (* 2 i)))]
-        (when
-          (!= root 0)
-          (when (add-effect! own 0 root offset -1) (set! changed? true))
+      (when
+        (= (array-ref f.code (+ o (* 2 i))) k-cell)
+        (add-effect!
+          own
+          0
+          (slot-address (array-ref f.code (+ (+ o (* 2 i)) 1)))
+          -1)))
+    (cond
+      [(= op op-load) (add-effect! own 0 first w)]
+      [(= op op-store) (add-effect! own 1 first w)]
+      [(= op op-store-cell)
+        (add-effect! own 1 (slot-address (array-ref f.code e)) w)]
+      [(= op op-heap) (set! own.allocates true)]
+      [(or (= op op-copy-bytes) (and (>= op op-zero) (<= op op-copy8)))
+        (let
+          [size
+            (if (= op op-copy-bytes)
+              (array-ref f.code e)
+              -1)]
+          (add-effect! own 1 first size)
           (when
-            (has? (array-ref f.code (+ (+ e 3) i)) t-mut)
-            (when (add-effect! own 1 root offset -1) (set! changed? true))))))
-    changed?))
+            (>= op op-move)
+            (add-effect! own 0 (operand-place x f places (+ o 2)) size))
+          (when
+            (= op op-copy-bytes)
+            (add-effect! own 0 (operand-place x f places (+ o 2)) size)))]
+      [(= op op-unsupported) (set! own.event true)]
+      [(= op op-return)
+        (let
+          [place
+            (if (= first 0)
+              1
+              first)]
+          (cond
+            [(= (bit-and place anywhere) anywhere) (set! own.result -1)]
+            [(or (= own.result 0) (= own.result place)) (set! own.result place)]
+            [else (set! own.result -1)]))]
+      [(and (= op op-call) (known? x (array-ref f.code (+ e 1))))
+        (let
+          [callee (& (array-ref x.callees (array-ref f.code (+ e 1))))]
+          (when callee.event (set! own.event true))
+          (when callee.allocates (set! own.allocates true))
+          (for [i (iterator.range 0 callee.effect-count)]
+            (add-effect!
+              own
+              (effect callee i 0)
+              (in-caller x f places o n (effect callee i 1))
+              (effect callee i 2))))]
+      ;; Code without a body can read and write what its arguments point at.
+      [(= op op-call)
+        (set! own.event true)
+        (for [i (iterator.range 1 n)]
+          (let
+            [place (moved (operand-place x f places (+ o (* 2 i))) -1)]
+            (add-effect! own 0 place -1)
+            (when
+              (has? (array-ref f.code (+ (+ e 2) i)) t-mut)
+              (add-effect! own 1 place -1))))]
+      [else unit])))
+
+(define (known? [x : (& Exec)] [index : i64]) : bool
+  (and
+    (>= index 0)
+    (imap.contains? (& x.form-index) (array-ref x.callees index).name)))
 
 (define (callee-new [name : i64] [ret : i64]) : ExecCallee
-  (ExecCallee name ret (words 0) -1 false false false 0 0 (words 192) 0))
+  (ExecCallee name ret (words 0) -1 false false false 0 (words 144) 0))
 
 ;; --- running ----------------------------------------------------------------
 ;; The operand at `at`; its second word and mask are left in `rhi` and `rmask`.
@@ -1988,20 +1878,17 @@
     (set! x.rmask 255)
     (cond
       [(= kind k-const) v]
-      [(= kind k-var)
-        (let
-          [home (array-ref x.home v)]
-          (if (= home 0)
-            (begin
-              (set! x.rhi (array-ref x.hi v))
-              (set! x.rmask (array-ref x.mask v))
-              (array-ref x.lo v))
-            (load! x home 255 (word-type (array-ref f.types v)))))]
       [(= kind k-cell) (load! x (slot-address v) 255 (array-ref x.obj-type v))]
-      [else
+      [(= kind k-text)
         (set! x.rhi (array-ref x.obj-size v))
         (set! x.rmask 65535)
-        (slot-address v)])))
+        (slot-address v)]
+      [(!= (array-ref x.home v) 0)
+        (load! x (array-ref x.home v) 255 (word-type (array-ref f.types v)))]
+      [else
+        (set! x.rhi (array-ref x.hi v))
+        (set! x.rmask (array-ref x.mask v))
+        (array-ref x.lo v)])))
 
 (define (word-type [ty : i64]) : i64
   (if (= (width ty) 0)
@@ -2013,51 +1900,60 @@
     [v (raw-value! x f at)]
     (resolved! x v)))
 
+;; An operand used as a `ty`.
 (define (typed! [x : (&mut Exec)] [f : (& ExecFn)] [at : i64] [ty : i64]) : i64
   (let
     [v (raw-value! x f at)]
     (norm (used-as! x v ty) ty)))
 
-(define (define!
+;; Give a var the value `v`, whose second word and mask are in `rhi` and `rmask`.
+(define (define! [x : (&mut Exec)] [var : i64] [ty : i64] [v : i64]) : unit
+  (cond
+    [(< var 0) unit]
+    [(!= (array-ref x.home var) 0)
+      (store! x (array-ref x.home var) 255 (larger 8 (bit-and (width ty) 16)) v)]
+    [else
+      (set! (array-ref x.lo var) v)
+      (set! (array-ref x.hi var) x.rhi)
+      (set! (array-ref x.mask var) x.rmask)]))
+
+(define (define-word!
   [x : (&mut Exec)]
   [var : i64]
   [ty : i64]
   [v : i64]
-  [hi : i64]
   [mask : i64]) : unit
-  (when
-    (>= var 0)
+  (set! x.rhi 0)
+  (set! x.rmask (norm-mask mask ty))
+  (define! x var ty (norm v ty)))
+
+;; Give a var a value that is only moved, which may be an input word.
+(define (move! [x : (&mut Exec)] [var : i64] [ty : i64] [v : i64]) : unit
+  (if (and
+    (= x.rmask m-input)
+    (and (= (bit-and ty (+ t-ptr t-nominal)) 0) (= (width (word-type ty)) 8)))
+    (define! x var ty v)
     (let
-      [home (array-ref x.home var)]
-      (if (= home 0)
-        (begin
-          (set! (array-ref x.lo var) v)
-          (set! (array-ref x.hi var) hi)
-          (set! (array-ref x.mask var) mask))
-        (store!
-          x
-          home
-          255
-          (if (> (width ty) 8)
-            ty
-            8)
-          v
-          hi
-          mask)))))
+      [v (norm (used-as! x v ty) ty)]
+      (set! x.rmask (norm-mask x.rmask ty))
+      (define! x var ty v))))
+
+;; Whether every byte of the value just read is defined; else the run ends.
+(define (defined! [x : (&mut Exec)] [mask : i64]) : bool
+  (when (!= (bit-and mask 255) 255) (fail! x end-undefined 0))
+  (= (bit-and mask 255) 255))
 
 ;; The mask of `a and b`: a zero byte decides the result alone. For `or`, pass
 ;; the complements.
 (define (and-mask [a : i64] [am : i64] [b : i64] [bm : i64]) : i64
   (let
     [out : i64 (bit-and am bm)]
-    (unless
-      (= out 255)
-      (for [i (iterator.range 0 8)]
-        (when
-          (or
-            (and (has? am (shl 1 i)) (= (bit-and (ushr a (* 8 i)) 255) 0))
-            (and (has? bm (shl 1 i)) (= (bit-and (ushr b (* 8 i)) 255) 0)))
-          (set! out (bit-or out (shl 1 i))))))
+    (for [i (iterator.range 0 8)]
+      (when
+        (or
+          (and (has? am (shl 1 i)) (= (bit-and (ushr a (* 8 i)) 255) 0))
+          (and (has? bm (shl 1 i)) (= (bit-and (ushr b (* 8 i)) 255) 0)))
+        (set! out (bit-or out (shl 1 i)))))
     out))
 
 (define (below? [a : i64] [b : i64] [ty : i64]) : bool
@@ -2070,27 +1966,24 @@
     1
     0))
 
-(define (minimum [ty : i64]) : i64
-  (shl -1 (- (* 8 (width ty)) 1)))
-
 (define (binary! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : unit
   (let
     [op (array-ref f.code pc)]
-    [dst (array-ref f.code (+ pc 2))]
     [ty (array-ref f.code (+ pc 3))]
     [extra (array-ref f.code (+ pc 9))]
     [shift? (or (= op op-shl) (or (= op op-shr) (= op op-rotr)))]
-    [bits (* 8 (width ty))]
+    [signed? (has? ty t-signed)]
     [a (norm (value! x f (+ pc 5)) ty)]
     [am (norm-mask (bit-and x.rmask 255) ty)]
-    [b0 (value! x f (+ pc 7))]
+    [raw (value! x f (+ pc 7))]
+    [bm (norm-mask (bit-and x.rmask 255) ty)]
     [b
       (norm
-        b0
+        raw
         (if shift?
           extra
           ty))]
-    [bm (norm-mask (bit-and x.rmask 255) ty)]
+    [bytes (shr b 3)]
     [mask : i64
       (if (= (bit-and am bm) 255)
         255
@@ -2109,54 +2002,51 @@
       [(= op op-xor)
         (set! out (bit-xor a b))
         (set! mask (bit-and am bm))]
-      [shift?
+      [(or shift? (or (= op op-div) (= op op-mod)))
         (cond
-          [(!= bm 255) (fail! x end-undefined 0)]
-          [(or (< b 0) (>= b bits)) (fail! x end-trap trap-shift)]
-          [(= op op-shl)
-            (set! out (shl a b))
-            (when
-              (= (bit-and b 7) 0)
-              (set!
-                mask
-                (bit-and
-                  255
-                  (bit-or (shl am (shr b 3)) (- (shl 1 (shr b 3)) 1)))))]
-          [(= op op-rotr)
-            (set! out (bit-or (ushr a b) (shl a (bit-and (- bits b) 63))))]
-          [(has? ty t-signed) (set! out (shr a b))]
-          [else
-            (set! out (ushr a b))
-            (when
-              (= (bit-and b 7) 0)
-              (set! mask (shr (bit-or am 65280) (shr b 3)))
-              (set! mask (bit-and mask 255)))])]
-      [(or (= op op-div) (= op op-mod))
-        (cond
-          [(!= bm 255) (fail! x end-undefined 0)]
-          [(or
-              (= b 0)
-              (and (has? ty t-signed) (and (= b -1) (= a (minimum ty)))))
+          [(not (defined! x bm)) unit]
+          [(and shift? (or (< b 0) (>= b (* 8 (width ty)))))
+            (fail! x end-trap trap-shift)]
+          [(and
+              (not shift?)
+              (or
+                (= b 0)
+                (and
+                  signed?
+                  (and (= b -1) (= a (norm (shl 1 (- (* 8 (width ty)) 1)) ty))))))
+            ;; Without its guard the division is a fault nothing checks.
             (fail!
               x
               (if (= extra 1)
                 end-undefined
                 end-trap)
               trap-div)]
-          [(has? ty t-signed)
+          [(= op op-shl)
+            (set! out (shl a b))
+            (when
+              (= (bit-and b 7) 0)
+              (set! mask (bit-and 255 (- (shl (+ am 1) bytes) 1))))]
+          [(= op op-shr)
             (set!
               out
-              (if (= op op-div)
+              (if signed?
+                (shr a b)
+                (ushr a b)))
+            (when
+              (and (not signed?) (= (bit-and b 7) 0))
+              (set! mask (bit-and 255 (shr (bit-or am 65280) bytes))))]
+          [(= op op-rotr)
+            (set!
+              out
+              (bit-or (ushr a b) (shl a (bit-and (- (* 8 (width ty)) b) 63))))]
+          [(= op op-div)
+            (set!
+              out
+              (if signed?
                 (/ a b)
-                (% a b)))]
-          [else
-            (set!
-              out
-              (cast
-                (if (= op op-div)
-                  (/ (cast a : u64) (cast b : u64))
-                  (% (cast a : u64) (cast b : u64)))
-                : i64))])]
+                (cast (/ (cast a : u64) (cast b : u64)) : i64)))]
+          [signed? (set! out (% a b))]
+          [else (set! out (cast (% (cast a : u64) (cast b : u64)) : i64))])]
       [(or (= op op-bit-test-eq) (= op op-bit-test-ne))
         (set! out (truth (= (= (bit-and a b) 0) (= op op-bit-test-eq))))
         (set!
@@ -2175,76 +2065,56 @@
               [(= op op-le) (not (below? b a ty))]
               [(= op op-gt) (below? b a ty)]
               [else (not (below? a b ty))])))])
-    (define! x dst ty (norm out ty) 0 (norm-mask mask ty))))
+    (define-word! x (array-ref f.code (+ pc 2)) ty out mask)))
 
-(define (record-log!
+;; Log one record; `before` and its mask are what a memory word held at first.
+(define (log-initial!
   [x : (&mut Exec)]
-  [log : (&mut ExecLog)]
   [tag : i64]
   [key : i64]
   [v : i64]
   [mask : i64]
-  [initial : i64]
-  [initial-mask : i64]) : unit
+  [before : i64]
+  [before-mask : i64]) : unit
   (when
-    (>= log.count record-count)
+    (>= x.log.count record-count)
     (fail! x end-unknown (reason! x "log limit"))
     (return unit))
   (let
-    [at (* 6 log.count)]
-    (set! (array-ref log.records at) tag)
-    (set! (array-ref log.records (+ at 1)) key)
-    (set! (array-ref log.records (+ at 2)) v)
-    (set! (array-ref log.records (+ at 3)) mask)
-    (set! (array-ref log.records (+ at 4)) initial)
-    (set! (array-ref log.records (+ at 5)) initial-mask)
-    (+= log.count 1)))
-
-(define (log-value!
-  [x : (&mut Exec)]
-  [log : (&mut ExecLog)]
-  [tag : i64]
-  [key : i64]
-  [v : i64]
-  [mask : i64]) : unit
-  (let
     [seen
-      (if (= (bit-and mask 255) 255)
+      (if (= mask 255)
         (canonical! x v)
         v)]
-    (record-log! x log tag key seen (bit-and mask 255) 0 0)))
+    [at (* 6 x.log.count)]
+    (set! (array-ref x.log.records at) tag)
+    (set! (array-ref x.log.records (+ at 1)) key)
+    (set! (array-ref x.log.records (+ at 2)) seen)
+    (set! (array-ref x.log.records (+ at 3)) mask)
+    (set! (array-ref x.log.records (+ at 4)) before)
+    (set! (array-ref x.log.records (+ at 5)) before-mask)
+    (+= x.log.count 1)))
+
+(define (log! [x : (&mut Exec)] [tag : i64] [key : i64] [v : i64] [mask : i64]) : unit
+  (log-initial! x tag key v (bit-and mask 255) 0 0))
 
 ;; Log `n` bytes as the callee will read them.
-(define (log-range!
-  [x : (&mut Exec)]
-  [log : (&mut ExecLog)]
-  [key : i64]
-  [address : i64]
-  [n : i64]) : unit
+(define (log-range! [x : (&mut Exec)] [key : i64] [address : i64] [n : i64]) : unit
   (let
-    [slot (address-slot address)]
     [at : i64 0]
     (when
-      (and
-        (live-slot? x slot)
-        (<= (+ (address-offset address) n) (array-ref x.obj-size slot)))
+      (<=
+        (+ (address-offset address) n)
+        (array-ref x.obj-size (address-slot address)))
       (while (< at n)
         (let
-          [part
-            (if (< (- n at) 8)
-              (- n at)
-              8)]
+          [part (smaller 8 (- n at))]
           [v (read! x (+ address at) part)]
-          (log-value! x log rec-word (+ key at) v (norm-mask x.rmask part))
+          (log! x rec-word (+ key at) v (norm-mask x.rmask part))
           (+= at part))))))
 
 ;; Log the words that differ from the object's initial contents, by address.
-;; `slot` -1 stands for every input object something can still read.
-(define (log-object!
-  [x : (&mut Exec)]
-  [log : (&mut ExecLog)]
-  [slot : i64]
-  [from : i64]) : unit
+;; `slot` -1 stands for every object the caller sees and something can read.
+(define (log-object! [x : (&mut Exec)] [slot : i64]) : unit
   (let
     [count : i64 0]
     (for [i (iterator.range 0 x.mem-count)]
@@ -2252,16 +2122,15 @@
         [at (array-ref x.mem-used i)]
         [address (shl (- (array-ref x.mem-key at) 1) 3)]
         [owner (address-slot address)]
+        [kind (array-ref x.obj-kind owner)]
         (when
           (and
-            (= (array-ref x.mem-gen at) (array-ref x.obj-gen owner))
+            (written? x at owner)
             (if (< slot 0)
               (and
-                (or
-                  (= (array-ref x.obj-kind owner) obj-input)
-                  (= (array-ref x.obj-kind owner) obj-output))
-                (not (unread? x owner)))
-              (and (= owner slot) (> (+ (address-offset address) 8) from))))
+                (or (= kind obj-input) (= kind obj-output))
+                (!= (array-ref x.obj-canon owner) unread))
+              (= owner slot)))
           (set! (array-ref x.found count) address)
           (+= count 1))))
     (sort! (&mut x.found) count)
@@ -2269,23 +2138,19 @@
       (let
         [address (array-ref x.found i)]
         [raw (initial-word! x address)]
-        [initial (resolved! x raw)]
-        [initial-mask x.rmask]
+        [before (resolved! x raw)]
+        [before-mask x.rmask]
         [v (word! x address)]
-        [mask x.rmask]
         (unless
-          (and (= v initial) (= mask initial-mask))
-          (record-log!
+          (and (= v before) (= x.rmask before-mask))
+          (log-initial!
             x
-            log
             rec-memory
             (canonical! x address)
-            (if (= mask 255)
-              (canonical! x v)
-              v)
-            mask
-            initial
-            initial-mask))))))
+            v
+            x.rmask
+            before
+            before-mask))))))
 
 (define (sort! [items : (&mut (__tl_dyn-array i64))] [count : i64]) : unit
   (let
@@ -2301,29 +2166,18 @@
           (set! (array-ref items at) item)))
       (set! gap (/ gap 2)))))
 
-;; A global no function reads: stores to it may go.
-(define (unread? [x : (& Exec)] [slot : i64]) : bool
-  (= (array-ref x.obj-canon slot) 1))
-
 ;; The contents of the local objects numbered from `from` on, and of those they
 ;; lead to. After a return the frame is gone and only heap objects matter.
-(define (log-escaped!
-  [x : (&mut Exec)]
-  [log : (&mut ExecLog)]
-  [from : i64]
-  [heap? : bool]) : unit
+(define (log-escaped! [x : (&mut Exec)] [from : i64] [returned? : bool]) : unit
   (let
     [i : i64 from]
     (while (and (< i x.canon-count) (= x.fault end-none))
-      (let
-        [slot (array-ref x.canon i)]
-        (unless
-          (and heap? (= (array-ref x.obj-type slot) 1))
-          (log-object! x log slot 0))
-        (+= i 1)))))
-
-(define (argument-type [f : (& ExecFn)] [e : i64] [i : i64]) : i64
-  (array-ref f.code (+ (+ e 3) i)))
+      (unless
+        (and
+          returned?
+          (= (array-ref x.obj-type (array-ref x.canon i)) frame-home))
+        (log-object! x (array-ref x.canon i)))
+      (+= i 1))))
 
 ;; What `size` bytes hold, or everything from `address` on when the size is not
 ;; known, as one number. An unchanged copy of input memory gives the number that
@@ -2331,557 +2185,301 @@
 (define (contents! [x : (&mut Exec)] [address : i64] [size : i64]) : i64
   (let
     [slot (address-slot address)]
-    [source (raw-word! x (bit-and address -8))]
+    [start (bit-and address -8)]
+    [source (raw-word! x start)]
     [input? (has? x.rmask m-input)]
     [sum : i64 0]
-    (if (and (> size 0) (<= size 256))
-      (for [i (iterator.range 0 size)]
+    (when
+      (and (> size 0) (<= size 256))
+      (for [i
+        (iterator.range
+          0
+          (smaller
+            size
+            (- (array-ref x.obj-size slot) (address-offset address))))]
+        (let
+          [v (read! x (+ address i) 1)]
+          (when (= x.rmask 1) (+= sum (mix v i)))))
+      (return sum))
+    (cond
+      [input? (set! sum (mix source (bit-and address 7)))]
+      [(not (local? x address)) (set! sum address)]
+      [else unit])
+    (for [i (iterator.range 0 x.mem-count)]
+      (let
+        [at (array-ref x.mem-used i)]
+        [word (shl (- (array-ref x.mem-key at) 1) 3)]
         (when
-          (< (+ (address-offset address) i) (array-ref x.obj-size slot))
+          (and
+            (= (address-slot word) slot)
+            (and (>= word start) (written? x at slot)))
           (let
-            [v (read! x (+ address i) 1)]
-            (when (= x.rmask 1) (+= sum (mix v i))))))
-      (begin
-        (set!
-          sum
-          (cond
-            [input? (mix source (bit-and address 7))]
-            [(local-address? x address) 0]
-            [else address]))
-        (for [i (iterator.range 0 x.mem-count)]
-          (let
-            [at (array-ref x.mem-used i)]
-            [word (shl (- (array-ref x.mem-key at) 1) 3)]
-            [from (- word (bit-and address -8))]
+            [raw (raw-word! x word)]
+            [same?
+              (and (has? x.rmask m-input) (= (- raw source) (- word start)))]
+            [v (resolved! x raw)]
             (when
-              (and
-                (= (address-slot word) slot)
-                (and (>= from 0) (written? x at slot)))
-              (let
-                [raw (raw-word! x word)]
-                (unless
-                  (and
-                    input?
-                    (and (has? x.rmask m-input) (= raw (+ source from))))
-                  (let
-                    [v (resolved! x raw)]
-                    (when (= x.rmask 255) (+= sum (mix v from)))))))))))
+              (and (not (and input? same?)) (= x.rmask 255))
+              (+= sum (mix v (- word start))))))))
     sum))
 
-(define (run-call!
-  [x : (&mut Exec)]
-  [f : (& ExecFn)]
-  [pc : i64]
-  [log : (&mut ExecLog)]) : unit
+;; --- calls ------------------------------------------------------------------
+;; Read the arguments of the call at `pc` into `args`.
+(define (arguments! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : i64
   (let
     [n (- (array-ref f.code (+ pc 4)) 1)]
+    [types (+ pc (+ 10 (* 2 n)))]
+    (for [i (iterator.range 0 n)]
+      (let
+        [ty (array-ref f.code (+ types i))]
+        [v (typed! x f (+ pc (+ 7 (* 2 i))) ty)]
+        (set! (array-ref x.args i) v)
+        (set! (array-ref x.arg-hi i) x.rhi)
+        (set!
+          (array-ref x.arg-mask i)
+          (bit-or (norm-mask (bit-and x.rmask 255) ty) (bit-and x.rmask 65280)))
+        (set! (array-ref x.arg-types i) ty)))
+    n))
+
+(define (run-call! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : unit
+  (let
+    [target (value! x f (+ pc 5))]
+    [n (arguments! x f pc)]
     [e (+ pc (+ 7 (* 2 n)))]
-    [dst (array-ref f.code (+ pc 2))]
     [ty (array-ref f.code (+ pc 3))]
     [name : i64 (array-ref f.code e)]
     [index : i64 (array-ref f.code (+ e 1))]
     [marked (array-ref f.code (+ e 2))]
-    [target (value! x f (+ pc 5))]
+    (when (!= x.fault end-none) (return unit))
+    ;; A function value may be known by now, just as a pass may find out.
     (when
-      (= name -2)
-      (when (!= x.rmask 255) (fail! x end-undefined 0))
-      (when
+      (and
+        (= name indirect)
         (and
           (live-slot? x (address-slot target))
-          (= (array-ref x.obj-kind (address-slot target)) obj-function))
-        (set! name (- (array-ref x.obj-name (address-slot target)) 1))
-        (set! index (imap.get-value-or (& x.callee-index) name -1))))
-    (for [i (iterator.range 0 n)]
-      (let
-        [ty (argument-type f e i)]
-        (set! (array-ref x.args i) (typed! x f (+ pc (+ 7 (* 2 i))) ty))
-        (set! (array-ref x.arg-hi i) x.rhi)
-        (set!
-          (array-ref x.arg-mask i)
-          (bit-or (norm-mask (bit-and x.rmask 255) ty) (bit-and x.rmask 65280)))))
-    (when (!= x.fault end-none) (return unit))
+          (= (array-ref x.obj-kind (address-slot target)) obj-function)))
+      (set! name (- (array-ref x.obj-name (address-slot target)) 1))
+      (set! index (imap.get-value-or (& x.callee-index) name -1)))
     (let
-      [known? (and (>= index 0) (has-body? x index))]
-      [quiet? (and known? (not (array-ref x.callees index).event))]
       [sret
         (if (and (< marked 0) (>= index 0))
           (array-ref x.callees index).output
           marked)]
-      [id : i64 (mix 9 name)]
-      (if quiet?
-        (begin
-          (for [i (iterator.range 0 n)]
-            (unless
-              (or
-                (hidden? x index i sret)
-                (local-address? x (array-ref x.args i)))
-              (set!
-                id
-                (mix id (mix (array-ref x.args i) (array-ref x.arg-hi i))))))
-          (for [i (iterator.range 0 (array-ref x.callees index).effect-count)]
-            (match (effect-range x index i n)
-              [(Range address size)
-                (set! id (mix id (contents! x address size)))]
-              [(None) unit]))
-          (when
-            (array-ref x.callees index).allocates
-            (let
-              [count (imap.get-value-or (& x.quiet) id 0)]
-              (imap.insert-ref! (&mut x.quiet) id (+ count 1))
-              (set! id (mix id count)))))
-        (begin
-          (+= x.events 1)
-          (set! id (mix id x.events))
-          (record-log! x log rec-call name n 255 0 0)
-          (for [i (iterator.range 0 n)]
-            (unless
-              (hidden? x index i sret)
-              (log-value!
-                x
-                log
-                rec-value
-                i
-                (array-ref x.args i)
-                (array-ref x.arg-mask i)))
-            (when
-              (> (width (argument-type f e i)) 8)
-              (log-value!
-                x
-                log
-                rec-value
-                i
-                (array-ref x.arg-hi i)
-                (shr (array-ref x.arg-mask i) 8))))
-          (if known?
-            (for [write (iterator.range 0 2)]
-              (for [i
-                (iterator.range 0 (array-ref x.callees index).effect-count)]
-                (when
-                  (=
-                    (array-ref (array-ref x.callees index).effects (* 4 i))
-                    write)
-                  (match (effect-range x index i n)
-                    [(Range address size)
-                      (cond
-                        [(= write 1)
-                          (havoc! x address size (effect-source! x index i id))]
-                        [(and (> size 0) (<= size 4096))
-                          (log-range! x log (shl i 32) address size)]
-                        [else
-                          (record-log!
-                            x
-                            log
-                            rec-word
-                            (shl i 32)
-                            (contents! x address size)
-                            255
-                            0
-                            0)])]
-                    [(None) unit]))))
-            (opaque-call! x f e n sret (= name -2) log))))
+      [id
+        (if (and (known? x index) (not (array-ref x.callees index).event))
+          (quiet-call! x name index n sret)
+          (seen-call! x name index n sret))]
+      [place
+        (cond
+          [(>= sret 0) (slot-address (+ param-slots sret))]
+          [(known? x index) (array-ref x.callees index).result]
+          [else 1])]
       ;; 60 and 231 are Linux's two exit system calls.
       (when
         (or
           (has? ty t-never)
           (and
-            (= name -1)
+            (= name syscall)
             (or (= (array-ref x.args 0) 60) (= (array-ref x.args 0) 231))))
-        (fail! x end-trap trap-abort)
-        (return unit))
+        (fail! x end-trap trap-abort))
+      (when
+        (= place -1)
+        (fail! x end-unknown (reason! x "call returns one of its pointers")))
       (let
-        [root
-          (if known?
-            (array-ref x.callees index).ret-root
-            -2)]
-        [v : i64 0]
-        (set! x.rhi 0)
-        (set! x.rmask 255)
-        (cond
-          [(>= sret 0) (set! v (array-ref x.args sret))]
-          [(and (> root 0) (<= root n))
-            (set!
-              v
-              (+
-                (array-ref x.args (- root 1))
-                (array-ref x.callees index).ret-offset))]
-          [(< root -9)
-            (set!
-              v
-              (+
-                (slot-address (- -10 root))
-                (array-ref x.callees index).ret-offset))]
-          [(= root -1)
-            (fail! x end-unknown (reason! x "call returns one of its pointers"))]
-          [else (set! v (input-value! x ty id))])
-        (define! x dst ty v x.rhi x.rmask)))))
+        [v
+          (if (> place 1)
+            (landing x n place)
+            (input-value! x ty id))]
+        (when (> place 1) (set! x.rhi 0) (set! x.rmask 255))
+        (define! x (array-ref f.code (+ pc 2)) ty v)))))
+
+;; The address a callee's place is for the current arguments.
+(define (landing [x : (& Exec)] [n : i64] [place : i64]) : i64
+  (let
+    [i (- (address-slot place) param-slots)]
+    [offset
+      (if (= (address-offset place) anywhere)
+        0
+        (address-offset place))]
+    (cond
+      [(< i 0) (+ (slot-address (address-slot place)) offset)]
+      [(< i n) (+ (array-ref x.args i) offset)]
+      [else 0])))
 
 ;; Whether the callee cannot tell which address argument `i` is: it returns its
 ;; result there, or it only reads and writes through it. What it finds there is
 ;; compared instead.
 (define (hidden? [x : (& Exec)] [index : i64] [i : i64] [sret : i64]) : bool
-  (when (= i sret) (return true))
-  (when (or (< index 0) (not (has-body? x index))) (return false))
-  (when (not (live-slot? x (address-slot (array-ref x.args i)))) (return false))
+  (or
+    (= i sret)
+    (and
+      (and (known? x index) (live-slot? x (address-slot (array-ref x.args i))))
+      (any? [k (iterator.range 0 (array-ref x.callees index).effect-count)]
+        (=
+          (address-slot (effect (& (array-ref x.callees index)) k 1))
+          (+ param-slots i))))))
+
+;; Where effect `i` lands, or 0 when that is no memory of the run. Its size goes
+;; to `size`. What the memory for the result held before the call is no effect.
+(define (effect-address! [x : (&mut Exec)] [index : i64] [i : i64] [n : i64]) : i64
   (let
     [callee (& (array-ref x.callees index))]
-    (any? [k (iterator.range 0 callee.effect-count)]
-      (= (array-ref callee.effects (+ (* 4 k) 1)) (+ i 1)))))
+    [read? (= (effect callee i 0) 0)]
+    [place (effect callee i 1)]
+    [size
+      (if (= (address-offset place) anywhere)
+        -1
+        (effect callee i 2))]
+    [address (landing x n place)]
+    [slot (address-slot address)]
+    [fine?
+      (and
+        (and
+          (live-slot? x slot)
+          (< (address-offset address) (array-ref x.obj-size slot)))
+        (if read?
+          (!= (address-slot place) (+ param-slots callee.output))
+          (!= (array-ref x.obj-kind slot) obj-static)))]
+    (set! x.size size)
+    (if fine?
+      address
+      0)))
 
-(defenum ExecRange
-  (None)
-  (Range i64 i64))
-
-;; The input memory that effect `i` of call `id` leaves behind: what a callee
-;; stores depends on neither the caller's addresses nor its layout.
-(define (effect-source! [x : (&mut Exec)] [index : i64] [i : i64] [id : i64]) : i64
+;; A call that changes nothing its caller sees is no event: a pass may drop,
+;; repeat or move it. Its result depends on what it is given and reads.
+(define (quiet-call!
+  [x : (&mut Exec)]
+  [name : i64]
+  [index : i64]
+  [n : i64]
+  [sret : i64]) : i64
   (let
-    [effects (& (array-ref x.callees index).effects)]
-    [root (array-ref effects (+ (* 4 i) 1))]
-    [offset (array-ref effects (+ (* 4 i) 2))]
-    (+ (pointer! x (mix (mix 14 id) root) false) (larger 0 (bit-and offset -8)))))
+    [id : i64 (mix 9 name)]
+    (for [i (iterator.range 0 n)]
+      (unless
+        (or (hidden? x index i sret) (local? x (array-ref x.args i)))
+        (set! id (mix id (mix (array-ref x.args i) (array-ref x.arg-hi i))))))
+    (for [i (iterator.range 0 (array-ref x.callees index).effect-count)]
+      (let
+        [address (effect-address! x index i n)]
+        (when (!= address 0) (set! id (mix id (contents! x address x.size))))))
+    (when
+      (array-ref x.callees index).allocates
+      (let
+        [count (imap.get-value-or (& x.quiet) id 0)]
+        (imap.insert-ref! (&mut x.quiet) id (+ count 1))
+        (set! id (mix id count))))
+    id))
 
-;; Where effect `i` of a callee lands for these arguments.
-(define (effect-range [x : (& Exec)] [index : i64] [i : i64] [n : i64]) : ExecRange
+(define (seen-call!
+  [x : (&mut Exec)]
+  [name : i64]
+  [index : i64]
+  [n : i64]
+  [sret : i64]) : i64
+  (+= x.events 1)
   (let
-    [callee (& (array-ref x.callees index))]
-    [root (array-ref callee.effects (+ (* 4 i) 1))]
-    [offset (array-ref callee.effects (+ (* 4 i) 2))]
-    [size (array-ref callee.effects (+ (* 4 i) 3))]
-    [base
-      (cond
-        [(< root 0) (slot-address (- -10 root))]
-        [(<= root n) (array-ref x.args (- root 1))]
-        [else 0])]
-    [slot (address-slot base)]
-    (cond
-      [(not (live-slot? x slot)) (None)]
-      ;; What the result's memory held before is nobody's business.
-      [(and
-          (= root (+ callee.output 1))
-          (= (array-ref callee.effects (* 4 i)) 0))
-        (None)]
-      [(!= (array-ref x.obj-kind slot) obj-static)
-        (if (< offset 0)
-          (Range base -1)
-          (if (<
-            (+ (address-offset base) (+ offset 1))
-            (array-ref x.obj-size slot))
-            (Range (+ base offset) size)
-            (None)))]
-      [else (None)])))
+    [id (mix (mix 9 name) x.events)]
+    (log! x rec-call name n 255)
+    (for [i (iterator.range 0 n)]
+      (unless
+        (hidden? x index i sret)
+        (log! x rec-value i (array-ref x.args i) (array-ref x.arg-mask i)))
+      (when
+        (> (width (array-ref x.arg-types i)) 8)
+        (log!
+          x
+          rec-value
+          i
+          (array-ref x.arg-hi i)
+          (shr (array-ref x.arg-mask i) 8))))
+    (if (known? x index)
+      (for [write (iterator.range 0 2)]
+        (for [i (iterator.range 0 (array-ref x.callees index).effect-count)]
+          (let
+            [place (effect (& (array-ref x.callees index)) i 1)]
+            [address (effect-address! x index i n)]
+            (cond
+              [(or
+                  (= address 0)
+                  (!= (effect (& (array-ref x.callees index)) i 0) write))
+                unit]
+              [(= write 1) (havoc! x address x.size (written-by! x id place))]
+              [(and (> x.size 0) (<= x.size 4096))
+                (log-range! x (shl i 32) address x.size)]
+              [else
+                (let
+                  [sum (contents! x address x.size)]
+                  (log! x rec-word (shl i 32) sum 255))]))))
+      (opaque-call! x name n sret id))
+    id))
+
+;; The input memory call `id` leaves at `place`: what a callee stores depends on
+;; neither the caller's addresses nor its layout.
+(define (written-by! [x : (&mut Exec)] [id : i64] [place : i64]) : i64
+  (+
+    (pointer! x (mix (mix 14 id) (address-slot place)) false)
+    (if (= (address-offset place) anywhere)
+      0
+      (bit-and (address-offset place) -8))))
 
 ;; A call to code this module cannot see: it reads all its arguments lead to and
 ;; may write through the mutable ones. Through a function value it can also be
 ;; any function whose address the program takes.
 (define (opaque-call!
   [x : (&mut Exec)]
-  [f : (& ExecFn)]
-  [e : i64]
+  [name : i64]
   [n : i64]
   [sret : i64]
-  [indirect? : bool]
-  [log : (&mut ExecLog)]) : unit
+  [id : i64]) : unit
   (let
     [first x.canon-count]
     (for [i (iterator.range 0 n)]
-      (let
-        [v (array-ref x.args i)]
+      (when
+        (and (!= i sret) (live-slot? x (address-slot (array-ref x.args i))))
+        (log-object! x (address-slot (array-ref x.args i)))))
+    (log-escaped! x first false)
+    (for [write (iterator.range 0 2)]
+      (for [k (iterator.range 0 x.callee-count)]
         (when
-          (and (!= i sret) (live-slot? x (address-slot v)))
-          (log-object! x log (address-slot v) 0))))
-    (log-escaped! x log first false)
-    (when
-      indirect?
-      (for [write (iterator.range 0 2)]
-        (for [index (iterator.range 0 x.callee-count)]
-          (when
-            (array-ref x.callees index).address-taken
-            (for [i (iterator.range 0 (array-ref x.callees index).effect-count)]
-              (let
-                [kind (array-ref (array-ref x.callees index).effects (* 4 i))]
-                [root
-                  (array-ref (array-ref x.callees index).effects (+ (* 4 i) 1))]
-                (when
-                  (and (= kind write) (< root 0))
-                  (if (= write 0)
-                    (log-object! x log (- -10 root) 0)
-                    (havoc!
-                      x
-                      (slot-address (- -10 root))
-                      -1
-                      (pointer! x (mix (mix 15 x.events) root) false))))))))))
+          (and (= name indirect) (array-ref x.callees k).address-taken)
+          (for [i (iterator.range 0 (array-ref x.callees k).effect-count)]
+            (let
+              [place (effect (& (array-ref x.callees k)) i 1)]
+              [slot (address-slot place)]
+              (cond
+                [(or
+                    (>= slot param-slots)
+                    (!= (effect (& (array-ref x.callees k)) i 0) write))
+                  unit]
+                [(= write 0) (log-object! x slot)]
+                [else
+                  (havoc! x (slot-address slot) -1 (written-by! x id place))]))))))
     (for [i (iterator.range 0 n)]
       (let
-        [ty (argument-type f e i)]
-        [v (array-ref x.args i)]
-        [size (shr ty 16)]
+        [ty (array-ref x.arg-types i)]
+        [address (array-ref x.args i)]
         (when
-          (and (live-slot? x (address-slot v)) (or (= i sret) (has? ty t-mut)))
+          (and
+            (live-slot? x (address-slot address))
+            (or (= i sret) (has? ty t-mut)))
           (havoc!
             x
-            v
-            (if (> size 0)
-              size
+            address
+            (if (>= ty 65536)
+              (shr ty 16)
               -1)
-            (pointer! x (mix (mix 14 x.events) i) false)))))))
-
-;; The second word of a pair of type `ty`.
-(define (length! [x : (&mut Exec)] [f : (& ExecFn)] [at : i64] [ty : i64]) : i64
-  (let
-    [v (raw-value! x f at)]
-    (when (has? x.rmask m-input) (hint! x v (bit-and ty t-pair) true))
-    (resolved! x v)))
-
-;; Define a var by a value that is only moved, which may be an input word.
-(define (define-as!
-  [x : (&mut Exec)]
-  [var : i64]
-  [ty : i64]
-  [v : i64]
-  [hi : i64]
-  [mask : i64]) : unit
-  (set! x.rmask mask)
-  (if (and
-    (= mask m-input)
-    (and (= (bit-and ty (+ t-ptr t-nominal)) 0) (= (width (word-type ty)) 8)))
-    (define! x var ty v hi mask)
-    (let
-      [v (used-as! x v ty)]
-      (define! x var ty (norm v ty) hi (norm-mask x.rmask ty)))))
-
-(define (goto [x : (&mut Exec)] [condition : i64] [yes : i64] [no : i64]) : i64
-  (when (!= (bit-and x.rmask 1) 1) (fail! x end-undefined 0))
-  (if (!= condition 0)
-    yes
-    no))
-
-;; Run `f` on input `x.seed`.
-(define (run! [x : (&mut Exec)] [f : (& ExecFn)] [log : (&mut ExecLog)]) : unit
-  (let
-    [pc : i64 0]
-    [block : i64 0]
-    [from : i64 -1]
-    [steps : i64 0]
-    (for [i (iterator.range 0 x.mem-count)]
-      (set! (array-ref x.mem-key (array-ref x.mem-used i)) 0))
-    (set! x.mem-count 0)
-    (set! x.local-count 0)
-    (set! x.canon-count 0)
-    (set! x.events 0)
-    (set! x.fault end-none)
-    (set! x.info 0)
-    (+= x.run 1)
-    (imap.clear-ref! (&mut x.quiet))
-    (set! log.count 0)
-    (when
-      (< (array-length x.lo) f.vars)
-      (set! x.lo (words (* 2 f.vars)))
-      (set! x.hi (words (* 2 f.vars)))
-      (set! x.mask (words (* 2 f.vars)))
-      (set! x.home (words (* 2 f.vars))))
-    (for [var (iterator.range 0 f.vars)]
-      (set! (array-ref x.mask var) 0)
-      (set! (array-ref x.home var) 0)
-      (when
-        (> (array-ref f.homes var) 0)
-        (set! (array-ref x.home var) (local! x (array-ref f.homes var)))
-        (set! (array-ref x.obj-type (address-slot (array-ref x.home var))) 1)))
-    (for [i (iterator.range 0 (/ (array-length f.params) 2))]
-      (let
-        [ty (array-ref f.params (+ (* 2 i) 1))]
-        [v (input-value! x ty (mix (mix 8 f.name) i))]
-        (define! x (array-ref f.params (* 2 i)) ty v x.rhi x.rmask)))
-    (while (= x.fault end-none)
-      (let
-        [op (array-ref f.code pc)]
-        [next : i64 (array-ref f.code (+ pc 1))]
-        [dst (array-ref f.code (+ pc 2))]
-        [ty (array-ref f.code (+ pc 3))]
-        [o (+ pc 5)]
-        [e (+ o (* 2 (array-ref f.code (+ pc 4))))]
-        (+= steps 1)
-        (when (> steps step-limit) (fail! x end-steps 0))
-        (cond
-          [(>= op op-add) (binary! x f pc)]
-          [(= op op-copy)
-            (let
-              [v (raw-value! x f o)]
-              (define-as! x dst ty v x.rhi x.rmask))]
-          [(= op op-block)
-            (set! from block)
-            (set! block pc)]
-          [(= op op-phi) (set! next (run-phis! x f pc from))]
-          [(= op op-jump) (set! next (array-ref f.code e))]
-          [(= op op-branch)
-            (let
-              [v (value! x f o)]
-              (set!
-                next
-                (goto
-                  x
-                  (bit-and v 255)
-                  (array-ref f.code e)
-                  (array-ref f.code (+ e 1)))))]
-          [(= op op-load)
-            (let
-              [address (typed! x f o t-ptr)]
-              [v (load! x address x.rmask ty)]
-              (define! x dst ty v x.rhi x.rmask))]
-          [(= op op-store)
-            (let
-              [address (typed! x f o t-ptr)]
-              [amask x.rmask]
-              [v (raw-value! x f (+ o 2))]
-              (store! x address amask ty v x.rhi x.rmask))]
-          [(= op op-gep)
-            (let
-              [base (typed! x f o t-ptr)]
-              [mask x.rmask]
-              [index (value! x f (+ o 2))]
-              (define!
-                x
-                dst
-                ty
-                (+ base (* index (array-ref f.code e)))
-                0
-                (if (= (bit-and (bit-and mask x.rmask) 255) 255)
-                  255
-                  0)))]
-          [(= op op-check)
-            (let
-              [index (value! x f o)]
-              [mask x.rmask]
-              [length (value! x f (+ o 2))]
-              (when
-                (!= (bit-and (bit-and mask x.rmask) 255) 255)
-                (fail! x end-undefined 0))
-              (when
-                (>= (cast index : u64) (cast length : u64))
-                (fail! x end-trap trap-bounds)))]
-          [(= op op-return) (run-return! x f o ty log)]
-          [(= op op-call)
-            (if (self-tail-call? f pc)
-              (when (restart! x f pc) (set! next 0))
-              (run-call! x f pc log))]
-          [(= op op-cast)
-            (let
-              [from (array-ref f.code e)]
-              [v (norm (typed! x f o (bit-and ty t-ptr)) from)]
-              [mask x.rmask]
-              (define!
-                x
-                dst
-                ty
-                (norm v ty)
-                (if (> (width ty) 8)
-                  x.rhi
-                  0)
-                (if (> (width ty) 8)
-                  mask
-                  (norm-mask (norm-mask (bit-and mask 255) from) ty))))]
-          [(= op op-pack)
-            (let
-              [a (typed! x f o (bit-and ty t-ptr))]
-              [mask (bit-and x.rmask 255)]
-              [b (length! x f (+ o 2) ty)]
-              (define! x dst ty a b (bit-or mask (shl (bit-and x.rmask 255) 8))))]
-          [(= op op-word)
-            (let
-              [a (value! x f o)]
-              [second? (= (array-ref f.code e) 1)]
-              [v
-                (if second?
-                  x.rhi
-                  a)]
-              [mask
-                (if second?
-                  (shr x.rmask 8)
-                  (bit-and x.rmask 255))]
-              (define! x dst ty (norm v ty) 0 (norm-mask mask ty)))]
-          [(= op op-select)
-            (let
-              [condition (value! x f o)]
-              [at (goto x (bit-and condition 255) (+ o 2) (+ o 4))]
-              [v (raw-value! x f at)]
-              (define-as! x dst ty v x.rhi x.rmask))]
-          [(= op op-alloc)
-            (let
-              [home (array-ref x.home dst)]
-              (if (= home 0)
-                (set! (array-ref x.mask dst) 0)
-                (forget! x (address-slot home))))]
-          [(= op op-addr)
-            (define! x dst ty (array-ref x.home (array-ref f.code e)) 0 255)]
-          [(= op op-store-cell)
-            (let
-              [v (value! x f o)]
-              (store!
-                x
-                (slot-address (array-ref f.code e))
-                255
-                ty
-                v
-                x.rhi
-                x.rmask))]
-          [(= op op-switch)
-            (let
-              [v (value! x f o)]
-              (when (!= (bit-and x.rmask 255) 255) (fail! x end-undefined 0))
-              (set! next -1)
-              (for [i (iterator.range 0 (array-ref f.code (+ e 2)))]
-                (when
-                  (= v (array-ref f.code (+ (+ e 3) (* 2 i))))
-                  (set! next (array-ref f.code (+ (+ e 4) (* 2 i))))))
-              (when
-                (< next 0)
-                (set! next (array-ref f.code (+ e 1)))
-                (when
-                  (= (array-ref f.code e) 1)
-                  (fail! x end-unknown (reason! x "input is no enum tag")))))]
-          [(= op op-trap) (fail! x end-trap (array-ref f.code e))]
-          [(= op op-input)
-            (let
-              [which (array-ref f.code e)]
-              (if (= which 0)
-                (define! x dst ty (+ 1 (pick (mix 3 x.seed) 5)) 0 255)
-                (define! x dst ty (pointer! x (mix 10 which) false) 0 255)))]
-          [(= op op-unsupported) (fail! x end-unknown (array-ref f.code e))]
-          [(and (>= op op-not) (<= op op-bit-length))
-            (let
-              [v (norm (value! x f o) ty)]
-              [mask (norm-mask (bit-and x.rmask 255) ty)]
-              [out
-                (cond
-                  [(= op op-neg) (- 0 v)]
-                  [(= op op-bit-not) (bit-not v)]
-                  [(= op op-not) (truth (= v 0))]
-                  [else (bit-length v (has? ty t-signed))])]
-              (define!
-                x
-                dst
-                ty
-                (norm out ty)
-                0
-                (if (or (= mask 255) (= op op-bit-not))
-                  mask
-                  0)))]
-          [else (run-memory-routine! x op dst ty (+ pc 5) f)])
-        (set! pc next)
-        (when
-          (and (< pc 0) (= x.fault end-none))
-          (fail! x end-unknown (reason! x "jump to a missing block")))))
-    (+= x.work steps)
-    (set! log.end x.fault)
-    (set! log.info x.info)))
+            (written-by! x id (slot-address (+ param-slots i)))))))))
 
 ;; A call of the function itself whose result it returns. The compiler turns it
 ;; into a jump, so it runs as one in every version.
 (define (self-tail-call? [f : (& ExecFn)] [pc : i64]) : bool
   (let
-    [e (+ pc (+ 5 (* 2 (array-ref f.code (+ pc 4)))))]
     [next (array-ref f.code (+ pc 1))]
     (and
-      (= (array-ref f.code e) f.name)
+      (=
+        (array-ref f.code (+ pc (+ 5 (* 2 (array-ref f.code (+ pc 4))))))
+        f.name)
       (and
         (= (array-ref f.code next) op-return)
         (or
@@ -2890,41 +2488,131 @@
             (= (array-ref f.code (+ next 5)) k-var)
             (= (array-ref f.code (+ next 6)) (array-ref f.code (+ pc 2)))))))))
 
-(define (restart! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : bool
+(define (restart! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : unit
   (let
-    [n (/ (array-length f.params) 2)]
-    (for [i (iterator.range 0 n)]
-      (set!
-        (array-ref x.args i)
-        (typed! x f (+ pc (+ 7 (* 2 i))) (array-ref f.params (+ (* 2 i) 1))))
-      (set! (array-ref x.arg-hi i) x.rhi)
-      (set! (array-ref x.arg-mask i) x.rmask))
+    [n (arguments! x f pc)]
     (for [var (iterator.range 0 f.vars)]
       (set! (array-ref x.mask var) 0)
       (when
         (!= (array-ref x.home var) 0)
         (forget! x (address-slot (array-ref x.home var)))))
     (for [i (iterator.range 0 n)]
+      (set! x.rhi (array-ref x.arg-hi i))
+      (set! x.rmask (array-ref x.arg-mask i))
       (define!
         x
         (array-ref f.params (* 2 i))
         (array-ref f.params (+ (* 2 i) 1))
-        (array-ref x.args i)
-        (array-ref x.arg-hi i)
-        (array-ref x.arg-mask i)))
-    (= x.fault end-none)))
+        (array-ref x.args i)))))
 
-(define (bit-length [v : i64] [signed? : bool]) : i64
+;; --- one run ----------------------------------------------------------------
+(define (goto! [x : (&mut Exec)] [condition : i64] [yes : i64] [no : i64]) : i64
+  (when (not (has? x.rmask 1)) (fail! x end-undefined 0))
+  (if (!= (bit-and condition 255) 0)
+    yes
+    no))
+
+(define (parameter! [x : (&mut Exec)] [f : (& ExecFn)] [i : i64]) : i64
+  (input-value! x (array-ref f.params (+ (* 2 i) 1)) (mix (mix 8 f.name) i)))
+
+(define (start! [x : (&mut Exec)] [f : (& ExecFn)]) : unit
+  (for [i (iterator.range 0 x.mem-count)]
+    (set! (array-ref x.mem-key (array-ref x.mem-used i)) 0))
+  (set! x.mem-count 0)
+  (set! x.local-count 0)
+  (set! x.canon-count 0)
+  (set! x.events 0)
+  (set! x.fault end-none)
+  (set! x.info 0)
+  (set! x.log.count 0)
+  (+= x.run 1)
+  (imap.clear-ref! (&mut x.quiet))
+  (when
+    (< (array-length x.lo) f.vars)
+    (set! x.lo (words (* 2 f.vars)))
+    (set! x.hi (words (* 2 f.vars)))
+    (set! x.mask (words (* 2 f.vars)))
+    (set! x.home (words (* 2 f.vars))))
+  (for [var (iterator.range 0 f.vars)]
+    (set! (array-ref x.mask var) 0)
+    (set! (array-ref x.home var) 0)
+    (when
+      (> (array-ref f.homes var) 0)
+      (let
+        [home (local! x (array-ref f.homes var))]
+        (set! (array-ref x.home var) home)
+        (set! (array-ref x.obj-type (address-slot home)) frame-home))))
+  (for [i (iterator.range 0 (/ (array-length f.params) 2))]
+    (let
+      [v (parameter! x f i)]
+      (define!
+        x
+        (array-ref f.params (* 2 i))
+        (array-ref f.params (+ (* 2 i) 1))
+        v))))
+
+;; Run `f` on input `x.seed` and log it.
+(define (run! [x : (&mut Exec)] [f : (& ExecFn)]) : unit
+  (start! x f)
   (let
-    [left : i64
-      (if (and signed? (< v 0))
-        0
-        v)]
-    [n : i64 0]
-    (while (!= left 0)
-      (set! left (ushr left 1))
-      (+= n 1))
-    n))
+    [pc : i64 0]
+    [block : i64 0]
+    [from : i64 -1]
+    [steps : i64 0]
+    (while (= x.fault end-none)
+      (+= steps 1)
+      (when (> steps step-limit) (fail! x end-steps 0))
+      (let
+        [op (array-ref f.code pc)]
+        [next (array-ref f.code (+ pc 1))]
+        [o (+ pc 5)]
+        [e (+ o (* 2 (array-ref f.code (+ pc 4))))]
+        (when (= op op-block) (set! from block) (set! block pc))
+        (set!
+          pc
+          (cond
+            [(>= op op-add)
+              (binary! x f pc)
+              next]
+            [(= op op-block) next]
+            [(= op op-phi) (run-phis! x f pc from)]
+            [(= op op-jump) (array-ref f.code e)]
+            [(= op op-branch)
+              (let
+                [v (value! x f o)]
+                (goto! x v (array-ref f.code e) (array-ref f.code (+ e 1))))]
+            [(= op op-switch) (run-switch! x f o)]
+            [(= op op-call)
+              (if (self-tail-call? f pc)
+                (begin
+                  (restart! x f pc)
+                  0)
+                (begin
+                  (run-call! x f pc)
+                  next))]
+            [else
+              (step! x f pc)
+              next])))
+      (when
+        (and (< pc 0) (= x.fault end-none))
+        (fail! x end-unknown (reason! x "jump to a missing block"))))
+    (+= x.work steps)
+    (set! x.log.end x.fault)
+    (set! x.log.info x.info)))
+
+(define (run-switch! [x : (&mut Exec)] [f : (& ExecFn)] [o : i64]) : i64
+  (let
+    [v (value! x f o)]
+    [e (+ o 2)]
+    (defined! x x.rmask)
+    (for [i (iterator.range 0 (array-ref f.code (+ e 2)))]
+      (when
+        (= v (array-ref f.code (+ (+ e 3) (* 2 i))))
+        (return (array-ref f.code (+ (+ e 4) (* 2 i))))))
+    (when
+      (= (array-ref f.code e) 1)
+      (fail! x end-unknown (reason! x "input is no enum tag")))
+    (array-ref f.code (+ e 1))))
 
 ;; All phis of a block read their inputs before any is written.
 (define (run-phis!
@@ -2938,121 +2626,228 @@
     (while (= (array-ref f.code pc) op-phi)
       (let
         [n (array-ref f.code (+ pc 4))]
-        [e (+ pc (+ 5 (* 2 n)))]
         (when
-          (>= (+ count 4) (array-length x.tmp))
+          (>= (+ count 3) (array-length x.tmp))
           (fail! x end-unknown (reason! x "too many phis"))
           (return pc))
         (set! (array-ref x.tmp (+ count 2)) 0)
         (for [i (iterator.range 0 n)]
           (when
-            (= (array-ref f.code (+ e i)) from)
+            (= (array-ref f.code (+ (+ pc 5) (+ (* 2 n) i))) from)
             (set! (array-ref x.tmp count) (raw-value! x f (+ pc (+ 5 (* 2 i)))))
             (set! (array-ref x.tmp (+ count 1)) x.rhi)
             (set! (array-ref x.tmp (+ count 2)) x.rmask)))
         (+= count 3)
         (set! pc (array-ref f.code (+ pc 1)))))
-    (let
-      [at : i64 first]
-      [i : i64 0]
-      (while (< at pc)
-        (let
-          [ty (array-ref f.code (+ at 3))]
-          (define-as!
-            x
-            (array-ref f.code (+ at 2))
-            ty
-            (array-ref x.tmp i)
-            (array-ref x.tmp (+ i 1))
-            (array-ref x.tmp (+ i 2)))
-          (+= i 3)
-          (set! at (array-ref f.code (+ at 1))))))
+    (set! pc first)
+    (for [i (iterator.range 0 (/ count 3))]
+      (set! x.rhi (array-ref x.tmp (+ (* 3 i) 1)))
+      (set! x.rmask (array-ref x.tmp (+ (* 3 i) 2)))
+      (move!
+        x
+        (array-ref f.code (+ pc 2))
+        (array-ref f.code (+ pc 3))
+        (array-ref x.tmp (* 3 i)))
+      (set! pc (array-ref f.code (+ pc 1))))
     pc))
 
-(define (run-return!
-  [x : (&mut Exec)]
-  [f : (& ExecFn)]
-  [o : i64]
-  [ty : i64]
-  [log : (&mut ExecLog)]) : unit
+(define (run-return! [x : (&mut Exec)] [f : (& ExecFn)] [o : i64] [ty : i64]) : unit
   (let
     [v (typed! x f o ty)]
     [hi x.rhi]
     [mask x.rmask]
     (when
-      (!= (width ty) 0)
-      (log-value! x log rec-return 0 v (norm-mask (bit-and mask 255) ty))
-      (when (> (width ty) 8) (log-value! x log rec-return 1 hi (shr mask 8))))
-    (log-object! x log -1 0)
-    (log-escaped! x log 0 true)
+      (> (width ty) 0)
+      (log! x rec-return 0 v (norm-mask (bit-and mask 255) ty)))
+    (when (> (width ty) 8) (log! x rec-return 1 hi (shr mask 8)))
+    (log-object! x -1)
+    (log-escaped! x 0 true)
     (fail! x end-return 0)))
 
-(define (run-memory-routine!
-  [x : (&mut Exec)]
-  [op : i64]
-  [dst : i64]
-  [ty : i64]
-  [o : i64]
-  [f : (& ExecFn)]) : unit
+;; Every instruction that is neither control flow, a call nor arithmetic on two
+;; operands.
+(define (step! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : unit
   (let
-    [n (array-ref f.code (- o 1))]
-    [a
-      (if (> n 0)
-        (typed!
+    [op (array-ref f.code pc)]
+    [dst (array-ref f.code (+ pc 2))]
+    [ty (array-ref f.code (+ pc 3))]
+    [o (+ pc 5)]
+    [e (+ o (* 2 (array-ref f.code (+ pc 4))))]
+    (cond
+      [(= op op-copy)
+        (let
+          [v (raw-value! x f o)]
+          (move! x dst ty v))]
+      [(= op op-load)
+        (let
+          [address (typed! x f o t-ptr)]
+          [v (load! x address x.rmask ty)]
+          (define! x dst ty v))]
+      [(= op op-store)
+        (let
+          [address (typed! x f o t-ptr)]
+          [mask x.rmask]
+          [v (raw-value! x f (+ o 2))]
+          (store! x address mask ty v))]
+      [(= op op-store-cell)
+        (let
+          [v (raw-value! x f o)]
+          (store! x (slot-address (array-ref f.code e)) 255 ty v))]
+      [(= op op-gep)
+        (let
+          [base (typed! x f o t-ptr)]
+          [mask x.rmask]
+          [index (value! x f (+ o 2))]
+          (define-word!
+            x
+            dst
+            ty
+            (+ base (* index (array-ref f.code e)))
+            (if (= (bit-and (bit-and mask x.rmask) 255) 255)
+              255
+              0)))]
+      [(= op op-check)
+        (let
+          [index (value! x f o)]
+          [mask x.rmask]
+          [length (value! x f (+ o 2))]
+          (when
+            (and
+              (defined! x (bit-and mask x.rmask))
+              (>= (cast index : u64) (cast length : u64)))
+            (fail! x end-trap trap-bounds)))]
+      [(= op op-return) (run-return! x f o ty)]
+      [(= op op-cast)
+        (let
+          [from (array-ref f.code e)]
+          [v (norm (typed! x f o (bit-and ty t-ptr)) from)]
+          (if (> (width ty) 8)
+            (define! x dst ty v)
+            (define-word! x dst ty v (norm-mask (bit-and x.rmask 255) from))))]
+      [(= op op-pack)
+        (let
+          [a (typed! x f o (bit-and ty t-ptr))]
+          [mask (bit-and x.rmask 255)]
+          [raw (raw-value! x f (+ o 2))]
+          (when (has? x.rmask m-input) (hint! x raw (bit-and ty t-pair) true))
+          (set! x.rhi (resolved! x raw))
+          (set! x.rmask (bit-or mask (shl (bit-and x.rmask 255) 8)))
+          (define! x dst ty a))]
+      [(= op op-word)
+        (let
+          [a (value! x f o)]
+          (if (= (array-ref f.code e) 0)
+            (define-word! x dst ty a (bit-and x.rmask 255))
+            (define-word! x dst ty x.rhi (shr x.rmask 8))))]
+      [(= op op-select)
+        (let
+          [condition (value! x f o)]
+          [v (raw-value! x f (goto! x condition (+ o 2) (+ o 4)))]
+          (move! x dst ty v))]
+      [(= op op-alloc)
+        (if (= (array-ref x.home dst) 0)
+          (set! (array-ref x.mask dst) 0)
+          (forget! x (address-slot (array-ref x.home dst))))]
+      [(= op op-addr)
+        (define-word! x dst ty (array-ref x.home (array-ref f.code e)) 255)]
+      [(= op op-trap) (fail! x end-trap (array-ref f.code e))]
+      [(= op op-unsupported) (fail! x end-unknown (array-ref f.code e))]
+      [(= op op-input)
+        (define-word!
           x
-          f
-          o
-          (if (= op op-heap)
-            0
-            t-ptr))
-        0)]
-    [am : i64 x.rmask]
-    [b
-      (if (> n 1)
-        (typed!
-          x
-          f
-          (+ o 2)
-          (if (or
-            (= op op-move)
-            (or (= op op-copy1) (or (= op op-copy8) (= op op-copy-bytes))))
-            t-ptr
-            0))
-        0)]
-    [bm : i64 x.rmask]
-    [c
-      (if (> n 2)
-        (value! x f (+ o 4))
-        0)]
-    [cm x.rmask]
+          dst
+          ty
+          (if (= (array-ref f.code e) 0)
+            (+ 1 (pick (mix 3 x.seed) 5))
+            (pointer! x (mix 10 (array-ref f.code e)) false))
+          255)]
+      [(and (>= op op-not) (<= op op-bit-length)) (unary! x f pc)]
+      [else (memory-routine! x f pc)])))
+
+(define (unary! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : unit
+  (let
+    [op (array-ref f.code pc)]
+    [ty (array-ref f.code (+ pc 3))]
+    [v (norm (value! x f (+ pc 5)) ty)]
+    [mask (norm-mask (bit-and x.rmask 255) ty)]
+    (define-word!
+      x
+      (array-ref f.code (+ pc 2))
+      ty
+      (cond
+        [(= op op-neg) (- 0 v)]
+        [(= op op-bit-not) (bit-not v)]
+        [(= op op-not) (truth (= v 0))]
+        [(and (has? ty t-signed) (< v 0)) 0]
+        [else (bit-length v)])
+      (if (or (= mask 255) (= op op-bit-not))
+        mask
+        0))))
+
+(define (bit-length [v : i64]) : i64
+  (let
+    [n : i64 0]
+    (while (and (< n 64) (!= (ushr v n) 0))
+      (+= n 1))
+    n))
+
+(define (memory-routine! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : unit
+  (let
+    [op (array-ref f.code pc)]
+    [n (array-ref f.code (+ pc 4))]
+    [sources? (or (= op op-copy-bytes) (and (>= op op-move) (<= op op-copy8)))]
     [out : i64 0]
     (when
-      (and (!= op op-skip) (!= (bit-and (bit-and am bm) 255) 255))
-      (fail! x end-undefined 0))
-    (cond
-      [(= op op-heap) (set! out (local! x a))]
-      [(= op op-zero) (fill! x a b 0 255)]
-      [(= op op-fill8) (fill! x a (* 8 b) c cm)]
-      [(= op op-copy-bytes) (copy! x a b (array-ref f.code (+ o 4)) 8 false)]
-      [(= op op-move) (copy! x a b c 8 false)]
-      [(= op op-copy1) (copy! x a b c 1 true)]
-      [(= op op-copy8) (copy! x a b (* 8 c) 8 true)]
-      ;; A fresh {data + start, length} pair.
-      [(= op op-view)
-        (let
-          [data (load! x a 255 (+ 8 t-ptr))]
-          (set! out (local! x 16))
-          (store! x out 255 8 (+ data b) 0 255)
-          (store! x (+ out 8) 255 8 c 0 cm))]
-      [else unit])
-    (define!
+      (= op op-skip)
+      (return
+        (define-word!
+          x
+          (array-ref f.code (+ pc 2))
+          (array-ref f.code (+ pc 3))
+          0
+          255)))
+    ;; Destination, source or size, then size or value.
+    (for [i (iterator.range 0 n)]
+      (set!
+        (array-ref x.args i)
+        (typed!
+          x
+          f
+          (+ (+ pc 5) (* 2 i))
+          (if (or (and (= i 0) (!= op op-heap)) (and (= i 1) sources?))
+            t-ptr
+            0)))
+      (when
+        (and (or (< i 2) (!= op op-fill8)) (!= (bit-and x.rmask 255) 255))
+        (fail! x end-undefined 0)))
+    (let
+      [mask x.rmask]
+      [a (array-ref x.args 0)]
+      [b (array-ref x.args 1)]
+      [c (array-ref x.args 2)]
+      (cond
+        [(!= x.fault end-none) unit]
+        [(= op op-heap) (set! out (local! x a))]
+        [(= op op-zero) (fill! x a b 0 255)]
+        [(= op op-fill8) (fill! x a (* 8 b) c mask)]
+        [(= op op-copy-bytes) (copy! x a b (array-ref f.code (+ pc 9)) 8 false)]
+        [(= op op-move) (copy! x a b c 8 false)]
+        [(= op op-copy1) (copy! x a b c 1 true)]
+        [(= op op-copy8) (copy! x a b (* 8 c) 8 true)]
+        ;; tl_str_view: a fresh {data + start, length} pair.
+        [else
+          (let
+            [data (load! x a 255 (+ 8 t-ptr))]
+            [view (local! x 16)]
+            (set! x.rhi c)
+            (set! x.rmask 65535)
+            (store! x view 255 16 (+ data b))
+            (set! out view))]))
+    (define-word!
       x
-      dst
-      ty
-      (if (or (= op op-move) (= op op-zero))
-        a
-        out)
-      0
+      (array-ref f.code (+ pc 2))
+      (array-ref f.code (+ pc 3))
+      out
       255)))
 
 (define (fill!
@@ -3067,9 +2862,8 @@
     (return unit))
   (when
     (and (> n 0) (access! x address 255 n))
-    (for [i (iterator.range 0 (/ n 8))]
-      (write! x (+ address (* 8 i)) 8 v mask))
-    (when (> (% n 8) 0) (write! x (+ address (- n (% n 8))) (% n 8) v mask))))
+    (for [i (iterator.range 0 (/ (+ n 7) 8))]
+      (write! x (+ address (* 8 i)) (smaller 8 (- n (* 8 i))) v mask))))
 
 ;; --- comparing --------------------------------------------------------------
 ;; Whether the later version may leave `b` where the earlier one left `a`: an
@@ -3093,73 +2887,98 @@
 (define (fine-end? [end : i64]) : bool
   (or (= end end-return) (= end end-trap)))
 
-(define (alarm!
-  [x : (&mut Exec)]
-  [a : (& ExecLog)]
-  [i : i64]
-  [b : (& ExecLog)]
-  [j : i64]) : i64
+(define (alarm! [x : (&mut Exec)] [i : i64] [j : i64]) : i64
   (set!
     x.last-text
-    (str_cat.str-cat (record-text x a i) "|" (record-text x b j)))
+    (str_cat.str-cat
+      (record-text x (& x.before) i)
+      "|"
+      (record-text x (& x.log) j)))
   verdict-alarm)
 
-(define (compare! [x : (&mut Exec)] [a : (& ExecLog)] [b : (& ExecLog)]) : i64
+(define (compare! [x : (&mut Exec)]) : i64
   (let
     [i : i64 0]
     [j : i64 0]
-    (while (or (< i a.count) (< j b.count))
+    (while (or (< i x.before.count) (< j x.log.count))
       (let
-        [a-memory? (and (< i a.count) (= (cell a i 0) rec-memory))]
-        [b-memory? (and (< j b.count) (= (cell b j 0) rec-memory))]
+        [a-memory?
+          (and (< i x.before.count) (= (cell (& x.before) i 0) rec-memory))]
+        [b-memory? (and (< j x.log.count) (= (cell (& x.log) j 0) rec-memory))]
         ;; A word only one side changed still holds its initial value on the
         ;; other.
         (cond
-          [(and a-memory? (or (not b-memory?) (< (cell a i 1) (cell b j 1))))
-            (when (and (>= j b.count) (!= b.end end-return)) (break))
-            (unless
-              (kept? (cell a i 2) (cell a i 3) (cell a i 4) (cell a i 5))
-              (return (alarm! x a i b b.count)))
-            (+= i 1)]
-          [(and b-memory? (or (not a-memory?) (< (cell b j 1) (cell a i 1))))
-            (when (and (>= i a.count) (!= a.end end-return)) (break))
-            (unless
-              (kept? (cell b j 4) (cell b j 5) (cell b j 2) (cell b j 3))
-              (return (alarm! x a a.count b j)))
-            (+= j 1)]
-          [(or (>= i a.count) (>= j b.count)) (break)]
           [(and
-            (= (cell a i 0) (cell b j 0))
+            a-memory?
+            (or
+              (not b-memory?)
+              (< (cell (& x.before) i 1) (cell (& x.log) j 1))))
+            (when (and (>= j x.log.count) (!= x.log.end end-return)) (break))
+            (unless
+              (kept?
+                (cell (& x.before) i 2)
+                (cell (& x.before) i 3)
+                (cell (& x.before) i 4)
+                (cell (& x.before) i 5))
+              (return (alarm! x i x.log.count)))
+            (+= i 1)]
+          [(and
+            b-memory?
+            (or
+              (not a-memory?)
+              (< (cell (& x.log) j 1) (cell (& x.before) i 1))))
+            (when
+              (and (>= i x.before.count) (!= x.before.end end-return))
+              (break))
+            (unless
+              (kept?
+                (cell (& x.log) j 4)
+                (cell (& x.log) j 5)
+                (cell (& x.log) j 2)
+                (cell (& x.log) j 3))
+              (return (alarm! x x.before.count j)))
+            (+= j 1)]
+          [(or (>= i x.before.count) (>= j x.log.count)) (break)]
+          [(and
+            (= (cell (& x.before) i 0) (cell (& x.log) j 0))
             (and
-              (= (cell a i 1) (cell b j 1))
-              (kept? (cell a i 2) (cell a i 3) (cell b j 2) (cell b j 3))))
+              (= (cell (& x.before) i 1) (cell (& x.log) j 1))
+              (kept?
+                (cell (& x.before) i 2)
+                (cell (& x.before) i 3)
+                (cell (& x.log) j 2)
+                (cell (& x.log) j 3))))
             (+= i 1)
             (+= j 1)]
-          [else (return (alarm! x a i b j))])))
+          [else (return (alarm! x i j))])))
     (let
-      [more-a? (< i a.count)]
-      [more-b? (< j b.count)]
+      [more-a? (< i x.before.count)]
+      [more-b? (< j x.log.count)]
       [wrong?
         (cond
           [(or
-              (= b.end end-unknown)
-              (or (= a.end end-unknown) (= a.end end-wild)))
+              (= x.log.end end-unknown)
+              (or (= x.before.end end-unknown) (= x.before.end end-wild)))
             (return verdict-unknown)]
           ;; After a fault nothing checks, anything goes.
-          [(not (or (fine-end? a.end) (= a.end end-steps)))
-            (and more-a? (fine-end? b.end))]
-          [(= a.end end-steps)
-            (unless (and more-a? (fine-end? b.end)) (return verdict-unknown))
+          [(not (or (fine-end? x.before.end) (= x.before.end end-steps)))
+            (and more-a? (fine-end? x.log.end))]
+          [(= x.before.end end-steps)
+            (unless
+              (and more-a? (fine-end? x.log.end))
+              (return verdict-unknown))
             true]
-          [(= b.end end-steps)
+          [(= x.log.end end-steps)
             (unless more-b? (return verdict-unknown))
             true]
           [else
             (or
               (or more-a? more-b?)
-              (or (!= a.end b.end) (and (= a.end end-trap) (!= a.info b.info))))])]
+              (or
+                (!= x.before.end x.log.end)
+                (and (= x.before.end end-trap) (!= x.before.info x.log.info))))])]
       (if wrong?
-        (alarm! x a i b j)
+        (alarm! x i j)
         verdict-same))))
 
 ;; --- reporting --------------------------------------------------------------
@@ -3224,7 +3043,7 @@
     (for [i (iterator.range 0 (/ (array-length f.params) 2))]
       (let
         [ty (array-ref f.params (+ (* 2 i) 1))]
-        [v (input-value! x ty (mix (mix 8 f.name) i))]
+        [v (parameter! x f i)]
         (set!
           text
           (str_cat.str-cat
@@ -3238,13 +3057,15 @@
               "")))))
     text))
 
+;; Run one version and keep its log as the earlier one.
+(define (run-before! [x : (&mut Exec)] [f : (& ExecFn)]) : unit
+  (run! x f)
+  (let
+    [log (replace! x.log (ExecLog (words 0) 0 0 0))]
+    (set! x.log (replace! x.before log))))
+
 ;; Run both versions on every input. The first difference is the finding.
-(define (check!
-  [x : (&mut Exec)]
-  [before : (& ExecFn)]
-  [after : (& ExecFn)]
-  [a : (&mut ExecLog)]
-  [b : (&mut ExecLog)]) : i64
+(define (check! [x : (&mut Exec)] [before : (& ExecFn)] [after : (& ExecFn)]) : i64
   (let
     [result : i64 verdict-same]
     (small-values! x (& before.consts))
@@ -3257,34 +3078,34 @@
       ;; start again, so that they agree on the input.
       (for [round (iterator.range 0 8)]
         (set! x.hints-changed false)
-        (run! x before a)
-        (run! x after b)
+        (run-before! x before)
+        (run! x after)
         (unless x.hints-changed (break)))
       (+= x.inputs 1)
       (let
-        [verdict (compare! x a b)]
-        (when
-          (= verdict verdict-unknown)
-          (+= x.unknown 1)
-          (note-unknown! x a b)
-          (when (= result verdict-same) (set! result verdict-unknown)))
+        [verdict (compare! x)]
         (when
           (= verdict verdict-alarm)
           (let
-            [found (string.copy (& x.last-text))]
-            (set!
-              x.last-text
-              (str_cat.str-cat (input-text! x before) "|" found)))
-          (return verdict-alarm))))
+            [input (input-text! x before)]
+            (set! x.last-text (str_cat.str-cat input "|" (& x.last-text))))
+          (return verdict-alarm))
+        (when
+          (= verdict verdict-unknown)
+          (set! result verdict-unknown)
+          (+= x.unknown 1)
+          (note-unknown! x))))
     result))
 
-(define (note-unknown! [x : (&mut Exec)] [a : (& ExecLog)] [b : (& ExecLog)]) : unit
+(define (note-unknown! [x : (&mut Exec)]) : unit
   (let
     [reason
       (cond
-        [(or (= a.end end-unknown) (= a.end end-wild)) a.info]
-        [(or (= a.end end-steps) (= b.end end-steps)) (reason! x "step limit")]
-        [else b.info])]
+        [(or (= x.before.end end-unknown) (= x.before.end end-wild))
+          x.before.info]
+        [(or (= x.before.end end-steps) (= x.log.end end-steps))
+          (reason! x "step limit")]
+        [else x.log.info])]
     (+= (array-ref x.reason-hits reason) 1)))
 
 ;; --- the compiler's side ----------------------------------------------------
@@ -3446,41 +3267,40 @@
 ;; uses as values.
 (define (note-uses! [x : (&mut Exec)]) : unit
   (for [slot (iterator.range 0 x.obj-count)]
-    (when (global-slot? x slot) (set! (array-ref x.obj-canon slot) 1)))
+    (when (global? x slot) (set! (array-ref x.obj-canon slot) unread)))
   (for [index (iterator.range 0 x.form-count)]
     (for [i (iterator.range 0 (array-ref x.callees index).effect-count)]
       (let
-        [write (array-ref (array-ref x.callees index).effects (* 4 i))]
-        [root (array-ref (array-ref x.callees index).effects (+ (* 4 i) 1))]
-        (when
-          (< root 0)
-          (if (= write 1)
-            (set! (array-ref x.obj-kind (- -10 root)) obj-input)
-            (set! (array-ref x.obj-canon (- -10 root)) 0)))))
+        [callee (& (array-ref x.callees index))]
+        [write (effect callee i 0)]
+        [slot (address-slot (effect callee i 1))]
+        (cond
+          [(>= slot param-slots) unit]
+          [(= write 1) (set! (array-ref x.obj-kind slot) obj-input)]
+          [else (set! (array-ref x.obj-canon slot) 0)])))
     (let
+      [f (replace! (array-ref x.forms index) (form-empty))]
       [pc : i64 0]
-      (while (< pc (array-length (array-ref x.forms index).code))
-        (for [i
-          (iterator.range 0 (array-ref (array-ref x.forms index).code (+ pc 4)))]
+      (while (< pc (array-length f.code))
+        (for [i (iterator.range 0 (array-ref f.code (+ pc 4)))]
           (let
             [at (+ pc (+ 5 (* 2 i)))]
-            [v (array-ref (array-ref x.forms index).code (+ at 1))]
+            [slot (address-slot (array-ref f.code (+ at 1)))]
             (when
               (and
-                (= (array-ref (array-ref x.forms index).code at) k-const)
-                (live-slot? x (address-slot v)))
-              (when
-                (= (array-ref x.obj-kind (address-slot v)) obj-function)
-                (let
-                  [taken
-                    (imap.get-value-or
-                      (& x.callee-index)
-                      (- (array-ref x.obj-name (address-slot v)) 1)
-                      -1)]
-                  (when
-                    (>= taken 0)
-                    (set! (array-ref x.callees taken).address-taken true)))))))
-        (set! pc (array-ref (array-ref x.forms index).code (+ pc 1)))))))
+                (and (= (array-ref f.code at) k-const) (live-slot? x slot))
+                (= (array-ref x.obj-kind slot) obj-function))
+              (let
+                [taken
+                  (imap.get-value-or
+                    (& x.callee-index)
+                    (- (array-ref x.obj-name slot) 1)
+                    -1)]
+                (when
+                  (>= taken 0)
+                  (set! (array-ref x.callees taken).address-taken true))))))
+        (set! pc (array-ref f.code (+ pc 1))))
+      (set! (array-ref x.forms index) f))))
 
 (define (same-code? [x : (& Exec)] [f : (& ExecFn)]) : bool
   (when (!= x.len (array-length f.code)) (return false))
@@ -3496,9 +3316,7 @@
   [x : (&mut Exec)]
   [bases : i64]
   [pass : (& str)]
-  [func : (& ir.CompilerIrFunction)]
-  [a : (&mut ExecLog)]
-  [b : (&mut ExecLog)]) : String
+  [func : (& ir.CompilerIrFunction)]) : String
   (let
     [name
       (match func
@@ -3519,7 +3337,7 @@
     (let
       [after (form x func (string.copy pass))]
       [before (replace! (array-ref x.forms index) (form-empty))]
-      [verdict (check! x (& before) (& after) a b)]
+      [verdict (check! x (& before) (& after))]
       [text : String ""]
       (when
         (!= verdict verdict-same)
@@ -3577,12 +3395,10 @@
   ;; 0 not asked yet, 1 off, 2 on, 3 on and only report
   (state i64)
   (arena i64)
-  (exec Exec)
-  (before ExecLog)
-  (after ExecLog))
+  (exec (__tl_dyn-array Exec)))
 
 (define hook : Hook
-  (Hook 0 0 (exec-new) (log-new) (log-new)))
+  (Hook 0 0 (__tl_make-array Exec 0)))
 
 (define (enabled?) : bool
   (when
@@ -3622,8 +3438,8 @@
     (enabled?)
     (let
       [home (enter!)]
-      (set! hook.exec.reps (own-representations representations))
-      (program! (&mut hook.exec) bases globals functions externs)
+      (set! (array-ref hook.exec 0).reps (own-representations representations))
+      (program! (&mut (array-ref hook.exec 0)) bases globals functions externs)
       (leave! home))))
 
 (define (own-representations [from : (& ir.CompilerIrRepresentationIndex)]) : ir.CompilerIrRepresentationIndex
@@ -3632,7 +3448,10 @@
     (set! own.word-counts (imap.clone-map (& from.word-counts)))
     (set!
       own.class-masks
-      (first-words (& from.class-masks) (array-length from.class-masks)))
+      (resized
+        (& from.class-masks)
+        (array-length from.class-masks)
+        (array-length from.class-masks)))
     own))
 
 (define (hook-pass!
@@ -3643,14 +3462,7 @@
     (enabled?)
     (let
       [home (enter!)]
-      (io.print-error
-        (pass!
-          (&mut hook.exec)
-          bases
-          pass
-          func
-          (&mut hook.before)
-          (&mut hook.after)))
+      (io.print-error (pass! (&mut (array-ref hook.exec 0)) bases pass func))
       (leave! home))))
 
 ;; Ends the compile with exit status 3 when there was an alarm, unless the
@@ -3660,8 +3472,10 @@
     (enabled?)
     (let
       [home (enter!)]
-      (io.print-error (summary-text (& hook.exec)))
-      (when (and (= hook.state 2) (> hook.exec.alarms 0)) (io.platform-exit 3))
+      (io.print-error (summary-text (& (array-ref hook.exec 0))))
+      (when
+        (and (= hook.state 2) (> (array-ref hook.exec 0).alarms 0))
+        (io.platform-exit 3))
       (leave! home)
       ;; `enter!` makes a new state before anything looks at this one.
       (unsafe

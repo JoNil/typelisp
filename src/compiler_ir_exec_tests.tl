@@ -9,15 +9,18 @@
 
 (define (alarm [before : String] [after : String]) : String
   (let
-    [x (exec.exec-new)]
-    [a (exec.log-new)]
-    [b (exec.log-new)]
+    [cell (exec.exec-new)]
     [bases (ast.ast-node-pool-reader-type-segment-bases)]
     [changed (irt.func after)]
     (match (irt.program before)
       [(Program globals functions externs _)
-        (exec.program! (&mut x) bases (& globals) (& functions) (& externs))])
-    (exec.pass! (&mut x) bases "changed" (& changed) (&mut a) (&mut b))))
+        (exec.program!
+          (&mut (array-ref cell 0))
+          bases
+          (& globals)
+          (& functions)
+          (& externs))])
+    (exec.pass! (&mut (array-ref cell 0)) bases "changed" (& changed))))
 
 (define (same! [name : String] [before : String] [after : String]) : unit
   (test.assert-string-eq (alarm before after) "" name))
