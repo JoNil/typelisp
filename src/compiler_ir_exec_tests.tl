@@ -159,6 +159,34 @@
        return %2
      }")
   (same!
+    "a number read from memory and stored as a byte"
+    "function @f(p=%0:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       %1 = load %0 : i64
+       %2 = mov %1 : u8
+       %3 = gep %0, 1 : i64
+       store_ptr %3, %2 : u8
+       return
+     }"
+    "function @f(p=%0:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       %1 = load %0 : i64
+       %3 = gep %0, 1 : i64
+       store_ptr %3, %1 : u8
+       return
+     }")
+  (same!
+    "the bits of an f32 literal"
+    "function @f() -> u32 vars 2 {
+     entry:
+       %0 = bitcast float-bits:4613937818241073152 : f32 to u32
+       return %0
+     }"
+    "function @f() -> u32 vars 2 {
+     entry:
+       return 1077936128
+     }")
+  (same!
     "phis read before they write"
     "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
@@ -347,6 +375,40 @@
        %2 = load %0 : i64
        store_ptr %0, %1 : i64
        return %2
+     }")
+  (same!
+    "a length found in memory is not negative"
+    "function @f(p=%0:(MutPtr u64), i=%1:i64) -> bool vars 12 {
+     entry:
+       %2 = gep %0, 1 : i64
+       %3 = load %2 : i64
+       %4 = le 0, %3 : i64
+       bounds_check %1, %3 message \"m\"
+       return %4
+     }"
+    "function @f(p=%0:(MutPtr u64), i=%1:i64) -> bool vars 12 {
+     entry:
+       %2 = gep %0, 1 : i64
+       %3 = load %2 : i64
+       bounds_check %1, %3 message \"m\"
+       return true
+     }")
+  (differs!
+    "a call fills the result, or it does not"
+    "undefined"
+    "extern @fill symbol \"fill\" : (-> (MutPtr u8) unit) abi c
+     function @f(p=%0:(MutPtr u8)) -> i64 vars 4 {
+     entry:
+       %1 = call fill(%0) : unit
+       return 0
+     }"
+    "function @f(p=%0:(MutPtr u8)) -> i64 vars 4 {
+     entry:
+       %1 = call fill(%0) : unit
+       %2 = alloc i64
+       %3 = addr_of %2
+       copy_bytes %0, %3, 8
+       return 0
      }")
   (same!
     "a pointer loaded as a number"
@@ -787,6 +849,39 @@
      entry:
        %4 = call get(%0) : i64
        return %4
+     }")
+  (same!
+    "a callee reads a pointer to a local, and another local is gone"
+    "function @deep(p=%0:(Ptr u64)) -> i64 vars 4 {
+     entry:
+       %1 = load %0 : u64
+       %2 = load %1 : i64
+       return %2
+     }
+     function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       %1 = alloc i64
+       %2 = addr_of %1
+       store_ptr %2, 1 : i64
+       %5 = alloc i64
+       %6 = addr_of %5
+       store_ptr %6, 3 : i64
+       %7 = alloc i64
+       %8 = addr_of %7
+       store_ptr %8, %6 : u64
+       %9 = call deep(%8) : i64
+       return %9
+     }"
+    "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       %5 = alloc i64
+       %6 = addr_of %5
+       store_ptr %6, 3 : i64
+       %7 = alloc i64
+       %8 = addr_of %7
+       store_ptr %8, %6 : u64
+       %9 = call deep(%8) : i64
+       return %9
      }")
   (same!
     "a copy for a callee that reads somewhere in it"

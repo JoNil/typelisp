@@ -230,6 +230,7 @@
   ;; The argument that names the memory the result goes to, or -1. Which memory
   ;; that is, the callee cannot tell.
   (output i64)
+  (output-bytes i64)
   ;; Writes memory the caller sees, or reaches code without a body.
   (event bool)
   (allocates bool)
@@ -721,6 +722,15 @@
       (cond
         [(and desc? (= (address-offset address) 0)) 1]
         [(and desc? (= (address-offset address) 8)) 3]
+        ;; A word behind a pointer is taken for its length, which is never
+        ;; negative.
+        [(and (= (bit-and hint 15) 0) (>= (address-offset address) 8))
+          (let
+            [before
+              (bit-and (imap.get-value-or (& x.hints) (- address 8) 0) 15)]
+            (if (or (= before 1) (= before 2))
+              3
+              0))]
         [else (bit-and hint 15)])]
     [v : i64 0]
     (cond
@@ -902,6 +912,13 @@
   [n : i64]
   [v : i64]
   [mask : i64]) : unit
+  ;; Only a whole word can stay an input word.
+  (when
+    (and (has? mask m-input) (or (!= n 8) (!= (bit-and address 7) 0)))
+    (set! x.rmask mask)
+    (let
+      [value (resolved! x v)]
+      (return (write! x address n value x.rmask))))
   (let
     [skip (bit-and address 7)]
     [here : i64
@@ -1048,16 +1065,18 @@
     [slot (address-slot address)]
     [offset (address-offset address)]
     [size (array-ref x.obj-size slot)]
-    (if (and (= offset 0) (or (< n 0) (>= n size)))
+    ;; An object without a known end gets its words one by one: the caller sees
+    ;; them, and only words are logged.
+    (if (and (= offset 0) (!= size open-size) (or (< n 0) (>= n size)))
       (begin
         (forget! x slot)
         (set! (array-ref x.obj-source slot) source)
         (set! (array-ref x.obj-run slot) x.run))
       (let
         [bytes
-          (if (or (< n 0) (> n 4096))
+          (if (< n 0)
             (smaller 4096 (- size offset))
-            n)]
+            (smaller 65536 n))]
         [at : i64 0]
         (while (< at bytes)
           (let
@@ -1336,7 +1355,8 @@
             [_ false]))
           (unsupported! x dst "float cast")
           (begin
-            (one! x op-cast dst to (& value))
+            (record! x op-cast dst to 1)
+            (operand! x (& value) from)
             (put! x from))))]
     ;; extra: for a shift the type of its count, else 1 when a guard proved it
     [(BinOp dst op a b ty)
@@ -1871,7 +1891,7 @@
     (imap.contains? (& x.form-index) (array-ref x.callees index).name)))
 
 (define (callee-new [name : i64] [ret : i64]) : ExecCallee
-  (ExecCallee name ret (words 0) -1 false false false 0 (words 144) 0))
+  (ExecCallee name ret (words 0) -1 -1 false false false 0 (words 144) 0))
 
 ;; --- running ----------------------------------------------------------------
 ;; The operand at `at`; its second word and mask are left in `rhi` and `rmask`.
@@ -1903,6 +1923,12 @@
 (define (value! [x : (&mut Exec)] [f : (& ExecFn)] [at : i64]) : i64
   (let
     [v (raw-value! x f at)]
+    (resolved! x v)))
+
+(define (length! [x : (&mut Exec)] [f : (& ExecFn)] [at : i64]) : i64
+  (let
+    [v (raw-value! x f at)]
+    (when (has? x.rmask m-input) (hint! x v t-pair true))
     (resolved! x v)))
 
 ;; An operand used as a `ty`.
@@ -2186,6 +2212,19 @@
         (log-object! x (array-ref x.canon i)))
       (+= i 1))))
 
+;; The defined bytes of the word just read. A pointer to a local object counts by
+;; its offset, because the object's number depends on what else is local.
+(define (seen-word [x : (& Exec)] [v : i64]) : i64
+  (let
+    [bits : i64 0]
+    (for [i (iterator.range 0 8)]
+      (when
+        (has? x.rmask (shl 1 i))
+        (set! bits (bit-or bits (shl 255 (* 8 i))))))
+    (if (local? x v)
+      (address-offset v)
+      (bit-and v bits))))
+
 ;; What `size` bytes hold, or everything from `address` on when the size is not
 ;; known, as one number. An unchanged copy of input memory gives the number that
 ;; memory itself gives.
@@ -2198,16 +2237,16 @@
     [sum : i64 0]
     (when
       (and (> size 0) (<= size 256))
-      (for [i
-        (iterator.range
-          0
-          (smaller
-            size
-            (- (array-ref x.obj-size slot) (address-offset address))))]
-        (let
-          [v (read! x (+ address i) 1)]
-          (when (= x.rmask 1) (+= sum (mix v i)))))
-      (return sum))
+      (let
+        [at : i64 0]
+        [room (- (array-ref x.obj-size slot) (address-offset address))]
+        [end (smaller size room)]
+        (while (< at end)
+          (let
+            [v (read! x (+ address at) (smaller 8 (- end at)))]
+            (+= sum (mix (seen-word x v) at))
+            (+= at 8)))
+        (return sum)))
     (cond
       [input? (set! sum (mix source (bit-and address 7)))]
       [(not (local? x address)) (set! sum address)]
@@ -2228,7 +2267,7 @@
             [v (resolved! x raw)]
             (when
               (and (not (and input? same?)) (= x.rmask 255))
-              (+= sum (mix v (- word start))))))))
+              (+= sum (mix (seen-word x v) (- word start))))))))
     sum))
 
 ;; --- calls ------------------------------------------------------------------
@@ -2335,9 +2374,11 @@
     [read? (= (effect callee i 0) 0)]
     [place (effect callee i 1)]
     [size
-      (if (= (address-offset place) anywhere)
-        -1
-        (effect callee i 2))]
+      (cond
+        [(!= (address-offset place) anywhere) (effect callee i 2)]
+        [(= (address-slot place) (+ param-slots callee.output))
+          callee.output-bytes]
+        [else -1])]
     [address (landing x n place)]
     [slot (address-slot address)]
     [fine?
@@ -2704,6 +2745,25 @@
           [base (typed! x f o t-ptr)]
           [mask x.rmask]
           [index (value! x f (+ o 2))]
+          ;; `gep p, 1 : i64` is how the length of the pair at `p` is found, and
+          ;; a length is never negative.
+          (when
+            (and
+              (= (array-ref f.code (+ o 2)) k-const)
+              (= index 1)
+              (= (array-ref f.code e) 8)
+              (= mask 255)
+              (live-slot? x (address-slot base))
+              (<=
+                (+ (address-offset base) 16)
+                (array-ref x.obj-size (address-slot base))))
+            (hint-at! x (+ base 8) t-pair true)
+            (set! x.rmask 255))
+          (when
+            (and
+              (live-slot? x (address-slot base))
+              (or (> index open-size) (< index (- 0 open-size))))
+            (fail! x end-unknown (reason! x "offset no object has")))
           (define-word!
             x
             dst
@@ -2716,7 +2776,7 @@
         (let
           [index (value! x f o)]
           [mask x.rmask]
-          [length (value! x f (+ o 2))]
+          [length (length! x f (+ o 2))]
           (when
             (and
               (defined! x (bit-and mask x.rmask))
@@ -2734,9 +2794,11 @@
         (let
           [a (typed! x f o (bit-and ty t-ptr))]
           [mask (bit-and x.rmask 255)]
-          [raw (raw-value! x f (+ o 2))]
-          (when (has? x.rmask m-input) (hint! x raw (bit-and ty t-pair) true))
-          (set! x.rhi (resolved! x raw))
+          [second
+            (if (has? ty t-pair)
+              (length! x f (+ o 2))
+              (value! x f (+ o 2)))]
+          (set! x.rhi second)
           (set! x.rmask (bit-or mask (shl (bit-and x.rmask 255) 8)))
           (define! x dst ty a))]
       [(= op op-word)
@@ -2847,7 +2909,15 @@
             [view (local! x 16)]
             (set! x.rhi c)
             (set! x.rmask 65535)
-            (store! x view 255 16 (+ data b))
+            (store!
+              x
+              view
+              255
+              16
+              ;; An empty view has no address.
+              (if (= c 0)
+                0
+                (+ data b)))
             (set! out view))]))
     (define-word!
       x
@@ -3230,6 +3300,9 @@
         (let
           [callee (callee-new name (type-code x (& ret)))]
           (set! callee.output (output-index abi))
+          (match abi
+            [(ReturnStorage storage) (set! callee.output-bytes storage.bytes)]
+            [_ unit])
           (set! callee.params (words params.len))
           (for [p (iterator.range 0 params.len)]
             (match (ir.compiler-ir-param-seq-borrow params p)
@@ -3249,7 +3322,9 @@
                 [callee (callee-new name (listed-result x result))]
                 (set! callee.params (signature-params x params))
                 (match result-storage
-                  [(Some storage) (set! callee.output storage.index)]
+                  [(Some storage)
+                    (set! callee.output storage.index)
+                    (set! callee.output-bytes storage.bytes)]
                   [(None) unit])
                 (add-callee! x callee)))]
           [_ (add-global! x name (& ty) (& storage) (& (RuntimeGlobal 0)))])]))
