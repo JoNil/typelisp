@@ -88561,6 +88561,7 @@
           provider
           (tc-context-provider-provenance-id ctx))
         provider
+        false
         (tc-opaque-module-providers ctx))]
     (if (tc-macro-walk-field state macro-expand-ctfe-env-ready)
       (ctfe_support.ctfe-env-rebase-pools-and-representation
@@ -137151,7 +137152,6 @@
   [declaration-id : i64]
   ;; lint-allow: unused-variable -- used by compile-profile builds.
   [macro-name-id : i64]
-  ;; lint-allow: unused-variable -- used by compile-profile builds.
   [macro-name : (& str)]
   [params : (& ast.AstMacroParamList)]
   [body : ast.AstExpr]
@@ -137283,7 +137283,10 @@
             ctx
             declaration-id
             fallback-module-id
-            macro-name-id))
+            macro-name-id)
+          (and
+            (string.eq macro-name "stdlib.vector/vector")
+            (tc-stdlib-generator? ctx "stdlib.vector" "vector")))
         (ctfe_support.ctfe-fuel-limit))
         [(Ok value _)
           (begin
