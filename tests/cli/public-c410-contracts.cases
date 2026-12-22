@@ -5995,3 +5995,985 @@ exit 0
 step caller-local-tli
 run compile "{{dir}}/caller-local/app/m1.tl" --extra-tli "{{dir}}/caller-local/m0.tli" -o "{{dir}}/caller-local/out.s" --target {{host-target}}
 exit 0
+
+# A library keeps or returns a function of another one. Its contract tells that it
+# uses the function as a value, so a call of its type may run it.
+case callback-contract-interface-keeps-function
+file slot/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file slot/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file slot/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define slot : (-> unit) m0.keep0)
+end-file
+file slot/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file slot/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (with-arena z (f4 m1.slot)) 0)
+end-file
+file result/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file result/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file result/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define (give) : (-> unit) m0.keep0)
+end-file
+file result/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file result/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (with-arena z ((m1.give))) 0)
+end-file
+file field/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file field/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file field/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(defstruct S (n i64) (f (-> unit)))
+(define g : S (S 1 m0.keep0))
+end-file
+file field/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file field/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (with-arena z (f4 m1.g.f)) 0)
+end-file
+file array/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file array/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file array/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define g : (Array (-> unit) 2) (array m0.nop0 m0.keep0))
+end-file
+file array/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file array/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (with-arena z (f4 (array-ref m1.g 1))) 0)
+end-file
+file three-libraries/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file three-libraries/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file three-libraries/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define (give) : (-> unit) m0.keep0)
+end-file
+file three-libraries/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file three-libraries/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m1)
+(define slot : (-> unit) (m1.give))
+end-file
+file three-libraries/m2/root.tl
+(import m2)
+(define (main) : i64 0)
+end-file
+file three-libraries/m3/m3.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m2)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (with-arena z (f4 m2.slot)) 0)
+end-file
+file generated-function/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file generated-function/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file generated-function/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(defmacro (make-give) : Decls `(define (give) : (-> unit) m0.keep0))
+(make-give)
+end-file
+file generated-function/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file generated-function/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (with-arena z (f4 (m1.give))) 0)
+end-file
+file lambda/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file lambda/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file lambda/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define (give) : (-> unit) (lambda () : unit (m0.keep0)))
+end-file
+file lambda/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file lambda/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (with-arena z (f4 (m1.give))) 0)
+end-file
+file installed/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file installed/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file installed/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define slot : (-> unit) m0.nop0)
+(define (install) : unit (set! slot m0.keep0))
+end-file
+file installed/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file installed/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (begin (m1.install) (with-arena z (f4 m1.slot))) 0)
+end-file
+file borrowed-handle/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file borrowed-handle/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file borrowed-handle/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define slot : (-> unit) m0.keep0)
+end-file
+file borrowed-handle/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file borrowed-handle/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (go [h : (& arena.Arena)]) : unit (in-arena (deref h) (f4 m1.slot)))
+(define (main) : i64 (let [a (arena.make)] (go (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file field-safe/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file field-safe/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file field-safe/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(defstruct S (n i64) (f (-> unit)))
+(define g : S (S 1 m0.nop0))
+end-file
+file field-safe/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file field-safe/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (with-arena z (f4 m1.g.f)) 0)
+end-file
+file array-safe/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file array-safe/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file array-safe/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define g : (Array (-> unit) 2) (array m0.nop0 m0.nop0))
+end-file
+file array-safe/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file array-safe/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (with-arena z (f4 (array-ref m1.g 1))) 0)
+end-file
+file three-libraries-safe/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file three-libraries-safe/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file three-libraries-safe/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define (give) : (-> unit) m0.nop0)
+end-file
+file three-libraries-safe/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file three-libraries-safe/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m1)
+(define slot : (-> unit) (m1.give))
+end-file
+file three-libraries-safe/m2/root.tl
+(import m2)
+(define (main) : i64 0)
+end-file
+file three-libraries-safe/m3/m3.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m2)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (with-arena z (f4 m2.slot)) 0)
+end-file
+file installed-safe/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file installed-safe/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file installed-safe/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define slot : (-> unit) m0.nop0)
+(define (install) : unit (set! slot m0.nop0))
+end-file
+file installed-safe/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file installed-safe/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (begin (m1.install) (with-arena z (f4 m1.slot))) 0)
+end-file
+file borrowed-handle-safe/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file borrowed-handle-safe/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file borrowed-handle-safe/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define slot : (-> unit) m0.nop0)
+end-file
+file borrowed-handle-safe/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file borrowed-handle-safe/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (go [h : (& arena.Arena)]) : unit (in-arena (deref h) (f4 m1.slot)))
+(define (main) : i64 (let [a (arena.make)] (go (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file only-called-safe/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file only-called-safe/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file only-called-safe/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define (go) : unit (m0.keep0))
+(define (run [f : (-> unit)]) : unit (f))
+end-file
+file only-called-safe/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file only-called-safe/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define slot : (-> unit) m0.nop0)
+(define (main) : i64 (begin (m1.go) (with-arena z (f4 slot))) 0)
+end-file
+file four-libraries/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file four-libraries/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file four-libraries/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define slot : (-> unit) m0.keep0)
+end-file
+file four-libraries/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file four-libraries/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m1)
+(define (give) : (-> unit) m1.slot)
+end-file
+file four-libraries/m2/root.tl
+(import m2)
+(define (main) : i64 0)
+end-file
+file four-libraries/m3/m3.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m2)
+(define (main) : i64 (with-arena z ((m2.give))) 0)
+end-file
+file four-libraries-run/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file four-libraries-run/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file four-libraries-run/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define slot : (-> unit) m0.keep0)
+end-file
+file four-libraries-run/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file four-libraries-run/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m1)
+(define (go) : unit (m1.slot))
+end-file
+file four-libraries-run/m2/root.tl
+(import m2)
+(define (main) : i64 0)
+end-file
+file four-libraries-run/m3/m3.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m2)
+(define (main) : i64 (with-arena z (m2.go)) 0)
+end-file
+file field-getter/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file field-getter/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file field-getter/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(defstruct Hook (run (-> unit)))
+(define hook : Hook (Hook m0.keep0))
+(define (get) : (-> unit) hook.run)
+end-file
+file field-getter/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file field-getter/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m1)
+(define (main) : i64 (with-arena z ((m1.get))) 0)
+end-file
+file four-libraries-safe/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define (nop0) : unit unit)
+end-file
+file four-libraries-safe/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file four-libraries-safe/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define slot : (-> unit) m0.nop0)
+end-file
+file four-libraries-safe/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file four-libraries-safe/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m1)
+(define (give) : (-> unit) m1.slot)
+end-file
+file four-libraries-safe/m2/root.tl
+(import m2)
+(define (main) : i64 0)
+end-file
+file four-libraries-safe/m3/m3.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m2)
+(define (main) : i64 (with-arena z ((m2.give))) 0)
+end-file
+file growing-array/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file growing-array/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file growing-array/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(defenum Slot (Empty) (Full (-> unit)))
+(define g : (__tl_dyn-array Slot) (__tl_make-array Slot 2))
+(define (install) : unit (set! (array-ref g 1) (Full m0.keep0)))
+(define (get) : (-> unit) (match (array-ref g 1) [(Full f) f] [(Empty) m0.nop0]))
+end-file
+file growing-array/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file growing-array/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (begin (m1.install) (let [f (m1.get)] (with-arena z (f4 f)))) 0)
+end-file
+file growing-array-safe/m0/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+end-file
+file growing-array-safe/m0/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file growing-array-safe/m1/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(defenum Slot (Empty) (Full (-> unit)))
+(define g : (__tl_dyn-array Slot) (__tl_make-array Slot 2))
+(define (install) : unit (set! (array-ref g 1) (Full m0.nop0)))
+(define (get) : (-> unit) (match (array-ref g 1) [(Full f) f] [(Empty) m0.nop0]))
+end-file
+file growing-array-safe/m1/root.tl
+(import m1)
+(define (main) : i64 0)
+end-file
+file growing-array-safe/m2/m2.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(import m1)
+(define (f4 [p : (-> unit)]) : unit (p))
+(define (main) : i64 (begin (m1.install) (let [f (m1.get)] (with-arena z (f4 f)))) 0)
+end-file
+step slot-emit-0
+run compile "{{dir}}/slot/m0/root.tl" --emit-tli -o "{{dir}}/slot/m0.tli" --target {{host-target}}
+exit 0
+step slot-emit-1
+run compile "{{dir}}/slot/m1/root.tl" --emit-tli -o "{{dir}}/slot/m1.tli" --extra-tli "{{dir}}/slot/m0.tli" --target {{host-target}}
+exit 0
+step slot
+run check "{{dir}}/slot/m2/m2.tl" --stdlib-root "{{dir}}/slot/m0" --stdlib-root "{{dir}}/slot/m1" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step slot-tli
+run compile "{{dir}}/slot/m2/m2.tl" --extra-tli "{{dir}}/slot/m0.tli" --extra-tli "{{dir}}/slot/m1.tli" -o "{{dir}}/slot/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step result-emit-0
+run compile "{{dir}}/result/m0/root.tl" --emit-tli -o "{{dir}}/result/m0.tli" --target {{host-target}}
+exit 0
+step result-emit-1
+run compile "{{dir}}/result/m1/root.tl" --emit-tli -o "{{dir}}/result/m1.tli" --extra-tli "{{dir}}/result/m0.tli" --target {{host-target}}
+exit 0
+step result
+run check "{{dir}}/result/m2/m2.tl" --stdlib-root "{{dir}}/result/m0" --stdlib-root "{{dir}}/result/m1" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step result-tli
+run compile "{{dir}}/result/m2/m2.tl" --extra-tli "{{dir}}/result/m0.tli" --extra-tli "{{dir}}/result/m1.tli" -o "{{dir}}/result/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-emit-0
+run compile "{{dir}}/field/m0/root.tl" --emit-tli -o "{{dir}}/field/m0.tli" --target {{host-target}}
+exit 0
+step field-emit-1
+run compile "{{dir}}/field/m1/root.tl" --emit-tli -o "{{dir}}/field/m1.tli" --extra-tli "{{dir}}/field/m0.tli" --target {{host-target}}
+exit 0
+step field
+run check "{{dir}}/field/m2/m2.tl" --stdlib-root "{{dir}}/field/m0" --stdlib-root "{{dir}}/field/m1" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-tli
+run compile "{{dir}}/field/m2/m2.tl" --extra-tli "{{dir}}/field/m0.tli" --extra-tli "{{dir}}/field/m1.tli" -o "{{dir}}/field/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step array-emit-0
+run compile "{{dir}}/array/m0/root.tl" --emit-tli -o "{{dir}}/array/m0.tli" --target {{host-target}}
+exit 0
+step array-emit-1
+run compile "{{dir}}/array/m1/root.tl" --emit-tli -o "{{dir}}/array/m1.tli" --extra-tli "{{dir}}/array/m0.tli" --target {{host-target}}
+exit 0
+step array
+run check "{{dir}}/array/m2/m2.tl" --stdlib-root "{{dir}}/array/m0" --stdlib-root "{{dir}}/array/m1" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step array-tli
+run compile "{{dir}}/array/m2/m2.tl" --extra-tli "{{dir}}/array/m0.tli" --extra-tli "{{dir}}/array/m1.tli" -o "{{dir}}/array/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step three-libraries-emit-0
+run compile "{{dir}}/three-libraries/m0/root.tl" --emit-tli -o "{{dir}}/three-libraries/m0.tli" --target {{host-target}}
+exit 0
+step three-libraries-emit-1
+run compile "{{dir}}/three-libraries/m1/root.tl" --emit-tli -o "{{dir}}/three-libraries/m1.tli" --extra-tli "{{dir}}/three-libraries/m0.tli" --target {{host-target}}
+exit 0
+step three-libraries-emit-2
+run compile "{{dir}}/three-libraries/m2/root.tl" --emit-tli -o "{{dir}}/three-libraries/m2.tli" --extra-tli "{{dir}}/three-libraries/m0.tli" --extra-tli "{{dir}}/three-libraries/m1.tli" --target {{host-target}}
+exit 0
+step three-libraries
+run check "{{dir}}/three-libraries/m3/m3.tl" --stdlib-root "{{dir}}/three-libraries/m0" --stdlib-root "{{dir}}/three-libraries/m1" --stdlib-root "{{dir}}/three-libraries/m2" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step three-libraries-tli
+run compile "{{dir}}/three-libraries/m3/m3.tl" --extra-tli "{{dir}}/three-libraries/m0.tli" --extra-tli "{{dir}}/three-libraries/m1.tli" --extra-tli "{{dir}}/three-libraries/m2.tli" -o "{{dir}}/three-libraries/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step generated-function-emit-0
+run compile "{{dir}}/generated-function/m0/root.tl" --emit-tli -o "{{dir}}/generated-function/m0.tli" --target {{host-target}}
+exit 0
+step generated-function-emit-1
+run compile "{{dir}}/generated-function/m1/root.tl" --emit-tli -o "{{dir}}/generated-function/m1.tli" --extra-tli "{{dir}}/generated-function/m0.tli" --target {{host-target}}
+exit 0
+step generated-function
+run check "{{dir}}/generated-function/m2/m2.tl" --stdlib-root "{{dir}}/generated-function/m0" --stdlib-root "{{dir}}/generated-function/m1" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step generated-function-tli
+run compile "{{dir}}/generated-function/m2/m2.tl" --extra-tli "{{dir}}/generated-function/m0.tli" --extra-tli "{{dir}}/generated-function/m1.tli" -o "{{dir}}/generated-function/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step lambda-emit-0
+run compile "{{dir}}/lambda/m0/root.tl" --emit-tli -o "{{dir}}/lambda/m0.tli" --target {{host-target}}
+exit 0
+step lambda-emit-1
+run compile "{{dir}}/lambda/m1/root.tl" --emit-tli -o "{{dir}}/lambda/m1.tli" --extra-tli "{{dir}}/lambda/m0.tli" --target {{host-target}}
+exit 0
+step lambda
+run check "{{dir}}/lambda/m2/m2.tl" --stdlib-root "{{dir}}/lambda/m0" --stdlib-root "{{dir}}/lambda/m1" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step lambda-tli
+run compile "{{dir}}/lambda/m2/m2.tl" --extra-tli "{{dir}}/lambda/m0.tli" --extra-tli "{{dir}}/lambda/m1.tli" -o "{{dir}}/lambda/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step installed-emit-0
+run compile "{{dir}}/installed/m0/root.tl" --emit-tli -o "{{dir}}/installed/m0.tli" --target {{host-target}}
+exit 0
+step installed-emit-1
+run compile "{{dir}}/installed/m1/root.tl" --emit-tli -o "{{dir}}/installed/m1.tli" --extra-tli "{{dir}}/installed/m0.tli" --target {{host-target}}
+exit 0
+step installed
+run check "{{dir}}/installed/m2/m2.tl" --stdlib-root "{{dir}}/installed/m0" --stdlib-root "{{dir}}/installed/m1" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step installed-tli
+run compile "{{dir}}/installed/m2/m2.tl" --extra-tli "{{dir}}/installed/m0.tli" --extra-tli "{{dir}}/installed/m1.tli" -o "{{dir}}/installed/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step borrowed-handle-emit-0
+run compile "{{dir}}/borrowed-handle/m0/root.tl" --emit-tli -o "{{dir}}/borrowed-handle/m0.tli" --target {{host-target}}
+exit 0
+step borrowed-handle-emit-1
+run compile "{{dir}}/borrowed-handle/m1/root.tl" --emit-tli -o "{{dir}}/borrowed-handle/m1.tli" --extra-tli "{{dir}}/borrowed-handle/m0.tli" --target {{host-target}}
+exit 0
+step borrowed-handle
+run check "{{dir}}/borrowed-handle/m2/m2.tl" --stdlib-root "{{dir}}/borrowed-handle/m0" --stdlib-root "{{dir}}/borrowed-handle/m1" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step borrowed-handle-tli
+run compile "{{dir}}/borrowed-handle/m2/m2.tl" --extra-tli "{{dir}}/borrowed-handle/m0.tli" --extra-tli "{{dir}}/borrowed-handle/m1.tli" -o "{{dir}}/borrowed-handle/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-safe-emit-0
+run compile "{{dir}}/field-safe/m0/root.tl" --emit-tli -o "{{dir}}/field-safe/m0.tli" --target {{host-target}}
+exit 0
+step field-safe-emit-1
+run compile "{{dir}}/field-safe/m1/root.tl" --emit-tli -o "{{dir}}/field-safe/m1.tli" --extra-tli "{{dir}}/field-safe/m0.tli" --target {{host-target}}
+exit 0
+step field-safe
+run check "{{dir}}/field-safe/m2/m2.tl" --stdlib-root "{{dir}}/field-safe/m0" --stdlib-root "{{dir}}/field-safe/m1" --target {{host-target}}
+exit 0
+step field-safe-tli
+run compile "{{dir}}/field-safe/m2/m2.tl" --extra-tli "{{dir}}/field-safe/m0.tli" --extra-tli "{{dir}}/field-safe/m1.tli" -o "{{dir}}/field-safe/out.s" --target {{host-target}}
+exit 0
+step array-safe-emit-0
+run compile "{{dir}}/array-safe/m0/root.tl" --emit-tli -o "{{dir}}/array-safe/m0.tli" --target {{host-target}}
+exit 0
+step array-safe-emit-1
+run compile "{{dir}}/array-safe/m1/root.tl" --emit-tli -o "{{dir}}/array-safe/m1.tli" --extra-tli "{{dir}}/array-safe/m0.tli" --target {{host-target}}
+exit 0
+step array-safe
+run check "{{dir}}/array-safe/m2/m2.tl" --stdlib-root "{{dir}}/array-safe/m0" --stdlib-root "{{dir}}/array-safe/m1" --target {{host-target}}
+exit 0
+step array-safe-tli
+run compile "{{dir}}/array-safe/m2/m2.tl" --extra-tli "{{dir}}/array-safe/m0.tli" --extra-tli "{{dir}}/array-safe/m1.tli" -o "{{dir}}/array-safe/out.s" --target {{host-target}}
+exit 0
+step three-libraries-safe-emit-0
+run compile "{{dir}}/three-libraries-safe/m0/root.tl" --emit-tli -o "{{dir}}/three-libraries-safe/m0.tli" --target {{host-target}}
+exit 0
+step three-libraries-safe-emit-1
+run compile "{{dir}}/three-libraries-safe/m1/root.tl" --emit-tli -o "{{dir}}/three-libraries-safe/m1.tli" --extra-tli "{{dir}}/three-libraries-safe/m0.tli" --target {{host-target}}
+exit 0
+step three-libraries-safe-emit-2
+run compile "{{dir}}/three-libraries-safe/m2/root.tl" --emit-tli -o "{{dir}}/three-libraries-safe/m2.tli" --extra-tli "{{dir}}/three-libraries-safe/m0.tli" --extra-tli "{{dir}}/three-libraries-safe/m1.tli" --target {{host-target}}
+exit 0
+step three-libraries-safe
+run check "{{dir}}/three-libraries-safe/m3/m3.tl" --stdlib-root "{{dir}}/three-libraries-safe/m0" --stdlib-root "{{dir}}/three-libraries-safe/m1" --stdlib-root "{{dir}}/three-libraries-safe/m2" --target {{host-target}}
+exit 0
+step three-libraries-safe-tli
+run compile "{{dir}}/three-libraries-safe/m3/m3.tl" --extra-tli "{{dir}}/three-libraries-safe/m0.tli" --extra-tli "{{dir}}/three-libraries-safe/m1.tli" --extra-tli "{{dir}}/three-libraries-safe/m2.tli" -o "{{dir}}/three-libraries-safe/out.s" --target {{host-target}}
+exit 0
+step installed-safe-emit-0
+run compile "{{dir}}/installed-safe/m0/root.tl" --emit-tli -o "{{dir}}/installed-safe/m0.tli" --target {{host-target}}
+exit 0
+step installed-safe-emit-1
+run compile "{{dir}}/installed-safe/m1/root.tl" --emit-tli -o "{{dir}}/installed-safe/m1.tli" --extra-tli "{{dir}}/installed-safe/m0.tli" --target {{host-target}}
+exit 0
+step installed-safe
+run check "{{dir}}/installed-safe/m2/m2.tl" --stdlib-root "{{dir}}/installed-safe/m0" --stdlib-root "{{dir}}/installed-safe/m1" --target {{host-target}}
+exit 0
+step installed-safe-tli
+run compile "{{dir}}/installed-safe/m2/m2.tl" --extra-tli "{{dir}}/installed-safe/m0.tli" --extra-tli "{{dir}}/installed-safe/m1.tli" -o "{{dir}}/installed-safe/out.s" --target {{host-target}}
+exit 0
+step borrowed-handle-safe-emit-0
+run compile "{{dir}}/borrowed-handle-safe/m0/root.tl" --emit-tli -o "{{dir}}/borrowed-handle-safe/m0.tli" --target {{host-target}}
+exit 0
+step borrowed-handle-safe-emit-1
+run compile "{{dir}}/borrowed-handle-safe/m1/root.tl" --emit-tli -o "{{dir}}/borrowed-handle-safe/m1.tli" --extra-tli "{{dir}}/borrowed-handle-safe/m0.tli" --target {{host-target}}
+exit 0
+step borrowed-handle-safe
+run check "{{dir}}/borrowed-handle-safe/m2/m2.tl" --stdlib-root "{{dir}}/borrowed-handle-safe/m0" --stdlib-root "{{dir}}/borrowed-handle-safe/m1" --target {{host-target}}
+exit 0
+step borrowed-handle-safe-tli
+run compile "{{dir}}/borrowed-handle-safe/m2/m2.tl" --extra-tli "{{dir}}/borrowed-handle-safe/m0.tli" --extra-tli "{{dir}}/borrowed-handle-safe/m1.tli" -o "{{dir}}/borrowed-handle-safe/out.s" --target {{host-target}}
+exit 0
+step only-called-safe-emit-0
+run compile "{{dir}}/only-called-safe/m0/root.tl" --emit-tli -o "{{dir}}/only-called-safe/m0.tli" --target {{host-target}}
+exit 0
+step only-called-safe-emit-1
+run compile "{{dir}}/only-called-safe/m1/root.tl" --emit-tli -o "{{dir}}/only-called-safe/m1.tli" --extra-tli "{{dir}}/only-called-safe/m0.tli" --target {{host-target}}
+exit 0
+step only-called-safe
+run check "{{dir}}/only-called-safe/m2/m2.tl" --stdlib-root "{{dir}}/only-called-safe/m0" --stdlib-root "{{dir}}/only-called-safe/m1" --target {{host-target}}
+exit 0
+step only-called-safe-tli
+run compile "{{dir}}/only-called-safe/m2/m2.tl" --extra-tli "{{dir}}/only-called-safe/m0.tli" --extra-tli "{{dir}}/only-called-safe/m1.tli" -o "{{dir}}/only-called-safe/out.s" --target {{host-target}}
+exit 0
+step four-libraries-emit-0
+run compile "{{dir}}/four-libraries/m0/root.tl" --emit-tli -o "{{dir}}/four-libraries/m0.tli" --target {{host-target}}
+exit 0
+step four-libraries-emit-1
+run compile "{{dir}}/four-libraries/m1/root.tl" --emit-tli -o "{{dir}}/four-libraries/m1.tli" --extra-tli "{{dir}}/four-libraries/m0.tli" --target {{host-target}}
+exit 0
+step four-libraries-emit-2
+run compile "{{dir}}/four-libraries/m2/root.tl" --emit-tli -o "{{dir}}/four-libraries/m2.tli" --extra-tli "{{dir}}/four-libraries/m0.tli" --extra-tli "{{dir}}/four-libraries/m1.tli" --target {{host-target}}
+exit 0
+step four-libraries
+run check "{{dir}}/four-libraries/m3/m3.tl" --stdlib-root "{{dir}}/four-libraries/m0" --stdlib-root "{{dir}}/four-libraries/m1" --stdlib-root "{{dir}}/four-libraries/m2" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step four-libraries-tli
+run compile "{{dir}}/four-libraries/m3/m3.tl" --extra-tli "{{dir}}/four-libraries/m0.tli" --extra-tli "{{dir}}/four-libraries/m1.tli" --extra-tli "{{dir}}/four-libraries/m2.tli" -o "{{dir}}/four-libraries/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step four-libraries-run-emit-0
+run compile "{{dir}}/four-libraries-run/m0/root.tl" --emit-tli -o "{{dir}}/four-libraries-run/m0.tli" --target {{host-target}}
+exit 0
+step four-libraries-run-emit-1
+run compile "{{dir}}/four-libraries-run/m1/root.tl" --emit-tli -o "{{dir}}/four-libraries-run/m1.tli" --extra-tli "{{dir}}/four-libraries-run/m0.tli" --target {{host-target}}
+exit 0
+step four-libraries-run-emit-2
+run compile "{{dir}}/four-libraries-run/m2/root.tl" --emit-tli -o "{{dir}}/four-libraries-run/m2.tli" --extra-tli "{{dir}}/four-libraries-run/m0.tli" --extra-tli "{{dir}}/four-libraries-run/m1.tli" --target {{host-target}}
+exit 0
+step four-libraries-run
+run check "{{dir}}/four-libraries-run/m3/m3.tl" --stdlib-root "{{dir}}/four-libraries-run/m0" --stdlib-root "{{dir}}/four-libraries-run/m1" --stdlib-root "{{dir}}/four-libraries-run/m2" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step four-libraries-run-tli
+run compile "{{dir}}/four-libraries-run/m3/m3.tl" --extra-tli "{{dir}}/four-libraries-run/m0.tli" --extra-tli "{{dir}}/four-libraries-run/m1.tli" --extra-tli "{{dir}}/four-libraries-run/m2.tli" -o "{{dir}}/four-libraries-run/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-getter-emit-0
+run compile "{{dir}}/field-getter/m0/root.tl" --emit-tli -o "{{dir}}/field-getter/m0.tli" --target {{host-target}}
+exit 0
+step field-getter-emit-1
+run compile "{{dir}}/field-getter/m1/root.tl" --emit-tli -o "{{dir}}/field-getter/m1.tli" --extra-tli "{{dir}}/field-getter/m0.tli" --target {{host-target}}
+exit 0
+step field-getter
+run check "{{dir}}/field-getter/m2/m2.tl" --stdlib-root "{{dir}}/field-getter/m0" --stdlib-root "{{dir}}/field-getter/m1" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-getter-tli
+run compile "{{dir}}/field-getter/m2/m2.tl" --extra-tli "{{dir}}/field-getter/m0.tli" --extra-tli "{{dir}}/field-getter/m1.tli" -o "{{dir}}/field-getter/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step four-libraries-safe-emit-0
+run compile "{{dir}}/four-libraries-safe/m0/root.tl" --emit-tli -o "{{dir}}/four-libraries-safe/m0.tli" --target {{host-target}}
+exit 0
+step four-libraries-safe-emit-1
+run compile "{{dir}}/four-libraries-safe/m1/root.tl" --emit-tli -o "{{dir}}/four-libraries-safe/m1.tli" --extra-tli "{{dir}}/four-libraries-safe/m0.tli" --target {{host-target}}
+exit 0
+step four-libraries-safe-emit-2
+run compile "{{dir}}/four-libraries-safe/m2/root.tl" --emit-tli -o "{{dir}}/four-libraries-safe/m2.tli" --extra-tli "{{dir}}/four-libraries-safe/m0.tli" --extra-tli "{{dir}}/four-libraries-safe/m1.tli" --target {{host-target}}
+exit 0
+step four-libraries-safe
+run check "{{dir}}/four-libraries-safe/m3/m3.tl" --stdlib-root "{{dir}}/four-libraries-safe/m0" --stdlib-root "{{dir}}/four-libraries-safe/m1" --stdlib-root "{{dir}}/four-libraries-safe/m2" --target {{host-target}}
+exit 0
+step four-libraries-safe-tli
+run compile "{{dir}}/four-libraries-safe/m3/m3.tl" --extra-tli "{{dir}}/four-libraries-safe/m0.tli" --extra-tli "{{dir}}/four-libraries-safe/m1.tli" --extra-tli "{{dir}}/four-libraries-safe/m2.tli" -o "{{dir}}/four-libraries-safe/out.s" --target {{host-target}}
+exit 0
+step growing-array-emit-0
+run compile "{{dir}}/growing-array/m0/root.tl" --emit-tli -o "{{dir}}/growing-array/m0.tli" --target {{host-target}}
+exit 0
+step growing-array-emit-1
+run compile "{{dir}}/growing-array/m1/root.tl" --emit-tli -o "{{dir}}/growing-array/m1.tli" --extra-tli "{{dir}}/growing-array/m0.tli" --target {{host-target}}
+exit 0
+step growing-array
+run check "{{dir}}/growing-array/m2/m2.tl" --stdlib-root "{{dir}}/growing-array/m0" --stdlib-root "{{dir}}/growing-array/m1" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step growing-array-tli
+run compile "{{dir}}/growing-array/m2/m2.tl" --extra-tli "{{dir}}/growing-array/m0.tli" --extra-tli "{{dir}}/growing-array/m1.tli" -o "{{dir}}/growing-array/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step growing-array-safe-emit-0
+run compile "{{dir}}/growing-array-safe/m0/root.tl" --emit-tli -o "{{dir}}/growing-array-safe/m0.tli" --target {{host-target}}
+exit 0
+step growing-array-safe-emit-1
+run compile "{{dir}}/growing-array-safe/m1/root.tl" --emit-tli -o "{{dir}}/growing-array-safe/m1.tli" --extra-tli "{{dir}}/growing-array-safe/m0.tli" --target {{host-target}}
+exit 0
+step growing-array-safe
+run check "{{dir}}/growing-array-safe/m2/m2.tl" --stdlib-root "{{dir}}/growing-array-safe/m0" --stdlib-root "{{dir}}/growing-array-safe/m1" --target {{host-target}}
+exit 0
+step growing-array-safe-tli
+run compile "{{dir}}/growing-array-safe/m2/m2.tl" --extra-tli "{{dir}}/growing-array-safe/m0.tli" --extra-tli "{{dir}}/growing-array-safe/m1.tli" -o "{{dir}}/growing-array-safe/out.s" --target {{host-target}}
+exit 0
+
+# A call that a handle exempts in one function still stores for its callers.
+case callback-contract-exempt-call-in-scope
+file scoped.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct J (h arena.Arena) (f (-> unit)))
+(define (nop0) : unit unit)
+(define saved0 : String "")
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define g1 : (-> unit) nop0)
+(define g3 : J (J (arena.current) nop0))
+(define home : arena.Arena (arena.current))
+(define (pick) : (-> unit) keep0)
+(define (go) : unit (let [o (arena.current)] (with-arena z (in-arena o (keep0)))))
+(define (main) : i64 (with-arena q (go)) 0)
+end-file
+step scoped
+run check "{{dir}}/scoped.tl"
+exit nonzero
+stderr contains error[E0205]

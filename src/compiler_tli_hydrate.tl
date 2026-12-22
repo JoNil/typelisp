@@ -1240,6 +1240,8 @@
   (contracts archive_symbols_vec.Vec)
   ;; Some contract is not the standard library's.
   (package-contracts bool)
+  ;; The functions that contracts use as values.
+  (callbacks tli_i64_map.Map)
   ;; The `arena-call-sets` slot of row 0 of the record being projected.
   (arena-call-set-base i64)
   ;; The slot of each projected record's `assumed-call-set`.
@@ -1280,6 +1282,7 @@
     (archive_symbols_vec.new)
     (archive_symbols_vec.new)
     false
+    (tli_i64_map.with-capacity 8)
     0
     (tli_i64_vec.new)
     (write_set_vec.new)
@@ -1326,6 +1329,15 @@
     (let
       [live (tli-live-facts facts)]
       (& (array-ref live.fn-summaries.slots slot)))))
+
+;; Whether function `symbol-id`, with summary `row`, is used as a value.
+(define (tli-hydrated-callback?
+  [facts : (& TliHydratedFacts)]
+  [row : (& TliHydratedFnSummaryRow)]
+  [symbol-id : i64]) : bool
+  (or
+    (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)
+    (tli_i64_map.contains? (& facts.callbacks) symbol-id)))
 
 (define (tli-hydrated-facts-arena-call-set
   [facts : (& facts TliHydratedFacts)]
@@ -2950,7 +2962,23 @@
                   (set!
                     (array-ref copy (+ at 1))
                     (array-ref ids (array-ref ps (+ at 1)))))
-                (set! (array-ref copy (+ at 4)) -1)))
+                (set! (array-ref copy (+ at 4)) -1)
+                ;; A function that a row other than a call takes is used as a
+                ;; value here. The row of its own module may not tell.
+                (when
+                  (and
+                    (>= (array-ref ps at) tli.demand-copy)
+                    (<= (array-ref ps at) tli.demand-call)
+                    (< (array-ref ps (+ at 3)) 32))
+                  (for [j (iterator.range 1 3)]
+                    (let
+                      [value (array-ref ps (+ at j))]
+                      (when
+                        (= (array-ref ps value) tli.demand-name)
+                        (tli_i64_map.insert-ref!
+                          (&mut facts.callbacks)
+                          (array-ref copy (+ value 1))
+                          1)))))))
             (set! (array-ref copy 4) (array-ref ids (array-ref ps 4)))
             (archive_symbols_vec.push-ref! (&mut facts.contracts) copy)))))
     (set!

@@ -110606,7 +110606,10 @@
                     (tli_hydrate.tli-hydrated-facts-fn-summary-at
                       (& facts)
                       slot)]
-                  (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)))))))]
+                  (tli_hydrate.tli-hydrated-callback?
+                    (& facts)
+                    row
+                    canonical-id)))))))]
     [_ false]))
 
 ;; The foreign node, once a C function pointer call reached it, else 0.
@@ -110781,7 +110784,7 @@
             (when
               package?
               (when
-                (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)
+                (tli_hydrate.tli-hydrated-callback? (& facts) row canonical-id)
                 (set! collector.contributes true))
               (return true))
             ;; The arena graph reaches the union only through what the
@@ -110821,7 +110824,7 @@
             ;; of its parameter types' bucket, or of the plain union, as its
             ;; source references make it (#11063).
             (when
-              (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)
+              (tli_hydrate.tli-hydrated-callback? (& facts) row canonical-id)
               (if collector.arena
                 (match (csym.compiler-symbols-decl-at-index
                   (tc-context-symbols owner)
