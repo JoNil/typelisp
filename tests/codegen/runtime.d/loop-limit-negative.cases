@@ -1,7 +1,9 @@
 # A loop limit that is not a length can be negative or huge. The bounds check
 # must still abort on the first index out of range, and a loop in range must
 # finish (#12432). The sources are the safety corpus's. That corpus runs them at
-# the default level only.
+# the default level only. At -O2 the struct field, the tuple and the global
+# write missed the abort with the bug. The enum payload is a control: it never
+# did, and neither did the huge limits.
 do none
 target -
 opt 0 1 2 s

@@ -1,6 +1,7 @@
 # Safety corpus cases: a loop limit loaded from a word that is not a length may be negative (#12432).
 # These run at -O1, where bounds-check versioning never runs, so they pin the abort but do not guard the bug.
 # tests/codegen/runtime.d/loop-limit-negative.cases builds the same sources at -O2 as well, and that is what covers it.
+# loop_limit_enum_payload_trap is a control: the versioner never mistook an enum payload for a length, so it aborted at -O2 with the bug too.
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
 loop_limit_struct_field_trap|run-trap|tests/safety/loop_limit_struct_field_trap.tl|134|array index out of bounds: index=-2 length=8

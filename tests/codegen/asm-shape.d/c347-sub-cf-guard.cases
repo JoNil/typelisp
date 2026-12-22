@@ -3,8 +3,7 @@
 #   immediately before `Le(start, len) : U64` and fuse into `subq` + `jb` with
 #   no redundant `cmpq` on both Linux SysV and Windows x64. The guards need
 #   bce_version, which is off: those two functions keep their bounds checks and
-#   have no such `subq`. The spill, constant and signed functions still cover
-#   the fusion.
+#   have no such `subq`. `plain-sub-cf` pins the adjacent pair until then.
 # - High register pressure spilling `d = x - y` onto a stack slot emits only
 #   a flag-preserving spill store (`movq`) between `subq` and `jb`.
 # - Constant RHS subtraction and signed ordered i64 comparisons refuse fusion
@@ -77,6 +76,14 @@ file c347_sub_cf_guard.tl
         (+ (+ d (cast 100 : u64))
            (+ (+ (+ t0 t1) (+ t2 t3)) (+ (+ (+ t4 t5) (+ t6 c2)) (+ c3 c4))))))))
 
+;; The same pair with `d` in a register: nothing may sit between them.
+(define (plain-sub-cf [x : u64] [y : u64]) : u64
+  (let
+    [d : u64 (- x y)]
+    (if (<= y x)
+      (opaque-mix d x)
+      (opaque-mix y d))))
+
 (define (const-sub-cmp [x : u64] [y : u64]) : u64
   (let
     [d : u64 (- x (cast 1 : u64))]
@@ -121,6 +128,8 @@ file c347_sub_cf_guard.tl
           (cast 1 : u64) (cast 2 : u64) (cast 3 : u64) (cast 4 : u64)
           (cast 5 : u64) (cast 6 : u64) (cast 7 : u64)
           (cast 7 : u64) (cast 20 : u64))]
+      [r6a : u64 (plain-sub-cf (cast 20 : u64) (cast 7 : u64))]
+      [r6b : u64 (plain-sub-cf (cast 7 : u64) (cast 20 : u64))]
       [r4a : u64 (const-sub-cmp (cast 0 : u64) (cast 5 : u64))]
       [r4b : u64 (const-sub-cmp (cast 1 : u64) (cast 5 : u64))]
       [r4c : u64 (const-sub-cmp (cast 9 : u64) (cast 5 : u64))]
@@ -135,6 +144,8 @@ file c347_sub_cf_guard.tl
         (= r2b 0)
         (= r3a (cast 119 : u64))
         (= r3b (cast 193 : u64))
+        (= r6a (cast 34 : u64))
+        (= r6b (cast 4 : u64))
         (= r4a (cast 6 : u64))
         (= r4b (cast 5 : u64))
         (= r4c (cast 13 : u64))
@@ -158,6 +169,12 @@ count = 0 ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
 count = 0 ^[[:space:]]+jb [.]L
 count = 2 ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
 not-contains __bce_
+in fn _tl_c347_sub_cf_guard_plain_sub_cf
+after ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+next-line ^[[:space:]]+jb [.]L
+count = 1 ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+count = 1 ^[[:space:]]+jb [.]L
+not-contains cmpq
 in fn _tl_c347_sub_cf_guard_spilled_sub_cf
 after ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
 next-line ^[[:space:]]+movq %r[a-z0-9]+, [0-9]+\(%rsp\)$

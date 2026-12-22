@@ -56081,7 +56081,10 @@ exit:
 ;; loop to the form the pass gets there (SSA, rotated, constants propagated,
 ;; invariants hoisted), runs the pass by hand and then one more round, as the
 ;; pass ran in the last one. That keeps the pass and the readers of its fast
-;; copies covered. Drop it once the pipeline runs the pass again.
+;; copies covered. The steps taken by hand prove nothing about the pipeline, so
+;; the pipeline must also rotate the loop itself: each fixture names its test
+;; block `header`, which only a top-tested loop keeps. Drop this once the
+;; pipeline runs the pass again.
 (define (opt-test-version-by-hand
   [func : ir.CompilerIrFunction]
   [summaries : (& opt.OptProgramSummaries)]) : ir.CompilerIrFunction
@@ -56111,6 +56114,14 @@ exit:
     (test.assert-true
       (> (opt-bce-version-test-prefix-checks off-blocks "" 0) 0)
       "the pipeline without bce_version keeps a bounds check")
+    (test.assert-true
+      (not
+        (or
+          (opt-block-list-has-label? off-blocks (ir.compiler-ir-label "header"))
+          (opt-block-list-has-label?
+            off-blocks
+            (ir.compiler-ir-label "i0.header"))))
+      "the pipeline rotates the loop")
     (opt.opt-function-addr-taken-install!
       (opt.opt-function-frame (& ssa))
       (opt.opt-function-blocks (& ssa)))
@@ -74073,6 +74084,14 @@ done:
         (ir.clone-compiler-ir-function (& fixture))
         (& summaries))]
     [blocks (opt.opt-function-blocks optimized)]
+    ;; the pipeline itself, which lifts the cell without any step by hand
+    [pipeline : ir.CompilerIrFunction
+      (optimize-function-with-level-and-summaries
+        pools
+        type-segment-bases
+        (& fixture)
+        2
+        (&mut summaries))]
     ;; control: same summaries minus the global-cell facts -> the pass is a
     ;; no-op, so the cell is never lifted into an entry-loaded value
     [control : ir.CompilerIrFunction
@@ -74117,6 +74136,13 @@ done:
             0)
           1)
         5]
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& pipeline))))) 8]
+      [(<
+          (opt-gc-test-global-mov-blocks
+            (ir.compiler-ir-block-list-view (opt.opt-function-blocks pipeline))
+            0)
+          1)
+        9]
       ;; The control (pass disabled) leaves the cell read where it is used.
       ;; It may still version: this body is call-free and store-free, so LICM's
       ;; global-operand invariance (opt-licm-globals-clean?) hoists the two
@@ -80198,6 +80224,22 @@ return 0" true)
       [(not (= memory-bit 1)) 20]
       [else 42])))
 
+;; The global cells the level-2 pipeline loads into values in `func`.
+(define (opt-lp-test-pipeline-movs
+  [func : (& ir.CompilerIrFunction)]
+  [summaries : (&mut opt.OptProgramSummaries)]) : i64
+  (let
+    [out : ir.CompilerIrFunction
+      (optimize-function-with-level-and-summaries
+        (ast.ast-node-pool-reader-context-current)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        func
+        2
+        summaries)]
+    (opt-gc-test-global-mov-blocks
+      (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))
+      0)))
+
 (define (compiler-optimize-licm-global-promote-self-test) : i64
   (let
     [symbols : OptLpTestSymbols (opt-lp-test-symbols)]
@@ -80283,6 +80325,9 @@ return 0" true)
             version-functions))
         2
         (& opt-test-representations))]
+    ;; what the pipeline itself promotes; without the cell facts, nothing
+    [pipeline-movs : i64
+      (opt-lp-test-pipeline-movs (& version-fixture) (&mut version-summaries))]
     [versioned : ir.CompilerIrBlockList
       (let
         [func
@@ -80290,6 +80335,10 @@ return 0" true)
             (ir.clone-compiler-ir-function (& version-fixture))
             (& version-summaries))]
         (opt.opt-function-take-blocks! (&mut func)))]
+    [cell-free : opt.OptProgramSummaries
+      (opt-test-summaries-with-global-cell
+        version-summaries
+        (opt.opt-global-cell-summary-empty))]
     ;; control: the same pipeline with the cell facts removed, so no promotion
     ;; happens and the bound stays a `Global` operand the versioner rejects
     [version-control : ir.CompilerIrBlockList
@@ -80297,11 +80346,10 @@ return 0" true)
         [func
           (opt-test-version-by-hand
             (ir.clone-compiler-ir-function (& version-fixture))
-            (&
-              (opt-test-summaries-with-global-cell
-                version-summaries
-                (opt.opt-global-cell-summary-empty))))]
+            (& cell-free))]
         (opt.opt-function-take-blocks! (&mut func)))]
+    [pipeline-control-movs : i64
+      (opt-lp-test-pipeline-movs (& version-fixture) (&mut cell-free))]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& plain-func)))))
         1]
@@ -80422,6 +80470,9 @@ return 0" true)
       ;; (d) the promoted bound lets the multi-block versioner fire
       [(not (opt-lp-has-block? versioned "body__bce_fast")) 18]
       [(opt-lp-has-block? version-control "body__bce_fast") 19]
+      ;; ... and the level-2 pipeline promotes that bound on its own
+      [(< pipeline-movs 1) 20]
+      [(!= pipeline-control-movs 0) 21]
       [else 42])))
 
 ;; --- dense LICM/induction insertion order witnesses -------------------------
