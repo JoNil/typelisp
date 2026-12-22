@@ -240,6 +240,167 @@ step prebuilt-check
 exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"
 stdout contains 12 programs
 
+# Thread-local data that C aligns. The linker then pads the program's block, which
+# moves the arena slot further from the thread pointer than its size says. Every
+# thread of C's must find its data aligned and set, and a worker that it starts
+# must run and leave the data alone. Each step also starts from a new C thread.
+case c417-host-aligned-data
+opt 0 2
+file typelisp.pkg
+(package (name "c417align") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.str_cat as sc)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as worker)
+(define (text [n : i64]) : i64
+  (string.string-length (& (sc.str-cat "abc" (string.int->string n)))))
+(define (start [n : i64]) (:export-symbol "c417_worker") : i64
+  (match (worker.spawn (lambda () : i64 (text n)))
+    [(worker.I64SpawnErr _) -1]
+    [(worker.I64SpawnOk thread)
+      (match (worker.join thread)
+        [(worker.I64JoinOk value) value]
+        [(worker.I64JoinErr _) -2])]))
+end-file
+file main.c
+#include <pthread.h>
+#include <stdint.h>
+long long c417_worker(long long);
+static _Alignas(ALIGN) __thread unsigned char zeroed[SIZE];
+static _Alignas(ALIGN) __thread unsigned char set[ALIGN] = {1, 2, 3};
+static int kept(unsigned char value) {
+    for (long i = 0; i < SIZE; i++) if (zeroed[i] != value) return 0;
+    for (long i = 3; i < ALIGN; i++) if (set[i]) return 0;
+    return set[0] == 1 && set[1] == 2 && set[2] == 3;
+}
+static void *use(void *result) {
+    if ((uintptr_t)zeroed % ALIGN || (uintptr_t)set % ALIGN) *(int *)result = 1;
+    else if (!kept(0)) *(int *)result = 2;
+    for (long i = 0; i < SIZE; i++) zeroed[i] = 0xa5;
+    if (c417_worker(1234) != 7) *(int *)result = 3;
+    else if (!kept(0xa5)) *(int *)result = 4;
+    return 0;
+}
+int main(void) {
+    int result = 0;
+    pthread_t thread;
+    use(&result);
+    for (int i = 0; i < 4 && !result; i++) {
+        if (pthread_create(&thread, 0, use, &result)) return 5;
+        pthread_join(thread, 0);
+    }
+    return result ? 10 + result : 42;
+}
+end-file
+file check.sh
+# usage: check.sh DIR COMPILER; reports each failure on stderr, then prints the count
+cd "$1" || exit 1
+ulimit -c 0
+stdlib=$(dirname "$2")/lib/x86_64-unknown-linux-gnu/libstdlib.a count=0 failed=0
+for align in 64 4096; do
+    for size in 1 100000; do
+        for mode in -no-pie -static; do
+            cc $mode -pthread -DALIGN=$align -DSIZE=$size main.c target/dev/libc417align.a "$stdlib" -o prog || exit 1
+            ./prog
+            status=$?
+            count=$((count + 1))
+            [ "$status" = 42 ] || { failed=1; echo "$size bytes aligned to $align, $mode: status $status" >&2; }
+        done
+    done
+done
+echo "$count programs"
+exit "$failed"
+end-file
+step source
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-check
+exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"
+stdout contains 8 programs
+step prebuilt
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-check
+exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"
+stdout contains 8 programs
+
+# The memory of a library's threads. Join releases all of a thread's memory: 3,000
+# threads must not grow the program by 2 MiB, where one page left by each would be
+# 12 MiB. And when the system refuses the memory for a thread, `spawn` reports it
+# and has written to nothing that the program can see: C's thread-local data and
+# the mapped memory are as before, and the next thread starts once there is room.
+case c417-host-worker-memory
+opt 0 2
+file typelisp.pkg
+(package (name "c417joined") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.string)
+(import stdlib.thread)
+;; Allocates, in a scope: without one the thread's arena would stay (#12600).
+(define (next [n : i64]) : i64
+  (with-scratch (+ n (string.string-length (& (string.int->string 7))))))
+(define (start [n : i64]) (:export-symbol "c417_worker") : i64
+  (match (unsafe (thread.spawn next n))
+    [(thread.ThreadSpawnErr message)
+      (if (string.eq (& message) "thread: stack reservation failed") -1 -2)]
+    [(thread.ThreadSpawnOk handle)
+      (thread.join-result-value-or (unsafe (thread.join handle)) -3)]))
+end-file
+file main.c
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+long long c417_worker(long long);
+static __thread unsigned char data[1 << 20];
+static long pages(int resident) {
+    long size = 0, held = 0;
+    FILE *file = fopen("/proc/self/statm", "r");
+    if (fscanf(file, "%ld %ld", &size, &held) != 2) return -1;
+    fclose(file);
+    return resident ? held : size;
+}
+static int filled(const unsigned char *at, long size) {
+    for (long i = 0; i < size; i++) if (at[i] != 0xa5) return 0;
+    return 1;
+}
+int main(void) {
+    struct rlimit old, low;
+    long size = 1 << 22, before;
+    unsigned char *memory = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (memory == MAP_FAILED) return 1;
+    memset(memory, 0xa5, size);
+    memset(data, 0xa5, sizeof data);
+    if (c417_worker(1) != 2) return 2;
+    before = pages(1);
+    for (long i = 0; i < 3000; i++) if (c417_worker(i) != i + 1) return 3;
+    printf("growth in KiB: %ld\n", (pages(1) - before) * 4);
+    if (pages(1) - before >= 512) return 4;
+    getrlimit(RLIMIT_AS, &old);
+    low = old;
+    low.rlim_cur = (pages(0) + 64) * 4096;
+    if (setrlimit(RLIMIT_AS, &low)) return 5;
+    if (c417_worker(1) != -1) return 6;
+    if (setrlimit(RLIMIT_AS, &old)) return 7;
+    if (!filled(data, sizeof data) || !filled(memory, size)) return 8;
+    return c417_worker(41);
+}
+end-file
+file link.sh
+cc -no-pie -pthread "$1/main.c" "$1/target/dev/libc417joined.a" "$(dirname "$2")/lib/x86_64-unknown-linux-gnu/libstdlib.a" -o "$1/prog"
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}"
+step run
+exec "{{dir}}/prog"
+exit 42
+
 # `with-scratch` or `with-arena` around an export's body frees what a call used:
 # 200,000 calls that each allocate must not grow the program. `plain` shows
 # that the same calls do grow it without a scope (docs/packages.md).
