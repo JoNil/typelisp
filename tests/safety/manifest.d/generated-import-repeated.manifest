@@ -1,0 +1,6 @@
+# Safety corpus cases: generated imports of loaded modules and of stdlib modules nothing else imports.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+generated_import_repeated_missing_reject|check-fail|tests/safety/generated_import_repeated_missing_reject.tl|-|error[E0304]
+generated_import_stdlib_shadow_reject|check-fail|tests/safety/generated_import_stdlib_shadow_reject.tl|-|error[E0305]
+generated_import_stdlib_duplicate_reject|check-fail|tests/safety/generated_import_stdlib_duplicate_reject.tl|-|duplicate value declaration generated.neg_duplicate/modulus

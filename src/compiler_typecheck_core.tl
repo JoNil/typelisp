@@ -148960,6 +148960,20 @@
       alias
       stdlib-roots)))
 
+;; Whether a load only named modules the program already holds. The loader
+;; answers a repeated import with the module's marker; a module loaded for the
+;; first time is not in `seen` yet and keeps its marker even when it is empty.
+(define (macro-materialize-only-known-modules?
+  [decls : (& ast.AstDeclList)]
+  [seen : (& sym_i64_env.SymI64Env)]) : bool
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (unless
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module name) (sym_i64_env.sym-i64-contains-id seen name)]
+        [_ false])
+      (return false)))
+  true)
+
 (define (macro-materialize-generated-import-with-provenance
   [load-state : (&mut cload.CompilerLoadSessionState)]
   [decl : ast.AstDecl]
@@ -149057,8 +149071,20 @@
                     pools
                     module
                     module-id)])
-                [(Ok imported-decls imported-paths _ next-seen)
+                [(Ok loaded-decls loaded-paths _ next-seen)
                   (let
+                    [known? : bool
+                      (macro-materialize-only-known-modules?
+                        (& loaded-decls)
+                        (& seen))]
+                    [imported-decls : ast.AstDeclList
+                      (if known?
+                        (ast.ast-decl-list-new)
+                        loaded-decls)]
+                    [imported-paths : ast.AstDeclPathList
+                      (if known?
+                        (ast.ast-decl-path-list-new)
+                        loaded-paths)]
                     [after-import-expected : ast.AstMaybeModuleName
                       (if tli-hit
                         expected
@@ -149069,14 +149095,6 @@
                           expected
                           alias
                           (& imported-decls)))]
-                    [after-import-alias : ast.AstMaybeImportAlias
-                      (cload.compiler-load-after-import-alias
-                        load-state
-                        resolved-path-id
-                        kind
-                        expected
-                        alias
-                        (& imported-decls))]
                     [source-import : ast.AstDeclList
                       (ast.ast-decl-list-singleton decl)]
                     [tail-decls : ast.AstDeclList
@@ -149084,7 +149102,7 @@
                         kind
                         resolved
                         after-import-expected
-                        after-import-alias
+                        alias
                         span
                         module
                         module-id
@@ -149097,7 +149115,7 @@
                         decl-path
                         decl-provenance-id
                         decl-owner-id
-                        after-import-alias
+                        alias
                         (& imported-decls)
                         (ast.ast-decl-path-list-new))]
                     [materialized-decls : ast.AstDeclList

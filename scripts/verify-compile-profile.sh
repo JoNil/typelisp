@@ -102,6 +102,8 @@ CROSS_SINGLE_STDOUT="$WORKDIR/profile-cross-single.stdout"
 CROSS_SINGLE_STDERR="$WORKDIR/profile-cross-single.stderr"
 GEN_IMPORT_INERT_STDOUT="$WORKDIR/profile-generated-import-inert.stdout"
 GEN_IMPORT_INERT_STDERR="$WORKDIR/profile-generated-import-inert.stderr"
+GEN_IMPORT_REPEATED_STDOUT="$WORKDIR/profile-generated-import-repeated.stdout"
+GEN_IMPORT_REPEATED_STDERR="$WORKDIR/profile-generated-import-repeated.stderr"
 REPLAY_STDOUT="$WORKDIR/profile-generated-replay.stdout"
 REPLAY_STDERR="$WORKDIR/profile-generated-replay.stderr"
 LAYOUT_STDOUT="$WORKDIR/profile-layout.stdout"
@@ -2480,6 +2482,19 @@ run_logged "$GEN_IMPORT_INERT_STDOUT" "$GEN_IMPORT_INERT_STDERR" "profiled inert
 # demand-driven pass loads it inline.
 profile_rows "$GEN_IMPORT_INERT_STDOUT" "$GEN_IMPORT_INERT_STDERR" <<'ROWS'
 lacks typecheck.macro.fixed_point_
+ROWS
+
+echo "[compile-profile] check repeated generated import fixture"
+run_logged "$GEN_IMPORT_REPEATED_STDOUT" "$GEN_IMPORT_REPEATED_STDERR" "profiled repeated generated import fixture check failed" \
+    "$PROFILE_BIN" check tests/integration/generated_import_repeated.tl \
+    --stdlib-root . --stdlib-root stdlib
+
+# Every generated import names a module the entry already loaded, so its row
+# extends the live tables. Beyond the initial build, only the wildcard import
+# rebuilds them: once with its module and once with its own row.
+profile_rows "$GEN_IMPORT_REPEATED_STDOUT" "$GEN_IMPORT_REPEATED_STDERR" <<'ROWS'
+c typecheck.macro.walk_segment_incremental_imports = 4
+c typecheck.macro.live_rebuilds = 3
 ROWS
 
 echo "[compile-profile] check generated module replay lazy fixture"
