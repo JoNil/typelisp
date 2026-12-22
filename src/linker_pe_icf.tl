@@ -202,7 +202,7 @@
 (define (target [g : (& g graph.Graph)] [f : (& Fold)] [from : i64] [e : i64]) : Target
   (let
     [symbol (array-ref g.edges.slots e).symbol]
-    [w (graph.resolved g symbol)]
+    [w (graph.winner g symbol)]
     (if (< w 0)
       (Target 3 symbol 0 0)
       (let
@@ -377,7 +377,7 @@
           [e (array-ref g.sections.slots s).first-edge]
           (while (>= e 0)
             (let
-              [w (graph.resolved g (array-ref g.edges.slots e).symbol)]
+              [w (graph.winner g (array-ref g.edges.slots e).symbol)]
               (when
                 (>= w 0)
                 (let
@@ -397,7 +397,6 @@
 
 ;; Fold every unpinned unit into the keeper of its class.
 (define (fold! [g : (&mut graph.Graph)]) : graph.Status
-  (graph.resolve-winners! g)
   (let
     [f (units g)]
     [m f.candidates.len]
