@@ -1,0 +1,712 @@
+# Compile one program per stdlib module that declares a struct or enum, against
+# the prebuilt stdlib. Each imports only that module and calls one of its
+# functions. A type that only an inlined body reaches is named nowhere else, and
+# its layout must still be known.
+do none
+target -
+opt 2 s
+
+case prebuilt-stdlib-module-calls
+file arena.tl
+(import stdlib.arena as m)
+(define (main) : i64
+  (let [r (m.mark)] 42))
+end-file
+file args.tl
+(import stdlib.args as m)
+(define (main) : i64
+  (let [r (m.option-spec-empty)] 42))
+end-file
+file asn1_der.tl
+(import stdlib.asn1_der as m)
+(define (main) : i64
+  (let [r (m.empty-tlv)] 42))
+end-file
+file atomic.tl
+(import stdlib.atomic as m)
+(define (main) : i64
+  (let [r (m.i64-buffer 3)] 42))
+end-file
+file base64.tl
+(import stdlib.base64 as m)
+(define (main) : i64
+  (let [r (m.encoded-length-count 3 3)] 42))
+end-file
+file byte_buf.tl
+(import stdlib.byte_buf as m)
+(define (main) : i64
+  (let [r (m.new)] 42))
+end-file
+file byte_buf_core.tl
+(import stdlib.byte_buf_core as m)
+(define (main) : i64
+  (let [r (m.byte-buf-builder-new)] 42))
+end-file
+file byte_reader.tl
+(import stdlib.byte_reader as m)
+(define (main) : i64
+  (let [r (m.range-present? 3 3 3)] 42))
+end-file
+file concurrency_registry.tl
+(import stdlib.concurrency_registry as m)
+(define (main) : i64
+  (let [r (m.concurrency-stats)] 42))
+end-file
+file crypto_aes128_gcm.tl
+(import stdlib.crypto_aes128_gcm as m)
+(define (main) : i64
+  (let [r (m.validate-lengths 3 3)] 42))
+end-file
+file crypto_aes256_ctr.tl
+(import stdlib.crypto_aes256_ctr as m)
+(define (main) : i64
+  (let [r (m.never-cancelled)] 42))
+end-file
+file crypto_aes_core.tl
+(import stdlib.crypto_aes_core as m)
+(define (main) : i64
+  (let [r (m.xtime (cast 65 : u8))] 42))
+end-file
+file crypto_bcrypt_pbkdf.tl
+(import stdlib.crypto_bcrypt_pbkdf as m)
+(define (main) : i64
+  (let [r (m.salt-words)] 42))
+end-file
+file crypto_curve25519_field.tl
+(import stdlib.crypto_curve25519_field as m)
+(define (main) : i64
+  (let [r (m.width 3)] 42))
+end-file
+file crypto_ecdsa.tl
+(import stdlib.crypto_ecdsa as m)
+(define (use [p0 : (& m.PublicKey)]) : unit
+  (let [r (m.key-curve p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file crypto_ed25519.tl
+(import stdlib.crypto_ed25519 as m)
+(define (main) : i64
+  (let [r (m.rejection 3)] 42))
+end-file
+file crypto_hkdf_sha256.tl
+(import stdlib.crypto_hkdf_sha256 as m)
+(define (use [p0 : (& m.HkdfSha256Prk)]) : unit
+  (let [r (m.prk-live? p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file crypto_hmac_sha256.tl
+(import stdlib.crypto_hmac_sha256 as m)
+(define (main) : i64
+  (let [r (m.default-limits)] 42))
+end-file
+file crypto_known_hosts_hmac_sha1.tl
+(import stdlib.crypto_known_hosts_hmac_sha1 as m)
+(define (main) : i64
+  (let [r (m.max-token-bytes)] 42))
+end-file
+file crypto_operation_poll.tl
+(import stdlib.crypto_operation_poll as m)
+(define (use [p0 : (& (m.Poll r))]) : unit
+  (let [r (m.check p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file crypto_p256.tl
+(import stdlib.crypto_p256 as m)
+(define (main) : i64
+  (let [r (m.order-modulus)] 42))
+end-file
+file crypto_p256_ecdh.tl
+(import stdlib.crypto_p256_ecdh as m)
+(define (main) : i64
+  (let [r (m.attempt-limit)] 42))
+end-file
+file crypto_p256_secret.tl
+(import stdlib.crypto_p256_secret as m)
+(define (use [p0 : (& m.PrivateScalar)]) : unit
+  (let [r (m.generator-share p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file crypto_prime_curve.tl
+(import stdlib.crypto_prime_curve as m)
+(define (main) : i64
+  (let [r (m.limbs-one)] 42))
+end-file
+file crypto_random.tl
+(import stdlib.crypto_random as m)
+(define (main) : i64
+  (let [r (m.interruption-limit)] 42))
+end-file
+file crypto_rsa_arith.tl
+(import stdlib.crypto_rsa_arith as m)
+(define (main) : i64
+  (let [r (m.class-for-bits 3)] 42))
+end-file
+file crypto_rsa_core.tl
+(import stdlib.crypto_rsa_core as m)
+(define (main) : i64
+  (let [r (m.zero-integer 3 3)] 42))
+end-file
+file crypto_rsa_private.tl
+(import stdlib.crypto_rsa_private as m)
+(define (main) : i64
+  (let [r (m.reject 3)] 42))
+end-file
+file crypto_rsa_sign.tl
+(import stdlib.crypto_rsa_sign as m)
+(define (use [p0 : m.RsaSignAlgorithm]) : unit
+  (let [r (m.width-fits? p0 3)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file crypto_rsa_verify.tl
+(import stdlib.crypto_rsa_verify as m)
+(define (use [p0 : (& m.RsaHash)]) : unit
+  (let [r (m.hash-length p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file crypto_secret.tl
+(import stdlib.crypto_secret as m)
+(define (main) : i64
+  (let [r (m.state-live)] 42))
+end-file
+file crypto_sha1_git.tl
+(import stdlib.crypto_sha1_git as m)
+(define (main) : i64
+  (let [r (m.new)] 42))
+end-file
+file crypto_sha256.tl
+(import stdlib.crypto_sha256 as m)
+(define (main) : i64
+  (let [r (m.new)] 42))
+end-file
+file crypto_sha512.tl
+(import stdlib.crypto_sha512 as m)
+(define (main) : i64
+  (let [r (m.new)] 42))
+end-file
+file crypto_x25519.tl
+(import stdlib.crypto_x25519 as m)
+(define (use [p0 : (& m.Ephemeral)]) : unit
+  (let [r (m.public-key p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file env.tl
+(import stdlib.env as m)
+(define (main) : i64
+  (let [r (m.path-list "12")] 42))
+end-file
+file ffi.tl
+(import stdlib.ffi as m)
+(define (main) : i64
+  (let [r (m.test-fail)] 42))
+end-file
+file format.tl
+(import stdlib.format as m)
+(define (main) : i64
+  (let [r (m.bn-zero)] 42))
+end-file
+file fs.tl
+(import stdlib.fs as m)
+(define (main) : i64
+  (let [r (m.try-read-dir "12")] 42))
+end-file
+file fs_rooted.tl
+(import stdlib.fs_rooted as m)
+(define (main) : i64
+  (let [r (m.never-cancelled)] 42))
+end-file
+file fs_rooted_linux.tl
+(import stdlib.fs_rooted_linux as m)
+(define (main) : i64
+  (let [r (m.linux-rooted-result-from-raw 3)] 42))
+end-file
+file fs_rooted_windows.tl
+(import stdlib.fs_rooted_windows as m)
+(define (main) : i64
+  (let [r (m.wide-name "12" true 3)] 42))
+end-file
+file git_checkout_unicode17.tl
+(import stdlib.git_checkout_unicode17 as m)
+(define (main) : i64
+  (let [r (m.unpack 3)] 42))
+end-file
+file git_checkout_unicode_key.tl
+(import stdlib.git_checkout_unicode_key as m)
+(define (main) : i64
+  (let [r (m.compose-pair 3 3)] 42))
+end-file
+file idna_unicode12.tl
+(import stdlib.idna_unicode12 as m)
+(define (main) : i64
+  (let [r (m.lookup 3)] 42))
+end-file
+file io.tl
+(import stdlib.io as m)
+(define (main) : i64
+  (let [text : String "1.5"] [r (m.float-parse-f64 text)] 42))
+end-file
+file io_caller_result.tl
+(import stdlib.io_caller_result as m)
+(define (main) : i64
+  (let [r (m.read-file-or-borrowed-result "12")] 42))
+end-file
+file iterator.tl
+(import stdlib.iterator as m)
+(define (main) : i64
+  (let [r (m.range 3 3)] 42))
+end-file
+file json.tl
+(import stdlib.json as m)
+(define (main) : i64
+  (let [r (m.number->f64 "12")] 42))
+end-file
+file leb128.tl
+(import stdlib.leb128 as m)
+(define (main) : i64
+  (let [r (m.signed-size 3)] 42))
+end-file
+file local_ipc.tl
+(import stdlib.local_ipc as m)
+(define (main) : i64
+  (let [r (m.peer-unknown)] 42))
+end-file
+file local_ipc_linux.tl
+(import stdlib.local_ipc_linux as m)
+(define (main) : i64
+  (let [r (m.wait-outcome 3 3 3 3 3 3)] 42))
+end-file
+file local_ipc_slots.tl
+(import stdlib.local_ipc_slots as m)
+(define (main) : i64
+  (let [r (m.make-table 3)] 42))
+end-file
+file local_ipc_windows.tl
+(import stdlib.local_ipc_windows as m)
+(define (main) : i64
+  (let [r (m.completion-outcome 3 3 3 3 true)] 42))
+end-file
+file math.tl
+(import stdlib.math as m)
+(define (main) : i64
+  (let [r (m.math-trig-rem-pio2-f64 1.5)] 42))
+end-file
+file msvc.tl
+(import stdlib.msvc as m)
+(define (main) : i64
+  (let [r (m.find-sdk)] 42))
+end-file
+file net.tl
+(import stdlib.net as m)
+(define (main) : i64
+  (let [r (m.clock-error)] 42))
+end-file
+file net_idna.tl
+(import stdlib.net_idna as m)
+(define (main) : i64
+  (let [r (m.to-ascii "12")] 42))
+end-file
+file net_linux.tl
+(import stdlib.net_linux as m)
+(define (main) : i64
+  (let [r (m.now-ms 3)] 42))
+end-file
+file net_linux_core.tl
+(import stdlib.net_linux_core as m)
+(define (main) : i64
+  (let [r (m.poll-result 3 3 3 3 3 3)] 42))
+end-file
+file net_linux_sys.tl
+(import stdlib.net_linux_sys as m)
+(define (main) : i64
+  (let [r (m.empty-native-address)] 42))
+end-file
+file net_windows_socket.tl
+(import stdlib.net_windows_socket as m)
+(define (main) : i64
+  (let [r (m.blank-name)] 42))
+end-file
+file net_windows_winsock.tl
+(import stdlib.net_windows_winsock as m)
+(define (main) : i64
+  (let [r (m.winsock-check-module-identity (cast 3 : u64))] 42))
+end-file
+file pem.tl
+(import stdlib.pem as m)
+(define (main) : i64
+  (let [r (m.default-limits)] 42))
+end-file
+file process.tl
+(import stdlib.process as m)
+(define (main) : i64
+  (let [r (m.no-cwd)] 42))
+end-file
+file process_borrowed.tl
+(import stdlib.process_borrowed as m)
+(define (main) : i64
+  (let [r (m.some-string "12")] 42))
+end-file
+file process_harness.tl
+(import stdlib.process_harness as m)
+(define (main) : i64
+  (let [r (m.unmap-parent-view 3)] 42))
+end-file
+file process_harness_record.tl
+(import stdlib.process_harness_record as m)
+(define (main) : i64
+  (let [r (m.legacy-case-offset 3)] 42))
+end-file
+file process_runtime.tl
+(import stdlib.process_runtime as m)
+(define (main) : i64
+  (let [r (m.no-string)] 42))
+end-file
+file random.tl
+(import stdlib.random as m)
+(define (main) : i64
+  (let [r (m.test-assert-sequence-from-one)] 42))
+end-file
+file ssh_aes128_gcm.tl
+(import stdlib.ssh_aes128_gcm as m)
+(define (main) : i64
+  (let [r (m.budget-valid? 3 3 3 3)] 42))
+end-file
+file ssh_agent.tl
+(import stdlib.ssh_agent as m)
+(define (main) : i64
+  (let [r (m.endpoint "12")] 42))
+end-file
+file ssh_auth_policy.tl
+(import stdlib.ssh_auth_policy as m)
+(define (main) : i64
+  (let [r (m.default-order)] 42))
+end-file
+file ssh_channel_bodies.tl
+(import stdlib.ssh_channel_bodies as m)
+(define (use [p0 : (& bytes)] [p1 : (& wire.SshSpan)]) : unit
+  (let [r (m.channel-kind-id p0 p1)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file ssh_client.tl
+(import stdlib.ssh_client as m)
+(define (main) : i64
+  (let [r (m.now)] 42))
+end-file
+file ssh_client_transport.tl
+(import stdlib.ssh_client_transport as m)
+(define (use [p0 : (& m.Exchanger)]) : unit
+  (let [r (m.refusal p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file ssh_codec.tl
+(import stdlib.ssh_codec as m)
+(define (main) : i64
+  (let [r (m.initial-context)] 42))
+end-file
+file ssh_credentials.tl
+(import stdlib.ssh_credentials as m)
+(define (main) : i64
+  (let [r (m.cancellation)] 42))
+end-file
+file ssh_exec.tl
+(import stdlib.ssh_exec as m)
+(define (use [p0 : (& m.Exec)]) : unit
+  (let [r (m.flow p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file ssh_extensions.tl
+(import stdlib.ssh_extensions as m)
+(define (main) : i64
+  (let [r (m.initial)] 42))
+end-file
+file ssh_kex.tl
+(import stdlib.ssh_kex as m)
+(define (use [p0 : (& wire.SshWireLimits)]) : unit
+  (let [r (m.max-extension-count p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file ssh_kex_exchange.tl
+(import stdlib.ssh_kex_exchange as m)
+(define (use [p0 : (& m.Verified)]) : unit
+  (let [r (m.candidate p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file ssh_key_blob.tl
+(import stdlib.ssh_key_blob as m)
+(define (main) : i64
+  (let [r (m.rsa-key-name)] 42))
+end-file
+file ssh_known_hosts.tl
+(import stdlib.ssh_known_hosts as m)
+(define (main) : i64
+  (let [r (m.max-key-bytes)] 42))
+end-file
+file ssh_known_hosts_hash.tl
+(import stdlib.ssh_known_hosts_hash as m)
+(define (main) : i64
+  (let [r (m.default-limits)] 42))
+end-file
+file ssh_known_hosts_parse.tl
+(import stdlib.ssh_known_hosts_parse as m)
+(define (main) : i64
+  (let [r (m.default-limits)] 42))
+end-file
+file ssh_message_fields.tl
+(import stdlib.ssh_message_fields as m)
+(define (use [p0 : (&mut m.Writer)]) : unit
+  (let [r (m.room! p0 3)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file ssh_private_key.tl
+(import stdlib.ssh_private_key as m)
+(define (main) : i64
+  (let [r (m.attempts 3)] 42))
+end-file
+file ssh_private_key_format.tl
+(import stdlib.ssh_private_key_format as m)
+(define (main) : i64
+  (let [r (m.default-limits)] 42))
+end-file
+file ssh_proposal.tl
+(import stdlib.ssh_proposal as m)
+(define (main) : i64
+  (let [r (m.identification)] 42))
+end-file
+file ssh_session.tl
+(import stdlib.ssh_session as m)
+(define (main) : i64
+  (let [r (m.quiet)] 42))
+end-file
+file ssh_sources.tl
+(import stdlib.ssh_sources as m)
+(define (main) : i64
+  (let [r (m.read-bounded "12" 3)] 42))
+end-file
+file ssh_transport.tl
+(import stdlib.ssh_transport as m)
+(define (main) : i64
+  (let [r (m.default-limits)] 42))
+end-file
+file ssh_transport_policy.tl
+(import stdlib.ssh_transport_policy as m)
+(define (use [p0 : (& m.Client)]) : unit
+  (let [r (m.extensions p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file ssh_userauth.tl
+(import stdlib.ssh_userauth as m)
+(define (use [p0 : (& bytes)] [p1 : (& wire.SshWireLimits)]) : unit
+  (let [r (m.check-prefix p0 p1)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file ssh_userauth_client.tl
+(import stdlib.ssh_userauth_client as m)
+(define (use [p0 : (& m.Client)]) : unit
+  (let [r (m.running? p0)] unit))
+(define (main) : i64
+  (let [f use] 42))
+end-file
+file ssh_wire_core.tl
+(import stdlib.ssh_wire_core as m)
+(define (main) : i64
+  (let [r (m.default-limits)] 42))
+end-file
+file string.tl
+(import stdlib.string as m)
+(define (main) : i64
+  (let [r (m.parse-i64 "12")] 42))
+end-file
+file string_caller_result.tl
+(import stdlib.string_caller_result as m)
+(define (main) : i64
+  (let [r (m.string-replace-borrowed-result "12" "12" "12")] 42))
+end-file
+file string_utf8.tl
+(import stdlib.string_utf8 as m)
+(define (main) : i64
+  (let [r (m.count "12")] 42))
+end-file
+file text_buf_borrowed.tl
+(import stdlib.text_buf_borrowed as m)
+(define (main) : i64
+  (let [r (m.test-render "12" "12")] 42))
+end-file
+file thread.tl
+(import stdlib.thread as m)
+(define (main) : i64
+  (let [r (m.test-fail)] 42))
+end-file
+file time.tl
+(import stdlib.time as m)
+(define (main) : i64
+  (let [r (m.unix-ms)] 42))
+end-file
+file tls_record.tl
+(import stdlib.tls_record as m)
+(define (main) : i64
+  (let [r (m.tag-length)] 42))
+end-file
+file tls_schedule.tl
+(import stdlib.tls_schedule as m)
+(define (main) : i64
+  (let [r (m.empty-hash)] 42))
+end-file
+file x509.tl
+(import stdlib.x509 as m)
+(define (main) : i64
+  (let [r (m.default-limits)] 42))
+end-file
+file x509_path.tl
+(import stdlib.x509_path as m)
+(define (main) : i64
+  (let [r (m.default-limits)] 42))
+end-file
+file x509_time.tl
+(import stdlib.x509_time as m)
+(define (main) : i64
+  (let [r (m.year-days 3)] 42))
+end-file
+file x509_trust.tl
+(import stdlib.x509_trust as m)
+(define (main) : i64
+  (let [r (m.empty)] 42))
+end-file
+file x509_trust_windows.tl
+(import stdlib.x509_trust_windows as m)
+(define (main) : i64
+  (let [r (m.malformed 3 3 3)] 42))
+end-file
+file x509_trust_windows_host.tl
+(import stdlib.x509_trust_windows_host as m)
+(define (main) : i64
+  (let [r (m.classify (cast 3 : i32))] 42))
+end-file
+file -x jobs.txt
+{{dir}}/arena.tl|{{dir}}/arena.s
+{{dir}}/args.tl|{{dir}}/args.s
+{{dir}}/asn1_der.tl|{{dir}}/asn1_der.s
+{{dir}}/atomic.tl|{{dir}}/atomic.s
+{{dir}}/base64.tl|{{dir}}/base64.s
+{{dir}}/byte_buf.tl|{{dir}}/byte_buf.s
+{{dir}}/byte_buf_core.tl|{{dir}}/byte_buf_core.s
+{{dir}}/byte_reader.tl|{{dir}}/byte_reader.s
+{{dir}}/concurrency_registry.tl|{{dir}}/concurrency_registry.s
+{{dir}}/crypto_aes128_gcm.tl|{{dir}}/crypto_aes128_gcm.s
+{{dir}}/crypto_aes256_ctr.tl|{{dir}}/crypto_aes256_ctr.s
+{{dir}}/crypto_aes_core.tl|{{dir}}/crypto_aes_core.s
+{{dir}}/crypto_bcrypt_pbkdf.tl|{{dir}}/crypto_bcrypt_pbkdf.s
+{{dir}}/crypto_curve25519_field.tl|{{dir}}/crypto_curve25519_field.s
+{{dir}}/crypto_ecdsa.tl|{{dir}}/crypto_ecdsa.s
+{{dir}}/crypto_ed25519.tl|{{dir}}/crypto_ed25519.s
+{{dir}}/crypto_hkdf_sha256.tl|{{dir}}/crypto_hkdf_sha256.s
+{{dir}}/crypto_hmac_sha256.tl|{{dir}}/crypto_hmac_sha256.s
+{{dir}}/crypto_known_hosts_hmac_sha1.tl|{{dir}}/crypto_known_hosts_hmac_sha1.s
+{{dir}}/crypto_operation_poll.tl|{{dir}}/crypto_operation_poll.s
+{{dir}}/crypto_p256.tl|{{dir}}/crypto_p256.s
+{{dir}}/crypto_p256_ecdh.tl|{{dir}}/crypto_p256_ecdh.s
+{{dir}}/crypto_p256_secret.tl|{{dir}}/crypto_p256_secret.s
+{{dir}}/crypto_prime_curve.tl|{{dir}}/crypto_prime_curve.s
+{{dir}}/crypto_random.tl|{{dir}}/crypto_random.s
+{{dir}}/crypto_rsa_arith.tl|{{dir}}/crypto_rsa_arith.s
+{{dir}}/crypto_rsa_core.tl|{{dir}}/crypto_rsa_core.s
+{{dir}}/crypto_rsa_private.tl|{{dir}}/crypto_rsa_private.s
+{{dir}}/crypto_rsa_sign.tl|{{dir}}/crypto_rsa_sign.s
+{{dir}}/crypto_rsa_verify.tl|{{dir}}/crypto_rsa_verify.s
+{{dir}}/crypto_secret.tl|{{dir}}/crypto_secret.s
+{{dir}}/crypto_sha1_git.tl|{{dir}}/crypto_sha1_git.s
+{{dir}}/crypto_sha256.tl|{{dir}}/crypto_sha256.s
+{{dir}}/crypto_sha512.tl|{{dir}}/crypto_sha512.s
+{{dir}}/crypto_x25519.tl|{{dir}}/crypto_x25519.s
+{{dir}}/env.tl|{{dir}}/env.s
+{{dir}}/ffi.tl|{{dir}}/ffi.s
+{{dir}}/format.tl|{{dir}}/format.s
+{{dir}}/fs.tl|{{dir}}/fs.s
+{{dir}}/fs_rooted.tl|{{dir}}/fs_rooted.s
+{{dir}}/fs_rooted_linux.tl|{{dir}}/fs_rooted_linux.s
+{{dir}}/fs_rooted_windows.tl|{{dir}}/fs_rooted_windows.s
+{{dir}}/git_checkout_unicode17.tl|{{dir}}/git_checkout_unicode17.s
+{{dir}}/git_checkout_unicode_key.tl|{{dir}}/git_checkout_unicode_key.s
+{{dir}}/idna_unicode12.tl|{{dir}}/idna_unicode12.s
+{{dir}}/io.tl|{{dir}}/io.s
+{{dir}}/io_caller_result.tl|{{dir}}/io_caller_result.s
+{{dir}}/iterator.tl|{{dir}}/iterator.s
+{{dir}}/json.tl|{{dir}}/json.s
+{{dir}}/leb128.tl|{{dir}}/leb128.s
+{{dir}}/local_ipc.tl|{{dir}}/local_ipc.s
+{{dir}}/local_ipc_linux.tl|{{dir}}/local_ipc_linux.s
+{{dir}}/local_ipc_slots.tl|{{dir}}/local_ipc_slots.s
+{{dir}}/local_ipc_windows.tl|{{dir}}/local_ipc_windows.s
+{{dir}}/math.tl|{{dir}}/math.s
+{{dir}}/msvc.tl|{{dir}}/msvc.s
+{{dir}}/net.tl|{{dir}}/net.s
+{{dir}}/net_idna.tl|{{dir}}/net_idna.s
+{{dir}}/net_linux.tl|{{dir}}/net_linux.s
+{{dir}}/net_linux_core.tl|{{dir}}/net_linux_core.s
+{{dir}}/net_linux_sys.tl|{{dir}}/net_linux_sys.s
+{{dir}}/net_windows_socket.tl|{{dir}}/net_windows_socket.s
+{{dir}}/net_windows_winsock.tl|{{dir}}/net_windows_winsock.s
+{{dir}}/pem.tl|{{dir}}/pem.s
+{{dir}}/process.tl|{{dir}}/process.s
+{{dir}}/process_borrowed.tl|{{dir}}/process_borrowed.s
+{{dir}}/process_harness.tl|{{dir}}/process_harness.s
+{{dir}}/process_harness_record.tl|{{dir}}/process_harness_record.s
+{{dir}}/process_runtime.tl|{{dir}}/process_runtime.s
+{{dir}}/random.tl|{{dir}}/random.s
+{{dir}}/ssh_aes128_gcm.tl|{{dir}}/ssh_aes128_gcm.s
+{{dir}}/ssh_agent.tl|{{dir}}/ssh_agent.s
+{{dir}}/ssh_auth_policy.tl|{{dir}}/ssh_auth_policy.s
+{{dir}}/ssh_channel_bodies.tl|{{dir}}/ssh_channel_bodies.s
+{{dir}}/ssh_client.tl|{{dir}}/ssh_client.s
+{{dir}}/ssh_client_transport.tl|{{dir}}/ssh_client_transport.s
+{{dir}}/ssh_codec.tl|{{dir}}/ssh_codec.s
+{{dir}}/ssh_credentials.tl|{{dir}}/ssh_credentials.s
+{{dir}}/ssh_exec.tl|{{dir}}/ssh_exec.s
+{{dir}}/ssh_extensions.tl|{{dir}}/ssh_extensions.s
+{{dir}}/ssh_kex.tl|{{dir}}/ssh_kex.s
+{{dir}}/ssh_kex_exchange.tl|{{dir}}/ssh_kex_exchange.s
+{{dir}}/ssh_key_blob.tl|{{dir}}/ssh_key_blob.s
+{{dir}}/ssh_known_hosts.tl|{{dir}}/ssh_known_hosts.s
+{{dir}}/ssh_known_hosts_hash.tl|{{dir}}/ssh_known_hosts_hash.s
+{{dir}}/ssh_known_hosts_parse.tl|{{dir}}/ssh_known_hosts_parse.s
+{{dir}}/ssh_message_fields.tl|{{dir}}/ssh_message_fields.s
+{{dir}}/ssh_private_key.tl|{{dir}}/ssh_private_key.s
+{{dir}}/ssh_private_key_format.tl|{{dir}}/ssh_private_key_format.s
+{{dir}}/ssh_proposal.tl|{{dir}}/ssh_proposal.s
+{{dir}}/ssh_session.tl|{{dir}}/ssh_session.s
+{{dir}}/ssh_sources.tl|{{dir}}/ssh_sources.s
+{{dir}}/ssh_transport.tl|{{dir}}/ssh_transport.s
+{{dir}}/ssh_transport_policy.tl|{{dir}}/ssh_transport_policy.s
+{{dir}}/ssh_userauth.tl|{{dir}}/ssh_userauth.s
+{{dir}}/ssh_userauth_client.tl|{{dir}}/ssh_userauth_client.s
+{{dir}}/ssh_wire_core.tl|{{dir}}/ssh_wire_core.s
+{{dir}}/string.tl|{{dir}}/string.s
+{{dir}}/string_caller_result.tl|{{dir}}/string_caller_result.s
+{{dir}}/string_utf8.tl|{{dir}}/string_utf8.s
+{{dir}}/text_buf_borrowed.tl|{{dir}}/text_buf_borrowed.s
+{{dir}}/thread.tl|{{dir}}/thread.s
+{{dir}}/time.tl|{{dir}}/time.s
+{{dir}}/tls_record.tl|{{dir}}/tls_record.s
+{{dir}}/tls_schedule.tl|{{dir}}/tls_schedule.s
+{{dir}}/x509.tl|{{dir}}/x509.s
+{{dir}}/x509_path.tl|{{dir}}/x509_path.s
+{{dir}}/x509_time.tl|{{dir}}/x509_time.s
+{{dir}}/x509_trust.tl|{{dir}}/x509_trust.s
+{{dir}}/x509_trust_windows.tl|{{dir}}/x509_trust_windows.s
+{{dir}}/x509_trust_windows_host.tl|{{dir}}/x509_trust_windows_host.s
+end-file
+run compile --batch "{{dir}}/jobs.txt" --opt-level {{opt}}
+stderr empty
+stdout contains Wrote {{dir}}/x509_trust_windows_host.s

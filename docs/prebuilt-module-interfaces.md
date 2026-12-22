@@ -19,6 +19,8 @@ that the producer wrote from checked declarations. The top-level environment
 binds a hydrated module's projected declarations. If they consist entirely
 of externs, types, macros and non-wildcard imports, the typecheck walk skips
 that module. It checks a module containing any other declaration in full.
+A build also drops the hydrated expression macros that no later check can name
+once expansion is done.
 
 For a package function with comptime parameters, the consumer hydrates the
 portable template, specializes it with the caller's compile-time arguments,

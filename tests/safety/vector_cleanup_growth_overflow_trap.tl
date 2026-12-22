@@ -18,7 +18,8 @@
         (tokens.Vec
           (tokens.SlotState (__tl_make-array) (__tl_make-array bool 0))
           4611686018427387904
-          4611686018427387904)
+          4611686018427387904
+          (__tl_make-array))
         tokens.cleanup-vec])
     (tokens.push-ref! (&mut items) (CleanupToken 1))
     (tokens.len (& items))))

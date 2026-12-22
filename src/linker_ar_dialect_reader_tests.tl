@@ -1,6 +1,7 @@
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive)
 (import stdlib.byte_buf as buf)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.test)
@@ -996,6 +997,59 @@
       "no NUL before end, budget ends first")
     (expect-nul-end (& data) 8 9 100 8 false 10 9 0 99 "no NUL in tail")
     (expect-nul-end (& data) 5 5 100 5 false 10 5 0 100 "empty span")))
+
+;; A long name ends at "/LF". Whatever the budget, the scan fails at the first
+;; unpaid byte, and otherwise at the first LF or NUL that ends no name.
+(test
+  ar-dialects-long-name-end-charges-each-inspected-byte
+  (let
+    [names : (Array String 5)
+      (array
+        "xab/\nq"
+        "xabcd"
+        "xab\n/"
+        "x\n/\n"
+        (cat.str-cat
+          (buf.to-string (buf.push (buf.from-string "xa") (cast 0 : u8)))
+          "/\n"))]
+    ;; Units needed, result (0 fails), then the failure's kind and offset.
+    [need : (Array i64 5) (array 4 4 3 1 2)]
+    [found : (Array i64 5) (array 3 0 0 0 0)]
+    [kind : (Array i64 5) (array 0 5 5 5 2)]
+    [stop : (Array i64 5) (array 0 5 3 1 2)]
+    (for [i (iterator.range 0 5)]
+      (for [work (iterator.range 0 8)]
+        (let
+          [data (& (array-ref names i))]
+          [check (nul-check work)]
+          [end
+            (ar.long-name-end! (&mut check) data 1 (string.string-length data))]
+          [paid (>= work (array-ref need i))]
+          (test.assert-bool-eq
+            check.ok
+            (and paid (> (array-ref found i) 0))
+            "long name accepted")
+          (test.assert-i64-eq
+            check.work-left
+            (if paid
+              (- work (array-ref need i))
+              0)
+            "long name work")
+          (if check.ok
+            (test.assert-i64-eq end (array-ref found i) "long name end")
+            (begin
+              (test.assert-i64-eq
+                (code check.error.kind)
+                (if paid
+                  (array-ref kind i)
+                  107)
+                "long name failure")
+              (test.assert-i64-eq
+                check.error.offset
+                (if paid
+                  (array-ref stop i)
+                  (+ 1 work))
+                "long name failure offset"))))))))
 
 ;; The two identical GNU offsets each cost one map and one directory probe.
 ;; Six units for the count and rows, then eight per offset, name and lookup.
