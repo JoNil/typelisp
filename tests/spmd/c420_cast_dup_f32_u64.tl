@@ -1,6 +1,6 @@
 ;; #11907: 128 f32-to-u64 casts in a large function share stack slots; they
 ;; must build and exit 0 at O0, O1 and O2.
-(define (u [x : u64])
+(define (u [_x : u64])
   (:cold) : unit
   unit)
 
