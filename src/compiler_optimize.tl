@@ -58813,6 +58813,7 @@
     [(Var var)
       (or
         (opt-nonneg-phis-member? phis var)
+        (and ctx.nonneg? (opt-nonneg-phis-member? phis (- -1 var)))
         (opt-bounds-dom-checked-in-range?
           blocks
           env
@@ -58863,8 +58864,27 @@
             bound)))]
     [_ false]))
 
+;; Is `bound` one value for every trip through the phi at `home`?
+(define (opt-bounds-dom-bound-fixed?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [env : (& env (OptBoundsDomEnv cfg))]
+  [home : i64]
+  [bound : (& ir.CompilerIrValue)]) : bool
+  (match bound
+    [(Var var)
+      (match (opt-bounds-dom-def
+        blocks
+        (& env.context.doms.index)
+        (& env.defs)
+        var)
+        [(Some _ label)
+          (and (!= label home) (opt-dom-dominates? env.context.doms label home))]
+        [(No) true])]
+    [_ true]))
+
 ;; The value's own definition: a phi (every input discharged on its own edge) or
-;; an affine step off one.
+;; an affine step off one. A phi entered with `nonneg?` known only from its edge
+;; is assumed below `bound`, not in range: `p - k` may wrap from a negative `p`.
 (define (opt-bounds-dom-induct-def?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
@@ -58881,9 +58901,14 @@
           (and
             (= dst var)
             (opt-integer-type? ty)
+            (opt-bounds-dom-bound-fixed? blocks env label bound)
             (let
               [mark : i64 phis.len]
-              (opt-nonneg-phis-push! phis var)
+              (opt-nonneg-phis-push!
+                phis
+                (if ctx.nonneg?
+                  (- -1 var)
+                  var))
               (let
                 [ok? : bool
                   (opt-bounds-dom-induct-inputs?
