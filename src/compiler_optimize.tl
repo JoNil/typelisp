@@ -145638,6 +145638,14 @@
   [key : OptLoadKey]
   [value : ir.CompilerIrValue]
   [epoch : i64]) : unit
+  (when
+    (match (& key)
+      [(Raw addr _ _) (opt-addr-taken-operand? addr)]
+      [(Field base _ _ _) (opt-addr-taken-id? base)]
+      [(ScaledField base index _ _ _ _)
+        (or (opt-addr-taken-id? base) (opt-addr-taken-id? index))]
+      [(GlobalField _ _ _ _) false])
+    (return unit))
   (let
     [found : i64
       (opt-load-table-find-index type-segment-bases (& (deref table)) (& key))]
