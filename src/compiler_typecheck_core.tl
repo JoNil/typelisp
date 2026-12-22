@@ -10604,7 +10604,13 @@
                 (and
                   borrowed?
                   (> (array-length children) 0)
-                  (tc-selected-tagged-value-type? ctx top-ty)
+                  (tc-selected-tagged-value-type?
+                    ctx
+                    (&
+                      (tc-selected-occurrence-type!
+                        cap.store
+                        cap.lease
+                        (& (array-ref children 0)))))
                   (tc-selected-owned-source?
                     ctx
                     true
@@ -11299,7 +11305,7 @@
                             projection.container-type.handle.index))]
                       (when
                         (or
-                          (= container.view 1)
+                          (!= container.view 0)
                           (match (tc-type-strip-region-ref (& container.value))
                             [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _))
                               true]
@@ -11320,11 +11326,11 @@
             (when
               (and
                 (!= cursor place)
-                (=
+                (!=
                   (array-ref
                     store.types
                     (array-ref store.places cursor).type.handle.index).view
-                  1))
+                  0))
               (return
                 (if element?
                   3
