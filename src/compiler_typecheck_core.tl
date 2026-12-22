@@ -41187,59 +41187,39 @@
       (& expected)
       (tc-kind-message (Spmd) message))))
 
+;; The index and both bounds of a rank-1 SPMD range are `i64`.
 (define (tc-spmd-check-index-bounds
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [index : i64]
   [index-ty : (& ast.AstType)]
-  [start-box : i64]
-  [end-box : i64]
-  [expected-bounds? : bool]
+  [start-id : i64]
+  [end-id : i64]
   [form-name : (& str)]) : ResultTcUnit
-  (unless
-    (tc-integer-type? (deref index-ty))
-    (return
-      (tc-err-unit
-        (Spmd)
-        (str_cat.str-cat "typecheck: " form-name " index type must be integer"))))
   (let
-    [start-ty : ast.AstType
-      (try
-        (if expected-bounds?
-          (tc-expr-with-expected-or-actual-id
-            ctx
-            env
-            start-box
-            (deref index-ty))
-          (tc-expr-id ctx env start-box)))]
+    [message : String
+      (str_cat.str-cat
+        "typecheck: "
+        form-name
+        " index and bounds must have type i64")]
+    [resolved : ast.AstType (tc-resolve-type ctx (deref index-ty))]
     (unless
-      (tc-integer-type? start-ty)
+      (tc-spmd-index-type? resolved)
       (return
         (tc-err-unit
           (Spmd)
-          (str_cat.str-cat
-            "typecheck: "
-            form-name
-            " start expression must be integer"))))
-    (let
-      [end-ty : ast.AstType
-        (try
-          (if expected-bounds?
-            (tc-expr-with-expected-or-actual-id
-              ctx
-              env
-              end-box
-              (deref index-ty))
-            (tc-expr-id ctx env end-box)))]
-      (unless
-        (tc-integer-type? end-ty)
-        (return
-          (tc-err-unit
-            (Spmd)
+          (if (or (tc-integer-type? resolved) (tc-float-type? (& resolved)))
             (str_cat.str-cat
-              "typecheck: "
-              form-name
-              " end expression must be integer"))))
-      Ok)))
+              message
+              "; use an `i64` index and cast it in the body, for example `(cast "
+              (tc-env-key-display (tc-type-env-structural-session env) index)
+              " : "
+              (tc-type-render (deref index-ty))
+              ")`")
+            message))))
+    (try
+      (tc-spmd-expect-expr-id ctx env start-id (I64) (string.copy (& message))))
+    (tc-spmd-expect-expr-id ctx env end-id (I64) message)))
 
 (define (tc-spmd-lane-op-type
   [ctx : TcContext]
@@ -41282,10 +41262,10 @@
                 (tc-spmd-check-index-bounds
                   ctx
                   env
-                  (& resolved-index-ty)
+                  index
+                  (& index-ty)
                   start-box
                   end-box
-                  true
                   "foreach"))]
             [body-env : TcTypeEnv (tc-bind-id env index resolved-index-ty)]
             [body-ty
@@ -41326,8 +41306,8 @@
           body-box)
           (unless
             (and
-              (tc-foreach2-coordinate-type? (tc-resolve-type ctx outer-ty))
-              (tc-foreach2-coordinate-type? (tc-resolve-type ctx inner-ty)))
+              (tc-spmd-index-type? (tc-resolve-type ctx outer-ty))
+              (tc-spmd-index-type? (tc-resolve-type ctx inner-ty)))
             (return
               (tc-err-type
                 (Spmd)
@@ -41383,10 +41363,10 @@
                 (tc-spmd-check-index-bounds
                   ctx
                   env
-                  (& resolved-index-ty)
+                  index
+                  (& index-ty)
                   start-box
                   end-box
-                  true
                   "spmd-reduce"))]
             [value-env : TcTypeEnv (tc-bind-id env index resolved-index-ty)]
             [result-ty
@@ -41433,10 +41413,10 @@
                 (tc-spmd-check-index-bounds
                   ctx
                   env
-                  (& resolved-index-ty)
+                  index
+                  (& index-ty)
                   start-box
                   end-box
-                  true
                   "spmd-scan"))]
             [value-env : TcTypeEnv (tc-bind-id env index resolved-index-ty)]
             [body-env : TcTypeEnv
@@ -100176,7 +100156,7 @@
           (ctfe_support.ctfe-describe-expr
             (& (ast.ast-node-pool-context-expr-get-unspanned (& pools) expr-id))))))))
 
-(define (tc-foreach2-coordinate-type? [ty : ast.AstType]) : bool
+(define (tc-spmd-index-type? [ty : ast.AstType]) : bool
   (match ty
     [(I64) true]
     [_ false]))

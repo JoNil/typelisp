@@ -32,10 +32,9 @@ present on main and excluded like `CompilerIrSpmdCallResult`.
 | IR value shapes and payloads | 4 | `CompilerIrSpmdCallResult`, `CompilerIrSpmdPrivateResult`, `CompilerIrInstrCallCAbiStoreResultPayload`, `CompilerIrInstrCallIndirectCAbiStoreResultPayload` | SPMD `Unit`/`Value` call/private value shapes and boxed records storing C-ABI return values; not status carriers. |
 | Numeric-fold query | 1 | `CompilerFiniteCastResult` | Optional constant-fold query (`NoResult` or typed value), not a recoverable failure. |
 
-Non-`Result` boundary outcomes remain excluded (32 rows in the audit inventory):
+Non-`Result` boundary outcomes remain excluded (31 rows in the audit inventory):
 
-- Optimizer pass plans/verdicts/state (15): `OptRewriteVerdict` (`Rejected`
-  string is deliberately consumed by fallback/ICE), `OptSsaVerdict`,
+- Optimizer pass plans/verdicts/state (14): `OptSsaVerdict`,
   `OptLoopPreheadersPlan`, `OptFlagExitMaybePlan`, `OptLftrMaybePlan`,
   `OptRangeMergePlan`, `OptUcePlan`, `OptBgMaybeCheck`,
   `OptBgSeqPlan`, `OptBgBoundPlan`, `OptBgMaybePlan`,
