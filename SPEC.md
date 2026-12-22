@@ -6989,6 +6989,20 @@ runtime-sized buffers, reading through `array-ref` and writing through
 - Reads may use any SPMD-safe varying `i64` index expression, including
   gather-only reads through an index array such as `xs[ix[i]]`. Each read
   performs the ordinary bounds check for the logical iteration performing it.
+- A read or store may reach an element that another iteration stores: a body
+  may gather from an array it also stores to, and a masked body may access one
+  array at several offsets. Every backend mode keeps the scalar reference's
+  result. A SIMD mode runs a body in scalar order when a gang, which performs
+  each access for all of its lanes before the next access, could reorder two
+  accesses to one element. Distinct names cannot conflict, since a stored array
+  is owned or exclusively borrowed. This rule does not order two masked stores
+  that reach one array at different offsets: overlapping ordinary writes in
+  masked branches are rejected (see Masked varying control flow). A conflicting
+  body that evaluates a lane identity or cross-lane form has no scalar order, so
+  it keeps its gangs or is rejected. One that calls an imported SPMD helper is
+  rejected, since the helper's package only provides its built specializations.
+  AVX2 and AVX-512 reject a body of several stores that reads an array when a
+  stored array has another access. Each diagnostic names both accesses.
 - The canonical destination index of a rank-1 `foreach` is the loop index or
   a simple uniform offset from it, such as `i`, `(+ base i)`, or `(- i base)`.
   Rank-2 domains use the row-major form above and `spmd-compact` the slot form
@@ -7298,6 +7312,7 @@ Masked varying control flow:
   broader masked source surface than SIMD backend modes, and a SIMD backend
   mode that does not implement a masked construct rejects it with a
   diagnostic rather than silently scalarizing (support matrix in section 8).
+  Scalar order for conflicting accesses (see Array access) is not such a gap.
 
 Explicit SPMD atomic scatter:
 
@@ -7542,6 +7557,11 @@ Cross-lane operations:
   have the value's type as their result type.
 - `spmd-broadcast`: `lane` must be a uniform `i64` source-lane slot. If
   `value` is varying, the result is varying; if uniform, it stays uniform.
+  In a `foreach` or `spmd-reduce`, SIMD backend modes accept a varying `value` only
+  when it is the array element at the loop index and `lane` is a literal or an
+  `i64` local bound outside the loop, and reject any other with a diagnostic. Store
+  a computed value in an array in one loop to broadcast it in the next, and bind a
+  computed lane before the loop. A `spmd-scan` body runs in scalar order instead.
 - `spmd-shuffle`: `lane` has type `i64` and may be uniform or varying. The
   result SPMD class follows `value`; a varying selector does not make a
   uniform `value` varying.
@@ -11339,7 +11359,7 @@ ordered or non-canonical execution; it is not an unsupported fallback.
 | Surface | Scalar | AVX2 | AVX-512 | Coverage / open gap |
 |---------|--------|------|---------|---------------------|
 | Contiguous `foreach` map/zip, native `Slice` and fixed-array map | Supported: reference semantics | Supported: native gangs plus protected tail | Supported: native gangs plus protected tail | SPMD differential and shape gates, including packed `i8`/`u8` multiplication and fixed-array operands |
-| Gather-only reads from dynamic buffers, Slices and fixed arrays | Supported: reference semantics | Supported: native gather with active-lane checks | Supported: native gather with active-lane checks | Gather integration, fixed-array source and benchmark gates |
+| Gather-only reads from dynamic buffers, Slices and fixed arrays | Supported: reference semantics | Supported: native gather with active-lane checks; scalar reference when the body also stores to the source | Supported: native gather with active-lane checks; scalar reference when the body also stores to the source | Gather integration, fixed-array source and benchmark gates; `tests/spmd/simd.d/c420-gather-overlap.cases` |
 | Explicit atomic scatter | Supported: ordered reference | Supported: scalarized atomic lanes | Supported: scalarized atomic lanes | Atomic-scatter fixtures; this is the specified overlap-safe path |
 | Masked varying `if`, `while`, and scalar/enum `match` | Supported: reference semantics | Supported: native masked gangs | Supported: native masked gangs | Masked-control differential and shape gates, including packed `i8`/`u8` multiplication |
 | `stdlib.math` float bitcasts, classification, `abs`/`copy-sign`, and `sqrt` (direct and masked) | Supported: reference semantics | Supported: packed in-place bitcasts, bitwise/compare classification, and `vsqrtps`/`vsqrtpd` with active-mask lane sanitization before masked/tail `sqrt` | Supported: packed in-place bitcasts, bitwise/compare classification, and `vsqrtps`/`vsqrtpd` (`{%k}{z}` in masked/tail lanes) | SSE2 also packs eligible gangs; `tests/spmd/simd.d/c278-8348.cases`, `c257-spmd-bitcast.cases`, and `c114-sqrt.cases`; cross-width `scalbn` vectorization remains tracked by `#7162`/`#7163` |
