@@ -53,6 +53,7 @@
       (ptr->int (ptr-cast raw : (Ptr u8))))))
 
 (define (test-dirty-arena-span [bytes : i64] [pattern : u8]) : TestDirtyArenaSpan
+  (test-dirty-require (<= bytes 16777216) "a dirty span is at most 16 MiB")
   (tl_arena_poison_enable)
   (let
     [home : i64 (tl_arena_current)]
