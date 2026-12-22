@@ -77,8 +77,49 @@ self_test() {
     BASE_OVERRIDE=
     ROOT=$work/repo
     git init -q -b main "$ROOT"
+    mkdir "$ROOT/src"
+    # Check these forms with the same compiler that built the counter. Only
+    # actual places are written, even when a function has a macro-like name.
+    cat > "$ROOT/src/compiler_writes.tl" <<'EOF'
+(import stdlib.core_macros as core)
+(defstruct Pair (field i64) (other i64))
+(defstruct Row (pair Pair))
+(define local : i64 0)
+(define field : i64 0)
+(define other : i64 0)
+(define pair : i64 0)
+(define untouched : i64 0)
+(define a : (Array i64 1) (array 0))
+(define b : (__tl_dyn-array i64) (__tl_make-array i64 0))
+(define c : (Array i64 1) (array 0))
+(define items : (__tl_dyn-array i64) (__tl_make-array i64 1))
+(define live : (__tl_dyn-array bool) (__tl_make-array bool 1))
+(define left : (Box i64) (box 0))
+(define right : (Box i64) (box 0))
+(define inc : i64 0)
+(define dec : i64 0)
+(define (take! [x : i64]) : i64 x)
+(define (swap! [x : i64] [y : i64]) : i64 (+ x y))
+(define (*= [x : i64] [y : i64]) : i64 (* x y))
+(define (main) : i64
+  (__tl_array-set! a untouched 1)
+  (__tl_array-push! b untouched)
+  (set! (__tl_array-ref c 0) 1)
+  (__tl_array-take! items live untouched)
+  (set! (__tl_box-get left) 2)
+  (set! (__tl_box-take right) 3)
+  (core.+= inc 1)
+  (-= dec 1)
+  (match (Pair 1 4)
+    [(fields [local field] other) (set! local 2) (set! field 3) (set! other 4)])
+  (match (Row (Pair 1 4))
+    [(fields [(Pair local _) pair]) (set! local 2) (set! pair 3)])
+  (take! untouched)
+  (swap! untouched other)
+  (*= untouched 2))
+EOF
+    "$COMPILER" check "$ROOT/src/compiler_writes.tl" --stdlib-root stdlib
     cd "$ROOT"
-    mkdir src
     cat > src/compiler_a.tl <<'EOF'
 (define a : i64 0)
 (define b : (Array i64 1) (array 0))
@@ -102,12 +143,19 @@ self_test() {
     b 0) 2)
   (&mut c.x)
   (+= d 1) (replace! e 1) (swap! f g) (take! h)
+  (-= unused 1)
   (ptr-addr-of address)
   (let [unused 0] (set! unused 3))
   (match x [(Some unused) (set! unused 1)])
   (for [unused xs] (set! unused 1))
   (lambda ([unused : i64]) (set! unused 1))
   "; \" (set! unused 3)") ; (set! unused 4)
+(defmacro (swap! [a : Expr] [b : Expr]) : Expr
+  `(let [old ,a] (set! ,a ,b) (set! ,b old)))
+(defmacro (take! [slot : Expr]) : Expr
+  `(let [old ,slot] (set! ,slot 0) old))
+(defmacro (-= [a : Expr] [b : Expr]) : Expr
+  `(- ,a ,b))
 (defmacro (store [value : Expr] [slot : Expr] [other : Expr]) : Expr
   `(begin (set! ,slot ,value) (+= ,other 1)))
 (define only : i64 0)
@@ -130,6 +178,7 @@ EOF
     awk '{print $1, $2, $3}' "$work/got" > "$work/actual"
     {
         for name in a b c d e f g h i j; do echo "prod src/compiler_a.tl $name"; done
+        for name in a b c dec field inc items left live pair right; do echo "prod src/compiler_writes.tl $name"; done
         echo 'profile src/compiler_a.tl p'
         echo 'stress src/compiler_a.tl s'
         echo 'test src/compiler_a.tl inline'

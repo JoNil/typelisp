@@ -133,21 +133,46 @@
           [(string.contains flag "stress") stress]
           [else prod]))]))
 
-;; One bit per operand. A bare address is not a write. The reader rewrites
-;; trailing .field after a parenthesized expression to __tl_struct-get.
+;; The implicit prelude can also be imported under a module alias.
+(define (prelude-name [env : scope.SymI64Env] [op : reader.SpannedSexpr]) : String
+  (let
+    [id (symbol op)]
+    (when
+      (and (>= id 0) (names.intern-dotted? id))
+      (let
+        [binding (scope.sym-i64-lookup-id-or (& env) (root id) 0)]
+        (when
+          (and
+            (> binding 0)
+            (string.eq (names.intern-str (- binding 1)) "stdlib.core_macros"))
+          (return (names.intern-str (names.intern-dotted-tail-id id))))))
+    (text op)))
+
+;; One bit per operand. Array take writes both storage and its liveness
+;; bitmap. A named borrow puts the lifetime before the place.
 (define (places
   [c : (& Census)]
   [env : scope.SymI64Env]
-  [op : reader.SpannedSexpr]) : i64
+  [op : reader.SpannedSexpr]
+  [arity : i64]) : i64
   (match (text op)
-    ["swap!" 3]
-    [(or "set!" "&mut" "replace!" "take!" "+=" "-=" "*=" "/=" "%=" "&=" "|="
-         "^=" "<<=" ">>=" "bit-or=" "bit-and=")
-      1]
+    ["&mut"
+      (if (= arity 2)
+        2
+        1)]
+    ["__tl_array-take!" 3]
+    [(or "set!" "replace!" "__tl_array-set!" "__tl_array-push!" "array-set!") 1]
     [_
-      (if c.indexing
-        0
-        (lookup (& c.macros) (resolve c.module-id env (symbol op)) 0))]))
+      ;; Local macros shadow the prelude, including macros with no writes.
+      (unless
+        c.indexing
+        (let
+          [mask (lookup (& c.macros) (resolve c.module-id env (symbol op)) -1)]
+          (when (>= mask 0) (return mask))))
+      (match (prelude-name env op)
+        [(or "+=" "-=" "__tl-project-set-field" "__tl-project-set-field-name")
+          1]
+        [_ 0])]))
 
 (define (write!
   [c : (&mut Census)]
@@ -157,9 +182,13 @@
   [place : reader.SpannedSexpr])
   (match (reader.spanned-sexpr-items place)
     [(slice op arg & _)
-      (match (text op)
-        [(or "array-ref" "tuple-ref" "__tl_struct-get" "box-get" "deref" "field"
-             "slice-mut-view")
+      ;; The reader lowers trailing .field to __tl_struct-get. Quoted
+      ;; templates also admit the older struct-get and box spellings.
+      (match (prelude-name env op)
+        [(or "array-ref" "__tl_array-ref" "tuple-ref" "__tl_struct-get"
+             "struct-get" "deref" "__tl_box-get" "__tl_box-take" "box-get"
+             "box-take" "__tl-project-field" "__tl-project-field-name"
+             "__tl-box-place" "slice-mut-view")
           (write! c env caller mode arg)]
         ["unquote"
           ;; An unquoted formal in a template place writes the corresponding
@@ -192,9 +221,19 @@
 (define (bind-pattern [env : scope.SymI64Env] [form : reader.SpannedSexpr]) : scope.SymI64Env
   (match (reader.sexpr-view form)
     [(Sym _) (scope.sym-i64-bind-id env (symbol form) -1)]
-    [(List (slice _ & children))
-      (for [child children]
-        (set! env (bind-pattern env (deref child))))
+    [(List (slice head & children))
+      (let
+        [fields? (string.eq (text head) "fields")]
+        (for [child children]
+          (let
+            [pattern (deref child)]
+            ;; A bare field binds itself. [pattern field] binds only pattern.
+            (when
+              fields?
+              (match (reader.spanned-sexpr-view pattern)
+                [(BracketList (slice inner _) _) (set! pattern inner)]
+                [_ unit]))
+            (set! env (bind-pattern env pattern)))))
       env]
     [_ env]))
 
@@ -204,6 +243,7 @@
   [c : (&mut Census)]
   [caller : i64]
   [global? : bool]
+  [macro? : bool]
   [mode : i64]) : i64
   (let
     [key (resolve c.module-id (scope.sym-i64-empty) caller)]
@@ -213,6 +253,9 @@
     (when
       (and global? (string.is-string-prefix-at key "compiler_" 0))
       (record! (&mut c.declarations) key mode))
+    (when
+      (and macro? (< (lookup (& c.macros) key -1) 0))
+      (table.insert-ref! (&mut c.macros) key 0))
     mode))
 
 (define (walk
@@ -265,7 +308,9 @@
                     (if (> (length params) 0)
                       (array-ref params 0)
                       sig)))
-                (set! mode (definition! c caller (>= (symbol sig) 0) mode)))
+                (set!
+                  mode
+                  (definition! c caller (>= (symbol sig) 0) macro? mode)))
               (for [i (iterator.range 0 (length params))]
                 (match (reader.spanned-sexpr-view (array-ref params i))
                   [(BracketList (slice name & values) _)
@@ -315,7 +360,7 @@
           [_
             (walk c env caller mode op)
             (let
-              [mask (places c env op)]
+              [mask (places c env op n)]
               [i : i64 0]
               (while (and (!= mask 0) (< i n))
                 (when
