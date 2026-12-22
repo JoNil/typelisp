@@ -4917,7 +4917,6 @@
               (tli-partition-windows-syscall-skip-mask (& whole-functions))
               (__tl_make-array bool fn-count))]
           [gl-owners : (__tl_dyn-array i64) (__tl_make-array i64 gl-count)]
-          [gl-private : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
           [provided-by-fn : i64_map.Map (i64_map.with-capacity 64)]
           [found-inits : (__tl_dyn-array bool)
             (__tl_make-array bool module-count)]
@@ -5011,13 +5010,7 @@
                           ")"))))
                   (set!
                     (array-ref gl-owners i)
-                    (tli-partition-emit-slot slot module-count embed-providers?))
-                  (set!
-                    (array-ref gl-private i)
-                    (intern.intern-compat-state-generated-role-symbol?
-                      (& interns)
-                      gl-name
-                      (intern.intern-generated-symbol-role-nullary-enum-object))))]))
+                    (tli-partition-emit-slot slot module-count embed-providers?)))]))
           (for [m (iterator.range 0 module-count)]
             (when
               (!= (array-ref expected-inits m) (array-ref found-inits m))
@@ -5037,7 +5030,7 @@
               lower-state
               (& wrappers)))
           ;; Precompute cross-module extern descriptors for all functions and
-          ;; non-private globals.
+          ;; globals.
           (let
             [init-symbols : strings.Vec (strings.new)]
             [fn-cross-externs : (__tl_dyn-array ir.CompilerIrExtern)
@@ -5136,38 +5129,35 @@
                         (ir.CompilerIrGlobalStorage.Word)
                         cold?)))]))
             (for [i (iterator.range 0 gl-count)]
-              (when
-                (not (array-ref gl-private i))
-                (match (& (array-ref whole-globals.slots i))
-                  [(ir.CompilerIrGlobal.Global gl-name gl-ty _ gl-storage)
-                    (let
-                      [gl-name-str : String
-                        (ir.compiler-ir-symbol-text gl-name)]
-                      [link-sym-str : String
-                        (be_state.compiler-backend-user-symbol-uncached
-                          (string.copy (& gl-name-str)))]
-                      [link-sym-id : i64
-                        (tli-partition-intern-symbol!
-                          (&mut interns)
-                          (string.copy (& link-sym-str)))]
-                      (set! (array-ref gl-link-syms i) link-sym-str)
-                      (set!
-                        (array-ref gl-cross-externs i)
-                        (ir.CompilerIrExtern.Extern
-                          gl-name
-                          gl-name
-                          gl-name-str
-                          (ir.compiler-ir-clone-type pools gl-ty)
-                          (ast.AstExternAbi.TypeLisp)
-                          link-sym-id
-                          (ast.ast-extern-link-input-list-new)
-                          false
-                          (ir.CompilerIrReturnStorage.None)
-                          false
-                          ;; Another module reads this cell; an inline one is
-                          ;; read by address.
-                          (ir.compiler-ir-global-storage-clone (& gl-storage))
-                          false)))])))
+              (match (& (array-ref whole-globals.slots i))
+                [(ir.CompilerIrGlobal.Global gl-name gl-ty _ gl-storage)
+                  (let
+                    [gl-name-str : String (ir.compiler-ir-symbol-text gl-name)]
+                    [link-sym-str : String
+                      (be_state.compiler-backend-user-symbol-uncached
+                        (string.copy (& gl-name-str)))]
+                    [link-sym-id : i64
+                      (tli-partition-intern-symbol!
+                        (&mut interns)
+                        (string.copy (& link-sym-str)))]
+                    (set! (array-ref gl-link-syms i) link-sym-str)
+                    (set!
+                      (array-ref gl-cross-externs i)
+                      (ir.CompilerIrExtern.Extern
+                        gl-name
+                        gl-name
+                        gl-name-str
+                        (ir.compiler-ir-clone-type pools gl-ty)
+                        (ast.AstExternAbi.TypeLisp)
+                        link-sym-id
+                        (ast.ast-extern-link-input-list-new)
+                        false
+                        (ir.CompilerIrReturnStorage.None)
+                        false
+                        ;; Another module reads this cell; an inline one is
+                        ;; read by address.
+                        (ir.compiler-ir-global-storage-clone (& gl-storage))
+                        false)))]))
             ;; The stdlib sysroot attaches v3 compact_ir + packed optimizer
             ;; summaries, pins module digests, verifies, and writes its `.tli`
             ;; here. Package builders write their own `.tli` (no `compact_ir`).
@@ -5182,8 +5172,7 @@
                 (& whole-externs)
                 (& fn-skip)
                 (& fn-link-syms)
-                (& gl-link-syms)
-                (& gl-private))
+                (& gl-link-syms))
               (unless
                 (tli-extract-pin-imports! bundle)
                 (return
@@ -5354,23 +5343,6 @@
                     [e-builder : ir.CompilerIrExternBuilder
                       (ir.compiler-ir-extern-builder-with-capacity 64)]
                     [added-externs : i64_map.Map (i64_map.with-capacity 128)]
-                    ;; Copy any referenced private (nullary enum) globals locally.
-                    (for [i (iterator.range 0 gl-count)]
-                      (when
-                        (and
-                          (!= (array-ref gl-owners i) m)
-                          (array-ref gl-private i))
-                        (match (& (array-ref whole-globals.slots i))
-                          [(ir.CompilerIrGlobal.Global gl-name _ _ _)
-                            (when
-                              (tli-partition-module-refs-contains?
-                                (& refs)
-                                gl-name)
-                              (ir.compiler-ir-global-builder-push!
-                                (&mut g-builder)
-                                (ir.compiler-ir-clone-global
-                                  pools
-                                  (& (array-ref whole-globals.slots i)))))])))
                     ;; 1. Keep provided externs owned by this module.
                     (for [i (iterator.range 0 fn-count)]
                       (when
@@ -5497,12 +5469,10 @@
                                     (ir.compiler-ir-extern-builder-push!
                                       (&mut e-builder)
                                       cloned-ext)))))])))
-                    ;; 4. Other modules' non-private globals referenced by this module.
+                    ;; 4. Other modules' globals referenced by this module.
                     (for [i (iterator.range 0 gl-count)]
                       (when
-                        (and
-                          (!= (array-ref gl-owners i) m)
-                          (not (array-ref gl-private i)))
+                        (!= (array-ref gl-owners i) m)
                         (match (& (array-ref whole-globals.slots i))
                           [(ir.CompilerIrGlobal.Global gl-name _ _ _)
                             (let

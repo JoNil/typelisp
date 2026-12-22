@@ -1015,30 +1015,6 @@
                   (ir.compiler-ir-symbol-id fn-name)
                   owner-module-id)]))]))))
 
-(define (lower-module-ownership-record-globals-range!
-  [state : CompilerLowerState]
-  [globals : (& ir.CompilerIrGlobalBuilder)]
-  [start : i64]
-  [owner-module-id : i64]) : unit
-  (when
-    (and
-      (compiler-lower-state-module-ownership-enabled state)
-      (< start globals.len))
-    (let
-      [ownership : (Box LowerModuleOwnershipCell)
-        (compiler-lower-state-module-ownership-box state)]
-      [ownership-ref (&mut (__tl-box-place ownership))]
-      (match ownership-ref.value
-        [(Disabled) unit]
-        [(Enabled table)
-          (for [index (iterator.range start globals.len)]
-            (match (& (array-ref globals.slots index))
-              [(ir.CompilerIrGlobal.Global global-name _ _ _)
-                (lower_i64_i64_map.insert-ref!
-                  (&mut table.global-owners)
-                  (ir.compiler-ir-symbol-id global-name)
-                  owner-module-id)]))]))))
-
 ;; The module name a startup wrapper of OWNER-ID is spelled with.
 (define (lower-init-module-name
   [lower-state : CompilerLowerState]
@@ -17415,58 +17391,6 @@
         1
         extent)
       8)))
-
-(define (lower-nullary-variant-object-symbol
-  [intern-state : (&mut intern-state ci.InternCompatState)]
-  [enum-name-id : i64]
-  [variant-name-id : i64]) : i64
-  (let
-    [components : i64
-      (ci.intern-compat-state-composite-pair-id
-        intern-state
-        enum-name-id
-        variant-name-id)]
-    (ci.intern-compat-state-generated-role-symbol-id
-      intern-state
-      (ci.intern-generated-symbol-role-nullary-enum-object)
-      components)))
-
-(define (lower-nullary-variant-globals
-  [intern-state : (&mut intern-state ci.InternCompatState)]
-  [enum-name-id : i64]
-  [enum-name : String]
-  [variants : (& variants ast.AstVariantDefList)]
-  [tag : i64]
-  [globals : (&mut globals ir.CompilerIrGlobalBuilder)]) : unit
-  (if (>= tag variants.len)
-    unit
-    (match (ast.ast-variant-def-list-get
-      (& variants)
-      tag
-      (ast.ast-variant-def-fallback))
-      [(Def variant-name fields _)
-        (when
-          (ast.ast-type-list-empty? (& fields))
-          (let
-            [object-name : i64
-              (lower-nullary-variant-object-symbol
-                intern-state
-                enum-name-id
-                variant-name)]
-            (ir.compiler-ir-global-builder-push!
-              globals
-              (ir.CompilerIrGlobal.Global
-                object-name
-                (I64)
-                (I64 tag)
-                (ir.CompilerIrGlobalStorage.Word)))))
-        (lower-nullary-variant-globals
-          intern-state
-          enum-name-id
-          enum-name
-          variants
-          (+ tag 1)
-          globals)])))
 
 (define (lower-struct-fields-at-handle
   [ctx : tc_core.TcContext]
@@ -76146,20 +76070,6 @@
                 intern-state
                 components)))
           "")]
-      [(= role (ci.intern-generated-symbol-role-nullary-enum-object))
-        (if (ci.intern-compat-state-composite-pair-id? intern-state components)
-          (str_cat.str-cat
-            "__enum_obj_"
-            (tc_core.tc-nominal-name-id-display
-              (ci.intern-compat-state-composite-left-id-unchecked
-                intern-state
-                components))
-            "_"
-            (tc_core.tc-env-key-name-text
-              (ci.intern-compat-state-composite-right-id-unchecked
-                intern-state
-                components)))
-          "")]
       [(= role (ci.intern-generated-symbol-role-spmd-identity))
         (lower-spmd-package-identity-render lower-state components)]
       [(= role (ci.intern-generated-symbol-role-spmd-package-symbol))
@@ -78816,77 +78726,45 @@
                             (csym.compiler-symbol-module-key-id-by-id
                               cursor.module-id
                               name)]
-                          (if (or
-                            (lower-comptime-runtime-skip-module? cur-module)
-                            row-hydrated?)
-                            unit
-                            (let
-                              [globals-before : i64 cur-globals.len]
-                              [intern-box : (Box ci.InternCompatState)
-                                (compiler-lower-state-interns-box lower-state)]
-                              (lower-nullary-variant-globals
-                                (&mut (__tl-box-place intern-box))
-                                (lower-name-cache-lookup-logical-id
-                                  (& cur-name-cache)
-                                  (lower-module-name-key-id-by-id
-                                    logical-module-id
-                                    name)
-                                  (lower-module-name-key-id-by-id
-                                    logical-module-id
-                                    name))
-                                (lower-current-decl-logical-name-cache-id
-                                  (& cur-name-cache)
-                                  logical-module
-                                  (lower-name-id-text lower-state name)
-                                  name)
-                                variants
-                                0
-                                (&mut cur-globals))
-                              (lower-module-ownership-record-globals-range!
-                                lower-state
-                                (& cur-globals)
-                                globals-before
-                                logical-module-id)))
-                          (let
-                            [enum-ty : ast.AstType
-                              (match (ast.ast-decl-unwrapped-ref
-                                (ast.ast-decl-list-ref-borrowed
-                                  (& decls)
-                                  cursor.index))
-                                [(DefEnumLifetimes _ _ lifetimes _ _)
-                                  (ast.ast-ty-enum-args
-                                    enum-id
-                                    (ast.ast-lifetime-list-copy lifetimes))]
-                                [_ (Enum enum-id)])]
-                            (if row-hydrated?
-                              (lower-decls-record-hydrated-cleanup!
+                          [enum-ty : ast.AstType
+                            (match (ast.ast-decl-unwrapped-ref
+                              (ast.ast-decl-list-ref-borrowed
+                                (& decls)
+                                cursor.index))
+                              [(DefEnumLifetimes _ _ lifetimes _ _)
+                                (ast.ast-ty-enum-args
+                                  enum-id
+                                  (ast.ast-lifetime-list-copy lifetimes))]
+                              [_ (Enum enum-id)])]
+                          (if row-hydrated?
+                            (lower-decls-record-hydrated-cleanup!
+                              decl-ctx
+                              pass.mode
+                              logical-name
+                              enum-ty
+                              (&mut cur-externs)
+                              (&mut eager-decl-indices)
+                              cursor.index)
+                            (match (lower-enum-cleanup-decl
+                              (LowerDeclPassContext
                                 decl-ctx
-                                pass.mode
-                                logical-name
-                                enum-ty
-                                (&mut cur-externs)
-                                (&mut eager-decl-indices)
-                                cursor.index)
-                              (match (lower-enum-cleanup-decl
-                                (LowerDeclPassContext
-                                  decl-ctx
-                                  cur-local-top-env
-                                  pass.mode)
-                                (&mut cur-type-cache)
-                                logical-name
-                                cleanup
-                                enum-ty
-                                variants
-                                cur-spans
-                                (&mut cur-name-cache))
-                                [(Ok cleanup-functions cleanup-spans)
-                                  (lower-decls-record-cleanup-functions!
-                                    lower-state
-                                    logical-module-id
-                                    (&mut cur-functions)
-                                    cleanup-functions)
-                                  (set! cur-spans cleanup-spans)]
-                                [(Err message) (return (Err message))]))))]
+                                cur-local-top-env
+                                pass.mode)
+                              (&mut cur-type-cache)
+                              logical-name
+                              cleanup
+                              enum-ty
+                              variants
+                              cur-spans
+                              (&mut cur-name-cache))
+                              [(Ok cleanup-functions cleanup-spans)
+                                (lower-decls-record-cleanup-functions!
+                                  lower-state
+                                  logical-module-id
+                                  (&mut cur-functions)
+                                  cleanup-functions)
+                                (set! cur-spans cleanup-spans)]
+                              [(Err message) (return (Err message))])))]
                       [(or (DefStruct _ name _ cleanup fields)
                            (DefStructLifetimes _ name _ _ cleanup fields))
                         (let
