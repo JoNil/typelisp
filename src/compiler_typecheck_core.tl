@@ -5100,6 +5100,27 @@
             [(ast.AstType.Never) true]
             [_ false]))])))
 
+;; Whether occurrence `id` is a `__tl_array-take!`, alone in its `unsafe`.
+(define (tc-selected-occurrence-take!
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : typed.TypedOccurrenceId]) : TcSelectedBoolResult
+  (match (typed.typed-occurrence-get! store lease id)
+    [(typed.TypedNodeResult.Err error) (TcSelectedBoolResult.Err error)]
+    [(typed.TypedNodeResult.Ok node)
+      (match (& node.operation)
+        [(typed.TypedOperation.Primitive (typed.TypedPrimitive.Builtin code _))
+          (TcSelectedBoolResult.Ok (= code (tc-selected-form-code-array-take)))]
+        [(typed.TypedOperation.Sequence)
+          (if (= node.child-count 1)
+            (match (typed.typed-child-get! store lease id 0)
+              [(typed.TypedChildResult.Ok child)
+                (tc-selected-occurrence-take! store lease child)]
+              [(typed.TypedChildResult.Err error)
+                (TcSelectedBoolResult.Err error)])
+            (TcSelectedBoolResult.Ok false))]
+        [_ (TcSelectedBoolResult.Ok false)])]))
+
 ;; Whether occurrence `id` diverges (its own type is Never), with the sink
 ;; handed back; a query knows nothing and says no.
 (defenum TcSelectedNeverCheck
@@ -77745,23 +77766,11 @@
                 (and
                   (tc-type-reaches-cleanup? ctx binding-ty)
                   (not
-                    (match (let
-                      [id : typed.TypedOccurrenceId
-                        (typed.TypedOccurrenceId
-                          (typed.typed-handle-copy (& child.handle)))]
-                      (match (typed.typed-occurrence-get!
-                        cap.store
-                        cap.lease
-                        id)
-                        [(typed.TypedNodeResult.Err error)
-                          (TcSelectedBoolResult.Err error)]
-                        [(typed.TypedNodeResult.Ok node)
-                          (TcSelectedBoolResult.Ok
-                            (match (& node.operation)
-                              [(typed.TypedOperation.Primitive
-                                  (typed.TypedPrimitive.Builtin code _))
-                                (= code (tc-selected-form-code-array-take))]
-                              [_ false]))]))
+                    (match (tc-selected-occurrence-take!
+                      cap.store
+                      cap.lease
+                      (typed.TypedOccurrenceId
+                        (typed.typed-handle-copy (& child.handle))))
                       [(TcSelectedBoolResult.Ok value) value]
                       [(TcSelectedBoolResult.Err error)
                         (return (tc-selected-failed error cap))])))]
@@ -89458,6 +89467,7 @@
             (return
               (ResultTcField.Err
                 (tc-field-opacity-message
+                  ctx
                   name
                   "cannot access a private field of"))))]
         [_ unit])]
@@ -97204,7 +97214,7 @@
     (match (& resolved)
       [(or (Struct name) (StructArgs name _))
         (if (tc-foreign-field-construction? ctx name)
-          (Err (tc-field-opacity-message name "cannot initialize"))
+          (Err (tc-field-opacity-message ctx name "cannot initialize"))
           (match (try (tc-struct-decl-id ctx name))
             [(TcStructDecl _ _ fields)
               (let
@@ -97280,7 +97290,8 @@
           [(or (Struct name) (StructArgs name _))
             (when
               (tc-foreign-field-construction? ctx name)
-              (return (Err (tc-field-opacity-message name "cannot initialize"))))]
+              (return
+                (Err (tc-field-opacity-message ctx name "cannot initialize"))))]
           [_ unit]))]
     [sealed : i64 (tc-sealed-handle-foreign-element ctx env (& elem))]
     [_
@@ -103956,7 +103967,45 @@
           (csym.compiler-symbol-handle-index handle)
           -1)))))
 
-(define (tc-field-opacity-message [name : i64] [operation : String])
+;; What to use instead of a private field of struct NAME: the collection
+;; functions its module has, as "; use its module's `len`, `slots`". Looked up by
+;; name, so a prebuilt dependency reports what its source would.
+(define (tc-opaque-field-api-hint [ctx : TcContext] [name : i64])
+  (:cold) : String
+  (let
+    [functions : (Array String 8)
+      (array
+        "len"
+        "slots"
+        "view"
+        "view-mut"
+        "set-ref!"
+        "push-ref!"
+        "pop-ref!"
+        "into-next")]
+    [hint : String ""]
+    (for [i (iterator.range 0 8)]
+      (when
+        (csym.compiler-symbols-handle-found?
+          (tc-move-nominal-module-value-handle
+            ctx
+            name
+            (ci.intern-borrowed (& (array-ref functions i)))))
+        (set!
+          hint
+          (str_cat.str-cat
+            hint
+            (if (= (string.string-length hint) 0)
+              "; use its module's `"
+              ", `")
+            (& (array-ref functions i))
+            "`"))))
+    hint))
+
+(define (tc-field-opacity-message
+  [ctx : TcContext]
+  [name : i64]
+  [operation : String])
   (:cold) : String
   (tc-kind-message
     (OpaqueRepresentation)
@@ -103965,11 +104014,12 @@
       operation
       " "
       (tc-nominal-name-id-display name)
-      " with an opaque field outside its module family")))
+      " with an opaque field outside its module family"
+      (tc-opaque-field-api-hint ctx name))))
 
 (define (tc-struct-pattern-opacity-ok [ctx : TcContext] [name : i64]) : ResultTcUnit
   (if (tc-foreign-field-construction? ctx name)
-    (Err (tc-field-opacity-message name "cannot match"))
+    (Err (tc-field-opacity-message ctx name "cannot match"))
     (tc-opaque-name-representation-ok ctx name "cannot match the")))
 
 ;; The name of TY when TY is a struct or enum declared (:opaque) whose module
@@ -104507,7 +104557,7 @@
         (>= nominal 0)
         (tc-foreign-field-construction? ctx nominal)
         (tc-sealed-constructor-name? ctx name nominal))
-      (return (Err (tc-field-opacity-message nominal "cannot construct"))))
+      (return (Err (tc-field-opacity-message ctx nominal "cannot construct"))))
     (when
       (and
         (>= nominal 0)

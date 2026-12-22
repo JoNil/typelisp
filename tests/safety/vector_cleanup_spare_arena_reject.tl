@@ -1,4 +1,5 @@
-;; Words of a dying arena must not become the spare of an outer Vec (#11384).
+;; Words of a dying arena must not become the spare of an outer Vec (#11384):
+;; no code outside the module can store to `spare` (#12562).
 (import stdlib.vector)
 
 (define (ignore [_value : i64]) : unit
