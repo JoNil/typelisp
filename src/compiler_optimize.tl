@@ -71239,8 +71239,8 @@
       (ir.compiler-ir-binop-guard-proven? op rhs)
       (opt-dce-binop-traps? op rhs ty))))
 
-;; Locate `ptr-var`'s defining `gep base, iphi` and check the base is
-;; loop-invariant (defined outside the block).
+;; Locate `ptr-var`'s defining `gep base, iphi` and check that it steps by the
+;; fill's eight bytes and that the base is loop-invariant (defined outside).
 (define (opt-fill-call-gep-of
   [instrs : (& ir.CompilerIrInstrSeq)]
   [index : i64]
@@ -71249,7 +71249,7 @@
   [iphi : i64]) : OptFillCallMaybeSite
   (for [index (iterator.range index last)]
     (match (ir.compiler-ir-instr-seq-borrow instrs index)
-      [(Gep dst base offset _)
+      [(Gep dst base offset elem-ty)
         (unless
           (not (= dst ptr-var))
           (match offset
@@ -71262,6 +71262,7 @@
                     base-var)]
                 (if (and
                   (= offset-var iphi)
+                  (opt-affine-64bit-type? (& (ir-ty elem-ty)))
                   (opt-loop-value-fixed?
                     base
                     (let
@@ -73705,7 +73706,17 @@
                         shape.phi-count
                         (Nil))
                         [(No) (No)]
-                        [(Some recs) (Some groups skips recs)])))])]))))))
+                        [(Some recs)
+                          ;; Only the loop may enter an exit that gets merge phis.
+                          (if (or
+                            (match (& recs)
+                              [(Nil) true]
+                              [_ false])
+                            (opt-loop-call-only-pred?
+                              (opt-cfg-preds-tail blocks exit-label)
+                              label))
+                            (Some groups skips recs)
+                            (No))])))])]))))))
 
 ;; Guard emission result: the instructions in evaluation order and the var
 ;; holding the and of all group conditions.
