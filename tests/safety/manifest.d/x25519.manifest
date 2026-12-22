@@ -12,7 +12,7 @@ x25519_forge_key_reject|check-fail|tests/safety/x25519_forge_key_reject.tl|-|can
 x25519_forge_shared_reject|check-fail|tests/safety/x25519_forge_shared_reject.tl|-|cannot construct stdlib.crypto_x25519/SharedSecret with an opaque field outside its module family
 x25519_key_debug_reject|check-fail|tests/safety/x25519_key_debug_reject.tl|-|format: Debug is not implemented for nominal type stdlib.crypto_x25519.Ephemeral; missing structural Debug registration
 x25519_shared_debug_reject|check-fail|tests/safety/x25519_shared_debug_reject.tl|-|format: Debug is not implemented for nominal type stdlib.crypto_x25519.SharedSecret; missing structural Debug registration
-x25519_key_debug_derive_reject|check-fail|tests/safety/x25519_key_debug_derive_reject.tl|-|cannot reflect an opaque field outside its module family
+x25519_key_debug_derive_reject|check-fail|tests/safety/x25519_key_debug_derive_reject.tl|stdlib/debug.tl:104:20|cannot reflect an opaque field outside its module family
 x25519_test_key_reject|check-fail|tests/safety/x25519_test_key_reject.tl|-|unbound name x.test-key
 x25519_injected_source_reject|check-fail|tests/safety/x25519_injected_source_reject.tl|-|unbound name x.Seed
 x25519_derive_private_reject|check-fail|tests/safety/x25519_derive_private_reject.tl|-|which holds by value the opaque type stdlib.crypto_x25519/Derivation outside its module family

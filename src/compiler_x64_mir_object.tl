@@ -4042,9 +4042,9 @@
     (+ fu.instr-start fu.instr-len)))
 
 ;; The MIR block that `ins` names: the target of a `jmp` or `jcc`, or the block
-;; a switch entry's label stands for. -1 for every other instruction. Every
-;; pass that asks which blocks are entered, or moves an entry to another
-;; block, goes through here, so none can miss a form.
+;; a switch entry's label stands for. -1 for every other instruction. The
+;; leaf backend's scan for entered blocks and its redirect of shared abort
+;; stubs read it, so those two cannot disagree on the forms.
 (define (mir-instr-block [ins : (& MirInstr)]) : i64
   (let
     [op : i64 (cast ins.op : i64)]

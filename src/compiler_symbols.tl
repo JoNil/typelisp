@@ -74,6 +74,15 @@
     (= map.owner expected.owner)
     (= (deref map.revision) expected.revision)))
 
+;; Declarations `[base, base + count)` of a table may be `Module name`
+;; placeholders, which no other table entry is. `resolve context (index - base)`
+;; makes the declaration; the accessors below store it over the placeholder,
+;; so every copy of the table sees it.
+(defstruct CompilerDeferredDecls
+  (base i64)
+  (context i64)
+  (resolve (-> i64 i64 ast.AstDecl)))
+
 (defenum CompilerSymbols
   (CompilerSymbols
     CompilerSymbolMap
@@ -81,8 +90,9 @@
     CompilerSymbolMap
     (__tl_dyn-array ast.AstDecl)
     ;; One allocation with two capacity-sized lanes: effective module owners,
-    ;; then physical provenance. Keeping the sidecar in the existing field
-    ;; preserves TcContext's hot pass-by-value width.
+    ;; then physical provenance; then the address of a `CompilerDeferredDecls`,
+    ;; or 0. Keeping the sidecars in the existing field preserves TcContext's
+    ;; hot pass-by-value width.
     (__tl_dyn-array i64)
     i64))
 
@@ -690,7 +700,7 @@
     (compiler-symbol-map-empty)
     (compiler-symbol-map-empty)
     (__tl_make-array ast.AstDecl capacity)
-    (__tl_make-array i64 (* capacity 2))
+    (__tl_make-array i64 (+ (* capacity 2) 1))
     decl-count))
 
 (define (compiler-symbols-empty-with-decls [decl-count : i64]) : CompilerSymbols
@@ -878,8 +888,11 @@
             [next-decls : (__tl_dyn-array ast.AstDecl)
               (__tl_make-array ast.AstDecl next-capacity)]
             [next-owner-module-ids : (__tl_dyn-array i64)
-              (__tl_make-array i64 (* next-capacity 2))]
+              (__tl_make-array i64 (+ (* next-capacity 2) 1))]
             (compiler-symbol-map-mutated! (&mut types))
+            (set!
+              (array-ref next-owner-module-ids (* next-capacity 2))
+              (array-ref owner-module-ids (* capacity 2)))
             (for [index (iterator.range 0 decl-count)]
               (set!
                 (array-ref next-decls index)
@@ -1928,6 +1941,7 @@
   [symbols : CompilerSymbols]
   [alias-id : i64]
   [index : i64]) : CompilerSymbols
+  (compiler-symbols-decl-ref-at-index (& symbols) index)
   (match symbols
     [(CompilerSymbols values types macros decls owner-module-ids decl-count)
       (match (compiler-symbols-add-decl-alias-in-module
@@ -2559,8 +2573,6 @@
   [target : i64]
   [fallback : i64]) : i64
   (let
-    [decls : (& symbols (__tl_dyn-array ast.AstDecl))
-      (compiler-symbols-decls symbols)]
     [owner-module-ids : (& symbols (__tl_dyn-array i64))
       (compiler-symbols-owner-module-ids symbols)]
     (if (or (< target 0) (>= target (compiler-symbols-decl-count symbols)))
@@ -2568,7 +2580,7 @@
       (let
         [owner-id : i64
           (compiler-symbol-owner-id-for-decl
-            (& (array-ref decls target))
+            (compiler-symbols-decl-ref-at-index symbols target)
             (array-ref owner-module-ids target))]
         (if (< owner-id 0)
           fallback
@@ -2578,8 +2590,6 @@
   [symbols : (& symbols CompilerSymbols)]
   [target : i64]) : CompilerMaybeString
   (let
-    [decls : (& symbols (__tl_dyn-array ast.AstDecl))
-      (compiler-symbols-decls symbols)]
     [owner-module-ids : (& symbols (__tl_dyn-array i64))
       (compiler-symbols-owner-module-ids symbols)]
     (if (or (< target 0) (>= target (compiler-symbols-decl-count symbols)))
@@ -2587,7 +2597,7 @@
       (let
         [owner-name : String
           (compiler-symbol-owner-name-for-decl
-            (& (array-ref decls target))
+            (compiler-symbols-decl-ref-at-index symbols target)
             (array-ref owner-module-ids target))]
         (if (> (string.string-length owner-name) 0)
           (CompilerSomeString owner-name)
@@ -3656,7 +3666,62 @@
   [symbols : (& symbols CompilerSymbols)]
   [target : i64]) : (& symbols ast.AstDecl)
   (match symbols
-    [(CompilerSymbols _ _ _ decls _ _) (& (array-ref decls target))]))
+    [(CompilerSymbols _ _ _ decls _ _)
+      (let
+        [decl (& (array-ref decls target))]
+        (match decl
+          [(Module _) (compiler-symbols-resolved-decl-ref symbols target)]
+          [_ decl]))]))
+
+;; Slot `target` after storing its deferred declaration over the placeholder.
+(define (compiler-symbols-resolved-decl-ref
+  [symbols : (& symbols CompilerSymbols)]
+  [target : i64])
+  (:cold) : (& symbols ast.AstDecl)
+  (match symbols
+    [(CompilerSymbols _ _ _ decls owners _)
+      (let
+        [address : i64 (array-ref owners (- (array-length owners) 1))]
+        (when
+          (!= address 0)
+          (unsafe
+            (let
+              [deferred : CompilerDeferredDecls
+                (ptr-read
+                  (int->ptr (cast address : u64) : (Ptr CompilerDeferredDecls)))]
+              [resolve deferred.resolve]
+              (ptr-write!
+                (ptr-offset
+                  (ptr-cast
+                    (__tl_array-data (deref decls))
+                    : (MutPtr ast.AstDecl))
+                  target)
+                (resolve deferred.context (- target deferred.base))))))
+        (& (array-ref decls target)))]))
+
+;; The index of the first deferred declaration, or -1.
+(define (compiler-symbols-deferred-base [symbols : (& CompilerSymbols)]) : i64
+  (let
+    [owners (compiler-symbols-owner-module-ids symbols)]
+    [address : i64 (array-ref owners (- (array-length owners) 1))]
+    (if (= address 0)
+      -1
+      (unsafe
+        (ptr-read (int->ptr (cast address : u64) : (Ptr CompilerDeferredDecls))).base))))
+
+;; Let the `Module` placeholders from `base` on resolve through `resolve`.
+(define (compiler-symbols-set-deferred!
+  [symbols : (& CompilerSymbols)]
+  [deferred : CompilerDeferredDecls]) : unit
+  (let
+    [cell : (__tl_dyn-array CompilerDeferredDecls) (__tl_make-array deferred)]
+    [owners (compiler-symbols-owner-module-ids symbols)]
+    (unsafe
+      (ptr-write!
+        (ptr-offset
+          (ptr-cast (__tl_array-data (deref owners)) : (MutPtr i64))
+          (- (array-length owners) 1))
+        (cast (ptr->int (__tl_array-data cell)) : i64)))))
 
 (define (compiler-symbols-decl-unwrapped-ref-at-index
   [symbols : (& symbols CompilerSymbols)]
@@ -3672,7 +3737,9 @@
       (compiler-symbols-decls symbols)]
     (if (or (< target 0) (>= target (compiler-symbols-decl-count symbols)))
       (Err "symbols: declaration index not found")
-      (Ok (owned_view.compiler-owned-element-view decls target)))))
+      (let
+        [_resolved (compiler-symbols-decl-ref-at-index symbols target)]
+        (Ok (owned_view.compiler-owned-element-view decls target))))))
 
 (define (compiler-variant-types-at-index
   [variants : (& ast.AstVariantDefList)]
@@ -3765,13 +3832,14 @@
 (define (compiler-symbols-decl-name-id-at-index
   [symbols : (& symbols CompilerSymbols)]
   [target : i64]) : i64
-  (match (compiler-symbols-decl-at-index symbols target)
-    [(Ok decl)
-      (match decl
-        [(or (Def _ name _ _) (DefFn _ name _ _ _ _) (DefMacro _ name _ _ _)
-             (Extern _ name _ _ _) (DefDispatch _ name _) (DefEnum _ name _ _)
-             (DefEnumLifetimes _ name _ _ _) (DefStruct _ name _ _ _)
-             (DefStructLifetimes _ name _ _ _ _))
-          name]
-        [_ -1])]
-    [(Err _) -1]))
+  (unless (compiler-symbols-decl-valid-index? symbols target) (return -1))
+  (let
+    [decls (compiler-symbols-decls symbols)]
+    (match (& (array-ref decls target))
+      ;; A `Module` is a placeholder and already names its declaration.
+      [(or (Def _ name _ _) (DefFn _ name _ _ _ _) (DefMacro _ name _ _ _)
+           (Extern _ name _ _ _) (DefDispatch _ name _) (DefEnum _ name _ _)
+           (DefEnumLifetimes _ name _ _ _) (DefStruct _ name _ _ _)
+           (DefStructLifetimes _ name _ _ _ _) (Module name))
+        name]
+      [_ -1])))

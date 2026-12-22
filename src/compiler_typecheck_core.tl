@@ -520,9 +520,9 @@
   ;; Job-owned memo used while explicit cache layers collect signatures that
   ;; still contain unresolved type variables.
   (type-resolution-cache-state-address i64)
-  ;; Only spelling suggestions need unprojected keys. A function store
-  ;; shares this immutable list with the longer-lived top environment.
-  (interface-names (__tl_dyn-array i64))
+  ;; Address of the `TcInterfaceSurface` below the bottom of this store's
+  ;; spine, or 0. A function store shares its top environment's surface.
+  (interface-surface i64)
   ;; Monotone per-store count of cleanup-owner markers reachable from this
   ;; store (inherited across `tc-type-env-fork-function-store`). A zero count
   ;; proves no spine in this store contains a cleanup-owner marker.
@@ -540,6 +540,15 @@
   (struct-dense (__tl_dyn-array i64))
   (next-seq i64)
   (owner-arena i64))
+
+;; The deferred stdlib functions, as bindings older than every binding in the
+;; spine: a lookup that reaches the end of the spine asks here last, so they
+;; shadow nothing, exactly as if the top env had bound them first.
+(defstruct TcInterfaceSurface
+  (ctx TcContext)
+  ;; False once expansion has projected the demanded externs: the rest only
+  ;; supply spelling suggestions.
+  (binds? bool))
 
 (defstruct TcTypeEnv
   (store i64)
@@ -26094,7 +26103,9 @@
                 [decls : (& ctx (__tl_dyn-array ast.AstDecl))
                   (csym.compiler-symbols-decls (tc-context-symbols ctx))]
                 (if (and (>= index 0) (< index (array-length decls)))
-                  (match (& (array-ref decls index))
+                  (match (csym.compiler-symbols-decl-ref-at-index
+                    (tc-context-symbols ctx)
+                    index)
                     [(ast.AstDecl.Extern _ _ (ast.AstExternKind.Value) _ _)
                       index]
                     [_ -1])
@@ -34811,7 +34822,7 @@
   [topenv-state-address : i64]
   [structural-session-address : i64]
   [type-resolution-cache-state-address : i64]
-  [interface-names : (__tl_dyn-array i64)]) : i64
+  [interface-surface : i64]) : i64
   (let
     [cell : (__tl_dyn-array TcTypeEnvStore) (__tl_make-array TcTypeEnvStore 1)]
     (+= tc-type-env-store-epoch 1)
@@ -34829,7 +34840,7 @@
         0
         structural-session-address
         type-resolution-cache-state-address
-        interface-names
+        interface-surface
         0))
     (unsafe
       (cast (ptr->int (ptr-cast (__tl_array-data cell) : (Ptr u8))) : i64))))
@@ -34857,7 +34868,7 @@
           0
           source-names.address
           resolution-state.address
-          (__tl_make-array i64 0)))]
+          0))]
     (TcTypeEnv store -1 scoped-state.address)))
 
 (defmacro (tc-type-env-store-field-ptr
@@ -35174,7 +35185,7 @@
         (__tl-project-field (tc-job-state-topenv-membership state) address)
         source-names.address
         (__tl-project-field (tc-job-state-type-resolution-cache state) address)
-        (__tl_make-array i64 0))
+        0)
       -1
       scoped-state.address)))
 
@@ -38283,7 +38294,7 @@
     [store-handle : i64 env.store]
     [head : i64 env.head]
     (cond
-      [(= head -1) false]
+      [(= head -1) (tc-interface-unsafe? env name-id)]
       [(< head -1)
         (let
           [node-addr : i64 (tc-type-env-cache-index head)]
@@ -38298,7 +38309,7 @@
                       unsafe-flags)
                     (tc-chain-ref-slot ref))
                   1)
-                false))
+                (tc-interface-unsafe? env name-id)))
             (let
               [cache : TcTypeEnvCache
                 (tc-type-env-cache-at
@@ -38311,7 +38322,7 @@
                   (tc-binding-unsafe-id?
                     (TcTypeEnv store-handle cache.below env.abi-pad)
                     name-id)
-                  false)))))]
+                  (tc-interface-unsafe? env name-id))))))]
       [else
         (let
           [binding-ptr : (Ptr TcTypeEnvBinding)
@@ -39282,7 +39293,10 @@
     [state : TcTopEnvMembershipState (tc-type-env-topenv-membership-state env)]
     [active : bool (not (= (bit-and (tc-topenv-membership-mode state) 1) 0))]
     (cond
-      [(and active (not (tc-topenv-membership-maybe? state name-id)))
+      [(and
+        active
+        (not (tc-topenv-membership-maybe? state name-id))
+        (not (tc-interface-bound? env name-id)))
         ;; Provably unbound in the top-env spine: bind without the O(spine) scan.
         (tc-topenv-membership-mark-bound! state name-id)
         (tc-bind-id env name-id ty)]
@@ -39532,7 +39546,10 @@
             (tc-type-env-topenv-membership-state env)]
           [active : bool (!= (bit-and (tc-topenv-membership-mode state) 1) 0)]
           (cond
-            [(and active (not (tc-topenv-membership-maybe? state name-id)))
+            [(and
+                active
+                (not (tc-topenv-membership-maybe? state name-id))
+                (not (tc-interface-bound? env name-id)))
               false]
             [(and active (tc-topenv-membership-bound? state name-id)) true]
             [else (tc-name-bound-id? env name-id)]))
@@ -44394,6 +44411,21 @@
               (tc-poison-observation-note! (& found-ty))
               (return (Ok found-ty found-unsafe)))
             (set! head (tc-type-env-binding-parent-at binding-ptr))))))
+    (let
+      [surface : i64 (tc-interface-binder env lookup-id)]
+      (when
+        (!= surface 0)
+        (let
+          [encoded : i64 (tc-interface-signature surface lookup-id)]
+          (when
+            (!= encoded ctfe_support.ctfe-module-value-missing)
+            (return
+              (Ok
+                (ast.ty-node-get
+                  (if (< encoded 0)
+                    (bit-not encoded)
+                    encoded))
+                (and want-unsafe? (< encoded 0))))))))
     (if format-err?
       (Err
         (str_cat.str-cat
@@ -44439,7 +44471,10 @@
         (let
           [node-addr : i64 (tc-type-env-cache-index head)]
           (if (>= (tc-chain-node-depth node-addr) 0)
-            (return (>= (tc-chain-resolve store-handle node-addr lookup-id) 0))
+            (return
+              (or
+                (>= (tc-chain-resolve store-handle node-addr lookup-id) 0)
+                (tc-interface-bound? env lookup-id)))
             (let
               [cache-ptr : (Ptr TcTypeEnvCache)
                 (tc-type-env-cache-ptr store-handle node-addr)]
@@ -44455,14 +44490,14 @@
                     head
                     (unsafe
                       (deref cache-ptr).below))
-                  (return false))))))
+                  (return (tc-interface-bound? env lookup-id)))))))
         (let
           [binding-ptr : (Ptr TcTypeEnvBinding)
             (tc-type-env-binding-ptr store-handle head)]
           (if (= (tc-type-env-binding-name-at binding-ptr) lookup-id)
             (return true)
             (set! head (tc-type-env-binding-parent-at binding-ptr))))))
-    false))
+    (tc-interface-bound? env lookup-id)))
 
 (define (tc-name-bound-selected-id?
   [env : TcTypeEnv]
@@ -50446,7 +50481,8 @@
       (if (or (< index 0) (>= index (array-length decls)))
         false
         (let
-          [decl : (& decls ast.AstDecl) (& (array-ref decls index))]
+          [decl : (& decls ast.AstDecl)
+            (csym.compiler-symbols-decl-ref-at-index symbols index)]
           (match decl
             [(ast.AstDecl.Extern
                 _
@@ -62173,8 +62209,6 @@
       (Ok current))
     (let
       [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-      [decls : (& ctx (__tl_dyn-array ast.AstDecl))
-        (csym.compiler-symbols-decls symbols)]
       [owners : (& ctx (__tl_dyn-array i64))
         (csym.compiler-symbols-owner-module-ids symbols)]
       [current : TcTypeEnv env]
@@ -62190,7 +62224,7 @@
                 alias
                 importer
                 target
-                (& (array-ref decls i)))))))
+                (csym.compiler-symbols-decl-ref-at-index symbols i))))))
       (Ok current))))
 
 (define (tc-bind-import-alias-module-with-index
@@ -62409,8 +62443,6 @@
       (when (= count 0) (return (Ok symbols)))
       (let
         [state : TcMacroState (tc-job-state-macro-state job)]
-        [multi : tli_hydrate.TliMultiCatalog
-          (tli_hydrate.tli-facts-catalog (& facts))]
         [pos : i64 0]
         [owner : i64 -1]
         [start : i64 0]
@@ -62486,7 +62518,7 @@
                           handle))))
                   (set!
                     (array-ref entries idx)
-                    (tli_hydrate.tli-deferred-extern (& multi) (& facts) entry))
+                    (ast.ast-decl-module-id entry.name))
                   (set! (array-ref owners idx) entry.owner)
                   (set!
                     (array-ref owners (+ (array-length entries) idx))
@@ -62501,62 +62533,117 @@
                   entries
                   owners
                   (+ base count)))
+              (csym.compiler-symbols-set-deferred!
+                (& (tc-macro-walk-field state macro-live-symbols-value))
+                (csym.CompilerDeferredDecls base ptr tc-interface-decl))
               (Ok (tc-macro-walk-field state macro-live-symbols-value))]))))))
 
-(define (tc-interface-bindings
+;; The declaration of deferred row `index` of the TLI facts at `context`,
+;; without its `Unsafe` wrapper, as symbol tables hold it.
+(define (tc-interface-decl [context : i64] [index : i64]) : ast.AstDecl
+  (let
+    [facts (tli_hydrate.tli-facts-ref (& context))]
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle facts.owner-arena))
+      (let
+        [decl : ast.AstDecl (tli_hydrate.tli-deferred-decl facts index)]
+        (ast.clone-ast-decl (ast.ast-decl-unwrapped-ref (& decl)))))))
+
+(define (tc-interface-attach!
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [expanding : bool]) : TcTypeEnv
+  [expanding : bool]) : unit
   (tc-with-tli-facts
     [facts ctx]
-    env
-    (let
-      [current : TcTypeEnv env]
-      [count : i64 facts.deferred.len]
-      [symbols (tc-context-symbols (& ctx))]
-      [base : i64 (- (csym.compiler-symbols-decl-count symbols) count)]
-      [decls : (& ctx (__tl_dyn-array ast.AstDecl))
-        (csym.compiler-symbols-decls symbols)]
-      [keys : (__tl_dyn-array i64)
-        (__tl_make-array
-          i64
-          (if expanding
-            0
-            count))]
-      (for [i (iterator.range 0 count)]
-        (let
-          [entry : tli_hydrate.TliDeferredFn (array-ref facts.deferred.slots i)]
-          (if expanding
-            (match (& (array-ref decls (+ base i)))
-              [(Extern _ name _ _ ty)
-                (set!
-                  current
-                  (tc-bind-top-signature
-                    ctx
-                    current
-                    entry.owner
-                    name
-                    (tc-resolve-type
-                      (tc-context-with-module-id
-                        ctx
-                        (tc-env-key-name-text entry.owner)
-                        entry.owner)
-                      ty)
-                    (tli_hydrate.tli-deferred-unsafe? (& facts) entry)))]
-              [_ unit])
-            (set!
-              (array-ref keys i)
-              (tc-module-name-id-by-id entry.owner entry.name)))))
-      (when
-        (and (not expanding) (> count 0))
+    unit
+    (when
+      (> facts.deferred.len 0)
+      (let
+        [cell : (__tl_dyn-array TcInterfaceSurface)
+          (__tl_make-array (TcInterfaceSurface ctx expanding))]
+        [address : i64
+          (unsafe
+            (cast (ptr->int (__tl_array-data cell)) : i64))]
         (unsafe
           (ptr-write!
-            (tc-type-env-store-field-ptr
-              env.store
-              interface-names
-              (__tl_dyn-array i64))
-            keys)))
-      current)))
+            (tc-type-env-store-field-ptr env.store interface-surface i64)
+            address))
+        (when
+          expanding
+          (ctfe_support.ctfe-module-value-resolver-set!
+            (tc-context-ctfe-macro-state ctx)
+            (ctfe_support.CtfeModuleValueResolver
+              address
+              tc-interface-signature)))))))
+
+;; The encoded signature the surface at `address` binds to `key`, as the CTFE
+;; module-value index encodes it, or `ctfe-module-value-missing`. A row that
+;; does not decode is missing here and fails expansion
+;; (`macro-project-interface-demand`).
+(define (tc-interface-signature [address : i64] [key : i64]) : i64
+  (let
+    [surface : TcInterfaceSurface
+      (tc-state-cell-read address TcInterfaceSurface)]
+    [symbols (tc-context-symbols (& surface.ctx))]
+    [base : i64 (csym.compiler-symbols-deferred-base symbols)]
+    (tc-with-tli-facts
+      [facts surface.ctx]
+      ctfe_support.ctfe-module-value-missing
+      (let
+        [index : i64 (tli_hydrate.tli-deferred-by-canonical (& facts) key)]
+        (when
+          (or (< index 0) (< base 0))
+          (return ctfe_support.ctfe-module-value-missing))
+        (match (csym.compiler-symbols-decl-ref-at-index symbols (+ base index))
+          [(Extern _ _ _ _ ty)
+            (let
+              [entry (& (array-ref facts.deferred.slots index))]
+              [id : i64
+                (ast.ty-node-push
+                  (&
+                    (tc-resolve-type
+                      (tc-context-with-module-id
+                        surface.ctx
+                        (tc-env-key-name-text entry.owner)
+                        entry.owner)
+                      ty)))]
+              (if (tli_hydrate.tli-deferred-unsafe? entry)
+                (bit-not id)
+                id))]
+          [_ ctfe_support.ctfe-module-value-missing])))))
+
+;; The surface of ENV when it binds `key`, else 0. Decodes nothing.
+(define (tc-interface-binder [env : TcTypeEnv] [key : i64]) : i64
+  (unless (and (!= env.store 0) (ci.intern-composite-pair-id? key)) (return 0))
+  (let
+    [address : i64
+      (unsafe
+        (ptr-read (tc-type-env-store-field-ptr env.store interface-surface i64)))]
+    (when (= address 0) (return 0))
+    (let
+      [surface : TcInterfaceSurface
+        (tc-state-cell-read address TcInterfaceSurface)]
+      (tc-with-tli-facts
+        [facts surface.ctx]
+        0
+        (if (and
+          surface.binds?
+          (>= (tli_hydrate.tli-deferred-by-canonical (& facts) key) 0))
+          address
+          0)))))
+
+(define (tc-interface-bound? [env : TcTypeEnv] [key : i64]) : bool
+  (!= (tc-interface-binder env key) 0))
+
+(define (tc-interface-unsafe? [env : TcTypeEnv] [key : i64]) : bool
+  (let
+    [address : i64 (tc-interface-binder env key)]
+    (and
+      (!= address 0)
+      (let
+        [encoded : i64 (tc-interface-signature address key)]
+        (and (< encoded 0) (!= encoded ctfe_support.ctfe-module-value-missing))))))
 
 (define (tc-build-top-env [ctx : TcContext] [program : (& ast.AstProgram)]) : ResultTcEnv
   (tc-build-top-env-for-phase ctx program false))
@@ -62596,10 +62683,11 @@
             base-env
             body-state.intern-table-id
             body-state.intern-generation)]
+        (tc-interface-attach! ctx base-env expanding)
         (match (tc-build-top-env-list-explicit-in-module
           ctx
           decls-box
-          (tc-interface-bindings ctx base-env expanding)
+          base-env
           ""
           cbi.compiler-builtin-id-fix-empty)
           [(Ok env)
@@ -67697,16 +67785,22 @@
         target-module-id
         env))
     (let
-      [keys : (__tl_dyn-array i64)
-        (tc-type-env-store-read env.store).interface-names]
-      (for [i (iterator.range 0 (array-length keys))]
-        (tc-unbound-visible-names-note-key!
-          (&mut names)
-          session
-          wanted-qualified
-          module-qualified
-          target-module-id
-          (array-ref keys i))))
+      [address : i64 (tc-type-env-store-read env.store).interface-surface]
+      (when
+        (!= address 0)
+        (tc-with-tli-facts
+          [facts (tc-state-cell-read address TcInterfaceSurface).ctx]
+          unit
+          (for [i (iterator.range 0 facts.deferred.len)]
+            (tc-unbound-visible-names-note-key!
+              (&mut names)
+              session
+              wanted-qualified
+              module-qualified
+              target-module-id
+              (tc-module-name-id-by-id
+                (array-ref facts.deferred.slots i).owner
+                (array-ref facts.deferred.slots i).name))))))
     names))
 
 ;; A speculative typecheck whose failure the caller discards (a macro operand
@@ -73330,14 +73424,13 @@
 (define (tc-sync-operation [ctx : TcContext] [declared : i64]) : i64
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-    [decls : (& ctx (__tl_dyn-array ast.AstDecl))
-      (csym.compiler-symbols-decls symbols)]
     (if (or
       (< declared 0)
       (tc-sync-generators-absent? ctx)
       (>= declared (csym.compiler-symbols-decl-count symbols)))
       0
-      (match (ast.ast-decl-generated-meta-ref (& (array-ref decls declared)))
+      (match (ast.ast-decl-generated-meta-ref
+        (csym.compiler-symbols-decl-ref-at-index symbols declared))
         [(Some generator item _ _)
           (let
             [operation : i64
@@ -109547,7 +109640,7 @@
         (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) symbol-id)]
       (if (< slot 0)
         -1
-        (array-ref facts.fn-summaries.slots slot).effect-flags))))
+        (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot).effect-flags))))
 
 (define (tc-tli-hydrated-fn-program-shadow? [ctx : TcContext] [symbol-id : i64]) : bool
   (tc-with-tli-facts
@@ -109558,7 +109651,7 @@
         (tli_hydrate.tli-hydrated-facts-fn-summary-slot (& facts) symbol-id)]
       (if (< slot 0)
         false
-        (array-ref facts.fn-summaries.slots slot).program-shadowed))))
+        (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot).program-shadowed))))
 
 (define (tc-tli-hydrated-macro-present? [ctx : TcContext] [identity-id : i64]) : bool
   (tc-with-tli-facts
@@ -113797,7 +113890,8 @@
                         (>= sl 0)
                         (set! has-row? true)
                         (let
-                          [row (& (array-ref facts.fn-summaries.slots sl))]
+                          [row
+                            (tli_hydrate.tli-hydrated-facts-fn-summary-at ft sl)]
                           [ex row.arena-arg-store-extra]
                           [mk row.arena-arg-store-mask]
                           [ef row.effect-flags]
@@ -114530,7 +114624,7 @@
       [row : (Array i64 4)
         (if (or (< slot 0) (!= c.outside 0))
           (tli.tli-call-flow-opaque)
-          (array-ref facts.fn-summaries.slots slot).call-flow)]
+          (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot).call-flow)]
       [known? : bool false]
       (for [role (iterator.range 0 4)]
         (when
@@ -120344,6 +120438,45 @@
       [(LookupFound path-id) path-id]
       [(LookupMissing) (macro-active-decl-path-id ctx)])))
 
+;; The file the module macro call of the active import is written in: the file
+;; of the macro that generated the import, or else the import's own file.
+(define (macro-import-call-path [ctx : TcContext])
+  (:cold) : String
+  (let
+    [active : TcMacroCallSiteActiveDecl
+      (tc-macro-call-site-state-active-decl
+        (tc-job-state-macro-call-sites (tc-context-job-state ctx)))]
+    (ci.intern-str
+      (if (< active.generator-id 0)
+        active.path-id
+        (macro-definition-path-id ctx active.generator-id)))))
+
+;; DIAG from expanding the active import of a module macro's output, located in
+;; the file of its call. SPAN in PATH is the source call that led to it, which
+;; frames the error when another macro generated the import.
+(define (macro-import-diagnostic
+  [ctx : TcContext]
+  [path : (& str)]
+  [span : TcMaybeAstSourceSpan]
+  [diag : cdiag.CompilerDiagnostic])
+  (:cold) : cdiag.CompilerDiagnostic
+  (let
+    [located : cdiag.CompilerDiagnostic
+      (cdiag.compiler-diagnostic-with-fallback-path
+        diag
+        (macro-import-call-path ctx))]
+    [active : TcMacroCallSiteActiveDecl
+      (tc-macro-call-site-state-active-decl
+        (tc-job-state-macro-call-sites (tc-context-job-state ctx)))]
+    (if (< active.generator-id 0)
+      located
+      (macro-diagnostic-with-expansion-site-span
+        path
+        span
+        (& (ci.intern-str active.generator-id))
+        false
+        located))))
+
 (define (macro-definition-path-note-decl!
   [ctx : TcContext]
   [module-id : i64]
@@ -120427,7 +120560,10 @@
       (Err
         (box
           (macro-diagnostic-with-expansion-site-span
-            path
+            (&
+              (match site-span-override
+                [(Some _) (string.copy path)]
+                [(No) (macro-import-call-path ctx)]))
             (match site-span-override
               [(Some _) site-span-override]
               [(No) (macro-expansion-site-span-id ctx call-id)])
@@ -144275,6 +144411,11 @@
         decl-path
         (ast.ast-decl-generated-meta-ref decl))]
     [active-path-id : i64 (tc-macro-call-site-state-active-path-id site-state)]
+    [module-import-span : TcMaybeAstSourceSpan
+      (match (& decl)
+        [(Import _ (Spec (Macro _) _ _ _ span))
+          (Some (ast.clone-ast-source-span (& (deref span))))]
+        [_ (No)])]
     [result : ResultMacroDeclExpansion
       (match (& decl)
         [(Import decl-meta (Spec kind _ _ alias span))
@@ -144349,16 +144490,28 @@
                       (tc-context-macro-state ctx)
                       (& (ast.ast-decl-with-meta decl-meta expanded))
                       active-path-id)]
-                  [(Err diag)
-                    (let
-                      [diagnostic : cdiag.CompilerDiagnostic (deref diag)]
-                      (Err
-                        (box
-                          (cdiag.compiler-diagnostic-with-fallback-path
-                            diagnostic
-                            (string.copy decl-path)))))]))))])]
+                  [(Err diag) (Err diag)]))))])]
+    ;; The spans of a pathless error are in the file of DECL, or of its call
+    ;; when DECL imports a module macro's output.
+    [located : ResultMacroDeclExpansion
+      (match result
+        [(Ok _ _) result]
+        [(Err diag)
+          (Err
+            (box
+              (match module-import-span
+                [(Some _)
+                  (macro-import-diagnostic
+                    ctx
+                    decl-path
+                    module-import-span
+                    (deref diag))]
+                [(No)
+                  (cdiag.compiler-diagnostic-with-fallback-path
+                    (deref diag)
+                    (string.copy decl-path))])))])]
     (tc-macro-call-site-state-restore-active-decl! site-state previous-active)
-    result))
+    located))
 
 ;; R3-P1 copy-out. Rebuild the declaration paths in the arena that is current on
 ;; entry; the path strings themselves can be generation-resident.
@@ -146402,6 +146555,17 @@
     ;; the spliced tail's expansion.
     (match (macro-live-symbols-build-or-reuse! state next-program next-paths)
       [(Ok next-symbols)
+        ;; An entry that can splice defers no function; a rebuilt table would
+        ;; not have them, and reflection would answer without them.
+        (when
+          (and
+            (< (csym.compiler-symbols-deferred-base (& next-symbols)) 0)
+            (tc-with-tli-facts [facts cur-ctx] false (> facts.deferred.len 0)))
+          (return
+            (Err
+              (box
+                (tc-diag-at-start
+                  "internal error: a splice dropped deferred declarations")))))
         (let
           [next-ctx : TcContext
             (tc-context-new-with-live-registries-and-body-state
@@ -149277,13 +149441,18 @@
             (int->ptr (cast addr : u64) : (Ptr tli_hydrate.TliHydratedFacts))))]
       [n : i64 facts.deferred.len]
       (when (= n 0) (return result))
+      (let
+        [failure : String (tli_hydrate.tli-deferred-failure addr)]
+        ;; Expansion saw a row it could not decode: its own result, success or
+        ;; not, may rest on the missing declaration.
+        (when
+          (> (string.string-length (& failure)) 0)
+          (return (Err (box (tc-diag-at-start failure))))))
       (match result
         [(Err diag) (Err diag)]
         [(Ok (Program boxed) paths)
           (let
             [input : ast.AstDeclList (deref boxed)]
-            [multi : tli_hydrate.TliMultiCatalog
-              (tli_hydrate.tli-facts-catalog (& facts))]
             ;; Compact SPMD bodies can introduce transitive calls during
             ;; typechecking. Include macro-generated loops in this decision.
             [closed : bool
@@ -149328,12 +149497,7 @@
                       (set! run i))
                     (ast.ast-decl-list-push
                       (&mut out)
-                      (tli_hydrate.tli-hydrate-wrap-unsafe
-                        (tli_hydrate.tli-deferred-unsafe? (& facts) entry)
-                        (tli_hydrate.tli-deferred-extern
-                          (& multi)
-                          (& facts)
-                          entry)))
+                      (tli_hydrate.tli-deferred-decl (& facts) pos))
                     (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                       (&mut out-paths)
                       (ast.ast-decl-path-list-get (& paths) start "")
@@ -149356,6 +149520,11 @@
                   (ast.ast-decl-path-list-get (& paths) i "")
                   (ast.ast-decl-path-list-owner-id (& paths) i -1)
                   (ast.ast-decl-path-list-provenance-id (& paths) i -1))))
+            (let
+              [failure : String (tli_hydrate.tli-deferred-failure addr)]
+              (when
+                (> (string.string-length (& failure)) 0)
+                (return (Err (box (tc-diag-at-start failure))))))
             (unless
               (= pos n)
               (return
@@ -156481,7 +156650,7 @@
         (__tl-project-field
           (tc-type-env-type-resolution-cache-state env)
           address)
-        (tc-type-env-store-read env.store).interface-names)]
+        (tc-type-env-store-read env.store).interface-surface)]
     (tc-chain-state-set! store (tc-chain-state-address env.store))
     (when
       (!= env.store 0)

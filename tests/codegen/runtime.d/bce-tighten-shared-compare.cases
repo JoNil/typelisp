@@ -1,0 +1,48 @@
+# A loop that reads its own limit compare after the branch decided on it must
+# still see that value once bound tightening rewrites the latch (#12424).
+# These build without --verify-ir, which undoes a rewrite that fails to verify.
+target -
+opt 0 1 2 s
+
+file shared-compare.tl
+(import stdlib.iterator)
+
+(define seen : i64
+  0)
+
+(define (record [more : bool])
+  (:cold) : unit
+  (set!
+    seen
+    (+
+      (* seen 2)
+      (if more
+        1
+        0))))
+
+(define (walk [xs : (& (Slice i64))] [n : i64]) : unit
+  (let
+    [i : i64 0]
+    [go : bool true]
+    (while go
+      (let
+        [v : i64 (array-ref xs i)]
+        (for [q (iterator.range 0 v)]
+          (record go))
+        (+= i 1)
+        (set! go (< i n))
+        (record go)))))
+
+;; Three trips of one `true` before the test and the test's result after it:
+;; 11 11 10 in binary, 62.
+(define (main) : i64
+  (let
+    [xs : (Array i64 4) (array 1 1 1 1)]
+    (walk (& xs) 3)
+    seen))
+end-file
+
+case bce-tighten-shared-compare
+source {{work}}/shared-compare.tl
+do build-run
+exit 62

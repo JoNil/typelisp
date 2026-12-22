@@ -1700,33 +1700,19 @@
       c-abi?
       program-index)))
 
-;; Private scalar SPMD calls carry the active mask before the source helper
-;; parameters, and their hidden callee signature already records that complete
-;; internal ABI. Size its stack-passed tail from the signature so the ordinary
-;; per-function outgoing area covers these calls too. SIMD private calls make
-;; their own aligned per-call adjustment for uniform stack args and private
-;; vector/mask storage.
-(define (compiler-backend-spmd-scalar-stack-arg-space
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [callee : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]) : i64
-  (let
-    [stack-count : i64
-      (compiler-backend-type-list-stack-arg-count
-        type-segment-bases
-        target
-        (Internal)
-        (compiler-backend-call-param-types-index callee program-index)
-        0
-        0
-        0
-        0
-        program-index)]
-    (if (= stack-count 0)
-      0
-      (be_operand.compiler-backend-round-up-16 (* stack-count 8)))))
+;; The physical argument types of a private scalar SPMD call: the active mask
+;; precedes the source helper parameters.
+(define (compiler-backend-spmd-scalar-call-types
+  [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]) : compiler_ast_types.AstTypeList
+  (compiler_ast_types.ast-type-cons
+    (& (Bool))
+    (& (compiler-backend-spmd-call-types-from args 0 false))))
 
+;; A private scalar SPMD call stores its stack arguments in the function's
+;; outgoing area, so size them from the types the emitter passes. The program
+;; index has no hidden signature for a helper of another package. SIMD private
+;; calls make their own aligned per-call adjustment for uniform stack args and
+;; private vector/mask storage.
 (define (compiler-backend-spmd-outgoing-stack-space
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -1734,11 +1720,19 @@
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
   (match (& payload.backend)
     [(Scalar)
-      (compiler-backend-spmd-scalar-stack-arg-space
-        type-segment-bases
-        target
-        payload.callee
-        program-index)]
+      (be_operand.compiler-backend-round-up-16
+        (*
+          8
+          (compiler-backend-type-list-stack-arg-count
+            type-segment-bases
+            target
+            (Internal)
+            (compiler-backend-spmd-scalar-call-types (& payload.args))
+            0
+            0
+            0
+            0
+            program-index)))]
     [_ 0]))
 
 ;; The argument types of a closure call. The emitter, the outgoing-area planner
@@ -10531,7 +10525,7 @@
                   "private SPMD call argument"
                   "zmm"
                   ty
-                  "%zmm14"
+                  dst
                   backend-state)
                   [(Ok use)
                     (match use
@@ -10758,9 +10752,7 @@
     [call-args : compiler_ir_types.CompilerIrCallArgs
       (compiler_ir_types.compiler-ir-call-args-from-seq (& values))]
     [param-types : compiler_ast_types.AstTypeList
-      (compiler_ast_types.ast-type-cons
-        (& (Bool))
-        (& (compiler-backend-spmd-call-types-from args 0 false)))]
+      (compiler-backend-spmd-scalar-call-types args)]
     [call-space : i64
       (be_operand.compiler-backend-call-arg-space
         target
@@ -10955,8 +10947,11 @@
               mask-count
               0
               call-space)
-            uniform-asm
+            ;; No value is homed in the vector argument registers, so these
+            ;; moves cannot lose a uniform, while the uniform moves can
+            ;; overwrite the home of a varying argument.
             vector-asm
+            uniform-asm
             "    call "
             (be_operand.compiler-backend-call-symbol-index
               name
