@@ -158,8 +158,10 @@
       ;; the variable by %rax (`compiler-backend-shared-object-tls-line`).
       [(and (= op mo.mir-op-sys) (= (cast ins.cc : i64) 4))
         (bit-or
-          (+ 0x0800 (shr (bit-and (cast ins.flags : i64) 4) 2))
-          (field-bit 1 (cast ins.src1 : i64)))]
+          (row-writes (facts-of ins) (cast ins.dst : i64))
+          (bit-or
+            (shr (bit-and (cast ins.flags : i64) 4) 2)
+            (field-bit 1 (cast ins.src1 : i64))))]
       [else (row-writes (facts-of ins) (cast ins.dst : i64))])))
 
 ;; The implicit registers and, if digit 2 has 2, `dst`: 16 further up if that
