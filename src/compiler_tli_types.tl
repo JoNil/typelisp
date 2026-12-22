@@ -47,6 +47,11 @@
   16)
 (define demand-empty : i64
   17)
+
+;; The effect bit of a lambda's header whose captures an allocation could be
+;; stored through.
+(define demand-open-captures : i64
+  16)
 (define tli-header-size : i64
   144)
 
@@ -317,8 +322,10 @@
 ;; its own choice (#11653).
 (define tli-fn-stores-chosen-arena : i64
   262144)
+(define tli-fn-empty-contract : i64
+  524288)
 (define tli-fn-effect-flags-mask : i64
-  524287)
+  1048575)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64

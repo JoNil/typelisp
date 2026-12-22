@@ -962,7 +962,12 @@
       [p (& (array-ref row.contracts.programs i))]
       (tli-write-u32! ctx (array-length (deref p)))
       (for [j (iterator.range 0 (array-length (deref p)))]
-        (tli-write-u32! ctx (array-ref (deref p) j)))))
+        (let
+          [v (array-ref (deref p) j)]
+          (while (>= v 128)
+            (tli-write-u8! ctx (bit-or 128 (bit-and v 127)))
+            (set! v (shr v 7)))
+          (tli-write-u8! ctx v)))))
   (when
     (!= (bit-and row.flags tli.tli-module-has-templates) 0)
     (tli-write-blob! ctx (& row.templates.identity))
@@ -3544,11 +3549,10 @@
         (tli-fail! rd tli-error-tag "TLI template payload is empty"))
       (tli.TliTemplatePayload identity ast))))
 
-;; The interpreter relies on backward operands, contiguous argument lists,
-;; and properly nested lambda ranges. Validate before projecting any code.
+;; Validate backward operands, contiguous argument lists, and nested lambda ranges.
 (define (tli-contract-valid? [program : (& (__tl_dyn-array i64))] [names : i64]) : bool
   (let
-    [n (array-length (deref program))]
+    [n (array-length program)]
     [end n]
     [scope : i64 0]
     [args : i64 0]
@@ -3557,8 +3561,8 @@
         (< n 5)
         (!= (% n 5) 0)
         (> n 2000000)
-        (>= (array-ref (deref program) 4) names)
-        (!= (% (array-ref (deref program) 4) 2) 0))
+        (>= (array-ref program 4) names)
+        (!= (% (array-ref program 4) 2) 0))
       (return false))
     (let
       [owners (__tl_make-array i64 (/ n 5))]
@@ -3566,110 +3570,118 @@
       (for [i (iterator.range 0 (/ n 5))]
         (let
           [at (* i 5)]
-          [tag (array-ref (deref program) at)]
-          [a (array-ref (deref program) (+ at 1))]
-          [b (array-ref (deref program) (+ at 2))]
-          [c (array-ref (deref program) (+ at 3))]
+          [tag (array-ref program at)]
+          [a (array-ref program (+ at 1))]
+          [b (array-ref program (+ at 2))]
+          [c (array-ref program (+ at 3))]
+          [header? (<= tag tli.demand-lambda)]
           (while (and (> scope 0) (= at end))
             (when (!= args 0) (return false))
             (set! (array-ref closed (/ scope 5)) true)
-            (set! scope (array-ref (deref program) (+ scope 4)))
+            (set! scope (array-ref program (+ scope 4)))
             (set!
               end
               (if (= scope 0)
                 n
-                (array-ref (deref program) (+ scope 2)))))
+                (array-ref program (+ scope 2)))))
           (set! (array-ref owners i) (/ scope 5))
-          (when
-            (or
-              (< tag tli.demand-body)
-              (> tag tli.demand-empty)
-              (!= (= i 0) (<= tag tli.demand-init))
-              (and
-                (>= tag tli.demand-param)
-                (!= (array-ref (deref program) (+ at 4)) 0))
-              (and
-                (!= tag tli.demand-call)
-                (>
-                  c
-                  (if (<= tag tli.demand-lambda)
-                    15
-                    0)))
-              (and
-                (<= tag tli.demand-lambda)
-                (> a 1000000)
-                (not (and (= tag tli.demand-body) (= a tli.demand-open-arity)))))
-            (return false))
-          (when
-            (and (> args 0) (!= tag tli.demand-arg) (!= tag tli.demand-call))
-            (return false))
-          (cond
-            [(<= tag tli.demand-init)
-              (when
-                (or (> b 1) (and (= tag tli.demand-init) (!= (+ a b) 0)))
-                (return false))]
-            [(= tag tli.demand-lambda)
-              (when
-                (or
-                  (<= b at)
-                  (> b end)
-                  (!= (% b 5) 0)
-                  (!= (array-ref (deref program) (+ at 4)) scope))
-                (return false))
-              (set! scope at)
-              (set! end b)]
-            [(= tag tli.demand-param)
-              (when
-                (or
-                  (> b 2000002)
-                  (and (> b 3) (!= (% b 2) 0))
-                  (> a 1000000)
-                  (>= a (array-ref (deref program) (+ scope 1)))
+          (unless
+            (and
+              (>= tag tli.demand-body)
+              (<= tag tli.demand-empty)
+              (= (= i 0) (<= tag tli.demand-init))
+              (or (< tag tli.demand-param) (= (array-ref program (+ at 4)) 0))
+              (or
+                (= tag tli.demand-call)
+                (= c 0)
+                (and
+                  header?
+                  (<=
+                    c
+                    (if (= tag tli.demand-lambda)
+                      31
+                      15))))
+              (or
+                (not header?)
+                (<= a 1000000)
+                (and (= tag tli.demand-body) (= a tli.demand-open-arity)))
+              (or (= args 0) (= tag tli.demand-arg) (= tag tli.demand-call))
+              (cond
+                [(<= tag tli.demand-init)
+                  (and (<= b 1) (or (= tag tli.demand-body) (= (+ a b) 0)))]
+                [(= tag tli.demand-lambda)
                   (and
-                    (!= at (+ scope 5))
+                    (> b at)
+                    (<= b end)
+                    (= (% b 5) 0)
+                    (= (array-ref program (+ at 4)) scope)
+                    (begin
+                      (set! scope at)
+                      (set! end b)
+                      true))]
+                [(= tag tli.demand-param)
+                  (and
+                    (<= b 2000002)
+                    (or (<= b 3) (= (% b 2) 0))
+                    (<= a 1000000)
+                    (< a (array-ref program (+ scope 1)))
                     (or
-                      (!= (array-ref (deref program) (- at 5)) tli.demand-param)
-                      (<= a (array-ref (deref program) (- at 4))))))
-                (return false))]
-            [(tli.tli-contract-reference? tag)
-              (when (or (>= a names) (!= (% a 2) 0) (!= b 0)) (return false))]
-            [(>= tag tli.demand-unknown) (when (!= (+ a b) 0) (return false))]
-            [else
-              ;; A back reference may capture a lexical ancestor, never the
-              ;; interior of a completed sibling lambda or a call argument row.
-              (let
-                [two (or (= tag tli.demand-write) (= tag tli.demand-join))]
-                (for [j
-                  (iterator.range
-                    0
-                    (if two
-                      2
-                      1))]
+                      (= at (+ scope 5))
+                      (and
+                        (= (array-ref program (- at 5)) tli.demand-param)
+                        (> a (array-ref program (- at 4))))))]
+                [(tli.tli-contract-reference? tag)
+                  (and (< a names) (= (% a 2) 0) (= b 0))]
+                [(>= tag tli.demand-unknown) (= (+ a b) 0)]
+                [else
                   (let
-                    [operand
-                      (if (= j 0)
-                        a
-                        b)]
-                    (when
-                      (or
-                        (>= operand at)
-                        (!= (% operand 5) 0)
-                        (array-ref closed (array-ref owners (/ operand 5)))
-                        (= (array-ref (deref program) operand) tli.demand-arg))
-                      (return false))))
-                (if (= tag tli.demand-call)
-                  (begin
-                    (when
-                      (or
-                        (!= b args)
-                        (if (< c 4)
-                          (or (> c 1) (!= b 0))
-                          (>= b (shr c 2))))
-                      (return false))
-                    (set! args 0))
-                  (when (and (not two) (!= b 0)) (return false))))
-              (when (= tag tli.demand-arg) (+= args 1))])))
+                    [two (or (= tag tli.demand-write) (= tag tli.demand-join))]
+                    (and
+                      (< a at)
+                      (= (% a 5) 0)
+                      (not (array-ref closed (array-ref owners (/ a 5))))
+                      (!= (array-ref program a) tli.demand-arg)
+                      (if two
+                        (and
+                          (< b at)
+                          (= (% b 5) 0)
+                          (not (array-ref closed (array-ref owners (/ b 5))))
+                          (!= (array-ref program b) tli.demand-arg))
+                        (or (= tag tli.demand-call) (= b 0)))
+                      (cond
+                        [(= tag tli.demand-arg)
+                          (+= args 1)
+                          true]
+                        [(= tag tli.demand-call)
+                          (and
+                            (= b args)
+                            (if (< c 4)
+                              (and (<= c 1) (= b 0))
+                              (< b (shr c 2)))
+                            (begin
+                              (set! args 0)
+                              true))]
+                        [else true])))]))
+            (return false))))
       (= args 0))))
+
+;; Canonical unsigned LEB128, bounded to one u32.
+(define (tli-contract-word!
+  [rd : (&mut binary.CompilerIncrementalBinaryReader)]) : i64
+  (let
+    [value : i64 0]
+    [shift : i64 0]
+    (while true
+      (let
+        [byte (cursor.read-u8! (&mut rd.cursor))]
+        (when
+          (or (and (= shift 28) (> byte 15)) (and (> shift 0) (= byte 0)))
+          (tli-fail! rd tli-error-tag "TLI invalid callback contract word")
+          (return 0))
+        (set! value (bit-or value (shl (bit-and byte 127) shift)))
+        (when (< byte 128) (break))
+        (+= shift 7)))
+    value))
 
 (define (tli-read-contracts!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
@@ -3677,20 +3689,23 @@
   (let
     [names (tli-read-names! rd pool)]
     [programs
-      (read-counted! rd (__tl_dyn-array i64) 4 (tli-read-arena-call-set! rd))]
+      (read-counted!
+        rd
+        (__tl_dyn-array i64)
+        4
+        (read-counted! rd i64 1 (tli-contract-word! rd)))]
+    [defined (__tl_make-array bool (array-length names))]
     (when
       (!= (% (array-length names) 2) 0)
       (tli-fail! rd tli-error-tag "TLI invalid callback contract names"))
-    (let
-      [defined (__tl_make-array bool (array-length names))]
-      (for [i (iterator.range 0 (array-length programs))]
-        (let
-          [code (& (array-ref programs i))]
-          (if (or
-            (not (tli-contract-valid? code (array-length names)))
-            (array-ref defined (array-ref (deref code) 4)))
-            (tli-fail! rd tli-error-tag "TLI invalid callback contract")
-            (set! (array-ref defined (array-ref (deref code) 4)) true)))))
+    (for [i (iterator.range 0 (array-length programs))]
+      (let
+        [code (& (array-ref programs i))]
+        (if (or
+          (not (tli-contract-valid? code (array-length names)))
+          (array-ref defined (array-ref (deref code) 4)))
+          (tli-fail! rd tli-error-tag "TLI invalid callback contract")
+          (set! (array-ref defined (array-ref (deref code) 4)) true))))
     (tli.TliContracts names programs)))
 
 (define (tli-read-record!

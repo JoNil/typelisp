@@ -166,7 +166,7 @@ list<t:Func> arena_call_types list<list<u32>> arena_call_sets
 u32 assumed_call_set
 list<list<(s:global_symbol, u8 write_flags)>> global_write_sets
 list<s> contract_names
-list<list<u32>> callback_contracts
+list<list<uleb32>> callback_contracts
 [blob<surface_identity> blob<surface_ast>] ; when HAS_TEMPLATES
 ```
 
@@ -249,7 +249,10 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    module's safe code, derived from the spawn graph where `unsafe` is exempt,
    so a consumer's spawned-task check makes it a callback of its signature
    bucket, bit18 `STORES_CHOSEN_ARENA_GLOBAL` for writes to globals of values
-   allocated through a handle the function chose itself). A source check adds every runtime lambda
+   allocated through a handle the function chose itself, and bit19
+   `EMPTY_CONTRACT` for a checked function with no callback operations or
+   stores. This bit permits omission of its contract program. A missing
+   program without that proof remains unknown). A source check adds every runtime lambda
    body to its parameter types' bucket and to the plain indirect union,
    whether or not the lambda escapes, so each bucket and return type that a
    module's lambdas join gets one synthetic row `<lambda <module> <k>>`, a
@@ -357,23 +360,30 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    pool. The contract is independent of compact IR and of the spawn,
    global-write and call-flow summaries.
 
-   Each `callback_contracts` entry contains consecutive five-word rows
+   In v15 each `callback_contracts` list count is a fixed-width `u32`.
+   Each word uses canonical unsigned LEB128 with at most five bytes and
+   at most four payload bits in the fifth byte. A truncated, overlong or
+   overflowing word fails decoding. Each program contains five-word rows
    `(tag, a, b, flags, owner)`. An operand is a backward word offset within
    the program, in multiples of five. Zero as an operand carries no callback.
    A body (1) or initializer (2) starts the program. Its owner is the name
    index, `a` is arity, and `b` marks an exported entry. A lambda (3)
    has arity `a`, exclusive end offset `b` and enclosing body offset
    `owner`. Its operands may refer to enclosing bindings. The low four
-   flags denote ambient global storage, ambient argument storage,
-   explicit-arena storage and writable arguments or captures respectively.
+   flags denote ambient global storage, ambient argument or capture storage,
+   explicit-arena storage and callback or writable parameters respectively.
+   A lambda's fifth flag denotes captures an allocation could be stored
+   through.
 
    Parameters (4) use zero-based positions without a word-size limit.
    Their second operand is zero for a value, one for a value that may
    contain a writable address, three for a pointer or mutable reference,
    or twice the arity plus two for a function.
    This excludes unrelated callback fields of incompatible arity.
-   Named functions (5), globals (6) and dispatch alternatives (14) use
-   name indices. Copy (7), join (8), address (9), write (10), result (11)
+   Named functions (5), globals (6) and forwarded calls (14) use
+   name indices. A dispatch header uses open arity (`0xffffffff`) and
+   forwards its arguments to each alternative; in a fixed-arity body,
+   a forwarded call invokes the named callee with no callback arguments. Copy (7), join (8), address (9), write (10), result (11)
    and argument (12) use one or two operands. A call (13) applies operand
    `a` to the preceding `b` argument rows in order. Trailing empty
    arguments may be omitted. Its flags contain the scoped and unsafe bits,

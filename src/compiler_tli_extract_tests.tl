@@ -396,6 +396,20 @@
         1
         "macro parameter preserved"))))
 
+;; Solve for a program that calls `target` with `args`, and may call the rest.
+(define (extract-solve-demands!
+  [f : (&mut tc.TcDemands)]
+  [target : i64]
+  [args : i64]) : unit
+  (let
+    [root (tc.tc-demand-frame! f target args)]
+    [_ (tc.tc-demand-flag! f root 3)]
+    (effect_words.push-ref! (&mut f.pending) root)
+    (for [i (iterator.range 0 (array-length f.rows))]
+      (when (> (array-ref f.rows i).len 5) (tc.tc-demand-root! f i true)))
+    (tc.tc-demand-settle! f)
+    (tc.tc-demand-report! f)))
+
 ;; Instantiate the decoded contract with one callback that stores, leaving
 ;; every other parameter abstract. The mask is just test notation for the
 ;; expected individual answers. No mask is written or read by the compiler.
@@ -427,6 +441,26 @@
               [(or (= tag 0) (= tag 3)) 1]
               [else 0])))
         (set! (array-ref programs 0) marker)
+        ;; A summary can certify an empty contract in place of a program.
+        (for [i (iterator.range 0 (/ (array-length table.names) 2))]
+          (for [k (iterator.range 0 (array-length row.functions))]
+            (let
+              [fn (& (array-ref row.functions k))]
+              (when
+                (and
+                  (string.eq
+                    (& fn.name)
+                    (& (array-ref table.names (+ (* 2 i) 1))))
+                  (!=
+                    (bit-and fn.summary.effect-flags tli.tli-fn-empty-contract)
+                    0))
+                (let
+                  [empty (effect_words.new)]
+                  (effect_words.push-ref! (&mut empty) tli.demand-body)
+                  (effect_words.push-ref! (&mut empty) (array-length fn.params))
+                  (for [_ (iterator.range 0 3)]
+                    (effect_words.push-ref! (&mut empty) 0))
+                  (set! (array-ref programs (+ i 1)) empty))))))
         (for [i (iterator.range 0 (array-length table.programs))]
           (let
             [src (& (array-ref table.programs i))]
@@ -448,7 +482,7 @@
           (> (array-ref programs selected).len 0)
           (string.copy name))
         (let
-          [f (tc.tc-demand-new programs)]
+          [f (tc.tc-demand-new programs (__tl_make-array bool 0))]
           [args : i64 0]
           (for [i (iterator.range 0 arity)]
             (let
@@ -460,11 +494,7 @@
                     2)
                   0)]
               (set! args (tc.tc-demand-cons! (&mut f) value args))))
-          (let
-            [root (tc.tc-demand-frame! (&mut f) (+ selected 3) args)]
-            (tc.tc-demand-activate! (&mut f) root)
-            (tc.tc-demand-visit! (&mut f) root))
-          (tc.tc-demand-solve! (&mut f))
+          (extract-solve-demands! (&mut f) (+ selected 3) args)
           (test.assert-true (> f.budget 0) "demand analysis completed")
           ;; An installer and an independent zero-argument caller need not
           ;; share a frame. The scoped use records its requirement by target.
@@ -488,6 +518,17 @@
       (array-length (extract-fixture-fn row name).params))
     mask
     (string.copy name)))
+
+(test
+  tli-extern-multiple-callback-parameters
+  (let
+    [row
+      (extract-fixture-module-flags
+        "(extern (c-both [f : (MutPtr (-> unit))] [g : (MutPtr (-> unit))]) : unit (:symbol \"c_both\"))
+(define (wrap [f : (MutPtr (-> unit))] [g : (MutPtr (-> unit))]) : unit (unsafe (c-both f g)))
+"
+        0)]
+    (extract-assert-arena-mask (& row) "wrap" 3)))
 
 (define (extract-assert-dispatch-mask
   [row : (& row tli.TliModuleRecord)]
@@ -557,9 +598,9 @@
         (= k 3)
         (effect_words.set-ref! (&mut (array-ref rows 0)) 5 tli.demand-overflow))
       (let
-        [f (tc.tc-demand-new rows)]
+        [f (tc.tc-demand-new rows (__tl_make-array bool 0))]
         (when (= k 2) (set! f.budget 1))
-        (tc.tc-demand-solve! (&mut f))
+        (extract-solve-demands! (&mut f) 3 0)
         (if (< k 2)
           (test.assert-true
             (and (> f.budget 0) (> f.bad 0))

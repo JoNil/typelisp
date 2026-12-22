@@ -106,6 +106,7 @@
   ;; lambda callback row, flattened; the id is -1 for an undeclared return.
   (lambda-rows indices.Vec)
   (contract-ids i64_map.Map)
+  (extracted i64_map.Map)
   (contract-names strings.Vec)
   (contracts call_sets.Vec))
 
@@ -969,7 +970,10 @@
             (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
             (effects.summary! (&mut graph) (+ count 1))
             arena-graph
-            (tc.tc-demand-program ctx count)
+            (let
+              [done (__tl_make-array bool count)]
+              [direct (effects.new 0)]
+              (tc.tc-demand-build ctx count true (&mut done) (&mut direct)))
             any
             sets
             parent
@@ -1429,12 +1433,7 @@
       [lam (__tl_make-array bool n)]
       [vis (__tl_make-array bool n)]
       [seen (__tl_make-array bool nb)]
-      [lams (effect_words.new)]
-      (tc.tc-arena-store-lambda-nodes! st (&mut lams))
-      (for [i (iterator.range 0 lams.len)]
-        (let
-          [d (effect_words.get (& lams) i -1)]
-          (when (and (>= d 0) (< d n)) (set! (array-ref lam d) true))))
+      (tc.tc-arena-store-lambda-nodes! st (&mut lam))
       (for [i (iterator.range 0 roots.len)]
         (let
           [r (effect_words.get (& roots) i 0)]
@@ -1561,7 +1560,15 @@
         tli.tli-fn-spawn-callback)
       (tli-extract-flag
         (tli-extract-spawn-calls-any? (& (array-ref facts.spawn-calls index)))
-        tli.tli-fn-spawn-calls-any))
+        tli.tli-fn-spawn-calls-any)
+      (tli-extract-flag
+        (let
+          [p (& (array-ref facts.contracts index))]
+          (and
+            (= p.len 5)
+            (= (array-ref p.slots 0) tli.demand-body)
+            (= (bit-and (array-ref p.slots 3) 7) 0)))
+        tli.tli-fn-empty-contract))
     call-set
     write-set
     spawn-write-set
@@ -1907,8 +1914,10 @@
                     (bit-or
                       12
                       (bit-or
-                        tli.tli-fn-arena-callback
-                        tli.tli-fn-spawn-callback))))))
+                        tli.tli-fn-empty-contract
+                        (bit-or
+                          tli.tli-fn-arena-callback
+                          tli.tli-fn-spawn-callback)))))))
             (let
               [buckets : indices.Vec (indices.new)]
               (tli-extract-set-buckets!
@@ -3360,69 +3369,98 @@
             index))))
     id))
 
-(define (tli-extract-contract!
+(define (tli-extract-contracts!
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
+  [owner : tc.TcContext]
   [roots : (& (TliExtractRoots s m o))]
   [module-id : i64]
-  [pending : (&mut indices.Vec)]
   [index : i64]
-  [program : (& effect_words.Vec)]) : unit
-  (when (= program.len 0) (return unit))
+  [package-archive : bool]
+  [contracts : (& (__tl_dyn-array effect_words.Vec))]) : unit
   (let
-    [copy (__tl_make-array i64 program.len)]
-    [scope : i64 0]
-    ;; Generated bodies can use helpers outside the source import list.
-    ;; Keep those private contracts together, including their callees.
-    [generated
-      (or
-        (!= (tli-extract-owner ctx index) module-id)
-        (match (ast.ast-decl-generated-meta-ref
-          (symbols.compiler-symbols-decl-ref-at-index
-            (tc.tc-context-symbols (& ctx))
-            index))
-          [(Some _ _ _ _) true]
-          [_ false]))]
-    (for [i (iterator.range 0 (/ program.len 5))]
+    [table (tc.tc-context-symbols (& ctx))]
+    [summary (& (array-ref contracts index))]
+    [pending (indices.new)]
+    [cursor : i64 0]
+    (when
+      (and
+        (= summary.len 5)
+        (= (bit-and (array-ref summary.slots 3) 7) 0)
+        (match (ast.ast-decl-unwrapped-ref
+          (symbols.compiler-symbols-decl-ref-at-index table index))
+          [(DefFn _ name _ _ _ _)
+            (not
+              (and package-archive (spec.spec-specialization-instance-id? name)))]
+          [(Extern _ _ (Function) m _)
+            (match m
+              [(Metadata abi _ _ _ _)
+                (match abi
+                  [(TypeLisp) false]
+                  [_ true])])]
+          [(Def _ _ (Some target) _)
+            (not
+              (tc.tc-fnflow-value? owner (& (tc.tc-resolve-type owner target))))]
+          [_ false]))
+      (return unit))
+    (indices.push-ref! (&mut pending) index)
+    (while (< cursor pending.len)
       (let
-        [at (* i 5)]
-        [tag (array-ref program.slots at)]
-        (while (and (> scope 0) (= at (array-ref copy (+ scope 2))))
-          (set! scope (array-ref copy (+ scope 4))))
+        [declaration (indices.get (& pending) cursor -1)]
+        [program (& (array-ref contracts declaration))]
+        (+= cursor 1)
         (when
-          (= tag tli.demand-lambda)
-          (set! (array-ref copy (+ at 4)) scope)
-          (set! scope at))
-        (for [k (iterator.range at (+ at 4))]
-          (set! (array-ref copy k) (array-ref program.slots k)))
-        (when
-          (tli.tli-contract-reference? tag)
-          (let
-            [target (array-ref program.slots (+ at 1))]
-            ;; A local expansion can add a function to a module supplied
-            ;; by an attached interface. Its generated record is pruned,
-            ;; so keep the new body with each caller that needs it.
-            (unless
-              (i64_map.contains? (& out.contract-ids) target)
-              (let
-                [owner (tli-extract-owner ctx target)]
-                (when
-                  (and
-                    (!= owner module-id)
-                    (or
-                      generated
-                      (and
-                        (>=
-                          (tc.tc-tli-hydrated-module-provenance-id ctx owner)
-                          0)
-                        (not (tc.tc-tli-hydrated-symbol? ctx owner target)))))
-                  (indices.push-ref! pending target))))
-            (set!
-              (array-ref copy (+ at 1))
-              (tli-contract-id! out ctx roots target))))))
-    (when (= (array-ref copy 2) 2) (set! (array-ref copy 2) 0))
-    (set! (array-ref copy 4) (tli-contract-id! out ctx roots index))
-    (call_sets.push-ref! (&mut out.contracts) copy)))
+          (or
+            (= program.len 0)
+            (i64_map.contains? (& out.extracted) declaration))
+          (continue))
+        (i64_map.insert-ref! (&mut out.extracted) declaration 1)
+        (let
+          [copy (__tl_make-array i64 program.len)]
+          [scope : i64 0]
+          [generated
+            (or
+              (!= (tli-extract-owner ctx declaration) module-id)
+              (tc.macro-decl-generated?
+                (symbols.compiler-symbols-decl-ref-at-index table declaration)))]
+          (for [i (iterator.range 0 (/ program.len 5))]
+            (let
+              [at (* i 5)]
+              [tag (array-ref program.slots at)]
+              (while (and (> scope 0) (= at (array-ref copy (+ scope 2))))
+                (set! scope (array-ref copy (+ scope 4))))
+              (when
+                (= tag tli.demand-lambda)
+                (set! (array-ref copy (+ at 4)) scope)
+                (set! scope at))
+              (for [k (iterator.range at (+ at 4))]
+                (set! (array-ref copy k) (array-ref program.slots k)))
+              (when
+                (tli.tli-contract-reference? tag)
+                (let
+                  [target (array-ref program.slots (+ at 1))]
+                  [target-owner (tli-extract-owner ctx target)]
+                  (when
+                    (and
+                      (not (i64_map.contains? (& out.extracted) target))
+                      (!= target-owner module-id)
+                      (or
+                        generated
+                        (and
+                          (>=
+                            (tc.tc-tli-hydrated-module-provenance-id
+                              ctx
+                              target-owner)
+                            0)
+                          (not
+                            (tc.tc-tli-hydrated-symbol? ctx target-owner target)))))
+                    (indices.push-ref! (&mut pending) target))
+                  (set!
+                    (array-ref copy (+ at 1))
+                    (tli-contract-id! out ctx roots target))))))
+          (when (= (array-ref copy 2) 2) (set! (array-ref copy 2) 0))
+          (set! (array-ref copy 4) (tli-contract-id! out ctx roots declaration))
+          (call_sets.push-ref! (&mut out.contracts) copy))))))
 
 (define (tli-extract-finish-module
   [source : (& TliSource)]
@@ -3447,6 +3485,7 @@
         _
         _
         wsets
+        _
         _
         _
         _
@@ -3506,6 +3545,7 @@
     (write_sets.new)
     (i64_map.with-capacity 0)
     (indices.new)
+    (i64_map.with-capacity 0)
     (i64_map.with-capacity 0)
     (strings.new)
     (call_sets.new)))
@@ -3916,7 +3956,6 @@
     [modules : (__tl_dyn-array tli.TliModuleRecord)
       (__tl_make-array tli.TliModuleRecord count)]
     [root-type-slots : str_map.Map (str_map.with-capacity 16)]
-    [pending (indices.new)]
     [extracted-bodies : compact_bodies.Vec (compact_bodies.new)]
     [lower-state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [names : lower.LowerNameCache
@@ -4007,26 +4046,20 @@
                     sources
                     (& root-type-slots)
                     (& root-origins))]
-                (set! pending.len 0)
-                (indices.push-ref! (&mut pending) index)
-                (let
-                  [cursor : i64 0]
-                  (while (< cursor pending.len)
-                    (let
-                      [d (indices.get (& pending) cursor -1)]
-                      (tli-extract-contract!
-                        (&mut (array-ref records slot))
-                        ctx
-                        (& roots)
-                        module-id
-                        (&mut pending)
-                        d
-                        (& (array-ref facts.contracts d))))
-                    (+= cursor 1)))
+                [ow (tc.tc-context-with-nominal-owner-index-module ctx index)]
+                (tli-extract-contracts!
+                  (&mut (array-ref records slot))
+                  ctx
+                  ow
+                  (& roots)
+                  module-id
+                  index
+                  package-archive
+                  (& facts.contracts))
                 (tli-extract-decl!
                   (&mut (array-ref records slot))
                   (&mut extracted-bodies)
-                  (tc.tc-context-with-nominal-owner-index-module ctx index)
+                  ow
                   (& roots)
                   env
                   companion

@@ -561,7 +561,10 @@
       (tli.TliContracts
         (__tl_make-array "fixture" "run")
         (__tl_make-array rows)))
-    (hydrate.tli-hydrate-record-call-sets! (&mut facts) (& record))
+    (hydrate.tli-hydrate-record-call-sets! (&mut facts) (& record) true)
+    (test.assert-false facts.package-contracts "standard library contracts")
+    (hydrate.tli-hydrate-record-call-sets! (&mut facts) (& record) false)
+    (test.assert-true facts.package-contracts "package contracts")
     (let
       [code (& (array-ref facts.contracts.slots 0))]
       (test.assert-i64-eq

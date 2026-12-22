@@ -1201,6 +1201,8 @@
   (arena-call-types call_type_vec.Vec)
   (arena-call-sets archive_symbols_vec.Vec)
   (contracts archive_symbols_vec.Vec)
+  ;; Some contract is not the standard library's.
+  (package-contracts bool)
   ;; The `arena-call-sets` slot of row 0 of the record being projected.
   (arena-call-set-base i64)
   ;; The slot of each projected record's `assumed-call-set`.
@@ -1234,6 +1236,7 @@
     (call_type_vec.new)
     (archive_symbols_vec.new)
     (archive_symbols_vec.new)
+    false
     0
     (tli_i64_vec.new)
     (__tl_make-array (__tl_dyn-array TliHydratedGlobalWrite) 0)))
@@ -2849,41 +2852,44 @@
 ;; record's global write sets for its summaries.
 (define (tli-hydrate-record-call-sets!
   [facts : (&mut TliHydratedFacts)]
-  [record : (& record tli.TliModuleRecord)]) : unit
+  [record : (& record tli.TliModuleRecord)]
+  [is-stdlib : bool]) : unit
   (let
     [type-base : i64 (call_type_vec.len (& facts.arena-call-types))]
     ;; Keep canonical identities until all projected records are available.
     ;; Installing checks never forces a provider or requests a companion.
-    (let
-      [table (& record.contracts)]
-      [ids (__tl_make-array i64 (array-length table.names))]
-      (for [i (iterator.range 0 (/ (array-length ids) 2))]
-        (let
-          [k (* i 2)]
-          (set!
-            (array-ref ids k)
-            (csym.compiler-symbol-module-key-id-by-id
-              (tli-hydrate-name (& (array-ref table.names k)))
-              (tli-hydrate-name (& (array-ref table.names (+ k 1))))))))
-      (for [i (iterator.range 0 (array-length table.programs))]
-        (let
-          [src (& (array-ref table.programs i))]
-          [copy (__tl_make-array i64 (array-length (deref src)))]
-          (for [j (iterator.range 0 (array-length copy))]
-            (let
-              [v (array-ref (deref src) j)]
-              (set!
-                (array-ref copy j)
-                (cond
-                  [(or
-                      (= j 4)
-                      (and
-                        (= (% j 5) 1)
-                        (tli.tli-contract-reference? (array-ref copy (- j 1)))))
-                    (array-ref ids v)]
-                  [(= (% j 5) 4) -1]
-                  [else v]))))
-          (archive_symbols_vec.push-ref! (&mut facts.contracts) copy))))
+    (when
+      (> (array-length record.contracts.programs) 0)
+      (unless is-stdlib (set! facts.package-contracts true))
+      (let
+        [table (& record.contracts)]
+        [ids (__tl_make-array i64 (array-length table.names))]
+        (for [i (iterator.range 0 (/ (array-length ids) 2))]
+          (let
+            [k (* i 2)]
+            (set!
+              (array-ref ids k)
+              (csym.compiler-symbol-module-key-id-by-id
+                (tli-hydrate-name (& (array-ref table.names k)))
+                (tli-hydrate-name (& (array-ref table.names (+ k 1))))))))
+        (for [i (iterator.range 0 (array-length table.programs))]
+          (let
+            [ps (array-ref table.programs i)]
+            [len (array-length ps)]
+            [copy (__tl_make-array i64 len)]
+            (for [k (iterator.range 0 (/ len 5))]
+              (let
+                [at (* k 5)]
+                (for [j (iterator.range 0 4)]
+                  (set! (array-ref copy (+ at j)) (array-ref ps (+ at j))))
+                (when
+                  (tli.tli-contract-reference? (array-ref ps at))
+                  (set!
+                    (array-ref copy (+ at 1))
+                    (array-ref ids (array-ref ps (+ at 1)))))
+                (set! (array-ref copy (+ at 4)) -1)))
+            (set! (array-ref copy 4) (array-ref ids (array-ref ps 4)))
+            (archive_symbols_vec.push-ref! (&mut facts.contracts) copy)))))
     (set!
       facts.arena-call-set-base
       (archive_symbols_vec.len (& facts.arena-call-sets)))
@@ -2999,7 +3005,7 @@
       (unsafe
         (arena.from-raw-handle facts.owner-arena))
       (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id prov-id)
-      (tli-hydrate-record-call-sets! facts record))
+      (tli-hydrate-record-call-sets! facts record is-stdlib))
     (tli-hydrate-push-decl!
       decls
       paths

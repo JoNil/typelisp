@@ -7990,8 +7990,10 @@ other function value, and, for a call that passes on the calling function's own
 function parameter, its result, that function's locals, and, inside an arena
 scope, all it may store. Inside an `in-arena` whose
 arena has no region (a bare handle that is neither a tracked owner nor
-branded), a fresh allocation lands in that arena, not the caller's; a value
-brought in from outside it still counts. A call through a function value follows
+branded), a fresh allocation belongs to the selected arena. The handle can
+select the caller's current arena. Stores into globals and through writable
+arguments count when that choice can outlive the scope. A value brought
+in from outside the scope still counts. A call through a function value follows
 the possible targets of that value, including aliases and shadowing locals.
 The function value itself counts as an argument, so a closure capturing a
 mutable reference is checked like one. Capturing only scalars, strings or
@@ -8018,6 +8020,9 @@ callee may store or return it.
 
 A package interface records the callback calls of each function, including
 the arguments passed at each call and the arena scope in which it runs.
+Version 15 encodes contract words as canonical unsigned 32-bit LEB128.
+A function summary may certify an empty contract in place of a program.
+An absent program alone gives no such guarantee.
 The check substitutes the actual callback values at each use, including
 uses through returned functions, captured bindings, global slots and
 writable arguments (#12028, #12037, #12044). Separate calls to a shared

@@ -698,6 +698,39 @@
       (tli.TliDecodeError.OffsetOutOfRange))))
 
 (test
+  tli-callback-contract-unsigned-leb128
+  (let
+    [bundle (tli-test-bundle false)]
+    (let
+      [p (&mut (array-ref (array-ref bundle.modules 0).contracts.programs 0))]
+      (set! (array-ref (deref p) 1) tli.demand-open-arity)
+      (set! (array-ref (deref p) 6) 127)
+      (set! (array-ref (deref p) 11) 128))
+    (let
+      [bytes (codec.tli-encode-bundle (& bundle))]
+      [decoded (tli-test-round-trip (& bytes))]
+      [p (& (array-ref (array-ref decoded.modules 0).contracts.programs 0))]
+      [at (tli-test-record (& bytes))]
+      (test.assert-i64-eq (array-ref (deref p) 1) 4294967295 "maximum u32")
+      (test.assert-i64-eq (array-ref (deref p) 6) 127 "one byte")
+      (test.assert-i64-eq (array-ref (deref p) 11) 128 "two bytes")
+      (while (and
+        (< (+ at 5) (array-length bytes))
+        (not
+          (and
+            (= (le.read-u32 (& bytes) at) 4294967295)
+            (= (array-ref bytes (+ at 4)) (cast 15 : u8)))))
+        (+= at 1))
+      (test.assert-true
+        (< (+ at 5) (array-length bytes))
+        "canonical five-byte word")
+      (for [b (iterator.range 0 2)]
+        ;; Redundant zero extension and a bit outside u32.
+        (set! (array-ref bytes (+ at 4)) (cast (* b 16) : u8))
+        (tli-test-refresh-module! (&mut bytes) 0)
+        (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))))
+
+(test
   tli-rejects-malformed-callback-contracts
   (for [k (iterator.range 0 10)]
     (let

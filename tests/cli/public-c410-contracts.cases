@@ -270,3 +270,1130 @@ step nested-closure
 run compile "{{dir}}/app/nested.tl" --extra-tli "{{dir}}/left.tli" --target {{host-target}} -o "{{dir}}/out.s"
 exit nonzero
 stderr contains error[E0205]
+
+case callback-contract-places
+file lib/root.tl
+(import hooks)
+(import slot)
+(define (main) : i64 0)
+end-file
+file lib/hooks.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (noop) : unit unit)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (chosen) : unit
+  (in-arena (arena.current) (set! saved (string.append "a" "b"))))
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+(defstruct Cell (s String))
+(define (chosen-arg [out : (&mut r Cell)]) : unit
+  (in-arena (arena.current) (set! (deref out).s (string.append "a" "b"))))
+(define (keep-arg [out : (&mut r Cell)]) : unit
+  (set! (deref out).s (string.append "a" "b")))
+(define (scoped-arg [f : (-> (&mut r Cell) unit)] [out : (&mut r Cell)]) : unit
+  (with-arena z (f out)))
+(defdispatch disp (scalar keep-arg) (avx2 keep-arg))
+(define (keep-ptr [p : (MutPtr Cell)]) : unit
+  (unsafe (set! (deref p).s (string.append "a" "b"))))
+(defstruct PtrGuard (:cleanup drop-pg) (p (MutPtr Cell) (:cleanup keep-ptr)))
+(define (scoped-pg [f : (-> PtrGuard unit)] [g : PtrGuard]) : unit
+  (with-arena z (f g)))
+(extern (c-both [f : (MutPtr (-> unit))] [g : (MutPtr (-> unit))]) : unit (:symbol "c_both"))
+(define (wrap [f : (MutPtr (-> unit))] [g : (MutPtr (-> unit))]) : unit
+  (unsafe (c-both f g)))
+end-file
+file lib/slot.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define slot : (-> unit) noop)
+(define (run-slot) : unit (slot))
+(define (install [f : (-> unit)]) : unit (set! slot f))
+(define (fire) : unit (with-arena z (run-slot)))
+end-file
+file lib/use.tl
+(import hooks as h)
+(import stdlib.arena)
+(define (plain [f : (-> unit)]) : unit (f))
+(defstruct Pair (r (MutPtr (-> unit))) (f (-> unit)))
+(define (extract [p : (&mut p Pair)]) : (-> unit) (deref p).f)
+(cfg ref (defstruct RefPair (:lifetimes a) (r (&mut a (-> unit))) (f (-> unit))))
+(cfg ref (define (extract-ref [p : (&mut (RefPair a))]) : (-> unit) (deref p).f))
+(cfg ref (define (go [r : (&mut a (-> unit))] [f : (-> unit)]) : unit
+  (let [pair (RefPair r f)] (h.scoped (extract-ref (&mut pair))))))
+(define (main) : i64
+  (cfg direct (with-arena z (h.chosen)))
+  (cfg local (let [f h.chosen] (with-arena z (f))))
+  (cfg via (with-arena z (plain h.chosen)))
+  (cfg lambda-call (h.scoped (lambda () : unit (h.chosen))))
+  (plain h.chosen)
+  (let [c (h.Cell "")]
+    (cfg arg (with-arena z (h.chosen-arg (&mut c))))
+    (cfg pass (h.scoped-arg h.chosen-arg (&mut c)))
+    (cfg dispatch (h.scoped-arg h.disp (&mut c)))
+    (cfg cleanup (h.scoped-pg h.drop-pg (h.PtrGuard (unsafe (ptr-addr-of c)))))
+    (h.chosen-arg (&mut c)))
+  (let [a : (-> unit) h.noop]
+    [b : (-> unit) h.keep]
+    [pa (unsafe (ptr-addr-of a))]
+    [pb (unsafe (ptr-addr-of b))]
+    [pair (Pair pa (cfg raw h.keep h.noop))]
+    (h.scoped (extract (&mut pair)))
+    (cfg ref (go (&mut a) h.keep))
+    (cfg first (h.wrap pb pa))
+    (cfg second (h.wrap pa pb))
+    (h.wrap pa pa))
+  0)
+end-file
+file app/safe.tl
+(import hooks as h)
+(define (main) : i64 (h.scoped h.noop) (h.chosen) 0)
+end-file
+file app/direct.tl
+(import hooks as h)
+(import stdlib.arena)
+(define (main) : i64 (with-arena z (h.chosen)) 0)
+end-file
+file lib/global.tl
+(import hooks as h)
+(import slot)
+(define (main) : i64 (slot.install h.chosen) (slot.fire) 0)
+end-file
+file app/global.tl
+(import hooks as h)
+(import slot)
+(define (main) : i64 (slot.install h.chosen) (slot.fire) 0)
+end-file
+file lib/closure.tl
+(import hooks as h)
+(import slot)
+(define (make-k [f : (-> unit)]) : (-> unit) (lambda () : unit (f)))
+(define (main) : i64 (slot.install (make-k h.keep)) (slot.fire) 0)
+end-file
+file app/closure.tl
+(import hooks as h)
+(import slot)
+(define (make-k [f : (-> unit)]) : (-> unit) (lambda () : unit (f)))
+(define (main) : i64 (slot.install (make-k h.keep)) (slot.fire) 0)
+end-file
+file app/arg.tl
+(import hooks as h)
+(define (main) : i64 (let [c (h.Cell "")] (with-arena z (h.chosen-arg (&mut c)))) 0)
+end-file
+file app/pass.tl
+(import hooks as h)
+(define (main) : i64 (let [c (h.Cell "")] (h.scoped-arg h.chosen-arg (&mut c))) 0)
+end-file
+file app/dispatch.tl
+(import hooks as h)
+(define (main) : i64 (let [c (h.Cell "")] (h.scoped-arg h.disp (&mut c))) 0)
+end-file
+file app/first.tl
+(import hooks as h)
+(define (main) : i64 (let [a : (-> unit) h.noop] [b : (-> unit) h.keep]
+    [pa (unsafe (ptr-addr-of a))] [pb (unsafe (ptr-addr-of b))]
+    (h.wrap pb pa)) 0)
+end-file
+file app/second.tl
+(import hooks as h)
+(define (main) : i64 (let [a : (-> unit) h.noop] [b : (-> unit) h.keep]
+    [pa (unsafe (ptr-addr-of a))] [pb (unsafe (ptr-addr-of b))]
+    (h.wrap pa pb)) 0)
+end-file
+file run/root.tl
+(import invoke)
+(define (main) : i64 0)
+end-file
+file run/invoke.tl
+(define (plain [f : (-> unit)]) : unit (f))
+end-file
+file app/two.tl
+(import hooks)
+(import invoke)
+(import stdlib.arena)
+(define (main) : i64 (with-arena z (invoke.plain hooks.noop)) 0)
+end-file
+file app/two-bad.tl
+(import hooks)
+(import invoke)
+(import stdlib.arena)
+(define (main) : i64 (with-arena z (invoke.plain hooks.chosen)) 0)
+end-file
+file drain.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+(defstruct CbGuard (:cleanup close-cbguard) (f (-> unit) (:cleanup scoped)))
+(define (drain) : CbGuard
+  (let [arr (array (CbGuard noop) (CbGuard (cfg bad keep noop)))]
+    (for [x arr] (return x)))
+  (CbGuard noop))
+end-file
+file raw.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+(define (unknown) : (Ptr (-> unit)) (unsafe (int->ptr (cast 0 : u64) : (Ptr (-> unit)))))
+(defstruct Slot (f (-> unit)))
+(define (erase [src : (__tl_dyn-array Slot)]) : u64
+  (let [xs src]
+    (cfg push (__tl_array-push! xs (Slot keep)))
+    (unsafe (ptr->int (ptr-addr-of xs)))))
+(define (main) : i64
+  (cfg null (let [p (if true (unknown) (ptr-null : (Ptr (-> unit))))]
+    (scoped (unsafe (ptr-read p)))))
+  (cfg join (scoped (if true (unsafe (ptr-read (unknown))) noop)))
+  (let [a : (__tl_dyn-array Slot) (__tl_make-array)]
+    (__tl_array-push! a (Slot noop))
+    (let [_ (erase a)] 0)))
+end-file
+step use-safe
+run check "{{dir}}/lib/use.tl" --target {{host-target}}
+exit 0
+step use-direct
+run check "{{dir}}/lib/use.tl" --cfg direct --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-local
+run check "{{dir}}/lib/use.tl" --cfg local --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-global
+run check "{{dir}}/lib/global.tl" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-closure
+run check "{{dir}}/lib/closure.tl" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-via
+run check "{{dir}}/lib/use.tl" --cfg via --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-lambda-call
+run check "{{dir}}/lib/use.tl" --cfg lambda-call --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-arg
+run check "{{dir}}/lib/use.tl" --cfg arg --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-pass
+run check "{{dir}}/lib/use.tl" --cfg pass --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-dispatch
+run check "{{dir}}/lib/use.tl" --cfg dispatch --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-cleanup
+run check "{{dir}}/lib/use.tl" --cfg cleanup --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-raw
+run check "{{dir}}/lib/use.tl" --cfg raw --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-ref
+run check "{{dir}}/lib/use.tl" --cfg ref --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-first
+run check "{{dir}}/lib/use.tl" --cfg first --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step use-second
+run check "{{dir}}/lib/use.tl" --cfg second --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step raw-safe
+run check "{{dir}}/raw.tl" --target {{host-target}}
+exit 0
+step raw-null
+run check "{{dir}}/raw.tl" --cfg null --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step raw-join
+run check "{{dir}}/raw.tl" --cfg join --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step raw-push
+run check "{{dir}}/raw.tl" --cfg push --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step drain-safe
+run check "{{dir}}/drain.tl" --target {{host-target}}
+exit 0
+step drain-bad
+run check "{{dir}}/drain.tl" --cfg bad --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step drain-tli
+run compile "{{dir}}/drain.tl" --cfg bad --emit-tli -o "{{dir}}/drain.tli" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step emit-lib
+run compile "{{dir}}/lib/root.tl" --emit-tli -o "{{dir}}/lib.tli" --target {{host-target}}
+exit 0
+step emit-run
+run compile "{{dir}}/run/root.tl" --emit-tli -o "{{dir}}/run.tli" --target {{host-target}}
+exit 0
+step tli-safe
+run compile "{{dir}}/app/safe.tl" --extra-tli "{{dir}}/lib.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step tli-direct
+run compile "{{dir}}/app/direct.tl" --extra-tli "{{dir}}/lib.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step tli-global
+run compile "{{dir}}/app/global.tl" --extra-tli "{{dir}}/lib.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step tli-closure
+run compile "{{dir}}/app/closure.tl" --extra-tli "{{dir}}/lib.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step tli-arg
+run compile "{{dir}}/app/arg.tl" --extra-tli "{{dir}}/lib.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step tli-pass
+run compile "{{dir}}/app/pass.tl" --extra-tli "{{dir}}/lib.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step tli-dispatch
+run compile "{{dir}}/app/dispatch.tl" --extra-tli "{{dir}}/lib.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step tli-first
+run compile "{{dir}}/app/first.tl" --extra-tli "{{dir}}/lib.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step tli-second
+run compile "{{dir}}/app/second.tl" --extra-tli "{{dir}}/lib.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step lib-run-safe
+run compile "{{dir}}/app/two.tl" --extra-tli "{{dir}}/lib.tli" --extra-tli "{{dir}}/run.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step lib-run-bad
+run compile "{{dir}}/app/two-bad.tl" --extra-tli "{{dir}}/lib.tli" --extra-tli "{{dir}}/run.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step run-lib-safe
+run compile "{{dir}}/app/two.tl" --extra-tli "{{dir}}/run.tli" --extra-tli "{{dir}}/lib.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step run-lib-bad
+run compile "{{dir}}/app/two-bad.tl" --extra-tli "{{dir}}/run.tli" --extra-tli "{{dir}}/lib.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+
+# What a closure captures outlives the arena scope it is called in, however
+# the closure gets there. The safe twin stores a scalar the same way.
+case callback-contract-captures
+file lib/root.tl
+(import hold)
+(define (main) : i64 0)
+end-file
+file lib/hold.tl
+(define (noop) : unit unit)
+(define (apply [f : (-> unit)]) : unit (f))
+(define (apply-twice [f : (-> unit)]) : unit (apply f))
+(defstruct Held (f (-> unit)))
+(define (apply-held [h : Held]) : unit (h.f))
+(define (apply-held-ref [h : (& Held)]) : unit (h.f))
+(define slot : (-> unit) noop)
+(define (install [f : (-> unit)]) : unit (set! slot f))
+(define (current) : (-> unit) slot)
+(define (fire) : unit (slot))
+(define (fire-twice) : unit (fire))
+(define (fire-arg) : unit (apply slot))
+(define (fire-get) : unit ((current)))
+end-file
+file app/direct-safe.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).n 1))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (with-arena z (f)))
+  0)
+end-file
+file app/direct-bad.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).s (string.append "a" "b")))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (with-arena z (f)))
+  0)
+end-file
+file app/alias-safe.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).n 1))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (let [g f] (with-arena z (g))))
+  0)
+end-file
+file app/alias-bad.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).s (string.append "a" "b")))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (let [g f] (with-arena z (g))))
+  0)
+end-file
+file app/two-hops-safe.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).n 1))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (with-arena z (hold.apply-twice f)))
+  0)
+end-file
+file app/two-hops-bad.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).s (string.append "a" "b")))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (with-arena z (hold.apply-twice f)))
+  0)
+end-file
+file app/field-safe.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).n 1))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (let [h (hold.Held f)] (with-arena z (h.f))))
+  0)
+end-file
+file app/field-bad.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).s (string.append "a" "b")))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (let [h (hold.Held f)] (with-arena z (h.f))))
+  0)
+end-file
+file app/held-safe.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).n 1))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (let [h (hold.Held f)] (with-arena z (hold.apply-held h))))
+  0)
+end-file
+file app/held-bad.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).s (string.append "a" "b")))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (let [h (hold.Held f)] (with-arena z (hold.apply-held h))))
+  0)
+end-file
+file app/held-ref-safe.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).n 1))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (let [h (hold.Held f)] (with-arena z (hold.apply-held-ref (& h)))))
+  0)
+end-file
+file app/held-ref-bad.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).s (string.append "a" "b")))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (let [h (hold.Held f)] (with-arena z (hold.apply-held-ref (& h)))))
+  0)
+end-file
+file app/wrapped-safe.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).n 1))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (let [g (lambda () : unit (f))] (with-arena z (hold.apply g))))
+  0)
+end-file
+file app/wrapped-bad.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).s (string.append "a" "b")))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (let [g (lambda () : unit (f))] (with-arena z (hold.apply g))))
+  0)
+end-file
+file app/fire-safe.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).n 1))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (hold.install f) (with-arena z (hold.fire)))
+  0)
+end-file
+file app/fire-bad.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).s (string.append "a" "b")))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (hold.install f) (with-arena z (hold.fire)))
+  0)
+end-file
+file app/fire-twice-safe.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).n 1))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (hold.install f) (with-arena z (hold.fire-twice)))
+  0)
+end-file
+file app/fire-twice-bad.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).s (string.append "a" "b")))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (hold.install f) (with-arena z (hold.fire-twice)))
+  0)
+end-file
+file app/fire-arg-safe.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).n 1))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (hold.install f) (with-arena z (hold.fire-arg)))
+  0)
+end-file
+file app/fire-arg-bad.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).s (string.append "a" "b")))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (hold.install f) (with-arena z (hold.fire-arg)))
+  0)
+end-file
+file app/fire-get-safe.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).n 1))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (hold.install f) (with-arena z (hold.fire-get)))
+  0)
+end-file
+file app/fire-get-bad.tl
+(import hold)
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Cell (s String) (n i64))
+(define (capture [p : (MutPtr Cell)]) : (-> unit)
+  (lambda () : unit (unsafe (set! (deref p).s (string.append "a" "b")))))
+(define (main) : i64
+  (let [c (Cell "" 0)] [f (capture (unsafe (ptr-addr-of c)))]
+    (hold.install f) (with-arena z (hold.fire-get)))
+  0)
+end-file
+step emit
+run compile "{{dir}}/lib/root.tl" --emit-tli -o "{{dir}}/hold.tli" --target {{host-target}}
+exit 0
+step direct-safe
+run check "{{dir}}/app/direct-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step direct-safe-tli
+run compile "{{dir}}/app/direct-safe.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step direct-bad
+run check "{{dir}}/app/direct-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step direct-bad-tli
+run compile "{{dir}}/app/direct-bad.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step alias-safe
+run check "{{dir}}/app/alias-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step alias-safe-tli
+run compile "{{dir}}/app/alias-safe.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step alias-bad
+run check "{{dir}}/app/alias-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step alias-bad-tli
+run compile "{{dir}}/app/alias-bad.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step two-hops-safe
+run check "{{dir}}/app/two-hops-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step two-hops-safe-tli
+run compile "{{dir}}/app/two-hops-safe.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step two-hops-bad
+run check "{{dir}}/app/two-hops-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step two-hops-bad-tli
+run compile "{{dir}}/app/two-hops-bad.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-safe
+run check "{{dir}}/app/field-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step field-safe-tli
+run compile "{{dir}}/app/field-safe.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step field-bad
+run check "{{dir}}/app/field-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-bad-tli
+run compile "{{dir}}/app/field-bad.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step held-safe
+run check "{{dir}}/app/held-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step held-safe-tli
+run compile "{{dir}}/app/held-safe.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step held-bad
+run check "{{dir}}/app/held-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step held-bad-tli
+run compile "{{dir}}/app/held-bad.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step held-ref-safe
+run check "{{dir}}/app/held-ref-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step held-ref-safe-tli
+run compile "{{dir}}/app/held-ref-safe.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step held-ref-bad
+run check "{{dir}}/app/held-ref-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step held-ref-bad-tli
+run compile "{{dir}}/app/held-ref-bad.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step wrapped-safe
+run check "{{dir}}/app/wrapped-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step wrapped-safe-tli
+run compile "{{dir}}/app/wrapped-safe.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step wrapped-bad
+run check "{{dir}}/app/wrapped-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step wrapped-bad-tli
+run compile "{{dir}}/app/wrapped-bad.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fire-safe
+run check "{{dir}}/app/fire-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step fire-safe-tli
+run compile "{{dir}}/app/fire-safe.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step fire-bad
+run check "{{dir}}/app/fire-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fire-bad-tli
+run compile "{{dir}}/app/fire-bad.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fire-twice-safe
+run check "{{dir}}/app/fire-twice-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step fire-twice-safe-tli
+run compile "{{dir}}/app/fire-twice-safe.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step fire-twice-bad
+run check "{{dir}}/app/fire-twice-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fire-twice-bad-tli
+run compile "{{dir}}/app/fire-twice-bad.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fire-arg-safe
+run check "{{dir}}/app/fire-arg-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step fire-arg-safe-tli
+run compile "{{dir}}/app/fire-arg-safe.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step fire-arg-bad
+run check "{{dir}}/app/fire-arg-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fire-arg-bad-tli
+run compile "{{dir}}/app/fire-arg-bad.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fire-get-safe
+run check "{{dir}}/app/fire-get-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step fire-get-safe-tli
+run compile "{{dir}}/app/fire-get-safe.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step fire-get-bad
+run check "{{dir}}/app/fire-get-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fire-get-bad-tli
+run compile "{{dir}}/app/fire-get-bad.tl" --extra-tli "{{dir}}/hold.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+
+# A local arena handle stands for its initializer only while nothing changes it.
+case callback-contract-handles
+file pool.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.iterator)
+(define saved : String "")
+(define raw : i64 0)
+(define pool : arena.Arena (arena.make))
+(define (get-pool) : arena.Arena pool)
+(define (select [h : (&mut arena.Arena)]) : unit (set! (deref h) (arena.current)))
+(define (keep) : unit
+  (let [h (cfg from-raw (unsafe (arena.from-raw-handle raw)) (get-pool))]
+    (cfg (any reassigned from-raw) (set! h (arena.current)))
+    (cfg branch (when (= raw 0) (set! h (arena.current))))
+    (cfg lent (select (&mut h)))
+    (for [_ (iterator.range 0 2)]
+      (set! saved (in-arena h (string.append "a" "b")))
+      (cfg loop (set! h (arena.current))))))
+(define (main) : i64 (with-arena z (keep)) 0)
+end-file
+step unchanged
+run check "{{dir}}/pool.tl" --target {{host-target}}
+exit 0
+step reassigned
+run check "{{dir}}/pool.tl" --cfg reassigned --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step branch
+run check "{{dir}}/pool.tl" --cfg branch --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step from-raw
+run check "{{dir}}/pool.tl" --cfg from-raw --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step lent
+run check "{{dir}}/pool.tl" --cfg lent --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loop
+run check "{{dir}}/pool.tl" --cfg loop --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+
+# No call here takes a callback, and each library is safe alone. The program is
+# the first to see one library arm the slot the other fires inside its arena.
+case callback-contract-between-libraries
+file slots/root.tl
+(import slots)
+(define (main) : i64 0)
+end-file
+file slots/slots.tl
+(define (noop) : unit unit)
+(define slot : (-> unit) noop)
+(define (install [f : (-> unit)]) : unit (set! slot f))
+end-file
+file arm/root.tl
+(import arm)
+(define (main) : i64 0)
+end-file
+file arm/arm.tl
+(import slots)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (arm) : unit (slots.install keep))
+(define (disarm) : unit (slots.install slots.noop))
+end-file
+file fire/root.tl
+(import fire)
+(define (main) : i64 0)
+end-file
+file fire/fire.tl
+(import slots)
+(import stdlib.arena)
+(define (fire) : unit (with-arena z (slots.slot)))
+end-file
+file app/safe.tl
+(import arm)
+(import fire)
+(define (main) : i64 (arm.disarm) (fire.fire) 0)
+end-file
+file app/bad.tl
+(import arm)
+(import fire)
+(define (main) : i64 (arm.arm) (fire.fire) 0)
+end-file
+step emit-slots
+run compile "{{dir}}/slots/root.tl" --emit-tli -o "{{dir}}/slots.tli" --target {{host-target}}
+exit 0
+step emit-arm
+run compile "{{dir}}/arm/root.tl" --extra-tli "{{dir}}/slots.tli" --emit-tli -o "{{dir}}/arm.tli" --target {{host-target}}
+exit 0
+step emit-fire
+run compile "{{dir}}/fire/root.tl" --extra-tli "{{dir}}/slots.tli" --emit-tli -o "{{dir}}/fire.tli" --target {{host-target}}
+exit 0
+step safe-source
+run check "{{dir}}/app/safe.tl" --stdlib-root "{{dir}}/slots" --stdlib-root "{{dir}}/arm" --stdlib-root "{{dir}}/fire" --target {{host-target}}
+exit 0
+step safe-arm-fire
+run compile "{{dir}}/app/safe.tl" --extra-tli "{{dir}}/slots.tli" --extra-tli "{{dir}}/arm.tli" --extra-tli "{{dir}}/fire.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step safe-fire-arm
+run compile "{{dir}}/app/safe.tl" --extra-tli "{{dir}}/slots.tli" --extra-tli "{{dir}}/fire.tli" --extra-tli "{{dir}}/arm.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step bad-source
+run check "{{dir}}/app/bad.tl" --stdlib-root "{{dir}}/slots" --stdlib-root "{{dir}}/arm" --stdlib-root "{{dir}}/fire" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step bad-arm-fire
+run compile "{{dir}}/app/bad.tl" --extra-tli "{{dir}}/slots.tli" --extra-tli "{{dir}}/arm.tli" --extra-tli "{{dir}}/fire.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step bad-fire-arm
+run compile "{{dir}}/app/bad.tl" --extra-tli "{{dir}}/slots.tli" --extra-tli "{{dir}}/fire.tli" --extra-tli "{{dir}}/arm.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+
+# An address of an aggregate reaches its fields and what they point to. What an
+# installer leaves in the slot it was lent does not make its next call new.
+case callback-contract-lent-aggregates
+file lib/root.tl
+(import lent)
+(define (main) : i64 0)
+end-file
+file lib/lent.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define (nop2) : unit unit)
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+(defstruct Pair (r (MutPtr (-> unit))) (f (-> unit)))
+(defstruct Slot (f (-> unit)))
+(define (extract [p : (&mut Pair)]) : (-> unit) (deref p).f)
+(define (install [p : (&mut Pair)] [f : (-> unit)]) : unit (set! (deref p).f f))
+(define (relay [p : (&mut Pair)] [f : (-> unit)]) : unit (install p f))
+(define (wrap [p : (&mut Slot)] [f : (-> unit)]) : unit (set! (deref p).f (lambda () : unit (f))))
+(define (wrap-n [p : (&mut Slot)] [f : (-> unit)] [n : i64]) : unit
+  (if (= n 0) unit (begin (wrap p f) (wrap-n p f (- n 1)))))
+end-file
+file app/field-safe.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) h.noop]
+    (let [q (h.Pair pa cb)] (h.scoped (h.extract (&mut q)))))
+  0)
+end-file
+file app/field-bad.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) keep]
+    (let [q (h.Pair pa cb)] (h.scoped (h.extract (&mut q)))))
+  0)
+end-file
+file app/later-safe.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) h.noop]
+    (set! pair.f cb) (h.scoped (h.extract (&mut pair))))
+  0)
+end-file
+file app/later-bad.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) keep]
+    (set! pair.f cb) (h.scoped (h.extract (&mut pair))))
+  0)
+end-file
+file app/install-safe.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) h.noop]
+    (h.install (&mut pair) cb) (h.scoped pair.f))
+  0)
+end-file
+file app/install-bad.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) keep]
+    (h.install (&mut pair) cb) (h.scoped pair.f))
+  0)
+end-file
+file app/relay-safe.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) h.noop]
+    (h.relay (&mut same) cb) (h.scoped (h.extract (&mut same))))
+  0)
+end-file
+file app/relay-bad.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) keep]
+    (h.relay (&mut same) cb) (h.scoped (h.extract (&mut same))))
+  0)
+end-file
+file app/wrap-safe.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) h.noop]
+    (h.wrap (&mut slot) cb) (h.scoped slot.f))
+  0)
+end-file
+file app/wrap-bad.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) keep]
+    (h.wrap (&mut slot) cb) (h.scoped slot.f))
+  0)
+end-file
+file app/wrap-n-safe.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) h.noop]
+    (h.wrap-n (&mut slot) cb 3) (h.scoped slot.f))
+  0)
+end-file
+file app/wrap-n-bad.tl
+(import lent as h)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (main) : i64
+  (let [a : (-> unit) h.noop] [pa (unsafe (ptr-addr-of a))]
+    [pair (h.Pair pa h.nop2)] [same (h.Pair pa h.noop)] [slot (h.Slot h.noop)] [cb : (-> unit) keep]
+    (h.wrap-n (&mut slot) cb 3) (h.scoped slot.f))
+  0)
+end-file
+step emit
+run compile "{{dir}}/lib/root.tl" --emit-tli -o "{{dir}}/lent.tli" --target {{host-target}}
+exit 0
+step field-safe
+run check "{{dir}}/app/field-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step field-safe-tli
+run compile "{{dir}}/app/field-safe.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step field-bad
+run check "{{dir}}/app/field-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-bad-tli
+run compile "{{dir}}/app/field-bad.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step later-safe
+run check "{{dir}}/app/later-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step later-safe-tli
+run compile "{{dir}}/app/later-safe.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step later-bad
+run check "{{dir}}/app/later-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step later-bad-tli
+run compile "{{dir}}/app/later-bad.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step install-safe
+run check "{{dir}}/app/install-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step install-safe-tli
+run compile "{{dir}}/app/install-safe.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step install-bad
+run check "{{dir}}/app/install-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step install-bad-tli
+run compile "{{dir}}/app/install-bad.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step relay-safe
+run check "{{dir}}/app/relay-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step relay-safe-tli
+run compile "{{dir}}/app/relay-safe.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step relay-bad
+run check "{{dir}}/app/relay-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step relay-bad-tli
+run compile "{{dir}}/app/relay-bad.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step wrap-safe
+run check "{{dir}}/app/wrap-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step wrap-safe-tli
+run compile "{{dir}}/app/wrap-safe.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step wrap-bad
+run check "{{dir}}/app/wrap-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step wrap-bad-tli
+run compile "{{dir}}/app/wrap-bad.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step wrap-n-safe
+run check "{{dir}}/app/wrap-n-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step wrap-n-safe-tli
+run compile "{{dir}}/app/wrap-n-safe.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step wrap-n-bad
+run check "{{dir}}/app/wrap-n-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step wrap-n-bad-tli
+run compile "{{dir}}/app/wrap-n-bad.tl" --extra-tli "{{dir}}/lent.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
