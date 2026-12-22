@@ -14,6 +14,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 . "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 . "$ROOT/scripts/lib-lsp-client.sh"
 gate_compiler
 

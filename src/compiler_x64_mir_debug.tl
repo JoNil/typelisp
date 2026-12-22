@@ -16,12 +16,27 @@
 (import (vector.vector cv.Line core) as cv_lines)
 (import (vector.vector cv.Function core) as cv_functions)
 
+;; One formal of a DWARF5 subprogram, as `.tl_dwarf_parameter` states it:
+;; its debug type (-1 hidden, -2 none) and the %rbp offsets of its first and
+;; second home words, 0 for none. `indirect` 1: the home holds its address.
+(defstruct MirDebugParam
+  (type i64)
+  (first i64)
+  (second i64)
+  (indirect i64)
+  (name String))
+
+(import (vector.vector MirDebugParam core) as dbg_params)
+
 ;; One committed MIR function's debug record (what the legacy optimized
 ;; emitter writes per function: `.loc`/`.cv_loc` rows, the `.cfi_*` frame and
 ;; the backtrace-map row). `function-id` (-1: none) names its CodeView function
 ;; and map row; `frame?` marks the Linux `push %rbp; mov %rsp, %rbp` prologue
 ;; whose call frame is described. Line rows are (instruction index, packed
-;; `file << 40 | line << 16 | column`) pairs in the unit's `locs`.
+;; `file << 40 | line << 16 | column`) pairs in the unit's `locs`; the row
+;; `mir-debug-loc-home` marks where the parameters have reached their homes.
+;; `decl-file` (0: none) makes it a DWARF5 subprogram `decl-name` with the
+;; `params` rows from `param-start` on.
 (defstruct MirDebugFn
   (function-id i64)
   (bt-name String)
@@ -30,7 +45,24 @@
   (column i64)
   (frame? bool)
   (loc-start i64)
-  (loc-count i64))
+  (loc-count i64)
+  (decl-file i64)
+  (decl-name String)
+  (param-start i64)
+  (param-count i64))
+
+;; No packed location: they are positive.
+(define mir-debug-loc-home : i64
+  -1)
+
+;; The CFA offset of every home row: past the prologue the CFA is %rbp + 16.
+(define mir-debug-home-cfa : i64
+  16)
+
+;; GNU as can still consume compile output for its line tables. The
+;; in-process assembler recognizes these directives before macros.
+(define (mir-debug-dwarf-macros) : String
+  "    .macro .tl_dwarf_unit file\n    .endm\n    .macro .tl_dwarf_function file, name\n    .endm\n    .macro .tl_dwarf_parameter type, offset, second, indirect, name\n    .endm\n    .macro .tl_dwarf_type tag, size, operand, name\n    .endm\n    .macro .tl_dwarf_member type, offset, name\n    .endm\n    .macro .tl_dwarf_home\n    .endm\n    .macro .tl_dwarf_home_end\n    .endm\n")
 
 (import (vector.vector MirDebugFn core) as dbg_fns)
 
@@ -43,7 +75,8 @@
   (cv-checksums bool)
   (cv-function-ids ids.Vec)
   (fns dbg_fns.Vec)
-  (locs ids.Vec))
+  (locs ids.Vec)
+  (params dbg_params.Vec))
 
 (defstruct MirDebugSinkData
   (home-arena i64)
@@ -62,7 +95,8 @@
     false
     (ids.new)
     (dbg_fns.new)
-    (ids.new)))
+    (ids.new)
+    (dbg_params.new)))
 
 (define (mir-debug-sink-ptr [handle : MirDebugSinkHandle]) : (MutPtr
     MirDebugSinkData)
@@ -202,9 +236,37 @@
               record.column
               record.frame?
               0
+              0
+              record.decl-file
+              (string.copy (& record.decl-name))
+              (deref ptr).unit.params.len
               0))
           (set! (deref ptr).unit.fns fns)
           index)))))
+
+;; Record the next formal of the last function pushed.
+(define (mir-debug-sink-push-param!
+  [handle : MirDebugSinkHandle]
+  [type : i64]
+  [first : i64]
+  [second : i64]
+  [indirect : i64]
+  [name : (& str)]) : unit
+  (let
+    [ptr : (MutPtr MirDebugSinkData) (mir-debug-sink-ptr handle)]
+    [home : arena.Arena (mir-debug-sink-home-arena ptr)]
+    (in-arena
+      home
+      (unsafe
+        (let
+          [fns : dbg_fns.Vec (deref ptr).unit.fns]
+          [params : dbg_params.Vec (deref ptr).unit.params]
+          (+= (array-ref fns.slots (- fns.len 1)).param-count 1)
+          (dbg_params.push-ref!
+            (&mut params)
+            (MirDebugParam type first second indirect (string.copy name)))
+          (set! (deref ptr).unit.fns fns)
+          (set! (deref ptr).unit.params params))))))
 
 ;; Attach the flat (instruction index, location) pairs of function `index`.
 (define (mir-debug-sink-set-fn-locs!
@@ -380,6 +442,11 @@
 (define mir-debug-kind-exit : i64
   4)
 
+;; `add $n, %rsp`: an epilogue frees the locals
+(define mir-debug-kind-free : i64
+  5)
+
+;; `homes?`: a DWARF5 subprogram, whose parameter homes end with the frame.
 ;; `epilogue`: 0 in the body, 1 after `pop %rbp`, 2 after the exit that ends
 ;; the epilogue (the next instruction, if any, starts a framed block again).
 (defstruct MirDebugEmit
@@ -387,11 +454,22 @@
   (loc i64)
   (loc-end i64)
   (prologue? bool)
+  (homes? bool)
   (pushes i64)
   (epilogue i64))
 
 (define (mir-debug-emit-none) : MirDebugEmit
-  (MirDebugEmit -1 0 0 false 0 0))
+  (MirDebugEmit -1 0 0 false false 0 0))
+
+(define (mir-debug-emit-new [index : i64] [f : (& MirDebugFn)] [frame? : bool]) : MirDebugEmit
+  (MirDebugEmit
+    index
+    (* f.loc-start 2)
+    (* (+ f.loc-start f.loc-count) 2)
+    frame?
+    (and frame? (> f.decl-file 0))
+    0
+    0))
 
 ;; x86 encoding -> DWARF x86-64 register number.
 (define (dwarf-register [r : i64]) : i64
@@ -418,14 +496,26 @@
     (when
       frame?
       (set! debug.frames true)
-      (dbg.record-action! debug image (dbg.Action.Start)))
-    (MirDebugEmit
-      index
-      (* f.loc-start 2)
-      (* (+ f.loc-start f.loc-count) 2)
-      frame?
-      0
-      0)))
+      (when
+        (> f.decl-file 0)
+        (dbg.record-action!
+          debug
+          image
+          (dbg.Action.Function f.decl-file (string.copy (& f.decl-name)))))
+      (dbg.record-action! debug image (dbg.Action.Start))
+      (for [i (iterator.range f.param-start (+ f.param-start f.param-count))]
+        (let
+          [p : (& u MirDebugParam) (& (array-ref unit-in.params.slots i))]
+          (dbg.record-action!
+            debug
+            image
+            (dbg.Action.Parameter
+              p.type
+              p.first
+              p.second
+              p.indirect
+              (string.copy (& p.name)))))))
+    (mir-debug-emit-new index f frame?)))
 
 (define (location!
   [debug : (&mut dbg.Debug)]
@@ -448,6 +538,8 @@
             (cv_lines.push-ref!
               (&mut f.rows)
               (cv.Line (asm.current-position image) file line col))))]
+      [(= packed mir-debug-loc-home)
+        (dbg.record-action! debug image (dbg.Action.Home mir-debug-home-cfa))]
       [else
         (set! debug.lines true)
         (dbg.record-action! debug image (dbg.Action.Line file line col))])))
@@ -486,6 +578,16 @@
     (set! st.epilogue 0))
   (rows-through! st debug codeview image unit-in rel))
 
+;; The first instruction past the prologue is the body's, or the epilogue's
+;; where the body is empty.
+(define (mir-debug-end-prologue! [st : (&mut MirDebugEmit)] [kind : i64]) : unit
+  (when
+    (and
+      (> st.pushes 0)
+      (!= kind mir-debug-kind-push)
+      (!= kind mir-debug-kind-frame))
+    (set! st.prologue? false)))
+
 ;; The call frame of the framed prologue `push %rbp; mov %rsp, %rbp; push
 ;; <callee-saved>...` and of each `pop %rbp; ret|jmp` epilogue.
 (define (mir-debug-emit-after!
@@ -495,6 +597,7 @@
   [kind : i64]
   [reg : i64]) : unit
   (unless (>= st.fn 0) (return unit))
+  (mir-debug-end-prologue! st kind)
   (cond
     [st.prologue?
       (cond
@@ -511,8 +614,12 @@
             (dbg.Action.RegisterOffset (dwarf-register reg) (+ st.pushes 2)))
           (+= st.pushes 1)]
         ;; Code ahead of the prologue keeps the caller's frame.
-        [else (when (> st.pushes 0) (set! st.prologue? false))])]
+        [else unit])]
     [(< st.pushes 1) unit]
+    [(= kind mir-debug-kind-free)
+      (when
+        st.homes?
+        (dbg.record-action! debug image (dbg.Action.Home dbg.home-end)))]
     [(= kind mir-debug-kind-leave)
       (dbg.record-action! debug image (dbg.Action.Leave))
       (set! st.epilogue 1)]

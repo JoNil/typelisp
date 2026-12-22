@@ -94,6 +94,9 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_specialize as spec))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_tli_compact_ir as compact_ir))
 (import compiler_tli_extract as tli_extract)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -4772,12 +4775,20 @@
   (:cold) : BuildPackageArtifactPaths
   (match (& node.manifest)
     [(fields name kind)
-      (build-package-artifact-paths
-        (& (load.compiler-load-dirname (& node.manifest-path)))
-        name
-        kind
-        profile
-        target)]))
+      (let
+        [paths : BuildPackageArtifactPaths
+          (build-package-artifact-paths
+            (& (load.compiler-load-dirname (& node.manifest-path)))
+            name
+            kind
+            profile
+            target)]
+        (unless
+          (string.eq (& paths.tli) "")
+          (set!
+            paths.runtime
+            (tli_cli.tli-package-dependency-path (& paths.runtime))))
+        paths)]))
 
 (define (build-package-validate-graph-checkouts-from
   [nodes : (& BuildPackageGraphNodeVec)])
@@ -4878,16 +4889,23 @@
 ;; A binary's whole native link plan: the root manifest's `(link ...)` inputs,
 ;; then its `extern` link metadata, then the dependency section.
 (define (build-package-effective-link-inputs
+  [package : (& str)]
+  [manifest-path : (& str)]
   [manifest-inputs : (& build_run_core.SourceToolNativeLink)]
   [metadata-inputs : (& build_run_core.SourceToolNativeLink)]
   [dep-inputs : (& build_run_core.SourceToolNativeLink)])
   (:cold) : build_run_core.SourceToolNativeLink
-  (build_run_core.source-tool-link-inputs-merge-with
-    (&
+  (let
+    [out : build_run_core.SourceToolNativeLink
       (build_run_core.source-tool-link-inputs-merge-with
-        manifest-inputs
-        metadata-inputs))
-    dep-inputs))
+        (&
+          (build_run_core.source-tool-link-inputs-merge-with
+            manifest-inputs
+            metadata-inputs))
+        dep-inputs)]
+    (set! out.facts.root-package (string.copy package))
+    (set! out.facts.root-path (string.copy manifest-path))
+    out))
 
 (define (build-package-catalog-dep-root
   [manifest-dir : (& str)]
@@ -6471,11 +6489,12 @@
                   (match target
                     [(Linux)
                       (try
-                        (build_run_core.source-tool-linker-command
+                        (build_run_core.source-tool-linux-link-command
                           tools
                           (string.copy obj-path)
                           (string.copy artifact-path)
-                          (& command-inputs)))]
+                          (& command-inputs.facts)
+                          false))]
                     [(Windows)
                       (let
                         [pdb-name : String
@@ -6856,46 +6875,6 @@
           "archive-member-count"
           (string.int->string count))))))
 
-;: Whether the runtime inputs OLD record the archive a build that
-;: EMBED-PROVIDERS publishes: a root library carries every source stdlib
-;: provider it reaches, and a dependency drops each for its bin (#12395). A root
-;: library that reaches a provider startup init drops them too, so it never fits.
-(define (build-package-lib-providers-fit?
-  [old : (& str)]
-  [embed-providers : bool])
-  (:cold) : bool
-  (if embed-providers
-    (let
-      [fields : String (load.compiler-load-provider-fields old)]
-      [at : i64 (string.index-of-byte (& fields) 0 (cast 10 : u8))]
-      ;; A module record ends with `/`; a dropped provider names its symbol.
-      (while (> at 0)
-        (unless (= (string.string-ref (& fields) (- at 1)) '/') (return false))
-        (set! at (string.index-of-byte (& fields) (+ at 1) (cast 10 : u8))))
-      true)
-    (let
-      [stem : String
-        (str_cat.str-cat "_" (tli_extract.tli-partition-providers-module) ".")]
-      [at : i64 0]
-      ;; Only an `archive-member` record names the member, never a path.
-      (while (>= at 0)
-        (let
-          [end : i64 (string.index-of-byte old at (cast 10 : u8))]
-          (when
-            (and
-              (> end at)
-              (string.is-string-prefix-at old "archive-member " at)
-              (string.contains
-                (string.substring-view old at (- end at))
-                (& stem)))
-            (return false))
-          (set!
-            at
-            (if (< end 0)
-              -1
-              (+ end 1)))))
-      true)))
-
 (defenum BuildPackageArchiveFreshness
   (Fresh String cli_svec.Vec)
   (Stale))
@@ -6907,8 +6886,7 @@
   [artifact-path : (& str)]
   [tlci-path : (& str)]
   [fingerprint-path : (& str)]
-  [windows? : bool]
-  [embed-providers : bool])
+  [windows? : bool])
   (:cold) : BuildPackageArchiveFreshness
   (unless
     (and
@@ -6928,11 +6906,8 @@
           (match (load.compiler-load-try-read-file-text fingerprint-path)
             [(OkIoString text) text]
             [(ErrIoString _) (return (Stale))])]
-        (unless
-          (build-package-lib-providers-fit? (& old) embed-providers)
-          (return (Stale)))
         (match (build-package-lib-output-fingerprint
-          ;; A retained archive keeps the providers it was built with.
+          ;; Its emission recorded the providers it leaves to its consumer.
           (str_cat.str-cat
             input-transcript
             (load.compiler-load-provider-fields (& old)))
@@ -8009,6 +7984,15 @@
     [txn : gen.Txn (gen.txn (gen.no-faults))]
     [old : pg.Admission (pg.read-record (& (pg.record-path (& artifact-path))))]
     [dynamic : build_run_core.SourceToolDynamicLink (Other)]
+    (when
+      (build-package-kind-entry? kind)
+      (match (build_run_core.source-tool-check-link-inputs
+        target
+        (& link-inputs))
+        [(Err message)
+          (events.report-error message)
+          (return 1)]
+        [(Ok) unit]))
     ;; Discovery owns a private probe directory beside the eventual object.
     ;; Leave its cancel scope before freshness lookup or stage creation.
     (when
@@ -8865,7 +8849,8 @@
     [mods-dir : (& str)]
     [target : be_state.CompilerBackendTarget]
     [mode : be_state.CompilerBackendMode]
-    [request : (& BuildPackageEmitRequest)])
+    [request : (& BuildPackageEmitRequest)]
+    [load-session : (& load.CompilerLoadSessionState)])
     (:cold) : BuildPackageLibCode
     (let
       [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
@@ -8910,6 +8895,22 @@
           [(Ok whole-program whole-spans lower-owner)
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
             (let
+              ;; Policy 1 keeps the program and only plans which prebuilt
+              ;; startup wrappers it needs.
+              [planned : compact_ir.TliHydratedCompactProgram
+                (compact_ir.tli-hydrate-compact-ir-from-ptrs!
+                  (load.compiler-load-session-state-tli-catalog-ptr
+                    load-session)
+                  (load.compiler-load-session-state-tli-facts-ptr load-session)
+                  pools
+                  whole-program
+                  (if request.embed-providers
+                    1
+                    0))]
+              [prebuilt-inits : (__tl_dyn-array String)
+                (compact_ir.tli-filter-startup-init-symbols
+                  (& planned.startup-plan)
+                  (& planned.program))]
               [part-result : tli_extract.ResultTliPartitionedEmit
                 (events.compiler-phase
                   "emit-modules"
@@ -8919,7 +8920,7 @@
                     ""
                     ""
                     ""
-                    whole-program
+                    planned.program
                     whole-spans
                     lower-owner
                     pools
@@ -8931,7 +8932,8 @@
                     (be_facts.compiler-backend-target-windows? target)
                     request.resolved.values.opt-level
                     false
-                    request.embed-providers))]
+                    request.embed-providers
+                    (& prebuilt-inits)))]
               (lower.compiler-lower-state-release-arenas! lower-owner)
               (match part-result
                 [(Err message) (BuildPackageLibCode.Failed message)]
@@ -9453,6 +9455,7 @@
                 (tli_extract.tli-extract-extend-records records (& all-sources))]
               [companion : tli_extract.TliPackageCompanionBinding
                 (tli_extract.TliPackageCompanionBinding
+                  (string.copy (& request.manifest.name))
                   (> (array-length macro-names) 0)
                   (make-array u8 32)
                   macro-names)]
@@ -9505,7 +9508,8 @@
                       (& mods-dir)
                       target
                       mode
-                      request))]
+                      request
+                      (& scope.state.load-session)))]
                 ;; Lowering above emits the full bundle's generated objects into
                 ;; the archive; the published interface omits modules an attached
                 ;; upstream bundle owns and pins their imports to its digests.
@@ -9866,7 +9870,13 @@
     [check-closure : bool])
     (:cold) : ResultBuildPackageEmit
     (let
-      [output-dir : String (fs.dirname (& request.artifact-path))]
+      ;; A dependency's archive has its own directory but shares the interface,
+      ;; so both kinds of build take the lock of the directory that holds that.
+      [archive-dir : String (fs.dirname (& request.artifact-path))]
+      [output-dir : String
+        (if (string.eq (& request.tli-path) "")
+          (string.copy (& archive-dir))
+          (fs.dirname (& request.tli-path)))]
       [guard : String (build-package-profile-lock-path (& output-dir))]
       [lock : fs.FsFileLock
         (match (fs.file-lock-acquire (& guard))
@@ -9878,7 +9888,9 @@
                 (io.error-message error)))
             (return (Finished 1))])]
       [result : ResultBuildPackageEmit
-        (if (build-mkdir-ok? (& output-dir))
+        (if (and
+          (build-mkdir-ok? (& output-dir))
+          (build-mkdir-ok? (& archive-dir)))
           (match (build-package-emit-attempt-unlocked
             request
             check-closure
@@ -10125,10 +10137,7 @@
               (string.eq
                 (string.substring-view (& text) 0 base)
                 (& request.lib-input-transcript))
-              (build-package-transcript-sources-unchanged? (& text) base)
-              (build-package-lib-providers-fit?
-                (& text)
-                request.embed-providers)))]))))
+              (build-package-transcript-sources-unchanged? (& text) base)))]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10267,8 +10276,7 @@
                             (& request.artifact-path)))
                         (match (& request.target)
                           [(Windows) true]
-                          [(Linux) false])
-                        request.embed-providers)
+                          [(Linux) false]))
                         [(Fresh digest members)
                           (if (build-package-lint-stamp-replayed!
                             (& request.artifact-path)
@@ -10395,6 +10403,8 @@
                       (& paths))]
                   [effective-link-inputs : build_run_core.SourceToolNativeLink
                     (build-package-effective-link-inputs
+                      (& request.manifest.name)
+                      (& request.manifest-path)
                       (& request.manifest-link-inputs)
                       (& metadata-link-inputs)
                       (& request.dep-link-inputs))]
@@ -10596,6 +10606,8 @@
           (string.copy (& manifest.entry)))]
       [name : String (string.copy (& manifest.name))]
       [kind : load.CompilerPkgKind manifest.kind]
+      [dependency? : bool
+        (and (build-package-kind-lib? kind) (not embed-providers))]
       [asm-path : String
         (build-package-asm-path-profile (& manifest-dir) (& name) profile)]
       [obj-path : String
@@ -10613,6 +10625,13 @@
           target)]
       [artifact-path : String
         (build-package-runtime-artifact-path (& artifact-paths))]
+      [_ : unit
+        (when
+          dependency?
+          (set! asm-path (tli_cli.tli-package-dependency-path (& asm-path)))
+          (set!
+            artifact-path
+            (tli_cli.tli-package-dependency-path (& artifact-path))))]
       [tli-path : String (string.copy (& artifact-paths.tli))]
       [tlci-path : String
         (build-package-host-tlci-artifact-path artifact-paths)]

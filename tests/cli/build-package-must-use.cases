@@ -267,29 +267,29 @@ exec "{{compiler}}" build
 exit 0
 stderr count-fixed = 1 warning[unused-must-use-value]
 stderr contains lib.tl:4:3
-stdout contains Built ../dep/target/dev/libdep.a
-test -s "{{dir}}/dep/target/dev/libdep.a.lint"
-sh stat -c '%i %Y' "{{dir}}/dep/target/dev/libdep.a" > "{{dir}}/archive.id"
+stdout contains Built ../dep/target/dev/deps/libdep.a
+test -s "{{dir}}/dep/target/dev/deps/libdep.a.lint"
+sh stat -c '%i %Y' "{{dir}}/dep/target/dev/deps/libdep.a" > "{{dir}}/archive.id"
 step fresh-build-replays
 exec "{{compiler}}" build
 exit 0
 stderr count-fixed = 1 warning[unused-must-use-value]
 stderr contains lib.tl:4:3
-stdout contains Fresh ../dep/target/dev/libdep.a
-sh test "$(stat -c '%i %Y' "{{dir}}/dep/target/dev/libdep.a")" = "$(cat "{{dir}}/archive.id")"
+stdout contains Fresh ../dep/target/dev/deps/libdep.a
+sh test "$(stat -c '%i %Y' "{{dir}}/dep/target/dev/deps/libdep.a")" = "$(cat "{{dir}}/archive.id")"
 step check-keeps-archive
 exec "{{compiler}}" check
 exit 0
 stderr not-contains unused-must-use-value
-sh test "$(stat -c '%i %Y' "{{dir}}/dep/target/dev/libdep.a")" = "$(cat "{{dir}}/archive.id")"
-test -s "{{dir}}/dep/target/dev/libdep.a.lint"
+sh test "$(stat -c '%i %Y' "{{dir}}/dep/target/dev/deps/libdep.a")" = "$(cat "{{dir}}/archive.id")"
+test -s "{{dir}}/dep/target/dev/deps/libdep.a.lint"
 exec "{{compiler}}" build
 exit 0
 stderr count-fixed = 1 warning[unused-must-use-value]
-stdout contains Fresh ../dep/target/dev/libdep.a
-sh test "$(stat -c '%i %Y' "{{dir}}/dep/target/dev/libdep.a")" = "$(cat "{{dir}}/archive.id")"
+stdout contains Fresh ../dep/target/dev/deps/libdep.a
+sh test "$(stat -c '%i %Y' "{{dir}}/dep/target/dev/deps/libdep.a")" = "$(cat "{{dir}}/archive.id")"
 step policy-alone-denies
-sh cp "{{dir}}/dep/target/dev/libdep.a.lint" "{{dir}}/stamp.before"
+sh cp "{{dir}}/dep/target/dev/deps/libdep.a.lint" "{{dir}}/stamp.before"
 sh stat -c '%i %Y' "{{dir}}/pkg/target/dev/mu-stamp" > "{{dir}}/bin.id"
 sh printf '(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl")\n  (lint (rule unused-must-use-value deny)))\n' > "{{dir}}/dep/typelisp.pkg"
 exec "{{compiler}}" build
@@ -298,34 +298,34 @@ stderr contains error[unused-must-use-value]: unused must-use value of type Mark
 stderr contains lib.tl:4:3
 stdout not-contains Built
 sh test "$(stat -c '%i %Y' "{{dir}}/pkg/target/dev/mu-stamp")" = "$(cat "{{dir}}/bin.id")"
-sh cmp "{{dir}}/stamp.before" "{{dir}}/dep/target/dev/libdep.a.lint"
+sh cmp "{{dir}}/stamp.before" "{{dir}}/dep/target/dev/deps/libdep.a.lint"
 step dependency-only-rebuild-retires-stamp
 sh printf '(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl"))\n' > "{{dir}}/dep/typelisp.pkg"
 sh printf '(define (other) : i64 2)\n' >> "{{dir}}/dep/src/lib.tl"
 exec "{{compiler}}" check
 exit 0
 stderr not-contains unused-must-use-value
-test ! -e "{{dir}}/dep/target/dev/libdep.a.lint"
+test ! -e "{{dir}}/dep/target/dev/deps/libdep.a.lint"
 exec "{{compiler}}" build
 exit 0
 stderr count-fixed = 1 warning[unused-must-use-value]
-stdout contains Built ../dep/target/dev/libdep.a
-test -s "{{dir}}/dep/target/dev/libdep.a.lint"
+stdout contains Built ../dep/target/dev/deps/libdep.a
+test -s "{{dir}}/dep/target/dev/deps/libdep.a.lint"
 step machine-output-rebuilds-warnings
 exec "{{compiler}}" build --message-format json
 exit 0
 stdout contains unused-must-use-value
-stderr contains Built ../dep/target/dev/libdep.a
+stderr contains Built ../dep/target/dev/deps/libdep.a
 step clean-stamp-serves-both-output-modes
 sh printf '(define (touch) : i64 1)\n' > "{{dir}}/dep/src/lib.tl"
 exec "{{compiler}}" build
 exit 0
-stdout contains Built ../dep/target/dev/libdep.a
+stdout contains Built ../dep/target/dev/deps/libdep.a
 exec "{{compiler}}" build --message-format json
 exit 0
-stderr contains Fresh ../dep/target/dev/libdep.a
+stderr contains Fresh ../dep/target/dev/deps/libdep.a
 step clean-removes-stamp
-test -e "{{dir}}/dep/target/dev/libdep.a.lint"
+test -e "{{dir}}/dep/target/dev/deps/libdep.a.lint"
 cwd dep
 exec "{{compiler}}" clean
 exit 0

@@ -1069,7 +1069,9 @@ and by-name struct patterns to its defining family. This includes matching only
 public fields and implicit construction of elements in zero-initialized arrays.
 These restrictions also produce E0221 inside `unsafe`. The same family and provider rules apply to
 macro expansions. To expose a by-value enum with a private representation,
-wrap the enum in a struct with one opaque field.
+wrap the enum in a struct with one opaque field. The diagnostic names
+collection functions of the defining module, such as `len` or `push-ref!`, if it
+has them.
 
 #### 3.5.5 Sealed handle types
 
@@ -1499,6 +1501,13 @@ keys. `type-key` strings are opaque inputs to the identity and must not be
 parsed by user programs, and direct runtime observation of identity metadata
 is rejected. Generated identities always use canonical module identities,
 never import aliases or source-relative paths.
+
+The checker knows the thread and synchronization operations by the modules
+their generators declare: `stdlib.thread.generated.*` belongs to
+`thread.handle`, `stdlib.sync.channel.generated.*` to `sync.channel` and
+`stdlib.sync.mutex.generated.*` to `sync.mutex`. A declaration in such a module
+from any other source, whether written by hand or made by another macro, is
+rejected (E0221).
 
 Each generated declaration has a stable identity: the generating macro's
 canonical module identity and name, the argument keys, and the generated item
@@ -3820,6 +3829,12 @@ functions when static data emission is not sufficient. Those initializer
 functions run before the selected `main`, in declaration order within a module
 and after the initializers of the modules it imports.
 
+In a library with a C export (a `staticlib` archive or `--no-entry` output with
+a function that has `:export-symbol` or `:c-export`), the same functions run
+once when the image that links it loads, before ordinary C and C++ constructors
+(§4.3). A raw `--pic` image has no such step, so it rejects a global that needs
+a runtime initializer, even one nothing reads.
+
 An initializer that names another global, directly or through `ann`, `cast`,
 an import alias or a generated module, reads that global's value like any
 other by-value use, so only Copy globals qualify (see Global places in §4.7.2).
@@ -3860,6 +3875,9 @@ Defines a named function.
   Library, check, documentation, lint, format and no-entry (`--no-entry`,
   `--pic`) paths accept it and emit no entry symbol, and `typelisp test`
   supplies its own private harness entry.
+  An executable's `main` takes no parameters: those same commands reject one
+  that declares any, at the first parameter, and a program reads its arguments
+  with `arg-count` and `arg` from `stdlib.io`.
 - Recursion is supported.
 - Varargs are **not** supported.
 
@@ -3929,6 +3947,8 @@ Metadata appears outside the function head after the return type:
 - `(:symbol "exact_name")` supplies the external linker symbol independently of
   the local TypeLisp name.
 - `(:link-lib "name")` adds a native library input for source `build`/`run`.
+  The name is a plain library name without a path separator (`/`, and `\` for
+  a Windows target); its directory goes in `:link-search`.
 - `(:link-search "dir")` adds a native library search directory for source
   `build`/`run`.
 - `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`.
@@ -4001,6 +4021,33 @@ argument count, and Windows x64 duplicates variadic floating-point register
 arguments into the corresponding integer argument registers. An 8- or 16-bit
 integer, `bool` or `char` in the tail is promoted to a 32-bit integer, which C
 code reads back as `int`.
+
+When C hosts TypeLisp code, a library with a function that has
+`:export-symbol` or `:c-export` brings a constructor. It runs each of the
+library's global initializers (§4.1) once, on the thread that loads the image.
+On Linux it is an `.init_array` entry at priority 101; on Windows it is in
+`.CRT$XCL`, the slot of `#pragma init_seg(lib)`, so the program must link the C
+runtime. Both precede constructors of ordinary priority, so one of those may
+call an export. A C constructor at an equal or earlier priority may run first
+and read the globals as zero.
+On Linux that constructor also receives the program arguments, which
+`program-argc`, `stdlib.args` and `stdlib.env` read. Only glibc passes them, and
+only its startup code runs the constructor, so the program must be linked with
+both. With another C library, such as musl, or without the startup files
+(`-nostartfiles`, `-nostdlib`), a library that has a constructor fails to link.
+A shared library linked without those files does link, but fails to load on the
+undefined symbol `_init`.
+A library with no global to initialize has no constructor, and reading the
+arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
+unless another library in the program has one. `stdlib.env` has such a global.
+
+On Linux an exported function may allocate on any thread of the C program, with
+or without a constructor, if the program links the sysroot `libstdlib.a`. The
+thread that calls it has no current arena at first, like a new TypeLisp thread
+(`arena.current` is null), and its first allocation outside a scope makes one.
+No TypeLisp code runs when a thread that C created exits, so that arena is never
+freed. `with-scratch` and `with-arena` free what their body allocated, as they
+do elsewhere. On Windows a library that allocates does not link into a C program.
 
 Example:
 ```lisp test=check name=extern-declaration
@@ -5106,7 +5153,8 @@ Example:
   ```
 
   - `libraries`, `search-paths`, and `args` apply to every target. `libraries`
-    are native library names (`-l<name>` on Linux, `<name>.lib` on Windows),
+    are native library names (`-l<name>` on Linux, `<name>.lib` on Windows)
+    without a path separator (`/`, and `\` for a Windows target),
     `search-paths` are library search directories (`-L<dir>` / `/LIBPATH:<dir>`),
     and `args` are raw linker arguments passed through verbatim.
   - `linux-libraries`, `linux-search-paths`, `linux-args` and
@@ -7607,10 +7655,10 @@ compiled for one backend mode.
   (avx2 add-arrays-avx2)
   (avx512 add-arrays-avx512))
 
-(define (main [a : (& (Slice i64))]
-              [b : (& (Slice i64))]
-              [out : (&mut (Slice i64))]
-              [n : i64]) : unit
+(define (sum-into [a : (& (Slice i64))]
+                  [b : (& (Slice i64))]
+                  [out : (&mut (Slice i64))]
+                  [n : i64]) : unit
   (add-arrays a b out n))
 ```
 
@@ -9309,9 +9357,17 @@ Other unbound names receive a `did you mean NAME?` help diagnostic when a
 deterministic best candidate is within the checker's bounded spelling distance
 among names visible at that source location.
 
-**CPU intrinsics.** The low-level CPU instruction forms `cpuid-eax`,
-`cpuid-ebx`, `cpuid-ecx`, `cpuid-edx`, and `xgetbv` are compiler intrinsics.
-Public CPU capability checks use `stdlib.cpu`. The private polymorphic
+**CPU intrinsics.** The compiler recognizes `cpuid-eax`, `cpuid-ebx`,
+`cpuid-ecx`, `cpuid-edx` and `xgetbv` only as call heads when no visible
+binding claims the name. The register queries take two integer arguments
+(leaf and subleaf) and `xgetbv` takes one integer index. All five return
+`i64`. They have no intrinsic function value and cannot run at compile time.
+
+The tuple-returning `cpuid` is an ordinary function. Use
+`(import stdlib.cpu.cpuid)` for the bare name or `(import stdlib.cpu)` for
+`cpu.cpuid` and the public CPU capability checks.
+
+The private polymorphic
 `__tl_float_sqrt` intrinsic accepts exactly one `f64` or `f32` and lowers to
 SSE2 `sqrtsd` or `sqrtss` in scalar code, and to packed `sqrtpd`/`sqrtps`
 (SSE2) or `vsqrtpd`/`vsqrtps` (AVX2, AVX-512) inside eligible SIMD `foreach`
@@ -9911,6 +9967,12 @@ runtime contracts:
   cleanup-owning consuming-vector specialization keeps both operands behind an
   opaque raw iterator-state pointer, so safe source cannot call `array-ref` on
   a false-liveness `T` slot or forge the bitmap/cursor used by later steps.
+  Every generated collection that pairs slots with a bitmap, the vectors and
+  their consuming iterators included, declares both `(:opaque)` (section
+  3.5.4). Code outside the generated module therefore cannot name, read,
+  write, borrow, replace or move either one, even inside `unsafe`, nor build a
+  collection from parts. It uses the module's functions, such as `len`,
+  `slots`, `view`, `set-ref!` and `push-ref!`.
 
 ### 6.2 Runtime functions (emitted by the backend)
 
@@ -11779,7 +11841,12 @@ optimizer level. `-Os` selects size optimization and is equivalent to
 default (release `2`, dev `0`).
 Source-file `build` and `run` accept `--link-lib <name>` (link a named
 native library), `--link-search <dir>` (linker search directory), and
-`--link-arg <arg>` (raw linker argument).
+`--link-arg <arg>` (raw linker argument). A library name has no path separator
+(`/`, and `\` for a Windows target); its directory goes in `--link-search`.
+Every library name, search path and raw argument, from the command line, an
+`extern` or a package, is at most 16,384 bytes without a NUL byte, and one link
+takes at most 8,192 of them and 4 MiB in all. A static library has at most 8,192
+archive members.
 
 `fmt --check` reports files that would change without writing them and
 prints each file's unified diff (three context lines) to stderr. The diff

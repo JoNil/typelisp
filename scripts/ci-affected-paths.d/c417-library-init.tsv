@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/cli/c417-library-init.cases	stage2-c417-library-init	@corpus	Library global initializer cases.
+tests/cli/c417-host-alloc.cases	stage2-c417-library-init	@corpus	Allocation in a C program.

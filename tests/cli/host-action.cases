@@ -331,10 +331,10 @@ step build-package
 run build --release --manifest-path "{{dir}}/pkg/typelisp.pkg" --opt-level 0
 test -x "{{dir}}/pkg/target/release/stage1_pkg"
 test -f "{{dir}}/pkg/target/release/stage1_pkg.s"
-test -s "{{dir}}/pkg/vendor/math/target/release/libstage1_math.a"
+test -s "{{dir}}/pkg/vendor/math/target/release/deps/libstage1_math.a"
 test ! -e "{{dir}}/pkg/target/release/stage1_pkg.tlci"
 test -s "{{dir}}/pkg/vendor/math/target/release/stage1_math.tlci"
-stdout contains Built {{dir}}/pkg/vendor/math/target/release/libstage1_math.a
+stdout contains Built {{dir}}/pkg/vendor/math/target/release/deps/libstage1_math.a
 stdout contains Built {{dir}}/pkg/target/release/stage1_pkg
 stdout contains Built {{dir}}/pkg/vendor/math/target/release/stage1_math.tlci
 stdout not-contains stage1_pkg.tlci
@@ -390,10 +390,10 @@ sh rm -rf "{{dir}}/pkg/target" "{{dir}}/pkg/vendor/math/target/dev"
 run build --manifest-path "{{dir}}/pkg/typelisp.pkg" --profile dev
 test -x "{{dir}}/pkg/target/dev/stage1_pkg"
 test -f "{{dir}}/pkg/target/dev/stage1_pkg.s"
-test -s "{{dir}}/pkg/vendor/math/target/dev/libstage1_math.a"
+test -s "{{dir}}/pkg/vendor/math/target/dev/deps/libstage1_math.a"
 test ! -e "{{dir}}/pkg/target/dev/stage1_pkg.tlci"
 test -s "{{dir}}/pkg/vendor/math/target/dev/stage1_math.tlci"
-stdout contains Built {{dir}}/pkg/vendor/math/target/dev/libstage1_math.a
+stdout contains Built {{dir}}/pkg/vendor/math/target/dev/deps/libstage1_math.a
 stdout contains Built {{dir}}/pkg/target/dev/stage1_pkg
 stdout contains Built {{dir}}/pkg/vendor/math/target/dev/stage1_math.tlci
 stdout not-contains stage1_pkg.tlci
@@ -1062,7 +1062,7 @@ in file scripts/ci-verify.sh
 contains TYPELISP_BUILD_INVARIANCE_OPT1_REFERENCE_PATH_FILE
 contains TYPELISP_OPT2_CLI_REFERENCE_ASM
 test "$(scripts/ci-verify.sh --list-gates linux | awk -F '\t' '$1 == "stage2-opt1-opt2-build-invariance" { print NR; exit }')" -lt "$(scripts/ci-verify.sh --list-gates linux | awk -F '\t' '$1 == "stage2-opt2-built-cli-compile-cross-fixpoint-regression" { print NR; exit }')"
-sh mkdir -p "{{dir}}/repo/scripts" && cp scripts/check-opt2-cli-regression.sh scripts/lib-native-link.sh scripts/lib-gate.sh scripts/lib-linux-entry.sh scripts/run-memory-bounded.sh scripts/lib-linux-memory-limit.sh "{{dir}}/repo/scripts/"
+sh mkdir -p "{{dir}}/repo/scripts" && cp scripts/check-opt2-cli-regression.sh scripts/lib-native-kill.sh scripts/lib-native-link.sh scripts/lib-gate.sh scripts/lib-linux-entry.sh scripts/run-memory-bounded.sh scripts/lib-linux-memory-limit.sh "{{dir}}/repo/scripts/"
 sh printf '.text\nvalidated opt1 reference\n' > "{{dir}}/repo/validated-opt1.s"
 file repo/fake-seed
 #!/usr/bin/env sh

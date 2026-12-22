@@ -2029,6 +2029,16 @@
         (&mut state)
         (&mut (array-ref instrs.slots index))))))
 
+;; Installs the address-taken set of `instrs`, as a pass does for its function.
+(define (opt-test-install-instr-taken! [instrs : (& ir.CompilerIrInstrSeq)]) : unit
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block 0 (ir.clone-compiler-ir-instr-seq instrs)))]
+    (opt.opt-function-addr-taken-install!
+      (opt-test-addr-of-bound (ir.compiler-ir-block-list-view blocks))
+      (& blocks))))
+
 (define (opt-load-cse-instrs-from
   [type-segment-bases : i64]
   [hs : opt.OptLoadHeaderSet]
@@ -2037,6 +2047,7 @@
   [state : opt.OptLoadCseState]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
+    [_taken : unit (opt-test-install-instr-taken! (& instrs))]
     [cells : opt.OptGlobalCellSummary (opt-load-cse-no-cells-view)]
     [no-canon : (__tl_dyn-array i64) (opt.opt-load-canon-none)]
     [next-state : opt.OptLoadCseState state]
@@ -2622,6 +2633,7 @@
 ;; bumping the allocation epoch the way the load-CSE state does.
 (define (opt-alias-run [instrs : ir.CompilerIrInstrSeq]) : opt.OptAliasFacts
   (let
+    [_taken : unit (opt-test-install-instr-taken! (& instrs))]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [hs : opt.OptLoadHeaderSet (opt.opt-load-header-set-empty)]
     [kinds : opt.OptLoadPtrKinds (opt.opt-load-kinds-empty)]
@@ -3914,7 +3926,13 @@
   [globals : ir.CompilerIrGlobalSeq]
   [functions : (& functions ir.CompilerIrFunctionSeq)]) : opt_i64_i64_map.Map
   (let
-    [facts (opt.opt-program-facts-build functions)]
+    [facts
+      (opt.opt-program-facts-build
+        (&
+          (opt.opt-defined-cells
+            (& globals)
+            (& (ir.compiler-ir-extern-seq-empty))))
+        functions)]
     (opt.opt-const-divisors-build (& globals) facts.disq)))
 
 (define (opt-test-summaries-with-global-cell
@@ -21093,6 +21111,7 @@
          }")]
     [summary (opt.opt-inline-callee-summary-compute (& callee) false 0)]
     [small (irt.blocks "entry:\n%1 = call fits(%0, 3) : bool\nreturn %1")]
+    [small-facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
     [buf (byte_buf.append-string (byte_buf.new) "entry:\n")]
     (opt.opt-inline-checked-record-literals!
       (& small)
@@ -21100,9 +21119,13 @@
         (ir.compiler-ir-call-args-two
           (StrDesc (ir.compiler-ir-payload "tag"))
           (I64 3))))
-    (opt-inline-pos-install! (& small))
     (test.assert-true
-      (opt.opt-inline-short-predicate? (& small) base (& callee) (& summary))
+      (opt.opt-inline-short-predicate?
+        (&mut small-facts)
+        (& small)
+        base
+        (& callee)
+        (& summary))
       "a small caller can specialize a length-guarded loop")
     ;; Each group fits separately. Together they exceed the ranking bound.
     (for [i (iterator.range 0 (+ (opt.opt-inline-checked-max-body) 1))]
@@ -21122,10 +21145,11 @@
       [large
         (irt.blocks
           (byte_buf.to-string (byte_buf.append-string buf "return %1")))]
-      (opt-inline-pos-install! (& large))
+      [large-facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
       (test.assert-true
         (not
           (opt.opt-inline-short-predicate?
+            (&mut large-facts)
             (& large)
             base
             (& callee)
@@ -21674,6 +21698,7 @@
 (define (compiler-optimize-inline-rescan-loop-nest-ok?) : bool
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
+    [facts (opt.opt-inline-context symbols.main false)]
     [_reset : unit (opt.opt-inline-static-caller-begin!)]
     [cyclic : ir.CompilerIrBlockList
       (let
@@ -21689,12 +21714,15 @@
       (= opt.opt-inline-checked-generation 1)
       (not
         (opt.opt-inline-checked-rescan-loop-import?
+          (&mut facts)
           (& (ir.compiler-ir-block-list-empty))
           cyclic))
       (not
         (opt.opt-inline-checked-rescan-loop-import?
+          (&mut facts)
           (& (ir.compiler-ir-block-list-empty))
           acyclic))
+      (not facts.ready?)
       ;; ...and the shape it separates: a loop behind the bounds check, against
       ;; the same body with none.
       (not (opt.opt-inline-tiny-predicate-acyclic? (& cyclic)))
@@ -21796,7 +21824,7 @@
     (opt.opt-inline-static-caller-begin!)
     (let
       [selected : i64
-        (opt.opt-inline-static-select-candidates! (&mut cands) 4 10 0)]
+        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 4 10 0)]
       [sel-a? : bool (opt.opt-inline-static-selected? a 100 0)]
       [sel-b? : bool (opt.opt-inline-static-selected? b 101 0)]
       [sel-c? : bool (opt.opt-inline-static-selected? c 102 0)]
@@ -21840,7 +21868,7 @@
     (opt.opt-inline-static-caller-begin!)
     (let
       [selected : i64
-        (opt.opt-inline-static-select-candidates! (&mut cands) 5 10 0)]
+        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 5 10 0)]
       [sel-hi? : bool (opt.opt-inline-static-selected? b 102 5)]
       [sel-tie? : bool (opt.opt-inline-static-selected? b 101 3)]
       [sel-lo? : bool (opt.opt-inline-static-selected? a 100 0)]
@@ -21922,7 +21950,7 @@
     (opt.opt-inline-static-caller-begin!)
     (let
       [selected : i64
-        (opt.opt-inline-static-select-candidates! (&mut cands) 25 10 0)]
+        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 25 10 0)]
       [all-24-recorded? : bool true]
       (for [i (iterator.range 0 24)]
         (unless
@@ -22180,12 +22208,12 @@
     (opt.opt-inline-static-generation-begin!)
     (let
       [sel23 : i64
-        (opt.opt-inline-static-select-candidates! (&mut arr23) 2 10 0)]
+        (opt.opt-inline-static-select-candidates! 0 (&mut arr23) 2 10 0)]
       (opt.opt-inline-static-caller-begin!)
       (opt.opt-inline-static-generation-begin!)
       (let
         [sel24 : i64
-          (opt.opt-inline-static-select-candidates! (&mut arr24) 2 10 0)]
+          (opt.opt-inline-static-select-candidates! 0 (&mut arr24) 2 10 0)]
         ;; 3(b): bounds-checked loop-nest penalty is monotonic across 60 -> 61.
         [s-b60 : opt.OptInlineCalleeSummary
           (opt.OptInlineCalleeSummary
@@ -22797,33 +22825,33 @@
       "compact non-specializing max-caller-instrs remains 960")
     (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut dup0) 3 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut dup0) 3 10 0)
       3
       "gen-1 penalty-0 freq>=512 loop callee <=80 instrs admits 3 copies")
     (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut dup-pen) 3 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut dup-pen) 3 10 0)
       2
       "penalty>0 loop callee stays capped at 2 copies")
     (opt.opt-inline-static-caller-begin!)
     (opt.opt-inline-static-generation-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut dup0) 3 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut dup0) 3 10 0)
       2
       "gen-2 loop callee stays capped at 2 copies even with penalty 0")
     (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut heavy-hot) 2 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut heavy-hot) 2 10 0)
       2
       "freq>=512 heavy/has-alloc loop callee admits 2 copies")
     (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut heavy-warm) 2 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut heavy-warm) 2 10 0)
       1
       "freq<512 heavy/has-alloc loop callee stays capped at 1 copy")
     (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! (&mut hot-leaves) 30 10 0)
+      (opt.opt-inline-static-select-candidates! 0 (&mut hot-leaves) 30 10 0)
       30
       "hot tiny call-free acyclic leaves use extended 36-site caller cap")
     (opt.opt-inline-static-caller-begin!)))
@@ -23473,7 +23501,7 @@
       (set! (array-ref cands 0) c-ok)
       (set! (array-ref cands 1) c-hi)
       (test.assert-i64-eq
-        (opt.opt-inline-static-select-candidates! (&mut cands) 2 10 0)
+        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 2 10 0)
         1
         "only the low-pressure pure-leaf site is selected")
       (test.assert-true
@@ -23743,7 +23771,13 @@
       0
       "small program has icache-scale 0")
     (let
-      [facts (opt.opt-program-facts-build (& small-fns))]
+      [facts
+        (opt.opt-program-facts-build
+          (&
+            (opt.opt-defined-cells
+              (& (ir.compiler-ir-global-seq-empty))
+              (& (ir.compiler-ir-extern-seq-empty))))
+          (& small-fns))]
       (test.assert-i64-eq
         facts.icache-scale
         (opt.opt-program-seq-icache-scale (& small-fns))
@@ -24658,48 +24692,16 @@
           (ir.compiler-ir-label "nb_miss")
           (opt-test-instrs (opt-inline-pos-return-literal))))]))
 
-;; The shape as a function, so the caller facts the clause reads -- the natural
-;; loop set and the self-recursion flag -- can be installed for it. INL-8's
-;; reading of the post class is a caller FACT rather than a property of the
-;; block list, so a fixture that asked the class without installing them would
-;; be asking about whichever caller the walk installed last.
 (define (opt-inline-pos-caller-name) : i64
   (opt-test-symbol "pos_caller"))
-
-(define (opt-inline-pos-function [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrFunction
-  (Function
-    (opt-inline-pos-caller-name)
-    (opt-inline-switch-params)
-    (I64)
-    8
-    (ir.clone-compiler-ir-block-list blocks)
-    Ordinary
-    false))
-
-(define (opt-inline-pos-install! [blocks : (& ir.CompilerIrBlockList)]) : unit
-  (let
-    [functions : ir.CompilerIrFunctionSeq
-      (ir.compiler-ir-function-seq-prepend
-        (opt-inline-pos-function blocks)
-        (ir.compiler-ir-function-seq-empty))]
-    [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
-    [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
-    (opt.opt-inline-caller-facts-install!
-      index
-      census
-      (opt-inline-pos-caller-name)
-      blocks
-      false)))
 
 ;; The position class the checked inliner gives the site labelled `name`.
 (define (opt-inline-pos-site [mode : i64] [position : i64] [name : String]) : i64
   (let
     [blocks : ir.CompilerIrBlockList (opt-inline-pos-blocks mode)]
-    [_install : unit (opt-inline-pos-install! (& blocks))]
-    (opt.opt-inline-checked-position-class
-      (& blocks)
-      position
-      (ir.compiler-ir-label (& name)))))
+    [facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
+    (set! facts.site.label (ir.compiler-ir-label (& name)))
+    (opt.opt-inline-checked-position-class (&mut facts) (& blocks) position)))
 
 ;; The floor as the depth clause reads it: entry-equivalent and call-free at one
 ;; census weight stands it down to zero, and anything else leaves it standing.
@@ -24759,9 +24761,12 @@
         (ir.compiler-ir-label "entry")
         (ir.compiler-ir-label "arm_work")))
     (opt.opt-inline-checked-dispatch-arm-site?
+      (&
+        (opt.OptInlineLocation
+          (opt-inline-pos-caller-name)
+          (ir.compiler-ir-label "arm_work")))
       (& (opt-inline-pos-blocks 4))
-      (ir.compiler-ir-label "entry")
-      (ir.compiler-ir-label "arm_work"))
+      (ir.compiler-ir-label "entry"))
     ;; ...the second call is the TAIL CALL's allowance alone: the same two calls
     ;; under a sibling that returns are refused
     (= (opt-inline-pos-site 7 1 "arm_work") (opt.opt-inline-checked-pos-none))
@@ -28647,61 +28652,36 @@
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [callee-name : i64 symbols.inline-switch]
-    [functions : ir.CompilerIrFunctionSeq
-      (opt-inline-recursive-caller-chain
-        (opt-inline-shared-caller-names symbols 1)
-        callee-name
-        (ir.compiler-ir-function-seq-prepend
-          (opt-inline-dup-leaf-plain callee-name)
-          (ir.compiler-ir-function-seq-empty)))]
-    [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
-    [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
     [flat-blocks : ir.CompilerIrBlockList
       (let
         [func (opt-inline-switch-caller-named symbols callee-name)]
         (opt.opt-function-take-blocks! (&mut func)))]
-    [_install-flat : unit
-      (opt.opt-inline-caller-facts-install!
-        index
-        census
-        symbols.main
-        (& flat-blocks)
-        false)]
-    [flat-loop-free? : bool (opt.opt-inline-caller-loop-free? (& flat-blocks))]
-    [flat-recursive? : bool (opt.opt-inline-caller-recursive? (& flat-blocks))]
     [recursive-blocks : ir.CompilerIrBlockList
       (opt-inline-recursive-caller-blocks symbols.main callee-name)]
-    [_install-recursive : unit
-      (opt.opt-inline-caller-facts-install!
-        index
-        census
-        symbols.main
-        (& recursive-blocks)
-        false)]
-    [recursive-loop-free? : bool
-      (opt.opt-inline-caller-loop-free? (& recursive-blocks))]
-    [recursive-recursive? : bool
-      (opt.opt-inline-caller-recursive? (& recursive-blocks))]
     [loop-blocks : ir.CompilerIrBlockList
       (opt-inline-loop-site-caller-blocks
         callee-name
         (opt-inline-loop-site-entry-instrs))]
-    [_install-loop : unit
-      (opt.opt-inline-caller-facts-install!
-        index
-        census
-        symbols.main
-        (& loop-blocks)
-        false)]
-    [loop-loop-free? : bool (opt.opt-inline-caller-loop-free? (& loop-blocks))]
-    [loop-recursive? : bool (opt.opt-inline-caller-recursive? (& loop-blocks))]
+    ;; Interleave three walks with the same symbol but different bodies.
+    [flat (opt.opt-inline-context symbols.main false)]
+    [recursive (opt.opt-inline-context symbols.main false)]
+    [loop (opt.opt-inline-context symbols.main false)]
+    (set! loop.site.label (ir.compiler-ir-label "body"))
     (and
-      flat-loop-free?
-      (not flat-recursive?)
-      (not recursive-loop-free?)
-      recursive-recursive?
-      (not loop-loop-free?)
-      (not loop-recursive?))))
+      (opt.opt-inline-caller-loop-free? (&mut flat) (& flat-blocks))
+      (not (opt.opt-inline-caller-recursive? (&mut flat) (& flat-blocks)))
+      (not recursive.ready?)
+      (not recursive.recursion-known?)
+      (not
+        (opt.opt-inline-caller-loop-free? (&mut recursive) (& recursive-blocks)))
+      (opt.opt-inline-caller-recursive? (&mut recursive) (& recursive-blocks))
+      (not (opt.opt-inline-caller-loop-free? (&mut loop) (& loop-blocks)))
+      (not loop.recursion-known?)
+      (opt.opt-inline-bounds-loop-site-in-loop? (&mut loop) (& loop-blocks))
+      (= flat.site.label (ir.compiler-ir-label-none))
+      (not (opt.opt-inline-caller-recursive? (&mut loop) (& loop-blocks)))
+      (opt.opt-inline-caller-loop-free? (&mut flat) (& flat-blocks))
+      (opt.opt-inline-caller-recursive? (&mut recursive) (& recursive-blocks)))))
 
 ;; A caller that loops, but whose call sits in the loop's EXIT block: no site
 ;; tier fires -- the site is not in the loop, the caller is not loop-free, and
@@ -61117,6 +61097,7 @@ done:
   (opt-load-cse-instrs
     (ast.ast-node-pool-reader-type-segment-bases)
     (let
+      [_taken : unit (opt-test-install-instr-taken! (& instrs))]
       [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
       [blocks
         (ir.compiler-ir-blocks
@@ -61190,6 +61171,7 @@ done:
   (opt-load-cse-instrs-from
     (ast.ast-node-pool-reader-type-segment-bases)
     (let
+      [_taken : unit (opt-test-install-instr-taken! (& instrs))]
       [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
       [blocks
         (ir.compiler-ir-blocks
@@ -62074,6 +62056,156 @@ done:
       summary)
     map))
 
+;; What the block pass (`fold`) leaves of `body`: ten times the loads and the
+;; stores. A call of `fresh` stands for the builtin allocator, which the parser
+;; does not resolve.
+(define (opt-taken-fold-shape [body : String]) : i64
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @taken(a=%0:(&mut r i64), b=%1:(MutPtr i64)) -> i64 vars 24 {
+             entry:
+               "
+          body
+          "
+           }"))]
+    [fresh : i64 (opt-test-symbol "fresh")]
+    [builder : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [shape : i64 0]
+    (for [block (ir.compiler-ir-block-list-view (opt.opt-function-blocks func))]
+      (match block
+        [(Block _ instrs)
+          (for [at (iterator.range 0 instrs.len)]
+            (let
+              [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
+              (ir.compiler-ir-instr-builder-push!
+                (&mut builder)
+                (match instr
+                  [(Call dst name _ _)
+                    (if (ir.compiler-ir-symbol-eq? name fresh)
+                      (ir.ir-call
+                        dst
+                        cbi.compiler-builtin-id-tl-alloc
+                        (One (I64 16))
+                        (U64))
+                      (ir.clone-compiler-ir-instr instr))]
+                  [_ (ir.clone-compiler-ir-instr instr)]))))]))
+    (opt.opt-function-addr-taken-invalidate!)
+    (match (opt.optimize-block-list-for-function
+      (profile_state.compiler-profile-state-metrics
+        (profile_state.compiler-profile-state-new))
+      (ast.ast-node-pool-reader-context-current)
+      (ast.ast-node-pool-reader-type-segment-bases)
+      24
+      (opt.opt-function-params (& func))
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (ir.compiler-ir-instr-builder-to-seq builder)))
+      (& opt-test-representations))
+      [(Array blocks)
+        (for [at (iterator.range 0 (ir.compiler-ir-block-seq-count (& blocks)))]
+          (match (ir.compiler-ir-block-seq-borrow blocks at)
+            [(Block _ instrs)
+              (+= shape (* 10 (opt-count-load-instr-seq instrs)))
+              (+= shape (opt-count-storeptr-instrs instrs))]))])
+    shape))
+
+;; #12573: a pointer whose own address is taken can be made to point elsewhere,
+;; so its definition gives no address for load CSE or dead-store removal.
+(test
+  opt-load-cse-re-pointed-pointer
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = alloc i64
+       %3 = addr_of %2 storage 1
+       %4 = gep %3, 0 : u8
+       %5 = addr_of %4
+       store_ptr %5, %1 : (MutPtr i64)
+       %6 = mov %4 : u64
+       store_ptr %6, 7 : i64
+       %7 = gep %3, 0 : u8
+       %8 = load %7 : i64
+       return %8")
+    12
+    "the store went to the new target, so the local is read")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = alloc i64
+       %3 = addr_of %2 storage 1
+       %4 = gep %3, 0 : u8
+       %5 = addr_of %4
+       store_ptr %5, %1 : (MutPtr i64)
+       %6 = mov %4 : u64
+       store_ptr %6, 7 : i64
+       %7 = gep %3, 0 : u8
+       store_ptr %7, 8 : i64
+       return 0")
+    3
+    "the store to the new target is not dead")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = gep %0, 0 : u8
+       %3 = addr_of %0
+       store_ptr %3, %1 : (MutPtr i64)
+       store_ptr %2, 7 : i64
+       %4 = gep %0, 0 : u8
+       %5 = load %4 : i64
+       return %5")
+    12
+    "a parameter's field is another word once the parameter is moved")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = call fresh(16) : u64
+       %3 = addr_of %0
+       store_ptr %3, %2 : u64
+       %4 = load %2 : i64
+       %5 = gep %0, 0 : u8
+       store_ptr %5, 7 : i64
+       %6 = load %2 : i64
+       %7 = add %4, %6 : i64
+       return %7")
+    22
+    "a moved parameter can point at an allocation of this function")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = call fresh(16) : u64
+       %3 = gep %0, 0 : u8
+       %4 = addr_of %3
+       store_ptr %4, %2 : u64
+       %5 = load %2 : i64
+       store_ptr %3, 7 : i64
+       %6 = load %2 : i64
+       %7 = add %5, %6 : i64
+       return %7")
+    22
+    "so can a pointer taken from the parameter")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = call fresh(16) : u64
+       %4 = load %2 : i64
+       %5 = gep %0, 0 : u8
+       store_ptr %5, 7 : i64
+       %6 = load %2 : i64
+       %7 = add %4, %6 : i64
+       return %7")
+    11
+    "an ordinary parameter cannot point at such an allocation")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = alloc i64
+       %3 = addr_of %2 storage 1
+       %4 = gep %3, 0 : u8
+       store_ptr %4, 6 : i64
+       %6 = mov %4 : u64
+       store_ptr %6, 7 : i64
+       %7 = gep %3, 0 : u8
+       %8 = load %7 : i64
+       return %8")
+    1
+    "with an ordinary pointer the first store is dead and the load is gone"))
+
 ;; Two header-typed descriptor params, so a `gep var0, k` load keys as
 ;; `Field 0 k*8 I64 header?=true` -- the class an element-only callee provably
 ;; cannot reach.
@@ -62579,6 +62711,118 @@ done:
   (match (opt_i64_i64_map.get (& summaries) (ir.compiler-ir-symbol-id name))
     [(LookupFound summary) (not (= (bit-and summary flag) 0))]
     [(LookupMissing) false]))
+
+;; #12574: a pointer whose own address is taken can be made to point elsewhere,
+;; so a write through it, or through a call it is passed to, is `unknown`. A
+;; write to the frame itself still leaves no trace.
+(test
+  opt-call-memory-re-pointed-pointer
+  (match (irt.program
+    "function @own(b=%0:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       %1 = alloc i64
+       %2 = addr_of %1 storage 1
+       %3 = gep %2, 0 : u8
+       %4 = addr_of %3
+       store_ptr %4, %0 : (MutPtr i64)
+       store_ptr %3, 5 : i64
+       return
+     }
+     function @other(a=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       %2 = gep %0, 0 : u8
+       %3 = addr_of %2
+       store_ptr %3, %1 : (MutPtr i64)
+       store_ptr %2, 5 : i64
+       return
+     }
+     function @param(a=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       %2 = addr_of %0
+       store_ptr %2, %1 : (MutPtr i64)
+       %3 = gep %0, 8 : u8
+       store_ptr %3, 5 : i64
+       return
+     }
+     function @self(q=%0:(&mut r i64), b=%1:(MutPtr i64), go=%2:bool) -> unit vars 8 {
+     entry:
+       branch %2, write, call
+     write:
+       store_ptr %0, 5 : i64
+       return
+     call:
+       %3 = alloc i64
+       %4 = addr_of %3 storage 1
+       %5 = gep %4, 0 : u8
+       %6 = addr_of %5
+       store_ptr %6, %1 : (MutPtr i64)
+       %7 = call self(%5, %1, true) : unit
+       return
+     }
+     function @ping(q=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       %3 = alloc i64
+       %4 = addr_of %3 storage 1
+       %5 = gep %4, 0 : u8
+       %6 = addr_of %5
+       store_ptr %6, %1 : (MutPtr i64)
+       %7 = call pong(%5, %1) : unit
+       return
+     }
+     function @pong(q=%0:(&mut r i64), b=%1:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       store_ptr %0, 5 : i64
+       %7 = call ping(%0, %1) : unit
+       return
+     }
+     function @frame(a=%0:(&mut r i64)) -> i64 vars 8 {
+     entry:
+       %1 = alloc i64
+       %2 = addr_of %1 storage 1
+       store_ptr %2, 5 : i64
+       %3 = mov %0 : (&mut r i64)
+       %4 = addr_of %3
+       store_ptr %4, %0 : (&mut r i64)
+       %5 = load %2 : i64
+       return %5
+     }
+     function @first(a=%0:(&mut r i64)) -> unit vars 8 {
+     entry:
+       %1 = gep %0, 8 : u8
+       store_ptr %1, 5 : i64
+       return
+     }")
+    [(Program _ functions _ _)
+      (let
+        [rows
+          (opt-call-memory-build
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& functions)
+            16)]
+        [unknown : i64 (opt.opt-call-memory-unknown-bit)]
+        (test.assert-true
+          (opt-call-memory-summary-has? rows (opt-test-symbol "own") unknown)
+          "a pointer that starts in the frame and is made to leave it")
+        (test.assert-true
+          (opt-call-memory-summary-has? rows (opt-test-symbol "other") unknown)
+          "a pointer that starts in one parameter and is moved to another")
+        (test.assert-true
+          (opt-call-memory-summary-has? rows (opt-test-symbol "param") unknown)
+          "a parameter whose own address is taken")
+        (test.assert-true
+          (opt-call-memory-summary-has? rows (opt-test-symbol "self") unknown)
+          "such a pointer passed to a recursive call")
+        (test.assert-true
+          (and
+            (opt-call-memory-summary-has? rows (opt-test-symbol "ping") unknown)
+            (opt-call-memory-summary-has? rows (opt-test-symbol "pong") unknown))
+          "the same through a cycle of two functions")
+        (test.assert-true
+          (opt-call-memory-summary-is? rows (opt-test-symbol "frame") 0)
+          "writes to a frame object and to a pointer's own home stay invisible")
+        (test.assert-true
+          (opt-call-memory-summary-is? rows (opt-test-symbol "first") 1)
+          "a write through an ordinary parameter names that parameter"))]))
 
 ;; A LADDER of `rungs` mutually recursive members: each hands its descriptor to
 ;; the rung below and the rung above (the ends call themselves), and only
@@ -63122,7 +63366,13 @@ done:
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
         [globals (opt-cl-test-globals cl-symbols)]
         [functions (opt-cl-test-functions cl-symbols)]
-        [facts (opt.opt-program-facts-build functions)]
+        [facts
+          (opt.opt-program-facts-build
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
+            functions)]
         (opt.opt-cl-build type-segment-bases (& globals) functions facts.disq 8))]
     ;; The same program built in a scratch arena and cloned out, as the
     ;; program summaries build it.
@@ -63131,7 +63381,13 @@ done:
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
         [globals (opt-cl-test-globals cl-symbols)]
         [functions (opt-cl-test-functions cl-symbols)]
-        [facts (opt.opt-program-facts-build functions)]
+        [facts
+          (opt.opt-program-facts-build
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
+            functions)]
         (opt.opt-cl-build-in-scratch
           type-segment-bases
           (& globals)
@@ -70890,7 +71146,13 @@ done:
     [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
     [globals (opt-le-test-globals symbols)]
     [functions (opt-le-test-functions symbols)]
-    [facts (opt.opt-program-facts-build (& functions))]
+    [facts
+      (opt.opt-program-facts-build
+        (&
+          (opt.opt-defined-cells
+            (& globals)
+            (& (ir.compiler-ir-extern-seq-empty))))
+        (& functions))]
     [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
     (opt.opt-global-cell-summary-build-with-call-memory
       type-segment-bases
@@ -71086,7 +71348,13 @@ done:
       (let
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
         [functions (opt-le-raw-test-functions (& functions))]
-        [facts (opt.opt-program-facts-build functions)]
+        [facts
+          (opt.opt-program-facts-build
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
+            functions)]
         [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
         [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
         [cells
@@ -71646,7 +71914,13 @@ done:
       (let
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
         [functions (opt-le-raw-test-functions (& functions))]
-        [facts (opt.opt-program-facts-build functions)]
+        [facts
+          (opt.opt-program-facts-build
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
+            functions)]
         [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
         [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
         [cells
@@ -72193,6 +72467,80 @@ done:
          return @foreign"
       false)
     "a foreign word forwards"))
+
+(define (opt-shared-cell-summaries [text : String]) : opt.OptProgramSummaries
+  (match (irt.program text)
+    [(Program globals functions externs _)
+      (opt.opt-build-program-summaries
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& globals)
+        (& externs)
+        (& functions)
+        2
+        (& opt-test-representations))]))
+
+;; #12550: a cell another object can name counts as address-taken once this
+;; program names it, so no table claims that only a `Store` here can write it.
+(test
+  shared-cell-counts-as-address-taken
+  (let
+    [cell : i64 (opt-test-symbol "shared_cell")]
+    [own-cell "global @own_cell : i64 = 1\n"]
+    [define-cell "global @shared_cell : i64 = 7\n"]
+    [declare-cell
+      "extern @shared_cell symbol \"shared_cell\" : i64 abi typelisp"]
+    [reader
+      "\nfunction @main() -> i64 vars 1 {\nentry:\nstore @own_cell, 2 : i64\n%0 = add @shared_cell, 1 : i64\nreturn %0\n}"]
+    [stranger
+      "\nfunction @main() -> i64 vars 1 {\nentry:\nstore @own_cell, 2 : i64\n%0 = add @own_cell, 1 : i64\nreturn %0\n}"]
+    [own
+      (opt-shared-cell-summaries
+        (str_cat.str-cat (& own-cell) (& define-cell) (& reader)))]
+    [foreign
+      (opt-shared-cell-summaries
+        (str_cat.str-cat (& own-cell) (& declare-cell) (& reader)))]
+    [provided
+      (opt-shared-cell-summaries
+        (str_cat.str-cat
+          (& own-cell)
+          (& define-cell)
+          (& declare-cell)
+          " weak"
+          (& reader)))]
+    ;; The program defines no global at all.
+    [only-foreign
+      (opt-shared-cell-summaries
+        (str_cat.str-cat
+          (& declare-cell)
+          "\nfunction @main() -> i64 vars 1 {\nentry:\n%0 = add @shared_cell, 1 : i64\nreturn %0\n}"))]
+    [unnamed
+      (opt-shared-cell-summaries
+        (str_cat.str-cat (& own-cell) (& declare-cell) (& stranger)))]
+    (test.assert-true
+      (and
+        own.global-cell.mod-ref.built?
+        (not (opt.opt-global-cell-has? (& own.global-cell) cell 1))
+        (opt.opt-sym-map-contains? (& own.const-divisors) cell))
+      "a cell only this program can name keeps its facts")
+    (test.assert-true
+      (and
+        (not foreign.global-cell.mod-ref.built?)
+        (opt.opt-global-cell-has? (& foreign.global-cell) cell 1))
+      "a cell of another object counts as address-taken")
+    (test.assert-true
+      (and
+        (opt.opt-global-cell-has? (& only-foreign.global-cell) cell 1)
+        (!= (bit-and only-foreign.global-cell.present-flags 1) 0))
+      "a program without globals of its own keeps that answer")
+    (test.assert-true
+      (and
+        (not provided.global-cell.mod-ref.built?)
+        (opt.opt-global-cell-has? (& provided.global-cell) cell 1)
+        (not (opt.opt-sym-map-contains? (& provided.const-divisors) cell)))
+      "a cell provided to a linked archive counts as address-taken")
+    (test.assert-true
+      unnamed.global-cell.mod-ref.built?
+      "a declared cell that no function names costs nothing")))
 
 (define (opt-snapshot-early-test-ok? [before : String] [after : String]) : bool
   (let
@@ -77449,7 +77797,8 @@ return 0" true)
     [_install : unit
       (opt.opt-inline-owned-state-install!
         (& functions)
-        (& (ir.compiler-ir-global-seq-empty)))]
+        (& (ir.compiler-ir-global-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty)))]
     [live-ok : bool
       (let
         [live (& opt.compiler-opt-owned-state.inline-state)]
@@ -78590,6 +78939,26 @@ return 0" true)
     (opt-bn-latch-block sole-use?)
     (opt-bn-exit-block)))
 
+;; The admitted shape with `bound` in both loop tests.
+(define (opt-bn-bound-blocks [bound : ir.CompilerIrValue]) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (Block
+      (opt-bn-label "entry")
+      (opt-test-instrs
+        (ir.ir-binop 2 (Lt) (I64 0) bound (I64))
+        (irt.instr "branch %2, pre, exit")))
+    (opt-bn-pre-block true)
+    (opt-bn-head-block 0 true)
+    (opt-bn-arm-block "arm_a" 7 1)
+    (opt-bn-arm-block "arm_b" 8 5)
+    (Block
+      (opt-bn-label "latch")
+      (opt-test-instrs
+        (irt.instr "%9 = phi [%7, arm_a], [%8, arm_b] : i64")
+        (ir.ir-binop 10 (Lt) (Var 9) bound (I64))
+        (irt.instr "branch %10, head, exit")))
+    (opt-bn-exit-block)))
+
 (define (opt-bn-function [name : String] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
   (Function
     (opt-test-symbol name)
@@ -78782,6 +79151,17 @@ return 0" true)
         "ubound_ref_seed"
         (opt-bn-blocks true true true true (- 0 1))))
     (return 6))
+  ;; A global bound: the two loop tests name one cell, but each reads it again
+  ;; and the loop may store it (#12618). A var in its place is admitted.
+  (unless
+    (opt-bn-changed? "ubound_ref_var" (opt-bn-bound-blocks (Var 0)))
+    (return 7))
+  (unless
+    (not
+      (opt-bn-changed?
+        "ubound_ref_global"
+        (opt-bn-bound-blocks (Global (opt-test-symbol "bn_bound")))))
+    (return 8))
   42)
 
 ;; A header phi wired to ANOTHER header phi rather than to the latch value, and
@@ -82132,6 +82512,115 @@ return 0" true)
           (= (opt-flag-exit-test-phi-i64 mixed-blocks "done" 7 "exit") (- 0 1)))
         40]
       [else 42])))
+
+;; Does flag_exit convert a search loop with IN-LOOP added to its body and AFTER
+;; as its merge block? The gate's branch on the flag is gone when it does.
+(define (opt-flag-exit-converts? [in-loop : String] [after : String]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @flag_exit_reads(p=%0:u64, n=%1:i64, x=%2:i64) -> i64 vars 30 {
+entry:
+  jump loop
+loop:
+  %10 = phi [0, entry], [%14, latch] : i64
+  %11 = phi [true, entry], [%13, latch] : bool
+  %12 = lt %10, %1 : bool
+  branch %12, gate, done_full
+gate:
+  branch %11, body, done_early
+body:
+"
+          in-loop
+          "  %15 = gep %0, %10 : i64
+  %16 = load %15 : i64
+  %17 = eq %16, %2 : bool
+  branch %17, hit, miss
+hit:
+  jump latch
+miss:
+  jump latch
+latch:
+  %13 = phi [false, hit], [%11, miss] : bool
+  %14 = add %10, 1 : i64
+  jump loop
+done_early:
+  jump exit
+done_full:
+  jump exit
+exit:
+"
+          after
+          "}"))]
+    [out : ir.CompilerIrFunction (opt-flag-exit-function (& func))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "flag_exit output verifies")
+    (match (opt.opt-cfg-find-block-ref
+      (opt.opt-function-blocks out)
+      (ir.compiler-ir-label "gate"))
+      [(No) true]
+      [(Some block)
+        (match block
+          [(Block _ instrs)
+            (match (ir.compiler-ir-instr-seq-borrow
+              instrs
+              (- (ir.compiler-ir-instr-seq-count instrs) 1))
+              [(Branch _ _ _) false]
+              [_ true])])])))
+
+;; A loop value read after the loop needs an exit phi or refuses the loop. Dead
+;; readers in the loop must not hide such a read (#12622), and dead readers
+;; anywhere must not refuse a loop.
+(test
+  flag-exit-reads-after-loop
+  (let
+    [copy "  %20 = mov %10 : i64\n"]
+    [chain
+      "  %20 = mov %10 : i64\n  %21 = add %20, %10 : i64\n  %22 = mul %21, %10 : i64\n"]
+    (test.assert-true
+      (opt-flag-exit-converts? (string.copy (& copy)) "  return 0\n")
+      "nothing read after the loop")
+    (test.assert-true
+      (opt-flag-exit-converts?
+        (string.copy (& copy))
+        "  %23 = add %10, 1 : i64\n  return 0\n")
+      "a dead read after the loop")
+    (test.assert-true
+      (not (opt-flag-exit-converts? "" "  return %10\n"))
+      "a read after the loop")
+    (for [op (array "div" "mod" "shl")]
+      (test.assert-true
+        (not
+          (opt-flag-exit-converts?
+            ""
+            (str_cat.str-cat
+              "  %23 = sub %10, %2 : i64\n  %24 = "
+              (string.copy (& op))
+              " 100, %23 : i64\n  return 0\n")))
+        "an operator that nothing uses but that can trap"))
+    (test.assert-true
+      (not (opt-flag-exit-converts? (string.copy (& copy)) "  return %10\n"))
+      "a read after the loop beside a dead copy")
+    (test.assert-true
+      (not
+        (opt-flag-exit-converts?
+          chain
+          "  %23 = add %10, %10 : i64\n  return %23\n"))
+      "two reads after the loop beside a dead chain")
+    (test.assert-true
+      (not
+        (opt-flag-exit-converts?
+          (string.copy (& copy))
+          "  %23 = phi [%10, done_early], [%10, done_full] : i64\n  return 0\n"))
+      "a phi after the loop, although nothing reads it")
+    (test.assert-true
+      (not
+        (opt-flag-exit-converts?
+          copy
+          "  bounds_check %10, 8 message \"after\"\n  return 0\n"))
+      "a check after the loop")))
 
 (test
   flag-exit-sentinel-loop-exit
@@ -87020,13 +87509,19 @@ return 0" true)
       (ir.compiler-ir-function-seq-prepend
         (opt-spans-function (irt.instrs text))
         (ir.compiler-ir-function-seq-empty))]
-    [facts (opt.opt-program-facts-build (& functions))]
     [builder : ir.CompilerIrGlobalBuilder
       (ir.compiler-ir-global-builder-with-capacity 1)]
     [_decl : unit
       (opt-test-global-builder-push! (&mut builder) name (I64) (I64 10))]
     [globals : ir.CompilerIrGlobalSeq
       (ir.compiler-ir-global-builder-to-seq builder)]
+    [facts
+      (opt.opt-program-facts-build
+        (&
+          (opt.opt-defined-cells
+            (& globals)
+            (& (ir.compiler-ir-extern-seq-empty))))
+        (& functions))]
     [cells : opt.OptGlobalCellSummary
       (opt-global-cell-summary-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -90225,26 +90720,14 @@ return
               18]
             [else 42]))])))
 
-;; `frame` is the caller's var count; its one parameter is %0.
-(define (opt-inline-actual-case?
-  [frame : i64]
-  [site : String]
-  [body : String]
-  [extra : String]
+;; Inline a whole program and compare the body of `caller`.
+(define (opt-inline-program-case?
+  [text : String]
+  [caller : String]
   [expected : String]
   [level : i64]) : bool
-  (match (irt.program
-    (str_cat.str-cat
-      "global @capture_a : i64 = 7\nglobal @capture_b : i64 = 11\n"
-      "function @main(x=%0:i64) -> i64 vars "
-      (string.int->string frame)
-      " {\nentry:\n"
-      site
-      "\n}\nfunction @touch(y=%0:i64, x=%1:i64) -> i64 vars 4 {\nentry:\n"
-      body
-      "\n}\n"
-      extra))
-    [(Program globals functions _ _)
+  (match (irt.program text)
+    [(Program globals functions externs _)
       (let
         [input : opt.OptOptimizerInput (opt.opt-optimizer-input-new 0 0)]
         [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
@@ -90254,12 +90737,12 @@ return
           bases
           (& globals)
           functions
-          (& (ir.compiler-ir-extern-seq-empty))
+          (& externs)
           level
           (ir.compiler-source-spans-empty)
           (& opt-test-representations))
           [(Program result _)
-            (match (opt-function-seq-find (& result) "main")
+            (match (opt-function-seq-find (& result) caller)
               [(Some func)
                 (and
                   (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
@@ -90268,6 +90751,29 @@ return
                       (opt.opt-function-take-blocks! (&mut func)))
                     (irt.blocks-text (irt.blocks expected))))]
               [(No) false])]))]))
+
+;; `frame` is the caller's var count; its one parameter is %0.
+(define (opt-inline-actual-case?
+  [frame : i64]
+  [site : String]
+  [body : String]
+  [extra : String]
+  [expected : String]
+  [level : i64]) : bool
+  (opt-inline-program-case?
+    (str_cat.str-cat
+      "global @capture_a : i64 = 7\nglobal @capture_b : i64 = 11\n"
+      "function @main(x=%0:i64) -> i64 vars "
+      (string.int->string frame)
+      " {\nentry:\n"
+      site
+      "\n}\nfunction @touch(y=%0:i64, x=%1:i64) -> i64 vars 4 {\nentry:\n"
+      body
+      "\n}\n"
+      extra)
+    "main"
+    expected
+    level))
 
 (define (opt-inline-global-actual-case?
   [site : String]
@@ -90586,6 +91092,54 @@ i0.cont:
       2)
     "a pointer write cannot change a scalar cell whose address never exists"))
 
+;; #12550: another object can hold the address of a cell it defines, of one this
+;; program provides to it, and of any global of a library.
+(test
+  inline-global-actual-shared-cell-pointer-write
+  (let
+    [own "global @capture_b : i64 = 11\n"]
+    [body
+      "(x=%0:i64) -> i64 vars 2 {\nentry:\n%1 = call touch(@capture_a, %0) : i64\nreturn %1\n}\nfunction @touch(y=%0:i64, x=%1:i64) -> i64 vars 4 {\nentry:\nstore_ptr %1, 9 : i64\nreturn %0\n}\n"]
+    [define-cell "global @capture_a : i64 = 7\n"]
+    [declare-cell "extern @capture_a symbol \"capture_a\" : i64 abi typelisp"]
+    [saved
+      "entry:\n%2 = mov @capture_a : i64\nstore_ptr %0, 9 : i64\n%1 = mov %2 : i64\nreturn %1"]
+    [direct
+      "entry:\nstore_ptr %0, 9 : i64\n%1 = mov @capture_a : i64\nreturn %1"]
+    (test.assert-true
+      (opt-inline-program-case?
+        (str_cat.str-cat (& own) (& define-cell) "function @main" (& body))
+        "main"
+        (string.copy (& direct))
+        2)
+      "a closed program's own cell needs no copy")
+    (test.assert-true
+      (opt-inline-program-case?
+        (str_cat.str-cat (& own) (& declare-cell) "\nfunction @main" (& body))
+        "main"
+        (string.copy (& saved))
+        2)
+      "a cell of another object is copied at the call")
+    (test.assert-true
+      (opt-inline-program-case?
+        (str_cat.str-cat
+          (& own)
+          (& define-cell)
+          (& declare-cell)
+          " weak\nfunction @main"
+          (& body))
+        "main"
+        (string.copy (& saved))
+        2)
+      "a cell provided to a linked archive is copied at the call")
+    (test.assert-true
+      (opt-inline-program-case?
+        (str_cat.str-cat (& own) (& define-cell) "function @exported" (& body))
+        "exported"
+        (string.copy (& saved))
+        2)
+      "a library's cell is copied at the call")))
+
 (test
   inline-global-actual-aliased-pointer-write
   (test.assert-true
@@ -90622,7 +91176,10 @@ i0.cont:
           [(Program globals functions _ _)
             (let
               [_install : unit
-                (opt.opt-inline-owned-state-install! (& functions) (& globals))]
+                (opt.opt-inline-owned-state-install!
+                  (& functions)
+                  (& globals)
+                  (& (ir.compiler-ir-extern-seq-empty)))]
               (for [body (iterator.range 0 (array-length bodies))]
                 (let
                   [params
@@ -91763,7 +92320,13 @@ i0.cont:
     [(Program globals functions _ _)
       (let
         [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-        [facts (opt.opt-program-facts-build functions)]
+        [facts
+          (opt.opt-program-facts-build
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
+            functions)]
         [call-mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
         [_ : unit
           (opt_i64_i64_map.insert-ref!
@@ -97880,9 +98443,9 @@ i0.cont:
                         (let
                           [bl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
+                          [facts (opt.opt-inline-context big-caller-id false)]
                           [admit-big : (opt.OptInlineAdmitCtx bc-blocks)
                             (opt.OptInlineAdmitCtx
-                              big-caller-id
                               big-leaf-id
                               0
                               5
@@ -97898,17 +98461,13 @@ i0.cont:
                               false
                               false
                               bc-blocks)]
-                          (opt.opt-inline-caller-facts-install!
-                            (& index)
-                            (& census)
-                            big-caller-id
-                            bc-blocks
-                            false)
+                          (opt.opt-inline-caller-walk-begin! bc-blocks false)
                           (opt.opt-inline-static-set-program-instrs! 0)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
                               (& index)
                               (& census)
+                              (&mut facts)
                               (& admit-big)
                               bl-blocks)
                             "scale<4 admits big loop leaf into large loop-free caller")
@@ -97918,6 +98477,7 @@ i0.cont:
                               (opt.opt-inline-hot-loop-leaf-ok?
                                 (& index)
                                 (& census)
+                                (&mut facts)
                                 (& admit-big)
                                 bl-blocks))
                             "scale>=4 refuses big multi-site loop leaf in >=8-block loop-free caller"))])]
@@ -97929,9 +98489,9 @@ i0.cont:
                         (let
                           [sl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs sl-blocks)]
+                          [facts (opt.opt-inline-context big-caller-id false)]
                           [admit-small : (opt.OptInlineAdmitCtx bc-blocks)
                             (opt.OptInlineAdmitCtx
-                              big-caller-id
                               small-leaf-id
                               2
                               2
@@ -97952,6 +98512,7 @@ i0.cont:
                             (opt.opt-inline-hot-loop-leaf-ok?
                               (& index)
                               (& census)
+                              (&mut facts)
                               (& admit-small)
                               sl-blocks)
                             "scale>=4 preserves <=3-ref <=36i/8b loop leaf in loop-free caller"))])]
@@ -97969,9 +98530,9 @@ i0.cont:
                         (let
                           [bl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
+                          [facts (opt.opt-inline-context tiny-wrapper-id false)]
                           [admit-tiny : (opt.OptInlineAdmitCtx tw-blocks)
                             (opt.OptInlineAdmitCtx
-                              tiny-wrapper-id
                               big-leaf-id
                               0
                               5
@@ -97987,17 +98548,13 @@ i0.cont:
                               false
                               false
                               tw-blocks)]
-                          (opt.opt-inline-caller-facts-install!
-                            (& index)
-                            (& census)
-                            tiny-wrapper-id
-                            tw-blocks
-                            false)
+                          (opt.opt-inline-caller-walk-begin! tw-blocks false)
                           (opt.opt-inline-static-set-program-instrs! 262144)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
                               (& index)
                               (& census)
+                              (&mut facts)
                               (& admit-tiny)
                               bl-blocks)
                             "scale>=4 preserves loop leaf in tiny <8b/<40i loop-free wrapper"))])]
@@ -98155,11 +98712,11 @@ i0.cont:
             (match (& (array-ref index.values cslot))
               [(Function _ _ _ _ cblocks _ _)
                 (let
-                  [site-ctx : (opt.OptInlineSpanSiteCtx cblocks)
+                  [facts (opt.opt-inline-context caller-id false)]
+                  [site-ctx
                     (opt.OptInlineSpanSiteCtx
-                      caller-id
+                      (&mut facts)
                       1
-                      0
                       0
                       0
                       0
@@ -98168,12 +98725,7 @@ i0.cont:
                       0
                       false
                       cblocks)]
-                  (opt.opt-inline-caller-facts-install!
-                    (& index)
-                    (& census)
-                    caller-id
-                    cblocks
-                    false)
+                  (opt.opt-inline-caller-walk-begin! cblocks false)
                   ;; 1) const_heavy (30 instrs, 8 const args): admitted at scale=0, refused at scale=4
                   (match (opt.opt-function-index-slot
                     (& index)
@@ -98200,7 +98752,7 @@ i0.cont:
                                 cvars
                                 cblocks
                                 cret
-                                (& site-ctx))
+                                (&mut site-ctx))
                               "scale<4 admits >20i const-arg single-block callee")
                             (opt.opt-inline-static-set-program-instrs! 262144)
                             (test.assert-true
@@ -98220,7 +98772,7 @@ i0.cont:
                                   cvars
                                   cblocks
                                   cret
-                                  (& site-ctx)))
+                                  (&mut site-ctx)))
                               "scale>=4 refuses >20i const-arg single-block dup at in-loop=0")]))]
                     [(None) (test.assert-true false "const_heavy slot missing")])
                   ;; 2) call_heavy (body-cost=9, non-trap call): admitted at scale=0, refused at scale=4
@@ -98249,7 +98801,7 @@ i0.cont:
                                 cvars
                                 cblocks
                                 cret
-                                (& site-ctx))
+                                (&mut site-ctx))
                               "scale<4 admits >8i non-trap call single-block callee")
                             (opt.opt-inline-static-set-program-instrs! 262144)
                             (test.assert-true
@@ -98269,7 +98821,7 @@ i0.cont:
                                   cvars
                                   cblocks
                                   cret
-                                  (& site-ctx)))
+                                  (&mut site-ctx)))
                               "scale>=4 refuses >8i non-trap call single-block dup at in-loop=0")]))]
                     [(None) (test.assert-true false "call_heavy slot missing")])
                   ;; 3) call_tiny (body-cost=2, non-trap call): admitted at both scale=0 and scale=4
@@ -98298,7 +98850,7 @@ i0.cont:
                                 cvars
                                 cblocks
                                 cret
-                                (& site-ctx))
+                                (&mut site-ctx))
                               "scale>=4 preserves <=8i tiny call wrapper at in-loop=0")]))]
                     [(None) (test.assert-true false "call_tiny slot missing")])
                   ;; 4) bounds_heavy (body-cost=30, bounds-leaf): admitted at scale=0, refused at scale=4
@@ -98327,7 +98879,7 @@ i0.cont:
                                 cvars
                                 cblocks
                                 cret
-                                (& site-ctx))
+                                (&mut site-ctx))
                               "scale<4 admits >12i bounds-leaf single-block callee")
                             (opt.opt-inline-static-set-program-instrs! 262144)
                             (test.assert-true
@@ -98347,7 +98899,7 @@ i0.cont:
                                   cvars
                                   cblocks
                                   cret
-                                  (& site-ctx)))
+                                  (&mut site-ctx)))
                               "scale>=4 refuses >12i bounds-leaf dup at in-loop=0")]))]
                     [(None)
                       (test.assert-true false "bounds_heavy slot missing")])
@@ -98377,7 +98929,7 @@ i0.cont:
                                 cvars
                                 cblocks
                                 cret
-                                (& site-ctx))
+                                (&mut site-ctx))
                               "scale>=4 preserves call-free getter at in-loop=0")]))]
                     [(None) (test.assert-true false "pure_getter slot missing")]))])]
           [(None) (test.assert-true false "caller slot missing")])
@@ -100021,7 +100573,11 @@ i0.cont:
   (let
     [_externs : unit
       (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))]
-    [facts (opt.opt-program-facts-build functions)]
+    [facts
+      (opt.opt-program-facts-build
+        (&
+          (opt.opt-defined-cells globals (& (ir.compiler-ir-extern-seq-empty))))
+        functions)]
     [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
     (opt.opt-global-cell-summary-build-with-call-memory
       type-segment-bases
@@ -100061,6 +100617,7 @@ i0.cont:
   [instrs-input : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
     [instrs : ir.CompilerIrInstrSeq instrs-input]
+    [_taken : unit (opt-test-install-instr-taken! (& instrs))]
     [kinds : opt.OptLoadPtrKinds initial-kinds]
     [run : opt.OptLoadRunCtx
       (opt.OptLoadRunCtx

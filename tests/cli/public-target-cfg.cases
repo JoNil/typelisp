@@ -174,14 +174,14 @@ step opposing-cfg
 run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9 --target linux-x86_64 --cfg windows
 exit 1
 stderr contains cfg alias 'windows' contradicts selected target linux-x86_64
-test ! -e "{{dir}}/worker/target/dev/worker.s"
+test ! -e "{{dir}}/worker/target/dev/deps/worker.s"
 step opposing-graph-cfg
 run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9 --target linux-x86_64 --cfg worker-selected --graph-cfg os-windows
 exit 1
 stderr contains cfg alias 'os-windows' contradicts selected target linux-x86_64
-test ! -e "{{dir}}/worker/target/dev/worker.s"
+test ! -e "{{dir}}/worker/target/dev/deps/worker.s"
 step coherent-cfgs
 run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9 --target linux-x86_64 --cfg linux --cfg worker-selected --graph-cfg unix
 stderr empty
-test -f "{{dir}}/worker/target/dev/worker.s"
+test -f "{{dir}}/worker/target/dev/deps/worker.s"
 end-if
