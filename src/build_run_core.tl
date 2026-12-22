@@ -2662,8 +2662,8 @@
   (let
     [count (array-length asm-files)]
     (when
-      (> count archive.max-archive-members)
-      (return (Err "Error: archive module count exceeds the profile limit")))
+      (> count native_lower.max-rows)
+      (return (Err "Error: cannot archive: more than 8192 archive members")))
     (let
       [members
         (__tl_make-array

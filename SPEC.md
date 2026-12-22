@@ -11811,7 +11811,8 @@ native library), `--link-search <dir>` (linker search directory), and
 (`/`, and `\` for a Windows target); its directory goes in `--link-search`.
 Every library name, search path and raw argument, from the command line, an
 `extern` or a package, is at most 16,384 bytes without a NUL byte, and one link
-takes at most 8,192 of them and 4 MiB in all.
+takes at most 8,192 of them and 4 MiB in all. A static library has at most 8,192
+archive members.
 
 `fmt --check` reports files that would change without writing them and
 prints each file's unified diff (three context lines) to stderr. The diff

@@ -1,13 +1,11 @@
 ;; native_link_lower.tl - the one lowering from ordered native link facts to a
-;; validated `NativeLinkManifest` (#7421), in one schedule: the profile's
-;; startup inputs; the object, or an archive's members; the root package's
-;; rows; `extern` rows; each dependency's archive and rows; command line rows;
-;; the runtime archives, then the profile's remaining inputs and controls. A
-;; package's fields have no order across each other, so its rows are search
-;; paths, libraries, raw arguments, then resources, all-target rows first.
-;; Every row is one event: a consumer coalesces, never this module. It reads
-;; no file, environment variable or working directory; host directories stay
-;; in the root bindings.
+;; validated `NativeLinkManifest` (#7421): the profile's startup inputs; the
+;; object, or an archive's members; the root package's, `extern`, dependency and
+;; command line rows; the runtime archives; the profile's other inputs and
+;; controls. Every row is one event, which only a consumer coalesces. Nothing
+;; here reads a file, environment variable or working directory; host
+;; directories stay in the root bindings.
+(import compiler_source_overlay as overlay)
 (import native_link_facts as nlf)
 (import native_link_manifest_builder as builder)
 (import native_link_manifest_codec as codec)
@@ -16,6 +14,7 @@
 (import native_link_manifest_profiles as profiles)
 (import native_link_manifest_records as records)
 (import native_link_manifest_types as n)
+(import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.iterator)
 (import stdlib.str_cat)
@@ -33,10 +32,13 @@
 (define max-total-bytes : i64
   4194304)
 
-;; `max-rows` binds before these.
+;; `max-rows` binds before these. An id takes five bytes for one of a path, in
+;; the root and in its event.
 (define (lower-limits) : core.NativeLinkLimits
   (let
     [limits : core.NativeLinkLimits (core.default-limits)]
+    (set! limits.wire.max-bytes 134217728)
+    (set! limits.wire.max-string-bytes 67108864)
     (set! limits.wire.max-nodes 1048576)
     (set! limits.wire.max-work 17179869184)
     (set! limits.wire.max-retained-bytes 17179869184)
@@ -59,23 +61,19 @@
           (cond
             [(> size max-value-bytes) "is longer than 16384 bytes"]
             [(> size left) "exceeds the size limit of all link inputs"]
+            [(string.contains-char (& fact.value) (cast 0 : char))
+              "contains a NUL byte"]
+            [(and
+                (nlf.native-link-kind? fact (& (nlf.NativeLinkKind.Library)))
+                (or
+                  (string.contains-char (& fact.value) '/')
+                  (and windows? (string.contains-char (& fact.value) '\\'))))
+              (str_cat.str-cat
+                "names a path, `"
+                (& fact.value)
+                "`: a library name has no path separator; give its directory as a search path (`--link-search`)")]
             [else ""])]
         (-= left size)
-        (for [at (iterator.range 0 size)]
-          (let
-            [c : char (string.string-ref (& fact.value) at)]
-            (when (= c (cast 0 : char)) (set! why "contains a NUL byte"))
-            (when
-              (and
-                (or (= c '/') (and windows? (= c '\\')))
-                (string.eq (& why) "")
-                (nlf.native-link-kind? fact (& (nlf.NativeLinkKind.Library))))
-              (set!
-                why
-                (str_cat.str-cat
-                  "names a path, `"
-                  (& fact.value)
-                  "`: a library name has no path separator; give its directory as a search path (`--link-search`)")))))
         (unless
           (string.eq (& why) "")
           (return
@@ -98,64 +96,146 @@
   (Err String))
 
 (defstruct Lowering
+  (windows? bool)
+  ;; The root package's directory, or the entry file's.
+  (root String)
   (events builder.NativeEventBuilder)
   (roots bindings.Vec))
 
-;; A relative path as part of a logical id: `/` is `:`, and any other byte an
-;; id does not keep is `_<code>_`, so distinct paths differ.
-(define (path-id [path : (& str)]) : String
+;; `path` normalized, with a `/` after each name, or "" for ".".
+(define (folder [path : String]) : String
   (let
-    [out : String ""]
+    [text : String (fs.path-normalize (& path))]
+    (cond
+      [(string.eq (& text) ".") ""]
+      [(fs.path-ends-separator? (& text)) text]
+      [else (str_cat.str-cat text "/")])))
+
+;; The `folder` of `path` by the target's rules. A byte an id does not keep,
+;; `:` and `_` are `_<code>_`, so distinct paths differ.
+(define (place [windows? : bool] [path : (& str)]) : String
+  (let
+    [out : byte_buf.ByteBuf (byte_buf.new)]
+    [drive? : bool (and windows? (fs.path-drive-qualified? path))]
+    [rooted? : bool (fs.path-absolute? path)]
     (for [i (iterator.range 0 (string.string-length path))]
       (let
         [piece : String (string.substring path i 1)]
         [c : i64 (cast (string.string-ref path i) : i64)]
         (set!
           out
-          (str_cat.str-cat
+          (byte_buf.append-string
             out
             (cond
-              [(= c 47) ":"]
-              [(and (!= c 58) (!= c 95) (core.id? (& piece))) piece]
+              ;; Only Windows has `//server/share`.
+              [(and (= c 47) (= i 0) (not windows?)) "/./"]
+              [(or (= c 47) (and windows? (= c 92))) "/"]
+              [(if (= c 58)
+                  (and drive? rooted? (= i 1))
+                  (and (!= c 95) (core.id? (& piece))))
+                piece]
               [else (str_cat.str-cat "_" (string.int->string c) "_")])))))
-    out))
+    ;; `C:x` is relative to that drive's directory, which nothing here knows.
+    (if (and drive? (not rooted?))
+      (str_cat.str-cat (byte_buf.to-string out) "/")
+      (folder (byte_buf.to-string out)))))
 
-;; The logical id of `path`, as `base` with id `id` names it: `id` for `base`
-;; itself, `id:<relative>` below it, or "external" outside it, since such a
-;; spelling is a fact of this machine.
-(define (logical-id [id : (& str)] [base : (& str)] [path : (& str)]) : String
-  (let
-    [size : i64 (string.string-length base)]
-    [length : i64 (string.string-length path)]
-    [relative : String
-      (cond
-        [(or (= length 0) (string.eq base path)) "."]
-        [(string.eq base ".") (string.copy path)]
-        [(and
-            (string.is-string-prefix-at path base 0)
-            (string.is-string-prefix-at path "/" size))
-          (string.substring path (+ size 1) (- length (+ size 1)))]
-        [else ""])]
-    (cond
-      [(string.eq (& relative) ".") (string.copy id)]
-      [(core.relative? (& relative))
-        (str_cat.str-cat id ":" (path-id (& relative)))]
-      [else "external"])))
+;; The logical id of `path`, as `base` with id `id` names it: `id`, `:..` for
+;; each directory of `base` to leave, then the rest of `path`. No id holds a name
+;; of `base`, of the link's root directory, or one it would have to look up:
+;; below the root it is `root:<rest>`, a relative path `base` cannot reach is
+;; `invocation:<path>`, and an absolute one that shares no directory with `base`
+;; is "external", a fact of this machine.
+(define (logical-id
+  [l : (& Lowering)]
+  [id : (& str)]
+  [base : (& str)]
+  [path : (& str)]) : String
+  (with-scratch
+    (let
+      [windows? : bool l.windows?]
+      [to : String (place windows? path)]
+      [key : String (string.copy (& to))]
+      ;; `dirname` leaves `C:` of a drive's root directory.
+      [from : String (place windows? (& (str_cat.str-cat base "/")))]
+      [root : String (place windows? (& (str_cat.str-cat (& l.root) "/")))]
+      [rooted? : bool (fs.path-absolute? (& to))]
+      [known? : bool (= rooted? (fs.path-absolute? (& from)))]
+      [out : String (string.copy id)]
+      ;; Windows ignores the case of a name.
+      (when
+        windows?
+        (set! key (overlay.compiler-source-ascii-lower (& to)))
+        (set! from (overlay.compiler-source-ascii-lower (& from)))
+        (set! root (overlay.compiler-source-ascii-lower (& root))))
+      (when
+        (and
+          (not (string.is-string-prefix-at (& key) (& from) 0))
+          (string.is-string-prefix-at (& key) (& root) 0)
+          (or
+            (not (string.eq (& root) ""))
+            (not (or rooted? (string.is-string-prefix-at (& key) "../" 0)))))
+        (set! known? true)
+        (set! out "root")
+        (set! from root))
+      (while (and known? (not (string.is-string-prefix-at (& key) (& from) 0)))
+        (let
+          [up : String (folder (str_cat.str-cat (& from) ".."))]
+          ;; A root is no shared directory, and `..` leaves an unknown one.
+          (set!
+            known?
+            (if rooted?
+              (not
+                (string.eq (& up) (& (folder (str_cat.str-cat (& up) "..")))))
+              (< (string.string-length (& up)) (string.string-length (& from)))))
+          (set! from up)
+          (set! out (str_cat.str-cat out "/.."))))
+      (unless
+        known?
+        (when rooted? (return "external"))
+        (set! out "invocation")
+        (set! from ""))
+      (let
+        [cut : i64 (string.string-length (& from))]
+        [text : byte_buf.ByteBuf
+          (byte_buf.from-string
+            (str_cat.str-cat
+              out
+              "/"
+              (string.substring
+                (& to)
+                cut
+                (- (string.string-length (& to)) cut))))]
+        ;; Without the last `/`.
+        (-= text.len 1)
+        (for [i (iterator.range 0 text.len)]
+          (when
+            (= (array-ref text.slots i) (cast 47 : u8))
+            (set! (array-ref text.slots i) (cast 58 : u8))))
+        (byte_buf.to-string text)))))
 
 ;; The root `id` bound to `host`. Directories that want one id, such as those
-;; of equally named packages, get distinct ids in event order.
+;; of equally named packages, get distinct ids in event order; no path has the
+;; empty name in `::`.
 (define (bind-root! [l : (&mut Lowering)] [id : (& str)] [host : (& str)]) : String
   (let
     [name : String (string.copy id)]
+    [copy : String (str_cat.str-cat id "::")]
     [copies : i64 1]
     (for [i (iterator.range 0 l.roots.len)]
       (let
         [root (& (array-ref l.roots.slots i))]
         (when
-          (string.eq (& root.root-id) (& name))
-          (when (string.eq (& root.host-path) host) (return name))
-          (+= copies 1)
-          (set! name (str_cat.str-cat id "." (string.int->string copies))))))
+          (or
+            (string.eq (& root.root-id) id)
+            (string.is-string-prefix-at (& root.root-id) (& copy) 0))
+          (when
+            (string.eq (& root.host-path) host)
+            (return (string.copy (& root.root-id))))
+          (+= copies 1))))
+    (when
+      (> copies 1)
+      (set! name (str_cat.str-cat copy (string.int->string copies))))
     (bindings.push-ref!
       (&mut l.roots)
       (n.NativeRootBinding (string.copy (& name)) (string.copy host)))
@@ -170,7 +250,7 @@
   (let
     [dir : String (fs.dirname path)]
     (n.NativePathRef
-      (bind-root! l (& (logical-id id base (& dir))) (& dir))
+      (bind-root! l (& (logical-id l id base (& dir))) (& dir))
       (fs.basename path)
       kind
       (n.UnspecifiedContent))))
@@ -185,13 +265,13 @@
 ;; dependency rows, command line rows, then runtime archives.
 (define (row-class [facts : (& nlf.NativeLinkFacts)] [index : i64]) : i64
   (match (& (array-ref facts.rows.slots index).origin)
+    [(Extern _ _) 1]
+    [(Cli _ _) 3]
+    [(Undeclared) 4]
     [(or (Package _ path _ _) (DependencyArchive _ path))
       (if (string.eq path (& facts.root-path))
         0
-        2)]
-    [(Extern _ _) 1]
-    [(Cli _ _) 3]
-    [(Undeclared) 4]))
+        2)]))
 
 ;; Append the event of row `index`. `rank` counts the rows before it in its
 ;; class, so an option that is no link input never moves a command line row.
@@ -209,13 +289,11 @@
       (match (& fact.origin)
         [(Cli _ _) (n.CommandLineOrigin (cast rank : u64))]
         [(Extern symbol path)
-          (let
-            [root : String (fs.dirname (& facts.root-path))]
-            (n.SourceOrigin
-              (logical-id "source" (& root) path)
-              (string.copy symbol)
-              ;; The surface AST keeps no item span yet.
-              (n.SourceSpan (cast 0 : u64) (cast 0 : u64))))]
+          (n.SourceOrigin
+            (logical-id l "source" (& l.root) path)
+            (string.copy symbol)
+            ;; The surface AST keeps no item span yet.
+            (n.SourceSpan (cast 0 : u64) (cast 0 : u64)))]
         [(or (Package package path _ _) (DependencyArchive package path))
           (let
             [index : u64
@@ -257,7 +335,7 @@
           (n.SearchRoot
             (bind-root!
               l
-              (& (logical-id (& id) (& base) (& fact.value)))
+              (& (logical-id l (& id) (& base) (& fact.value)))
               (& fact.value)))]
         [(RawArg)
           (n.ExternalArgument
@@ -288,6 +366,10 @@
           (declaring-manifest (nlf.native-link-facts-ref facts first))]
         [package? : bool (not (string.eq (& manifest) ""))]
         [end : i64 (+ first 1)]
+        [orders : i64
+          (if package?
+            5
+            1)]
         (while (and
           package?
           (< end count)
@@ -297,12 +379,7 @@
           (+= end 1))
         (when
           (= (row-class facts first) class)
-          (for [order
-            (iterator.range
-              0
-              (if package?
-                5
-                1))]
+          (for [order (iterator.range 0 orders)]
             (for [i (iterator.range first end)]
               (when
                 (or
@@ -374,9 +451,9 @@
       (Err
         (str_cat.str-cat
           "native link manifest: "
-          (string.copy (& (array-ref checked.diagnostics 0).field))
+          (& (array-ref checked.diagnostics 0).field)
           ": "
-          (string.copy (& (array-ref checked.diagnostics 0).detail)))))))
+          (& (array-ref checked.diagnostics 0).detail))))))
 
 ;: The validated manifest of one link and the host directories of its roots.
 ;: `facts` are the link's rows, which the caller has checked with
@@ -395,18 +472,20 @@
         [_ true])]
     [count : i64 (array-length objects)]
     [rows : i64 (nlf.native-link-facts-len facts)]
-    [group? : bool
-      (and
-        (> rows 0)
-        (match (& profile.target)
-          [(n.LinuxX86_64) true]
-          [_ false]))]
+    [windows? : bool
+      (match (& profile.target)
+        [(n.WindowsX86_64) true]
+        [_ false])]
+    [group? : bool (and (> rows 0) (not windows?))]
+    (when (> count max-rows) (return (Err "more than 8192 archive members")))
     (when
-      (or (> count max-rows) (> rows max-rows))
+      (> rows max-rows)
       (return (Err "a native link takes at most 8192 inputs")))
     (let
       [l : Lowering
         (Lowering
+          windows?
+          (fs.dirname (& facts.root-path))
           (builder.event-builder
             (+ count rows (array-length profile.inputs) 18))
           (bindings.new))]

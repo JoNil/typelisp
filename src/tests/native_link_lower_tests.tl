@@ -1,8 +1,10 @@
 ;; The link schedule, origins and byte identity of lowered native link facts.
 ;; Nothing here reads a file or runs a tool.
+(import cli_event_core as events)
 (import external_link_plan_test_support as plans)
 (import native_link_facts as nlf)
 (import native_link_lower as lower)
+(import native_link_manifest_builder as builder)
 (import native_link_manifest_codec as codec)
 (import native_link_manifest_profiles as profiles)
 (import native_link_manifest_records as records)
@@ -12,6 +14,8 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector n.NativeRootBinding core) as roots_vec)
 
 (define (number [value : u64]) : String
   (string.int->string (cast value : i64)))
@@ -333,7 +337,7 @@ arg -same | cli 0
 dir invocation | cli 1
 lib same | cli 2
 arg -same | cli 3
-dir external | cli 4
+dir invocation:..:up | cli 4
 lib same | cli 5
 end | link-group 1
 profile gcc/crtend.o | crt 3
@@ -511,8 +515,218 @@ profile crt/crtn.o | crt 4
     (test.assert-true
       (string.contains
         (& (schedule-text (& (linked (& facts) "main.o"))))
-        "file package.app.2:out/libapp.a | app -> app package.app.2/typelisp.pkg archives 0")
+        "file package.app::2:out/libapp.a | app -> app package.app::2/typelisp.pkg archives 0")
       "a second directory gets its own root")))
+
+(define (ids
+  [windows? : bool]
+  [root : (& str)]
+  [base : (& str)]
+  [paths : (__tl_dyn-array String)]) : String
+  (let
+    [l : lower.Lowering
+      (lower.Lowering
+        windows?
+        (string.copy root)
+        (builder.event-builder 1)
+        (roots_vec.new))]
+    [out : String ""]
+    (for [i (iterator.range 0 (array-length paths))]
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          (lower.logical-id (& l) "p" base (& (array-ref paths i)))
+          " ")))
+    out))
+
+(test
+  native-link-lower-ids-follow-normalized-paths
+  (expect-text
+    (ids
+      false
+      "."
+      "."
+      (__tl_make-array "a" "./a" "a/../a" "a//b/" "b" "../a" "../b" "." "" "/a"))
+    "p:a p:a p:a p:a:b p:b p:..:a p:..:b p p external "
+    "beneath the working directory")
+  (expect-text
+    (ids
+      false
+      "/co/app/"
+      "/co/app/"
+      (__tl_make-array
+        "/co/app"
+        "/co//app/./x"
+        "/co/lib/x"
+        "/co"
+        "//co/app/x"
+        "/srv/app/x"
+        "/"
+        "/co/application"
+        "x"
+        "../x"))
+    "p p:x p:..:lib:x p:.. p:x external external p:..:application invocation:x invocation:..:x "
+    "an absolute base")
+  ;; `base` leaves the working directory, whose name no text has.
+  (expect-text
+    (ids
+      false
+      "../co/app"
+      "../co/app"
+      (__tl_make-array "../co/app/x" "../co/lib" "../lib" "lib" "../../lib"))
+    "p:x p:..:lib p:..:..:lib invocation:lib p:..:..:..:lib "
+    "a base outside the working directory")
+  (expect-text
+    (ids false "/" "/" (__tl_make-array "/x" "/" "x"))
+    "p:x p invocation:x "
+    "a base at the root")
+  ;; A backslash is part of a Linux name and separates on Windows.
+  (expect-text
+    (ids
+      false
+      "."
+      "."
+      (__tl_make-array "a\\b" "a/b" "a:b" "a_b" "C:\\x" "a_92_b" "a\\..\\b"))
+    "p:a_92_b p:a:b p:a_58_b p:a_95_b p:C_58__92_x p:a_95_92_95_b p:a_92_.._92_b "
+    "Linux names")
+  (expect-text
+    (ids
+      true
+      "."
+      "."
+      (__tl_make-array
+        "v\\a"
+        "v/a"
+        "v\\b"
+        ".\\v\\a"
+        "..\\a"
+        "C:a"
+        "C:b"
+        "C:\\a"))
+    "p:v:a p:v:a p:v:b p:v:a p:..:a p:C_58_a p:C_58_b external "
+    "Windows names")
+  (expect-text
+    (ids
+      true
+      "C:\\Co\\App"
+      "C:\\Co\\App"
+      (__tl_make-array
+        "c:/co/app/V"
+        "C:\\co\\Lib"
+        "C:\\srv"
+        "D:\\co\\app\\x"
+        "\\co\\app\\x"
+        "C:"
+        "C:x"
+        "\\\\s\\d\\x"))
+    "p:V p:..:Lib external external external invocation:C_58_ invocation:C_58_x external "
+    "a drive")
+  (expect-text
+    (ids true "C:" "C:" (__tl_make-array "C:\\x" "C:\\" "D:\\x"))
+    "p:x p external "
+    "the root of a drive")
+  (expect-text
+    (ids
+      true
+      "\\\\srv\\share\\co\\app"
+      "\\\\srv\\share\\co\\app"
+      (__tl_make-array
+        "//SRV/share/co/app/x"
+        "\\\\srv\\share\\co\\lib"
+        "\\\\srv\\share\\lib"
+        "\\\\srv\\other\\co"
+        "\\\\two\\share\\co"
+        "C:\\co"))
+    "p:x p:..:lib external external external external "
+    "a share")
+  (expect-text
+    (ids
+      false
+      "."
+      "../two"
+      (__tl_make-array "target/x" "../lib" "../two/x" "/x"))
+    "root:target:x p:..:lib p:x external "
+    "the same from the root directory")
+  ;; A dependency outside the root directory, whose names no id has.
+  (expect-text
+    (ids
+      false
+      "/co/app"
+      "/cache/two"
+      (__tl_make-array "/co/app/target/x" "/co/app" "/co/lib" "/cache/x"))
+    "root:target:x root external p:..:x "
+    "an absolute dependency")
+  (expect-text
+    (ids
+      false
+      "../app"
+      "../two"
+      (__tl_make-array "../app/target/x" "../lib" "lib" "/x"))
+    "root:target:x p:..:lib invocation:lib external "
+    "a relative dependency"))
+
+(define (search-facts [value : (& str)]) : nlf.NativeLinkFacts
+  (let
+    [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (set! facts.root-path "/co/app/main.tl")
+    (add-cli!
+      (&mut facts)
+      (nlf.NativeLinkKind.SearchPath)
+      "--link-search"
+      value
+      1)
+    facts))
+
+(define (extern-facts [module : (& str)]) : nlf.NativeLinkFacts
+  (let
+    [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (set! facts.root-path "/co/app/main.tl")
+    (add!
+      (&mut facts)
+      (nlf.NativeLinkKind.Library)
+      "x"
+      (nlf.NativeLinkOrigin.Extern "f" (string.copy module)))
+    facts))
+
+(define (same-link? [a : nlf.NativeLinkFacts] [b : nlf.NativeLinkFacts]) : bool
+  (same-bytes? (& (linked (& a) "main.o")) (& (linked (& b) "main.o"))))
+
+(test
+  native-link-lower-bytes-tell-directories-apart
+  (test.assert-false
+    (or
+      (same-link? (search-facts "./a") (search-facts "./b"))
+      (same-link? (search-facts "../a") (search-facts "../b"))
+      (same-link? (search-facts "a\\b") (search-facts "a/b")))
+    "two directories")
+  (test.assert-true
+    (and
+      (same-link? (search-facts "./a") (search-facts "a"))
+      (same-link? (search-facts "a/../a") (search-facts "a")))
+    "one directory")
+  (test.assert-false
+    (or
+      (same-link? (extern-facts "/co/lib/a.tl") (extern-facts "/co/lib/b.tl"))
+      (same-link? (extern-facts "lib/a.tl") (extern-facts "lib/b.tl")))
+    "two modules outside the root")
+  ;; Two spellings are two roots of one link, unlike any directory's name.
+  (let
+    [twice : nlf.NativeLinkFacts (search-facts "a")]
+    [other : nlf.NativeLinkFacts (search-facts "a")]
+    (add-cli!
+      (&mut twice)
+      (nlf.NativeLinkKind.SearchPath)
+      "--link-search"
+      "./a"
+      3)
+    (add-cli!
+      (&mut other)
+      (nlf.NativeLinkKind.SearchPath)
+      "--link-search"
+      "a.2"
+      3)
+    (test.assert-false (same-link? twice other) "a repeat is no directory")))
 
 (define (one-library [kind : nlf.NativeLinkKind] [value : String]) : nlf.NativeLinkFacts
   (let
@@ -629,3 +843,32 @@ profile crt/crtn.o | crt 4
           why
           "a native link takes at most 8192 inputs"
           "one row more")])))
+
+(test
+  native-link-lower-longest-paths-in-bounded-memory
+  (let
+    [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    [count : i64 (/ lower.max-total-bytes lower.max-value-bytes)]
+    ;; Every byte of the first takes five in an id.
+    [escaped : String (repeated "~" (- lower.max-value-bytes 8))]
+    [deep : String (repeated "directory/" (/ (- lower.max-value-bytes 8) 10))]
+    (for [i (iterator.range 0 count)]
+      (add-cli!
+        (&mut facts)
+        (nlf.NativeLinkKind.SearchPath)
+        "--link-search"
+        (&
+          (if (= (% i 2) 0)
+            (str_cat.str-cat (& escaped) (string.int->string i))
+            (str_cat.str-cat (& deep) (string.int->string i))))
+        i))
+    (expect-text (lower.link-fault (& facts) false) "" "within the limits")
+    (let
+      [before : i64 (events.peak-rss-kib 0)]
+      (test.assert-i64-eq
+        (array-length (linked (& facts) "main.o").input.manifest.roots)
+        (+ count 1)
+        "each path and the object have a root")
+      (test.assert-true
+        (< (- (events.peak-rss-kib 0) before) 1048576)
+        "less than 1 GiB"))))
