@@ -45,6 +45,9 @@
   (module-macro-export-keys ctfe_key_map.Map)
   (module-value-type-ids ctfe_key_map.Map)
   (module-value-reflection-enabled bool)
+  ;; Address of the `CtfeModuleValueResolver` asked about a value the index
+  ;; lacks, or 0.
+  (module-value-resolver i64)
   (source-names ci.InternSourceNameSessionHandle)
   ;; Hash-table backing arrays outlive per-file scratch arenas. Growth switches
   ;; to this owning compiler-job arena before publishing a replacement array.
@@ -72,6 +75,7 @@
         (ctfe_key_map.with-capacity 1)
         (ctfe_key_map.with-capacity 1)
         false
+        0
         (ci.InternSourceNameSessionHandle 0)
         (arena.tl_arena_current)
         -1
@@ -2968,7 +2972,27 @@
           data.module-value-type-ids
           (ctfe_key_map.with-capacity minimum-capacity))
         (ctfe_key_map.clear-ref! (&mut data.module-value-type-ids))))
+    (set! data.module-value-resolver 0)
     (compiler-ctfe-macro-state-data-set! state data)))
+
+;; `resolve context key` is the encoded signature of a public value, as the
+;; index stores it, or `ctfe-module-value-missing`.
+(defstruct CtfeModuleValueResolver
+  (context i64)
+  (resolve (-> i64 i64 i64)))
+
+(define ctfe-module-value-missing : i64
+  -9223372036854775807)
+
+(define (ctfe-module-value-resolver-set!
+  [state : CompilerCtfeMacroState]
+  [resolver : CtfeModuleValueResolver]) : unit
+  (let
+    [cell : (__tl_dyn-array CtfeModuleValueResolver) (__tl_make-array resolver)]
+    (unsafe
+      (set!
+        (deref (compiler-ctfe-macro-state-ptr state)).module-value-resolver
+        (cast (ptr->int (__tl_array-data cell)) : i64)))))
 
 (define (ctfe-module-value-add-id-for-state!
   [state : CompilerCtfeMacroState]
@@ -3000,15 +3024,31 @@
   (let
     [data : CompilerCtfeMacroStateData (compiler-ctfe-macro-state-data state)]
     (if data.module-value-reflection-enabled
-      (match (ctfe_key_map.get
-        (& data.module-value-type-ids)
-        (ctfe-qualified-name-key-id module-id name-id))
-        [(LookupFound type-id)
+      (let
+        [key : i64 (ctfe-qualified-name-key-id module-id name-id)]
+        [type-id : i64
+          (ctfe_key_map.get-value-or
+            (& data.module-value-type-ids)
+            key
+            ctfe-module-value-missing)]
+        (when
+          (and
+            (= type-id ctfe-module-value-missing)
+            (!= data.module-value-resolver 0))
+          (let
+            [resolver : CtfeModuleValueResolver
+              (unsafe
+                (ptr-read
+                  (int->ptr
+                    (cast data.module-value-resolver : u64)
+                    : (Ptr CtfeModuleValueResolver))))]
+            [resolve resolver.resolve]
+            (set! type-id (resolve resolver.context key))))
+        (cond
+          [(= type-id ctfe-module-value-missing) (None)]
           ;; A complemented handle records an unsafe declaration in the same map.
-          (if (< type-id 0)
-            (Some (ast.ty-node-get (bit-not type-id)) true)
-            (Some (ast.ty-node-get type-id) false))]
-        [(LookupMissing) (None)])
+          [(< type-id 0) (Some (ast.ty-node-get (bit-not type-id)) true)]
+          [else (Some (ast.ty-node-get type-id) false)]))
       (None))))
 
 (define (ctfe-reflect-info-list-add-if-missing-id

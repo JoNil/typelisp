@@ -1936,6 +1936,11 @@
               (+
                 addr
                 (comptime (offset-of (type CompilerLoadTliCatalogBox) multi))))
+            (set!
+              (array-ref cell 0).facts.self-ptr
+              (+
+                addr
+                (comptime (offset-of (type CompilerLoadTliCatalogBox) facts))))
             (unsafe
               (arena.tl_arena_set enclosing)
               (let
