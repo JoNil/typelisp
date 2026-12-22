@@ -9458,7 +9458,8 @@
                   (string.copy (& request.manifest.name))
                   (> (array-length macro-names) 0)
                   (make-array u8 32)
-                  macro-names)]
+                  macro-names
+                  (tli_extract.tli-extract-template-modules (& templates)))]
               [bundle : tli.TliBundle
                 (tli_extract.tli-extract-checked-with-companion
                   ctx

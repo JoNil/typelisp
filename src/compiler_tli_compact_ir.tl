@@ -3748,9 +3748,15 @@
                                         [gw-ids : (__tl_dyn-array i64)
                                           (__tl_make-array i64 gw-len)]
                                         (for [wi (iterator.range 0 gw-len)]
-                                          (set!
-                                            (array-ref gw-ids wi)
-                                            (array-ref row.global-writes wi).symbol-id))
+                                          (let
+                                            [w (array-ref row.global-writes wi)]
+                                            (set!
+                                              (array-ref gw-ids wi)
+                                              (if (=
+                                                (cast w.flags : i64)
+                                                tli.tli-global-read-only)
+                                                -1
+                                                w.symbol-id))))
                                         (ext_sum_vec.push-ref!
                                           (&mut sum-vec)
                                           (opt.OptExternalFnSummary

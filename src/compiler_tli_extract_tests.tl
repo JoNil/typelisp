@@ -1933,3 +1933,66 @@
       run-row.summary.arena-arg-store-mask
       1
       "or-pattern callback payload called under arena sets bit 0")))
+
+(define (extract-borrow-fixture) : String
+  "(module fixture)
+(import stdlib.string)
+(defenum Slot (Empty) (Full String))
+(define cell : Slot (Empty))
+(define label : Slot (Empty))
+(define (size [s : (& Slot)]) : i64
+  (match s [(Full v) (string.string-length v)] [_ 0]))
+(define (set-cell) : unit (set! cell (Full (string.append \"a\" \"b\"))))
+(define (read-cell) : i64 (size (& cell)))
+(define (read-label) : i64 (size (& label)))
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+(define (show [f : (-> (& Slot) i64)]) : i64 (f (& cell)))
+(define (plain [f : (-> i64)]) : i64 (f))
+")
+
+(test
+  tli-extract-global-reads-and-borrowed-calls
+  (let
+    [source : String (extract-borrow-fixture)]
+    [row : tli.TliModuleRecord (extract-fixture-module-flags source 0)]
+    [read-cell (extract-fixture-fn (& row) "read-cell")]
+    [read-label (extract-fixture-fn (& row) "read-label")]
+    [borrows (& row.borrowed-calls)]
+    (test.assert-i64-eq
+      (cast
+        (array-ref
+          (array-ref row.global-write-sets read-cell.summary.global-write-set)
+          0).flags
+        : i64)
+      tli.tli-global-read-only
+      "a reader's row says it only reads")
+    ;; Nothing can borrow `label` mutably, so nobody needs to know it is read.
+    (test.assert-i64-eq
+      read-label.summary.global-write-set
+      -1
+      "a constant's reader")
+    (test.assert-i64-eq
+      read-cell.summary.effect-flags
+      read-label.summary.effect-flags
+      "reading a global makes a function no less pure")
+    (test.assert-i64-eq
+      (array-length (deref borrows))
+      6
+      "a write and a read may conflict with `lend`, a write with `show`")
+    (for [at (iterator.range 0 (/ (array-length (deref borrows)) 2))]
+      (test.assert-string-eq
+        (&
+          (array-ref
+            (array-ref
+              row.global-write-sets
+              (array-ref (deref borrows) (* 2 at)))
+            0).symbol)
+        "fixture/cell"
+        "borrowed global")
+      (test.assert-i64-eq
+        (array-length
+          (array-ref
+            row.arena-call-sets
+            (array-ref (deref borrows) (+ (* 2 at) 1))))
+        1
+        "one signature is called"))))

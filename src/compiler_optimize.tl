@@ -130727,6 +130727,7 @@
   (call-memory i64)
   (call-clean i64)
   (return-alias i64)
+  ;; -1 stands for a global it only reads.
   (global-write-ids (__tl_dyn-array i64)))
 
 (defstruct OptExternalSummaries
@@ -130833,12 +130834,14 @@
             [writes-local? : bool false]
             [gw-count : i64
               (array-length (array-ref src.entries i).global-write-ids)]
-            (when
-              (and (not noreturn?) (> gw-count 0))
-              (opt_i64_i64_map.insert-ref! (&mut hgw-map) id 1))
             (unless
               noreturn?
               (for [wi (iterator.range 0 gw-count)]
+                (when
+                  (>=
+                    (array-ref (array-ref src.entries i).global-write-ids wi)
+                    0)
+                  (opt_i64_i64_map.insert-ref! (&mut hgw-map) id 1))
                 (when
                   (opt_i64_i64_map.contains?
                     (& global-set)
