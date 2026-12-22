@@ -71583,8 +71583,6 @@ done:
 ;; C12 negative : the exit block RETURNS the loaded byte. The rewrite keeps the
 ;;                load but runs it once at the seed index, so the escaping value
 ;;                would become the FIRST byte where the loop leaves the LAST.
-;;                fill_call's escape check never sees a Load, which is why this
-;;                pass carries its own.
 ;; C13 negative : i32 elements -- a width with no total forward-copy helper.
 ;;                Neither `rep movsb` nor `rep movsq` moves i32 elements
 ;;                atomically, so the classifier answers 0 and the block is
@@ -71621,12 +71619,10 @@ done:
 ;;     and 130 (C13): with no width there is nothing for the scan's own tests to
 ;;     disagree with, so every one of them compares 0 against 0 and passes.
 ;;   * `opt-copy-call-scan-body`'s Load-width arm dropped -> code 160 (C16).
-;;   * `opt-copy-call-escape-ok?`'s Load arm dropped (i.e. reverting to
-;;     `opt-fill-call-escape-ok?`, which never sees a Load) -> code 120 (C12).
-;; C12 is why this pass has its own escape check at all. Its fixture carries the
-;; value out through an exit phi: an exit block that returned `%6` directly
-;; would be invalid SSA here (the loop does not dominate the exit), so the
-;; pass's output verification would reject the rewrite for the wrong reason and
+;;   * `opt-loop-call-escape-ok?` made to skip a Load -> code 120 (C12).
+;; C12's fixture carries the value out through an exit phi: an exit block that
+;; returned `%6` directly would be invalid SSA here (the loop does not dominate
+;; the exit), so the pass's output verification would reject the rewrite for the wrong reason and
 ;; the fixture would pass against a broken check.
 ;;
 ;; `opt-copy-call-kept-instr`'s seed rewrite (#8740) is not mutation-checked:

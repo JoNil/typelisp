@@ -71897,13 +71897,11 @@
         (not (opt-var-set-contains? defs (opt-loop-call-value-var other-side))))]
     [_ false]))
 
-;; For either helper, only `inext` (materialised as
-;; `bound`) and the loop compare (which keeps computing `bound < bound` = false)
-;; may be observed from outside the block -- but it must ALSO cover Load, which
-;; this pass's body scan admits and fill_call's never sees. The kept load runs
-;; once at the seed index, so its result is the FIRST iteration's element where
-;; the loop left the LAST one; an outside use (directly, or through an exit phi
-;; naming it) would read the wrong element, so it rejects.
+;; Only `inext` (materialised as `bound`) and the loop compare (which keeps
+;; computing `bound < bound` = false) may be observed from outside the block.
+;; Every other value the kept body defines is the FIRST iteration's where the
+;; loop left the LAST one, so an outside use (directly, or through an exit phi
+;; naming it) rejects, whatever instruction defines it.
 (define (opt-loop-call-escape-ok?
   [instrs : (& ir.CompilerIrInstrSeq)]
   [phi-count : i64]
@@ -71911,18 +71909,12 @@
   [outside : (& outside OptVarSet)]
   [inext : i64]
   [cond-var : i64]
-  [copy? : bool]
   [derived : (& derived (__tl_dyn-array i64))]) : bool
   (for [index (iterator.range 0 last)]
     (let
       [dst : i64
-        (match (ir.compiler-ir-instr-seq-borrow instrs index)
-          [(or (Phi d _ _) (Mov d _ _) (Gep d _ _ _) (BinOp d _ _ _ _)) d]
-          [(Load d _ _)
-            (if copy?
-              d
-              -1)]
-          [_ (- 0 1)])]
+        (ir.compiler-ir-instr-dst
+          (ir.compiler-ir-instr-seq-borrow instrs index))]
       (when
         (and
           (>= dst 0)
@@ -72450,7 +72442,6 @@
                         label))
                     shape.inext
                     shape.cond-var
-                    copy?
                     (& shape.derived)))
                   (begin
                     (set! state.changed? true)
@@ -90262,7 +90253,9 @@
 ;; pipeline round. The compare then spans the latch's branch, both conditions
 ;; stop being flags and get materialised through `setl`/`movzbq`, and the trip
 ;; pays more than the removed checks were worth. Deleting the definition is what
-;; keeps ONE compare in the latch and the other on the way out.
+;; keeps ONE compare in the latch and the other on the way out. It is only legal
+;; when the latch's branch is the compare's sole use, so `opt-bce-predicate-loop`
+;; refuses every other loop.
 (define (opt-bce-tighten-latch-instrs
   [instrs : (& ir.CompilerIrInstrSeq)]
   [header : i64]
@@ -90772,7 +90765,17 @@
                               (opt-clone-suffixed header "__pred_exit"))
                             (opt-cfg-block-exists?
                               (& blocks)
-                              (opt-clone-suffixed header "__pred_abort")))
+                              (opt-clone-suffixed header "__pred_abort"))
+                            ;; The latch rewrite deletes the limit compare, so
+                            ;; its branch must be the compare's only use.
+                            (!=
+                              (opt-bool-branch-use-count
+                                (&
+                                  (opt-collect-blocks-uses-array
+                                    frame
+                                    (& blocks)))
+                                cond-var)
+                              1))
                             (No blocks)
                             (let
                               [out : ir.CompilerIrBlockBuilder
