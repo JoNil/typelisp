@@ -1467,6 +1467,99 @@
        %3 = gep @gv, 8 : u8
        %4 = load %3 : i64
        return 1
+     }")
+  (same!
+    "a vector whose constructor fills it"
+    "global @gv : Pair = runtime-init@initv inline 24 8
+     function @make(r=%0:u64, n=%1:i64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 24 align 8 output Pair result u64 params (u64 i64) source (-> i64 Pair) {
+     entry:
+       %5 = mul %1, 8 : i64
+       %2 = call tl_alloc(%5) : u64
+       store_ptr %0, %2 : u64
+       %3 = gep %0, 8 : u8
+       store_ptr %3, %1 : i64
+       %4 = gep %0, 16 : u8
+       store_ptr %4, %1 : i64
+       return %0
+     }
+     function @initv(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 24 align 8 output Pair result u64 params (u64) source (-> Pair) {
+     entry:
+       %1 = call make([sret arg 0] %0, 4) : u64
+       return %0
+     }
+     function @reset(n=%0:i64) -> unit vars 8 {
+     entry:
+       %1 = alloc Pair
+       %2 = addr_of %1 storage 3
+       %3 = call make([sret arg 0] %2, %0) : u64
+       copy_bytes @gv, %2, 24
+       return
+     }
+     function @f(i=%0:i64) -> i64 vars 20 {
+     entry:
+       %1 = gep @gv, 16 : u8
+       %2 = load %1 : i64
+       bounds_check %0, %2 message \"a\"
+       %3 = gep @gv, 8 : u8
+       %4 = load %3 : i64
+       bounds_check %0, %4 message \"b\"
+       return 1
+     }"
+    "function @f(i=%0:i64) -> i64 vars 20 {
+     entry:
+       %1 = gep @gv, 16 : u8
+       %2 = load %1 : i64
+       bounds_check %0, %2 message \"a\"
+       %3 = gep @gv, 8 : u8
+       %4 = load %3 : i64
+       return 1
+     }")
+  (differs!
+    "a constructor that counts one element too many"
+    "trap bounds|return 1"
+    "global @gv : Pair = runtime-init@initv inline 24 8
+     function @make(r=%0:u64, n=%1:i64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 24 align 8 output Pair result u64 params (u64 i64) source (-> i64 Pair) {
+     entry:
+       %5 = mul %1, 8 : i64
+       %2 = call tl_alloc(%5) : u64
+       store_ptr %0, %2 : u64
+       %3 = gep %0, 8 : u8
+       store_ptr %3, %1 : i64
+       %4 = gep %0, 16 : u8
+       store_ptr %4, 5 : i64
+       return %0
+     }
+     function @initv(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 24 align 8 output Pair result u64 params (u64) source (-> Pair) {
+     entry:
+       %1 = call make([sret arg 0] %0, 4) : u64
+       return %0
+     }
+     function @reset(n=%0:i64) -> unit vars 8 {
+     entry:
+       %1 = alloc Pair
+       %2 = addr_of %1 storage 3
+       %3 = call make([sret arg 0] %2, %0) : u64
+       copy_bytes @gv, %2, 24
+       return
+     }
+     function @f(i=%0:i64) -> i64 vars 20 {
+     entry:
+       %1 = gep @gv, 16 : u8
+       %2 = load %1 : i64
+       bounds_check %0, %2 message \"a\"
+       %3 = gep @gv, 8 : u8
+       %4 = load %3 : i64
+       bounds_check %0, %4 message \"b\"
+       return 1
+     }"
+    "function @f(i=%0:i64) -> i64 vars 20 {
+     entry:
+       %1 = gep @gv, 16 : u8
+       %2 = load %1 : i64
+       bounds_check %0, %2 message \"a\"
+       %3 = gep @gv, 8 : u8
+       %4 = load %3 : i64
+       return 1
      }"))
 
 (test

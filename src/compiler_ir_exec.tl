@@ -187,6 +187,11 @@
 (define step-limit : i64
   4000)
 
+;; The limit once an input has shown that the function can go on that long. More
+;; inputs then find more than more steps.
+(define short-limit : i64
+  400)
+
 ;; Where the earlier version ended, the later one may take this many times as
 ;; many steps before it counts as never ending.
 (define step-margin : i64
@@ -255,6 +260,9 @@
   (address-taken bool)
   ;; The place of its result, or -1 when that differs between returns.
   (result i64)
+  ;; What each word of a small result is in every run: an address (-2), always
+  ;; argument k (k), or neither (-1). For `note-lengths!`.
+  (shape (__tl_dyn-array i64))
   ;; [write?, place, size or -1]
   (effects (__tl_dyn-array i64))
   (effect-count i64))
@@ -344,6 +352,8 @@
   (seed i64)
   (work i64)
   (limit i64)
+  ;; two calls given the same return the same, new memory included
+  (measuring? bool)
   (events i64)
   (quiet imap.Map)
   (before ExecLog)
@@ -1951,7 +1961,19 @@
     (imap.contains? (& x.form-index) (array-ref x.callees index).name)))
 
 (define (callee-new [name : i64] [ret : i64]) : ExecCallee
-  (ExecCallee name ret (words 0) -1 -1 false false false 0 (words 144) 0))
+  (ExecCallee
+    name
+    ret
+    (words 0)
+    -1
+    -1
+    false
+    false
+    false
+    0
+    (words 0)
+    (words 144)
+    0))
 
 ;; --- running ----------------------------------------------------------------
 ;; The operand at `at`; its second word and mask are left in `rhi` and `rmask`.
@@ -2498,11 +2520,21 @@
         [address (effect-address! x index i n)]
         (when (!= address 0) (set! id (mix id (contents! x -1 address x.size))))))
     (when
-      (array-ref x.callees index).allocates
+      (and (array-ref x.callees index).allocates (not x.measuring?))
       (let
         [count (imap.get-value-or (& x.quiet) id 0)]
         (imap.insert-ref! (&mut x.quiet) id (+ count 1))
         (set! id (mix id count))))
+    id))
+
+;; What a call is given, addresses of local memory aside, as one number.
+(define (given [x : (& Exec)] [name : i64] [n : i64] [sret : i64]) : i64
+  (let
+    [id : i64 (mix 9 name)]
+    (for [i (iterator.range 0 n)]
+      (unless
+        (or (= i sret) (local? x (array-ref x.args i)))
+        (set! id (mix id (mix (array-ref x.args i) (array-ref x.arg-hi i))))))
     id))
 
 (define (seen-call!
@@ -2513,7 +2545,10 @@
   [sret : i64]) : i64
   (+= x.events 1)
   (let
-    [id (mix (mix 9 name) x.events)]
+    [id
+      (if x.measuring?
+        (given x name n sret)
+        (mix (mix 9 name) x.events))]
     (log! x rec-call name n 255)
     (for [i (iterator.range 0 n)]
       (unless
@@ -2545,7 +2580,25 @@
                 (contents! x (shl i 32) address x.size)
                 unit]))))
       (opaque-call! x name n sret id))
+    (when
+      (and x.measuring? (known? x index) (>= sret 0))
+      (shape-result! x index sret id))
     id))
+
+;; Put what `measure!` found out about a callee's result into the result of call
+;; `id`.
+(define (shape-result! [x : (&mut Exec)] [index : i64] [sret : i64] [id : i64]) : unit
+  (for [i (iterator.range 0 (array-length (array-ref x.callees index).shape))]
+    (let
+      [kind (array-ref (array-ref x.callees index).shape i)]
+      [address (+ (array-ref x.args sret) (* 8 i))]
+      (cond
+        [(or (= kind -1) (not (live-slot? x (address-slot address)))) unit]
+        [(= kind -2)
+          (let
+            [target (pointer! x (mix (mix 15 id) i) false)]
+            (write! x address 8 target 255))]
+        [else (write! x address 8 (array-ref x.args kind) 255)]))))
 
 ;; The input memory call `id` leaves at `place`: what a callee stores depends on
 ;; neither the caller's addresses nor its layout.
@@ -3259,6 +3312,7 @@
     (small-values! x (& before.consts))
     (+= x.comparisons 1)
     (set! x.work 0)
+    (set! x.limit step-limit)
     (for [seed (iterator.range 0 seed-most)]
       (when (and (>= seed seed-least) (> x.work work-limit)) (break))
       (set! x.seed seed)
@@ -3270,11 +3324,14 @@
         (run! x after)
         (when
           (and (= x.log.end end-steps) (fine-end? x.before.end))
-          (set! x.limit (+ step-limit (* step-margin x.before.steps)))
-          (run! x after)
-          (set! x.limit step-limit))
+          (let
+            [limit x.limit]
+            (set! x.limit (+ step-limit (* step-margin x.before.steps)))
+            (run! x after)
+            (set! x.limit limit)))
         (unless x.hints-changed (break)))
       (+= x.inputs 1)
+      (when (= x.before.end end-steps) (set! x.limit short-limit))
       (let
         [verdict (compare! x)]
         (when
@@ -3403,6 +3460,7 @@
   (set! x.bases bases)
   (set! x.fault end-none)
   (set! x.assumed? false)
+  (set! x.limit step-limit)
   (set! x.form-count 0)
   (set! x.callee-count 0)
   (imap.clear-ref! (&mut x.form-index))
@@ -3459,12 +3517,20 @@
       (unless changed? (break))))
   (note-writes! x)
   (note-reads! x)
+  (set! x.measuring? true)
+  (for [index (iterator.range 0 x.form-count)]
+    (when
+      (and
+        (>= (array-ref x.callees index).output 0)
+        (<= (array-ref x.callees index).output-bytes 24))
+      (measure! x index)))
   (for [i (iterator.range 0 globals.len)]
     (match (& (array-ref globals.slots i))
       [(Global name _ (RuntimeGlobal initializer) _)
         (settle! x name initializer)]
       [_ unit]))
-  (note-lengths! x))
+  (note-lengths! x)
+  (set! x.measuring? false))
 
 (define (listed-result [x : (& Exec)] [result : i64]) : i64
   (type-code x (& (ast.ast-type-segment-bases-get x.bases result))))
@@ -3550,6 +3616,67 @@
         (set! dropped? true)))
     dropped?))
 
+;; Whether a value is an address, for the values an initializer or a constructor
+;; leaves.
+(define (address? [v : i64]) : bool
+  (and (>= (address-slot v) 0) (< (address-slot v) (* 2 slot-count))))
+
+;; Run a function that returns up to three words in memory, such as a vector's
+;; constructor, and note what the words are.
+(define (measure! [x : (&mut Exec)] [index : i64]) : unit
+  (let
+    [output (array-ref x.callees index).output]
+    [n (/ (array-ref x.callees index).output-bytes 8)]
+    [f (replace! (array-ref x.forms index) (form-empty))]
+    [params (smaller 60 (/ (array-length f.params) 2))]
+    ;; a bit for each argument it can be, bit 60 for an address
+    [fits (words 3)]
+    [runs : i64 0]
+    (for [i (iterator.range 0 3)]
+      (set! (array-ref fits i) -1))
+    (small-values! x (& f.consts))
+    (for [seed (iterator.range 0 16)]
+      (set! x.seed seed)
+      (run! x (& f))
+      (when
+        (= x.log.end end-return)
+        (+= runs 1)
+        (for [i (iterator.range 0 n)]
+          (let
+            [v (word! x (+ (parameter! x (& f) output) (* 8 i)))]
+            [bits : i64
+              (if (address? v)
+                (shl 1 60)
+                0)]
+            [defined? (= x.rmask 255)]
+            (for [k (iterator.range 0 params)]
+              (when
+                (= (parameter! x (& f) k) v)
+                (set! bits (bit-or bits (shl 1 k)))))
+            (set!
+              (array-ref fits i)
+              (if defined?
+                (bit-and (array-ref fits i) bits)
+                0))))))
+    (set! x.fault end-none)
+    (set! (array-ref x.forms index) f)
+    (when
+      (> runs 1)
+      (let
+        [shape (words n)]
+        (for [i (iterator.range 0 n)]
+          (set!
+            (array-ref shape i)
+            (cond
+              [(has? (array-ref fits i) (shl 1 60)) -2]
+              [(= (array-ref fits i) 0) -1]
+              [else
+                (-
+                  (bit-length
+                    (bit-and (array-ref fits i) (- 0 (array-ref fits i))))
+                  1)])))
+        (set! (array-ref x.callees index).shape shape)))))
+
 ;; Run the initializer of a global. If nothing else writes it, a word that comes
 ;; out the same for every input is what the global holds, such as the length of
 ;; an array; an address is only known to be one.
@@ -3582,9 +3709,7 @@
             (set! (array-ref values i) v)
             (cond
               [(!= x.rmask 255) (set! (array-ref kinds i) 2)]
-              [(and
-                  (>= (address-slot v) 0)
-                  (< (address-slot v) (* 2 slot-count)))
+              [(address? v)
                 (set! (array-ref kinds i) (larger 1 (array-ref kinds i)))]
               [(and (> seed 0) (!= v was)) (set! (array-ref kinds i) 2)]
               [else unit])))
