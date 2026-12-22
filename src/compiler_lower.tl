@@ -47670,6 +47670,8 @@
                 id)
               ;; A branch whose arms each made a temporary.
               (>= (lower-fresh-root-min init-state (& value) false) init-mark)
+              ;; A `set!` of the binding may leave the moved value's storage
+              ;; on one path only, so the binding must own what it starts in.
               (let
                 [root : i64 (lower-state-storage-root init-state id)]
                 (and
@@ -47678,6 +47680,10 @@
                     init-state
                     (& init-ty)
                     root)
+                  (not
+                    (compiler-lower-function-state-name-assigned?
+                      (lower-state-function-state init-state)
+                      name))
                   (not
                     (lower-resource-scope-writes?
                       scope

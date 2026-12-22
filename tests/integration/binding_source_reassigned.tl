@@ -60,6 +60,9 @@
 (define (drop-m [m : M]) : unit
   (note (deref m.p)))
 
+(define (drop-g [g : G]) : unit
+  (note g.s.a))
+
 (define (check
   ;; Read by the format template. lint-allow: unused-variable
   [name : String]
@@ -683,6 +686,16 @@
       (when (= i 0) (with ([o g.m drop-m]) (set! g (make-g 8)))))
     (+ (* 10 seen) g.m.a)))
 
+;; Set on a path not taken, the binding still holds the moved value's storage,
+;; which its owner gets back after the `with`.
+(define (with-moved-untaken [c : bool]) : i64
+  (let
+    [g (make-g 5)]
+    [o (with ([x g drop-g]) (when c (set! x (make-g 3))) x.s)]
+    (for [i (iterator.range 0 1)]
+      (set! g (make-g 9)))
+    o.a))
+
 (define (main) : i64
   (begin
     (check "let begin" (let-begin) 95 0)
@@ -737,6 +750,8 @@
     (check "view bound reassigned" (view-bound-reassigned true) 95 0)
     (check "view assigned" (view-assigned true) 95 0)
     (check "view bound moved" (view-bound-moved) 32 1)
+    (check "with moved untaken" (with-moved-untaken false) 5 5)
+    (check "with moved taken" (with-moved-untaken true) 3 3)
     (if (= failures 0)
       42
       1)))
