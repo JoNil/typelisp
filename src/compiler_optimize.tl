@@ -763,8 +763,8 @@
 
 (cfg
   ir-exec
-  (define (opt-note-assumption!) : unit
-    (unless compiler-opt-debug-suppressed? (ir_exec.hook-assumption!))))
+  (define (opt-note-assumption! [name : i64]) : unit
+    (unless compiler-opt-debug-suppressed? (ir_exec.hook-assumption! name))))
 
 (define (compiler-opt-debug-observe-function!
   [type-segment-bases : i64]
@@ -60275,7 +60275,11 @@
         (>= var 0)
         (< var (array-length slots))
         (opt-gvn-stable-var? sources var))
-        (- (array-ref slots var) 1)
+        (begin
+          (cfg
+            ir-exec
+            (when (> (array-ref slots var) 0) (opt-note-assumption! -1)))
+          (- (array-ref slots var) 1))
         (- 0 1))]
     [_ (- 0 1)]))
 
@@ -79024,6 +79028,21 @@
 (define (opt-bce-len-eq-reset!) : unit
   (set! opt-bce-len-eq-fam-vars (opt_i64_i64_map.with-capacity 4)))
 
+;; The global that gave a family its variable last. Another global that takes
+;; that variable relies on the family.
+(cfg
+  ir-exec
+  (define opt-bce-len-eq-owner : i64
+    -1))
+
+(cfg
+  ir-exec
+  (define (opt-bce-len-eq-note-assumption! [global : i64]) : unit
+    (when
+      (!= global opt-bce-len-eq-owner)
+      (opt-note-assumption! global)
+      (opt-note-assumption! opt-bce-len-eq-owner))))
+
 ;; Canonicalize a check's length against the active loop's `len-eq` family map.
 ;; When `orig-len` belongs to a `len-eq` family already represented in this
 ;; guard, returns `(Some (Var canon-var))` so all checks in that family share
@@ -79053,7 +79072,9 @@
           (if (< fam 0)
             (No)
             (match (opt_i64_i64_map.get (& opt-bce-len-eq-fam-vars) fam)
-              [(LookupFound canon-var) (Some (Var canon-var))]
+              [(LookupFound canon-var)
+                (cfg ir-exec (opt-bce-len-eq-note-assumption! g))
+                (Some (Var canon-var))]
               [(LookupMissing)
                 (match inv-len
                   [(Var v)
@@ -79061,6 +79082,7 @@
                       (&mut opt-bce-len-eq-fam-vars)
                       fam
                       v)
+                    (cfg ir-exec (set! opt-bce-len-eq-owner g))
                     (No)]
                   [_ (No)])])))))))
 
@@ -132833,7 +132855,7 @@
                 (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
               (when
                 (and (>= n 0) (opt-bounds-ir-length-slot? offset ty))
-                (cfg ir-exec (opt-note-assumption!))
+                (cfg ir-exec (opt-note-assumption! name))
                 (opt-var-len-set! (&mut next) frame dst n)))]
           [_ unit])]
       [_ unit])
@@ -133376,7 +133398,7 @@
               (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
             (when
               (>= n 0)
-              (cfg ir-exec (opt-note-assumption!))
+              (cfg ir-exec (opt-note-assumption! name))
               (opt-var-len-set! (&mut next) frame dst n))))]
       [_ unit])
     next))
@@ -136817,7 +136839,6 @@
       (if (< name 0)
         -1
         (opt-global-cell-row table name 32))]
-    (cfg ir-exec (when (>= r 0) (opt-note-assumption!)))
     (if (>= r 0)
       (array-ref table.rows r).len-eq
       0)))
@@ -136843,6 +136864,7 @@
       (if (= family 0)
         -1
         (opt-global-cell-row table (- 0 family) 32))]
+    (cfg ir-exec (when (>= r 0) (opt-note-assumption! name)))
     (if (>= r 0)
       (array-ref table.rows r).len-eq
       (- 0 1))))
@@ -136857,13 +136879,22 @@
     (let
       [fa : i64 (opt-len-eq-family-of table a)]
       [fb : i64 (opt-len-eq-family-of table b)]
+      (cfg
+        ir-exec
+        (when
+          (and (> fa 0) (= fa fb))
+          (opt-note-assumption! a)
+          (opt-note-assumption! b)))
       (and (> fa 0) (= fa fb)))))
 
 ;; Does this global carry `len <= array-length slots`?
 (define (opt-len-eq-len-fits?
   [table : (& table OptGlobalCellSummary)]
   [name : i64]) : bool
-  (opt-len-eq-encoded-fits? (opt-len-eq-lookup table name)))
+  (let
+    [fits? : bool (opt-len-eq-encoded-fits? (opt-len-eq-lookup table name))]
+    (cfg ir-exec (when fits? (opt-note-assumption! name)))
+    fits?))
 
 ;; --- per-function value tables the writer analysis reads ---------------------
 ;;
@@ -140062,7 +140093,7 @@
       (let
         [nonneg? : bool
           (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
-        (cfg ir-exec (when nonneg? (opt-note-assumption!)))
+        (cfg ir-exec (when nonneg? (opt-note-assumption! name)))
         nonneg?)]
     [_ false]))
 

@@ -1211,7 +1211,218 @@
     (test.assert-i64-eq x.alarms 1 "the step after it is judged")))
 
 (test
+  ir-exec-initializers
+  (same!
+    "the length its initializer gave an array"
+    "global @ga : (__tl_dyn-array i64) = runtime-init@init inline 16 8
+     function @init(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
+     entry:
+       %1 = call tl_alloc(32) : u64
+       store_ptr %0, %1 : u64
+       %2 = gep %0, 8 : u8
+       store_ptr %2, 4 : i64
+       return %0
+     }
+     function @f() -> i64 vars 20 {
+     entry:
+       %1 = gep @ga, 8 : u8
+       %2 = load %1 : i64
+       bounds_check 3, %2 message \"x\"
+       return 1
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       return 1
+     }")
+  (differs!
+    "another function gives it another length"
+    "trap bounds|return 1"
+    "global @ga : (__tl_dyn-array i64) = runtime-init@init inline 16 8
+     function @init(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
+     entry:
+       %1 = call tl_alloc(32) : u64
+       store_ptr %0, %1 : u64
+       %2 = gep %0, 8 : u8
+       store_ptr %2, 4 : i64
+       return %0
+     }
+     function @reset(n=%0:i64) -> unit vars 4 {
+     entry:
+       %1 = gep @ga, 8 : u8
+       store_ptr %1, %0 : i64
+       return
+     }
+     function @f() -> i64 vars 20 {
+     entry:
+       %1 = gep @ga, 8 : u8
+       %2 = load %1 : i64
+       bounds_check 3, %2 message \"x\"
+       return 1
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       return 1
+     }")
+  (same!
+    "a constant offset far outside a global"
+    "global @ga : (__tl_dyn-array i64) = runtime-init@init inline 16 8
+     function @init(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
+     entry:
+       %1 = call tl_alloc(32) : u64
+       store_ptr %0, %1 : u64
+       %2 = gep %0, 8 : u8
+       store_ptr %2, 4 : i64
+       return %0
+     }
+     function @far(a=%0:i64) -> unit vars 4 {
+     entry:
+       %1 = gep @ga, 1152921504606846976 : i64
+       %2 = gep %1, 1152921504606846976 : i64
+       store_ptr %2, %0 : i64
+       return
+     }
+     function @f() -> i64 vars 20 {
+     entry:
+       return 1
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       return 1
+     }"))
+
+(test
+  ir-exec-handles
+  (same!
+    "a struct in memory is given by its address"
+    "function @f(p=%0:Pair, a=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = lt %1, 5 : i64
+       branch %2, yes, no
+     yes:
+       %3 = load %0 : i64
+       return %3
+     no:
+       return 0
+     }"
+    "function @f(p=%0:Pair, a=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = lt %1, 5 : i64
+       %3 = load %0 : i64
+       branch %2, yes, no
+     yes:
+       return %3
+     no:
+       return 0
+     }")
+  (differs!
+    "a number used as an address before its guard"
+    "integer used as an address"
+    "function @f(p=%0:i64, a=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = lt %1, 5 : i64
+       branch %2, yes, no
+     yes:
+       %3 = load %0 : i64
+       return %3
+     no:
+       return 0
+     }"
+    "function @f(p=%0:i64, a=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = lt %1, 5 : i64
+       %3 = load %0 : i64
+       branch %2, yes, no
+     yes:
+       return %3
+     no:
+       return 0
+     }"))
+
+(test
+  ir-exec-last-read
+  (let
+    [cell (exec.exec-new)]
+    [x (&mut (array-ref cell 0))]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [stores
+      (irt.func
+        "function @f() -> i64 vars 1 {\n entry:\n store @w, 7 : i64\n return 1\n }")]
+    [plain (irt.func "function @f() -> i64 vars 1 {\n entry:\n return 1\n }")]
+    [silent (irt.func "function @g() -> i64 vars 1 {\n entry:\n return 7\n }")]
+    (match (irt.program
+      "global @w : i64 = 7
+     function @f() -> i64 vars 1 {
+     entry:
+       store @w, 7 : i64
+       return 1
+     }
+     function @g() -> i64 vars 1 {
+     entry:
+       store @w, 7 : i64
+       return @w
+     }")
+      [(Program globals functions externs _)
+        (exec.program! x bases (& globals) (& functions) (& externs))])
+    (exec.pass! x bases "early" (& plain))
+    (test.assert-i64-eq x.alarms 1 "another function still reads the global")
+    (exec.pass! x bases "undo" (& stores))
+    (exec.pass! x bases "forward" (& silent))
+    (test.assert-string-eq
+      (exec.pass! x bases "dead_global_store" (& plain))
+      ""
+      "no function reads the global any more")))
+
+(test
   ir-exec-steps
+  (differs!
+    "it ended before and now it never does"
+    "return 5|still running"
+    "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       jump head
+     head:
+       %1 = phi [0, entry], [%2, head] : i64
+       %2 = add %1, 1 : i64
+       %3 = lt %2, 9 : i64
+       branch %3, head, done
+     done:
+       return 5
+     }"
+    "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       jump head
+     head:
+       %1 = phi [0, entry], [%2, head] : i64
+       %2 = add %1, 0 : i64
+       %3 = lt %2, 9 : i64
+       branch %3, head, done
+     done:
+       return 5
+     }")
+  (same!
+    "it takes twenty times as many steps"
+    "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       jump head
+     head:
+       %1 = phi [0, entry], [%2, head] : i64
+       %2 = add %1, 25 : i64
+       %3 = lt %2, 5000 : i64
+       branch %3, head, done
+     done:
+       return 5
+     }"
+    "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       jump head
+     head:
+       %1 = phi [0, entry], [%2, head] : i64
+       %2 = add %1, 1 : i64
+       %3 = lt %2, 5000 : i64
+       branch %3, head, done
+     done:
+       return 5
+     }")
   (same!
     "both sides still running"
     "extern @out symbol \"out\" : (-> i64 unit) abi c

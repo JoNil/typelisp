@@ -186,6 +186,11 @@
 (define step-limit : i64
   4000)
 
+;; Where the earlier version ended, the later one may take this many times as
+;; many steps before it counts as never ending.
+(define step-margin : i64
+  100)
+
 ;; Every pair runs on `seed-least` inputs, and on up to `seed-most` as long as
 ;; both versions together take fewer than `work-limit` steps.
 (define seed-least : i64
@@ -195,9 +200,16 @@
 (define work-limit : i64
   60000)
 
-;; `obj-canon` of a global no function reads, `obj-type` of a var's frame home.
+;; `obj-canon` of a global: nothing reads it, nothing but its initializer writes
+;; it, and every number the initializer puts there is known (`settle!`).
 (define unread : i64
   1)
+(define unwritten : i64
+  2)
+(define settled : i64
+  4)
+
+;; `obj-type` of a var's frame home.
 (define frame-home : i64
   1)
 
@@ -246,7 +258,8 @@
   (records (__tl_dyn-array i64))
   (count i64)
   (end i64)
-  (info i64))
+  (info i64)
+  (steps i64))
 
 (defstruct Exec
   (bases i64)
@@ -320,6 +333,7 @@
   (run i64)
   (seed i64)
   (work i64)
+  (limit i64)
   (events i64)
   (quiet imap.Map)
   (before ExecLog)
@@ -349,6 +363,7 @@
   (let
     [cell (__tl_make-array Exec 1)]
     [x (&mut (array-ref cell 0))]
+    (set! x.limit step-limit)
     (set! x.form-index (imap.new))
     (set! x.callee-index (imap.new))
     (set! x.links (imap.new))
@@ -479,7 +494,9 @@
     [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _))
       (match (ir.compiler-ir-representation-index-kind x.bases (& x.reps) ty)
         [(RegisterGroup _ _) (+ 16 t-nominal)]
-        [_ (+ 8 t-nominal)])]
+        [(KnownOneWord) (+ 8 t-nominal)]
+        ;; Everything else stays in memory, and the value is its address.
+        [(Unknown) (+ 8 t-ptr)])]
     [(or (Func _ _) (CFunc _ _) (Tuple _) (Array _ _) (Str)) (+ 8 t-ptr)]
     [(or (Var _) (VarArgs _ _)) (+ 8 t-nominal)]))
 
@@ -717,6 +734,11 @@
       (set! x.hints-changed true))))
 
 (define (generated-word! [x : (&mut Exec)] [address : i64]) : i64
+  (when
+    (has? (array-ref x.obj-canon (address-slot address)) unwritten)
+    (match (imap.get (& x.fixed) address)
+      [(LookupFound value) (return value)]
+      [(LookupMissing) unit]))
   (let
     [hint (imap.get-value-or (& x.hints) address 0)]
     [h (mix address x.seed)]
@@ -1652,7 +1674,7 @@
 (define (moved [place : i64] [delta : i64]) : i64
   (cond
     [(<= place 1) place]
-    [(or (< delta 0) (= (address-offset place) anywhere))
+    [(or (< delta 0) (>= delta (- anywhere (address-offset place))))
       (bit-or place anywhere)]
     [else (+ place delta)]))
 
@@ -2166,7 +2188,7 @@
             (if (< slot 0)
               (and
                 (or (= kind obj-input) (= kind obj-output))
-                (!= (array-ref x.obj-canon owner) unread))
+                (not (has? (array-ref x.obj-canon owner) unread)))
               (and (= owner slot) (>= address start))))
           (set! (array-ref x.found count) address)
           (+= count 1))))
@@ -2636,7 +2658,7 @@
     [steps : i64 0]
     (while (= x.fault end-none)
       (+= steps 1)
-      (when (> steps step-limit) (fail! x end-steps 0))
+      (when (> steps x.limit) (fail! x end-steps 0))
       (let
         [op (array-ref f.code pc)]
         [next (array-ref f.code (+ pc 1))]
@@ -2672,6 +2694,7 @@
         (and (< pc 0) (= x.fault end-none))
         (fail! x end-unknown (reason! x "jump to a missing block"))))
     (+= x.work steps)
+    (set! x.log.steps steps)
     (set! x.log.end x.fault)
     (set! x.log.info x.info)))
 
@@ -3072,9 +3095,6 @@
               (and more-a? (fine-end? x.log.end))
               (return verdict-unknown))
             true]
-          [(= x.log.end end-steps)
-            (unless more-b? (return verdict-unknown))
-            true]
           [else
             (or
               more-a?
@@ -3166,7 +3186,7 @@
 (define (run-before! [x : (&mut Exec)] [f : (& ExecFn)]) : unit
   (run! x f)
   (let
-    [log (replace! x.log (ExecLog (words 0) 0 0 0))]
+    [log (replace! x.log (ExecLog (words 0) 0 0 0 0))]
     (set! x.log (replace! x.before log))))
 
 ;; Run both versions on every input. The first difference is the finding.
@@ -3185,6 +3205,11 @@
         (set! x.hints-changed false)
         (run-before! x before)
         (run! x after)
+        (when
+          (and (= x.log.end end-steps) (fine-end? x.before.end))
+          (set! x.limit (+ step-limit (* step-margin x.before.steps)))
+          (run! x after)
+          (set! x.limit step-limit))
         (unless x.hints-changed (break)))
       (+= x.inputs 1)
       (let
@@ -3369,50 +3394,154 @@
       (for [i (iterator.range 0 x.form-count)]
         (when (scan! x i) (set! changed? true)))
       (unless changed? (break))))
-  (note-uses! x))
+  (note-writes! x)
+  (note-reads! x)
+  (for [i (iterator.range 0 globals.len)]
+    (match (& (array-ref globals.slots i))
+      [(Global name _ (RuntimeGlobal initializer) _)
+        (settle! x name initializer)]
+      [_ unit])))
 
 (define (listed-result [x : (& Exec)] [result : i64]) : i64
   (type-code x (& (ast.ast-type-segment-bases-get x.bases result))))
 
-;; Which globals the program writes, which it reads, and which functions it
-;; uses as values.
-(define (note-uses! [x : (&mut Exec)]) : unit
+;; Which globals the program writes.
+(define (note-writes! [x : (&mut Exec)]) : unit
   (for [slot (iterator.range 0 x.obj-count)]
-    (when (global? x slot) (set! (array-ref x.obj-canon slot) unread)))
+    (when (global? x slot) (set! (array-ref x.obj-canon slot) unwritten)))
   (for [index (iterator.range 0 x.form-count)]
     (for [i (iterator.range 0 (array-ref x.callees index).effect-count)]
       (let
         [callee (& (array-ref x.callees index))]
-        [write (effect callee i 0)]
         [slot (address-slot (effect callee i 1))]
-        (cond
-          [(>= slot param-slots) unit]
-          [(= write 1) (set! (array-ref x.obj-kind slot) obj-input)]
-          [else (set! (array-ref x.obj-canon slot) 0)])))
+        (when
+          (and (= (effect callee i 0) 1) (< slot param-slots))
+          (set! (array-ref x.obj-kind slot) obj-input)
+          (set! (array-ref x.obj-canon slot) 0))))))
+
+;; Which globals the current bodies read, and which functions they use as
+;; values. Whether a global was read before and no longer is.
+(define (note-reads! [x : (&mut Exec)]) : bool
+  (let
+    [was (words x.obj-count)]
+    [dropped? : bool false]
+    (for [slot (iterator.range 0 (array-length was))]
+      (when
+        (global? x slot)
+        (set! (array-ref was slot) (array-ref x.obj-canon slot))
+        (set!
+          (array-ref x.obj-canon slot)
+          (bit-or (array-ref x.obj-canon slot) unread))))
+    (for [index (iterator.range 0 x.form-count)]
+      (let
+        [f (replace! (array-ref x.forms index) (form-empty))]
+        [pc : i64 0]
+        (while (< pc (array-length f.code))
+          (for [i (iterator.range 0 (array-ref f.code (+ pc 4)))]
+            (let
+              [at (+ pc (+ 5 (* 2 i)))]
+              [kind (array-ref f.code at)]
+              [v (array-ref f.code (+ at 1))]
+              [slot
+                (cond
+                  [(= kind k-cell) v]
+                  [(= kind k-const) (address-slot v)]
+                  [else -1])]
+              (cond
+                [(not (live-slot? x slot)) unit]
+                [(= (array-ref x.obj-kind slot) obj-function)
+                  (let
+                    [taken
+                      (imap.get-value-or
+                        (& x.callee-index)
+                        (- (array-ref x.obj-name slot) 1)
+                        -1)]
+                    (when
+                      (>= taken 0)
+                      (set! (array-ref x.callees taken).address-taken true)))]
+                [(global? x slot)
+                  (set!
+                    (array-ref x.obj-canon slot)
+                    (bit-and (array-ref x.obj-canon slot) (bit-not unread)))]
+                [else unit])))
+          (set! pc (array-ref f.code (+ pc 1))))
+        (set! (array-ref x.forms index) f)))
+    (for [slot (iterator.range 0 (array-length was))]
+      (when
+        (and
+          (global? x slot)
+          (!= (array-ref was slot) (array-ref x.obj-canon slot))
+          (has? (array-ref x.obj-canon slot) unread))
+        (set! dropped? true)))
+    dropped?))
+
+;; Run the initializer of a global nothing else writes. A word that comes out
+;; the same for every input is what the global holds, such as the length of an
+;; array; an address is only known to be one.
+(define (settle! [x : (&mut Exec)] [name : i64] [initializer : i64]) : unit
+  (let
+    [slot (global! x name)]
+    [index (imap.get-value-or (& x.form-index) initializer -1)]
+    [n (/ (+ (array-ref x.obj-size slot) 7) 8)]
+    [known? : bool true]
+    (when
+      (or
+        (< index 0)
+        (> n 64)
+        (not (has? (array-ref x.obj-canon slot) unwritten)))
+      (return unit))
     (let
       [f (replace! (array-ref x.forms index) (form-empty))]
-      [pc : i64 0]
-      (while (< pc (array-length f.code))
-        (for [i (iterator.range 0 (array-ref f.code (+ pc 4)))]
+      [output (array-ref x.callees index).output]
+      [values (words n)]
+      ;; 1 for an address, 2 for a word that varies
+      [kinds (words n)]
+      (small-values! x (& f.consts))
+      (for [seed (iterator.range 0 8)]
+        (set! x.seed seed)
+        (run! x (& f))
+        (when (!= x.log.end end-return) (set! known? false) (break))
+        (for [i (iterator.range 0 n)]
           (let
-            [at (+ pc (+ 5 (* 2 i)))]
-            [slot (address-slot (array-ref f.code (+ at 1)))]
-            (when
-              (and
-                (= (array-ref f.code at) k-const)
-                (live-slot? x slot)
-                (= (array-ref x.obj-kind slot) obj-function))
-              (let
-                [taken
-                  (imap.get-value-or
-                    (& x.callee-index)
-                    (- (array-ref x.obj-name slot) 1)
-                    -1)]
-                (when
-                  (>= taken 0)
-                  (set! (array-ref x.callees taken).address-taken true))))))
-        (set! pc (array-ref f.code (+ pc 1))))
-      (set! (array-ref x.forms index) f))))
+            [v
+              (if (>= output 0)
+                (word! x (+ (parameter! x (& f) output) (* 8 i)))
+                (returned! x i))]
+            (cond
+              [(!= x.rmask 255) (set! (array-ref kinds i) 2)]
+              [(and
+                  (>= (address-slot v) 0)
+                  (< (address-slot v) (* 2 slot-count)))
+                (set! (array-ref kinds i) (larger 1 (array-ref kinds i)))]
+              [(= seed 0) (set! (array-ref values i) v)]
+              [(!= v (array-ref values i)) (set! (array-ref kinds i) 2)]
+              [else unit]))))
+      (set! (array-ref x.forms index) f)
+      (set! x.fault end-none)
+      (when (not known?) (return unit))
+      (for [i (iterator.range 0 n)]
+        (when (= (array-ref kinds i) 2) (set! known? false))
+        (when
+          (= (array-ref kinds i) 0)
+          (imap.insert-ref!
+            (&mut x.fixed)
+            (+ (slot-address slot) (* 8 i))
+            (array-ref values i))))
+      (when
+        known?
+        (set!
+          (array-ref x.obj-canon slot)
+          (bit-or (array-ref x.obj-canon slot) settled))))))
+
+;; Word `i` of the result the last run returned.
+(define (returned! [x : (&mut Exec)] [i : i64]) : i64
+  (set! x.rmask 0)
+  (for [at (iterator.range 0 x.log.count)]
+    (when
+      (and (= (cell (& x.log) at 0) rec-return) (= (cell (& x.log) at 1) i))
+      (set! x.rmask (cell (& x.log) at 3))
+      (return (cell (& x.log) at 2))))
+  0)
 
 (define (same-code? [x : (& Exec)] [f : (& ExecFn)]) : bool
   (when (!= x.len (array-length f.code)) (return false))
@@ -3454,10 +3583,19 @@
       (set! (array-ref x.forms index) (form x func (string.copy pass)))
       (return ""))
     (let
-      [after (form x func (string.copy pass))]
+      [after : ExecFn (form x func (string.copy pass))]
       [before (replace! (array-ref x.forms index) (form-empty))]
-      [verdict (check! x (& before) (& after))]
+      [verdict : i64 (check! x (& before) (& after))]
       [text : String ""]
+      (when
+        (= verdict verdict-alarm)
+        ;; Since the program was taken over, passes may have removed the last
+        ;; read of a global; then what it holds no longer matters.
+        (set! (array-ref x.forms index) after)
+        (let
+          [dropped? (note-reads! x)]
+          (set! after (replace! (array-ref x.forms index) (form-empty)))
+          (when dropped? (set! verdict (check! x (& before) (& after))))))
       (when
         (!= verdict verdict-same)
         (imap.insert-ref! (&mut x.partial) name 1))
@@ -3565,23 +3703,29 @@
       hook.arena
       (io.print-error (pass! (&mut (array-ref hook.exec 0)) bases pass func)))))
 
-;; The compiler looked up a fact that holds for every caller but not for a free
-;; input. The next step is not judged if it changed the function: only a run of
-;; the callers could tell. The facts, all about globals the program sets up when
-;; it starts, and their lookups in `compiler_optimize`:
-;;   equal lengths of array globals, also through a parameter that is the same
-;;     global in every call: `opt-len-eq-lookup` (bounds_dom, bounds_dom_le,
-;;     bce_version, arg_global_sweep)
-;;   a global that is never negative: `opt-nonneg-global?` (bounds_dom,
-;;     cvp_range, cvp_range_final)
-;;   an array global whose length never changes: `opt-cl-collect-gep`,
-;;     `opt-descriptor-length-collect-var` (const_global)
-;; What the compiler knows of a callee or of a global nothing writes is not
-;; among them: this module finds that out by itself.
-(define (hook-assumption!) : unit
+;; The compiler used a fact that holds for every caller but not for a free input.
+;; The next step is not judged if it changed the function: only a run of the
+;; callers could tell. `name` is the global the fact is about, or -1. If it is
+;; settled, this module knows the global as well as the compiler does, and there
+;; is no assumption. The facts, and where `compiler_optimize` uses them:
+;;   two array globals always have the same length: `opt-len-eq-same-family?`,
+;;     `opt-bce-len-eq-canon!`
+;;   the length in a vector global fits its array: `opt-len-eq-len-fits?`
+;;   every array put into a global has one length: `opt-len-eq-constant`,
+;;     `opt-cl-collect-gep`, `opt-descriptor-length-collect-var`
+;;   a global is never negative: `opt-nonneg-global?`
+;;   a parameter is the same global in every call: `opt-arg-global-of-value`
+;; What the compiler knows of a callee is not among them: this module finds that
+;; out by itself.
+(define (hook-assumption! [name : i64]) : unit
   (when
     (> (array-length hook.exec) 0)
-    (set! (array-ref hook.exec 0).assumed? true)))
+    (let
+      [x (&mut (array-ref hook.exec 0))]
+      [slot (imap.get-value-or (& x.ids) (mix 1 name) -1)]
+      (unless
+        (and (>= slot 0) (has? (array-ref x.obj-canon slot) settled))
+        (set! x.assumed? true)))))
 
 ;; Ends the compile with exit status 3 when there was an alarm, unless the
 ;; variable's value is `report`.
