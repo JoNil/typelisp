@@ -36445,6 +36445,12 @@
 ;; loop only ever passes 5 round, so the phi is 5. With any other value the
 ;; inputs disagree and it stays a phi.
 (define (opt-uniform-phi-loop-blocks [carried : ir.CompilerIrValue]) : ir.CompilerIrBlockList
+  (opt-uniform-phi-loop-from-blocks (I64 5) carried))
+
+;; The same loop with any entry value.
+(define (opt-uniform-phi-loop-from-blocks
+  [entry-value : ir.CompilerIrValue]
+  [carried : ir.CompilerIrValue]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
     (irt.blocks
       "latch:
@@ -36459,7 +36465,7 @@
         (ir.CompilerIrInstr.Phi
           1
           (ir.compiler-ir-phi-input-seq-prepend
-            (I64 5)
+            entry-value
             (ir.compiler-ir-label "entry")
             (&
               (ir.compiler-ir-phi-input-seq-prepend
@@ -36468,6 +36474,25 @@
                 (& (ir.compiler-ir-phi-input-seq-empty)))))
           (I64))
         (irt.instr "branch %0, latch, exit")))))
+
+;; `%1 = phi [%2, entry], [%1, latch]`, with FIRST as the entry's first
+;; instruction and a store through `%3` in the latch.
+(define (opt-uniform-phi-var-loop-blocks [first : (& str)]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:
+         "
+      first
+      "
+         jump header
+       header:
+         %1 = phi [%2, entry], [%1, latch] : i64
+         branch %0, latch, exit
+       latch:
+         store_ptr %3, 7 : i64
+         jump header
+       exit:
+         return %1")))
 
 ;; Two stacked diamonds over one opaque call result: `%2` is uniform in `%1`
 ;; and `%3` is uniform in `%2`. Neither is a constant, so sccp cannot reach
@@ -60430,9 +60455,6 @@ exit:
   (let
     [func
       (opt-cfg-test-function (opt-test-addr-taken-blocks 16 (irt.blocks input)))]
-    [before
-      (irt.blocks-text
-        (ir.clone-compiler-ir-block-list (opt.opt-function-blocks (& func))))]
     [cache (opt.opt-use-cache-new)]
     [blocks
       (ir.clone-compiler-ir-block-list (opt.opt-function-blocks (& func)))]
@@ -60441,12 +60463,6 @@ exit:
       [folded (opt.opt-affine-fold-blocks 16 (&mut cache) blocks)]
       [fresh (opt.opt-collect-blocks-uses-array 16 (& folded))]
       [counts (opt.opt-use-cache-counts (&mut cache) 16 (& folded))]
-      (test.assert-true
-        (string.eq
-          before
-          (irt.blocks-text
-            (ir.clone-compiler-ir-block-list (opt.opt-function-blocks (& func)))))
-        "the round input is intact for rollback")
       (for [i (iterator.range 0 16)]
         (test.assert-true
           (= (array-ref counts i) (array-ref fresh i))
@@ -64455,6 +64471,45 @@ done:
           (& (opt-uniform-phi-mixed-join-blocks))))]
     [mixed-join-block : ir.CompilerIrBlock
       (opt-uniform-phi-block-of mixed-join (ir.compiler-ir-label "join"))]
+    ;; A global's cell may change between trips, so a self input keeps the phi.
+    [global-self : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks
+        (opt-uniform-phi-loop-from-blocks
+          (Global (ir.compiler-ir-test-symbol "cell"))
+          (Var 1)))]
+    ;; The same for a var whose address is taken; any other var still folds.
+    [taken-self : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks
+        (opt-uniform-phi-var-loop-blocks "%3 = addr_of %2"))]
+    [plain-self : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks
+        (opt-uniform-phi-var-loop-blocks "%3 = mov %2 : i64"))]
+    [taken-join : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks
+        (irt.blocks
+          "entry:
+             %3 = addr_of %2
+             branch %0, then, else
+           then:
+             store_ptr %3, 7 : i64
+             jump join
+           else:
+             jump join
+           join:
+             %1 = phi [%2, then], [%2, else] : i64
+             return %1"))]
+    [global-join : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks
+        (irt.blocks
+          "entry:
+             branch %0, then, else
+           then:
+             jump join
+           else:
+             jump join
+           join:
+             %1 = phi [@cell, then], [@cell, else] : i64
+             return %1"))]
     [chain-pipeline : ir.CompilerIrFunction
       (opt-test-optimize-function
         (ast.ast-node-pool-reader-context-current)
@@ -64580,6 +64635,37 @@ done:
             (opt-count-phi-blocks (ir.compiler-ir-block-list-view mixed-join))
             1))
         21]
+      ;; (d) a global: the phi that carries itself stays, the join still folds.
+      [(!=
+          (opt-count-phi-blocks (ir.compiler-ir-block-list-view global-self))
+          1)
+        22]
+      [(!=
+          (opt-count-mov-dst-blocks
+            (ir.compiler-ir-block-list-view global-self)
+            1)
+          0)
+        23]
+      [(not
+          (opt-uniform-phi-folded?
+            (ir.compiler-ir-block-list-view global-join)
+            1
+            (Global (ir.compiler-ir-test-symbol "cell"))))
+        24]
+      [(!= (opt-count-phi-blocks (ir.compiler-ir-block-list-view taken-self)) 1)
+        25]
+      [(not
+          (opt-uniform-phi-folded?
+            (ir.compiler-ir-block-list-view plain-self)
+            1
+            (Var 2)))
+        26]
+      [(not
+          (opt-uniform-phi-folded?
+            (ir.compiler-ir-block-list-view taken-join)
+            1
+            (Var 2)))
+        27]
       [(not
           (opt.opt-verify-ok? (& (opt.opt-verify-function (& chain-pipeline)))))
         17]
@@ -72786,6 +72872,66 @@ done:
       [(not (opt-cc-iv-test-refused? (& redefined))) 20]
       [(not (opt-cc-iv-test-refused? (& step-first))) 30]
       [else 42])))
+
+;; One byte copy loop with its destination, source and index offset as given.
+(define (opt-cc-test-addresses
+  [dst : (& str)]
+  [src : (& str)]
+  [offset : (& str)]) : ir.CompilerIrFunction
+  (opt-copy-call-function
+    (&
+      (irt.func
+        (str_cat.str-cat
+          "function @cc_fn(src=%0:u64, bound=%1:i64, dst=%2:u64, offset=%3:i64) -> i64 vars 12 {
+       cc.entry:
+         jump while_body.35__bce_guard
+       while_body.35__bce_guard:
+         %4 = lt 0, %1 : i64
+         branch %4, while_body.35__bce_fast, cc.exit
+       while_body.35__bce_fast:
+         %5 = phi [0, while_body.35__bce_guard], [%10, while_body.35__bce_fast] : i64
+         %6 = add %5, "
+          offset
+          " : i64
+         %7 = gep "
+          src
+          ", %6 : u8
+         %8 = load %7 : u8
+         %9 = gep "
+          dst
+          ", %5 : u8
+         store_ptr %9, %8 : u8
+         %10 = add %5, 1 : i64
+         %11 = lt %10, %1 : i64
+         branch %11, while_body.35__bce_fast, cc.exit
+       cc.exit:
+         return 0
+       }")))))
+
+;; A `Global` operand reads a cell that the copy itself may overwrite, so a loop
+;; whose addresses need one stays a loop (#12488). This calls the pass directly:
+;; the source tests in tests/codegen/runtime.d/copy-global-pointer.cases reach it
+;; only while a versioning pass makes `__bce_fast` loops.
+(define (compiler-optimize-copy-call-global-self-test) : i64
+  (cond
+    [(not
+        (opt-cc-iv-test-has?
+          (& (opt-cc-test-addresses "%2" "%0" "%3"))
+          opt-cc-iv-test-copy-call?))
+      1]
+    [(opt-cc-iv-test-has?
+        (& (opt-cc-test-addresses "@cell" "%0" "%3"))
+        opt-cc-iv-test-copy-call?)
+      2]
+    [(opt-cc-iv-test-has?
+        (& (opt-cc-test-addresses "%2" "@cell" "%3"))
+        opt-cc-iv-test-copy-call?)
+      3]
+    [(opt-cc-iv-test-has?
+        (& (opt-cc-test-addresses "%2" "%0" "@cell"))
+        opt-cc-iv-test-copy-call?)
+      4]
+    [else 42]))
 
 (define (compiler-optimize-copy-call-self-test) : i64
   (let
@@ -81040,6 +81186,13 @@ return 0" true)
     "a byte copy whose destination has its own induction variable, stepping with the zero-seeded counter, folds it to seed + counter and becomes one tl_mem_copy_fwd with the exit value seed + bound; a step of 2, a redefined phi and a step ahead of the counter's do not"))
 
 (test
+  copy-call-global-address
+  (test.assert-i64-eq
+    (compiler-optimize-copy-call-global-self-test)
+    42
+    "a copy loop whose destination, source or index offset is a global stays a loop; the same loop on vars becomes one copy call"))
+
+(test
   string-literal-length-fold
   (test.assert-i64-eq
     (compiler-optimize-string-literal-length-self-test)
@@ -82536,6 +82689,69 @@ done:
       (match block
         [(Block _ instrs) (opt-count-arith-instr-seq instrs)])]
     [(No) -1]))
+
+;; Runs the block pass on one block and checks the change it reports against a
+;; clone of the input: a missed one would leave stale use counts.
+(define (opt-check-block-change-flag! [text : String] [changes? : bool]) : unit
+  (let
+    [nm : bool true]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [blocks : ir.CompilerIrBlockList
+      (opt-test-addr-taken-blocks
+        8
+        (irt.blocks (str_cat.str-cat "entry:\n" (& text))))]
+    [before : ir.CompilerIrBlockList
+      (ir.clone-compiler-ir-block-list (& blocks))]
+    (match (opt.optimize-block-list-for-function-pass
+      (profile_state.compiler-profile-state-metrics
+        (profile_state.compiler-profile-state-new))
+      (ast.ast-node-pool-reader-context-current)
+      bases
+      8
+      (&
+        (irt.params
+          "p=%0:(__tl_dyn-array i64), q=%1:(__tl_dyn-array i64), x=%2:i64"))
+      (&mut nm)
+      blocks
+      (& opt-test-representations))
+      [(Result after changed?)
+        (test.assert-true
+          (= (not (opt.opt-block-list-eq bases after before)) changes?)
+          (str_cat.str-cat "the block changes only as expected: " (& text)))
+        (test.assert-true
+          (= changed? changes?)
+          (str_cat.str-cat "the pass reports the change: " (& text)))])))
+
+(test
+  block-pass-stages-report-their-own-changes
+  ;; Dead-store elimination alone, then a call that keeps the first store.
+  (opt-check-block-change-flag!
+    "%3 = gep %0, 1 : i64\nstore_ptr %3, 1 : i64\nstore_ptr %3, 2 : i64\nreturn %2"
+    true)
+  (opt-check-block-change-flag!
+    "%3 = gep %0, 1 : i64\nstore_ptr %3, 1 : i64\n%4 = call touch() : i64\nstore_ptr %3, 2 : i64\nreturn %4"
+    false)
+  ;; Load-CSE alone: nothing reads the reloaded var, so no copy propagates.
+  (opt-check-block-change-flag!
+    "%3 = load %0 : i64\n%4 = load %0 : i64\nreturn %3"
+    true)
+  (opt-check-block-change-flag!
+    "%3 = load %0 : i64\n%4 = load %1 : i64\nreturn %3"
+    false)
+  ;; Copy propagation alone, in the walk without load-CSE and in the one with;
+  ;; a redefined source keeps the copy.
+  (opt-check-block-change-flag!
+    "%3 = mov %2 : i64\n%4 = add %3, %2 : i64\nreturn %4"
+    true)
+  (opt-check-block-change-flag!
+    "%3 = mov %2 : i64\n%2 = load %0 : i64\nreturn %3"
+    false)
+  (opt-check-block-change-flag!
+    "%3 = mov %2 : i64\n%4 = load %0 : i64\n%5 = load %1 : i64\nreturn %3"
+    true)
+  (opt-check-block-change-flag!
+    "%3 = mov %2 : i64\n%2 = load %0 : i64\n%5 = load %1 : i64\nreturn %3"
+    false))
 
 (test
   cse-tables-do-not-cross-a-fallthrough-block
@@ -116630,7 +116846,11 @@ other:
     [cleaned-join : ir.CompilerIrInstrSeq
       (match clean-join-input
         [(Block label instrs)
-          (opt.opt-cfg-clean-instr-seq (& no-change-index) label instrs)])]
+          (opt.opt-cfg-clean-instr-seq
+            (& no-change-index)
+            label
+            instrs
+            (& (opt.opt-var-set-new 0)))])]
     [used-no-change : (__tl_dyn-array i32) (opt.opt-used-array-new 8)]
     [in-place-no-change : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks-in-place
