@@ -4613,7 +4613,7 @@
 
 (define (compiler-lower-inline-hot-loop-struct-source) : String
   "(defstruct Pair (x i64) (y i64))
-(define (main [n : i64]) : i64
+(define (sum-pairs [n : i64]) : i64
   (let
     [i : i64 0]
     [sum : i64 0]
@@ -4624,7 +4624,8 @@
           (begin
             (set! sum (+ sum p.y))
             (set! i (+ i 1)))))
-      sum)))")
+      sum)))
+(define (main) : i64 (sum-pairs 4))")
 
 ;; The holders are `&mut`: a by-value one written in place would also carry
 ;; its private entry copy (#7901), and these rows count only the field store.
@@ -4847,8 +4848,8 @@
     (lower.lower-compiler-source (compiler-lower-inline-hot-loop-struct-source)))
     [(Some functions)
       (and
-        (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (> (lower-test-count functions "main" (Branch)) 0))]
+        (= (lower-test-function-call-count functions "sum-pairs" "tl_alloc") 0)
+        (> (lower-test-count functions "sum-pairs" (Branch)) 0))]
     [_ false]))
 
 (define (compiler-lower-inline-direct-store-copy-shape-ok?) : bool
@@ -18900,7 +18901,6 @@
     [(OrderedCompact) "OrderedCompact"]
     [(ExplicitAtomic) "ExplicitAtomic"]
     [(ScalarCrossLane) "ScalarCrossLane"]
-    [(IndexType) "IndexType"]
     [(MapShape) "MapShape"]
     [(DuplicateDestination) "DuplicateDestination"]
     [(DependentStores) "DependentStores"]

@@ -13,7 +13,7 @@
 ;; `.tdata` and no RELRO page to pad for it.
 ;; `stdlib.thread` sizes a worker's block from `tl_thread_local_word`: the arena
 ;; slot is the word before it, and nothing the runtime uses lies lower.
-;; The runtime MEMBER of `libstdlib.a` also serves C programs, where no TypeLisp
+;; The runtime MEMBER of a stdlib archive also serves C programs, where no TypeLisp
 ;; code starts a thread. Its slot therefore starts at a null arena that is complete
 ;; and read-only. A TypeLisp executable's own cells override these weak ones, which
 ;; have sections of their own so that the linker can drop them.
@@ -1214,7 +1214,6 @@ tl_alloc_zeroed:
     [arena-debug : bool features.arena-debug]
     [compact? : bool
       (and
-        closed
         opt-size?
         (not
           (or profile arena-debug features.backtrace features.startup-profile))
