@@ -19,6 +19,7 @@
 (import compiler_backend_state as be_state)
 (import compiler_load as load)
 (import config_cli_core as config)
+(import tli_cli_core as tli_cli)
 (import package_dep_core)
 (import package_profile_core as pkg_profile)
 (import package_tree_cli_core as tree)
@@ -91,6 +92,11 @@
     [artifacts : jmvec.Vec (jmvec.new)]
     [record : jmvec.Vec (jmvec.new)]
     [out : jvec.Vec (jvec.new)]
+    (unless
+      (string.eq id "root")
+      (set!
+        paths.runtime
+        (tli_cli.tli-package-dependency-path (& paths.runtime))))
     (put! (&mut artifacts) "runtime" (json-text (& paths.runtime)))
     (put! (&mut artifacts) "tli" (json-opt (& paths.tli)))
     (put! (&mut artifacts) "tlci" (json-opt (& paths.tlci)))

@@ -3914,7 +3914,13 @@
   [globals : ir.CompilerIrGlobalSeq]
   [functions : (& functions ir.CompilerIrFunctionSeq)]) : opt_i64_i64_map.Map
   (let
-    [facts (opt.opt-program-facts-build functions)]
+    [facts
+      (opt.opt-program-facts-build
+        (&
+          (opt.opt-defined-cells
+            (& globals)
+            (& (ir.compiler-ir-extern-seq-empty))))
+        functions)]
     (opt.opt-const-divisors-build (& globals) facts.disq)))
 
 (define (opt-test-summaries-with-global-cell
@@ -23744,7 +23750,13 @@
       0
       "small program has icache-scale 0")
     (let
-      [facts (opt.opt-program-facts-build (& small-fns))]
+      [facts
+        (opt.opt-program-facts-build
+          (&
+            (opt.opt-defined-cells
+              (& (ir.compiler-ir-global-seq-empty))
+              (& (ir.compiler-ir-extern-seq-empty))))
+          (& small-fns))]
       (test.assert-i64-eq
         facts.icache-scale
         (opt.opt-program-seq-icache-scale (& small-fns))
@@ -68542,7 +68554,13 @@ done:
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
         [globals (opt-cl-test-globals cl-symbols)]
         [functions (opt-cl-test-functions cl-symbols)]
-        [facts (opt.opt-program-facts-build functions)]
+        [facts
+          (opt.opt-program-facts-build
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
+            functions)]
         (opt.opt-cl-build type-segment-bases (& globals) functions facts.disq 8))]
     ;; The same program built in a scratch arena and cloned out, as the
     ;; program summaries build it.
@@ -68551,7 +68569,13 @@ done:
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
         [globals (opt-cl-test-globals cl-symbols)]
         [functions (opt-cl-test-functions cl-symbols)]
-        [facts (opt.opt-program-facts-build functions)]
+        [facts
+          (opt.opt-program-facts-build
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
+            functions)]
         (opt.opt-cl-build-in-scratch
           type-segment-bases
           (& globals)
@@ -76347,7 +76371,13 @@ done:
     [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
     [globals (opt-le-test-globals symbols)]
     [functions (opt-le-test-functions symbols)]
-    [facts (opt.opt-program-facts-build (& functions))]
+    [facts
+      (opt.opt-program-facts-build
+        (&
+          (opt.opt-defined-cells
+            (& globals)
+            (& (ir.compiler-ir-extern-seq-empty))))
+        (& functions))]
     [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
     (opt.opt-global-cell-summary-build-with-call-memory
       type-segment-bases
@@ -76543,7 +76573,13 @@ done:
       (let
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
         [functions (opt-le-raw-test-functions (& functions))]
-        [facts (opt.opt-program-facts-build functions)]
+        [facts
+          (opt.opt-program-facts-build
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
+            functions)]
         [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
         [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
         [cells
@@ -77103,7 +77139,13 @@ done:
       (let
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
         [functions (opt-le-raw-test-functions (& functions))]
-        [facts (opt.opt-program-facts-build functions)]
+        [facts
+          (opt.opt-program-facts-build
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
+            functions)]
         [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
         [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
         [cells
@@ -77650,6 +77692,80 @@ done:
          return @foreign"
       false)
     "a foreign word forwards"))
+
+(define (opt-shared-cell-summaries [text : String]) : opt.OptProgramSummaries
+  (match (irt.program text)
+    [(Program globals functions externs _)
+      (opt.opt-build-program-summaries
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& globals)
+        (& externs)
+        (& functions)
+        2
+        (& opt-test-representations))]))
+
+;; #12550: a cell another object can name counts as address-taken once this
+;; program names it, so no table claims that only a `Store` here can write it.
+(test
+  shared-cell-counts-as-address-taken
+  (let
+    [cell : i64 (opt-test-symbol "shared_cell")]
+    [own-cell "global @own_cell : i64 = 1\n"]
+    [define-cell "global @shared_cell : i64 = 7\n"]
+    [declare-cell
+      "extern @shared_cell symbol \"shared_cell\" : i64 abi typelisp"]
+    [reader
+      "\nfunction @main() -> i64 vars 1 {\nentry:\nstore @own_cell, 2 : i64\n%0 = add @shared_cell, 1 : i64\nreturn %0\n}"]
+    [stranger
+      "\nfunction @main() -> i64 vars 1 {\nentry:\nstore @own_cell, 2 : i64\n%0 = add @own_cell, 1 : i64\nreturn %0\n}"]
+    [own
+      (opt-shared-cell-summaries
+        (str_cat.str-cat (& own-cell) (& define-cell) (& reader)))]
+    [foreign
+      (opt-shared-cell-summaries
+        (str_cat.str-cat (& own-cell) (& declare-cell) (& reader)))]
+    [provided
+      (opt-shared-cell-summaries
+        (str_cat.str-cat
+          (& own-cell)
+          (& define-cell)
+          (& declare-cell)
+          " weak"
+          (& reader)))]
+    ;; The program defines no global at all.
+    [only-foreign
+      (opt-shared-cell-summaries
+        (str_cat.str-cat
+          (& declare-cell)
+          "\nfunction @main() -> i64 vars 1 {\nentry:\n%0 = add @shared_cell, 1 : i64\nreturn %0\n}"))]
+    [unnamed
+      (opt-shared-cell-summaries
+        (str_cat.str-cat (& own-cell) (& declare-cell) (& stranger)))]
+    (test.assert-true
+      (and
+        own.global-cell.mod-ref.built?
+        (not (opt.opt-global-cell-has? (& own.global-cell) cell 1))
+        (opt.opt-sym-map-contains? (& own.const-divisors) cell))
+      "a cell only this program can name keeps its facts")
+    (test.assert-true
+      (and
+        (not foreign.global-cell.mod-ref.built?)
+        (opt.opt-global-cell-has? (& foreign.global-cell) cell 1))
+      "a cell of another object counts as address-taken")
+    (test.assert-true
+      (and
+        (opt.opt-global-cell-has? (& only-foreign.global-cell) cell 1)
+        (!= (bit-and only-foreign.global-cell.present-flags 1) 0))
+      "a program without globals of its own keeps that answer")
+    (test.assert-true
+      (and
+        (not provided.global-cell.mod-ref.built?)
+        (opt.opt-global-cell-has? (& provided.global-cell) cell 1)
+        (not (opt.opt-sym-map-contains? (& provided.const-divisors) cell)))
+      "a cell provided to a linked archive counts as address-taken")
+    (test.assert-true
+      unnamed.global-cell.mod-ref.built?
+      "a declared cell that no function names costs nothing")))
 
 (define (opt-snapshot-early-test-ok? [before : String] [after : String]) : bool
   (let
@@ -84413,7 +84529,8 @@ done:
     [_install : unit
       (opt.opt-inline-owned-state-install!
         (& functions)
-        (& (ir.compiler-ir-global-seq-empty)))]
+        (& (ir.compiler-ir-global-seq-empty))
+        (& (ir.compiler-ir-extern-seq-empty)))]
     [live-ok : bool
       (let
         [live (& opt.compiler-opt-owned-state.inline-state)]
@@ -95522,13 +95639,19 @@ exit:
       (ir.compiler-ir-function-seq-prepend
         (opt-spans-function (irt.instrs text))
         (ir.compiler-ir-function-seq-empty))]
-    [facts (opt.opt-program-facts-build (& functions))]
     [builder : ir.CompilerIrGlobalBuilder
       (ir.compiler-ir-global-builder-with-capacity 1)]
     [_decl : unit
       (opt-test-global-builder-push! (&mut builder) name (I64) (I64 10))]
     [globals : ir.CompilerIrGlobalSeq
       (ir.compiler-ir-global-builder-to-seq builder)]
+    [facts
+      (opt.opt-program-facts-build
+        (&
+          (opt.opt-defined-cells
+            (& globals)
+            (& (ir.compiler-ir-extern-seq-empty))))
+        (& functions))]
     [cells : opt.OptGlobalCellSummary
       (opt-global-cell-summary-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -99234,26 +99357,14 @@ return
               18]
             [else 42]))])))
 
-;; `frame` is the caller's var count; its one parameter is %0.
-(define (opt-inline-actual-case?
-  [frame : i64]
-  [site : String]
-  [body : String]
-  [extra : String]
+;; Inline a whole program and compare the body of `caller`.
+(define (opt-inline-program-case?
+  [text : String]
+  [caller : String]
   [expected : String]
   [level : i64]) : bool
-  (match (irt.program
-    (str_cat.str-cat
-      "global @capture_a : i64 = 7\nglobal @capture_b : i64 = 11\n"
-      "function @main(x=%0:i64) -> i64 vars "
-      (string.int->string frame)
-      " {\nentry:\n"
-      site
-      "\n}\nfunction @touch(y=%0:i64, x=%1:i64) -> i64 vars 4 {\nentry:\n"
-      body
-      "\n}\n"
-      extra))
-    [(Program globals functions _ _)
+  (match (irt.program text)
+    [(Program globals functions externs _)
       (let
         [input : opt.OptOptimizerInput (opt.opt-optimizer-input-new 0 0)]
         [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
@@ -99263,12 +99374,12 @@ return
           bases
           (& globals)
           functions
-          (& (ir.compiler-ir-extern-seq-empty))
+          (& externs)
           level
           (ir.compiler-source-spans-empty)
           (& opt-test-representations))
           [(Program result _)
-            (match (opt-function-seq-find (& result) "main")
+            (match (opt-function-seq-find (& result) caller)
               [(Some func)
                 (and
                   (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
@@ -99277,6 +99388,29 @@ return
                       (opt.opt-function-take-blocks! (&mut func)))
                     (irt.blocks-text (irt.blocks expected))))]
               [(No) false])]))]))
+
+;; `frame` is the caller's var count; its one parameter is %0.
+(define (opt-inline-actual-case?
+  [frame : i64]
+  [site : String]
+  [body : String]
+  [extra : String]
+  [expected : String]
+  [level : i64]) : bool
+  (opt-inline-program-case?
+    (str_cat.str-cat
+      "global @capture_a : i64 = 7\nglobal @capture_b : i64 = 11\n"
+      "function @main(x=%0:i64) -> i64 vars "
+      (string.int->string frame)
+      " {\nentry:\n"
+      site
+      "\n}\nfunction @touch(y=%0:i64, x=%1:i64) -> i64 vars 4 {\nentry:\n"
+      body
+      "\n}\n"
+      extra)
+    "main"
+    expected
+    level))
 
 (define (opt-inline-global-actual-case?
   [site : String]
@@ -99595,6 +99729,54 @@ i0.cont:
       2)
     "a pointer write cannot change a scalar cell whose address never exists"))
 
+;; #12550: another object can hold the address of a cell it defines, of one this
+;; program provides to it, and of any global of a library.
+(test
+  inline-global-actual-shared-cell-pointer-write
+  (let
+    [own "global @capture_b : i64 = 11\n"]
+    [body
+      "(x=%0:i64) -> i64 vars 2 {\nentry:\n%1 = call touch(@capture_a, %0) : i64\nreturn %1\n}\nfunction @touch(y=%0:i64, x=%1:i64) -> i64 vars 4 {\nentry:\nstore_ptr %1, 9 : i64\nreturn %0\n}\n"]
+    [define-cell "global @capture_a : i64 = 7\n"]
+    [declare-cell "extern @capture_a symbol \"capture_a\" : i64 abi typelisp"]
+    [saved
+      "entry:\n%2 = mov @capture_a : i64\nstore_ptr %0, 9 : i64\n%1 = mov %2 : i64\nreturn %1"]
+    [direct
+      "entry:\nstore_ptr %0, 9 : i64\n%1 = mov @capture_a : i64\nreturn %1"]
+    (test.assert-true
+      (opt-inline-program-case?
+        (str_cat.str-cat (& own) (& define-cell) "function @main" (& body))
+        "main"
+        (string.copy (& direct))
+        2)
+      "a closed program's own cell needs no copy")
+    (test.assert-true
+      (opt-inline-program-case?
+        (str_cat.str-cat (& own) (& declare-cell) "\nfunction @main" (& body))
+        "main"
+        (string.copy (& saved))
+        2)
+      "a cell of another object is copied at the call")
+    (test.assert-true
+      (opt-inline-program-case?
+        (str_cat.str-cat
+          (& own)
+          (& define-cell)
+          (& declare-cell)
+          " weak\nfunction @main"
+          (& body))
+        "main"
+        (string.copy (& saved))
+        2)
+      "a cell provided to a linked archive is copied at the call")
+    (test.assert-true
+      (opt-inline-program-case?
+        (str_cat.str-cat (& own) (& define-cell) "function @exported" (& body))
+        "exported"
+        (string.copy (& saved))
+        2)
+      "a library's cell is copied at the call")))
+
 (test
   inline-global-actual-aliased-pointer-write
   (test.assert-true
@@ -99631,7 +99813,10 @@ i0.cont:
           [(Program globals functions _ _)
             (let
               [_install : unit
-                (opt.opt-inline-owned-state-install! (& functions) (& globals))]
+                (opt.opt-inline-owned-state-install!
+                  (& functions)
+                  (& globals)
+                  (& (ir.compiler-ir-extern-seq-empty)))]
               (for [body (iterator.range 0 (array-length bodies))]
                 (let
                   [params
@@ -101139,7 +101324,13 @@ i0.cont:
     [(Program globals functions _ _)
       (let
         [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-        [facts (opt.opt-program-facts-build functions)]
+        [facts
+          (opt.opt-program-facts-build
+            (&
+              (opt.opt-defined-cells
+                (& globals)
+                (& (ir.compiler-ir-extern-seq-empty))))
+            functions)]
         [call-mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
         [_ : unit
           (opt_i64_i64_map.insert-ref!
@@ -110405,7 +110596,11 @@ i0.cont:
   (let
     [_externs : unit
       (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))]
-    [facts (opt.opt-program-facts-build functions)]
+    [facts
+      (opt.opt-program-facts-build
+        (&
+          (opt.opt-defined-cells globals (& (ir.compiler-ir-extern-seq-empty))))
+        functions)]
     [nonneg-discard : opt.OptSymMap (opt.opt-sym-map-empty)]
     (opt.opt-global-cell-summary-build-with-call-memory
       type-segment-bases

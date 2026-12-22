@@ -224,5 +224,18 @@ run_stage3_speculative_case() {
 run_stage3_speculative_case unchanged stage1-tlch hash-a 1
 run_stage3_speculative_case changed-tlch stage2-tlch-mutated hash-a 2
 run_stage3_speculative_case changed-source-hash stage1-tlch hash-b 2
+# A wrong image from the seed-built tool is one stage2 does not reproduce.
+run_stage3_speculative_case wrong-seed-image right-tlch hash-a 2
+grep -qF 'image=stage2-image-wrong-seed-image' "$STAGE3_FAKE_ASM"
+
+# When the seed cannot build the image tool, stage1 builds the image under its
+# own timing phase. A seed-built image is kept.
+bootstrap_build_stage1_image() { STAGE1_IMAGE_PHASE=$1; }
+for case in 1:image-fallback 0:kept :image; do
+    BOOTSTRAP_SEED_IMAGE_STATUS=${case%:*}
+    STAGE1_IMAGE_PHASE=kept
+    bootstrap_resolve_stage1_image
+    assert_equal "${case#*:}" "$STAGE1_IMAGE_PHASE" "stage1 image after seed status '${case%:*}'"
+done
 
 echo "bootstrap adaptive fixpoint control-flow tests passed"
