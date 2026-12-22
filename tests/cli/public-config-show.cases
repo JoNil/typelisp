@@ -404,5 +404,5 @@ sh printf '{"version":1,"cache-dir":"../check-store","github-refs-origin":"%s"}\
 exec env XDG_CONFIG_HOME="{{dir}}/check-config" "{{compiler}}" run "{{dir}}/dispatch.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" -- "{{dir}}/pkg/typelisp.pkg" "{{compiler}}"
 stderr empty
 sh test -n "$(find "{{dir}}/check-config/check-store" -name .typelisp-cache-complete -print)"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"

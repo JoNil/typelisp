@@ -335,6 +335,7 @@ scripts/lib-benchmark.sh
 scripts/check-bootstrap-fixpoint.sh
 scripts/lib-bootstrap-fixpoint-control.sh
 scripts/lib-stage0.sh
+scripts/lib-native-kill.sh
 scripts/lib-native-link.sh
 scripts/lib-pe-resources.sh
 scripts/lib-gate.sh

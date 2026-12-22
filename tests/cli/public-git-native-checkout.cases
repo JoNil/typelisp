@@ -341,7 +341,7 @@ sh grep -Fq '1 | (package (name "broken")' "{{dir}}/manifest.human"
 sh grep -q 'typelisp.pkg' "{{dir}}/manifest.human" && ! grep -Eq '_staging|dep-[0-9]+-[0-9]+' "{{dir}}/manifest.human" "{{dir}}/manifest.events"
 test ! -e "{{dir}}/m/typelisp.lock"
 sh test -z "$(find "{{dir}}/m/target/typelisp/cache/packages/v2" -mindepth 2 -type d -print -quit)"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 step connection-refused
 exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --message-format json --manifest-path "{{dir}}/p/typelisp.pkg" > "{{dir}}/events"

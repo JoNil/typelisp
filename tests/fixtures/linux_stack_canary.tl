@@ -41,13 +41,19 @@
 
 (define (main) : i64
   (let
-    [length : i64 (+ (+ thread.default-stack-size 65536) 4096)]
-    [base : i64
-      (unsafe
-        (syscall 9 0 length 0 0x22 -1 0))]
     [control : i64
       (unsafe
         (syscall 9 0 4096 3 0x22 -1 0))]
+    ;; What `thread.spawn` reserves: guard, stack and thread block.
+    [reserved : i64
+      (+
+        (+ thread.default-stack-size 65536)
+        (unsafe
+          (thread.linux-thread-block-size (+ control 64))))]
+    [length : i64 (+ reserved 4096)]
+    [base : i64
+      (unsafe
+        (syscall 9 0 length 0 0x22 -1 0))]
     [sentinel : (__tl_dyn-array i64) (__tl_make-array i64 512)]
     [input : i64
       (unsafe
@@ -82,7 +88,12 @@
       (when
         (= child 0)
         (match (unsafe
-          (thread.linux-spawn-protected worker input control (+ base 4096)))
+          (thread.linux-spawn-protected
+            worker
+            input
+            control
+            (+ base 4096)
+            reserved))
           [(thread.ThreadSpawnErr _)
             (unsafe
               (syscall 231 125))

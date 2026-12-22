@@ -225,15 +225,21 @@ same object defines `__tl_argc`, `__tl_argv` and `__tl_envp`, and the
 constructor fills them from the arguments glibc passes to it. The definitions
 are weak, so a TypeLisp executable's own cells win and are filled before its
 `main`. Neither stdlib archive defines them: a library without a constructor that
-reads them must fail to link. `tl_runtime.o` defines `tl_host_arena_init`, which
-gives the loading thread the null arena `_tl_start` would have installed. The
-constructor refers to it weakly: a library that allocates already links the
-runtime member through `tl_alloc`, and one that does not still links without
-a stdlib archive. The object also refers to `gnu_get_libc_version` and `_init`,
-which only glibc and the C startup files define, as a COFF object refers to
-`__xc_a`: where nothing would run the constructor, the program does not link.
-Windows has no runtime member, so there a C program cannot link an allocating
-library yet.
+reads them must fail to link. The object also refers to `gnu_get_libc_version`
+and `_init`, which only glibc and the C startup files define, as a COFF object
+refers to `__xc_a`: where nothing would run the constructor, the program does
+not link.
+
+Allocation needs no constructor. `tl_runtime.o` holds a weak current-arena slot
+in `.tdata`, whose initial value is the shared null arena, a weak copy of which
+is complete and read-only in `.rodata`. The C library or its loader copies that
+value into every thread, so a thread that C created starts as one that
+`_tl_start` or a TypeLisp clone worker prepared, and its first allocation maps
+an arena of its own. A TypeLisp executable defines both symbols strongly, as
+zeroed memory that `_tl_start` fills, and the linker drops the weak sections.
+The slot uses the local-exec TLS model, so a C shared library cannot hold an
+allocating library. Windows has no runtime member, so there a C program cannot
+link an allocating library yet (#12599).
 
 The [sysroot resolver](../src/tli_cli_core.tl) resolves the requested target
 before opening a TLI catalog. In automatic mode an absent foreign target

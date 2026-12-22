@@ -356,8 +356,8 @@ exec sh shape.sh "{{compiler}}"
 stdout contains libstdlib-s.a 1 0
 stdout contains libstdlib.a 0 1
 
-# A C program links an -Os library with the -Os archive, whose runtime member
-# also gives the thread its arena before the library's constructor allocates.
+# A C program links an -Os library with the -Os archive. The library's
+# constructor allocates before `main`.
 case c427-size-library-in-c
 hosts linux
 file typelisp.pkg
@@ -391,6 +391,82 @@ exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}"
 step run
 exec env C427_VALUE=sixsix "{{dir}}/prog"
 exit 77
+
+# The first allocation on a thread that C made, and on its main thread, with no
+# constructor to prepare one. The compact zeroed allocator maps an arena, leaves
+# the shared null arena alone, and clears memory that a rewind made reusable.
+case c427-size-host-first-use
+hosts linux
+file typelisp.pkg
+(package (name "c427first") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.str_cat)
+(import stdlib.string)
+(define (sum [items : (& (__tl_dyn-array i64))]) : i64
+  (let [total : i64 0]
+    (for [i (iterator.range 0 (array-length items))]
+      (+= total (array-ref items i)))
+    total))
+(define (dirty! [n : i64]) (:cold) : i64
+  (let [items : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (for [i (iterator.range 0 n)] (set! (array-ref items i) (+ i 1)))
+    (sum (& items))))
+(define (zeroed [n : i64]) (:export-symbol "c427_zeroed") : i64
+  (let [first : i64 (sum (& (__tl_make-array i64 n)))]
+    [mark : arena.ArenaMark (arena.mark)]
+    [used : i64 (dirty! n)]
+    (unsafe (arena.rewind mark))
+    (if (= used 0)
+      -1
+      (+ n first (sum (& (__tl_make-array i64 n)))))))
+(define (text [n : i64]) (:export-symbol "c427_text") : i64
+  (+ n -4 (string.string-length
+    (& (str_cat.str-cat "" (string.int->string n))))))
+end-file
+file main.c
+#include <pthread.h>
+long long c427_zeroed(long long), c427_text(long long);
+extern unsigned char __tl_null_arena[64];
+static long long (*call)(long long);
+static int wrong;
+static void *use(void *n) {
+  if (call((long)n) != (long)n || call((long)n) != (long)n) __atomic_store_n(&wrong, 1, __ATOMIC_SEQ_CST);
+  return 0;
+}
+int main(int argc, char **argv) {
+  pthread_t thread[8];
+  call = argv[1][0] == 'z' ? c427_zeroed : c427_text;
+  if (argc == 2) use((void *)1234L);
+  for (int i = 0; argc > 2 && i < 8; i++) if (pthread_create(&thread[i], 0, use, (void *)(1000L + i))) return 4;
+  for (int i = 0; argc > 2 && i < 8; i++) pthread_join(thread[i], 0);
+  for (int i = 0; i < 64; i++) if (__tl_null_arena[i] != (i == 48 ? 17 : 0)) return 5;
+  return wrong ? 6 : 42;
+}
+end-file
+file link.sh
+sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu
+cc -no-pie -pthread "$1/main.c" "$1/target/dev/libc427first.a" "$sysroot/libstdlib-s.a" -o "$1/prog"
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" -Os
+stderr empty
+step link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}"
+step zeroed-main
+exec "{{dir}}/prog" zeroed
+exit 42
+step zeroed-threads
+exec "{{dir}}/prog" zeroed threads
+exit 42
+step text-main
+exec "{{dir}}/prog" text
+exit 42
+step text-threads
+exec "{{dir}}/prog" text threads
+exit 42
 
 # A check that always fails becomes a plain jump to its abort, in the program
 # and in the archive. An archive function reports no location.

@@ -105,18 +105,20 @@
         63)]
     [path (fs.path-join (& (variant-path asm-dir pass)) "tl_runtime.s")]
     [text
-      (backend.compiler-backend-whole-text-finish
-        (str_cat.str-cat
-          (linux.compiler-backend-runtime-data (& features) true true)
-          (be_data.compiler-backend-runtime-functions-for-target
-            backend-target
-            features
-            false
-            (= pass 1)
-            true
-            true)
-          (linux.compiler-backend-runtime-host-arena-init))
-        backend-target)]
+      (common.compiler-backend-runtime-replace-ref
+        (backend.compiler-backend-whole-text-finish
+          (str_cat.str-cat
+            (linux.compiler-backend-runtime-data (& features) true true)
+            (be_data.compiler-backend-runtime-functions-for-target
+              backend-target
+              features
+              false
+              (= pass 1)
+              true
+              true))
+          backend-target)
+        ".L_tl_null_arena"
+        "__tl_null_arena")]
     (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
     (io.append-file
       (& (variant-path manifest-out pass))
