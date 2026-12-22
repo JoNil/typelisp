@@ -114297,7 +114297,7 @@
   (when (> f.budget 0) (set! f.budget 0) (set! f.limit limit)))
 
 (define (tc-demand-limit-message [limit : i64]) : String
-  (string.append
+  (str_cat.str-cat
     (cond
       [(= limit 1)
         "typecheck: more than 1024 functions can reach one callback, the limit of the arena analysis; store them in several variables, or call them by name"]
