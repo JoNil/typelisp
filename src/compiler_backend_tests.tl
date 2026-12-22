@@ -50077,6 +50077,41 @@ entry:
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active))))
 
+;; #12429: every GPR is occupied, so reloading the first array's spilled base
+;; borrows %r9, the second array's base. The borrow must end before the second
+;; load reads %r9.
+(test
+  backend-vector-load-pair-reads-both-bases
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [masks : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (for [i (iterator.range 0 8)]
+      (set! (array-ref masks i) -1))
+    (set-scratch-scavenge-ctx-occupied-masks!
+      (be_state.compiler-backend-state-function-state state)
+      masks)
+    (match (compiler-backend-emit-test-instrs-target-with-backend-state
+      (irt.instrs
+        "%4 = vector_load %0, %2 lanes 4 : i64
+         %5 = vector_load %1, %2 lanes 4 : i64
+         %6 = vector_add %4, %5 lanes 4 : i64
+         %7 = vector_add %6, %3 lanes 4 : i64")
+      (reg-homes
+        "%0=spill:-64 %1=%r9 %2=%r12 %3=%vec6 %4=%vec7 %5=%vec8 %6=%vec7 %7=%vec6")
+      8
+      (be_state.CompilerBackendTarget.Linux)
+      state)
+      [(Ok asm)
+        (test.assert-true
+          (string.eq
+            asm
+            "    movq %r9, %xmm4\n    movq -64(%rbp), %r9\n    vmovdqu (%r9,%r12,8), %ymm7\n    movq %xmm4, %r9\n    vpaddq (%r9,%r12,8), %ymm7, %ymm7\n    vpaddq %ymm6, %ymm7, %ymm6\n")
+          "the second load reads its own base after the borrowed one is restored")]
+      [(Err _) (test.assert-true false "vector load pair emission failed")])))
+
 (test
   backend-simd-float-nan-operand-order
   (cbi.compiler-builtin-initialize-for-parse!)

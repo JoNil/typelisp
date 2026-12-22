@@ -1,0 +1,12 @@
+# #12429: a many-array sum that the text backend emits reads each array once,
+# also when a spilled base is reloaded into another array's base register.
+target -
+
+case c433-many-array-bases-run
+source tests/spmd/c433_many_array_bases.tl
+do link-run
+mode scalar sse2 avx2 avx512
+opt 0 1 2
+exit 42
+in stderr
+empty
