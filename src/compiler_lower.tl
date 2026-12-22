@@ -632,6 +632,9 @@
   ;; body answers "every name is written".
   (written-roots LowerIdSet)
   (written-roots-complete bool)
+  ;; Names some `set!` of the scanned body gives a new value; a subset of
+  ;; `written-roots`, complete with it.
+  (assigned-names LowerIdSet)
   ;; Right-hand-side expression ids of the `set!` forms inside some loop.
   (loop-set-values LowerIdSet)
   ;; -1 unavailable; otherwise the exact canonical quick-precheck result.
@@ -650,6 +653,7 @@
     false
     (lower-id-set-empty)
     false
+    (lower-id-set-empty)
     (lower-id-set-empty)
     -1
     (__tl_make-array i64 0)
@@ -2373,6 +2377,12 @@
         (lower-spmd-publish-spans state))
       (Err diagnostic)]))
 
+;; An assigned view's own storage: the var holding the slot's address, and the
+;; bool var that says whether the view's address is that slot now.
+(defstruct LowerAssignedView
+  (home i64)
+  (own i64))
+
 ;; Lowering threads one state through every expression in a function. Keep the
 ;; public carrier to one word and mutate its function-owned cell in place:
 ;; returning the former wide value from every variable allocation, emission,
@@ -2424,6 +2434,8 @@
   (storage-root-names (__tl_dyn-array i64))
   ;; Vars holding a `ptr-read` view (> 0) or fresh unnamed Phi join (< 0: -(min_root + 1)).
   (storage-raw-views (__tl_dyn-array i64))
+  ;; The assigned views of this function (see "Assigned views" below).
+  (assigned-views (__tl_dyn-array LowerAssignedView))
   ;; Binding var -> how many store places captured into its home are pending
   ;; while their values are lowered (`lower-state-home-pinned?`).
   (pinned-homes (__tl_dyn-array i64))
@@ -2574,6 +2586,7 @@
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
+          (__tl_make-array LowerAssignedView 0)
           (__tl_make-array i64 0)
           (No)
           -1
@@ -9174,6 +9187,21 @@
         (deref data).facts.written-roots)]
     (or (not complete) (lower-id-set-contains? (& roots) name))))
 
+;; Fail-closed: true unless the complete scanned body has no `(set! name ...)`.
+(define (compiler-lower-function-state-name-assigned?
+  [state : CompilerLowerFunctionState]
+  [name : i64]) : bool
+  (let
+    [data : (Ptr CompilerLowerFunctionStateData)
+      (compiler-lower-function-state-view state)]
+    [complete : bool
+      (unsafe
+        (deref data).facts.written-roots-complete)]
+    [names : LowerIdSet
+      (unsafe
+        (deref data).facts.assigned-names)]
+    (or (not complete) (lower-id-set-contains? (& names) name))))
+
 (define (compiler-lower-function-state-recursion-detected?
   [state : CompilerLowerFunctionState]) : bool
   (unsafe
@@ -14670,7 +14698,9 @@
       k)
     s))
 
-;; The root var `var-id` points into, or -1 when it has none.
+;; The root var `var-id` points into, or a negative value when it has none:
+;; -1, or less for an address in an assigned view
+;; (`lower-state-assigned-view-index`).
 (define (lower-state-storage-root [s : LowerState] [v : i64]) : i64
   (let
     [d (lower-state-box s)]
@@ -14701,7 +14731,7 @@
             (& (__tl-project-field (__tl-box-place d) storage-raw-views))
             sv)]
         (when
-          (>= r 0)
+          (!= r -1)
           (lower-state-dense-set!
             (&mut (__tl-project-field (__tl-box-place d) storage-roots))
             derived
@@ -14870,6 +14900,198 @@
     (let
       [owner : i64 (lower-state-storage-root-name s root)]
       (or (< owner 0) (not (sym_i64_env.sym-i64-contains-id env owner))))))
+
+;; --- Assigned views (#12628) ------------------------------------------------
+;; A view (SPEC: views read through a reference) is the address of storage
+;; another variable owns. One whose name some `set!` of the body assigns is that
+;; address plus a slot of its own: `set!` writes the new value into the slot and
+;; points the address at it (`lower-assign-view`), and never writes through the
+;; old address. A view bound from it takes a copy exactly when the address is
+;; the slot, which the next `set!` overwrites, and shares the viewed storage
+;; otherwise (`lower-bind-view`). Which of the two holds is known only at run
+;; time, so a flag var records it. The address has no storage root at any point:
+;; nothing takes over or shares what is read through it.
+;; The index in `assigned-views` of the assigned view whose address `var-id`
+;; holds or is derived from, or -1.
+(define (lower-state-assigned-view-index [s : LowerState] [v : i64]) : i64
+  (let
+    [root : i64 (lower-state-storage-root s v)]
+    (if (< root -1)
+      (- -2 root)
+      -1)))
+
+(define (lower-state-assigned-view [s : LowerState] [index : i64]) : LowerAssignedView
+  (let
+    [d (lower-state-box s)]
+    [views (& (__tl-project-field (__tl-box-place d) assigned-views))]
+    (LowerAssignedView (array-ref views index).home (array-ref views index).own)))
+
+(define (lower-view-address-type
+  [ctx : tc_core.TcContext]
+  [ty : (& ty ast.AstType)]) : ast.AstType
+  (if (lower-inline-aggregate-abi-copy-needed? ctx ty)
+    (lower-one-word-register-storage-type ctx ty)
+    (U64)))
+
+;; The address of a view that is a copy in `home` of the value at `var-id` when
+;; `own` is true, and `var-id` itself otherwise.
+(define (lower-view-copy-when-own
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [var-id : i64]
+  [own : i64]
+  [home : i64]
+  [ty : (& ast.AstType)]) : LowerExpr
+  (match (lower-state-fresh-label state "view_own")
+    [(Label own-state own-label)
+      (match (lower-state-fresh-label own-state "view_seen")
+        [(Label seen-state seen-label)
+          (match (lower-state-fresh-label seen-state "view_bound")
+            [(Label bound-state bound-label)
+              (let
+                [address-ty : ast.AstType (lower-view-address-type ctx ty)]
+                [copy-start : LowerState
+                  (lower-state-finish-block
+                    (lower-state-emit
+                      bound-state
+                      (Branch (Var own) own-label seen-label))
+                    own-label)]
+                [seen-start : LowerState
+                  (lower-state-finish-block
+                    (lower-state-emit
+                      (lower-copy-bytes
+                        copy-start
+                        (& (ir.CompilerIrValue.Var home))
+                        0
+                        (Var var-id)
+                        0
+                        (lower-type-size ctx ty))
+                      (Jump bound-label))
+                    seen-label)]
+                (match (lower-state-alloc-var
+                  (lower-state-finish-block
+                    (lower-state-emit seen-start (Jump bound-label))
+                    bound-label))
+                  [(Alloc allocated address)
+                    (Expr
+                      (lower-state-emit
+                        allocated
+                        (Phi
+                          address
+                          (ir.compiler-ir-phi-input-seq-prepend
+                            (Var home)
+                            own-label
+                            (&
+                              (ir.compiler-ir-phi-input-seq-prepend
+                                (Var var-id)
+                                seen-label
+                                (& (ir.compiler-ir-phi-input-seq-empty)))))
+                          address-ty))
+                      (Var address)
+                      (deref ty))]))])])]))
+
+;; The address a new view `name` of the storage at `var-id` holds: `var-id`
+;; itself, unless `name` is assigned or `var-id` lies in an assigned view.
+(define (lower-bind-view
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [name : i64]
+  [var-id : i64]
+  [ty : (& ast.AstType)]) : ResultLowerExpr
+  (let
+    [assigned? : bool
+      (compiler-lower-function-state-name-assigned?
+        (lower-state-function-state state)
+        name)]
+    [source : i64 (lower-state-assigned-view-index state var-id)]
+    (when
+      (and (not assigned?) (< source 0))
+      (return (Ok (Expr state (Var var-id) (deref ty)))))
+    (match (try
+      (lower-reserve-inline-storage state (lower-type-size ctx ty) ty))
+      [(Expr home-state (Var home) _)
+        (let
+          [source-own : i64
+            (if (< source 0)
+              -1
+              (lower-state-assigned-view home-state source).own)]
+          [bound : LowerExpr
+            (if (< source 0)
+              (Expr home-state (Var var-id) (deref ty))
+              (lower-view-copy-when-own
+                ctx
+                home-state
+                var-id
+                source-own
+                home
+                ty))]
+          (if (not assigned?)
+            (Ok bound)
+            (match bound
+              [(Expr bound-state address _)
+                (match (lower-state-alloc-var bound-state)
+                  [(Alloc own-state own)
+                    (match (lower-state-alloc-var own-state)
+                      [(Alloc view-state view)
+                        (let
+                          [d (lower-state-box view-state)]
+                          [index : i64
+                            (array-length
+                              (&
+                                (__tl-project-field
+                                  (__tl-box-place d)
+                                  assigned-views)))]
+                          (__tl_array-push!
+                            (__tl-project-field
+                              (__tl-box-place d)
+                              assigned-views)
+                            (LowerAssignedView home own))
+                          (lower-state-dense-set!
+                            (&mut
+                              (__tl-project-field
+                                (__tl-box-place d)
+                                storage-roots))
+                            view
+                            (- -1 index))
+                          (Ok
+                            (Expr
+                              (lower-state-emit
+                                (lower-state-emit
+                                  view-state
+                                  (Mov
+                                    own
+                                    (if (< source 0)
+                                      (Bool false)
+                                      (Var source-own))
+                                    (Bool)))
+                                (Mov
+                                  view
+                                  address
+                                  (lower-view-address-type ctx ty)))
+                              (Var view)
+                              (deref ty))))])])])))]
+      [_ (Err (lower-err "lower: a view's storage has no address"))])))
+
+;; `(set! view value)` for the assigned view at `var-id`.
+(define (lower-assign-view
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [var-id : i64]
+  [view : (& LowerAssignedView)]
+  [value : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : LowerState
+  (lower-state-emit
+    (lower-state-emit
+      (lower-store-inline-value-at-offset
+        ctx
+        state
+        (& (ir.CompilerIrValue.Var view.home))
+        0
+        value
+        ty
+        (lower-type-size ctx ty))
+      (Mov var-id (Var view.home) (lower-view-address-type ctx ty)))
+    (Mov view.own (Bool true) (Bool))))
 
 ;; True when `var-id` is bound to `name` as the owner of its own storage: the
 ;; var points into a root whose owning binding is exactly `name`.
@@ -21370,7 +21592,9 @@
   (match bind-mode
     [(LowerBindMode.Owned)
       (when
-        (lower-register-view-binder? ctx state resolved)
+        (and
+          (lower-view-pattern-binder? ctx state resolved)
+          (lower-type-register-resident? ctx resolved))
         (return
           (ResultLowerExpr.Ok (lower-gep-byte-typed state base offset resolved))))
       (match (lower-bind-payload-value
@@ -27353,6 +27577,7 @@
   (write-budget i64)
   (walk-budget i64)
   (names LowerIdSet)
+  (assigned-names LowerIdSet)
   (loop-set-values LowerIdSet)
   ;; Each recursive frame appends its children after the pending siblings.
   (child-ids ast.AstExprList)
@@ -27448,6 +27673,7 @@
                     (lower-body-proof-note-name! ctx name scan)
                     (return true)]
                   [(ast.AstExpr.Set name value)
+                    (lower-id-set-add! (&mut scan.assigned-names) name)
                     (lower-body-proof-note-name! ctx name scan)
                     (set! cur value)]
                   [(or (ast.AstExpr.StructGet inner _)
@@ -27597,6 +27823,7 @@
         (when
           inside-loop?
           (lower-id-set-add! (&mut scan.loop-set-values) value))
+        (lower-id-set-add! (&mut scan.assigned-names) name)
         (lower-body-proof-note-name! ctx name scan)
         (return (lower-body-proof-node-id! ctx value ce cl cw scan))]
       [(ast.AstExpr.PtrAddrOf target)
@@ -27821,6 +28048,7 @@
         lower-written-roots-scan-budget
         (lower-id-set-empty)
         (lower-id-set-empty)
+        (lower-id-set-empty)
         (ast.ast-expr-list-empty-shared)
         (tc_core.tc-context-expr-segment-bases ctx)
         (ci.intern-capacity)
@@ -27849,13 +28077,30 @@
     [keep-borrows? : bool (and complete (not scan.address-found))]
     [has-spmd? : bool (or (not complete) scan.has-spmd?)]
     (match scan
-      [(LowerBodyProofScan _ _ _ _ _ _ _ _ _ names values _ _ _ borrow-vars)
+      [(LowerBodyProofScan
+          _
+          _
+          _
+          _
+          _
+          _
+          _
+          _
+          _
+          names
+          assigned
+          values
+          _
+          _
+          _
+          borrow-vars)
         (compiler-lower-function-state-facts-set!
           function-state
           (LowerFunctionFacts
             raw-address-free
             names
             complete
+            assigned
             values
             precheck
             (if keep-borrows?
@@ -32766,6 +33011,27 @@
                                   (lower-state-invalidate-tail-storage
                                     assign-value-state)
                                   assign-value-state)]
+                              [view : i64
+                                (lower-state-assigned-view-index
+                                  assign-state
+                                  id)]
+                              (when
+                                (>= view 0)
+                                (return
+                                  (Ok
+                                    (Expr
+                                      (lower-assign-view
+                                        scope.ctx
+                                        assign-state
+                                        id
+                                        (&
+                                          (lower-state-assigned-view
+                                            assign-state
+                                            view))
+                                        assign-ir
+                                        (& target-ty))
+                                      Unit
+                                      expr-ty))))
                               (ResultLowerExpr.Ok
                                 (LowerExpr.Expr
                                   (if (lower-inline-aggregate-abi-copy-needed?
@@ -32794,8 +33060,7 @@
                                           id
                                           (& assign-ir))
                                         ;; Not `id`'s root: a branch's value has
-                                        ;; none, and `id` may be a view whose
-                                        ;; old root is another local's.
+                                        ;; none.
                                         (lower-state-storage-root-name-note!
                                           assign-state
                                           (lower-fresh-root-min
@@ -46293,20 +46558,14 @@
 ;; that value already is, whatever its type. Otherwise the binding needs storage
 ;; of its own, unless it takes over a moved value's.
 (define (lower-binding-keeps-storage?
-  [ctx : tc_core.TcContext]
   [state : LowerState]
   ;; The bindings around the initializer.
   [env : (& sym_i64_env.SymI64Env)]
   [name : i64]
-  [init-id : i64]
   ;; The first variable the initializer could have made.
   [init-mark : i64]
   [var-id : i64]) : bool
   (or
-    ;; A mutable view is the viewed storage (SPEC: views read through a
-    ;; reference): its writes must land there, so the binding shares that
-    ;; storage and never owns it.
-    (lower-mutable-view-init? ctx init-id)
     ;; An initializer whose value points into fresh storage reserved while
     ;; lowering this very initializer cannot be reached by any other live
     ;; binding, unless the initializer assigned that storage to one from around
@@ -46927,16 +47186,23 @@
     (match lowered
       [(LowerExpr.Expr init-state init-value init-ty)
         ;; A value in storage the binding may keep stays there; any other
-        ;; may name live storage and is copied.
+        ;; may name live storage and is copied. A view is the viewed storage
+        ;; and never its owner.
         (match (& init-value)
           [(ir.CompilerIrValue.Var id)
             (cond
+              [(and
+                  (or
+                    (lower-mutable-view-init? ctx init-id)
+                    (match source
+                      [(Ok ty) (lower-view-binder-type? ctx type-env ty)]
+                      [(Err _) false]))
+                  (lower-inline-aggregate-abi-copy-needed? ctx (& init-ty)))
+                (lower-bind-view ctx init-state name id (& init-ty))]
               [(lower-binding-keeps-storage?
-                  ctx
                   init-state
                   (& env)
                   name
-                  init-id
                   init-mark
                   id)
                 (ResultLowerExpr.Ok
@@ -46959,18 +47225,14 @@
                   (LowerExpr.Expr init-state init-value init-ty))]
               ;; Storage nothing writes while the binding can still
               ;; read it is shared, not copied (`lower-let-scope-alias-safe?`).
-              [(or
-                  (lower-let-scope-alias-safe?
-                    ctx
-                    (lower-state-function-state init-state)
-                    type-env
-                    scope
-                    scope-index
-                    body-id
-                    name)
-                  (match source
-                    [(Ok ty) (lower-view-binder-type? ctx type-env ty)]
-                    [(Err _) false]))
+              [(lower-let-scope-alias-safe?
+                  ctx
+                  (lower-state-function-state init-state)
+                  type-env
+                  scope
+                  scope-index
+                  body-id
+                  name)
                 (ResultLowerExpr.Ok
                   (LowerExpr.Expr init-state init-value init-ty))]
               [else
@@ -47401,11 +47663,9 @@
           [(Var id)
             (or
               (lower-binding-keeps-storage?
-                scope.ctx
                 init-state
                 (& scope.env)
                 name
-                init-id
                 init-mark
                 id)
               ;; A branch whose arms each made a temporary.
@@ -67711,12 +67971,13 @@
     (lower-type-inline-storage? ctx ty)
     (lower-type-register-resident? ctx ty)))
 
-(define (lower-register-view-binder?
+(define (lower-view-pattern-binder?
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [ty : (& ty ast.AstType)]) : bool
   (and
-    (lower-register-view-pattern? ctx state ty)
+    (= (lower-state-view-match state) 1)
+    (lower-type-inline-storage? ctx ty)
     (not (tc_core.tc-type-copyable? ctx (deref ty)))))
 
 ;; Whether a new binding `name` of a value held in `var-id` itself (a scalar, a
@@ -67751,13 +68012,25 @@
   [name : i64]
   [var-id : i64]
   [ty : ast.AstType]) : ResultLowerEnv
+  ;; A view's move-only binding is a view too, the viewed storage; a
+  ;; copyable one is a copy (SPEC 3.9, `lower-view-binder-type?`).
   (when
-    (lower-register-view-binder? scope.ctx state (& ty))
+    (lower-view-pattern-binder? scope.ctx state (& ty))
     (return
-      (Ok
-        (lower-state-pattern-place-mark state var-id 2)
-        (sym_i64_env.sym-i64-bind-id scope.env name var-id)
-        (tc_core.tc-bind-id scope.type-env name ty))))
+      (match (try (lower-bind-view scope.ctx state name var-id (& ty)))
+        [(Expr bound-state (Var bound-var) _)
+          (Ok
+            (if (lower-inline-aggregate-abi-copy-needed? scope.ctx (& ty))
+              (lower-mark-loop-borrowed-home!
+                scope.ctx
+                bound-state
+                name
+                bound-var
+                (& ty))
+              (lower-state-pattern-place-mark bound-state bound-var 2))
+            (sym_i64_env.sym-i64-bind-id scope.env name bound-var)
+            (tc_core.tc-bind-id scope.type-env name ty))]
+        [_ (Err (lower-err "lower: view binding has no address"))])))
   (if (not (lower-inline-aggregate-abi-copy-needed? scope.ctx ty))
     (match (if (lower-binding-needs-own-var? state (& scope.env) name var-id)
       (lower-snapshot-one-word scope.ctx state (& (Var var-id)) (& ty))
@@ -67776,13 +68049,7 @@
         (Err
           (lower-err
             "lower: pattern binding copy did not materialize a variable"))])
-    (if (or
-      ;; A view's move-only binding is a view too, the viewed storage; a
-      ;; copyable one is a copy (SPEC 3.9, `lower-view-binder-type?`).
-      (and
-        (= (lower-state-view-match state) 1)
-        (not (lower-type-copyable-borrowed? scope.ctx (& ty))))
-      (lower-binding-may-alias-storage? state name var-id))
+    (if (lower-binding-may-alias-storage? state name var-id)
       (ResultLowerEnv.Ok
         (lower-mark-loop-borrowed-home! scope.ctx state name var-id (& ty))
         (sym_i64_env.sym-i64-bind-id scope.env name var-id)
@@ -70629,22 +70896,41 @@
                 (lower-state-emit
                   allocated
                   (ir.CompilerIrInstr.Phi var-id inputs phi-ty))]
-              (set!
-                current
-                (if view-place?
-                  (lower-state-pattern-place-mark emitted var-id 2)
-                  (lower-mark-loop-borrowed-home!
+              [bound-var : i64 var-id]
+              ;; The phi of views is a view: assigned, it needs its own slot.
+              (when
+                (and
+                  (lower-view-pattern-binder? scope.ctx emitted (& ty))
+                  (or
+                    view-place?
+                    (lower-inline-aggregate-abi-copy-needed? scope.ctx (& ty))))
+                (match (try
+                  (lower-bind-view
                     scope.ctx
                     emitted
                     (array-ref name-ids name-index)
                     var-id
-                    (& ty)))))
-            (set!
-              body-env
-              (sym_i64_env.sym-i64-bind-id
+                    (& ty)))
+                  [(LowerExpr.Expr view-state (ir.CompilerIrValue.Var view) _)
+                    (set! emitted view-state)
+                    (set! bound-var view)]
+                  [_ unit]))
+              (set!
+                current
+                (if view-place?
+                  (lower-state-pattern-place-mark emitted bound-var 2)
+                  (lower-mark-loop-borrowed-home!
+                    scope.ctx
+                    emitted
+                    (array-ref name-ids name-index)
+                    bound-var
+                    (& ty))))
+              (set!
                 body-env
-                (array-ref name-ids name-index)
-                var-id))
+                (sym_i64_env.sym-i64-bind-id
+                  body-env
+                  (array-ref name-ids name-index)
+                  bound-var)))
             (set!
               body-type-env
               (tc_core.tc-bind-id

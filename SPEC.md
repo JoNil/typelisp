@@ -2186,9 +2186,11 @@ that is never written stays a shared borrow. Read through any `&`, a view is
 shared: writing its elements or fields, or lending it with `(&mut ...)`, writes
 through the shared reference and is rejected ("cannot mutably borrow ...
 behind a shared reference", or "mutable borrow through a shared reference"
-when the write reaches a `&mut` through that `&`). The non-escaping subtype
-rule above concerns
-arena regions; it does not make a view writable or owned.
+when the write reaches a `&mut` through that `&`). Assigning the view's own
+name, `(set! view value)`, is not such a write: it gives the variable a value of
+its own, and neither the viewed storage nor another view of it changes. The
+non-escaping subtype rule above concerns arena regions; it does not make a view
+writable or owned.
 
 **Confinement rule:** A region-tagged value may cross a function boundary only
 when the signature explicitly preserves its input-tied lifetime. For example,
