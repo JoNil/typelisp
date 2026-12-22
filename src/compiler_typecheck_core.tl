@@ -39389,9 +39389,9 @@
 (define tc-entry-hidden-arena : i64
   0)
 
-;; Prefilter for the exact set, one bit per low-bits bucket of a bare name id
-;; (4096 buckets in 64 words = 512 bytes). A hit is only a candidate; a miss
-;; proves the name is not hidden.
+;; Prefilter for entry names and prebound defaults, one bit per low-bits
+;; bucket of a bare name id (4096 buckets in 64 words = 512 bytes).
+;; A hit is only a candidate. The entry set and default aliases stay distinct.
 (define tc-entry-hidden-filter-slots : (__tl_dyn-array u64)
   (__tl_make-array u64 64))
 
@@ -39548,9 +39548,8 @@
 (define (tc-entry-hidden-default-alias-key [name-id : i64]) : i64
   (tc-module-name-id-by-id (tc-default-boundary-id) name-id))
 
-;; The key a hidden entry-module import resolves to in a named module: that
-;; module's own scoped key, else the default binding the import shadowed, else
-;; the (unbound) module-scoped key.
+;; A named module's scoped key takes precedence over a prebound default.
+;; Without either, a hidden entry name resolves to the unbound scoped key.
 (define (tc-entry-hidden-key-id
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -39565,9 +39564,7 @@
       default-key-id
       module-key-id)))
 
-;; The source lookup key of a bound bare `name-id`: its hidden key when the
-;; bare binding is a hidden entry-module import, else `name-id`. Callers test
-;; the filter first, so ordinary lookups pay one inline slot read.
+;; Ordinary bare lookups test the filter first and pay one inline slot read.
 (define (tc-entry-hidden-source-key-id
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -39580,10 +39577,9 @@
     (tc-entry-hidden-key-id ctx env name-id)
     name-id))
 
-;; Whether a bare top-env hit for `env-name-id` in a named module is only an
-;; entry-module value or unqualified import, which that module cannot see
-;; (#9678, #9687). A named module reaches its own names through its view or its
-;; module-scoped key, and lexical bindings keep precedence.
+;; A bare top-env hit can be private to the entry module (#9678, #9687)
+;; or a default shadowed by a module-scoped import (#12382). Lexical
+;; bindings and the module's own view keep precedence.
 (define (tc-entry-name-hidden?
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -39591,8 +39587,15 @@
   [env-name-id : i64]) : bool
   (and
     (> (string.string-length (tc-context-module ctx)) 0)
-    (tc-entry-hidden-contains? env-name-id)
     (not (tc-name-qualified-id? (tc-context-structural-session ctx) name-id))
+    (or
+      (tc-entry-hidden-contains? env-name-id)
+      ;; Builtin helper probes can reach here without the bare-name prefilter.
+      (and
+        (tc-entry-hidden-filter-hit? env-name-id)
+        (tc-source-name-bound-exact-id?
+          env
+          (tc-entry-hidden-default-alias-key env-name-id))))
     (not
       (or
         (and
@@ -42947,7 +42950,9 @@
 
 (define (tc-entry-hidden-default-alias-env [env : TcTypeEnv] [name-id : i64]) : TcTypeEnv
   (match (tc-lookup-id env name-id)
-    [(Ok ty) (tc-bind-id env (tc-entry-hidden-default-alias-key name-id) ty)]
+    [(Ok ty)
+      (when (!= tc-entry-hidden-arena 0) (tc-entry-hidden-filter-note! name-id))
+      (tc-bind-id env (tc-entry-hidden-default-alias-key name-id) ty)]
     [(Err _) env]))
 
 (define (tc-default-env-base-from-env [e0 : TcTypeEnv]) : TcTypeEnv
