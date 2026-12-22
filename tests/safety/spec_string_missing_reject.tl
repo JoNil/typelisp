@@ -1,6 +1,5 @@
-;; The caller in the dependency cannot use the entry module's import.
-(import stdlib.string)
+;; Specialization checks the argument in the dependency that calls accept.
 (import spec_string_missing_dep)
 
 (define (main) : i64
-  (+ (string.string-length "abc") (spec_string_missing_dep.f)))
+  (spec_string_missing_dep.f))

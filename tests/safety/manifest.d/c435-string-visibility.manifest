@@ -2,6 +2,6 @@
 ctfe_string_missing_reject|check-fail|tests/safety/ctfe_string_missing_reject.tl|-|help: string-length is provided by stdlib.string
 ctfe_string_unexported_reject|check-fail|tests/safety/ctfe_string_unexported_reject.tl|-|error[E0201]: typecheck: unbound name string.string-append
 ctfe_string_wrong_module_reject|check-fail|tests/safety/ctfe_string_wrong_module_reject.tl|-|error[E0201]: typecheck: unbound name string.int->string
-spec_string_missing_reject|check-fail|tests/safety/spec_string_missing_reject.tl|-|error[E0201]: typecheck: unbound name string-length
+spec_string_missing_reject|check-fail|tests/safety/spec_string_missing_reject.tl|tests/safety/spec_string_missing_dep.tl:5:12|error[E0201]: typecheck: unbound name string-length
 spec_string_conversion_reject|check-fail|tests/safety/spec_string_conversion_reject.tl|-|add (import stdlib.string.int->string)
 ctfe_string_imports|run-exit|tests/safety/ctfe_string_imports.tl|42|-
