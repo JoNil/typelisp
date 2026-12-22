@@ -114131,10 +114131,30 @@
   (results arena_store_nodes.Map)
   (dirty effect_words.Vec)
   (phase i64)
-  (budget i64))
+  ;; The analysis stops at 0, and then rejects the program. `limit` tells which
+  ;; limit it reached (`tc-demand-limit-message`).
+  (budget i64)
+  (limit i64))
 
 (define (tc-demand-key [a : i64] [b : i64]) : i64
   (bit-or (shl a 32) (bit-and b 4294967295)))
+
+;; Give up on the program: it reached `limit`.
+(define (tc-demand-stop! [f : (&mut TcDemands)] [limit : i64]) : unit
+  (when (> f.budget 0) (set! f.budget 0) (set! f.limit limit)))
+
+(define (tc-demand-limit-message [limit : i64]) : String
+  (string.append
+    (cond
+      [(= limit 1)
+        "typecheck: more than 1024 functions can reach one callback, the limit of the arena analysis; store them in several variables, or call them by name"]
+      [(= limit 2)
+        "typecheck: more than 100000 calls pass different callbacks, the limit of the arena analysis; pass fewer closures to shared functions, or call functions by name"]
+      [(= limit 3)
+        "typecheck: a package interface calls a function that no loaded interface declares; import its module or rebuild the interface"]
+      [else
+        "typecheck: tracing which callbacks run in an arena scope takes more than 32000000 steps, the limit of the arena analysis; build fewer closures from other closures, or call functions by name"])
+    "; region value would escape"))
 
 ;; Intern ordered argument tuples and sorted sets. No lossy parameter masks.
 (define (tc-demand-cons! [f : (&mut TcDemands)] [atom : i64] [rest : i64]) : i64
@@ -114144,7 +114164,7 @@
     [v (tc_i64_i64_map.get-value-or (& f.pairs) k 0)]
     (when
       (= v 0)
-      (when (>= f.nodes.len 2000000) (set! f.budget -1) (return 0))
+      (when (>= f.nodes.len 2000000) (tc-demand-stop! f 0) (return 0))
       (effect_words.push-ref! (&mut f.nodes) atom)
       (effect_words.push-ref! (&mut f.nodes) rest)
       (set! v (shr f.nodes.len 1))
@@ -114165,7 +114185,8 @@
   (when (or (= a b) (= b 0)) (return a))
   (when (= a 0) (return b))
   (-= f.budget 1)
-  (when (or (> depth 1024) (< f.budget 0)) (set! f.budget -1) (return 0))
+  (when (> depth 1024) (tc-demand-stop! f 1))
+  (when (<= f.budget 0) (return 0))
   (let
     [key (tc-demand-key a b)]
     [known (tc_i64_i64_map.get-value-or (& f.unions) key 0)]
@@ -114194,7 +114215,7 @@
       (tc_i64_i64_map.contains? (& f.edges) key)
       (when
         (>= (tc_i64_i64_map.len (& f.edges)) 1000000)
-        (set! f.budget -1)
+        (tc-demand-stop! f 0)
         (return unit))
       (tc_i64_i64_map.insert-ref! (&mut f.edges) key 1)
       (set!
@@ -114460,7 +114481,7 @@
         5))
     (when
       (or (= size 0) (> (+ base size) 2000000) (>= index 100000))
-      (set! f.budget -1)
+      (tc-demand-stop! f 2)
       (return -1))
     (for [_ (iterator.range 0 size)]
       (demand_cells.push-ref! (&mut f.cells) (TcDemandCell index 0 0 0)))
@@ -115018,7 +115039,7 @@
           [(= op tli.demand-call) (tc-demand-instances! f index at slot)]
           [(= op tli.demand-unknown) (tc-demand-atom! f slot 1)]
           [(= op tli.demand-empty) (tc-demand-atom! f slot 2)]
-          [(= op tli.demand-overflow) (set! f.budget -1)]
+          [(= op tli.demand-overflow) (tc-demand-stop! f 3)]
           [else
             (let
               [left (tc-demand-cell f index a)]
@@ -115127,7 +115148,8 @@
       (arena_store_nodes.with-capacity 0)
       (effect_words.new)
       0
-      32000000)))
+      32000000
+      0)))
 
 ;; Solve declaration `index` on its own, its parameters formal. Only what a
 ;; `live?` one reaches commits its writes to globals.
@@ -116982,7 +117004,7 @@
             (tc-kind-message
               (RegionEscape)
               (if (<= contracts.budget 0)
-                "typecheck: cannot prove callback safety within the arena analysis limit; region value would escape"
+                (tc-demand-limit-message contracts.limit)
                 "typecheck: cannot prove the callback's arena store contract; region value would escape"))))))
     (tc-arena-store-assumed-diagnostics! ctx state (&mut out))
     out))

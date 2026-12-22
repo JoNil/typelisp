@@ -605,7 +605,14 @@
           (test.assert-true
             (and (> f.budget 0) (> f.bad 0))
             "missing contract is unknown")
-          (test.assert-true (<= f.budget 0) "analysis limit propagates"))))))
+          (begin
+            (test.assert-true (<= f.budget 0) "analysis limit propagates")
+            (test.assert-i64-eq
+              f.limit
+              (if (= k 2)
+                0
+                3)
+              "the limit is named")))))))
 
 (test
   tli-fnflow-match
