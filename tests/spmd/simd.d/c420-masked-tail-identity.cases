@@ -62,6 +62,15 @@ exit scalar=41 sse2=42 avx2=44 avx512=48
 in stderr
 empty
 
+# SSE2 drops the shuffle from the gangs, and its tail must accept every lane.
+case c420-tail-identity-shuffle
+source tests/spmd/masked_tail_identity_shuffle.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+in stderr
+empty
+
 case c420-masked-identity-i32-reject
 source {{work}}/identity_i32.tl
 mode avx2 avx512

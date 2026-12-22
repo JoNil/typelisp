@@ -50874,9 +50874,14 @@
         (ShuffleShape)
         (ScalarBackendSelected))
       1)
-    (if reject?
-      (Err (lower-err (lower-spmd-shuffle-diagnostic)))
-      (lower-spmd-lane-checked-value ctx state env type-env value-id lane-id))))
+    (cond
+      [reject? (Err (lower-err (lower-spmd-shuffle-diagnostic)))]
+      ;; A lane that selects itself is active, also in the one-lane tail of a
+      ;; native gang loop, where its slot need not be 0.
+      [(lower-expr-is-program-index? ctx (lower-context-expr-get ctx lane-id))
+        (lower-expr-id (LowerExprScope ctx env type-env) state value-id)]
+      [else
+        (lower-spmd-lane-checked-value ctx state env type-env value-id lane-id)])))
 
 (define (lower-mode-simd? [mode : CompilerLowerMode]) : bool
   (match (lower-mode-simd mode)
