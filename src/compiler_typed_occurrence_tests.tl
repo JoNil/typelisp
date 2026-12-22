@@ -1,9 +1,11 @@
 ;; Transaction tests for producer plumbing, not source ownership acceptance.
 (import compiler_typed_occurrence as typed)
+(import compiler_dirty_arena_test_support as dirty_support)
 (import compiler_ownership_core as own)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
 (import compiler_symbols as symbols)
+(import stdlib.iterator)
 (import stdlib.test)
 (import stdlib.io)
 (import stdlib.string)
@@ -2291,6 +2293,268 @@
     (typed.typed-store-retire! (&mut store-b))
     (and last-ok mint-exhausted attempt-exhausted)))
 
+;; Adds `count` types, literals of them and one sequence over the literals.
+(define (typed-test-dirty-round!
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [tag : i64]
+  [count : i64]) : typed.TypedOccurrenceId
+  (let
+    [origin : typed.TypedOriginId (typed-test-origin! store lease)]
+    [children : (__tl_dyn-array typed.TypedOccurrenceId)
+      (__tl_make-array typed.TypedOccurrenceId count)]
+    [last : typed.TypedTypeId
+      (typed-test-type! store lease (ast.AstType.Struct tag))]
+    (for [index (iterator.range 0 count)]
+      (set!
+        last
+        (typed-test-type! store lease (ast.AstType.Struct (+ tag index))))
+      (set!
+        (array-ref children index)
+        (typed-test-literal!
+          store
+          lease
+          last
+          origin
+          typed.TypedSyntax.Generated
+          (+ tag index))))
+    (match (typed.typed-occurrence-add!
+      store
+      lease
+      last
+      typed.TypedSyntax.Generated
+      origin
+      typed.TypedOperation.Sequence
+      (& children))
+      [(typed.TypedOccurrenceResult.Ok id) id]
+      [(typed.TypedOccurrenceResult.Err _)
+        (io.panic "typed occurrence: dirty round")])))
+
+;; Whether both stores publish the same records. Serials differ when only one
+;; of them minted and dropped a probe.
+(define (typed-test-dirty-stores-eq?
+  [actual : (& actual typed.TypedStore)]
+  [expected : (& expected typed.TypedStore)]) : bool
+  (and
+    (= actual.type-count expected.type-count)
+    (= actual.origin-count expected.origin-count)
+    (= actual.occurrence-count expected.occurrence-count)
+    (= actual.child-count expected.child-count)
+    (= actual.attempt-count expected.attempt-count)
+    (<= actual.type-count (array-length actual.types))
+    (<= actual.occurrence-count (array-length actual.occurrences))
+    (<= actual.child-count (array-length actual.children))
+    (all? [index (iterator.range 0 actual.type-count)]
+      (ast.ty-node-shallow-ref-eq?
+        (& (array-ref actual.types index).value)
+        (& (array-ref expected.types index).value)))
+    (all? [index (iterator.range 0 actual.child-count)]
+      (let
+        [child : i64
+          (cast (array-ref actual.children index).handle.index : i64)]
+        (and
+          (< child actual.occurrence-count)
+          ;; A published child names the live record of its slot.
+          (=
+            (array-ref actual.children index).handle.serial
+            (array-ref actual.occurrences child).serial)
+          (=
+            child
+            (cast (array-ref expected.children index).handle.index : i64)))))
+    (all? [index (iterator.range 0 actual.occurrence-count)]
+      (let
+        [node : (& actual typed.TypedOccurrence)
+          (& (array-ref actual.occurrences index))]
+        [wanted : (& expected typed.TypedOccurrence)
+          (& (array-ref expected.occurrences index))]
+        (and
+          (= node.type.handle.index wanted.type.handle.index)
+          (= node.origin.handle.index wanted.origin.handle.index)
+          (= node.child-start wanted.child-start)
+          (= node.child-count wanted.child-count)
+          (= node.lent-argument? wanted.lent-argument?)
+          (<= (+ node.child-start node.child-count) actual.child-count)
+          (match (& node.operation)
+            [(typed.TypedOperation.Literal (ast.AstLiteral.Int value _))
+              (match (& wanted.operation)
+                [(typed.TypedOperation.Literal (ast.AstLiteral.Int other _))
+                  (= value other)]
+                [_ false])]
+            [(typed.TypedOperation.Sequence)
+              (match (& wanted.operation)
+                [(typed.TypedOperation.Sequence) true]
+                [_ false])]
+            [_ false]))))))
+
+(define (typed-test-dirty-store
+  [lease : (& lease (typed.TypedBodyLease intern))]) : typed.TypedStore
+  (match (typed.typed-store-new-growing
+    lease
+    (typed.TypedLimits 256 512 128 10000000))
+    [(typed.TypedStoreResult.Ok value) value]
+    [_ (io.panic "typed occurrence: dirty store")]))
+
+;; A store whose tables grow over a dirty span, drops a nested failing probe
+;; and refills the same slots, partly with the probe's types, publishes exactly the records of a store on
+;; zeroed storage that never ran the probe.
+(define (typed-test-dirty-storage-pattern? [pattern : u8]) : bool
+  (let
+    [intern-state : ci.InternCompatState
+      (ci.intern-compat-state-capture-active)]
+    [clean-lease : (typed.TypedBodyLease intern-state)
+      (typed-test-lease (& intern-state) (cast 311 : u64))]
+    [lease : (typed.TypedBodyLease intern-state)
+      (typed-test-lease (& intern-state) (cast 311 : u64))]
+    [clean : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 131072 (cast 0 : u8))]
+    [expected : typed.TypedStore (typed-test-dirty-store (& clean-lease))]
+    [_first : typed.TypedOccurrenceId
+      (typed-test-dirty-round! (&mut expected) (& clean-lease) 1000 20)]
+    [_second : typed.TypedOccurrenceId
+      (typed-test-dirty-round! (&mut expected) (& clean-lease) 2010 25)]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 131072 pattern)]
+    [actual : typed.TypedStore (typed-test-dirty-store (& lease))]
+    [_prefix : typed.TypedOccurrenceId
+      (typed-test-dirty-round! (&mut actual) (& lease) 1000 20)]
+    [outer : typed.TypedAttemptId
+      (typed-test-attempt! (&mut actual) (& lease) typed.TypedMode.Executable)]
+    [nested : (__tl_dyn-array typed.TypedAttemptId)
+      (__tl_make-array typed.TypedAttemptId 20)]
+    [_nested : unit
+      (for [index (iterator.range 0 20)]
+        (set!
+          (array-ref nested index)
+          (typed-test-attempt!
+            (&mut actual)
+            (& lease)
+            typed.TypedMode.Executable)))]
+    [probe : typed.TypedOccurrenceId
+      (typed-test-dirty-round! (&mut actual) (& lease) 2000 40)]
+    [spare-children : i64 (- (array-length actual.children) actual.child-count)]
+    [spare-attempts : i64
+      (- (array-length actual.attempts) actual.attempt-count)]
+    [spare-types : i64 (- (array-length actual.types) actual.type-count)]
+    [children : u64
+      (unsafe
+        (ptr->int (__tl_array-data actual.children)))]
+    [attempts : u64
+      (unsafe
+        (ptr->int (__tl_array-data actual.attempts)))]
+    [types : u64
+      (unsafe
+        (ptr->int (__tl_array-data actual.types)))]
+    [occurrences : u64
+      (unsafe
+        (ptr->int (__tl_array-data actual.occurrences)))]
+    ;; Every table grew, and its unwritten cells still hold the pattern.
+    [dirty? : bool
+      (and
+        (= actual.child-count 60)
+        (= actual.attempt-count 21)
+        (> spare-children 0)
+        (> spare-attempts 0)
+        (> spare-types 0)
+        (dirty_support.test-dirty-arena-range-matches?
+          (& span)
+          (+
+            children
+            (cast
+              (*
+                actual.child-count
+                (comptime (size-of (type typed.TypedOccurrenceId))))
+              : u64))
+          (* spare-children (comptime (size-of (type typed.TypedOccurrenceId)))))
+        (dirty_support.test-dirty-arena-range-matches?
+          (& span)
+          (+
+            attempts
+            (cast
+              (*
+                actual.attempt-count
+                (comptime (size-of (type typed.TypedCheckpoint))))
+              : u64))
+          (* spare-attempts (comptime (size-of (type typed.TypedCheckpoint)))))
+        (dirty_support.test-dirty-arena-range-matches?
+          (& span)
+          (+
+            types
+            (cast
+              (* actual.type-count (comptime (size-of (type typed.TypedType))))
+              : u64))
+          (* spare-types (comptime (size-of (type typed.TypedType))))))]
+    (for [index (iterator.range 0 20)]
+      (typed-test-finish!
+        (&mut actual)
+        (& lease)
+        (array-ref nested (- 19 index))
+        (= (% index 2) 0)))
+    (typed-test-finish! (&mut actual) (& lease) outer false)
+    (let
+      [type : typed.TypedTypeId
+        (typed-test-type! (&mut actual) (& lease) (ast.AstType.Struct 1000))]
+      [deduplicated? : bool (= type.handle.index (cast 0 : u32))]
+      [_reused : typed.TypedOccurrenceId
+        (typed-test-dirty-round! (&mut actual) (& lease) 2010 25)]
+      [same-slots? : bool
+        (and
+          (=
+            children
+            (unsafe
+              (ptr->int (__tl_array-data actual.children))))
+          (=
+            types
+            (unsafe
+              (ptr->int (__tl_array-data actual.types))))
+          (=
+            occurrences
+            (unsafe
+              (ptr->int (__tl_array-data actual.occurrences)))))]
+      [equal? : bool (typed-test-dirty-stores-eq? (& actual) (& expected))]
+      [origin : typed.TypedOriginId
+        (typed-test-origin! (&mut actual) (& lease))]
+      [stale-refused? : bool
+        (typed-test-stale-add? (&mut actual) (& lease) type origin probe)]
+      [regions? : bool
+        (begin
+          (for [region (iterator.range 0 3)]
+            (match (typed.typed-arena-region-note!
+              (&mut actual)
+              (& lease)
+              (+ region 40))
+              [(typed.TypedResult.Ok _) unit]
+              [_ (io.panic "typed occurrence: dirty region")]))
+          (let
+            [copy : (__tl_dyn-array i64)
+              (typed.typed-arena-regions-copy (& actual))]
+            (and
+              (= (array-length copy) 3)
+              (dirty_support.test-dirty-arena-contains?
+                (& span)
+                (unsafe
+                  (ptr->int (__tl_array-data copy)))
+                24)
+              (all? [region (iterator.range 0 3)]
+                (= (array-ref copy region) (+ region 40))))))]
+      (typed.typed-store-retire! (&mut actual))
+      (typed.typed-store-retire! (&mut expected))
+      (dirty_support.test-dirty-arena-release (& span))
+      (dirty_support.test-dirty-arena-release (& clean))
+      (and dirty? deduplicated? same-slots? equal? stale-refused? regions?))))
+
+(define (typed-test-dirty-storage?) : bool
+  (and
+    (typed-test-dirty-storage-pattern? (cast 0xA5 : u8))
+    (typed-test-dirty-storage-pattern? (cast 0x01 : u8))))
+
+(cfg
+  test
+  (test
+    typed-occurrence-dirty-storage-reuse
+    (test.assert-true
+      (typed-test-dirty-storage?)
+      "typed occurrence: dirty tables and a dropped probe leave no stale record")))
+
 (define (compiler-typed-occurrence-self-test) : i64
   (test.assert-true
     (typed-test-selected-occurrences?)
@@ -2340,4 +2604,7 @@
   (test.assert-true
     (typed-test-u32-serial-exhaustion?)
     "typed occurrence: u32::MAX serial exhaustion guard")
+  (test.assert-true
+    (typed-test-dirty-storage?)
+    "typed occurrence: dirty tables and a dropped probe leave no stale record")
   42)
