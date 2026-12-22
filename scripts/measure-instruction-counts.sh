@@ -1,12 +1,12 @@
 #!/usr/bin/env sh
 set -eu
 
-# measure-instruction-counts.sh - local Linux cachegrind instruction counts.
+# measure-instruction-counts.sh - local Linux instruction counts.
 #
-# This is a repeatable measurement harness, not a CI gate. It measures the full
-# process under valgrind/cachegrind and records the `Ir` event (executed
-# instructions) for TypeLisp benchmark binaries, their clang -O2 C baselines,
-# and for a compiler self-compile command. Benchmark measurements also require
+# This is a repeatable measurement harness, not a CI gate. It records executed
+# instructions of the full process: the Cachegrind `Ir` event for TypeLisp
+# benchmark binaries and their clang -O2 C baselines, and the pinned Intel SDE's
+# `-icount` for a compiler self-compile command. Benchmark measurements also require
 # exact stdout, stderr, and exit-status parity across implementations and runs.
 # TypeLisp benchmark rows reproduce
 # across supported WSL/Linux and CI hosts. The full-process self_compile
@@ -24,6 +24,12 @@ set -eu
 # than the older seed. Pass a compiler explicitly (positional arg or
 # TYPELISP_BIN) to measure it as-is, or set TYPELISP_IR_SELF_STAGE2=0 to measure
 # the raw seed.
+#
+# SDE executes the compiler natively under one emulated chip, so its CPUID does
+# not depend on the host; every x86-64-v3 host runs that chip without emulating
+# instructions. Address-space randomization is off: the compiler's count varies
+# by a few instructions with its address layout. scripts/fetch-sde.sh pins the
+# release and verifies its hash before every measurement.
 #
 # Cachegrind runs with VEX guest chasing disabled (--vex-guest-chase=no). With
 # chasing on, VEX extends a superblock through unconditional jumps and the Ir
@@ -85,6 +91,7 @@ C_O3_V3=0
 MEASURE_BENCHMARKS=1
 MEASURE_SELF_COMPILE=1
 SELF_TEST=0
+SDE_CHIP=-hsw
 C_REGION_MAIN=typelisp_instruction_count_benchmark_main
 C_REGION_WRAPPER="$ROOT/benchmarks/cachegrind-region.c"
 C_REGION_SELF_TEST="$ROOT/benchmarks/cachegrind-region-self-test.c"
@@ -94,7 +101,7 @@ usage() {
 usage: scripts/measure-instruction-counts.sh [options] [typelisp-seed]
 
 Options:
-  --runs N              Repeated cachegrind runs per case (default: 3)
+  --runs N              Repeated counted runs per case (default: 3)
   --jobs N              Parallel benchmark worker count (default: 1)
   --cycles              Also measure whole-process perf stat user hardware
                         counters (cycles, instructions, branches, misses)
@@ -140,6 +147,7 @@ Environment:
   TYPELISP_IR_OPT_LEVEL Default --opt-level (self-compile only)
   TYPELISP_IR_BENCH_OPT_LEVEL
                         Benchmark binary opt level (default: 2)
+  TYPELISP_SDE_CACHE    Intel SDE archive directory (default: target/sde)
   TYPELISP_IR_MEASURE_C_SCALAR
                         Default --c-scalar (0 or 1; also measure a scalar,
                         vectorization-disabled C baseline)
@@ -374,7 +382,7 @@ fi
 case "$(uname -s)" in
     Linux*) ;;
     *)
-        echo "instruction-count harness is Linux-only (requires valgrind/cachegrind)"
+        echo "instruction-count harness is Linux-only"
         exit 0
         ;;
 esac
@@ -383,15 +391,20 @@ esac
 native_link_detect_host
 configure_toolchain
 
-for tool in valgrind awk tr sed basename dirname cmp realpath; do
+tools="awk tr sed basename dirname cmp realpath"
+if [ "$MEASURE_BENCHMARKS" -eq 1 ] || [ "$COMPILER_CACHE_MISSES" -eq 1 ] || [ "$SELF_TEST" -eq 1 ]; then
+    tools="valgrind $tools"
+fi
+if [ "$MEASURE_SELF_COMPILE" -eq 1 ]; then tools="setarch $tools"; fi
+for tool in $tools; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "missing tool: $tool" >&2
         exit 1
     }
 done
-VALGRIND=$(command -v valgrind)
+VALGRIND=$(command -v valgrind || true)
 if [ "$MEASURE_BENCHMARKS" -eq 1 ] || [ "$SELF_TEST" -eq 1 ]; then
-    # self_compile fallbacks overlay only the two SC_PROCEDURE_FILES onto an
+    # self_compile fallbacks overlay only the SC_PROCEDURE_FILES onto an
     # older checkout. Its measurement must not load C-only files or tools.
     . "$ROOT/scripts/lib-c-provenance.sh"
     for tool in clang jq sha256sum ldd; do
@@ -525,11 +538,44 @@ run_cachegrind() {
     printf '%s\t%s\t%s\t%s\t%s\n' "$kind" "$name" "$run" "$BENCH_IR" "$BENCH_STATUS" >> "$RUNS_TSV"
 }
 
+# sde_icount_read FILE  ->  the count of a complete, single-threaded SDE count
+# file: exactly thread 0's line and the end marker.
+sde_icount_read() {
+    awk '
+        NR == 1 && /^\$\$ TID: 0 ICOUNT: [1-9][0-9]*$/ { count = $5; next }
+        NR == 2 && $0 == "# $eof" { complete = 1; next }
+        { exit 1 }
+        END { if (NR != 2 || !complete || count == "") exit 1; print count }
+    ' "$1"
+}
+
+run_sde_icount() {
+    kind=$1
+    name=$2
+    run=$3
+    shift 3
+    safe="$WORKDIR/logs/$(bench_safe_name "$kind-$name-$run")"
+    set +e
+    setarch -R env -i LC_ALL=C "$SDE" "$SDE_CHIP" \
+        -icount -icount_stderr 0 -icount_file "$safe.icount" \
+        -- "$@" >"$safe.stdout" 2>"$safe.stderr"
+    BENCH_STATUS=$?
+    set -e
+    BENCH_IR=$(sde_icount_read "$safe.icount") || {
+        bench_show_logs "$safe.stdout" "$safe.stderr"
+        fail "SDE wrote no complete single-thread count for $kind/$name run $run (exit $BENCH_STATUS)"
+    }
+    { printf 'cmd: %s\n' "$*"; cat "$safe.icount"; } > "$safe.icount.out"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$kind" "$name" "$run" "$BENCH_IR" "$BENCH_STATUS" >> "$RUNS_TSV"
+}
+
+# measure_repeated KIND NAME REQUIRE_ZERO COUNTER COMMAND...
+#   COUNTER is `sde`, or Cachegrind's --instr-at-start value (yes or no).
 measure_repeated() {
     kind=$1
     name=$2
     require_zero=$3
-    instr_at_start=$4
+    counter=$4
     shift 4
 
     first=
@@ -542,7 +588,10 @@ measure_repeated() {
     run=1
     while [ "$run" -le "$RUNS" ]; do
         echo "[ir-count] $kind/$name run $run"
-        run_cachegrind "$kind" "$name" "$run" "$instr_at_start" "$@"
+        case "$counter" in
+            sde) run_sde_icount "$kind" "$name" "$run" "$@" ;;
+            *) run_cachegrind "$kind" "$name" "$run" "$counter" "$@" ;;
+        esac
         current_stdout="$safe.stdout"
         current_stderr="$safe.stderr"
         if [ "$require_zero" -eq 1 ] && [ "$BENCH_STATUS" -ne 0 ]; then
@@ -1180,7 +1229,7 @@ run_self_compile_overlay_self_test() {
         cp "$ROOT/scripts/$_sco_file" "$_sco_root/scripts/$_sco_file"
     done
     # realpath is shared scratch-path validation, independent of C provenance.
-    for _sco_tool in valgrind awk tr sed basename dirname cmp realpath uname as ld; do
+    for _sco_tool in setarch awk tr sed basename dirname cmp realpath uname as ld; do
         ln -s "$(command -v "$_sco_tool")" "$_sco_root/bin/$_sco_tool"
     done
     if PATH="$_sco_root/bin" /bin/sh "$_sco_root/scripts/measure-instruction-counts.sh" \
@@ -1191,7 +1240,72 @@ run_self_compile_overlay_self_test() {
         cat "$_sco_root/probe.log" >&2
         fail "self_compile overlay self-test did not reach the compiler check without C provenance"
     fi
-    echo "[ir-count] self_compile overlay self-test passed without C provenance library/tools"
+    echo "[ir-count] self_compile overlay self-test passed without Valgrind or C provenance library/tools"
+
+    # The same checkout with a stub compiler and SDE: only a zero exit, an
+    # assembly file and one complete single-thread count make a measurement.
+    printf '#!/bin/sh\necho "$0.sde"\n' > "$_sco_root/scripts/fetch-sde.sh"
+    cat > "$_sco_root/scripts/fetch-sde.sh.sde" <<'EOF'
+#!/bin/sh
+while [ "$1" != -- ]; do
+    [ "$1" != -icount_file ] || out=$2
+    shift
+done
+shift
+"$@"
+status=$?
+[ ! -f "$0.count" ] || cp "$0.count" "$out"
+exit "$status"
+EOF
+    cat > "$_sco_root/compiler" <<'EOF'
+#!/bin/sh
+[ ! -f "$0.exit" ] || exit 3
+[ -f "$0.silent" ] || echo asm > "$4"
+EOF
+    chmod +x "$_sco_root/scripts/fetch-sde.sh.sde" "$_sco_root/compiler"
+    _sco_eof='# $eof'
+    sde_count_case ok 'measured' "\$\$ TID: 0 ICOUNT: 1234" "$_sco_eof"
+    grep -Fx "$(printf 'self_compile\tcompile_cli_opt1\t1234\t1234\t1234\t1\t1')" "$_sco_root/target/sde/summary.tsv" >/dev/null &&
+        grep -F "cmd: $_sco_root/compiler compile src/main.tl -o " \
+            "$_sco_root/target/sde/logs/self_compile-compile_cli_opt1-1.icount.out" >/dev/null ||
+        fail "SDE count self-test did not record the count and its command"
+    _sco_bad='SDE wrote no complete single-thread count'
+    sde_count_case missing "$_sco_bad"
+    sde_count_case empty "$_sco_bad" ''
+    sde_count_case partial "$_sco_bad" "\$\$ TID: 0 ICOUNT: 1234"
+    sde_count_case no-number "$_sco_bad" "\$\$ TID: 0 ICOUNT: " "$_sco_eof"
+    sde_count_case corrupt "$_sco_bad" "\$\$ TID: 0 ICOUNT: 12x4" "$_sco_eof"
+    sde_count_case zero "$_sco_bad" "\$\$ TID: 0 ICOUNT: 0" "$_sco_eof"
+    sde_count_case no-count "$_sco_bad" "$_sco_eof"
+    sde_count_case threads "$_sco_bad" "\$\$ TID: 1 ICOUNT: 5" "\$\$ TID: 0 ICOUNT: 1234" "$_sco_eof"
+    sde_count_case trailing "$_sco_bad" "\$\$ TID: 0 ICOUNT: 1234" "$_sco_eof" "\$\$ TID: 1 ICOUNT: 5"
+    : > "$_sco_root/compiler.silent"
+    sde_count_case no-assembly 'self-compile did not write assembly' "\$\$ TID: 0 ICOUNT: 1234" "$_sco_eof"
+    : > "$_sco_root/compiler.exit"
+    sde_count_case compiler-exit 'run 1 exited 3' "\$\$ TID: 0 ICOUNT: 1234" "$_sco_eof"
+    echo "[ir-count] SDE count self-test passed"
+}
+
+# sde_count_case NAME EXPECTED [COUNT_FILE_LINE...]
+#   Measure the stubs with that count file. EXPECTED is `measured`, or the
+#   failure the harness must report.
+sde_count_case() {
+    _scc_name=$1
+    _scc_want=$2
+    shift 2
+    rm -f "$_sco_root/scripts/fetch-sde.sh.sde.count"
+    [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$_sco_root/scripts/fetch-sde.sh.sde.count"
+    _scc_got=measured
+    env -u TYPELISP_IR_OUT -u TYPELISP_IR_OPT_LEVEL /bin/sh "$_sco_root/scripts/measure-instruction-counts.sh" \
+        --self-compile-only --runs 1 --output target/sde "$_sco_root/compiler" \
+        > "$_sco_root/$_scc_name.log" 2>&1 || _scc_got=failed
+    case "$_scc_want:$_scc_got" in
+        measured:measured) return 0 ;;
+        measured:* | *:measured) ;;
+        *) ! grep -F "$_scc_want" "$_sco_root/$_scc_name.log" >/dev/null || return 0 ;;
+    esac
+    cat "$_sco_root/$_scc_name.log" >&2
+    fail "SDE count self-test $_scc_name: expected '$_scc_want', got $_scc_got"
 }
 
 run_selector_validation_self_test() {
@@ -1366,7 +1480,9 @@ EOF
 
 measure_self_compile() {
     asm="$WORKDIR/bin/self-compile.opt$OPT_LEVEL.s"
-    measure_repeated self_compile "compile_cli_opt$OPT_LEVEL" 1 yes \
+    SDE=$(sh scripts/fetch-sde.sh "${TYPELISP_SDE_CACHE:-target/sde}" "$WORKDIR/sde") ||
+        fail "self_compile needs the pinned Intel SDE (scripts/fetch-sde.sh)"
+    measure_repeated self_compile "compile_cli_opt$OPT_LEVEL" 1 sde \
         "$COMPILER" compile src/main.tl -o "$asm" \
         --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) \

@@ -1,0 +1,7 @@
+# Safety corpus cases: an index mask computed signed before a loop and unsigned in it (#12434).
+# These run at -O1, where bounds-check versioning never runs, so they pin the abort but do not guard the bug.
+# tests/codegen/runtime.d/mask-sign.cases builds the same sources at -O2 as well, and that is what covers it.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+mask_sign_divide_trap|run-trap|tests/safety/mask_sign_divide_trap.tl|134|array index out of bounds: index=80 length=8
+mask_sign_remainder_trap|run-trap|tests/safety/mask_sign_remainder_trap.tl|134|array index out of bounds: index=16 length=8

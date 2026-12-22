@@ -64,7 +64,8 @@ cli_transcripts_files() {
                 tests/cli/public-inline-dispatch.cases \
                 tests/cli/public-package-dispatch.cases \
                 tests/cli/public-matrix.cases \
-                tests/cli/public-dispatch-library.cases
+                tests/cli/public-dispatch-library.cases \
+                tests/cli/public-dispatch-unsafe-variant.cases
             ;;
         2)
             printf '%s\n' \

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/macro-scalar-routes.cases	stage2-macro-scalar-routes	@corpus	Macro scalar arithmetic cases on the native TLCI and source CTFE routes.

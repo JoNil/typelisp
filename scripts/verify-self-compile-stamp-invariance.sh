@@ -167,7 +167,7 @@ cp "$COMPILER_A" "$OUT/a-stage2"
 cp target/bootstrap-fixpoint/stage2.s "$OUT/a-stage2.s"
 cp target/embedded-stdlib-tlci/stdlib.tlci "$OUT/a.tlci"
 cp target/embedded-stdlib-tlci/stdlib.tlci.tlch "$OUT/a.tlch"
-cp target/self-compile/measurement/gate.cachegrind.out "$OUT/a.cachegrind.out"
+cp target/self-compile/measurement/gate.icount.out "$OUT/a.icount.out"
 SEED="$ROOT/target/stage0/typelisp"
 [ -x "$SEED" ]
 stamp_state save "$ROOT" "$OUT/state"
@@ -208,7 +208,7 @@ stamp_run_logged "$OUT/measure-b.log" \
     --timeout-seconds 1800 --report "$OUT/measure-b.memory" -- \
     env -u BASH_ENV scripts/self-compile.sh measure --compiler "$COMPILER_B"
 cp "$GATE" "$OUT/b.tsv"
-cp target/self-compile/measurement/gate.cachegrind.out "$OUT/b.cachegrind.out"
+cp target/self-compile/measurement/gate.icount.out "$OUT/b.icount.out"
 sc_record_validate "$OUT/b.tsv" gate
 [ "$(sha256sum "$OUT/b-stage2" | cut -c1-64)" = "$(sc_record_get "$OUT/b.tsv" compiler_sha256)" ]
 [ "$(sc_record_get "$OUT/b.tsv" commit)" = "$COMMIT_B" ]

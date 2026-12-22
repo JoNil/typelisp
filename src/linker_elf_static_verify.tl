@@ -32,17 +32,13 @@
           (= memory file))]
       [(= i 2)
         (and
-          (=
-            offset
-            (if (layout.zero-rw? p)
-              data.start
-              text.start))
+          (= offset (layout.file-offset p input.code text.start))
           (= addr (+ layout.image-base text.start))
           (= file (- text.end text.start))
           (= memory file))]
       [else
         (and
-          (= offset data.start)
+          (= offset (layout.file-offset p input.data data.start))
           (= addr (+ layout.image-base data.start))
           (=
             file

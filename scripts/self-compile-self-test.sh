@@ -1,7 +1,7 @@
 # self-compile-self-test.sh - fixtures for scripts/self-compile.sh --self-test.
 #
 # Sourced by scripts/self-compile.sh. Drives every rule of the main-relative
-# self_compile gate from fixtures: no compiler, valgrind, git history or
+# self_compile gate from fixtures: no compiler, SDE, git history or
 # network. The GitHub API and artifact downloads are replaced by fixture
 # readers, so reference selection runs the same code CI runs.
 
@@ -49,6 +49,8 @@ ST_TREE_2=2222222222222222222222222222222222222222
 ST_TREE_3=3333333333333333333333333333333333333333
 ST_TREE_4=4444444444444444444444444444444444444444
 ST_REPO=JoNil/typelisp
+ST_SDE="10.13.1-2026-07-28 94e97d623fec54385686e1e7ba65ebc9941748c05ee451423948334892bf2b50 -hsw"
+ST_CACHEGRIND="key.sde=<delete> key.valgrind=valgrind-3.22.0"
 ST_REF_WORKFLOW_REF="$ST_REPO/.github/workflows/self-compile-reference.yml@refs/heads/main"
 
 # st_record FILE [KEY=VALUE...]  ->  a valid hosted gate record with overrides.
@@ -72,7 +74,7 @@ st_record() {
         sc_record_line compiler_sha256 7777777777777777777777777777777777777777777777777777777777777777
         sc_record_line compiler_commit "$ST_SHA_A"
         sc_record_line key.image_os ubuntu24
-        sc_record_line key.valgrind valgrind-3.22.0
+        sc_record_line key.sde "$ST_SDE"
         sc_record_line key.as "GNU assembler (GNU Binutils for Ubuntu) 2.42"
         sc_record_line key.ld "GNU ld (GNU Binutils for Ubuntu) 2.42"
         sc_record_line key.workspace /home/runner/work/typelisp/typelisp
@@ -221,14 +223,21 @@ st_records() {
     st_record "$_d/duplicate.tsv"
     printf 'schema\tbad\ncommit\tbad\n' >> "$_d/duplicate.tsv"
     st_succeeds "first duplicate row wins" sc_record_validate "$_d/duplicate.tsv"
-    st_record "$_d/numeric.tsv" key.valgrind=01
-    st_record "$_d/numeric2.tsv" key.valgrind=1
+    st_record "$_d/numeric.tsv" key.sde=01
+    st_record "$_d/numeric2.tsv" key.sde=1
+    # A Cachegrind record is valid evidence, but no measurement compares with it.
+    st_record "$_d/cachegrind.tsv" $ST_CACHEGRIND
+    st_succeeds "a Cachegrind record stays readable" sc_record_validate "$_d/cachegrind.tsv" gate
+    st_fails "a Cachegrind count never compares with SDE's" sc_records_comparable "$_d/r.tsv" "$_d/cachegrind.tsv"
+    st_fails "Cachegrind counts compare with nothing" sc_records_comparable "$_d/cachegrind.tsv" "$_d/cachegrind.tsv"
     st_fails "identity comparison is textual" sc_records_comparable "$_d/numeric.tsv" "$_d/numeric2.tsv"
     for _k in $SC_COMPARABLE_KEYS authority; do
         st_record "$_d/missing.tsv" "$_k=<delete>"
         st_fails "missing identity $_k" sc_records_comparable "$_d/r.tsv" "$_d/missing.tsv"
         st_record "$_d/unknown.tsv" "$_k=unknown"
         st_fails "unknown identity $_k" sc_records_comparable "$_d/unknown.tsv" "$_d/unknown.tsv"
+        st_record "$_d/unknown.tsv" "$_k="
+        st_fails "empty identity $_k" sc_records_comparable "$_d/unknown.tsv" "$_d/unknown.tsv"
     done
     st_eq "record writer sanitizes separators" "$(sc_record_line key "$(printf 'a\tb\rc\nd')")" "$(printf 'key\ta b c d')"
     st_eq "record writer retains backslashes" "$(sc_record_line key 'a\rb')" "$(printf 'key\t%s' 'a\rb')"
@@ -421,7 +430,7 @@ EOF
     st_fails "pre-move reference from another branch" _st_check x.tsv
     st_record "$_d/x.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 authority=local
     st_fails "local record" _st_check x.tsv
-    st_record "$_d/x.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 key.valgrind=valgrind-old
+    st_record "$_d/x.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 key.sde=sde-old
     st_fails "reference from another environment" _st_check x.tsv
     st_record "$_d/x.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 procedure=5555555555555555555555555555555555555555555555555555555555555555
     st_fails "reference measured by another procedure" _st_check x.tsv
@@ -671,7 +680,7 @@ st_resolve() {
     st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 completed success > "$ST_API/$(st_api_file "$_jobs")"
     st_record "$ST_ART/id-8501/record.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 tree="$ST_TREE_2"
     st_eq "record tree is not the commit's" "$(_st_scenario)" rejected
-    st_record "$ST_ART/id-8501/record.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 key.valgrind=valgrind-3.24.0
+    st_record "$ST_ART/id-8501/record.tsv" commit="$ST_SHA_B" run.id=850 run.attempt=1 key.sde=sde-2
     st_eq "separate-job environment mismatch" "$(_st_scenario)" rejected
     # A fully re-run reference job uploads a second artifact of the same name;
     # the newest is the latest executed attempt's.
@@ -732,7 +741,7 @@ st_resolve() {
 # st_entry DIR PARENT_IR COMMIT_IR [OPTIONS]  ->  ledger entry inputs.
 # Options: tc= tp= tt= tb= mt= mb= own= declared= nopr pkey= ckey= tkey= tcode=
 #          rmt= rmb= (a reproduction of T and B in the landed identity)
-# pkey=, ckey= and tkey= set the parent, landed and PR records' key.valgrind:
+# pkey=, ckey= and tkey= set the parent, landed and PR records' key.sde:
 # another environment is one whose comparable identity differs.
 st_entry() {
     _ste=$1
@@ -750,9 +759,9 @@ st_entry() {
     _ste_own=
     _ste_declared=none
     _ste_pr=yes
-    _ste_pkey=valgrind-3.22.0
-    _ste_ckey=valgrind-3.22.0
-    _ste_tkey=valgrind-3.22.0
+    _ste_pkey=$ST_SDE
+    _ste_ckey=$ST_SDE
+    _ste_tkey=$ST_SDE
     _ste_tcode=8888888888888888888888888888888888888888888888888888888888888888
     _ste_mt_set=no
     _ste_rmt=
@@ -784,8 +793,8 @@ st_entry() {
     printf '%s\n' "$ST_SHA_B" > "$_ste/parent"
     printf '%s\n' "$_ste_tc" > "$_ste/tree.commit"
     printf '%s\n' "$_ste_tp" > "$_ste/tree.parent"
-    st_record "$_ste/parent.tsv" commit="$ST_SHA_B" tree="$_ste_tp" ir_count="$_ste_mp" key.valgrind="$_ste_pkey"
-    st_record "$_ste/landed.tsv" commit="$ST_SHA_C" tree="$_ste_tc" ir_count="$_ste_mc" key.valgrind="$_ste_ckey"
+    st_record "$_ste/parent.tsv" commit="$ST_SHA_B" tree="$_ste_tp" ir_count="$_ste_mp" key.sde="$_ste_pkey"
+    st_record "$_ste/landed.tsv" commit="$ST_SHA_C" tree="$_ste_tc" ir_count="$_ste_mc" key.sde="$_ste_ckey"
     if [ "$_ste_pr" = yes ]; then
         {
             sc_record_line schema "$SC_RESULT_SCHEMA"
@@ -796,16 +805,16 @@ st_entry() {
             sc_record_line own "$_ste_own"
             sc_record_line declared_ppm "$_ste_declared"
         } > "$_ste/pr.tsv"
-        st_record "$_ste/pr-head.tsv" commit="$ST_SHA_D" tree="$_ste_tt" ir_count="$_ste_mt" key.valgrind="$_ste_tkey" \
+        st_record "$_ste/pr-head.tsv" commit="$ST_SHA_D" tree="$_ste_tt" ir_count="$_ste_mt" key.sde="$_ste_tkey" \
             compiler_sha256="$_ste_tcode" run.event=pull_request
-        st_record "$_ste/pr-base.tsv" commit="$ST_SHA_F" tree="$_ste_tb" ir_count="$_ste_mb" key.valgrind="$_ste_tkey" \
+        st_record "$_ste/pr-base.tsv" commit="$ST_SHA_F" tree="$_ste_tb" ir_count="$_ste_mb" key.sde="$_ste_tkey" \
             role=base-fallback run.event=pull_request
         printf '%s\n%s\n' "$ST_SHA_A" "$ST_SHA_F" > "$_ste/merges-between"
         if [ -n "$_ste_rmt" ]; then
             st_record "$_ste/rep-head.tsv" commit="$ST_SHA_E" tree="$_ste_tt" ir_count="$_ste_rmt" \
-                key.valgrind="$_ste_ckey" role=head-reproduction
+                key.sde="$_ste_ckey" role=head-reproduction
             st_record "$_ste/rep-base.tsv" commit="$ST_SHA_F" tree="$_ste_tb" ir_count="$_ste_rmb" \
-                key.valgrind="$_ste_ckey" role=base-fallback
+                key.sde="$_ste_ckey" role=base-fallback
         fi
     fi
 }
@@ -838,9 +847,9 @@ st_ledger() {
     st_eq "class S failure" "$(st_entry_says "$_d/s-fail")" "S numerical-failure class-s class-s-attribution"
     # A PR measured in another identity is never subtracted from the landed
     # pair: it is reproduced in the landed identity, or the entry fails closed.
-    st_entry "$_d/s-xenv" "$_P" 100000050000 mt=100100049800 mb=100100000000 tkey=valgrind-old
+    st_entry "$_d/s-xenv" "$_P" 100000050000 mt=100100049800 mb=100100000000 tkey=sde-old
     st_eq "class S cross-environment, not reproduced" "$(st_entry_says "$_d/s-xenv")" "none comparability-failure comparability"
-    st_entry "$_d/s-xenv-rep" "$_P" 100000050000 mt=100100049800 mb=100100000000 tkey=valgrind-old \
+    st_entry "$_d/s-xenv-rep" "$_P" 100000050000 mt=100100049800 mb=100100000000 tkey=sde-old \
         rmt=100000050200 rmb="$_P"
     st_eq "class S cross-environment, reproduced" "$(st_entry_says "$_d/s-xenv-rep")" "S ok -"
     st_eq "class S reproduction is marked" "$(sc_record_get "$_d/s-xenv-rep/entry.tsv" own_source)" \
@@ -850,10 +859,10 @@ st_ledger() {
     st_eq "class S accounts the PR-reported own" "$(sc_record_get "$_d/s-xenv-rep/entry.tsv" own)" 49800
     st_eq "class S records the reproduced own" "$(sc_record_get "$_d/s-xenv-rep/entry.tsv" own_reproduced)" 50200
     # A PR report that its reproduction contradicts fails class S (probe P1).
-    st_entry "$_d/s-xenv-p1" "$_P" 100000050000 tkey=valgrind-old own=250100 rmt=100000050000 rmb="$_P"
+    st_entry "$_d/s-xenv-p1" "$_P" 100000050000 tkey=sde-old own=250100 rmt=100000050000 rmb="$_P"
     st_eq "a contradicted reproduced report fails class S" "$(st_entry_says "$_d/s-xenv-p1")" "S numerical-failure class-s"
     st_eq "the contradiction is the residual" "$(sc_record_get "$_d/s-xenv-p1/entry.tsv" r)" -200100
-    st_entry "$_d/s-xenv-badrep" "$_P" 100000050000 tkey=valgrind-old rmt=100000050000 rmb="$_P"
+    st_entry "$_d/s-xenv-badrep" "$_P" 100000050000 tkey=sde-old rmt=100000050000 rmb="$_P"
     st_record "$_d/s-xenv-badrep/rep-base.tsv" commit="$ST_SHA_F" tree="$ST_TREE_4" ir_count="$_P"
     st_eq "a reproduction of another tree is refused" "$(st_entry_says "$_d/s-xenv-badrep")" \
         "none comparability-failure comparability"
@@ -876,14 +885,14 @@ st_ledger() {
     st_eq "class M at 1000 ppm warns" "$(sc_record_get "$_d/m-edge/entry.tsv" warnings)" class-m
     st_entry "$_d/m-fail" "$_P" 100100050001 tt="$ST_TREE_3" tb="$ST_TREE_4" own=50000
     st_eq "class M failure" "$(st_entry_says "$_d/m-fail")" "M numerical-failure class-m"
-    st_entry "$_d/m-xenv" "$_P" 100000050000 tt="$ST_TREE_3" tb="$ST_TREE_4" own=50000 tkey=valgrind-old
+    st_entry "$_d/m-xenv" "$_P" 100000050000 tt="$ST_TREE_3" tb="$ST_TREE_4" own=50000 tkey=sde-old
     st_eq "class M cross-environment, not reproduced" "$(st_entry_says "$_d/m-xenv")" "none comparability-failure comparability"
-    st_entry "$_d/m-xenv-rep" "$_P" 100000050000 tt="$ST_TREE_3" tb="$ST_TREE_4" own=50000 tkey=valgrind-old \
+    st_entry "$_d/m-xenv-rep" "$_P" 100000050000 tt="$ST_TREE_3" tb="$ST_TREE_4" own=50000 tkey=sde-old \
         rmt=100000047000 rmb=99999999000
     st_eq "class M cross-environment, reproduced" "$(st_entry_says "$_d/m-xenv-rep")" "M ok -"
     st_eq "class M reproduced own cost" "$(sc_record_get "$_d/m-xenv-rep/entry.tsv" own_reproduced)" 48000
     st_eq "class M accounts the PR-reported own" "$(sc_record_get "$_d/m-xenv-rep/entry.tsv" own)" 50000
-    st_entry "$_d/pair-xenv" "$_P" 100000050000 pkey=valgrind-old
+    st_entry "$_d/pair-xenv" "$_P" 100000050000 pkey=sde-old
     st_eq "incomparable pair" "$(st_entry_says "$_d/pair-xenv")" "none comparability-failure comparability"
     st_entry "$_d/window" "$_P" 100500000001 mt=100500000001 mb="$_P"
     st_eq "landed gate window breach" "$(st_entry_says "$_d/window")" "S numerical-failure landed-gate-window"
@@ -921,13 +930,13 @@ st_ledger() {
     st_eq "the landed window is checked without attribution" "$(st_entry_says "$_d/nopr-window")" \
         "none attribution-failure+numerical-failure landed-gate-window attribution"
     st_eq "an unattributed landed cost is routed" "$(sc_record_get "$_d/nopr-window/entry.tsv" routing)" non-routine
-    st_entry "$_d/xenv-window" "$_P" 101000000000 tkey=valgrind-old
+    st_entry "$_d/xenv-window" "$_P" 101000000000 tkey=sde-old
     st_eq "the landed window is checked without a comparable PR report" "$(st_entry_says "$_d/xenv-window")" \
         "none comparability-failure+numerical-failure landed-gate-window comparability"
-    st_entry "$_d/m-diff" "$_P" 100000050000 tt="$ST_TREE_3" tb="$ST_TREE_4" own=50000 tkey=valgrind-old \
+    st_entry "$_d/m-diff" "$_P" 100000050000 tt="$ST_TREE_3" tb="$ST_TREE_4" own=50000 tkey=sde-old \
         rmt=100000047000 rmb=99999999000
     st_eq "a reproduced PR report keeps its identity differences" \
-        "$(st_entry_says "$_d/m-diff" >/dev/null; sc_record_get "$_d/m-diff/entry.tsv" pr_identity_differences | cut -d: -f1)" key.valgrind
+        "$(st_entry_says "$_d/m-diff" >/dev/null; sc_record_get "$_d/m-diff/entry.tsv" pr_identity_differences | cut -d: -f1)" key.sde
 }
 
 st_account() {
@@ -1046,10 +1055,10 @@ st_account() {
         attribution-failure
     st_eq "an unresolved failure keeps its reason" \
         "$(sc_account_summary "$_d/acc12.tsv" | awk -F '\t' '$1 == "unresolved" { print $4 }')" attribution
-    # Identities that differ only in valgrind are two segments.
+    # Identities that differ only in SDE are two segments.
     sc_account_seed "$ST_SHA_D" "$ST_SHA_F" 100000000000 > "$_d/seg0.tsv"
-    _st_entry_file s1 "$ST_SHA_A" 10 10 0 ok - "6.11|valgrind-3.22.0|as|p"
-    _st_entry_file s2 "$ST_SHA_B" 10 10 0 ok - "6.11|valgrind-3.24.0|as|p"
+    _st_entry_file s1 "$ST_SHA_A" 10 10 0 ok - "6.11|sde-1|as|p"
+    _st_entry_file s2 "$ST_SHA_B" 10 10 0 ok - "6.11|sde-2|as|p"
     sc_account_apply "$_d/seg0.tsv" "$_d/e-s1.tsv" > "$_d/seg1.tsv"
     sc_account_apply "$_d/seg1.tsv" "$_d/e-s2.tsv" > "$_d/seg2.tsv"
     st_eq "identity segments use the whole pair identity" "$(_st_sum "$_d/seg2.tsv" segments)" 2
@@ -1233,16 +1242,18 @@ EOF
     cat > "$_sfb_dir/repo/scripts/measure-instruction-counts.sh" <<'EOF'
 #!/bin/sh
 set -eu
-# env -i LC_ALL=C "$VALGRIND"
+SDE_CHIP=-fixture
+# setarch -R env -i LC_ALL=C "$SDE" "$SDE_CHIP"
 [ ! -f fail-measurement ] || exit 18
+# The base reuses the head's archive although the head's target/ is set aside.
+[ -f "$TYPELISP_SDE_CACHE/archive" ] || exit 20
 mkdir -p target/instruction-count-check/measure/logs
 printf 'self_compile\tcompile_cli_opt1\t116000000000\n' > target/instruction-count-check/measure/summary.tsv
-printf 'cmd: compiler compile src/main.tl -o target/instruction-count-check/measure/bin/self-compile.opt1.s\n' > target/instruction-count-check/measure/logs/self_compile-compile_cli_opt1-1.cachegrind.out
+printf 'cmd: compiler compile src/main.tl -o target/instruction-count-check/measure/bin/self-compile.opt1.s\n' > target/instruction-count-check/measure/logs/self_compile-compile_cli_opt1-1.icount.out
 EOF
     chmod +x "$_sfb_dir/repo/scripts/measure-instruction-counts.sh"
     echo fixture > "$_sfb_dir/repo/scripts/lib-benchmark.sh"
-    printf '#!/bin/sh\necho valgrind-fixture\n' > "$_sfb_dir/bin/valgrind"
-    chmod +x "$_sfb_dir/bin/valgrind"
+    echo 'echo release hash' > "$_sfb_dir/repo/scripts/fetch-sde.sh"
     (
         cd "$_sfb_dir/repo"
         git init -q
@@ -1260,7 +1271,8 @@ EOF
         TYPELISP_STAGE0_FETCH_ATTEMPTS=1
         TYPELISP_STAGE0_FETCH_RETRY_DELAY=0
         export RUNNER_TEMP PATH ST_SEED TYPELISP_STAGE0_FETCH_ATTEMPTS TYPELISP_STAGE0_FETCH_RETRY_DELAY
-        mkdir target
+        mkdir -p target/sde
+        : > target/sde/archive
         echo preserved > target/sentinel
         st_succeeds "copied fallback measures parent" sc_run_fallback "$_sfb_base" "$_sfb_head" target/records/parent.tsv parent-fallback
         st_eq "the base bootstrap is seeded with the newest stage0 ancestor" \
@@ -1269,6 +1281,8 @@ EOF
             "$(grep -c 'download/stage0-20261018-120000-r100/typelisp-stage0-linux' "$_sfb_dir/seed/calls" | tr -d ' ')|$(grep -c 'download/stage0-20261019-120000-r101/' "$_sfb_dir/seed/calls" | tr -d ' ')" "1|0"
         st_eq "the seed never downloads the older ancestor or stage0-latest" \
             "$(grep -c 'download/stage0-20261017-120000-r99/' "$_sfb_dir/seed/calls" | tr -d ' ')|$(grep -c 'download/stage0-latest/' "$_sfb_dir/seed/calls" | tr -d ' ')" "0|0"
+        st_eq "fallback identity binds the SDE pin and chip" "$(sc_record_get target/records/parent.tsv key.sde)" "release hash -fixture"
+        st_succeeds "fallback keeps the count file" test -s target/records/parent-fallback.icount.out
         st_eq "fallback parent provenance" "$(sc_record_get target/records/parent.tsv commit)" "$_sfb_base"
         st_succeeds "second copied fallback measures PR base" sc_run_fallback "$_sfb_base" "$_sfb_head" target/records/base.tsv base-fallback
         # A local synthetic merge commit is unknown to GitHub: passing its
@@ -1536,9 +1550,6 @@ st_e2e_ledger() {
         GITHUB_RUN_ID=$3
         GITHUB_WORKFLOW_REF="$ST_REPO/.github/workflows/self-compile-reference.yml@refs/heads/main"
         export GITHUB_SHA GITHUB_EVENT_NAME GITHUB_RUN_ID GITHUB_WORKFLOW_REF
-        TYPELISP_SELF_COMPILE_TOOLS_READY=
-        GITHUB_OUTPUT=$_sel_dir/outputs
-        export TYPELISP_SELF_COMPILE_TOOLS_READY GITHUB_OUTPUT
         : > "$_sel_dir/events"
         # Waits are recorded, not slept.
         sleep() {
@@ -1551,15 +1562,13 @@ st_e2e_ledger() {
             shift
             st_record "$_strr_dest" "$@" \
                 "info.kernel=${ST_RUNNER_KERNEL:-6.11.0-1018-azure}" \
-                "key.valgrind=${ST_RUNNER_VALGRIND:-valgrind-3.22.0}"
+                "key.sde=${ST_RUNNER_SDE:-$ST_SDE}"
         }
         sc_this_runner_record() {
-            [ "$TYPELISP_SELF_COMPILE_TOOLS_READY" = true ] || return 1
             echo identity >> "$_sel_dir/events"
             st_runner_record "$1"
         }
         sc_run_fallback() {
-            [ "$TYPELISP_SELF_COMPILE_TOOLS_READY" = true ] || return 1
             echo "$4" >> "$_sel_dir/events"
             printf '%s %s %s %s\n' "$1" "$2" "$4" "${5:-}" >> "$_sel_dir/fallback-args"
             # The real fallback prints its stage0 fetch and build log on stdout.
@@ -1588,7 +1597,6 @@ st_e2e_ledger() {
                 run.id="$GITHUB_RUN_ID" run.attempt=1 compiler_sha256="$_self_sha"
         }
         sc_ledger_measure_pair_here() {
-            [ "$TYPELISP_SELF_COMPILE_TOOLS_READY" = true ] || return 3
             echo pair >> "$_sel_dir/events"
             cp "$3/landed.tsv" "$3/landed-reference.tsv"
             if [ -f "$3/parent.tsv" ]; then
@@ -1603,15 +1611,6 @@ st_e2e_ledger() {
                 { echo "measuring $2 on the ledger runner failed" > "$3/measurement-problem"; return 3; }
         }
         _sel_rc=0
-        (sc_cmd_ledger_prepare) > "$_sel_dir/prepare.log" 2>&1 || _sel_rc=$?
-        # Preparation must never probe identity or measure, even on a miss.
-        [ ! -s "$_sel_dir/events" ] || exit 99
-        GITHUB_RUN_ATTEMPT=${ST_COMPLETION_ATTEMPT:-1}
-        if [ "$(sc_record_get target/self-compile/ledger-work/preparation.tsv needs_tools)" = yes ] &&
-            [ "${ST_TOOLS_FAILURE:-no}" = no ]; then
-            echo install >> "$_sel_dir/events"
-            TYPELISP_SELF_COMPILE_TOOLS_READY=true
-        fi
         (sc_cmd_ledger) > "$_sel_dir/ledger.log" 2>&1 || _sel_rc=$?
         _sel_o=target/self-compile/ledger/outcome.tsv
         printf '%s %s %s %s %s' "$_sel_rc" \
@@ -1738,7 +1737,7 @@ st_e2e_lost_association() {
 
     # A PR measured in another identity would need a reproduction: the repair
     # step never measures, so the entry stays unattributed.
-    st_e2e_ledger_set reattr-id - 116000050100 key.valgrind=valgrind-old
+    st_e2e_ledger_set reattr-id - 116000050100 key.sde=sde-old
     ST_API=$ST_E2E/reattr-id-api
     printf '[]\n' | st_api_put "repos/$ST_REPO/commits/$ST_SET_C0/pulls"
     st_closed_prs 1 100
@@ -1828,7 +1827,7 @@ st_e2e_repro_repair() {
     # tested tree distinct from c0's tree (class M).
     st_e2e_repro_setup() {
         _sers_set=$1
-        st_e2e_ledger_set "$_sers_set" - 116000050100 key.valgrind=valgrind-old
+        st_e2e_ledger_set "$_sers_set" - 116000050100 key.sde=sde-old
         _sers_repo=$ST_E2E/$_sers_set-repo
         _sers_p0=$(git -C "$_sers_repo" rev-parse HEAD~2)
         _sers_c0=$(git -C "$_sers_repo" rev-parse HEAD~1)
@@ -1848,10 +1847,10 @@ st_e2e_repro_repair() {
             printf '%s\n%s\n' "$_sers_h" "$_sers_tt" > "$ST_E2E/$_sers_set-pr.info"
             ST_API=$ST_E2E/$_sers_set-api
             ST_ART=$ST_E2E/$_sers_set-art
-            st_e2e_pr_api "$_sers_c0" 50 "$_sers_h" 7050 116000050100 116000000000 "$_sers_p0" key.valgrind=valgrind-old
+            st_e2e_pr_api "$_sers_c0" 50 "$_sers_h" 7050 116000050100 116000000000 "$_sers_p0" key.sde=sde-old
             # Override the tested head tree to the distinct class-M merge tree.
             st_record "$ST_ART/id-70503/head.tsv" commit="$ST_SHA_D" tree="$_sers_tt" ir_count=116000050100 \
-                run.id=7050 run.event=pull_request key.valgrind=valgrind-old
+                run.id=7050 run.event=pull_request key.sde=sde-old
         )
         ST_REPRO_P0=$_sers_p0
         ST_REPRO_C0=$_sers_c0
@@ -1868,8 +1867,7 @@ st_e2e_repro_repair() {
         "$ST_REPRO_C0 $ST_REPRO_P0"
 
     # 2. When c0 fails head-reproduction (leaving comparability-failure with
-    #    rep-base.tsv uploaded and own=-), c1's ledger --prepare requests tools
-    #    and c1's ledger repairs c0 reusing rep-base.tsv with HEAD=c1 and
+    #    rep-base.tsv uploaded and own=-), c1's ledger repairs c0 reusing rep-base.tsv with HEAD=c1 and
     #    SEED_COMMIT=p0.
     st_e2e_repro_setup repro-repair
     st_eq "e2e ledger records comparability-failure when synthetic head reproduction fails" \
@@ -1880,10 +1878,8 @@ st_e2e_repro_repair() {
     st_eq "later ledger repairs comparability-failure and clears the account" \
         "$(ST_FALLBACK_HEAD_IR=116000050000 st_e2e_ledger c1 "$ST_REPRO_C1" 901 repro-repair)" \
         "0 ok yes clean 2"
-    st_eq "ledger --prepare sets needs-tools=yes for parent's repairable comparability-failure" \
-        "$(cat "$ST_E2E/repro-repair-c1/outputs")" needs-tools=yes
     st_eq "repair reuses uploaded rep-base.tsv instead of re-measuring base-fallback" \
-        "$(tr '\n' ' ' < "$ST_E2E/repro-repair-c1/events")" "install identity head-reproduction "
+        "$(tr '\n' ' ' < "$ST_E2E/repro-repair-c1/events")" "identity head-reproduction "
     st_eq "repair passes current HEAD and PR base SEED_COMMIT to head-reproduction" \
         "$(awk '$3 == "head-reproduction" { print $2, $4 }' "$ST_E2E/repro-repair-c1/fallback-args")" \
         "$ST_REPRO_C1 $ST_REPRO_P0"
@@ -1902,19 +1898,18 @@ st_e2e_repro_repair() {
         "$(ST_FALLBACK_HEAD_IR=116000050000 st_e2e_ledger c1-nobase "$ST_REPRO_C1" 901 repro-repair)" \
         "0 ok yes clean 2"
     st_eq "repair without rep-base.tsv runs base-fallback then head-reproduction" \
-        "$(tr '\n' ' ' < "$ST_E2E/repro-repair-c1-nobase/events")" "install identity base-fallback head-reproduction "
+        "$(tr '\n' ' ' < "$ST_E2E/repro-repair-c1-nobase/events")" "identity base-fallback head-reproduction "
 
     # 4. Repair refuses when this runner's identity differs from uploaded landed.tsv
     #    (never overwriting landed.tsv/parent.tsv).
     st_eq "repair refuses when runner identity differs from uploaded landed.tsv" \
-        "$(ST_RUNNER_VALGRIND=other-valgrind ST_FALLBACK_HEAD_IR=116000050000 st_e2e_ledger c1-badrunner "$ST_REPRO_C1" 901 repro-repair)" \
+        "$(ST_RUNNER_SDE=sde-other ST_FALLBACK_HEAD_IR=116000050000 st_e2e_ledger c1-badrunner "$ST_REPRO_C1" 901 repro-repair)" \
         "1 ok no unresolved 2"
     st_eq "refused repair logs runner identity mismatch" \
         "$(grep -c "cannot repair $ST_REPRO_C0: this runner's measurement identity differs" "$ST_E2E/repro-repair-c1-badrunner/ledger.log" | tr -d ' ')" 1
 
-    # 5. When parent's ledger is pending during --prepare and completes with a
-    #    repairable comparability-failure, --prepare requests tools conservatively
-    #    so completion waits for parent's ledger and repairs the failure.
+    # 5. When parent's ledger is pending and completes with a repairable
+    #    comparability-failure, the ledger waits for parent's ledger and repairs the failure.
     st_e2e_repro_setup repro-pending
     st_eq "pending-parent test seeds c0 with comparability-failure" \
         "$(ST_FAIL_HEAD_REPRO=yes st_e2e_ledger c0 "$ST_REPRO_C0" 900 repro-pending)" \
@@ -1929,15 +1924,13 @@ st_e2e_repro_repair() {
     printf '%s\n' "$_serp_pending" | st_api_put "$_serp_jobs.2"
     printf '%s\n' "$_serp_pending" | st_api_put "$_serp_jobs.3"
     printf '%s\n' "$_serp_done" | st_api_put "$_serp_jobs.4"
-    st_eq "ledger repairs parent comparability-failure when parent ledger was pending at prepare" \
+    st_eq "ledger repairs parent comparability-failure when parent ledger was pending" \
         "$(ST_FALLBACK_HEAD_IR=116000050000 st_e2e_ledger c1 "$ST_REPRO_C1" 901 repro-pending)" \
         "0 ok yes clean 2"
-    st_eq "ledger --prepare sets needs-tools=yes when parent ledger is pending" \
-        "$(cat "$ST_E2E/repro-pending-c1/outputs")" needs-tools=yes
 
     # 6. When parent's ledger artifact lacks a valid account.tsv (so completion
-    #    walks back to a checkpoint carrying a comparability-failure), --prepare
-    #    requests tools conservatively and completion repairs via the checkpoint.
+    #    walks back to a checkpoint carrying a comparability-failure), the ledger
+    #    repairs via the checkpoint.
     st_e2e_repro_setup repro-checkpoint
     st_eq "checkpoint test seeds c0 with comparability-failure" \
         "$(ST_FAIL_HEAD_REPRO=yes st_e2e_ledger c0 "$ST_REPRO_C0" 900 repro-checkpoint)" \
@@ -1962,11 +1955,9 @@ st_e2e_repro_repair() {
     st_eq "ledger repairs comparability-failure via checkpoint when parent lacks account.tsv" \
         "$(ST_FALLBACK_HEAD_IR=116000050000 st_e2e_ledger c1cp "$_serc_c1" 902 repro-checkpoint)" \
         "0 ok yes clean 2"
-    st_eq "ledger --prepare sets needs-tools=yes when parent lacks account.tsv" \
-        "$(cat "$ST_E2E/repro-checkpoint-c1cp/outputs")" needs-tools=yes
 
     # 7. When parent predates the reference workflow (anchor commit c0) and its
-    #    reference is already available, --prepare keeps needs-tools=no.
+    #    reference is already available, nothing is measured.
     st_e2e_ledger_set repro-anchor - 116000050100
     _sera_p0=$(git -C "$ST_E2E/repro-anchor-repo" rev-parse HEAD~2)
     (
@@ -1976,15 +1967,13 @@ st_e2e_repro_repair() {
         st_record "$ST_E2E/repro-anchor-p0.tsv" commit="$_sera_p0" tree="$(st_tree "$_sera_p0")" ir_count=116000000000 run.id=899
         st_reference_api "$_sera_p0" 899 "$ST_E2E/repro-anchor-p0.tsv"
     )
-    st_eq "anchor commit with parent reference succeeds without tools" \
+    st_eq "anchor commit with parent reference succeeds" \
         "$(st_e2e_ledger c0 "$ST_SET_C0" 900 repro-anchor)" "0 ok yes clean 1"
-    st_eq "anchor commit keeps needs-tools=no when parent predates reference workflow" \
-        "$(cat "$ST_E2E/repro-anchor-c0/outputs")" needs-tools=no
-    st_eq "anchor commit installs and probes nothing when parent reference exists" \
+    st_eq "anchor commit probes nothing when parent reference exists" \
         "$(cat "$ST_E2E/repro-anchor-c0/events")" ""
 
     # 8. Compound outcome comparability-failure+numerical-failure (landed-gate-window
-    #    exceeded AND PR reproduction failed) is detected by --prepare and repaired
+    #    exceeded AND PR reproduction failed) is repaired
     #    on the next merge, leaving numerical-failure with complete quantities.
     st_e2e_repro_setup repro-compound
     _serm_h=$(sed -n 1p "$ST_E2E/repro-compound-pr.info")
@@ -1997,9 +1986,9 @@ st_e2e_repro_repair() {
         st_record "$ST_E2E/repro-compound-c1.tsv" commit="$ST_REPRO_C1" tree="$(st_tree "$ST_REPRO_C1")" ir_count=116710000000 run.id=901
         st_reference_api "$ST_REPRO_C0" 900 "$ST_E2E/repro-compound-c0.tsv"
         st_reference_api "$ST_REPRO_C1" 901 "$ST_E2E/repro-compound-c1.tsv"
-        st_e2e_pr_api "$ST_REPRO_C0" 50 "$_serm_h" 7050 116700000100 116000000000 "$ST_REPRO_P0" key.valgrind=valgrind-old
+        st_e2e_pr_api "$ST_REPRO_C0" 50 "$_serm_h" 7050 116700000100 116000000000 "$ST_REPRO_P0" key.sde=sde-old
         st_record "$ST_ART/id-70503/head.tsv" commit="$ST_SHA_D" tree="$_serm_tt" ir_count=116700000100 \
-            run.id=7050 run.event=pull_request key.valgrind=valgrind-old
+            run.id=7050 run.event=pull_request key.sde=sde-old
         st_e2e_pr_api "$ST_REPRO_C1" 51 "$ST_SHA_F" 7051 116710000300 116700000000 "$ST_REPRO_C0"
     )
     st_eq "e2e ledger records comparability-failure+numerical-failure when gate window and reproduction both fail" \
@@ -2008,10 +1997,8 @@ st_e2e_repro_repair() {
     st_eq "later ledger repairs compound comparability-failure+numerical-failure into complete numerical-failure" \
         "$(ST_FALLBACK_HEAD_IR=116700000000 st_e2e_ledger c1 "$ST_REPRO_C1" 901 repro-compound)" \
         "1 ok yes unresolved 2"
-    st_eq "ledger --prepare sets needs-tools=yes for compound comparability-failure+numerical-failure" \
-        "$(cat "$ST_E2E/repro-compound-c1/outputs")" needs-tools=yes
     st_eq "compound repair reuses uploaded rep-base.tsv" \
-        "$(tr '\n' ' ' < "$ST_E2E/repro-compound-c1/events")" "install identity head-reproduction "
+        "$(tr '\n' ' ' < "$ST_E2E/repro-compound-c1/events")" "identity head-reproduction "
     _serm_acc=$ST_E2E/repro-compound-c1/repo/target/self-compile/ledger/account.tsv
     st_eq "repaired compound entry preserves step, populates own, and clears comparability-failure" \
         "$(awk -F '\t' -v c="$ST_REPRO_C0" '$1 == "entry" && $2 == c { print $3, $5, $6, $7, $12 }' "$_serm_acc")" \
@@ -2081,7 +2068,7 @@ st_e2e_unbuildable_base() {
             st_record "$_surc_d/c0.tsv" commit="$_seub_c0" tree="$(st_tree "$_seub_c0")" ir_count=116000050000 run.id=900
             st_reference_api "$_seub_c0" 900 "$_surc_d/c0.tsv"
             if [ "$_surc_mode" = bad1-identity-mismatch ] || [ "$_surc_mode" = bad1-identity-mismatch-fb-ok ]; then
-                st_record "$_surc_d/bad1.tsv" commit="$_seub_bad1" tree="$(st_tree "$_seub_bad1")" ir_count=116000050000 run.id=910 key.valgrind=valgrind-old
+                st_record "$_surc_d/bad1.tsv" commit="$_seub_bad1" tree="$(st_tree "$_seub_bad1")" ir_count=116000050000 run.id=910 key.sde=sde-old
                 st_reference_api "$_seub_bad1" 910 "$_surc_d/bad1.tsv"
                 printf '{"total_count": 0, "workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad2&per_page=50"
                 printf '{"total_count": 0, "workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad3&per_page=50"
@@ -2179,9 +2166,9 @@ st_e2e_unbuildable_base() {
         "$(sc_record_get "$ST_E2E/$_seub_lset-c1/repo/target/self-compile/ledger/summary.tsv" sum.step)" 60000
     st_eq "c2 after c1 resumes normal 1-step accounting" \
         "$(st_e2e_ledger c2 "$_seub_c2" 902 "$_seub_lset")" "0 ok yes clean 3"
-    st_eq "c2 needs no tools and sums M(c2) - M(p0)" \
-        "$(cat "$ST_E2E/$_seub_lset-c2/outputs")|$(sc_record_get "$ST_E2E/$_seub_lset-c2/repo/target/self-compile/ledger/summary.tsv" sum.step)" \
-        "needs-tools=no|65000"
+    st_eq "c2 sums M(c2) - M(p0)" \
+        "$(sc_record_get "$ST_E2E/$_seub_lset-c2/repo/target/self-compile/ledger/summary.tsv" sum.step)" \
+        65000
 
     # Finding 3 (ledger): an identity-incompatible valid hosted reference on bad1
     # proves bad1 is buildable; when fallback fails on bad1, ledger MUST fail closed
@@ -2195,7 +2182,7 @@ st_e2e_unbuildable_base() {
     ST_ART=$ST_E2E/$_seub_idset-art
     (
         cd "$ST_E2E/$_seub_idset-repo"
-        st_record "$ST_E2E/$_seub_idset-bad1.tsv" commit="$_seub_bad1" tree="$(st_tree "$_seub_bad1")" ir_count=116000055000 run.id=910 key.valgrind=valgrind-old
+        st_record "$ST_E2E/$_seub_idset-bad1.tsv" commit="$_seub_bad1" tree="$(st_tree "$_seub_bad1")" ir_count=116000055000 run.id=910 key.sde=sde-old
         st_reference_api "$_seub_bad1" 910 "$ST_E2E/$_seub_idset-bad1.tsv"
     )
     st_eq "ledger refuses to walk past buildable parent with identity-incompatible reference" \
@@ -2213,19 +2200,19 @@ st_e2e_unbuildable_base() {
     cp -R "$ST_E2E/$_seub_lset-art" "$ST_E2E/$_seub_pfail-art"
     rm -rf -- "$ST_E2E/$_seub_pfail-art/id-9012" "$ST_E2E/$_seub_pfail-art/id-9022"
     st_eq "ledger else branch fails closed without walking when C re-measurement fails" \
-        "$(ST_RUNNER_VALGRIND=other-valgrind ST_FAIL_PAIR_LANDED=yes st_e2e_ledger c1 "$_seub_c1" 901 "$_seub_pfail" | cut -d' ' -f1-2)" \
+        "$(ST_RUNNER_SDE=sde-other ST_FAIL_PAIR_LANDED=yes st_e2e_ledger c1 "$_seub_c1" 901 "$_seub_pfail" | cut -d' ' -f1-2)" \
         "1 measurement-failure"
     st_eq "failed C re-measurement attempts no parent fallback or ancestor walk" \
-        "$(tr '\n' ' ' < "$ST_E2E/$_seub_pfail-c1/events")" "install identity pair "
-    # Contrast: when C re-measurement SUCCEEDS on other-valgrind and P (bad1) fails fallback,
-    # sc_ledger_pair_measure DOES walk to c0 and completes on other-valgrind.
+        "$(tr '\n' ' ' < "$ST_E2E/$_seub_pfail-c1/events")" "identity pair "
+    # Contrast: when C re-measurement SUCCEEDS on sde-other and P (bad1) fails fallback,
+    # sc_ledger_pair_measure DOES walk to c0 and completes on sde-other.
     _seub_pok=unbuildable-ledger-pairok
     cp -R "$ST_E2E/$_seub_lset-repo" "$ST_E2E/$_seub_pok-repo"
     cp -R "$ST_E2E/$_seub_lset-api" "$ST_E2E/$_seub_pok-api"
     cp -R "$ST_E2E/$_seub_lset-art" "$ST_E2E/$_seub_pok-art"
     rm -rf -- "$ST_E2E/$_seub_pok-art/id-9012" "$ST_E2E/$_seub_pok-art/id-9022"
     st_eq "ledger else branch walks to c0 once C re-measures on this runner and P fails" \
-        "$(ST_RUNNER_VALGRIND=other-valgrind ST_PAIR_LANDED_IR=116000060000 ST_FALLBACK_PARENT_IR=116000050000 ST_FALLBACK_BASE_IR=116000050000 ST_FAIL_FALLBACK_COMMIT=$_seub_bad1 st_e2e_ledger c1 "$_seub_c1" 901 "$_seub_pok")" \
+        "$(ST_RUNNER_SDE=sde-other ST_PAIR_LANDED_IR=116000060000 ST_FALLBACK_PARENT_IR=116000050000 ST_FALLBACK_BASE_IR=116000050000 ST_FAIL_FALLBACK_COMMIT=$_seub_bad1 st_e2e_ledger c1 "$_seub_c1" 901 "$_seub_pok")" \
         "0 ok yes clean 2"
     st_eq "ledger else branch walk records effective_parent c0 and git_parent bad1" \
         "$(sc_record_get "$ST_E2E/$_seub_pok-c1/repo/target/self-compile/ledger/entry.tsv" git_parent)|$(sc_record_get "$ST_E2E/$_seub_pok-c1/repo/target/self-compile/ledger/entry.tsv" effective_parent)" \
@@ -2285,10 +2272,10 @@ st_e2e_unbuildable_base() {
         git update-ref refs/pull/51/head "$_srp_h"
         _srp_tt=$(git merge-tree --write-tree "$_seub_bad1" "$_srp_h" | sed -n 1p)
         git -c advice.detachedHead=false checkout -q --detach "$_seub_c2"
-        st_e2e_pr_api "$_seub_c1" 51 "$_srp_h" 7051 116000060200 116000050000 "$_seub_c0" key.valgrind=valgrind-old
+        st_e2e_pr_api "$_seub_c1" 51 "$_srp_h" 7051 116000060200 116000050000 "$_seub_c0" key.sde=sde-old
         sc_record_line merge_base "$_seub_bad1" >> "$ST_ART/id-70513/result.tsv"
         st_record "$ST_ART/id-70513/head.tsv" commit="$ST_SHA_D" tree="$_srp_tt" ir_count=116000060200 \
-            run.id=7051 run.event=pull_request key.valgrind=valgrind-old
+            run.id=7051 run.event=pull_request key.sde=sde-old
     )
     st_eq "telescoped class-M c1 records comparability-failure when head-reproduction fails" \
         "$(ST_FAIL_FALLBACK_COMMIT=$_seub_bad1 ST_FAIL_HEAD_REPRO=yes ST_FALLBACK_BASE_IR=116000050000 st_e2e_ledger c1 "$_seub_c1" 901 "$_seub_repro")" \
@@ -2477,7 +2464,7 @@ st_e2e_coalesced() {
     st_eq "coalesced: the next merge's entry steps over a coalesced merge" \
         "$(st_e2e_ledger burst "$_sec_c3" 903 coal)" "0 ok yes clean 3"
     _sec_e=$ST_E2E/coal-burst/repo/target/self-compile/ledger/entry.tsv
-    st_eq "coalesced: nothing is measured or installed" "$(cat "$ST_E2E/coal-burst/events")" ""
+    st_eq "coalesced: nothing is measured" "$(cat "$ST_E2E/coal-burst/events")" ""
     st_eq "coalesced: the entry names the merges it spans and their own costs" \
         "$(for _sec_k in parent git_parent coalesced step coalesced_own own a; do sc_record_get "$_sec_e" "$_sec_k"; done | paste -sd ' ' -)" \
         "$ST_SET_C1 $_sec_c2 $_sec_c2 20000 10100 20200 -200"
@@ -2500,7 +2487,7 @@ st_e2e_coalesced() {
     st_e2e_coalesced_drop cancelled
     (cd "$ST_E2E/coal-anc-repo" &&
         st_record "$ST_E2E/coal-anc-c1.tsv" commit="$ST_SET_C1" tree="$(st_tree "$ST_SET_C1")" ir_count=116000060000 \
-            run.id=901 key.valgrind=valgrind-old &&
+            run.id=901 key.sde=sde-old &&
         st_reference_api "$ST_SET_C1" 901 "$ST_E2E/coal-anc-c1.tsv")
     mkdir -p "$ST_E2E/coal-anc-ir"
     echo 116000060000 > "$ST_E2E/coal-anc-ir/$ST_SET_C1"
@@ -2514,7 +2501,7 @@ st_e2e_coalesced() {
     # c2's PR was measured in another identity: its own is reported, not
     # subtracted, so the span fails as comparability with step and own
     # recorded, and a reviewed resolution clears it.
-    st_e2e_coalesced_set coal-id 116000080000 key.valgrind=valgrind-old
+    st_e2e_coalesced_set coal-id 116000080000 key.sde=sde-old
     st_e2e_coalesced_drop cancelled
     st_eq "coalesced: an incomparable coalesced PR fails the span as comparability" \
         "$(st_e2e_ledger burst "$_sec_c3" 903 coal-id)" "1 comparability-failure yes unresolved 3"
@@ -2730,10 +2717,9 @@ st_e2e() {
     st_eq "e2e ledger seeds the anchor at the first merge" "$(st_e2e_ledger c0 "$_st_c0" 900)" "0 ok yes clean 1"
     st_eq "e2e ledger anchor parent" "$(sc_record_get "$ST_E2E/ledger-c0/repo/target/self-compile/ledger/account.tsv" anchor.parent)" "$_st_p0"
     st_eq "e2e ledger carries the account forward" "$(st_e2e_ledger c1 "$_st_c1" 901)" "0 ok yes clean 2"
-    st_eq "record-only ledger requests no tools" "$(cat "$ST_E2E/ledger-c1/outputs")" needs-tools=no
-    st_eq "record-only ledger installs and probes nothing" "$(cat "$ST_E2E/ledger-c1/events")" ""
-    st_eq "missing parent installs before runner identity and fallback" \
-        "$(tr '\n' ' ' < "$ST_E2E/ledger-c0/events")" "install identity parent-fallback "
+    st_eq "record-only ledger probes nothing" "$(cat "$ST_E2E/ledger-c1/events")" ""
+    st_eq "missing parent probes the runner identity before the fallback" \
+        "$(tr '\n' ' ' < "$ST_E2E/ledger-c0/events")" "identity parent-fallback "
     st_eq "e2e ledger sums both merges" \
         "$(sc_record_get "$ST_E2E/ledger-c1/repo/target/self-compile/ledger/summary.tsv" sum.step)" 60000
     st_eq "e2e ledger uploads compact records only" \
@@ -2762,19 +2748,35 @@ st_e2e() {
     # A PR measured in another environment is reproduced; a reproduced base
     # whose compiler bytes differ from the PR's base (same commit, as/ld and
     # workspace) fails the entry.
-    st_e2e_ledger_set e3 - 116000050100 key.valgrind=valgrind-old
+    st_e2e_ledger_set e3 - 116000050100 key.sde=sde-old
     st_eq "e2e ledger reproduces a PR from another environment" "$(st_e2e_ledger c0 "$ST_SET_C0" 900 e3)" "0 ok yes clean 1"
     st_eq "e2e ledger records the reproduction" \
         "$(sc_record_get "$ST_E2E/e3-c0/repo/target/self-compile/ledger/entry.tsv" own_source)" \
         "reproduced in the landed pair's identity"
-    st_e2e_ledger_set e4 - 116000050100 key.valgrind=valgrind-old
+    # The first merges after the counter changed: the parent's reference and a
+    # PR tested before it hold Cachegrind records. Both are measured again.
+    st_e2e_ledger_set counter - 116000050100
+    st_eq "prepare the last Cachegrind merge" "$(st_e2e_ledger c0 "$ST_SET_C0" 900 counter)" "0 ok yes clean 1"
+    (cd "$ST_E2E/counter-repo" &&
+        st_record "$ST_E2E/counter-art/id-9001/record.tsv" commit="$ST_SET_C0" tree="$(st_tree "$ST_SET_C0")" \
+            ir_count=116000050000 run.id=900 $ST_CACHEGRIND)
+    st_eq "a Cachegrind parent reference is measured again" \
+        "$(ST_FALLBACK_PARENT_IR=116000050000 st_e2e_ledger c1 "$ST_SET_C1" 901 counter)" "0 ok yes clean 2"
+    st_eq "only the Cachegrind parent is measured again" \
+        "$(tr '\n' ' ' < "$ST_E2E/counter-c1/events")" "identity parent-fallback "
+    st_e2e_ledger_set counter-pr - 116000050100 "$ST_CACHEGRIND"
+    st_eq "a PR tested under Cachegrind is reproduced" "$(st_e2e_ledger c0 "$ST_SET_C0" 900 counter-pr)" "0 ok yes clean 1"
+    st_eq "the Cachegrind PR's own cost is reproduced" \
+        "$(sc_record_get "$ST_E2E/counter-pr-c0/repo/target/self-compile/ledger/entry.tsv" own_source)" \
+        "reproduced in the landed pair's identity"
+    st_e2e_ledger_set e4 - 116000050100 key.sde=sde-old
     st_eq "e2e ledger fails a reproduced base with other compiler bytes" \
         "$(ST_FALLBACK_SHA=5555555555555555555555555555555555555555555555555555555555555555 st_e2e_ledger c0 "$ST_SET_C0" 900 e4)" \
         "1 comparability-failure yes unresolved 1"
     # The PR's B is the landed parent but was built with an older assembler:
     # neither PR comparison applies, so the ledger's own measurements of that
     # one commit (the parent and the reproduced B) must still agree.
-    st_e2e_ledger_set e5 - 116000050100 "key.valgrind=valgrind-old key.as=GNU-assembler-2.41"
+    st_e2e_ledger_set e5 - 116000050100 "key.sde=sde-old key.as=GNU-assembler-2.41"
     st_eq "e2e ledger compares the parent with the reproduced base" \
         "$(ST_FALLBACK_BASE_SHA=5555555555555555555555555555555555555555555555555555555555555555 st_e2e_ledger c0 "$ST_SET_C0" 900 e5)" \
         "1 comparability-failure yes unresolved 1"
@@ -2856,52 +2858,41 @@ st_e2e() {
     st_e2e_coalesced
     st_e2e_coalesced_unbuildable
     st_e2e_infrastructure_retry
-    st_e2e_ledger_set e6 - 116000050100 "key.valgrind=valgrind-old key.as=GNU-assembler-2.41"
+    st_e2e_ledger_set e6 - 116000050100 "key.sde=sde-old key.as=GNU-assembler-2.41"
     st_eq "e2e ledger accepts agreeing same-commit measurements" "$(st_e2e_ledger c0 "$ST_SET_C0" 900 e6)" "0 ok yes clean 1"
 
     st_e2e_ledger_set lazy-pair - 116000050100
-    st_eq "different runner identity remeasures both operands after install" \
-        "$(ST_RUNNER_VALGRIND=other-valgrind st_e2e_ledger c0 "$ST_SET_C0" 900 lazy-pair)" "0 ok yes clean 1"
+    st_eq "different runner identity remeasures both operands" \
+        "$(ST_RUNNER_SDE=sde-other st_e2e_ledger c0 "$ST_SET_C0" 900 lazy-pair)" "0 ok yes clean 1"
     st_eq "different runner pair ordering" \
-        "$(tr '\n' ' ' < "$ST_E2E/lazy-pair-c0/events")" "install identity pair parent-fallback identity base-fallback "
+        "$(tr '\n' ' ' < "$ST_E2E/lazy-pair-c0/events")" "identity pair parent-fallback identity base-fallback "
     # A runner whose kernel differs from the reference reuses it: the kernel is
-    # recorded, and Cachegrind does not measure it.
+    # recorded, and SDE does not count it.
     st_e2e_ledger_set lazy-kernel - 116000050100
     st_eq "a kernel-only runner difference reuses the reference" \
         "$(ST_RUNNER_KERNEL=other-kernel st_e2e_ledger c0 "$ST_SET_C0" 900 lazy-kernel)" "0 ok yes clean 1"
     st_eq "a kernel-only runner difference measures no pair" \
-        "$(tr '\n' ' ' < "$ST_E2E/lazy-kernel-c0/events")" "install identity parent-fallback "
+        "$(tr '\n' ' ' < "$ST_E2E/lazy-kernel-c0/events")" "identity parent-fallback "
     st_eq "a kernel-only runner difference takes the PR report" \
         "$(sc_record_get "$ST_E2E/lazy-kernel-c0/repo/target/self-compile/ledger/entry.tsv" own_source)" "PR report"
-    st_e2e_ledger_set lazy-failure - 116000050100
-    st_eq "failed package action cannot reach identity or measurement" \
-        "$(ST_TOOLS_FAILURE=yes st_e2e_ledger c0 "$ST_SET_C0" 900 lazy-failure)" "1 none none none none"
-    st_eq "failed action leaves no probe or measurement" "$(cat "$ST_E2E/lazy-failure-c0/events")" ""
-
     # A comparable reference pair can still require a PR reproduction. This
     # exercises the second identity branch independently of a parent miss.
     st_e2e_ledger_set lazy-reproduce - 116000050100
     st_eq "prepare predecessor for reproduction" "$(st_e2e_ledger c0 "$ST_SET_C0" 900 lazy-reproduce)" "0 ok yes clean 1"
     (cd "$ST_E2E/lazy-reproduce-repo" &&
-        st_e2e_pr_api "$ST_SET_C1" 51 "$ST_SHA_F" 7051 116000060300 116000050000 "$ST_SET_C0" key.valgrind=other-valgrind)
-    st_eq "PR-only identity mismatch requests installed tools" \
+        st_e2e_pr_api "$ST_SET_C1" 51 "$ST_SHA_F" 7051 116000060300 116000050000 "$ST_SET_C0" key.sde=sde-other)
+    st_eq "PR-only identity mismatch is reproduced" \
         "$(st_e2e_ledger c1 "$ST_SET_C1" 901 lazy-reproduce)" "1 numerical-failure yes unresolved 2"
-    st_eq "PR reproduction installs before its identity probe" \
-        "$(tr '\n' ' ' < "$ST_E2E/lazy-reproduce-c1/events")" "install identity base-fallback "
+    st_eq "PR reproduction probes the runner identity" \
+        "$(tr '\n' ' ' < "$ST_E2E/lazy-reproduce-c1/events")" "identity base-fallback "
 
     st_e2e_ledger_set lazy-stale - 116000050100
     st_eq "prepare predecessor for stale reference" "$(st_e2e_ledger c0 "$ST_SET_C0" 900 lazy-stale)" "0 ok yes clean 1"
     st_record "$ST_E2E/lazy-stale-art/id-9001/record.tsv" commit="$ST_SET_C0" \
         tree="$(git -C "$ST_E2E/lazy-stale-repo" rev-parse "$ST_SET_C0^{tree}")" \
-        ir_count=116000050000 run.id=900 key.valgrind=valgrind-old
+        ir_count=116000050000 run.id=900 key.sde=sde-old
     st_eq "incompatible parent reference falls back after setup" \
         "$(st_e2e_ledger c1 "$ST_SET_C1" 901 lazy-stale)" "1 numerical-failure yes unresolved 2"
-    st_eq "stale reference requests tools" "$(cat "$ST_E2E/lazy-stale-c1/outputs")" needs-tools=yes
-    st_e2e_ledger_set lazy-replay - 116000050100
-    st_eq "prepare predecessor for replay check" "$(st_e2e_ledger c0 "$ST_SET_C0" 900 lazy-replay)" "0 ok yes clean 1"
-    st_eq "prepared records cannot cross run attempts" \
-        "$(ST_COMPLETION_ATTEMPT=2 st_e2e_ledger c1 "$ST_SET_C1" 901 lazy-replay)" "1 none none none none"
-    st_eq "replayed preparation reaches no installation or identity" "$(cat "$ST_E2E/lazy-replay-c1/events")" ""
 }
 
 sc_self_test() {

@@ -152,29 +152,31 @@
 (define (prepend-field [field : Field] [rest : FieldList]) : FieldList
   (FieldList (+ rest.len 1) (MoreFields field (box rest))))
 
+;; Records hold a few fields, so each is inserted into its sorted place. Equal
+;; keys keep their source order.
 (define (finish-fields [values : FieldList]) : Value
   (let
     [count : i64 values.len]
-    [fields (__tl_make-array Field count)]
-    [keys (__tl_make-array String count)]
+    [data (__tl_make-array Field count)]
     [remaining : FieldList values]
     [i : i64 0]
     (while (< i count)
       (match remaining.links
         [(MoreFields head tail)
-          (set! (array-ref keys i) (string.copy (& head.key)))
-          (set! (array-ref fields i) head)
-          (set! remaining (deref tail))]
+          (let
+            [at : i64 i]
+            (while (and
+              (> at 0)
+              (key-less? (& head.key) (& (array-ref data (- at 1)).key)))
+              (set!
+                (array-ref data at)
+                (replace! (array-ref data (- at 1)) (Field "" (Null))))
+              (-= at 1))
+            (set! (array-ref data at) head)
+            (set! remaining (deref tail)))]
         [_ unit])
       (+= i 1))
-    (let
-      [indices (key-order (& keys))]
-      [data (__tl_make-array Field count)]
-      (for [i (iterator.range 0 count)]
-        (set!
-          (array-ref data i)
-          (replace! (array-ref fields (array-ref indices i)) (Field "" (Null)))))
-      (Record (box (FieldSeq data count))))))
+    (Record (box (FieldSeq data count)))))
 
 (defenum Lookup
   (Found Value)

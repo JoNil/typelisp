@@ -829,13 +829,14 @@ embedded_offsets() {
 
 # surface_fallback LABEL IDENTITY STALE: make the compiler that a tree whose
 # identity file holds STALE instead of IDENTITY builds, and verify that its
-# compile of the arithmetic fixture falls back to the source prelude. The two
-# identity files reach the compiler as one `include-str` literal each, compared
-# with the embedded image's key at run time, so replacing that literal in the
-# linked profile CLI yields the stale compiler without a self-compile. The
-# image carries its own copy of the producer identity, which must stay: only
-# the one copy outside the image is replaced. Assembly parity against
-# SURFACE_SOURCE_ASM is checked after join.
+# compile of the arithmetic fixture falls back to the source prelude. Each
+# identity file reaches the compiler as one named 40-byte static array, compared
+# with the embedded image's key at run time, so replacing those bytes in the
+# linked profile CLI yields the stale compiler without a self-compile. No other
+# data shares them, as it could with a string literal; the compiler-commit-stamp-field
+# CLI case checks that. The image carries its own copy of the producer
+# identity, which must stay: only the one copy outside the image is replaced.
+# Assembly parity against SURFACE_SOURCE_ASM is checked after join.
 surface_fallback() {
     _sf=$WORKDIR/surface-$1
     _sf_bin=$_sf-profile$NL_BIN_EXT

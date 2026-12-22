@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/slice_constructor_length.tl	stage2-global-initializers	@corpus	The runtime.d slice-constructor-length cases run every constructor form at each backend mode and optimization level.

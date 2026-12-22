@@ -1,0 +1,53 @@
+# #12454: loop unswitching refuses a loop that touches an address-taken value,
+# and only such a loop. `clean` and `taken` are the same loop; `taken` also
+# takes the address of the parameter it adds. The results at -O0, -O1, -O2 and
+# -Os are pinned by tests/addr-taken-matrix/12454-*.tl.
+
+args --stdlib-root {{root}}/stdlib
+
+file unswitch_addr_taken.tl
+(import stdlib.io)
+
+(define (clean [xs : (&mut (__tl_dyn-array i64))] [n : i64] [flag : bool] [q : i64]) : i64
+  (let
+    [i : i64 0]
+    [t : i64 0]
+    (while (< i n)
+      (when flag (set! (array-ref xs (bit-and i 7)) t))
+      (set! t (+ t q))
+      (when flag (set! (array-ref xs (bit-and i 3)) i))
+      (set! i (+ i 1)))
+    t))
+
+(define (taken [xs : (&mut (__tl_dyn-array i64))] [n : i64] [flag : bool] [q : i64]) : i64
+  (let
+    [i : i64 0]
+    [t : i64 0]
+    [p : (MutPtr i64) (unsafe (ptr-addr-of q))]
+    (while (< i n)
+      (when flag (set! (array-ref xs (bit-and i 7)) t))
+      (set! t (+ t q))
+      (unsafe (ptr-write! p (+ i 10)))
+      (when flag (set! (array-ref xs (bit-and i 3)) i))
+      (set! i (+ i 1)))
+    t))
+
+(define (main) : i64
+  (let
+    [a : i64 (io.arg-count)]
+    [xs : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    ;; A function value keeps both functions out of line.
+    [f (if (> a 1) taken clean)]
+    (io.println "{}" (f (&mut xs) (+ a 3) (> a 1) a))
+    0))
+end-file
+
+case unswitch-refuses-only-address-taken
+source {{work}}/unswitch_addr_taken.tl
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_unswitch_addr_taken_clean
+match __licm_false:$
+in fn _tl_unswitch_addr_taken_taken
+not-match __licm_false
+match ^[[:space:]]+ret$

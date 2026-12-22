@@ -1,0 +1,442 @@
+# A stdlib template instance is one module, whichever file makes it first. When
+# a stdlib module a library reads (here `stdlib.env`) makes an instance the
+# library's own modules import too, the library owns it: its archive defines it
+# and its interface lists it (#12445). A library that only reads such a stdlib
+# module still records it as a provider. Each application runs cold and warm on
+# the default and the source route with one result, outside any stdlib tree.
+do none
+target -
+opt 0 1 2 s
+
+# The issue repro, with the application making the instance too, in both orders.
+case c415-instance-env
+file private/keep.txt
+keep
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.env)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(define (here) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "x")
+    (svec.len (& v))))
+(define (answer) : i64 (+ 6 (here)))
+end-file
+file an/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file an/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(import dep.src.lib as dep)
+(define (here) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "x")
+    (svec.len (& v))))
+(define (main) : i64 (+ (dep.answer) (here)))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(define (here) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "x")
+    (svec.len (& v))))
+(define (main) : i64 (+ (dep.answer) (here)))
+end-file
+cwd private
+step an-default-cold
+sh rm -rf "{{dir}}/an/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step an-default-warm
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step an-source-cold
+sh rm -rf "{{dir}}/an/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step an-source-warm
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step ad-default-cold
+sh rm -rf "{{dir}}/ad/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 8
+step ad-default-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 8
+step ad-source-cold
+sh rm -rf "{{dir}}/ad/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 8
+step ad-source-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 8
+step da-default-cold
+sh rm -rf "{{dir}}/da/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 8
+step da-default-warm
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 8
+step da-source-cold
+sh rm -rf "{{dir}}/da/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 8
+step da-source-warm
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 8
+
+# Other stdlib modules that make the instance first.
+case c415-instance-process
+file private/keep.txt
+keep
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.process)
+(import stdlib.args)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(define (here) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "x")
+    (svec.len (& v))))
+(define (answer) : i64 (+ 6 (here)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd private
+step app-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-default-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-source-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# A second template: its instance is made by the library alone.
+case c415-instance-hashmap
+file private/keep.txt
+keep
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.env)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(import stdlib.hashmap)
+(import (hashmap.hashmap String i64) as names)
+(define (here) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "x")
+    (svec.len (& v))))
+(define (answer) : i64
+  (let
+    [m : names.Map (names.with-capacity 8)]
+    (names.insert-ref! (&mut m) "a" 1)
+    (+ 5 (here) (names.len (& m)))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd private
+step app-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-default-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-source-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# A template that adds declarations to an instance `stdlib.env` made first.
+case c415-instance-sort
+file private/keep.txt
+keep
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.env)
+(import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(import stdlib.sort)
+(import (sort.vec String) as ssort)
+(define (first) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "bb")
+    (svec.push-ref! (&mut v) "a")
+    (ssort.sort! (&mut v) sort.string-less?)
+    (string.string-length (svec.get (& v) 0 ""))))
+(define (answer) : i64 (+ 6 (first)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(import dep.src.lib as dep)
+(define (here) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "x")
+    (svec.len (& v))))
+(define (main) : i64 (+ (dep.answer) (here)))
+end-file
+cwd private
+step app-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-default-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-source-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step ad-default-cold
+sh rm -rf "{{dir}}/ad/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 8
+step ad-default-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 8
+step ad-source-cold
+sh rm -rf "{{dir}}/ad/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 8
+step ad-source-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 8
+
+# A library that only reads the stdlib module does not own its instances, so it
+# links beside another such library and beside one that owns the instance.
+case c415-instance-provider
+file private/keep.txt
+keep
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.env)
+(define (answer) : i64 7)
+end-file
+file two/typelisp.pkg
+(package (name "two") (version "1") (kind lib))
+end-file
+file two/src/lib.tl
+(import stdlib.env)
+(define (answer) : i64 7)
+end-file
+file own/typelisp.pkg
+(package (name "own") (version "1") (kind lib))
+end-file
+file own/src/lib.tl
+(import stdlib.env)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(define (here) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "x")
+    (svec.len (& v))))
+(define (answer) : i64 (+ 6 (here)))
+end-file
+file both/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (two "../two")))
+end-file
+file both/src/main.tl
+(import dep.src.lib as d) (import two.src.lib as t) (define (main) : i64 (+ (d.answer) (t.answer)))
+end-file
+file mixed/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (own "../own")))
+end-file
+file mixed/src/main.tl
+(import dep.src.lib as d) (import own.src.lib as o) (define (main) : i64 (+ (d.answer) (o.answer)))
+end-file
+cwd private
+step both-default-cold
+sh rm -rf "{{dir}}/both/target" "{{dir}}/dep/target" "{{dir}}/own/target" "{{dir}}/two/target"
+run run --manifest-path "{{dir}}/both/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 14
+step both-default-warm
+run run --manifest-path "{{dir}}/both/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 14
+step both-source-cold
+sh rm -rf "{{dir}}/both/target" "{{dir}}/dep/target" "{{dir}}/own/target" "{{dir}}/two/target"
+run run --manifest-path "{{dir}}/both/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step both-source-warm
+run run --manifest-path "{{dir}}/both/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step mixed-default-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/mixed/target" "{{dir}}/own/target" "{{dir}}/two/target"
+run run --manifest-path "{{dir}}/mixed/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 14
+step mixed-default-warm
+run run --manifest-path "{{dir}}/mixed/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 14
+step mixed-source-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/mixed/target" "{{dir}}/own/target" "{{dir}}/two/target"
+run run --manifest-path "{{dir}}/mixed/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step mixed-source-warm
+run run --manifest-path "{{dir}}/mixed/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+
+# The application makes the instance in one file and reads the library that owns
+# it only in another, in both orders: one definition is linked.
+case c415-instance-second-file
+hosts linux
+file private/keep.txt
+keep
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.env)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(define (here) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "x")
+    (svec.len (& v))))
+(define (answer) : i64 (+ 6 (here)))
+end-file
+file first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file first/src/main.tl
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(import src.other as o)
+(define (here) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "x")
+    (svec.len (& v))))
+(define (main) : i64 (+ (o.from-dep) (here)))
+end-file
+file first/src/other.tl
+(import dep.src.lib as dep) (define (from-dep) : i64 (dep.answer))
+end-file
+file last/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file last/src/main.tl
+(import src.other as o)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(define (here) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "x")
+    (svec.len (& v))))
+(define (main) : i64 (+ (o.from-dep) (here)))
+end-file
+file last/src/other.tl
+(import dep.src.lib as dep) (define (from-dep) : i64 (dep.answer))
+end-file
+cwd private
+step first-default-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/first/target"
+run run --manifest-path "{{dir}}/first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 8
+step first-default-warm
+run run --manifest-path "{{dir}}/first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 8
+step first-default-symbols
+exec nm "{{dir}}/first/target/dev/app"
+stdout count = 1 vector_(2e)?generated_(2e)?String_(2f)?push_(2d)?ref_(bang|21)$
+step first-source-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/first/target"
+run run --manifest-path "{{dir}}/first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 8
+step first-source-warm
+run run --manifest-path "{{dir}}/first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 8
+step first-source-symbols
+exec nm "{{dir}}/first/target/dev/app"
+stdout count = 1 vector_(2e)?generated_(2e)?String_(2f)?push_(2d)?ref_(bang|21)$
+step last-default-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/last/target"
+run run --manifest-path "{{dir}}/last/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 8
+step last-default-warm
+run run --manifest-path "{{dir}}/last/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 8
+step last-default-symbols
+exec nm "{{dir}}/last/target/dev/app"
+stdout count = 1 vector_(2e)?generated_(2e)?String_(2f)?push_(2d)?ref_(bang|21)$
+step last-source-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/last/target"
+run run --manifest-path "{{dir}}/last/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 8
+step last-source-warm
+run run --manifest-path "{{dir}}/last/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 8
+step last-source-symbols
+exec nm "{{dir}}/last/target/dev/app"
+stdout count = 1 vector_(2e)?generated_(2e)?String_(2f)?push_(2d)?ref_(bang|21)$
