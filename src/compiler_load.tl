@@ -18372,11 +18372,14 @@
         inner-box)]
     [_ false]))
 
+;; Only an executable's entry `main` is unowned: lowering gives a `main` without
+;; a path the symbol `main`. In a library it is a declaration like any other.
 (define (compiler-load-package-owned-paths-for-decls
   [package-owner : (& str)]
   [package-root : (& str)]
   [stdlib-roots : (& svec.Vec)]
   [entry-path : (& str)]
+  [emit-entry : bool]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]) : ast.AstDeclPathList
   (let
@@ -18406,10 +18409,12 @@
             index
             cbi.compiler-builtin-id-fix-empty)]
         [owned-path-id : i64
-          (if (compiler-load-package-owned-decl-entry-main-normalized?
-            (& normalized-entry-path)
-            (& decl-path)
-            (ast.ast-decl-list-ref-borrowed decls index))
+          (if (and
+            emit-entry
+            (compiler-load-package-owned-decl-entry-main-normalized?
+              (& normalized-entry-path)
+              (& decl-path)
+              (ast.ast-decl-list-ref-borrowed decls index)))
             cbi.compiler-builtin-id-fix-empty
             (compiler-load-package-owned-path-cached!
               (&mut owned-cache)

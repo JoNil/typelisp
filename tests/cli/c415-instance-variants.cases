@@ -1,0 +1,147 @@
+# A library owns its instance of a stdlib template while the prebuilt stdlib has
+# a copy of the same instance. An application that reaches both copies links them
+# (#12564): on Windows every name both objects define is a collision. Each
+# application runs cold and warm on the default and the source route.
+do none
+target -
+opt 0 1 2 s
+
+# The application calls a stdlib function that uses the stdlib's copy.
+case c415-instance-variants-string
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(define (answer) : i64 (let [v : svec.Vec (svec.new)] (svec.push-ref! (&mut v) "abc") (+ 6 (svec.len (& v)))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.env) (import dep.src.lib as dep) (define (main) : i64 (begin (env.path-split "a") (dep.answer)))
+end-file
+cwd app
+step default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# Another instance, passed from the library to the stdlib.
+case c415-instance-variants-i64
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.vector)
+(import (vector.vector i64) as ivec)
+(define (weights) : ivec.Vec (let [v : ivec.Vec (ivec.new)] (ivec.push-ref! (&mut v) 3) v))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.random) (import dep.src.lib as dep) (define (main) : i64 (let [w (dep.weights)] (match (random.weighted-index-vec (random.seed 1) (& w)) [(OkRandomWeightedIndex _ n) (+ n 7)] [(ErrRandomWeightedIndex _) 1])))
+end-file
+cwd app
+step default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# The application matches payload-free variants of the instance itself.
+case c415-instance-variants-match
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(define (fresh) : svec.Vec (svec.new))
+(define (pop-one [v : (&mut svec.Vec)]) : svec.Pop (svec.pop-ref! v))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.env)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(import dep.src.lib as dep)
+(define (end [v : (&mut svec.Vec)]) : i64 (match (svec.pop-ref! v) [(Ok _) 1] [(Empty) 7]))
+(define (main) : i64 (let [v : svec.Vec (dep.fresh)] (env.path-split "a") (match (dep.pop-one (&mut v)) [(Ok _) 1] [(Empty) (end (&mut v))])))
+end-file
+cwd app
+step default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# The same in a macro of the library, and in a value it returns.
+case c415-instance-variants-macro
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(define (fresh) : svec.Vec (svec.new))
+(defmacro (pop-or [v : Expr] [other : Expr]) : Expr `(match (svec.pop-ref! ,v) [(Ok _) 1] [(Empty) ,other]))
+(define (none) : svec.Pop (svec.Pop.Empty))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.env)
+(import dep.src.lib as dep)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(define (main) : i64 (let [v : svec.Vec (dep.fresh)] (env.path-split "a") (match (dep.none) [(Ok _) 1] [(Empty) (dep.pop-or (&mut v) 7)])))
+end-file
+cwd app
+step default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7

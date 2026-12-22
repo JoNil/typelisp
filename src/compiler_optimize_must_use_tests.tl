@@ -263,7 +263,6 @@
           "compiler_float"
           "CompilerFiniteCastResult"
           false)
-        (OptimizeMustUseDecision "compiler_optimize" "OptRewriteVerdict" false)
         (OptimizeMustUseDecision
           "compiler_optimize"
           "OptLoopPreheadersPlan"

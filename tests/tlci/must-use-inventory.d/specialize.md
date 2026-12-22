@@ -42,5 +42,7 @@ Exclusions:
   outcome.
 - `SpecTemplate`, `SpecCallTarget`, `SpecValueBinding`, `SpecTypeBinding` and
   `SpecBinderScope` are values and bindings.
+- `SpecShadowIndex` selects template slots or runtime name lookup during
+  scope activation and carries no error.
 - `SpecHeldFailure` is the `held` field of `SpecSubstWalk`, never a returned
   value; the walk turns a held diagnostic into its `Err` when it ends.

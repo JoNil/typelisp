@@ -24,6 +24,7 @@
 (import compiler_profile_state as profile_state)
 (import stdlib.io)
 (import stdlib.byte_buf)
+(import stdlib.byte_buf_core)
 (import stdlib.arena)
 (import stdlib.comptime)
 (import stdlib.hashmap)
@@ -5986,7 +5987,7 @@
     [body : i64 (ir.compiler-ir-label "bce_span_probe_body")]
     [body-labels : opt.OptLabelSet (opt.opt-label-add (Nil) body)]
     (and
-      (string.eq (opt.opt-bce-mb-suffix false) "__bce_fast")
+      (string.eq (opt.opt-bce-mb-suffix) "__bce_fast")
       (string.eq
         (ir.compiler-ir-label-text
           (opt.opt-licm-unswitch-clone-label body-labels body))
@@ -12095,8 +12096,7 @@
       (& globals)
       (& opt-test-representations))))
 
-(test
-  c179-phi-pre-stride-add-join-loop
+(define (opt-c179-test-phi-pre-join-loop) : unit
   ;; 1c + 1a + 1b: sift-down diamond with right evaluated before left, empty
   ;; forwarding block `fwd`, missing edge `only_left`, and loop header `hdr`
   ;; whose back-edge carries the companion pointer phi from `join`.
@@ -12173,6 +12173,8 @@
       (opt-c179-count-block-loads (& out) "only_left")
       1
       "phi_pre materializes load on missing edge")))
+
+(test c179-phi-pre-stride-add-join-loop (opt-c179-test-phi-pre-join-loop))
 
 (test
   c179-phi-pre-soundness-guards
@@ -21391,7 +21393,12 @@
          }")]
     [summary (opt.opt-inline-callee-summary-compute (& callee) false 0)]
     [small (irt.blocks "entry:\n%1 = call fits(%0, 3) : bool\nreturn %1")]
-    [small-facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
+    [small-facts
+      (opt.opt-inline-context
+        (opt-inline-pos-caller-name)
+        false
+        false
+        (& small))]
     [buf (byte_buf.append-string (byte_buf.new) "entry:\n")]
     (opt.opt-inline-checked-record-literals!
       (& small)
@@ -21425,7 +21432,12 @@
       [large
         (irt.blocks
           (byte_buf.to-string (byte_buf.append-string buf "return %1")))]
-      [large-facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
+      [large-facts
+        (opt.opt-inline-context
+          (opt-inline-pos-caller-name)
+          false
+          false
+          (& large))]
       (test.assert-true
         (not
           (opt.opt-inline-short-predicate?
@@ -21435,7 +21447,7 @@
             (& callee)
             (& summary)))
         "many small groups cannot flood candidate ranking")
-      (opt.opt-inline-caller-walk-unpublish!))
+      (opt.opt-inline-checked-literal-table-reset!))
     (opt.opt-inline-checked-record-literals!
       (& small)
       (& (ir.CompilerIrCallArgs.Nil)))))
@@ -21754,8 +21766,7 @@
 ;; sites inside were scanned once in the absorbed body's own text, where the
 ;; depth floor refused every one of them, and in the caller nothing offered a
 ;; verdict on them at all. So a caller whose first walk absorbed a body is
-;; rescanned exactly as a caller whose rounds kept one is
-;; (opt-inline-checked-absorb-exposed-sites?).
+;; rescanned when the pass returns a seed for the next generation.
 ;;
 ;; The absorbed body is the wide single-site callee of the absorb fixtures --
 ;; ten parameters, 220 instructions, a loop -- padded past the cost band's
@@ -21978,7 +21989,12 @@
 (define (compiler-optimize-inline-rescan-loop-nest-ok?) : bool
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
-    [facts (opt.opt-inline-context symbols.main false)]
+    [facts
+      (opt.opt-inline-context
+        symbols.main
+        false
+        false
+        (& (ir.compiler-ir-block-list-empty)))]
     [_reset : unit (opt.opt-inline-static-caller-begin!)]
     [cyclic : ir.CompilerIrBlockList
       (let
@@ -24979,7 +24995,12 @@
 (define (opt-inline-pos-site [mode : i64] [position : i64] [name : String]) : i64
   (let
     [blocks : ir.CompilerIrBlockList (opt-inline-pos-blocks mode)]
-    [facts (opt.opt-inline-context (opt-inline-pos-caller-name) false)]
+    [facts
+      (opt.opt-inline-context
+        (opt-inline-pos-caller-name)
+        false
+        false
+        (& blocks))]
     (set! facts.site.label (ir.compiler-ir-label (& name)))
     (opt.opt-inline-checked-position-class (&mut facts) (& blocks) position)))
 
@@ -28943,9 +28964,10 @@
         callee-name
         (opt-inline-loop-site-entry-instrs))]
     ;; Interleave three walks with the same symbol but different bodies.
-    [flat (opt.opt-inline-context symbols.main false)]
-    [recursive (opt.opt-inline-context symbols.main false)]
-    [loop (opt.opt-inline-context symbols.main false)]
+    [flat (opt.opt-inline-context symbols.main false false (& flat-blocks))]
+    [recursive
+      (opt.opt-inline-context symbols.main false false (& recursive-blocks))]
+    [loop (opt.opt-inline-context symbols.main false false (& loop-blocks))]
     (set! loop.site.label (ir.compiler-ir-label "body"))
     (and
       (opt.opt-inline-caller-loop-free? (&mut flat) (& flat-blocks))
@@ -40204,13 +40226,14 @@
         (ir.ir-instr-vector-compare 6 (Lt) (Var 10) (Var 11) 4 (I64))
         (irt.instr "branch %0, cold, latch")))))
 
-;; The sibling producer does not dominate the right arm. Its dependent binop
-;; and compare have outside-loop uses (and are therefore hot), but may not move
-;; because their operands remain loop definitions rather than hoisted defs.
+;; The sibling producer does not dominate the right arm, and the latch redefines
+;; it as mutable SPMD state does. The dependent binop and compare have
+;; outside-loop uses (and are therefore hot), but may not move.
 (define (opt-licm-simd-sibling-blocks) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
     (irt.blocks
       "latch:
+               %4 = splat %2 lanes 4 : i64
                branch %0, loop, exit
              exit:
                %7 = vector_reduce_sum %5 lanes 4 : i64
@@ -46539,6 +46562,56 @@ exit:
       exit
       "
 }")))
+
+;; A copy of a one-block loop reads each loop phi as the previous copy's back
+;; value. BACK is what %11 carries into the next trip.
+(define (opt-unroll-carried-value-unrolls? [back : String]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @unroll_carried(n=%0:i64, dst=%1:i64, src=%2:i64) -> i64 vars 13 {
+entry:
+  jump body
+body:
+  %3 = phi [0, entry], [%9, body] : i64
+  %11 = phi [7, entry], ["
+          back
+          ", body] : i64
+  %4 = gep %1, %3 : i64
+  %6 = gep %2, %3 : i64
+  %7 = load %6 : i64
+  store_ptr %4, %11 : i64
+  %9 = add %3, 1 : i64
+  %10 = lt %9, %0 : bool
+  branch %10, body, exit
+exit:
+  return %3
+}"))]
+    [out : ir.CompilerIrFunction
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& func)
+        (& opt-test-representations))]
+    (match (opt.opt-cfg-find-block-ref
+      (opt.opt-function-blocks out)
+      (ir.compiler-ir-label "body__unroll_guard"))
+      [(Some _) true]
+      [(No) false])))
+
+;; A `Global` operand reads a cell the loop's stores can change, so a copy that
+;; carried it as an operand would read the cell at another time.
+(test
+  unroll-refuses-carried-global
+  (test.assert-true
+    (opt-unroll-carried-value-unrolls? "%7")
+    "a carried var unrolls")
+  (test.assert-true
+    (opt-unroll-carried-value-unrolls? "3")
+    "a carried literal unrolls")
+  (test.assert-true
+    (not (opt-unroll-carried-value-unrolls? "@carried_cell"))
+    "a carried global cell is refused"))
 
 (define (opt-unroll-done-test-instrs
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -58558,11 +58631,10 @@ done:
     (allocation_profile.compiler-allocation-profile-arena-bump-bytes
       (array-ref regions.arenas slot))))
 
-;; A homed candidate that fails its verify leaves the carried function's home
-;; alone and returns to the work arena; a verified one moves the carried
-;; function into the other home. The failing input is a well-shaped counted loop
-;; whose exit returns a value nothing defines, so every rewrite of it fails the
-;; verify the scan runs after copying it into a home.
+;; Every homed candidate moves the carried function into the other home and
+;; returns to the work arena, whatever the full verifier says of it. The first
+;; input is a well-shaped counted loop whose exit returns a value nothing
+;; defines, so every rewrite of it fails the check.
 (define (opt-rotate-ssa-homed-scan
   [regions : (&mut regions opt.OptRoundRegions)]
   [frame : i64]
@@ -58593,7 +58665,7 @@ done:
         (opt.opt-cfg-natural-loops-ref (& loops-guard))))))
 
 (test
-  opt-rotate-ssa-homed-candidate-commits-only-when-verified
+  opt-rotate-ssa-homed-candidates-alternate-homes
   (let
     [debug : opt.CompilerOptDebugScope
       (opt.compiler-opt-debug-enter!
@@ -58606,6 +58678,7 @@ done:
     (opt.opt-round-regions-enter-work! (& regions))
     (let
       [home-base : i64 (opt-round-region-test-bytes (& regions) 1)]
+      [_capture : unit (opt.opt-rewrite-ice-capture! true)]
       [failed : opt.OptFunctionCtxMaybe
         (opt-rotate-ssa-homed-scan
           (&mut regions)
@@ -58624,6 +58697,8 @@ done:
                jump header
              exit:
                return %5"))]
+      [report : String (opt.opt-rewrite-ice-last)]
+      [_release : unit (opt.opt-rewrite-ice-capture! false)]
       [failed-home : i64 regions.holder]
       [failed-copied : i64 (opt-round-region-test-bytes (& regions) 1)]
       [failed-in-work? : bool
@@ -58643,20 +58718,27 @@ done:
       (opt.compiler-opt-debug-leave! debug)
       (test.assert-true
         (match failed
-          [(No) true]
-          [(Some _ _) false])
-        "a candidate that fails its verify is refused")
+          [(No) false]
+          [(Some _ _) true])
+        "a candidate the check rejects is banked all the same")
+      (test.assert-true
+        (string.contains
+          (& report)
+          "internal error: pass `rotate_ssa` rewrote function `rotate_ssa_homed`, which was already invalid")
+        "and reported")
       (test.assert-true
         (> failed-copied home-base)
         "after its rewrite was copied into the free home")
-      (test.assert-i64-eq failed-home 0 "and leaves the carried home alone")
-      (test.assert-true failed-in-work? "and returns to the work arena")
+      (test.assert-i64-eq failed-home 1 "which now holds the carried function")
+      (test.assert-true
+        failed-in-work?
+        "and the scan returns to the work arena")
       (test.assert-true
         (match banked
           [(No) false]
           [(Some _ _) true])
         "a verified candidate is banked")
-      (test.assert-i64-eq banked-home 1 "in the free home")
+      (test.assert-i64-eq banked-home 2 "in the other home")
       (test.assert-true
         banked-in-work?
         "and the scan returns to the work arena"))))
@@ -60967,9 +61049,65 @@ done:
       (return 76))
     42))
 
+;; One pipeline round leaves this function work: the second round folds the
+;; compare the first one's straightening exposes.
+(define (opt-fixed-point-two-round-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @two_rounds(n=%0:i64) -> i64 vars 10 {
+     entry:
+       %1 = lt 0, 1 : i64
+       branch %1, a, b
+     a:
+       jump j
+     b:
+       jump j
+     j:
+       %2 = phi [1, a], [2, b] : i64
+       %3 = add %0, %2 : i64
+       %4 = add %0, 1 : i64
+       %5 = eq %3, %4 : i64
+       branch %5, x, y
+     x:
+       jump k
+     y:
+       jump k
+     k:
+       %6 = phi [%3, x], [%4, y] : i64
+       %7 = add %6, 1 : i64
+       %8 = add %4, 1 : i64
+       %9 = add %7, %8 : i64
+       return %9
+     }"))
+
 (define (compiler-optimize-fixed-point-self-test) : i64
   (let
-    [func : ir.CompilerIrFunction (opt-test-function (opt-fixed-point-instrs))]
+    [two-rounds : ir.CompilerIrFunction (opt-fixed-point-two-round-function)]
+    [two-rounds-valid? : bool
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& two-rounds))))]
+    [first-round : ir.CompilerIrFunction
+      (opt.optimize-function-once-with-summaries
+        (ast.ast-node-pool-reader-context-current)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (ir.clone-compiler-ir-function (& two-rounds))
+        (opt.opt-program-summaries-empty)
+        (& opt-test-representations))]
+    [all-rounds : ir.CompilerIrFunction
+      (opt-test-optimize-function
+        (ast.ast-node-pool-reader-context-current)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        two-rounds)]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "fixed")
+        (irt.params "n=%0:i64")
+        (I64)
+        5
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (opt-fixed-point-instrs)))
+        Ordinary
+        false)]
     [once : ir.CompilerIrFunction
       (opt.optimize-function-once-with-summaries
         (ast.ast-node-pool-reader-context-current)
@@ -60993,16 +61131,21 @@ done:
         (ir.clone-compiler-ir-program (& optimized-program))
         3)]
     (cond
-      [(not (= (ir.compiler-ir-instr-seq-count once-instrs) 4)) 1]
-      [(not (= (opt-count-arith-instr-seq once-instrs) 3)) 2]
-      [(not (= (ir.compiler-ir-instr-seq-count fixed-instrs) 3)) 3]
-      [(not (= (opt-count-arith-instr-seq fixed-instrs) 2)) 4]
+      [(!= (ir.compiler-ir-instr-seq-count once-instrs) 3) 1]
+      [(!= (opt-count-arith-instr-seq once-instrs) 2) 2]
+      [(!= (ir.compiler-ir-instr-seq-count fixed-instrs) 3) 3]
+      [(!= (opt-count-arith-instr-seq fixed-instrs) 2) 4]
       [(not
           (opt-test-program-eq
             (ast.ast-node-pool-reader-type-segment-bases)
             (& optimized-program)
             (& again-program)))
         5]
+      [(not two-rounds-valid?) 6]
+      [(<=
+          (opt.opt-blocks-instr-count (opt.opt-function-blocks first-round))
+          (opt.opt-blocks-instr-count (opt.opt-function-blocks all-rounds)))
+        7]
       [else 42])))
 
 (define (opt-direct-call-count
@@ -66922,7 +67065,7 @@ done:
 ;;   * `opt-loop-call-pred-in-version-namespace?` forced true -> code 30 (F4
 ;;     wrongly rewrites).
 ;;   * `opt-loop-call-shape-step`'s `(= step 1)` dropped -> code 50 (F6).
-;;   * `opt-loop-call-shape-cond`'s `opt-unroll-invariant-bound?` forced true
+;;   * `opt-loop-call-shape-cond`'s `opt-var-set-invariant-bound?` forced true
 ;;     -> code 60 (F7).
 ;;   * `opt-loop-call-shape-scan` given the unroller's extra "the compare's only
 ;;     in-block use is the terminator" gate -> code 41 (F5 stops rewriting)
@@ -70231,11 +70374,6 @@ done:
       (& func)
       (& opt-test-representations))
       [(Result next _) next])))
-
-(define (opt-lp-has-block? [blocks : ir.CompilerIrBlockList] [label : String]) : bool
-  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label (& label)))
-    [(No) false]
-    [(Some _) true]))
 
 ;; --- promotion across a summarized global-clean call -------------------------
 ;;
@@ -77929,8 +78067,7 @@ return 0" true)
     false))
 
 ;; loop_k of the single-block bce fixture: i/acc phis, acc += i, one derivable
-;; counter BoundsCheck, i += 1, i' < n -- the shape the pass versions
-;; check-free (variant 1 of opt-bce-version-test-blocks).
+;; counter BoundsCheck, i += 1, i' < n.
 (define (opt-loop-budget-bce-loop-block [k : i64] [exit-label : i64]) : ir.CompilerIrBlock
   (let
     [c : i64 (+ 3 (* 6 k))]
@@ -78077,7 +78214,7 @@ return 0" true)
       [(not (= (ir.compiler-ir-block-list-count round2-out) 19)) 7]
       [else 42])))
 
-(define (compiler-optimize-loop-budget-verify-stop-self-test) : i64
+(define (compiler-optimize-loop-budget-unverified-self-test) : i64
   (let
     [clean-out : ir.CompilerIrBlockList
       (let
@@ -78088,7 +78225,8 @@ return 0" true)
             (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [broken : ir.CompilerIrFunction (opt-loop-budget-unroll-function 2 true)]
-    [stopped : ir.CompilerIrFunction
+    [_capture : unit (opt.opt-rewrite-ice-capture! true)]
+    [unrolled : ir.CompilerIrFunction
       (match (opt.opt-unroll-function-budget-result
         (&mut (opt.opt-clone-spans-empty))
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -78097,23 +78235,30 @@ return 0" true)
         (opt.opt-loop-apply-budget)
         (& opt-test-representations))
         [(Result result _) result])]
-    [stopped-out (opt.opt-function-blocks stopped)]
+    [report : String (opt.opt-rewrite-ice-last)]
+    [_release : unit (opt.opt-rewrite-ice-capture! false)]
+    [broken-out (opt.opt-function-blocks unrolled)]
     (cond
       ;; control: both loops of the clean fixture unroll (guard, group and
       ;; zero-trip check X each).
-      [(not (= (ir.compiler-ir-block-list-count clean-out) 13)) 1]
-      ;; The first loop's rewrite fails the post-application verify (an
-      ;; unrelated duplicate var definition), so the pass stops
-      ;; conservatively: the failed application rolls back whole and the
-      ;; second loop is never attempted -- the original blocks return
-      ;; untouched, with no partial rewrite left behind.
-      [(not (= (ir.compiler-ir-block-list-count stopped-out) 5)) 2]
+      [(!= (ir.compiler-ir-block-list-count clean-out) 13) 1]
+      ;; An unrelated duplicate var definition fails the check of every
+      ;; application. That never changes what the pass does: both loops unroll
+      ;; as in the clean fixture.
+      [(!= (ir.compiler-ir-block-list-count broken-out) 13) 2]
       [(match (opt.opt-cfg-find-block-ref
-          stopped-out
-          (ir.compiler-ir-label "loop0__unroll_body"))
-          [(No) false]
-          [(Some _) true])
+          broken-out
+          (ir.compiler-ir-label "loop1__unroll_body"))
+          [(No) true]
+          [(Some _) false])
         3]
+      ;; Outside this capture `--verify-ir` stops at the first of them, and
+      ;; does not blame the unroller.
+      [(not
+          (string.contains
+            (& report)
+            "pass `unroll` rewrote function `loop_budget_unroll_fixture`, which was already invalid when it reached the pass"))
+        4]
       [else 42])))
 
 (define (compiler-optimize-loop-budget-pipeline-self-test) : i64
@@ -78135,11 +78280,11 @@ return 0" true)
     "three eligible loops unroll in one invocation; second invocation is a no-op"))
 
 (test
-  loop-budget-verify-stop
+  loop-budget-unverified-input
   (test.assert-i64-eq
-    (compiler-optimize-loop-budget-verify-stop-self-test)
+    (compiler-optimize-loop-budget-unverified-self-test)
     42
-    "a verifier rejection stops the pass with the last verified state, no partial rewrite"))
+    "a rewrite the verifier rejects neither stops the pass nor rolls back"))
 
 (test
   loop-budget-pipeline
@@ -85298,6 +85443,9 @@ exit:
     [original-labels : u64
       (unsafe
         (ptr->int (__tl_array-data context.doms.index.labels)))]
+    [fresh : ir.CompilerIrFunction (opt-loop-call-test-fixture)]
+    [fresh-context : opt.OptCfgContext
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& fresh)))]
     (match (opt.opt-loop-call-function-with-context-result
       opt-loop-call-test-keep
       context
@@ -85315,14 +85463,15 @@ exit:
               (ptr->int (__tl_array-data kept-context.doms.index.labels))))
           "no candidate preserves context identity")
         ;; #9013: the input verifies, so the deliberately rejected rewrite is an
-        ;; internal error; captured here, the commit still returns its input.
+        ;; internal error; captured here, the commit still returns the rewrite,
+        ;; as a build without the check does (#12444).
         (opt.opt-rewrite-ice-capture! true)
         (match (opt.opt-loop-call-function-with-context-result
           opt-loop-call-test-reject
           kept-context
           false
           kept)
-          [(Result rolled-back old-context)
+          [(Result bad bad-context)
             (let
               [ice : String (opt.opt-rewrite-ice-last)]
               (opt.opt-rewrite-ice-capture! false)
@@ -85331,28 +85480,21 @@ exit:
                   (& ice)
                   "pass `loop_call` rewrote verified function")
                 "a rejected rewrite of a verified input is an internal error"))
-            (test.assert-i64-eq
-              (opt.opt-function-frame (& rolled-back))
-              0
-              "rejection rolls back frame")
             (test.assert-true
-              (=
-                original-labels
-                (unsafe
-                  (ptr->int (__tl_array-data old-context.doms.index.labels))))
-              "rejection rolls back the original context")
-            (test.assert-true
-              (match (opt.opt-verify-function-with-context
-                (& rolled-back)
-                (& old-context))
-                [(Ok) true]
-                [_ false])
-              "rollback restores valid original blocks")
+              (and
+                (= (opt.opt-function-frame (& bad)) 3)
+                (not
+                  (opt.opt-verify-ok?
+                    (&
+                      (opt.opt-verify-function-with-context
+                        (& bad)
+                        (& bad-context))))))
+              "the rejected rewrite is kept, not rolled back")
             (match (opt.opt-loop-call-function-with-context-result
               opt-loop-call-test-rewrite
-              old-context
+              fresh-context
               false
-              rolled-back)
+              fresh)
               [(Result rewritten next-context)
                 (match (opt.opt-function-blocks (& rewritten))
                   [(Array blocks)
@@ -85385,7 +85527,7 @@ exit:
 
 ;; Exercise the shared branch transaction with deliberately mutable rewrites.
 ;; Snapshot the input independently so a leaked edit cannot compare equal to
-;; another alias of itself after rollback.
+;; another alias of itself.
 (define (opt-branch-transaction-test-edit
   [blocks : ir.CompilerIrBlockList]
   [reject? : bool]) : ir.CompilerIrBlockList
@@ -85454,10 +85596,11 @@ exit:
       (unsafe
         (ptr->int (__tl_array-data context.doms.index.labels)))]
     [called? : bool false]
-    [expected? : bool (and candidate? (not invalid?) change? (not reject?))]
-    ;; #9013: past the gate the input verifies, so a rejected change is an
-    ;; internal error. An input the gate turns down never reaches the rewrite.
-    [ice-expected? : bool (and candidate? (not invalid?) change? reject?)]
+    ;; #12444: the verifier's answer never decides what commits. A rejected
+    ;; change is an internal error (#9013) that blames the pass when its input
+    ;; verified, else an earlier change.
+    [expected? : bool (and candidate? change?)]
+    [report-expected? : bool (and expected? reject?)]
     [func-name : String
       (string.copy
         (& (ir.compiler-ir-symbol-text (opt.opt-function-name (& func)))))]
@@ -85484,29 +85627,35 @@ exit:
     [ice : String (opt.opt-rewrite-ice-last)]
     [_release : unit (opt.opt-rewrite-ice-capture! false)]
     (test.assert-true
-      (= called? (and candidate? (not invalid?)))
-      "candidate and pre-verification gate transform execution")
+      (= called? candidate?)
+      "the candidate check gates transform execution")
     (test.assert-true
-      (= (not (string.eq ice "")) ice-expected?)
-      "only a rejected rewrite of a gate-verified input is an internal error")
+      (= (not (string.eq ice "")) report-expected?)
+      "only a rejected rewrite is reported")
     (when
-      ice-expected?
+      report-expected?
       (test.assert-true
         (and
-          (string.contains (& ice) "optimizer: internal error")
-          (string.contains (& ice) "pass `transaction_test`")
+          (string.contains (& ice) "internal error: pass `transaction_test`")
           (string.contains (& ice) (& func-name))
-          (string.contains (& ice) "verifier rejects"))
-        "the internal error names the pass, the function and the verdict"))
+          (string.contains (& ice) "unknown successor label")
+          (string.contains
+            (& ice)
+            (if invalid?
+              "so an earlier change is at fault"
+              "rewrote verified function")))
+        "the report names the pass, the function and the verdict"))
     (match result
       [(Result next next-context changed?)
-        (test.assert-true (= changed? expected?) "only verified changes commit")
+        (test.assert-true
+          (= changed? expected?)
+          "every change of a candidate commits")
         (test.assert-i64-eq
           (opt.opt-function-frame next)
           (if (and expected? grow?)
             1
             0)
-          "frame commits and rolls back with blocks")
+          "frame commits with blocks")
         (test.assert-true
           (=
             (=
@@ -85514,7 +85663,7 @@ exit:
               (unsafe
                 (ptr->int (__tl_array-data next-context.doms.index.labels))))
             (not expected?))
-          "rollback retains context identity; commit rebuilds it")
+          "no change retains context identity; commit rebuilds it")
         (if expected?
           (begin
             (test.assert-true
@@ -85525,9 +85674,11 @@ exit:
                   snapshot))
               "changed blocks are published")
             (test.assert-true
-              (opt.opt-verify-ok?
-                (& (opt.opt-verify-function-with-context next next-context)))
-              "committed context verifies the committed function"))
+              (=
+                (opt.opt-verify-ok?
+                  (& (opt.opt-verify-function-with-context next next-context)))
+                (not reject?))
+              "the committed function is the rewrite, good or bad"))
           (test.assert-true
             (opt.opt-function-eq
               (ast.ast-node-pool-reader-type-segment-bases)
@@ -85546,71 +85697,243 @@ exit:
   (opt-branch-transaction-test-case true false true true true)
   (opt-branch-transaction-test-case true true true true true))
 
-;; #9013: the commit for an input nothing has verified keeps today's fallback.
-;; A deliberately broken plan comes back as the unchanged input, with no
-;; internal error.
-(test
-  unverified-rewrite-commit-falls-back
+;; #12444: one bad rewrite through every commit helper. Each helper keeps it, as
+;; a build without the check does, and reports an internal error that blames the
+;; pass when its input verified, else an earlier change. SSA construction, the
+;; user of the instruction commit, never has a verifying input: it is always
+;; blamed itself.
+(defenum OptCommitTestPath
+  (Rewrite)
+  (Pass)
+  (CfgPass)
+  (Instruction)
+  (Undo))
+
+;; `%0` is read and never defined, which every production gate accepts.
+(define (opt-commit-test-function [bad? : bool]) : ir.CompilerIrFunction
+  (irt.func
+    (if bad?
+      "function @commit_input() -> i64 vars 1 {\nentry:\nreturn %0\n}"
+      "function @commit_input() -> i64 vars 1 {\nentry:\nreturn 0\n}")))
+
+(define (opt-commit-test-kept? [next : (& ir.CompilerIrFunction)]) : bool
+  (string.contains
+    (&
+      (match (opt.opt-verify-function next)
+        [(Ok) ""]
+        [(Err reason) reason]))
+    "use before definition"))
+
+(define (opt-commit-test-run
+  [path : OptCommitTestPath]
+  [func : ir.CompilerIrFunction]) : opt.OptFunctionPassResult
   (let
-    [func : ir.CompilerIrFunction (opt-loop-call-test-fixture)]
-    [snapshot : ir.CompilerIrFunction
-      (ir.compiler-ir-clone-function
-        (ast.ast-node-pool-reader-context-current)
-        (& func))]
-    [broken : ir.CompilerIrBlockList
-      (opt-branch-transaction-test-edit
-        (let
-          [blocks (opt.opt-function-blocks func)]
-          (ir.clone-compiler-ir-block-list blocks))
-        true)]
+    [broken : ir.CompilerIrFunction (opt-commit-test-function true)]
+    [blocks : ir.CompilerIrBlockList
+      (opt.opt-function-take-blocks! (&mut broken))]
     [context : opt.OptCfgContext
-      (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
-    [_capture : unit (opt.opt-rewrite-ice-capture! true)]
-    [result : opt.OptFunctionRewriteResult
-      (opt.opt-function-rewrite-commit
-        func
-        context
-        (opt.OptBlockRewriteResult.Result broken 0 true))]
-    [ice : String (opt.opt-rewrite-ice-last)]
-    [_release : unit (opt.opt-rewrite-ice-capture! false)]
-    (test.assert-true
-      (string.eq ice "")
-      "no internal error on the fallback path")
-    (match result
-      [(Result next _ changed?)
-        (test.assert-true (not changed?) "a rejected plan is not committed")
-        (test.assert-true
-          (opt.opt-function-eq
-            (ast.ast-node-pool-reader-type-segment-bases)
-            next
-            snapshot)
-          "the fallback returns the exact input")])))
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))]
+    [input-ok? : bool (opt.opt-verify-input-ok? "commit_test" (& func))]
+    (match path
+      [(Rewrite)
+        (match (opt.opt-function-rewrite-commit
+          "commit_test"
+          input-ok?
+          func
+          context
+          (opt.OptBlockRewriteResult.Result blocks 1 true))
+          [(Result next _ changed?) (Result next changed?)])]
+      [(Pass)
+        (opt.opt-function-pass-commit
+          "commit_test"
+          func
+          (opt.OptBlockRewriteResult.Result blocks 1 true))]
+      [(CfgPass)
+        (match (opt.opt-function-cfg-pass-commit-with-verdict
+          "commit_test"
+          (opt.OptSsaVerdict.Unchecked)
+          func
+          context
+          (opt.OptBlockRewriteResult.Result blocks 1 true))
+          [(Result next _ changed?) (Result next changed?)])]
+      [(Instruction)
+        (opt.opt-function-instruction-commit
+          "commit_test"
+          func
+          (&mut context)
+          blocks
+          1
+          false)]
+      [(Undo)
+        (opt.opt-function-instruction-commit-undo
+          "commit_test"
+          func
+          (&mut context)
+          blocks
+          1
+          (opt.opt-block-undo-new true 1)
+          input-ok?)])))
 
 (test
-  standalone-pass-commit-rejects-invalid-rewrite
+  every-commit-path-keeps-and-reports-a-bad-rewrite
   (let
-    [func (irt.func "function @before() -> unit vars 0 {\nentry:\nreturn\n}")]
-    [broken
-      (irt.func "function @after() -> unit vars 0 {\nentry:\nreturn\nreturn\n}")]
+    [paths
+      (array
+        (OptCommitTestPath.Rewrite)
+        (OptCommitTestPath.Pass)
+        (OptCommitTestPath.CfgPass)
+        (OptCommitTestPath.Instruction)
+        (OptCommitTestPath.Undo))]
+    (for [i (iterator.range 0 (* 2 (array-length paths)))]
+      (let
+        [bad-input? : bool (= (% i 2) 1)]
+        [_capture : unit (opt.opt-rewrite-ice-capture! true)]
+        [committed : opt.OptFunctionPassResult
+          (opt-commit-test-run
+            (array-ref paths (/ i 2))
+            (opt-commit-test-function bad-input?))]
+        [report : String (opt.opt-rewrite-ice-last)]
+        [_release : unit (opt.opt-rewrite-ice-capture! false)]
+        [plain : opt.OptFunctionPassResult
+          (opt-commit-test-run
+            (array-ref paths (/ i 2))
+            (opt-commit-test-function bad-input?))]
+        (test.assert-true
+          (string.eq
+            report
+            (if (and
+              bad-input?
+              (match (& (array-ref paths (/ i 2)))
+                [(Instruction) false]
+                [_ true]))
+              "optimizer: internal error: pass `commit_test` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault: optimizer verify: use before definition"
+              "optimizer: internal error: pass `commit_test` rewrote verified function `commit_input` into IR the verifier rejects: optimizer verify: use before definition"))
+          (str_cat.str-cat
+            "report of commit path "
+            (string.int->string i)
+            ": "
+            (string.copy (& report))))
+        (for [result (array committed plain)]
+          (match result
+            [(Result next changed?)
+              (test.assert-true
+                (and changed? (opt-commit-test-kept? (& next)))
+                "the rewrite is kept with and without the check")]))))))
+
+;; A pass the check does not cover loses a definition that is still read. The
+;; next checked pass makes a sound rewrite of its own, and `--verify-ir` stops
+;; there without blaming it.
+(test
+  unchecked-pass-break-stops-the-next-checked-pass
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [state
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          bases
+          (profile_state.compiler-profile-state-new)
+          false
+          (opt-successor-sink-test-function
+            "unchecked_break"
+            (irt.blocks
+              "entry:
+                 %2 = load %1 : i64
+                 %5 = mov 7 : i64
+                 branch %0, use, other
+               use:
+                 %4 = add %2, 1 : i64
+                 return %4
+               other:
+                 return %5"))
+          false))]
+    [entry? : bool (opt.opt-pass-verify-entry! "loop_cluster" (&mut state))]
     [_capture : unit (opt.opt-rewrite-ice-capture! true)]
-    [commit
-      (opt.opt-function-pass-commit
-        "test_pass"
-        func
-        (opt.OptBlockRewriteResult.Result
-          (opt.opt-function-take-blocks! (&mut broken))
-          0
-          true))]
-    [ice : String (opt.opt-rewrite-ice-last)]
+    ;; The application `dead_phi` and `store_owned_erase` commit through.
+    [broken
+      (opt.opt-pass-apply-func
+        2
+        state
+        (opt-successor-sink-test-function
+          "unchecked_break"
+          (irt.blocks
+            "entry:
+               %2 = load %1 : i64
+               branch %0, use, other
+             use:
+               %4 = add %2, 1 : i64
+               return %4
+             other:
+               return %5")))]
+    [silent : String (opt.opt-rewrite-ice-last)]
+    [broken-gen : i64 broken.body-gen]
+    [next (opt.opt-pass-successor-sink bases broken)]
+    [report : String (opt.opt-rewrite-ice-last)]
     [_release : unit (opt.opt-rewrite-ice-capture! false)]
-    (match commit
-      [(Result _ changed?)
-        (test.assert-true (not changed?) "invalid plan rejected")])
     (test.assert-true
-      (string.contains
-        (& ice)
-        "pass `test_pass` rewrote verified function `before` into IR the verifier rejects")
-      "a verified input makes an invalid rewrite an internal error")))
+      (and entry? (string.eq silent ""))
+      "the cluster's entry verifies and nothing checks the breaking pass")
+    (test.assert-true
+      (!= next.body-gen broken-gen)
+      "the next checked pass rewrites the broken function")
+    (test.assert-true
+      (string.eq
+        report
+        "optimizer: internal error: pass `successor_sink` rewrote function `unchecked_break`, which was already invalid when it reached the pass, so an earlier change is at fault: optimizer verify: use before definition")
+      (str_cat.str-cat
+        "and its report stops the compile: "
+        (string.copy (& report))))))
+
+;; Production itself refuses a bad rewrite of a function with an unreachable
+;; block. The check must not change that fallback, only report it.
+(test
+  instruction-commit-fallback-is-the-same-with-the-check
+  (let
+    [input
+      "function @fallback_input() -> i64 vars 1 {\nentry:\nreturn 0\ndead:\nreturn 0\n}"]
+    [bad
+      "function @fallback_input() -> i64 vars 1 {\nentry:\nreturn %0\ndead:\nreturn 0\n}"]
+    (for [i (iterator.range 0 2)]
+      (let
+        [func : ir.CompilerIrFunction (irt.func (string.copy (& input)))]
+        [original : ir.CompilerIrFunction (irt.func (string.copy (& input)))]
+        [broken : ir.CompilerIrFunction (irt.func (string.copy (& bad)))]
+        [context : opt.OptCfgContext
+          (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))]
+        [seq : ir.CompilerIrBlockSeq
+          (match (opt.opt-function-take-blocks! (&mut func))
+            [(Array s) s])]
+        [undo : opt.OptBlockUndo (opt.opt-block-undo-new true 2)]
+        [_ : ir.CompilerIrBlock
+          (opt.opt-block-undo-take! (&mut undo) (&mut seq) 0)]
+        [_capture : unit (opt.opt-rewrite-ice-capture! (= i 1))]
+        [committed : opt.OptFunctionPassResult
+          (opt.opt-function-instruction-commit-undo
+            "fallback_test"
+            func
+            (&mut context)
+            (opt.opt-function-take-blocks! (&mut broken))
+            1
+            undo
+            true)]
+        [report : String (opt.opt-rewrite-ice-last)]
+        [_release : unit (opt.opt-rewrite-ice-capture! false)]
+        (match committed
+          [(Result next changed?)
+            (test.assert-true
+              (and
+                (not changed?)
+                (opt.opt-function-eq
+                  (ast.ast-node-pool-reader-type-segment-bases)
+                  next
+                  original))
+              "the originals come back")])
+        (test.assert-true
+          (=
+            (string.contains
+              (& report)
+              "pass `fallback_test` rewrote verified function `fallback_input`")
+            (= i 1))
+          "only the check reports the refused rewrite")))))
 
 ;; #9013: bounds_group runs below the pipeline on a body nothing promises
 ;; verifies: a function SSA construction could not rename keeps its duplicate
@@ -85673,12 +85996,11 @@ exit:
       (opt.opt-function-eq bases unverified-out unverified)
       "an unverified body is handed back unchanged")))
 
-;; #9013: preheaders commits its own rewrite behind `opt-verify-gate`, so a
-;; rejected post-verify is an internal error. A correct pass cannot be made to
-;; break a verifying input, so the test tells the gate that a body with a
-;; duplicate definition verifies: the definition survives preheader synthesis,
-;; the post-verify rejects the result, and the commit raises and rolls back.
-;; Told the truth, the gate turns the body down and nothing is raised.
+;; #9013: preheaders commits its own rewrite behind `opt-verify-gate`. The test
+;; tells the gate that a body with a duplicate definition verifies: the
+;; definition survives preheader synthesis, the check rejects the result, and
+;; the report blames the input. Told the truth, the gate turns the body down and
+;; nothing is reported.
 (define (opt-preheaders-ice-function [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
   (Function
     (opt-test-symbol "preheaders_ice")
@@ -85717,7 +86039,7 @@ exit:
     [(Result next _) next]))
 
 (test
-  preheaders-rejected-rewrite-is-internal-error
+  preheaders-rejected-rewrite-is-reported
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [valid : ir.CompilerIrFunction
@@ -85752,9 +86074,9 @@ exit:
       (and
         (string.contains
           (& trusted-ice)
-          "pass `preheaders` rewrote verified function `preheaders_ice`")
+          "internal error: pass `preheaders` rewrote function `preheaders_ice`, which was already invalid")
         (string.contains (& trusted-ice) "duplicate var definition"))
-      "a rejected preheaders rewrite is an internal error naming the pass, the function and the verdict")
+      "the report names the pass, the function and the verdict")
     ;; Synthesis consumed the input (#9013), so under the capture the rejected
     ;; rewrite comes back: it carries the preheader the input never had.
     (test.assert-true
@@ -88792,6 +89114,22 @@ exit:
       (opt.opt-pass-verify-entry! "fixed" (&mut state))
       "valid again")))
 
+;; How often one accepted rewrite evaluates the check's two questions.
+(define (opt-verify-assert-queries) : i64
+  (let
+    [asked : i64 0]
+    [func : ir.CompilerIrFunction (opt-commit-test-function false)]
+    (opt.opt-verify-assert!
+      "gating_test"
+      (begin
+        (+= asked 100)
+        true)
+      (& func)
+      (begin
+        (+= asked 1)
+        (opt.opt-verify-function (& func))))
+    asked))
+
 (test
   verifier-diagnostic-postcheck-gating
   (let
@@ -88799,40 +89137,18 @@ exit:
       (cis.InternStructuralSessionHandle 0)]
     [previous : opt.CompilerOptDebugScope
       (opt.compiler-opt-debug-enter! session false "" false)]
-    (test.assert-true
-      (opt.opt-verify-ok?
-        (&
-          (opt.opt-verify-post
-            "rotate_ssa"
-            (opt.ResultCompilerOptimizeVerify.Err "probe"))))
-      "ordinary builds skip the rotation postcheck")
-    (test.assert-true
-      (opt.opt-verify-ok?
-        (&
-          (opt.opt-verify-post
-            "preheaders"
-            (opt.ResultCompilerOptimizeVerify.Err "probe"))))
-      "ordinary builds skip the preheaders postcheck")
+    (test.assert-i64-eq
+      (opt-verify-assert-queries)
+      0
+      "ordinary builds never ask the verifier")
     (opt.compiler-opt-debug-leave! previous)
     (let
       [previous : opt.CompilerOptDebugScope
         (opt.compiler-opt-debug-enter! session false "" true)]
-      (test.assert-true
-        (not
-          (opt.opt-verify-ok?
-            (&
-              (opt.opt-verify-post
-                "rotate_ssa"
-                (opt.ResultCompilerOptimizeVerify.Err "probe")))))
-        "--verify-ir runs the rotation postcheck")
-      (test.assert-true
-        (not
-          (opt.opt-verify-ok?
-            (&
-              (opt.opt-verify-post
-                "preheaders"
-                (opt.ResultCompilerOptimizeVerify.Err "probe")))))
-        "--verify-ir runs the preheaders postcheck")
+      (test.assert-i64-eq
+        (opt-verify-assert-queries)
+        1
+        "--verify-ir asks once, and reads the input's verdict only on rejection")
       (opt.compiler-opt-debug-leave! previous))))
 
 (test
@@ -90057,9 +90373,9 @@ return 5
     42
     "compiler-optimize-loop-budget-unroll-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-loop-budget-verify-stop-self-test)
+    (compiler-optimize-loop-budget-unverified-self-test)
     42
-    "compiler-optimize-loop-budget-verify-stop-self-test")
+    "compiler-optimize-loop-budget-unverified-self-test")
   (test.assert-i64-eq
     (compiler-optimize-loop-budget-pipeline-self-test)
     42
@@ -90405,6 +90721,8 @@ return
           func
           out))
       "generic loop-call driver actually rewrote"))
+  (opt-c179-test-phi-pre-join-loop)
+  (opt-identical-block-merge-test-jmp-blocks)
   (opt.opt-verify-test-stop!)
   (let
     [expected : (Array String 54)
@@ -90468,7 +90786,48 @@ return
         (opt.opt-verify-test-seen? (& (array-ref expected i)))
         (str_cat.str-cat
           "missing planted-defect pass coverage: "
-          (string.copy (array-ref expected i)))))))
+          (string.copy (array-ref expected i))))))
+  ;; Every `opt-verify-assert!` label: a planted bad rewrite must raise an
+  ;; internal error that blames the pass itself.
+  (let
+    [reports : (Array String 30)
+      (array
+        "ice.ssa"
+        "ice.bounds_narrow"
+        "ice.cfg_straighten"
+        "ice.block_merge"
+        "ice.successor_sink"
+        "ice.opt-cmp-dup-function-with-budget"
+        "ice.opt-dce-late-unblock-decided-joins"
+        "ice.thread_branch"
+        "ice.rotate_ssa"
+        "ice.preheaders"
+        "ice.licm"
+        "ice.licm_unswitch"
+        "ice.opt-licm-unswitch-final"
+        "ice.induction"
+        "ice.lftr"
+        "ice.unroll"
+        "ice.unroll_mb"
+        "ice.unroll_simd"
+        "ice.bool_branch_chain"
+        "ice.gep_offset"
+        "ice.flag_exit"
+        "ice.gep_split"
+        "ice.bool_branch"
+        "ice.join_select"
+        "ice.loop_call"
+        "ice.bounds_group"
+        "ice.uniform_phi"
+        "ice.phi_pre"
+        "ice.bit_test"
+        "ice.switch")]
+    (for [i (iterator.range 0 (array-length reports))]
+      (test.assert-true
+        (opt.opt-verify-test-seen? (& (array-ref reports i)))
+        (str_cat.str-cat
+          "missing planted bad rewrite: "
+          (string.copy (array-ref reports i)))))))
 
 ;; Goldens captured with the base full verifier on 0bc228b76. Each case checks
 ;; the complete first diagnostic, including the two faults in the final rows.
@@ -93042,6 +93401,62 @@ i0.cont:
     (match (opt-verify-program (& program))
       [(Ok) false]
       [(Err message) (string.contains (& message) needle)])))
+
+;; Verifies one `(Array u64 2)` global whose static data has `bytes` bytes.
+(define (opt-verify-static-global
+  [bytes : i64]
+  [storage : ir.CompilerIrGlobalStorage]) : String
+  (let
+    [payload : byte_buf_core.ByteBufBuilder
+      (byte_buf_core.byte-buf-builder-new)]
+    [builder : ir.CompilerIrGlobalBuilder
+      (ir.compiler-ir-global-builder-with-capacity 1)]
+    (for [_ (iterator.range 0 bytes)]
+      (byte_buf_core.byte-buf-builder-push (&mut payload) (cast 0 : u8)))
+    (for [byte (iterator.range 0 8)]
+      (byte_buf_core.byte-buf-builder-push
+        (&mut payload)
+        (cast (bit-and (shr bytes (* 8 byte)) 255) : u8)))
+    (ir.compiler-ir-global-builder-push!
+      (&mut builder)
+      (ir.CompilerIrGlobal.Global
+        (opt-test-symbol "static_cell")
+        (ast.ast-ty-array (& (U64)) 2)
+        (StaticArray
+          (ir.compiler-ir-payload
+            (& (byte_buf_core.byte-buf-builder-finish-string (& payload)))))
+        storage))
+    (match (opt-verify-program
+      (&
+        (opt-verify-program-authorized
+          (Program
+            (ir.compiler-ir-global-builder-to-seq builder)
+            (ir.compiler-ir-function-seq-empty)
+            (ir.compiler-ir-extern-seq-empty)
+            (ir.CompilerIrReturnStorageAuthority.None)))))
+      [(Ok) ""]
+      [(Err message) message])))
+
+(test
+  verify-static-data-global-storage
+  (test.assert-owned-string-eq
+    (opt-verify-static-global 16 (ir.CompilerIrGlobalStorage.Inline 16 8))
+    ""
+    "static data that fills its inline cell verifies")
+  (test.assert-owned-string-eq
+    (opt-verify-static-global 0 (ir.CompilerIrGlobalStorage.Word))
+    ""
+    "static data without bytes keeps a word cell")
+  (test.assert-true
+    (string.contains
+      (& (opt-verify-static-global 8 (ir.CompilerIrGlobalStorage.Inline 16 8)))
+      "does not fill inline global @static_cell")
+    "static data smaller than its inline cell is rejected")
+  (test.assert-true
+    (string.contains
+      (& (opt-verify-static-global 16 (ir.CompilerIrGlobalStorage.Word)))
+      "static data in word global @static_cell")
+    "static data in a word cell is rejected"))
 
 (test
   verify-inline-global-storage-and-sret-soundness
@@ -96966,6 +97381,97 @@ i0.cont:
       [(Program result _) result])))
 
 (test
+  inline-walk-rescan-keeps-label-free-site
+  ;; The first generation clones inline_loop at i0, then splices identity
+  ;; without emitting an i1 label. A rescan seeded from the blocks would
+  ;; reuse i1 for inline_nonleaf.
+  (let
+    [chain (opt-inline-rescan-chain-functions (opt-inline-multi-test-symbols))]
+    [active? opt.opt-inline-checked-active?]
+    (set!
+      (array-ref chain.slots 0)
+      (irt.func
+        "function @main(tag=%0:i64, idx=%1:i64, len=%2:i64) -> i64 vars 7 {
+         entry:
+           %3 = mov 0 : i64
+           jump header
+         header:
+           %4 = phi [%3, entry], [%5, latch] : i64
+           branch %0, body, exit
+         body:
+           %5 = call inline_loop(%1, %0, %2) : i64
+           jump latch
+         latch:
+           jump header
+         exit:
+           %6 = call identity(%4) : i64
+           return %6
+         }"))
+    (opt.opt-inline-checked-set-active! true)
+    (let
+      [result
+        (opt-test-inline-program-functions
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (ir.compiler-ir-function-seq-prepend
+            (irt.func
+              "function @identity(x=%0:i64) -> i64 vars 1 {
+                       entry:
+                         return %0
+                       }")
+            chain)
+          2)]
+      (opt.opt-inline-checked-set-active! active?)
+      (match (opt-function-seq-find (& result) "main")
+        [(Some main)
+          (let
+            [blocks (opt.opt-function-blocks main)]
+            (test.assert-true
+              (opt-inline-blocks-has-bounds-label? blocks "i2.switch_bounds_ok")
+              "the second generation keeps the caller's next site ID")
+            (test.assert-true
+              (opt.opt-inline-structure-ok? blocks)
+              "rescan repairs the incoming edges"))]
+        [(No) (test.assert-true false "missing rescan caller")]))))
+
+(test
+  inline-walk-tiny-leaf-site-ids-are-per-caller
+  (match (irt.program
+    "function @first(x=%0:i64, n=%1:i64) -> i64 vars 4 {
+     entry:
+       bounds_check %0, %1 message \"i7.ok\"
+       %2 = call leaf(%0, %1) : i64
+       jump next
+     next:
+       %3 = call leaf(%2, %1) : i64
+       return %3
+     }
+     function @second(x=%0:i64, n=%1:i64) -> i64 vars 3 {
+     entry:
+       %2 = call leaf(%0, %1) : i64
+       return %2
+     }
+     function @leaf(x=%0:i64, n=%1:i64) -> i64 vars 2 {
+     entry:
+       bounds_check %0, %1 message \"ok\"
+       return %0
+     }")
+    [(Program _ functions _ _)
+      (let
+        [result
+          (opt-test-inline-program-functions
+            (ast.ast-node-pool-reader-type-segment-bases)
+            functions
+            1)]
+        [first (opt.opt-function-blocks (& (array-ref result.slots 0)))]
+        [second (opt.opt-function-blocks (& (array-ref result.slots 1)))]
+        (test.assert-true
+          (and
+            (opt-inline-blocks-has-bounds-label? first "i8.ok")
+            (opt-inline-blocks-has-bounds-label? first "i9.ok")
+            (opt-inline-blocks-has-bounds-label? second "i0.ok"))
+          "tiny leaves share the sequence across blocks and reseed for each caller"))]))
+
+(test
   inline-nested-three-level-and-repeated-runs-labels-unique
   ;; 1) 3-level nested absorption (`main` -> `mid1` -> `mid2` -> `leaf`) must
   ;;    name sites compactly with `i<N>` without re-embedding enclosing caller
@@ -97176,8 +97682,7 @@ i0.cont:
     false
     (&mut (opt.opt-use-cache-new))))
 
-(test
-  opt-identical-block-merge-jmp-blocks
+(define (opt-identical-block-merge-test-jmp-blocks) : unit
   ;; Two identical Jump blocks with alpha-renamed local defs and identical
   ;; successor-Phi inputs merge into the earliest canonical block.
   (let
@@ -97214,6 +97719,10 @@ i0.cont:
           (test.assert-false
             (string.contains (& rendered) "arm0:")
             "duplicate earlier block arm0 must be removed"))])))
+
+(test
+  opt-identical-block-merge-jmp-blocks
+  (opt-identical-block-merge-test-jmp-blocks))
 
 (test
   opt-identical-block-merge-ret-blocks
@@ -99086,7 +99595,12 @@ i0.cont:
                         (let
                           [bl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
-                          [facts (opt.opt-inline-context big-caller-id false)]
+                          [facts
+                            (opt.opt-inline-context
+                              big-caller-id
+                              false
+                              false
+                              bc-blocks)]
                           [admit-big : (opt.OptInlineAdmitCtx bc-blocks)
                             (opt.OptInlineAdmitCtx
                               big-leaf-id
@@ -99104,7 +99618,7 @@ i0.cont:
                               false
                               false
                               bc-blocks)]
-                          (opt.opt-inline-caller-walk-begin! bc-blocks false)
+                          (opt.opt-inline-checked-literal-table-reset!)
                           (opt.opt-inline-static-set-program-instrs! 0)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
@@ -99132,7 +99646,12 @@ i0.cont:
                         (let
                           [sl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs sl-blocks)]
-                          [facts (opt.opt-inline-context big-caller-id false)]
+                          [facts
+                            (opt.opt-inline-context
+                              big-caller-id
+                              false
+                              false
+                              bc-blocks)]
                           [admit-small : (opt.OptInlineAdmitCtx bc-blocks)
                             (opt.OptInlineAdmitCtx
                               small-leaf-id
@@ -99173,7 +99692,12 @@ i0.cont:
                         (let
                           [bl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
-                          [facts (opt.opt-inline-context tiny-wrapper-id false)]
+                          [facts
+                            (opt.opt-inline-context
+                              tiny-wrapper-id
+                              false
+                              false
+                              tw-blocks)]
                           [admit-tiny : (opt.OptInlineAdmitCtx tw-blocks)
                             (opt.OptInlineAdmitCtx
                               big-leaf-id
@@ -99191,7 +99715,7 @@ i0.cont:
                               false
                               false
                               tw-blocks)]
-                          (opt.opt-inline-caller-walk-begin! tw-blocks false)
+                          (opt.opt-inline-checked-literal-table-reset!)
                           (opt.opt-inline-static-set-program-instrs! 262144)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
@@ -99203,7 +99727,7 @@ i0.cont:
                             "scale>=4 preserves loop leaf in tiny <8b/<40i loop-free wrapper"))])]
                   [(None) (test.assert-true false "big_loop_leaf slot missing")])])]
           [(None) (test.assert-true false "tiny_wrapper slot missing")])
-        (opt.opt-inline-caller-walk-unpublish!)
+        (opt.opt-inline-checked-literal-table-reset!)
         (opt.opt-inline-callee-summaries-reset!))]))
 
 (test
@@ -99355,7 +99879,7 @@ i0.cont:
             (match (& (array-ref index.values cslot))
               [(Function _ _ _ _ cblocks _ _)
                 (let
-                  [facts (opt.opt-inline-context caller-id false)]
+                  [facts (opt.opt-inline-context caller-id false false cblocks)]
                   [site-ctx
                     (opt.OptInlineSpanSiteCtx
                       (&mut facts)
@@ -99368,7 +99892,7 @@ i0.cont:
                       0
                       false
                       cblocks)]
-                  (opt.opt-inline-caller-walk-begin! cblocks false)
+                  (opt.opt-inline-checked-literal-table-reset!)
                   ;; 1) const_heavy (30 instrs, 8 const args): admitted at scale=0, refused at scale=4
                   (match (opt.opt-function-index-slot
                     (& index)
@@ -99576,7 +100100,7 @@ i0.cont:
                               "scale>=4 preserves call-free getter at in-loop=0")]))]
                     [(None) (test.assert-true false "pure_getter slot missing")]))])]
           [(None) (test.assert-true false "caller slot missing")])
-        (opt.opt-inline-caller-walk-unpublish!)
+        (opt.opt-inline-checked-literal-table-reset!)
         (opt.opt-inline-callee-summaries-reset!))]))
 
 (test
@@ -99642,7 +100166,7 @@ i0.cont:
                 (array-ref scc.scc-of 0)
                 (ir.compiler-source-spans-empty)
                 (& opt-test-representations))]
-            (opt.opt-inline-caller-walk-unpublish!)
+            (opt.opt-inline-checked-literal-table-reset!)
             (opt.opt-inline-callee-summaries-reset!)
             (opt.opt-inline-checked-set-active! armed?)
             (match (match (& result)

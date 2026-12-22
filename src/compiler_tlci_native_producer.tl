@@ -821,7 +821,8 @@
                       ops
                       ops-count
                       expr-var
-                      (native-name-arg (& var-name))
+                      (native-name-arg
+                        (embedded-native-escape-string (& var-name)))
                       (string.int->string (string.string-length var-name))
                       "1")
                     1)))))]
@@ -2821,7 +2822,8 @@
                         ops
                         ops-count
                         expr-var
-                        (native-name-arg (& lit-name))
+                        (native-name-arg
+                          (embedded-native-escape-string (& lit-name)))
                         (string.int->string (string.string-length lit-name))
                         "1")
                       1)
@@ -6562,7 +6564,7 @@
                   " host session "
                   (string.int->string type-index)
                   " "
-                  (native-name-arg (& kind))
+                  (native-name-arg (embedded-native-escape-string (& kind)))
                   " "
                   (string.int->string (string.string-length kind))
                   ")]\n"

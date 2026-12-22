@@ -18,6 +18,7 @@
 (import compiler_object_archive as archive)
 (import compiler_optimize as opt)
 (import compiler_profile_state as profile_state)
+(import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_ipra as mir_ipra)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
@@ -47,6 +48,17 @@
 (import (vector.vector mir_obj.MirInstr core) as mir_instrs)
 (import (vector.vector mir_leaf.PhiTramp core) as phi_tramps)
 (import (vector.vector mir_leaf.EarlierCheck core) as earlier_checks)
+
+;; The general register that `ins` writes and its `dst` names, or -1.
+(define (written-dst [ins : mir_obj.MirInstr]) : i64
+  (let
+    [d : i64 (cast ins.dst : i64)]
+    (if (and
+      (< d 16)
+      (fx.mir-field-gp? (& ins) 2)
+      (!= (bit-and (fx.mir-instr-writes (& ins)) (shl 1 d)) 0))
+      d
+      -1)))
 
 (define (unwrap-object [res : archive.ResultObject]) : archive.Object
   (match res
@@ -605,7 +617,7 @@
         3
         "2-cycle must emit exactly 3 moves via a temp register")
       (let
-        [clobber (mir_obj.mir-fn-builder-clobber-gp (& b))]
+        [clobber (fx.mir-clobbers (& b) 0 b.instrs.len)]
         (test.assert-true
           (!= (bit-and clobber (shl 1 abi.compiler-reg-id-rsi)) 0)
           "2-cycle clobber must include rsi")
@@ -1531,11 +1543,11 @@
       0
       0)
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b))
+      (bit-and (fx.mir-clobbers (& b) 0 b.instrs.len) 0x0fc7)
       0
       "xorps+movups must not clobber GP")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-xmm (& b))
+      (shr (fx.mir-clobbers (& b) 0 b.instrs.len) 16)
       16
       "xorps %xmm4 must report xmm4 clobber bit"))
   ;; End-to-end compile (Linux ELF64 + Windows COFF64) and execution parity vs legacy -O2.
@@ -5539,7 +5551,7 @@ entry:
             (set! cold? true)
             (set! i (array-ref u.fn-block-starts.slots ins.imm))]
           [(= op mir_obj.mir-op-push-r) (+= depth 8)]
-          [(= (mir_obj.mir-instr-written-reg ins) mir_leaf.r-rsp)
+          [(= (written-dst ins) mir_leaf.r-rsp)
             (test.assert-true
               (and
                 (= op mir_obj.mir-op-alu-ri)
@@ -5796,8 +5808,7 @@ entry:
             [ins (array-ref u.fn-instrs.slots i)]
             (cond
               [(= (cast ins.op : i64) mir_obj.mir-op-push-r) (+= depth 8)]
-              [(= (mir_obj.mir-instr-written-reg ins) mir_leaf.r-rsp)
-                (+= depth ins.imm)]
+              [(= (written-dst ins) mir_leaf.r-rsp) (+= depth ins.imm)]
               [else unit]))
           (+= i 1))
         (test.assert-i64-eq depth 40 "home space and alignment at the guard")
@@ -9134,7 +9145,7 @@ out:
           (let
             [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
             [op : i64 (cast ins.op : i64)]
-            [dst : i64 (mir_obj.mir-instr-written-reg ins)]
+            [dst : i64 (written-dst ins)]
             [base : i64 (cast ins.src1 : i64)]
             [at : i64
               (cond
@@ -9924,7 +9935,7 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
             (array-ref row (+ 9 i))
             (str_cat.str-cat "row " (string.int->string k))))
         (test.assert-i64-eq
-          (mir_obj.mir-fn-builder-clobber-xmm (& b))
+          (shr (fx.mir-clobbers (& b) 0 b.instrs.len) 16)
           (* 16 (array-ref row 9))
           "only a function that zeroes %xmm4 clobbers it")))
     ;; Two pairs take one zeroed register, unless a call stands between them.
@@ -16458,9 +16469,7 @@ bad:
                               (= (cast nxt.src2 : i64) zreg))
                             (set! zx-store? true)
                             (break))
-                          (when
-                            (= (mir_obj.mir-instr-written-reg (deref nxt)) zreg)
-                            (break)))))))))
+                          (when (= (written-dst (deref nxt)) zreg) (break)))))))))
             (test.assert-true
               (>= zxs 1)
               (str_cat.str-cat
