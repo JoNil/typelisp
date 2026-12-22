@@ -896,3 +896,45 @@ step manifest-source-stdlib
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
 exec "{{dir}}/app/target/dev/app{{exe}}"
 exit 0
+
+# A test build copies a stdlib literal from the stdlib's interface. The cell is
+# still the stdlib's, and a package can write it through its address (#12608).
+case package-stdlib-literal-pointer-write
+file cells/typelisp.pkg
+(package (name "cells") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file cells/src/lib.tl
+(module cells.src.lib)
+(import stdlib.io)
+(import stdlib.thread)
+
+(define (poke! [n : i64]) (:cold) : unit
+  (let [i : i64 0]
+    (while (< i 3)
+      (io.println "poke {} {}" i n)
+      (unsafe
+        (ptr-write! (ptr-addr-of thread.default-stack-size) (+ n i)))
+      (+= i 1))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (cells "../cells")))
+end-file
+file app/src/main.tl
+(import cells.src.lib as dep)
+(import stdlib.io)
+(import stdlib.thread)
+
+(define (main) : i64 0)
+
+(test
+  stale
+  (let
+    [before : i64 (* 3 thread.default-stack-size)]
+    (dep.poke! 1)
+    (io.println "before {} after {}" before (* 3 thread.default-stack-size))))
+end-file
+step test
+run test --show-output all --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 0
+stdout contains before 3145728 after 9
