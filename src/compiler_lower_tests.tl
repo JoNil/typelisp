@@ -11331,6 +11331,18 @@
         (> (lower-test-count functions "fill" (Bounds)) 0))]
     [_ false]))
 
+;; The typed SSE2 backend has no tail mask or masked store, and one of them
+;; anywhere would move the whole function, vector gang included, off it.
+(define (compiler-lower-spmd-broadcast-sse2-shape-ok? [src : String]) : bool
+  (match (lower-test-functions
+    (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Sse2)))
+    [(Some functions)
+      (and
+        (= (lower-test-count functions "fill" (VectorStore)) 1)
+        (= (lower-test-count functions "fill" (PredicatedStore)) 0)
+        (= (lower-test-count functions "fill" (TailMask)) 0))]
+    [_ false]))
+
 (define (compiler-lower-spmd-broadcast-avx2-shape-ok?) : bool
   (and
     (compiler-lower-spmd-broadcast-source-shape-ok?
@@ -13226,6 +13238,10 @@
     (compiler-lower-spmd-lane-array-shape-ok?
       (lower.CompilerLowerMode.Avx512)
       true)
+    (compiler-lower-spmd-broadcast-sse2-shape-ok?
+      (compiler-lower-spmd-broadcast-source))
+    (compiler-lower-spmd-broadcast-sse2-shape-ok?
+      (compiler-lower-spmd-broadcast-u32-source))
     (compiler-lower-spmd-broadcast-avx2-shape-ok?)
     (compiler-lower-spmd-broadcast-avx512-shape-ok?)
     (compiler-lower-scalar-foreach-stays-scalar-ok?)
