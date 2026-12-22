@@ -512,7 +512,7 @@ Disposable output directories must remain inside the checkout's `target/`;
 the scripts validate that boundary before clearing a previous output.
 
 The required CI lane that runs the Linux instruction-count gates
-(`scripts/ci-gates.d/*.tsv`; today `CI lane linux-2`) uploads
+(`scripts/ci-gates.d/*.tsv`; today `CI lane linux-1`) uploads
 `c-comparison-provenance-<lane>-r<run>-a<attempt>` on success or failure, with
 both suites' records, summaries, checked rows and numerical diffs. Its
 recorded repository, workflow, run ID, attempt, job and commit identify the
@@ -747,7 +747,7 @@ with phases `body`, `dce_escape`, `compact`, `clone`, and `restore`.
 Pull-request CI uploads one `ci-timing-Linux` and one `ci-timing-Windows`
 artifact per run (`target/ci-timing/<host>.tsv`, written by `ci-verify.sh` when
 `TYPELISP_CI_TIMING=1`). Each host's required-check aggregator merges them
-from its two CI lanes (`scripts/README.md`, CI lanes): each gate's rows come
+from its CI lanes (`scripts/README.md`, CI lanes): each gate's rows come
 from the lane that owns it, and the complete-verification row is the slowest
 lane's verification time. Each lane also uploads its own rows as
 `ci-timing-<lane>-r<run>-a<attempt>`. They record every gate's wall time and
