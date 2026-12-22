@@ -41187,59 +41187,39 @@
       (& expected)
       (tc-kind-message (Spmd) message))))
 
+;; The index and both bounds of a rank-1 SPMD range are `i64`.
 (define (tc-spmd-check-index-bounds
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [index : i64]
   [index-ty : (& ast.AstType)]
-  [start-box : i64]
-  [end-box : i64]
-  [expected-bounds? : bool]
+  [start-id : i64]
+  [end-id : i64]
   [form-name : (& str)]) : ResultTcUnit
-  (unless
-    (tc-integer-type? (deref index-ty))
-    (return
-      (tc-err-unit
-        (Spmd)
-        (str_cat.str-cat "typecheck: " form-name " index type must be integer"))))
   (let
-    [start-ty : ast.AstType
-      (try
-        (if expected-bounds?
-          (tc-expr-with-expected-or-actual-id
-            ctx
-            env
-            start-box
-            (deref index-ty))
-          (tc-expr-id ctx env start-box)))]
+    [message : String
+      (str_cat.str-cat
+        "typecheck: "
+        form-name
+        " index and bounds must have type i64")]
+    [resolved : ast.AstType (tc-resolve-type ctx (deref index-ty))]
     (unless
-      (tc-integer-type? start-ty)
+      (tc-spmd-index-type? resolved)
       (return
         (tc-err-unit
           (Spmd)
-          (str_cat.str-cat
-            "typecheck: "
-            form-name
-            " start expression must be integer"))))
-    (let
-      [end-ty : ast.AstType
-        (try
-          (if expected-bounds?
-            (tc-expr-with-expected-or-actual-id
-              ctx
-              env
-              end-box
-              (deref index-ty))
-            (tc-expr-id ctx env end-box)))]
-      (unless
-        (tc-integer-type? end-ty)
-        (return
-          (tc-err-unit
-            (Spmd)
+          (if (or (tc-integer-type? resolved) (tc-float-type? (& resolved)))
             (str_cat.str-cat
-              "typecheck: "
-              form-name
-              " end expression must be integer"))))
-      Ok)))
+              message
+              "; use an `i64` index and cast it in the body, for example `(cast "
+              (tc-env-key-display (tc-type-env-structural-session env) index)
+              " : "
+              (tc-type-render (deref index-ty))
+              ")`")
+            message))))
+    (try
+      (tc-spmd-expect-expr-id ctx env start-id (I64) (string.copy (& message))))
+    (tc-spmd-expect-expr-id ctx env end-id (I64) message)))
 
 (define (tc-spmd-lane-op-type
   [ctx : TcContext]
@@ -41282,10 +41262,10 @@
                 (tc-spmd-check-index-bounds
                   ctx
                   env
-                  (& resolved-index-ty)
+                  index
+                  (& index-ty)
                   start-box
                   end-box
-                  true
                   "foreach"))]
             [body-env : TcTypeEnv (tc-bind-id env index resolved-index-ty)]
             [body-ty
@@ -41326,8 +41306,8 @@
           body-box)
           (unless
             (and
-              (tc-foreach2-coordinate-type? (tc-resolve-type ctx outer-ty))
-              (tc-foreach2-coordinate-type? (tc-resolve-type ctx inner-ty)))
+              (tc-spmd-index-type? (tc-resolve-type ctx outer-ty))
+              (tc-spmd-index-type? (tc-resolve-type ctx inner-ty)))
             (return
               (tc-err-type
                 (Spmd)
@@ -41383,10 +41363,10 @@
                 (tc-spmd-check-index-bounds
                   ctx
                   env
-                  (& resolved-index-ty)
+                  index
+                  (& index-ty)
                   start-box
                   end-box
-                  true
                   "spmd-reduce"))]
             [value-env : TcTypeEnv (tc-bind-id env index resolved-index-ty)]
             [result-ty
@@ -41433,10 +41413,10 @@
                 (tc-spmd-check-index-bounds
                   ctx
                   env
-                  (& resolved-index-ty)
+                  index
+                  (& index-ty)
                   start-box
                   end-box
-                  true
                   "spmd-scan"))]
             [value-env : TcTypeEnv (tc-bind-id env index resolved-index-ty)]
             [body-env : TcTypeEnv
@@ -67709,9 +67689,12 @@
   (:cold) : TcUnboundSuggestion
   (let
     [migration : String
-      (if (string.eq name "string->int")
-        "string->int was removed — add (import stdlib.string) and use string.>int"
-        "")]
+      (cond
+        [(string.eq name "string->int")
+          "string->int was removed — add (import stdlib.string) and use string.>int"]
+        [(string.eq name "int->string")
+          "int->string is provided by stdlib.string — add (import stdlib.string.int->string)"]
+        [else ""])]
     (if (> (string.string-length migration) 0)
       (Help migration)
       (let
@@ -73843,29 +73826,39 @@
           result)
         (tc-ctfe-helper-callee ctx env func-id message))]))
 
-;; Inside a comptime body a callee no binding or declaration claims may be a
-;; compile-time helper; otherwise the callee's typing error MESSAGE stands. A
-;; name qualified by a module other than the stdlib's denotes that module's
-;; function, so it stays unbound here as at runtime.
+;; Only compile-time helpers may supply a missing callee in a checked body.
+;; The runtime call dispatch already resolved string builtins and declarations
+;; in the caller's scope. Their macro signatures belong to transformers only.
 (define (tc-ctfe-helper-callee
   [ctx : TcContext]
   [env : TcTypeEnv]
   [func-id : i64]
   [message : String]) : ResultTcType
   (let
+    [kinds : i64 (tc-context-shared-field ctx ctfe-int-kinds i64)]
+    [_ : unit (when (= kinds 0) (return (Err message)))]
     [name : i64
       (tc-expr-var-name-id
         (tc-context-expr-segment-bases ctx)
         (& (tc-context-expr-get ctx func-id)))]
     [helper : i64
       (if (< name 0)
-        -1
+        (return (Err message))
         (ctfe_support.ctfe-comptime-helper-call-name-id name))]
     [found : ast.AstMaybeType ast.AstMaybeType.No]
     (when
       (and
-        (>= name 0)
-        (!= (tc-context-shared-field ctx ctfe-int-kinds i64) 0)
+        (or
+          (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? helper)
+          ;; Only bare length has an import-free builtin signature.
+          (and (= helper cbi.compiler-builtin-id-length) (!= name helper))
+          (= helper cbi.compiler-builtin-id-string-to-int)
+          (ctfe_support.ctfe-builtin-int-to-string-id? helper))
+        (ctfe_support.ctfe-call-targets-checked? kinds))
+      ;; Specialization reports the error before the body suggestion pass.
+      (return (Err (tc-unbound-finalize-located-error message))))
+    (when
+      (and
         (not (tc-name-lexically-bound-id? env name))
         (or
           (< (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0)
@@ -100176,7 +100169,7 @@
           (ctfe_support.ctfe-describe-expr
             (& (ast.ast-node-pool-context-expr-get-unspanned (& pools) expr-id))))))))
 
-(define (tc-foreach2-coordinate-type? [ty : ast.AstType]) : bool
+(define (tc-spmd-index-type? [ty : ast.AstType]) : bool
   (match ty
     [(I64) true]
     [_ false]))
