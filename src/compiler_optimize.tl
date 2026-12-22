@@ -130355,31 +130355,17 @@
   (addr-taken opt_i64_i64_map.Map)
   (total-instrs i64))
 
-;; The global cells only this program's functions can name: 1 for each global it
-;; defines, except those it provides to a linked archive.
+;; Whether another object can name the cell `name`, so that its address may be
+;; taken where no walk of this program's functions sees it. OWN is
+;; `compiler-ir-own-cells`. Every "no global's address is taken" fact counts such
+;; a cell as address-taken once the program names it.
+(define (opt-foreign-cell? [own : (& OptSymMap)] [name : i64]) : bool
+  (not (opt-sym-map-contains? own (ir.compiler-ir-symbol-id name))))
+
 (define (opt-own-cells
   [globals : (& ir.CompilerIrGlobalSeq)]
   [externs : (& ir.CompilerIrExternSeq)]) : OptSymMap
-  (let
-    [own : OptSymMap (opt-sym-map-for-globals globals)]
-    (for [at (iterator.range 0 globals.len)]
-      (match (ir.compiler-ir-global-seq-borrow globals at)
-        [(Global name _ _ _)
-          (opt-sym-map-insert! (&mut own) (ir.compiler-ir-symbol-id name) 1)]))
-    (for [at (iterator.range 0 externs.len)]
-      (match (ir.compiler-ir-extern-seq-borrow externs at)
-        [(Extern name _ _ _ _ _ _ provided _ _ _ _)
-          (when
-            provided
-            (opt-sym-map-insert! (&mut own) (ir.compiler-ir-symbol-id name) 0))]))
-    own))
-
-;; Every other `Global` is shared with a separately compiled object: a package,
-;; the stdlib, or C data. Its address may be taken there, where no walk of this
-;; program's functions can see it. Every "no global's address is taken" fact
-;; therefore counts such a cell as address-taken once the program names it.
-(define (opt-foreign-cell? [own : (& OptSymMap)] [name : i64]) : bool
-  (= (opt-sym-map-get-or own (ir.compiler-ir-symbol-id name) 0) 0))
+  (opt-sym-map-from-map (& (ir.compiler-ir-own-cells globals externs))))
 
 (defstruct OptProgramFacts
   (:lifetimes funcs)
@@ -140017,7 +140003,9 @@
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptGlobalCellSummary
   (let
     [count : i64 (ir.compiler-ir-global-seq-count globals)]
-    (if (= count 0)
+    ;; A program without globals can still name cells of another object, which
+    ;; the address-taken set then holds.
+    (if (and (= count 0) (= (opt_i64_i64_map.len (& facts.addr-taken)) 0))
       (opt-global-cell-summary-empty)
       (let
         [capacity : i64 (opt-function-index-capacity count)]

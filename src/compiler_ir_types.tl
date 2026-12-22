@@ -4677,6 +4677,46 @@
       (+= index 1))
     found))
 
+;; The global cells that no other object can name, by symbol id: each global the
+;; program defines, except those it provides to a linked archive. A package, the
+;; stdlib or C can change every other cell, by name or through an address taken
+;; there, and no walk of this program sees that. The optimizer and the register
+;; allocator both ask here before they call a cell unwritten. A library must ask
+;; for no cell at all: a program compiled later can name every global of it
+;; (`compiler-ir-function-seq-defines-main?`).
+(define (compiler-ir-own-cells
+  [globals : (& CompilerIrGlobalSeq)]
+  [externs : (& CompilerIrExternSeq)]) : ir_i64_i64_map.Map
+  (let
+    [provided : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity 8)]
+    [own : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity globals.len)]
+    (for [index (iterator.range 0 externs.len)]
+      (match (& (array-ref externs.slots index))
+        [(Extern name _ _ _ _ _ _ provided? _ _ _ _)
+          (when
+            provided?
+            (ir_i64_i64_map.insert-ref!
+              (&mut provided)
+              (compiler-ir-symbol-id name)
+              1))]))
+    (for [index (iterator.range 0 globals.len)]
+      (match (& (array-ref globals.slots index))
+        [(Global name _ _ _)
+          (let
+            [id : i64 (compiler-ir-symbol-id name)]
+            (unless
+              (ir_i64_i64_map.contains? (& provided) id)
+              (ir_i64_i64_map.insert-ref! (&mut own) id 1)))]))
+    own))
+
+(define (compiler-ir-function-seq-defines-main?
+  [functions : (& CompilerIrFunctionSeq)]) : bool
+  (for [index (iterator.range 0 functions.len)]
+    (match (& (array-ref functions.slots index))
+      [(Function name _ _ _ _ _ _)
+        (when (string.eq (compiler-ir-symbol-text name) "main") (return true))]))
+  false)
+
 (define (compiler-ir-spmd-private-call-callee-error
   [functions : (& CompilerIrFunctionSeq)]
   [private-index : (& private-index ir_i64_i64_map.Map)]

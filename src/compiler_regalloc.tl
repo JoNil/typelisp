@@ -25361,6 +25361,14 @@
 ;; function AND every global initializer, so a new IR shape cannot silently
 ;; escape it), and `known?` gates every answer: any path that reaches the
 ;; allocator without that walk having run gets `false` (no cell is frozen).
+;;
+;; That argument needs every writer to be in this program, so only a cell that no
+;; other object can name qualifies: a package can change its own global in any
+;; call, and re-reading that global would then give another value than the one
+;; already checked (#12603). `compiler-ir-own-cells` answers it; a cell not in
+;; that set, and every cell of a program without `main`, is never frozen.
+(define compiler-reg-own-globals : reg_i64_i64_map.Map
+  (reg_i64_i64_map.with-capacity 8))
 (define compiler-reg-nonfrozen-globals : reg_i64_i64_map.Map
   (reg_i64_i64_map.with-capacity 8))
 (define compiler-reg-frozen-globals-known? : bool
@@ -25368,18 +25376,26 @@
 
 (define (compiler-reg-frozen-globals-begin!) : unit
   (set! compiler-reg-frozen-globals-known? false)
+  (set! compiler-reg-own-globals (reg_i64_i64_map.with-capacity 8))
   (set! compiler-reg-nonfrozen-globals (reg_i64_i64_map.with-capacity 8)))
 
 (define (compiler-reg-add-nonfrozen-global! [name : i64]) : unit
   (reg_i64_i64_map.insert-ref! (&mut compiler-reg-nonfrozen-globals) name 1))
 
-(define (compiler-reg-frozen-globals-finish!) : unit
-  (set! compiler-reg-frozen-globals-known? true))
+(define (compiler-reg-frozen-globals-finish!
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]) : unit
+  (when
+    (ir.compiler-ir-function-seq-defines-main? functions)
+    (set! compiler-reg-own-globals (ir.compiler-ir-own-cells globals externs))
+    (set! compiler-reg-frozen-globals-known? true)))
 
 (define (compiler-reg-global-frozen? [name : i64]) : bool
   (and
     compiler-reg-frozen-globals-known?
     (not compiler-reg-program-maps-suppressed?)
+    (reg_i64_i64_map.contains? (& compiler-reg-own-globals) name)
     (not (reg_i64_i64_map.contains? (& compiler-reg-nonfrozen-globals) name))))
 
 (define (compiler-reg-add-c-memory-call-name! [name : i64]) : unit

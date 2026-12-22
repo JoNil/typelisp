@@ -567,3 +567,259 @@ step manifest-source-stdlib
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
 exec "{{dir}}/app/target/dev/app{{exe}}"
 exit 0
+
+# The register allocator must keep a checked index that came from the package's
+# global. Reading the global again after a call that changes it gives an index
+# that no check has seen (#12603). The indices here stay inside the array.
+case package-dep-global-kept-across-calls
+file cells/typelisp.pkg
+(package (name "cells") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file cells/src/lib.tl
+(module cells.src.lib)
+
+(define count : i64 5)
+
+(define (bump! [k : i64]) : i64
+  (set! count (- count k))
+  count)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (cells "../cells")))
+end-file
+file app/src/main.tl
+(import cells.src.lib as dep)
+(import stdlib.io)
+
+(define (mix
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [e : i64]
+  [f : i64])
+  (:cold) : i64
+  (+ a (* 3 b) (* 5 c) (* 7 d) (* 11 e) (* 13 f)))
+
+(define (around
+  [xs : (& (Array i64 8))]
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64])
+  (:cold) : i64
+  (let
+    [old : i64 dep.count]
+    [i : i64 0]
+    [s : i64 0]
+    [t : i64 1]
+    [u : i64 (array-ref xs old)]
+    (while (< i 3)
+      (set! s (+ s (dep.bump! a)))
+      (set! t (+ t (mix a b c d s i)))
+      (set! t (+ t (mix b u c d t i)))
+      (+= i 1))
+    (+ (* 0 (+ s t u)) (array-ref xs old))))
+
+(define (main) : i64
+  (let
+    [n : i64 (io.arg-count)]
+    [xs : (Array i64 8) (array 10 11 12 13 14 15 16 17)]
+    (if (= (around (& xs) n (+ n 1) (+ n 2) (+ n 3)) 15) 0 1)))
+end-file
+step manifest
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0
+step manifest-source-stdlib
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0
+
+# The same in the package, whose global the consumer changes through a pointer
+# (#12603).
+case package-own-global-kept-across-calls
+file cells/typelisp.pkg
+(package (name "cells") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file cells/src/lib.tl
+(module cells.src.lib)
+
+(define index : i64 5)
+
+(define (mix
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [e : i64]
+  [f : i64])
+  (:cold) : i64
+  (+ a (* 3 b) (* 5 c) (* 7 d) (* 11 e) (* 13 f)))
+
+(define (poke [p : (MutPtr i64)] [v : i64]) (:cold) : i64
+  (unsafe (ptr-write! p v))
+  v)
+
+(define (around
+  [xs : (& (Array i64 8))]
+  [p : (MutPtr i64)]
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64])
+  (:cold) : i64
+  (let
+    [old : i64 index]
+    [i : i64 0]
+    [s : i64 0]
+    [t : i64 1]
+    [u : i64 (array-ref xs old)]
+    (while (< i 3)
+      (set! s (+ s (poke p a)))
+      (set! t (+ t (mix a b c d s i)))
+      (set! t (+ t (mix b u c d t i)))
+      (+= i 1))
+    (+ (* 0 (+ s t u)) (array-ref xs old))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (cells "../cells")))
+end-file
+file app/src/main.tl
+(import cells.src.lib as dep)
+(import stdlib.io)
+
+(define (main) : i64
+  (let
+    [n : i64 (io.arg-count)]
+    [xs : (Array i64 8) (array 10 11 12 13 14 15 16 17)]
+    (if (= 
+          (dep.around
+            (& xs)
+            (unsafe (ptr-addr-of dep.index))
+            n
+            (+ n 1)
+            (+ n 2)
+            (+ n 3))
+          15) 0 1)))
+end-file
+step manifest
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0
+step manifest-source-stdlib
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0
+
+# The stdlib has such a global too, and safe code can read it and change it
+# through a call, without any package (#12603).
+case stdlib-global-kept-across-calls
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file app/src/main.tl
+(import stdlib.crypto_secret as secret)
+(import stdlib.io)
+
+(define (mix
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [e : i64]
+  [f : i64])
+  (:cold) : i64
+  (+ a (* 3 b) (* 5 c) (* 7 d) (* 11 e) (* 13 f)))
+
+(define (around
+  [xs : (& (Array i64 8))]
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64])
+  (:cold) : i64
+  (let
+    [old : i64 secret.secret-generation]
+    [i : i64 0]
+    [s : i64 0]
+    [t : i64 1]
+    [u : i64 (array-ref xs old)]
+    (while (< i 3)
+      (set! s (+ s (secret.next-generation)))
+      (set! t (+ t (mix a b c d s i)))
+      (set! t (+ t (mix b u c d t i)))
+      (+= i 1))
+    (+ (* 0 (+ s t u)) (array-ref xs old))))
+
+(define (main) : i64
+  (let
+    [n : i64 (io.arg-count)]
+    [xs : (Array i64 8) (array 10 11 12 13 14 15 16 17)]
+    [want : i64 (array-ref xs secret.secret-generation)]
+    (if (= (around (& xs) n (+ n 1) (+ n 2) (+ n 3)) want) 0 1)))
+end-file
+step manifest
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0
+step manifest-source-stdlib
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0
+
+# A consumer without any global of its own still names the package's (#12550).
+case package-dep-global-no-own-globals
+file cells/typelisp.pkg
+(package (name "cells") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file cells/src/lib.tl
+(module cells.src.lib)
+
+(define count : i64 5)
+
+(define (count-cell) : (MutPtr i64)
+  (unsafe (ptr-addr-of count)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (cells "../cells")))
+end-file
+file app/src/main.tl
+(import cells.src.lib as dep)
+
+(define (poke [r : (&mut i64)] [n : i64]) : i64
+  (if (<= n 0)
+    (begin
+      (set! (deref r) (+ (deref r) 1))
+      1)
+    (+ 1 (poke r (- n 1)))))
+
+(define (total [slot : (MutPtr (MutPtr i64))] [n : i64]) (:cold) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! s (+ (* s 3) (* dep.count 3)))
+      (set!
+        s
+        (+
+          s
+          (unsafe
+            (poke (ptr-read (ptr-cast slot : (Ptr (&mut cell i64)))) i))))
+      (+= i 1))
+    s))
+
+(define (main) : i64
+  (let
+    [cell : (MutPtr i64) (dep.count-cell)]
+    (if (= (total (unsafe (ptr-addr-of cell)) 3) 228) 0 1)))
+end-file
+step manifest
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0
+step manifest-source-stdlib
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0

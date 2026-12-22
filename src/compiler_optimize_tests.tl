@@ -77684,6 +77684,12 @@ done:
           (& declare-cell)
           " weak"
           (& reader)))]
+    ;; The program defines no global at all.
+    [only-foreign
+      (opt-shared-cell-summaries
+        (str_cat.str-cat
+          (& declare-cell)
+          "\nfunction @main() -> i64 vars 1 {\nentry:\n%0 = add @shared_cell, 1 : i64\nreturn %0\n}"))]
     [unnamed
       (opt-shared-cell-summaries
         (str_cat.str-cat (& own-cell) (& declare-cell) (& stranger)))]
@@ -77698,6 +77704,11 @@ done:
         (not foreign.global-cell.mod-ref.built?)
         (opt.opt-global-cell-has? (& foreign.global-cell) cell 1))
       "a cell of another object counts as address-taken")
+    (test.assert-true
+      (and
+        (opt.opt-global-cell-has? (& only-foreign.global-cell) cell 1)
+        (!= (bit-and only-foreign.global-cell.present-flags 1) 0))
+      "a program without globals of its own keeps that answer")
     (test.assert-true
       (and
         (not provided.global-cell.mod-ref.built?)
