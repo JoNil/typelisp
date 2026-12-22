@@ -59526,7 +59526,7 @@
       (lower-avx512-masked-unsupported
         ctx
         expr-id
-        "non-contiguous array indexes in this AVX-512 slice")
+        "non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast")
       (if (= offset 0)
         (Ok (Expr state (Var m.site.index-var) (I64)))
         (Ok
@@ -59737,7 +59737,7 @@
               (lower-avx512-masked-unsupported
                 ctx
                 expr-id
-                "non-contiguous array indexes in this AVX-512 slice")
+                "non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast")
               (match (lower-masked-load-cache-get
                 state
                 array-var

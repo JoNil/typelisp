@@ -68,6 +68,18 @@
     [n : i64]) : unit
     (foreach ([i : i64 0 n]) (pick a b i i))))
 
+(cfg
+  loop-body-store
+  (define (run
+    [a : (&mut a (__tl_dyn-array i64))]
+    [_b : (& _b (__tl_dyn-array i64))]
+    [n : i64]) : unit
+    (foreach
+      ([i : i64 0 n])
+      (if (> i 1)
+        (set! (array-ref a (narrow i)) (+ 1000 i))
+        (set! (array-ref a i) (+ 1000 i))))))
+
 ;; A store at the cast index. Every element of `a` ends up holding its index.
 (cfg
   loop-store
