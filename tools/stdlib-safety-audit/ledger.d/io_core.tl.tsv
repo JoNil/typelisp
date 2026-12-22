@@ -36,50 +36,55 @@ call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-ptr-addr
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-states-ptr
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-table-ready?
-decl	extern:stdlib.io_core/io-arena-current	extern	stdlib/io_core.tl	14	1	ordinary	-	-	-
-decl	extern:stdlib.io_core/io-arena-make	extern	stdlib/io_core.tl	11	1	ordinary	-	-	-
-decl	extern:stdlib.io_core/io-arena-set	extern	stdlib/io_core.tl	17	1	ordinary	-	-	-
-decl	extern:stdlib.io_core/io-runtime-alloc	extern	stdlib/io_core.tl	8	1	ordinary	-	-	-
-decl	function:stdlib.io_core/io-file-acquire!	function	stdlib/io_core.tl	386	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-alloc-handle!	function	stdlib/io_core.tl	243	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-bool-ref	function	stdlib/io_core.tl	127	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-bool-set!	function	stdlib/io_core.tl	133	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-byte-buf-ref	function	stdlib/io_core.tl	142	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-byte-buf-set!	function	stdlib/io_core.tl	150	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-eofs-ptr	function	stdlib/io_core.tl	91	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-fds-ptr	function	stdlib/io_core.tl	67	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-generations-ptr	function	stdlib/io_core.tl	85	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-handle-clear!	function	stdlib/io_core.tl	159	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-i64-ref	function	stdlib/io_core.tl	115	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-i64-set!	function	stdlib/io_core.tl	121	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-last-bytes-ptr	function	stdlib/io_core.tl	103	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-last-ready-ptr	function	stdlib/io_core.tl	97	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-modes-ptr	function	stdlib/io_core.tl	73	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-ptr-addr	function	stdlib/io_core.tl	109	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-publish!	function	stdlib/io_core.tl	209	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-release!	function	stdlib/io_core.tl	225	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-set-state!	function	stdlib/io_core.tl	237	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-states-ptr	function	stdlib/io_core.tl	79	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-table-init!	function	stdlib/io_core.tl	280	1	ordinary	-	-	-
-decl	function:stdlib.io_core/io-file-table-ready?	function	stdlib/io_core.tl	268	1	ordinary	-	-	-
-decl	function:stdlib.io_core/io-file-token-generation	function	stdlib/io_core.tl	200	1	ordinary	-	-	-
-decl	function:stdlib.io_core/io-file-token-slot	function	stdlib/io_core.tl	194	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-busy	value	stdlib/io_core.tl	181	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-eofs-addr	value	stdlib/io_core.tl	51	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-fds-addr	value	stdlib/io_core.tl	35	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-free	value	stdlib/io_core.tl	169	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-generations-addr	value	stdlib/io_core.tl	47	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-handle-cap	value	stdlib/io_core.tl	20	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-last-bytes-addr	value	stdlib/io_core.tl	59	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-last-ready-addr	value	stdlib/io_core.tl	55	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-max-generation	value	stdlib/io_core.tl	190	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-modes-addr	value	stdlib/io_core.tl	39	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-open	value	stdlib/io_core.tl	173	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-publication	value	stdlib/io_core.tl	31	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-reserved	value	stdlib/io_core.tl	177	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-retired	value	stdlib/io_core.tl	185	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-states-addr	value	stdlib/io_core.tl	43	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-ticket	value	stdlib/io_core.tl	26	1	ordinary	-	-	-
+call	function:stdlib.io_core/io-word-lock!	function:stdlib.io_core/io-linux-futex
+call	function:stdlib.io_core/io-word-unlock!	function:stdlib.io_core/io-linux-futex
+decl	extern:stdlib.io_core/io-arena-current	extern	stdlib/io_core.tl	16	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-arena-make	extern	stdlib/io_core.tl	13	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-arena-set	extern	stdlib/io_core.tl	19	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-runtime-alloc	extern	stdlib/io_core.tl	10	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-acquire!	function	stdlib/io_core.tl	388	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-alloc-handle!	function	stdlib/io_core.tl	245	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-bool-ref	function	stdlib/io_core.tl	129	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-bool-set!	function	stdlib/io_core.tl	135	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-byte-buf-ref	function	stdlib/io_core.tl	144	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-byte-buf-set!	function	stdlib/io_core.tl	152	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-eofs-ptr	function	stdlib/io_core.tl	93	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-fds-ptr	function	stdlib/io_core.tl	69	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-generations-ptr	function	stdlib/io_core.tl	87	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-handle-clear!	function	stdlib/io_core.tl	161	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-i64-ref	function	stdlib/io_core.tl	117	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-i64-set!	function	stdlib/io_core.tl	123	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-last-bytes-ptr	function	stdlib/io_core.tl	105	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-last-ready-ptr	function	stdlib/io_core.tl	99	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-modes-ptr	function	stdlib/io_core.tl	75	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-ptr-addr	function	stdlib/io_core.tl	111	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-publish!	function	stdlib/io_core.tl	211	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-release!	function	stdlib/io_core.tl	227	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-set-state!	function	stdlib/io_core.tl	239	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-states-ptr	function	stdlib/io_core.tl	81	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-table-init!	function	stdlib/io_core.tl	282	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-table-ready?	function	stdlib/io_core.tl	270	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-token-generation	function	stdlib/io_core.tl	202	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-token-slot	function	stdlib/io_core.tl	196	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-linux-futex	function	stdlib/io_core.tl	434	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-word-lock!	function	stdlib/io_core.tl	447	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-word-unlock!	function	stdlib/io_core.tl	476	3	unsafe	-	-	-
+decl	value:stdlib.io_core/io-file-busy	value	stdlib/io_core.tl	183	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-eofs-addr	value	stdlib/io_core.tl	53	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-fds-addr	value	stdlib/io_core.tl	37	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-free	value	stdlib/io_core.tl	171	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-generations-addr	value	stdlib/io_core.tl	49	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-handle-cap	value	stdlib/io_core.tl	22	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-last-bytes-addr	value	stdlib/io_core.tl	61	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-last-ready-addr	value	stdlib/io_core.tl	57	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-max-generation	value	stdlib/io_core.tl	192	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-modes-addr	value	stdlib/io_core.tl	41	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-open	value	stdlib/io_core.tl	175	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-publication	value	stdlib/io_core.tl	33	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-reserved	value	stdlib/io_core.tl	179	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-retired	value	stdlib/io_core.tl	187	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-states-addr	value	stdlib/io_core.tl	45	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-ticket	value	stdlib/io_core.tl	28	1	ordinary	-	-	-
 extern-link	extern:stdlib.io_core/io-arena-current	tl_arena_current
 extern-link	extern:stdlib.io_core/io-arena-make	tl_arena_make
 extern-link	extern:stdlib.io_core/io-arena-set	tl_arena_set
@@ -181,6 +186,26 @@ operation	function:stdlib.io_core/io-file-token-generation	surface:if
 operation	function:stdlib.io_core/io-file-token-slot	surface:%
 operation	function:stdlib.io_core/io-file-token-slot	surface:>
 operation	function:stdlib.io_core/io-file-token-slot	surface:if
+operation	function:stdlib.io_core/io-linux-futex	surface:begin
+operation	function:stdlib.io_core/io-linux-futex	surface:syscall
+operation	function:stdlib.io_core/io-linux-futex	surface:unsafe
+operation	function:stdlib.io_core/io-word-lock!	surface:!=
+operation	function:stdlib.io_core/io-word-lock!	surface:=
+operation	function:stdlib.io_core/io-word-lock!	surface:atomic-cas!
+operation	function:stdlib.io_core/io-word-lock!	surface:begin
+operation	function:stdlib.io_core/io-word-lock!	surface:cast
+operation	function:stdlib.io_core/io-word-lock!	surface:if
+operation	function:stdlib.io_core/io-word-lock!	surface:ptr->int
+operation	function:stdlib.io_core/io-word-lock!	surface:unsafe
+operation	function:stdlib.io_core/io-word-lock!	surface:while
+operation	function:stdlib.io_core/io-word-unlock!	surface:!=
+operation	function:stdlib.io_core/io-word-unlock!	surface:atomic-fetch-add!
+operation	function:stdlib.io_core/io-word-unlock!	surface:atomic-store!
+operation	function:stdlib.io_core/io-word-unlock!	surface:begin
+operation	function:stdlib.io_core/io-word-unlock!	surface:cast
+operation	function:stdlib.io_core/io-word-unlock!	surface:if
+operation	function:stdlib.io_core/io-word-unlock!	surface:ptr->int
+operation	function:stdlib.io_core/io-word-unlock!	surface:unsafe
 operation	value:stdlib.io_core/io-file-eofs-addr	surface:cast
 operation	value:stdlib.io_core/io-file-fds-addr	surface:cast
 operation	value:stdlib.io_core/io-file-generations-addr	surface:cast
@@ -323,6 +348,28 @@ reaches-operation	function:stdlib.io_core/io-file-token-generation	surface:if
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:%
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:>
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:if
+reaches-operation	function:stdlib.io_core/io-linux-futex	surface:begin
+reaches-operation	function:stdlib.io_core/io-linux-futex	surface:syscall
+reaches-operation	function:stdlib.io_core/io-linux-futex	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-word-lock!	surface:!=
+reaches-operation	function:stdlib.io_core/io-word-lock!	surface:=
+reaches-operation	function:stdlib.io_core/io-word-lock!	surface:atomic-cas!
+reaches-operation	function:stdlib.io_core/io-word-lock!	surface:begin
+reaches-operation	function:stdlib.io_core/io-word-lock!	surface:cast
+reaches-operation	function:stdlib.io_core/io-word-lock!	surface:if
+reaches-operation	function:stdlib.io_core/io-word-lock!	surface:ptr->int
+reaches-operation	function:stdlib.io_core/io-word-lock!	surface:syscall
+reaches-operation	function:stdlib.io_core/io-word-lock!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-word-lock!	surface:while
+reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:!=
+reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:atomic-store!
+reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:begin
+reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:cast
+reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:if
+reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:ptr->int
+reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:syscall
+reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:unsafe
 reaches-operation	value:stdlib.io_core/io-file-eofs-addr	surface:cast
 reaches-operation	value:stdlib.io_core/io-file-fds-addr	surface:cast
 reaches-operation	value:stdlib.io_core/io-file-generations-addr	surface:cast
@@ -359,6 +406,9 @@ scc	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-
 scc	function:stdlib.io_core/io-file-table-ready?	function:stdlib.io_core/io-file-table-ready?
 scc	function:stdlib.io_core/io-file-token-generation	function:stdlib.io_core/io-file-token-generation
 scc	function:stdlib.io_core/io-file-token-slot	function:stdlib.io_core/io-file-token-slot
+scc	function:stdlib.io_core/io-linux-futex	function:stdlib.io_core/io-linux-futex
+scc	function:stdlib.io_core/io-word-lock!	function:stdlib.io_core/io-word-lock!
+scc	function:stdlib.io_core/io-word-unlock!	function:stdlib.io_core/io-word-unlock!
 scc	value:stdlib.io_core/io-file-busy	value:stdlib.io_core/io-file-busy
 scc	value:stdlib.io_core/io-file-eofs-addr	value:stdlib.io_core/io-file-eofs-addr
 scc	value:stdlib.io_core/io-file-fds-addr	value:stdlib.io_core/io-file-fds-addr
@@ -396,6 +446,9 @@ unsafe-declaration-path	function:stdlib.io_core/io-file-release!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-set-state!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-states-ptr	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-table-init!	present
+unsafe-declaration-path	function:stdlib.io_core/io-linux-futex	present
+unsafe-declaration-path	function:stdlib.io_core/io-word-lock!	present
+unsafe-declaration-path	function:stdlib.io_core/io-word-unlock!	present
 shared	windows
 call	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-generations-ptr
 call	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-i64-ref
@@ -434,54 +487,63 @@ call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-ptr-addr
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-states-ptr
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-table-ready?
-decl	extern:stdlib.io_core/io-arena-current	extern	stdlib/io_core.tl	14	1	ordinary	-	-	-
-decl	extern:stdlib.io_core/io-arena-make	extern	stdlib/io_core.tl	11	1	ordinary	-	-	-
-decl	extern:stdlib.io_core/io-arena-set	extern	stdlib/io_core.tl	17	1	ordinary	-	-	-
-decl	extern:stdlib.io_core/io-runtime-alloc	extern	stdlib/io_core.tl	8	1	ordinary	-	-	-
-decl	function:stdlib.io_core/io-file-acquire!	function	stdlib/io_core.tl	386	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-alloc-handle!	function	stdlib/io_core.tl	243	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-bool-ref	function	stdlib/io_core.tl	127	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-bool-set!	function	stdlib/io_core.tl	133	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-byte-buf-ref	function	stdlib/io_core.tl	142	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-byte-buf-set!	function	stdlib/io_core.tl	150	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-eofs-ptr	function	stdlib/io_core.tl	91	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-fds-ptr	function	stdlib/io_core.tl	67	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-generations-ptr	function	stdlib/io_core.tl	85	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-handle-clear!	function	stdlib/io_core.tl	159	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-i64-ref	function	stdlib/io_core.tl	115	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-i64-set!	function	stdlib/io_core.tl	121	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-last-bytes-ptr	function	stdlib/io_core.tl	103	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-last-ready-ptr	function	stdlib/io_core.tl	97	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-modes-ptr	function	stdlib/io_core.tl	73	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-ptr-addr	function	stdlib/io_core.tl	109	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-publish!	function	stdlib/io_core.tl	209	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-release!	function	stdlib/io_core.tl	225	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-set-state!	function	stdlib/io_core.tl	237	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-states-ptr	function	stdlib/io_core.tl	79	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-table-init!	function	stdlib/io_core.tl	280	1	ordinary	-	-	-
-decl	function:stdlib.io_core/io-file-table-ready?	function	stdlib/io_core.tl	268	1	ordinary	-	-	-
-decl	function:stdlib.io_core/io-file-token-generation	function	stdlib/io_core.tl	200	1	ordinary	-	-	-
-decl	function:stdlib.io_core/io-file-token-slot	function	stdlib/io_core.tl	194	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-busy	value	stdlib/io_core.tl	181	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-eofs-addr	value	stdlib/io_core.tl	51	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-fds-addr	value	stdlib/io_core.tl	35	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-free	value	stdlib/io_core.tl	169	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-generations-addr	value	stdlib/io_core.tl	47	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-handle-cap	value	stdlib/io_core.tl	20	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-last-bytes-addr	value	stdlib/io_core.tl	59	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-last-ready-addr	value	stdlib/io_core.tl	55	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-max-generation	value	stdlib/io_core.tl	190	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-modes-addr	value	stdlib/io_core.tl	39	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-open	value	stdlib/io_core.tl	173	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-publication	value	stdlib/io_core.tl	31	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-reserved	value	stdlib/io_core.tl	177	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-retired	value	stdlib/io_core.tl	185	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-states-addr	value	stdlib/io_core.tl	43	1	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-ticket	value	stdlib/io_core.tl	26	1	ordinary	-	-	-
+call	function:stdlib.io_core/io-word-lock!	extern:stdlib.io_core/io-win-acquire-lock
+call	function:stdlib.io_core/io-word-unlock!	extern:stdlib.io_core/io-win-release-lock
+decl	extern:stdlib.io_core/io-arena-current	extern	stdlib/io_core.tl	16	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-arena-make	extern	stdlib/io_core.tl	13	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-arena-set	extern	stdlib/io_core.tl	19	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-runtime-alloc	extern	stdlib/io_core.tl	10	1	ordinary	-	-	-
+decl	extern:stdlib.io_core/io-win-acquire-lock	extern	stdlib/io_core.tl	422	5	unsafe	-	-	-
+decl	extern:stdlib.io_core/io-win-release-lock	extern	stdlib/io_core.tl	428	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-acquire!	function	stdlib/io_core.tl	388	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-alloc-handle!	function	stdlib/io_core.tl	245	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-bool-ref	function	stdlib/io_core.tl	129	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-bool-set!	function	stdlib/io_core.tl	135	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-byte-buf-ref	function	stdlib/io_core.tl	144	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-byte-buf-set!	function	stdlib/io_core.tl	152	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-eofs-ptr	function	stdlib/io_core.tl	93	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-fds-ptr	function	stdlib/io_core.tl	69	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-generations-ptr	function	stdlib/io_core.tl	87	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-handle-clear!	function	stdlib/io_core.tl	161	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-i64-ref	function	stdlib/io_core.tl	117	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-i64-set!	function	stdlib/io_core.tl	123	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-last-bytes-ptr	function	stdlib/io_core.tl	105	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-last-ready-ptr	function	stdlib/io_core.tl	99	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-modes-ptr	function	stdlib/io_core.tl	75	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-ptr-addr	function	stdlib/io_core.tl	111	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-publish!	function	stdlib/io_core.tl	211	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-release!	function	stdlib/io_core.tl	227	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-set-state!	function	stdlib/io_core.tl	239	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-states-ptr	function	stdlib/io_core.tl	81	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-table-init!	function	stdlib/io_core.tl	282	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-table-ready?	function	stdlib/io_core.tl	270	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-token-generation	function	stdlib/io_core.tl	202	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-token-slot	function	stdlib/io_core.tl	196	1	ordinary	-	-	-
+decl	function:stdlib.io_core/io-linux-futex	function	stdlib/io_core.tl	434	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-word-lock!	function	stdlib/io_core.tl	447	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-word-unlock!	function	stdlib/io_core.tl	476	3	unsafe	-	-	-
+decl	value:stdlib.io_core/io-file-busy	value	stdlib/io_core.tl	183	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-eofs-addr	value	stdlib/io_core.tl	53	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-fds-addr	value	stdlib/io_core.tl	37	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-free	value	stdlib/io_core.tl	171	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-generations-addr	value	stdlib/io_core.tl	49	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-handle-cap	value	stdlib/io_core.tl	22	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-last-bytes-addr	value	stdlib/io_core.tl	61	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-last-ready-addr	value	stdlib/io_core.tl	57	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-max-generation	value	stdlib/io_core.tl	192	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-modes-addr	value	stdlib/io_core.tl	41	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-open	value	stdlib/io_core.tl	175	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-publication	value	stdlib/io_core.tl	33	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-reserved	value	stdlib/io_core.tl	179	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-retired	value	stdlib/io_core.tl	187	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-states-addr	value	stdlib/io_core.tl	45	1	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-ticket	value	stdlib/io_core.tl	28	1	ordinary	-	-	-
 extern-link	extern:stdlib.io_core/io-arena-current	tl_arena_current
 extern-link	extern:stdlib.io_core/io-arena-make	tl_arena_make
 extern-link	extern:stdlib.io_core/io-arena-set	tl_arena_set
 extern-link	extern:stdlib.io_core/io-runtime-alloc	tl_alloc
+extern-link	extern:stdlib.io_core/io-win-acquire-lock	AcquireSRWLockExclusive
+extern-link	extern:stdlib.io_core/io-win-release-lock	ReleaseSRWLockExclusive
 operation	function:stdlib.io_core/io-file-acquire!	surface:!=
 operation	function:stdlib.io_core/io-file-acquire!	surface:<=
 operation	function:stdlib.io_core/io-file-acquire!	surface:=
@@ -579,6 +641,11 @@ operation	function:stdlib.io_core/io-file-token-generation	surface:if
 operation	function:stdlib.io_core/io-file-token-slot	surface:%
 operation	function:stdlib.io_core/io-file-token-slot	surface:>
 operation	function:stdlib.io_core/io-file-token-slot	surface:if
+operation	function:stdlib.io_core/io-linux-futex	surface:begin
+operation	function:stdlib.io_core/io-linux-futex	surface:syscall
+operation	function:stdlib.io_core/io-linux-futex	surface:unsafe
+operation	function:stdlib.io_core/io-word-lock!	surface:unsafe
+operation	function:stdlib.io_core/io-word-unlock!	surface:unsafe
 operation	value:stdlib.io_core/io-file-eofs-addr	surface:cast
 operation	value:stdlib.io_core/io-file-fds-addr	surface:cast
 operation	value:stdlib.io_core/io-file-generations-addr	surface:cast
@@ -721,6 +788,11 @@ reaches-operation	function:stdlib.io_core/io-file-token-generation	surface:if
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:%
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:>
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:if
+reaches-operation	function:stdlib.io_core/io-linux-futex	surface:begin
+reaches-operation	function:stdlib.io_core/io-linux-futex	surface:syscall
+reaches-operation	function:stdlib.io_core/io-linux-futex	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-word-lock!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:unsafe
 reaches-operation	value:stdlib.io_core/io-file-eofs-addr	surface:cast
 reaches-operation	value:stdlib.io_core/io-file-fds-addr	surface:cast
 reaches-operation	value:stdlib.io_core/io-file-generations-addr	surface:cast
@@ -733,6 +805,8 @@ scc	extern:stdlib.io_core/io-arena-current	extern:stdlib.io_core/io-arena-curren
 scc	extern:stdlib.io_core/io-arena-make	extern:stdlib.io_core/io-arena-make
 scc	extern:stdlib.io_core/io-arena-set	extern:stdlib.io_core/io-arena-set
 scc	extern:stdlib.io_core/io-runtime-alloc	extern:stdlib.io_core/io-runtime-alloc
+scc	extern:stdlib.io_core/io-win-acquire-lock	extern:stdlib.io_core/io-win-acquire-lock
+scc	extern:stdlib.io_core/io-win-release-lock	extern:stdlib.io_core/io-win-release-lock
 scc	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-acquire!
 scc	function:stdlib.io_core/io-file-alloc-handle!	function:stdlib.io_core/io-file-alloc-handle!
 scc	function:stdlib.io_core/io-file-bool-ref	function:stdlib.io_core/io-file-bool-ref
@@ -757,6 +831,9 @@ scc	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-
 scc	function:stdlib.io_core/io-file-table-ready?	function:stdlib.io_core/io-file-table-ready?
 scc	function:stdlib.io_core/io-file-token-generation	function:stdlib.io_core/io-file-token-generation
 scc	function:stdlib.io_core/io-file-token-slot	function:stdlib.io_core/io-file-token-slot
+scc	function:stdlib.io_core/io-linux-futex	function:stdlib.io_core/io-linux-futex
+scc	function:stdlib.io_core/io-word-lock!	function:stdlib.io_core/io-word-lock!
+scc	function:stdlib.io_core/io-word-unlock!	function:stdlib.io_core/io-word-unlock!
 scc	value:stdlib.io_core/io-file-busy	value:stdlib.io_core/io-file-busy
 scc	value:stdlib.io_core/io-file-eofs-addr	value:stdlib.io_core/io-file-eofs-addr
 scc	value:stdlib.io_core/io-file-fds-addr	value:stdlib.io_core/io-file-fds-addr
@@ -773,6 +850,8 @@ scc	value:stdlib.io_core/io-file-reserved	value:stdlib.io_core/io-file-reserved
 scc	value:stdlib.io_core/io-file-retired	value:stdlib.io_core/io-file-retired
 scc	value:stdlib.io_core/io-file-states-addr	value:stdlib.io_core/io-file-states-addr
 scc	value:stdlib.io_core/io-file-ticket	value:stdlib.io_core/io-file-ticket
+unsafe-declaration-path	extern:stdlib.io_core/io-win-acquire-lock	present
+unsafe-declaration-path	extern:stdlib.io_core/io-win-release-lock	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-acquire!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-alloc-handle!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-bool-ref	present
@@ -794,3 +873,6 @@ unsafe-declaration-path	function:stdlib.io_core/io-file-release!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-set-state!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-states-ptr	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-table-init!	present
+unsafe-declaration-path	function:stdlib.io_core/io-linux-futex	present
+unsafe-declaration-path	function:stdlib.io_core/io-word-lock!	present
+unsafe-declaration-path	function:stdlib.io_core/io-word-unlock!	present

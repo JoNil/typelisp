@@ -1,0 +1,119 @@
+# Stdin that arrives in pieces: programs and the REPL answer what is there.
+do none
+target -
+opt -
+
+case stdin-pieces
+file echo.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+
+;; Echo each line as soon as it is complete.
+(define (main) : i64
+  (while (not (io.stdin-at-eof?))
+    (let
+      [line : byte_buf.ByteBuf (io.read-stdin-line)]
+      (io.print "got:")
+      (io.stdout-write-line (byte_buf.as-bytes (& line)))))
+  42)
+end-file
+file sticky.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+
+;; End of input is permanent, also when the file behind stdin grows later.
+(define (main) : i64
+  (let
+    [first : i64 (byte_buf.len (& (io.read-stdin-bytes 100)))]
+    (io.append-file (& (io.arg 1)) (byte_buf.str-as-bytes "more\n"))
+    (let
+      [ended : bool (io.stdin-at-eof?)]
+      [line : i64 (byte_buf.len (& (io.read-stdin-line)))]
+      [bytes : i64 (byte_buf.len (& (io.read-stdin-bytes 100000)))]
+      (if (and (= first 4) ended (= line 0) (= bytes 0))
+        42
+        1))))
+end-file
+file converse.sh
+# converse.sh OUTPUT SCRIPT COMMAND... - run COMMAND with its stdin on a pipe.
+# SCRIPT lines are `send TEXT` (a printf format), `pause`, or `expect COUNT
+# TEXT`, which holds back the rest of the input until OUTPUT has COUNT lines or
+# prompts with TEXT.
+set -u
+out=$1
+script=$2
+shift 2
+: > "$out"
+rm -f "$out.timeout"
+feed() {
+    while read -r verb rest; do
+        case "$verb" in
+            send) printf "$rest" ;;
+            pause) sleep 0.3 ;;
+            expect)
+                want=${rest%% *}
+                text=${rest#* }
+                attempt=0
+                while [ "$(grep -o -a -F -e "$text" "$out" | wc -l)" -lt "$want" ]; do
+                    attempt=$((attempt + 1))
+                    if [ "$attempt" -ge 600 ]; then
+                        echo "no answer: $rest" > "$out.timeout"
+                        return
+                    fi
+                    sleep 0.1
+                done
+                ;;
+        esac
+    done < "$script"
+}
+status=0
+feed | "$@" >> "$out" || status=$?
+if [ -f "$out.timeout" ]; then
+    cat "$out.timeout" "$out" >&2
+    exit 99
+fi
+exit "$status"
+end-file
+file pieces.txt
+send one\n
+expect 1 got:one
+send tw
+pause
+send o\nthr
+expect 1 got:two
+pause
+send ee\n\n
+expect 2 got:t
+send last
+end-file
+file pieces.expected
+got:one
+got:two
+got:three
+got:
+got:last
+end-file
+file repl.txt
+expect 1 tl>
+send (+ 40 2)\n
+expect 2 tl>
+send (+ 1\n
+expect 1 ...
+send 2)\n
+expect 3 tl>
+send .exit\n
+end-file
+cwd .
+step line-returned-without-more-input
+exec bash "{{dir}}/converse.sh" "{{dir}}/pieces.out" "{{dir}}/pieces.txt" "{{compiler}}" run "{{dir}}/echo.tl" --stdlib-root "{{root}}/stdlib"
+exit 42
+sh cd "{{dir}}" && tr -d '\r' < pieces.out | cmp - pieces.expected
+step end-of-input-is-permanent
+sh printf 'abc\n' > "{{dir}}/grow.txt"
+exec "{{compiler}}" run "{{dir}}/sticky.tl" --stdlib-root "{{root}}/stdlib" -- "{{dir}}/grow.txt" < "{{dir}}/grow.txt"
+exit 42
+step repl-prompts-before-reading
+exec bash "{{dir}}/converse.sh" "{{dir}}/repl.out" "{{dir}}/repl.txt" "{{compiler}}" repl
+exit 0
+sh grep -F 'tl> 42' "{{dir}}/repl.out"
+sh grep -F '... 3' "{{dir}}/repl.out"

@@ -150,7 +150,7 @@
     (process-runtime-large-stdin)))
 
 (define (process-runtime-echo-stdin) : i64
-  (while (not (io.stdin-eof?))
+  (while (not (io.stdin-at-eof?))
     (let
       [chunk : byte_buf.ByteBuf (io.read-stdin-bytes 65536)]
       (io.stdout-write (byte_buf.as-bytes (& chunk)))))

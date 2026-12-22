@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-stdin.cases	stage2-public-tool-cli-transcripts-4	-	Piecewise stdin and interactive REPL prompt transcripts.
