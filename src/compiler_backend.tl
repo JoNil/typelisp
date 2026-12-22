@@ -15772,7 +15772,8 @@
       (compiler_ir_types.compiler-ir-param-seq-empty)]
     (for [param-index (iterator.range 0 params.len)]
       (let
-        [param (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)]
+        [param
+          (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)]
         (match param
           [(Param name _ _)
             (unless
@@ -15787,9 +15788,7 @@
 ;; The caller marshals the uniform arguments with the ordinary Internal
 ;; argument emitter, so they are taken in by the ordinary parameter walk: a
 ;; two-word group or a by-memory aggregate then takes the same words on both
-;; sides. The allocator homes every uniform parameter of a private helper in the
-;; frame, so no copy here writes the special-argument pointer %r10 before the
-;; special loads read it.
+;; sides.
 (define (compiler-backend-emit-spmd-private-param-spills
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -15829,10 +15828,11 @@
           params
           backend-state))]
     ;; #9302: entry copies run ahead of the opmask plan and every
-    ;; special-parameter load. #9301: register uniforms are homed before a
-    ;; varying destination can overwrite an unread incoming XMM alias; their
-    ;; XMM0-XMM15 bank is disjoint from incoming AVX-512 ZMM17-ZMM24. AVX2
-    ;; special inputs stay in the caller's block until their loads run.
+    ;; special-parameter load. #9301: float uniforms are homed before a varying
+    ;; destination can overwrite an unread incoming XMM alias; their XMM0-XMM15
+    ;; bank is disjoint from incoming AVX-512 ZMM17-ZMM24. Integer uniforms are
+    ;; homed after the special loads, which read the caller's block through
+    ;; %r10.
     (compiler-backend-emit-param-spills-around
       type-segment-bases
       target
@@ -17195,10 +17195,29 @@
                         vars
                         backend-state)))))]))])))
 
+;; The moves of `moves` whose destination is an XMM register, or is not. Entry
+;; moves never cross banks: only non-SSE groups get a GP pair.
+(define (compiler-backend-arg-moves-to-bank
+  [moves : (& be_calls.CompilerBackendArgMoveSeq)]
+  [xmm? : bool]) : be_calls.CompilerBackendArgMoveSeq
+  (let
+    [out : be_calls.CompilerBackendArgMoveSeq
+      (be_calls.compiler-backend-arg-move-seq-with-capacity moves.len)]
+    (for [index (iterator.range 0 moves.len)]
+      (match (& (array-ref moves.slots index))
+        [(BackendArgMove dest _)
+          (when
+            (= xmm? (compiler_abi.compiler-abi-xmm-register-id? dest))
+            (be_calls.compiler-backend-arg-move-push!
+              (&mut out)
+              (array-ref moves.slots index)))]))
+    out))
+
 ;; Copy the incoming `params`, an in-order subset of `all-params` holding every
-;; ordinary argument, to their homes. `before` runs ahead of the register
-;; copies, `after` between them and the stack loads. The homes of `all-params`
-;; stay off limits as staging registers.
+;; ordinary argument, to their homes. `before` runs ahead of the copies of
+;; register arguments. A nonempty `special` runs once every frame and XMM home
+;; is written and before any GP home is. The homes of `all-params` stay off
+;; limits as staging registers.
 (define (compiler-backend-emit-param-spills-around
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -17211,7 +17230,7 @@
   [stack-idx : i64]
   [narrow-bool? : bool]
   [before : (& str)]
-  [after : (& str)]
+  [special : (& str)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
@@ -17250,21 +17269,33 @@
           program-index
           vars
           backend-state))]
+    [split? : bool (not (string.eq special ""))]
+    [xmm-asm
+      (try
+        (if split?
+          (be_calls.compiler-backend-emit-entry-reg-moves
+            assignments
+            (compiler-backend-arg-moves-to-bank (& phase2) true)
+            backend-state)
+          (be_state.ResultCompilerBackend.Ok "")))]
     [phase2-asm
       (try
         (if (= phase2.len 0)
           (be_state.ResultCompilerBackend.Ok "")
           (be_calls.compiler-backend-emit-entry-reg-moves
             assignments
-            phase2
+            (if split?
+              (compiler-backend-arg-moves-to-bank (& phase2) false)
+              phase2)
             backend-state)))]
     (Ok
       (str_cat.str-cat
         (be_state.compiler-backend-asm-buf-finish (& entry))
         before
         (be_state.compiler-backend-asm-buf-finish (& phase1))
+        xmm-asm
+        special
         phase2-asm
-        after
         (be_state.compiler-backend-asm-buf-finish (& phase3))))))
 
 (define (compiler-backend-emit-param-spills
