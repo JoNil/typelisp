@@ -24418,6 +24418,17 @@
         (when (opt-used-array-contains outside-uses dst) (return true))]))
   false)
 
+;; Whether the address of a header phi is taken. Rotation replaces what reads
+;; the phi after the loop with an exit phi, but a pointer to it would still name
+;; the header phi, which the zero-trip path no longer sets.
+(define (opt-rotate-ssa-phi-addr-taken? [recs : (& recs OptRotateSsaPhiRecs)]) : bool
+  (and
+    (> (opt-addr-taken-count) 0)
+    (any? [i (iterator.range 0 (opt-rotate-ssa-phi-rec-count recs))]
+      (match (opt-rotate-ssa-phi-rec-ref recs i)
+        [(Rec dst _ _ _)
+          (opt-addr-taken-var? (& opt-function-addr-taken.marks) dst)]))))
+
 (define (opt-rotate-ssa-apply
   [blocks : (& ir.CompilerIrBlockList)]
   [pred-map : (& pred-map OptCfgIndex)]
@@ -24488,6 +24499,7 @@
         (OptRotateSsaUseRows (opt-used-array-new 0) (opt-used-array-new 0)))]
     (if (and
       multi-exit-ok?
+      (not (opt-rotate-ssa-phi-addr-taken? (& shape.recs)))
       (not (= exit-label ids.preheader))
       (not (opt-cfg-block-exists? blocks land-label))
       (opt-rotate-ssa-only-label?
@@ -25514,7 +25526,7 @@
         (NotObservable "moves array lanes to vars, never an addr_of")]
       [(string.eq pass "counter_sink") (Shared)]
       [(string.eq pass "bounds_bypass") (Shared)]
-      [(string.eq pass "rotation") (Shared)]
+      [(string.eq pass "rotation") (Taint)]
       [(string.eq pass "group_split")
         (NotObservable
           "splits group defs; an addr_of source is not a group def")]
@@ -25546,6 +25558,10 @@
       [(string.eq pass "lftr") (Taint)]
       [(string.eq pass "post_lftr_licm") (Shared)]
       [(string.eq pass "licm_unswitch") (Taint)]
+      [(string.eq pass "licm") (Shared)]
+      [(string.eq pass "pre_induction_sink") (Shared)]
+      [(string.eq pass "bounds_dom_le") (Shared)]
+      [(string.eq pass "mul_shift") (Taint)]
       [(string.eq pass "gep_offset") (Taint)]
       [(string.eq pass "phi_pre") (Shared)]
       [(string.eq pass "global_gvn") (Shared)]
@@ -34534,6 +34550,9 @@
                 remap
                 all-labels)))]))))
 
+;; The false clone's copies of the parameters. An address-taken parameter
+;; keeps its own var: the loop may store to it through a pointer without naming
+;; it, which the taint gate admits, and an exit phi may still read it.
 (define (opt-licm-unswitch-clone-param-moves!
   [params : (& ir.CompilerIrParamSeq)]
   [remap : (&mut remap (__tl_dyn-array ir.CompilerIrValue))]
@@ -34543,13 +34562,15 @@
     (for [position (iterator.range 0 params.len)]
       (match (ir.compiler-ir-param-seq-borrow params position)
         [(Param _ ty var)
-          (let
-            [fresh : i64 (array-ref cell 0)]
-            (set! (array-ref cell 0) (+ fresh 1))
-            (set! (array-ref remap var) (ir.CompilerIrValue.Var fresh))
-            (ir.compiler-ir-instr-builder-push!
-              (&mut builder)
-              (ir.CompilerIrInstr.Mov fresh (Var var) ty)))]))
+          (unless
+            (opt-addr-taken-var? (& opt-function-addr-taken.marks) var)
+            (let
+              [fresh : i64 (array-ref cell 0)]
+              (set! (array-ref cell 0) (+ fresh 1))
+              (set! (array-ref remap var) (ir.CompilerIrValue.Var fresh))
+              (ir.compiler-ir-instr-builder-push!
+                (&mut builder)
+                (ir.CompilerIrInstr.Mov fresh (Var var) ty))))]))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-licm-unswitch-instrs-onto
@@ -35313,7 +35334,8 @@
     [ctx : OptCfgContext
       (match (& func)
         [(Function _ _ _ frame blocks _ _)
-          ;; Off-pipeline entry: install the set for the function it rewrites.
+          ;; Every entry, the pipeline's included: install the set and its
+          ;; taint closure for the function it rewrites.
           (opt-function-addr-taken-install! frame blocks)
           (opt-loop-taint-install! frame blocks)
           (opt-cfg-context-build-with-mode blocks tail-only?)])]
@@ -111102,6 +111124,21 @@
     (when observed.observe? (opt-pass-observe-cold! (& observed) ,pass))
     observed))
 
+;; As `opt-pass-observed`; a test build also checks the pass's address-taken
+;; contract row and rescans its output, as `opt-stage` does. For a pass whose
+;; compile-profile row is noted elsewhere, or that has none.
+(defmacro (opt-pass-checked [state : Expr] [pass : Expr]) : Expr
+  `(let
+    [checked : OptPassState (opt-pass-observed ,state ,pass)]
+    (cfg
+      test
+      (opt-addr-taken-check-stage!
+        ,pass
+        (opt-pass-frame checked)
+        (opt-pass-blocks checked))
+      unit)
+    checked))
+
 ;; Note `pass`'s compile-profile row for a state's function.
 (defmacro (opt-pass-noted [state : Expr] [pass : Expr] [start-ms : Expr]) : Expr
   `(let
@@ -112753,7 +112790,7 @@
     [licm-start-ms : i64 (cfg compile-profile (profile.now-ms) 0)]
     [licm-gen : i64 s.body-gen]
     [s
-      (opt-pass-observed
+      (opt-pass-checked
         (if (and
           (not
             (or
@@ -112801,7 +112838,7 @@
     ;; header address with a pointer phi, but the fresh arm clone remains an
     ;; ordinary bounded rematerialization chain.
     [s
-      (opt-pass-observed
+      (opt-pass-checked
         (if (> round-idx 0)
           (opt-loop-only s (opt-pass-successor-sink type-segment-bases s))
           (opt-pass-successor-sink type-segment-bases s))
@@ -112875,7 +112912,7 @@
     ;; opt-len-eq-late-sweep).
     [s
       (opt-pass-noted
-        (opt-pass-observed
+        (opt-pass-checked
           (let
             [le-verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
             (match le-verdict
@@ -114566,7 +114603,7 @@
     ;; every pass that treats a shift as a possible abort
     ;; (opt-const-global-mul-shift-final).
     [s
-      (opt-pass-observed
+      (opt-pass-checked
         (opt-pass-apply-func
           0
           s
