@@ -65,7 +65,7 @@ case "$HOST" in
             # of the repo tree) and renames the finished probe into place. The
             # stdlib import still resolves through --stdlib-root.
             PROBE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tl-simd-detect.XXXXXX")
-            trap 'rm -rf "$PROBE_DIR"' EXIT
+            trap 'rm -rf "$PROBE_DIR" || :' EXIT
             trap 'exit 1' HUP INT TERM
             cp "$PROBE_SRC" "$PROBE_DIR/detect.tl"
             if ! "$COMPILER" build "$PROBE_DIR/detect.tl" -o "$PROBE_DIR/probe.exe" \
