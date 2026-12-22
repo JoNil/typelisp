@@ -27468,9 +27468,28 @@
           [_ true])]
       [(typed.TypedTypeValueResult.Err _) false])))
 
+;; Whether a `Deref` step from type `container` to type `result` (record
+;; indices) stays in storage the container's owner owns: into a box, which owns
+;; its contents, or from a tagged binder to its own value, of the same type but
+;; for the tag. A step through a reference leaves it.
+(define (tc-selected-owned-deref?
+  [store : (& store typed.TypedStore)]
+  [container : i64]
+  [result : i64]) : bool
+  (let
+    [from : ast.AstType
+      (tc-selected-strip-regions (& (array-ref store.types container).value))]
+    (match (& from)
+      [(ast.AstType.Box _) true]
+      [_
+        (tc-selected-same-type?
+          from
+          (tc-selected-strip-regions (& (array-ref store.types result).value)))])))
+
 ;; Whether the place `id` is storage its root binder owns: no step of its
 ;; path dereferences (typing projects a `Deref` out of a view and out of a
-;; reference), and the root is no view.
+;; reference), and the root is no view. With `arena?` some steps stay in it
+;; (`tc-selected-owned-deref?`).
 (defenum TcMaybeTypedPlaceKind
   (None)
   (Some typed.TypedPlaceKind))
@@ -27511,7 +27530,11 @@
         (match (typed.typed-projection-get! store lease projection)
           [(typed.TypedProjectionView.Ok row)
             (match (& row.kind)
-              [(typed.TypedProjectionKind.Deref) false]
+              [(typed.TypedProjectionKind.Deref)
+                (let
+                  [container : i64 (cast row.container-type.handle.index : i64)]
+                  [result : i64 (cast row.result-type.handle.index : i64)]
+                  (and arena? (tc-selected-owned-deref? store container result)))]
               [_ true])]
           [(typed.TypedProjectionView.Err _) false])
         (tc-selected-owned-source-place? ctx arena? store lease (& parent)))]
@@ -27538,6 +27561,46 @@
       (tc-selected-parts-owner-place? store lease (& parent))]
     [(TcMaybeTypedPlaceKind.None) false]))
 
+;; Where a primitive's move-only value comes from, as a `form` of
+;; `tc-selected-owned-source?`: 1 it is a fresh one, 2 it is the last child's,
+;; 0 not known. Only the primitives named here are known: a view passes through
+;; `in-arena`, and whatever else may hand one on must not count as fresh.
+(define (tc-selected-primitive-source-form
+  [primitive : (& primitive typed.TypedPrimitive)]) : i64
+  (match primitive
+    ;; A raw read copies the value's bytes out of the storage.
+    [(or (typed.TypedPrimitive.PtrRead) (typed.TypedPrimitive.RawRead _)) 1]
+    [(typed.TypedPrimitive.Cast) 2]
+    [(typed.TypedPrimitive.Builtin code _)
+      (cond
+        [(or
+            (= code (tc-selected-form-code-in-arena))
+            ;; The contents of a box that is a temporary.
+            (= code 112))
+          2]
+        [(or
+            ;; `box`, arrays, a tuple, a closure.
+            (= code 109)
+            (= code 103)
+            (= code 119)
+            (= code 114)
+            (= code 115)
+            (= code 129)
+            (= code 135)
+            (= code (tc-selected-form-code-spawn))
+            ;; `string-from-bytes`, a quasiquote, embedded data.
+            (= code 118)
+            (= code 155)
+            (= code (tc-selected-form-code-fresh-data))
+            ;; An element taken out of its array.
+            (= code (tc-selected-form-code-array-take))
+            ;; A scratch body's result, cloned out of the scratch arena.
+            (= code 127)
+            (= code (tc-selected-form-code-with-escape)))
+          1]
+        [else 0])]
+    [_ 0]))
+
 ;; Whether the value occurrence `id` yields is one its taker owns, on every
 ;; path: a whole read of a binder that owns its value, a move out of owned
 ;; storage, a call's result or a fresh `(&mut place)`. An `if`, a `match` and
@@ -27545,7 +27608,9 @@
 ;; none. Any other form is not known to (fail-closed: its taker stays a view).
 ;; With `arena?` the value is a move-only one tagged with an arena's region,
 ;; not a handle: a read through a reference into the arena has the same type,
-;; so an occurrence recorded as a view (`typed.TypedType.view?`) is none.
+;; so an occurrence recorded as a view (`typed.TypedType.view?`) is none. The
+;; reverse doesn't hold: a pattern's view of a part with loans of its own isn't
+;; recorded as one (`tc-selected-pattern-binder!`).
 (define (tc-selected-owned-source?
   [ctx : TcContext]
   [arena? : bool]
@@ -27589,13 +27654,9 @@
                 2
                 0)]
             [(typed.TypedOperation.Primitive primitive)
-              (cond
-                [(not arena?) 0]
-                [(match (& primitive)
-                    [(typed.TypedPrimitive.Cast) true]
-                    [_ false])
-                  2]
-                [else 1])]
+              (if arena?
+                (tc-selected-primitive-source-form (& primitive))
+                0)]
             [(typed.TypedOperation.Borrow mutable?)
               (if mutable?
                 1

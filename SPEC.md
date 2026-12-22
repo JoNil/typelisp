@@ -2190,8 +2190,10 @@ referent itself, and a view read through it, a copy of it, or a binding of a
 `match` on it (a view of the matched part) is mutable too.
 A name bound to a view, however it was bound, has no storage of its own and
 cannot be assigned: `(set! u value)` is rejected with `E0207` whatever the
-value, while a value allocated in an arena is not a view, and a `(& T)`
-variable can be repointed.
+value, while a value allocated in an arena, or moved out of a box there, is not
+a view, and a `(& T)` variable can be repointed. A name whose move-only value is
+tagged with an arena's region is also rejected when the checker cannot tell
+whether the name owns that value or views it.
 A mutable view that is written holds its path exclusively while it is used, as
 a `&mut` reborrow does: using the owner, or another view of the same storage,
 before the view's last use is rejected ("cannot ... borrowed place"). A view

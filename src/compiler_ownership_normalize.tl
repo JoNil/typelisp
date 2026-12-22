@@ -4824,9 +4824,10 @@
 ;; than the binder's frame slot. A move-only region-tagged binder initialized
 ;; from a reference-read view loan (`view-alias?`) aliases its referent's
 ;; storage: it is listed in `view-alias-places`, and its declaring scope ends
-;; that storage only once a `set!` of a handle moves it to `frame-view-places`. Every other region-tagged binder (including arena
-;; `Box` slots, call-returned views, `in-arena` aggregates, and copyable
-;; values) owns frame storage and retires when its scope ends (#9288).
+;; that storage only once a `set!` of a handle moves it to
+;; `frame-view-places`. Every other region-tagged binder (including arena `Box`
+;; slots, call-returned views, `in-arena` aggregates, and copyable values) owns
+;; frame storage and retires when its scope ends (#9288).
 (define (normalize-scope-bind!
   [w : (&mut w (NormalizeWalk s st l i))]
   [block : i64]
@@ -5728,8 +5729,8 @@
             [view-binder? : bool
               (and assign? (try (normalize-view-binder! w dest)))]
             [index : i64 0]
-            ;; Reassigned, a view binder overwrites the parts of it that
-            ;; opaque places stand for (a field of an unshaped view,
+            ;; Reassigned, such a binder overwrites the parts of it that
+            ;; opaque places stand for (a field of an unshaped value,
             ;; `normalize-place-route`): a live loan of one conflicts here
             ;; (Rust E0506, #10400). A reassigned reference leaves its old
             ;; referent alone.
