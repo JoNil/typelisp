@@ -64650,6 +64650,7 @@
             type-segment-bases
             (& hs)
             (opt-cfg-entry-label blocks))]
+        [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
         [seed-facts : OptAliasFacts
           (opt-alias-seed-params type-segment-bases params)]
         ;; One frame-sized dense workspace per pass, rather than sparse
@@ -64659,7 +64660,6 @@
           (opt-load-kinds-dense-work-with-size frame)]
         ;; One pair of block CSE tables per pass, cleared by each block's walk.
         [tables : OptBlockExprTables (opt-block-expr-tables-new)]
-        [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
         [next : OptBlockListPassResult
           (match blocks
             [(Array seq)
@@ -142027,11 +142027,14 @@
     (for [position (iterator.range 0 params.len)]
       (match (ir.compiler-ir-param-seq-borrow params position)
         [(Param _ ty var)
-          (match (opt-alias-param-root-kind type-segment-bases ty)
-            [(SharedCheckedRef) (opt-alias-bind! (&mut facts) var (SharedRef))]
-            [(ExclusiveCheckedRef)
-              (opt-alias-bind! (&mut facts) var (ExclusiveRef))]
-            [(NotCheckedRef) unit])]))
+          (unless
+            (opt-addr-taken-operand? (& (ir.CompilerIrValue.Var var)))
+            (match (opt-alias-param-root-kind type-segment-bases ty)
+              [(SharedCheckedRef)
+                (opt-alias-bind! (&mut facts) var (SharedRef))]
+              [(ExclusiveCheckedRef)
+                (opt-alias-bind! (&mut facts) var (ExclusiveRef))]
+              [(NotCheckedRef) unit]))]))
     facts))
 
 ;; A memory effect that can mutate or unknown-observe memory clears all facts.
@@ -144507,6 +144510,15 @@
   (match (opt-instr-def-var instr)
     [(Some dst) (opt-load-kinds-invalidate-def! (&mut run.work) kinds dst)]
     [(None) unit])
+  ;; A store through its address can change an address-taken var, so neither its
+  ;; definition nor an earlier `gep` of it says where it points now.
+  (when
+    (or
+      (opt-addr-taken-write? instr)
+      (match instr
+        [(Gep _ base _ _) (opt-addr-taken-operand? base)]
+        [_ false]))
+    (return unit))
   (match instr
     [(Gep dst base offset ty)
       (match base
@@ -144761,6 +144773,7 @@
   (match (opt-instr-def-var instr)
     [(Some dst) (opt-alias-remove-var! facts dst)]
     [(None) unit])
+  (when (opt-addr-taken-write? instr) (return unit))
   (match instr
     [(Load dst src ty)
       (match src
