@@ -8973,7 +8973,10 @@
   (shared-end i64)
   ;; The arm takes its enum owner's shell over (`tc-selected-match-shell?`):
   ;; its binders of cleanup-carrying payloads own their obligations.
-  (shell? bool))
+  (shell? bool)
+  ;; A borrowed match on a temporary known to be owned
+  ;; (`tc-selected-owned-source?`): no owner is behind the parts it binds.
+  (owned? bool))
 
 (defenum TcSelectedMaybePlace
   (Some typed.TypedPlaceId)
@@ -10094,8 +10097,8 @@
       (let
         [candidate : TcSelectedPatternCursor
           (if (= index 0)
-            (TcSelectedPatternCursor start -1 -1 false)
-            (TcSelectedPatternCursor end start end false))]
+            (TcSelectedPatternCursor start -1 -1 false cursor.owned?)
+            (TcSelectedPatternCursor end start end false cursor.owned?))]
         (match (tc-selected-pattern!
           ctx
           ty
@@ -10207,7 +10210,8 @@
       entry.ty
       ;; A borrowed pattern binds a move-only part as a view. A part with
       ;; loans of its own uses the pattern's existing loan routes, which
-      ;; preserve the permissions of each nested reference.
+      ;; preserve the permissions of each nested reference; one of an owned
+      ;; temporary is no view.
       (match position
         [(TcSelectedMaybePlace.Some _) 0]
         [(TcSelectedMaybePlace.No)
@@ -10218,6 +10222,7 @@
                 [(tc-selected-type-loan-free?
                     (tc-selected-strip-regions (& entry.ty)))
                   1]
+                [cursor.owned? 0]
                 [else 2])]
             [_ 0])])
       kind
@@ -10574,7 +10579,7 @@
     intern
     bind)
   (match rows
-    [(TcSelectedMatchRows.Rows top-ty borrowed? temporary? position _ _)
+    [(TcSelectedMatchRows.Rows top-ty borrowed? temporary? position _ children)
       (match sink
         [(TcSelectedSink.Capture cap)
           (let
@@ -10595,7 +10600,17 @@
                     temporary?
                     (& position)
                     cap.store
-                    cap.lease)))]
+                    cap.lease))
+                (and
+                  borrowed?
+                  (> (array-length children) 0)
+                  (tc-selected-tagged-value-type? ctx top-ty)
+                  (tc-selected-owned-source?
+                    ctx
+                    true
+                    cap.store
+                    cap.lease
+                    (& (array-ref children 0)))))]
             [result : TcSelectedPatternResult
               (if (< slot 0)
                 TcSelectedPatternResult.Unsupported
