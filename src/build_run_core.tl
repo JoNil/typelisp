@@ -4356,6 +4356,61 @@
         (return true))))
   false)
 
+;; Whether a package of the graph has a stdlib root that overrides a bundled
+;; module. The root package is first in `manifests` and fixes the target.
+(define (source-tool-graph-overrides-stdlib?
+  [options : (& cli_option.CliCompileOptions)]
+  [manifests : (& (__tl_dyn-array load.CompilerPackageManifestInput))])
+  (:cold) : bool
+  (let
+    [target : target_cfg.CompilerTargetCfg
+      (target_cfg.clone-compiler-target-cfg (& options.target))]
+    [roots : cli_svec.Vec (cli_svec.new)]
+    (for [index (iterator.range 0 (array-length manifests))]
+      (match (& (array-ref manifests index).value)
+        [(Rejected _ _ _ _) unit]
+        [(Admitted manifest)
+          (when
+            (= index 0)
+            (set!
+              target
+              (load.compiler-pkg-graph-target (& manifest.settings) options)))
+          (let
+            [merged : cli_svec.Vec
+              (load.compiler-pkg-merge-stdlib-roots
+                (& manifest.settings)
+                (&
+                  (load.compiler-load-dirname
+                    (& (array-ref manifests index).path)))
+                (target_cfg.clone-compiler-target-cfg (& target))
+                (& options.stdlib-roots)
+                (& options.paths))]
+            (for [i (iterator.range 0 (cli_svec.len (& merged)))]
+              (unless
+                (cli_svec.contains? (& roots) (& (array-ref merged.slots i)))
+                (cli_svec.push-ref! (&mut roots) (cli_svec.get (& merged) i "")))))]))
+    (tli_cli.tli-sysroot-stdlib-roots-override-cached?
+      (& roots.slots)
+      (cli_svec.len (& roots))
+      (& options.paths.sysroot.environment-stdlib-root))))
+
+;; Enter the session of a package graph and settle its one stdlib route. When a
+;; package overrides a bundled module, the whole graph reads the source stdlib,
+;; as under `--no-prebuilt-stdlib`: prebuilt code never links with a source copy
+;; of a module it was built from, and the loader compares every copy (#12393).
+(define (source-tool-enter-package-session!
+  [options : (&mut cli_option.CliCompileOptions)]
+  [manifests : (__tl_dyn-array load.CompilerPackageManifestInput)])
+  (:cold) : load.CompilerCommandSession
+  (unless
+    options.paths.sysroot.disabled
+    (set!
+      options.paths.sysroot.disabled
+      (source-tool-graph-overrides-stdlib? options (& manifests))))
+  (load.compiler-command-session-enter-with-manifests
+    (& options.paths)
+    manifests))
+
 (define (source-tool-build-package-deps-only!
   [manifest-path : (& str)]
   [target : target_cfg.CompilerTargetCfg]

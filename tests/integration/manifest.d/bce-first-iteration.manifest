@@ -1,0 +1,5 @@
+bce_first_empty|all|0,1,2|tests/integration/bce_first_iteration.tl|134|-|0 0 first|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:10:41: array index out of bounds: index=0 length=0\n
+bce_first_one|all|0,1,2|tests/integration/bce_first_iteration.tl|42|7\n|1 0 first|stdlib/io.tl stdlib/string.tl|-
+bce_prefix_empty|all|0,1,2|tests/integration/bce_first_iteration.tl|42|0\n|0 0|stdlib/io.tl stdlib/string.tl|-
+bce_prefix_full|all|0,1,2|tests/integration/bce_first_iteration.tl|42|42\n|3 3|stdlib/io.tl stdlib/string.tl|-
+bce_prefix_short|all|0,1,2|tests/integration/bce_first_iteration.tl|134|-|2 3|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:20:41: array index out of bounds: index=2 length=2\n
