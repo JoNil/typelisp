@@ -1718,6 +1718,7 @@
   [kind : i64]
   [reg : i64]) : unit
   (unless (>= st.fn 0) (return unit))
+  (mir_dbg.mir-debug-end-prologue! st kind)
   (cond
     [st.prologue?
       (cond
@@ -1734,8 +1735,10 @@
           (push-i64! out (* (+ st.pushes 2) 8))
           (push-nl! out)
           (+= st.pushes 1)]
-        [else (when (> st.pushes 0) (set! st.prologue? false))])]
+        [else unit])]
     [(< st.pushes 1) unit]
+    [(= kind mir_dbg.mir-debug-kind-free)
+      (when st.homes? (push-str! out "    .tl_dwarf_home_end\n"))]
     [(= kind mir_dbg.mir-debug-kind-leave)
       (push-str! out "    .cfi_def_cfa_register %rsp\n")
       (push-str! out "    .cfi_def_cfa_offset 8\n")
@@ -2360,15 +2363,7 @@
             (& (array-ref object-unit.debug.fns.slots fn-unit.debug-fn))]
           [frame? : bool (and df.frame? (not coff))]
           (when frame? (print-frame-start! out (& object-unit.debug) df))
-          (set!
-            dst
-            (mir_dbg.MirDebugEmit
-              fn-unit.debug-fn
-              (* df.loc-start 2)
-              (* (+ df.loc-start df.loc-count) 2)
-              frame?
-              0
-              0))
+          (set! dst (mir_dbg.mir-debug-emit-new fn-unit.debug-fn df frame?))
           unit))
       (let
         [bcount : i64 fn-unit.block-count]

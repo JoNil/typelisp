@@ -104,6 +104,8 @@ entry_fn:
     .endm
     .macro .tl_dwarf_home
     .endm
+    .macro .tl_dwarf_home_end
+    .endm
     .tl_dwarf_unit 2
     .tl_dwarf_type 36, 8, 5, \"i64\"
     .tl_dwarf_type 36, 1, 2, \"bool\"
@@ -1652,6 +1654,9 @@ f2:
                   (- (cast (string.string-ref (& entry) p) : i64) 48)))
               (+= p 1))
             (+= depth size))))
+      (test.assert-true
+        (>= (+ offset depth) 0)
+        "a home lies above %rsp, where no call reaches")
       (let
         [place (str_cat.str-cat (string.int->string (+ offset depth)) "(%rsp)")]
         (test.assert-i64-eq
@@ -1706,7 +1711,27 @@ f2:
               [(= g.indirect 1) "i"]
               [(!= g.second 0) "g"]
               [else "v"])))))
-    (test.assert-owned-string-eq seen (string.copy shape) (string.copy name))))
+    (test.assert-owned-string-eq seen (string.copy shape) (string.copy name))
+    ;; Homes end with the `add` of every epilogue.
+    (when
+      (or
+        (string.contains shape "v")
+        (string.contains shape "g")
+        (string.contains shape "i"))
+      (let
+        [frees : i64 (count-text (& text) ", %rsp\n    .tl_dwarf_home_end\n")]
+        [exits : i64 (count-text (& text) "    popq %rbp\n")]
+        (test.assert-true (> exits 0) (string.copy name))
+        (test.assert-i64-eq
+          frees
+          exits
+          (str_cat.str-cat
+            "epilogues that end the homes of "
+            (string.copy name)))
+        (test.assert-i64-eq
+          (count-text (& text) ".tl_dwarf_home_end\n")
+          exits
+          (string.copy name))))))
 
 ;; Every home shape. Expected: a formal the body writes or takes the address
 ;; of, and one of a type no debugger reads, has no location.
@@ -1731,6 +1756,10 @@ f2:
   (+ (- a b) (- c d) (- e f) (- g tail.left)))
 (define (bump [p : (&mut i64)]) : unit
   (set! (deref p) (+ (deref p) 1)))
+(define (exits [a : i64] [b : i64]) : i64
+  (when (> a b) (return (- a b)))
+  (when (= a b) (return 0))
+  (/ a b))
 (define (unstable [kept : i64] [written : i64] [taken : i64]) : i64
   (set! written (+ written kept))
   (bump (&mut taken))
@@ -1749,6 +1778,7 @@ f2:
       (shapes 1 (cast 2 : i8) (& leaf) (Pair 10 25) w)
       (stacked 1 2 3 4 5 6 7 (Pair 8 9))
       (unstable 1 2 3)
+      (exits 1 2)
       (count 3 1 2 3 4 5 6)
       (add 4))))
 "]
@@ -1769,6 +1799,7 @@ f2:
     (assert-formals! (& mir) (& legacy) "shapes" "vvvgi")
     (assert-formals! (& mir) (& legacy) "stacked" "vvvvvvvg")
     (assert-formals! (& mir) (& legacy) "bump" "-")
+    (assert-formals! (& mir) (& legacy) "exits" "vv")
     (assert-formals! (& mir) (& legacy) "unstable" "v--")
     (assert-formals! (& mir) (& legacy) "widen" "hv")
     (assert-formals! (& mir) (& legacy) "count" "vvvvvvv")
@@ -2155,6 +2186,98 @@ f:
           "MIR "
           (string.copy name)
           " across ret tails, re-framed blocks, a tail call and a noreturn end must match reference assembly")))))
+
+;; `f` (a.tl:7:3) on Linux with an empty body: the epilogue follows the
+;; prologue, with or without a saved %rbx, and ends in `ret` or a tail call.
+(define (empty-body-unit [saved? : bool] [tail? : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [dbg-sink (mir_obj.mir-data-sink-debug sink)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [g : i64 (mir_obj.mir-fn-builder-intern-sym! (&mut b) "g")]
+    [rbp : i64 abi.compiler-reg-id-rbp]
+    [rbx : i64 abi.compiler-reg-id-rbx]
+    (mir_dbg.mir-debug-sink-push-file! dbg-sink "a.tl")
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) (packed-loc 1 7 3))
+    (push-rr! (&mut b) mir_obj.mir-op-push-r 0 0 rbp)
+    (push-rr! (&mut b) mir_obj.mir-op-mov-rr 0 rbp abi.compiler-reg-id-rsp)
+    (when
+      saved?
+      (push-rr! (&mut b) mir_obj.mir-op-push-r 0 0 rbx)
+      (push-rr! (&mut b) mir_obj.mir-op-pop-r 0 rbx 0))
+    (push-rr! (&mut b) mir_obj.mir-op-pop-r 0 rbp 0)
+    (if tail?
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-jmp-sym
+        8
+        0
+        0
+        0
+        0
+        0
+        0
+        g)
+      (push-rr! (&mut b) mir_obj.mir-op-ret 0 0 0))
+    (set!
+      b.debug-fn
+      (mir_dbg.mir-debug-sink-push-fn!
+        dbg-sink
+        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0 0 "" 0 0))))
+    (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+(test
+  mir-debug-linux-empty-body-frame
+  ;; The entry CFA is back at the exit even with no instruction in between.
+  (for [k (iterator.range 0 4)]
+    (let
+      [saved? : bool (>= k 2)]
+      [tail? : bool (= (% k 2) 1)]
+      [unit-out (empty-body-unit saved? tail?)]
+      [obj
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
+      [ref-asm
+        (str_cat.str-cat
+          ".text
+.globl f
+.type f,@function
+f:
+    .cfi_startproc
+    pushq %rbp
+    .cfi_def_cfa_offset 16
+    .cfi_offset %rbp, -16
+    movq %rsp, %rbp
+    .cfi_def_cfa_register %rbp
+"
+          (if saved?
+            "    pushq %rbx\n    .cfi_offset %rbx, -24\n    popq %rbx\n"
+            "")
+          "    popq %rbp
+    .cfi_def_cfa_register %rsp
+    .cfi_def_cfa_offset 8
+"
+          (if tail?
+            "    jmp g\n"
+            "    ret\n")
+          "    .cfi_endproc\n    .size f, .-f\n")]
+      [ref
+        (unwrap-object (linux_asm.assemble-linux-x64-object (& ref-asm) false))]
+      [sections : (Array String 2) (array ".text" ".eh_frame")]
+      (for [name (& sections)]
+        (test.assert-owned-string-eq
+          (elf-section-bytes (& obj.bytes) name)
+          (elf-section-bytes (& ref.bytes) name)
+          (str_cat.str-cat
+            "an empty body leaves its frame in "
+            (string.copy name))))
+      (match (mir_print.mir-object-unit-verify-print-parity
+        (& unit-out)
+        false
+        (& obj.bytes))
+        [(Ok _) unit]
+        [(Err reason) (io.panic reason)]))))
 
 (define (scalar-exit-frames [restore : (& str)] [resume : (& str)]) : String
   (let

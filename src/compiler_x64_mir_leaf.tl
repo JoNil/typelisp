@@ -21464,6 +21464,11 @@
                     (not main?)
                     (not tp.windows)
                     (or (not scan.has-calls?) crypto-o1-atomic?)
+                    ;; An abort stub's `call` would push over the homes a
+                    ;; debugger reads in the aborting frame.
+                    (not
+                      (any? [i (it.range 0 formals.len)]
+                        (!= (array-ref formals.slots i).first 0)))
                     (> local-bytes 0)
                     (<= local-bytes 128))]
                 [anchor? : bool false]

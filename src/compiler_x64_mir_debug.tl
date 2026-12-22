@@ -62,7 +62,7 @@
 ;; GNU as can still consume compile output for its line tables. The
 ;; in-process assembler recognizes these directives before macros.
 (define (mir-debug-dwarf-macros) : String
-  "    .macro .tl_dwarf_unit file\n    .endm\n    .macro .tl_dwarf_function file, name\n    .endm\n    .macro .tl_dwarf_parameter type, offset, second, indirect, name\n    .endm\n    .macro .tl_dwarf_type tag, size, operand, name\n    .endm\n    .macro .tl_dwarf_member type, offset, name\n    .endm\n    .macro .tl_dwarf_home\n    .endm\n")
+  "    .macro .tl_dwarf_unit file\n    .endm\n    .macro .tl_dwarf_function file, name\n    .endm\n    .macro .tl_dwarf_parameter type, offset, second, indirect, name\n    .endm\n    .macro .tl_dwarf_type tag, size, operand, name\n    .endm\n    .macro .tl_dwarf_member type, offset, name\n    .endm\n    .macro .tl_dwarf_home\n    .endm\n    .macro .tl_dwarf_home_end\n    .endm\n")
 
 (import (vector.vector MirDebugFn core) as dbg_fns)
 
@@ -442,6 +442,11 @@
 (define mir-debug-kind-exit : i64
   4)
 
+;; `add $n, %rsp`: an epilogue frees the locals
+(define mir-debug-kind-free : i64
+  5)
+
+;; `homes?`: a DWARF5 subprogram, whose parameter homes end with the frame.
 ;; `epilogue`: 0 in the body, 1 after `pop %rbp`, 2 after the exit that ends
 ;; the epilogue (the next instruction, if any, starts a framed block again).
 (defstruct MirDebugEmit
@@ -449,11 +454,22 @@
   (loc i64)
   (loc-end i64)
   (prologue? bool)
+  (homes? bool)
   (pushes i64)
   (epilogue i64))
 
 (define (mir-debug-emit-none) : MirDebugEmit
-  (MirDebugEmit -1 0 0 false 0 0))
+  (MirDebugEmit -1 0 0 false false 0 0))
+
+(define (mir-debug-emit-new [index : i64] [f : (& MirDebugFn)] [frame? : bool]) : MirDebugEmit
+  (MirDebugEmit
+    index
+    (* f.loc-start 2)
+    (* (+ f.loc-start f.loc-count) 2)
+    frame?
+    (and frame? (> f.decl-file 0))
+    0
+    0))
 
 ;; x86 encoding -> DWARF x86-64 register number.
 (define (dwarf-register [r : i64]) : i64
@@ -499,13 +515,7 @@
               p.second
               p.indirect
               (string.copy (& p.name)))))))
-    (MirDebugEmit
-      index
-      (* f.loc-start 2)
-      (* (+ f.loc-start f.loc-count) 2)
-      frame?
-      0
-      0)))
+    (mir-debug-emit-new index f frame?)))
 
 (define (location!
   [debug : (&mut dbg.Debug)]
@@ -568,6 +578,16 @@
     (set! st.epilogue 0))
   (rows-through! st debug codeview image unit-in rel))
 
+;; The first instruction past the prologue is the body's, or the epilogue's
+;; where the body is empty.
+(define (mir-debug-end-prologue! [st : (&mut MirDebugEmit)] [kind : i64]) : unit
+  (when
+    (and
+      (> st.pushes 0)
+      (!= kind mir-debug-kind-push)
+      (!= kind mir-debug-kind-frame))
+    (set! st.prologue? false)))
+
 ;; The call frame of the framed prologue `push %rbp; mov %rsp, %rbp; push
 ;; <callee-saved>...` and of each `pop %rbp; ret|jmp` epilogue.
 (define (mir-debug-emit-after!
@@ -577,6 +597,7 @@
   [kind : i64]
   [reg : i64]) : unit
   (unless (>= st.fn 0) (return unit))
+  (mir-debug-end-prologue! st kind)
   (cond
     [st.prologue?
       (cond
@@ -593,8 +614,10 @@
             (dbg.Action.RegisterOffset (dwarf-register reg) (+ st.pushes 2)))
           (+= st.pushes 1)]
         ;; Code ahead of the prologue keeps the caller's frame.
-        [else (when (> st.pushes 0) (set! st.prologue? false))])]
+        [else unit])]
     [(< st.pushes 1) unit]
+    [(= kind mir-debug-kind-free)
+      (when st.homes? (dbg.record-action! debug image (dbg.Action.HomeEnd)))]
     [(= kind mir-debug-kind-leave)
       (dbg.record-action! debug image (dbg.Action.Leave))
       (set! st.epilogue 1)]

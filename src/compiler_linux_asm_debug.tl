@@ -19,6 +19,7 @@
   (Function i64 String)
   (Parameter i64 i64 i64 i64 String)
   (Home i64)
+  (HomeEnd)
   (Leave)
   (Resume)
   (Start)
@@ -154,6 +155,11 @@
           (if debug.rbp?
             debug.cfa-offset
             0)))]
+    [(string.eq word ".tl_dwarf_home_end")
+      (unless
+        debug.in-function
+        (return (Err "DWARF home end outside function")))
+      (record-action! debug image (HomeEnd))]
     [else
       (let
         [i : i64 0]
@@ -526,7 +532,9 @@
         [row : (& rows Event) (& (array-ref rows.slots i))]
         [at (asm.label-address code (& row.at))]
         (match row.action
-          [(or (Line _ _ _) (Function _ _) (Parameter _ _ _ _ _) (Home _)) unit]
+          [(or (Line _ _ _) (Function _ _) (Parameter _ _ _ _ _) (Home _)
+               (HomeEnd))
+            unit]
           [(Start)
             (when (>= fde 0) (return (Err "nested .cfi_startproc")))
             (set! fde s.raw.len)
@@ -848,7 +856,7 @@
           [(Home offset)
             (set! cfa-offset offset)
             (when (> offset 0) (set! home (asm.label-address code (& row.at))))]
-          [(or (Leave) (CfaRegister 7))
+          [(or (HomeEnd) (Leave) (CfaRegister 7))
             (v5-close-home!
               (&mut ranges)
               home

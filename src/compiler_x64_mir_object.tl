@@ -4856,6 +4856,11 @@
           (= opcode mir-op-pop-r)
           (= (cast ins.dst : i64) abi.compiler-reg-id-rbp))
         mir_dbg.mir-debug-kind-leave]
+      [(and
+          (= opcode mir-op-alu-ri)
+          (= (cast ins.cc : i64) mir-alu-add)
+          (= (cast ins.dst : i64) abi.compiler-reg-id-rsp))
+        mir_dbg.mir-debug-kind-free]
       [(or
           (= opcode mir-op-ret)
           (= opcode mir-op-jmp-sym)
