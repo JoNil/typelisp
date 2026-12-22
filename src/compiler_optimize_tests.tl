@@ -36475,6 +36475,25 @@
           (I64))
         (irt.instr "branch %0, latch, exit")))))
 
+;; `%1 = phi [%2, entry], [%1, latch]`, with FIRST as the entry's first
+;; instruction and a store through `%3` in the latch.
+(define (opt-uniform-phi-var-loop-blocks [first : (& str)]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:
+         "
+      first
+      "
+         jump header
+       header:
+         %1 = phi [%2, entry], [%1, latch] : i64
+         branch %0, latch, exit
+       latch:
+         store_ptr %3, 7 : i64
+         jump header
+       exit:
+         return %1")))
+
 ;; Two stacked diamonds over one opaque call result: `%2` is uniform in `%1`
 ;; and `%3` is uniform in `%2`. Neither is a constant, so sccp cannot reach
 ;; either; the chain has to collapse on the uniform rule alone, and both links
@@ -64238,6 +64257,27 @@ done:
         (opt-uniform-phi-loop-from-blocks
           (Global (ir.compiler-ir-test-symbol "cell"))
           (Var 1)))]
+    ;; The same for a var whose address is taken; any other var still folds.
+    [taken-self : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks
+        (opt-uniform-phi-var-loop-blocks "%3 = addr_of %2"))]
+    [plain-self : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks
+        (opt-uniform-phi-var-loop-blocks "%3 = mov %2 : i64"))]
+    [taken-join : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks
+        (irt.blocks
+          "entry:
+             %3 = addr_of %2
+             branch %0, then, else
+           then:
+             store_ptr %3, 7 : i64
+             jump join
+           else:
+             jump join
+           join:
+             %1 = phi [%2, then], [%2, else] : i64
+             return %1"))]
     [global-join : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
         (irt.blocks
@@ -64394,6 +64434,23 @@ done:
             1
             (Global (ir.compiler-ir-test-symbol "cell"))))
         24]
+      [(not
+          (=
+            (opt-count-phi-blocks (ir.compiler-ir-block-list-view taken-self))
+            1))
+        25]
+      [(not
+          (opt-uniform-phi-folded?
+            (ir.compiler-ir-block-list-view plain-self)
+            1
+            (Var 2)))
+        26]
+      [(not
+          (opt-uniform-phi-folded?
+            (ir.compiler-ir-block-list-view taken-join)
+            1
+            (Var 2)))
+        27]
       [(not
           (opt.opt-verify-ok? (& (opt.opt-verify-function (& chain-pipeline)))))
         17]
@@ -116511,7 +116568,11 @@ other:
     [cleaned-join : ir.CompilerIrInstrSeq
       (match clean-join-input
         [(Block label instrs)
-          (opt.opt-cfg-clean-instr-seq (& no-change-index) label instrs)])]
+          (opt.opt-cfg-clean-instr-seq
+            (& no-change-index)
+            label
+            instrs
+            (& (opt.opt-var-set-new 0)))])]
     [used-no-change : (__tl_dyn-array i32) (opt.opt-used-array-new 8)]
     [in-place-no-change : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks-in-place
