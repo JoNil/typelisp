@@ -118,9 +118,10 @@ payloads by value and a `(Box T)` payload as `(& T)`.
 
 `Slice` is an unsized borrowed referent, so only `(& r (Slice t))` and
 `(&mut r (Slice t))` are runtime forms; a bare `(Slice t)` cannot be a value,
-field, or ordinary parameter. At an exact typed call boundary, an explicit
-fixed-array borrow unsizes to the same-mutability Slice parameter (`(& items)`
-to `& Slice`, or `(&mut items)` to `&mut Slice`); a bare array is never
+field, or ordinary parameter. As an argument of a typed call or of a struct or
+enum constructor, an explicit fixed-array borrow unsizes to the same-mutability
+Slice parameter or field (`(& items)` to `& Slice`, or `(&mut items)` to
+`&mut Slice`); a bare array is never
 auto-borrowed for this conversion. The checked `slice-view` and
 `slice-mut-view` builtins accept fixed arrays or private dynamic buffers,
 suitable references, or existing Slice views and return allocation-free,

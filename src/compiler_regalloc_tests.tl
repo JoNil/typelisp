@@ -1695,14 +1695,14 @@
       [initial-spilled : i64
         (compiler-reg-call-hole-spilled-value-count (& plan) count)]
       [split-res : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           (ast.ast-node-pool-reader-type-segment-bases)
           Linux
           (& func)
           (- 0 1)
           type-info
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [split-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split-res)]
       [rw : reg.CompilerRegCallSaveRewrite
@@ -5670,14 +5670,14 @@
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           func
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       (match (& sp)
         [(Split _ _ splan _ _) (test-rewritten-ir-no-interference? func splan)]))))
 
@@ -23023,14 +23023,14 @@
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types (& func))]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& func)
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-x : bool false]
@@ -23133,25 +23133,25 @@
          }")]
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [sp-c : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& f-call)
           (- 0 1)
           (compiler-reg-function-var-types (& f-call))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [p-c (reg.compiler-reg-call-hole-split-plan sp-c)]
       [le-c (reg.compiler-reg-plan-caller-save-loop-edit (& p-c))]
       [sp-a : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& f-addr)
           (- 0 1)
           (compiler-reg-function-var-types (& f-addr))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [p-a (reg.compiler-reg-call-hole-split-plan sp-a)]
       [le-a (reg.compiler-reg-plan-caller-save-loop-edit (& p-a))]
       [c-has-xmm : bool false]
@@ -23233,14 +23233,14 @@
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types (& func))]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Windows
           (& func)
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-xmm : bool false]
@@ -23298,14 +23298,14 @@
          }")]
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& func)
           (- 0 1)
           (compiler-reg-function-var-types (& func))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [p (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& p))]
       (test.assert-true

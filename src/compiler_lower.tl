@@ -19285,17 +19285,38 @@
           (lower-runtime-bitcast-value state value from-ty (& to-ty)))]
       [_ (lower-runtime-bitcast-value state value from-ty (& to-ty))])))
 
+;; A borrowed Slice or bytes view is a pointer and a length. A value of any
+;; other representation has no length word, so typing it as a view would make
+;; every later bounds check read an unset word.
+(define (lower-view-reference-type?
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]) : bool
+  (match (lower-resolve-strip-region-borrowed ctx ty)
+    [(or (Ref _ _) (MutRef _ _)) (lower-type-register-group? ctx ty)]
+    [_ false]))
+
+(define (lower-missing-view-length [ctx : tc_core.TcContext] [origin : i64])
+  (:cold) : ResultLowerExpr
+  (Err (lower-err-at-id ctx origin "lower: borrowed view has no length")))
+
 (define (lower-coerce-value
+  [ctx : tc_core.TcContext]
   [state : LowerState]
   [value : ir.CompilerIrValue]
   [from-ty : ast.AstType]
-  [to-ty : ast.AstType]) : LowerExpr
+  [to-ty : ast.AstType]
+  [origin : i64]) : ResultLowerExpr
   (cond
-    [(lower-never-type? (& from-ty)) (Expr state value from-ty)]
-    [(lower-type-eq-borrowed (& from-ty) (& to-ty)) (Expr state value to-ty)]
+    [(lower-never-type? (& from-ty)) (Ok (Expr state value from-ty))]
+    [(lower-type-eq-borrowed (& from-ty) (& to-ty))
+      (Ok (Expr state value to-ty))]
     [(lower-type-compatible-borrowed? (& to-ty) (& from-ty))
-      (lower-cast-value state value from-ty to-ty)]
-    [else (Expr state value to-ty)]))
+      (Ok (lower-cast-value state value from-ty to-ty))]
+    [(and
+        (lower-view-reference-type? ctx (& to-ty))
+        (not (lower-view-reference-type? ctx (& from-ty))))
+      (lower-missing-view-length ctx origin)]
+    [else (Ok (Expr state value to-ty))]))
 
 ;; The runtime abort helpers do not return: their call is typed Never, so it
 ;; ends the current block and the caller starts the next block without an edge
@@ -19809,6 +19830,15 @@
     [(or (I64) (U64) (F64) (I32) (U32) (F32) (I16) (U16) (I8) (U8) (Bool) (Char)
          (Ptr _) (MutPtr _) (Str) (Bytes))
       true]
+    ;; A function value is one pointer to its closure descriptor, so borrowing
+    ;; it borrows a one-word slot, like a Box handle. Its signature must be
+    ;; lowerable, as for a by-value function type.
+    [(Func _ _)
+      (lower-supported-reference-type-with-stack?
+        ctx
+        ty
+        (& (lower-id-set-empty)))]
+    [(CFunc _ _) true]
     [(Tuple elems)
       (lower-supported-reference-type-list-with-stack?
         ctx
@@ -20880,7 +20910,20 @@
         (if (lower-supported-reference-referent-type?
           scope.ctx
           (tc_core.tc-context-type-get scope.ctx referent-ty))
-          (lower-borrow-place-address scope state inner-id origin expr-ty)
+          (if (and
+            (lower-fat-reference? scope.ctx referent-ty)
+            (match (lower-expr-result-type-or-check-id scope state inner-id)
+              [(Ok place-ty)
+                (not
+                  (or
+                    (lower-view-reference-type? scope.ctx (& place-ty))
+                    (lower-test-type-head
+                      scope.ctx
+                      (& place-ty)
+                      ast.ast-type-fat-referent?)))]
+              [(Err _) true]))
+            (lower-missing-view-length scope.ctx origin)
+            (lower-borrow-place-address scope state inner-id origin expr-ty))
           (Err
             (box
               (lower-emission-diagnostic-at-expr-id
@@ -26644,7 +26687,7 @@
 ;; Pack a borrowed fixed-array reference into the structural Slice ABI group.
 ;; The source expression is lowered exactly once; word0 is its data pointer and
 ;; word1 is the compile-time fixed length.  This helper is called only after
-;; the typechecker has accepted the closed call-only unsize predicate.
+;; the typechecker has accepted the unsize for a call or constructor argument.
 (define (lower-call-array-ref-to-slice-pack
   [scope : LowerExprScope]
   [state : LowerState]
@@ -28075,13 +28118,16 @@
           false
           (tc_core.tc-call-arg-expr-type ctx type-env effective-arg))])))
 
-(define (lower-call-arg-normal-as
+;; Lower one checked call argument or constructor operand to a value of its
+;; formal type. The checker accepts a whole fixed-array reference for a Slice
+;; formal at both, so the conversion happens here, for both.
+(define (lower-checked-arg-as
   [scope : LowerExprScope]
   [state : LowerState]
   [arg-id : i64]
   [explicit-borrow? : bool]
   [effective-arg : (& ast.AstExpr)]
-  [arg-ty : (& ast.AstType)]) : ResultLowerCallArg
+  [arg-ty : (& ast.AstType)]) : ResultLowerExpr
   (let
     [disarmed-state : LowerState
       (lower-disarm-move-aware-resource-expr state scope.env effective-arg)]
@@ -28107,26 +28153,39 @@
               scope.ctx
               (deref arg-ty)
               actual-ty)
-            (match (try
+            (return
               (lower-call-array-ref-to-slice-pack
                 scope
                 disarmed-state
                 arg-id
                 effective-arg
                 (deref arg-ty)
-                actual-ty))
-              [(Expr packed-state value _)
-                (return (Ok (Arg packed-state value (No))))]))]
+                actual-ty)))]
         [(Err _) unit]))
-    (match (try
-      (lower-call-arg-normal-basic
-        scope
-        disarmed-state
-        arg-id
-        explicit-borrow?
-        effective-arg
-        arg-ty))
-      [(Expr arg-state value _) (Ok (Arg arg-state value (No)))])))
+    (lower-call-arg-normal-basic
+      scope
+      disarmed-state
+      arg-id
+      explicit-borrow?
+      effective-arg
+      arg-ty)))
+
+(define (lower-call-arg-normal-as
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [arg-id : i64]
+  [explicit-borrow? : bool]
+  [effective-arg : (& ast.AstExpr)]
+  [arg-ty : (& ast.AstType)]) : ResultLowerCallArg
+  (match (try
+    (lower-checked-arg-as
+      scope
+      state
+      arg-id
+      explicit-borrow?
+      effective-arg
+      arg-ty))
+    [(Expr arg-state value _) (Ok (Arg arg-state value (No)))]))
 
 ;; Resolve a pure inline field path to its local root and byte range. A
 ;; register-resident root needs call-scoped copy/writeback. Memory-backed
@@ -28772,35 +28831,28 @@
             expected
             (& arg-ty))
             [(tc_core.ResultTcExpr.Ok effective-arg)
-              (let
-                [disarmed : LowerState
-                  (lower-disarm-move-aware-resource-expr
-                    state
-                    scope.env
-                    (& effective-arg))]
-                (match (lower-call-arg-normal-basic
-                  scope
-                  disarmed
-                  arg-id
-                  (match (& unspanned)
-                    [(Borrow _ _ _) true]
-                    [_ false])
-                  (& effective-arg)
-                  (& arg-ty))
-                  [(ResultLowerExpr.Ok
-                      (LowerExpr.Expr arg-state value value-ty))
-                    (lower-snapshot-call-operand
-                      scope
-                      arg-state
-                      args
-                      value
-                      (& value-ty)
-                      (LowerOperandSnapshot
-                        snapshot-mode
-                        index
-                        first-var
-                        borrowed-place?))]
-                  [(ResultLowerExpr.Err message) (ResultLowerExpr.Err message)]))]
+              (match (lower-checked-arg-as
+                scope
+                state
+                arg-id
+                (match (& unspanned)
+                  [(Borrow _ _ _) true]
+                  [_ false])
+                (& effective-arg)
+                (& arg-ty))
+                [(ResultLowerExpr.Ok (LowerExpr.Expr arg-state value value-ty))
+                  (lower-snapshot-call-operand
+                    scope
+                    arg-state
+                    args
+                    value
+                    (& value-ty)
+                    (LowerOperandSnapshot
+                      snapshot-mode
+                      index
+                      first-var
+                      borrowed-place?))]
+                [(ResultLowerExpr.Err message) (ResultLowerExpr.Err message)])]
             [(tc_core.ResultTcExpr.Err message)
               (ResultLowerExpr.Err (lower-err-at-id scope.ctx arg-id message))]))
           [(ResultLowerExpr.Ok (LowerExpr.Expr snapshot-state snapshot-value _))
@@ -29289,33 +29341,23 @@
         (Call))
       (&mut wb))))
 
-;; Mutable-reference formals need call-aware lowering for writebacks, while
-;; borrowed Slice formals need it for the closed call-local unsize path.
-(define (lower-call-type-list-needs-call-aware-args?
+;; Mutable-reference formals need call-aware lowering for writebacks.
+(define (lower-call-types-have-mut-ref?
   [ctx : tc_core.TcContext]
   [types : (& types ast.AstTypeList)]) : bool
-  (lower-call-type-list-needs-call-aware-args-at? ctx (& types) 0))
-
-(define (lower-call-type-list-needs-call-aware-args-at?
-  [ctx : tc_core.TcContext]
-  [types : (& types ast.AstTypeList)]
-  [index : i64]) : bool
-  (if (>= index (ast.ast-type-list-len types))
-    false
-    (let
-      [head : ast.AstType
-        (tc_core.tc-context-type-get
-          ctx
-          (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
-      (match (lower-type-strip-region-borrowed (& head))
-        [(ast.AstType.MutRef _ _) true]
-        [_
-          (if (tc_core.tc-call-slice-ref-formal? ctx head)
-            true
-            (lower-call-type-list-needs-call-aware-args-at?
-              ctx
-              types
-              (+ index 1)))]))))
+  (let
+    [index : i64 0]
+    [found : bool false]
+    (while (and (not found) (< index (ast.ast-type-list-len types)))
+      (match (lower-type-strip-region-borrowed
+        (&
+          (tc_core.tc-context-type-get
+            ctx
+            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))))
+        [(ast.AstType.MutRef _ _) (set! found true)]
+        [_ unit])
+      (+= index 1))
+    found))
 
 (define (lower-call-args-as-needed
   [scope : LowerExprScope]
@@ -29325,7 +29367,7 @@
   ;; A borrowed temporary argument lives in this frame until the call returns
   ;; (`lower-call-arg-temporary-borrow`), which only call-aware lowering keeps.
   (if (or
-    (lower-call-type-list-needs-call-aware-args? scope.ctx types)
+    (lower-call-types-have-mut-ref? scope.ctx types)
     (lower-call-args-borrow-temporary? scope args))
     (lower-call-args-as scope state args types)
     (match (lower-args-as scope state args types)
@@ -33375,7 +33417,13 @@
               value
               actual-ty
               expected-ty)])
-        (Ok (lower-coerce-value next-state value actual-ty expected-ty)))]))
+        (lower-coerce-value
+          scope.ctx
+          next-state
+          value
+          actual-ty
+          expected-ty
+          origin))]))
 
 ;; Whether `actual` and `expected` (both resolved and region-stripped) agree
 ;; for lowering coercion: 0 no, 1 yes (use `expected`, differing only in
@@ -46878,15 +46926,18 @@
                         init-id
                         (& expected)))
                       [(Expr next-state value actual-ty)
-                        (ResultLowerExpr.Ok
-                          (match maybe-ty
-                            [(Some _)
-                              (lower-coerce-value
-                                next-state
-                                value
-                                actual-ty
-                                expected)]
-                            [(No) (LowerExpr.Expr next-state value actual-ty)]))]))])]
+                        (match maybe-ty
+                          [(Some _)
+                            (lower-coerce-value
+                              ctx
+                              next-state
+                              value
+                              actual-ty
+                              expected
+                              init-id)]
+                          [(No)
+                            (ResultLowerExpr.Ok
+                              (LowerExpr.Expr next-state value actual-ty))])]))])]
             [_ (lower-expr-id expr-scope state init-id)])
           (match maybe-ty
             [(Some ty)
@@ -50874,9 +50925,14 @@
         (ShuffleShape)
         (ScalarBackendSelected))
       1)
-    (if reject?
-      (Err (lower-err (lower-spmd-shuffle-diagnostic)))
-      (lower-spmd-lane-checked-value ctx state env type-env value-id lane-id))))
+    (cond
+      [reject? (Err (lower-err (lower-spmd-shuffle-diagnostic)))]
+      ;; A lane that selects itself is active, also in the one-lane tail of a
+      ;; native gang loop, where its slot need not be 0.
+      [(lower-expr-is-program-index? ctx (lower-context-expr-get ctx lane-id))
+        (lower-expr-id (LowerExprScope ctx env type-env) state value-id)]
+      [else
+        (lower-spmd-lane-checked-value ctx state env type-env value-id lane-id)])))
 
 (define (lower-mode-simd? [mode : CompilerLowerMode]) : bool
   (match (lower-mode-simd mode)
@@ -63785,27 +63841,83 @@
     (lower-fresh-block-id state "foreach_tail_body")
     (lower-fresh-block-id state "foreach_exit")))
 
+;; Whether EXPR reads `program-index` or `program-count`. A helper body cannot
+;; name them, so a call holds them only in its arguments.
+(define (lower-spmd-uses-lane-identity?
+  [ctx : tc_core.TcContext]
+  [expr : ast.AstExpr]) : bool
+  (set!
+    expr
+    (ast.ast-expr-unspan-owned-with-segment-bases
+      (tc_core.tc-context-expr-bases ctx)
+      expr))
+  (match (& expr)
+    [(or (SpmdProgramIndex) (SpmdProgramCount)) true]
+    [_ (lower-spmd-any-child? ctx expr lower-spmd-uses-lane-identity? ctx)]))
+
+;; The one-lane tail of a native gang loop. It still belongs to gangs of LANES
+;; consecutive indexes from START-VALUE, so a body that reads lane identity sees
+;; the lane its index has there and the full gang width. Such a body also stays
+;; in this loop once entered: the shared tail header could otherwise start a
+;; predicated gang in the middle of one.
 (define (lower-spmd-foreach-scalar-tail
   [scope : LowerSpmdScope]
   [s : LowerState]
   [index-var : i64]
   [index-ty : ast.AstType]
+  [start-value : ir.CompilerIrValue]
+  [end-value : ir.CompilerIrValue]
+  [lanes : i64]
   [body-id : i64]
   [labels : LowerSpmdForeachLabels]) : ResultLowerExpr
-  (match (try
-    (lower-expr-id
-      (LowerExprScope scope.ctx scope.env scope.type-env)
-      s
-      body-id))
-    [(Expr post-body-state _ _)
-      (Ok
-        (Expr
-          (lower-spmd-end-block
-            (lower-spmd-step-index post-body-state index-var index-ty)
-            (Jump labels.tail-header-label)
-            labels.exit-label)
-          Unit
-          (Unit)))]))
+  (let
+    [identity? : bool
+      (lower-spmd-uses-lane-identity?
+        scope.ctx
+        (lower-context-expr-get scope.ctx body-id))]
+    [data (lower-state-box s)]
+    [outer-lane : i64 (deref data).serialized-lane]
+    [outer-width : i64 (deref data).serialized-width]
+    (when
+      identity?
+      (let
+        [offset : i64
+          (lower-row-origin-binop s Sub (Var index-var) start-value (I64))]
+        (set!
+          (deref data).serialized-lane
+          (lower-row-origin-binop s BitAnd (Var offset) (I64 (- lanes 1)) (I64)))
+        (set! (deref data).serialized-width lanes)))
+    (let
+      [result
+        (lower-expr-id
+          (LowerExprScope scope.ctx scope.env scope.type-env)
+          s
+          body-id)]
+      (set! (deref data).serialized-lane outer-lane)
+      (set! (deref data).serialized-width outer-width)
+      (match (try result)
+        [(Expr post-body-state _ _)
+          (set! s (lower-spmd-step-index post-body-state index-var index-ty))
+          (Ok
+            (Expr
+              (if identity?
+                (lower-spmd-branch-to-exit
+                  s
+                  (Var
+                    (lower-row-origin-binop
+                      s
+                      Lt
+                      (Var index-var)
+                      end-value
+                      (I64)))
+                  labels.tail-body-label
+                  labels.exit-label)
+                (lower-spmd-end-block
+                  s
+                  (Jump labels.tail-header-label)
+                  labels.exit-label))
+              Unit
+              (Unit)))]))))
 
 ;; Scalar `foreach` lowering. `(foreach ([i : ty start end]) body)`
 ;; lowers to the half-open reference loop `i = start; while (i < end) { body;
@@ -64277,6 +64389,9 @@
               s
               index-var
               index-ty
+              start-value
+              end-value
+              lanes
               body-id
               labels)))))))
 

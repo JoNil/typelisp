@@ -8,7 +8,7 @@ prefix alone does not determine whether a script is required by CI.
 
 The workflow files are authoritative:
 
-- `.github/workflows/ci.yml` runs each host's gates in two CI lane jobs
+- `.github/workflows/ci.yml` runs each host's gates in its CI lane jobs
   (`scripts/ci-gates.d/*.tsv`, [CI lanes](#ci-lanes)): every lane runs
   `ci-verify.sh --gates` with the gates it owns, and one lane per host also
   runs `check-implementation-languages.sh` and `check-gitignore.sh`. The lane
@@ -51,12 +51,9 @@ should use a `benchmark-`, `measure-`, or `analyze-` name.
 
 The shared `.github/actions/linux-instruction-count-tools` action installs
 valgrind and libc6-dbg in required Linux CI and the self-compile reference
-measurement. The ledger first runs `self-compile.sh ledger --prepare` to
-validate its reference and PR records. Only a required fallback or reproduction
-runs the shared action, before `self-compile.sh ledger` probes the installed
-runner identity or measures anything. The prepared inputs stay in this job's
-workspace, bound to its commit, run and attempt; they are never a package cache.
-Record-only ledgers skip package resolution, restore, transfer and installation.
+measurement. The ledger job first runs `check-instruction-counts.sh main-check
+--prepare`, and runs the shared action only when that requires a benchmark
+measurement. `self_compile` needs none of these packages.
 On Ubuntu noble, libc6-dbg is a hard dependency of valgrind;
 `--no-install-recommends` excludes gdb, not libc6-dbg. Windows is unchanged.
 
@@ -108,7 +105,7 @@ in #8664. See [Intel's download and license page](https://www.intel.com/content/
 `lib-simd-execution.sh` keeps the native CPUID/OS probe unchanged. The codegen,
 SPMD comparison, package-call and cross-mode differential harnesses select
 native execution when available, or SDE's Sapphire Rapids (`-spr`) model for AVX-512. Compiler
-builds and performance measurements stay native. Existing cases, optimization
+builds stay native; the only performance measurement under SDE is `self_compile` (`perf/README.md`). Existing cases, optimization
 levels, exit statuses, stderr assertions and negative paths remain required.
 Each AVX-512 execution has a route receipt; each execution harness reports
 native, emulated and skipped totals. Cross-mode checks validate the producing
@@ -502,7 +499,7 @@ Keep these at the top level while their owning gate references them.
   the `TYPELISP_BIN`/stage0 compiler resolution most gate scripts share;
   `lib-c-provenance.sh` owns C benchmark producer records, validation and
   diagnostics. It is loaded only for benchmarks or their self-tests, keeping
-  the two-file `self_compile` procedure usable over older checkouts.
+  the overlaid `self_compile` procedure usable over older checkouts.
   `lib-benchmark.sh` holds the benchmark harnesses' metadata, build and
   Cachegrind helpers and the CI benchmark case manifest reader.
 - `generate-*` scripts refresh reviewed test vectors or other checked inputs.
@@ -549,9 +546,9 @@ Before moving or deleting a script:
 
 ## CI lanes
 
-Required CI runs each host's gates in lane jobs, `CI lane linux-1`,
-`CI lane linux-2`, `CI lane windows-1`, `CI lane windows-2` and
-`CI lane windows-3` (#7767 slice 2).
+Required CI runs each host's gates in lane jobs, `CI lane linux-1` to
+`linux-3` and `CI lane windows-1` to `windows-4` (#7767 slice 2). The lanes are
+the `lane:` entries of the `.github/workflows/ci.yml` job matrix.
 Each gate fragment `scripts/ci-gates.d/<id>.tsv`
 holds the one assignment: every gate, on each host it runs on, has exactly one
 owning lane (`linux_lane` and `windows_lane`). A lane
@@ -571,8 +568,8 @@ Standalone and mutation bootstraps run their own embedded parity checks.
 `ci-lane.sh check` validates the affected-path map. It also fails when a gate
 is unassigned, assigned twice, unknown or assigned to a host it does not run
 on, when a duplicate is undeclared or a
-declaration is stale, when a host's lanes are not `HOST-1`..`HOST-N` with N
-at most three, or when
+declaration is stale, when a gate names a lane without a job in the
+`ci.yml` matrix or a job's lane owns no gate, or when
 `SC_CI_JOB_NAME` (`lib-self-compile.sh`) does not name the lane that runs
 `linux-self-compile-measurement`. Every lane runs it, so a new
 `scripts/ci-gates.d/<id>.tsv` file needs a lane before CI can pass. `ci-lane.sh setup LANE`
@@ -620,10 +617,14 @@ into the host's `ci-timing-<host>` artifact: each gate's rows from its owning
 lane in table order, the lanes' ungated rows, and one complete-verification
 row timed as the slowest lane (`partial-verification` rows mark lane runs).
 
-The assignment follows the D-C42 scheduler replay of measured gate times
-(`ci-verify.sh --jobs 4 --memory-mib 14336`, validated against hosted runs).
-Rebalance by editing the lane columns in `scripts/ci-gates.d/*.tsv`; keep a lane's duplicates small, because
-each duplicated gate costs runner time in every run.
+The assignment follows a replay of the scheduler (C429) in which running gates
+share the runner's CPUs, fitted to hosted runs. Lanes are bound by CPU, not by
+their memory reservations: a slot left free by a reservation speeds up the
+gates that run. Balance lanes by CPU time, and add a lane rather than more
+gates at once. Rebalance by editing the lane columns in
+`scripts/ci-gates.d/*.tsv`; to add a lane, add its job to the `ci.yml` matrix
+and give it gates. Keep a lane's duplicates small, because each duplicated gate
+costs runner time in every run.
 
 ## Same-run compiler stage envelopes (D-C27 slice 1)
 

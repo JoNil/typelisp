@@ -1,0 +1,15 @@
+scripts/ci-affected-paths.d/generated-import-repeated.tsv
+scripts/verify-compile-profile.sh
+src/compiler_typecheck_core.tl
+src/tests/compiler_typecheck_smoke.tl
+tests/integration/generated_import_repeated.tl
+tests/integration/generated_import_repeated_dep.tl
+tests/integration/generated_import_repeated_empty.tl
+tests/integration/generated_import_stdlib_decls.tl
+tests/integration/generated_import_stdlib_first.tl
+tests/integration/manifest.d/generated-import-repeated.manifest
+tests/safety/generated_import_repeated_missing_reject.tl
+tests/safety/generated_import_repeated_reject_dep.tl
+tests/safety/generated_import_stdlib_duplicate_reject.tl
+tests/safety/generated_import_stdlib_shadow_reject.tl
+tests/safety/manifest.d/generated-import-repeated.manifest

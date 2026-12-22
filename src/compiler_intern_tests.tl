@@ -333,6 +333,30 @@
     (ci.intern-reset!)
     ok))
 
+;; The word-at-a-time separator scan agrees with the byte at every place of every
+;; short length, for both separators and for the bytes one bit away from them.
+(define (intern-name-separator-tests-ok?) : bool
+  (let
+    [bytes : (__tl_dyn-array u8) (__tl_make-array u8 26)]
+    [values : (Array i64 8) (array 46 47 44 45 48 174 175 0)]
+    [ok : bool true]
+    (for [i (iterator.range 0 26)]
+      (set! (array-ref bytes i) (cast 97 : u8)))
+    (for [n (iterator.range 0 27)]
+      (for [at (iterator.range 0 n)]
+        (for [v (iterator.range 0 8)]
+          (set! (array-ref bytes at) (cast (array-ref values v) : u8))
+          (unless
+            (=
+              (ci.intern-name-separator?
+                (unsafe
+                  (ptr-cast (__tl_array-data bytes) : (Ptr u8)))
+                n)
+              (< v 2))
+            (set! ok false))
+          (set! (array-ref bytes at) (cast 97 : u8)))))
+    ok))
+
 (define (intern-persistent-arena-tests-ok?) : bool
   (ci.intern-reset!)
   (let
@@ -2640,6 +2664,7 @@
         (ci.intern-dotted? dotted)
         (= (ci.intern-first-dot dotted) 5)
         (intern-slice-tests-ok?)
+        (intern-name-separator-tests-ok?)
         (intern-generated-name-tests-ok?)
         (intern-generated-canonical-membership-tests-ok?)
         (intern-persistent-arena-tests-ok?)
