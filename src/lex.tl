@@ -452,7 +452,7 @@
   (string.substring-bounds-check src start (- n start))
   (scan-symbol-end-in-bounds src start n))
 
-;; Whether the lexer reads all of `text` as one symbol token.
+;; Whether the lexer reads all of `text` as one symbol, `:name` at a list head.
 (define (symbol-text? [text : (& text str)]) : bool
   (let
     [n : i64 (string.string-length text)]

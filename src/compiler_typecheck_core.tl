@@ -136663,8 +136663,7 @@
     (tc-defmacro-transformer-leave! state saved)
     result))
 
-;; Rejects the output of the transformer that just ran when it made a name of a
-;; String that the reader could not have read as one symbol (#12591).
+;; Rejects the output of a transformer that made an unreadable name (#12591).
 (define (macro-check-made-names [ctx : TcContext] [site : TcMaybeAstSourceSpan]) : ResultMacroCheck
   (let
     [name-id : i64

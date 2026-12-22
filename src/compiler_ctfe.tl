@@ -251,8 +251,7 @@
       (ast.AstNodePoolContext 0 0 0))
     node))
 
-;; Every String a macro turns into a name passes here, on either route. Names
-;; the compiler makes carry their own identity and do not (#12591).
+;; Every String a macro makes a name of passes here, on either route (#12591).
 (define (ctfe-note-made-name!
   [state : CompilerCtfeMacroState]
   [text : (& str)]
@@ -13549,10 +13548,10 @@
   (None)
   (Some i64))
 
+;; A lifetime is a symbol, as in source. A String would skip `ctfe-made-name-id`.
 (define (ctfe-lifetime-syntax-name [expr : (& ast.AstExpr)]) : CtfeMaybeLifetimeSyntaxName
   (match expr
     [(Var name) (Some name)]
-    [(Literal (String name-id)) (Some name-id)]
     [_ (None)]))
 
 (define (ctfe-expr-reference-type

@@ -10,3 +10,7 @@ macro_made_name_hygiene_local_reject|check-fail|tests/safety/macro_made_name_hyg
 macro_made_name_hygiene_template_reject|check-fail|tests/safety/macro_made_name_hygiene_template_reject.tl|tests/safety/macro_made_name_hygiene_template_reject.tl:10:1|error[E0503]: typecheck: macro makes a name that source cannot write: "__tl_macro_template$x"
 macro_made_name_expression_reject|check-fail|tests/safety/macro_made_name_expression_reject.tl|tests/safety/macro_made_name_expression_reject.tl:9:4|error[E0503]: typecheck: macro makes a name that source cannot write: "a b"
 macro_made_name_unusual_ok|run-exit|tests/safety/macro_made_name_unusual_ok.tl|42|-
+macro_made_name_lifetime_operand_reject|check-fail|tests/safety/macro_made_name_lifetime_operand_reject.tl|tests/safety/macro_made_name_lifetime_operand_reject.tl:9:5|error[E0506]: type unquote expects a type expression
+macro_made_name_lifetime_string_reject|check-fail|tests/safety/macro_made_name_lifetime_string_reject.tl|tests/safety/macro_made_name_lifetime_string_reject.tl:19:34|error[E0506]: type unquote expects a type expression
+macro_made_name_lifetime_control_reject|check-fail|tests/safety/macro_made_name_lifetime_control_reject.tl|tests/safety/macro_made_name_lifetime_control_reject.tl:23:13|error[E0210]: typecheck: return type mismatch: expected (& plain i64), found (& G i64); source lifetime `G` does not outlive required lifetime `plain`
+macro_made_name_lifetime_ok|run-exit|tests/safety/macro_made_name_lifetime_ok.tl|42|-

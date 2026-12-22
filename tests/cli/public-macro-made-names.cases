@@ -1,6 +1,6 @@
 # A dependency's macro, which runs as native TLCI code, cannot make a name that
 # source cannot write, whichever constructor makes it (#12591). `make-good` shows
-# that this package's macros do run natively. `pattern-list-bindings` appends an
+# that this package's macros do run natively (`expr-lambda1` falls back). `pattern-list-bindings` appends an
 # index, so every constructor ends up with the same text.
 do none
 target -
@@ -67,3 +67,63 @@ exit 1
 stdout empty
 stderr contains error[E0503]: typecheck: macro makes a name that source cannot write: "bad name0"
 stderr contains src/main.tl:3:4
+
+# A String is not a lifetime, and text with a quote, a backslash or a newline
+# does not break the package's generated native code.
+case macro-made-name-texts
+each lifetime quote backslash newline
+file producer/typelisp.pkg
+(package (name "producer") (version "1.0.0") (kind "lib"))
+end-file
+file producer/src/lib.tl
+(import stdlib.comptime)
+(defmacro (make-lifetime [body : Expr]) : Expr
+  (let
+    [ty : Expr
+      (comptime.expr-call (comptime.expr-var "&")
+        (comptime.expr-list-cons (comptime.expr-string "bad name")
+          (comptime.expr-list-cons `i64 (comptime.expr-list-empty))))]
+    `(let [f (lambda ([x : ,ty]) : i64 1)] ,body)))
+(defmacro (make-quote [body : Expr]) : Expr
+  (comptime.expr-call (comptime.expr-var "a\"b") (comptime.expr-list-cons body (comptime.expr-list-empty))))
+(defmacro (make-backslash [body : Expr]) : Expr
+  (comptime.expr-call (comptime.expr-var "a\\") (comptime.expr-list-cons body (comptime.expr-list-empty))))
+(defmacro (make-newline [body : Expr]) : Expr
+  (comptime.expr-call (comptime.expr-var "a\nb") (comptime.expr-list-cons body (comptime.expr-list-empty))))
+(defmacro (kind-of [T : type]) : Expr
+  (match (type-kind T) ["a\"b" `1] ["i64" `42] [_ `2]))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (producer "../producer")))
+end-file
+file good.tl
+(import producer.src.lib as producer)
+(define (main) : i64
+  (cast (producer.kind-of i64) : i64))
+end-file
+file -x bad.tl
+(import producer.src.lib as producer)
+(define (main) : i64
+  (producer.make-{{each}} 42))
+end-file
+file want-lifetime
+macro producer.src.lib/make-lifetime: native comptime macro returned status 4
+end-file
+file want-quote
+error[E0503]: typecheck: macro makes a name that source cannot write: "a\"b"
+end-file
+file want-backslash
+error[E0503]: typecheck: macro makes a name that source cannot write: "a\\"
+end-file
+file want-newline
+error[E0503]: typecheck: macro makes a name that source cannot write: "a\nb"
+end-file
+cwd {{dir}}/app
+sh mkdir -p "{{dir}}/app/src" && cp "{{dir}}/good.tl" "{{dir}}/app/src/main.tl"
+exec "{{compiler}}" run --manifest-path typelisp.pkg
+exit 42
+sh cp "{{dir}}/bad.tl" "{{dir}}/app/src/main.tl"
+exec "{{compiler}}" check --manifest-path typelisp.pkg 2> "{{dir}}/err"
+exit 1
+sh grep -qF -f "{{dir}}/want-{{each}}" "{{dir}}/err"
