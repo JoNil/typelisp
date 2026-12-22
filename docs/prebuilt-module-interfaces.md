@@ -386,10 +386,10 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    a forwarded call invokes the named callee with no callback arguments. Copy (7), join (8), address (9), write (10), result (11)
    and argument (12) use one or two operands. A call (13) applies operand
    `a` to the preceding `b` argument rows in order. Trailing empty
-   arguments may be omitted. Its flags contain four bits, for an arena
-   scope, unsafe code, a handle that may be the caller's, and an arena that
-   outlives every call, followed by the full arity plus one, or zero for an
-   opaque call.
+   arguments may be omitted. Its flags contain five bits, for an arena
+   scope, unsafe code, a handle that may be of the caller's arena, a call that
+   stores nothing in the arena active there, and a handle the function may have
+   been given, followed by the full arity plus one, or zero for an opaque call.
    Unknown values (15) and exhausted analysis limits (16) cannot establish
    safety. An empty array literal or null pointer (17) has no callable
    element. Subsequent writes add their targets to the collection.

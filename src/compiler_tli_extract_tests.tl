@@ -587,7 +587,7 @@
           tli.demand-call
           15
           0
-          17
+          33
           -1)]
       (for [i (iterator.range 0 (array-length words))]
         (effect_words.push-ref! (&mut caller) (array-ref words i))

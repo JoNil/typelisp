@@ -107346,6 +107346,30 @@
             node
             tc-arena-store-chosen-key)]))))
 
+;; The expression handle `id` comes from: itself, or a local's initializer while
+;; nothing can change the local (else -1).
+(define (tc-arena-handle-source
+  [ctx : TcContext]
+  [collector : (& TcGlobalEffectCollector)]
+  [id : i64]) : i64
+  (let
+    [name (tc-flow-name ctx collector (tc-peel-wrapper-id ctx id))]
+    (when
+      (>= name 0)
+      (set!
+        id
+        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+          (tc-context-symbols ctx)
+          collector.declaration)
+          [(DefFn _ _ _ _ body _)
+            (if (tc-expr-mutates-name? ctx body name)
+              -1
+              (tc-flow-init collector name))]
+          [_ -1])))
+    (if (< id 0)
+      -1
+      (tc-peel-wrapper-id ctx id))))
+
 ;; A handle read from global storage outlives the call. Recovering a
 ;; handle from its raw bits puts the lifetime proof on the unsafe caller.
 (define (tc-arena-independent?
@@ -107363,22 +107387,9 @@
         [(No) false]))
     (return true))
   (let
-    [name (tc-flow-name ctx collector (tc-peel-wrapper-id ctx id))]
-    ;; A local stands for its initializer only while nothing can change it.
-    (when
-      (>= name 0)
-      (set!
-        id
-        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
-          (tc-context-symbols ctx)
-          collector.declaration)
-          [(DefFn _ _ _ _ body _)
-            (if (tc-expr-mutates-name? ctx body name)
-              -1
-              (tc-flow-init collector name))]
-          [_ -1])))
-    (when (< id 0) (return false))
-    (match (tc-context-expr-get ctx (tc-peel-wrapper-id ctx id))
+    [source (tc-arena-handle-source ctx collector id)]
+    (when (< source 0) (return false))
+    (match (tc-context-expr-get ctx source)
       [(Call fn _)
         (let
           [callee (tc-effect-callee! ctx collector fn)]
@@ -107409,28 +107420,6 @@
                     [(No) false]))]
               [_ false])))]
       [_ false])))
-
-;; Whether handle `id` comes from a call without arguments, itself or through up
-;; to 32 locals. That can give the arena active here, as `arena.current` does.
-(define (tc-arena-called?
-  [ctx : TcContext]
-  [collector : (&mut TcGlobalEffectCollector)]
-  [id : i64]) : bool
-  (let
-    [name (tc-flow-name ctx collector (tc-peel-wrapper-id ctx id))]
-    (for [_ (iterator.range 0 32)]
-      (when (or (< name 0) (< id 0)) (break))
-      (set! id (tc-flow-init collector name))
-      (when
-        (>= id 0)
-        (set! name (tc-flow-name ctx collector (tc-peel-wrapper-id ctx id)))))
-    (and
-      (>= id 0)
-      (match (tc-context-expr-get ctx (tc-peel-wrapper-id ctx id))
-        [(Call _ args) (= args.len 0)]
-        [(Var _) true]
-        [_ false])
-      (not (tc-arena-independent? ctx collector id)))))
 
 ;; Whether stored value `value` is an `in-arena` over an arena with no region
 ;; whose result is allocated inside it (`tc-arena-store-fresh?`).
@@ -108648,11 +108637,7 @@
           [outer : i64 collector.inarena]
           (when
             (tc-arena-store-fact? (& collector.tagged) arena 6)
-            (set!
-              collector.inarena
-              (if (tc-arena-called? (deref ctx) collector arena)
-                -1
-                collector.bindings.len)))
+            (set! collector.inarena collector.bindings.len))
           (+= collector.scoped 1)
           (let
             [selected : i64 collector.selected]
@@ -112833,6 +112818,9 @@
   (rows effect_words.Vec)
   (ks ast.AstExprList)
   (fc i64)
+  ;; Around the expression walked: 1 an arena scope, 2 unsafe code, 4 a handle
+  ;; that may be of the caller's arena, 8 a lambda, 16 a handle that this function
+  ;; may have been given.
   (mode i64)
   (returns bool)
   ;; Bindings below this one outlive the innermost loop or lambda.
@@ -112840,9 +112828,7 @@
   ;; The last row that took an address; places before it may be aliased.
   (last-address i64)
   ;; Per declaration, whether its result holds a callback: 0 not asked, 1 no, 2 yes.
-  (results (__tl_dyn-array u8))
-  ;; Per declaration and row, the answers of `tc-demand-picked?` in the same form.
-  (picked tc_i64_i64_map.Map))
+  (results (__tl_dyn-array u8)))
 
 (define (tc-demand-ctx [w : (& TcDemandBuilder)]) : TcContext
   (TcContext
@@ -113037,7 +113023,7 @@
   (let
     [args : i64 0]
     (when (!= value 0) (tc-demand-emit! w tli.demand-arg value 0) (set! args 1))
-    (tc-demand-call! w callee args (+ (tc-demand-scope w value) 32) site)))
+    (tc-demand-call! w callee args (+ (bit-and w.mode 23) 64) site)))
 
 ;; Whether call `id` of `func` gives a value holding a callback, for all that is
 ;; known. The result type of a declaration is the same at each of its calls.
@@ -113099,47 +113085,19 @@
         (return true))))
   false)
 
-;; The mode of a call that is given row `value`, its callee or an argument: 1 in
-;; an arena scope, 2 in unsafe code, 4 under a handle that may be the caller's.
-;; There the check of what an arena still holds where it ends
-;; (`tc-call-flow-moves!`) covers what a callee picks for itself. It cannot see a
-;; callback this function was given.
-(define (tc-demand-scope [w : (&mut TcDemandBuilder)] [value : i64]) : i64
+;; Whether handle `id` is what `arena.current` gave in this function.
+(define (tc-demand-current? [w : (&mut TcDemandBuilder)] [id : i64]) : bool
   (let
-    [scope (bit-and w.mode 3)]
-    (if (or (= (bit-and w.mode 8) 0) (tc-demand-picked? w value))
-      scope
-      (bit-or scope 4))))
-
-;; Whether row `value` names only declarations and lambdas that capture no
-;; callback.
-(define (tc-demand-picked? [w : (&mut TcDemandBuilder)] [value : i64]) : bool
-  (when (= value 0) (return true))
-  (let
-    [key (bit-or (shl w.c.declaration 32) value)]
-    [known (tc_i64_i64_map.get-value-or (& w.picked) key 0)]
-    (when (!= known 0) (return (= known 2)))
-    (let
-      [op (array-ref w.rows.slots value)]
-      [left (array-ref w.rows.slots (+ value 1))]
-      [right (array-ref w.rows.slots (+ value 2))]
-      [picked?
-        (cond
-          [(= op tli.demand-name) true]
-          [(= op tli.demand-empty) true]
-          [(= op tli.demand-copy) (tc-demand-picked? w left)]
-          [(= op tli.demand-join)
-            (and (tc-demand-picked? w left) (tc-demand-picked? w right))]
-          [(= op tli.demand-lambda)
-            (not (tc-demand-captures? (& w.rows) value right))]
-          [else false])]
-      (tc_i64_i64_map.insert-ref!
-        (&mut w.picked)
-        key
-        (if picked?
-          2
-          1))
-      picked?)))
+    [ctx (tc-demand-ctx w)]
+    [source (tc-arena-handle-source ctx (& w.c) id)]
+    (when (< source 0) (return false))
+    (match (tc-context-expr-get ctx source)
+      [(Call fn _)
+        (tc-sync-stdlib-function?
+          ctx
+          (tc-effect-callee! ctx (&mut w.c) fn)
+          "stdlib.arena/current")]
+      [_ false])))
 
 (define (tc-demand-invoke!
   [w : (&mut TcDemandBuilder)]
@@ -113160,7 +113118,7 @@
     [direct?
       (and
         named?
-        (= (bit-and w.mode 4) 0)
+        (= (bit-and w.mode 8) 0)
         (>= target 0)
         (< target w.c.graph.indirect)
         (> w.rows.len 0)
@@ -113185,8 +113143,8 @@
     (let
       [returns? (tc-demand-returns? w func target id)]
       [site (tc-context-semantic-id ctx func)]
-      ;; What a function stores in an arena that outlives every call stays
-      ;; valid, unless an argument brought it.
+      ;; What a function stores under a handle with no region is no
+      ;; allocation of the arena active here, unless an argument brought it.
       [scope : i64
         (if (and
           (>= w.c.inarena 0)
@@ -113201,7 +113159,7 @@
         (and direct? (= actuals.len 0) (not returns?) (= scope 0))
         (global_effects.add-call!
           (&mut w.c.graph)
-          (+ (* w.c.declaration 4) (bit-and w.mode 3))
+          (+ (* w.c.declaration 32) w.mode)
           target)
         (return 0))
       (when direct? (set! head (tc-demand-edge! w tli.demand-name target 0)))
@@ -113214,14 +113172,15 @@
               [_ unit])]
           [_ unit])
         (set! head (tc-demand-edge! w tli.demand-unknown 0 0)))
-      (set! scope (bit-or scope (tc-demand-scope w head)))
       (for [i (iterator.range 0 actuals.len)]
-        (let
-          [actual (effect_words.get (& actuals) i 0)]
-          (set! scope (bit-or scope (tc-demand-scope w actual)))
-          (tc-demand-emit! w tli.demand-arg actual 0)))
+        (tc-demand-emit! w tli.demand-arg (effect_words.get (& actuals) i 0) 0))
       (set! result w.rows.len)
-      (tc-demand-call! w head actuals.len (+ scope (* 16 (+ 1 args.len))) site)
+      (tc-demand-call!
+        w
+        head
+        actuals.len
+        (+ (bit-and w.mode 23) scope (* 32 (+ 1 args.len)))
+        site)
       (if returns?
         result
         0))))
@@ -113349,13 +113308,7 @@
           (match (tc-demand-type-of w op)
             [(Some ty)
               (match (tc-type-strip-region-ref (& ty))
-                [(Func _ _)
-                  (tc-demand-call!
-                    w
-                    value
-                    0
-                    (bit-and (tc-demand-scope w value) 5)
-                    -1)]
+                [(Func _ _) (tc-demand-call! w value 0 (bit-and w.mode 5) -1)]
                 [_ unit])]
             [_ unit]))
         0]
@@ -113500,13 +113453,15 @@
                   [(InArena cleanup _)
                     (tc-demand-expr! w cleanup)
                     (cond
-                      [(tc-arena-independent? ctx (&mut w.c) cleanup)
-                        (set! w.c.inarena w.c.bindings.len)
-                        0]
                       [(not (tc-arena-store-fact? (& w.c.tagged) cleanup 6)) 1]
-                      ;; With no region it can still be a handle the caller
-                      ;; ends (`tc-demand-scope`).
-                      [else 8])]
+                      [else
+                        (set! w.c.inarena w.c.bindings.len)
+                        ;; It can still be a handle the caller ends
+                        ;; (`tc-demand-given?`).
+                        (cond
+                          [(tc-arena-independent? ctx (&mut w.c) cleanup) 0]
+                          [(tc-demand-current? w cleanup) 4]
+                          [else 20])])]
                   [(WithScratch _) 1]
                   [(Unsafe _) 2]
                   [_ 0])))
@@ -113578,7 +113533,7 @@
                     0
                     id)]
                 [lent? (tc-demand-params! w params)]
-                (set! w.mode 4)
+                (set! w.mode 8)
                 (set! w.c.inarena -1)
                 (set! w.loop-base outer)
                 (set! w.returns (tc-demand-maybe? w ret true))
@@ -113870,7 +113825,7 @@
     (tc-demand-push! row tag callee 0 0 -1)
     (when
       (!= mode 0)
-      (tc-demand-push! row tli.demand-call slot 0 (+ mode 16) -1))))
+      (tc-demand-push! row tli.demand-call slot 0 (+ mode 32) -1))))
 
 ;; Add to each contract what its omitted calls (`tc-demand-invoke!`) need: first
 ;; the effects of the callees, to a fixpoint, then a call of every callee whose
@@ -113945,7 +113900,7 @@
     [cursor : i64 0]
     [callers (* count (- passes 1))]
     [seen (__tl_make-array bool callers)]
-    [mark (__tl_make-array i64 (* callers 4))]
+    [mark (__tl_make-array i64 (* callers 32))]
     (for [pass (iterator.range 0 passes)]
       (set! queue.len 0)
       (set! cursor 0)
@@ -113977,7 +113932,7 @@
             (let
               [e (global_effects.link-at (& graph.links) (- link 1))]
               [packed e.node]
-              [caller (shr packed 2)]
+              [caller (shr packed 5)]
               (set! link e.next)
               (if (= pass 0)
                 (let
@@ -113995,7 +113950,7 @@
                   (tc-demand-propagate-edge!
                     (&mut (array-ref (deref rows) caller))
                     d
-                    (bit-and packed 3))
+                    (bit-and packed 31))
                   (unless
                     (array-ref seen caller)
                     (set! (array-ref seen caller) true)
@@ -114026,8 +113981,7 @@
         false
         0
         0
-        (__tl_make-array u8 count)
-        (tc_i64_i64_map.with-capacity 16))]
+        (__tl_make-array u8 count))]
     (when (> imported 0) (tc-demand-install! ctx (&mut rows) done count))
     (when eager (tc-global-call-effects-collect! ctx state -1 true))
     (unsafe
@@ -114095,6 +114049,8 @@
   (stores i64)
   (failure i64)
   (via i64)
+  ;; The callbacks run on the way to what `stores` counts.
+  (ran i64)
   (writes i64)
   (flags i64)
   ;; What a closure made here is built from (`tc-demand-built-from!`).
@@ -114253,7 +114209,8 @@
       (when (>= owner 0) (tc-demand-dirty! f owner))
       (tc-demand-wake! f cell)
       (when
-        (< cell (+ (array-length f.rows) 3))
+        (and (> cell 2) (< cell (+ (array-length f.rows) 3)))
+        (tc-demand-add! f 1 next)
         (tc-demand-global-lambdas! f next)))))
 
 ;; A global cell now holds `values`. What its lambdas capture outlives every
@@ -114499,6 +114456,7 @@
         0
         0
         0
+        0
         origins))
     (tc_i64_i64_map.insert-ref! (&mut f.instances) key index)
     (tc-demand-dirty! f index)
@@ -114660,27 +114618,54 @@
       (set! (array-ref f.frames.slots index).failure failure)
       (tc-demand-wake! f fr.base))))
 
-(define (tc-demand-input? [f : (& TcDemands)] [frame : i64] [value : i64]) : bool
-  (while (>= frame 0)
-    (let
-      [fr (array-ref f.frames.slots frame)]
-      [rows (& (array-ref f.rows fr.decl))]
-      [at (+ fr.start 5)]
-      (while (and
-        (< at rows.len)
-        (= (array-ref rows.slots at) tli.demand-param))
-        (let
-          [items
-            (array-ref f.cells.slots (+ fr.base (/ (- at fr.start) 5))).values]
-          (while (> items 0)
-            (when (= (tc-demand-first f items) value) (return true))
-            (set! items (tc-demand-next f items))))
-        (+= at 5))
-      (set! frame fr.parent)))
-  false)
+;; What the parameters of frame `frame` and of those around it hold.
+(define (tc-demand-inputs! [f : (&mut TcDemands)] [frame : i64]) : i64
+  (let
+    [inputs : i64 0]
+    (while (>= frame 0)
+      (let
+        [fr (array-ref f.frames.slots frame)]
+        [at fr.start]
+        [end (array-ref f.rows fr.decl).len]
+        (+= at 5)
+        (while (and
+          (< at end)
+          (= (tc-demand-word f fr.decl at) tli.demand-param))
+          (set!
+            inputs
+            (tc-demand-union!
+              f
+              inputs
+              (array-ref f.cells.slots (+ fr.base (/ (- at fr.start) 5))).values
+              0))
+          (+= at 5))
+        (set! frame fr.parent)))
+    inputs))
+
+(define (tc-demand-input? [f : (&mut TcDemands)] [frame : i64] [value : i64]) : bool
+  (let
+    [inputs (tc-demand-inputs! f frame)]
+    (tc-demand-member? f inputs value)))
+
+;; Whether one of `callbacks` is built from what frame `frame` was given, for all
+;; that is known. Of a call under a handle that may be the caller's, the check of
+;; what an arena still holds where it ends (`tc-call-flow-moves!`) covers what the
+;; function picked itself. It cannot see a callback the function was given.
+(define (tc-demand-given?
+  [f : (&mut TcDemands)]
+  [frame : i64]
+  [callbacks : i64]) : bool
+  (let
+    [inputs (tc-demand-inputs! f frame)]
+    [given (tc-demand-parts! f inputs)]
+    [parts (tc-demand-parts! f callbacks)]
+    (while (> parts 0)
+      (when (tc-demand-member? f given (tc-demand-first f parts)) (return true))
+      (set! parts (tc-demand-next f parts)))
+    (tc-demand-member? f given 1)))
 
 (define (tc-demand-forwarded?
-  [f : (& TcDemands)]
+  [f : (&mut TcDemands)]
   [frame : i64]
   [args : i64]
   [failure : i64]) : bool
@@ -114721,31 +114706,6 @@
     (set! writes (tc-demand-next f writes)))
   0)
 
-;; Whether callback `via` is built from what a call of `target` was given.
-(define (tc-demand-given?
-  [f : (&mut TcDemands)]
-  [target : i64]
-  [args : i64]
-  [dynamic : bool]
-  [via : i64]) : bool
-  (let
-    [parts
-      (if dynamic
-        (tc-demand-built-from! f target)
-        0)]
-    (while (> args 0)
-      (set!
-        parts
-        (tc-demand-union!
-          f
-          parts
-          (tc-demand-parts! f (tc-demand-first f args))
-          0))
-      (set! args (tc-demand-next f args)))
-    (or
-      (tc-demand-member? f parts 1)
-      (= (tc-demand-union! f parts (tc-demand-built-from! f via) 0) parts))))
-
 (define (tc-demand-apply!
   [f : (&mut TcDemands)]
   [index : i64]
@@ -114762,6 +114722,8 @@
     [effects : i64 0]
     [failure : i64 0]
     [via : i64 0]
+    [ran : i64 0]
+    [given? false]
     [certain? false]
     [count (array-length f.rows)]
     (cond
@@ -114814,6 +114776,7 @@
                 (set! effects (bit-or effects 32))))
             (set! failure callee.failure)
             (set! via callee.via)
+            (set! ran callee.ran)
             (when
               (> callee.writes 0)
               (tc-demand-publish! f index callee.writes)
@@ -114822,8 +114785,26 @@
                 (let
                   [stored (tc-demand-required f callee.writes)]
                   (when (!= stored 0) (set! failure stored)))))))])
+    (when
+      (and dynamic (!= effects 0))
+      (when (= via 0) (set! via target))
+      (set! ran (tc-demand-union! f ran (tc-demand-cons! f target 0) 0)))
+    (when
+      (and (!= (bit-and mode 4) 0) (!= effects 0))
+      (set! given? (tc-demand-given? f index ran)))
+    ;; Nor does that check see, through an interface, a callback a global holds.
+    (when
+      (and dynamic (!= (bit-and mode 16) 0) (!= effects 0))
+      (tc-demand-watch! f 1 index)
+      (when
+        (tc-demand-member? f (array-ref f.cells.slots 1).values target)
+        (set! given? true)))
     (when (!= (bit-and mode 8) 0) (set! effects (bit-and effects -4)))
-    (when (and dynamic (= via 0) (!= effects 0)) (set! via target))
+    (set! ran (tc-demand-union! f fr.ran ran 0))
+    (when
+      (and (!= ran fr.ran) (!= effects 0))
+      (set! (array-ref f.frames.slots index).ran ran)
+      (tc-demand-wake! f fr.base))
     (when
       (and
         (!= via 0)
@@ -114845,14 +114826,7 @@
           (!= (bit-and effects 32) 0)
           (= (tc-demand-result f fr.decl (- -2 site) 0) 0))))
     (when
-      (and
-        (!= via 0)
-        (!= effects 0)
-        (or
-          (!= (bit-and mode 1) 0)
-          (and
-            (!= (bit-and mode 4) 0)
-            (tc-demand-given? f target args dynamic via))))
+      (and (!= via 0) (or given? (and (!= effects 0) (!= (bit-and mode 1) 0))))
       (set! failure via)
       (when
         (or (= (bit-and mode 2) 0) (tc-demand-input? f index via))
@@ -114962,14 +114936,14 @@
           (> target 0)
           (set! seen true)
           (when
-            (or (not dynamic) (tc-demand-arity? f target (- (shr mode 4) 1)))
+            (or (not dynamic) (tc-demand-arity? f target (- (shr mode 5) 1)))
             (tc-demand-apply! f index slot target actual mode site dynamic)))
         (set! targets (tc-demand-next f targets))))
     (when
       (and
         (not seen)
         (= f.phase 2)
-        (>= mode 16)
+        (>= mode 32)
         (or (> actual 0) (!= (bit-and mode 5) 0)))
       (tc-demand-apply! f index slot 1 actual mode site true))))
 

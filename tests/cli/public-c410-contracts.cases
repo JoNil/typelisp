@@ -3475,9 +3475,7 @@ exit nonzero
 stderr contains -> keep)
 
 # A callback allocates in the arena of whoever calls it, not in the one selected
-# where it was written. A handle that a call without arguments gave can be that
-# of the arena active there, as with `arena.current`. A function keeps what it
-# stores under a global handle.
+# where it was written. A function keeps what it stores under a global handle.
 case callback-contract-handles-selected
 file lib/root.tl
 (import selected)
@@ -3495,71 +3493,7 @@ file lib/selected.tl
 (define (install [f : (-> unit)]) : unit (set! slot f))
 (define (scoped-slot) : unit (with-arena z (slot)))
 (define (now [f : (-> unit)]) : unit (f))
-(define (current) : arena.Arena (arena.current))
-(define (in-current) : unit (in-arena (arena.current) (keep)))
-(define (in-copy) : unit (let [o (arena.current)] (let [h o] (in-arena h (keep)))))
-(define (in-given) : unit (in-arena (current) (keep)))
 (define (in-home) : unit (in-arena home (keep)))
-end-file
-file app/current.tl
-(import selected as l)
-(import stdlib.arena)
-(import stdlib.string)
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "a" "b")))
-(define (noop) : unit unit)
-(define (put [s : String]) : unit (set! saved s))
-(define (main) : i64 (l.scoped l.in-current) 0)
-end-file
-file app/current-unscoped.tl
-(import selected as l)
-(import stdlib.arena)
-(import stdlib.string)
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "a" "b")))
-(define (noop) : unit unit)
-(define (put [s : String]) : unit (set! saved s))
-(define (main) : i64 (l.in-current) 0)
-end-file
-file app/copy.tl
-(import selected as l)
-(import stdlib.arena)
-(import stdlib.string)
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "a" "b")))
-(define (noop) : unit unit)
-(define (put [s : String]) : unit (set! saved s))
-(define (main) : i64 (l.scoped l.in-copy) 0)
-end-file
-file app/copy-unscoped.tl
-(import selected as l)
-(import stdlib.arena)
-(import stdlib.string)
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "a" "b")))
-(define (noop) : unit unit)
-(define (put [s : String]) : unit (set! saved s))
-(define (main) : i64 (l.in-copy) 0)
-end-file
-file app/given.tl
-(import selected as l)
-(import stdlib.arena)
-(import stdlib.string)
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "a" "b")))
-(define (noop) : unit unit)
-(define (put [s : String]) : unit (set! saved s))
-(define (main) : i64 (l.scoped l.in-given) 0)
-end-file
-file app/given-unscoped.tl
-(import selected as l)
-(import stdlib.arena)
-(import stdlib.string)
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "a" "b")))
-(define (noop) : unit unit)
-(define (put [s : String]) : unit (set! saved s))
-(define (main) : i64 (l.in-given) 0)
 end-file
 file app/home.tl
 (import selected as l)
@@ -3654,48 +3588,6 @@ end-file
 step emit
 run compile "{{dir}}/lib/root.tl" --emit-tli -o "{{dir}}/selected.tli" --target {{host-target}}
 exit 0
-step current
-run check "{{dir}}/app/current.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
-exit nonzero
-stderr contains error[E0205]
-step current-tli
-run compile "{{dir}}/app/current.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
-exit nonzero
-stderr contains error[E0205]
-step current-unscoped
-run check "{{dir}}/app/current-unscoped.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
-exit 0
-step current-unscoped-tli
-run compile "{{dir}}/app/current-unscoped.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
-exit 0
-step copy
-run check "{{dir}}/app/copy.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
-exit nonzero
-stderr contains error[E0205]
-step copy-tli
-run compile "{{dir}}/app/copy.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
-exit nonzero
-stderr contains error[E0205]
-step copy-unscoped
-run check "{{dir}}/app/copy-unscoped.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
-exit 0
-step copy-unscoped-tli
-run compile "{{dir}}/app/copy-unscoped.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
-exit 0
-step given
-run check "{{dir}}/app/given.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
-exit nonzero
-stderr contains error[E0205]
-step given-tli
-run compile "{{dir}}/app/given.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
-exit nonzero
-stderr contains error[E0205]
-step given-unscoped
-run check "{{dir}}/app/given-unscoped.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
-exit 0
-step given-unscoped-tli
-run compile "{{dir}}/app/given-unscoped.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
-exit 0
 step home
 run check "{{dir}}/app/home.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
 exit 0
@@ -3758,5 +3650,1434 @@ exit nonzero
 stderr contains error[E0205]
 step written-home-slot-tli
 run compile "{{dir}}/app/written-home-slot.tl" --extra-tli "{{dir}}/selected.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+
+
+# Whatever form the handle takes, a callback run under it is judged with all the
+# callbacks it runs in turn.
+case callback-contract-handle-forms
+file lib/root.tl
+(import forms)
+(define (main) : i64 0)
+end-file
+file lib/forms.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+end-file
+file app/field-stores.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.field (& a) (lambda () : unit (set! saved (string.append "a" "b")))) (arena.destroy-safe! a)) 0)
+end-file
+file app/field-calls.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.field (& a) (lambda () : unit (keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/field-runs-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.field (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/field-runs-calling.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.field (& a) (lambda () : unit ((lambda () : unit (keep))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/field-runs-local.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.field (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit (set! saved (string.append "a" "b")))] (q)))) (arena.destroy-safe! a)) 0)
+end-file
+file app/field-passes-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.field (& a) (lambda () : unit (l.ap (lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/field-passes-name.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.field (& a) (lambda () : unit (l.ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/field-safe.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.field (& a) (lambda () : unit unit)) (l.field (& a) (lambda () : unit (noop))) (l.field (& a) (lambda () : unit ((lambda () : unit unit)))) (l.field (& a) (lambda () : unit ((lambda () : unit (noop))))) (l.field (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (l.field (& a) (lambda () : unit (l.ap (lambda () : unit unit)))) (l.field (& a) (lambda () : unit (l.ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-param-stores.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.deref-param (& a) (lambda () : unit (set! saved (string.append "a" "b")))) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-param-calls.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.deref-param (& a) (lambda () : unit (keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-param-runs-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.deref-param (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-param-runs-calling.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.deref-param (& a) (lambda () : unit ((lambda () : unit (keep))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-param-runs-local.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.deref-param (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit (set! saved (string.append "a" "b")))] (q)))) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-param-passes-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.deref-param (& a) (lambda () : unit (l.ap (lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-param-passes-name.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.deref-param (& a) (lambda () : unit (l.ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/deref-param-safe.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.deref-param (& a) (lambda () : unit unit)) (l.deref-param (& a) (lambda () : unit (noop))) (l.deref-param (& a) (lambda () : unit ((lambda () : unit unit)))) (l.deref-param (& a) (lambda () : unit ((lambda () : unit (noop))))) (l.deref-param (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (l.deref-param (& a) (lambda () : unit (l.ap (lambda () : unit unit)))) (l.deref-param (& a) (lambda () : unit (l.ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+file app/loan-stores.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.loan (& a) (lambda () : unit (set! saved (string.append "a" "b")))) (arena.destroy-safe! a)) 0)
+end-file
+file app/loan-calls.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.loan (& a) (lambda () : unit (keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/loan-runs-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.loan (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/loan-runs-calling.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.loan (& a) (lambda () : unit ((lambda () : unit (keep))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/loan-runs-local.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.loan (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit (set! saved (string.append "a" "b")))] (q)))) (arena.destroy-safe! a)) 0)
+end-file
+file app/loan-passes-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.loan (& a) (lambda () : unit (l.ap (lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/loan-passes-name.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.loan (& a) (lambda () : unit (l.ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/loan-safe.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.loan (& a) (lambda () : unit unit)) (l.loan (& a) (lambda () : unit (noop))) (l.loan (& a) (lambda () : unit ((lambda () : unit unit)))) (l.loan (& a) (lambda () : unit ((lambda () : unit (noop))))) (l.loan (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (l.loan (& a) (lambda () : unit (l.ap (lambda () : unit unit)))) (l.loan (& a) (lambda () : unit (l.ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+file app/value-stores.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.value (& a) (lambda () : unit (set! saved (string.append "a" "b")))) (arena.destroy-safe! a)) 0)
+end-file
+file app/value-calls.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.value (& a) (lambda () : unit (keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/value-runs-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.value (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/value-runs-calling.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.value (& a) (lambda () : unit ((lambda () : unit (keep))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/value-runs-local.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.value (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit (set! saved (string.append "a" "b")))] (q)))) (arena.destroy-safe! a)) 0)
+end-file
+file app/value-passes-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.value (& a) (lambda () : unit (l.ap (lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/value-passes-name.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.value (& a) (lambda () : unit (l.ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/value-safe.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.value (& a) (lambda () : unit unit)) (l.value (& a) (lambda () : unit (noop))) (l.value (& a) (lambda () : unit ((lambda () : unit unit)))) (l.value (& a) (lambda () : unit ((lambda () : unit (noop))))) (l.value (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (l.value (& a) (lambda () : unit (l.ap (lambda () : unit unit)))) (l.value (& a) (lambda () : unit (l.ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+file app/fresh-stores.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.fresh (& a) (lambda () : unit (set! saved (string.append "a" "b")))) (arena.destroy-safe! a)) 0)
+end-file
+file app/fresh-calls.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.fresh (& a) (lambda () : unit (keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/fresh-runs-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.fresh (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/fresh-runs-calling.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.fresh (& a) (lambda () : unit ((lambda () : unit (keep))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/fresh-runs-local.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.fresh (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit (set! saved (string.append "a" "b")))] (q)))) (arena.destroy-safe! a)) 0)
+end-file
+file app/fresh-passes-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.fresh (& a) (lambda () : unit (l.ap (lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/fresh-passes-name.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.fresh (& a) (lambda () : unit (l.ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/fresh-safe.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.fresh (& a) (lambda () : unit unit)) (l.fresh (& a) (lambda () : unit (noop))) (l.fresh (& a) (lambda () : unit ((lambda () : unit unit)))) (l.fresh (& a) (lambda () : unit ((lambda () : unit (noop))))) (l.fresh (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (l.fresh (& a) (lambda () : unit (l.ap (lambda () : unit unit)))) (l.fresh (& a) (lambda () : unit (l.ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+file app/passed-stores.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.passed (& a) (lambda () : unit (set! saved (string.append "a" "b")))) (arena.destroy-safe! a)) 0)
+end-file
+file app/passed-calls.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.passed (& a) (lambda () : unit (keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/passed-runs-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.passed (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/passed-runs-calling.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.passed (& a) (lambda () : unit ((lambda () : unit (keep))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/passed-runs-local.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.passed (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit (set! saved (string.append "a" "b")))] (q)))) (arena.destroy-safe! a)) 0)
+end-file
+file app/passed-passes-lambda.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.passed (& a) (lambda () : unit (l.ap (lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file app/passed-passes-name.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.passed (& a) (lambda () : unit (l.ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file app/passed-safe.tl
+(import forms as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.passed (& a) (lambda () : unit unit)) (l.passed (& a) (lambda () : unit (noop))) (l.passed (& a) (lambda () : unit ((lambda () : unit unit)))) (l.passed (& a) (lambda () : unit ((lambda () : unit (noop))))) (l.passed (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (l.passed (& a) (lambda () : unit (l.ap (lambda () : unit unit)))) (l.passed (& a) (lambda () : unit (l.ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+step emit
+run compile "{{dir}}/lib/root.tl" --emit-tli -o "{{dir}}/forms.tli" --target {{host-target}}
+exit 0
+step field-stores
+run check "{{dir}}/app/field-stores.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-stores-tli
+run compile "{{dir}}/app/field-stores.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-calls
+run check "{{dir}}/app/field-calls.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-calls-tli
+run compile "{{dir}}/app/field-calls.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-runs-lambda
+run check "{{dir}}/app/field-runs-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-runs-lambda-tli
+run compile "{{dir}}/app/field-runs-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-runs-calling
+run check "{{dir}}/app/field-runs-calling.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-runs-calling-tli
+run compile "{{dir}}/app/field-runs-calling.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-runs-local
+run check "{{dir}}/app/field-runs-local.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-runs-local-tli
+run compile "{{dir}}/app/field-runs-local.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-passes-lambda
+run check "{{dir}}/app/field-passes-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-passes-lambda-tli
+run compile "{{dir}}/app/field-passes-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-passes-name
+run check "{{dir}}/app/field-passes-name.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-passes-name-tli
+run compile "{{dir}}/app/field-passes-name.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-safe
+run check "{{dir}}/app/field-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step field-safe-tli
+run compile "{{dir}}/app/field-safe.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step deref-param-stores
+run check "{{dir}}/app/deref-param-stores.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-stores-tli
+run compile "{{dir}}/app/deref-param-stores.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-calls
+run check "{{dir}}/app/deref-param-calls.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-calls-tli
+run compile "{{dir}}/app/deref-param-calls.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-runs-lambda
+run check "{{dir}}/app/deref-param-runs-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-runs-lambda-tli
+run compile "{{dir}}/app/deref-param-runs-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-runs-calling
+run check "{{dir}}/app/deref-param-runs-calling.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-runs-calling-tli
+run compile "{{dir}}/app/deref-param-runs-calling.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-runs-local
+run check "{{dir}}/app/deref-param-runs-local.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-runs-local-tli
+run compile "{{dir}}/app/deref-param-runs-local.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-passes-lambda
+run check "{{dir}}/app/deref-param-passes-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-passes-lambda-tli
+run compile "{{dir}}/app/deref-param-passes-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-passes-name
+run check "{{dir}}/app/deref-param-passes-name.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-passes-name-tli
+run compile "{{dir}}/app/deref-param-passes-name.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step deref-param-safe
+run check "{{dir}}/app/deref-param-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step deref-param-safe-tli
+run compile "{{dir}}/app/deref-param-safe.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step loan-stores
+run check "{{dir}}/app/loan-stores.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-stores-tli
+run compile "{{dir}}/app/loan-stores.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-calls
+run check "{{dir}}/app/loan-calls.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-calls-tli
+run compile "{{dir}}/app/loan-calls.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-runs-lambda
+run check "{{dir}}/app/loan-runs-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-runs-lambda-tli
+run compile "{{dir}}/app/loan-runs-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-runs-calling
+run check "{{dir}}/app/loan-runs-calling.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-runs-calling-tli
+run compile "{{dir}}/app/loan-runs-calling.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-runs-local
+run check "{{dir}}/app/loan-runs-local.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-runs-local-tli
+run compile "{{dir}}/app/loan-runs-local.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-passes-lambda
+run check "{{dir}}/app/loan-passes-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-passes-lambda-tli
+run compile "{{dir}}/app/loan-passes-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-passes-name
+run check "{{dir}}/app/loan-passes-name.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-passes-name-tli
+run compile "{{dir}}/app/loan-passes-name.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step loan-safe
+run check "{{dir}}/app/loan-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step loan-safe-tli
+run compile "{{dir}}/app/loan-safe.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step value-stores
+run check "{{dir}}/app/value-stores.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-stores-tli
+run compile "{{dir}}/app/value-stores.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-calls
+run check "{{dir}}/app/value-calls.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-calls-tli
+run compile "{{dir}}/app/value-calls.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-runs-lambda
+run check "{{dir}}/app/value-runs-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-runs-lambda-tli
+run compile "{{dir}}/app/value-runs-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-runs-calling
+run check "{{dir}}/app/value-runs-calling.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-runs-calling-tli
+run compile "{{dir}}/app/value-runs-calling.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-runs-local
+run check "{{dir}}/app/value-runs-local.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-runs-local-tli
+run compile "{{dir}}/app/value-runs-local.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-passes-lambda
+run check "{{dir}}/app/value-passes-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-passes-lambda-tli
+run compile "{{dir}}/app/value-passes-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-passes-name
+run check "{{dir}}/app/value-passes-name.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-passes-name-tli
+run compile "{{dir}}/app/value-passes-name.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step value-safe
+run check "{{dir}}/app/value-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step value-safe-tli
+run compile "{{dir}}/app/value-safe.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step fresh-stores
+run check "{{dir}}/app/fresh-stores.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-stores-tli
+run compile "{{dir}}/app/fresh-stores.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-calls
+run check "{{dir}}/app/fresh-calls.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-calls-tli
+run compile "{{dir}}/app/fresh-calls.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-runs-lambda
+run check "{{dir}}/app/fresh-runs-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-runs-lambda-tli
+run compile "{{dir}}/app/fresh-runs-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-runs-calling
+run check "{{dir}}/app/fresh-runs-calling.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-runs-calling-tli
+run compile "{{dir}}/app/fresh-runs-calling.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-runs-local
+run check "{{dir}}/app/fresh-runs-local.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-runs-local-tli
+run compile "{{dir}}/app/fresh-runs-local.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-passes-lambda
+run check "{{dir}}/app/fresh-passes-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-passes-lambda-tli
+run compile "{{dir}}/app/fresh-passes-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-passes-name
+run check "{{dir}}/app/fresh-passes-name.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-passes-name-tli
+run compile "{{dir}}/app/fresh-passes-name.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step fresh-safe
+run check "{{dir}}/app/fresh-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step fresh-safe-tli
+run compile "{{dir}}/app/fresh-safe.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step passed-stores
+run check "{{dir}}/app/passed-stores.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-stores-tli
+run compile "{{dir}}/app/passed-stores.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-calls
+run check "{{dir}}/app/passed-calls.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-calls-tli
+run compile "{{dir}}/app/passed-calls.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-runs-lambda
+run check "{{dir}}/app/passed-runs-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-runs-lambda-tli
+run compile "{{dir}}/app/passed-runs-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-runs-calling
+run check "{{dir}}/app/passed-runs-calling.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-runs-calling-tli
+run compile "{{dir}}/app/passed-runs-calling.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-runs-local
+run check "{{dir}}/app/passed-runs-local.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-runs-local-tli
+run compile "{{dir}}/app/passed-runs-local.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-passes-lambda
+run check "{{dir}}/app/passed-passes-lambda.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-passes-lambda-tli
+run compile "{{dir}}/app/passed-passes-lambda.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-passes-name
+run check "{{dir}}/app/passed-passes-name.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-passes-name-tli
+run compile "{{dir}}/app/passed-passes-name.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step passed-safe
+run check "{{dir}}/app/passed-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step passed-safe-tli
+run compile "{{dir}}/app/passed-safe.tl" --extra-tli "{{dir}}/forms.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+
+# The same forms in one file.
+case callback-contract-handle-forms-single
+file one/field-runs-lambda.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (field (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file one/field-passes-name.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (field (& a) (lambda () : unit (ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file one/field-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (field (& a) (lambda () : unit unit)) (field (& a) (lambda () : unit (noop))) (field (& a) (lambda () : unit ((lambda () : unit unit)))) (field (& a) (lambda () : unit ((lambda () : unit (noop))))) (field (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (field (& a) (lambda () : unit (ap (lambda () : unit unit)))) (field (& a) (lambda () : unit (ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+file one/deref-param-runs-lambda.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (deref-param (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file one/deref-param-passes-name.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (deref-param (& a) (lambda () : unit (ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file one/deref-param-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (deref-param (& a) (lambda () : unit unit)) (deref-param (& a) (lambda () : unit (noop))) (deref-param (& a) (lambda () : unit ((lambda () : unit unit)))) (deref-param (& a) (lambda () : unit ((lambda () : unit (noop))))) (deref-param (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (deref-param (& a) (lambda () : unit (ap (lambda () : unit unit)))) (deref-param (& a) (lambda () : unit (ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+file one/loan-runs-lambda.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (loan (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file one/loan-passes-name.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (loan (& a) (lambda () : unit (ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file one/loan-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (loan (& a) (lambda () : unit unit)) (loan (& a) (lambda () : unit (noop))) (loan (& a) (lambda () : unit ((lambda () : unit unit)))) (loan (& a) (lambda () : unit ((lambda () : unit (noop))))) (loan (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (loan (& a) (lambda () : unit (ap (lambda () : unit unit)))) (loan (& a) (lambda () : unit (ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+file one/value-runs-lambda.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (value (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file one/value-passes-name.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (value (& a) (lambda () : unit (ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file one/value-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (value (& a) (lambda () : unit unit)) (value (& a) (lambda () : unit (noop))) (value (& a) (lambda () : unit ((lambda () : unit unit)))) (value (& a) (lambda () : unit ((lambda () : unit (noop))))) (value (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (value (& a) (lambda () : unit (ap (lambda () : unit unit)))) (value (& a) (lambda () : unit (ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+file one/fresh-runs-lambda.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (fresh (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file one/fresh-passes-name.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (fresh (& a) (lambda () : unit (ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file one/fresh-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (fresh (& a) (lambda () : unit unit)) (fresh (& a) (lambda () : unit (noop))) (fresh (& a) (lambda () : unit ((lambda () : unit unit)))) (fresh (& a) (lambda () : unit ((lambda () : unit (noop))))) (fresh (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (fresh (& a) (lambda () : unit (ap (lambda () : unit unit)))) (fresh (& a) (lambda () : unit (ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+file one/passed-runs-lambda.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (passed (& a) (lambda () : unit ((lambda () : unit (set! saved (string.append "a" "b")))))) (arena.destroy-safe! a)) 0)
+end-file
+file one/passed-passes-name.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (passed (& a) (lambda () : unit (ap keep))) (arena.destroy-safe! a)) 0)
+end-file
+file one/passed-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct Handle (h arena.Arena) (f (-> unit)))
+(defstruct Loan (:lifetimes r) (h (& r arena.Arena)))
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (ap [q : (-> unit)]) : unit (q))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-field (Handle (deref a) noop) f))
+(define (in-field [h : Handle] [f : (-> unit)]) : unit (in-arena h.h (f)))
+(define (deref-param [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (loan [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-loan (Loan a) f))
+(define (in-loan [h : (Loan r)] [f : (-> unit)]) : unit (in-arena (deref h.h) (f)))
+(define (value [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-value (deref a) f))
+(define (in-value [h : arena.Arena] [f : (-> unit)]) : unit (in-arena h (f)))
+(define (fresh [a : (& arena.Arena)] [f : (-> unit)]) : unit (with-arena z (f)))
+(define (passed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (ap f)))
+(define (main) : i64 (let [a (arena.make)] (passed (& a) (lambda () : unit unit)) (passed (& a) (lambda () : unit (noop))) (passed (& a) (lambda () : unit ((lambda () : unit unit)))) (passed (& a) (lambda () : unit ((lambda () : unit (noop))))) (passed (& a) (lambda () : unit (let [q : (-> unit) (lambda () : unit unit)] (q)))) (passed (& a) (lambda () : unit (ap (lambda () : unit unit)))) (passed (& a) (lambda () : unit (ap noop))) (arena.destroy-safe! a)) 0)
+end-file
+step field-runs-lambda
+run check "{{dir}}/one/field-runs-lambda.tl"
+exit nonzero
+stderr contains error[E0205]
+step field-passes-name
+run check "{{dir}}/one/field-passes-name.tl"
+exit nonzero
+stderr contains error[E0205]
+step field-safe
+run check "{{dir}}/one/field-safe.tl"
+exit 0
+step deref-param-runs-lambda
+run check "{{dir}}/one/deref-param-runs-lambda.tl"
+exit nonzero
+stderr contains error[E0205]
+step deref-param-passes-name
+run check "{{dir}}/one/deref-param-passes-name.tl"
+exit nonzero
+stderr contains error[E0205]
+step deref-param-safe
+run check "{{dir}}/one/deref-param-safe.tl"
+exit 0
+step loan-runs-lambda
+run check "{{dir}}/one/loan-runs-lambda.tl"
+exit nonzero
+stderr contains error[E0205]
+step loan-passes-name
+run check "{{dir}}/one/loan-passes-name.tl"
+exit nonzero
+stderr contains error[E0205]
+step loan-safe
+run check "{{dir}}/one/loan-safe.tl"
+exit 0
+step value-runs-lambda
+run check "{{dir}}/one/value-runs-lambda.tl"
+exit nonzero
+stderr contains error[E0205]
+step value-passes-name
+run check "{{dir}}/one/value-passes-name.tl"
+exit nonzero
+stderr contains error[E0205]
+step value-safe
+run check "{{dir}}/one/value-safe.tl"
+exit 0
+step fresh-runs-lambda
+run check "{{dir}}/one/fresh-runs-lambda.tl"
+exit nonzero
+stderr contains error[E0205]
+step fresh-passes-name
+run check "{{dir}}/one/fresh-passes-name.tl"
+exit nonzero
+stderr contains error[E0205]
+step fresh-safe
+run check "{{dir}}/one/fresh-safe.tl"
+exit 0
+step passed-runs-lambda
+run check "{{dir}}/one/passed-runs-lambda.tl"
+exit nonzero
+stderr contains error[E0205]
+step passed-passes-name
+run check "{{dir}}/one/passed-passes-name.tl"
+exit nonzero
+stderr contains error[E0205]
+step passed-safe
+run check "{{dir}}/one/passed-safe.tl"
+exit 0
+
+# `arena.current` selects the arena already active: what a global slot or a
+# lambda stores there is judged by the callers.
+case callback-contract-current-handle
+file cur-global.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct J (h arena.Arena) (f (-> unit)))
+(define (nop0) : unit unit)
+(define saved0 : String "")
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define g1 : (-> unit) nop0)
+(define g3 : J (J (arena.current) nop0))
+(define home : arena.Arena (arena.current))
+(define (pick) : (-> unit) keep0)
+(define (go) : unit (in-arena (arena.current) (g1)))
+(define (main) : i64 (begin (set! g1 keep0) (go)) 0)
+end-file
+file let-global.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct J (h arena.Arena) (f (-> unit)))
+(define (nop0) : unit unit)
+(define saved0 : String "")
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define g1 : (-> unit) nop0)
+(define g3 : J (J (arena.current) nop0))
+(define home : arena.Arena (arena.current))
+(define (pick) : (-> unit) keep0)
+(define (go) : unit (let [o (arena.current)] (in-arena o (g1))))
+(define (main) : i64 (begin (set! g1 keep0) (go)) 0)
+end-file
+file capt.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct J (h arena.Arena) (f (-> unit)))
+(define (nop0) : unit unit)
+(define saved0 : String "")
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define g1 : (-> unit) nop0)
+(define g3 : J (J (arena.current) nop0))
+(define home : arena.Arena (arena.current))
+(define (pick) : (-> unit) keep0)
+(define (run [f : (-> unit)]) : unit (with-arena z (f)))
+(define (go) : unit (let [o (arena.current)] (run (lambda () : unit (in-arena o (keep0))))))
+(define (main) : i64 (go) 0)
+end-file
+file capthome.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct J (h arena.Arena) (f (-> unit)))
+(define (nop0) : unit unit)
+(define saved0 : String "")
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define g1 : (-> unit) nop0)
+(define g3 : J (J (arena.current) nop0))
+(define home : arena.Arena (arena.current))
+(define (pick) : (-> unit) keep0)
+(define (run [f : (-> unit)]) : unit (with-arena z (f)))
+(define (go) : unit (run (lambda () : unit (in-arena home (keep0)))))
+(define (main) : i64 (go) 0)
+end-file
+file capt-in-arena.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct J (h arena.Arena) (f (-> unit)))
+(define (nop0) : unit unit)
+(define saved0 : String "")
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define g1 : (-> unit) nop0)
+(define g3 : J (J (arena.current) nop0))
+(define home : arena.Arena (arena.current))
+(define (pick) : (-> unit) keep0)
+(define (run [f : (-> unit)]) : unit (with-arena z (f)))
+(define (go) : unit (let [o (arena.current)] (run (lambda () : unit (in-arena o (keep0))))))
+(define (main) : i64 (with-arena q (go)) 0)
+end-file
+file cur-global-in-arena.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct J (h arena.Arena) (f (-> unit)))
+(define (nop0) : unit unit)
+(define saved0 : String "")
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define g1 : (-> unit) nop0)
+(define g3 : J (J (arena.current) nop0))
+(define home : arena.Arena (arena.current))
+(define (pick) : (-> unit) keep0)
+(define (go) : unit (in-arena (arena.current) (g1)))
+(define (main) : i64 (begin (set! g1 keep0) (with-arena q (go))) 0)
+end-file
+file global-in-arena.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct J (h arena.Arena) (f (-> unit)))
+(define (nop0) : unit unit)
+(define saved0 : String "")
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define g1 : (-> unit) nop0)
+(define g3 : J (J (arena.current) nop0))
+(define home : arena.Arena (arena.current))
+(define (pick) : (-> unit) keep0)
+(define (go) : unit (g1))
+(define (main) : i64 (begin (set! g1 keep0) (with-arena q (go))) 0)
+end-file
+file curparam.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct J (h arena.Arena) (f (-> unit)))
+(define (nop0) : unit unit)
+(define saved0 : String "")
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define g1 : (-> unit) nop0)
+(define g3 : J (J (arena.current) nop0))
+(define home : arena.Arena (arena.current))
+(define (pick) : (-> unit) keep0)
+(define (go [f : (-> unit)]) : unit (in-arena (arena.current) (f)))
+(define (main) : i64 (go keep0) 0)
+end-file
+file curparam-in-arena.tl
+(import stdlib.arena)
+(import stdlib.string)
+(defstruct J (h arena.Arena) (f (-> unit)))
+(define (nop0) : unit unit)
+(define saved0 : String "")
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define g1 : (-> unit) nop0)
+(define g3 : J (J (arena.current) nop0))
+(define home : arena.Arena (arena.current))
+(define (pick) : (-> unit) keep0)
+(define (go [f : (-> unit)]) : unit (in-arena (arena.current) (f)))
+(define (main) : i64 (with-arena q (go keep0)) 0)
+end-file
+step cur-global
+run check "{{dir}}/cur-global.tl"
+exit 0
+step let-global
+run check "{{dir}}/let-global.tl"
+exit 0
+step capt
+run check "{{dir}}/capt.tl"
+exit 0
+step capthome
+run check "{{dir}}/capthome.tl"
+exit 0
+step capt-in-arena
+run check "{{dir}}/capt-in-arena.tl"
+exit nonzero
+stderr contains error[E0205]
+step cur-global-in-arena
+run check "{{dir}}/cur-global-in-arena.tl"
+exit nonzero
+stderr contains error[E0205]
+step global-in-arena
+run check "{{dir}}/global-in-arena.tl"
+exit nonzero
+stderr contains error[E0205]
+step curparam
+run check "{{dir}}/curparam.tl"
+exit nonzero
+stderr contains error[E0205]
+step curparam-in-arena
+run check "{{dir}}/curparam-in-arena.tl"
 exit nonzero
 stderr contains error[E0205]

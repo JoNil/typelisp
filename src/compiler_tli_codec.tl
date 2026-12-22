@@ -3655,9 +3655,9 @@
                         [(= tag tli.demand-call)
                           (and
                             (= b args)
-                            (if (< c 16)
+                            (if (< c 32)
                               (and (= (bit-and c 2) 0) (= b 0))
-                              (< b (shr c 4)))
+                              (< b (shr c 5)))
                             (begin
                               (set! args 0)
                               true))]
