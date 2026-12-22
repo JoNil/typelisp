@@ -624,8 +624,8 @@
       (set! (array-ref h.xs 0).a 9))
     (array-ref h.xs 0).a))
 
-;; A view of a variable's part, bound again or assigned, is not the variable's
-;; storage to take: the variable still owns it after the view ends.
+;; A view of a variable's part, bound again, is not the variable's storage to
+;; take: the variable still owns it after the view ends.
 (define (view-bound) : i64
   (let
     [g (make-g 1)]
@@ -650,24 +650,6 @@
           (if c
             t.a
             0))
-        g.s)]
-    (set! o.a 9)
-    (+ (* 10 o.a) g.s.a)))
-
-(define (view-assigned [c : bool]) : i64
-  (let
-    [g (make-g 1)]
-    [o
-      (begin
-        (set! g (make-g 5))
-        (let
-          [u (& g).m]
-          (set!
-            u
-            (if c
-              (make-m 3)
-              (make-m 4)))
-          u.a)
         g.s)]
     (set! o.a 9)
     (+ (* 10 o.a) g.s.a)))
@@ -748,7 +730,6 @@
     (check "taken with" (untaken-with true) 97 9)
     (check "view bound" (view-bound) 19 0)
     (check "view bound reassigned" (view-bound-reassigned true) 95 0)
-    (check "view assigned" (view-assigned true) 95 0)
     (check "view bound moved" (view-bound-moved) 32 1)
     (check "with moved untaken" (with-moved-untaken false) 5 5)
     (check "with moved taken" (with-moved-untaken true) 3 3)

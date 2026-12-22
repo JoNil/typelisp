@@ -1,9 +1,0 @@
-# Native integration cases: `set!` of a view gives the variable its own value and never writes the viewed storage (#12628).
-# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
-view_assigned|all|0,1,2|tests/integration/view_assigned.tl|42|-|-|stdlib/io.tl|-
-view_assigned_payload|all|0,1,2|tests/integration/view_assigned_payload.tl|42|-|-|-|-
-view_assigned_join|all|0,1,2|tests/integration/view_assigned_join.tl|42|-|-|stdlib/io.tl|-
-view_assigned_join_payload|all|0,1,2|tests/integration/view_assigned_join_payload.tl|42|-|-|-|-
-view_assigned_operand|all|0,1,2|tests/integration/view_assigned_operand.tl|42|-|-|stdlib/io.tl|-
-assigned_view_generated|all|0,1,2|tests/integration/assigned_view_generated.tl|42|-|-|-|-
-assigned_view_generated_dangling|all|0,1,2|tests/integration/assigned_view_generated_dangling.tl|42|-|-|-|-

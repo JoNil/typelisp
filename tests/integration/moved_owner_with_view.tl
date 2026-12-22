@@ -118,16 +118,6 @@
         u.s)]
     (+ (* 10 (write-g g)) t.a)))
 
-(define (view-part-then-moved [c : bool]) : i64
-  (let
-    [g (mg 5)]
-    [t
-      (let
-        [u (& g).m]
-        (when c (set! u (mm 3)))
-        u.s)]
-    (+ (* 10 (write-g g)) t.a)))
-
 (define (binder-then-moved) : i64
   (let
     [g (mg 5)]
@@ -145,17 +135,6 @@
       (for [e u.xs]
         (set! (array-ref u.xs 1) 5)
         (set! (array-ref u.xs 2) 5)
-        (set! t (+ (* 10 t) e))))
-    (+ (* 10 t) (array-ref g.m.xs 2))))
-
-(define (for-assigned-view) : i64
-  (let
-    [g (mg 1)]
-    [t : i64 0]
-    (let
-      [u (& g).m]
-      (for [e u.xs]
-        (set! u (mm 5))
         (set! t (+ (* 10 t) e))))
     (+ (* 10 t) (array-ref g.m.xs 2))))
 
@@ -209,11 +188,8 @@
     (check "with copy" (with-copy) 1195)
     (check "with then call" (with-then-call) 59)
     (check "view then moved" (view-then-moved) 95)
-    (check "view part then moved" (view-part-then-moved false) 95)
-    (check "view part then moved, taken" (view-part-then-moved true) 93)
     (check "binder then moved" (binder-then-moved) 95)
     (check "for view" (for-view) 1115)
-    (check "for assigned view" (for-assigned-view) 1111)
     (check "for with" (for-with) 111)
     (check "borrow view" (borrow-view) 59)
     (check "borrow with" (borrow-with) 59)

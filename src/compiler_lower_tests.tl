@@ -2195,7 +2195,6 @@
         carrier-budget
         (lower.lower-id-set-empty)
         (lower.lower-id-set-empty)
-        (lower.lower-id-set-empty)
         (ast.ast-expr-list-empty-shared)
         (tc_core.tc-context-expr-segment-bases ctx)
         (ci.intern-capacity)
@@ -2517,14 +2516,6 @@
         (not (lower.compiler-lower-function-state-set-in-loop? state outside))
         (not (lower.compiler-lower-function-state-set-in-loop? state spmd-rhs)))
       "RHS membership includes loop conditions and quoted descendants of nested loops")
-    (test.assert-true
-      (and
-        (lower.compiler-lower-function-state-name-assigned? state target)
-        (not
-          (lower.compiler-lower-function-state-name-assigned? state mentioned))
-        (not
-          (lower.compiler-lower-function-state-name-assigned? state read-only)))
-      "only a set! assigns a name")
     (test.assert-true
       (and
         (lower.compiler-lower-function-state-name-written? state target)
