@@ -9115,6 +9115,11 @@ as the result of the `with` form, stored into an outer binding or global, or
 captured by a closure whose lifetime outlives the scope. The resource may be
 used to compute a non-resource result before cleanup runs.
 
+A reference to storage that outlives the scope, or a view of it (section 3.9),
+may be the result; it still refers to that storage, never to a copy. The result
+may not refer to storage a cleanup can write: a cleanup taking a `(&mut T)`, or a
+value holding one, writes what it refers to, as passing it to any function does.
+
 ```lisp test=ignore name=with-resource-reject-escape reason="negative example for scoped resource cleanup checks"
 (defstruct Handle (id i64))
 
