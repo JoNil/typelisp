@@ -317,6 +317,7 @@
       order
       (tli-test-decls reversed?)
       fns
+      (tli.tli-fn-rows-empty)
       values
       macros
       dispatches
@@ -411,6 +412,7 @@
       (__tl_make-array String 0)
       (__tl_make-array tli.TliTypeDecl 0)
       (__tl_make-array tli.TliFnDecl 0)
+      (tli.tli-fn-rows-empty)
       values
       (__tl_make-array tli.TliMacroHandle 0)
       (__tl_make-array tli.TliDispatchDecl 0)
@@ -1791,3 +1793,177 @@
     (tli-test-invalid-bundle!
       (& (codec.tli-encode-bundle (& bundle)))
       (tli.TliDecodeError.Flags))))
+
+(define (tli-test-owned-directory [bytes : (& (__tl_dyn-array u8))]) : codec.TliDirectory
+  (match (codec.tli-decode-directory-copy bytes codec.TliTrust.Owned)
+    [(codec.TliDirectoryResult.Err error) (io.panic (& error.message))]
+    [(codec.TliDirectoryResult.Ok directory) directory]))
+
+;; The skimmed first record of `directory`.
+(define (tli-test-skim [directory : (& codec.TliDirectory)]) : codec.TliBudgetedModuleResult
+  (codec.tli-decode-record-at directory 0 directory.owned-bytes true))
+
+;; Skimming a record whose byte at `at` became `value` fails with `expected`.
+(define (tli-test-skim-rejects!
+  [bytes : (& (__tl_dyn-array u8))]
+  [at : i64]
+  [value : i64]
+  [expected : tli.TliDecodeError]) : unit
+  (let
+    [directory : codec.TliDirectory
+      (tli-test-owned-directory (& (tli-test-byte-set bytes at value)))]
+    (match (tli-test-skim (& directory))
+      [(codec.TliBudgetedModuleResult.Err error)
+        (tli-test-error! (& error) expected)]
+      [_ (test.assert-true false "skim accepted a damaged row")])))
+
+(define (tli-test-byte-set
+  [bytes : (& (__tl_dyn-array u8))]
+  [at : i64]
+  [value : i64]) : (__tl_dyn-array u8)
+  (let
+    [out : (__tl_dyn-array u8) (binary.compiler-incremental-binary-copy bytes)]
+    (set! (array-ref out at) (cast value : u8))
+    out))
+
+(define (tli-test-directory-text
+  [directory : (& codec.TliDirectory)]
+  [id : i64]) : String
+  (match (codec.tli-directory-text directory id)
+    [(codec.TliTextResult.Ok text) text]
+    [(codec.TliTextResult.Err error) (io.panic (& error.message))]))
+
+(test
+  tli-skimmed-fn-rows-match-their-decode
+  (let
+    [bytes : (__tl_dyn-array u8)
+      (codec.tli-encode-bundle (& (tli-test-bundle false)))]
+    [directory : codec.TliDirectory (tli-test-owned-directory (& bytes))]
+    [bundle : tli.TliBundle (tli-test-round-trip (& bytes))]
+    [module (& (array-ref bundle.modules 0))]
+    (match (tli-test-skim (& directory))
+      [(codec.TliBudgetedModuleResult.Err error) (io.panic (& error.message))]
+      [(codec.TliBudgetedModuleResult.Ok record _)
+        (test.assert-i64-eq
+          (array-length record.functions)
+          0
+          "a skim decodes no row")
+        (test.assert-i64-eq
+          (tli.tli-record-fn-count (& record))
+          (array-length module.functions)
+          "every row is skimmed")
+        (test.assert-i64-eq
+          (array-length record.values)
+          (array-length module.values)
+          "the tables after the rows decode")
+        (for [i (iterator.range 0 (array-length module.functions))]
+          (let
+            [row (& (array-ref record.skimmed-fns.rows i))]
+            [full (& (array-ref module.functions i))]
+            (test.assert-string-eq
+              (& (tli-test-directory-text (& directory) row.name-id))
+              (& full.name)
+              "skimmed name")
+            (test.assert-string-eq
+              (& (tli-test-directory-text (& directory) row.link-id))
+              (& full.link-symbol)
+              "skimmed link symbol")
+            (test.assert-i64-eq
+              row.effect-flags
+              full.summary.effect-flags
+              "skimmed effect flags")
+            (test.assert-false row.plain? "an extern row is not plain")
+            (match (codec.tli-record-fn-row (& directory) (& record) 0 i)
+              [(codec.TliFnRowResult.Err error) (io.panic (& error.message))]
+              [(codec.TliFnRowResult.Ok one)
+                (test.assert-string-eq
+                  (& one.link-symbol)
+                  (& full.link-symbol)
+                  "row decoded on demand")
+                (test.assert-i64-eq
+                  (array-length one.params)
+                  (array-length full.params)
+                  "parameters decoded on demand")
+                (test.assert-i64-eq
+                  one.summary.call-memory
+                  full.summary.call-memory
+                  "summary decoded on demand")])))])))
+
+(test
+  tli-skimmed-fn-rows-fail-closed
+  (let
+    [bytes : (__tl_dyn-array u8)
+      (codec.tli-encode-bundle (& (tli-test-bundle false)))]
+    [directory : codec.TliDirectory (tli-test-owned-directory (& bytes))]
+    [at : i64
+      (match (tli-test-skim (& directory))
+        [(codec.TliBudgetedModuleResult.Err error) (io.panic (& error.message))]
+        [(codec.TliBudgetedModuleResult.Ok record _)
+          (array-ref record.skimmed-fns.rows 3).at])]
+    ;; Row head, three link inputs, then 66 `i64` parameters.
+    [params : i64 (+ at 27 4 15)]
+    [tail : i64 (+ params 4 (* 66 6) 1 4)]
+    (tli-test-skim-rejects!
+      (& bytes)
+      (+ at 3)
+      255
+      (tli.TliDecodeError.StringIdOutOfRange))
+    (tli-test-skim-rejects!
+      (& bytes)
+      (+ at 12)
+      4
+      (tli.TliDecodeError.UnknownTag))
+    (tli-test-skim-rejects!
+      (& bytes)
+      (+ at 31)
+      3
+      (tli.TliDecodeError.UnknownTag))
+    (tli-test-skim-rejects!
+      (& bytes)
+      (+ params 4 4)
+      38
+      (tli.TliDecodeError.UnknownTag))
+    (tli-test-skim-rejects!
+      (& bytes)
+      (+ params 3)
+      255
+      (tli.TliDecodeError.Limit))
+    (tli-test-skim-rejects!
+      (& bytes)
+      (+ params 4 (* 66 6) 1 3)
+      128
+      (tli.TliDecodeError.Flags))
+    ;; A set index past the record's tables.
+    (tli-test-skim-rejects!
+      (& bytes)
+      (+ tail 3)
+      1
+      (tli.TliDecodeError.OffsetOutOfRange))
+    ;; The rows' canonical order.
+    (tli-test-skim-rejects!
+      (& bytes)
+      (+ at 8)
+      0
+      (tli.TliDecodeError.UnknownTag))
+    ;; A record that ends inside the row.
+    (let
+      [short : codec.TliDirectory (tli-test-owned-directory (& bytes))]
+      (set!
+        (array-ref short.entries 0).record-len
+        (+ (- at (array-ref short.entries 0).record-offset) 60))
+      (match (tli-test-skim (& short))
+        [(codec.TliBudgetedModuleResult.Err error)
+          (tli-test-error! (& error) (tli.TliDecodeError.Truncated))]
+        [_ (test.assert-true false "skim read past its record")]))
+    ;; Damage past the skim's checks fails when the row is demanded.
+    (let
+      [damaged : codec.TliDirectory
+        (tli-test-owned-directory
+          (& (tli-test-byte-set (& bytes) (+ tail 20 32 8) 16)))]
+      (match (tli-test-skim (& damaged))
+        [(codec.TliBudgetedModuleResult.Err error) (io.panic (& error.message))]
+        [(codec.TliBudgetedModuleResult.Ok record _)
+          (match (codec.tli-record-fn-row (& damaged) (& record) 0 3)
+            [(codec.TliFnRowResult.Err error)
+              (tli-test-error! (& error) (tli.TliDecodeError.Flags))]
+            [_ (test.assert-true false "demand accepted a damaged row")])]))))

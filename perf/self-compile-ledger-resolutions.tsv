@@ -7,3 +7,9 @@ c14c119e5da58f1477d00243ab50dacb074f49e4	numerical-failure	https://github.com/Jo
 # #11864 changed the procedure hash (02d484e4 to b9126213). Run 49452811908 was cancelled before measuring #11867, so its old-procedure +6,184,307 Ir (49447412010) is reported only.
 # Run 49454256966 reproduced #11875's +55,419 Ir exactly. The measured 842d638a71..a8c7cd632d span is +5,573,398 Ir (+49.833 ppm). No cross-procedure residual is inferred.
 a8c7cd632da6eb5cd4b9f1c44e49a3d9d346b017	comparability-failure	https://github.com/JoNil/typelisp/actions/runs/49454256966
+# #12462 changed the counter from Cachegrind to SDE (procedure hash e01f613d to 7e0a24d9), so counts from the two cannot be subtracted. In the next two rows a spanned merge's PR was tested with Cachegrind and its own reference run was cancelled by a later merge, so its cost is reported only.
+# 5fbbebe901 (#12520) spans a81538c7ec (#12532, +3,394,077 Ir with Cachegrind, run 51011632751 cancelled) and 4eba466be2 (#12500, +7,246,911 Ir with Cachegrind, run 51011642895 cancelled). Run 51012749889 reproduced #12520's +11,481,453 Ir as +11,482,190 Ir with SDE. Measured span 18b17ca2a8..5fbbebe901: +1,823,181 Ir (+17.097 ppm).
+5fbbebe9019e16ae5707d691cd3a77ca9838d817	comparability-failure	https://github.com/JoNil/typelisp/actions/runs/51012749889
+# 3b9e952e95 (#12483) spans e7b8f35dd8 (#12517, +34,955,111 Ir with Cachegrind, run 51014285017 cancelled). Run 51015117453 reproduced #12483's +13,496,056 Ir as +13,495,586 Ir with SDE. Measured span 5fbbebe901..3b9e952e95: +12,669,612 Ir (+118.807 ppm).
+# Both spans with one counter: e42322b080 (before #12462) 106,638,763,900 Ir, 3b9e952e95 106,653,298,103 Ir: +14,534,203 against +70,630,036 reported by the PRs, so -0.053% is unexplained.
+3b9e952e95be97bb2f65c851b1aee01a5bb2c797	comparability-failure	https://github.com/JoNil/typelisp/actions/runs/51015117453

@@ -396,7 +396,7 @@
           "")
         (string.eq
           (build.build-package-runtime-artifact-path (& dep-artifacts))
-          "root/dep/target/release/libdep.a")
+          "root/dep/target/release/deps/libdep.a")
         (string.eq
           (build.build-package-host-tlci-artifact-path dep-artifacts)
           "root/dep/target/release/dep.tlci")))))
@@ -1672,8 +1672,8 @@
         (build_run_tests.source-tool-string-list-eq?
           (build_run_core.source-tool-link-inputs-archives (& linux))
           (process.args-cons
-            "root/wb/target/release/libwb.a"
-            (process.args-single "root/wa/target/release/libwa.a")))
+            "root/wb/target/release/deps/libwb.a"
+            (process.args-single "root/wa/target/release/deps/libwa.a")))
         (build_run_tests.source-tool-string-list-eq?
           (build_run_core.source-tool-link-inputs-libs (& windows))
           (process.args-cons "m" (process.args-single "a1win")))

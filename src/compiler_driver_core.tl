@@ -38,6 +38,7 @@
 (import compiler_load)
 (import compiler_check_core)
 (import compiler_tli_compact_ir as tli_compact_ir)
+(import compiler_tli_hydrate as tli_hydrate)
 (import tli_cli_core as tli_cli)
 (cfg embedded-stdlib-tlci (import compiler_build_identity as build_identity))
 (cfg
@@ -1390,6 +1391,21 @@
     (string.copy input-path)
     (compiler_ast_types.ty-node-pool-exhausted-message)))
 
+;; `lowered`, unless a demanded stdlib row did not decode.
+(define (compiler-driver-check-tli-failure
+  [state : (& CompilerDriverState)]
+  [input-path : (& str)]
+  [failure : String]
+  [lowered : ResultCompilerDriverLowered]) : ResultCompilerDriverLowered
+  (if (string.eq (& failure) "")
+    lowered
+    (Err
+      (box
+        (compiler_diagnostic.compiler-diagnostic-at-start
+          (string.copy input-path)
+          failure))
+      (compiler-driver-state-advisories state))))
+
 (define compiler-driver-last-hydrated-archive-path-state : String
   "")
 (define compiler-driver-last-hydrated-archive-paths-state : (__tl_dyn-array
@@ -1695,6 +1711,20 @@
       (set! compiler-driver-pending-external-summaries-present? false)
       (compiler_optimize.OptExternalSummaries out))))
 
+;; O0 keeps the startup wrapper of every prebuilt module, used or not. In a
+;; `--no-entry` object the constructor would call them all, and an object that
+;; needs none could no longer link without `libstdlib.a`, so prune those there.
+(define (compiler-driver-hydration-level
+  [state : (& CompilerDriverState)]
+  [opt-level : i64])
+  (:cold) : i64
+  (if (and
+    (= opt-level 0)
+    (be_state.compiler-backend-state-no-entry?
+      (compiler-driver-state-backend state)))
+    1
+    opt-level))
+
 (define (compiler-driver-hydrate-tli-compact-ir!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -1726,19 +1756,27 @@
         (set! compiler-driver-pending-startup-plan-present? true)
         hydrated.program))))
 
+;; Returns the diagnostic of a stdlib row that lowering or compact IR hydration
+;; demanded and could not decode, or "".
 (define (compiler-driver-finish-tli-hydrated-session!
-  [state : (& state CompilerDriverState)]) : unit
+  [state : (& state CompilerDriverState)]) : String
   ;; Lowering is the last TLI consumer. Copy the backend's archive facts into
   ;; the caller-owned arena that is current here, then retire the catalog and
   ;; drop the typecheck job's pointer into it.
   (compiler-driver-apply-tli-hydrated-backend-state!
     (& state.load-session)
     (compiler-driver-state-backend state))
-  (compiler_load.compiler-load-session-state-tli-release!
-    (& state.load-session))
-  (compiler_typecheck_core.tc-job-state-set-tli-facts-ptr!
-    (compiler-driver-state-typecheck state)
-    0))
+  (let
+    [failure : String
+      (tli_hydrate.tli-deferred-failure
+        (compiler_load.compiler-load-session-state-tli-facts-ptr
+          (& state.load-session)))]
+    (compiler_load.compiler-load-session-state-tli-release!
+      (& state.load-session))
+    (compiler_typecheck_core.tc-job-state-set-tli-facts-ptr!
+      (compiler-driver-state-typecheck state)
+      0)
+    failure))
 
 (define (compiler-driver-reset-file-state!) : unit
   ;; Compatibility reset for serial standalone helpers. Driver-state callers
@@ -4744,7 +4782,7 @@
             (compiler_typecheck_core.tc-serial-job-state))))]))
 
 ;; This bookkeeping lives in the retained state surface, never in a source
-;; arena that checked generation or macro compaction may retire mid-call.
+;; arena that checked compaction may retire mid-call.
 (defstruct CompilerDriverCheckedLowerHandoff
   (dest-pools compiler_ast_types.AstNodePoolContext)
   (entry-arena i64)
@@ -4836,9 +4874,8 @@
     [frontend-released? : bool
       (compiler_lower.compiler-lower-checked-frontend-released?
         (compiler-driver-state-owned-lower-state state))]
-    ;; Lowering reports the frontend released after any macro rollover, even
-    ;; when the driver installed none (opt0). Only an installed frontend has a
-    ;; separate return owner; otherwise the entry arena is the caller's (#9171).
+    ;; Only an installed frontend has a separate return owner; otherwise the
+    ;; entry arena is the caller's (#9171).
     [return-to-frontend-owner? : bool
       (and frontend-released? (not (= handoff.frontend-arena 0)))]
     [result-pools : compiler_ast_types.AstNodePoolContext
@@ -4853,8 +4890,6 @@
     [_destroy-unused-dest : unit
       (when
         (and release-source-pools? (not dest-committed?))
-        (compiler_lower.compiler-lower-checked-dest-pools-abort-uncommitted!
-          (compiler-driver-state-owned-lower-state state))
         (compiler-driver-state-destroy-uncommitted-pools! dest-pools))]
     [_restore-entry-arena : unit
       (if release-source-pools?
@@ -4878,19 +4913,13 @@
         [(Err _)
           (when
             release-source-pools?
-            ;; Before first commit the original source is live; after final
-            ;; commit the adopted checked pool is live. Reuse the canonical
-            ;; replacement owner to release that storage, including when its
-            ;; arena is current. Rollover abort has already destroyed both
-            ;; generations, so that path must not inspect the stale context.
-            (if (or dest-committed? (not frontend-released?))
-              (compiler-driver-state-replace-owned-pool-arena-if-uncached!
-                state
-                1
-                1)
-              (compiler-driver-state-adopt-pools!
-                state
-                (compiler-driver-state-new-checked-lower-pools)))
+            ;; Before the commit the original source is live; after it the
+            ;; adopted checked pool is. Reuse the canonical replacement owner
+            ;; to release that storage, including when its arena is current.
+            (compiler-driver-state-replace-owned-pool-arena-if-uncached!
+              state
+              1
+              1)
             (set! result-pools (compiler-driver-state-pool-context state)))]
         [(Ok _ _ _) unit])]
     (in-arena
@@ -5276,33 +5305,45 @@
                                   (& state.load-session)
                                   result-pools
                                   program
-                                  opt-level))]
+                                  (compiler-driver-hydration-level
+                                    state
+                                    opt-level)))]
                             (compiler-driver-state-capture-active-interns!
                               state)
-                            (compiler-driver-finish-tli-hydrated-session! state)
-                            (compiler-driver-state-retain-lowered-types!
+                            (compiler-driver-check-tli-failure
                               state
-                              hydrated-program
-                              spans
-                              result-pools))
+                              input-path
+                              (compiler-driver-finish-tli-hydrated-session!
+                                state)
+                              (compiler-driver-state-retain-lowered-types!
+                                state
+                                hydrated-program
+                                spans
+                                result-pools)))
                           (let
                             [hydrated-program : compiler_ir_types.CompilerIrProgram
                               (compiler-driver-hydrate-tli-compact-ir!
                                 (& state.load-session)
                                 result-pools
                                 program
-                                opt-level)]
+                                (compiler-driver-hydration-level
+                                  state
+                                  opt-level))]
                             (compiler-driver-state-capture-active-interns!
                               state)
-                            (compiler-driver-finish-tli-hydrated-session! state)
-                            (compiler-driver-lowered-from-pools-and-profile-state-and-backend-state
-                              hydrated-program
-                              spans
-                              result-pools
-                              (compiler-driver-state-profile state)
-                              (compiler-driver-state-backend state)
-                              (compiler-driver-state-typecheck state)
-                              (compiler-driver-state-owned-lower-state state))))))]
+                            (compiler-driver-check-tli-failure
+                              state
+                              input-path
+                              (compiler-driver-finish-tli-hydrated-session!
+                                state)
+                              (compiler-driver-lowered-from-pools-and-profile-state-and-backend-state
+                                hydrated-program
+                                spans
+                                result-pools
+                                (compiler-driver-state-profile state)
+                                (compiler-driver-state-backend state)
+                                (compiler-driver-state-typecheck state)
+                                (compiler-driver-state-owned-lower-state state)))))))]
                   [(Err diag)
                     (begin
                       (compiler_load.compiler-load-session-state-tli-release!
@@ -5949,7 +5990,7 @@
         pools
         handoff
         raw)]
-    [_finish-tli : unit
+    [_finish-tli : String
       (compiler-driver-finish-tli-hydrated-session! (& scope.state))]
     [_frontend : unit
       (begin

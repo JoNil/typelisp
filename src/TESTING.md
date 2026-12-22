@@ -3133,8 +3133,10 @@ can inspect either host plan; execution requires the native host.
 `--paths FILE` replays a newline-delimited repository-relative path inventory
 in either tier without executing gates. The self-test uses the required tier
 for the original changed paths at the
-failed heads of PRs #9310, #9326 and #9327, with run/base/head provenance in
-`tests/fixtures/ci-affected/history.tsv`; it also checks isolated triggers,
+failed heads of PRs #9310, #9326, #9327 and #12504, with run/base/head
+provenance in `tests/fixtures/ci-affected/history.tsv`. Each also has to select
+its missed gate without the `scripts/` paths, because a changed harness selects
+the full table. The self-test also checks isolated triggers,
 fallback, dependency closure, Git discovery and the single-worker boundary.
 The fixtures work offline in shallow checkouts; when their Git objects are
 available the test also verifies them against the recorded historical diffs.

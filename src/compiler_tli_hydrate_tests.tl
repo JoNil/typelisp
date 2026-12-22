@@ -54,6 +54,7 @@
       (__tl_make-array init)
       (__tl_make-array tli.TliTypeDecl 0)
       (__tl_make-array tli.TliFnDecl 0)
+      (tli.tli-fn-rows-empty)
       (__tl_make-array tli.TliValueDecl 0)
       (__tl_make-array tli.TliMacroHandle 0)
       (__tl_make-array tli.TliDispatchDecl 0)
@@ -1278,7 +1279,10 @@
           holder.multi.startup-order.len
           0
           "probe does not mark modules visited")
-        (match (hydrate.tli-multi-catalog-hydrate-gid! (&mut holder.multi) gid)
+        (match (hydrate.tli-multi-catalog-hydrate-gid!
+          (&mut holder.multi)
+          gid
+          false)
           [(Err error) (io.panic (& error.message))]
           [(Ok _)
             (test.assert-i64-eq
@@ -1533,6 +1537,7 @@
         (__tl_make-array String 0)
         (__tl_make-array tli.TliTypeDecl 0)
         fns
+        (tli.tli-fn-rows-empty)
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
@@ -1710,7 +1715,7 @@
   (let
     [inits : (__tl_dyn-array String)
       (if has-init?
-        (__tl_make-array (tli.tli-module-init-symbol (& mod-name)))
+        (__tl_make-array (tli.tli-module-init-symbol "" (& mod-name)))
         (__tl_make-array String 0))]
     [fn-row : tli.TliFnDecl
       (tli.TliFnDecl
@@ -1752,6 +1757,7 @@
         inits
         (__tl_make-array tli.TliTypeDecl 0)
         (__tl_make-array fn-row)
+        (tli.tli-fn-rows-empty)
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
@@ -1870,7 +1876,7 @@
       [gid-b : i64
         (hydrate.tli-multi-catalog-find-module (& multi) "pkg_b.src.lib")]
       (test.assert-true (>= gid-b 0) "found pkg_b.src.lib")
-      (match (hydrate.tli-multi-catalog-hydrate-gid! (&mut multi) gid-b)
+      (match (hydrate.tli-multi-catalog-hydrate-gid! (&mut multi) gid-b false)
         [(Ok _) unit]
         [(Err f) (io.panic f.message)])
       (let
@@ -1941,7 +1947,10 @@
         (let
           [gid-c : i64
             (hydrate.tli-multi-catalog-find-module (& multi) "pkg_c.src.lib")]
-          (match (hydrate.tli-multi-catalog-hydrate-gid! (&mut multi) gid-c)
+          (match (hydrate.tli-multi-catalog-hydrate-gid!
+            (&mut multi)
+            gid-c
+            false)
             [(Ok _)
               (io.panic "cross-bundle import SHA-256 mismatch must fail closed")]
             [(Err f)
@@ -2440,7 +2449,7 @@
           (array-ref (hydrate.tli-multi-catalog-arenas (& m1)) 1)
           0
           "borrowed bundle arena is excluded from session-owned arenas")
-        (match (hydrate.tli-multi-catalog-hydrate-gid! (&mut m1) 0)
+        (match (hydrate.tli-multi-catalog-hydrate-gid! (&mut m1) 0 false)
           [(Ok _) unit]
           [(Err f) (io.panic f.message)])
         (test.assert-true
@@ -2474,7 +2483,7 @@
           view2.owned-cell)
           [(Ok _) unit]
           [(Err m) (io.panic m)])
-        (match (hydrate.tli-multi-catalog-hydrate-gid! (&mut m2) 0)
+        (match (hydrate.tli-multi-catalog-hydrate-gid! (&mut m2) 0 false)
           [(Ok _) unit]
           [(Err f) (io.panic f.message)])
         (let
@@ -2527,9 +2536,10 @@
         [_ false])
       "non-integer Shl decodes to ShlOther")))
 
-(define (tli-test-run-startup-init-uncatalogued-case
+(define (tli-test-run-startup-init-case
   [wire : (& (__tl_dyn-array u8))]
-  [cfg-digest : (& (Array u8 32))]) : unit
+  [cfg-digest : (& (Array u8 32))]
+  [dispatch? : bool]) : unit
   (let
     [cat : hydrate.TliCatalog
       (match (hydrate.tli-catalog-open-lazy wire "build" "target" cfg-digest)
@@ -2584,7 +2594,11 @@
               (ir.compiler-ir-function-seq-empty)))]
         [post-fns : ir.CompilerIrFunctionSeq
           (ir.compiler-ir-function-seq-prepend
-            (tli-compact-test-call-fn caller-sym lambda-sym)
+            (tli-compact-test-call-fn
+              caller-sym
+              (if dispatch?
+                api-sym
+                lambda-sym))
             (ir.compiler-ir-function-seq-empty))]
         [empty-fns : ir.CompilerIrFunctionSeq
           (ir.compiler-ir-function-seq-empty)]
@@ -2656,7 +2670,7 @@
           (test.assert-i64-eq
             (array-length kept)
             1
-            "uncatalogued extern retains transitive module init after caller is inlined")
+            "the surviving extern retains its transitive module init")
           (test.assert-string-eq
             (& (array-ref kept 0))
             "_tl___tl_mod_init_test_dep"
@@ -2671,8 +2685,10 @@
 ;; while leaving behind an uncatalogued TypeLisp extern (such as a lifted
 ;; lambda), the startup-init plan must still keep the owning module's
 ;; transitive startup initializers.
-(test
-  tli-startup-init-plan-preserves-uncatalogued-extern-after-inlining
+;; "test.api" has no init of its own but imports one. Its `make-adapter` is a
+;; function that inlines to an uncatalogued extern or, with `dispatch?`, a
+;; dispatch the program calls.
+(define (tli-test-startup-init-case [dispatch? : bool]) : unit
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [zero : (Array u8 32) (make-array u8 32)]
@@ -2680,43 +2696,66 @@
     [dep-inits : (__tl_dyn-array String) (__tl_make-array String 1)]
     [api-imports : (__tl_dyn-array tli.TliImport)
       (__tl_make-array tli.TliImport 1)]
-    [api-fns : (__tl_dyn-array tli.TliFnDecl) (__tl_make-array tli.TliFnDecl 1)]
+    [fn-count : i64
+      (if dispatch?
+        0
+        1)]
+    [api-fns : (__tl_dyn-array tli.TliFnDecl)
+      (__tl_make-array tli.TliFnDecl fn-count)]
+    [api-dispatches : (__tl_dyn-array tli.TliDispatchDecl)
+      (__tl_make-array tli.TliDispatchDecl (- 1 fn-count))]
+    [summary : tli.TliFnSummary
+      (tli.TliFnSummary
+        (if dispatch?
+          0
+          tli.tli-fn-has-inline-ir)
+        -1
+        -1
+        -1
+        -1
+        -1
+        (tli.tli-call-flow-opaque)
+        -1
+        (cast 0 : u8)
+        0
+        0
+        0
+        zero)]
     [mods : (__tl_dyn-array tli.TliModuleRecord)
       (__tl_make-array tli.TliModuleRecord 2)]
     [ext-refs : (__tl_dyn-array tli.TliCompactExternRef)
       (__tl_make-array tli.TliCompactExternRef 1)]
     [bodies : (__tl_dyn-array tli.TliCompactBodyEntry)
-      (__tl_make-array tli.TliCompactBodyEntry 1)]
+      (__tl_make-array tli.TliCompactBodyEntry fn-count)]
     (set! (array-ref dep-inits 0) "__tl_mod_init_test_dep")
     (set! (array-ref api-imports 0) (tli.TliImport "test.dep" 0 "" "" zero))
-    (set!
-      (array-ref api-fns 0)
-      (tli.TliFnDecl
-        "make-adapter"
-        "test.api"
-        "test.api/make-adapter"
-        0
-        0
-        ""
-        false
-        0
-        (__tl_make-array tli.TliExternLinkInput 0)
-        (__tl_make-array tli.TliParam 0)
-        (tli.TliType.I64)
-        (tli.TliFnSummary
-          tli.tli-fn-has-inline-ir
-          -1
-          -1
-          -1
-          -1
-          -1
-          (tli.tli-call-flow-opaque)
-          -1
-          (cast 0 : u8)
+    (if dispatch?
+      (set!
+        (array-ref api-dispatches 0)
+        (tli.TliDispatchDecl
+          "make-adapter"
+          "test.api"
+          "test.api/make-adapter"
+          0
+          (tli.TliType.Func
+            (__tl_make-array tli.TliType 0)
+            (box (tli.TliType.I64)))
+          summary))
+      (set!
+        (array-ref api-fns 0)
+        (tli.TliFnDecl
+          "make-adapter"
+          "test.api"
+          "test.api/make-adapter"
           0
           0
+          ""
+          false
           0
-          zero)))
+          (__tl_make-array tli.TliExternLinkInput 0)
+          (__tl_make-array tli.TliParam 0)
+          (tli.TliType.I64)
+          summary)))
     (set!
       (array-ref mods 0)
       (tli.TliModuleRecord
@@ -2729,6 +2768,7 @@
         dep-inits
         (__tl_make-array tli.TliTypeDecl 0)
         (__tl_make-array tli.TliFnDecl 0)
+        (tli.tli-fn-rows-empty)
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
@@ -2750,9 +2790,10 @@
         (__tl_make-array String 0)
         (__tl_make-array tli.TliTypeDecl 0)
         api-fns
+        (tli.tli-fn-rows-empty)
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
-        (__tl_make-array tli.TliDispatchDecl 0)
+        api-dispatches
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
@@ -2768,24 +2809,26 @@
         (tli.TliType.I64)
         (tli.TliCompactReturnStorage.None)
         false))
-    (set!
-      (array-ref bodies 0)
-      (tli.TliCompactBodyEntry
-        "test.api"
-        "make-adapter"
-        "test.api/make-adapter"
-        (tli.TliCompactBody
-          tli.tli-compact-body-has-ir
-          (tli.TliCompactIrBody
-            0
-            0
-            (__tl_make-array tli.TliCompactParam 0)
-            (tli.TliType.I64)
-            0
-            (__tl_make-array tli.TliCompactBlock 0)
-            (tli.TliCompactReturnStorage.None)
-            ext-refs)
-          (tli.TliSpmdExpr.Literal (tli.TliSpmdLiteral.Unit)))))
+    (unless
+      dispatch?
+      (set!
+        (array-ref bodies 0)
+        (tli.TliCompactBodyEntry
+          "test.api"
+          "make-adapter"
+          "test.api/make-adapter"
+          (tli.TliCompactBody
+            tli.tli-compact-body-has-ir
+            (tli.TliCompactIrBody
+              0
+              0
+              (__tl_make-array tli.TliCompactParam 0)
+              (tli.TliType.I64)
+              0
+              (__tl_make-array tli.TliCompactBlock 0)
+              (tli.TliCompactReturnStorage.None)
+              ext-refs)
+            (tli.TliSpmdExpr.Literal (tli.TliSpmdLiteral.Unit))))))
     (let
       [bundle : tli.TliBundle
         (tli.TliBundle
@@ -2797,4 +2840,185 @@
           bodies)]
       [_pin : bool (extract.tli-extract-pin-imports! (&mut bundle))]
       [wire : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
-      (tli-test-run-startup-init-uncatalogued-case (& wire) (& cfg-digest)))))
+      (tli-test-run-startup-init-case (& wire) (& cfg-digest) dispatch?))))
+
+(test
+  tli-startup-init-plan-preserves-uncatalogued-extern-after-inlining
+  (tli-test-startup-init-case false))
+
+(test
+  tli-startup-init-plan-keeps-dispatch-module-inits
+  (tli-test-startup-init-case true))
+
+;; A program whose sole stdlib import is "stdlib.leaf" defers its `helper`.
+;; Demand it by archive symbol, by canonical name and as a declaration.
+;; `damage` is a text whose first byte becomes invalid, or "call-clean" for the
+;; reserved bits the skim does not read; it must be diagnosed as `message`.
+(define (tli-test-deferred-row [damage : (& str)] [message : (& str)]) : unit
+  (let
+    [wire : (__tl_dyn-array u8)
+      (tli-test-make-simple-bundle
+        "stdlib.leaf"
+        "stdlib/leaf.tl"
+        (make-array u8 32)
+        (__tl_make-array tli.TliImport 0)
+        false
+        "stdlib.leaf/helper")]
+    [root-arena : i64 (arena.tl_arena_current)]
+    [multis : (__tl_dyn-array hydrate.TliMultiCatalog)
+      (__tl_make-array (hydrate.tli-multi-catalog-new root-arena))]
+    [cells : (__tl_dyn-array hydrate.TliHydratedFacts)
+      (__tl_make-array (hydrate.tli-hydrated-facts-new 0))]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 4 4)]
+    [damaged? : bool (not (string.eq damage ""))]
+    [row-at : i64 (tli-test-only-row-at (& wire))]
+    (cond
+      [(string.eq damage "call-clean")
+        ;; Row head, two empty lists, the `i64` result, flags and five sets
+        ;; precede the call flow and call memory.
+        (set! (array-ref wire (+ row-at 27 4 4 1 4 20 32 8)) (cast 16 : u8))]
+      [damaged?
+        (set!
+          (array-ref wire (tli-test-text-at (& wire) damage))
+          (cast 255 : u8))]
+      [else unit])
+    (match (hydrate.tli-multi-catalog-attach-bundle!
+      (&mut (array-ref multis 0))
+      root-arena
+      true
+      ""
+      ""
+      ""
+      "/sysroot/libstdlib.a"
+      (tlci.tlci-spmd-callables-empty)
+      (tli-test-owned-directory (& wire))
+      (& (make-array u8 32))
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _) unit]
+      [(Err m) (io.panic m)])
+    (unsafe
+      (set!
+        (array-ref cells 0).catalog-ptr
+        (cast (ptr->int (__tl_array-data multis)) : i64))
+      (set!
+        (array-ref cells 0).self-ptr
+        (cast (ptr->int (__tl_array-data cells)) : i64)))
+    (hydrate.tli-multi-plan-deferral!
+      (&mut (array-ref multis 0))
+      (&mut (array-ref cells 0))
+      (& (__tl_make-array i64 1)))
+    (match (hydrate.tli-multi-project-module-closure!
+      (&mut (array-ref multis 0))
+      (&mut (array-ref cells 0))
+      "stdlib.leaf"
+      (sym_i64_env.sym-i64-empty)
+      pools)
+      [(Ok _ _ _ _) unit]
+      [(Err f)
+        ;; Every row's name is needed to defer it.
+        (test.assert-string-eq damage "helper" "only a name fails the load")
+        (test.assert-string-eq (& f.message) message "the load's diagnostic")
+        (return unit)])
+    (let
+      [facts (& (array-ref cells 0))]
+      [canonical : i64
+        (intern.intern-composite-pair-id
+          (intern.intern "stdlib.leaf")
+          (intern.intern "helper"))]
+      [link : i64 (intern.intern "_tl_stdlib_leaf_stdlib_leaf_helper")]
+      (test.assert-i64-eq facts.deferred.len 1 "the row is deferred")
+      (test.assert-string-eq
+        (& (hydrate.tli-deferred-failure facts.self-ptr))
+        ""
+        "nothing demanded the row yet")
+      (test.assert-true
+        (< (array-ref facts.deferred.slots 0).slot 0)
+        "the row has no summary yet")
+      (for [_again (iterator.range 0 2)]
+        (test.assert-true
+          (<
+            (hydrate.tli-hydrated-facts-fn-summary-slot-by-link
+              facts
+              (intern.intern "_tl_stdlib_leaf_stdlib_leaf_other"))
+            0)
+          "no row has another symbol"))
+      (test.assert-true
+        (< (array-ref facts.deferred.slots 0).slot 0)
+        "a symbol the row cannot have does not demand it")
+      (let
+        [by-link : i64
+          (hydrate.tli-hydrated-facts-fn-summary-slot-by-link facts link)]
+        [by-name : i64
+          (hydrate.tli-hydrated-facts-fn-summary-slot facts canonical)]
+        [decl : ast.AstDecl (hydrate.tli-deferred-decl facts 0)]
+        (if damaged?
+          (begin
+            (test.assert-true (< by-link 0) "no summary by symbol")
+            (test.assert-true (< by-name 0) "no summary by name")
+            (test.assert-string-eq
+              (& (hydrate.tli-deferred-failure facts.self-ptr))
+              (& (str_cat.str-cat "TLI hydration failed: " message))
+              "the failure is recorded"))
+          (begin
+            (test.assert-i64-eq by-link by-name "one summary for both keys")
+            (test.assert-i64-eq
+              (hydrate.tli-hydrated-facts-fn-summary-at facts by-link).link-symbol-id
+              link
+              "the summary carries the archive symbol")
+            (test.assert-string-eq
+              (& (hydrate.tli-deferred-failure facts.self-ptr))
+              ""
+              "the row decoded")))
+        (match (& decl)
+          [(ast.AstDecl.Extern _ _ _ _ _)
+            (test.assert-false damaged? "a damaged row has no declaration")]
+          [_ (test.assert-true damaged? "the row has its declaration")])))))
+
+(define (tli-test-owned-directory [wire : (& (__tl_dyn-array u8))]) : codec.TliDirectory
+  (match (codec.tli-decode-directory-copy wire codec.TliTrust.Owned)
+    [(codec.TliDirectoryResult.Ok directory) directory]
+    [(codec.TliDirectoryResult.Err f) (io.panic f.message)]))
+
+;; The file offset of the only function row of the only module.
+(define (tli-test-only-row-at [wire : (& (__tl_dyn-array u8))]) : i64
+  (match (codec.tli-decode-record-at
+    (& (tli-test-owned-directory wire))
+    0
+    0
+    true)
+    [(codec.TliBudgetedModuleResult.Ok record _)
+      (array-ref record.skimmed-fns.rows 0).at]
+    [(codec.TliBudgetedModuleResult.Err f) (io.panic f.message)]))
+
+;; The offset of the first copy of `text`.
+(define (tli-test-text-at [wire : (& (__tl_dyn-array u8))] [text : (& str)]) : i64
+  (let
+    [n : i64 (string.string-length text)]
+    (for [at (iterator.range 0 (- (array-length (deref wire)) n))]
+      (let
+        [same : i64 0]
+        (while (and
+          (< same n)
+          (=
+            (cast (array-ref (deref wire) (+ at same)) : i64)
+            (cast (string.string-ref text same) : i64)))
+          (+= same 1))
+        (when (= same n) (return at))))
+    (io.panic "the bundle has no such text")))
+
+(test tli-deferred-row-hydrates-on-demand (tli-test-deferred-row "" ""))
+
+(test
+  tli-deferred-damaged-row-fails-closed
+  (tli-test-deferred-row
+    "call-clean"
+    "TLI call-clean flags contain reserved bits"))
+
+(test
+  tli-deferred-damaged-name-fails-closed
+  (tli-test-deferred-row "helper" "TLI text is not valid UTF-8"))
+
+(test
+  tli-deferred-damaged-link-symbol-fails-closed
+  (tli-test-deferred-row "stdlib.leaf/helper" "TLI text is not valid UTF-8"))

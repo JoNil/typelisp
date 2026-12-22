@@ -64,7 +64,7 @@ sh mkdir -p "{{dir}}/vendor/tdeps" && cp -R "{{dir}}/vendor/tdep-src" "{{dir}}/v
 step build-workers
 run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 stderr empty
-test -s "{{dir}}/vendor/kit/target/dev/{{lib-prefix}}kit{{lib-suffix}}"
+test -s "{{dir}}/vendor/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}"
 step link-plan-excludes-test-only
 exec "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} > "{{dir}}/events"
 exit 0

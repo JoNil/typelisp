@@ -176,7 +176,8 @@
             (match (codec.tli-decode-record-at
               (& catalog.directory)
               index
-              catalog.owned-bytes)
+              catalog.owned-bytes
+              false)
               [(Err failure)
                 (set! catalog.failed true)
                 (return (Err failure))]
@@ -1054,18 +1055,24 @@
   [source-path : (& str)]
   [row : (& tli.TliFnDecl)]) : String
   (if is-stdlib
-    (let
-      [rt-sym : String
-        (tli-hydrate-runtime-prelude-helper-symbol
-          (& row.module-name)
-          (& row.name))]
-      (if (> (string.string-length (& rt-sym)) 0)
-        rt-sym
-        (tli-hydrate-archive-qualified-symbol
-          source-path
-          (& row.module-name)
-          (& row.link-symbol))))
+    (tli-hydrate-archive-stdlib-symbol
+      source-path
+      (& row.module-name)
+      (& row.name)
+      (& row.link-symbol))
     (string.copy (& row.link-symbol))))
+
+(define (tli-hydrate-archive-stdlib-symbol
+  [source-path : (& str)]
+  [module-name : (& str)]
+  [name : (& str)]
+  [link-symbol : (& str)]) : String
+  (let
+    [rt-sym : String
+      (tli-hydrate-runtime-prelude-helper-symbol module-name name)]
+    (if (> (string.string-length (& rt-sym)) 0)
+      rt-sym
+      (tli-hydrate-archive-qualified-symbol source-path module-name link-symbol))))
 
 (define (tli-hydrate-archive-dispatch-symbol-with-mode
   [is-stdlib : bool]
@@ -1153,23 +1160,56 @@
 (import (vector.vector TliHydratedMacroEntry core) as macro_vec)
 (import (vector.vector TliHydratedTypeLayout core) as layout_vec)
 (import (vector.vector (__tl_dyn-array i64) core) as archive_symbols_vec)
+(import (vector.vector (__tl_dyn-array TliHydratedGlobalWrite) core) as write_set_vec)
 (import (vector.vector tli.TliType core) as call_type_vec)
 
-;; Catalog coordinates only. Nothing here borrows the loader's AST or its
-;; pools. The summary owns the record/function pair and the archive symbol.
+;; A stdlib function known by name only. Nothing here borrows the loader's AST
+;; or its pools. `tli-deferred-decl` decodes the wire row on demand.
 (defstruct TliDeferredFn
-  (slot i64)
   (owner i64)
   (provenance i64)
   (name i64)
-  (before i64))
+  (before i64)
+  (effect-flags i64)
+  ;; The owning entry of `deferred-modules` and the row within its record.
+  (module i64)
+  (fn-index i64)
+  ;; Its `fn-summaries` slot, -1 until demanded.
+  (slot i64))
+
+;; What projecting one row of a module takes, and the module's range of
+;; `deferred`.
+(defstruct TliDeferredModule
+  (owner i64)
+  (gid i64)
+  (call-set-base i64)
+  (write-set-base i64)
+  (start i64)
+  (end i64)
+  ;; Where the next link lookup resumes; every earlier row is demanded or in
+  ;; `passed-links`.
+  (next-link i64))
 
 (import (vector.vector TliDeferredFn core) as deferred_vec)
+(import (vector.vector TliDeferredModule core) as deferred_module_vec)
+
+(defenum TliOptionalFailure
+  (No)
+  (Some tli.TliDecodeFailure))
 
 (defstruct TliHydratedFacts
-  (projection-root i64)
+  ;; End of the `startup-order` prefix whose modules may defer; -2 awaits the
+  ;; entry's imports.
+  (projection-end i64)
   (deferred deferred_vec.Vec)
+  (deferred-modules deferred_module_vec.Vec)
+  ;; The facts themselves, which a demanded row extends; readers hold copies.
+  (self-ptr i64)
+  ;; A row that did not decode.
+  (failure TliOptionalFailure)
   (demand tli_i64_map.Map)
+  ;; The rows of `deferred` that link lookups passed over, by archive symbol.
+  (passed-links tli_str_map.Map)
   (owner-arena i64)
   (catalog-ptr i64)
   (emitted (__tl_dyn-array bool))
@@ -1190,6 +1230,8 @@
   (cleanup-link-symbols tli_i64_map.Map)
   (type-layout-slots tli_i64_map.Map)
   (type-layouts layout_vec.Vec)
+  ;; Every projected runtime struct and enum.
+  (runtime-nominals tli_i64_vec.Vec)
   ;; Every projected record's `arena-call-types`, and its `arena-call-sets`
   ;; with indices into them. A checker hydrates the types where it reads them:
   ;; type ids belong to the type pool installed at that point.
@@ -1202,15 +1244,20 @@
   (arena-call-set-base i64)
   ;; The slot of each projected record's `assumed-call-set`.
   (arena-assumed tli_i64_vec.Vec)
-  ;; The `global-write-sets` of the record being projected, each symbol
-  ;; interned once.
-  (record-write-sets (__tl_dyn-array (__tl_dyn-array TliHydratedGlobalWrite))))
+  ;; Every projected record's `global-write-sets`, each symbol interned once,
+  ;; and the slot of row 0 of the record being projected.
+  (write-sets write_set_vec.Vec)
+  (write-set-base i64))
 
 (define (tli-hydrated-facts-new [module-count : i64]) : TliHydratedFacts
   (TliHydratedFacts
     -1
     (deferred_vec.new)
+    (deferred_module_vec.new)
+    0
+    (TliOptionalFailure.No)
     (tli_i64_map.with-capacity 8)
+    (tli_str_map.with-capacity 8)
     (arena.tl_arena_current)
     0
     (__tl_make-array bool module-count)
@@ -1228,21 +1275,27 @@
     (tli_i64_map.with-capacity 4)
     (tli_i64_map.with-capacity 128)
     (layout_vec.new)
+    (tli_i64_vec.new)
     (call_type_vec.new)
     (archive_symbols_vec.new)
     (archive_symbols_vec.new)
     false
     0
     (tli_i64_vec.new)
-    (__tl_make-array (__tl_dyn-array TliHydratedGlobalWrite) 0)))
+    (write_set_vec.new)
+    0))
+
+(define (tli-link-slot [facts : (& TliHydratedFacts)] [link-id : i64]) : i64
+  (tli_i64_map.get-value-or (& facts.fn-summary-by-link-slots) link-id -1))
 
 (define (tli-hydrated-facts-fn-summary-slot-by-link
   [facts : (& TliHydratedFacts)]
   [link-symbol-id : i64]) : i64
-  (tli_i64_map.get-value-or
-    (& facts.fn-summary-by-link-slots)
-    link-symbol-id
-    -1))
+  (let
+    [slot : i64 (tli-link-slot facts link-symbol-id)]
+    (if (or (>= slot 0) (= facts.deferred.len 0))
+      slot
+      (tli-deferred-slot-by-link facts link-symbol-id))))
 
 (define (tli-hydrated-cleanup-link-symbol
   [facts : (& TliHydratedFacts)]
@@ -1257,12 +1310,22 @@
 (define (tli-hydrated-facts-fn-summary-slot
   [facts : (& TliHydratedFacts)]
   [symbol-id : i64]) : i64
-  (tli_i64_map.get-value-or (& facts.fn-summary-slots) symbol-id -1))
+  (let
+    [slot : i64
+      (tli_i64_map.get-value-or (& facts.fn-summary-slots) symbol-id -1)]
+    (if (or (>= slot 0) (= facts.deferred.len 0))
+      slot
+      (tli-deferred-slot facts (tli-deferred-by-canonical facts symbol-id)))))
 
 (define (tli-hydrated-facts-fn-summary-at
   [facts : (& facts TliHydratedFacts)]
   [slot : i64]) : (& facts TliHydratedFnSummaryRow)
-  (& (array-ref facts.fn-summaries.slots slot)))
+  (if (< slot facts.fn-summaries.len)
+    (& (array-ref facts.fn-summaries.slots slot))
+    ;; A demanded row's summary, past this copy of the facts.
+    (let
+      [live (tli-live-facts facts)]
+      (& (array-ref live.fn-summaries.slots slot)))))
 
 (define (tli-hydrated-facts-arena-call-set
   [facts : (& facts TliHydratedFacts)]
@@ -1859,6 +1922,12 @@
         (not (string.eq (& row.module-name) "stdlib.comptime")))]
     [unsafe-decl : bool (!= (bit-and row.flags 8) 0)]
     [lifetimes : ast.AstLifetimeList (tli-hydrate-lifetimes (& row.lifetimes))]
+    (unless
+      (or comptime-only (string.eq (& row.module-name) "stdlib.comptime"))
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle facts.owner-arena))
+        (tli_i64_vec.push-ref! (&mut facts.runtime-nominals) nominal-id)))
     (when
       (> (string.string-length (& row.cleanup-link-symbol)) 0)
       (in-arena
@@ -2147,13 +2216,13 @@
     [slot : i64 (tli-hydrated-facts-fn-summary-slot facts canonical-id)]
     (when (< slot 0) (return (ast.AstImportedSpmdMetadata.No)))
     (let
-      [eflags : i64 (array-ref facts.fn-summaries.slots slot).effect-flags]
-      [ir-off : i64 (array-ref facts.fn-summaries.slots slot).inline-ir-offset]
-      [ir-len : i64 (array-ref facts.fn-summaries.slots slot).inline-ir-len]
-      [ir-sha : (Array u8 32)
-        (array-ref facts.fn-summaries.slots slot).inline-ir-sha256]
-      [rec-idx : i64 (array-ref facts.fn-summaries.slots slot).record-index]
-      [fn-idx : i64 (array-ref facts.fn-summaries.slots slot).fn-index]
+      [row (tli-hydrated-facts-fn-summary-at facts slot)]
+      [eflags : i64 row.effect-flags]
+      [ir-off : i64 row.inline-ir-offset]
+      [ir-len : i64 row.inline-ir-len]
+      [ir-sha : (Array u8 32) row.inline-ir-sha256]
+      [rec-idx : i64 row.record-index]
+      [fn-idx : i64 row.fn-index]
       (when
         (or
           (= (bit-and eflags tli.tli-fn-spmd-inlineable) 0)
@@ -2211,22 +2280,10 @@
   [pools : ast.AstNodePoolContext]) : ast.AstImportedSpmdMetadata
   (if (= facts-ptr 0)
     (ast.AstImportedSpmdMetadata.No)
-    (unsafe
-      (let
-        [fp : (MutPtr TliHydratedFacts)
-          (int->ptr (cast facts-ptr : u64) : (MutPtr TliHydratedFacts))]
-        [facts : TliHydratedFacts
-          (ptr-read (ptr-cast fp : (Ptr TliHydratedFacts)))]
-        [before : i64 (spmd_inline_vec.len (& facts.spmd-inline-entries))]
-        [result : ast.AstImportedSpmdMetadata
-          (tli-hydrated-facts-resolve-spmd-inline!
-            (&mut facts)
-            canonical-id
-            pools)]
-        (when
-          (!= (spmd_inline_vec.len (& facts.spmd-inline-entries)) before)
-          (ptr-write! fp facts))
-        result))))
+    (tli-hydrated-facts-resolve-spmd-inline!
+      (tli-facts-ref (& facts-ptr))
+      canonical-id
+      pools)))
 
 (define (tli-hydrate-imported-spmd-specializations
   [items : (& tlci.TlciSpmdSpecializations)]) : ast.AstImportedSpmdSpecializationList
@@ -2328,7 +2385,8 @@
         (tli-hydrate-summary-row
           summary
           facts.arena-call-set-base
-          (& facts.record-write-sets)
+          (& facts.write-sets)
+          facts.write-set-base
           archive-sym-id
           is-extern
           program-shadowed
@@ -2437,17 +2495,17 @@
   false)
 
 (define (tli-hydrate-copy-global-writes
-  [sets : (& (__tl_dyn-array (__tl_dyn-array TliHydratedGlobalWrite)))]
+  [sets : (& write_set_vec.Vec)]
+  [base : i64]
   [set : i64]) : (__tl_dyn-array TliHydratedGlobalWrite)
   (if (< set 0)
     (__tl_make-array TliHydratedGlobalWrite 0)
     (let
+      [row (& (array-ref sets.slots (+ base set)))]
       [out : (__tl_dyn-array TliHydratedGlobalWrite)
-        (__tl_make-array
-          TliHydratedGlobalWrite
-          (array-length (array-ref (deref sets) set)))]
+        (__tl_make-array TliHydratedGlobalWrite (array-length (deref row)))]
       (for [i (iterator.range 0 (array-length out))]
-        (set! (array-ref out i) (array-ref (array-ref (deref sets) set) i)))
+        (set! (array-ref out i) (array-ref (deref row) i)))
       out)))
 
 ;; `record-index` is the owning module's multi-catalog gid; with `fn-index` it
@@ -2455,7 +2513,8 @@
 (define (tli-hydrate-summary-row
   [summary : (& tli.TliFnSummary)]
   [call-set-base : i64]
-  [write-sets : (& (__tl_dyn-array (__tl_dyn-array TliHydratedGlobalWrite)))]
+  [write-sets : (& write_set_vec.Vec)]
+  [write-set-base : i64]
   [link-symbol-id : i64]
   [is-extern : bool]
   [program-shadowed : bool]
@@ -2466,9 +2525,18 @@
     (if (< summary.arena-call-set 0)
       -1
       (+ call-set-base summary.arena-call-set))
-    (tli-hydrate-copy-global-writes write-sets summary.global-write-set)
-    (tli-hydrate-copy-global-writes write-sets summary.spawn-write-set)
-    (tli-hydrate-copy-global-writes write-sets summary.spawn-read-set)
+    (tli-hydrate-copy-global-writes
+      write-sets
+      write-set-base
+      summary.global-write-set)
+    (tli-hydrate-copy-global-writes
+      write-sets
+      write-set-base
+      summary.spawn-write-set)
+    (tli-hydrate-copy-global-writes
+      write-sets
+      write-set-base
+      summary.spawn-read-set)
     (if (< summary.spawn-call-set 0)
       -1
       (+ call-set-base summary.spawn-call-set))
@@ -2905,11 +2973,7 @@
       (tli_i64_vec.push-ref!
         (&mut facts.arena-assumed)
         (+ facts.arena-call-set-base record.assumed-call-set)))
-    (set!
-      facts.record-write-sets
-      (__tl_make-array
-        (__tl_dyn-array TliHydratedGlobalWrite)
-        (array-length record.global-write-sets)))
+    (set! facts.write-set-base facts.write-sets.len)
     (for [i (iterator.range 0 (array-length record.global-write-sets))]
       (let
         [set (& (array-ref record.global-write-sets i))]
@@ -2921,7 +2985,7 @@
             (TliHydratedGlobalWrite
               (tli-hydrate-name (& (array-ref (deref set) k).symbol))
               (array-ref (deref set) k).flags)))
-        (set! (array-ref facts.record-write-sets i) out)))))
+        (write_set_vec.push-ref! (&mut facts.write-sets) out)))))
 
 (define (tli-demand-cleanup!
   [facts : (&mut TliHydratedFacts)]
@@ -2965,7 +3029,9 @@
   [decls : (&mut ast.AstDeclList)]
   [paths : (&mut ast.AstDeclPathList)]
   [modules : (&mut ast.AstDeclModuleList)]
+  [directory : (& codec.TliDirectory)]
   [record : (& tli.TliModuleRecord)]
+  [local-index : i64]
   [slot-index : i64]
   [defer : bool]
   [is-stdlib : bool]
@@ -2987,7 +3053,9 @@
     [prov-path : String
       (tli-hydrate-provenance-path is-stdlib (& physical-path))]
     [prov-id : i64 (tli-hydrate-name (& prov-path))]
-    [fn-count : i64 (array-length record.functions)]
+    [fn-count : i64 (tli.tli-record-fn-count record)]
+    [deferred-start : i64 facts.deferred.len]
+    [defer-fns : bool (and defer (> (array-length record.skimmed-fns.rows) 0))]
     [val-count : i64 (array-length record.values)]
     [archive-symbols : (__tl_dyn-array i64)
       (in-arena
@@ -3034,68 +3102,70 @@
         (& physical-path)
         mod-id
         prov-id))
-    (for [i (iterator.range 0 (array-length record.functions))]
-      (let
-        [row (& (array-ref record.functions i))]
-        (if (and
-          defer
-          (not row.is-extern)
-          (= row.meta-kind 0)
-          (= row.abi 0)
-          (= (array-length row.extern-link-inputs) 0)
-          (=
-            (bit-and
-              row.summary.effect-flags
-              (bit-or tli.tli-fn-arena-callback tli.tli-fn-spawn-callback))
-            0))
-          (let
-            [name : i64 (tli-hydrate-name (& row.name))]
-            [link : String
-              (tli-hydrate-archive-fn-symbol-with-mode
-                true
-                (& physical-path)
-                row)]
-            [link-id : i64 (tli-hydrate-name (& link))]
-            (set! (array-ref archive-symbols i) link-id)
+    (for [i (iterator.range 0 fn-count)]
+      (if (and defer-fns (array-ref record.skimmed-fns.rows i).plain?)
+        (match (codec.tli-directory-text
+          directory
+          (array-ref record.skimmed-fns.rows i).name-id)
+          [(Err failure)
+            (set! facts.failure (TliOptionalFailure.Some failure))
+            (return unit)]
+          [(Ok name)
+            ;; Any row may name a parameter `program`; its summary tells.
+            (set! facts.any-fn-program-shadow true)
+            (set! (array-ref archive-symbols i) -1)
             (in-arena
               (unsafe
                 (arena.from-raw-handle facts.owner-arena))
               (deferred_vec.push-ref!
                 (&mut facts.deferred)
                 (TliDeferredFn
-                  (fn_summary_vec.len (& facts.fn-summaries))
                   mod-id
                   prov-id
-                  name
-                  (- (ast.ast-decl-list-len decls) base))))
-            (tli-hydrate-record-fn-summary!
-              facts
-              mod-id
-              name
-              (& row.summary)
-              link-id
-              false
-              (tli-hydrate-fn-params-shadow-program? (& row.params))
-              slot-index
-              i))
-          (set!
-            (array-ref archive-symbols i)
-            (tli-hydrate-project-fn-with-context!
-              facts
-              decls
-              paths
-              modules
-              row
-              is-stdlib
-              package-name
-              package-version
-              spmd-callables
-              (& physical-path)
-              (& record.name)
-              mod-id
-              prov-id
-              slot-index
-              i)))))
+                  (tli-hydrate-name (& name))
+                  (- (ast.ast-decl-list-len decls) base)
+                  (array-ref record.skimmed-fns.rows i).effect-flags
+                  facts.deferred-modules.len
+                  i
+                  -1)))])
+        (match (codec.tli-record-fn-row directory record local-index i)
+          [(Err failure)
+            (set! facts.failure (TliOptionalFailure.Some failure))
+            (return unit)]
+          [(Ok row)
+            (set!
+              (array-ref archive-symbols i)
+              (tli-hydrate-project-fn-with-context!
+                facts
+                decls
+                paths
+                modules
+                row
+                is-stdlib
+                package-name
+                package-version
+                spmd-callables
+                (& physical-path)
+                (& record.name)
+                mod-id
+                prov-id
+                slot-index
+                i))])))
+    (when
+      defer-fns
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle facts.owner-arena))
+        (deferred_module_vec.push-ref!
+          (&mut facts.deferred-modules)
+          (TliDeferredModule
+            mod-id
+            slot-index
+            facts.arena-call-set-base
+            facts.write-set-base
+            deferred-start
+            facts.deferred.len
+            deferred-start))))
     (for [i (iterator.range 0 (array-length record.dispatches))]
       (set!
         (array-ref archive-symbols (+ fn-count val-count i))
@@ -3484,12 +3554,18 @@
             (let
               [local : i64 (array-ref multi.gid-local.slots rec-idx)]
               [fn-row
-                (&
-                  (array-ref
+                (match (codec.tli-record-fn-row
+                  (& (array-ref multi.bundles.slots b-idx).directory)
+                  (&
                     (array-ref
                       (array-ref multi.bundles.slots b-idx).records
-                      local).functions
-                    fn-idx))]
+                      local))
+                  local
+                  fn-idx)
+                  [(Ok row) row]
+                  [(Err failure)
+                    (set! facts.failure (TliOptionalFailure.Some failure))
+                    (return -1)])]
               [pcount : i64 (array-length fn-row.params)]
               [ast-params : ast.AstParamList
                 (ast.ast-param-list-with-capacity pcount)]
@@ -3717,7 +3793,8 @@
 
 (define (tli-multi-catalog-hydrate-gid!
   [multi : (&mut TliMultiCatalog)]
-  [root-gid : i64]) : TliHydrateResult
+  [root-gid : i64]
+  [skim-fns? : bool]) : TliHydrateResult
   (when
     multi.failed
     (return
@@ -3787,7 +3864,8 @@
                   (codec.tli-decode-record-at
                     (& (array-ref multi.bundles.slots b-idx).directory)
                     local
-                    cur-owned))]
+                    cur-owned
+                    skim-fns?))]
               (match decoded
                 [(Err failure)
                   (set! multi.failed true)
@@ -3923,24 +4001,182 @@
   (unsafe
     (ptr-read (int->ptr (cast facts.catalog-ptr : u64) : (Ptr TliMultiCatalog)))))
 
-(define (tli-deferred-unsafe?
-  [facts : (& facts TliHydratedFacts)]
-  [entry : TliDeferredFn]) : bool
-  (!=
-    (bit-and (array-ref facts.fn-summaries.slots entry.slot).effect-flags 1)
-    0))
+(define (tli-deferred-unsafe? [entry : (& TliDeferredFn)]) : bool
+  (!= (bit-and entry.effect-flags 1) 0))
+
+;; The facts at `address`.
+(define (tli-facts-ref [address : (& facts i64)]) : (&mut
+    facts
+    TliHydratedFacts)
+  (let
+    [cell : i64 (deref address)]
+    (unsafe
+      (ptr-read
+        (ptr-cast (ptr-addr-of cell) : (Ptr (&mut facts TliHydratedFacts)))))))
+
+;; The facts every copy was read from. A demand extends them in place.
+(define (tli-live-facts [facts : (& facts TliHydratedFacts)]) : (&mut
+    facts
+    TliHydratedFacts)
+  (tli-facts-ref (& facts.self-ptr)))
+
+;; The diagnostic of a row that did not decode, or "", in the facts at
+;; `address`, or 0. Such a row has no declaration or summary, so each phase that
+;; may demand one reports this before its result is used.
+(define (tli-deferred-failure [address : i64]) : String
+  (when (= address 0) (return ""))
+  (match (unsafe
+    (ptr-read (int->ptr (cast address : u64) : (Ptr TliHydratedFacts))).failure)
+    [(TliOptionalFailure.Some failure)
+      (str_cat.str-cat
+        "TLI hydration failed: "
+        (string.copy (& failure.message)))]
+    [_ ""]))
+
+;; Project deferred row `index` exactly as a load that did not defer it: the
+;; live facts gain its summary, and the result is its declaration, in the
+;; caller's current pool and arena. A row that does not decode gives an inert
+;; declaration and the facts' `failure`.
+(define (tli-deferred-decl [facts : (& TliHydratedFacts)] [index : i64]) : ast.AstDecl
+  (let
+    [live (tli-live-facts facts)]
+    [entry : TliDeferredFn (array-ref live.deferred.slots index)]
+    [module : TliDeferredModule
+      (array-ref live.deferred-modules.slots entry.module)]
+    [multi : TliMultiCatalog (tli-facts-catalog facts)]
+    [local : i64 (array-ref multi.gid-local.slots module.gid)]
+    [bundle (& (array-ref multi.bundles.slots 0))]
+    [record (& (array-ref bundle.records local))]
+    [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+    [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+    [modules : ast.AstDeclModuleList (ast.ast-decl-module-list-new)]
+    (match (codec.tli-record-fn-row
+      (& bundle.directory)
+      record
+      local
+      entry.fn-index)
+      [(Err failure)
+        (set! live.failure (TliOptionalFailure.Some failure))
+        (ast.ast-decl-module-id entry.name)]
+      [(Ok row)
+        (set! live.arena-call-set-base module.call-set-base)
+        (set! live.write-set-base module.write-set-base)
+        (tli-hydrate-project-fn-with-context!
+          live
+          (&mut decls)
+          (&mut paths)
+          (&mut modules)
+          row
+          true
+          ""
+          ""
+          (& bundle.spmd-callables)
+          (& (tli-hydrate-physical-path true "" "" (& record.source-path)))
+          (& record.name)
+          entry.owner
+          entry.provenance
+          module.gid
+          entry.fn-index)
+        (set!
+          (array-ref live.deferred.slots index).slot
+          (- live.fn-summaries.len 1))
+        (ast.ast-decl-list-get decls 0 (ast.ast-decl-fallback))])))
+
+;; The summary slot of deferred row `index`; -1 when there is none.
+(define (tli-deferred-slot [facts : (& TliHydratedFacts)] [index : i64]) : i64
+  (when (< index 0) (return -1))
+  (when
+    (< (array-ref facts.deferred.slots index).slot 0)
+    (let
+      [_decl : ast.AstDecl (tli-deferred-decl facts index)]
+      unit))
+  (array-ref facts.deferred.slots index).slot)
+
+;; The deferred row a canonical symbol id names, or -1.
+(define (tli-deferred-by-canonical
+  [facts : (& TliHydratedFacts)]
+  [symbol-id : i64]) : i64
+  (unless (intern.intern-composite-pair-id? symbol-id) (return -1))
+  (for [m (iterator.range 0 facts.deferred-modules.len)]
+    (let
+      [module : TliDeferredModule (array-ref facts.deferred-modules.slots m)]
+      (when
+        (= module.owner (intern.intern-composite-left-id-unchecked symbol-id))
+        (for [i (iterator.range module.start module.end)]
+          (when
+            (=
+              (array-ref facts.deferred.slots i).name
+              (intern.intern-composite-right-id-unchecked symbol-id))
+            (return i))))))
+  -1)
+
+;; The summary slot of archive symbol `link-id`, or -1. Each deferred row's own
+;; symbol is made at most once and compared, so only the row that has this one
+;; is decoded.
+(define (tli-deferred-slot-by-link
+  [facts : (& TliHydratedFacts)]
+  [link-id : i64]) : i64
+  (let
+    [live (tli-live-facts facts)]
+    [demanded : i64 (tli-link-slot live link-id)]
+    [text : String (intern.intern-str link-id)]
+    [passed : i64
+      (tli_str_map.get-value-or (& live.passed-links) (string.copy (& text)) -1)]
+    [mangled? : bool (tli-hydrate-string-starts-with? (& text) "_tl_")]
+    [multi : TliMultiCatalog (tli-facts-catalog live)]
+    [bundle (& (array-ref multi.bundles.slots 0))]
+    (when (>= demanded 0) (return demanded))
+    (when (>= passed 0) (return (tli-deferred-slot live passed)))
+    (for [m (iterator.range 0 live.deferred-modules.len)]
+      (let
+        [module : TliDeferredModule (array-ref live.deferred-modules.slots m)]
+        [local : i64 (array-ref multi.gid-local.slots module.gid)]
+        [record (& (array-ref bundle.records local))]
+        ;; Mangling keeps text order, so a mangled symbol starts with its
+        ;; module's mangled path. Only a runtime helper's is not mangled.
+        (when
+          (and
+            (< module.next-link module.end)
+            (if mangled?
+              (tli-hydrate-string-starts-with?
+                (& text)
+                (& (tli-hydrate-archive-user-symbol (& record.source-path))))
+              (string.eq (& record.name) "stdlib.runtime")))
+          (for [index (iterator.range module.next-link module.end)]
+            (let
+              [entry : TliDeferredFn (array-ref live.deferred.slots index)]
+              (set!
+                (array-ref live.deferred-modules.slots m).next-link
+                (+ index 1))
+              (when (>= entry.slot 0) (continue))
+              (match (codec.tli-directory-text
+                (& bundle.directory)
+                (array-ref record.skimmed-fns.rows entry.fn-index).link-id)
+                [(Err failure)
+                  (set! live.failure (TliOptionalFailure.Some failure))]
+                [(Ok link)
+                  (let
+                    [symbol : String
+                      (tli-hydrate-archive-stdlib-symbol
+                        (& record.source-path)
+                        (& record.name)
+                        (& (intern.intern-str entry.name))
+                        (& link))]
+                    (when
+                      (string.eq (& symbol) (& text))
+                      (return (tli-deferred-slot live index)))
+                    (in-arena
+                      (unsafe
+                        (arena.from-raw-handle live.owner-arena))
+                      (tli_str_map.insert-ref!
+                        (&mut live.passed-links)
+                        (string.copy (& symbol))
+                        index)))]))))))
+    -1))
 
 ;; All members of the admitted closure are available here. A later source
 ;; import, template or open edge would need the full declarations during load.
 (define (tli-multi-closed-imports? [multi : (& multi TliMultiCatalog)]) : bool
-  (unless
-    (and
-      (= multi.bundles.len 1)
-      multi.has-stdlib-bundle
-      (not
-        (codec.tli-directory-verifies-records?
-          (& (array-ref multi.bundles.slots 0).directory))))
-    (return false))
   (for [pos (iterator.range multi.projected-cursor multi.startup-order.len)]
     (let
       [gid : i64 (array-ref multi.startup-order.slots pos)]
@@ -3955,44 +4191,35 @@
           (when (or (= kind 1) (= kind 2)) (return false))))))
   true)
 
-;; Only plain TypeLisp functions without foreign linkage or SPMD metadata
-;; enter this index. Construct the declaration in the caller's current pool.
-(define (tli-deferred-extern
-  [multi : (& multi TliMultiCatalog)]
-  [facts : (& facts TliHydratedFacts)]
-  [entry : TliDeferredFn]) : ast.AstDecl
-  (let
-    [summary (& (array-ref facts.fn-summaries.slots entry.slot))]
-    [local : i64 (array-ref multi.gid-local.slots summary.record-index)]
-    [fn-index : i64 summary.fn-index]
-    [row
-      (&
-        (array-ref
-          (array-ref (array-ref multi.bundles.slots 0).records local).functions
-          fn-index))]
-    [flags : i64 summary.effect-flags]
-    [params : ast.AstTypeList
-      (ast.ast-type-list-with-capacity (array-length row.params))]
-    (for [k (iterator.range 0 (array-length row.params))]
-      (ast.ast-type-list-push
-        (&mut params)
-        (tli-hydrate-type-id (& (array-ref row.params k).ty))))
-    (ast.AstDecl.Extern
-      (tli-hydrate-fn-meta flags)
-      entry.name
-      (ast.AstExternKind.Function)
-      (box
-        (ast.AstExternMetadata.Metadata
-          (ast.AstExternAbi.TypeLisp)
-          (intern.intern-id-from-renderable summary.link-symbol-id)
-          (tli-hydrate-link-inputs (& row.extern-link-inputs))
-          (ast.ast-extern-metadata-flags
-            false
-            (= entry.name summary.link-symbol-id))
-          (ast.AstImportedSpmdMetadata.No)))
-      (ast.AstType.Func
-        (ast.ty-node-list-intern (& params.slots) params.len)
-        (tli-hydrate-type-id (& row.return-type))))))
+;; Hydrate GIDS, every import of the entry, and let their closures defer their
+;; functions if each edge is closed. A failure is left to the import that has it.
+(define (tli-multi-plan-deferral!
+  [multi : (&mut TliMultiCatalog)]
+  [facts : (&mut TliHydratedFacts)]
+  [gids : (& (__tl_dyn-array i64))]) : unit
+  (when
+    (or
+      (!= multi.bundles.len 1)
+      (not multi.has-stdlib-bundle)
+      (codec.tli-directory-verifies-records?
+        (& (array-ref multi.bundles.slots 0).directory)))
+    (return unit))
+  (for [i (iterator.range 0 (array-length (deref gids)))]
+    (match (tli-multi-catalog-hydrate-gid!
+      multi
+      (array-ref (deref gids) i)
+      true)
+      [(Ok _) unit]
+      [(Err _)
+        (set! multi.failed false)
+        (for [gid (iterator.range 0 multi.states.len)]
+          (when
+            (= (array-ref multi.states.slots gid) 1)
+            (set! (array-ref multi.states.slots gid) 0)))
+        (return unit)]))
+  (when
+    (tli-multi-closed-imports? multi)
+    (set! facts.projection-end multi.startup-order.len)))
 
 (define (tli-multi-project-gids-closure!
   [multi : (&mut TliMultiCatalog)]
@@ -4001,7 +4228,10 @@
   [seen : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : TliProjectClosureResult
   (for [i (iterator.range 0 (array-length (deref gids)))]
-    (match (tli-multi-catalog-hydrate-gid! multi (array-ref (deref gids) i))
+    (match (tli-multi-catalog-hydrate-gid!
+      multi
+      (array-ref (deref gids) i)
+      false)
       [(Err failure) (return (Err failure))]
       [(Ok _) unit]))
   (let
@@ -4011,11 +4241,7 @@
     [out-seen : sym_i64_env.SymI64Env seen]
     [dummy-body-id : i64 -1]
     [ready-count : i64 (tli_i64_vec.len (& multi.startup-order))]
-    [defer : bool
-      (and
-        (= (array-length (deref gids)) 1)
-        (= facts.projection-root (array-ref (deref gids) 0))
-        (tli-multi-closed-imports? multi))]
+    [defer : bool (< multi.projected-cursor facts.projection-end)]
     (for [pos (iterator.range multi.projected-cursor ready-count)]
       (let
         [gid : i64 (array-ref multi.startup-order.slots pos)]
@@ -4065,10 +4291,12 @@
                 (&mut decls)
                 (&mut paths)
                 (&mut modules)
+                (& (array-ref multi.bundles.slots b-idx).directory)
                 (&
                   (array-ref
                     (array-ref multi.bundles.slots b-idx).records
                     local))
+                local
                 gid
                 defer
                 (array-ref multi.bundles.slots b-idx).is-stdlib
@@ -4077,6 +4305,11 @@
                 (& (array-ref multi.bundles.slots b-idx).package-root)
                 (& (array-ref multi.bundles.slots b-idx).spmd-callables)
                 (& (array-ref multi.bundles.slots b-idx).cfg-names))
+              (match (replace! facts.failure (TliOptionalFailure.No))
+                [(TliOptionalFailure.Some failure)
+                  (set! multi.failed true)
+                  (return (Err failure))]
+                [_ unit])
               (when
                 (!=
                   (bit-and

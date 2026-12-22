@@ -10907,7 +10907,11 @@
         (string.copy destination)
         " is unsupported in masked control context for "
         backend
-        " backend; SIMD cross-lane conversion has no implemented strategy; use scalar backend")]
+        " backend; SIMD cross-lane conversion has no implemented strategy; use scalar backend"
+        ;; Integer rows also say which array index a gang accepts.
+        (if (or (string.eq source "f32") (string.eq destination "f32"))
+          ""
+          "; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast"))]
     (match (lower.lower-compiler-source-with-mode
       (compiler-lower-masked-cast-value-source
         (string.copy source)
@@ -11308,38 +11312,59 @@
       3
       8)))
 
-(define (compiler-lower-spmd-broadcast-avx2-source-shape-ok?
+;; Three bodies: the vector gang (splat, store), the predicated tail (mask,
+;; splat, predicated store) and the gang tail, which stages its lanes and stores
+;; them with one mask (mask, scratch load, predicated store). It has that store
+;; twice: at its end and before the first lane of a next gang.
+(define (compiler-lower-spmd-broadcast-source-shape-ok?
   [src : String]
+  [mode : lower.CompilerLowerMode]
   [elem-ty : ast.AstType]
   [lanes : i64]) : bool
-  (match (lower-test-functions
-    (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Avx2)))
+  (match (lower-test-functions (lower.lower-compiler-source-with-mode src mode))
     [(Some functions)
       (and
-        (= (lower-test-count functions "fill" (VectorLoad)) 0)
+        (= (lower-test-count functions "fill" (VectorLoad)) 2)
         (= (lower-test-count functions "fill" (VectorStore)) 1)
+        (= (lower-test-count functions "fill" (PredicatedStore)) 3)
+        (= (lower-test-count functions "fill" (TailMask)) 3)
         (=
           (lower-test-function-vector-shape-count
             functions
             "fill"
             lanes
             elem-ty)
-          2)
+          8)
         (> (lower-test-count functions "fill" (Bounds)) 0))]
+    [_ false]))
+
+;; The typed SSE2 backend has no tail mask or masked store, and one of them
+;; anywhere would move the whole function, vector gang included, off it.
+(define (compiler-lower-spmd-broadcast-sse2-shape-ok? [src : String]) : bool
+  (match (lower-test-functions
+    (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Sse2)))
+    [(Some functions)
+      (and
+        (= (lower-test-count functions "fill" (VectorStore)) 1)
+        (= (lower-test-count functions "fill" (PredicatedStore)) 0)
+        (= (lower-test-count functions "fill" (TailMask)) 0))]
     [_ false]))
 
 (define (compiler-lower-spmd-broadcast-avx2-shape-ok?) : bool
   (and
-    (compiler-lower-spmd-broadcast-avx2-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-source)
+      (lower.CompilerLowerMode.Avx2)
       (I64)
       4)
-    (compiler-lower-spmd-broadcast-avx2-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-u64-source)
+      (lower.CompilerLowerMode.Avx2)
       (U64)
       4)
-    (compiler-lower-spmd-broadcast-avx2-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-u32-source)
+      (lower.CompilerLowerMode.Avx2)
       (U32)
       8)))
 
@@ -11564,40 +11589,21 @@
       6
       16)))
 
-(define (compiler-lower-spmd-broadcast-avx512-source-shape-ok?
-  [src : String]
-  [elem-ty : ast.AstType]
-  [lanes : i64]) : bool
-  (match (lower-test-functions
-    (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Avx512)))
-    [(Some functions)
-      (and
-        (= (lower-test-count functions "fill" (VectorLoad)) 0)
-        (= (lower-test-count functions "fill" (VectorStore)) 1)
-        (= (lower-test-count functions "fill" (PredicatedStore)) 1)
-        (= (lower-test-count functions "fill" (TailMask)) 1)
-        (=
-          (lower-test-function-vector-shape-count
-            functions
-            "fill"
-            lanes
-            elem-ty)
-          4)
-        (> (lower-test-count functions "fill" (Bounds)) 0))]
-    [_ false]))
-
 (define (compiler-lower-spmd-broadcast-avx512-shape-ok?) : bool
   (and
-    (compiler-lower-spmd-broadcast-avx512-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-source)
+      (lower.CompilerLowerMode.Avx512)
       (I64)
       8)
-    (compiler-lower-spmd-broadcast-avx512-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-u64-source)
+      (lower.CompilerLowerMode.Avx512)
       (U64)
       8)
-    (compiler-lower-spmd-broadcast-avx512-source-shape-ok?
+    (compiler-lower-spmd-broadcast-source-shape-ok?
       (compiler-lower-spmd-broadcast-u32-source)
+      (lower.CompilerLowerMode.Avx512)
       (U32)
       16)))
 
@@ -13235,10 +13241,14 @@
     (compiler-lower-foreach2-row-tests-ok?)
     (compiler-lower-spmd-lane-array-shape-ok?
       (lower.CompilerLowerMode.Avx2)
-      false)
+      true)
     (compiler-lower-spmd-lane-array-shape-ok?
       (lower.CompilerLowerMode.Avx512)
       true)
+    (compiler-lower-spmd-broadcast-sse2-shape-ok?
+      (compiler-lower-spmd-broadcast-source))
+    (compiler-lower-spmd-broadcast-sse2-shape-ok?
+      (compiler-lower-spmd-broadcast-u32-source))
     (compiler-lower-spmd-broadcast-avx2-shape-ok?)
     (compiler-lower-spmd-broadcast-avx512-shape-ok?)
     (compiler-lower-scalar-foreach-stays-scalar-ok?)
@@ -17786,12 +17796,6 @@
     (compiler-lower-spmd-function-state-isolation-ok?)
     "SPMD package, traversal, and function memo state stays owner-local under interleaving"))
 
-(test
-  compiler-lower-checked-pools-abort-lifecycle
-  (test.assert-true
-    (compiler-lower-checked-pools-abort-lifecycle-ok?)
-    "rollover abort releases deferred/materialized arenas exactly once"))
-
 (define (compiler-lower-back-half-tests-ok?) : bool
   (and
     (compiler-lower-store-place-checks-ok?)
@@ -17825,7 +17829,6 @@
     (compiler-lower-module-phase-cache-storage-ok?)
     (compiler-lower-checked-pools-state-isolation-ok?)
     (compiler-lower-spmd-function-state-isolation-ok?)
-    (compiler-lower-checked-pools-abort-lifecycle-ok?)
     (compiler-lower-type-cache-i64-keys-ok?)
     (compiler-lower-module-specialize-ok?)
     (compiler-lower-region-shape-ok?)
@@ -18024,16 +18027,12 @@
       (= handoff.source-release-expr-storage-arena 0)
       (= handoff.source-release-type-storage-arena 0)
       (= handoff.frontend-release-arena 0)
-      (not handoff.frontend-released)
-      (not handoff.rolled-over)
-      (not handoff.deferred)
-      (= handoff.deferred-expr-capacity 0)
-      (= handoff.deferred-type-capacity 0))))
+      (not handoff.frontend-released))))
 
 ;; Exercise the complete transition record without owning/destroying the active
 ;; test pool. A receives every handoff field, B must remain byte-for-byte stable,
-;; and clear must remove the context and deferred-capacity payload rather than
-;; leaving an inactive pointer into another job's pool generation.
+;; and clear must remove the context rather than leaving an inactive pointer into
+;; another job's pool generation.
 (define (compiler-lower-checked-pools-state-isolation-ok?) : bool
   (let
     [state-a : lower.CompilerLowerState (lower.compiler-lower-state-new)]
@@ -18047,13 +18046,9 @@
     (let
       [armed : lower.CompilerLowerCheckedPoolsState
         (lower.compiler-lower-state-checked-pools state-a)]
-      [_defer-second-destination : unit
+      [_release-frontend : unit
         (begin
           (set! armed.frontend-released true)
-          (set! armed.rolled-over true)
-          (set! armed.deferred true)
-          (set! armed.deferred-expr-capacity 105)
-          (set! armed.deferred-type-capacity 106)
           (lower.compiler-lower-state-set-checked-pools! state-a armed))]
       [armed-a : lower.CompilerLowerStateObservation
         (lower.compiler-lower-state-observe state-a)]
@@ -18073,11 +18068,7 @@
           (= armed.source-release-expr-storage-arena 102)
           (= armed.source-release-type-storage-arena 103)
           (= armed.frontend-release-arena 104)
-          armed.frontend-released
-          armed.rolled-over
-          armed.deferred
-          (= armed.deferred-expr-capacity 105)
-          (= armed.deferred-type-capacity 106))]
+          armed.frontend-released)]
       (lower.compiler-lower-checked-dest-pools-clear! state-a)
       (and
         armed-ok?
@@ -18091,153 +18082,6 @@
           (& (lower.compiler-lower-state-observe state-a)))
         (compiler-lower-checked-pools-state-inert? state-a)
         (compiler-lower-checked-pools-state-inert? state-b)))))
-
-(define (compiler-lower-checked-pools-test-arm-committed!
-  [state : lower.CompilerLowerState]
-  [pools : ast.AstNodePoolContext]) : unit
-  (lower.compiler-lower-checked-dest-pools-use! state pools 0 0 0 0)
-  (let
-    [handoff : lower.CompilerLowerCheckedPoolsState
-      (lower.compiler-lower-state-checked-pools state)]
-    (set! handoff.committed true)
-    (lower.compiler-lower-state-set-checked-pools! state handoff)))
-
-(define (compiler-lower-checked-pools-test-context-destroy!
-  [pools : ast.AstNodePoolContext]
-  [return-arena : i64]) : unit
-  (let
-    [base-arena : i64 (ast.ast-node-pool-context-base-arena pools)]
-    (unsafe
-      (arena.tl_arena_set return-arena))
-    (ast.ast-node-pool-context-destroy-storage! pools)
-    (unsafe
-      (arena.tl_arena_set return-arena)
-      (arena.tl_arena_destroy base-arena)
-      (arena.tl_arena_set return-arena))))
-
-;; Abort both sides of deferred materialization with real owned arenas. The
-;; driver-owned first destination is deliberately released by the test after
-;; abort, while abort itself owns the macro frontend and (when present) second
-;; destination. Completing both routes without stale state or double-destroy
-;; validates that ownership split, including the no-materialization failure edge.
-(define (compiler-lower-checked-pools-abort-lifecycle-ok?) : bool
-  (let
-    [return-arena : i64 (arena.tl_arena_current)]
-    [active-pools-before : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-capture-active)]
-    [deferred-state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
-    [deferred-base : i64 (arena.tl_arena_make)]
-    [deferred-source : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities-in-arena 8 2 deferred-base)]
-    [materialized-state : lower.CompilerLowerState
-      (lower.compiler-lower-state-new)]
-    [materialized-base : i64 (arena.tl_arena_make)]
-    [materialized-source : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities-in-arena
-        8
-        2
-        materialized-base)]
-    [retained-state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
-    [retained-base : i64 (arena.tl_arena_make)]
-    [retained-source : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities-in-arena 8 2 retained-base)]
-    [ok : bool true]
-    (compiler-lower-checked-pools-test-arm-committed!
-      deferred-state
-      deferred-source)
-    (lower.lower-checked-dest-pools-rollover-for-macro! deferred-state)
-    (let
-      [deferred : lower.CompilerLowerCheckedPoolsState
-        (lower.compiler-lower-state-checked-pools deferred-state)]
-      (unless
-        (and
-          deferred.active
-          (not deferred.committed)
-          deferred.rolled-over
-          deferred.deferred
-          (> deferred.frontend-release-arena 0)
-          (=
-            deferred.deferred-expr-capacity
-            (ast.ast-node-pool-context-expr-capacity deferred-source))
-          (=
-            deferred.deferred-type-capacity
-            (ast.ast-node-pool-context-type-capacity deferred-source)))
-        (set! ok false)))
-    (lower.compiler-lower-checked-dest-pools-abort-uncommitted! deferred-state)
-    (unless
-      (and
-        (compiler-lower-checked-pools-state-inert? deferred-state)
-        (= (arena.tl_arena_current) deferred-base))
-      (set! ok false))
-    (compiler-lower-checked-pools-test-context-destroy!
-      deferred-source
-      return-arena)
-    (compiler-lower-checked-pools-test-arm-committed!
-      materialized-state
-      materialized-source)
-    (lower.lower-checked-dest-pools-rollover-for-macro! materialized-state)
-    (let
-      [second-destination : ast.AstNodePoolContext
-        (lower.compiler-lower-checked-dest-pools-current materialized-state)]
-      [materialized : lower.CompilerLowerCheckedPoolsState
-        (lower.compiler-lower-state-checked-pools materialized-state)]
-      (unless
-        (and
-          materialized.active
-          (not materialized.committed)
-          materialized.rolled-over
-          (not materialized.deferred)
-          (> materialized.frontend-release-arena 0)
-          (not
-            (=
-              (ast.ast-node-pool-context-base-arena second-destination)
-              materialized-base)))
-        (set! ok false)))
-    (lower.compiler-lower-checked-dest-pools-abort-uncommitted!
-      materialized-state)
-    (unless
-      (and
-        (compiler-lower-checked-pools-state-inert? materialized-state)
-        (= (arena.tl_arena_current) materialized-base))
-      (set! ok false))
-    (compiler-lower-checked-pools-test-context-destroy!
-      materialized-source
-      return-arena)
-    (compiler-lower-checked-pools-test-arm-committed!
-      retained-state
-      retained-source)
-    (lower.lower-checked-dest-pools-rollover-for-macro! retained-state)
-    (lower.lower-checked-dest-pools-retain-macro-source!
-      retained-state
-      retained-source)
-    (let
-      [retained : lower.CompilerLowerCheckedPoolsState
-        (lower.compiler-lower-state-checked-pools retained-state)]
-      (unless
-        (and
-          (not retained.active)
-          retained.committed
-          retained.frontend-released
-          (not retained.rolled-over)
-          (not retained.deferred)
-          (= retained.frontend-release-arena 0)
-          (= retained.deferred-expr-capacity 0)
-          (= retained.deferred-type-capacity 0)
-          (=
-            (ast.ast-node-pool-context-base-arena
-              (lower.compiler-lower-checked-pools-context retained))
-            retained-base))
-        (set! ok false)))
-    (lower.compiler-lower-checked-dest-pools-clear! retained-state)
-    (unless
-      (compiler-lower-checked-pools-state-inert? retained-state)
-      (set! ok false))
-    (unsafe
-      (ast.ast-node-pool-context-install! active-pools-before))
-    (compiler-lower-checked-pools-test-context-destroy!
-      retained-source
-      return-arena)
-    ok))
 
 (define (compiler-lower-profile-spmd-identity-serializations-value
   [_state : lower.CompilerLowerState]) : i64
@@ -19206,8 +19050,8 @@
   (let
     [cases : (Array String 2)
       (array
-        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_bad : (-> unit) (lambda () : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))"
-        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_ok : (-> unit) (lambda () : unit unit)] unit) (let [_bad : (-> unit) (lambda () : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))")]
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))"
+        "(defmacro (wrap [body : Expr]) : Expr body) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (wrap (foreach ([i : i64 0 0]) unit)) (let [_ok : (-> unit) (lambda () : unit unit)] unit) (let [_bad : (-> (__tl_dyn-array i64) unit) (lambda ([out : (__tl_dyn-array i64)]) : unit (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1)))))] unit) (wrap (foreach ([k : i64 0 1]) unit))))")]
     (for [index (iterator.range 0 (array-length cases))]
       (let
         [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
@@ -20871,6 +20715,7 @@
           compact-pair-type
           compact-maybe-f64-type)
         fns
+        (tli.tli-fn-rows-empty)
         vals
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
@@ -20915,6 +20760,7 @@
             (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))
             (tli.TliType.I64)
             0))
+        (tli.tli-fn-rows-empty)
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
         (__tl_make-array tli.TliDispatchDecl 0)
@@ -21529,16 +21375,12 @@
   (let
     [ext-builder : lower.LowerDeferredHydratedExternBuilder
       (lower.lower-deferred-hydrated-extern-builder-new)]
-    [type-builder : lower.LowerDeferredHydratedTypeBuilder
-      (lower.lower-deferred-hydrated-type-builder-new)]
     [idx-builder : lower.LowerDeclIndexBuilder
       (lower.lower-decl-index-builder-with-capacity 0)]
     (test.assert-true
       (and
         (= ext-builder.len 0)
         (= (array-length ext-builder.slots) 0)
-        (= type-builder.len 0)
-        (= (array-length type-builder.slots) 0)
         (= idx-builder.len 0)
         (= (array-length idx-builder.slots) 0))
       "builders start empty with zero backing allocation")
@@ -21551,17 +21393,10 @@
           (lower.LowerDeferredHydratedKind.Extern)
           (+ i 1000)
           (+ i 2000))))
-    (for [i (iterator.range 0 100)]
-      (lower.lower-deferred-hydrated-type-builder-push!
-        (&mut type-builder)
-        (lower.LowerDeferredHydratedType (+ i 5) (+ i 500))))
     (for [i (iterator.range 0 50)]
       (lower.lower-decl-index-builder-push! (&mut idx-builder) (* i 7)))
     (test.assert-true
-      (and
-        (= ext-builder.len 200)
-        (= type-builder.len 100)
-        (= idx-builder.len 50))
+      (and (= ext-builder.len 200) (= idx-builder.len 50))
       "geometric builders track exact live lengths across doublings")
     (for [i (iterator.range 0 200)]
       (let
@@ -21574,12 +21409,6 @@
             (= row.symbol-id (+ i 1000))
             (= row.source-id (+ i 2000)))
           "deferred extern builder preserves insertion order")))
-    (for [i (iterator.range 0 100)]
-      (let
-        [row : lower.LowerDeferredHydratedType (array-ref type-builder.slots i)]
-        (test.assert-true
-          (and (= row.module-id (+ i 5)) (= row.name-id (+ i 500)))
-          "deferred type builder preserves insertion order")))
     (for [i (iterator.range 0 50)]
       (test.assert-true
         (= (array-ref idx-builder.slots i) (* i 7))
@@ -23999,6 +23828,7 @@
         (__tl_make-array tli.TliParam 0)
         (tli.TliType.I64)
         0))
+    (tli.tli-fn-rows-empty)
     (__tl_make-array tli.TliValueDecl 0)
     (__tl_make-array tli.TliMacroHandle 0)
     (__tl_make-array tli.TliDispatchDecl 0)

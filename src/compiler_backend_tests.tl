@@ -2004,6 +2004,45 @@
         (asm-has? output.fixups "data 0 _tl_table .L_tl_array_data__tl_table\n"))]
     [(Err _) false]))
 
+;; One label's run holds several slots, with other words and bytes between them.
+(define (compiler-backend-pic-shared-label-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (backend.compiler-backend-pic-asm
+    ".data\n.L_a:\n    .byte 1\n.L_b:\n    .byte 2,3,4,5,6,7,8\n.L_slots:\n    .quad .L_a\n    .quad 1\n    .quad .L_b\n    .byte 9,0,0,0,0,0,0,0\n    .quad .L_a\n    .balign 8\n.L_next:\n    .quad .L_b\n"
+    target)
+    [(Ok output)
+      (and
+        (string.eq
+          (& output.fixups)
+          "typelisp-pic-fixups v1\ndata 8 .L_slots .L_a\ndata 24 .L_slots .L_b\ndata 40 .L_slots .L_a\ndata 48 .L_next .L_b\n")
+        (asm-has?
+          output.asm
+          ".L_slots:\n    .quad 0\n    .quad 1\n    .quad 0\n    .byte 9,0,0,0,0,0,0,0\n    .quad 0\n"
+          ".L_next:\n    .quad 0\n"))]
+    [(Err _) false]))
+
+(define (compiler-backend-pic-string-array-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (backend.compiler-backend-emit-source-pic-for-target
+    "(define names : (Array String 4) (array \"left\" \"\" \"right\" \"left\"))
+(define (main) : i64 (length (array-ref names 0)))"
+    target)
+    [(Ok output)
+      (let
+        [left (be_facts.compiler-backend-string-data-label "left")]
+        [right (be_facts.compiler-backend-string-data-label "right")]
+        [site " .L_tl_array_data__tl_names "]
+        (and
+          (=
+            (backend.compiler-backend-string-count
+              output.fixups
+              " .L_tl_array_data__tl_names .L_tl_str_data_")
+            3)
+          (asm-has? output.fixups (str_cat.str-cat "data 8" site left "\n"))
+          (asm-has? output.fixups (str_cat.str-cat "data 40" site right "\n"))
+          (asm-has? output.fixups (str_cat.str-cat "data 56" site left "\n"))))]
+    [(Err _) false]))
+
 (define (compiler-backend-pic-invalid-slot-rejected?
   [target : be_state.CompilerBackendTarget]
   [text : (& str)]) : bool
@@ -2021,6 +2060,8 @@
     (compiler-backend-pic-extern-reject-ok? target)
     (compiler-backend-pic-final-layout-ok? target)
     (compiler-backend-pic-static-array-ok? target)
+    (compiler-backend-pic-shared-label-ok? target)
+    (compiler-backend-pic-string-array-ok? target)
     (compiler-backend-pic-invalid-slot-rejected?
       target
       ".data\n.L_target:\n    .byte 0\n.L_slot:\n    .quad .L_target\n")
@@ -2032,7 +2073,10 @@
       ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .long .L_target\n")
     (compiler-backend-pic-invalid-slot-rejected?
       target
-      ".data\n.L_target:\n    .quad 0\n    .quad .L_target\n")
+      ".data\n.L_target:\n    .quad 0\n    .balign 8\n    .quad .L_target\n")
+    (compiler-backend-pic-invalid-slot-rejected?
+      target
+      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .quad  .L_target\n")
     (compiler-backend-pic-invalid-slot-rejected?
       target
       ".text\n.L_target:\n    .quad .L_target\n")))
@@ -24351,6 +24395,48 @@ entry:
   (test.assert-true
     (compiler-backend-gep-load-cmp-branch-emergency-preserved-ok?)
     "a GAP9 compare's emergency base scratch clobbered the register rhs"))
+
+;; #12497: the same for the plain load+compare+branch fold.
+(test
+  backend-load-cmp-branch-emergency-scratch-preserves-operand
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-emergency-ctx-asm
+        "load_cmp_branch_emergency"
+        (irt.instrs
+          "%1 = mov 1 : i64
+           %2 = mov 2 : i64
+           %3 = mov 3 : i64
+           %4 = mov 4 : i64
+           %5 = mov 5 : i64
+           %6 = mov 6 : i64
+           %7 = mov 7 : i64
+           %8 = mov 8 : i64
+           %9 = mov 9 : i64
+           %21 = load %0 : i64
+           %22 = lt %21, %1 : i64
+           branch %22, lo, hi")
+        (irt.blocks
+          "lo:
+             %30 = mov %1 : i64
+             %31 = mov %2 : i64
+             %32 = mov %3 : i64
+             %33 = mov %4 : i64
+             %34 = mov %5 : i64
+             %35 = mov %6 : i64
+             %36 = mov %7 : i64
+             %37 = mov %8 : i64
+             %38 = mov %9 : i64
+             return
+           hi:
+             return")
+        (reg-homes
+          "%1=%r9 %2=%rcx %3=%rdx %4=%r10 %5=%r11 %6=%r8 %7=%rsi %8=%rdi %9=%rax")
+        40
+        13)
+      (has "    cmpq %r9, (%")
+      (lacks "    movq -8(%rbp), %r9\n" "    cmpq %r9, (%r9)\n"))
+    "a load compare's emergency pointer scratch clobbered the register rhs"))
 
 (define (compiler-backend-copy-bytes-direct-home-shape-ok?) : bool
   (let

@@ -810,12 +810,12 @@ sh mkdir -p "{{dir}}/fallback/src" && cp "{{work}}/semantic-fallback.tl" "{{dir}
 sh chmod +x "{{work}}/no-assembler-bin/as" "{{work}}/no-assembler-bin/ar"
 exec env PATH="{{work}}/no-assembler-bin:$PATH" "{{compiler}}" build --manifest-path "{{dir}}/package/typelisp.pkg" --target linux-x86_64 --opt-level 0 --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 stderr empty
-stdout contains Built {{dir}}/package/vendor/math/target/dev/libdirect_object_math.a
+stdout contains Built {{dir}}/package/vendor/math/target/dev/deps/libdirect_object_math.a
 stdout contains Built {{dir}}/package/target/dev/direct_object_pkg
-test -s "{{dir}}/package/vendor/math/target/dev/libdirect_object_math.a"
+test -s "{{dir}}/package/vendor/math/target/dev/deps/libdirect_object_math.a"
 test -x "{{dir}}/package/target/dev/direct_object_pkg"
 # Package archive symbols hex-escape hyphens in the declaration name.
-exec nm "{{dir}}/package/vendor/math/target/dev/libdirect_object_math.a"
+exec nm "{{dir}}/package/vendor/math/target/dev/deps/libdirect_object_math.a"
 stdout contains unused_2darchive_2dfn
 exec nm "{{dir}}/package/target/dev/direct_object_pkg"
 stdout not-contains unused_2darchive_2dfn
