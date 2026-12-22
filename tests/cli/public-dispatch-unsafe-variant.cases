@@ -198,8 +198,9 @@ run build --manifest-path "{{dir}}/app/typelisp.pkg"
 exit nonzero
 stderr contains error[E0219]: typecheck: defdispatch variant d.bad is an unsafe callable
 
-# One bare name declared safe and unsafe in different modules. A safe function
-# precedes each dispatch, so the declaration walk batches it first.
+# One bare name declared safe and unsafe in different modules. The function with
+# a String parameter ahead of each dispatch is one the declaration walk batches,
+# whose pending state once hid the dispatch's error.
 case dispatch-unsafe-variant-same-name
 opt -
 mode -
@@ -218,26 +219,28 @@ end-file
 file use/local-safe.tl
 (import u)
 (define (fa [x : i64]) : i64 (+ x 1))
+(define (batched [s : String]) : i64 2)
 (defdispatch pick (scalar @scalar@) (avx2 @avx2@) (avx512 @avx512@))
 (define (main) : i64 (pick 41))
 end-file
 file use/local-unsafe.tl
 (import s)
-(define (first [x : i64]) : i64 x)
 (unsafe (define (fa [x : i64]) : i64 x))
+(define (batched [s : String]) : i64 2)
 (defdispatch pick (scalar @scalar@) (avx2 @avx2@) (avx512 @avx512@))
 (define (main) : i64 (pick 41))
 end-file
 file use/two-modules.tl
 (import u)
 (import s)
-(define (first [x : i64]) : i64 x)
+(define (batched [s : String]) : i64 2)
 (defdispatch pick (scalar @scalar@) (avx2 @avx2@) (avx512 @avx512@))
 (define (main) : i64 (pick 41))
 end-file
 file use/control.tl
 (import s)
 (define (fa [x : i64]) : i64 (+ x 1))
+(define (batched [s : String]) : i64 2)
 (defdispatch pick (scalar s.fa) (avx2 fa) (avx512 fa))
 (define (main) : i64 (pick 41))
 end-file
@@ -261,30 +264,32 @@ file app/src/main.tl
 (import du.src.lib as u)
 (import ds.src.lib as s)
 (define (fa [x : i64]) : i64 (+ x 1))
+(define (batched [s : String]) : i64 2)
 (defdispatch pick (scalar @scalar@) (avx2 @avx2@) (avx512 @avx512@))
 (define (main) : i64 (+ (- (s.fa 0) 1) (pick 41)))
 end-file
 file app/control.tl
 (import ds.src.lib as s)
 (define (fa [x : i64]) : i64 (+ x 1))
+(define (batched [s : String]) : i64 2)
 (defdispatch pick (scalar s.fa) (avx2 fa) (avx512 fa))
 (define (main) : i64 (pick 41))
 end-file
-sh cd "{{dir}}" && sed -i "s/@{{each}}@/u.fa/; s/@[a-z0-9]*@/fa/g" use/local-safe.tl app/src/main.tl && sed -i "s/@{{each}}@/fa/; s/@[a-z0-9]*@/s.fa/g" use/local-unsafe.tl && sed -i "s/@{{each}}@/u.fa/; s/@[a-z0-9]*@/s.fa/g" use/two-modules.tl && mkdir source && cp use/*.tl mods/u.tl mods/s.tl source
+sh cd "{{dir}}" && sed -i "s/@{{each}}@/u.fa/; s/@[a-z0-9]*@/fa/g" use/local-safe.tl app/src/main.tl && sed -i "s/@{{each}}@/fa/; s/@[a-z0-9]*@/s.fa/g" use/local-unsafe.tl && sed -i "s/@{{each}}@/u.fa/; s/@[a-z0-9]*@/s.fa/g" use/two-modules.tl && mkdir from-source && cp use/local-safe.tl use/local-unsafe.tl use/two-modules.tl use/control.tl mods/u.tl mods/s.tl from-source
 step source-local-safe
-run check "{{dir}}/source/local-safe.tl"
+run check "{{dir}}/from-source/local-safe.tl"
 exit 1
 stderr contains error[E0219]: typecheck: defdispatch variant u.fa is an unsafe callable
 step source-local-unsafe
-run check "{{dir}}/source/local-unsafe.tl"
+run check "{{dir}}/from-source/local-unsafe.tl"
 exit 1
 stderr contains error[E0219]: typecheck: defdispatch variant fa is an unsafe callable
 step source-two-modules
-run check "{{dir}}/source/two-modules.tl"
+run check "{{dir}}/from-source/two-modules.tl"
 exit 1
 stderr contains error[E0219]: typecheck: defdispatch variant u.fa is an unsafe callable
 step source-control
-run build "{{dir}}/source/control.tl" -o "{{dir}}/control{{exe}}"
+run build "{{dir}}/from-source/control.tl" -o "{{dir}}/control{{exe}}"
 stderr empty
 exec "{{dir}}/control{{exe}}"
 exit 42
@@ -315,6 +320,23 @@ step package-control
 sh cp "{{dir}}/app/control.tl" "{{dir}}/app/src/main.tl"
 run run --manifest-path "{{dir}}/app/typelisp.pkg"
 exit 42
+
+case dispatch-unsafe-variant-same-name-pointer
+opt -
+mode -
+file m.tl
+(module m)
+(unsafe (define (fa [p : (Ptr i64)]) : i64 (unsafe (ptr-read p))))
+end-file
+file main.tl
+(import m)
+(define (fa [p : (Ptr i64)]) : i64 2)
+(defdispatch pick (avx2 m.fa) (scalar fa))
+(define (main) : i64 (pick (ptr-null : (Ptr i64))))
+end-file
+run build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0219]: typecheck: defdispatch variant m.fa is an unsafe callable
 
 case dispatch-unsafe-wrapper-rejected
 opt -
