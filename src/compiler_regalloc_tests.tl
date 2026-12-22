@@ -7304,65 +7304,50 @@
       ;; Static address materialisations: admitted at any word type, unchanged.
       (reg.compiler-reg-remat-recompute-value?
         (& (GlobalAddr (ir.compiler-ir-test-symbol "global")))
-        (& (U64))
-        false)
+        (& (U64)))
       (reg.compiler-reg-remat-recompute-value?
         (& (Function (ir.compiler-ir-test-symbol "fn")))
-        (& (U64))
-        false)
+        (& (U64)))
       (reg.compiler-reg-remat-recompute-value?
         (& (String (ir.compiler-ir-payload "s")))
-        (& (String))
-        false)
+        (& (String)))
       ;; W3 step (a): integer/bool/char literals at a type whose reload is
       ;; bit-identical to the immediate materialisation.
       (reg.compiler-reg-remat-recompute-value?
         (& (I64 7))
-        (& (compiler-reg-i64-ty))
-        false)
-      (reg.compiler-reg-remat-recompute-value? (& (I64 0)) (& (U64)) false)
+        (& (compiler-reg-i64-ty)))
+      (reg.compiler-reg-remat-recompute-value? (& (I64 0)) (& (U64)))
       (reg.compiler-reg-remat-recompute-value?
         (& (I64 -1))
-        (& (compiler-reg-i64-ty))
-        false)
-      (reg.compiler-reg-remat-recompute-value?
-        (& (Bool false))
-        (& (Bool))
-        false)
+        (& (compiler-reg-i64-ty)))
+      (reg.compiler-reg-remat-recompute-value? (& (Bool false)) (& (Bool)))
       (reg.compiler-reg-remat-recompute-value?
         (& (Bool true))
-        (& (compiler-reg-i64-ty))
-        false)
-      (reg.compiler-reg-remat-recompute-value? (& (Char 'x')) (& (Char)) false)
+        (& (compiler-reg-i64-ty)))
+      (reg.compiler-reg-remat-recompute-value? (& (Char 'x')) (& (Char)))
       ;; NEGATIVE GATE. A narrow var reloads sign/zero-EXTENDED from its slot
       ;; (movslq / movzbq), so an i64 literal homed there is not reproduced by
       ;; `movl $K` and must be refused.
-      (not
-        (reg.compiler-reg-remat-recompute-value? (& (I64 7)) (& (I32)) false))
-      (not (reg.compiler-reg-remat-recompute-value? (& (I64 7)) (& (U8)) false))
-      (not
-        (reg.compiler-reg-remat-recompute-value? (& (Char 'x')) (& (U8)) false))
+      (not (reg.compiler-reg-remat-recompute-value? (& (I64 7)) (& (I32))))
+      (not (reg.compiler-reg-remat-recompute-value? (& (I64 7)) (& (U8))))
+      (not (reg.compiler-reg-remat-recompute-value? (& (Char 'x')) (& (U8))))
       ;; NEGATIVE GATE. A literal in a register-GROUP / handle type is refused:
       ;; the backend errors on a rematerialised group var.
-      (not
-        (reg.compiler-reg-remat-recompute-value? (& (I64 0)) (& (String)) false))
+      (not (reg.compiler-reg-remat-recompute-value? (& (I64 0)) (& (String))))
       ;; NEGATIVE GATE. No scalar backend materialisation for f64, and a LOAD
       ;; of a global cell is not a static value.
       (not
         (reg.compiler-reg-remat-recompute-value?
           (& (F64 0x3ff0000000000000))
-          (& (compiler-reg-f64-ty))
-          false))
+          (& (compiler-reg-f64-ty))))
       (not
         (reg.compiler-reg-remat-recompute-value?
           (& (Global (ir.compiler-ir-test-symbol "global")))
-          (& (compiler-reg-i64-ty))
-          false))
+          (& (compiler-reg-i64-ty))))
       (not
         (reg.compiler-reg-remat-recompute-value?
           (& (Var 0))
-          (& (compiler-reg-i64-ty))
-          false)))))
+          (& (compiler-reg-i64-ty)))))))
 
 ;; End-to-end for the assignment-level rewrite: a SPILLED single-def literal
 ;; becomes CompilerRegLocation.Remat (so its def store dies and every use
@@ -7386,7 +7371,7 @@
             (& func)
             empty-coalesce
             (& (live.compiler-live-set-empty))
-            false
+            (& (__tl_make-array i64 0))
             vars)]
         (match (reg.compiler-reg-assignment-table-lookup rewritten var)
           [(Some location) location]
@@ -7526,19 +7511,16 @@
         (not
           (reg.compiler-reg-remat-recompute-value?
             (& cell)
-            (& (compiler-reg-i64-ty))
-            false))]
+            (& (compiler-reg-i64-ty))))]
       (compiler-reg-seed-frozen-globals!
         "global @frozen : i64 = 7\nfunction @main() -> unit vars 0 {\nentry:\nreturn\n}")
       (let
         [seeded? : bool
           (reg.compiler-reg-remat-recompute-value?
             (& cell)
-            (& (compiler-reg-i64-ty))
-            false)]
+            (& (compiler-reg-i64-ty)))]
         [narrow-refused? : bool
-          (not
-            (reg.compiler-reg-remat-recompute-value? (& cell) (& (I32)) false))]
+          (not (reg.compiler-reg-remat-recompute-value? (& cell) (& (I32))))]
         [mov-remat? : bool
           (match (compiler-reg-remat-assignment-spill-location
             (compiler-reg-remat-frozen-global-function false)
@@ -7559,8 +7541,7 @@
             (not
               (reg.compiler-reg-remat-recompute-value?
                 (& cell)
-                (& (compiler-reg-i64-ty))
-                false))]
+                (& (compiler-reg-i64-ty))))]
           [written-load-refused? : bool
             (not
               (compiler-reg-location-remat?
@@ -7579,6 +7560,116 @@
             load-remat?
             written-refused?
             written-load-refused?))))))
+
+;; Whether the allocator folds the cell load into `%1` of `body` is `want`.
+(cfg
+  test
+  (define (compiler-reg-cell-fold-is?
+    [label : String]
+    [body : String]
+    [want : bool]) : bool
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          (str_cat.str-cat
+            "function @f(p=%0:i64) -> i64 vars 8 {\nentry:\n"
+            body
+            "\n}"))]
+      [folded : (__tl_dyn-array i64)
+        (reg.compiler-reg-folded-cell-loads (& func))]
+      [got : bool (reg.compiler-reg-marked? (& folded) 1)]
+      (unless (= got want) (io.eprintln "cell fold: {}" (& label)))
+      (= got want))))
+
+;; A load that folds is read at its use, so nothing may change the cell first, and
+;; a cell that anything can write is read once.
+(cfg
+  test
+  (define (compiler-reg-cell-folds-ok?) : bool
+    (begin
+      (compiler-reg-seed-frozen-globals!
+        "global @written : i64 = 7\nglobal @kept : i64 = 7\nglobal @own_float : f64 = 0\nglobal @narrow : i32 = 7\nglobal @pair : i64 = 7 inline 16 8\nfunction @main() -> unit vars 0 {\nentry:\nreturn\n}")
+      (reg.compiler-reg-add-nonfrozen-global!
+        (ir.compiler-ir-symbol-id (ir.compiler-ir-test-symbol "written")))
+      (let
+        [ok : bool true]
+        (for [row
+          (array
+            (compiler-reg-cell-fold-is?
+              "folds: one use"
+              "%1 = load &@written : i64\n%2 = mul %0, 7 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
+              true)
+            (compiler-reg-cell-fold-is?
+              "folds: a cell of another object, one use"
+              "%1 = load &@foreign : i64\n%2 = mul %0, 7 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
+              true)
+            (compiler-reg-cell-fold-is?
+              "folds: two uses of a cell nothing writes"
+              "%1 = load &@kept : i64\n%2 = mul %0, %1 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
+              true)
+            (compiler-reg-cell-fold-is?
+              "folds: own float"
+              "%1 = load &@own_float : f64\n%2 = cast %0 : i64 to f64\n%3 = sub %2, %1 : f64\n%4 = cast %3 : f64 to i64\nreturn %4"
+              true)
+            (compiler-reg-cell-fold-is?
+              "folds: index of a check, its last use"
+              "%1 = load &@written : i64\nbounds_check %1, 8 message \"ok\"\nreturn %0"
+              true)
+            (compiler-reg-cell-fold-is?
+              "stays: two uses of a written cell"
+              "%1 = load &@written : i64\n%2 = mul %0, %1 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: two uses of another object's cell"
+              "%1 = load &@foreign : i64\n%2 = mul %0, %1 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: a use behind the check that saw it"
+              "%1 = load &@kept : i64\nbounds_check %1, 8 message \"ok\"\n%3 = sub %0, %1 : i64\nreturn %3"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: a store of the cell between"
+              "%1 = load &@written : i64\nstore @written, %0 : i64\n%3 = sub %0, %1 : i64\nreturn %3"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: a store through a pointer between"
+              "%1 = load &@written : i64\nstore_ptr %0, 3 : i64\n%3 = sub %0, %1 : i64\nreturn %3"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: a call between"
+              "%1 = load &@written : i64\n%2 = call main() : unit\n%3 = sub %0, %1 : i64\nreturn %3"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: one instruction reads it twice"
+              "%1 = load &@written : i64\n%3 = mul %1, %1 : i64\nreturn %3"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: a divisor is checked, then used"
+              "%1 = load &@written : i64\n%3 = div %0, %1 : i64\nreturn %3"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: a use in another block"
+              "%1 = load &@written : i64\njump next\nnext:\n%3 = sub %0, %1 : i64\nreturn %3"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: two definitions"
+              "%1 = load &@written : i64\n%3 = sub %0, %1 : i64\n%1 = mov 4 : i64\nreturn %3"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: a float of another object"
+              "%1 = load &@foreign_float : f64\n%2 = cast %0 : i64 to f64\n%3 = sub %2, %1 : f64\n%4 = cast %3 : f64 to i64\nreturn %4"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: a narrow cell"
+              "%1 = load &@narrow : i32\n%2 = cast %0 : i64 to i32\n%3 = sub %2, %1 : i32\n%4 = cast %3 : i32 to i64\nreturn %4"
+              false)
+            (compiler-reg-cell-fold-is?
+              "stays: the first word of an aggregate, read twice"
+              "%1 = load &@pair : i64\n%2 = mul %0, %1 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
+              false))]
+          (unless row (set! ok false)))
+        (reg.compiler-reg-frozen-globals-begin!)
+        ok))))
 
 (cfg
   test
@@ -8191,7 +8282,7 @@
             (& func)
             test-identity-coalesce
             (& (live.compiler-live-set-empty))
-            true
+            (& (__tl_make-array i64 0))
             3))]
       (match (reg.compiler-reg-assignment-lookup rewritten 0)
         [(Some (Spill _)) true]
@@ -17590,6 +17681,7 @@
     (cfg test (compiler-reg-remat-literal-assignment-ok?) true)
     (cfg test (compiler-reg-remat-frozen-global-ok?) true)
     (cfg test (compiler-reg-shared-global-not-frozen-ok?) true)
+    (cfg test (compiler-reg-cell-folds-ok?) true)
     (cfg test (compiler-reg-remat-discount-weights-ok?) true)
     (cfg test (compiler-reg-remat-spill-weight-eviction-ok?) true)
     (cfg test (compiler-reg-remat-parameters-poisoned-ok?) true)

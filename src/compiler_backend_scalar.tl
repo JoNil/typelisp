@@ -4612,10 +4612,17 @@
   [backend-state : be_state.CompilerBackendState]) : String
   (match value
     [(Var id)
-      (compiler-backend-float-value-stack-address
+      (match (be_operand.compiler-backend-emit-assignment-lookup
+        backend-state
         assignments
-        (Var id)
-        backend-state)]
+        id)
+        [(Some (RematLoad name))
+          (be_operand.compiler-backend-remat-load-operand backend-state name)]
+        [_
+          (compiler-backend-float-value-stack-address
+            assignments
+            (Var id)
+            backend-state)])]
     [(Global name)
       (str_cat.str-cat
         (be_operand.compiler-backend-state-global-symbol-id backend-state name)

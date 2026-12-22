@@ -3393,6 +3393,20 @@
                   (set! (array-ref pending-copy-buckets len) bucket)
                   (__tl_array-push! pending-copy-buckets bucket))
                 (set! (deref pending-copy-len) (+ len 1)))))))]
+    ;; A direct load is no writer. An aggregate is one through its elements, so the
+    ;; allocator keeps no aggregate among its cells (compiler-reg-own-globals).
+    [(Load _ (GlobalAddr name) _)
+      (match (compiler_ir_types.compiler-ir-cell-use instr false)
+        [(DirectLoad)
+          (be_state.compiler-backend-program-collections-add-reference!
+            collections
+            name
+            be_state.compiler-backend-reference-address)]
+        [_
+          (compiler-backend-collect-global-addr-collections!
+            collections
+            name
+            be_state.compiler-backend-reference-address)])]
     [(or (BinOp _ _ lhs rhs _) (Gep _ lhs rhs _) (StorePtr lhs rhs _)
          (StoreOwned lhs rhs _) (BoundsCheck lhs rhs _)
          (MaskBinOp _ _ lhs rhs _) (VectorLoad _ lhs rhs _ _)

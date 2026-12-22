@@ -4728,6 +4728,28 @@
     (compiler-ir-defined-cells globals externs)
     (ir_i64_i64_map.with-capacity 8)))
 
+;; What an instruction that names `&@g` does with the address.
+(defenum CompilerIrCellUse
+  ;; `load &@g`: reads g here, and the address goes nowhere else.
+  (DirectLoad)
+  ;; `store_ptr &@g, v`: writes g here, and the address goes nowhere else.
+  (DirectStore)
+  ;; g is an aggregate in memory and `&@g` its value. Who can write it is a
+  ;; question about pointers, not about this name.
+  (Aggregate)
+  ;; The address of a word cell goes on, so any pointer may write g.
+  (Exposed))
+
+;; The one rule for whether naming `&@g` lets something else write g.
+(define (compiler-ir-cell-use [instr : (& CompilerIrInstr)] [aggregate? : bool]) : CompilerIrCellUse
+  (if aggregate?
+    (Aggregate)
+    (match instr
+      [(Load _ (GlobalAddr _) _) (DirectLoad)]
+      [(StorePtr (GlobalAddr _) (GlobalAddr _) _) (Exposed)]
+      [(StorePtr (GlobalAddr _) _ _) (DirectStore)]
+      [_ (Exposed)])))
+
 (define (compiler-ir-spmd-private-call-callee-error
   [functions : (& CompilerIrFunctionSeq)]
   [private-index : (& private-index ir_i64_i64_map.Map)]

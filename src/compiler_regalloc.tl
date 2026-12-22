@@ -13824,8 +13824,7 @@
 ;; (no scalar backend support) must never be rematerialised here.
 (define (compiler-reg-remat-recompute-value?
   [value : (& ir.CompilerIrValue)]
-  [ty : (& ast.AstType)]
-  [cells-clean : bool]) : bool
+  [ty : (& ast.AstType)]) : bool
   (match value
     [(or (GlobalAddr _) (Function _) (String _) (StrDesc _) (Bytes _)) true]
     ;; W3 step (c). A read of a FROZEN global cell recomputes as
@@ -13833,26 +13832,245 @@
     ;; and one a compare can fold outright (compiler-backend-compare-memory-
     ;; operand). Word width only: the cell read always materialises the full
     ;; 8 bytes, while a narrow var reloads sign/zero-extended from its slot.
-    ;; R5 widens the CAPABILITY (not the discount) from "frozen for the whole
-    ;; program" to "no instruction of THIS function can write a global cell":
-    ;; with only element stores left, the cell no execution reaches can change
-    ;; between the defining read and any later use, so `movq g(%rip), %r` at the
-    ;; use is the same word -- and a compare folds it outright.
     [(Global name)
-      (and
-        (compiler-reg-remat-word-int-type? ty)
-        (or
-          cells-clean
-          (compiler-reg-global-frozen? (ir.compiler-ir-symbol-id name))))]
+      (or
+        (compiler-reg-remat-cell? name ty)
+        ;; An aggregate's value is its address, which no write changes.
+        (and
+          (compiler-reg-remat-word-int-type? ty)
+          (compiler-reg-own-global-is?
+            (ir.compiler-ir-symbol-id name)
+            compiler-reg-own-aggregate)))]
     [_ (compiler-reg-remat-recompute-literal? value ty)]))
 
-;; Record the recompute home of each eligible single-definition move or load.
+;; Whether the cell `name`, read at type `ty`, may be read again at any later use.
+;; A function without a write of its own proves nothing here: another thread, or
+;; another object, can write a cell between two reads (#12603).
+(define (compiler-reg-remat-cell? [name : i64] [ty : (& ast.AstType)]) : bool
+  (and
+    (compiler-reg-remat-word-int-type? ty)
+    (compiler-reg-global-frozen? (ir.compiler-ir-symbol-id name))))
+
+;; FOLDED CELL LOADS. `%x = load &@g` whose uses read the cell themselves,
+;; `op g(%rip), %r`, needs no register. The load then happens at the use, which is
+;; the same read only while nothing may write memory in between: a store, also one
+;; through a pointer, or a call. Another thread or object may write g at any time,
+;; so a cell that anything can write is still read exactly once.
+;; How far past a cell load its last use may stand.
+(define compiler-reg-cell-fold-window : i64
+  16)
+
+(define (compiler-reg-value-is-var?
+  [value : (& ir.CompilerIrValue)]
+  [var : i64]) : bool
+  (match value
+    [(Var id) (= id var)]
+    [_ false]))
+
+(define (compiler-reg-instr-reads-var?
+  [instr : (& ir.CompilerIrInstr)]
+  [var : i64]) : bool
+  (let
+    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+    [count : i64 (live.compiler-live-instr-use-ids! instr)]
+    (when
+      (< count 0)
+      (return
+        (live.compiler-live-set-contains?
+          (& (live.compiler-live-instr-uses instr))
+          var)))
+    (for [index (iterator.range 0 count)]
+      (when (= (array-ref ids index) var) (return true)))
+    false))
+
+;; The first instruction after `at`, in the same block and before `end`, that reads
+;; `var`, if nothing between them may write memory; else -1.
+(define (compiler-reg-clean-use-after
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [at : i64]
+  [end : i64]
+  [var : i64]) : i64
+  (for [index (iterator.range (+ at 1) end)]
+    (let
+      [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+      (when (compiler-reg-instr-reads-var? instr var) (return index))
+      (when (compiler-reg-remat-instr-mutates-memory? instr) (return -1))))
+  -1)
+
+;; A type whose cell an instruction can read at the width it was loaded at.
+(define (compiler-reg-cell-fold-type? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (I64) (U64) (F64) (F32)) true]
+    [_ false]))
+
+;; Whether `op` reads each operand once. An integer division and a checked shift
+;; read theirs twice: the check, and then the operation that relies on it.
+(define (compiler-reg-cell-fold-op?
+  [op : (& ir.CompilerIrBinOp)]
+  [float? : bool]) : bool
+  (match op
+    [(or (Add) (Sub) (Mul) (Eq) (Ne) (Lt) (Le) (Gt) (Ge)) true]
+    [(or (BitAnd) (BitOr) (BitXor)) (not float?)]
+    [(Div) float?]
+    [_ false]))
+
+;; Whether at most one of `args` is `var`.
+(define (compiler-reg-args-name-once?
+  [args : (& ir.CompilerIrCallArgs)]
+  [var : i64]) : bool
+  (match args
+    [(or (Nil) (One _)) true]
+    [(Two pair)
+      (not
+        (and
+          (compiler-reg-value-is-var? (& pair.first) var)
+          (compiler-reg-value-is-var? (& pair.second) var)))]
+    [(or (Array _) (Sret _))
+      (match (ir.compiler-ir-call-args-slice args)
+        [(Some values)
+          (let
+            [seen : i64 0]
+            (for [index (iterator.range 0 (array-length values))]
+              (when
+                (compiler-reg-value-is-var? (& (array-ref values index)) var)
+                (+= seen 1)))
+            (<= seen 1))]
+        [(None) true])]))
+
+;; Whether `instr` can read `var`, a cell's value, straight from the cell, and does
+;; so once. A guard's operand may have no use after it (`last?`): that use relies
+;; on the value the guard saw.
+(define (compiler-reg-cell-operand-ok?
+  [instr : (& ir.CompilerIrInstr)]
+  [var : i64]
+  [float? : bool]
+  [last? : bool]) : bool
+  (match instr
+    [(BinOp _ op lhs rhs _)
+      (and
+        (compiler-reg-cell-fold-op? op float?)
+        (not
+          (and
+            (compiler-reg-value-is-var? lhs var)
+            (compiler-reg-value-is-var? rhs var))))]
+    [(BoundsCheck index length _)
+      (and
+        last?
+        (not float?)
+        (not
+          (and
+            (compiler-reg-value-is-var? index var)
+            (compiler-reg-value-is-var? length var))))]
+    [(Call _ _ args _)
+      (and (not float?) (compiler-reg-args-name-once? args var))]
+    [_ false]))
+
+;; Whether every use of the word `instrs[at]` loads from a global's cell can read
+;; the cell itself. One use moves the load, which is right for any cell. More than
+;; one repeats it, which takes a cell nothing in the program writes. A float must
+;; be this program's own cell, because the address of an imported one needs a
+;; register of its own.
+(define (compiler-reg-cell-load-folds?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [at : i64]
+  [use-counts : (& (__tl_dyn-array i64))]
+  [def-counts : (& (__tl_dyn-array i64))]) : bool
+  (match (ir.compiler-ir-instr-seq-borrow instrs at)
+    [(Load dst (GlobalAddr name) ty)
+      (let
+        [id : i64 (ir.compiler-ir-symbol-id name)]
+        [float? : bool (not (compiler-reg-remat-word-int-type? ty))]
+        [end : i64
+          (if (< instrs.len (+ at 1 compiler-reg-cell-fold-window))
+            instrs.len
+            (+ at 1 compiler-reg-cell-fold-window))]
+        [from : i64 at]
+        (unless
+          (and
+            (compiler-reg-cell-fold-type? ty)
+            (compiler-reg-sv-single-def? def-counts dst)
+            (> (array-ref use-counts dst) 0)
+            (or
+              (not float?)
+              (compiler-reg-own-global-is? id compiler-reg-own-cell))
+            (or
+              (= (array-ref use-counts dst) 1)
+              (compiler-reg-global-frozen? id)))
+          (return false))
+        (for [left (iterator.range 0 (array-ref use-counts dst))]
+          (set! from (compiler-reg-clean-use-after instrs from end dst))
+          (unless
+            (and
+              (>= from 0)
+              (compiler-reg-cell-operand-ok?
+                (ir.compiler-ir-instr-seq-borrow instrs from)
+                dst
+                float?
+                (= (+ left 1) (array-ref use-counts dst))))
+            (return false)))
+        true)]
+    [_ false]))
+
+;; 1 at each var whose cell load folds; empty when the function has none.
+(define (compiler-reg-folded-cell-loads [func : (& ir.CompilerIrFunction)]) : (__tl_dyn-array
+    i64)
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (match func
+      [(Function _ _ _ vars blocks _ _)
+        (match blocks
+          [(Array seq)
+            (let
+              [uses : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+              [defs : (__tl_dyn-array i64)
+                (compiler-reg-function-def-counts func)]
+              (compiler-reg-alu-use-counts-blocks! blocks (&mut uses))
+              (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+                (match (ir.compiler-ir-block-seq-borrow seq b)
+                  [(Block _ instrs)
+                    (for [at (iterator.range 0 instrs.len)]
+                      (when
+                        (compiler-reg-cell-load-folds?
+                          instrs
+                          at
+                          (& uses)
+                          (& defs))
+                        (when
+                          (= (array-length out) 0)
+                          (set! out (__tl_make-array i64 vars)))
+                        (set!
+                          (array-ref
+                            out
+                            (ir.compiler-ir-instr-dst
+                              (ir.compiler-ir-instr-seq-borrow instrs at)))
+                          1)))])))])])
+    out))
+
+(define (compiler-reg-marked?
+  [marks : (& marks (__tl_dyn-array i64))]
+  [var : i64]) : bool
+  (and (>= var 0) (< var (array-length marks)) (= (array-ref marks var) 1)))
+
+;; `vars` and each var marked 1 in `marks`.
+(define (compiler-reg-live-set-insert-marked
+  [vars : live.CompilerLiveI64Set]
+  [marks : (& (__tl_dyn-array i64))]) : live.CompilerLiveI64Set
+  (let
+    [out : live.CompilerLiveI64Set vars]
+    (for [var (iterator.range 0 (array-length marks))]
+      (when
+        (= (array-ref marks var) 1)
+        (set! out (live.compiler-live-set-insert out var))))
+    out))
+
+;; Record the recompute home of each eligible single-definition move or load. The
+;; loads marked in `folded` are eligible by their uses.
 (define (compiler-reg-collect-remat-seq!
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [def-counts : (& def-counts (__tl_dyn-array i64))]
   [flags : (&mut flags (__tl_dyn-array i64))]
   [vals : (&mut vals (__tl_dyn-array CompilerRegLocation))]
-  [cells-clean : bool]) : unit
+  [folded : (& folded (__tl_dyn-array i64))]) : unit
   (let
     [count : i64 instrs.len]
     (for [index (iterator.range 0 count)]
@@ -13861,10 +14079,7 @@
           ;; flags[dst]: 0 = not remat, 1 = remat, 2 = poisoned (address-taken,
           ;; must keep a real slot). A poisoned var never becomes remat.
           (when
-            (if (if (compiler-reg-remat-recompute-value?
-              (& value)
-              (& ty)
-              cells-clean)
+            (if (if (compiler-reg-remat-recompute-value? (& value) (& ty))
               (compiler-reg-sv-single-def? def-counts dst)
               false)
               (if (>= dst 0)
@@ -13876,17 +14091,14 @@
             (set! (array-ref flags dst) 1)
             (set! (array-ref vals dst) (Remat value))
             unit)]
-        ;; Apply the same width and immutability proof as a cell read, but
-        ;; keep the literal address: Global may denote a different symbol
-        ;; or materialize an inline aggregate's address instead of its word.
+        ;; Keep the literal address: Global may denote a different symbol.
         [(Load dst src ty)
           (match src
             [(GlobalAddr name)
               (when
-                (if (if (compiler-reg-remat-recompute-value?
-                  (& (Global name))
-                  (& ty)
-                  cells-clean)
+                (if (if (or
+                  (compiler-reg-marked? folded dst)
+                  (compiler-reg-remat-cell? name (& ty)))
                   (compiler-reg-sv-single-def? def-counts dst)
                   false)
                   (if (>= dst 0)
@@ -13916,24 +14128,19 @@
   [def-counts : (& (__tl_dyn-array i64))]
   [flags : (&mut flags (__tl_dyn-array i64))]
   [vals : (&mut vals (__tl_dyn-array CompilerRegLocation))]
-  [cells-clean : bool]) : unit
+  [folded : (& folded (__tl_dyn-array i64))]) : unit
   (unless
     (>= index (ir.compiler-ir-block-seq-count blocks))
     (match (ir.compiler-ir-block-seq-borrow blocks index)
       [(Block _ instrs)
-        (compiler-reg-collect-remat-seq!
-          instrs
-          def-counts
-          flags
-          vals
-          cells-clean)])
+        (compiler-reg-collect-remat-seq! instrs def-counts flags vals folded)])
     (compiler-reg-collect-remat-seq-from!
       blocks
       (+ index 1)
       def-counts
       flags
       vals
-      cells-clean)))
+      folded)))
 
 ;; Post-allocation rewrite: a singleton (non-coalesced) rematerialisable var that
 ;; the allocator chose to SPILL is converted to CompilerRegLocation.Remat instead -- its
@@ -13942,7 +14149,7 @@
 ;; slot is simply left unused.
 (define (compiler-reg-rewrite-remat-collect!
   [func : (& ir.CompilerIrFunction)]
-  [cells-clean : bool]
+  [folded : (& (__tl_dyn-array i64))]
   [flags : (&mut flags (__tl_dyn-array i64))]
   [vals : (&mut vals (__tl_dyn-array CompilerRegLocation))]) : unit
   (let
@@ -13958,12 +14165,13 @@
               (& def-counts)
               flags
               vals
-              cells-clean)])])))
+              folded)])])))
 
 (define (compiler-reg-rewrite-remat-apply!
   [assignments : CompilerRegAssignmentTable]
   [coalesce : (& coalesce CompilerRegCoalesceMap)]
   [shadows : (& live.CompilerLiveI64Set)]
+  [folded : (& (__tl_dyn-array i64))]
   [flags : (& flags (__tl_dyn-array i64))]
   [vals : (& vals (__tl_dyn-array CompilerRegLocation))]
   [vars : i64]) : CompilerRegAssignmentTable
@@ -13982,7 +14190,9 @@
           (not (live.compiler-live-set-contains? shadows v))
           (not (compiler-reg-coalesce-var-nonsingleton? parents merged-roots v)))
         (when
-          (compiler-reg-assignment-table-is-spill? assignments v)
+          (or
+            (compiler-reg-assignment-table-is-spill? assignments v)
+            (compiler-reg-marked? folded v))
           (compiler-reg-trace-note! v (compiler-reg-trace-reason-remat))
           (let
             [_ins : CompilerRegAssignmentTable
@@ -13998,21 +14208,18 @@
   [func : (& ir.CompilerIrFunction)]
   [coalesce : (& coalesce CompilerRegCoalesceMap)]
   [shadows : (& live.CompilerLiveI64Set)]
-  [cells-clean : bool]
+  [folded : (& (__tl_dyn-array i64))]
   [vars : i64]) : CompilerRegAssignmentTable
   (let
     [flags : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [vals : (__tl_dyn-array CompilerRegLocation)
       (__tl_make-array CompilerRegLocation vars)]
-    (compiler-reg-rewrite-remat-collect!
-      func
-      cells-clean
-      (&mut flags)
-      (&mut vals))
+    (compiler-reg-rewrite-remat-collect! func folded (&mut flags) (&mut vals))
     (compiler-reg-rewrite-remat-apply!
       assignments
       coalesce
       shadows
+      folded
       (& flags)
       (& vals)
       vars)))
@@ -25366,7 +25573,13 @@
 ;; other object can name qualifies: a package can change its own global in any
 ;; call, and re-reading that global would then give another value than the one
 ;; already checked (#12603). `compiler-ir-own-cells` answers it; a cell not in
-;; that set, and every cell of a program without `main`, is never frozen.
+;; that set, and every cell of a program without `main`, is never frozen. Nor is
+;; an inline aggregate: writes of its elements do not name it as a cell.
+;; Kinds in `compiler-reg-own-globals`: a word cell, or an aggregate stored inline.
+(define compiler-reg-own-cell : i64
+  1)
+(define compiler-reg-own-aggregate : i64
+  2)
 (define compiler-reg-own-globals : reg_i64_i64_map.Map
   (reg_i64_i64_map.with-capacity 8))
 (define compiler-reg-nonfrozen-globals : reg_i64_i64_map.Map
@@ -25386,16 +25599,34 @@
   [globals : (& ir.CompilerIrGlobalSeq)]
   [functions : (& ir.CompilerIrFunctionSeq)]
   [externs : (& ir.CompilerIrExternSeq)]) : unit
-  (set!
-    compiler-reg-own-globals
-    (ir.compiler-ir-own-cells globals functions externs))
+  (let
+    [own : reg_i64_i64_map.Map
+      (ir.compiler-ir-own-cells globals functions externs)]
+    (set! compiler-reg-own-globals (reg_i64_i64_map.with-capacity own.len))
+    (for [index (iterator.range 0 globals.len)]
+      (match (& (array-ref globals.slots index))
+        [(Global name _ _ storage)
+          (when
+            (reg_i64_i64_map.contains? (& own) (ir.compiler-ir-symbol-id name))
+            (reg_i64_i64_map.insert-ref!
+              (&mut compiler-reg-own-globals)
+              (ir.compiler-ir-symbol-id name)
+              (match storage
+                [(Word) compiler-reg-own-cell]
+                [(Inline _ _) compiler-reg-own-aggregate])))])))
   (set! compiler-reg-frozen-globals-known? true))
 
-(define (compiler-reg-global-frozen? [name : i64]) : bool
+;; Whether `name` is a global of this `kind` that no other object can write.
+(define (compiler-reg-own-global-is? [name : i64] [kind : i64]) : bool
   (and
     compiler-reg-frozen-globals-known?
     (not compiler-reg-program-maps-suppressed?)
-    (reg_i64_i64_map.contains? (& compiler-reg-own-globals) name)
+    (= (reg_i64_i64_map.get-value-or (& compiler-reg-own-globals) name 0) kind)))
+
+;; Whether nothing writes the cell `name` while any function runs.
+(define (compiler-reg-global-frozen? [name : i64]) : bool
+  (and
+    (compiler-reg-own-global-is? name compiler-reg-own-cell)
     (not (reg_i64_i64_map.contains? (& compiler-reg-nonfrozen-globals) name))))
 
 (define (compiler-reg-add-c-memory-call-name! [name : i64]) : unit
@@ -32252,7 +32483,9 @@
   (xmm-call-points live.CompilerLiveI64Set)
   (group-seed live.CompilerLiveI64Set)
   (has-vector-mask? bool)
-  (has-binop? bool))
+  (has-binop? bool)
+  ;; 1 at each var whose cell load its uses read in place.
+  (folded (__tl_dyn-array i64)))
 
 (define (compiler-reg-plan-scan-function
   [_type-segment-bases : i64]
@@ -32268,6 +32501,7 @@
             [total-points : i64 0]
             [has-vm? : bool false]
             [has-binop? : bool false]
+            [has-cell-load? : bool false]
             (for [pi (iterator.range 0 params.len)]
               (match (ir.compiler-ir-param-seq-borrow params pi)
                 [(Param pname _ _)
@@ -32306,6 +32540,7 @@
                 (compiler-reg-abi-caller-saved-xmm-mask target-abi)]
               [cc-buf : CompilerRegCallClobbers
                 (compiler-reg-call-clobbers-empty)]
+              [folded : (__tl_dyn-array i64) (__tl_make-array i64 0)]
               [p : i64 0]
               (for [bi (iterator.range 0 bcount)]
                 (match (ir.compiler-ir-block-seq-borrow seq bi)
@@ -32326,6 +32561,8 @@
                                 (&mut storage-buf)
                                 var-words
                                 src)]
+                            [(Load _ (GlobalAddr _) _)
+                              (set! has-cell-load? true)]
                             [(Pack dst _ _)
                               (compiler-reg-bit-builder-set!
                                 (&mut group-buf)
@@ -32485,6 +32722,16 @@
                                     0)))]
                             [_ unit])
                           (+= p 2))))]))
+              (when
+                has-cell-load?
+                (set! folded (compiler-reg-folded-cell-loads func))
+                (for [var (iterator.range 0 (array-length folded))]
+                  (when
+                    (= (array-ref folded var) 1)
+                    (compiler-reg-bit-builder-set!
+                      (&mut storage-buf)
+                      var-words
+                      var))))
               (CompilerRegPlanScan
                 (compiler-reg-bit-builder-freeze (& storage-buf))
                 (compiler-reg-bit-builder-freeze (& clobber-buf))
@@ -32496,7 +32743,8 @@
                 (compiler-reg-bit-builder-freeze (& xmm-buf))
                 (compiler-reg-bit-builder-freeze (& group-buf))
                 has-vm?
-                has-binop?)))])]))
+                has-binop?
+                folded)))])]))
 
 (define (compiler-reg-i64-array-has-one? [items : (& (__tl_dyn-array i64))]) : bool
   (let
@@ -32525,8 +32773,6 @@
     (__tl_make-array CompilerRegIntervalSeq 0)))
 
 (defstruct CompilerRegPlanLazyCache
-  (cells-clean-ready? bool)
-  (cells-clean bool)
   (group-pair-ready? bool)
   (group-pair-static CompilerRegGroupPairStatic)
   (kind0-ready? bool)
@@ -32540,8 +32786,6 @@
 
 (define (compiler-reg-plan-lazy-cache-empty) : CompilerRegPlanLazyCache
   (CompilerRegPlanLazyCache
-    false
-    false
     false
     (compiler-reg-group-pair-static-empty)
     false
@@ -32630,7 +32874,8 @@
   (scan-storage-identity live.CompilerLiveI64Set)
   (scan-group-seed live.CompilerLiveI64Set)
   (scan-has-vector-mask? bool)
-  (scan-has-binop? bool))
+  (scan-has-binop? bool)
+  (scan-folded (__tl_dyn-array i64)))
 
 (defstruct CompilerRegPlanMoves
   (alu-prefer-rhs (__tl_dyn-array i64))
@@ -32761,6 +33006,7 @@
     [scan-group-seed : live.CompilerLiveI64Set scan.group-seed]
     [scan-has-vector-mask? : bool scan.has-vector-mask?]
     [scan-has-binop? : bool scan.has-binop?]
+    [scan-folded : (__tl_dyn-array i64) scan.folded]
     [storage-identity-vars : live.CompilerLiveI64Set
       (if (>= forced-spill-from 0)
         (match func
@@ -32893,7 +33139,8 @@
         scan-storage-identity
         scan-group-seed
         scan-has-vector-mask?
-        scan-has-binop?)]
+        scan-has-binop?
+        scan-folded)]
     (let
       [empty-sv : (__tl_dyn-array i64) (__tl_make-array i64 0)]
       (compiler-reg-plan-finish-prepared!
@@ -33478,21 +33725,16 @@
         interval-index.starts
         (array-length interval-index.starts))]
     [final-assignments : CompilerRegAssignmentTable
-      (if (compiler-reg-assignment-table-has-spill? expanded-assignments)
-        (begin
-          (when
-            (not lazy.cells-clean-ready?)
-            (set!
-              lazy.cells-clean
-              (compiler-reg-invariant-facts-build func type-info).cells-clean)
-            (set! lazy.cells-clean-ready? true))
-          (compiler-reg-rewrite-remat-assignments
-            expanded-assignments
-            func
-            (& coalesce)
-            (& call-save-shadows)
-            lazy.cells-clean
-            (array-length interval-index.starts)))
+      (if (or
+        (compiler-reg-assignment-table-has-spill? expanded-assignments)
+        (> (array-length prepared.scan-folded) 0))
+        (compiler-reg-rewrite-remat-assignments
+          expanded-assignments
+          func
+          (& coalesce)
+          (& call-save-shadows)
+          (& prepared.scan-folded)
+          (array-length interval-index.starts))
         expanded-assignments)]
     [retry-guard : CompilerRegCoalesceCrossingGuard
       (compiler-reg-solve-retry-guard
@@ -33874,13 +34116,21 @@
               (& (compiler-reg-interval-seq-empty)))]
           [call-points : live.CompilerLiveI64Set
             (compiler-reg-call-points func)]
-          [non-param-ineligible : live.CompilerLiveI64Set
-            (compiler-reg-ineligible-vars-non-params
+          [scan : CompilerRegPlanScan
+            (compiler-reg-plan-scan-function
               type-segment-bases
+              target-abi
               func
-              type-info
-              representations
-              target-abi)]
+              false)]
+          [non-param-ineligible : live.CompilerLiveI64Set
+            (compiler-reg-live-set-insert-marked
+              (compiler-reg-ineligible-vars-non-params
+                type-segment-bases
+                func
+                type-info
+                representations
+                target-abi)
+              (& scan.folded))]
           [structural-ineligible : live.CompilerLiveI64Set
             (if has-private-params?
               (live.compiler-live-set-minus
@@ -33903,12 +34153,6 @@
               (& private-param-vars)
               (& call-points)
               structural-ineligible)]
-          [scan : CompilerRegPlanScan
-            (compiler-reg-plan-scan-function
-              type-segment-bases
-              target-abi
-              func
-              false)]
           (if has-private-params?
             (compiler-reg-plan-from
               type-segment-bases
@@ -34210,7 +34454,8 @@
     (live.compiler-live-set-empty)
     (live.compiler-live-set-empty)
     false
-    false))
+    false
+    (__tl_make-array i64 0)))
 
 (define (compiler-reg-scalar-base-none) : CompilerRegScalarBase
   (CompilerRegScalarBase
@@ -34273,13 +34518,21 @@
               interval-index.ends
               (- vars 1)
               (& (compiler-reg-interval-seq-empty)))]
-          [non-param-ineligible : live.CompilerLiveI64Set
-            (compiler-reg-ineligible-vars-non-params
+          [scan : CompilerRegPlanScan
+            (compiler-reg-plan-scan-function
               type-segment-bases
+              target-abi
               func
-              type-info
-              representations
-              target-abi)]
+              cold-split?)]
+          [non-param-ineligible : live.CompilerLiveI64Set
+            (compiler-reg-live-set-insert-marked
+              (compiler-reg-ineligible-vars-non-params
+                type-segment-bases
+                func
+                type-info
+                representations
+                target-abi)
+              (& scan.folded))]
           [base-ineligible : live.CompilerLiveI64Set
             (if (>= forced-spill-from 0)
               (compiler-reg-live-set-insert-range
@@ -34287,12 +34540,6 @@
                 forced-spill-from
                 (compiler-reg-forced-spill-end split-from vars))
               (live.clone-compiler-live-i64-set (& non-param-ineligible)))]
-          [scan : CompilerRegPlanScan
-            (compiler-reg-plan-scan-function
-              type-segment-bases
-              target-abi
-              func
-              cold-split?)]
           [param-plan : CompilerRegParamAssignPlan
             (compiler-reg-param-assign-plan
               type-segment-bases
