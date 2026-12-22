@@ -143085,13 +143085,21 @@
                 (tc-macro-type-param-kind? (& ty))
                 (tc-macro-module-param-kind? (& ty)))
               (let
+                ;; Unlike value declarations, placeholders reach this lookup
+                ;; inside a recyclable splice generation. The cached view's
+                ;; lookup arrays must live with the top environment even when
+                ;; a duplicate import leaves its head unchanged.
                 [local
                   (try
-                    (tc-macro-module-local-env-id
-                      ctx
-                      top-env
-                      (tc-context-module ctx)
-                      module-id))]
+                    (in-arena
+                      (unsafe
+                        (arena.from-raw-handle
+                          (tc-chain-store-owner top-env.store)))
+                      (tc-macro-module-local-env-id
+                        ctx
+                        top-env
+                        (tc-context-module ctx)
+                        module-id)))]
                 (return (Ok (tc-hygiene-global-env local)))))])))
     (Ok (tc-hygiene-global-env top-env))))
 
