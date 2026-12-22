@@ -17037,7 +17037,7 @@
         (when
           (and (> fuel 0) (>= slot 0))
           (match (& (array-ref slots slot))
-            [(Full _ layout)
+            [(Full _ layout _)
               (set!
                 header-mask
                 (lower-representation-layout-mask
@@ -17356,7 +17356,7 @@
                         (and (>= at 0) (< at slot-count) (!= at prev-slot))
                         (set! prev-slot at)
                         (match (& (array-ref slots at))
-                          [(Full name layout)
+                          [(Full name layout _)
                             (set!
                               index
                               (lower-representation-index-merge-full-layout
@@ -17369,7 +17369,7 @@
           [else
             (for [at (iterator.range 0 slot-count)]
               (match (& (array-ref slots at))
-                [(Full name layout)
+                [(Full name layout _)
                   (set!
                     index
                     (lower-representation-index-merge-full-layout

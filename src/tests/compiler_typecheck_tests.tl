@@ -2091,7 +2091,8 @@
           state
           0
           4242
-          (Struct 8 8 publish-fields))]
+          (Struct 8 8 publish-fields)
+          (tc_core.tc-ctfe-pending-alias-none))]
       [ok : bool
         (and
           (> storage 0)
@@ -2180,13 +2181,15 @@
         state-a
         0
         101
-        (Struct 16 8 publish-fields-a))]
+        (Struct 16 8 publish-fields-a)
+        (tc_core.tc-ctfe-pending-alias-none))]
     [_publish-b : unit
       (tc_core.tc-agg-layout-cache-store-for-state!
         state-b
         0
         202
-        (Struct 12 4 publish-fields-b))]
+        (Struct 12 4 publish-fields-b)
+        (tc_core.tc-ctfe-pending-alias-none))]
     [storage-a : i64
       (tc_core.tc-agg-layout-cache-storage-arena-handle-value-for-state state-a)]
     [storage-b : i64
@@ -2237,7 +2240,8 @@
           state-a
           0
           303
-          (Struct 8 8 publish-reused-a))]
+          (Struct 8 8 publish-reused-a)
+          (tc_core.tc-ctfe-pending-alias-none))]
       (tc_core.tc-agg-layout-cache-storage-reset-for-state! state-b)
       (let
         [a-after-b-destroy? : bool

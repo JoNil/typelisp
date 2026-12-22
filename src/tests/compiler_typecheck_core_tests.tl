@@ -1826,7 +1826,7 @@
       false
       (match (& (array-ref slots index))
         [(Empty) true]
-        [(Full _ _) false]))))
+        [(Full _ _ _) false]))))
 
 (define (macro-prepare-test-ctx [pools : ast.AstNodePoolContext]) : tc_core.TcContext
   (tc_core.tc-context-new
