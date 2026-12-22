@@ -198,6 +198,12 @@
     (index-loop "%20 = add %30, %6 : i64" "%20")
     "a base that nothing defines")
   (refuses
+    (index-loop
+      "%20 = cast %6 : i64 to i32
+       %21 = cast %20 : i32 to i64"
+      "%21")
+    "an index cut to 32 bits")
+  (refuses
     (entry-loop "%20 = mov %0 : i64
        %20 = mov %4 : i64" "0" "%1" "%20")
     "a limit with two definitions")
@@ -211,10 +217,13 @@
     "an address-taken length"))
 
 (define (cursor [update : String]) : i64
+  (cursor-from "0" "%2" update))
+
+(define (cursor-from [seed : String] [from : String] [update : String]) : i64
   (one-loop
     ""
-    "0"
-    "%10 = phi [%2, entry], [%11, loop] : i64"
+    seed
+    (str_cat.str-cat "%10 = phi [" from ", entry], [%11, loop] : i64")
     update
     "%10"
     "%1"
@@ -224,6 +233,12 @@
   counted-version-cursor-rules
   (takes (cursor "%11 = mov %10 : i64") "a cursor that stays")
   (takes (cursor "%11 = add %10, 1 : i64") "a cursor up by one")
+  (refuses
+    (cursor-from "%30" "%2" "%11 = add %10, 1 : i64")
+    "a cursor beside a counter whose seed nothing defines")
+  (refuses
+    (cursor-from "0" "%30" "%11 = add %10, 1 : i64")
+    "a cursor that starts from nothing")
   (refuses (cursor "%11 = add %10, 2 : i64") "a cursor up by two")
   (refuses
     (cursor "%20 = add %10, 1 : i64
@@ -326,6 +341,12 @@
        bounds_check %20, %1 message \"data_ok\""
       "%6")
     "a loaded index keeps its check in the copy")
+  (keeps
+    (index-loop
+      "%20 = load %3 : i64
+       bounds_check %6, %20 message \"moving_ok\""
+      "%6")
+    "a loaded length keeps its check in the copy")
   (refuses (index-loop "%20 = call touch(%6) : i64" "%6") "a call")
   (refuses
     (index-loop "store @limit_cell, %6 : i64" "%6")
@@ -482,3 +503,127 @@
     (test.assert-true
       (not (has-block? (& (versioned (& func))) "loop__bce_guard"))
       "the slow loop is left alone")))
+
+(define (labels-of [text : String] [first : String] [second : String]) : i64
+  (let
+    [func (irt.func text)]
+    [out (versioned (& func))]
+    (assert-valid (& func))
+    (assert-valid (& out))
+    (+
+      (if (has-block? (& out) first)
+        10
+        0)
+      (if (has-block? (& out) second)
+        1
+        0))))
+
+;; The inner loop gets a copy and the outer one does not: two plans over the same blocks
+;; would each undo the other.
+(test
+  counted-version-inner-loop-only
+  (test.assert-i64-eq
+    (labels-of
+      "function @nest(n=%0:i64, len=%1:i64) -> i64 vars 16 {
+       entry:
+       jump loop
+       loop:
+       %6 = phi [0, entry], [%7, after] : i64
+       bounds_check %6, %1 message \"outer_ok\"
+       jump before
+       before:
+       jump inner
+       inner:
+       %10 = phi [0, before], [%11, inner] : i64
+       bounds_check %10, %1 message \"inner_ok\"
+       %11 = add %10, 1 : i64
+       %12 = lt %11, %0 : i64
+       branch %12, inner, after
+       after:
+       %7 = add %6, 1 : i64
+       %8 = lt %7, %0 : i64
+       branch %8, loop, exit
+       exit:
+       return 0
+       }"
+      "loop__bce_fast"
+      "inner__bce_fast")
+    1
+    "only the inner loop is copied"))
+
+;; The latch goes back to the header or into the middle of the body, so the test bounds
+;; the trips through the header and not the ones round the middle.
+(test
+  counted-version-latch-stays-inside
+  (refuses
+    (copy-checks
+      "function @tangle(n=%0:i64, len=%1:i64, mem=%2:u64) -> i64 vars 16 {
+       entry:
+       jump loop
+       loop:
+       %6 = phi [0, entry], [%7, latch] : i64
+       bounds_check %6, %1 message \"tangle_ok\"
+       %9 = load %2 : i64
+       %10 = lt %9, 5 : i64
+       branch %10, middle, latch
+       middle:
+       %11 = load %2 : i64
+       %12 = lt %11, 3 : i64
+       branch %12, latch, exit
+       latch:
+       %7 = add %6, 1 : i64
+       %8 = lt %7, %0 : i64
+       branch %8, loop, middle
+       exit:
+       return 0
+       }")
+    "a latch that does not leave the loop"))
+
+(test
+  counted-version-switch
+  (refuses
+    (copy-checks
+      "function @choose(n=%0:i64, len=%1:i64, mem=%2:u64) -> i64 vars 16 {
+       entry:
+       jump loop
+       loop:
+       %6 = phi [0, entry], [%7, latch] : i64
+       bounds_check %6, %1 message \"choose_ok\"
+       %9 = load %2 : i64
+       switch %9 base 0 [0:one, 1:latch] default latch
+       one:
+       jump latch
+       latch:
+       %7 = add %6, 1 : i64
+       %8 = lt %7, %0 : i64
+       branch %8, loop, exit
+       exit:
+       return 0
+       }")
+    "a switch in the body"))
+
+(test
+  counted-version-guard-left
+  (test.assert-i64-eq
+    (labels-of
+      "function @left(n=%0:i64, len=%1:i64) -> i64 vars 16 {
+       entry:
+       %2 = lt %0, 5 : i64
+       branch %2, loop__bce_guard, before
+       loop__bce_guard:
+       jump exit
+       before:
+       jump loop
+       loop:
+       %6 = phi [0, before], [%7, loop] : i64
+       bounds_check %6, %1 message \"left_ok\"
+       %7 = add %6, 1 : i64
+       %8 = lt %7, %0 : i64
+       branch %8, loop, exit
+       exit:
+       return 0
+       }"
+      "loop__bce_guard"
+      "loop__bce_fast")
+    10
+    "a guard of an earlier round is enough to leave the loop alone"))
