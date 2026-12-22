@@ -5,16 +5,13 @@ set -eu
 #
 # This is a repeatable measurement harness, not a CI gate. It records executed
 # instructions of the full process: the Cachegrind `Ir` event for TypeLisp
-# benchmark binaries and their clang -O2 C baselines, and the pinned Intel SDE's
-# `-icount` for a compiler self-compile command. Benchmark measurements also require
-# exact stdout, stderr, and exit-status parity across implementations and runs.
-# TypeLisp benchmark rows reproduce
+# benchmark binaries, and the pinned Intel SDE's `-icount` for a compiler
+# self-compile command. Each benchmark's baseline.c is also built with stock
+# `clang -O2` and run natively, uncounted: its stdout, stderr and exit status
+# must equal the TypeLisp program's. TypeLisp benchmark rows reproduce
 # across supported WSL/Linux and CI hosts. The full-process self_compile
 # absolute count is environment-specific; compare two trees back to back on one
-# host and use their delta. C baselines start Cachegrind instrumentation at the
-# C `main` boundary through benchmarks/cachegrind-region.c, excluding the
-# dynamically linked PIE startup path whose exact count varies across supported
-# local/CI loader environments.
+# host and use their delta.
 #
 # The self_compile metric measures an opt2-built stage2 compiling src/main.tl,
 # matching the linux-self-compile-measurement CI gate (scripts/self-compile.sh,
@@ -39,38 +36,13 @@ set -eu
 # exp-bbv agree with the chase-free figures).
 # Without chasing every superblock ends at a branch and Ir is the number of
 # instructions the process actually retired, which is what this metric is for.
-#
-# The `--c-scalar` mode (env TYPELISP_IR_MEASURE_C_SCALAR=1) additionally
-# builds each C baseline with clang vectorization disabled
-# (-fno-vectorize -fno-slp-vectorize) and measures it as
-# `benchmark/c-scalar/<name>`, a scalar-fair comparison point alongside the
-# auto-vectorized clang -O2 baseline. It remains opt-in for ad-hoc measurement;
-# check-instruction-counts.sh enables it for the per-PR scalar gate.
-#
-# The `--c-fma` mode (opt-in, informational, never enabled by CI or
-# check-instruction-counts.sh) additionally builds each C baseline with
-# `clang -O2 -mavx2 -mfma -mno-avx512f -ffp-contract=fast` and measures it as
-# `benchmark/c-fma/<name>`, checking exit status and stderr parity against
-# TypeLisp (allowing FP-rounding stdout differences vs TypeLisp while keeping
-# self-parity across `c-fma`'s own Cachegrind and `--cycles` runs) and keeping
-# `c-fma` out of `c-provenance.json`.
-#
-# The `--c-o3` and `--c-o3-v3` modes (opt-in, local-only, never enabled by CI
-# or check-instruction-counts.sh) additionally build each C baseline with
-# `clang -O3 -march=x86-64 -ffp-contract=off` (`benchmark/c-o3/<name>`) and
-# `clang -O3 -march=x86-64-v3 -ffp-contract=off` (`benchmark/c-o3-v3/<name>`).
-# Both require exact exit status, stdout, and stderr parity against TypeLisp
-# (never relaxing FP parity) and stay out of `c-provenance.json`.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 RUNS=${TYPELISP_IR_RUNS:-3}
 JOBS=${TYPELISP_IR_JOBS:-1}
-CYCLES=0
 COMPILER_CACHE_MISSES=0
-CYCLE_RUNS=5
-CPU=
 FILTER=${TYPELISP_IR_FILTER:-}
 CASES=${TYPELISP_IR_CASES:-}
 CASES_SET=0
@@ -83,18 +55,10 @@ OPT_LEVEL=${TYPELISP_IR_OPT_LEVEL:-1}
 # release-vs-release (clang -O2). This is independent of OPT_LEVEL, which only
 # selects the self-compile throughput metric's optimizer level.
 BENCH_OPT_LEVEL=${TYPELISP_IR_BENCH_OPT_LEVEL:-2}
-C_OPT=-O2
-C_SCALAR=${TYPELISP_IR_MEASURE_C_SCALAR:-0}
-C_FMA=0
-C_O3=0
-C_O3_V3=0
 MEASURE_BENCHMARKS=1
 MEASURE_SELF_COMPILE=1
 SELF_TEST=0
 SDE_CHIP=-hsw
-C_REGION_MAIN=typelisp_instruction_count_benchmark_main
-C_REGION_WRAPPER="$ROOT/benchmarks/cachegrind-region.c"
-C_REGION_SELF_TEST="$ROOT/benchmarks/cachegrind-region-self-test.c"
 
 usage() {
     cat <<'EOF'
@@ -103,13 +67,9 @@ usage: scripts/measure-instruction-counts.sh [options] [typelisp-seed]
 Options:
   --runs N              Repeated counted runs per case (default: 3)
   --jobs N              Parallel benchmark worker count (default: 1)
-  --cycles              Also measure whole-process perf stat user hardware
-                        counters (cycles, instructions, branches, misses)
   --compiler-cache-misses
                         Measure cache misses of the self_compile compiler
                         invocation only (opt-in)
-  --cycle-runs N        Native samples per binary with --cycles (default: 5)
-  --cpu N               Pin native --cycles runs to logical CPU N via taskset
   --filter TEXT         Run benchmark names containing TEXT
   --cases LIST          Run exact comma-separated benchmark names
   --output DIR          Output root (default: target/instruction-counts)
@@ -119,23 +79,9 @@ Options:
   --self-compile-only   Measure compiler self-compile only
   --skip-benchmarks     Do not measure benchmark binaries
   --skip-self-compile   Do not measure compiler self-compile
-  --c-scalar            Also build each C baseline with clang vectorization
-                        disabled (-fno-vectorize -fno-slp-vectorize) and
-                        measure it as benchmark/c-scalar/<name> (opt-in)
-  --c-fma               Also build each C baseline with AVX2+FMA contraction
-                        (-mavx2 -mfma -mno-avx512f -ffp-contract=fast) and
-                        measure it as benchmark/c-fma/<name> (opt-in,
-                        informational; excluded from c-provenance.json)
-  --c-o3                Also build each C baseline with
-                        -O3 -march=x86-64 -ffp-contract=off and measure it as
-                        benchmark/c-o3/<name> (opt-in, local-only; exact
-                        parity; excluded from c-provenance.json)
-  --c-o3-v3             Also build each C baseline with
-                        -O3 -march=x86-64-v3 -ffp-contract=off and measure it
-                        as benchmark/c-o3-v3/<name> (opt-in, local-only; exact
-                        parity; excluded from c-provenance.json)
-  --self-test           Verify the C measured region, observable-output parity,
-                        and ratio reports; does not require a TypeLisp compiler
+  --self-test           Verify output parity, selectors, the self_compile
+                        overlay and the SDE count parser with stub tools; does
+                        not require a TypeLisp compiler
   -h, --help            Show this help
 
 Environment:
@@ -148,9 +94,6 @@ Environment:
   TYPELISP_IR_BENCH_OPT_LEVEL
                         Benchmark binary opt level (default: 2)
   TYPELISP_SDE_CACHE    Intel SDE archive directory (default: target/sde)
-  TYPELISP_IR_MEASURE_C_SCALAR
-                        Default --c-scalar (0 or 1; also measure a scalar,
-                        vectorization-disabled C baseline)
 EOF
 }
 
@@ -173,23 +116,9 @@ while [ "$#" -gt 0 ]; do
             JOBS=$2
             shift 2
             ;;
-        --cycles)
-            CYCLES=1
-            shift
-            ;;
         --compiler-cache-misses)
             COMPILER_CACHE_MISSES=1
             shift
-            ;;
-        --cycle-runs)
-            [ "$#" -ge 2 ] || { echo "missing value for --cycle-runs" >&2; exit 2; }
-            CYCLE_RUNS=$2
-            shift 2
-            ;;
-        --cpu)
-            [ "$#" -ge 2 ] || { echo "missing value for --cpu" >&2; exit 2; }
-            CPU=$2
-            shift 2
             ;;
         --filter)
             [ "$#" -ge 2 ] || {
@@ -240,22 +169,6 @@ while [ "$#" -gt 0 ]; do
             ;;
         --skip-self-compile)
             MEASURE_SELF_COMPILE=0
-            shift
-            ;;
-        --c-scalar)
-            C_SCALAR=1
-            shift
-            ;;
-        --c-fma)
-            C_FMA=1
-            shift
-            ;;
-        --c-o3)
-            C_O3=1
-            shift
-            ;;
-        --c-o3-v3)
-            C_O3_V3=1
             shift
             ;;
         --self-test)
@@ -328,39 +241,10 @@ case "$JOBS" in
         ;;
 esac
 
-if [ "$CYCLES" -eq 1 ] && [ "$JOBS" -gt 1 ]; then
-    echo "[ir-count] note: --cycles disables parallel workers; running with --jobs 1" >&2
-    JOBS=1
-fi
-if [ "$SELF_TEST" -eq 0 ] && [ -n "$CPU" ]; then
-    case "$CPU" in
-        *[!0-9]*)
-            echo "--cpu must be a non-negative integer: $CPU" >&2
-            exit 2
-            ;;
-    esac
-    if [ "$CYCLES" -eq 0 ]; then
-        echo "--cpu requires --cycles" >&2
-        exit 2
-    fi
-fi
-ROTATE_CYCLES=0
-if [ "$CYCLES" -eq 1 ] && { [ "$C_O3" -eq 1 ] || [ "$C_O3_V3" -eq 1 ]; }; then
-    ROTATE_CYCLES=1
-fi
-
 case "$OPT_LEVEL" in
     0 | 1 | 2) ;;
     *)
         echo "--opt-level must be 0, 1, or 2: $OPT_LEVEL" >&2
-        exit 2
-        ;;
-esac
-
-case "$C_SCALAR" in
-    0 | 1) ;;
-    *)
-        echo "TYPELISP_IR_MEASURE_C_SCALAR must be 0 or 1: $C_SCALAR" >&2
         exit 2
         ;;
 esac
@@ -375,7 +259,7 @@ if [ "$COMPILER_CACHE_MISSES" -eq 1 ] && [ "$MEASURE_SELF_COMPILE" -eq 0 ]; then
     exit 2
 fi
 
-if [ "$CYCLES" -eq 1 ] || [ "$COMPILER_CACHE_MISSES" -eq 1 ] || [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
+if [ "$COMPILER_CACHE_MISSES" -eq 1 ]; then
     . "$ROOT/scripts/lib-benchmark-cycles.sh"
 fi
 
@@ -392,8 +276,12 @@ native_link_detect_host
 configure_toolchain
 
 tools="awk tr sed basename dirname cmp realpath"
-if [ "$MEASURE_BENCHMARKS" -eq 1 ] || [ "$COMPILER_CACHE_MISSES" -eq 1 ] || [ "$SELF_TEST" -eq 1 ]; then
-    tools="valgrind $tools"
+# self_compile fallbacks overlay only the SC_PROCEDURE_FILES onto an older
+# checkout, so its measurement must not need the benchmark tools. The self-test
+# stubs them.
+if [ "$SELF_TEST" -eq 0 ]; then
+    if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then tools="valgrind clang $tools"; fi
+    if [ "$COMPILER_CACHE_MISSES" -eq 1 ]; then tools="valgrind $tools"; fi
 fi
 if [ "$MEASURE_SELF_COMPILE" -eq 1 ]; then tools="setarch $tools"; fi
 for tool in $tools; do
@@ -403,15 +291,6 @@ for tool in $tools; do
     }
 done
 VALGRIND=$(command -v valgrind || true)
-if [ "$MEASURE_BENCHMARKS" -eq 1 ] || [ "$SELF_TEST" -eq 1 ]; then
-    # self_compile fallbacks overlay only the SC_PROCEDURE_FILES onto an
-    # older checkout. Its measurement must not load C-only files or tools.
-    . "$ROOT/scripts/lib-c-provenance.sh"
-    for tool in clang jq sha256sum ldd; do
-        command -v "$tool" >/dev/null 2>&1 || fail "missing C baseline tool: $tool"
-    done
-    [ -f "$C_REGION_WRAPPER" ] || fail "missing C measured-region wrapper: $C_REGION_WRAPPER"
-fi
 
 # SELF_STAGE2 (default on) builds an opt2 stage2 from the seed so a standalone
 # run measures the same register-allocated self-hosted compiler as the CI
@@ -459,7 +338,6 @@ if [ "$BUILD_STAGE2_FROM_SEED" -eq 1 ]; then
 fi
 RUNS_TSV="$WORKDIR/runs.tsv"
 SUMMARY_TSV="$WORKDIR/summary.tsv"
-RATIOS_TSV="$WORKDIR/ratios.tsv"
 printf 'kind\tname\trun\tir_count\texit_status\n' > "$RUNS_TSV"
 printf 'kind\tname\tir_count\tmin_ir\tmax_ir\truns\tstable\n' > "$SUMMARY_TSV"
 if [ "$COMPILER_CACHE_MISSES" -eq 1 ]; then
@@ -496,42 +374,15 @@ assert_observable_outputs_match() {
     exit 1
 }
 
-status_and_stderr_match() {
-    _ssm_left_status=$1
-    _ssm_left_stderr=$2
-    _ssm_right_status=$3
-    _ssm_right_stderr=$4
-
-    [ "$_ssm_left_status" = "$_ssm_right_status" ] &&
-        cmp -s "$_ssm_left_stderr" "$_ssm_right_stderr"
-}
-
-assert_status_and_stderr_match() {
-    _assm_label=$1
-    shift
-    if status_and_stderr_match "$@"; then
-        return 0
-    fi
-
-    echo "[ir-count] exit status or stderr differs: $_assm_label" >&2
-    echo "[ir-count] left:  status=$1 stderr=$2" >&2
-    echo "[ir-count] right: status=$3 stderr=$4" >&2
-    if command -v diff >/dev/null 2>&1; then
-        diff -u "$2" "$4" >&2 || true
-    fi
-    exit 1
-}
-
 run_cachegrind() {
     kind=$1
     name=$2
     run=$3
-    instr_at_start=$4
-    shift 4
+    shift 3
     safe="$WORKDIR/logs/$(bench_safe_name "$kind-$name-$run")"
     bench_cachegrind "$kind/$name run $run" "$safe.cachegrind.out" "$safe.stdout" "$safe.stderr" \
         env -i LC_ALL=C "$VALGRIND" \
-        --quiet --tool=cachegrind --instr-at-start="$instr_at_start" \
+        --quiet --tool=cachegrind \
         --vex-guest-chase=no \
         --cachegrind-out-file="$safe.cachegrind.out" \
         "$@"
@@ -570,7 +421,7 @@ run_sde_icount() {
 }
 
 # measure_repeated KIND NAME REQUIRE_ZERO COUNTER COMMAND...
-#   COUNTER is `sde`, or Cachegrind's --instr-at-start value (yes or no).
+#   COUNTER is `run_cachegrind` or `run_sde_icount`.
 measure_repeated() {
     kind=$1
     name=$2
@@ -588,10 +439,7 @@ measure_repeated() {
     run=1
     while [ "$run" -le "$RUNS" ]; do
         echo "[ir-count] $kind/$name run $run"
-        case "$counter" in
-            sde) run_sde_icount "$kind" "$name" "$run" "$@" ;;
-            *) run_cachegrind "$kind" "$name" "$run" "$counter" "$@" ;;
-        esac
+        "$counter" "$kind" "$name" "$run" "$@"
         current_stdout="$safe.stdout"
         current_stderr="$safe.stderr"
         if [ "$require_zero" -eq 1 ] && [ "$BENCH_STATUS" -ne 0 ]; then
@@ -633,188 +481,39 @@ measure_repeated() {
     LAST_SUMMARY_STDERR=$first_stderr
 }
 
-build_c_region_self_test() {
-    _crst_label=$2
-    bin="$WORKDIR/bin/c-region-$2"
-    set -- clang "$C_OPT" \
-        "-DTYPELISP_IR_STARTUP_ITERATIONS=$1" \
-        "-Dmain=$C_REGION_MAIN" \
-        "$C_REGION_SELF_TEST" "$C_REGION_WRAPPER" \
-        -o "$bin"
-    bench_build "$bin" "$WORKDIR/logs/c-region-$_crst_label.build.stdout" "$WORKDIR/logs/c-region-$_crst_label.build.stderr" \
-        "unsupported C measured-region toolchain: clang must find valgrind/cachegrind.h" \
-        "$@"
-    c_provenance_build "$@"
-    C_REGION_SELF_TEST_BIN=$bin
-}
-
-run_c_region_self_test() {
-    [ -f "$C_REGION_SELF_TEST" ] || fail "missing C measured-region self-test: $C_REGION_SELF_TEST"
-    c_provenance_init
-
-    build_c_region_self_test 1 short-startup
-    short_bin=$C_REGION_SELF_TEST_BIN
-    build_c_region_self_test 100000 long-startup
-    long_bin=$C_REGION_SELF_TEST_BIN
-
-    run_cachegrind "self-test/c-region" short-startup 1 no "$short_bin"
-    short_ir=$BENCH_IR
-    run_cachegrind "self-test/c-region" long-startup 1 no "$long_bin"
-    long_ir=$BENCH_IR
-    run_cachegrind "self-test/c-region" long-startup-repeat 1 no "$long_bin"
-    repeat_ir=$BENCH_IR
-
-    [ "$short_ir" -gt 0 ] || {
-        fail "unsupported Cachegrind measured-region environment: start instrumentation request recorded zero instructions"
-    }
-    [ "$short_ir" = "$long_ir" ] || {
-        fail "C measured region includes startup work: short=$short_ir long=$long_ir"
-    }
-    [ "$long_ir" = "$repeat_ir" ] || {
-        fail "C measured region is not reproducible: first=$long_ir repeat=$repeat_ir"
-    }
-    first=$repeat_ir
-    c_provenance_row benchmark/c c-region-self-test "$long_bin" "$C_REGION_SELF_TEST" "$WORKDIR/no-metadata"
-    c_provenance_complete
-    echo "[ir-count] C measured-region self-test passed: Ir=$short_ir"
-}
-
-# build_measured IMPL INSTR_AT_START NAME BIN MESSAGE COMMAND...: build BIN
-# with COMMAND (failing with MESSAGE), then measure it as benchmark/IMPL/NAME
-# with the benchmark's arguments.
-build_measured() {
-    impl=$1
-    instr_at_start=$2
-    name=$3
-    bin=$4
-    msg=$5
-    shift 5
-    safe="$WORKDIR/logs/$(bench_safe_name "benchmark-$impl-$name")"
-    echo "[ir-count] build benchmark/$impl $name"
-    bench_build "$bin" "$safe.build.stdout" "$safe.build.stderr" "$msg" "$@"
-    case "$impl" in c | c-scalar) c_provenance_build "$@" ;; esac
-    # shellcheck disable=SC2086
-    measure_repeated "benchmark/$impl" "$name" 0 "$instr_at_start" "$bin" $bench_args
-    if [ "$CYCLES" -eq 1 ]; then
-        if [ "$ROTATE_CYCLES" -eq 1 ]; then
-            printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-                "$impl" "$LAST_SUMMARY_STATUS" "$LAST_SUMMARY_STDOUT" \
-                "$LAST_SUMMARY_STDERR" "$bin" "$bench_args" \
-                >> "$CYCLE_LEGS_FILE"
-        elif [ -n "$CPU" ]; then
-            # shellcheck disable=SC2086
-            bench_cycles_measure --cpu "$CPU" "$name" default "$impl" "$LAST_SUMMARY_STATUS" \
-                "$LAST_SUMMARY_STDOUT" "$LAST_SUMMARY_STDERR" "$bin" $bench_args
-        else
-            # shellcheck disable=SC2086
-            bench_cycles_measure "$name" default "$impl" "$LAST_SUMMARY_STATUS" \
-                "$LAST_SUMMARY_STDOUT" "$LAST_SUMMARY_STDERR" "$bin" $bench_args
-        fi
-    fi
-    case "$impl" in
-        c | c-scalar)
-            # Match the existing argument splitting used for measurement.
-            # shellcheck disable=SC2086
-            c_provenance_row "benchmark/$impl" "$name" "$bin" "$baseline_c" "$dir/optimization.tsv" $bench_args
-            ;;
-    esac
-}
-
-build_benchmark_pair() {
+# measure_benchmark BENCH_TL NAME: count the TypeLisp program, then require the
+# same output from its baseline.c, built with stock `clang -O2` and run natively
+# in the environment and with the arguments of the counted run.
+measure_benchmark() {
     bench_tl=$1
     name=$2
     dir=$(dirname "$bench_tl")
-    baseline_c="$dir/baseline.c"
     out="$WORKDIR/bin/$name"
-    wrapper="(the measured-region wrapper requires valgrind/cachegrind.h)"
-    CYCLE_LEGS_FILE="$WORKDIR/logs/$(bench_safe_name "cycle-legs-$name").tsv"
-    if [ "$ROTATE_CYCLES" -eq 1 ]; then
-        : > "$CYCLE_LEGS_FILE"
-    fi
-
-    [ -f "$baseline_c" ] || fail "selected benchmark $name has bench.tl but no baseline.c"
+    logs="$WORKDIR/logs/$(bench_safe_name "benchmark-$name")"
     bench_metadata "$dir/optimization.tsv"
-    bench_args=$BENCH_ARGS
 
-    build_measured typelisp yes "$name" "$out.typelisp" "failed to build benchmark $name" \
+    echo "[ir-count] build benchmark/typelisp $name"
+    bench_build "$out.typelisp" "$logs.typelisp.build.stdout" "$logs.typelisp.build.stderr" \
+        "failed to build benchmark $name" \
         "$COMPILER" build "$bench_tl" -o "$out.typelisp" \
         --target "$NL_BOOTSTRAP_TARGET" \
         --opt-level "$BENCH_OPT_LEVEL" \
         --stdlib-root stdlib \
         --stdlib-root src
-    TL_STATUS=$LAST_SUMMARY_STATUS
-    TL_STDOUT=$LAST_SUMMARY_STDOUT
-    TL_STDERR=$LAST_SUMMARY_STDERR
-    build_measured c no "$name" "$out.c" "failed to build C benchmark $name $wrapper" \
-        clang "$C_OPT" \
-        "-Dmain=$C_REGION_MAIN" \
-        "$baseline_c" "$C_REGION_WRAPPER" \
-        -o "$out.c"
+    # shellcheck disable=SC2086
+    measure_repeated benchmark/typelisp "$name" 0 run_cachegrind "$out.typelisp" $BENCH_ARGS
+
+    bench_build "$out.c" "$logs.c.build.stdout" "$logs.c.build.stderr" \
+        "failed to build C benchmark $name" \
+        clang -O2 "$dir/baseline.c" -o "$out.c"
+    c_status=0
+    # shellcheck disable=SC2086
+    env -i LC_ALL=C "$out.c" $BENCH_ARGS >"$logs.c.stdout" 2>"$logs.c.stderr" || c_status=$?
     assert_observable_outputs_match \
-        "benchmark $name TypeLisp vs auto-vectorized C" \
-        "$TL_STATUS" "$TL_STDOUT" "$TL_STDERR" \
-        "$LAST_SUMMARY_STATUS" "$LAST_SUMMARY_STDOUT" "$LAST_SUMMARY_STDERR"
-    if [ "$C_SCALAR" -eq 1 ]; then
-        build_measured c-scalar no "$name" "$out.c-scalar" "failed to build scalar C benchmark $name $wrapper" \
-            clang "$C_OPT" -fno-vectorize -fno-slp-vectorize \
-            "-Dmain=$C_REGION_MAIN" \
-            "$baseline_c" "$C_REGION_WRAPPER" \
-            -o "$out.c-scalar"
-        assert_observable_outputs_match \
-            "benchmark $name TypeLisp vs scalar C" \
-            "$TL_STATUS" "$TL_STDOUT" "$TL_STDERR" \
-            "$LAST_SUMMARY_STATUS" "$LAST_SUMMARY_STDOUT" "$LAST_SUMMARY_STDERR"
-        echo "[ir-count] benchmark $name observable output matches across TypeLisp, C, and scalar C"
-    else
-        echo "[ir-count] benchmark $name observable output matches across TypeLisp and C"
-    fi
-    if [ "$C_FMA" -eq 1 ]; then
-        build_measured c-fma no "$name" "$out.c-fma" "failed to build AVX2+FMA C benchmark $name $wrapper" \
-            clang "$C_OPT" -mavx2 -mfma -mno-avx512f -ffp-contract=fast \
-            "-Dmain=$C_REGION_MAIN" \
-            "$baseline_c" "$C_REGION_WRAPPER" \
-            -o "$out.c-fma"
-        assert_status_and_stderr_match \
-            "benchmark $name TypeLisp vs AVX2+FMA C" \
-            "$TL_STATUS" "$TL_STDERR" \
-            "$LAST_SUMMARY_STATUS" "$LAST_SUMMARY_STDERR"
-        if cmp -s "$TL_STDOUT" "$LAST_SUMMARY_STDOUT"; then
-            echo "[ir-count] benchmark $name AVX2+FMA C matches TypeLisp exit status, stderr, and stdout"
-        else
-            echo "[ir-count] benchmark $name AVX2+FMA C matches TypeLisp exit status and stderr (stdout differs due to FMA contraction)"
-        fi
-    fi
-    if [ "$C_O3" -eq 1 ]; then
-        build_measured c-o3 no "$name" "$out.c-o3" "failed to build -O3 C benchmark $name $wrapper" \
-            clang -O3 -march=x86-64 -ffp-contract=off \
-            "-Dmain=$C_REGION_MAIN" \
-            "$baseline_c" "$C_REGION_WRAPPER" \
-            -o "$out.c-o3"
-        assert_observable_outputs_match \
-            "benchmark $name TypeLisp vs -O3 C" \
-            "$TL_STATUS" "$TL_STDOUT" "$TL_STDERR" \
-            "$LAST_SUMMARY_STATUS" "$LAST_SUMMARY_STDOUT" "$LAST_SUMMARY_STDERR"
-        echo "[ir-count] benchmark $name -O3 C matches TypeLisp exit status, stderr, and stdout"
-    fi
-    if [ "$C_O3_V3" -eq 1 ]; then
-        build_measured c-o3-v3 no "$name" "$out.c-o3-v3" "failed to build -O3 x86-64-v3 C benchmark $name $wrapper" \
-            clang -O3 -march=x86-64-v3 -ffp-contract=off \
-            "-Dmain=$C_REGION_MAIN" \
-            "$baseline_c" "$C_REGION_WRAPPER" \
-            -o "$out.c-o3-v3"
-        assert_observable_outputs_match \
-            "benchmark $name TypeLisp vs -O3 x86-64-v3 C" \
-            "$TL_STATUS" "$TL_STDOUT" "$TL_STDERR" \
-            "$LAST_SUMMARY_STATUS" "$LAST_SUMMARY_STDOUT" "$LAST_SUMMARY_STDERR"
-        echo "[ir-count] benchmark $name -O3 x86-64-v3 C matches TypeLisp exit status, stderr, and stdout"
-    fi
-    if [ "$ROTATE_CYCLES" -eq 1 ]; then
-        if [ -n "$CPU" ]; then
-            bench_cycles_measure_rotated --cpu "$CPU" "$name" default "$CYCLE_LEGS_FILE"
-        else
-            bench_cycles_measure_rotated "$name" default "$CYCLE_LEGS_FILE"
-        fi
-    fi
+        "benchmark $name TypeLisp vs C" \
+        "$LAST_SUMMARY_STATUS" "$LAST_SUMMARY_STDOUT" "$LAST_SUMMARY_STDERR" \
+        "$c_status" "$logs.c.stdout" "$logs.c.stderr"
+    echo "[ir-count] benchmark $name observable output matches across TypeLisp and C"
 }
 
 benchmark_selected() {
@@ -864,7 +563,7 @@ EOF
 
     if [ "$JOBS" -le 1 ] || [ "$matched" -le 1 ]; then
         while IFS="$(printf '\t')" read -r bench_tl name; do
-            build_benchmark_pair "$bench_tl" "$name"
+            measure_benchmark "$bench_tl" "$name"
         done < "$_mb_order"
         return 0
     fi
@@ -890,12 +589,9 @@ EOF
             trap 'printf "slot\n" >&3' EXIT
             : > "$_mb_cdir/runs.tsv"
             : > "$_mb_cdir/summary.tsv"
-            printf '{"rows":{}}\n' > "$_mb_cdir/c-provenance.json"
             RUNS_TSV="$_mb_cdir/runs.tsv"
             SUMMARY_TSV="$_mb_cdir/summary.tsv"
-            C_PROVENANCE="$_mb_cdir/c-provenance.json"
-            C_PROVENANCE_BUILD_ARGV="$_mb_cdir/c-build-argv.json"
-            build_benchmark_pair "$bench_tl" "$name" > "$_mb_cdir/worker.log" 2>&1
+            measure_benchmark "$bench_tl" "$name" > "$_mb_cdir/worker.log" 2>&1
         ) &
         _mb_pids="$_mb_pids $!"
     done < "$_mb_order"
@@ -919,255 +615,11 @@ EOF
         fail "one or more parallel benchmark measurements failed"
     fi
 
-    set --
     while IFS="$(printf '\t')" read -r _bench_tl name; do
         _mb_cdir="$_mb_cases_dir/$name"
         cat "$_mb_cdir/runs.tsv" >> "$RUNS_TSV"
         cat "$_mb_cdir/summary.tsv" >> "$SUMMARY_TSV"
-        set -- "$@" "$_mb_cdir/c-provenance.json"
     done < "$_mb_order"
-    c_provenance_merge_rows "$C_PROVENANCE" "$@"
-}
-
-generate_benchmark_ratios() {
-    summary=$1
-    output=$2
-    require_scalar=$3
-    require_fma=${4:-0}
-    require_o3=${5:-0}
-    require_o3_v3=${6:-0}
-    awk -F '\t' -v require_scalar="$require_scalar" -v require_fma="$require_fma" \
-        -v require_o3="$require_o3" -v require_o3_v3="$require_o3_v3" '
-        function problem(message) {
-            print "[ir-count] " message > "/dev/stderr"
-            failed = 1
-        }
-        NR == 1 {
-            if ($0 != "kind\tname\tir_count\tmin_ir\tmax_ir\truns\tstable") {
-                problem("invalid summary header for ratio report")
-            }
-            next
-        }
-        $1 == "benchmark/typelisp" ||
-        $1 == "benchmark/c" ||
-        $1 == "benchmark/c-scalar" ||
-        $1 == "benchmark/c-fma" ||
-        $1 == "benchmark/c-o3" ||
-        $1 == "benchmark/c-o3-v3" {
-            implementation = $1
-            sub(/^benchmark\//, "", implementation)
-            key = implementation SUBSEP $2
-            if (seen[key]++) {
-                problem("duplicate summary row for " $1 "/" $2)
-                next
-            }
-            if ($3 !~ /^[0-9]+$/ || ($3 + 0) <= 0 || $7 != 1) {
-                problem("invalid or unstable summary row for " $1 "/" $2)
-                next
-            }
-            count[key] = $3
-            if (implementation == "typelisp") {
-                benchmark_order[++benchmark_count] = $2
-                typelisp_seen[$2] = 1
-            } else {
-                comparison_seen[$2] = 1
-                if (implementation == "c-fma") fma_seen = 1
-                if (implementation == "c-o3") o3_seen = 1
-                if (implementation == "c-o3-v3") o3_v3_seen = 1
-            }
-        }
-        END {
-            has_fma = (require_fma == 1 || fma_seen == 1)
-            has_o3 = (require_o3 == 1 || o3_seen == 1)
-            has_o3_v3 = (require_o3_v3 == 1 || o3_v3_seen == 1)
-            header = "benchmark" OFS "typelisp_ir" OFS "clang_auto_ir" OFS \
-                "clang_scalar_ir" OFS "typelisp_over_clang_auto_x" OFS \
-                "typelisp_over_clang_scalar_x"
-            if (has_fma) header = header OFS "clang_fma_ir" OFS "typelisp_over_clang_fma_x"
-            if (has_o3) header = header OFS "clang_o3_ir" OFS "typelisp_over_clang_o3_x"
-            if (has_o3_v3) header = header OFS "clang_o3_v3_ir" OFS "typelisp_over_clang_o3_v3_x"
-            print header
-            for (i = 1; i <= benchmark_count; i++) {
-                benchmark = benchmark_order[i]
-                tl = count["typelisp" SUBSEP benchmark]
-                auto = count["c" SUBSEP benchmark]
-                scalar = count["c-scalar" SUBSEP benchmark]
-                fma = count["c-fma" SUBSEP benchmark]
-                o3 = count["c-o3" SUBSEP benchmark]
-                o3_v3 = count["c-o3-v3" SUBSEP benchmark]
-                valid = 1
-                if (auto == "") {
-                    problem("missing auto-vectorized clang row for " benchmark)
-                    valid = 0
-                }
-                if (require_scalar == 1 && scalar == "") {
-                    problem("missing scalar-fair clang row for " benchmark)
-                    valid = 0
-                }
-                if (require_fma == 1 && fma == "") {
-                    problem("missing AVX2+FMA clang row for " benchmark)
-                    valid = 0
-                }
-                if (require_o3 == 1 && o3 == "") {
-                    problem("missing -O3 clang row for " benchmark)
-                    valid = 0
-                }
-                if (require_o3_v3 == 1 && o3_v3 == "") {
-                    problem("missing -O3 x86-64-v3 clang row for " benchmark)
-                    valid = 0
-                }
-                if (valid) {
-                    auto_ratio = sprintf("%.6f", (tl + 0.0) / auto)
-                    scalar_col = (scalar == "" ? "-" : scalar)
-                    scalar_ratio = (scalar == "" ? "-" : sprintf("%.6f", (tl + 0.0) / scalar))
-                    row = benchmark OFS tl OFS auto OFS scalar_col OFS auto_ratio OFS scalar_ratio
-                    if (has_fma) {
-                        fma_col = (fma == "" ? "-" : fma)
-                        fma_ratio = (fma == "" ? "-" : sprintf("%.6f", (tl + 0.0) / fma))
-                        row = row OFS fma_col OFS fma_ratio
-                    }
-                    if (has_o3) {
-                        o3_col = (o3 == "" ? "-" : o3)
-                        o3_ratio = (o3 == "" ? "-" : sprintf("%.6f", (tl + 0.0) / o3))
-                        row = row OFS o3_col OFS o3_ratio
-                    }
-                    if (has_o3_v3) {
-                        o3_v3_col = (o3_v3 == "" ? "-" : o3_v3)
-                        o3_v3_ratio = (o3_v3 == "" ? "-" : sprintf("%.6f", (tl + 0.0) / o3_v3))
-                        row = row OFS o3_v3_col OFS o3_v3_ratio
-                    }
-                    print row
-                }
-            }
-            for (benchmark in comparison_seen) {
-                if (!(benchmark in typelisp_seen)) {
-                    problem("comparison row has no TypeLisp row for " benchmark)
-                }
-            }
-            exit failed ? 1 : 0
-        }
-    ' OFS="$(printf '\t')" "$summary" > "$output"
-}
-
-report_realistic_kernel_ir() {
-    awk -F '\t' -v OFS="$(printf '\t')" -v cases="$REALISTIC_KERNEL_CASES" '
-        BEGIN {
-            n = split(cases, names, ",")
-            for (i = 1; i <= n; i++) selected[names[i]] = 1
-            print "reference", "pairs", "geomean_ir_ratio_x"
-        }
-        NR == 1 {
-            for (i = 1; i <= NF; i++) col[$i] = i
-            next
-        }
-        $1 in selected {
-            auto_log += log($2 / $3)
-            auto_pairs++
-            if ($4 != "-") {
-                scalar_log += log($2 / $4)
-                scalar_pairs++
-            }
-            if (col["clang_fma_ir"] && $col["clang_fma_ir"] != "-") {
-                fma_log += log($2 / $col["clang_fma_ir"])
-                fma_pairs++
-            }
-            if (col["clang_o3_ir"] && $col["clang_o3_ir"] != "-") {
-                o3_log += log($2 / $col["clang_o3_ir"])
-                o3_pairs++
-            }
-            if (col["clang_o3_v3_ir"] && $col["clang_o3_v3_ir"] != "-") {
-                o3_v3_log += log($2 / $col["clang_o3_v3_ir"])
-                o3_v3_pairs++
-            }
-        }
-        END {
-            if (auto_pairs) printf "c\t%d\t%.6f\n", auto_pairs, exp(auto_log / auto_pairs)
-            if (scalar_pairs) printf "c-scalar\t%d\t%.6f\n", scalar_pairs, exp(scalar_log / scalar_pairs)
-            if (fma_pairs) printf "c-fma\t%d\t%.6f\n", fma_pairs, exp(fma_log / fma_pairs)
-            if (o3_pairs) printf "c-o3\t%d\t%.6f\n", o3_pairs, exp(o3_log / o3_pairs)
-            if (o3_v3_pairs) printf "c-o3-v3\t%d\t%.6f\n", o3_v3_pairs, exp(o3_v3_log / o3_v3_pairs)
-        }
-    ' "$RATIOS_TSV" > "$WORKDIR/realistic-kernel-ir-geomeans.tsv"
-    echo "[ir-count] realistic-kernel Ir geomeans"
-    cat "$WORKDIR/realistic-kernel-ir-geomeans.tsv"
-}
-
-run_ratio_self_test() {
-    ratio_summary="$WORKDIR/ratio-self-test-summary.tsv"
-    ratio_output="$WORKDIR/ratio-self-test.tsv"
-    ratio_missing="$WORKDIR/ratio-self-test-missing.tsv"
-    printf 'kind\tname\tir_count\tmin_ir\tmax_ir\truns\tstable\n' > "$ratio_summary"
-    printf 'benchmark/typelisp\tdemo\t100\t100\t100\t2\t1\n' >> "$ratio_summary"
-    printf 'benchmark/c\tdemo\t25\t25\t25\t2\t1\n' >> "$ratio_summary"
-    printf 'benchmark/c-scalar\tdemo\t50\t50\t50\t2\t1\n' >> "$ratio_summary"
-    printf 'self_compile\tcompile_cli_opt1\t999\t999\t999\t1\t1\n' >> "$ratio_summary"
-
-    generate_benchmark_ratios "$ratio_summary" "$ratio_output" 1 ||
-        fail "ratio self-test could not generate paired report"
-    awk -F '\t' '
-        NR == 1 && NF != 6 { exit 1 }
-        $1 == "demo" && $2 == 100 && $3 == 25 && $4 == 50 &&
-        $5 == "4.000000" && $6 == "2.000000" && NF == 6 { found = 1 }
-        END { exit found ? 0 : 1 }
-    ' "$ratio_output" || fail "ratio self-test paired values"
-
-    grep -v '^benchmark/c-scalar' "$ratio_summary" > "$ratio_missing"
-    if generate_benchmark_ratios "$ratio_missing" "$ratio_output" 1 2>/dev/null; then
-        fail "ratio self-test accepted a missing scalar-fair row"
-    fi
-    generate_benchmark_ratios "$ratio_missing" "$ratio_output" 0 ||
-        fail "ratio self-test rejected optional scalar-fair row"
-    awk -F '\t' '
-        $1 == "demo" && $2 == 100 && $3 == 25 && $4 == "-" &&
-        $5 == "4.000000" && $6 == "-" && NF == 6 { found = 1 }
-        END { exit found ? 0 : 1 }
-    ' "$ratio_output" || fail "ratio self-test optional values"
-
-    if generate_benchmark_ratios "$ratio_summary" "$ratio_output" 1 1 2>/dev/null; then
-        fail "ratio self-test accepted a missing c-fma row"
-    fi
-    printf 'benchmark/c-fma\tdemo\t20\t20\t20\t2\t1\n' >> "$ratio_summary"
-    generate_benchmark_ratios "$ratio_summary" "$ratio_output" 1 1 ||
-        fail "ratio self-test could not generate c-fma report"
-    awk -F '\t' '
-        NR == 1 && ($7 != "clang_fma_ir" || $8 != "typelisp_over_clang_fma_x" || NF != 8) { exit 1 }
-        $1 == "demo" && $2 == 100 && $3 == 25 && $4 == 50 &&
-        $5 == "4.000000" && $6 == "2.000000" &&
-        $7 == 20 && $8 == "5.000000" && NF == 8 { found = 1 }
-        END { exit found ? 0 : 1 }
-    ' "$ratio_output" || fail "ratio self-test c-fma values"
-
-    if generate_benchmark_ratios "$ratio_summary" "$ratio_output" 1 1 1 2>/dev/null; then
-        fail "ratio self-test accepted a missing c-o3 row"
-    fi
-    if generate_benchmark_ratios "$ratio_summary" "$ratio_output" 1 1 0 1 2>/dev/null; then
-        fail "ratio self-test accepted a missing c-o3-v3 row"
-    fi
-    printf 'benchmark/c-o3\tdemo\t10\t10\t10\t2\t1\n' >> "$ratio_summary"
-    generate_benchmark_ratios "$ratio_summary" "$ratio_output" 1 1 1 0 ||
-        fail "ratio self-test could not generate c-fma+c-o3 report"
-    awk -F '\t' '
-        NR == 1 && ($9 != "clang_o3_ir" || $10 != "typelisp_over_clang_o3_x" || NF != 10) { exit 1 }
-        $1 == "demo" && $9 == 10 && $10 == "10.000000" && NF == 10 { found = 1 }
-        END { exit found ? 0 : 1 }
-    ' "$ratio_output" || fail "ratio self-test c-o3 values"
-    printf 'benchmark/c-o3-v3\tdemo\t5\t5\t5\t2\t1\n' >> "$ratio_summary"
-    generate_benchmark_ratios "$ratio_summary" "$ratio_output" 1 1 1 1 ||
-        fail "ratio self-test could not generate c-fma+c-o3+c-o3-v3 report"
-    awk -F '\t' '
-        NR == 1 && ($11 != "clang_o3_v3_ir" || $12 != "typelisp_over_clang_o3_v3_x" || NF != 12) { exit 1 }
-        $1 == "demo" && $11 == 5 && $12 == "20.000000" && NF == 12 { found = 1 }
-        END { exit found ? 0 : 1 }
-    ' "$ratio_output" || fail "ratio self-test c-o3-v3 values"
-    grep -v '^benchmark/c-fma' "$ratio_summary" > "$ratio_output.no-fma"
-    generate_benchmark_ratios "$ratio_output.no-fma" "$ratio_output" 1 0 1 1 ||
-        fail "ratio self-test could not generate c-o3+c-o3-v3 report without c-fma"
-    awk -F '\t' '
-        NR == 1 && ($7 != "clang_o3_ir" || $9 != "clang_o3_v3_ir" || NF != 10) { exit 1 }
-        $1 == "demo" && $7 == 10 && $8 == "10.000000" && $9 == 5 && $10 == "20.000000" && NF == 10 { found = 1 }
-        END { exit found ? 0 : 1 }
-    ' "$ratio_output" || fail "ratio self-test c-o3+c-o3-v3 values"
-    echo "[ir-count] benchmark ratio self-test passed"
 }
 
 run_observable_output_self_test() {
@@ -1189,20 +641,11 @@ run_observable_output_self_test() {
         0 "$observable_dir/right.stdout" "$observable_dir/right.stderr"; then
         fail "observable-output self-test accepted different stdout"
     fi
-    status_and_stderr_match \
-        0 "$observable_dir/left.stderr" \
-        0 "$observable_dir/right.stderr" ||
-        fail "observable-output self-test rejected matching status/stderr for c-fma"
     printf 'same output\n' > "$observable_dir/right.stdout"
     if observable_outputs_match \
         0 "$observable_dir/left.stdout" "$observable_dir/left.stderr" \
         1 "$observable_dir/right.stdout" "$observable_dir/right.stderr"; then
         fail "observable-output self-test accepted different exit status"
-    fi
-    if status_and_stderr_match \
-        0 "$observable_dir/left.stderr" \
-        1 "$observable_dir/right.stderr"; then
-        fail "observable-output self-test accepted different exit status for c-fma"
     fi
     printf 'unexpected diagnostic\n' > "$observable_dir/right.stderr"
     if observable_outputs_match \
@@ -1210,25 +653,19 @@ run_observable_output_self_test() {
         0 "$observable_dir/right.stdout" "$observable_dir/right.stderr"; then
         fail "observable-output self-test accepted different stderr"
     fi
-    if status_and_stderr_match \
-        0 "$observable_dir/left.stderr" \
-        0 "$observable_dir/right.stderr"; then
-        fail "observable-output self-test accepted different stderr for c-fma"
-    fi
     echo "[ir-count] observable-output self-test passed"
 }
 
 run_self_compile_overlay_self_test() {
     # Model the older checkout used by self-compile.sh fallback: its ordinary
-    # helpers exist, but the benchmark-only library and tools do not. Reaching
-    # the compiler check proves that the overlaid procedure can initialize.
+    # helpers exist, but the benchmark tools do not. Reaching the compiler check
+    # proves that the overlaid procedure can initialize.
     _sco_root="$ROOT/$WORKDIR/self-compile-overlay"
     case "$WORKDIR" in /*) _sco_root="$WORKDIR/self-compile-overlay" ;; esac
     mkdir -p "$_sco_root/scripts" "$_sco_root/bin"
     for _sco_file in measure-instruction-counts.sh lib-benchmark.sh lib-gate.sh lib-native-link.sh lib-linux-entry.sh; do
         cp "$ROOT/scripts/$_sco_file" "$_sco_root/scripts/$_sco_file"
     done
-    # realpath is shared scratch-path validation, independent of C provenance.
     for _sco_tool in setarch awk tr sed basename dirname cmp realpath uname as ld; do
         ln -s "$(command -v "$_sco_tool")" "$_sco_root/bin/$_sco_tool"
     done
@@ -1238,9 +675,9 @@ run_self_compile_overlay_self_test() {
     fi
     if ! grep -F 'typelisp compiler is not executable:' "$_sco_root/probe.log" >/dev/null; then
         cat "$_sco_root/probe.log" >&2
-        fail "self_compile overlay self-test did not reach the compiler check without C provenance"
+        fail "self_compile overlay self-test did not reach the compiler check"
     fi
-    echo "[ir-count] self_compile overlay self-test passed without Valgrind or C provenance library/tools"
+    echo "[ir-count] self_compile overlay self-test passed without the benchmark tools"
 
     # The same checkout with a stub compiler and SDE: only a zero exit, an
     # assembly file and one complete single-thread count make a measurement.
@@ -1312,14 +749,11 @@ run_selector_validation_self_test() {
     _srv_root="$ROOT/$WORKDIR/selector-fixture"
     case "$WORKDIR" in /*) _srv_root="$WORKDIR/selector-fixture" ;; esac
     rm -rf -- "$_srv_root"
-    mkdir -p "$_srv_root/scripts" "$_srv_root/bin" "$_srv_root/benchmarks" \
-        "$_srv_root/perf/benchmarks"
+    mkdir -p "$_srv_root/scripts" "$_srv_root/bin" "$_srv_root/benchmarks"
     for _srv_script_name in measure-instruction-counts.sh lib-gate.sh \
-        lib-benchmark.sh lib-benchmark-cycles.sh lib-native-link.sh \
-        lib-linux-entry.sh lib-c-provenance.sh; do
+        lib-benchmark.sh lib-native-link.sh lib-linux-entry.sh; do
         cp "$ROOT/scripts/$_srv_script_name" "$_srv_root/scripts/$_srv_script_name"
     done
-    printf '/* fixture measured-region wrapper */\n' > "$_srv_root/benchmarks/cachegrind-region.c"
     for _srv_case in x x_extra y foo.bar; do
         mkdir -p "$_srv_root/benchmarks/$_srv_case"
         printf 'fn main() {}\n' > "$_srv_root/benchmarks/$_srv_case/bench.tl"
@@ -1327,11 +761,8 @@ run_selector_validation_self_test() {
     done
     mkdir -p "$_srv_root/benchmarks/x_nobase"
     printf 'fn main() {}\n' > "$_srv_root/benchmarks/x_nobase/bench.tl"
-    printf 'suites\tinstruction-main,realistic-kernel\nbenchmark/c-scalar/x\t10\n' > "$_srv_root/perf/benchmarks/x.tsv"
-    printf 'suites\tinstruction-main\nbenchmark/c-scalar/x_extra\t10\n' > "$_srv_root/perf/benchmarks/x_extra.tsv"
-    printf 'suites\tinstruction-main\nbenchmark/c-scalar/y\t10\n' > "$_srv_root/perf/benchmarks/y.tsv"
-    printf 'suites\tinstruction-main\nbenchmark/c-scalar/foo.bar\t10\n' > "$_srv_root/perf/benchmarks/foo.bar.tsv"
 
+    # Both build stubs write STUB_TL_BODY or STUB_C_BODY as the program.
     cat > "$_srv_root/bin/compiler" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "${STUB_COMPILER_LOG:?}"
@@ -1340,40 +771,31 @@ while [ "$#" -gt 0 ]; do
     if [ "$1" = "-o" ] && [ "$#" -ge 2 ]; then out=$2; shift 2; else shift; fi
 done
 [ -n "$out" ] || exit 1
-printf '#!/bin/sh\nexit 0\n' > "$out"
+printf '#!/bin/sh\n%s\n' "${STUB_TL_BODY:-echo ok}" > "$out"
 chmod +x "$out"
 EOF
     cat > "$_srv_root/bin/clang" <<'EOF'
 #!/bin/sh
-case "${1:-}" in
-    --version) echo "stub clang version 1"; exit 0 ;;
-    -dumpmachine) echo "x86_64-stub"; exit 0 ;;
-esac
-out=
-while [ "$#" -gt 0 ]; do
-    if [ "$1" = "-o" ] && [ "$#" -ge 2 ]; then out=$2; shift 2; else shift; fi
-done
-[ -n "$out" ] || exit 1
-printf '#!/bin/sh\nexit 0\n' > "$out"
-chmod +x "$out"
+[ "$#" -eq 4 ] && [ "$1" = -O2 ] && [ "$3" = -o ] || exit 1
+case "$2" in benchmarks/*/baseline.c) ;; *) exit 1 ;; esac
+printf '#!/bin/sh\n%s\n' "${STUB_C_BODY:-echo ok}" > "$4"
+chmod +x "$4"
 EOF
     cat > "$_srv_root/bin/valgrind" <<'EOF'
 #!/bin/sh
-if [ "${1:-}" = "--version" ]; then echo "valgrind stub 1"; exit 0; fi
 out=
-for arg in "$@"; do
-    case "$arg" in --cachegrind-out-file=*) out=${arg#--cachegrind-out-file=} ;; esac
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --cachegrind-out-file=*) out=${1#--cachegrind-out-file=}; shift ;;
+        --*) shift ;;
+        *) break ;;
+    esac
 done
 [ -n "$out" ] || exit 1
 printf 'events: Ir\nsummary: 100\n' > "$out"
-exit 0
+exec "$@"
 EOF
-    cat > "$_srv_root/bin/ldd" <<'EOF'
-#!/bin/sh
-exit 0
-EOF
-    chmod +x "$_srv_root/bin/compiler" "$_srv_root/bin/clang" \
-        "$_srv_root/bin/valgrind" "$_srv_root/bin/ldd"
+    chmod +x "$_srv_root/bin/compiler" "$_srv_root/bin/clang" "$_srv_root/bin/valgrind"
 
     _srv_script="$_srv_root/scripts/measure-instruction-counts.sh"
     _srv_out="$_srv_root/target/selector-out"
@@ -1383,8 +805,8 @@ EOF
         shift
         set +e
         env -u TYPELISP_IR_CASES -u TYPELISP_IR_FILTER -u TYPELISP_IR_OUT \
-            -u TYPELISP_BIN -u TYPELISP_IR_MEASURE_C_SCALAR \
-            TYPELISP_IR_SELF_STAGE2=0 STUB_COMPILER_LOG="$_srv_log" \
+            -u TYPELISP_BIN TYPELISP_IR_SELF_STAGE2=0 STUB_COMPILER_LOG="$_srv_log" \
+            STUB_C_BODY="${_srv_c_body:-}" STUB_TL_BODY="${_srv_tl_body:-}" \
             PATH="$_srv_root/bin:$PATH" \
             /bin/sh "$_srv_script" "$@" >"$_si_outfile" 2>&1
         _si_status=$?
@@ -1448,6 +870,11 @@ EOF
     _srv_expect_valid filter-substring "x x_extra" --filter x
     _srv_expect_valid dotted "foo.bar" --cases foo.bar
     _srv_expect_valid unflagged "x x_extra y foo.bar"
+    _srv_expect_valid parallel "x y" --cases x,y --jobs 2
+    awk -F '\t' '
+        $1 == "benchmark/typelisp" && $3 == 100 { rows = rows " " $2 }
+        END { exit NR == 3 && rows == " x y" ? 0 : 1 }
+    ' "$_srv_out/summary.tsv" || fail "selector self-test: summary.tsv is not one TypeLisp row per case"
     _srv_expect_invalid mixed-known-unknown "ghost" --cases x,ghost
     _srv_expect_invalid all-unknown "ghost" --cases ghost,other
     _srv_expect_invalid empty-list "<empty>" --cases ""
@@ -1464,6 +891,30 @@ EOF
         --cases x,y --filter x
     _srv_expect_invalid missing-baseline "selected benchmark x_nobase has bench.tl but no baseline.c" \
         --cases x_nobase
+
+    # A C or TypeLisp program with another stdout, stderr or exit status fails
+    # its case, also when a parallel worker finds it.
+    _srv_expect_mismatch() {
+        _srm_label=$1
+        _srv_invoke "$_srv_root/out-$_srm_label.log" --benchmarks-only --runs 1 \
+            --output "$_srv_out" --cases x,y --jobs "$2" "$_srv_root/bin/compiler"
+        if [ "$_si_status" -eq 0 ] ||
+            ! grep -F 'observable output differs: benchmark x TypeLisp vs C' "$_srv_root/out-$_srm_label.log" >/dev/null; then
+            cat "$_srv_root/out-$_srm_label.log" >&2
+            fail "parity self-test: $_srm_label was not reported"
+        fi
+    }
+    _srv_c_body='echo wrong'
+    _srv_expect_mismatch c-stdout 1
+    _srv_c_body='echo ok; echo wrong >&2'
+    _srv_expect_mismatch c-stderr 1
+    _srv_c_body='echo ok; exit 3'
+    _srv_expect_mismatch c-status 2
+    _srv_c_body=
+    _srv_tl_body='echo wrong'
+    _srv_expect_mismatch typelisp-stdout 2
+    _srv_tl_body=
+    echo "[ir-count] TypeLisp/C parity self-test passed"
 
     _srv_standard=$(benchmark_ci_case_csv "$ROOT" instruction-main) ||
         fail "selector self-test: cannot read instruction-main cases"
@@ -1482,7 +933,7 @@ measure_self_compile() {
     asm="$WORKDIR/bin/self-compile.opt$OPT_LEVEL.s"
     SDE=$(sh scripts/fetch-sde.sh "${TYPELISP_SDE_CACHE:-target/sde}" "$WORKDIR/sde") ||
         fail "self_compile needs the pinned Intel SDE (scripts/fetch-sde.sh)"
-    measure_repeated self_compile "compile_cli_opt$OPT_LEVEL" 1 sde \
+    measure_repeated self_compile "compile_cli_opt$OPT_LEVEL" 1 run_sde_icount \
         "$COMPILER" compile src/main.tl -o "$asm" \
         --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) \
@@ -1503,188 +954,17 @@ measure_self_compile() {
     fi
 }
 
-run_c_o3_self_test() {
-    _o3t_root="$ROOT/$WORKDIR/c-o3-fixture"
-    case "$WORKDIR" in /*) _o3t_root="$WORKDIR/c-o3-fixture" ;; esac
-    rm -rf -- "$_o3t_root"
-    mkdir -p "$_o3t_root/scripts" "$_o3t_root/bin" "$_o3t_root/benchmarks/x" \
-        "$_o3t_root/perf/benchmarks"
-    for _o3t_name in measure-instruction-counts.sh lib-gate.sh \
-        lib-benchmark.sh lib-benchmark-cycles.sh lib-native-link.sh \
-        lib-linux-entry.sh lib-c-provenance.sh; do
-        cp "$ROOT/scripts/$_o3t_name" "$_o3t_root/scripts/$_o3t_name"
-    done
-    printf '/* fixture measured-region wrapper */\n' > "$_o3t_root/benchmarks/cachegrind-region.c"
-    printf 'fn main() {}\n' > "$_o3t_root/benchmarks/x/bench.tl"
-    printf 'int main(void) { return 0; }\n' > "$_o3t_root/benchmarks/x/baseline.c"
-    printf 'suites\tinstruction-main,realistic-kernel\nbenchmark/c-scalar/x\t10\n' > "$_o3t_root/perf/benchmarks/x.tsv"
-
-    cat > "$_o3t_root/bin/compiler" <<'EOF'
-#!/bin/sh
-out=
-while [ "$#" -gt 0 ]; do
-    if [ "$1" = "-o" ] && [ "$#" -ge 2 ]; then out=$2; shift 2; else shift; fi
-done
-[ -n "$out" ] || exit 1
-printf '#!/bin/sh\necho ok\nexit 0\n' > "$out"
-chmod +x "$out"
-EOF
-    cat > "$_o3t_root/bin/clang" <<'EOF'
-#!/bin/sh
-case "${1:-}" in
-    --version) echo "stub clang version 1"; exit 0 ;;
-    -dumpmachine) echo "x86_64-stub"; exit 0 ;;
-esac
-printf '%s\n' "$*" >> "${STUB_CLANG_LOG:?}"
-is_o3=0
-is_v3=0
-out=
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        -O3) is_o3=1; shift ;;
-        -march=x86-64-v3) is_v3=1; shift ;;
-        -o) out=$2; shift 2 ;;
-        *) shift ;;
-    esac
-done
-[ -n "$out" ] || exit 1
-if [ "$is_o3" -eq 1 ] && [ "${STUB_O3_BAD_STDOUT:-0}" = "1" ]; then
-    printf '#!/bin/sh\necho bad-o3\nexit 0\n' > "$out"
-elif [ "$is_v3" -eq 1 ] && [ "${STUB_V3_BAD_STDERR:-0}" = "1" ]; then
-    printf '#!/bin/sh\necho ok\necho bad-v3 >&2\nexit 0\n' > "$out"
-else
-    printf '#!/bin/sh\necho ok\nexit 0\n' > "$out"
-fi
-chmod +x "$out"
-EOF
-    cat > "$_o3t_root/bin/valgrind" <<'EOF'
-#!/bin/sh
-if [ "${1:-}" = "--version" ]; then echo "valgrind stub 1"; exit 0; fi
-out=
-bin=
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        --cachegrind-out-file=*) out=${1#--cachegrind-out-file=}; shift ;;
-        --*) shift ;;
-        *) bin=$1; shift; break ;;
-    esac
-done
-[ -n "$out" ] && [ -n "$bin" ] || exit 1
-"$bin" "$@"
-st=$?
-case "$bin" in
-    *.typelisp) ir=100 ;;
-    *.c) ir=50 ;;
-    *.c-scalar) ir=80 ;;
-    *.c-o3) ir=25 ;;
-    *.c-o3-v3) ir=20 ;;
-    *) ir=100 ;;
-esac
-printf 'events: Ir\nsummary: %s\n' "$ir" > "$out"
-exit "$st"
-EOF
-    cat > "$_o3t_root/bin/ldd" <<'EOF'
-#!/bin/sh
-exit 0
-EOF
-    chmod +x "$_o3t_root/bin/compiler" "$_o3t_root/bin/clang" \
-        "$_o3t_root/bin/valgrind" "$_o3t_root/bin/ldd"
-
-    _o3t_clang_log="$_o3t_root/clang.log"
-    _o3t_out="$_o3t_root/target/o3-out"
-    : > "$_o3t_clang_log"
-    env -u TYPELISP_IR_CASES -u TYPELISP_IR_FILTER -u TYPELISP_IR_OUT \
-        -u TYPELISP_BIN -u TYPELISP_IR_MEASURE_C_SCALAR \
-        TYPELISP_IR_SELF_STAGE2=0 STUB_CLANG_LOG="$_o3t_clang_log" \
-        PATH="$_o3t_root/bin:$PATH" \
-        /bin/sh "$_o3t_root/scripts/measure-instruction-counts.sh" \
-        --benchmarks-only --runs 2 --cases x --c-scalar --c-o3 --c-o3-v3 \
-        --output "$_o3t_out" "$_o3t_root/bin/compiler" > "$_o3t_root/ok.log" 2>&1 || {
-        cat "$_o3t_root/ok.log" >&2
-        fail "c-o3 self-test: valid --c-o3 --c-o3-v3 run failed"
-    }
-    grep -Fq -- '-O3 -march=x86-64 -ffp-contract=off ' "$_o3t_clang_log" ||
-        fail "c-o3 self-test: clang did not receive -O3 -march=x86-64 -ffp-contract=off"
-    grep -Fq -- '-O3 -march=x86-64-v3 -ffp-contract=off ' "$_o3t_clang_log" ||
-        fail "c-o3 self-test: clang did not receive -O3 -march=x86-64-v3 -ffp-contract=off"
-    awk -F '\t' '$1 == "benchmark/c-o3" && $2 == "x" { n++ } END { exit n == 2 ? 0 : 1 }' \
-        "$_o3t_out/runs.tsv" || fail "c-o3 self-test: missing raw c-o3 rows in runs.tsv"
-    awk -F '\t' '$1 == "benchmark/c-o3-v3" && $2 == "x" { n++ } END { exit n == 2 ? 0 : 1 }' \
-        "$_o3t_out/runs.tsv" || fail "c-o3 self-test: missing raw c-o3-v3 rows in runs.tsv"
-    awk -F '\t' '
-        NR == 1 && $7 == "clang_o3_ir" && $8 == "typelisp_over_clang_o3_x" &&
-            $9 == "clang_o3_v3_ir" && $10 == "typelisp_over_clang_o3_v3_x" { hdr = 1 }
-        $1 == "x" && $7 == 25 && $8 == "4.000000" && $9 == 20 && $10 == "5.000000" { row = 1 }
-        END { exit (hdr && row) ? 0 : 1 }
-    ' "$_o3t_out/ratios.tsv" || fail "c-o3 self-test: unexpected ratios.tsv"
-    jq -e '(.rows | keys | map(select(startswith("benchmark/c-o3"))) | length) == 0' \
-        "$_o3t_out/c-provenance.json" >/dev/null ||
-        fail "c-o3 self-test: c-provenance.json must exclude c-o3 and c-o3-v3"
-
-    # Negative controls: stdout mismatch on c-o3 and stderr mismatch on c-o3-v3 MUST fail.
-    : > "$_o3t_clang_log"
-    rm -rf -- "$_o3t_out"
-    if env -u TYPELISP_IR_CASES -u TYPELISP_IR_FILTER -u TYPELISP_IR_OUT \
-        -u TYPELISP_BIN -u TYPELISP_IR_MEASURE_C_SCALAR \
-        TYPELISP_IR_SELF_STAGE2=0 STUB_CLANG_LOG="$_o3t_clang_log" \
-        STUB_O3_BAD_STDOUT=1 PATH="$_o3t_root/bin:$PATH" \
-        /bin/sh "$_o3t_root/scripts/measure-instruction-counts.sh" \
-        --benchmarks-only --runs 1 --cases x --c-o3 \
-        --output "$_o3t_out" "$_o3t_root/bin/compiler" > "$_o3t_root/bad-o3.log" 2>&1; then
-        cat "$_o3t_root/bad-o3.log" >&2
-        fail "c-o3 self-test: accepted stdout mismatch for --c-o3"
-    fi
-    grep -Fq 'observable output differs: benchmark x TypeLisp vs -O3 C' "$_o3t_root/bad-o3.log" || {
-        cat "$_o3t_root/bad-o3.log" >&2
-        fail "c-o3 self-test: missing stdout mismatch diagnostic for --c-o3"
-    }
-
-    : > "$_o3t_clang_log"
-    rm -rf -- "$_o3t_out"
-    if env -u TYPELISP_IR_CASES -u TYPELISP_IR_FILTER -u TYPELISP_IR_OUT \
-        -u TYPELISP_BIN -u TYPELISP_IR_MEASURE_C_SCALAR \
-        TYPELISP_IR_SELF_STAGE2=0 STUB_CLANG_LOG="$_o3t_clang_log" \
-        STUB_V3_BAD_STDERR=1 PATH="$_o3t_root/bin:$PATH" \
-        /bin/sh "$_o3t_root/scripts/measure-instruction-counts.sh" \
-        --benchmarks-only --runs 1 --cases x --c-o3-v3 \
-        --output "$_o3t_out" "$_o3t_root/bin/compiler" > "$_o3t_root/bad-v3.log" 2>&1; then
-        cat "$_o3t_root/bad-v3.log" >&2
-        fail "c-o3 self-test: accepted stderr mismatch for --c-o3-v3"
-    fi
-    grep -Fq 'observable output differs: benchmark x TypeLisp vs -O3 x86-64-v3 C' "$_o3t_root/bad-v3.log" || {
-        cat "$_o3t_root/bad-v3.log" >&2
-        fail "c-o3 self-test: missing stderr mismatch diagnostic for --c-o3-v3"
-    }
-    echo "[ir-count] c-o3/c-o3-v3 self-test passed"
-}
-
 if [ "$SELF_TEST" -eq 1 ]; then
-    run_c_region_self_test
     run_observable_output_self_test
-    run_ratio_self_test
     run_self_compile_overlay_self_test
     run_selector_validation_self_test
-    run_c_o3_self_test
     exit 0
 fi
 
 echo "[ir-count] compiler: $COMPILER"
 if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
     echo "[ir-count] TypeLisp benchmark opt-level: $BENCH_OPT_LEVEL"
-    echo "[ir-count] C benchmark compiler: clang $C_OPT"
-    echo "[ir-count] C benchmark region: Cachegrind starts at C main"
-    if [ "$C_SCALAR" -eq 1 ]; then
-        echo "[ir-count] scalar C baseline: clang $C_OPT -fno-vectorize -fno-slp-vectorize"
-    fi
-    if [ "$C_FMA" -eq 1 ]; then
-        echo "[ir-count] AVX2+FMA C baseline: clang $C_OPT -mavx2 -mfma -mno-avx512f -ffp-contract=fast (informational)"
-    fi
-    if [ "$C_O3" -eq 1 ]; then
-        echo "[ir-count] -O3 C baseline: clang -O3 -march=x86-64 -ffp-contract=off (local-only, informational)"
-    fi
-    if [ "$C_O3_V3" -eq 1 ]; then
-        echo "[ir-count] -O3 x86-64-v3 C baseline: clang -O3 -march=x86-64-v3 -ffp-contract=off (local-only, informational)"
-    fi
+    echo "[ir-count] C benchmark compiler: clang -O2 (output parity only)"
 fi
 echo "[ir-count] output: $WORKDIR"
 echo "[ir-count] runs per case: $RUNS"
@@ -1693,17 +973,7 @@ if [ -n "$CASES" ]; then
 fi
 
 if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
-    REALISTIC_KERNEL_CASES=$(benchmark_ci_case_csv "$ROOT" realistic-kernel) || exit 1
-    if [ "$CYCLES" -eq 1 ]; then
-        BENCH_CYCLES_PIN_CPU=$CPU
-        bench_cycles_init
-    fi
-    c_provenance_init
     measure_benchmarks
-    generate_benchmark_ratios "$SUMMARY_TSV" "$RATIOS_TSV" "$C_SCALAR" "$C_FMA" "$C_O3" "$C_O3_V3" ||
-        fail "could not generate benchmark ratio report"
-    c_provenance_complete
-    echo "[ir-count] C comparison provenance: $C_PROVENANCE"
 fi
 
 if [ "$MEASURE_SELF_COMPILE" -eq 1 ]; then
@@ -1717,13 +987,4 @@ if [ "$COMPILER_CACHE_MISSES" -eq 1 ]; then
     echo "[ir-count] compiler cache metadata: $WORKDIR/compiler-cache-metadata.tsv"
     echo "[ir-count] compiler cache runs: $WORKDIR/compiler-cache-runs.tsv"
     echo "[ir-count] compiler cache summary: $WORKDIR/compiler-cache-summary.tsv"
-fi
-if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
-    echo "[ir-count] ratios: $RATIOS_TSV"
-    cat "$RATIOS_TSV"
-    report_realistic_kernel_ir
-    if [ "$CYCLES" -eq 1 ]; then
-        echo "[ir-count] cycle ratios and realistic-kernel cycle geomeans"
-        bench_cycles_report "$REALISTIC_KERNEL_CASES"
-    fi
 fi

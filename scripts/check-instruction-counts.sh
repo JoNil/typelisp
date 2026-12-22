@@ -4,9 +4,8 @@ set -eu
 # check-instruction-counts.sh - Linux Cachegrind instruction-count gate.
 #
 # Per-benchmark checked-in files under `perf/benchmarks/<case>.tsv` hold suite
-# membership and exact C reference counts (`benchmark/c-scalar/<case>`, plus
-# optional `benchmark/c/<case>`), paired with per-case C provenance under
-# `perf/benchmarks/<case>.provenance.json`.
+# membership. Every measured case must also reproduce the output of its
+# baseline.c under stock `clang -O2` (scripts/measure-instruction-counts.sh).
 #
 # TypeLisp `Ir` counts are never checked into git. `.github/workflows/self-compile-reference.yml`
 # publishes `insn-exec-reference` on every push to `main`. PR CI compares each
@@ -23,7 +22,6 @@ ROOT=${TYPELISP_INSN_EXEC_ROOT:-$(CDPATH= cd -- "$INSN_TOOL_DIR/.." && pwd)}
 cd "$ROOT"
 . "$INSN_TOOL_DIR/lib-gate.sh"
 . "$INSN_TOOL_DIR/lib-benchmark.sh"
-. "$INSN_TOOL_DIR/lib-c-provenance.sh"
 . "$INSN_TOOL_DIR/lib-self-compile.sh"
 
 INSN_REF_SCHEMA=typelisp-insn-exec-reference/1
@@ -79,17 +77,14 @@ Options (default check mode):
   --benchmarks LIST      Explicit comma-separated benchmark names (overrides --suite)
   --runs N               Cachegrind runs per metric (default: 1)
   --jobs N               Parallel benchmark workers (default: 1)
-  --cycles               Also report native cycles (requires Linux perf)
   --output DIR           Work directory (default: target/instruction-count-check)
   --cached-base-only     In GitHub Actions PR CI, check base once and defer to finalize-ci
                          if the base reference is unfinished or unavailable
   --base-ref FILE        Compare TypeLisp Ir locally against a reference TSV (<= base)
   --write-reference FILE Measure selected cases and write a local TypeLisp reference TSV
-  --update-c-baseline    Rewrite ONLY C rows in perf/benchmarks/<case>.tsv and
-                         perf/benchmarks/<case>.provenance.json (never writes TypeLisp Ir)
   --benchmarks-only      Accepted for compatibility
-  --self-test            Run host-independent comparison, manifest, declaration, cutover,
-                         and provenance fixture tests and exit
+  --self-test            Run host-independent comparison, manifest, declaration and
+                         cutover fixture tests and exit
   -h, --help             Show this help
 
 Environment:
@@ -402,119 +397,6 @@ insn_reference_record_check() {
         _irrc_all_status=1
     fi
     return "$_irrc_all_status"
-}
-
-# Exact comparison for C rows (`benchmark/c-scalar/*` and optional `benchmark/c/*`).
-# Fails on any delta != 0 (both directions), missing, or extra row.
-INSN_C_COMPARE_AWK='
-function benchmark_case(name,    part, count) {
-    count = split(name, part, "/")
-    if (count == 3 && part[1] == "benchmark" && (part[2] == "c" || part[2] == "c-scalar")) {
-        return part[3]
-    }
-    return ""
-}
-function selected_metric(name,    case_name) {
-    case_name = benchmark_case(name)
-    return case_name != "" && (benchmarks == "" || (case_name in selected_benchmark))
-}
-function signed(n,    s) {
-    s = sprintf("%.0f", n)
-    if (n > 0) return "+" s
-    return s
-}
-function pct(delta, base) {
-    if (base == 0) return "n/a"
-    return sprintf("%+.6f%%", (delta * 100.0) / base)
-}
-BEGIN {
-    selected_count = split(benchmarks, selected_name, ",")
-    for (selected_i = 1; selected_i <= selected_count; selected_i++) {
-        if (selected_name[selected_i] != "" && !(selected_name[selected_i] in selected_benchmark)) {
-            selected_benchmark[selected_name[selected_i]] = 1
-            selected_order[++selected_order_count] = selected_name[selected_i]
-        }
-    }
-    print "metric | baseline | current | delta | pct | status"
-}
-NR == FNR {
-    sub(/\r$/, "")
-    if ((FNR == 1 && $1 == "name") || NF < 2) next
-    if (!selected_metric($1)) next
-    baseline[$1] = $2
-    baseline_order[++baseline_count] = $1
-    baseline_case_seen[benchmark_case($1)] = 1
-    next
-}
-{
-    sub(/\r$/, "")
-    if ((FNR == 1 && $1 == "name") || NF < 2) next
-    if (!selected_metric($1)) next
-    current[$1] = $2
-    current_order[++current_count] = $1
-}
-END {
-    failed = 0
-    if (benchmarks != "") {
-        for (selected_i = 1; selected_i <= selected_order_count; selected_i++) {
-            case_name = selected_order[selected_i]
-            if (!(case_name in baseline_case_seen)) {
-                print "benchmark/c-scalar/" case_name " | <missing> | <missing> | n/a | n/a | missing-baseline"
-                if (result_out != "") {
-                    printf "benchmark/c-scalar/%s\t<missing>\t<missing>\tn/a\tn/a\tmissing-baseline\t-\t%s\t%s\t%s\tperf/benchmarks/%s.tsv\n", \
-                        case_name, suite, base_commit, head_commit, case_name >> result_out
-                }
-                failed = 1
-            }
-        }
-    }
-    for (i = 1; i <= baseline_count; i++) {
-        name = baseline_order[i]
-        base = baseline[name]
-        if (!(name in current)) {
-            print name " | " base " | <missing> | n/a | n/a | missing-current"
-            failed = 1
-            continue
-        }
-        now = current[name]
-        delta = (now + 0) - (base + 0)
-        status = "ok"
-        if (delta > 0) { status = "REGRESSION"; failed = 1 }
-        else if (delta < 0) { status = "IMPROVEMENT"; failed = 1 }
-        print name " | " base " | " now " | " signed(delta) " | " pct(delta, base + 0) " | " status
-        if (result_out != "") {
-            printf "%s\t%s\t%s\t%s\t%s\t%s\t-\t%s\t%s\t%s\tperf/benchmarks/%s.tsv\n", \
-                name, base, now, signed(delta), pct(delta, base + 0), status, \
-                suite, base_commit, head_commit, benchmark_case(name) >> result_out
-        }
-    }
-    for (i = 1; i <= current_count; i++) {
-        name = current_order[i]
-        if (!(name in baseline)) {
-            print name " | <missing> | " current[name] " | n/a | n/a | extra-current"
-            failed = 1
-        }
-    }
-    if (result_out != "") close(result_out)
-    exit failed ? 1 : 0
-}
-'
-
-compare_c_counts() {
-    _ccc_base=$1
-    _ccc_cur=$2
-    _ccc_cases=$3
-    _ccc_res=${4:-}
-    _ccc_suite=${5:-}
-    _ccc_bsha=${6:-local}
-    _ccc_hsha=${7:-local}
-    awk -F '	' \
-        -v benchmarks="$_ccc_cases" \
-        -v result_out="$_ccc_res" \
-        -v suite="$_ccc_suite" \
-        -v base_commit="$_ccc_bsha" \
-        -v head_commit="$_ccc_hsha" \
-        "$INSN_C_COMPARE_AWK" "$_ccc_base" "$_ccc_cur"
 }
 
 # TypeLisp comparison (`benchmark/typelisp/<case>`):
@@ -912,8 +794,8 @@ insn_run_fallback() {
     _irf_tool=$(mktemp -d "${RUNNER_TEMP:-/tmp}/insn-exec-tool.XXXXXX") ||
         insn_fail "cannot create directory for fallback tool copy"
     for _irf_f in check-instruction-counts.sh measure-instruction-counts.sh \
-        lib-benchmark.sh lib-c-provenance.sh lib-gate.sh lib-native-link.sh \
-        lib-linux-entry.sh lib-self-compile.sh lib-stage0.sh fetch-stage0.sh; do
+        lib-benchmark.sh lib-gate.sh lib-native-link.sh lib-linux-entry.sh \
+        lib-self-compile.sh lib-stage0.sh fetch-stage0.sh; do
         cp "$INSN_TOOL_DIR/$_irf_f" "$_irf_tool/"
     done
     _irf_rc=0
@@ -1075,16 +957,12 @@ insn_cmd_fallback() {
         _icf_base_cases=$(insn_filter_base_cases "$_icf_base" "$_icf_cases")
         if [ -n "$_icf_base_cases" ]; then
             env -i PATH="$PATH" HOME="${HOME:-}" LC_ALL=C \
-                GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-local}" GITHUB_RUN_ID="${GITHUB_RUN_ID:-local}" \
-                GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-local}" GITHUB_WORKFLOW_REF="${GITHUB_WORKFLOW_REF:-local}" \
-                GITHUB_JOB="${GITHUB_JOB:-local}" ImageOS="${ImageOS:-unknown}" ImageVersion="${ImageVersion:-unknown}" \
                 scripts/measure-instruction-counts.sh \
                 --runs 1 \
                 --jobs 4 \
                 --cases "$_icf_base_cases" \
                 --output target/insn-exec-fallback-measure \
                 --benchmarks-only \
-                --c-scalar \
                 "$_icf_stage2" || _icf_status=1
         fi
     fi
@@ -1130,52 +1008,15 @@ insn_cmd_reference() {
     rm -rf -- "${_icr_out:?}"
     mkdir -p "$_icr_out"
 
-    _icr_c_base="$_icr_out/c-baseline.tsv"
-    benchmark_manifest_c_rows "$(benchmark_manifest_dir "$ROOT")" "$_icr_cases" "$_icr_c_base" || exit 1
-    for _icr_c in $(printf '%s' "$_icr_cases" | tr ',' ' '); do
-        _icr_p="$ROOT/perf/benchmarks/$_icr_c.provenance.json"
-        [ -f "$_icr_p" ] || insn_fail "missing per-case C provenance file: $_icr_p"
-        c_provenance_validate_case "$_icr_p" "$_icr_c" || exit 1
-    done
-
     insn_log "reference: measuring all instruction-gated cases ($_icr_jobs workers)"
     env -i PATH="$PATH" HOME="${HOME:-}" LC_ALL=C \
-        GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-local}" GITHUB_RUN_ID="${GITHUB_RUN_ID:-local}" \
-        GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-local}" GITHUB_WORKFLOW_REF="${GITHUB_WORKFLOW_REF:-local}" \
-        GITHUB_JOB="${GITHUB_JOB:-local}" ImageOS="${ImageOS:-unknown}" ImageVersion="${ImageVersion:-unknown}" \
         scripts/measure-instruction-counts.sh \
         --runs 1 \
         --jobs "$_icr_jobs" \
         --cases "$_icr_cases" \
         --output "$_icr_out/measure" \
         --benchmarks-only \
-        --c-scalar \
         "$_icr_compiler"
-
-    c_provenance_validate "$_icr_out/measure/c-provenance.json" measured || exit 1
-
-    # Filter measured C rows to the gated C rows for each case, then assert exact C equality.
-    awk -F '\t' '
-        BEGIN { OFS = "\t" }
-        NR == FNR {
-            if (NR > 1 && NF >= 2) gated[$1] = 1
-            next
-        }
-        NR == 1 { next }
-        {
-            metric = $1 "/" $2
-            if ($1 == "benchmark/c-scalar" || ($1 == "benchmark/c" && (metric in gated))) {
-                print metric, $3
-            }
-        }
-    ' "$_icr_c_base" "$_icr_out/measure/summary.tsv" > "$_icr_out/current-c.tsv"
-
-    if ! compare_c_counts "$_icr_c_base" "$_icr_out/current-c.tsv" "$_icr_cases" > "$_icr_out/c-diff.txt"; then
-        cat "$_icr_out/c-diff.txt" >&2
-        c_provenance_diagnose_dir "$(benchmark_manifest_dir "$ROOT")" \
-            "$_icr_out/measure/c-provenance.json" "$_icr_c_base" "$_icr_out/c-diff.txt" >&2
-        insn_fail "reference C counts do not match perf/benchmarks/*.tsv"
-    fi
 
     insn_write_meta "$_icr_compiler" reference "$_icr_out/record.tsv"
     awk -F '\t' '
@@ -1229,22 +1070,11 @@ insn_evaluate_pr_suite() {
     printf 'metric\tbase_ir\thead_ir\tdelta\tpct\tstatus\tdeclared_max_ir\tsuite\tbase_commit\thead_commit\tbase_source\n' > "$_ieps_res"
 
     _ieps_rc=0
-    # Re-emit C rows into result.tsv (already checked fail-fast during measurement).
-    if ! compare_c_counts "$_ieps_dir/c-baseline.tsv" "$_ieps_dir/current-c.tsv" "$_ieps_cases" \
-        "$_ieps_res" "$_ieps_suite" "$_ieps_base" "$_ieps_head" > "$_ieps_dir/c-diff.txt"; then
-        _ieps_rc=1
-    fi
-
-    if ! compare_tl_counts "$_ieps_base_tl" "$_ieps_dir/current-tl.tsv" "$_ieps_decl_parsed" \
+    if ! compare_tl_counts "$_ieps_base_tl" "$_ieps_dir/current.tsv" "$_ieps_decl_parsed" \
         "$_ieps_cases" "$_ieps_new" "$_ieps_res" "$_ieps_suite" "$_ieps_base" "$_ieps_head" "$_ieps_base_src" \
-        > "$_ieps_dir/tl-diff.txt"; then
+        > "$_ieps_dir/diff.txt"; then
         _ieps_rc=1
     fi
-
-    {
-        cat "$_ieps_dir/c-diff.txt"
-        awk 'NR > 1' "$_ieps_dir/tl-diff.txt"
-    } > "$_ieps_dir/diff.txt"
 
     if [ -n "$_ieps_decl_probs" ]; then
         printf '%s\n' "$_ieps_decl_probs" | sed 's/^/[ir-check] declaration: /' >&2
@@ -1257,7 +1087,7 @@ insn_evaluate_pr_suite() {
     else
         cat "$_ieps_dir/diff.txt" >&2
         insn_log "$_ieps_suite FAILED against $_ieps_base ($_ieps_base_src)"
-        if awk -F ' \\| ' '$1 ~ /^benchmark\/typelisp\// && ($6 == "REGRESSION" || $6 == "DECLARATION-EXCEEDED") { found = 1 } END { exit found ? 0 : 1 }' "$_ieps_dir/tl-diff.txt"; then
+        if awk -F ' \\| ' '$1 ~ /^benchmark\/typelisp\// && ($6 == "REGRESSION" || $6 == "DECLARATION-EXCEEDED") { found = 1 } END { exit found ? 0 : 1 }' "$_ieps_dir/diff.txt"; then
             insn_log "if a TypeLisp regression is intentional and reviewed, declare it in $INSN_DECL_DIR/pr-${_ieps_pr}.tsv:"
             insn_log "  benchmark/typelisp/<case><TAB>+<max_delta_ir><TAB><reason>"
         fi
@@ -1310,8 +1140,8 @@ insn_require_pr_env() {
 }
 
 # insn_result_tsv_passed FILE
-#   Verify a completed result.tsv has at least one data row (NR > 1), exact `ok`
-#   on every `benchmark/c*` row, and only passing statuses on `benchmark/typelisp/*`.
+#   Verify a completed result.tsv has at least one data row (NR > 1), only
+#   `benchmark/typelisp/*` rows, and only passing statuses.
 insn_result_tsv_passed() {
     [ -f "$1" ] || return 1
     awk -F '\t' '
@@ -1323,9 +1153,7 @@ insn_result_tsv_passed() {
         $0 == "" { next }
         {
             rows++
-            if ($1 ~ /^benchmark\/c/) {
-                if ($6 != "ok") bad = 1
-            } else if ($1 ~ /^benchmark\/typelisp\//) {
+            if ($1 ~ /^benchmark\/typelisp\//) {
                 if ($6 != "ok" && $6 != "IMPROVEMENT" && $6 != "declared-ok" && $6 != "new-benchmark") bad = 1
             } else {
                 bad = 1
@@ -1697,34 +1525,6 @@ insn_main_check_commit() {
 
 # --- host-independent self-tests --------------------------------------------
 
-self_test_c_case() {
-    _stcc_name=$1
-    _stcc_base=$2
-    _stcc_cur=$3
-    _stcc_cases=$4
-    _stcc_want_status=$5
-    _stcc_want_exit=$6
-
-    set +e
-    _stcc_out=$(compare_c_counts "$_stcc_base" "$_stcc_cur" "$_stcc_cases" 2>&1)
-    _stcc_exit=$?
-    set -e
-
-    if [ "$_stcc_exit" -ne "$_stcc_want_exit" ]; then
-        echo "self-test c/$_stcc_name: exit $_stcc_exit, want $_stcc_want_exit" >&2
-        echo "$_stcc_out" >&2
-        return 1
-    fi
-    case "$_stcc_out" in
-        *"$_stcc_want_status"*) ;;
-        *)
-            echo "self-test c/$_stcc_name: missing status '$_stcc_want_status'" >&2
-            echo "$_stcc_out" >&2
-            return 1
-            ;;
-    esac
-}
-
 self_test_tl_case() {
     _sttc_name=$1
     _sttc_base=$2
@@ -1761,29 +1561,14 @@ self_test() {
     SELF_TEST_DIR=$(mktemp -d "$ROOT/target/exp/ir-check-self-test/run.XXXXXX")
     _st_status=0
 
-    # 1. Exact C comparison (fails in BOTH directions, missing, extra).
-    printf 'name\tir_count\nbenchmark/c-scalar/arith_loop\t500001469\n' > "$SELF_TEST_DIR/c-base.tsv"
-    printf 'benchmark/c-scalar/arith_loop\t500001469\n' > "$SELF_TEST_DIR/c-exact.tsv"
-    printf 'benchmark/c-scalar/arith_loop\t500001470\n' > "$SELF_TEST_DIR/c-regressed.tsv"
-    printf 'benchmark/c-scalar/arith_loop\t500001468\n' > "$SELF_TEST_DIR/c-improved.tsv"
-    : > "$SELF_TEST_DIR/c-missing.tsv"
-    printf 'benchmark/c-scalar/arith_loop\t500001469\nbenchmark/c/arith_loop\t1\n' > "$SELF_TEST_DIR/c-extra.tsv"
-    self_test_c_case exact "$SELF_TEST_DIR/c-base.tsv" "$SELF_TEST_DIR/c-exact.tsv" arith_loop "| ok" 0 || _st_status=1
-    self_test_c_case regressed "$SELF_TEST_DIR/c-base.tsv" "$SELF_TEST_DIR/c-regressed.tsv" arith_loop "| REGRESSION" 1 || _st_status=1
-    self_test_c_case improved "$SELF_TEST_DIR/c-base.tsv" "$SELF_TEST_DIR/c-improved.tsv" arith_loop "| IMPROVEMENT" 1 || _st_status=1
-    self_test_c_case missing "$SELF_TEST_DIR/c-base.tsv" "$SELF_TEST_DIR/c-missing.tsv" arith_loop "missing-current" 1 || _st_status=1
-    self_test_c_case extra "$SELF_TEST_DIR/c-base.tsv" "$SELF_TEST_DIR/c-extra.tsv" arith_loop "extra-current" 1 || _st_status=1
-    printf 'name\tir_count\nbenchmark/c-scalar/other\t1\n' > "$SELF_TEST_DIR/c-base-other.tsv"
-    self_test_c_case unknown-selector "$SELF_TEST_DIR/c-base.tsv" "$SELF_TEST_DIR/c-exact.tsv" ghost_case "missing-baseline" 1 || _st_status=1
-    self_test_c_case missing-baseline-row "$SELF_TEST_DIR/c-base-other.tsv" "$SELF_TEST_DIR/c-exact.tsv" arith_loop "missing-baseline" 1 || _st_status=1
-
-    # 2. TypeLisp main-relative comparison: <= base passes, +1 Ir fails unless declared.
+    # 1. TypeLisp main-relative comparison: <= base passes, +1 Ir fails unless declared.
     : > "$SELF_TEST_DIR/empty.decl"
     printf 'benchmark/typelisp/arith_loop\t437500077\n' > "$SELF_TEST_DIR/tl-base.tsv"
     printf 'benchmark/typelisp/arith_loop\t437500077\n' > "$SELF_TEST_DIR/tl-exact.tsv"
     printf 'benchmark/typelisp/arith_loop\t437500076\n' > "$SELF_TEST_DIR/tl-improved.tsv"
     printf 'benchmark/typelisp/arith_loop\t437500078\n' > "$SELF_TEST_DIR/tl-plus1.tsv"
     printf 'benchmark/typelisp/arith_loop\t437500177\n' > "$SELF_TEST_DIR/tl-plus100.tsv"
+    : > "$SELF_TEST_DIR/tl-missing.tsv"
     printf 'benchmark/typelisp/arith_loop\t10\n' > "$SELF_TEST_DIR/tl-decl10.tsv"
     printf 'benchmark/typelisp/arith_loop\t437500077\nbenchmark/typelisp/new_case\t999\n' > "$SELF_TEST_DIR/tl-with-new.tsv"
 
@@ -1794,10 +1579,10 @@ self_test() {
     self_test_tl_case exceeded-decl "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-plus100.tsv" "$SELF_TEST_DIR/tl-decl10.tsv" arith_loop "" "| DECLARATION-EXCEEDED" 1 || _st_status=1
     self_test_tl_case new-allowed "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-with-new.tsv" "$SELF_TEST_DIR/empty.decl" "arith_loop,new_case" "new_case" "| new-benchmark" 0 || _st_status=1
     self_test_tl_case missing-base-fail "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-with-new.tsv" "$SELF_TEST_DIR/empty.decl" "arith_loop,new_case" "" "| missing-base" 1 || _st_status=1
-    self_test_tl_case missing-current-fail "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/c-missing.tsv" "$SELF_TEST_DIR/empty.decl" arith_loop "" "| missing-current" 1 || _st_status=1
+    self_test_tl_case missing-current-fail "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-missing.tsv" "$SELF_TEST_DIR/empty.decl" arith_loop "" "| missing-current" 1 || _st_status=1
     self_test_tl_case extra-current-fail "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-with-new.tsv" "$SELF_TEST_DIR/empty.decl" arith_loop "" "| extra-current" 1 || _st_status=1
 
-    # 3. Declaration parser & diff immutability guard.
+    # 2. Declaration parser & diff immutability guard.
     printf 'benchmark/typelisp/arith_loop\t+500\tintentional bounds check\n' > "$SELF_TEST_DIR/good.decl"
     if [ "$(insn_declaration_parse "$SELF_TEST_DIR/good.decl" "arith_loop")" != "$(printf 'benchmark/typelisp/arith_loop\t500')" ]; then
         echo "self-test decl-parse: valid declaration failed" >&2; _st_status=1
@@ -1828,7 +1613,7 @@ self_test() {
         fi
     done
 
-    # 4. Reference record validation and push-only consumer guard.
+    # 3. Reference record validation and push-only consumer guard.
     _st_sha=1111111111111111111111111111111111111111
     _st_hash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     {
@@ -1876,24 +1661,32 @@ self_test() {
         echo "self-test ref-moved: accepted the old slug for another repository" >&2; _st_status=1
     fi
 
-    # 5. Per-benchmark manifest invariants (fixtures + committed perf/benchmarks/).
-    mkdir -p "$SELF_TEST_DIR/manifests-ok" "$SELF_TEST_DIR/manifests-tl" "$SELF_TEST_DIR/manifests-nosc" "$SELF_TEST_DIR/manifests-both" "$SELF_TEST_DIR/manifests-hb"
-    printf 'suites\tbenchmark,instruction-main,realistic-kernel\nbenchmark/c-scalar/a\t10\n' > "$SELF_TEST_DIR/manifests-ok/a.tsv"
-    printf 'suites\tinstruction-heavy\nbenchmark/c/h\t20\nbenchmark/c-scalar/h\t30\n' > "$SELF_TEST_DIR/manifests-ok/h.tsv"
+    # 4. Per-benchmark manifest invariants (fixtures + committed perf/benchmarks/).
+    mkdir -p "$SELF_TEST_DIR/manifests-ok"
+    printf 'suites\tbenchmark,instruction-main,realistic-kernel\n' > "$SELF_TEST_DIR/manifests-ok/a.tsv"
+    printf 'suites\tinstruction-heavy\n' > "$SELF_TEST_DIR/manifests-ok/h.tsv"
     [ "$(benchmark_manifest_read "$SELF_TEST_DIR/manifests-ok" instruction-main)" = "a" ] || { echo "self-test manifest-ok main failed" >&2; _st_status=1; }
     [ "$(benchmark_manifest_read "$SELF_TEST_DIR/manifests-ok" instruction-heavy)" = "h" ] || { echo "self-test manifest-ok heavy failed" >&2; _st_status=1; }
-    benchmark_manifest_c_rows "$SELF_TEST_DIR/manifests-ok" "a,h" "$SELF_TEST_DIR/m-crows.tsv" || { echo "self-test manifest-c-rows failed" >&2; _st_status=1; }
 
-    printf 'suites\tinstruction-main\nbenchmark/typelisp/a\t5\nbenchmark/c-scalar/a\t10\n' > "$SELF_TEST_DIR/manifests-tl/a.tsv"
-    benchmark_manifest_read "$SELF_TEST_DIR/manifests-tl" instruction-main >/dev/null 2>&1 && { echo "self-test manifest-tl: accepted checked-in typelisp row" >&2; _st_status=1; }
-    printf 'suites\tinstruction-main\n' > "$SELF_TEST_DIR/manifests-nosc/a.tsv"
-    benchmark_manifest_read "$SELF_TEST_DIR/manifests-nosc" instruction-main >/dev/null 2>&1 && { echo "self-test manifest-nosc: accepted missing c-scalar row" >&2; _st_status=1; }
-    printf 'suites\tinstruction-main,instruction-heavy\nbenchmark/c-scalar/a\t10\n' > "$SELF_TEST_DIR/manifests-both/a.tsv"
-    benchmark_manifest_read "$SELF_TEST_DIR/manifests-both" instruction-main >/dev/null 2>&1 && { echo "self-test manifest-both: accepted dual instruction suites" >&2; _st_status=1; }
-    printf 'suites\tbenchmark,instruction-heavy\nbenchmark/c-scalar/a\t10\n' > "$SELF_TEST_DIR/manifests-hb/a.tsv"
-    benchmark_manifest_read "$SELF_TEST_DIR/manifests-hb" instruction-heavy >/dev/null 2>&1 && { echo "self-test manifest-hb: accepted heavy+benchmark" >&2; _st_status=1; }
+    self_test_bad_manifest() { # LABEL EXPECTED CONTENT
+        mkdir -p "$SELF_TEST_DIR/manifests-$1"
+        printf "$3" > "$SELF_TEST_DIR/manifests-$1/a.tsv"
+        printf 'suites\tinstruction-main\n' > "$SELF_TEST_DIR/manifests-$1/ok.tsv"
+        if benchmark_manifest_read "$SELF_TEST_DIR/manifests-$1" instruction-main > /dev/null 2> "$SELF_TEST_DIR/manifests-$1.log" ||
+            ! grep -F "a.tsv: $2" "$SELF_TEST_DIR/manifests-$1.log" >/dev/null; then
+            echo "self-test manifest-$1: not rejected with '$2'" >&2
+            cat "$SELF_TEST_DIR/manifests-$1.log" >&2
+            _st_status=1
+        fi
+    }
+    self_test_bad_manifest count-row "unexpected key on row 2: benchmark/typelisp/a" 'suites\tinstruction-main\nbenchmark/typelisp/a\t5\n'
+    self_test_bad_manifest no-suites "missing suites row" '\n'
+    self_test_bad_manifest unknown-suite "unknown suite: ghost" 'suites\tinstruction-main,ghost\n'
+    self_test_bad_manifest both-suites "case belongs to both instruction-main and instruction-heavy" 'suites\tinstruction-main,instruction-heavy\n'
+    self_test_bad_manifest heavy-benchmark "instruction-heavy case also belongs to benchmark" 'suites\tbenchmark,instruction-heavy\n'
+    self_test_bad_manifest kernel-not-main "realistic kernel missing from instruction-main" 'suites\trealistic-kernel\n'
 
-    # Validate the real committed perf/benchmarks/ directory & per-case provenance!
+    # Validate the real committed perf/benchmarks/ directory.
     _st_real_main=$(benchmark_ci_case_csv "$ROOT" instruction-main) || _st_status=1
     _st_real_heavy=$(benchmark_ci_case_csv "$ROOT" instruction-heavy) || _st_status=1
     benchmark_ci_case_csv "$ROOT" benchmark >/dev/null || _st_status=1
@@ -1926,20 +1719,20 @@ self_test() {
         }
     done
 
-    # 5b. Strict CLI selector validation fails before compiler/workdir work.
+    # 5. Strict CLI selector validation fails before compiler/workdir work.
     _st_sel_root="$SELF_TEST_DIR/selector-cli"
     mkdir -p "$_st_sel_root/perf/benchmarks" "$_st_sel_root/benchmarks/a" \
         "$_st_sel_root/benchmarks/h" "$_st_sel_root/benchmarks/b" \
-        "$_st_sel_root/benchmarks/nobase" \
+        "$_st_sel_root/benchmarks/nobase" "$_st_sel_root/benchmarks/unregistered" \
         "$_st_sel_root/bin" "$_st_sel_root/target"
-    for _st_sel_case in a h b nobase; do
+    for _st_sel_case in a h b nobase unregistered; do
         printf 'fn main() {}\n' > "$_st_sel_root/benchmarks/$_st_sel_case/bench.tl"
     done
-    printf 'suites\tinstruction-main\nbenchmark/c-scalar/a\t10\n' > "$_st_sel_root/perf/benchmarks/a.tsv"
-    printf 'suites\tinstruction-heavy\nbenchmark/c-scalar/h\t20\n' > "$_st_sel_root/perf/benchmarks/h.tsv"
+    printf 'suites\tinstruction-main\n' > "$_st_sel_root/perf/benchmarks/a.tsv"
+    printf 'suites\tinstruction-heavy\n' > "$_st_sel_root/perf/benchmarks/h.tsv"
     printf 'suites\tbenchmark\n' > "$_st_sel_root/perf/benchmarks/b.tsv"
-    printf 'suites\tinstruction-main\nbenchmark/c-scalar/ghost\t30\n' > "$_st_sel_root/perf/benchmarks/ghost.tsv"
-    printf 'suites\tinstruction-main\nbenchmark/c-scalar/nobase\t40\n' > "$_st_sel_root/perf/benchmarks/nobase.tsv"
+    printf 'suites\tinstruction-main\n' > "$_st_sel_root/perf/benchmarks/ghost.tsv"
+    printf 'suites\tinstruction-main\n' > "$_st_sel_root/perf/benchmarks/nobase.tsv"
     cat > "$_st_sel_root/bin/compiler" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "${STUB_COMPILER_LOG:?}"
@@ -2002,18 +1795,11 @@ EOF
     _st_sel_invalid manifest-only-ghost "invalid --benchmarks selector 'ghost': unknown benchmark case" --benchmarks ghost
     _st_sel_invalid path-parent "invalid --benchmarks selector '..': path-like or hidden name" --benchmarks ..
     _st_sel_invalid path-hidden "invalid --benchmarks selector '.hidden': path-like or hidden name" --benchmarks .hidden
-    _st_sel_invalid missing-c-scalar "case lacks benchmark/c-scalar row: b" --benchmarks b
+    _st_sel_invalid not-gated "selected benchmark b is in neither instruction-main nor instruction-heavy" --benchmarks b
+    _st_sel_invalid unregistered "selected benchmark unregistered is in neither instruction-main nor instruction-heavy" --benchmarks unregistered
     _st_sel_invalid missing-baseline "selected benchmark nobase has bench.tl but no baseline.c" --benchmarks nobase
-    for _st_c in $(printf '%s,%s' "$_st_real_main" "$_st_real_heavy" | tr ',' ' '); do
-        _st_p="$ROOT/perf/benchmarks/$_st_c.provenance.json"
-        if ! c_provenance_validate_case "$_st_p" "$_st_c" >/dev/null 2>&1; then
-            echo "self-test committed-provenance: invalid or missing $_st_p" >&2
-            _st_status=1
-        fi
-    done
     # Ensure zero retired monolithic files remain.
-    for _st_old in perf/insn-exec-baseline.tsv perf/insn-exec-baseline.tsv.provenance.json \
-        perf/insn-exec-heavy-baseline.tsv perf/insn-exec-heavy-baseline.tsv.provenance.json \
+    for _st_old in perf/insn-exec-baseline.tsv perf/insn-exec-heavy-baseline.tsv \
         perf/benchmark-ci-cases.tsv; do
         if [ -e "$ROOT/$_st_old" ]; then
             echo "self-test monolithic-removed: retired file still exists: $_st_old" >&2
@@ -2025,12 +1811,7 @@ EOF
         _st_status=1
     fi
 
-    # 6. Pre-cutover legacy baseline extraction & new-case detection + C-only update.
-    benchmark_manifest_update_c "$SELF_TEST_DIR/manifests-ok" a 99 || { echo "self-test update-c failed" >&2; _st_status=1; }
-    if ! grep -qxF "$(printf 'benchmark/c-scalar/a\t99')" "$SELF_TEST_DIR/manifests-ok/a.tsv" ||
-        ! grep -qxF "$(printf 'suites\tbenchmark,instruction-main,realistic-kernel')" "$SELF_TEST_DIR/manifests-ok/a.tsv"; then
-        echo "self-test update-c: manifest not updated properly" >&2; _st_status=1
-    fi
+    # 6. Pre-cutover legacy baseline extraction & new-case detection.
     _st_repo="$SELF_TEST_DIR/cutover-repo"
     mkdir -p "$_st_repo/perf"
     (
@@ -2038,8 +1819,8 @@ EOF
         git init -q
         git config user.email test@example.com
         git config user.name test
-        printf 'name\tir_count\nbenchmark/typelisp/a\t100\nbenchmark/c-scalar/a\t200\n' > perf/insn-exec-baseline.tsv
-        printf 'name\tir_count\nbenchmark/typelisp/h\t300\nbenchmark/c/h\t400\nbenchmark/c-scalar/h\t500\n' > perf/insn-exec-heavy-baseline.tsv
+        printf 'name\tir_count\nbenchmark/typelisp/a\t100\n' > perf/insn-exec-baseline.tsv
+        printf 'name\tir_count\nbenchmark/typelisp/h\t300\n' > perf/insn-exec-heavy-baseline.tsv
         git add perf/
         git commit -q -m "pre-cutover"
         _c0=$(git rev-parse HEAD)
@@ -2089,7 +1870,7 @@ EOF
         printf 'int main(void) { return 0; }\n' > benchmarks/a/baseline.c
         printf 'fn main() {}\n' > benchmarks/spmd_scan/bench.tl
         printf 'int main(void) { return 0; }\n' > benchmarks/spmd_scan/baseline.c
-        printf 'suites\tinstruction-main\nbenchmark/c-scalar/a\t10\n' > perf/benchmarks/a.tsv
+        printf 'suites\tinstruction-main\n' > perf/benchmarks/a.tsv
         printf 'suites\tbenchmark\n' > perf/benchmarks/spmd_scan.tsv
         git add benchmarks/ perf/
         git commit -q -m "base with non-instruction spmd_scan"
@@ -2124,12 +1905,11 @@ EOF
 
     _st_res_hdr='metric	base_ir	head_ir	delta	pct	status	declared_max_ir	suite	base_commit	head_commit	base_source'
     printf '%s\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-empty.tsv"
-    printf '%s\nbenchmark/c-scalar/a\t10\t9\t-1\t-10.000000%%\tIMPROVEMENT\t-\tinstruction-main\tb\th\ts\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-c-imp.tsv"
-    printf '%s\nbenchmark/c/a\t10\t9\t-1\t-10.000000%%\tIMPROVEMENT\t-\tinstruction-main\tb\th\ts\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-cauto-imp.tsv"
-    printf '%s\nbenchmark/c-scalar/a\t10\t10\t0\t+0.000000%%\tok\t-\tinstruction-main\tb\th\ts\nbenchmark/typelisp/a\t20\t18\t-2\t-10.000000%%\tIMPROVEMENT\t-\tinstruction-main\tb\th\ts\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-ok.tsv"
-    printf '%s\nbenchmark/c-scalar/a\t10\t10\t0\t+0.000000%%\tok\t-\tinstruction-main\tb\th\ts\nbenchmark/typelisp/a\t20\t21\t+1\t+5.000000%%\tREGRESSION\t-\tinstruction-main\tb\th\ts\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-tl-reg.tsv"
+    printf '%s\nbenchmark/other/a\t10\t10\t0\t+0.000000%%\tok\t-\tinstruction-main\tb\th\ts\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-other.tsv"
+    printf '%s\nbenchmark/typelisp/a\t20\t18\t-2\t-10.000000%%\tIMPROVEMENT\t-\tinstruction-main\tb\th\ts\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-ok.tsv"
+    printf '%s\nbenchmark/typelisp/a\t20\t21\t+1\t+5.000000%%\tREGRESSION\t-\tinstruction-main\tb\th\ts\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-tl-reg.tsv"
 
-    for _st_badres in res-empty res-c-imp res-cauto-imp res-tl-reg; do
+    for _st_badres in res-empty res-other res-tl-reg; do
         if insn_result_tsv_passed "$SELF_TEST_DIR/$_st_badres.tsv"; then
             echo "self-test finalize-ci: accepted $_st_badres" >&2; _st_status=1
         fi
@@ -2148,9 +1928,9 @@ EOF
         if (insn_cmd_finalize_ci) >/dev/null 2>&1; then
             echo "finalize-ci accepted header-only result.tsv" >&2; exit 1
         fi
-        cp "$SELF_TEST_DIR/res-c-imp.tsv" target/instruction-count-check/result.tsv
+        cp "$SELF_TEST_DIR/res-tl-reg.tsv" target/instruction-count-check/result.tsv
         if (insn_cmd_finalize_ci) >/dev/null 2>&1; then
-            echo "finalize-ci accepted IMPROVEMENT on benchmark/c-scalar" >&2; exit 1
+            echo "finalize-ci accepted REGRESSION in result.tsv" >&2; exit 1
         fi
         cp "$SELF_TEST_DIR/res-ok.tsv" target/instruction-count-check/result.tsv
         (insn_cmd_finalize_ci) >/dev/null 2>&1 || {
@@ -2166,18 +1946,18 @@ EOF
         git init -q
         git config user.email test@example.com
         git config user.name test
-        printf 'name\tir_count\nbenchmark/typelisp/a\t100\nbenchmark/c-scalar/a\t200\n' > perf/insn-exec-baseline.tsv
+        printf 'name\tir_count\nbenchmark/typelisp/a\t100\n' > perf/insn-exec-baseline.tsv
         git add perf/
         git commit -q -m "pre-cutover"
         _mc_pre=$(git rev-parse HEAD)
         git rm -q perf/insn-exec-baseline.tsv
         mkdir -p perf/benchmarks
-        printf 'suites\tinstruction-main\nbenchmark/c-scalar/a\t200\n' > perf/benchmarks/a.tsv
-        printf 'suites\tinstruction-heavy\nbenchmark/c-scalar/h\t300\n' > perf/benchmarks/h.tsv
+        printf 'suites\tinstruction-main\n' > perf/benchmarks/a.tsv
+        printf 'suites\tinstruction-heavy\n' > perf/benchmarks/h.tsv
         git add perf/
         git commit -q -m "post-cutover parent"
         _mc_p=$(git rev-parse HEAD)
-        printf 'suites\tinstruction-main\nbenchmark/c-scalar/a\t200\n' > perf/benchmarks/a.tsv
+        printf 'suites\tinstruction-main\n' > perf/benchmarks/a.tsv
         printf 'x\n' > note.txt
         git add note.txt
         git commit -q -m "post-cutover head"
@@ -2388,8 +2168,8 @@ EOF
         git init -q
         git config user.email test@example.com
         git config user.name test
-        printf 'suites\tinstruction-main\nbenchmark/c-scalar/a\t200\n' > perf/benchmarks/a.tsv
-        printf 'suites\tinstruction-heavy\nbenchmark/c-scalar/h\t300\n' > perf/benchmarks/h.tsv
+        printf 'suites\tinstruction-main\n' > perf/benchmarks/a.tsv
+        printf 'suites\tinstruction-heavy\n' > perf/benchmarks/h.tsv
         printf 'a0\n' > note.txt
         git add perf/ note.txt
         git commit -q -m "green ancestor a0"
@@ -2466,9 +2246,7 @@ EOF
             GITHUB_SHA=$_uspd_t
             rm -rf target/instruction-count-check target/instruction-count-heavy target/insn-exec
             mkdir -p target/instruction-count-check
-            printf 'name\tir_count\nbenchmark/c-scalar/a\t200\n' > target/instruction-count-check/c-baseline.tsv
-            printf 'benchmark/c-scalar/a\t200\n' > target/instruction-count-check/current-c.tsv
-            printf 'benchmark/typelisp/a\t%s\n' "$_uspd_ir" > target/instruction-count-check/current-tl.tsv
+            printf 'benchmark/typelisp/a\t%s\n' "$_uspd_ir" > target/instruction-count-check/current.tsv
             _ub_write_rec target/instruction-count-check/head-meta.tsv "$_uspd_t" "$(git rev-parse "$_uspd_t^{tree}")" 300 "$_uspd_ir" gate
             {
                 sc_record_line suite instruction-main
@@ -2694,7 +2472,6 @@ EOF
         done
     ) || { echo "self-test unbuildable-base ancestor fallback failed" >&2; _st_status=1; }
 
-    c_provenance_self_test "$SELF_TEST_DIR" || _st_status=1
     rm -rf -- "$SELF_TEST_DIR"
     if [ "$_st_status" -ne 0 ]; then
         return 1
@@ -2748,12 +2525,10 @@ if [ "${TYPELISP_IR_CHECK_BENCHMARKS+x}" = x ]; then
 fi
 RUNS=${TYPELISP_IR_CHECK_RUNS:-1}
 JOBS=${TYPELISP_IR_CHECK_JOBS:-1}
-CYCLES=0
 WORKDIR=${TYPELISP_IR_CHECK_OUT:-target/instruction-count-check}
 CACHED_BASE_ONLY=0
 BASE_REF=
 WRITE_REF=
-UPDATE_C_BASELINE=0
 SELF_TEST=0
 SEED_ARG=
 
@@ -2780,10 +2555,6 @@ while [ "$#" -gt 0 ]; do
             JOBS=$2
             shift 2
             ;;
-        --cycles)
-            CYCLES=1
-            shift
-            ;;
         --output)
             [ "$#" -ge 2 ] || { echo "missing value for --output" >&2; exit 2; }
             WORKDIR=$2
@@ -2803,13 +2574,9 @@ while [ "$#" -gt 0 ]; do
             WRITE_REF=$2
             shift 2
             ;;
-        --update-c-baseline)
-            UPDATE_C_BASELINE=1
-            shift
-            ;;
         --update-baseline | --baseline)
             echo "monolithic baselines were retired; TypeLisp Ir auto-ratchets via CI insn-exec-reference" >&2
-            echo "use --update-c-baseline for C-only changes, or perf/insn-exec-declarations/pr-<N>.tsv for reviewed TypeLisp regressions" >&2
+            echo "use perf/insn-exec-declarations/pr-<N>.tsv for reviewed TypeLisp regressions" >&2
             exit 2
             ;;
         --benchmarks-only)
@@ -2860,17 +2627,20 @@ case "$JOBS" in "" | *[!0-9]* | 0) echo "--jobs must be a positive integer: $JOB
 if [ "$BENCHMARKS_SET" -eq 0 ]; then
     BENCHMARKS=$(benchmark_ci_case_csv "$ROOT" "$SUITE") || exit 1
 fi
-MANIFEST_DIR=$(benchmark_manifest_dir "$ROOT")
 _discovered_cases=$(benchmark_discover_cases "$ROOT") || exit 1
 benchmark_selector_validate --benchmarks "$BENCHMARKS" "$_discovered_cases" || exit 2
-benchmark_manifest_c_rows "$MANIFEST_DIR" "$BENCHMARKS" /dev/null || exit 1
+_gated_cases=$(all_instruction_cases_csv) || exit 1
 for _early_case in $(printf '%s' "$BENCHMARKS" | tr ',' ' '); do
+    case ",$_gated_cases," in
+        *",$_early_case,"*) ;;
+        *) fail "selected benchmark $_early_case is in neither instruction-main nor instruction-heavy" ;;
+    esac
     [ -f "$ROOT/benchmarks/$_early_case/baseline.c" ] ||
         fail "selected benchmark $_early_case has bench.tl but no baseline.c"
 done
 case "$WORKDIR" in "" | / | . | ..) echo "unsafe --output path: $WORKDIR" >&2; exit 2 ;; esac
 
-if insn_in_actions && [ "$CACHED_BASE_ONLY" -eq 1 ] && [ -z "$BASE_REF" ] && [ "$UPDATE_C_BASELINE" -eq 0 ]; then
+if insn_in_actions && [ "$CACHED_BASE_ONLY" -eq 1 ] && [ -z "$BASE_REF" ]; then
     insn_require_pr_env
 fi
 
@@ -2916,109 +2686,48 @@ else
     CHECK_COMPILER=$(selfhost_stage2_path "$WORKDIR/compiler")
 fi
 
-MANIFEST_DIR=$(benchmark_manifest_dir "$ROOT")
-C_BASELINE="$WORKDIR/c-baseline.tsv"
-benchmark_manifest_c_rows "$MANIFEST_DIR" "$BENCHMARKS" "$C_BASELINE" || exit 1
-
 MEASURE_OUT="$WORKDIR/measure"
 CURRENT="$WORKDIR/current.tsv"
-CURRENT_C="$WORKDIR/current-c.tsv"
-CURRENT_TL="$WORKDIR/current-tl.tsv"
 DIFF_OUT="$WORKDIR/diff.txt"
 
 insn_log "measure $SUITE ($BENCHMARKS)"
-set --
-if [ "$CYCLES" -eq 1 ]; then set -- --cycles; fi
 env -i PATH="$PATH" HOME="${HOME:-}" LC_ALL=C \
-    GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-local}" GITHUB_RUN_ID="${GITHUB_RUN_ID:-local}" \
-    GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-local}" GITHUB_WORKFLOW_REF="${GITHUB_WORKFLOW_REF:-local}" \
-    GITHUB_JOB="${GITHUB_JOB:-local}" ImageOS="${ImageOS:-unknown}" ImageVersion="${ImageVersion:-unknown}" \
     scripts/measure-instruction-counts.sh \
     --runs "$RUNS" \
     --jobs "$JOBS" \
     --cases "$BENCHMARKS" \
     --output "$MEASURE_OUT" \
     --benchmarks-only \
-    --c-scalar \
-    "$@" \
     "$CHECK_COMPILER"
 
-# Split measured rows: gated C rows and TypeLisp rows.
 awk -F '\t' '
     BEGIN { OFS = "\t" }
-    NR == FNR {
-        if (NR > 1 && NF >= 2) gated[$1] = 1
-        next
-    }
-    NR == 1 { next }
-    {
-        metric = $1 "/" $2
-        if ($1 == "benchmark/typelisp" || $1 == "benchmark/c-scalar" || ($1 == "benchmark/c" && (metric in gated))) {
-            print metric, $3
-        }
-    }
-' "$C_BASELINE" "$MEASURE_OUT/summary.tsv" > "$CURRENT"
-
-awk -F '\t' '$1 ~ /^benchmark\/c(-scalar)?\//' "$CURRENT" > "$CURRENT_C"
-awk -F '\t' '$1 ~ /^benchmark\/typelisp\//' "$CURRENT" > "$CURRENT_TL"
-
-c_provenance_validate "$MEASURE_OUT/c-provenance.json" measured || exit 1
-
-if [ "$UPDATE_C_BASELINE" -eq 1 ]; then
-    for _ucb_c in $(printf '%s' "$BENCHMARKS" | tr ',' ' '); do
-        _ucb_sc=$(awk -F '\t' -v k="benchmark/c-scalar/$_ucb_c" '$1 == k { print $2; exit }' "$CURRENT_C")
-        _ucb_au=$(awk -F '\t' -v k="benchmark/c/$_ucb_c" '$1 == k { print $2; exit }' "$CURRENT_C")
-        [ -n "$_ucb_sc" ] || insn_fail "missing measured benchmark/c-scalar/$_ucb_c"
-        benchmark_manifest_update_c "$MANIFEST_DIR" "$_ucb_c" "$_ucb_sc" "$_ucb_au" || exit 1
-        c_provenance_extract_case "$MEASURE_OUT/c-provenance.json" "$_ucb_c" \
-            "$MANIFEST_DIR/$_ucb_c.provenance.json" || exit 1
-    done
-    insn_log "updated C baselines and per-case provenance for: $BENCHMARKS"
-    exit 0
-fi
+    NR > 1 && $1 == "benchmark/typelisp" { print $1 "/" $2, $3 }
+' "$MEASURE_OUT/summary.tsv" > "$CURRENT"
 
 if [ -n "$WRITE_REF" ]; then
     insn_write_meta "$CHECK_COMPILER" local "$WRITE_REF"
-    cat "$CURRENT_TL" >> "$WRITE_REF"
+    cat "$CURRENT" >> "$WRITE_REF"
     insn_log "wrote local TypeLisp reference: $WRITE_REF"
 fi
 
-# 1. Exact C equality check + per-case C provenance validation (always fail fast!).
-for _p_c in $(printf '%s' "$BENCHMARKS" | tr ',' ' '); do
-    _p_file="$MANIFEST_DIR/$_p_c.provenance.json"
-    [ -f "$_p_file" ] || insn_fail "missing per-case C provenance record: $_p_file"
-    c_provenance_validate_case "$_p_file" "$_p_c" || exit 1
-done
-
-if ! compare_c_counts "$C_BASELINE" "$CURRENT_C" "$BENCHMARKS" > "$WORKDIR/c-diff.txt"; then
-    cat "$WORKDIR/c-diff.txt" >&2
-    insn_log "C instruction counts differ from perf/benchmarks/*.tsv"
-    c_provenance_diagnose_dir "$MANIFEST_DIR" "$MEASURE_OUT/c-provenance.json" \
-        "$C_BASELINE" "$WORKDIR/c-diff.txt" >&2
-    insn_log "keep C rows unchanged; reproduce the recorded comparison environment (perf/README.md)"
-    exit 1
-fi
-
-# 2. TypeLisp Ir check.
+# TypeLisp Ir check.
 #    - Explicit --base-ref: compare locally against FILE (<= base + optional local decl).
 #    - GitHub Actions pull_request (with GH_TOKEN + PR metadata): compare against HEAD^1
 #      `insn-exec-reference` (or pre-cutover legacy baseline), or defer to `finalize-ci`
 #      when --cached-base-only is set and the base reference is not yet ready.
-#    - Local without --base-ref: report C exact-match + TypeLisp Ir table.
+#    - Local without --base-ref: report the TypeLisp Ir table.
 if [ -n "$BASE_REF" ]; then
     [ -f "$BASE_REF" ] || insn_fail "missing --base-ref file: $BASE_REF"
     _br_decl="$WORKDIR/empty.decl"
     : > "$_br_decl"
     _br_res="$WORKDIR/result.tsv"
     printf 'metric\tbase_ir\thead_ir\tdelta\tpct\tstatus\tdeclared_max_ir\tsuite\tbase_commit\thead_commit\tbase_source\n' > "$_br_res"
-    compare_c_counts "$C_BASELINE" "$CURRENT_C" "$BENCHMARKS" "$_br_res" "$SUITE" local local >/dev/null
-    if compare_tl_counts "$BASE_REF" "$CURRENT_TL" "$_br_decl" "$BENCHMARKS" "" "$_br_res" "$SUITE" local local "$BASE_REF" > "$WORKDIR/tl-diff.txt"; then
-        { cat "$WORKDIR/c-diff.txt"; awk 'NR > 1' "$WORKDIR/tl-diff.txt"; } > "$DIFF_OUT"
+    if compare_tl_counts "$BASE_REF" "$CURRENT" "$_br_decl" "$BENCHMARKS" "" "$_br_res" "$SUITE" local local "$BASE_REF" > "$DIFF_OUT"; then
         cat "$DIFF_OUT"
         insn_log "instruction counts passed against $BASE_REF"
         exit 0
     else
-        { cat "$WORKDIR/c-diff.txt"; awk 'NR > 1' "$WORKDIR/tl-diff.txt"; } > "$DIFF_OUT"
         cat "$DIFF_OUT" >&2
         insn_fail "TypeLisp instruction counts regressed against $BASE_REF"
     fi
@@ -3049,8 +2758,7 @@ if insn_in_actions && {
                 sc_record_line reference_status base-commit-unavailable
                 sc_record_line benchmarks "$BENCHMARKS"
             } > "$WORKDIR/deferred.tsv"
-            cat "$WORKDIR/c-diff.txt"
-            insn_log "C rows match; deferring TypeLisp check for $_pr_b (base-commit-unavailable)"
+            insn_log "deferring TypeLisp check for $_pr_b (base-commit-unavailable)"
             exit 0
         fi
         git fetch --no-tags --depth=1 origin "$_pr_b" >/dev/null 2>&1 || insn_fail "cannot fetch base commit $_pr_b"
@@ -3081,8 +2789,7 @@ if insn_in_actions && {
             sc_record_line reference_status "$INSN_REF_STATUS"
             sc_record_line benchmarks "$BENCHMARKS"
         } > "$WORKDIR/deferred.tsv"
-        cat "$WORKDIR/c-diff.txt"
-        insn_log "C rows match; deferring TypeLisp check for $_pr_b ($INSN_REF_STATUS) to finalize-ci"
+        insn_log "deferring TypeLisp check for $_pr_b ($INSN_REF_STATUS) to finalize-ci"
         exit 0
     else
         sed 's/^/  /' "$WORKDIR/reference-cached/reasons" >&2
@@ -3094,10 +2801,7 @@ if insn_in_actions && {
     exit $?
 fi
 
-# Local run without --base-ref: C rows already verified exact; print TypeLisp table.
-cat "$WORKDIR/c-diff.txt"
-echo ""
+# Local run without --base-ref: print the TypeLisp table.
 echo "TypeLisp measured Ir (pass --write-reference FILE on base and --base-ref FILE on branch to diff locally):"
-awk -F '\t' '{ printf "%s | %s\n", $1, $2 }' "$CURRENT_TL"
-cp "$WORKDIR/c-diff.txt" "$DIFF_OUT"
-insn_log "C baselines match perf/benchmarks/*.tsv ($SUITE)"
+awk -F '\t' '{ printf "%s | %s\n", $1, $2 }' "$CURRENT"
+insn_log "every $SUITE output matches its C baseline"
