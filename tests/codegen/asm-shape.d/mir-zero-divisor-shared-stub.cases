@@ -9,7 +9,10 @@ source tests/integration/mir_zero_divisor_shared_stub.tl
 
 # Fails on a `jmp` or `jcc` whose label is missing, or has no code before the
 # end of its function (on Win64, none but the closing `ud2`). Only the labels
-# of compiled code count: runtime routines jump into each other.
+# of compiled code count: runtime routines jump into each other. How much
+# runtime is emitted varies, so the proof that the right code was read is a
+# checked jump in each function that divides. All four are emitted at every
+# level; if one is ever inlined away, this fails and the fixture must change.
 file jumps_land.awk
 function done(i) {
   for (i = 0; i < jumps; i++)
@@ -21,12 +24,18 @@ function done(i) {
 /^\.L_tl_seh_end/ { for (i = 0; i < ud2; i++) delete live[open[i]]; ud2 = 0; next }
 /^\.L[^ ]*:$/ { label = $0; sub(/:$/, "", label); open[pending++] = label; ud2 = 0; next }
 /^[ \t]+[a-z]/ {
-  ud2 = $1 == "ud2" ? pending : 0
+  ud2 = ($1 == "ud2") ? pending : 0
   for (i = 0; i < pending; i++) live[open[i]] = 1
   pending = 0
-  if ($1 ~ /^j/ && $2 ~ /^\.L(f[0-9]|mir_)/) { target[jumps] = $2; line[jumps++] = $0; total++ }
+  if ($1 ~ /^j/ && $2 ~ /^\.L(f[0-9]|mir_)/) { target[jumps] = $2; line[jumps++] = $0; seen[fn] = 1 }
 }
-END { done(); if (total < 100) { print "only " total " jumps seen"; bad = 1 }; exit bad }
+END {
+  done()
+  n = split("unrolled inlined inlined_i32 inlined_u64", need, " ")
+  for (i = 1; i <= n; i++)
+    if (!(("_tl_mir_zero_divisor_shared_stub_" need[i] ":") in seen)) { print need[i] ": no jump checked"; bad = 1 }
+  exit bad
+}
 end-file
 
 case zero-divisor-jumps-land
