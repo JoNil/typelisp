@@ -7561,8 +7561,7 @@
       (string.contains (& text) "__bool_and.")
       (string.contains (& text) "__bce_fast")
       (string.contains (& text) "__unroll_body")
-      (string.contains (& text) "__unroll2_0")
-      (string.contains (& text) "__bce_guard_phi"))))
+      (string.contains (& text) "__unroll2_0"))))
 
 (define (compiler-backend-branch-cold-edge-side
   [backend-state : be_state.CompilerBackendState]
