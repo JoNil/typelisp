@@ -5,10 +5,7 @@ param(
   [string]$Git = '',
   [int]$Repeats = 5,
   [int]$TimeoutSeconds = 600,
-  [switch]$SkipHostReference,
-  # Negative control: discards every working-set observation. The run must end
-  # incomplete with a nonzero exit.
-  [switch]$DropWorkingSetSamples
+  [switch]$SkipHostReference
 )
 
 Set-StrictMode -Version Latest
@@ -90,8 +87,11 @@ $AllocationLimitPattern = 'attempting to allocate ([0-9]+) over limit ([0-9]+)'
 $AllocationProbeStartLimit = [int64]4096
 $AllocationProbeCeilingBytes = [int64]1073741824
 $AllocationProbeMaxAttempts = 16
-# Extra untimed runs of an arm that has no positive working-set observation.
-$WorkingSetRetryLimit = 3
+# The peak-read control child writes one byte in every page of this many bytes.
+$PeakControlBytes = [int64]67108864
+# The Linux kernel batches resident-page counts per CPU, so GNU time can miss a
+# few hundred KiB of them. The Windows counter must cover every touched byte.
+$PeakControlFloor = if ($IsWindows) { $PeakControlBytes } else { $PeakControlBytes - 8MB }
 $script:HostGitVersion = ''
 
 function Assert-ScratchPath([string]$Path) {
@@ -224,15 +224,12 @@ function Write-Utf8([string]$Path, [string]$Text) {
   [IO.File]::WriteAllText($full, $Text, [Text.UTF8Encoding]::new($false))
 }
 
+function Get-Sha256([byte[]]$Bytes) {
+  return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+}
+
 function Get-FileSha256([string]$Path) {
-  $sha = [Security.Cryptography.SHA256]::Create()
-  $stream = [IO.File]::OpenRead($Path)
-  try {
-    return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
-  } finally {
-    $stream.Dispose()
-    $sha.Dispose()
-  }
+  return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
 function Get-ContentDigest([string]$Root, [string[]]$Exclude) {
@@ -248,20 +245,12 @@ function Get-ContentDigest([string]$Root, [string[]]$Exclude) {
     }
   }
   $files.Sort([StringComparer]::Ordinal)
-  $incremental = [Security.Cryptography.IncrementalHash]::CreateHash(
-    [Security.Cryptography.HashAlgorithmName]::SHA256
-  )
+  $lines = [Text.StringBuilder]::new()
   foreach ($rel in $files) {
-    $path = Join-Path $rootFull ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
-    $data = [IO.File]::ReadAllBytes($path)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    $hash = [BitConverter]::ToString($sha.ComputeHash($data)).Replace('-', '').ToLowerInvariant()
-    $sha.Dispose()
-    $incremental.AppendData([Text.Encoding]::UTF8.GetBytes("$rel`0$($data.Length)`0$hash`n"))
+    $data = [IO.File]::ReadAllBytes((Join-Path $rootFull $rel))
+    [void]$lines.Append("$rel`0$($data.Length)`0$(Get-Sha256 $data)`n")
   }
-  $result = [BitConverter]::ToString($incremental.GetHashAndReset()).Replace('-', '').ToLowerInvariant()
-  $incremental.Dispose()
-  return $result
+  return Get-Sha256 ([Text.Encoding]::UTF8.GetBytes($lines.ToString()))
 }
 
 function New-ProcessStartInfo(
@@ -301,26 +290,48 @@ function Stop-ProcessTree([System.Diagnostics.Process]$Process) {
   return $errorMessage
 }
 
-function Read-GnuTimePeak([string]$Path, [string]$Label) {
+function Read-GnuTimePeak([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-    throw "$Label GNU time %M report missing"
+    throw 'GNU time %M report missing'
   }
-  $lines = @([IO.File]::ReadAllLines($Path) | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-  if ($lines.Count -eq 0) {
-    throw "$Label GNU time %M report empty"
-  }
-  $text = $lines[$lines.Count - 1]
-  if ($text -notmatch '^[0-9]+$') {
-    throw "$Label GNU time %M is not an integer: $text"
-  }
+  $text = [string](@([IO.File]::ReadAllLines($Path) | Where-Object { $_.Trim() }) | Select-Object -Last 1)
   [int64]$kib = 0
-  if (-not [int64]::TryParse($text, [ref]$kib)) {
-    throw "$Label GNU time %M overflowed: $text"
-  }
-  if ($kib -le 0 -or $kib -gt ([int64]::MaxValue / 1024)) {
-    throw "$Label GNU time %M is out of range: $text"
+  if (-not [int64]::TryParse($text.Trim(), [ref]$kib) -or $kib -gt ([int64]::MaxValue / 1024)) {
+    throw "GNU time %M is not a valid size: $text"
   }
   return [int64]($kib * 1024)
+}
+
+if ($IsWindows) {
+  Add-Type -Namespace TypeLisp -Name PeakApi -MemberDefinition @'
+[DllImport("psapi.dll", SetLastError = true)]
+public static extern bool GetProcessMemoryInfo(IntPtr process, [In, Out] ulong[] counters, uint size);
+'@
+}
+
+# PROCESS_MEMORY_COUNTERS is nine 8-byte words on x64: cb and PageFaultCount
+# share the first, and PeakWorkingSetSize is the second.
+function Read-WindowsPeak([IntPtr]$Handle) {
+  $counters = [uint64[]]::new(9)
+  $counters[0] = 72
+  if (-not [TypeLisp.PeakApi]::GetProcessMemoryInfo($Handle, $counters, 72)) {
+    throw "GetProcessMemoryInfo failed with error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+  }
+  return [int64]$counters[1]
+}
+
+# Reads an exited child's peak once: the kernel counter behind its still open
+# Windows handle, or GNU time's wait4 report. A failed read has no Bytes.
+function Read-ExitedPeak([IntPtr]$Handle, [string]$TimeReport) {
+  try {
+    [int64]$peak = if ($IsWindows) { Read-WindowsPeak $Handle } else { Read-GnuTimePeak $TimeReport }
+    if ($peak -le 0) {
+      throw "peak memory reading is not positive: $peak"
+    }
+    return [pscustomobject]@{ Bytes = $peak; Error = $null }
+  } catch {
+    return [pscustomobject]@{ Bytes = $null; Error = $_.Exception.Message }
+  }
 }
 
 function Invoke-Child {
@@ -355,48 +366,28 @@ function Invoke-Child {
     $started = $true
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
-    [int64]$peak = 0
-
-    if ($Measure -and $IsWindows) {
-      while ($true) {
-        try {
-          $process.Refresh()
-          [int64]$value = $process.PeakWorkingSet64
-          if ($value -gt $peak) {
-            $peak = $value
-          }
-        } catch {
-          # A process that exits between observations has no new sample.
-        }
-        if ($process.HasExited) {
-          break
-        }
-        if ($stopwatch.ElapsedMilliseconds -gt $ChildTimeoutMs) {
-          throw "$Label timed out after $ChildTimeoutMs ms"
-        }
-        [void]$process.WaitForExit(2)
-      }
-    } else {
-      if (-not $process.WaitForExit($ChildTimeoutMs)) {
-        throw "$Label timed out after $ChildTimeoutMs ms"
-      }
+    if (-not $process.WaitForExit($ChildTimeoutMs)) {
+      throw "$Label timed out after $ChildTimeoutMs ms"
     }
     $stopwatch.Stop()
     $stdout = $stdoutTask.GetAwaiter().GetResult()
     $stderr = $stderrTask.GetAwaiter().GetResult()
-    $observedPeak = $null
-    if ($Measure -and $IsLinux) {
-      $peak = Read-GnuTimePeak $timeReport $Label
-    }
-    if ($peak -gt 0 -and -not $DropWorkingSetSamples) {
-      $observedPeak = [int64]$peak
+    $peakBytes = $null
+    if ($Measure) {
+      $handle = if ($IsWindows) { $process.Handle } else { [IntPtr]::Zero }
+      $peak = Read-ExitedPeak $handle $timeReport
+      $peakBytes = $peak.Bytes
+      if ($peak.Error) {
+        [Console]::Error.WriteLine("$Label peak memory read failed: $($peak.Error)")
+      }
     }
     return [pscustomobject]@{
+      Id = $process.Id
       ExitCode = $process.ExitCode
       Stdout = $stdout
       Stderr = $stderr
       WallMs = $stopwatch.Elapsed.TotalMilliseconds
-      PeakBytes = $observedPeak
+      PeakBytes = $peakBytes
     }
   } catch {
     $failure = $_
@@ -426,6 +417,33 @@ function Invoke-Git([string[]]$GitArguments, [bool]$AllowHttp = $false) {
   $result = Invoke-Child $Git $GitArguments $RepoRoot $envMap 'git' $false $TimeoutMs
   Assert-Exit $result 'git'
   return $result.Stdout.Trim()
+}
+
+# Git for Windows puts cmd\git.exe on PATH, a launcher that starts the real Git
+# and would be measured in its place. Git's trace names the process that did the
+# work, so a candidate whose trace names another process is a launcher.
+function Resolve-RealGit([string]$Found) {
+  $result = Invoke-Child $Found @('--exec-path') $RepoRoot (Get-GitEnv $false) 'git exec-path'
+  Assert-Exit $result 'git exec-path'
+  $execPath = $result.Stdout.Trim()
+  $trace = Join-Path $Scratch 'plat/git-trace.json'
+  $candidates = @((Join-Path $execPath "../../bin/git$Exe"), (Join-Path $execPath "git$Exe"), $Found)
+  foreach ($candidate in $candidates) {
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+      continue
+    }
+    [IO.File]::Delete($trace)
+    $envMap = Get-GitEnv $false
+    $envMap['GIT_TRACE2_EVENT'] = $trace
+    $result = Invoke-Child $candidate @('--version') $RepoRoot $envMap 'git launcher check'
+    if ($result.ExitCode -eq 0 -and (Test-Path -LiteralPath $trace -PathType Leaf)) {
+      $first = [IO.File]::ReadAllLines($trace)[0] | ConvertFrom-Json -AsHashtable
+      if (([string]$first['sid']).EndsWith("-P$($result.Id.ToString('x8'))")) {
+        return [IO.Path]::GetFullPath($candidate)
+      }
+    }
+  }
+  throw "found only a Git launcher, not the real Git: $($candidates -join ', ')"
 }
 
 function Assert-Loopback([string]$Origin) {
@@ -506,19 +524,10 @@ $Fixtures = @(
 function New-Fixture([object]$Fixture) {
   $repo = Assert-ScratchPath (Join-Path $ServerRoot "git/bench/$($Fixture.name)")
   [IO.Directory]::CreateDirectory($repo) | Out-Null
-  $opts = @(
-    '-c', 'core.autocrlf=false',
-    '-c', 'core.eol=lf',
-    '-c', 'core.filemode=true',
-    '-C', $repo
-  )
-  Invoke-Git (@(
-    '-c', 'core.autocrlf=false',
-    '-c', 'core.eol=lf',
-    '-c', 'core.filemode=true',
+  $opts = @('-c', 'core.autocrlf=false', '-c', 'core.eol=lf', '-c', 'core.filemode=true', '-C', $repo)
+  Invoke-Git ($opts + @(
     'init', '-q', '--initial-branch=main',
-    "--object-format=$($Fixture.format)",
-    $repo
+    "--object-format=$($Fixture.format)"
   )) | Out-Null
   $safe = $Fixture.name.Replace('-', '_')
   Write-Utf8 (Join-Path $repo 'typelisp.pkg') (
@@ -631,11 +640,8 @@ function Read-Events([string]$Text) {
 }
 
 function Get-NativeCacheInfo([string]$Project, [object]$Fixture) {
-  $slotHasher = [Security.Cryptography.SHA256]::Create()
   $slotUrl = "https://github.com/bench/$($Fixture.name).git#$($Fixture.commit)"
-  $slotBytes = [Text.Encoding]::UTF8.GetBytes($slotUrl)
-  $slotId = [BitConverter]::ToString($slotHasher.ComputeHash($slotBytes)).Replace('-', '').ToLowerInvariant()
-  $slotHasher.Dispose()
+  $slotId = Get-Sha256 ([Text.Encoding]::UTF8.GetBytes($slotUrl))
   $entry = Join-Path $Project "target/typelisp/cache/packages/v2/git/$slotId"
   $inventoryPath = Join-Path $entry '.typelisp-cache-inventory'
   Check (Test-Path -LiteralPath $entry -PathType Container) "$($Fixture.name) cache entry"
@@ -1100,7 +1106,6 @@ function Get-HostAllocationEvidence(
       $null = Get-AllocationLimitRequest $tight.Stderr $tightLimit "$($Fixture.name) host allocation probe tight check" $observed
       return [pscustomobject]@{
         LargestRequestBytes = $observed
-        Attempts = $attempts
         GitVersion = $script:HostGitVersion
       }
     }
@@ -1148,35 +1153,30 @@ $TypeDefs = @(
     Arm = 'native'
     Mode = 'native-cold'
     Kind = 'native'
-    Platform = 'native-cold'
   },
   @{
     Key = 'native-cache-hit'
     Arm = 'native'
     Mode = 'native-cache-hit'
     Kind = 'native'
-    Platform = 'native-cache-hit'
   },
   @{
     Key = 'host-git'
     Arm = 'host-git'
     Mode = 'clone'
     Kind = 'host'
-    Platform = 'host-git'
   },
   @{
     Key = 'native-profile-cold'
     Arm = 'native-profile'
     Mode = 'native-cold'
     Kind = 'profile'
-    Platform = 'native-profile-cold'
   },
   @{
     Key = 'native-profile-cache-hit'
     Arm = 'native-profile'
     Mode = 'native-cache-hit'
     Kind = 'profile'
-    Platform = 'native-profile-cache-hit'
   }
 )
 
@@ -1190,40 +1190,51 @@ function New-SampleSet {
   return $set
 }
 
-function Add-WorkingSetPeaks([hashtable]$Peaks, [hashtable]$Samples) {
-  foreach ($key in @($Peaks.Keys)) {
-    foreach ($sample in $Samples[$key]) {
-      if ($null -ne $sample.Peak -and $sample.Peak -gt 0) {
-        $Peaks[$key].Add([int64]$sample.Peak)
-      }
-    }
-  }
+function Get-UnreadPeakArms([hashtable]$Samples) {
+  return @($RequiredDefs | ForEach-Object { $_.Key } | Where-Object {
+    @($Samples[$_] | Where-Object { $null -eq $_.Peak -or $_.Peak -le 0 }).Count -gt 0
+  })
 }
 
-function Get-MissingWorkingSetArms([hashtable]$Peaks) {
-  return @($RequiredDefs | ForEach-Object { $_.Key } | Where-Object { $Peaks[$_].Count -eq 0 })
+# Proves on this host that the peak of a child that exits at once is read in
+# full, and that one failed read marks its arm unread.
+function Test-PeakRead([string]$TouchExe) {
+  $peaks = @()
+  foreach ($arguments in @(@(), @('touch'))) {
+    $result = Invoke-Child $TouchExe $arguments $RepoRoot (Get-NativeEnv $HomeDir) 'peak-read control' $true
+    Assert-Exit $result 'peak-read control'
+    $peaks += $result.PeakBytes
+  }
+  Check ($null -ne $peaks[0] -and $peaks[0] -lt $PeakControlFloor / 2) "idle peak-read control reported '$($peaks[0])' bytes"
+  Check ($null -ne $peaks[1] -and $peaks[1] -ge $PeakControlFloor) "peak-read control touched $PeakControlBytes bytes and reported '$($peaks[1])'"
+
+  $failed = Read-ExitedPeak ([IntPtr]::Zero) (Join-Path $Scratch 'plat/absent')
+  Check ($null -eq $failed.Bytes -and $failed.Error -match 'GetProcessMemoryInfo failed|report missing') "failed-read control: '$($failed.Bytes)' '$($failed.Error)'"
+  $samples = New-SampleSet
+  foreach ($definition in $RequiredDefs) {
+    foreach ($peak in @($peaks[1], $failed.Bytes)) {
+      $samples[$definition.Key].Add([pscustomobject]@{ Peak = $peak })
+    }
+  }
+  Check (@(Get-UnreadPeakArms $samples).Count -eq $RequiredDefs.Count) 'failed-read control arms'
+  return [ordered]@{ touched_bytes = $PeakControlBytes; idle_peak_bytes = $peaks[0]; touched_peak_bytes = $peaks[1] }
 }
 
 function Write-Measurement(
   [object]$Fixture,
   [hashtable]$Definition,
   [object[]]$Samples,
-  [int64[]]$PeakValues,
   [object]$Platform,
   [object]$HostAllocation
 ) {
   Check ($Samples.Count -eq $Repeats) "$($Fixture.name) $($Definition.Key) samples"
   foreach ($sample in $Samples) {
     Check ($null -ne $sample.Wall -and $sample.Wall -ge 0) "$($Fixture.name) $($Definition.Key) wall time"
-    if ($IsLinux) {
-      Check ($null -ne $sample.Peak -and $sample.Peak -gt 0) "$($Fixture.name) $($Definition.Key) wait4 max RSS"
-    }
   }
   Check ($null -ne $Platform -and $Platform.Bytes -gt 0) "$($Fixture.name) $($Definition.Key) platform peak"
 
-  Check ($PeakValues.Count -gt 0) "$($Fixture.name) $($Definition.Key) working-set observation"
   $peakScope = if ($IsWindows) {
-    'windows_direct_child_peak_working_set_sampled_while_alive'
+    'windows_direct_child_peak_working_set_read_after_exit'
   } else {
     'gnu_time_wait4_max_rss_including_largest_reaped_child'
   }
@@ -1240,9 +1251,8 @@ function Write-Measurement(
     mode = $Definition.Mode
     samples = $Samples.Count
     wall_ms_median = Get-Median $wallValues 3
-    peak_memory_bytes_median = Get-Median $PeakValues 0
+    peak_memory_bytes_median = Get-Median @($Samples | ForEach-Object { $_.Peak }) 0
     peak_memory_scope = $peakScope
-    peak_memory_samples = $PeakValues.Count
     pack_received_bytes_median = $null
     pack_file_bytes_median = $null
     object_count = $null
@@ -1299,6 +1309,7 @@ $runError = $null
 $incomplete = $null
 $cleanupErrors = [Collections.Generic.List[string]]::new()
 try {
+  $Git = Resolve-RealGit $Git
   $script:HostGitVersion = Invoke-Git @('--version')
   Check ($script:HostGitVersion -match '^git version ') 'host git version'
   $prepared = @($Fixtures | ForEach-Object { New-Fixture $_ })
@@ -1327,6 +1338,14 @@ try {
   ) $RepoRoot $buildEnv 'allocation probe build' $false $TimeoutMs
   Assert-Exit $build 'allocation probe build'
   Check (Test-Path -LiteralPath $probeExe -PathType Leaf) 'allocation probe executable'
+
+  $touchExe = Join-Path $Scratch "bin/touch$Exe"
+  $build = Invoke-Child $Compiler @(
+    'build', (Join-Path $RepoRoot 'tools/git-checkout-alloc-probe/touch.tl'),
+    '--opt-level', '0', '-o', $touchExe
+  ) $RepoRoot $buildEnv 'peak-read control build' $false $TimeoutMs
+  Assert-Exit $build 'peak-read control build'
+  $peakControl = Test-PeakRead $touchExe
 
   $server = Start-FixtureServer
 
@@ -1360,41 +1379,15 @@ try {
       Measure-AllocationPair $fixture $server $allocProject $probeExe $fixtureDigest $samples
     }
 
-    $peaks = @{}
-    foreach ($definition in $RequiredDefs) {
-      $peaks[$definition.Key] = [Collections.Generic.List[int64]]::new()
-    }
-    Add-WorkingSetPeaks $peaks $samples
-    for ($retry = 1; $retry -le $WorkingSetRetryLimit; $retry++) {
-      $missing = @(Get-MissingWorkingSetArms $peaks)
-      if ($missing.Count -eq 0) {
-        break
-      }
-      $extra = New-SampleSet
-      if ($missing -contains 'native-cold' -or $missing -contains 'native-cache-hit') {
-        $project = New-NativeProject (Join-Path $Scratch "p/rn-$($fixture.name)-$retry") $fixture.name
-        $null = Measure-NativePair $fixture $server $project $Compiler $extra $fixtureDigest
-      }
-      if ($missing -contains 'host-git') {
-        $clone = Assert-ScratchPath (Join-Path $Scratch "c/rss-$($fixture.name)-$retry")
-        $null = Measure-HostPair $fixture $server $clone $fixtureDigest $extra
-      }
-      if ($missing -contains 'native-profile-cold' -or $missing -contains 'native-profile-cache-hit') {
-        $project = New-NativeProject (Join-Path $Scratch "p/ra-$($fixture.name)-$retry") $fixture.name
-        Measure-AllocationPair $fixture $server $project $probeExe $fixtureDigest $extra
-      }
-      Add-WorkingSetPeaks $peaks $extra
-    }
-    $missing = @(Get-MissingWorkingSetArms $peaks)
+    $missing = @(Get-UnreadPeakArms $samples)
     if ($missing.Count -gt 0) {
       $incomplete = [ordered]@{
         schema = 1
         record = 'git-checkout-verify'
         status = 'incomplete'
-        reason = 'no_working_set_observation'
+        reason = 'peak_memory_read_failed'
         fixture = $fixture.name
         arms = $missing
-        retries = $WorkingSetRetryLimit
       }
       break
     }
@@ -1417,8 +1410,8 @@ try {
     }
 
     foreach ($definition in $RequiredDefs) {
-      $platformRef = $platform[$definition.Platform]
-      $row = Write-Measurement $fixture $definition $samples[$definition.Key].ToArray() $peaks[$definition.Key].ToArray() $platformRef $hostAllocation
+      $platformRef = $platform[$definition.Key]
+      $row = Write-Measurement $fixture $definition $samples[$definition.Key].ToArray() $platformRef $hostAllocation
       Write-Output ($row | ConvertTo-Json -Compress -Depth 4)
     }
   }
@@ -1433,6 +1426,8 @@ try {
       checks = $script:Checks
       compiler_sha256 = Get-FileSha256 $Compiler
       host_git_version = $script:HostGitVersion
+      host_git_path = $Git
+      peak_read_control = $peakControl
       host_reference = (-not $SkipHostReference)
       fixtures = @($Fixtures | ForEach-Object { $_.name })
       inventory_sha256 = @{}
@@ -1479,6 +1474,6 @@ if ($cleanupErrors.Count -gt 0 -or $null -ne $runError) {
   throw ($parts -join ' | ')
 }
 if ($null -ne $incomplete) {
-  [Console]::Error.WriteLine("measurement incomplete: $($incomplete.fixture) has no working-set observation for $($incomplete.arms -join ', ') after $WorkingSetRetryLimit retries")
+  [Console]::Error.WriteLine("measurement incomplete: $($incomplete.fixture) has an unread peak for $($incomplete.arms -join ', ')")
   exit 2
 }

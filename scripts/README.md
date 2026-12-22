@@ -7,7 +7,8 @@ prefix alone does not determine whether a script is required by CI.
 ## Optional git-checkout cost benchmark
 
 `scripts/measure-git-checkout.ps1` is an opt-in, serial, scratch-only paired Linux/Windows benchmark; run it from a
-checkout, or tag a PR body `[measure-git-checkout]` for the optional hosted CI step:
+checkout, or have hosted CI run it by putting `[measure-git-checkout]` in the PR body before a push. The step reads the
+body from the event that started the run, so editing the body or rerunning the job measures nothing:
 
 ```sh
 pwsh -NoProfile -File scripts/measure-git-checkout.ps1 -Compiler <typelisp-path>
@@ -22,19 +23,24 @@ explicit per-child overrides.
 
 Scopes: `wall_ms_median` includes wrappers. Linux `peak_memory_bytes_median` is GNU time `%M` wait4 max RSS including
 the largest reaped child (`gnu_time_wait4_max_rss_including_largest_reaped_child`, bytes; GNU time path resolved before
-PATH isolation, `/usr/bin/time` or `$HOME/.local/bin/time`); Windows samples `PeakWorkingSet64` while alive
-(`windows_direct_child_peak_working_set_sampled_while_alive`; `peak_memory_samples` counts positive observations).
-Every reported arm needs at least one positive working-set value. An arm with none gets up to 3 extra untimed runs, which
-add only to the peak median and count. If it still has none, the script emits `git-checkout-verify` with `status`
-`incomplete` and exits 2. Job peak commit is never used in its place. `-DropWorkingSetSamples` is the negative control:
-it discards every working-set value, so the run must end that way. `platform_peak_memory_bytes` separately requires Linux
-cgroup-v2 peak or Windows Job Object peak commit
+PATH isolation, `/usr/bin/time` or `$HOME/.local/bin/time`). Windows reads `PeakWorkingSetSize` once through
+`GetProcessMemoryInfo`, after the child exits and before its handle closes
+(`windows_direct_child_peak_working_set_read_after_exit`). It covers the direct child only: the processes that host Git
+starts itself, such as its HTTP helper and `index-pack`, are not included. Nothing is sampled. If any read of a reported
+arm fails or is not positive, the script emits `git-checkout-verify` with `status` `incomplete` and exits 2. Every run
+first proves the read: a child that touches 64 MiB and exits at once must report all of it on Windows, or all but 8 MiB
+on Linux, whose kernel batches resident-page counts per CPU; an idle child must report less than half; and a
+deliberately failed read must mark its arm unread. A failed control fails the run. `peak_read_control` records the
+values. `platform_peak_memory_bytes` separately requires Linux cgroup-v2 peak or Windows Job Object peak commit
 (`linux_cgroup_v2_memory_peak` / `windows_job_object_peak_commit`). `native-profile` rows report `fetch-run-from`
 runtime allocation totals/peak live bytes (excluding startup and event serialization). Native
 `pack_received_bytes_median` and host `pack_file_bytes_median` are receipt/file bytes (not wire bytes); host
 `object_logical_bytes` sums `git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectsize)'`.
 With host reference enabled, each timed pair also requires equal native cold received pack bytes and host pack file
-bytes. Host-git rows report the actual `host_git_version` and `allocation_largest_observed_request_bytes` with scope
+bytes. Git for Windows puts `cmd\git.exe` on `PATH`, a launcher that starts the real Git. The script takes the first
+`git` beside or under `git --exec-path` whose own trace names the started process, records it as `host_git_path`, and
+fails if it finds only a launcher. Host-git rows report the actual `host_git_version` and
+`allocation_largest_observed_request_bytes` with scope
 `host_git_client_wrapper_guarded_single_request_limit_test_evidence_not_total_or_peak_live`. Those untimed fresh-clone
 probes inject `GIT_ALLOC_LIMIT` only into that child's filtered Git environment, start at 4096, allow at most 16
 attempts under a 1 GiB ceiling, step through Git C-locale guarded single-request reports, require clean zero-exit
