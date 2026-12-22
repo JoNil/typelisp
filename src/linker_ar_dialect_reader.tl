@@ -249,31 +249,57 @@
         (fail! check (Container kind) offset (cast 0 : u64))
         0])))
 
+;; Charge `count` inspected bytes, one work unit each. An exhausted budget
+;; fails at the first byte it does not cover.
+(define (inspect! [check : (&mut ArCheck)] [start : i64] [count : i64]) : bool
+  (when
+    (> count check.work-left)
+    (fail!
+      check
+      (Container (WorkLimit))
+      (+ start check.work-left)
+      (cast 1 : u64))
+    (set! check.work-left 0))
+  (when check.ok (-= check.work-left count))
+  check.ok)
+
 ;; Each long-table entry has a /LF delimiter; the sole final LF used by GNU
 ;; ar to make the table even-sized is padding, never an empty named entry.
 (define (long-name-end!
-  [check : (&mut c ArCheck)]
-  [data : (& d str)]
+  [check : (&mut ArCheck)]
+  [data : (& str)]
   [start : i64]
   [end : i64]) : i64
   (let
-    [at : i64 start]
-    (while (and (< at end) (charge! check 1 at))
-      (let
-        [byte : char (string.string-ref data at)]
-        (when
-          (= byte '\n')
-          (if (and (> at start) (= (string.string-ref data (- at 1)) '/'))
-            (return (- at 1))
-            (begin
-              (fail! check (UnterminatedName) at (cast 0 : u64))
-              (return start))))
-        (when
-          (= byte '\0')
-          (fail! check (BadName) at (cast 0 : u64))
-          (return start)))
-      (set! at (+ at 1)))
-    (fail! check (UnterminatedName) end (cast 0 : u64))
+    [name (string.substring-view data start (- end start))]
+    [line : i64 (string.index-of-byte name 0 (cast 10 : u8))]
+    [size : i64
+      (if (< line 0)
+        (- end start)
+        line)]
+    [nul : i64
+      (string.index-of-byte (string.substring-view name 0 size) 0 (cast 0 : u8))]
+    [stop : i64
+      (if (< nul 0)
+        size
+        nul)]
+    (when
+      (inspect!
+        check
+        start
+        (if (and (< line 0) (< nul 0))
+          size
+          (+ stop 1)))
+      (when
+        (and (< nul 0) (> line 0) (= (string.string-ref name (- line 1)) '/'))
+        (return (+ start line -1)))
+      (fail!
+        check
+        (if (< nul 0)
+          (UnterminatedName)
+          (BadName))
+        (+ start stop)
+        (cast 0 : u64)))
     start))
 
 (define (nul-end!
@@ -284,7 +310,6 @@
   [kind : ArErrorKind]) : i64
   (unless check.ok (return start))
   (when (>= start end) (fail! check kind end (cast 0 : u64)) (return start))
-  ;; Each inspected byte costs one work unit; an exhausted budget fails there.
   (let
     [found : i64
       (unsafe
@@ -292,20 +317,14 @@
           (ptr-offset (string-data data) start)
           (- end start)
           (cast 0 : u8)))]
-    [span : i64
-      (if (< found 0)
-        (- end start)
-        (+ found 1))]
-    (when
-      (> span check.work-left)
-      (fail!
+    (unless
+      (inspect!
         check
-        (Container (WorkLimit))
-        (+ start check.work-left)
-        (cast 1 : u64))
-      (set! check.work-left 0)
+        start
+        (if (< found 0)
+          (- end start)
+          (+ found 1)))
       (return start))
-    (-= check.work-left span)
     (when (< found 0) (fail! check kind end (cast 0 : u64)) (return start))
     (+ start found)))
 
@@ -456,8 +475,9 @@
               (set! size (- size 1))
               (when coff (fail! check (BadName) (+ start size) (cast 0 : u64)))))]
         [_ (set! short-name false)])
+      ;; A long reference's end search proved its name free of NUL bytes.
       (when
-        (charge! check size start)
+        (and (charge! check size start) (not long-reference))
         (let
           [at : i64 0]
           (while (< at size)
@@ -549,6 +569,56 @@
       (set! i (+ i 1)))
     (<= before.name-size after.name-size)))
 
+;; The four row bytes at `p` as one word. An index member is only 2-aligned.
+(unsafe
+  (define (raw-row [p : (Ptr u8)]) : u32
+    (let
+      [raw : u32 0]
+      (unsafe
+        (ptr-write!
+          (ptr-cast (ptr-addr-of raw) : (MutPtr (Array u8 4)))
+          (ptr-read (ptr-cast p : (Ptr (Array u8 4))))))
+      raw)))
+
+;; A member's rows are adjacent. Fill the rows after `at - 1` that repeat its
+;; offset word, charging each its word, name and member search (`cost`), and
+;; return the first other row. A row that would fail stays for the full decode.
+;; The caller's count check proved every row present and within the entry limit.
+(define (repeat-rows!
+  [check : (&mut ArCheck)]
+  [hints : (&mut (__tl_dyn-array ArSymbolHint))]
+  [data : (& str)]
+  [rows : i64]
+  [at : i64]
+  [end : i64]
+  [cost : i64]) : i64
+  (let
+    [last : ArSymbolHint (array-ref hints (- at 1))]
+    [name : i64 (+ last.name-offset last.name-size 1)]
+    [left : i64 check.work-left]
+    [count : i64 (array-length hints)]
+    (unsafe
+      (let
+        [base : (Ptr u8) (string-data data)]
+        [word : u32 (raw-row (ptr-offset base (+ rows (* (- at 1) 4))))]
+        (while (and
+          (< at count)
+          (= (raw-row (ptr-offset base (+ rows (* at 4)))) word))
+          (let
+            [found : i64
+              (string.string-runtime-index-of-byte
+                (ptr-offset base name)
+                (- end name)
+                (cast 0 : u8))]
+            [charge : i64 (+ found 5 cost)]
+            (when (or (< found 0) (> charge left)) (break))
+            (-= left charge)
+            (set! (array-ref hints at) (ArSymbolHint name found last.target))
+            (+= name (+ found 1))
+            (+= at 1)))))
+    (set! check.work-left left)
+    at))
+
 (define (read-index!
   [check : (&mut c ArCheck)]
   [directory : (& d (archive.ArchiveDirectory input))]
@@ -599,9 +669,6 @@
             [strings : i64 (+ (+ start width) (* count stride))]
             [strings-end : i64 end]
             [at : i64 0]
-            [base : (Ptr u8)
-              (unsafe
-                (string-data directory.bytes))]
             (when
               bsd
               (let
@@ -626,10 +693,7 @@
               [hints : (__tl_dyn-array ArSymbolHint)
                 (__tl_make-array ArSymbolHint count)]
               [next-name : i64 strings]
-              [last-offset : i64 -1]
-              [last-cost : i64 0]
-              [last-id : archive.ArchiveMemberId
-                (array-ref directory.members 0).id]
+              [cost : i64 0]
               (while (and check.ok (< at count))
                 (set! check.error.entry at)
                 (let
@@ -650,100 +714,24 @@
                       (if bsd
                         (+ row width)
                         row)]
-                    ;; The count check proved every row present. An index member
-                    ;; is only 2-aligned, so copy the row's bytes.
                     [offset : i64
-                      (if (and (= width 4) (not little))
-                        (let
-                          [raw : u32 0]
-                          (unsafe
-                            (ptr-write!
-                              (ptr-cast
-                                (ptr-addr-of raw)
-                                : (MutPtr (Array u8 4)))
-                              (ptr-read
-                                (ptr-cast
-                                  (ptr-offset base offset-at)
-                                  : (Ptr (Array u8 4))))))
-                          (when
-                            (> 4 check.work-left)
-                            (fail!
-                              check
-                              (Container (WorkLimit))
-                              offset-at
-                              (cast 4 : u64))
-                            (return empty))
-                          (-= check.work-left 4)
-                          (let
-                            [even : u32 (bit-and raw (cast 0x00ff00ff : u32))]
-                            [odd : u32 (bit-xor raw even)]
-                            (cast
-                              (bit-or
-                                (bit-or
-                                  (shr odd (cast 24 : u64))
-                                  (shl odd (cast 8 : u64)))
-                                (bit-or
-                                  (shr even (cast 8 : u64))
-                                  (shl even (cast 24 : u64))))
-                              : i64)))
-                        (word! check directory.bytes offset-at end width little))]
-                    [found : i64
-                      (unsafe
-                        (string.string-runtime-index-of-byte
-                          (ptr-offset base name)
-                          (- strings-end name)
-                          (cast 0 : u8)))]
-                    [span : i64
-                      (if (< found 0)
-                        (if (< name strings-end)
-                          (- strings-end name)
-                          0)
-                        (+ found 1))]
-                    (when
-                      (> span check.work-left)
-                      (fail!
-                        check
-                        (Container (WorkLimit))
-                        (+ name check.work-left)
-                        (cast 1 : u64))
-                      (set! check.work-left 0)
-                      (return empty))
-                    (-= check.work-left span)
-                    (when
-                      (< found 0)
-                      (fail!
-                        check
-                        (UnterminatedSymbol)
-                        strings-end
-                        (cast 0 : u64))
-                      (return empty))
+                      (word! check directory.bytes offset-at end width little)]
+                    [name-end : i64
+                      (symbol-end! check directory.bytes name strings-end)]
+                    (unless check.ok (return empty))
                     (set! session.work-left check.work-left)
-                    ;; A member's rows are adjacent: a repeated offset reuses
-                    ;; the previous row's id and charges what its search did.
-                    (if (and
-                      (= offset last-offset)
-                      (< session.index-entries session.limits.max-index-entries)
-                      (>= session.work-left last-cost))
-                      (begin
-                        (+= session.index-entries 1)
-                        (-= session.work-left last-cost)
+                    (match (archive.map-index! directory session offset true)
+                      [(IndexFailed error)
+                        (fail!
+                          check
+                          (Container error.kind)
+                          offset-at
+                          (cast offset : u64))]
+                      [(IndexMapped id)
+                        (set! cost (- check.work-left session.work-left))
                         (set!
                           (array-ref hints at)
-                          (ArSymbolHint name found last-id)))
-                      (match (archive.map-index! directory session offset true)
-                        [(IndexFailed error)
-                          (fail!
-                            check
-                            (Container error.kind)
-                            offset-at
-                            (cast offset : u64))]
-                        [(IndexMapped id)
-                          (set! last-offset offset)
-                          (set! last-cost (- check.work-left session.work-left))
-                          (set! last-id id)
-                          (set!
-                            (array-ref hints at)
-                            (ArSymbolHint name found id))]))
+                          (ArSymbolHint name (- name-end name) id))])
                     (set! check.work-left session.work-left)
                     (when
                       (and
@@ -757,8 +745,26 @@
                             (& (array-ref hints (- at 1)))
                             (& (array-ref hints at)))))
                       (fail! check (UnsortedIndex) row (cast at : u64)))
-                    (set! next-name (+ name found 1))))
-                (set! at (+ at 1)))
+                    (set! next-name (+ name-end 1))))
+                (set! at (+ at 1))
+                (when
+                  (and check.ok (= width 4) (not bsd))
+                  (let
+                    [first : i64 at]
+                    (set!
+                      at
+                      (repeat-rows!
+                        check
+                        (&mut hints)
+                        directory.bytes
+                        (+ start width)
+                        at
+                        strings-end
+                        cost))
+                    (+= session.index-entries (- at first))
+                    (let
+                      [last : ArSymbolHint (array-ref hints (- at 1))]
+                      (set! next-name (+ last.name-offset last.name-size 1))))))
               (when check.ok (set! check.error.entry -1))
               ;; LLVM writes a four-byte zero count plus four zero bytes
               ;; for an empty GNU index. Other GNU indexes align to two bytes.

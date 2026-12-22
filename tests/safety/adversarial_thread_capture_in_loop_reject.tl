@@ -28,8 +28,10 @@
           (ok
             (ti.spawn
               (lambda () : i64
-                (for [i (iterator.range 0 200000)]
-                  (v64.set-ref! (&mut items) 0 (+ 1 (v64.get (& items) 0 0))))
-                (v64.get (& items) 0 0))))]
+                (let
+                  [own items]
+                  (for [i (iterator.range 0 200000)]
+                    (v64.set-ref! (&mut own) 0 (+ 1 (v64.get (& own) 0 0))))
+                  (v64.get (& own) 0 0)))))]
         (set! total (+ total (j a)))))
     total))
