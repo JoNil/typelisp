@@ -2214,6 +2214,7 @@ reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:!=
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:%
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:*
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:+
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:-
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:/
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:<
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:<=
@@ -2223,15 +2224,18 @@ reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:>=
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:atomic-cas!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:atomic-store!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:begin
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:bit-and
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:cast
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:if
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:int->ptr
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr->int
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-addr-of
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-cast
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-offset
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-read
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-write!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:syscall
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:tls-current-arena-set!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:unsafe
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:while
 reaches-operation	function:stdlib.thread.generated.i64/wait-for	surface:!=
