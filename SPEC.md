@@ -4042,9 +4042,10 @@ arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.
 
 On Linux an exported function may allocate on any thread of the C program, with
-or without a constructor, if the program links the sysroot `libstdlib.a`. The
-thread that calls it has no current arena at first, like a new TypeLisp thread
-(`arena.current` is null), and its first allocation outside a scope makes one.
+or without a constructor, if the program links the sysroot `libstdlib.a`
+(`libstdlib-s.a` for `-Os`). The thread that calls it has no current arena at
+first, like a new TypeLisp thread (`arena.current` is null), and its first
+allocation outside a scope makes one.
 No TypeLisp code runs when a thread that C created exits, so that arena is never
 freed. `with-scratch` and `with-arena` free what their body allocated, as they
 do elsewhere. On Windows a library that allocates does not link into a C program.
@@ -11773,10 +11774,10 @@ After every row succeeds, the compiler writes
 `coff-object` or `assembly`. An object uses reason `none`, a forced row
 uses `forced-assembly`, and an automatic no-entry row uses
 `missing-entry-symbol`. `archive` is `stdlib-archive` when lowering used
-the prebuilt stdlib, so the linker must include the sysroot `libstdlib.a`.
-Other rows use `none`. Each row is loaded, checked, lowered, and optimized
-once. A compile, assembly, or file-write error aborts the batch before it
-publishes the result plan.
+the prebuilt stdlib, so the linker must include the sysroot `libstdlib.a`
+(`libstdlib-s.a` for `-Os`). Other rows use `none`. Each row is loaded,
+checked, lowered, and optimized once. A compile, assembly, or file-write error
+aborts the batch before it publishes the result plan.
 
 A compiler built with `--cfg compile-profile` additionally writes
 `compile-batch-profile` rows to stderr at stable per-entry boundaries: entry
