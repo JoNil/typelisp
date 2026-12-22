@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c431-sealed-modules.cases	stage2-c431-sealed-modules	@corpus	Sealed stdlib generated module cases.

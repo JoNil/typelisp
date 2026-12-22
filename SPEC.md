@@ -1500,6 +1500,13 @@ parsed by user programs, and direct runtime observation of identity metadata
 is rejected. Generated identities always use canonical module identities,
 never import aliases or source-relative paths.
 
+The checker knows the thread and synchronization operations by the modules
+their generators declare: `stdlib.thread.generated.*` belongs to
+`thread.handle`, `stdlib.sync.channel.generated.*` to `sync.channel` and
+`stdlib.sync.mutex.generated.*` to `sync.mutex`. A declaration in such a module
+from any other source, whether written by hand or made by another macro, is
+rejected (E0221).
+
 Each generated declaration has a stable identity: the generating macro's
 canonical module identity and name, the argument keys, and the generated item
 name — the nominal type name for a `defstruct` or `defenum`, the value or
