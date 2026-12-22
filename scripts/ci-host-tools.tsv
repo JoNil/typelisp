@@ -27,7 +27,7 @@ jq	linux	stage0-release-publication-verifier-self-tests,self-compile-gate-self-t
 C provenance utilities	linux	c-measured-region-instruction-harness-self-tests,linux-instruction-count-baseline,linux-heavy-instruction-count-baseline	command -v sha256sum && command -v realpath && command -v ldd	install coreutils and libc runtime utilities
 realpath	linux	linux-self-compile-measurement	command -v realpath	install coreutils for scratch-path validation
 Intel SDE download and launch	linux	linux-self-compile-measurement	command -v curl && command -v xz && command -v setarch	install curl, xz and util-linux, which fetch, unpack and launch the pinned Intel SDE that counts instructions (scripts/fetch-sde.sh)
-PowerShell 7 (pwsh)	windows	stage2-compile-profile-verifier,tlci-native-route-sustained-stress	command -v pwsh	install PowerShell 7 (winget install Microsoft.PowerShell)
+PowerShell 7 (pwsh)	windows	stage2-compile-profile-verifier,tlci-native-route-sustained-stress,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	command -v pwsh	install PowerShell 7 (winget install Microsoft.PowerShell)
 GDB	linux	stage2-linux-stack-protection,stage2-dwarf-parameters,stage2-archive-cancellation,stage2-static-elf-link	command -v gdb	install GDB for guard-fault, parameter, archive cancellation and static ELF backtrace witnesses
 jq	all	stage2-format-conformance,no-libc-dependency-guard,hosted-runner-syntax	command -v jq	install jq (Debian/Ubuntu: apt install jq, Fedora: dnf install jq, Windows: winget install jqlang.jq)
 jq	windows	windows-resolver-pe	command -v jq	install jq (winget install jqlang.jq)

@@ -13510,6 +13510,10 @@
     (compiler-typecheck-error-ok?
       (compiler-typecheck-with-cpu-source
         "(define (main) : i64 (begin (cpuid \"x\" 0) 0))")
+      "typecheck: unbound name cpuid")
+    (compiler-typecheck-error-ok?
+      "(import stdlib.cpu.cpuid)
+(define (main) : i64 (begin (cpuid \"x\" 0) 0))"
       "typecheck: call `cpuid` argument 1 (parameter `leaf`) type mismatch: expected i64, found String")
     (compiler-typecheck-runtime-stdlib-no-import-tests-ok?)
     (compiler-typecheck-stdlib-error-ok?

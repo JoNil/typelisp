@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Private synchronization helpers for the package-lock CLI fixtures.
-# Caller supplies fail() and WORKDIR with <label>.out/.err captures.
+# Caller supplies fail(), native_kill() and WORKDIR with <label>.out/.err captures.
 
 package_lock_wait_ready() {
     [ -f "$_wait_path" ] && grep -F -- "$_wait_text" "$_wait_path" >/dev/null
@@ -38,20 +38,11 @@ wait_for_package_lock_text() {
 }
 
 # Terminate a paused native writer and set package_lock_killed_status to the
-# status `wait` then reports. Under MSYS2 `$!` names the Cygwin exec stub of
-# the native child, and `kill -9` is emulated by a signal packet that Cygwin
-# routes through that stub's pinfo (sig_send: OpenProcess of the stored
-# Windows pid, then DuplicateHandle of its signal pipe). CI lane windows-1
-# saw the lane's own bash end with Windows status 2304, which pinfo::exit
-# produces for SIGKILL of a natively started MSYS process: the packet reached
-# a process other than the writer. TerminateProcess on the writer's own
-# Windows pid involves no Cygwin signal and no other process; the stub then
-# reports the native exit code 1.
+# status `wait` then reports.
 package_lock_kill_writer() {
     if [ -r "/proc/$1/winpid" ]; then
-        _kill_winpid=$(tr -cd '0-9' <"/proc/$1/winpid") && [ -n "$_kill_winpid" ] || return 1
-        taskkill //F //PID "$_kill_winpid" >/dev/null || return 1
-        package_lock_killed_status=1
+        native_kill "$1" || return 1
+        package_lock_killed_status=127
     else
         kill -9 "$1" || return 1
         package_lock_killed_status=137
