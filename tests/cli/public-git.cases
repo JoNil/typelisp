@@ -211,7 +211,7 @@ stderr empty
 in file {{dir}}/r/typelisp.lock
 contains (pin ({{each}} "stable"))
 contains (commit "{{rev}}"))
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case gp7
@@ -278,7 +278,7 @@ exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offl
 exit 0
 sh jq -e -s '[.[] | select(.kind == "package-lock") | .outcome] == ["replayed","unchanged"] and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
 test ! -f "{{dir}}/git-offline.log"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case fetched-library-doctests
@@ -313,7 +313,7 @@ end-file
 step checks-fetched-library-example
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" sh -c 'status=0; "$1" build --manifest-path "$2" --target "$3" --opt-level 0 --message-format json > "$4" || status=$?; test "$status" = "$5"' fixture "{{compiler}}" "{{project}}/typelisp.pkg" {{host-target}} "{{dir}}/build-events" "{{status}}"
 sh jq -e -s --argjson passed "{{passed}}" 'any(.[]; .kind == "doctest-result" and .passed == $passed and (.path | endswith("src/lib.tl"))) and (any(.[]; .kind == "artifact" and .artifact_kind == "executable") == $passed) and ($passed or any(.[]; .kind == "diagnostic" and (.primary.path | endswith("src/lib.tl.doctest.1"))))' "{{dir}}/build-events" >/dev/null
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case ge
@@ -437,7 +437,7 @@ run build --manifest-path "{{dir}}/auth/typelisp.pkg" --target {{host-target}} -
 exit 1
 stdout empty
 stderr match ^dependency .*: invalid package manifest: error\[E0401\]:
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # String-source admission and unchanged source-form controls, Refs #8191.
@@ -554,7 +554,7 @@ exec "{{project}}/target/dev/canonical_root{{exe}}"
 exit 42
 stdout empty
 stderr empty
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # Lock v2, Fixes #7096. Every declared remote has a row with its activation.
@@ -678,7 +678,7 @@ exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config"
 stderr empty
 cwd -
 same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 # A host build's cache verifies: the other target's rows are inactive here.
 exec "{{compiler}}" cache verify --manifest-path "{{dir}}/p/typelisp.pkg" --message-format json > "{{dir}}/verify"
@@ -719,7 +719,7 @@ stderr empty
 in file {{dir}}/r/typelisp.lock
 contains (pin ({{each}} "stable"))
 contains (commit "{{rev}}"))
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case gc
@@ -834,7 +834,7 @@ stderr empty
 test ! -e "{{dir}}/git.log"
 in file {{dir}}/r/typelisp.lock
 contains (commit "{{commit}}"))
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 
@@ -870,7 +870,7 @@ same "{{dir}}/before-commit" "{{dir}}/after-commit"
 same "{{dir}}/before-status" "{{dir}}/after-status"
 sh grep -F "(commit \"{{commit}}\")" "{{dir}}/r/typelisp.lock"
 sh CCV_result=0; "{{dir}}/r/target/dev/root{{exe}}" || CCV_result=$?; test "$CCV_result" = 42
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 
@@ -908,7 +908,7 @@ exec "{{dir}}/r/target/dev/root{{exe}}"
 exit 42
 stdout empty
 stderr empty
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # A cold, valid first row must wait for the full captured lock under --locked.
@@ -975,7 +975,7 @@ exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log"
 stderr empty
 test ! -f "{{dir}}/git.log"
 same "{{dir}}/before" "{{dir}}/r/typelisp.lock"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # Fixes #9516. Real SHA-256 Git objects drive cold and locked offline builds
@@ -1027,7 +1027,8 @@ remote=https://github.com/a/b.git
 "$compiler" build "$4/tests/fixtures/git_refs_server.tl" --opt-level 0 -o refs.exe > /dev/null
 ./refs.exe "$(cygpath -w "$(command -v git)")" "$base" < /dev/null > server.log 2>&1 &
 server=$!
-trap 'kill "$server" 2> /dev/null || :' EXIT
+. "$4/scripts/lib-native-kill.sh"
+trap 'native_kill "$server" 2> /dev/null || :' EXIT
 ./refs.exe "$base"
 export XDG_CONFIG_HOME="$base/config" APPDATA="$base/config"
 printf '(package (name "app") (version "1") (kind bin) (dependencies (remote (github "a/b" (rev "%s")))))\n' "$rev" > "$project/typelisp.pkg"
