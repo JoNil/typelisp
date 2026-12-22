@@ -11808,12 +11808,12 @@
     inputs))
 
 (define (build-package-graph-session
-  [paths : (& cli_option.CompilerInvocationPaths)]
+  [options : (&mut cli_option.CliCompileOptions)]
   [manifest-path : (& str)]
   [manifest : (& load.CompilerPkgManifest)]
   [nodes : (& BuildPackageGraphNodeVec)]) : load.CompilerCommandSession
-  (load.compiler-command-session-enter-with-manifests
-    paths
+  (build_run_core.source-tool-enter-package-session!
+    options
     (build-package-graph-manifest-inputs manifest-path manifest nodes)))
 
 (defstruct BuildPackageGraphGuard
@@ -12043,7 +12043,7 @@
           [(Ok graph)
             (load.compiler-command-session-finish
               (build-package-graph-session
-                (& graph-options.paths)
+                (&mut graph-options)
                 (& normalized-path)
                 (& resolved-manifest)
                 (& graph.order))
@@ -12465,7 +12465,7 @@
           [(Ok graph)
             (load.compiler-command-session-finish
               (build-package-graph-session
-                (& graph-options.paths)
+                (&mut graph-options)
                 (& normalized-path)
                 (& resolved-manifest)
                 (& graph.order))
