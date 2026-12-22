@@ -24879,7 +24879,10 @@
 
 (defstruct OptLicmProvenance
   (ptrs OptLicmPtrEnv)
-  (roots OptLicmRootEnv))
+  (roots OptLicmRootEnv)
+  ;; The parameters whose address is not taken. What one points at existed before
+  ;; the call, so it is never an object of this activation's frame.
+  (outside OptVarSet))
 
 (defstruct OptLicmStoreState
   (summary OptLicmStoreSummary)
@@ -26234,12 +26237,11 @@
     [(or (LocalObject _) (LocalSlot _) (LocalHeader _)) true]
     [_ false]))
 
-;; Is this load's address a word of one of this activation's frame objects?
-;; With inline 16B DynArray descriptors (#7963), a local DynArray `Alloc` is a
-;; `LocalObject` whose header/data GEPs classify as `HeaderSlot`/`DataSlot`
-;; pointing back to that `LocalObject`/`LocalSlot`, so those slots are also
-;; frame words that a `frame-store?` (e.g. a call to `array-push!` on `(&mut a)`)
-;; may overwrite.
+;; Is this STORE address known to be a word of one of this activation's frame
+;; objects? With inline 16B DynArray descriptors (#7963), a local DynArray
+;; `Alloc` is a `LocalObject` whose header/data GEPs classify as
+;; `HeaderSlot`/`DataSlot` pointing back to that `LocalObject`/`LocalSlot`. A
+;; load asks opt-licm-load-may-read-frame? instead.
 (define (opt-licm-frame-word-source?
   [ptrs : (& ptrs OptLicmPtrEnv)]
   [src : (& src ir.CompilerIrValue)]) : bool
@@ -26252,13 +26254,45 @@
         [_ false])]
     [_ false]))
 
-;; The header-load-safety a Load candidate reads: the frame-word reading for a
-;; frame-word address, the descriptor one for everything else.
+;; May this LOAD read a word of one of this activation's frame objects, which a
+;; `frame-store?` (e.g. a call to `array-push!` on `(&mut a)`) can write? Yes,
+;; unless the address is known to be something else: element storage, a global's
+;; storage, or an object that a parameter pointed at when the function was
+;; entered. A missing fact proves nothing: a joined pointer, a loaded one and an
+;; address-taken one can all point into the frame, whatever header their type
+;; names.
+(define (opt-licm-load-may-read-frame?
+  [provenance : (& OptLicmProvenance)]
+  [src : (& ir.CompilerIrValue)]) : bool
+  (match src
+    [(Var ptr-var)
+      (let
+        [var : i64 ptr-var]
+        (for [_step (iterator.range 0 8)]
+          (when
+            (opt-var-set-contains? (& provenance.outside) var)
+            (return false))
+          (match (opt-licm-root-env-lookup (& provenance.roots) var)
+            [(or (Exclusive _) (Shared _)) (return false)]
+            [(or (Fresh _) (NoRoot)) unit])
+          (match (opt-licm-ptr-lookup (& provenance.ptrs) var)
+            [(or (DataBuffer _) (DataElement _) (GlobalSlot _)
+                 (GlobalDataSlot _))
+              (return false)]
+            [(or (HeaderSlot base) (DataSlot base) (InlineHeader base))
+              (set! var base)]
+            [(or (Unknown) (LocalObject _) (LocalSlot _) (LocalHeader _))
+              (return true)]))
+        true)]
+    [_ false]))
+
+;; The header-load-safety a Load candidate reads: the frame-word reading for an
+;; address that may be a frame word, the descriptor one for everything else.
 (define (opt-licm-store-summary-header-load-safe-for?
   [summary : OptLicmStoreSummary]
-  [ptrs : (& ptrs OptLicmPtrEnv)]
-  [src : (& src ir.CompilerIrValue)]) : bool
-  (if (opt-licm-frame-word-source? ptrs src)
+  [provenance : (& OptLicmProvenance)]
+  [src : (& ir.CompilerIrValue)]) : bool
+  (if (opt-licm-load-may-read-frame? provenance src)
     (opt-licm-store-summary-frame-load-safe? summary)
     (opt-licm-store-summary-header-load-safe? summary)))
 
@@ -26910,10 +26944,13 @@
 ;; the string path emits `Gep arr 0 u8` -- a U8-only match would classify array
 ;; data-slot GEPs as Unknown, turning element stores into header-or-unknown
 ;; stores and blocking descriptor-load hoisting.
-;; LICM-GDP: the globals whose declared type is a header type, filled once per
-;; program by opt-global-cell-summary-build-with-call-memory from the same
-;; declared types the summary records, and read by the gep classifier (which
-;; carries the var types, but no global type oracle).
+;; LICM-GDP: the globals that designate an object of their own: 2 if its declared
+;; type is a header type, 1 for any other object the cell holds inline. A global
+;; that holds any other pointer can point at everything, the frame included, so
+;; it has no entry. Filled once per program by
+;; opt-global-cell-summary-build-with-call-memory from the same declared types
+;; the summary records, and read by the gep classifier (which carries the var
+;; types, but no global type oracle).
 (define opt-licm-global-headers : OptSymMap
   (opt-sym-map-empty))
 
@@ -26928,6 +26965,9 @@
   (opt-sym-map-empty))
 
 (define (opt-licm-global-header? [global : i64]) : bool
+  (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 2))
+
+(define (opt-licm-global-object? [global : i64]) : bool
   (opt-sym-map-contains? (& opt-licm-global-headers) global))
 
 (define (opt-licm-global-header-mask [global : i64]) : i64
@@ -27225,7 +27265,7 @@
     [free-masks : OptSymMap (opt-sym-map-for-globals globals)]
     (for [index (iterator.range 0 (ir.compiler-ir-global-seq-count globals))]
       (match (ir.compiler-ir-global-seq-borrow globals index)
-        [(Global name ty _ _)
+        [(Global name ty _ storage)
           (let
             [sym : i64 (ir.compiler-ir-symbol-id name)]
             [mask : i64
@@ -27243,9 +27283,11 @@
                   type-segment-bases
                   (& ty)
                   representations))]
-            (when
-              (opt-licm-global-header-type? type-segment-bases (& ty))
-              (opt-sym-map-insert! (&mut headers) sym 1))
+            (if (opt-licm-global-header-type? type-segment-bases (& ty))
+              (opt-sym-map-insert! (&mut headers) sym 2)
+              (match storage
+                [(Inline _ _) (opt-sym-map-insert! (&mut headers) sym 1)]
+                [(Word) unit]))
             (when (!= mask 0) (opt-sym-map-insert! (&mut masks) sym mask))
             (when
               (!= fmask 0)
@@ -27670,7 +27712,13 @@
               (= k 0)
               (opt-licm-global-header? (ir.compiler-ir-symbol-id name))))
             (GlobalDataSlot name)
-            (GlobalSlot name))]
+            (if (or
+              (opt-licm-global-object? (ir.compiler-ir-symbol-id name))
+              (match (& base)
+                [(GlobalAddr _) true]
+                [_ false]))
+              (GlobalSlot name)
+              (Unknown)))]
         [_ (Unknown)])]
     [_ (Unknown)]))
 
@@ -27761,8 +27809,12 @@
   (let
     [obj (& cells.obj-mod-ref)]
     (match ptr
-      [(or (Global name) (GlobalAddr name))
+      [(GlobalAddr name)
         (opt-global-mod-ref-id-bit obj.index (ir.compiler-ir-symbol-id name))]
+      [(Global name)
+        (if (opt-licm-global-object? (ir.compiler-ir-symbol-id name))
+          (opt-global-mod-ref-id-bit obj.index (ir.compiler-ir-symbol-id name))
+          (opt-global-mod-ref-any))]
       [(Var var)
         (match (opt-licm-ptr-lookup ptrs var)
           [(or (GlobalSlot global) (GlobalDataSlot global))
@@ -28007,7 +28059,21 @@
   [instr : (& ir.CompilerIrInstr)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : unit
   (match (opt-instr-def-var instr)
-    [(Some dst) (opt-licm-ptr-unbind! (&mut state.ptrs) dst)]
+    [(Some dst)
+      (opt-licm-ptr-unbind! (&mut state.ptrs) dst)
+      ;; A store through its address can replace the pointer an address-taken
+      ;; var holds, so its definition gives it no kind and no root. Its
+      ;; `addr_of` below then copies none: that is the address of the pointer,
+      ;; not of the object pointed at. Only an `alloc` is that object itself.
+      (when
+        (and
+          (opt-addr-taken-write? instr)
+          (match instr
+            [(Alloc _ _) false]
+            [_ true]))
+        (opt-licm-root-env-set-offset! (&mut state.roots) dst (LookupMissing))
+        (opt-licm-root-env-remove! (&mut state.roots) dst)
+        (return unit))]
     [(None) unit])
   (opt-licm-root-env-update-instr!
     (&mut state.roots)
@@ -28052,20 +28118,6 @@
         src
         ty
         representations)]
-    ;; Storing a raw buffer into a descriptor's data slot gives it the same
-    ;; element-storage class a subsequent load would have. This survives
-    ;; load-CSE forwarding without making an object identity claim.
-    [(or (StorePtr ptr value _) (StoreOwned ptr value _))
-      (match ptr
-        [(Var ptr-var)
-          (match (opt-licm-ptr-lookup (& state.ptrs) ptr-var)
-            [(or (DataSlot object) (InlineHeader object) (LocalHeader object))
-              (match value
-                [(Var var)
-                  (opt-licm-ptr-bind! (&mut state.ptrs) var (DataBuffer object))]
-                [_ unit])]
-            [_ unit])]
-        [_ unit])]
     [(Alloc dst _) (opt-licm-ptr-bind! (&mut state.ptrs) dst (LocalObject dst))]
     [(AddrOf dst src _)
       (let
@@ -28316,7 +28368,18 @@
         (&mut roots)
         sret-index
         params)]
-    [state (OptLicmProvenance (opt-licm-ptr-env-new) roots)]
+    [outside : OptVarSet (opt-var-set-new 64)]
+    ;; The same holds for a parameter whose address is taken.
+    [_params-taken : unit
+      (for [position (iterator.range 0 params.len)]
+        (match (ir.compiler-ir-param-seq-borrow params position)
+          [(Param _ _ var)
+            (if (opt-addr-taken-operand? (& (ir.CompilerIrValue.Var var)))
+              (begin
+                (opt-licm-root-env-set-offset! (&mut roots) var (LookupMissing))
+                (opt-licm-root-env-remove! (&mut roots) var))
+              (opt-var-set-add! (&mut outside) var))]))]
+    [state (OptLicmProvenance (opt-licm-ptr-env-new) roots outside)]
     (opt-licm-provenance-scan!
       type-segment-bases
       types
@@ -30802,7 +30865,7 @@
               (and
                 (opt-licm-store-summary-header-load-safe-for?
                   cfg.legacy-store-summary
-                  (& cfg.analysis.provenance.ptrs)
+                  (& cfg.analysis.provenance)
                   (& src))
                 (opt-licm-header-slot-source?
                   cfg.type-segment-bases
@@ -30821,8 +30884,8 @@
               cfg.descriptor-header-hoist?
               (or
                 (not
-                  (opt-licm-frame-word-source?
-                    (& cfg.analysis.provenance.ptrs)
+                  (opt-licm-load-may-read-frame?
+                    (& cfg.analysis.provenance)
                     (& src)))
                 (not cfg.legacy-store-summary.frame-store?))
               (opt-licm-header-slot-source?
@@ -31647,7 +31710,8 @@
 (define (opt-licm-global-promote-loads
   [plan : (& OptSmallSymMap)]
   [cells : (& cells OptGlobalCellSummary)]
-  [refs : OptLabelSet]) : ir.CompilerIrInstrSeq
+  [refs : OptLabelSet]
+  [slots : (& OptSmallSymMap)]) : ir.CompilerIrInstrSeq
   (let
     [builder : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
     (for [step (iterator.range 0 (opt-label-count refs))]
@@ -31661,14 +31725,79 @@
             [(Some ty)
               (ir.compiler-ir-instr-builder-push!
                 (&mut builder)
-                (ir.CompilerIrInstr.Mov fresh (Global name) ty))]))))
+                (if (!= (bit-and (opt-small-sym-map-get-or slots name 0) 8) 0)
+                  (ir.CompilerIrInstr.Load fresh (GlobalAddr name) ty)
+                  (ir.CompilerIrInstr.Mov fresh (Global name) ty)))]))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
+;; The global a `load &@g` of g's whole word reads, or -1. A load at another type
+;; reads other bytes than the promoted value holds.
+(define (opt-licm-cell-load-global
+  [type-segment-bases : i64]
+  [cells : (& cells OptGlobalCellSummary)]
+  [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(Load _ (GlobalAddr name) ty)
+      (match (opt-global-cell-type-lookup cells name)
+        [(Some cell-ty)
+          (if (and
+            (opt-global-obj-scalar-type? ty)
+            (opt-type-eq type-segment-bases ty (& cell-ty)))
+            (ir.compiler-ir-symbol-id name)
+            -1)]
+        [(No) -1])]
+    [_ -1]))
+
+(define (opt-licm-note-cell-load!
+  [scan : (&mut scan OptGlobalCellScan)]
+  [type-segment-bases : i64]
+  [cells : (& cells OptGlobalCellSummary)]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (let
+    [name : i64 (opt-licm-cell-load-global type-segment-bases cells instr)]
+    (when (>= name 0) (opt-global-cell-scan-load! scan name))))
+
+(defstruct OptLicmCellLoadCtx
+  (:lifetimes cells plan)
+  (type-segment-bases i64)
+  (cells (& cells OptGlobalCellSummary))
+  (plan (& plan OptSmallSymMap)))
+
+;; Turn each `load &@g` of a promoted cell into a copy of the preheader's value.
+(define (opt-licm-rewrite-cell-loads
+  [ctx : (& (OptLicmCellLoadCtx cells plan))]
+  [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
+  (match block
+    [(Block label instrs)
+      (for [index (iterator.range 0 instrs.len)]
+        (let
+          [name : i64
+            (opt-licm-cell-load-global
+              ctx.type-segment-bases
+              ctx.cells
+              (ir.compiler-ir-instr-seq-borrow instrs index))]
+          [value : i64
+            (if (< name 0)
+              -1
+              (opt-small-sym-map-get-or ctx.plan name -1))]
+          (when
+            (>= value 0)
+            (match (ir.compiler-ir-instr-seq-take! (&mut instrs) index)
+              [(Load dst _ ty)
+                (ir.compiler-ir-instr-seq-set!
+                  (&mut instrs)
+                  index
+                  (Mov dst (Var value) ty))]
+              [_ unit]))))
+      (Block label instrs)]))
+
 ;; Promote every `Global` operand of a globals-clean loop body to a preheader
-;; load. `blocks` are the loop's body blocks AFTER the ordinary hoist filter
-;; has removed the instructions it moves, so a promotion never rewrites an
+;; load, and every `load &@g` with it: both read g's cell, so one proof and one
+;; price serve both. `blocks` are the loop's body blocks AFTER the ordinary hoist
+;; filter has removed the instructions it moves, so a promotion never rewrites an
 ;; operand that is about to leave the loop anyway.
 (define (opt-licm-global-promote
+  [type-segment-bases : i64]
   [cells : (& cells OptGlobalCellSummary)]
   [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]
   [cell-writes : i64]
@@ -31679,6 +31808,13 @@
     (let
       [scan : OptGlobalCellScan
         (opt-global-cell-scan-blocks (opt-global-cell-scan-new) blocks false)]
+      [_loads : unit
+        (opt-blocks-visit
+          blocks
+          opt-licm-note-cell-load!
+          (&mut scan)
+          type-segment-bases
+          cells)]
       [refs : OptLabelSet scan.ref-list]
       (match refs
         [(Nil)
@@ -31700,8 +31836,21 @@
                 (ir.compiler-ir-instr-seq-empty)
                 false)
               (OptLicmGlobalPromotion
-                (opt-global-cell-rewrite-nonentry-blocks (& planned.map) blocks)
-                (opt-licm-global-promote-loads (& planned.map) cells refs)
+                (opt-blocks-map
+                  (opt-global-cell-rewrite-nonentry-blocks
+                    (& planned.map)
+                    blocks)
+                  opt-licm-rewrite-cell-loads
+                  (&
+                    (OptLicmCellLoadCtx
+                      type-segment-bases
+                      cells
+                      (& planned.map))))
+                (opt-licm-global-promote-loads
+                  (& planned.map)
+                  cells
+                  refs
+                  (& scan.slots))
                 true)))]))))
 
 ;; --- IAG-2 HANDLE ADMISSION ---------------------------------------------------
@@ -33140,6 +33289,7 @@
                     globals-promote-filtered?
                     globals-promote-imm?)
                     (opt-licm-global-promote
+                      type-segment-bases
                       global-cells
                       frame-cell
                       (if globals-promote-clean?
@@ -33368,7 +33518,11 @@
                     (when
                       (and
                         (not may?)
-                        (opt-licm-seed-instr? late? (& ldefs) instr))
+                        (or
+                          (opt-licm-seed-instr? late? (& ldefs) instr)
+                          (match instr
+                            [(Load _ (GlobalAddr _) _) gprom?]
+                            [_ false])))
                       (set! may? true))
                     (match instr
                       [(or (Load _ _ _) (Gep _ _ _ _) (AddrOf _ _ _))
@@ -33471,7 +33625,8 @@
                       representations)
                     (OptLicmProvenance
                       (opt-licm-ptr-env-new)
-                      (OptLicmRootEnv (__tl_make-array OptLicmRootRow 0))))]
+                      (OptLicmRootEnv (__tl_make-array OptLicmRootRow 0))
+                      (opt-var-set-new 0)))]
                 ;; Loop-scope global promotion mints fresh vars, so the pass
                 ;; carries the frame counter in a cell and writes the final
                 ;; value back into the rewritten function.
@@ -119494,6 +119649,7 @@
           (opt-inline-call-args-has-global? args)
           (set! scan.global-call-arg? true))]
       [_ unit]))
+  (when (opt-direct-cell-load? own instr) (return scan.addr-taken?))
   (let
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (ir.compiler-ir-instr-symbol-uses-into! instr (&mut uses))
@@ -131171,19 +131327,51 @@
 (define (opt-foreign-cell? [own : (& OptSymMap)] [name : i64]) : bool
   (not (opt-sym-map-contains? own (ir.compiler-ir-symbol-id name))))
 
+;; Gives the scalar cells of `own` the value 2 (see opt-direct-cell-load?).
+(define (opt-own-cells-mark-scalars
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [own : OptSymMap]) : OptSymMap
+  (for [at (iterator.range 0 globals.len)]
+    (match (ir.compiler-ir-global-seq-borrow globals at)
+      [(Global name ty _ _)
+        (when
+          (and
+            (opt-global-obj-scalar-type? ty)
+            (not (opt-foreign-cell? own name)))
+          (opt-sym-map-insert! (&mut own) (ir.compiler-ir-symbol-id name) 2))]))
+  own)
+
+;; Whether `instr` reads an own scalar cell straight through its address,
+;; `load &@g`. The address goes nowhere else, so such a load says no more about
+;; who may write g than a `Global g` operand does. A cell that holds a handle is
+;; left out: the passes that follow handles look for `Global` operands.
+(define (opt-direct-cell-load?
+  [own : (& OptSymMap)]
+  [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(Load _ (GlobalAddr name) ty)
+      (and
+        (opt-global-obj-scalar-type? ty)
+        (= (opt-sym-map-get-or own (ir.compiler-ir-symbol-id name) 0) 2))]
+    [_ false]))
+
 (define (opt-own-cells
   [globals : (& ir.CompilerIrGlobalSeq)]
   [functions : (& ir.CompilerIrFunctionSeq)]
   [externs : (& ir.CompilerIrExternSeq)]) : OptSymMap
-  (opt-sym-map-from-map
-    (& (ir.compiler-ir-own-cells globals functions externs))))
+  (opt-own-cells-mark-scalars
+    globals
+    (opt-sym-map-from-map
+      (& (ir.compiler-ir-own-cells globals functions externs)))))
 
 ;; For a library's own summary, and for the inliner, which looks for `main` in
 ;; the walk that reads this.
 (define (opt-defined-cells
   [globals : (& ir.CompilerIrGlobalSeq)]
   [externs : (& ir.CompilerIrExternSeq)]) : OptSymMap
-  (opt-sym-map-from-map (& (ir.compiler-ir-defined-cells globals externs))))
+  (opt-own-cells-mark-scalars
+    globals
+    (opt-sym-map-from-map (& (ir.compiler-ir-defined-cells globals externs)))))
 
 (defstruct OptProgramFacts
   (:lifetimes funcs)
@@ -132852,9 +133040,10 @@
 ;; immutable. A global is mutated by either (1) a direct `CompilerIrInstr.Store name`
 ;; (the lowering of `(set! global ...)`, see compiler_lower.tl AstExpr.Set), or
 ;; (2) a write through a pointer derived from its address, which only exists if
-;; `(& global)` was taken -- lowered to `CompilerIrValue.GlobalAddr name`. Disqualifying a
-;; global on EITHER signal leaves only provably-never-written globals, whose value
-;; equals the initializer at every use. The disqualify walk reaches operands
+;; `(& global)` was taken -- lowered to `CompilerIrValue.GlobalAddr name`, other than
+;; as the source of a plain load (opt-direct-cell-load?). Disqualifying a global on
+;; EITHER signal leaves only provably-never-written globals, whose value equals the
+;; initializer at every use. The disqualify walk reaches operands
 ;; through `ir.compiler-ir-instr-uses-into!`, which has no wildcard arm, so adding
 ;; a new IR instruction fails to compile until its operands are classified
 ;; there -- a new operand position can never silently escape the address-taken
@@ -132893,6 +133082,7 @@
         (ir.compiler-ir-symbol-id name)
         1)]
     [_ unit])
+  (when (opt-direct-cell-load? own instr) (return unit))
   (set! uses.len 0)
   (ir.compiler-ir-instr-symbol-uses-into! instr uses)
   (for [at (iterator.range 0 uses.len)]
@@ -135943,7 +136133,8 @@
 ;; 1/2/4/8 without type-segment recursion.
 (defstruct OptGlobalCellScan
   ;; Low bits hold the saturating read count. Bit 2 records a direct
-  ;; returning call to the same symbol. Stores also feed program mod/ref.
+  ;; returning call to the same symbol, bit 3 a `load &@g` that LICM promotes.
+  ;; Stores also feed program mod/ref.
   (slots OptSmallSymMap)
   (ref-list OptLabelSet)
   (stores OptSmallSymMap)
@@ -135990,6 +136181,17 @@
         (set!
           scan.ref-list
           (opt-label-cons name (opt-bce-label-set-copy (& scan.ref-list))))))))
+
+;; A `load &@g` that LICM promotes with the `Global g` operands: one more
+;; reference, and a mark that the preheader read is a load too.
+(define (opt-global-cell-scan-load!
+  [scan : (&mut OptGlobalCellScan)]
+  [name : i64]) : unit
+  (opt-global-cell-scan-ref! scan name)
+  (opt-small-sym-map-insert!
+    (&mut scan.slots)
+    name
+    (bit-or (opt-small-sym-map-get-or (& scan.slots) name 0) 8)))
 
 ;; Condition (c) refuses a cell that a callee could `set!` between the entry
 ;; load and a use of `%g`. A non-returning trap helper could not: control never

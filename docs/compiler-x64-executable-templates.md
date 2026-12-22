@@ -27,8 +27,9 @@ The checked inventory has these bounds:
 | Assembly | 72 | 68 fixed variants are size/hash pinned and 4 startup fragments are composed dynamically |
 | Total | 72 | Registry storage capacity is 72 rows |
 
-The compact Linux allocator for closed `-Os` executables, profile and
-arena-debug combinations, and the sixteen sanitizer variants have separate
+The compact Linux allocator for closed `-Os` executables and the `-Os` stdlib
+archive, profile and arena-debug combinations, and the sixteen sanitizer
+variants have separate
 IDs, so a feature change cannot reuse another variant’s identity.
 
 Each row records its producer and schema, target and ABI, feature gate,

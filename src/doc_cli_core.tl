@@ -5,6 +5,7 @@
 (import package_dep_core)
 (import build_cli_core)
 (import test_cli_core)
+(import tli_cli_core as tli_cli)
 (import compiler_backend_state as be_state)
 (import package_profile_core as pkg_profile)
 (import package_policy_core as pkg_policy)
@@ -1452,6 +1453,9 @@
             (& source-set.manifest-path)
             (& resolved.values))
           (return 1))
+        (tli_cli.tli-sysroot-settle-archive!
+          (&mut cli-options.paths.sysroot)
+          (& resolved.values))
         (set! cli-options.paths.debug-info resolved.values.debug)
         (compiler_load.compiler-command-session-finish
           (build_run_core.source-tool-enter-package-session!
