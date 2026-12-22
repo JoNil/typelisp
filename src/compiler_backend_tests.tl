@@ -2532,7 +2532,7 @@
 
 (define (compiler-backend-entry-rejected?
   [result : be_state.ResultCompilerBackend]
-  [message : String]) : bool
+  [message : (& str)]) : bool
   (match result
     [(Ok _) false]
     [(Err diag)
@@ -2541,9 +2541,9 @@
         message)]))
 
 (define (compiler-backend-entry-rejection-ok?
-  [source : String]
-  [message : String]) : bool
-  (match (lower.lower-compiler-source source)
+  [source : (& str)]
+  [message : (& str)]) : bool
+  (match (lower.lower-compiler-source (string.copy source))
     [(Ok program spans lower-owner)
       (let
         [ok : bool
@@ -40044,13 +40044,13 @@ entry:
         (compiler-backend-float-to-u64-threshold-collection-ok?)
         (compiler-backend-spill-int-cast-home-ok?)
         (compiler-backend-entry-rejection-ok?
-          (compiler-backend-missing-main-source)
+          (& (compiler-backend-missing-main-source))
           "executable has no `main`")
         (compiler-backend-entry-rejection-ok?
-          (compiler-backend-main-parameters-source)
+          (& (compiler-backend-main-parameters-source))
           "executable `main` takes no parameters")
         (compiler-backend-entry-rejection-ok?
-          (compiler-backend-main-unit-parameter-source)
+          (& (compiler-backend-main-unit-parameter-source))
           "executable `main` takes no parameters"))
       (and
         (compiler-backend-aggregate-ok?)
