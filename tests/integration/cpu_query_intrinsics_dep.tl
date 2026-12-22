@@ -1,3 +1,5 @@
+(import stdlib.cpu.cpuid)
+
 (define (hardware-queries-ok?) : bool
   (let
     [registers (cpuid 0 0)]

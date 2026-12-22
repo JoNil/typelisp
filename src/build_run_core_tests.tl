@@ -16,6 +16,7 @@
 (import stdlib.test)
 (import build_run_core as build_run)
 (import native_link_facts as nlf)
+(import native_link_lower as native_lower)
 (import linker_pe_manifest as pe_manifest)
 (import compiler_load as load)
 (import package_policy_core as pkg_policy)
@@ -450,6 +451,28 @@
     archive-path)
     [(Ok names) names]
     [(Err message) (io.panic message)]))
+
+;; The files do not exist, so nothing was read.
+(test
+  source-tool-archive-member-limit-precedes-assembly
+  (let
+    [files : (__tl_dyn-array String)
+      (__tl_make-array String (+ native_lower.max-rows 1))]
+    (for [i (iterator.range 0 (array-length files))]
+      (set! (array-ref files i) "missing.s"))
+    (match (build_run.source-tool-assemble-module-archive
+      Linux
+      "missing"
+      (& files)
+      "empty.s"
+      "missing.a")
+      [(Ok _) (test.assert-true false "one member too many")]
+      [(Err why)
+        (test.assert-true
+          (string.eq
+            (& why)
+            "Error: cannot archive: more than 8192 archive members")
+          why)])))
 
 ;; Both targets assemble package and module archives in process with identical
 ;; bytes across spaced output paths and no external tool invocation.

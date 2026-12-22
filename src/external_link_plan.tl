@@ -9,6 +9,7 @@
 ;# Each manifest event renders at its own position. Scopes keep their manifest
 ;# order and are never rebuilt by sorting. A field the selected tool cannot
 ;# preserve is a typed rejection before anything runs.
+(import native_link_lower as lower)
 (import native_link_manifest_types as n)
 (import native_link_manifest_core as core)
 (import toolchain_profile_revalidate as rv)
@@ -53,7 +54,10 @@
   (tool ExternalToolBinding)
   (helpers (__tl_dyn-array ExternalToolBinding))
   (env (__tl_dyn-array ExternalEnvRow))
-  (output String))
+  (output String)
+  ;; Render an archive once per group, which rescans it anyway. A build lists
+  ;; one twice when a dependency's interface also names it.
+  (coalesce-archives bool))
 
 ;: `inputs` holds the files the exec layer revalidates beneath their bound
 ;: `roots` immediately before spawning.
@@ -365,12 +369,14 @@
     [_ (rv.AnyFile)]))
 
 ;: Resolve `path` through its root binding, record the pre-spawn check and
-;: append the host path as one argv element.
+;: append the host path as one argv element, or nothing when `once?` and argv
+;: already holds it.
 (define (file!
   [step : (&mut step ExternalStep)]
   [roots : (& roots (__tl_dyn-array n.NativeRootBinding))]
   [path : (& path n.NativePathRef)]
-  [ordinal : i64]) : ExternalCheck
+  [ordinal : i64]
+  [once? : bool]) : ExternalCheck
   (let
     [bound : (Tuple bool String) (root-host roots (& path.root-id))]
     (when
@@ -388,6 +394,12 @@
       (when
         (not (safe-path? (& host)))
         (return (reject (UnsafeArgument) ordinal "unsafe input path")))
+      (when
+        (and
+          once?
+          (any? [i (iterator.range 0 step.argv.len)]
+            (string.eq (& (array-ref step.argv.slots i)) (& host))))
+        (return (ExternalFine)))
       (when
         (>= step.input-count (array-length step.inputs))
         (return
@@ -662,10 +674,15 @@
             [(n.FileInput path)
               (match path.kind
                 [(or (n.ObjectFile) (n.StaticArchiveFile))
-                  (file! step (& request.roots) path ordinal)]
+                  (file!
+                    step
+                    (& request.roots)
+                    path
+                    ordinal
+                    (and request.coalesce-archives (> group-depth 0)))]
                 [(n.SharedObjectFile)
                   (if c-runtime
-                    (file! step (& request.roots) path ordinal)
+                    (file! step (& request.roots) path ordinal false)
                     (reject
                       (UnsupportedProfile)
                       ordinal
@@ -684,10 +701,10 @@
                     (option! step "--as-needed")
                     (let
                       [check : ExternalCheck
-                        (file! step (& request.roots) path ordinal)]
+                        (file! step (& request.roots) path ordinal false)]
                       (option! step "--no-as-needed")
                       check))
-                  (file! step (& request.roots) path ordinal))
+                  (file! step (& request.roots) path ordinal false))
                 (reject
                   (UnsupportedProfile)
                   ordinal
@@ -866,7 +883,7 @@
 
 (define (admit [input : (& input n.NativeLinkSemanticInput)]) : ExternalCheck
   (let
-    [limits : core.NativeLinkLimits (core.default-limits)]
+    [limits : core.NativeLinkLimits (lower.lower-limits)]
     [validation : core.NativeLinkValidation (core.validate input (& limits))]
     (if validation.ok
       (ExternalFine)

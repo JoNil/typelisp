@@ -1,0 +1,195 @@
+# A loop bound that is a global must be read again on every trip (#12618). At
+# -O2 bounds_narrow once compared against the smaller of the bound and the array
+# length, both read before the loop, so the loop ran the wrong number of trips.
+# One loop per program: the pass takes one loop of a function per round, and
+# every loop here is inlined into `main`.
+target -
+opt 0 1 2 s
+
+file shrink.tl
+(import stdlib.io)
+
+(define bound : i64 4)
+(define table : (Array i64 4) (make-array i64 4))
+
+(define (trips [n : i64]) : i64
+  (let [i : i64 0] [seen : i64 0]
+    (while (< i bound)
+      (set! seen (+ seen (+ 1 (array-ref table i))))
+      (when (= i n) (set! bound 3))
+      (+= i 1))
+    seen))
+
+(define (main) : i64
+  (io.println "trips={}" (trips (- (io.arg-count) 1)))
+  0)
+end-file
+
+file grow.tl
+(import stdlib.io)
+
+(define bound : i64 2)
+(define table : (Array i64 4) (make-array i64 4))
+
+(define (trips [n : i64]) : i64
+  (let [i : i64 0] [seen : i64 0]
+    (while (< i bound)
+      (set! seen (+ seen (+ 1 (array-ref table i))))
+      (when (= i n) (set! bound 4))
+      (+= i 1))
+    seen))
+
+(define (main) : i64
+  (io.println "trips={}" (trips (- (io.arg-count) 1)))
+  0)
+end-file
+
+file shrink_callee.tl
+(import stdlib.io)
+
+(define bound : i64 4)
+(define table : (Array i64 4) (make-array i64 4))
+
+;; Recursive, so the loop keeps the call.
+(define (set-bound [value : i64] [depth : i64]) : unit
+  (if (> depth 0)
+    (set-bound value (- depth 1))
+    (set! bound value)))
+
+(define (trips [n : i64]) : i64
+  (let [i : i64 0] [seen : i64 0]
+    (while (< i bound)
+      (set! seen (+ seen (+ 1 (array-ref table i))))
+      (when (= i n) (set-bound 3 2))
+      (+= i 1))
+    seen))
+
+(define (main) : i64
+  (io.println "trips={}" (trips (- (io.arg-count) 1)))
+  0)
+end-file
+
+file grow_callee.tl
+(import stdlib.io)
+
+(define bound : i64 2)
+(define table : (Array i64 4) (make-array i64 4))
+
+;; Recursive, so the loop keeps the call.
+(define (set-bound [value : i64] [depth : i64]) : unit
+  (if (> depth 0)
+    (set-bound value (- depth 1))
+    (set! bound value)))
+
+(define (trips [n : i64]) : i64
+  (let [i : i64 0] [seen : i64 0]
+    (while (< i bound)
+      (set! seen (+ seen (+ 1 (array-ref table i))))
+      (when (= i n) (set-bound 4 2))
+      (+= i 1))
+    seen))
+
+(define (main) : i64
+  (io.println "trips={}" (trips (- (io.arg-count) 1)))
+  0)
+end-file
+
+file shrink_pointer.tl
+(import stdlib.io)
+
+(define bound : i64 4)
+(define table : (Array i64 4) (make-array i64 4))
+
+(define (trips [n : i64] [p : (MutPtr i64)]) : i64
+  (let [i : i64 0] [seen : i64 0]
+    (while (< i bound)
+      (set! seen (+ seen (+ 1 (array-ref table i))))
+      (when (= i n) (unsafe (ptr-write! p 3)))
+      (+= i 1))
+    seen))
+
+(define (main) : i64
+  (io.println "trips={}" (trips (- (io.arg-count) 1) (unsafe (ptr-addr-of bound))))
+  0)
+end-file
+
+file grow_pointer.tl
+(import stdlib.io)
+
+(define bound : i64 2)
+(define table : (Array i64 4) (make-array i64 4))
+
+(define (trips [n : i64] [p : (MutPtr i64)]) : i64
+  (let [i : i64 0] [seen : i64 0]
+    (while (< i bound)
+      (set! seen (+ seen (+ 1 (array-ref table i))))
+      (when (= i n) (unsafe (ptr-write! p 4)))
+      (+= i 1))
+    seen))
+
+(define (main) : i64
+  (io.println "trips={}" (trips (- (io.arg-count) 1) (unsafe (ptr-addr-of bound))))
+  0)
+end-file
+
+file past_end.tl
+(import stdlib.io)
+
+(define bound : i64 2)
+(define table : (Array i64 4) (make-array i64 4))
+
+(define (trips [n : i64]) : i64
+  (let [i : i64 0] [seen : i64 0]
+    (while (< i bound)
+      (set! seen (+ seen (+ 1 (array-ref table i))))
+      (when (= i n) (set! bound 100))
+      (+= i 1))
+    seen))
+
+(define (main) : i64
+  (io.println "trips={}" (trips (- (io.arg-count) 1)))
+  0)
+end-file
+
+case bounds-narrow-global-shrink
+source {{work}}/shrink.tl
+do build-run
+exit 0
+stdout contains trips=3
+
+case bounds-narrow-global-grow
+source {{work}}/grow.tl
+do build-run
+exit 0
+stdout contains trips=4
+
+case bounds-narrow-global-shrink-callee
+source {{work}}/shrink_callee.tl
+do build-run
+exit 0
+stdout contains trips=3
+
+case bounds-narrow-global-grow-callee
+source {{work}}/grow_callee.tl
+do build-run
+exit 0
+stdout contains trips=4
+
+case bounds-narrow-global-shrink-pointer
+source {{work}}/shrink_pointer.tl
+do build-run
+exit 0
+stdout contains trips=3
+
+case bounds-narrow-global-grow-pointer
+source {{work}}/grow_pointer.tl
+do build-run
+exit 0
+stdout contains trips=4
+
+case bounds-narrow-global-past-end
+source {{work}}/past_end.tl
+do build-run
+exit 134
+stdout not-contains trips=
+stderr contains array index out of bounds: index=4 length=4

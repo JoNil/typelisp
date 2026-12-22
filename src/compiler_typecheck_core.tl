@@ -5100,6 +5100,27 @@
             [(ast.AstType.Never) true]
             [_ false]))])))
 
+;; Whether occurrence `id` is a `__tl_array-take!`, alone in its `unsafe`.
+(define (tc-selected-occurrence-take!
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : typed.TypedOccurrenceId]) : TcSelectedBoolResult
+  (match (typed.typed-occurrence-get! store lease id)
+    [(typed.TypedNodeResult.Err error) (TcSelectedBoolResult.Err error)]
+    [(typed.TypedNodeResult.Ok node)
+      (match (& node.operation)
+        [(typed.TypedOperation.Primitive (typed.TypedPrimitive.Builtin code _))
+          (TcSelectedBoolResult.Ok (= code (tc-selected-form-code-array-take)))]
+        [(typed.TypedOperation.Sequence)
+          (if (= node.child-count 1)
+            (match (typed.typed-child-get! store lease id 0)
+              [(typed.TypedChildResult.Ok child)
+                (tc-selected-occurrence-take! store lease child)]
+              [(typed.TypedChildResult.Err error)
+                (TcSelectedBoolResult.Err error)])
+            (TcSelectedBoolResult.Ok false))]
+        [_ (TcSelectedBoolResult.Ok false)])]))
+
 ;; Whether occurrence `id` diverges (its own type is Never), with the sink
 ;; handed back; a query knows nothing and says no.
 (defenum TcSelectedNeverCheck
@@ -34671,6 +34692,7 @@
     (cond
       ;; No written lifetime can name the unconstrained one (#8998).
       [(= lifetime-name-id (tc-unconstrained-lifetime-id)) "_"]
+      [(= lifetime-name-id (tc-call-temporary-lifetime-id)) "<temporary>"]
       [(tc-scratch-region-id? lifetime-name-id) "<scratch>"]
       [(ci.intern-renderable-id? lifetime-name-id)
         (tc-binder-lifetime-display-name (ci.intern-str lifetime-name-id))]
@@ -35883,21 +35905,9 @@
   -1)
 (define tc-shadow-memo-value : bool
   false)
-(define tc-binder-lifetime-active-gen : i64
-  -1)
-(define tc-binder-lifetime-active-id : i64
-  -1)
 
 (define (tc-binder-lifetime-active-marker-id) : i64
-  (let
-    [generation : i64 (ci.intern-generation)]
-    (if (= tc-binder-lifetime-active-gen generation)
-      tc-binder-lifetime-active-id
-      (let
-        [marker-id : i64 (ci.intern "\n__typelisp_binder_lifetime_active")]
-        (set! tc-binder-lifetime-active-id marker-id)
-        (set! tc-binder-lifetime-active-gen generation)
-        marker-id))))
+  cbi.compiler-builtin-id-tc-binder-lifetime-active)
 
 ;; Negative ids form an allocation-free binder-lifetime alias namespace (#8890):
 ;; - Non-structural ids (< 2^62): negative even ids in (-2^62, -4], disjoint
@@ -38059,30 +38069,6 @@
             target-lifetime-id
             result))))))
 
-;; This private marker is stable only within an intern generation.  Remember its
-;; canonical ID without carrying it through every recursive environment walk.
-(define tc-intern-marker-generations : (Array i64 6)
-  (array -1 -1 -1 -1 -1 -1))
-(define tc-intern-marker-caches : (Array i64 6)
-  (array -1 -1 -1 -1 -1 -1))
-
-(define (tc-intern-cached-marker-id-fill
-  [slot : i64]
-  [text : String]
-  [generation : i64]) : i64
-  (let
-    [marker-id : i64 (ci.intern text)]
-    (set! (array-ref tc-intern-marker-caches slot) marker-id)
-    (set! (array-ref tc-intern-marker-generations slot) generation)
-    marker-id))
-
-(defmacro (tc-intern-cached-marker-id [slot : Expr] [text : Expr]) : Expr
-  `(let
-    [generation : i64 (ci.intern-generation)]
-    (if (= (array-ref tc-intern-marker-generations ,slot) generation)
-      (array-ref tc-intern-marker-caches ,slot)
-      (tc-intern-cached-marker-id-fill ,slot ,text generation))))
-
 ;; Set when a call argument is typed as a borrowed temporary, so the call can
 ;; check its temporaries afterwards without classifying every argument
 ;; (`tc-call-temporary-borrow-scope-exit`).
@@ -39571,28 +39557,10 @@
             (sym_i64_env.sym-i64-bind-id owner-modules key-id source-id)))))
     unit))
 
-;; The default environment keeps each prebound builtin (`cpuid`, `xgetbv`) under
-;; a default-alias key too, so a named module still sees the builtin when the
-;; entry module rebinds that name.
-(define (tc-entry-hidden-default-alias-key [name-id : i64]) : i64
-  (tc-module-name-id-by-id (tc-default-boundary-id) name-id))
-
-;; The key a hidden entry-module import resolves to in a named module: that
-;; module's own scoped key, else the default binding the import shadowed, else
-;; the (unbound) module-scoped key.
-(define (tc-entry-hidden-key-id
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [name-id : i64]) : i64
-  (let
-    [module-key-id : i64
-      (tc-module-name-id-by-id (tc-context-module-id ctx) name-id)]
-    [default-key-id : i64 (tc-entry-hidden-default-alias-key name-id)]
-    (if (and
-      (not (tc-source-name-bound-exact-id? env module-key-id))
-      (tc-source-name-bound-exact-id? env default-key-id))
-      default-key-id
-      module-key-id)))
+;; Entry bindings are invisible in a named module. Use only its own scoped
+;; key, even when that key is unbound.
+(define (tc-entry-hidden-key-id [ctx : TcContext] [name-id : i64]) : i64
+  (tc-module-name-id-by-id (tc-context-module-id ctx) name-id))
 
 ;; The source lookup key of a bound bare `name-id`: its hidden key when the
 ;; bare binding is a hidden entry-module import, else `name-id`. Callers test
@@ -39606,7 +39574,7 @@
     env
     name-id
     (tc-env-name-key-id (tc-type-env-structural-session env) name-id))
-    (tc-entry-hidden-key-id ctx env name-id)
+    (tc-entry-hidden-key-id ctx name-id)
     name-id))
 
 ;; Whether a bare top-env hit for `env-name-id` in a named module is only an
@@ -39707,16 +39675,13 @@
   cbi.compiler-builtin-id-tc-active-region)
 
 (define (tc-signature-lifetime-marker-id) : i64
-  (tc-intern-cached-marker-id 0 "\n__typelisp_signature_lifetime_marker"))
+  cbi.compiler-builtin-id-tc-signature-lifetime)
 
 (define (tc-call-temporary-lifetime-id) : i64
-  (tc-intern-cached-marker-id 1 "<temporary>"))
+  cbi.compiler-builtin-id-tc-temporary-lifetime)
 
 (define (tc-unconstrained-lifetime-id) : i64
-  (tc-intern-cached-marker-id 2 (tc-unconstrained-lifetime-name)))
-
-(define (tc-unconstrained-lifetime-name) : String
-  "\n__typelisp_unconstrained_lifetime")
+  cbi.compiler-builtin-id-tc-unconstrained-lifetime)
 
 (define (tc-cleanup-owner-marker-id) : i64
   cbi.compiler-builtin-id-tc-cleanup-owner)
@@ -41011,11 +40976,11 @@
     [(No) false]))
 
 (define (tc-lambda-level-marker-id) : i64
-  (tc-intern-cached-marker-id 3 "\n__typelisp_lambda_level_marker"))
+  cbi.compiler-builtin-id-tc-lambda-level)
 
 ;; Bound in the scope a spawn task body is checked in.
 (define (tc-spawn-task-marker-id) : i64
-  (tc-intern-cached-marker-id 5 "\n__typelisp_spawn_task_marker"))
+  cbi.compiler-builtin-id-tc-spawn-task)
 
 ;; How many lambda bodies enclose the scope ENV (#9098): a lambda body binds
 ;; its level as the length of a marker array type.
@@ -42943,71 +42908,15 @@
   (:cold) : String
   (tc-type-mismatch-message-ref (& actual) (& expected) (& message)))
 
-;; The default intrinsics are also bound under the runtime module's key: the
-;; identity a macro template's builtin carries when a use-site binding would
-;; otherwise capture its spelling (SPEC section 3.7.2).
-(define (tc-default-env-bind-runtime-key [env : TcTypeEnv] [name-id : i64]) : TcTypeEnv
-  (match (tc-lookup-id env name-id)
-    [(Ok ty)
-      (tc-bind-id
-        env
-        (tc-module-name-id-by-id cbi.compiler-builtin-id-runtime-module name-id)
-        ty)]
-    [(Err _) env]))
-
-(define (tc-default-env-bind-runtime-keys [env : TcTypeEnv]) : TcTypeEnv
-  (tc-default-env-bind-runtime-key
-    (tc-default-env-bind-runtime-key env cbi.compiler-builtin-id-cpuid)
-    cbi.compiler-builtin-id-xgetbv))
-
+;; The boundary separates module and lexical bindings from the empty base.
 (define (tc-default-env) : TcTypeEnv
-  (tc-bind-id
-    (tc-default-env-bind-runtime-keys
-      (tc-default-env-base-from-env (tc-empty-env)))
-    (tc-default-boundary-id)
-    (Unit)))
+  (tc-bind-id (tc-empty-env) (tc-default-boundary-id) (Unit)))
 
 (define (tc-default-env-with-job-state [state : TcJobState]) : TcTypeEnv
   (tc-bind-id
-    (tc-default-env-bind-runtime-keys
-      (tc-default-env-base-from-env (tc-empty-env-with-job-state state)))
+    (tc-empty-env-with-job-state state)
     (tc-default-boundary-id)
     (Unit)))
-
-(define (tc-entry-hidden-default-alias-env [env : TcTypeEnv] [name-id : i64]) : TcTypeEnv
-  (match (tc-lookup-id env name-id)
-    [(Ok ty) (tc-bind-id env (tc-entry-hidden-default-alias-key name-id) ty)]
-    [(Err _) env]))
-
-(define (tc-default-env-base-from-env [e0 : TcTypeEnv]) : TcTypeEnv
-  (let
-    [e1 : TcTypeEnv
-      (tc-bind-id
-        e0
-        cbi.compiler-builtin-id-cpuid
-        (tc-fn2
-          (I64)
-          (I64)
-          (ast.ast-ty-tuple
-            (ast.ast-type-cons
-              (& (I32))
-              (&
-                (ast.ast-type-cons
-                  (& (I32))
-                  (&
-                    (ast.ast-type-cons
-                      (& (I32))
-                      (&
-                        (ast.ast-type-cons
-                          (& (I32))
-                          (& (ast.ast-type-list-new))))))))))))]
-    [e2 : TcTypeEnv
-      (tc-bind-id e1 cbi.compiler-builtin-id-xgetbv (tc-fn1 (I64) (I64)))]
-    [e3 : TcTypeEnv
-      (tc-entry-hidden-default-alias-env e2 cbi.compiler-builtin-id-cpuid)]
-    [e4 : TcTypeEnv
-      (tc-entry-hidden-default-alias-env e3 cbi.compiler-builtin-id-xgetbv)]
-    (tc-bind-id e4 (tc-default-boundary-id) (Unit))))
 
 (define (tc-macro-expr-clause-type) : ast.AstType
   (Var cbi.compiler-builtin-id-fix-ExprClause))
@@ -45089,7 +44998,7 @@
                         (tc-binding-unrepresented
                           (tc-lookup-persistent-key-id
                             env
-                            (tc-entry-hidden-key-id ctx env name-id)
+                            (tc-entry-hidden-key-id ctx name-id)
                             name-id))
                         found))
                     (ResultTcBinding.Ok ty unsafe? origin))]
@@ -49435,7 +49344,7 @@
             (not
               (tc-source-name-bound-exact-id?
                 env
-                (tc-entry-hidden-key-id ctx env prefix-id)))))
+                (tc-entry-hidden-key-id ctx prefix-id)))))
         ;; A bare variant can bind the same name as its enum. A lexical
         ;; binding or a struct value still provides an ordinary field root.
         (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
@@ -60490,7 +60399,7 @@
   0)
 
 (define (tc-invalidate-marker-id) : i64
-  (tc-intern-cached-marker-id 4 "\n__typelisp_invalidate_marker"))
+  cbi.compiler-builtin-id-tc-invalidate)
 
 ;; The (lifetime, parameter) pairs of a parameter list's `:invalidate` effects.
 (define (tc-param-list-invalidate-pairs [params : (& params ast.AstParamList)]) : ast.AstLifetimeList
@@ -67511,10 +67420,12 @@
     [i : i64 0]
     [ok : bool (> n 0)]
     ;; Compiler-private names are implementation details, not useful fixes.
-    (if (and
-      (> n 1)
-      (string.char-eq (string.string-ref name 0) '_')
-      (string.char-eq (string.string-ref name 1) '_'))
+    (if (or
+      (and (> n 0) (string.char-eq (string.string-ref name 0) '\n'))
+      (and
+        (> n 1)
+        (string.char-eq (string.string-ref name 0) '_')
+        (string.char-eq (string.string-ref name 1) '_')))
       (set! ok false)
       unit)
     (while (and ok (< i n))
@@ -68207,6 +68118,17 @@
     [(and (tc-unbound-name-message? message) (not (tc-encoded-error? message)))
       (match (& inner)
         [(Var name-id)
+          ;; Inferred globals can fail before the body suggestion pass.
+          (when
+            (string.eq
+              message
+              (str_cat.str-cat (tc-unbound-name-message-prefix) "cpuid"))
+            (return
+              (Err
+                (tc-rich-error-with-help
+                  span
+                  message
+                  "add (import stdlib.cpu.cpuid) to use cpuid"))))
           (set!
             (array-ref tc-unbound-suggestion-snapshot 0)
             (TcUnboundSuggestionSnapshot.Some
@@ -70268,8 +70190,6 @@
           [text : String (tc-env-key-name-text key)]
           (and
             (> (string.string-length (& text)) 0)
-            (not (tc-string-prefix? (& text) "__"))
-            (not (tc-string-prefix? (& text) " "))
             (not (tc-string-prefix? (& text) "\n"))))
         (not (tc-type-carries-own-lifetime? (& ty) key))
         (tc-name-lexically-bound-id? env key)
@@ -75327,49 +75247,6 @@
     [(= name-id (cbi.compiler-builtin-ctfe "syscall")) 3]
     [else -1]))
 
-;; Whether a prebound CPU query builtin (`cpuid` or `xgetbv`) is unshadowed in
-;; `ctx`/`env`. The default alias stays visible in a named module even when the
-;; entry module rebinds the bare name (#9687).
-(define (tc-default-cpu-query-unshadowed?
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [name-id : i64]) : bool
-  (cond
-    [(and
-        (not (csym.compiler-symbol-root-module-id? (tc-context-module-id ctx)))
-        (tc-source-name-bound-exact-id?
-          env
-          (tc-module-name-id-by-id (tc-context-module-id ctx) name-id)))
-      false]
-    [(tc-top-level-value-owned-by-module-id?
-        ctx
-        (tc-context-type-module-id ctx)
-        name-id)
-      false]
-    [else
-      (let
-        [key : i64 (tc-entry-hidden-source-key-id ctx env name-id)]
-        (or
-          (= key (tc-entry-hidden-default-alias-key name-id))
-          (and (= key name-id) (tc-default-binding-unshadowed-id? env name-id))))]))
-
-(define (tc-cpu-query-kind
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [raw-name : i64]
-  [name-id : i64]
-  [head : i64]) : i64
-  (let
-    [kind : i64 (tc-cpu-query-spelling-kind name-id)]
-    (cond
-      [(< kind 0) -1]
-      [(tc-runtime-identity-head? (tc-context-structural-session ctx) raw-name)
-        kind]
-      [(!= head -1) -1]
-      [(< kind 4) kind]
-      [(tc-default-cpu-query-unshadowed? ctx env name-id) kind]
-      [else -1])))
-
 (define (tc-cpu-query-head-kind
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -75384,16 +75261,14 @@
           session
           raw-name
           (tc-hygiene-global-name-id? session raw-name))]
-      (if (< (tc-cpu-query-spelling-kind name-id) 0)
+      [kind : i64 (tc-cpu-query-spelling-kind name-id)]
+      (if (< kind 0)
         -1
         (begin
           (cbi.compiler-builtin-refresh!)
-          (tc-cpu-query-kind
-            ctx
-            env
-            raw-name
-            name-id
-            (tc-call-head-binding ctx env raw-name)))))))
+          (if (= (tc-call-head-binding ctx env raw-name) -1)
+            kind
+            -1))))))
 
 (define (tc-process-syscall-kind
   [ctx : TcContext]
@@ -75432,25 +75307,6 @@
             raw-name
             name-id
             (tc-call-head-binding ctx env raw-name)))))))
-
-(define (tc-cpuid-head? [ctx : TcContext] [env : TcTypeEnv] [raw-name : i64]) : bool
-  (if (< raw-name 0)
-    false
-    (let
-      [session : cis.InternStructuralSessionHandle
-        (tc-context-structural-session ctx)]
-      [name-id : i64
-        (tc-builtin-call-spelling-id
-          session
-          raw-name
-          (tc-hygiene-global-name-id? session raw-name))]
-      (if (not (cbi.compiler-builtin-lower-cpuid-id? name-id))
-        false
-        (begin
-          (cbi.compiler-builtin-refresh!)
-          (or
-            (tc-runtime-identity-head? session raw-name)
-            (tc-default-cpu-query-unshadowed? ctx env name-id)))))))
 
 ;; The builtin call dispatch for a named callee, decided once from the name.
 ;; Call classification shares this one
@@ -75768,13 +75624,8 @@
                 (= name-id cbi.compiler-builtin-id-tl-private-float-mul-add)
                 (tc-private-intrinsic-unshadowed-id? ctx env name-id))
               23]
-            [(>= (tc-cpu-query-spelling-kind name-id) 0)
-              (let
-                [cpu-kind : i64
-                  (tc-cpu-query-kind ctx env raw-name name-id head)]
-                (if (>= cpu-kind 0)
-                  (+ 24 cpu-kind)
-                  0))]
+            [(and free? (>= (tc-cpu-query-spelling-kind name-id) 0))
+              (+ 24 (tc-cpu-query-spelling-kind name-id))]
             [(>= (tc-process-syscall-spelling-kind name-id) 0)
               (let
                 [ps-kind : i64
@@ -77915,23 +77766,11 @@
                 (and
                   (tc-type-reaches-cleanup? ctx binding-ty)
                   (not
-                    (match (let
-                      [id : typed.TypedOccurrenceId
-                        (typed.TypedOccurrenceId
-                          (typed.typed-handle-copy (& child.handle)))]
-                      (match (typed.typed-occurrence-get!
-                        cap.store
-                        cap.lease
-                        id)
-                        [(typed.TypedNodeResult.Err error)
-                          (TcSelectedBoolResult.Err error)]
-                        [(typed.TypedNodeResult.Ok node)
-                          (TcSelectedBoolResult.Ok
-                            (match (& node.operation)
-                              [(typed.TypedOperation.Primitive
-                                  (typed.TypedPrimitive.Builtin code _))
-                                (= code (tc-selected-form-code-array-take))]
-                              [_ false]))]))
+                    (match (tc-selected-occurrence-take!
+                      cap.store
+                      cap.lease
+                      (typed.TypedOccurrenceId
+                        (typed.typed-handle-copy (& child.handle))))
                       [(TcSelectedBoolResult.Ok value) value]
                       [(TcSelectedBoolResult.Err error)
                         (return (tc-selected-failed error cap))])))]
@@ -89628,6 +89467,7 @@
             (return
               (ResultTcField.Err
                 (tc-field-opacity-message
+                  ctx
                   name
                   "cannot access a private field of"))))]
         [_ unit])]
@@ -97374,7 +97214,7 @@
     (match (& resolved)
       [(or (Struct name) (StructArgs name _))
         (if (tc-foreign-field-construction? ctx name)
-          (Err (tc-field-opacity-message name "cannot initialize"))
+          (Err (tc-field-opacity-message ctx name "cannot initialize"))
           (match (try (tc-struct-decl-id ctx name))
             [(TcStructDecl _ _ fields)
               (let
@@ -97450,7 +97290,8 @@
           [(or (Struct name) (StructArgs name _))
             (when
               (tc-foreign-field-construction? ctx name)
-              (return (Err (tc-field-opacity-message name "cannot initialize"))))]
+              (return
+                (Err (tc-field-opacity-message ctx name "cannot initialize"))))]
           [_ unit]))]
     [sealed : i64 (tc-sealed-handle-foreign-element ctx env (& elem))]
     [_
@@ -97767,7 +97608,7 @@
 ;; step, so one portable name serves every form. The leading newline makes it
 ;; unspellable in user source, matching `tc-scratch-region-name-prefix`.
 (define (tc-clone-out-result-name) : i64
-  (ci.intern "\n__tl-scratch-result"))
+  cbi.compiler-builtin-id-tc-scratch-result)
 
 (define (tc-scratch-region-id? [region : i64]) : bool
   (and
@@ -104126,7 +103967,45 @@
           (csym.compiler-symbol-handle-index handle)
           -1)))))
 
-(define (tc-field-opacity-message [name : i64] [operation : String])
+;; What to use instead of a private field of struct NAME: the collection
+;; functions its module has, as "; use its module's `len`, `slots`". Looked up by
+;; name, so a prebuilt dependency reports what its source would.
+(define (tc-opaque-field-api-hint [ctx : TcContext] [name : i64])
+  (:cold) : String
+  (let
+    [functions : (Array String 8)
+      (array
+        "len"
+        "slots"
+        "view"
+        "view-mut"
+        "set-ref!"
+        "push-ref!"
+        "pop-ref!"
+        "into-next")]
+    [hint : String ""]
+    (for [i (iterator.range 0 8)]
+      (when
+        (csym.compiler-symbols-handle-found?
+          (tc-move-nominal-module-value-handle
+            ctx
+            name
+            (ci.intern-borrowed (& (array-ref functions i)))))
+        (set!
+          hint
+          (str_cat.str-cat
+            hint
+            (if (= (string.string-length hint) 0)
+              "; use its module's `"
+              ", `")
+            (& (array-ref functions i))
+            "`"))))
+    hint))
+
+(define (tc-field-opacity-message
+  [ctx : TcContext]
+  [name : i64]
+  [operation : String])
   (:cold) : String
   (tc-kind-message
     (OpaqueRepresentation)
@@ -104135,11 +104014,12 @@
       operation
       " "
       (tc-nominal-name-id-display name)
-      " with an opaque field outside its module family")))
+      " with an opaque field outside its module family"
+      (tc-opaque-field-api-hint ctx name))))
 
 (define (tc-struct-pattern-opacity-ok [ctx : TcContext] [name : i64]) : ResultTcUnit
   (if (tc-foreign-field-construction? ctx name)
-    (Err (tc-field-opacity-message name "cannot match"))
+    (Err (tc-field-opacity-message ctx name "cannot match"))
     (tc-opaque-name-representation-ok ctx name "cannot match the")))
 
 ;; The name of TY when TY is a struct or enum declared (:opaque) whose module
@@ -104677,7 +104557,7 @@
         (>= nominal 0)
         (tc-foreign-field-construction? ctx nominal)
         (tc-sealed-constructor-name? ctx name nominal))
-      (return (Err (tc-field-opacity-message nominal "cannot construct"))))
+      (return (Err (tc-field-opacity-message ctx nominal "cannot construct"))))
     (when
       (and
         (>= nominal 0)
@@ -107796,7 +107676,6 @@
           (>= builtin 0)
           (< builtin (ci.intern-capacity))
           (or
-            (cbi.compiler-builtin-lower-cpuid-id? builtin)
             (>= (tc-cpu-query-spelling-kind builtin) 0)
             (>= (tc-process-syscall-spelling-kind builtin) 0)
             (and
@@ -129292,11 +129171,7 @@
     (= module-id cbi.compiler-builtin-id-core-macros-module)
     (= module-id cbi.compiler-builtin-id-core-macros-legacy-module)))
 
-;; A binding at the expansion's use site would capture a plain `source-id`: a
-;; lexical local anywhere, or, outside the definition module, one of the use
-;; site's own module-level names.
-;; The meaning a name has with no user binding in scope: the compiler's builtin
-;; dispatch, the two default-environment intrinsics, or the runtime module.
+;; A name with no user binding can denote a builtin or a runtime declaration.
 (define (macro-hygiene-definition-builtin-id
   [definition-ctx : TcContext]
   [definition-provider : i64]
@@ -129339,7 +129214,6 @@
           [(or
               (!= info.arm 0)
               (csym.compiler-symbols-handle-found? runtime)
-              (cbi.compiler-builtin-lower-cpuid-id? source-id)
               (>= (tc-cpu-query-spelling-kind source-id) 0)
               (>= (tc-process-syscall-spelling-kind source-id) 0))
             source-id]
@@ -159229,7 +159103,6 @@
   (compiler-typecheck-reset-file-state-for-job! (tc-serial-job-state)))
 
 (define (compiler-typecheck-reset-intern-owned-state!) : unit
-  (set! (array-ref tc-intern-marker-generations 0) -1)
   (tc-source-dotted-alias-key-cache-reset!)
   (tc-source-dotted-full-path-key-cache-reset!)
   (tc-source-qualified-variant-key-cache-reset!))
