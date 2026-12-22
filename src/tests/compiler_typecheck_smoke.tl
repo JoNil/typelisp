@@ -3159,16 +3159,16 @@
   (and
     (compiler-typecheck-smoke-generated-repeated-import-ok?
       "(import tc_repeat_dep as dep)"
-      "module tc_repeat_dep alias=")
+      "module target.tc_repeat_dep alias=")
     (compiler-typecheck-smoke-generated-repeated-import-ok?
       "(import tc_repeat_dep)"
-      "module tc_repeat_dep alias=")
+      "module target.tc_repeat_dep alias=")
     (compiler-typecheck-smoke-generated-repeated-import-ok?
       "(import tc_repeat_dep.*)"
-      "all tc_repeat_dep alias=")
+      "all target.tc_repeat_dep alias=")
     (compiler-typecheck-smoke-generated-repeated-import-ok?
       "(import tc_repeat_dep.dep-value as item)"
-      "item:dep-value tc_repeat_dep alias=")
+      "item:dep-value target.tc_repeat_dep alias=")
     (compiler-typecheck-smoke-generated-repeated-import-ok?
       "(import tc_repeat_named as dep)"
       "module actual.repeat alias=")
@@ -3183,7 +3183,7 @@
       "item:dep-value actual.repeat alias=")
     (compiler-typecheck-smoke-generated-repeated-import-ok?
       "(import tc_repeat_empty as empty)"
-      "module tc_repeat_empty alias=")))
+      "module target.tc_repeat_empty alias=")))
 
 (define (compiler-typecheck-request-under-peer
   [request : (tc_api.TypecheckBorrowedRequest load prefix)]) : tc_core.ResultCompilerTypecheck
