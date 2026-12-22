@@ -148,6 +148,7 @@
                 (string.copy (& object))
                 (string.copy (& link-exe))
                 hydrated
+                level
                 false
                 ""
                 (&mut fallback)
