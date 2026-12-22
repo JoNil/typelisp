@@ -3468,6 +3468,16 @@ the target-parity corpus compares IR at opt0/1/2 for Linux and Windows. Wide
 constants must use register materialization, while representable constants
 may use the x86 signed-32-bit displacement field.
 
+`src/tests/compiler_counted_version_tests.tl` covers the counted-loop
+versioner. Each refusal row is an admitted IR loop with one change: another
+step or compare, an operand that is loaded in the loop, read from a global,
+undefined, defined twice, address-taken or defined on one path only, a cursor
+that moves by anything but 0 or 1 on some path, literals whose sum or span
+overflows, a call, an escaping value, or an exit to the preheader. Read the
+pass's own answer there: with `--verify-ir` or later passes a wrong copy can
+disappear. `tests/codegen/runtime.d/counted-version.cases` checks the traps end to
+end at every level.
+
 `src/tests/value_addr_taken.tl` covers #9420 sections 2-6 with direct pass
 fixtures: div/rem branch facts, wide global multiply copies, pure-call copy
 roots, gep offset preheaders and plans, and induction support. Keep ordinary
