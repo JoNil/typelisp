@@ -1,0 +1,530 @@
+# One package graph has one stdlib route: when any package has a stdlib root
+# that overrides a bundled module, the graph builds as under
+# `--no-prebuilt-stdlib` (#12393, #12408). Each application runs cold and warm
+# on the default route, then cold on the source route, with one result. The
+# steps run outside any stdlib tree, which would win over a package's roots.
+do none
+target -
+opt 0 1 2 s
+
+
+# A modified copy: the dependency reads it, and an application that reaches
+# the bundled module too reads two sources.
+
+case c415-graph-modified
+file private/keep.txt
+keep
+end-file
+sh sed 's/^  (__tl_string_length text))$/  (+ 100 (__tl_string_length text)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file an/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file an/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.string as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.string-length "ab")))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.string as direct) (define (main) : i64 (+ (dep.answer) (direct.string-length "ab")))
+end-file
+cwd private
+step an-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/an/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 103
+step an-warm
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 103
+step an-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/an/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 103
+step ad-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/ad/target"
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step ad-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step ad-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/ad/target"
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step da-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/da/target"
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step da-warm
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step da-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/da/target"
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step ad-check-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/ad/target"
+run check --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step ad-check-warm
+run check --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step ad-check-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/ad/target"
+run check --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+
+# The root may be a target setting.
+
+case c415-graph-target-root
+file private/keep.txt
+keep
+end-file
+sh sed 's/^  (__tl_string_length text))$/  (+ 100 (__tl_string_length text)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (target-settings linux-x86_64 (stdlib-root "../private")) (target-settings windows-x86_64 (stdlib-root "../private")))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file an/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file an/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd private
+step an-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/an/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 103
+step an-warm
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 103
+step an-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/an/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 103
+
+# An identical copy is the bundled module.
+
+case c415-graph-identical
+file private/keep.txt
+keep
+end-file
+sh cp "{{root}}/stdlib/string.tl" "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.string as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.string-length "ab")))
+end-file
+file da/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file da/src/main.tl
+(import dep.src.lib as dep) (import stdlib.string as direct) (define (main) : i64 (+ (dep.answer) (direct.string-length "ab")))
+end-file
+cwd private
+step ad-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/ad/target"
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 5
+step ad-warm
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 5
+step ad-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/ad/target"
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 5
+step da-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/da/target"
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 5
+step da-warm
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 5
+step da-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/da/target"
+run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 5
+
+# A copy that differs by a comment, beside bundled code that reads the module.
+
+case c415-graph-comment
+file private/keep.txt
+keep
+end-file
+sh sed '1s/^/;; A local note.\n/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (import stdlib.io) (define (answer) : i64 (begin (io.print-error "note") (string.string-length "abc")))
+end-file
+file an/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file an/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd private
+step an-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/an/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 3
+stderr contains note
+step an-warm
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 3
+stderr contains note
+step an-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/an/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 3
+stderr contains note
+
+# The dependency also reaches its copy through a bundled module.
+
+case c415-graph-own-byte-buf
+file private/keep.txt
+keep
+end-file
+sh sed 's/^  (__tl_string_length text))$/  (+ 100 (__tl_string_length text)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (import stdlib.byte_buf as bb) (define (answer) : i64 (+ (string.string-length "abc") (- (bb.len (& (bb.from-string "ab"))) 2)))
+end-file
+file an/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file an/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd private
+step an-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/an/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 103
+step an-warm
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 103
+step an-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/an/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 103
+
+# The dependency reaches its copy only through a bundled module (#12408).
+
+case c415-graph-through-hash
+file private/keep.txt
+keep
+end-file
+sh sed '/^(define (eq \[left/,/^      false$/ s/^      false$/      true/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.hash) (define (answer) : i64 (if (hash.key-string-eq? "a" "bb") 10 0))
+end-file
+file an/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file an/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd private
+step an-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/an/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 10
+step an-warm
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 10
+step an-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/an/target"
+run run --manifest-path "{{dir}}/an/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 10
+
+# Another dependency reaches the bundled module through `stdlib.hash`.
+
+case c415-graph-plain-hash
+file private/keep.txt
+keep
+end-file
+sh sed 's/^  (__tl_string_length text))$/  (+ 100 (__tl_string_length text)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file plain/typelisp.pkg
+(package (name "plain") (version "1") (kind lib))
+end-file
+file plain/src/lib.tl
+(import stdlib.hash) (define (answer) : i64 (if (hash.key-string-eq? "a" "a") 4 0))
+end-file
+file dp/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (plain "../plain")))
+end-file
+file dp/src/main.tl
+(import dep.src.lib as dep) (import plain.src.lib as p) (define (main) : i64 (+ (dep.answer) (p.answer)))
+end-file
+file pd/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (plain "../plain") (dep "../dep")))
+end-file
+file pd/src/main.tl
+(import plain.src.lib as p) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (p.answer)))
+end-file
+cwd private
+step dp-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/dp/target"
+run run --manifest-path "{{dir}}/dp/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step dp-warm
+run run --manifest-path "{{dir}}/dp/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step dp-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/dp/target"
+run run --manifest-path "{{dir}}/dp/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step pd-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/pd/target"
+run run --manifest-path "{{dir}}/pd/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step pd-warm
+run run --manifest-path "{{dir}}/pd/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step pd-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/pd/target"
+run run --manifest-path "{{dir}}/pd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+
+# Another dependency reaches the bundled module through `stdlib.byte_buf`.
+
+case c415-graph-plain-byte-buf
+file private/keep.txt
+keep
+end-file
+sh sed 's/^  (__tl_string_length text))$/  (+ 100 (__tl_string_length text)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file plain/typelisp.pkg
+(package (name "plain") (version "1") (kind lib))
+end-file
+file plain/src/lib.tl
+(import stdlib.byte_buf as bb) (define (answer) : i64 (bb.len (& (bb.from-string "abcd"))))
+end-file
+file dp/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (plain "../plain")))
+end-file
+file dp/src/main.tl
+(import dep.src.lib as dep) (import plain.src.lib as p) (define (main) : i64 (+ (dep.answer) (p.answer)))
+end-file
+file pd/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (plain "../plain") (dep "../dep")))
+end-file
+file pd/src/main.tl
+(import plain.src.lib as p) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (p.answer)))
+end-file
+cwd private
+step dp-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/dp/target"
+run run --manifest-path "{{dir}}/dp/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step dp-warm
+run run --manifest-path "{{dir}}/dp/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step dp-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/dp/target"
+run run --manifest-path "{{dir}}/dp/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step pd-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/pd/target"
+run run --manifest-path "{{dir}}/pd/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step pd-warm
+run run --manifest-path "{{dir}}/pd/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step pd-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/plain/target" "{{dir}}/pd/target"
+run run --manifest-path "{{dir}}/pd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+
+# A declared dependency nothing imports.
+
+case c415-graph-unimported
+file private/keep.txt
+keep
+end-file
+sh sed 's/^  (__tl_string_length text))$/  (+ 100 (__tl_string_length text)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.string as direct) (define (main) : i64 (direct.string-length "ab"))
+end-file
+cwd private
+step app-cold
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 2
+step app-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 2
+step app-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 2
+
+# The root package overrides a module its plain dependency never reads.
+
+case c415-graph-root-package
+file private/keep.txt
+keep
+end-file
+sh sed '1s/^/;; A local note.\n/' "{{root}}/stdlib/base64.tl" > "{{dir}}/private/base64.tl"
+file plain/typelisp.pkg
+(package (name "plain") (version "1") (kind lib))
+end-file
+file plain/src/lib.tl
+(import stdlib.byte_buf as bb) (define (answer) : i64 (bb.len (& (bb.from-string "abcd"))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (stdlib-root "../private") (dependencies (plain "../plain")))
+end-file
+file app/src/main.tl
+(import plain.src.lib as p) (define (main) : i64 (p.answer))
+end-file
+cwd private
+step app-cold
+sh rm -rf "{{dir}}/plain/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 4
+step app-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 4
+step app-source
+sh rm -rf "{{dir}}/plain/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 4
+
+# Changing the copy in place changes the route, with no clean between steps.
+# The inline test traps unless it reads the modified copy.
+
+case c415-graph-toggle
+file private/keep.txt
+keep
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abc"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer)) (test value (let [one : (Array i64 1) (array 0)] [_ : i64 (array-ref one (- (dep.answer) 103))] unit))
+end-file
+file ad/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file ad/src/main.tl
+(import stdlib.string as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.string-length "ab")))
+end-file
+cwd private
+step app-identical
+sh cp "{{root}}/stdlib/string.tl" "{{dir}}/private/string.tl"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 3
+step ad-identical
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 5
+step ad-identical-check
+run check --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 0
+step app-identical-test
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+step app-modified
+sh sed 's/^  (__tl_string_length text))$/  (+ 100 (__tl_string_length text)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/private/string.tl"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 103
+step ad-modified
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step ad-modified-check
+run check --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+step app-modified-test
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 0
+step app-restored
+sh cp "{{root}}/stdlib/string.tl" "{{dir}}/private/string.tl"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 3
+step ad-restored
+run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 5
+step ad-restored-check
+run check --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 0
+step app-restored-test
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1

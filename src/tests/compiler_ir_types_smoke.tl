@@ -5,6 +5,7 @@
 (import stdlib.string)
 (import compiler_ir_types)
 (import compiler_optimize as opt)
+(import compiler_liveness as live)
 (import compiler_owned_view as owned_view)
 
 (define (compiler-ir-types-smoke-instr-seq-prepend
@@ -3291,12 +3292,15 @@
         9]
       [else 0])))
 
+(define compiler-ir-smoke-operand-sample-count : i64
+  56)
+
 ;; 0, or 100 * the sample index plus the failed check.
 (define (compiler-ir-smoke-operand-api-failure) : i64
   (let
     [index : i64 1]
     [failure : i64 0]
-    (while (and (= failure 0) (<= index 54))
+    (while (and (= failure 0) (<= index compiler-ir-smoke-operand-sample-count))
       (set!
         failure
         (compiler-ir-smoke-operand-failure
@@ -3534,6 +3538,21 @@
         (compiler_ir_types.compiler-ir-switch-case-seq2 (Case 0 70) (Case 1 71))
         72
         73)]
+    [(= index 55)
+      (compiler_ir_types.ir-instr-vector-un-op-masked
+        1
+        (Sqrt)
+        (operand-var 10)
+        (Some (operand-var 11))
+        4
+        (F64))]
+    [(= index 56)
+      (compiler_ir_types.ir-instr-float-mul-add
+        1
+        (operand-var 10)
+        (operand-var 11)
+        (operand-var 12)
+        (F64))]
     [else (Jump 0)]))
 
 (define (compiler-ir-smoke-operand-expect [index : i64]) : String
@@ -3592,7 +3611,838 @@
     [(= index 52) " A10 C11 C12 | dst -1 | succ"]
     [(= index 53) " D10 | dst -1 | succ 72 70 71"]
     [(= index 54) " D10 | dst -1 | succ 72 73 70 71"]
+    [(= index 55) " V10 M11 | dst 1 | succ"]
+    [(= index 56) " S10 S11 S12 | dst 1 | succ | typed"]
     [else ""]))
+
+;; Exhaustive variant-to-sample table: a new `CompilerIrInstr` case does not
+;; compile until it has a sample number. Every sample is checked against it.
+(define (compiler-ir-smoke-operand-variant-sample-number
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : i64
+  (match instr
+    [(compiler_ir_types.CompilerIrInstr.Mov _ _ _) 1]
+    [(compiler_ir_types.CompilerIrInstr.Alloc _ _) 2]
+    [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _) 3]
+    [(compiler_ir_types.CompilerIrInstr.Gep _ _ _ _) 4]
+    [(compiler_ir_types.CompilerIrInstr.Load _ _ _) 5]
+    [(compiler_ir_types.CompilerIrInstr.Cast _ _ _ _) 10]
+    [(compiler_ir_types.CompilerIrInstr.Bitcast _ _ _ _) 11]
+    [(compiler_ir_types.CompilerIrInstr.BinOp _ _ _ _ _) 12]
+    [(compiler_ir_types.CompilerIrInstr.UnOp _ _ _ _) 13]
+    [(compiler_ir_types.CompilerIrInstr.LaneId _ _ _) 14]
+    [(compiler_ir_types.CompilerIrInstr.Splat _ _ _ _) 15]
+    [(compiler_ir_types.CompilerIrInstr.VectorReduce _ _ _ _ _) 18]
+    [(compiler_ir_types.CompilerIrInstr.MaskBinOp _ _ _ _ _) 20]
+    [(compiler_ir_types.CompilerIrInstr.MaskNot _ _ _) 21]
+    [(compiler_ir_types.CompilerIrInstr.MaskReduce _ _ _ _) 22]
+    [(compiler_ir_types.CompilerIrInstr.VectorLoad _ _ _ _ _) 24]
+    [(compiler_ir_types.CompilerIrInstr.TailMask _ _ _ _) 30]
+    [(compiler_ir_types.CompilerIrInstr.EntryArgc _) 31]
+    [(compiler_ir_types.CompilerIrInstr.EntryArgv _) 32]
+    [(compiler_ir_types.CompilerIrInstr.EntryEnvp _) 33]
+    [(compiler_ir_types.CompilerIrInstr.CpuId _ _ _ _) 34]
+    [(compiler_ir_types.CompilerIrInstr.Xgetbv _ _) 35]
+    [(compiler_ir_types.CompilerIrInstr.Syscall _ _) 36]
+    [(compiler_ir_types.CompilerIrInstr.Call _ _ _ _) 37]
+    [(compiler_ir_types.CompilerIrInstr.Phi _ _ _) 49]
+    [(compiler_ir_types.CompilerIrInstr.Pack _ _ _) 50]
+    [(compiler_ir_types.CompilerIrInstr.Word _ _ _ _) 51]
+    [(compiler_ir_types.CompilerIrInstr.StoreOwned _ _ _) 6]
+    [(compiler_ir_types.CompilerIrInstr.StorePtr _ _ _) 7]
+    [(compiler_ir_types.CompilerIrInstr.CopyBytes _ _ _) 8]
+    [(compiler_ir_types.CompilerIrInstr.BoundsCheck _ _ _) 9]
+    [(compiler_ir_types.CompilerIrInstr.VectorStore _) 25]
+    [(compiler_ir_types.CompilerIrInstr.PredicatedStore _) 26]
+    [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult _) 40]
+    [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult _) 41]
+    [(compiler_ir_types.CompilerIrInstr.TailCall _ _ _) 43]
+    [(compiler_ir_types.CompilerIrInstr.Store _ _ _) 44]
+    [(compiler_ir_types.CompilerIrInstr.Jump _) 45]
+    [(compiler_ir_types.CompilerIrInstr.Branch _ _ _) 46]
+    [(compiler_ir_types.CompilerIrInstr.TotalEnumBranch _ _ _) 47]
+    [(compiler_ir_types.CompilerIrInstr.Return _) 48]
+    [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ _ _) 52]
+    [(compiler_ir_types.CompilerIrInstr.Switch _ _ _ _) 53]
+    [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch _ _ _ _ _) 54]
+    [(compiler_ir_types.CompilerIrInstr.VectorBinOp _) 16]
+    [(compiler_ir_types.CompilerIrInstr.VectorUnOp _) 55]
+    [(compiler_ir_types.CompilerIrInstr.VectorPrefix _) 17]
+    [(compiler_ir_types.CompilerIrInstr.VectorCompare _) 19]
+    [(compiler_ir_types.CompilerIrInstr.Select _) 23]
+    [(compiler_ir_types.CompilerIrInstr.FloatMulAdd _) 56]
+    [(compiler_ir_types.CompilerIrInstr.PredicatedLoad _) 27]
+    [(compiler_ir_types.CompilerIrInstr.GatherLoad _) 28]
+    [(compiler_ir_types.CompilerIrInstr.VectorShuffle _) 29]
+    [(compiler_ir_types.CompilerIrInstr.CallIndirect _) 38]
+    [(compiler_ir_types.CompilerIrInstr.CallIndirectC _) 39]
+    [(compiler_ir_types.CompilerIrInstr.SpmdCall _) 42]))
+
+;; Hand-written complex-variant list: these are exactly the variants whose
+;; short decoder reports the -3 "not short" marker.
+(define (compiler-ir-smoke-operand-variant-complex?
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
+  (match instr
+    [(compiler_ir_types.CompilerIrInstr.Mov _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Alloc _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Gep _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Load _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Cast _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Bitcast _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.BinOp _ _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.UnOp _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.LaneId _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Splat _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.VectorReduce _ _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.MaskBinOp _ _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.MaskNot _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.MaskReduce _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.VectorLoad _ _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.TailMask _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.EntryArgc _) false]
+    [(compiler_ir_types.CompilerIrInstr.EntryArgv _) false]
+    [(compiler_ir_types.CompilerIrInstr.EntryEnvp _) false]
+    [(compiler_ir_types.CompilerIrInstr.CpuId _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Xgetbv _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Syscall _ _) true]
+    [(compiler_ir_types.CompilerIrInstr.Call _ _ _ _) true]
+    [(compiler_ir_types.CompilerIrInstr.Phi _ _ _) true]
+    [(compiler_ir_types.CompilerIrInstr.Pack _ _ _) true]
+    [(compiler_ir_types.CompilerIrInstr.Word _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.StoreOwned _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.StorePtr _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.CopyBytes _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.BoundsCheck _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.VectorStore _) true]
+    [(compiler_ir_types.CompilerIrInstr.PredicatedStore _) true]
+    [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult _) true]
+    [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult _) true]
+    [(compiler_ir_types.CompilerIrInstr.TailCall _ _ _) true]
+    [(compiler_ir_types.CompilerIrInstr.Store _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Jump _) false]
+    [(compiler_ir_types.CompilerIrInstr.Branch _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.TotalEnumBranch _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Return _) true]
+    [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ _ _) true]
+    [(compiler_ir_types.CompilerIrInstr.Switch _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch _ _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.VectorBinOp _) true]
+    [(compiler_ir_types.CompilerIrInstr.VectorUnOp _) true]
+    [(compiler_ir_types.CompilerIrInstr.VectorPrefix _) true]
+    [(compiler_ir_types.CompilerIrInstr.VectorCompare _) true]
+    [(compiler_ir_types.CompilerIrInstr.Select _) true]
+    [(compiler_ir_types.CompilerIrInstr.FloatMulAdd _) true]
+    [(compiler_ir_types.CompilerIrInstr.PredicatedLoad _) true]
+    [(compiler_ir_types.CompilerIrInstr.GatherLoad _) true]
+    [(compiler_ir_types.CompilerIrInstr.VectorShuffle _) true]
+    [(compiler_ir_types.CompilerIrInstr.CallIndirect _) true]
+    [(compiler_ir_types.CompilerIrInstr.CallIndirectC _) true]
+    [(compiler_ir_types.CompilerIrInstr.SpmdCall _) true]))
+
+;; Extra hand-written shapes: optional vector operands, empty/mixed returns,
+;; call-argument forms, a wide phi, mixed SPMD arguments, repeated ids, symbol
+;; operands beside constants and AddrOf's storage operand.
+(define compiler-ir-smoke-extra-sample-count : i64
+  18)
+
+(define (compiler-ir-smoke-operand-mixed-call-slots) : (__tl_dyn-array
+    compiler_ir_types.CompilerIrValue)
+  (__tl_make-array
+    (compiler_ir_types.CompilerIrValue.Var 33)
+    (compiler_ir_types.CompilerIrValue.Global 301)
+    (compiler_ir_types.CompilerIrValue.I64 7)
+    (compiler_ir_types.CompilerIrValue.GlobalAddr 302)
+    (compiler_ir_types.CompilerIrValue.Function 303)
+    (compiler_ir_types.CompilerIrValue.RuntimeGlobal 304)))
+
+(define (compiler-ir-smoke-operand-extra-spmd-args) : compiler_ir_types.CompilerIrSpmdCallArgSeq
+  (let
+    [builder : compiler_ir_types.CompilerIrSpmdCallArgBuilder
+      (compiler_ir_types.compiler-ir-spmd-call-arg-builder-with-capacity 3)]
+    (compiler_ir_types.compiler-ir-spmd-call-arg-builder-push!
+      (&mut builder)
+      (compiler_ir_types.CompilerIrSpmdCallArg.Arg (Uniform) (Var 50) (I64)))
+    (compiler_ir_types.compiler-ir-spmd-call-arg-builder-push!
+      (&mut builder)
+      (compiler_ir_types.CompilerIrSpmdCallArg.Arg (Varying) (Global 305) (I64)))
+    (compiler_ir_types.compiler-ir-spmd-call-arg-builder-push!
+      (&mut builder)
+      (compiler_ir_types.CompilerIrSpmdCallArg.Arg (Mask) (I64 9) (Bool)))
+    (compiler_ir_types.compiler-ir-spmd-call-arg-builder-to-seq builder)))
+
+(define (compiler-ir-smoke-extra-sample [index : i64]) : compiler_ir_types.CompilerIrInstr
+  (cond
+    [(= index 1)
+      (compiler_ir_types.ir-instr-vector-un-op-masked
+        1
+        (Sqrt)
+        (Var 20)
+        (Some (Var 21))
+        4
+        (F64))]
+    [(= index 2)
+      (compiler_ir_types.ir-instr-vector-un-op-masked
+        1
+        (Sqrt)
+        (Var 22)
+        (No)
+        4
+        (F64))]
+    [(= index 3)
+      (compiler_ir_types.ir-instr-vector-shuffle
+        1
+        (Var 10)
+        (Var 11)
+        (Some (Var 12))
+        (Var 13)
+        4
+        (I64))]
+    [(= index 4)
+      (compiler_ir_types.ir-instr-vector-shuffle
+        1
+        (Var 14)
+        (Var 15)
+        (No)
+        (Var 16)
+        4
+        (I64))]
+    [(= index 5) (Return (No))]
+    [(= index 6) (Return (Some (Global 311)))]
+    [(= index 7) (compiler_ir_types.ir-call 1 0 (Nil) (I64))]
+    [(= index 8) (compiler_ir_types.ir-call 1 0 (One (Var 30)) (I64))]
+    [(= index 9)
+      (compiler_ir_types.ir-call
+        1
+        0
+        (compiler_ir_types.compiler-ir-call-args-two (Var 31) (Var 32))
+        (I64))]
+    [(= index 10)
+      (compiler_ir_types.ir-call
+        1
+        0
+        (compiler_ir_types.CompilerIrCallArgs.Array
+          (compiler-ir-smoke-operand-mixed-call-slots))
+        (I64))]
+    [(= index 11)
+      (Phi
+        1
+        (compiler_ir_types.compiler-ir-phi-input-seq-prepend
+          (Var 40)
+          80
+          (&
+            (compiler_ir_types.compiler-ir-phi-input-seq-prepend
+              (Global 301)
+              81
+              (&
+                (compiler_ir_types.compiler-ir-phi-input-seq-prepend
+                  (I64 5)
+                  82
+                  (& (compiler_ir_types.compiler-ir-phi-input-seq-empty)))))))
+        (I64))]
+    [(= index 12)
+      (compiler_ir_types.ir-instr-spmd-call-with-origin
+        0
+        (Avx2)
+        4
+        (Var 10)
+        (compiler-ir-smoke-operand-extra-spmd-args)
+        (Value 12 (Varying) (I64))
+        (compiler-ir-smoke-operand-origin))]
+    [(= index 13) (compiler_ir_types.ir-binop 1 (Add) (Var 60) (Var 60) (I64))]
+    [(= index 14)
+      (compiler_ir_types.ir-instr-vector-bin-op
+        1
+        (Add)
+        (Var 61)
+        (Var 61)
+        4
+        (I64))]
+    [(= index 15)
+      (compiler_ir_types.ir-binop 1 (Add) (Global 306) (I64 4) (I64))]
+    [(= index 16) (StoreOwned (GlobalAddr 307) (RuntimeGlobal 308) (I64))]
+    [(= index 17) (compiler_ir_types.ir-gep 1 (Function 309) (I64 3) (I64))]
+    [(= index 18) (AddrOf 1 65 2)]
+    [else (Jump 0)]))
+
+(define (compiler-ir-smoke-operand-extra-uses-expect [index : i64]) : String
+  (cond
+    [(= index 1) " Vv20 Mv21"]
+    [(= index 2) " Vv22"]
+    [(= index 3) " Vv10 Vv11 Vv12 Sv13"]
+    [(= index 4) " Vv14 Vv15 Sv16"]
+    [(= index 5) ""]
+    [(= index 6) " Sg311"]
+    [(= index 7) ""]
+    [(= index 8) " Cv30"]
+    [(= index 9) " Cv31 Cv32"]
+    [(= index 10) " Cv33 Cg301 Ca302 Cf303 Cr304"]
+    [(= index 11) " Pv40 Pg301"]
+    [(= index 12) " Mv10 Cv50 Vg305"]
+    [(= index 13) " Sv60 Sv60"]
+    [(= index 14) " Vv61 Vv61"]
+    [(= index 15) " Sg306"]
+    [(= index 16) " Aa307 Sr308"]
+    [(= index 17) " Af309"]
+    [(= index 18) ""]
+    [else ""]))
+
+(define (compiler-ir-smoke-operand-extra-var-ids-expect [index : i64]) : String
+  (cond
+    [(= index 1) " 20 21"]
+    [(= index 2) " 22"]
+    [(= index 3) " 10 11 12 13"]
+    [(= index 4) " 14 15 16"]
+    [(= index 5) ""]
+    [(= index 6) ""]
+    [(= index 7) ""]
+    [(= index 8) " 30"]
+    [(= index 9) " 31 32"]
+    [(= index 10) " 33"]
+    [(= index 11) " 40"]
+    [(= index 12) " 10 50"]
+    [(= index 13) " 60 60"]
+    [(= index 14) " 61 61"]
+    [(= index 15) ""]
+    [(= index 16) ""]
+    [(= index 17) ""]
+    [(= index 18) ""]
+    [else ""]))
+
+(define (compiler-ir-smoke-operand-extra-symbols-expect [index : i64]) : String
+  (cond
+    [(= index 1) ""]
+    [(= index 2) ""]
+    [(= index 3) ""]
+    [(= index 4) ""]
+    [(= index 5) ""]
+    [(= index 6) " Sg311"]
+    [(= index 7) ""]
+    [(= index 8) ""]
+    [(= index 9) ""]
+    [(= index 10) " Cg301 Ca302 Cf303 Cr304"]
+    [(= index 11) " Pg301"]
+    [(= index 12) " Vg305"]
+    [(= index 13) ""]
+    [(= index 14) ""]
+    [(= index 15) " Sg306"]
+    [(= index 16) " Aa307 Sr308"]
+    [(= index 17) " Af309"]
+    [(= index 18) ""]
+    [else ""]))
+
+(define (compiler-ir-smoke-operand-use-kind-letter
+  [kind : compiler_ir_types.CompilerIrUseKind]) : String
+  (match kind
+    [(VarUse) "v"]
+    [(GlobalUse) "g"]
+    [(GlobalAddrUse) "a"]
+    [(FunctionUse) "f"]
+    [(RuntimeGlobalUse) "r"]
+    [(NoUse) "n"]))
+
+(define (compiler-ir-smoke-operand-use-text
+  [use : compiler_ir_types.CompilerIrUse]) : String
+  (str_cat.str-cat
+    " "
+    (compiler-ir-smoke-role-letter use.role)
+    (compiler-ir-smoke-operand-use-kind-letter use.kind)
+    (string.int->string use.id)))
+
+(define (compiler-ir-smoke-operand-use-list-text
+  [uses : (& uses compiler_ir_types.CompilerIrUseList)]) : String
+  (let
+    [text : String ""]
+    (for [index (iterator.range 0 uses.len)]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          (compiler-ir-smoke-operand-use-text (array-ref uses.slots index)))))
+    text))
+
+(define (compiler-ir-smoke-operand-id-list-text
+  [ids : (& ids compiler_ir_types.CompilerIrIdList)]) : String
+  (let
+    [text : String ""]
+    (for [index (iterator.range 0 ids.len)]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          " "
+          (string.int->string (array-ref ids.slots index)))))
+    text))
+
+(define (compiler-ir-smoke-operand-uses-rich-text
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : String
+  (let
+    [uses : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    (compiler_ir_types.compiler-ir-instr-uses-into! instr (&mut uses))
+    (compiler-ir-smoke-operand-use-list-text (& uses))))
+
+(define (compiler-ir-smoke-operand-symbol-uses-rich-text
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : String
+  (let
+    [uses : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    (compiler_ir_types.compiler-ir-instr-symbol-uses-into! instr (&mut uses))
+    (compiler-ir-smoke-operand-use-list-text (& uses))))
+
+(define (compiler-ir-smoke-operand-instr-var-ids-text
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : String
+  (let
+    [ids : compiler_ir_types.CompilerIrIdList
+      (compiler_ir_types.compiler-ir-id-list-new)]
+    (compiler_ir_types.compiler-ir-instr-use-var-ids-into! instr (&mut ids))
+    (compiler-ir-smoke-operand-id-list-text (& ids))))
+
+(define (compiler-ir-smoke-operand-var-ids-from-uses
+  [uses : (& uses compiler_ir_types.CompilerIrUseList)]) : String
+  (let
+    [text : String ""]
+    (for [index (iterator.range 0 uses.len)]
+      (let
+        [use : compiler_ir_types.CompilerIrUse (array-ref uses.slots index)]
+        (when
+          (= use.kind (compiler_ir_types.CompilerIrUseKind.VarUse))
+          (set! text (str_cat.str-cat text " " (string.int->string use.id))))))
+    text))
+
+(define (compiler-ir-smoke-operand-symbols-from-uses
+  [uses : (& uses compiler_ir_types.CompilerIrUseList)]) : String
+  (let
+    [text : String ""]
+    (for [index (iterator.range 0 uses.len)]
+      (let
+        [use : compiler_ir_types.CompilerIrUse (array-ref uses.slots index)]
+        (match use.kind
+          [(VarUse) unit]
+          [_
+            (set!
+              text
+              (str_cat.str-cat text (compiler-ir-smoke-operand-use-text use)))])))
+    text))
+
+(define (compiler-ir-smoke-operand-projection-ok?
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
+  (let
+    [uses : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    (compiler_ir_types.compiler-ir-instr-uses-into! instr (&mut uses))
+    (and
+      (string.eq
+        (compiler-ir-smoke-operand-instr-var-ids-text instr)
+        (compiler-ir-smoke-operand-var-ids-from-uses (& uses)))
+      (string.eq
+        (compiler-ir-smoke-operand-symbol-uses-rich-text instr)
+        (compiler-ir-smoke-operand-symbols-from-uses (& uses))))))
+
+(define (compiler-ir-smoke-operand-short-split-ok?
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
+  (let
+    [short : compiler_ir_types.CompilerIrShortVarUses
+      (compiler_ir_types.compiler-ir-instr-short-var-uses instr)]
+    (= (= short.second -3) (compiler-ir-smoke-operand-variant-complex? instr))))
+
+(define (compiler-ir-smoke-operand-use-eq?
+  [left : (& left compiler_ir_types.CompilerIrUse)]
+  [right : (& right compiler_ir_types.CompilerIrUse)]) : bool
+  (and (= left.role right.role) (= left.kind right.kind) (= left.id right.id)))
+
+(define (compiler-ir-smoke-operand-rewrite-at
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]
+  [index : i64]
+  [fresh : i64]) : compiler_ir_types.CompilerIrInstr
+  (let
+    [rw : compiler_ir_types.CompilerIrInstrRewrite
+      (compiler_ir_types.compiler-ir-instr-rewrite-new)]
+    (compiler_ir_types.compiler-ir-instr-rewrite-begin! (&mut rw) instr)
+    (compiler_ir_types.compiler-ir-instr-rewrite-use!
+      (&mut rw)
+      index
+      (Var fresh))
+    (compiler_ir_types.compiler-ir-instr-rewrite-finish
+      (&mut rw)
+      (compiler_ir_types.clone-compiler-ir-instr instr))))
+
+(define (compiler-ir-smoke-operand-rewrite-ok?
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
+  (let
+    [orig : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    (compiler_ir_types.compiler-ir-instr-uses-into! instr (&mut orig))
+    (if (= orig.len 0)
+      (let
+        [rw : compiler_ir_types.CompilerIrInstrRewrite
+          (compiler_ir_types.compiler-ir-instr-rewrite-new)]
+        (compiler_ir_types.compiler-ir-instr-rewrite-begin! (&mut rw) instr)
+        (let
+          [rewritten : compiler_ir_types.CompilerIrInstr
+            (compiler_ir_types.compiler-ir-instr-rewrite-finish
+              (&mut rw)
+              (compiler_ir_types.clone-compiler-ir-instr instr))]
+          (compiler-ir-smoke-instr-eq? instr (& rewritten))))
+      (let
+        [ok : bool true]
+        (for [index (iterator.range 0 orig.len)]
+          (when
+            ok
+            (let
+              [fresh : i64 (+ 9000 index)]
+              [rewritten : compiler_ir_types.CompilerIrInstr
+                (compiler-ir-smoke-operand-rewrite-at instr index fresh)]
+              [after : compiler_ir_types.CompilerIrUseList
+                (compiler_ir_types.compiler-ir-use-list-new)]
+              (compiler_ir_types.compiler-ir-instr-uses-into!
+                (& rewritten)
+                (&mut after))
+              (if (!= after.len orig.len)
+                (set! ok false)
+                (for [other (iterator.range 0 orig.len)]
+                  (when
+                    ok
+                    (let
+                      [before-use : compiler_ir_types.CompilerIrUse
+                        (array-ref orig.slots other)]
+                      [after-use : compiler_ir_types.CompilerIrUse
+                        (array-ref after.slots other)]
+                      (if (= other index)
+                        (unless
+                          (and
+                            (= after-use.role before-use.role)
+                            (=
+                              after-use.kind
+                              (compiler_ir_types.CompilerIrUseKind.VarUse))
+                            (= after-use.id fresh))
+                          (set! ok false))
+                        (unless
+                          (compiler-ir-smoke-operand-use-eq?
+                            (& before-use)
+                            (& after-use))
+                          (set! ok false))))))))))
+        ok))))
+
+(define (compiler-ir-smoke-operand-rewrite-absent-ok?) : bool
+  (let
+    [vec-un : compiler_ir_types.CompilerIrInstr
+      (compiler-ir-smoke-operand-rewrite-at
+        (& (compiler-ir-smoke-extra-sample 2))
+        0
+        9000)]
+    [shuffle : compiler_ir_types.CompilerIrInstr
+      (compiler-ir-smoke-operand-rewrite-at
+        (& (compiler-ir-smoke-extra-sample 4))
+        2
+        9000)]
+    (and
+      (match (& vec-un)
+        [(VectorUnOp payload-box)
+          (match (deref payload-box).mask
+            [(No) true]
+            [_ false])]
+        [_ false])
+      (match (& shuffle)
+        [(VectorShuffle payload-box)
+          (match (deref payload-box).selector-high
+            [(No) true]
+            [_ false])]
+        [_ false]))))
+
+(define (compiler-ir-smoke-operand-record-opt-use!
+  [ids : (&mut ids compiler_ir_types.CompilerIrIdList)]
+  [id : i64]) : unit
+  (compiler_ir_types.compiler-ir-id-push! ids id))
+
+(define (compiler-ir-smoke-operand-opt-sequence
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : compiler_ir_types.CompilerIrIdList
+  (let
+    [ids : compiler_ir_types.CompilerIrIdList
+      (compiler_ir_types.compiler-ir-id-list-new)]
+    (opt.opt-update-instr-uses!
+      instr
+      compiler-ir-smoke-operand-record-opt-use!
+      compiler-ir-smoke-operand-record-opt-use!
+      (&mut ids))
+    ids))
+
+(define (compiler-ir-smoke-operand-opt-expected-text
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : String
+  (let
+    [ids : compiler_ir_types.CompilerIrIdList
+      (compiler_ir_types.compiler-ir-id-list-new)]
+    (compiler_ir_types.compiler-ir-instr-use-var-ids-into! instr (&mut ids))
+    (let
+      [text : String (compiler-ir-smoke-operand-id-list-text (& ids))]
+      (match instr
+        [(AddrOf _ src _) (str_cat.str-cat text " " (string.int->string src))]
+        [_ text]))))
+
+(define (compiler-ir-smoke-operand-optimizer-ok?
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
+  (let
+    [seq : compiler_ir_types.CompilerIrIdList
+      (compiler-ir-smoke-operand-opt-sequence instr)]
+    [rare : compiler_ir_types.CompilerIrIdList
+      (opt.opt-instr-rare-var-uses! instr)]
+    [expected-var : String (compiler-ir-smoke-operand-instr-var-ids-text instr)]
+    (and
+      (string.eq
+        (compiler-ir-smoke-operand-id-list-text (& seq))
+        (compiler-ir-smoke-operand-opt-expected-text instr))
+      (if (compiler-ir-smoke-operand-variant-complex? instr)
+        (string.eq
+          (compiler-ir-smoke-operand-id-list-text (& rare))
+          expected-var)
+        (string.eq (compiler-ir-smoke-operand-id-list-text (& rare)) "")))))
+
+(define (compiler-ir-smoke-operand-addrof-storage
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : i64
+  (match instr
+    [(AddrOf _ src _) src]
+    [_ -1]))
+
+(define (compiler-ir-smoke-operand-push-distinct!
+  [ids : (&mut ids compiler_ir_types.CompilerIrIdList)]
+  [id : i64]) : unit
+  (let
+    [found : bool false]
+    (for [index (iterator.range 0 ids.len)]
+      (when (= (array-ref ids.slots index) id) (set! found true)))
+    (unless found (compiler_ir_types.compiler-ir-id-push! ids id))))
+
+(define (compiler-ir-smoke-operand-live-expected
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : compiler_ir_types.CompilerIrIdList
+  (let
+    [ids : compiler_ir_types.CompilerIrIdList
+      (compiler_ir_types.compiler-ir-id-list-new)]
+    [src-ids : compiler_ir_types.CompilerIrIdList
+      (compiler_ir_types.compiler-ir-id-list-new)]
+    [storage : i64 (compiler-ir-smoke-operand-addrof-storage instr)]
+    (compiler_ir_types.compiler-ir-instr-use-var-ids-into! instr (&mut src-ids))
+    (for [index (iterator.range 0 src-ids.len)]
+      (let
+        [id : i64 (array-ref src-ids.slots index)]
+        (when
+          (>= id 0)
+          (compiler-ir-smoke-operand-push-distinct! (&mut ids) id))))
+    (when
+      (>= storage 0)
+      (compiler-ir-smoke-operand-push-distinct! (&mut ids) storage))
+    ids))
+
+(define (compiler-ir-smoke-operand-live-set
+  [ids : (& ids compiler_ir_types.CompilerIrIdList)]) : live.CompilerLiveI64Set
+  (let
+    [set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+    (for [index (iterator.range 0 ids.len)]
+      (set! set (live.compiler-live-set-insert set (array-ref ids.slots index))))
+    set))
+
+(define (compiler-ir-smoke-operand-liveness-ok?
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
+  (let
+    [expected : compiler_ir_types.CompilerIrIdList
+      (compiler-ir-smoke-operand-live-expected instr)]
+    [count : i64 expected.len]
+    [exact : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [zero : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [expected-set : live.CompilerLiveI64Set
+      (compiler-ir-smoke-operand-live-set (& expected))]
+    [fallback : live.CompilerLiveI64Set (live.compiler-live-instr-uses instr)]
+    [ok : bool
+      (live.compiler-live-set-eq?
+        fallback
+        (live.clone-compiler-live-i64-set (& expected-set)))]
+    (let
+      [n : i64 (live.compiler-live-instr-use-ids-into! instr (&mut exact))]
+      (unless (= n count) (set! ok false))
+      (for [index (iterator.range 0 count)]
+        (unless
+          (= (array-ref exact index) (array-ref expected.slots index))
+          (set! ok false))))
+    (let
+      [n : i64 (live.compiler-live-instr-use-ids-into! instr (&mut zero))]
+      (if (= count 0)
+        (unless (= n 0) (set! ok false))
+        (begin
+          (unless (= n -1) (set! ok false))
+          (when
+            (= n -1)
+            (unless
+              (live.compiler-live-set-eq?
+                (live.compiler-live-instr-uses instr)
+                (live.clone-compiler-live-i64-set (& expected-set)))
+              (set! ok false))))))
+    (when
+      (> count 0)
+      (let
+        [small : (__tl_dyn-array i64) (__tl_make-array i64 (- count 1))]
+        [n : i64 (live.compiler-live-instr-use-ids-into! instr (&mut small))]
+        (unless (= n -1) (set! ok false))
+        (when
+          (= n -1)
+          (unless
+            (live.compiler-live-set-eq?
+              (live.compiler-live-instr-uses instr)
+              (live.clone-compiler-live-i64-set (& expected-set)))
+            (set! ok false)))))
+    ok))
+
+(define (compiler-ir-smoke-operand-variant-coverage-ok?) : bool
+  (let
+    [index : i64 1]
+    [ok : bool true]
+    (while (and ok (<= index compiler-ir-smoke-operand-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-operand-sample index)]
+        (unless
+          (= (compiler-ir-smoke-operand-variant-sample-number (& instr)) index)
+          (set! ok false)))
+      (+= index 1))
+    ok))
+
+(define (compiler-ir-smoke-operand-extra-literals-ok?) : bool
+  (let
+    [index : i64 1]
+    [ok : bool true]
+    (while (and ok (<= index compiler-ir-smoke-extra-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-extra-sample index)]
+        (unless
+          (and
+            (string.eq
+              (compiler-ir-smoke-operand-uses-rich-text (& instr))
+              (compiler-ir-smoke-operand-extra-uses-expect index))
+            (string.eq
+              (compiler-ir-smoke-operand-instr-var-ids-text (& instr))
+              (compiler-ir-smoke-operand-extra-var-ids-expect index))
+            (string.eq
+              (compiler-ir-smoke-operand-symbol-uses-rich-text (& instr))
+              (compiler-ir-smoke-operand-extra-symbols-expect index)))
+          (set! ok false)))
+      (+= index 1))
+    ok))
+
+(define (compiler-ir-smoke-operand-all-projections-ok?) : bool
+  (let
+    [index : i64 1]
+    [ok : bool true]
+    (while (and ok (<= index compiler-ir-smoke-operand-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-operand-sample index)]
+        (unless
+          (compiler-ir-smoke-operand-projection-ok? (& instr))
+          (set! ok false)))
+      (+= index 1))
+    (set! index 1)
+    (while (and ok (<= index compiler-ir-smoke-extra-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-extra-sample index)]
+        (unless
+          (compiler-ir-smoke-operand-projection-ok? (& instr))
+          (set! ok false)))
+      (+= index 1))
+    ok))
+
+(define (compiler-ir-smoke-operand-short-split-all-ok?) : bool
+  (let
+    [index : i64 1]
+    [ok : bool true]
+    (while (and ok (<= index compiler-ir-smoke-operand-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-operand-sample index)]
+        (unless
+          (compiler-ir-smoke-operand-short-split-ok? (& instr))
+          (set! ok false)))
+      (+= index 1))
+    (set! index 1)
+    (while (and ok (<= index compiler-ir-smoke-extra-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-extra-sample index)]
+        (unless
+          (compiler-ir-smoke-operand-short-split-ok? (& instr))
+          (set! ok false)))
+      (+= index 1))
+    ok))
+
+(define (compiler-ir-smoke-operand-rewrite-all-ok?) : bool
+  (let
+    [index : i64 1]
+    [ok : bool true]
+    (while (and ok (<= index compiler-ir-smoke-operand-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-operand-sample index)]
+        (unless
+          (compiler-ir-smoke-operand-rewrite-ok? (& instr))
+          (set! ok false)))
+      (+= index 1))
+    (set! index 1)
+    (while (and ok (<= index compiler-ir-smoke-extra-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-extra-sample index)]
+        (unless
+          (compiler-ir-smoke-operand-rewrite-ok? (& instr))
+          (set! ok false)))
+      (+= index 1))
+    (when
+      ok
+      (unless (compiler-ir-smoke-operand-rewrite-absent-ok?) (set! ok false)))
+    ok))
+
+(define (compiler-ir-smoke-operand-optimizer-all-ok?) : bool
+  (let
+    [index : i64 1]
+    [ok : bool true]
+    (while (and ok (<= index compiler-ir-smoke-operand-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-operand-sample index)]
+        (unless
+          (compiler-ir-smoke-operand-optimizer-ok? (& instr))
+          (set! ok false)))
+      (+= index 1))
+    (set! index 1)
+    (while (and ok (<= index compiler-ir-smoke-extra-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-extra-sample index)]
+        (unless
+          (compiler-ir-smoke-operand-optimizer-ok? (& instr))
+          (set! ok false)))
+      (+= index 1))
+    ok))
+
+(define (compiler-ir-smoke-operand-liveness-all-ok?) : bool
+  (let
+    [index : i64 1]
+    [ok : bool true]
+    (while (and ok (<= index compiler-ir-smoke-operand-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-operand-sample index)]
+        (unless
+          (compiler-ir-smoke-operand-liveness-ok? (& instr))
+          (set! ok false)))
+      (+= index 1))
+    (set! index 1)
+    (while (and ok (<= index compiler-ir-smoke-extra-sample-count))
+      (let
+        [instr : compiler_ir_types.CompilerIrInstr
+          (compiler-ir-smoke-extra-sample index)]
+        (unless
+          (compiler-ir-smoke-operand-liveness-ok? (& instr))
+          (set! ok false)))
+      (+= index 1))
+    ok))
 
 ;; Dense index of a symbol this table minted, for callers keeping a side table;
 ;; malformed, foreign-domain and unallocated ids fail closed.
@@ -3814,8 +4664,8 @@
 ;; Fault rows (#7274). The exhaustive matches already force a row for a new
 ;; instruction or operator; these tables pin what each row says, one letter per
 ;; entry: N none, O operands, K check, C call. The instruction table follows
-;; `compiler-ir-smoke-operand-sample` 1..54; the operator table follows the
-;; `CompilerIrBinOp` declaration order.
+;; `compiler-ir-smoke-operand-sample` 1..`compiler-ir-smoke-operand-sample-count`;
+;; the operator table follows the `CompilerIrBinOp` declaration order.
 (define (compiler-ir-smoke-fault-letter
   [fault : compiler_ir_types.CompilerIrFault]) : String
   (match fault
@@ -3827,7 +4677,7 @@
 (define (compiler-ir-smoke-instr-fault-rows) : String
   (let
     [out : String ""]
-    (for [index (iterator.range 1 (+ 54 1))]
+    (for [index (iterator.range 1 (+ compiler-ir-smoke-operand-sample-count 1))]
       (set!
         out
         (str_cat.str-cat
@@ -3879,7 +4729,7 @@
   (and
     (string.eq
       (compiler-ir-smoke-instr-fault-rows)
-      "NNNNNNNNKNNNNNNNNNNNNNNNNNNNKNNNNNNCCCCCCCCNNNNNNNNCNN")
+      "NNNNNNNNKNNNNNNNNNNNNNNNNNNNKNNNNNNCCCCCCCCNNNNNNNNCNNNN")
     (string.eq (compiler-ir-smoke-binop-fault-rows) "NNNOONNNNNNNNNNNNNNNOO")
     ;; A vector operator carries the scalar operator's row.
     (string.eq
@@ -6337,6 +7187,13 @@
   (unless (compiler-ir-smoke-spmd-map-ok?) (return 23))
   (unless (compiler-ir-smoke-value-seq-map-ok?) (return 24))
   (unless (= (compiler-ir-smoke-operand-api-failure) 0) (return 25))
+  (unless (compiler-ir-smoke-operand-variant-coverage-ok?) (return 43))
+  (unless (compiler-ir-smoke-operand-extra-literals-ok?) (return 44))
+  (unless (compiler-ir-smoke-operand-all-projections-ok?) (return 45))
+  (unless (compiler-ir-smoke-operand-short-split-all-ok?) (return 46))
+  (unless (compiler-ir-smoke-operand-rewrite-all-ok?) (return 47))
+  (unless (compiler-ir-smoke-operand-optimizer-all-ok?) (return 48))
+  (unless (compiler-ir-smoke-operand-liveness-all-ok?) (return 49))
   (let
     [private-abi-failure : i64 (compiler-ir-smoke-spmd-private-abi-failure)]
     (unless (= private-abi-failure 0) (return (+ 100 private-abi-failure))))

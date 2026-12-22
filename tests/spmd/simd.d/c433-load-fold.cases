@@ -1,0 +1,32 @@
+# #12421: a 256- or 512-bit load lowers together with the op it folds into.
+# Both programs lost a load on AVX2 or AVX-512 while the load and the op
+# decided the fold separately.
+target -
+opt 0 1 2 s
+
+case c433-sign-bit-load-run
+source tests/spmd/c433_sign_bit_load.tl
+do link-run
+mode scalar sse2 avx2 avx512
+exit 42
+in stderr
+empty
+
+# In the vector body the planned compare shifts the loaded register.
+case c433-sign-bit-load-shape
+source tests/spmd/c433_sign_bit_load.tl
+mode avx2
+opt 1
+in fn _tl_c433_sign_bit_load_rhs_eq1
+narrow labeled-block:foreach_avx512_mask_body
+contains vmovdqu (
+contains vpsllq $63,
+not-contains vpand
+
+case c433-load-fold-pressure-run
+source tests/spmd/c433_load_fold_pressure.tl
+do link-run
+mode scalar sse2 avx2 avx512
+exit 42
+in stderr
+empty

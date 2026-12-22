@@ -91979,8 +91979,7 @@ exit:
             (ir.clone-compiler-ir-param-seq params)
             ty
             frame
-            (opt.opt-bool-branch-clone-blocks
-              (ir.clone-compiler-ir-block-list blocks))
+            (ir.clone-compiler-ir-block-list blocks)
             (ir.clone-compiler-ir-function-abi function-abi)
             cold?)])]
     [context : opt.OptCfgContext
@@ -92008,8 +92007,7 @@ exit:
           [blocks : ir.CompilerIrBlockList
             (let
               [blocks (opt.opt-function-blocks (& func))]
-              (opt.opt-bool-branch-clone-blocks
-                (ir.clone-compiler-ir-block-list blocks)))]
+              (ir.clone-compiler-ir-block-list blocks))]
           (set! called? true)
           (opt.OptBlockRewriteResult.Result
             (opt-branch-transaction-test-edit blocks reject?)
@@ -92097,8 +92095,7 @@ exit:
       (opt-branch-transaction-test-edit
         (let
           [blocks (opt.opt-function-blocks func)]
-          (opt.opt-bool-branch-clone-blocks
-            (ir.clone-compiler-ir-block-list blocks)))
+          (ir.clone-compiler-ir-block-list blocks))
         true)]
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
@@ -102345,6 +102342,15 @@ i0.cont:
                                   [(Mul) (* a b)]
                                   [(ShrI64) (shr a b)]
                                   [(BitAnd) (bit-and a b)]
+                                  [(And) (bit-and a b)]
+                                  [(Eq)
+                                    (if (= a b)
+                                      1
+                                      0)]
+                                  [(Le)
+                                    (if (<= a b)
+                                      1
+                                      0)]
                                   [(Gt)
                                     (if (> a b)
                                       1
@@ -102364,6 +102370,14 @@ i0.cont:
                                 (set!
                                   (array-ref vars dst)
                                   (opt-promote-value (& vars) (& input.value))))))]
+                        [(BoundsCheck index len _)
+                          (let
+                            [i : i64 (opt-promote-value (& vars) index)]
+                            (unless
+                              (and
+                                (>= i 0)
+                                (< i (opt-promote-value (& vars) len)))
+                              (return -1)))]
                         [(Jump target) (set! next target)]
                         [(Branch cond yes no)
                           (set!
@@ -108902,7 +108916,7 @@ i0.cont:
   [remaining : i64]) : opt.OptBlockListPassResult
   (opt-test-bool-branch-fuse-blocks-raw
     type-segment-bases
-    (opt.opt-bool-branch-clone-blocks (ir.clone-compiler-ir-block-list blocks))
+    (ir.clone-compiler-ir-block-list blocks)
     frame
     remaining
     (&mut (opt.opt-use-cache-new))))
@@ -116083,7 +116097,7 @@ other:
         (cast (ptr->int (__tl_array-data seq.slots)) : i64))]))
 
 (test
-  c361-cfg-cow-no-change-identity-and-non-mutation
+  c361-cfg-no-change-identity-and-in-place-fold
   (let
     [no-fold-instrs : ir.CompilerIrInstrSeq
       (irt.instrs "%1 = add %0, 1 : i64
@@ -116095,9 +116109,6 @@ other:
       (irt.instrs "%1 = add %0, 1 : i64
          branch true, left, right")]
     [fold-ptr : i64 (c361-instr-slots-ptr (& fold-instrs))]
-    [fold-orig-ref : ir.CompilerIrInstr
-      (ir.clone-compiler-ir-instr
-        (ir.compiler-ir-instr-seq-borrow fold-instrs 1))]
     [fold-out : ir.CompilerIrInstrSeq
       (opt.opt-cfg-fold-branches-instr-seq fold-instrs)]
     [no-change-blocks : ir.CompilerIrBlockList
@@ -116141,14 +116152,10 @@ other:
       (c361-instr-slots-ptr (& no-fold-out))
       no-fold-ptr
       "fold-branches-instr-seq returns original slots unchanged when no branch folds")
-    (test.assert-true
-      (!= (c361-instr-slots-ptr (& fold-out)) fold-ptr)
-      "fold-branches-instr-seq copies slots on first foldable branch")
-    (test.assert-true
-      (match (& fold-orig-ref)
-        [(Branch (Bool true) _ _) true]
-        [_ false])
-      "fold-branches-instr-seq leaves original input unmutated")
+    (test.assert-i64-eq
+      (c361-instr-slots-ptr (& fold-out))
+      fold-ptr
+      "fold-branches-instr-seq folds in the slots it owns")
     (test.assert-true
       (match (ir.compiler-ir-instr-seq-borrow fold-out 1)
         [(Jump target) (= target (ir.compiler-ir-label "left"))]
@@ -116227,24 +116234,16 @@ other:
     [used : (__tl_dyn-array i32) (opt.opt-used-array-new 16)]
     [out : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks-in-place blocks (&mut used))]
-    ;; Untouched blocks keep their original instruction slots; join gets a fresh
-    ;; COW copy with surviving phis hoisted before the folded Mov.
+    ;; Every block keeps the instruction slots it owns; join is cleaned in place
+    ;; with surviving phis hoisted before the folded Mov.
     (test.assert-i64-eq
       (c361-block-instr-slots-ptr (& out) 1)
       left-ptr
       "untouched sibling block keeps original instruction slots when another block cleans")
-    (test.assert-true
-      (!= (c361-block-instr-slots-ptr (& out) 3) join-ptr)
-      "cleaned join block allocates COW instruction slots")
-    (test.assert-true
-      (match (unsafe
-        (ptr-read
-          (ptr-offset
-            (int->ptr (cast join-ptr : u64) : (Ptr ir.CompilerIrInstr))
-            1)))
-        [(Phi 11 _ _) true]
-        [_ false])
-      "original join block remains unmutated")
+    (test.assert-i64-eq
+      (c361-block-instr-slots-ptr (& out) 3)
+      join-ptr
+      "cleaned join block keeps the instruction slots it owns")
     (match (& out)
       [(Array out-seq)
         (match (ir.compiler-ir-block-seq-borrow out-seq 3)
@@ -116268,6 +116267,41 @@ other:
       (cast (array-ref used 0) : i64)
       4
       "post-clean used count reflects Mov %0 instead of two phi inputs")))
+
+;; The BCE fast clone group is rewritten while its source blocks stay in the
+;; function, so a write into a stub's call arguments must not reach the source.
+(test
+  c425-bce-stub-blocks-own-nested-containers
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %1 = call f(%0, 2, 3) : i64
+           return %1")]
+    [snapshot : ir.CompilerIrBlockList (ir.clone-compiler-ir-block-list blocks)]
+    [out : ir.CompilerIrBlockBuilder (ir.compiler-ir-block-builder-new)]
+    [wrote? : bool false]
+    (opt.opt-bce-mb-stub-blocks-from!
+      (&mut out)
+      (& blocks)
+      (opt.opt-label-cons (ir.compiler-ir-label "entry") (Nil)))
+    (match (ir.compiler-ir-block-array-take! (&mut out.slots) 0)
+      [(Block _ instrs)
+        (match (ir.compiler-ir-instr-seq-take! (&mut instrs) 0)
+          [(Call _ _ args _)
+            (match args
+              [(Array values)
+                (set! (array-ref values 1) (I64 99))
+                (set! wrote? true)]
+              [_ unit])]
+          [_ unit])])
+    (test.assert-true wrote? "the stub call carries an argument array")
+    (test.assert-true
+      (opt.opt-block-list-eq
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& blocks)
+        (& snapshot))
+      "a write into the stub leaves the source call arguments alone")))
 
 (test
   c361-cfg-index-packed-label-map-duplicates-and-range-guard
