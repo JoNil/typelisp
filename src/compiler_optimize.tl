@@ -71162,8 +71162,8 @@
       (ir.compiler-ir-binop-guard-proven? op rhs)
       (opt-dce-binop-traps? op rhs ty))))
 
-;; Locate `ptr-var`'s defining `gep base, iphi` and check the base is
-;; loop-invariant (defined outside the block).
+;; Locate `ptr-var`'s defining `gep base, iphi` and check that it steps by the
+;; fill's eight bytes and that the base is loop-invariant (defined outside).
 (define (opt-fill-call-gep-of
   [instrs : (& ir.CompilerIrInstrSeq)]
   [index : i64]
@@ -71172,7 +71172,7 @@
   [iphi : i64]) : OptFillCallMaybeSite
   (for [index (iterator.range index last)]
     (match (ir.compiler-ir-instr-seq-borrow instrs index)
-      [(Gep dst base offset _)
+      [(Gep dst base offset elem-ty)
         (unless
           (not (= dst ptr-var))
           (match offset
@@ -71185,6 +71185,7 @@
                     base-var)]
                 (if (and
                   (= offset-var iphi)
+                  (opt-affine-64bit-type? (& (ir-ty elem-ty)))
                   (opt-loop-value-fixed?
                     base
                     (let

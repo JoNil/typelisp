@@ -5065,3 +5065,55 @@
       "done:
              return %11")
     "the first block, also entered by the call, reads no loop value"))
+
+;; Whether a loop that stores 7 as a STORE through element I of an array of
+;; STRIDE becomes one fill call.
+(define (smoke-fill-stride-call? [stride : String] [store : String]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @f(dst=%0:u64, n=%1:i64) -> i64 vars 7 {
+           entry:
+             %2 = lt 0, %1 : i64
+             branch %2, body__bce_guard, exit
+           body__bce_guard:
+             jump body__bce_fast
+           body__bce_fast:
+             %3 = phi [0, body__bce_guard], [%5, body__bce_fast] : i64
+             %4 = gep %0, %3 : "
+          stride
+          "
+             store_ptr %4, 7 : "
+          store
+          "
+             %5 = add %3, 1 : i64
+             %6 = lt %5, %1 : i64
+             branch %6, body__bce_fast, exit
+           exit:
+             return 0
+         }"))]
+    [_input (smoke-assert-verified (& func))]
+    [out (ot.opt-fill-call-function (& func))]
+    [_output (smoke-assert-verified (& out))]
+    (not
+      (opt.opt-function-eq
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& func)
+        (& out)))))
+
+(test
+  fill-call-element-stride
+  (test.assert-true
+    (and
+      (smoke-fill-stride-call? "i64" "i64")
+      (smoke-fill-stride-call? "u64" "u64"))
+    "eight-byte stores eight bytes apart are one fill")
+  (for [stride (array "u8" "i8" "i32" "u32")]
+    (test.assert-true
+      (not (smoke-fill-stride-call? (string.copy (& stride)) "i64"))
+      (str_cat.str-cat "eight-byte stores overlap at a stride of " stride)))
+  (for [store (array "u8" "i32")]
+    (test.assert-true
+      (not (smoke-fill-stride-call? "i64" (string.copy (& store))))
+      (str_cat.str-cat "a fill would write the gap after each " store))))
