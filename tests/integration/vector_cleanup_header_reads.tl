@@ -20,6 +20,15 @@
 
 (import (vector.vector Holder) as holders)
 
+;; The length of the sealed bitmap (#12562), read raw: the fourth word of a
+;; Vec, after the slots' data and length and the bitmap's data.
+(define (live-length [v : (&mut tokens.Vec)]) : i64
+  (unsafe
+    (let
+      [words : (MutPtr i64)
+        (ptr-read (ptr-cast (ptr-addr-of v) : (Ptr (MutPtr i64))))]
+      (ptr-read (ptr-offset words 3)))))
+
 ;; What one push must change: the length by one and, through any path to the
 ;; slots, the last element. Returns the number of stale reads.
 (define (stale-reads [v : (&mut tokens.Vec)] [n : i64]) : i64
@@ -48,6 +57,9 @@
           (+= bad 1))
         (when
           (!= (array-ref (tokens.view (& (deref v))) (+ start i)).value (* i 5))
+          (+= bad 1))
+        (when
+          (> (array-length (tokens.slots (& (deref v)))) (live-length v))
           (+= bad 1)))
       (+= i 1))
     bad))
