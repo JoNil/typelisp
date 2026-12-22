@@ -155018,11 +155018,16 @@
             (cdiag.compiler-diagnostic-typecheck-tag
               (cdiag.CompilerTypecheckKind.ResourceOwnership))
             (cond
-              [(= diagnostic.status 4)
+              [(or (= diagnostic.status 4) (= diagnostic.status 8))
                 (str_cat.str-cat
                   "typecheck: cleanup owner `"
                   name
                   "` moved before with scope exit")]
+              [(= diagnostic.exit -2)
+                (str_cat.str-cat
+                  "typecheck: cannot store into a part of `"
+                  name
+                  "`, which moved whole")]
               ;; An `:invalidate` parameter's brand (SPEC 5.16).
               [invalidate?
                 (str_cat.str-cat
@@ -155056,6 +155061,8 @@
                     where))]))
           (cond
             [(= diagnostic.status 4) (tc-move-help)]
+            [(= diagnostic.exit -2)
+              "store a whole new value into the owner, or move the part before the owner moves"]
             [invalidate?
               "destroy the parameter's arena with arena.destroy-safe! or pass it to another :invalidate parameter exactly once on every path"]
             [else
@@ -155439,7 +155446,7 @@
                 diagnostic.name))]
           (cond
             [(= diagnostic.exit 8) (tc-selected-overwrite-failure diagnostic)]
-            [(= diagnostic.status 4)
+            [(or (= diagnostic.status 4) (= diagnostic.status 8))
               (tc-selected-with-owner-moved-failure ctx (& name) diagnostic)]
             ;; A `with` owner still holding values of an arena a safe destroy
             ;; (9), a safe rewind (10) or an `:invalidate` call (11) ends.
@@ -155521,8 +155528,23 @@
           name)
         (tc-safe-invalidation-cleanup-owner-help)))))
 
+(define (tc-selected-with-owner-moved-message [name : (& str)] [status : i64]) : String
+  (if (= status 4)
+    (tc-move-cleanup-owner-exit-message name)
+    (str_cat.str-cat
+      (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
+      "typecheck: cleanup owner `"
+      name
+      "` is not whole where its scope cleans it")))
+
+(define (tc-selected-with-owner-moved-help [status : i64]) : String
+  (if (= status 4)
+    (tc-move-help)
+    "put the moved part back before the scope ends, or pass the whole owner by name as a call argument"))
+
 ;; A `with` owner moved out before its scope's cleanup (obligation status 4),
-;; at the move, in the legacy move checker's wording and labels.
+;; or a move-aware one (as `for` binds an item) not whole where its scope
+;; cleans it (8), at the move, in the legacy move checker's wording and labels.
 (define (tc-selected-with-owner-moved-failure
   [ctx : TcContext]
   [name : (& str)]
@@ -155535,8 +155557,8 @@
           move.move.expansion
           (tc-rich-error-two-secondaries
             (tc-selected-source-span (& move.move))
-            (& (tc-move-cleanup-owner-exit-message name))
-            (tc-move-help)
+            (& (tc-selected-with-owner-moved-message name diagnostic.status))
+            (tc-selected-with-owner-moved-help diagnostic.status)
             (tc-selected-source-span (& diagnostic.bound))
             (str_cat.str-cat
               "cleanup owner `"
@@ -155553,8 +155575,8 @@
           diagnostic.source.expansion
           (tc-rich-error-with-help
             (tc-selected-source-span (& diagnostic.source))
-            (tc-move-cleanup-owner-exit-message name)
-            (tc-move-help))))]))
+            (tc-selected-with-owner-moved-message name diagnostic.status)
+            (tc-selected-with-owner-moved-help diagnostic.status))))]))
 
 ;; Temporary checked bridge from the context's explicit source session to the
 ;; installed full intern state. Owner AND generation must agree before creating

@@ -83,11 +83,13 @@
 ;; binder; what was found (0 not discharged, 1 discharged on only some paths,
 ;; 2 lost to a move that does not discharge it, 3 only partly discharged, 4 a
 ;; `with` owner moved out, 5-7 discharged on only some paths that first part
-;; at an `if` (or `and`, `or`), a `match` or a loop's exit); the exit (0 the
-;; end of its `let` scope, 1 a return, 2 a break, 3 a continue, 4 a `try`
-;; propagation, -1 none) and the exit's or the losing move's source, or for
+;; at an `if` (or `and`, `or`), a `match` or a loop's exit, 8 a move-aware
+;; owner not whole where its scope cleans it); the exit (0 the end of its
+;; `let` scope, 1 a return, 2 a break, 3 a continue, 4 a `try` propagation, -1
+;; none, -2 a store into a part of a move-aware owner that moved whole) and
+;; the exit's or the losing move's source, or for
 ;; status 5-7 the source of the path still holding the owner
-;; (`normalize-obligation-join`). A `with` owner moved out (4) also carries
+;; (`normalize-obligation-join`). A `with` owner moved out (4, 8) also carries
 ;; the move that emptied it and the owner's binding.
 (defstruct OwnershipObligationDiagnostic
   (name i64)
@@ -2074,6 +2076,13 @@
   ;; ran (`normalize-whole-parts!`).
   (whole-places (__tl_dyn-array i64))
   (whole-markers (__tl_dyn-array i64))
+  ;; The move-aware `with` owners bound so far, each with its shadow and its
+  ;; gone marker (`normalize-item-bind!`), and 1 + the binder place that the
+  ;; call argument being walked names, or 0.
+  (item-places (__tl_dyn-array i64))
+  (item-shadows (__tl_dyn-array i64))
+  (item-markers (__tl_dyn-array i64))
+  (item-argument i64)
   ;; The places the tails of the control-flow store receiver being walked
   ;; selected (form 150), formed but not yet borrowed (see
   ;; `normalize-receiver-store!`), and how many such receivers are open.
@@ -2674,6 +2683,14 @@
       (set! (array-ref blk.instructions index) operation)
       (set! (array-ref blk.sources index) copy))
     (set! (array-ref state.instruction-counts block) (+ index 1))
+    (when
+      (> (array-length state.item-places) 0)
+      (when
+        (>= moved 0)
+        (try (normalize-item-access! state block moved false source)))
+      (when
+        (>= flowed 0)
+        (try (normalize-item-access! state block flowed true source))))
     (if (>= moved 0)
       (normalize-whole-parts! state block moved source)
       (Ok unit))))
@@ -3819,9 +3836,102 @@
         (try (normalize-local! state 1 false source))
         -1)]
     (when (>= marker 0) (normalize-emit-op! Assign state block marker source))
+    (when (= kind 6) (try (normalize-item-bind! state block place source)))
     (try (normalize-charge! state 0 4 0))
     (normalize-owner-push! state place kind state.loop-depth marker)
     (Ok unit)))
+
+;; A move-aware `with` owner is bound at `block`. Its scope cleans it whole
+;; wherever its liveness flag is still set, and lowering clears that flag only
+;; at a call argument that names the owner. The shadow, a local of its type,
+;; holds what the flag promises: it follows each other move out of the owner
+;; and each store into it, so it is whole where the cleanup is. The gone marker
+;; is set while the flag is clear.
+(define (normalize-item-bind!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (when
+    (not (normalize-i64-member? (& state.item-places) place))
+    (let
+      [shadow : i64
+        (try
+          (normalize-local!
+            state
+            (array-ref state.body.places place).type
+            false
+            source))]
+      [marker : i64 (try (normalize-local! state 1 false source))]
+      (try (normalize-charge! state 0 3 0))
+      (normalize-push! state.item-places place)
+      (normalize-push! state.item-shadows shadow)
+      (normalize-push! state.item-markers marker)))
+  (normalize-item-access! state block place true source))
+
+;; The place in `shadow` that `place` is in owner `root`, or -1.
+(define (normalize-item-part!
+  [state : (&mut state NormalizeState)]
+  [place : i64]
+  [root : i64]
+  [shadow : i64]) : NormalizeInt
+  (if (= place root)
+    (Ok shadow)
+    (let
+      [parent : i64
+        (own.ownership-parent (& (array-ref state.body.places place)))]
+      [ordinal : i64 (array-ref state.body.places place).field]
+      [part : i64 (try (normalize-item-part! state parent root shadow))]
+      (normalize-field-place! state part ordinal))))
+
+;; `place` moved out at `block`, or a value was stored into it (`store?`): when
+;; it is a move-aware owner or a part of one, so is its shadow
+;; (`normalize-item-bind!`).
+(define (normalize-item-access!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [store? : bool]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [root : i64 (normalize-place-root state place)]
+    [item : i64 (normalize-i64-index (& state.item-places) root)]
+    (when (< item 0) (return (Ok unit)))
+    (let
+      [marker : i64 (array-ref state.item-markers item)]
+      [shadow : i64 (array-ref state.item-shadows item)]
+      [part : i64 (try (normalize-item-part! state place root shadow))]
+      (cond
+        [(and store? (= place root))
+          (normalize-emit-op! Invalidate state block marker source)]
+        [store?
+          (try
+            (normalize-exit-check!
+              state
+              block
+              root
+              marker
+              1
+              -2
+              (own.OwnershipInstruction.RequireEmpty marker)
+              source))]
+        [(and (= place root) (= state.item-argument (+ root 1)))
+          (normalize-emit-op! Assign state block marker source)
+          (return (Ok unit))]
+        [else unit])
+      (cond
+        [(not store?)
+          (normalize-emit-op!
+            Consume
+            state
+            block
+            (if (>= part 0)
+              part
+              shadow)
+            source)]
+        [(>= part 0) (normalize-emit-op! Assign state block part source)]
+        [else unit])
+      (Ok unit))))
 
 (define (normalize-authority!
   [state : (&mut state NormalizeState)]
@@ -4612,9 +4722,9 @@
                 source))
             (try (normalize-cleanup-arena-end! state block place source))]
           ;; A move-aware `with` owner's cleanup runs at an exit while it
-          ;; still owns its value: its effects apply there, and the loans it
-          ;; holds stay live to there whether or not it was moved out (Rust's
-          ;; drop-liveness, without the init test).
+          ;; still owns its value, which must then be whole: its effects apply
+          ;; there, and the loans it holds stay live to there whether or not
+          ;; it was moved out (Rust's drop-liveness, without the init test).
           [(= (array-ref state.owner-kinds.items index) 6)
             (try (normalize-owner-cleanup-writes! state block place source))
             (try
@@ -4623,6 +4733,22 @@
                 block
                 (array-ref state.instruction-counts block)
                 place))
+            (let
+              [shadow : i64
+                (normalize-i64-assoc
+                  (& state.item-places)
+                  (& state.item-shadows)
+                  place)]
+              (try
+                (normalize-exit-check!
+                  state
+                  block
+                  place
+                  shadow
+                  2
+                  exit
+                  (own.OwnershipInstruction.Consume shadow)
+                  source)))
             (try (normalize-cleanup-arena-end! state block place source))]
           ;; A tracked thread handle or spawn result leaving scope: if still
           ;; live (not definitely empty), mark its atomic arena's unjoined
@@ -5305,13 +5431,18 @@
       NormalizeObligationDiagnosticResult.No
       (let
         [check : i64 (array-ref state.exit-checks.items found)]
+        [owner : i64 (array-ref state.exit-owners.items found)]
+        [owner-kind : i64 (normalize-binder-owner state owner)]
         [maybe? : bool
           (string.eq
             failure.message
             "place that must be empty may hold a value")]
         [status : i64
           (cond
-            [(= check 2) 4]
+            [(= check 2)
+              (if (= owner-kind 6)
+                8
+                4)]
             [maybe? 1]
             [(= check 1) 3]
             [(string.eq
@@ -5325,9 +5456,7 @@
           (if (and (= status 1) (<= (array-ref state.exit-kinds.items found) 5))
             (normalize-obligation-join state checked failure.block)
             NormalizeJoinResult.No)]
-        [owner : i64 (array-ref state.exit-owners.items found)]
         [owner-name : i64 (normalize-binder-name state owner)]
-        [owner-kind : i64 (normalize-binder-owner state owner)]
         (NormalizeObligationDiagnosticResult.Some
           (OwnershipObligationDiagnostic
             (if (>= owner-name 0)
@@ -5352,10 +5481,10 @@
               (normalize-binder-name
                 state
                 (array-ref state.exit-arenas.items found)))
-            (if (= status 4)
+            (if (= check 2)
               (normalize-move-search
                 state
-                checked
+                owner
                 failure.block
                 failure.instruction
                 false)
@@ -6128,7 +6257,16 @@
             [place : i64 (try (normalize-binder! w found))]
             (cond
               [(!= (normalize-reference-kind (& w.state) place) 2)
-                (normalize-walk! w id block depth)]
+                ;; The argument reads the binder itself, so lowering disarms
+                ;; it if it is a move-aware owner: keep this in step with
+                ;; `lower-disarm-move-aware-resource-expr`
+                ;; (src/compiler_lower.tl).
+                (set! w.state.item-argument (+ place 1))
+                (let
+                  [value : NormalizeValue
+                    (try (normalize-walk! w id block depth))]
+                  (set! w.state.item-argument 0)
+                  (Ok value))]
               [(normalize-direct-referent? (& w.state) place)
                 (normalize-borrow-node! w id place block 0)]
               [else (normalize-referent-reborrow! w id found place block)]))]))))
@@ -21610,7 +21748,8 @@
           (normalize-no-sources)
           (normalize-no-i64s)
           (normalize-i64s)
-          (rep 9 (normalize-no-i64s))
+          (rep 12 (normalize-no-i64s))
+          0
           (NormalizeReceiverTargets
             (__tl_make-array NormalizeDeferredReceiver 0)
             0)

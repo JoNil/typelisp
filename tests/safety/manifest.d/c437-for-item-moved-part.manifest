@@ -1,0 +1,23 @@
+# Safety corpus cases: a `for` item or `with` owner with a part moved out (#12698).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+for_item_field_moved_reject|check-fail|tests/safety/for_item_field_moved_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_ref_field_moved_reject|check-fail|tests/safety/for_item_ref_field_moved_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_field_one_branch_reject|check-fail|tests/safety/for_item_field_one_branch_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_field_break_reject|check-fail|tests/safety/for_item_field_break_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_field_continue_reject|check-fail|tests/safety/for_item_field_continue_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_field_return_reject|check-fail|tests/safety/for_item_field_return_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_field_returned_reject|check-fail|tests/safety/for_item_field_returned_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_field_nested_loop_reject|check-fail|tests/safety/for_item_field_nested_loop_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_nested_field_reject|check-fail|tests/safety/for_item_nested_field_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_match_payload_reject|check-fail|tests/safety/for_item_match_payload_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_one_part_back_reject|check-fail|tests/safety/for_item_one_part_back_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_whole_through_begin_reject|check-fail|tests/safety/for_item_whole_through_begin_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_whole_through_match_reject|check-fail|tests/safety/for_item_whole_through_match_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+for_item_part_after_whole_reject|check-fail|tests/safety/for_item_part_after_whole_reject.tl|-|cannot store into a part of `item`, which moved whole
+macro_item_scope_field_moved_reject|check-fail|tests/safety/macro_item_scope_field_moved_reject.tl|-|cleanup owner `item` is not whole where its scope cleans it
+macro_owned_step_field_moved_reject|check-fail|tests/safety/macro_owned_step_field_moved_reject.tl|-|cleanup obligation of
+with_owner_field_break_reject|check-fail|tests/safety/with_owner_field_break_reject.tl|-|cleanup owner `owner` moved before with scope exit
+with_owner_field_nested_loop_reject|check-fail|tests/safety/with_owner_field_nested_loop_reject.tl|-|cleanup owner `owner` moved before with scope exit
+with_owner_match_payload_reject|check-fail|tests/safety/with_owner_match_payload_reject.tl|-|cleanup owner `owner` moved before with scope exit
+for_item_parts_ok|run-exit|tests/safety/for_item_parts_ok.tl|42|-
