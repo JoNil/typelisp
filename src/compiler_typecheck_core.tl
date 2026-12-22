@@ -120438,6 +120438,45 @@
       [(LookupFound path-id) path-id]
       [(LookupMissing) (macro-active-decl-path-id ctx)])))
 
+;; The file the module macro call of the active import is written in: the file
+;; of the macro that generated the import, or else the import's own file.
+(define (macro-import-call-path [ctx : TcContext])
+  (:cold) : String
+  (let
+    [active : TcMacroCallSiteActiveDecl
+      (tc-macro-call-site-state-active-decl
+        (tc-job-state-macro-call-sites (tc-context-job-state ctx)))]
+    (ci.intern-str
+      (if (< active.generator-id 0)
+        active.path-id
+        (macro-definition-path-id ctx active.generator-id)))))
+
+;; DIAG from expanding the active import of a module macro's output, located in
+;; the file of its call. SPAN in PATH is the source call that led to it, which
+;; frames the error when another macro generated the import.
+(define (macro-import-diagnostic
+  [ctx : TcContext]
+  [path : (& str)]
+  [span : TcMaybeAstSourceSpan]
+  [diag : cdiag.CompilerDiagnostic])
+  (:cold) : cdiag.CompilerDiagnostic
+  (let
+    [located : cdiag.CompilerDiagnostic
+      (cdiag.compiler-diagnostic-with-fallback-path
+        diag
+        (macro-import-call-path ctx))]
+    [active : TcMacroCallSiteActiveDecl
+      (tc-macro-call-site-state-active-decl
+        (tc-job-state-macro-call-sites (tc-context-job-state ctx)))]
+    (if (< active.generator-id 0)
+      located
+      (macro-diagnostic-with-expansion-site-span
+        path
+        span
+        (& (ci.intern-str active.generator-id))
+        false
+        located))))
+
 (define (macro-definition-path-note-decl!
   [ctx : TcContext]
   [module-id : i64]
@@ -120521,7 +120560,10 @@
       (Err
         (box
           (macro-diagnostic-with-expansion-site-span
-            path
+            (&
+              (match site-span-override
+                [(Some _) (string.copy path)]
+                [(No) (macro-import-call-path ctx)]))
             (match site-span-override
               [(Some _) site-span-override]
               [(No) (macro-expansion-site-span-id ctx call-id)])
@@ -144369,6 +144411,11 @@
         decl-path
         (ast.ast-decl-generated-meta-ref decl))]
     [active-path-id : i64 (tc-macro-call-site-state-active-path-id site-state)]
+    [module-import-span : TcMaybeAstSourceSpan
+      (match (& decl)
+        [(Import _ (Spec (Macro _) _ _ _ span))
+          (Some (ast.clone-ast-source-span (& (deref span))))]
+        [_ (No)])]
     [result : ResultMacroDeclExpansion
       (match (& decl)
         [(Import decl-meta (Spec kind _ _ alias span))
@@ -144443,16 +144490,28 @@
                       (tc-context-macro-state ctx)
                       (& (ast.ast-decl-with-meta decl-meta expanded))
                       active-path-id)]
-                  [(Err diag)
-                    (let
-                      [diagnostic : cdiag.CompilerDiagnostic (deref diag)]
-                      (Err
-                        (box
-                          (cdiag.compiler-diagnostic-with-fallback-path
-                            diagnostic
-                            (string.copy decl-path)))))]))))])]
+                  [(Err diag) (Err diag)]))))])]
+    ;; The spans of a pathless error are in the file of DECL, or of its call
+    ;; when DECL imports a module macro's output.
+    [located : ResultMacroDeclExpansion
+      (match result
+        [(Ok _ _) result]
+        [(Err diag)
+          (Err
+            (box
+              (match module-import-span
+                [(Some _)
+                  (macro-import-diagnostic
+                    ctx
+                    decl-path
+                    module-import-span
+                    (deref diag))]
+                [(No)
+                  (cdiag.compiler-diagnostic-with-fallback-path
+                    (deref diag)
+                    (string.copy decl-path))])))])]
     (tc-macro-call-site-state-restore-active-decl! site-state previous-active)
-    result))
+    located))
 
 ;; R3-P1 copy-out. Rebuild the declaration paths in the arena that is current on
 ;; entry; the path strings themselves can be generation-resident.
