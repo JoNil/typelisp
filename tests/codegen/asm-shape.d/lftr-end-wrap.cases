@@ -1,0 +1,19 @@
+# LFTR must not end a loop early when a sum or an end address wraps (#12428).
+# The integration rows run both fixtures at -O0, -O1 and -O2; these cases add
+# -Os, which that manifest cannot select.
+
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+case lftr-sum-wrap-size-run
+source tests/integration/lftr_sum_wrap.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case lftr-address-wrap-size-run
+source tests/integration/lftr_address_wrap.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42

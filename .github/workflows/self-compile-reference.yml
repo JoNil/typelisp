@@ -39,6 +39,7 @@ on:
       - 'scripts/check-compiler-scaling.sh'
       - 'scripts/measure-instruction-counts.sh'
       - 'scripts/lib-benchmark.sh'
+      - 'scripts/fetch-sde.sh'
       - 'scripts/lib-c-provenance.sh'
       - 'perf/benchmarks/**'
       - 'perf/insn-exec-declarations/**'
@@ -79,6 +80,13 @@ jobs:
 
       - name: Install Linux instruction-count tools
         uses: ./.github/actions/linux-instruction-count-tools
+
+      # Counts self_compile; scripts/fetch-sde.sh verifies or downloads it.
+      - name: Cache pinned Intel SDE archive
+        uses: actions/cache@v4
+        with:
+          path: target/sde/*.tar.xz
+          key: intel-sde-${{ runner.os }}-${{ hashFiles('scripts/fetch-sde.sh') }}
 
       - name: Enable Linux kernel memory limits
         shell: bash
@@ -171,7 +179,7 @@ jobs:
             target/exp/self-compile-stamp.*/*.commit
             target/exp/self-compile-stamp.*/*.log
             target/exp/self-compile-stamp.*/*.memory
-            target/exp/self-compile-stamp.*/*.cachegrind.out
+            target/exp/self-compile-stamp.*/*.icount.out
             target/exp/self-compile-stamp.*/a-stage2
             target/exp/self-compile-stamp.*/b-stage2
             target/exp/self-compile-stamp.*/a-stage2.s
@@ -253,13 +261,6 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - name: Prepare ledger records
-        id: ledger-records
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/self-compile.sh ledger --prepare
-
       - name: Prepare insn-exec main-check
         id: insn-records
         shell: bash
@@ -267,9 +268,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/check-instruction-counts.sh main-check --prepare
 
+      - name: Cache pinned Intel SDE archive
+        uses: actions/cache@v4
+        with:
+          path: target/sde/*.tar.xz
+          key: intel-sde-${{ runner.os }}-${{ hashFiles('scripts/fetch-sde.sh') }}
+
       - name: Install Linux instruction-count tools when measurement is needed
         id: ledger-tools
-        if: steps.ledger-records.outputs.needs-tools == 'yes' || steps.insn-records.outputs.needs-tools == 'yes'
+        if: steps.insn-records.outputs.needs-tools == 'yes'
         uses: ./.github/actions/linux-instruction-count-tools
 
       - name: Enable Linux kernel memory limits
@@ -291,7 +298,6 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TYPELISP_SELF_COMPILE_TOOLS_READY: ${{ steps.ledger-tools.outcome == 'success' }}
         run: scripts/self-compile.sh ledger
 
       - name: Upload the ledger
