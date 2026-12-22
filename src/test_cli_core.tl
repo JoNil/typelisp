@@ -6845,8 +6845,8 @@
               (return 1))))
         (set! cli-options.paths.debug-info resolved.values.debug)
         (compiler_load.compiler-command-session-finish
-          (compiler_load.compiler-command-session-enter-with-manifests
-            (& cli-options.paths)
+          (build_run_core.source-tool-enter-package-session!
+            (&mut cli-options)
             (compiler_load.compiler-package-acquire-local-manifests
               (& source-set.manifest-path)
               (& source-set.manifest)))
