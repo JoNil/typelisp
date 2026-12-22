@@ -123,8 +123,10 @@ A library with a C export initializes its globals before the C program's `main`:
 the archive holds a constructor that runs with the image, ahead of ordinary C
 and C++ constructors. Nothing needs to be called. On Windows the program must
 link the C runtime, which runs that constructor. A library that needs TypeLisp's
-own runtime, for example to allocate, cannot be linked by a C program on Windows
-yet: the link fails on an undefined `tl_` symbol. On Linux a C program whose
+own runtime, for example to allocate, does not link into a C program on Windows
+yet ([#12453](https://github.com/JoNil/typelisp/issues/12453)): the link fails on
+an undefined `tl_` or `__tl_` symbol. One that needs none of it may link, and
+then works, as `env.var-exists?` does at `-O2`. On Linux a C program whose
 library uses `stdlib.env` or `stdlib.args` needs glibc; with musl it crashes. A
 `bin` that links the library still initializes each global once.
 
@@ -628,7 +630,8 @@ kept. Top-level fields:
   `version` are `null` unless the manifest was read. `targets` holds the one
   implicit target per package, `{id, kind, artifacts}`, whose `runtime`, `tli`
   and `tlci` are the paths a build of the selected profile and target would
-  write; they need not exist.
+  write; they need not exist. A dependency's `runtime` is under
+  `target/<profile>/deps/`.
 - `edges`: each declared dependency in manifest order: `id` (`root/<alias>`),
   `from`, `to` (a package id), `alias`, `declared` (the source as written),
   `test_only`, `normal` and `test` (`{active, reason}` for that context), and
