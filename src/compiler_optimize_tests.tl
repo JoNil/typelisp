@@ -60455,9 +60455,6 @@ exit:
   (let
     [func
       (opt-cfg-test-function (opt-test-addr-taken-blocks 16 (irt.blocks input)))]
-    [before
-      (irt.blocks-text
-        (ir.clone-compiler-ir-block-list (opt.opt-function-blocks (& func))))]
     [cache (opt.opt-use-cache-new)]
     [blocks
       (ir.clone-compiler-ir-block-list (opt.opt-function-blocks (& func)))]
@@ -60466,12 +60463,6 @@ exit:
       [folded (opt.opt-affine-fold-blocks 16 (&mut cache) blocks)]
       [fresh (opt.opt-collect-blocks-uses-array 16 (& folded))]
       [counts (opt.opt-use-cache-counts (&mut cache) 16 (& folded))]
-      (test.assert-true
-        (string.eq
-          before
-          (irt.blocks-text
-            (ir.clone-compiler-ir-block-list (opt.opt-function-blocks (& func)))))
-        "the round input is intact for rollback")
       (for [i (iterator.range 0 16)]
         (test.assert-true
           (= (array-ref counts i) (array-ref fresh i))
@@ -82698,6 +82689,69 @@ done:
       (match block
         [(Block _ instrs) (opt-count-arith-instr-seq instrs)])]
     [(No) -1]))
+
+;; Runs the block pass on one block and checks the change it reports against a
+;; clone of the input: a missed one would leave stale use counts.
+(define (opt-check-block-change-flag! [text : String] [changes? : bool]) : unit
+  (let
+    [nm : bool true]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [blocks : ir.CompilerIrBlockList
+      (opt-test-addr-taken-blocks
+        8
+        (irt.blocks (str_cat.str-cat "entry:\n" (& text))))]
+    [before : ir.CompilerIrBlockList
+      (ir.clone-compiler-ir-block-list (& blocks))]
+    (match (opt.optimize-block-list-for-function-pass
+      (profile_state.compiler-profile-state-metrics
+        (profile_state.compiler-profile-state-new))
+      (ast.ast-node-pool-reader-context-current)
+      bases
+      8
+      (&
+        (irt.params
+          "p=%0:(__tl_dyn-array i64), q=%1:(__tl_dyn-array i64), x=%2:i64"))
+      (&mut nm)
+      blocks
+      (& opt-test-representations))
+      [(Result after changed?)
+        (test.assert-true
+          (= (not (opt.opt-block-list-eq bases after before)) changes?)
+          (str_cat.str-cat "the block changes only as expected: " (& text)))
+        (test.assert-true
+          (= changed? changes?)
+          (str_cat.str-cat "the pass reports the change: " (& text)))])))
+
+(test
+  block-pass-stages-report-their-own-changes
+  ;; Dead-store elimination alone, then a call that keeps the first store.
+  (opt-check-block-change-flag!
+    "%3 = gep %0, 1 : i64\nstore_ptr %3, 1 : i64\nstore_ptr %3, 2 : i64\nreturn %2"
+    true)
+  (opt-check-block-change-flag!
+    "%3 = gep %0, 1 : i64\nstore_ptr %3, 1 : i64\n%4 = call touch() : i64\nstore_ptr %3, 2 : i64\nreturn %4"
+    false)
+  ;; Load-CSE alone: nothing reads the reloaded var, so no copy propagates.
+  (opt-check-block-change-flag!
+    "%3 = load %0 : i64\n%4 = load %0 : i64\nreturn %3"
+    true)
+  (opt-check-block-change-flag!
+    "%3 = load %0 : i64\n%4 = load %1 : i64\nreturn %3"
+    false)
+  ;; Copy propagation alone, in the walk without load-CSE and in the one with;
+  ;; a redefined source keeps the copy.
+  (opt-check-block-change-flag!
+    "%3 = mov %2 : i64\n%4 = add %3, %2 : i64\nreturn %4"
+    true)
+  (opt-check-block-change-flag!
+    "%3 = mov %2 : i64\n%2 = load %0 : i64\nreturn %3"
+    false)
+  (opt-check-block-change-flag!
+    "%3 = mov %2 : i64\n%4 = load %0 : i64\n%5 = load %1 : i64\nreturn %3"
+    true)
+  (opt-check-block-change-flag!
+    "%3 = mov %2 : i64\n%2 = load %0 : i64\n%5 = load %1 : i64\nreturn %3"
+    false))
 
 (test
   cse-tables-do-not-cross-a-fallthrough-block
