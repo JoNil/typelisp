@@ -80,6 +80,16 @@
 (define (copy-fixture [data : (& (__tl_dyn-array u8))]) : (__tl_dyn-array u8)
   (copy-span data 0 (array-length data)))
 
+(define (section-at
+  [data : (& b (__tl_dyn-array u8))]
+  [header : (& h elf.ElfHeader)]
+  [identity : (& i elf.ElfIdentity)]
+  [index : i64]) : elf.ElfSection
+  (let
+    [one : (__tl_dyn-array elf.ElfSection) (__tl_make-array elf.ElfSection 1)]
+    (elf.decode-section! data header identity index (&mut (array-ref one 0)))
+    (array-ref one 0)))
+
 (define (assert-fixture
   [data : (& b (__tl_dyn-array u8))]
   [expected : (& e (__tl_dyn-array u8))]
@@ -525,7 +535,7 @@
           (while (< i object.header.section-count)
             (let
               [section : elf.ElfSection
-                (elf.section-at
+                (section-at
                   (& gcc-both)
                   (& object.header)
                   (& object.identity)
@@ -1008,7 +1018,7 @@
           (while (< i object.header.section-count)
             (let
               [section : elf.ElfSection
-                (elf.section-at
+                (section-at
                   (& gcc-both)
                   (& object.header)
                   (& object.identity)
@@ -1055,7 +1065,7 @@
           (while (< i object.header.section-count)
             (let
               [section : elf.ElfSection
-                (elf.section-at
+                (section-at
                   (& zero-dynstr)
                   (& object.header)
                   (& object.identity)
