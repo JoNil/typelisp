@@ -594,7 +594,6 @@
                   (cat.str-cat
                     "unreadable DSO: "
                     (& (array-ref files file).path))))])))
-      (graph.resolve-winners! (&mut g))
       (Ok (Prepared g providers selection)))))
 
 ;: Link `link` into the bytes of a PIE or DSO.

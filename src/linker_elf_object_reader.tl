@@ -1,6 +1,7 @@
 ;; Pure ELF64 x86-64 ET_REL syntax. All spans borrow one immutable input;
 ;; identity tokens are caller-assigned provenance, not capabilities.
 (import stdlib.clone)
+(import stdlib.byte_buf_core)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as bytes)
 (import stdlib.string)
@@ -528,46 +529,60 @@
       (UnknownAllocSection)
       (UnknownNonAllocSection))))
 
-;; The complete section table has already passed the header range proof.
-(define (section-at
+;; A section header as eight words: one range check, then one raw copy.
+(define (header-words
+  [data : (& b (__tl_dyn-array u8))]
+  [at : i64]) : (Array u64 8)
+  (byte_buf_core.byte-buf-builder-check-range (array-length data) at 64)
+  (let
+    [words : (Array u64 8) (make-array u64 8)]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (ptr-addr-of words) : (MutPtr (Array u8 64)))
+        (ptr-read
+          (ptr-cast
+            (ptr-offset (__tl_array-data (deref data)) at)
+            : (Ptr (Array u8 64))))))
+    words))
+
+;; The complete section table has already passed the header range proof. This
+;; decodes into a zeroed entry, so only fields that default to nonzero or come
+;; from the header are stored.
+(define (decode-section!
   [data : (& b (__tl_dyn-array u8))]
   [header : (& h ElfHeader)]
   [identity : (& i ElfIdentity)]
-  [index : i64]) : ElfSection
+  [index : i64]
+  [section : (&mut t ElfSection)]) : unit
   (let
     [at : i64 (+ header.section-offset (* index 64))]
-    [name-kind : u64 (word data at)]
-    [link-info : u64 (word data (+ at 40))]
+    [words : (Array u64 8) (header-words data at)]
+    [name-kind : u64 (array-ref words 0)]
+    [link-info : u64 (array-ref words 5)]
     [kind : i64 (cast (shr name-kind 32) : i64)]
-    [flags : u64 (word data (+ at 8))]
-    (ElfSection
-      (ElfSectionId (ElfIdentity identity.input identity.content) index at)
-      (cast (cast name-kind : u32) : i64)
-      (ElfSpan 0 0)
-      kind
-      (section-class kind flags)
-      flags
-      (word data (+ at 16))
-      (word data (+ at 24))
-      (word data (+ at 32))
-      (cast (cast link-info : u32) : i64)
-      (cast (shr link-info 32) : i64)
-      (word data (+ at 48))
-      (word data (+ at 56))
-      (ElfSpan 0 0)
+    [flags : u64 (array-ref words 1)]
+    (set!
+      section.id
+      (ElfSectionId (ElfIdentity identity.input identity.content) index at))
+    (set! section.name-index (cast (cast name-kind : u32) : i64))
+    (set! section.section-type kind)
+    (set! section.class (section-class kind flags))
+    (set! section.flags flags)
+    (set! section.address (array-ref words 2))
+    (set! section.file-offset (array-ref words 3))
+    (set! section.size (array-ref words 4))
+    (set! section.link (cast (cast link-info : u32) : i64))
+    (set! section.info (cast (shr link-info 32) : i64))
+    (set! section.alignment (array-ref words 6))
+    (set! section.entry-size (array-ref words 7))
+    (set!
+      section.body
       (if (or (= kind 0) (= kind 8))
         (NoFileBytes)
-        (Uncompressed))
-      (NoPriority)
-      false
-      0
-      0
-      -1
-      0
-      0
-      -1
-      0
-      0)))
+        (Uncompressed)))
+    (set! section.priority (NoPriority))
+    (set! section.extended-index -1)
+    (set! section.group-index -1)))
 
 (define (add-count!
   [check : (&mut c ElfCheck)]
@@ -711,9 +726,12 @@
       (__tl_make-array ElfSection header.section-count)]
     [index : i64 0]
     (while (< index header.section-count)
-      (set!
-        (array-ref sections index)
-        (section-at data header (& check.identity) index))
+      (decode-section!
+        data
+        header
+        (& check.identity)
+        index
+        (&mut (array-ref sections index)))
       (+= index 1))
     sections))
 
@@ -1067,16 +1085,14 @@
   [index : i64]
   [check : (&mut c ElfCheck)]
   [field : i64]) : ElfSpan
-  (require!
-    check
+  (unless
     (and
       (= table.section-type 3)
       (>= index 0)
       (or
         (and (= table.size (cast 0 : u64)) (= index 0))
         (< (cast index : u64) table.size)))
-    (BadString)
-    field)
+    (require! check false (BadString) field))
   (unless check.ok (return (ElfSpan 0 0)))
   (let
     [start : i64 (+ (cast table.file-offset : i64) index)]
@@ -1098,14 +1114,11 @@
               : (Ptr u8))
             (- limit start)
             (cast 0 : u8)))]
-      [at : i64
-        (if (< found 0)
-          limit
-          (+ start found))]
+      ;; A NUL found below `limit` is affordable by construction.
       (when
-        (< at limit)
-        (charge! check (+ (- at start) 1) at)
-        (return (ElfSpan start (- at start))))
+        (and (>= found 0) (< found (- limit start)))
+        (set! check.left (- check.left (+ found 1)))
+        (return (ElfSpan start found)))
       (charge! check (- limit start) start)
       (if (< limit end)
         (charge! check 1 limit)
@@ -1287,9 +1300,11 @@
                 name-index
                 check
                 at)))
-          (set!
-            (array-ref sections index).priority
-            (priority! data (& (array-ref sections index)) check))
+          (when
+            (and (>= kind 14) (<= kind 16))
+            (set!
+              (array-ref sections index).priority
+              (priority! data (& (array-ref sections index)) check)))
           (when
             (= (array-ref sections index).name.size 15)
             (set!
@@ -1324,6 +1339,14 @@
 (define (sort-ranges!
   [slots : (&mut s (__tl_dyn-array ElfFileRange))]
   [n : i64]) : unit
+  ;; Strictly increasing starts are already in order.
+  (let
+    [sorted : i64 1]
+    (while (and
+      (< sorted n)
+      (< (array-ref slots (- sorted 1)).start (array-ref slots sorted).start))
+      (+= sorted 1))
+    (when (>= sorted n) (return unit)))
   (let
     [chunk-start : i64 0]
     (while (< chunk-start n)
@@ -1429,16 +1452,6 @@
       [index : i64 0]
       (set! (array-ref files file-count) (ElfFileRange 0 64 -2 0))
       (set! file-count (+ file-count 1))
-      (when
-        (> header.section-count 0)
-        (set!
-          (array-ref files file-count)
-          (ElfFileRange
-            header.section-offset
-            (+ header.section-offset (* header.section-count 64))
-            -1
-            40))
-        (set! file-count (+ file-count 1)))
       (while (< index header.section-count)
         (let
           [section : (& s ElfSection) (& (array-ref sections index))]
@@ -1456,24 +1469,34 @@
                 (+ section.id.offset 24)))
             (set! file-count (+ file-count 1))))
         (set! index (+ index 1)))
+      ;; Objects end with the section table, so appending its range here
+      ;; usually leaves the ranges already in order.
+      (when
+        (> header.section-count 0)
+        (set!
+          (array-ref files file-count)
+          (ElfFileRange
+            header.section-offset
+            (+ header.section-offset (* header.section-count 64))
+            -1
+            40))
+        (set! file-count (+ file-count 1)))
       (sort-ranges! (&mut files) file-count)
       (set! index 1)
       (while (and check.ok (< index file-count))
-        (let
-          [left : ElfFileRange (array-ref files (- index 1))]
-          [right : ElfFileRange (array-ref files index)]
-          ;; If a payload sorts before the header at the same byte, report
-          ;; its sh_offset rather than blaming the fixed header at offset zero.
-          [bad : ElfFileRange
-            (if (and (< right.section 0) (>= left.section 0))
-              left
-              right)]
-          (set! check.section bad.section)
-          (require!
-            check
-            (<= left.end right.start)
-            (OverlappingRanges)
-            bad.field))
+        (unless
+          (<= (array-ref files (- index 1)).end (array-ref files index).start)
+          (let
+            [left : ElfFileRange (array-ref files (- index 1))]
+            [right : ElfFileRange (array-ref files index)]
+            ;; If a payload sorts before the header at the same byte, report
+            ;; its sh_offset rather than blaming the fixed header at offset zero.
+            [bad : ElfFileRange
+              (if (and (< right.section 0) (>= left.section 0))
+                left
+                right)]
+            (set! check.section bad.section)
+            (require! check false (OverlappingRanges) bad.field)))
         (set! index (+ index 1)))
       (set! check.section -1))))
 
@@ -1597,13 +1620,11 @@
                         (* index 4))
                       (+ at 6))
                     (+ at 6))]
-                (require!
-                  check
+                (unless
                   (if (< index table.info)
                     (= binding 0)
                     (not (= binding 0)))
-                  (BadSymbol)
-                  (+ at 4))
+                  (require! check false (BadSymbol) (+ at 4)))
                 (when
                   (= index 0)
                   (require!
@@ -1759,18 +1780,15 @@
                 [number : i64
                   (cast (bit-and info (cast 4294967295 : u64)) : i64)]
                 [width : i64 (relocation-width number)]
-                (require!
-                  check
+                ;; Per-record checks call out only to fail.
+                (unless
                   (< symbol table.symbol-count)
-                  (BadRelocation)
-                  (+ at 8))
-                (require!
-                  check
+                  (require! check false (BadRelocation) (+ at 8)))
+                (unless
                   (and
                     (<= offset size)
                     (or (<= width 0) (<= (cast width : u64) (- size offset))))
-                  (BadRelocation)
-                  at)
+                  (require! check false (BadRelocation) at))
                 (unless check.ok (return relocations))
                 (set!
                   (array-ref relocations (+ section.relocation-start index))
