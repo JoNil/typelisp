@@ -2,8 +2,13 @@
 (import compiler_ownership_core as own)
 (import compiler_ownership_dump as dump)
 (import compiler_dirty_arena_test_support as dirty_support)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector i64 core) as i64_vec)
 
 (define (ownership-test-id) : own.OwnershipBodyId
   (own.OwnershipBodyId (cast 11 : u64) (cast 3 : u64) (cast 2 : u64)))
@@ -1315,7 +1320,14 @@
         0
         -1))))
 
-(define (ownership-test-loan-demands?) : bool
+;; A sparse body for `ownership-loan-demands`: 23 points in five blocks, with
+;; the point offsets and cyclic flags its caller would compute.
+(defstruct OwnershipTestDemands
+  (body own.OwnershipBody)
+  (offsets (__tl_dyn-array i64))
+  (cyclic (__tl_dyn-array bool)))
+
+(define (ownership-test-demands-fixture) : OwnershipTestDemands
   (let
     [b0 : own.OwnershipBlock
       (ownership-test-block
@@ -1360,8 +1372,6 @@
     [offsets : (__tl_dyn-array i64) (__tl_make-array 0 4 10 18 22 23)]
     [cyclic : (__tl_dyn-array bool)
       (__tl_make-array false true true false false)]
-    [work : i64 0]
-    [guard-work : i64 0]
     (set!
       body.locals
       (__tl_make-array
@@ -1395,11 +1405,18 @@
         (own.OwnershipLoan 1 0 false)
         (own.OwnershipLoan 9 -1 true)))
     (set! body.loan-sources (ownership-test-sources 3 5))
+    (OwnershipTestDemands body offsets cyclic)))
+
+(define (ownership-test-loan-demands?) : bool
+  (let
+    [fixture : OwnershipTestDemands (ownership-test-demands-fixture)]
+    [work : i64 0]
+    [guard-work : i64 0]
     (and
       (match (own.ownership-loan-demands
-        (& body)
-        (& offsets)
-        (& cyclic)
+        (& fixture.body)
+        (& fixture.offsets)
+        (& fixture.cyclic)
         23
         (&mut work)
         (own.ownership-default-limits).max-work)
@@ -1431,9 +1448,9 @@
             (= (array-ref d.point-source 15) 10)
             (= (array-ref d.point-run 15) -1))])
       (match (own.ownership-loan-demands
-        (& body)
-        (& offsets)
-        (& cyclic)
+        (& fixture.body)
+        (& fixture.offsets)
+        (& fixture.cyclic)
         2147483647
         (&mut guard-work)
         4294967296)
@@ -1443,7 +1460,7 @@
             [_ false])]
         [(own.OwnershipLoanDemandsResult.Ok _) false])
       (match (own.ownership-loan-liveness
-        (& body)
+        (& fixture.body)
         (own.ownership-default-limits))
         [(own.OwnershipLoanLivenessResult.Ok _) true]
         [(own.OwnershipLoanLivenessResult.Err _) false]))))
@@ -1531,400 +1548,118 @@
     "compact loan demands preserve sparse kills, assigns, taints, and block flags"))
 
 ;; --- dirty-arena coverage for ownership-loan-demands and liveness -----------
-(define (dirty-own-pattern [index : i64]) : u8
-  (if (= index 0)
-    (cast 0xA5 : u8)
-    (cast 0x01 : u8)))
+(defmacro (dirty-own-push! [trace : Expr] [cells : Expr]) : Expr
+  `(for [index (iterator.range 0 (array-length ,cells))]
+    (i64_vec.push-ref! (&mut ,trace) (cast (array-ref ,cells index) : i64))))
 
-(defstruct DirtyOwnFixture
-  (body own.OwnershipBody)
-  (offsets (__tl_dyn-array i64))
-  (cyclic (__tl_dyn-array bool)))
-
-(define (dirty-own-demands-fixture) : DirtyOwnFixture
+;; Every defined cell of the demands (`pair-*` and `*-next` hold `pairs` rows;
+;; `point-source` and `point-run` are written where `point-kill` is set), the
+;; failure and work count at every smaller work limit, and the liveness.
+(define (dirty-own-trace) : i64_vec.Vec
   (let
-    [b0 : own.OwnershipBlock
-      (ownership-test-block
-        (__tl_make-array
-          (own.OwnershipInstruction.Initialize 5)
-          (own.OwnershipInstruction.Borrow 2)
-          (own.OwnershipInstruction.Assign 9))
-        (own.OwnershipTerminator.Branch 6 1 3))]
-    [b1 : own.OwnershipBlock
-      (ownership-test-block
-        (__tl_make-array
-          (own.OwnershipInstruction.Borrow 0)
-          (own.OwnershipInstruction.MayUseLoan 0 10)
-          (own.OwnershipInstruction.Move 10 5)
-          (own.OwnershipInstruction.MayUseLoan 0 8)
-          (own.OwnershipInstruction.Assign 8))
-        (own.OwnershipTerminator.Branch 6 2 4))]
-    [b2 : own.OwnershipBlock
-      (ownership-test-block
-        (__tl_make-array
-          (own.OwnershipInstruction.MayUseLoan 0 5)
-          (own.OwnershipInstruction.Read 5)
-          (own.OwnershipInstruction.Reborrow 1)
-          (own.OwnershipInstruction.Assign 7)
-          (own.OwnershipInstruction.MayUseLoan 1 7)
-          (own.OwnershipInstruction.Move 10 5)
-          (own.OwnershipInstruction.Assign 8))
-        (own.OwnershipTerminator.Goto 1))]
-    [b3 : own.OwnershipBlock
-      (ownership-test-block
-        (__tl_make-array
-          (own.OwnershipInstruction.ReadThrough 0 1)
-          (own.OwnershipInstruction.MayUseLoan 2 9)
-          (own.OwnershipInstruction.WriteThrough 2 9))
-        (own.OwnershipTerminator.Goto 4))]
-    [b4 : own.OwnershipBlock
-      (ownership-test-block
-        (__tl_make-array own.OwnershipInstruction 0)
-        (ownership-test-return))]
-    [body : own.OwnershipBody
-      (ownership-test-body (__tl_make-array b0 b1 b2 b3 b4))]
-    [offsets : (__tl_dyn-array i64) (__tl_make-array 0 4 10 18 22 23)]
-    [cyclic : (__tl_dyn-array bool)
-      (__tl_make-array false true true false false)]
-    (set!
-      body.locals
-      (__tl_make-array
-        (ownership-test-local 3 true)
-        (ownership-test-local 0 false)
-        (ownership-test-local 1 true)
-        (ownership-test-local 0 false)
-        (ownership-test-local 0 false)
-        (ownership-test-local 0 false)
-        (ownership-test-local 0 false)))
-    (set! body.local-sources (ownership-test-sources 7 1))
-    (set!
-      body.places
-      (__tl_make-array
-        (ownership-test-place 0 3 -1 0)
-        (ownership-test-place 0 0 0 0)
-        (ownership-test-place 0 2 0 1)
-        (ownership-test-place 0 0 2 0)
-        (ownership-test-place 0 0 2 1)
-        (ownership-test-place 1 0 -1 0)
-        (ownership-test-place 2 1 -1 0)
-        (ownership-test-place 3 0 -1 0)
-        (ownership-test-place 4 0 -1 0)
-        (ownership-test-place 5 0 -1 0)
-        (ownership-test-place 6 0 -1 0)))
-    (set! body.place-sources (ownership-test-sources 11 2))
-    (set!
-      body.loans
-      (__tl_make-array
-        (own.OwnershipLoan 1 -1 false)
-        (own.OwnershipLoan 1 0 false)
-        (own.OwnershipLoan 9 -1 true)))
-    (set! body.loan-sources (ownership-test-sources 3 5))
-    (DirtyOwnFixture body offsets cyclic)))
-
-(define (dirty-own-i64-array-eq?
-  [actual : (& actual (__tl_dyn-array i64))]
-  [expected : (& expected (__tl_dyn-array i64))]
-  [limit : i64]) : bool
-  (let
-    [length : i64 (array-length actual)]
-    [ok : bool
-      (and (= length (array-length expected)) (>= limit 0) (<= limit length))]
-    [index : i64 0]
-    (while (and ok (< index limit))
-      (let
-        [actual-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        [expected-index : i64
-          (dirty_support.test-checked-slot-index index (array-length expected))]
-        (when
-          (or
-            (< actual-index 0)
-            (< expected-index 0)
-            (!=
-              (array-ref actual actual-index)
-              (array-ref expected expected-index)))
-          (set! ok false)))
-      (set! index (+ index 1)))
-    ok))
-
-(define (dirty-own-i32-array-eq?
-  [actual : (& actual (__tl_dyn-array i32))]
-  [expected : (& expected (__tl_dyn-array i32))]) : bool
-  (let
-    [length : i64 (array-length actual)]
-    [ok : bool (= length (array-length expected))]
-    [index : i64 0]
-    (while (and ok (< index length))
-      (let
-        [actual-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        [expected-index : i64
-          (dirty_support.test-checked-slot-index index (array-length expected))]
-        (when
-          (or
-            (< actual-index 0)
-            (< expected-index 0)
-            (!=
-              (array-ref actual actual-index)
-              (array-ref expected expected-index)))
-          (set! ok false)))
-      (set! index (+ index 1)))
-    ok))
-
-(define (dirty-own-bool-array-eq?
-  [actual : (& actual (__tl_dyn-array bool))]
-  [expected : (& expected (__tl_dyn-array bool))]) : bool
-  (let
-    [length : i64 (array-length actual)]
-    [ok : bool (= length (array-length expected))]
-    [index : i64 0]
-    (while (and ok (< index length))
-      (let
-        [actual-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        [expected-index : i64
-          (dirty_support.test-checked-slot-index index (array-length expected))]
-        (when
-          (or
-            (< actual-index 0)
-            (< expected-index 0)
-            (!=
-              (array-ref actual actual-index)
-              (array-ref expected expected-index)))
-          (set! ok false)))
-      (set! index (+ index 1)))
-    ok))
-
-(define (dirty-own-u8-array-eq?
-  [actual : (& actual (__tl_dyn-array u8))]
-  [expected : (& expected (__tl_dyn-array u8))]) : bool
-  (let
-    [length : i64 (array-length actual)]
-    [ok : bool (= length (array-length expected))]
-    [index : i64 0]
-    (while (and ok (< index length))
-      (let
-        [actual-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        [expected-index : i64
-          (dirty_support.test-checked-slot-index index (array-length expected))]
-        (when
-          (or
-            (< actual-index 0)
-            (< expected-index 0)
-            (!=
-              (array-ref actual actual-index)
-              (array-ref expected expected-index)))
-          (set! ok false)))
-      (set! index (+ index 1)))
-    ok))
-
-(define (dirty-own-demand-point-eq?
-  [actual : (& actual own.OwnershipLoanDemands)]
-  [expected : (& expected own.OwnershipLoanDemands)]) : bool
-  (let
-    [count : i64 (array-length actual.point-kill)]
-    [ok : bool
-      (and
-        (= count (array-length expected.point-kill))
-        (dirty-own-i32-array-eq? (& actual.point-kill) (& expected.point-kill))
-        (dirty-own-i64-array-eq?
-          (& actual.point-pair)
-          (& expected.point-pair)
-          count)
-        (dirty-own-i64-array-eq?
-          (& actual.holder-first)
-          (& expected.holder-first)
-          (array-length actual.holder-first))
-        (dirty-own-i64-array-eq?
-          (& actual.loan-first)
-          (& expected.loan-first)
-          (array-length actual.loan-first)))]
-    [index : i64 0]
-    (while (and ok (< index count))
-      (let
-        [checked : i64 (dirty_support.test-checked-slot-index index count)]
-        (when
-          (>= checked 0)
+    [trace : i64_vec.Vec (i64_vec.new)]
+    [fixture : OwnershipTestDemands (ownership-test-demands-fixture)]
+    [full : i64 0]
+    (match (own.ownership-loan-demands
+      (& fixture.body)
+      (& fixture.offsets)
+      (& fixture.cyclic)
+      23
+      (&mut full)
+      (own.ownership-default-limits).max-work)
+      [(own.OwnershipLoanDemandsResult.Ok d)
+        (dirty-own-push! trace (slice-view d.pair-holder 0 d.pairs))
+        (dirty-own-push! trace (slice-view d.pair-loan 0 d.pairs))
+        (dirty-own-push! trace (slice-view d.pair-parent 0 d.pairs))
+        (dirty-own-push! trace (slice-view d.holder-next 0 d.pairs))
+        (dirty-own-push! trace (slice-view d.loan-next 0 d.pairs))
+        (dirty-own-push! trace d.point-pair)
+        (dirty-own-push! trace d.holder-first)
+        (dirty-own-push! trace d.loan-first)
+        (dirty-own-push! trace d.block-flags)
+        (dirty-own-push! trace d.point-kill)
+        (for [point (iterator.range 0 (array-length d.point-kill))]
           (when
-            (> (array-ref actual.point-kill checked) 0)
-            (when
-              (or
-                (!=
-                  (array-ref actual.point-source checked)
-                  (array-ref expected.point-source checked))
-                (!=
-                  (array-ref actual.point-run checked)
-                  (array-ref expected.point-run checked)))
-              (set! ok false)))))
-      (set! index (+ index 1)))
-    ok))
+            (> (array-ref d.point-kill point) 0)
+            (dirty-own-push! trace (slice-view d.point-source point 1))
+            (dirty-own-push! trace (slice-view d.point-run point 1))))
+        (for [loan (iterator.range 0 (array-length d.reissued))]
+          (i64_vec.push-ref!
+            (&mut trace)
+            (if (array-ref d.reissued loan)
+              1
+              0)))
+        (i64_vec.push-ref! (&mut trace) (cast d.active-mask : i64))
+        (test.assert-true d.has-reborrow? "the fixture reborrows")]
+      [_ (io.panic "loan demands failed at the default limit")])
+    (i64_vec.push-ref! (&mut trace) full)
+    (for [limit (iterator.range 0 full)]
+      (let
+        [work : i64 0]
+        (match (own.ownership-loan-demands
+          (& fixture.body)
+          (& fixture.offsets)
+          (& fixture.cyclic)
+          23
+          (&mut work)
+          limit)
+          [(own.OwnershipLoanDemandsResult.Err f)
+            (dirty-own-push!
+              trace
+              (array
+                work
+                (ownership-test-kind-code (& f.kind))
+                f.block
+                f.instruction
+                f.place
+                f.loan
+                f.conflicting-loan
+                f.source.path.id
+                f.source.path.bytes
+                f.source.line
+                f.source.column))
+            ;; Each fixture interns its own expansion frame, so compare text.
+            (let
+              [text : String
+                (str_cat.str-cat
+                  (& f.message)
+                  (own.ownership-expansion-text f.source.expansion))]
+              (for [index (iterator.range 0 (string.string-length (& text)))]
+                (i64_vec.push-ref!
+                  (&mut trace)
+                  (cast (string.string-ref (& text) index) : i64))))]
+          [_ (io.panic "loan demands ignored their work limit")])))
+    (match (own.ownership-loan-liveness
+      (& fixture.body)
+      (own.ownership-default-limits))
+      [(own.OwnershipLoanLivenessResult.Ok live)
+        (i64_vec.push-ref! (&mut trace) live.stride)
+        (dirty-own-push! trace live.offsets)
+        (dirty-own-push! trace live.live)
+        (dirty-own-push! trace live.local-rows)
+        (dirty-own-push! trace live.local-loans)]
+      [_ (io.panic "loan liveness failed")])
+    trace))
 
-(define (dirty-own-demand-pairs-eq?
-  [actual : (& actual own.OwnershipLoanDemands)]
-  [expected : (& expected own.OwnershipLoanDemands)]) : bool
+(define (dirty-own-core! [pattern : u8]) : unit
   (let
-    [pairs : i64 actual.pairs]
-    (and
-      (= pairs expected.pairs)
-      (dirty-own-i64-array-eq?
-        (& actual.pair-holder)
-        (& expected.pair-holder)
-        pairs)
-      (dirty-own-i64-array-eq?
-        (& actual.pair-loan)
-        (& expected.pair-loan)
-        pairs)
-      (dirty-own-i64-array-eq?
-        (& actual.pair-parent)
-        (& expected.pair-parent)
-        pairs)
-      (dirty-own-i64-array-eq?
-        (& actual.holder-next)
-        (& expected.holder-next)
-        pairs)
-      (dirty-own-i64-array-eq?
-        (& actual.loan-next)
-        (& expected.loan-next)
-        pairs)
-      (= actual.active-mask expected.active-mask)
-      (= actual.has-reborrow? expected.has-reborrow?)
-      (dirty-own-i64-array-eq?
-        (& actual.holder-first)
-        (& expected.holder-first)
-        (array-length actual.holder-first))
-      (dirty-own-i64-array-eq?
-        (& actual.loan-first)
-        (& expected.loan-first)
-        (array-length actual.loan-first))
-      (dirty-own-bool-array-eq? (& actual.reissued) (& expected.reissued))
-      (dirty-own-u8-array-eq? (& actual.block-flags) (& expected.block-flags))
-      (dirty-own-demand-point-eq? actual expected))))
-
-(define (dirty-own-liveness-eq?
-  [actual : (& actual own.OwnershipLoanLiveness)]
-  [expected : (& expected own.OwnershipLoanLiveness)]) : bool
-  (and
-    (= actual.stride expected.stride)
-    (dirty-own-i64-array-eq?
-      (& actual.offsets)
-      (& expected.offsets)
-      (array-length actual.offsets))
-    (dirty-own-i64-array-eq?
-      (& actual.live)
-      (& expected.live)
-      (array-length actual.live))
-    (dirty-own-i64-array-eq?
-      (& actual.local-rows)
-      (& expected.local-rows)
-      (array-length actual.local-rows))
-    (dirty-own-i64-array-eq?
-      (& actual.local-loans)
-      (& expected.local-loans)
-      (array-length actual.local-loans))))
-
-(define (dirty-own-demand-failure-eq?
-  [actual : (& actual own.OwnershipFailure)]
-  [expected : (& expected own.OwnershipFailure)]) : bool
-  (and
-    (=
-      (ownership-test-kind-code (& actual.kind))
-      (ownership-test-kind-code (& expected.kind)))
-    (= actual.block expected.block)
-    (= actual.instruction expected.instruction)
-    (= actual.place expected.place)
-    (= actual.loan expected.loan)
-    (= actual.conflicting-loan expected.conflicting-loan)
-    (string.eq (& actual.message) (& expected.message))
-    (= actual.source.line expected.source.line)))
-
-(define (dirty-own-core-ok? [pattern : u8]) : bool
-  (let
-    ;; Clean references before opening the dirty span.
-    [ref-fixture : DirtyOwnFixture (dirty-own-demands-fixture)]
-    [ref-work : i64 0]
-    [ref-demands : own.OwnershipLoanDemandsResult
-      (own.ownership-loan-demands
-        (& ref-fixture.body)
-        (& ref-fixture.offsets)
-        (& ref-fixture.cyclic)
-        23
-        (&mut ref-work)
-        (own.ownership-default-limits).max-work)]
-    [ref-fail-work : i64 0]
-    [ref-fail : own.OwnershipLoanDemandsResult
-      (own.ownership-loan-demands
-        (& ref-fixture.body)
-        (& ref-fixture.offsets)
-        (& ref-fixture.cyclic)
-        23
-        (&mut ref-fail-work)
-        100)]
-    [ref-liveness : own.OwnershipLoanLivenessResult
-      (own.ownership-loan-liveness
-        (& ref-fixture.body)
-        (own.ownership-default-limits))]
-    ;; Dirty run: every fixture, demand and liveness buffer lies in the span.
+    [expected : i64_vec.Vec (dirty-own-trace)]
     [span : dirty_support.TestDirtyArenaSpan
-      (dirty_support.test-dirty-arena-span 65536 pattern)]
-    [fixture : DirtyOwnFixture (dirty-own-demands-fixture)]
-    [work : i64 0]
-    [demands : own.OwnershipLoanDemandsResult
-      (own.ownership-loan-demands
-        (& fixture.body)
-        (& fixture.offsets)
-        (& fixture.cyclic)
-        23
-        (&mut work)
-        (own.ownership-default-limits).max-work)]
-    [fail-work : i64 0]
-    [fail : own.OwnershipLoanDemandsResult
-      (own.ownership-loan-demands
-        (& fixture.body)
-        (& fixture.offsets)
-        (& fixture.cyclic)
-        23
-        (&mut fail-work)
-        100)]
-    [liveness : own.OwnershipLoanLivenessResult
-      (own.ownership-loan-liveness
-        (& fixture.body)
-        (own.ownership-default-limits))]
-    [ok : bool
-      (match (& demands)
-        [(own.OwnershipLoanDemandsResult.Ok actual)
-          (match (& ref-demands)
-            [(own.OwnershipLoanDemandsResult.Ok expected)
-              (dirty-own-demand-pairs-eq? actual expected)]
-            [_ false])]
-        [_ false])]
-    [fail-ok : bool
-      (match (& fail)
-        [(own.OwnershipLoanDemandsResult.Err actual)
-          (match (& ref-fail)
-            [(own.OwnershipLoanDemandsResult.Err expected)
-              (dirty-own-demand-failure-eq? actual expected)]
-            [_ false])]
-        [(own.OwnershipLoanDemandsResult.Ok _) false])]
-    [live-ok : bool
-      (match (& liveness)
-        [(own.OwnershipLoanLivenessResult.Ok actual)
-          (match (& ref-liveness)
-            [(own.OwnershipLoanLivenessResult.Ok expected)
-              (dirty-own-liveness-eq? actual expected)]
-            [_ false])]
-        [_ false])]
-    [result : bool (and ok fail-ok live-ok)]
-    (dirty_support.test-dirty-arena-release (& span))
-    result))
-
-(define (dirty-own-core-all-ok? [pattern : u8]) : bool
-  (dirty-own-core-ok? pattern))
+      (dirty_support.test-dirty-arena-span 1000000 pattern)]
+    [actual : i64_vec.Vec (dirty-own-trace)]
+    (dirty_support.test-dirty-require-i64-eq
+      actual.len
+      expected.len
+      "ownership trace length")
+    (for [index (iterator.range 0 expected.len)]
+      (when
+        (!= (array-ref actual.slots index) (array-ref expected.slots index))
+        (dirty_support.test-dirty-require-i64-eq
+          (array-ref actual.slots index)
+          (array-ref expected.slots index)
+          (& (str_cat.str-cat "trace cell " (string.int->string index))))))
+    (dirty_support.test-dirty-arena-finish! (& span))))
 
 (test
   ownership-core-dirty-reuse
-  (test.assert-true
-    (and
-      (dirty-own-core-all-ok? (dirty-own-pattern 0))
-      (dirty-own-core-all-ok? (dirty-own-pattern 1)))
-    "loan demands, failure tails and liveness match clean references on dirty memory"))
+  (dirty_support.test-dirty-arena-each-pattern! dirty-own-core!))

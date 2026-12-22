@@ -6,7 +6,6 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_lzss as lzss)
 (import compiler_dirty_arena_test_support as dirty_support)
-(import stdlib.arena)
 
 ;; Every table of the fixed model is a complete prefix code: each symbol has a
 ;; code, no code is longer than the maximum, and the Kraft sum never exceeds
@@ -643,7 +642,8 @@
   [joined : (& joined str)]
   [history : i64]) : bool
   (let
-    [model (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))]
+    [model : lzss.CompilerLzssModel
+      (lzss.compiler-lzss-model-from-spec (& lzss.compiler-lzss-fixed-spec))]
     [raw : i64 (- (string.string-length joined) history)]
     [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
       (lzss.compiler-lzss-tokenize joined history model)]
@@ -906,476 +906,162 @@
   compiler-lzss-large-span-cache-preserved
   (unless
     (compiler-lzss-test-large-span-cache-preserved?)
-    (string.tl_oob_abort))) ;; --- dirty-arena coverage ---------------------------------------------------
+    (string.tl_oob_abort)))
 
-(define (compiler-lzss-test-dirty-pattern [index : i64]) : u8
-  (if (= index 0)
-    (cast 0xA5 : u8)
-    (cast 0x01 : u8)))
-
-;; LZSS allocates tables far larger than an explicit arena's 256 KiB first
-;; segment. Allocate uninitialized dummy arrays so the arena grows through
-;; 512 KiB, 1 MiB, 2 MiB, ... segments; each dummy leaves at least half of the
-;; new segment unused, and the span stays wholly inside that one segment.
-(define (compiler-lzss-test-dirty-span [bytes : i64] [pattern : u8]) : dirty_support.TestDirtyArenaSpan
-  (let
-    [home : i64 (arena.raw-handle (arena.current))]
-    [owner : arena.Arena (arena.make)]
-    (unsafe
-      ;; lint-allow: raw-arena-op -- dedicated dirty arena switches current.
-      (arena.set! owner))
-    (let
-      [step : i64 262144]
-      [room : i64 196608]
-      [prime : (__tl_dyn-array u8) (__tl_make-array u8 0)]
-      (while (< room bytes)
-        (let
-          [dummy : (__tl_dyn-array u8)
-            (unsafe
-              (__tl_make-array-uninit u8 step))]
-          (set! prime dummy)
-          (set! room (- (array-length prime) 64))
-          (set! step (* step 2))))
-      (let
-        [mark-object : arena.ArenaMark (arena.mark)]
-        [mark : i64 (arena.mark-raw-handle mark-object)]
-        [raw : (__tl_dyn-array u8) (__tl_make-array u8 bytes)]
-        [start : u64
-          (unsafe
-            (ptr->int (__tl_array-data raw)))]
-        [end : u64 (+ start (cast bytes : u64))]
-        (dirty_support.test-dirty-arena-fill-range! start bytes pattern)
-        (unsafe
-          ;; lint-allow: raw-arena-op -- rewind the dedicated dirty arena to its mark.
-          (arena.rewind mark-object))
-        (dirty_support.test-dirty-arena-fill-range! start bytes pattern)
-        (dirty_support.TestDirtyArenaSpan
-          home
-          (arena.raw-handle owner)
-          mark
-          start
-          end
-          pattern)))))
-
-(define (compiler-lzss-test-string-contained?
+;; --- dirty-arena coverage ----------------------------------------------------
+(define (compiler-lzss-test-require-cache-in-span
   [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [text : (& text str)]) : bool
-  (let
-    [bytes : i64 (string.string-length text)]
-    (or
-      (= bytes 0)
-      (dirty_support.test-dirty-arena-contains?
-        span
-        (unsafe
-          (ptr->int (string-data text)))
-        bytes))))
+  [cache : (& cache (__tl_dyn-array lzss.CompilerLzssDictCache))]) : unit
+  (dirty_support.test-dirty-require
+    (match (& (array-ref cache 0))
+      [(lzss.CompilerLzssDictCache.Empty) false]
+      [(lzss.CompilerLzssDictCache.Ready _ heads previous)
+        (and
+          (dirty_support.test-dirty-arena-array-contained? span u32 heads)
+          (dirty_support.test-dirty-arena-array-contained? span u32 previous))])
+    "the cache tables are outside the dirty span"))
 
-(define (compiler-lzss-test-u32-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [cells : (& cells (__tl_dyn-array u32))]) : bool
-  (let
-    [count : i64 (array-length cells)]
-    (dirty_support.test-dirty-arena-contains?
-      span
-      (unsafe
-        (ptr->int (__tl_array-data (deref cells))))
-      (* count (comptime (size-of (type u32)))))))
-
-(define (compiler-lzss-test-u8-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [cells : (& cells (__tl_dyn-array u8))]) : bool
-  (let
-    [count : i64 (array-length cells)]
-    (dirty_support.test-dirty-arena-contains?
-      span
-      (unsafe
-        (ptr->int (__tl_array-data (deref cells))))
-      (* count (comptime (size-of (type u8)))))))
-
-(define (compiler-lzss-test-tokens-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [tokens : (& tokens (__tl_dyn-array lzss.CompilerLzssToken))]) : bool
-  (let
-    [count : i64 (array-length tokens)]
-    (or
-      (= count 0)
-      (dirty_support.test-dirty-arena-contains?
-        span
-        (unsafe
-          (ptr->int (__tl_array-data (deref tokens))))
-        (* count (comptime (size-of (type lzss.CompilerLzssToken))))))))
-
-(define (compiler-lzss-test-cache-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [cache : (& cache (__tl_dyn-array lzss.CompilerLzssDictCache))]) : bool
-  (match (& (array-ref cache 0))
-    [(lzss.CompilerLzssDictCache.Empty) false]
-    [(lzss.CompilerLzssDictCache.Ready history heads previous)
-      (and
-        (= (array-length heads) 196608)
-        (compiler-lzss-test-string-contained? span history)
-        (compiler-lzss-test-u32-contained? span heads)
-        (compiler-lzss-test-u32-contained? span previous))]))
-
-;; A final allocation in the same bump arena proves every earlier allocation
-;; in this non-rewinding sequence below it, including internal buffers, stays
-;; inside the span.
-(define (compiler-lzss-test-tail-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]) : bool
-  (let
-    [probe : (__tl_dyn-array u8) (__tl_make-array u8 8)]
-    (dirty_support.test-dirty-arena-contains?
-      span
-      (unsafe
-        (ptr->int (__tl_array-data probe)))
-      8)))
-
-(define (compiler-lzss-test-decodes-to?
-  [payload : (& payload str)]
-  [history : (& history str)]
-  [source : (& source str)]) : bool
-  (let
-    [packed : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of payload)]
-    [history-bytes : (__tl_dyn-array u8)
-      (if (= (string.string-length history) 0)
-        (__tl_make-array u8 0)
-        (compiler-lzss-test-bytes-of history))]
-    (match (lzss.compiler-lzss-decode (& packed) (& history-bytes) 268435456)
-      [(Ok bytes) (compiler-lzss-test-same? (& bytes) source)]
-      [(Err _) false])))
-
-(define (compiler-lzss-test-dirty-cached-step?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [cache : (& cache (__tl_dyn-array lzss.CompilerLzssDictCache))]
-  [history : (& history str)]
-  [source : (& source str)]
-  [expected : (& expected str)]) : bool
-  (let
-    [got : String (lzss.compiler-lzss-encode-cached cache history source)]
-    (and
-      (string.eq (& got) expected)
-      (compiler-lzss-test-decodes-to? (& got) history source)
-      (compiler-lzss-test-string-contained? span (& got))
-      (compiler-lzss-test-cache-contained? span cache)
-      (compiler-lzss-test-tail-contained? span))))
-
-(define (compiler-lzss-test-dirty-cached-ok? [pattern : u8]) : bool
+;; One cache serves sources of every size on dirty storage. The encoder
+;; tokenizes under `with-scratch`, a separate arena, so of its buffers only the
+;; cache tables and the encoded string lie in the span;
+;; `compiler-lzss-test-dirty-tokenize!` covers the tokenizer's own.
+(define (compiler-lzss-test-dirty-cached! [pattern : u8]) : unit
   (let
     [history : String "dictionary-prefix-abcdefghijklmnopqrstuvwxyz-0123456789"]
-    [empty : String ""]
-    [small : String "abcabcabcabcabcabcabcabcabc"]
-    [tiny : String (compiler-lzss-test-letters 17 64 7)]
-    [medium : String (compiler-lzss-test-letters 18 800 11)]
-    [big : String (compiler-lzss-test-match-source)]
-    [large : String (compiler-lzss-test-noise 1919 17000)]
-    [ref-empty : String (lzss.compiler-lzss-encode (& history) (& empty))]
-    [ref-small : String (lzss.compiler-lzss-encode (& history) (& small))]
-    [ref-tiny : String (lzss.compiler-lzss-encode (& history) (& tiny))]
-    [ref-medium : String (lzss.compiler-lzss-encode (& history) (& medium))]
-    [ref-big : String (lzss.compiler-lzss-encode (& history) (& big))]
-    [ref-large : String (lzss.compiler-lzss-encode (& history) (& large))]
+    [window : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& history))]
+    [sources : (__tl_dyn-array String)
+      (__tl_make-array
+        ""
+        "abcabcabcabcabcabcabcabcabc"
+        (compiler-lzss-test-letters 17 64 7)
+        (compiler-lzss-test-letters 18 800 11)
+        (compiler-lzss-test-match-source)
+        (compiler-lzss-test-noise 1919 17000))]
+    [references : (__tl_dyn-array String) (__tl_make-array String 0)]
+    [_references : unit
+      (for [source (& sources)]
+        (__tl_array-push!
+          references
+          (lzss.compiler-lzss-encode (& history) source)))]
     [span : dirty_support.TestDirtyArenaSpan
-      (compiler-lzss-test-dirty-span 2000000 pattern)]
+      (dirty_support.test-dirty-arena-span 2000000 pattern)]
     [cache : (__tl_dyn-array lzss.CompilerLzssDictCache)
       (__tl_make-array lzss.CompilerLzssDictCache.Empty)]
-    [step-empty : bool
-      (compiler-lzss-test-dirty-cached-step?
-        (& span)
-        (& cache)
-        (& history)
-        (& empty)
-        (& ref-empty))]
-    [step-small : bool
-      (compiler-lzss-test-dirty-cached-step?
-        (& span)
-        (& cache)
-        (& history)
-        (& small)
-        (& ref-small))]
-    [step-tiny : bool
-      (compiler-lzss-test-dirty-cached-step?
-        (& span)
-        (& cache)
-        (& history)
-        (& tiny)
-        (& ref-tiny))]
-    [step-medium : bool
-      (compiler-lzss-test-dirty-cached-step?
-        (& span)
-        (& cache)
-        (& history)
-        (& medium)
-        (& ref-medium))]
-    [step-big : bool
-      (compiler-lzss-test-dirty-cached-step?
-        (& span)
-        (& cache)
-        (& history)
-        (& big)
-        (& ref-big))]
-    [step-large : bool
-      (compiler-lzss-test-dirty-cached-step?
-        (& span)
-        (& cache)
-        (& history)
-        (& large)
-        (& ref-large))]
-    [ok : bool
-      (and
-        step-empty
-        step-small
-        step-tiny
-        step-medium
-        step-big
-        step-large
-        (compiler-lzss-test-tail-contained? (& span)))]
-    (dirty_support.test-dirty-arena-release (& span))
-    ok))
+    (for [index (iterator.range 0 (array-length sources))]
+      (let
+        [source : (& sources str) (& (array-ref sources index))]
+        [got : String
+          (lzss.compiler-lzss-encode-cached (& cache) (& history) source)]
+        [packed : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& got))]
+        (dirty_support.test-dirty-require
+          (string.eq (& got) (& (array-ref references index)))
+          "cached encoding differs")
+        (dirty_support.test-dirty-require
+          (match (lzss.compiler-lzss-decode (& packed) (& window) 268435456)
+            [(Ok bytes) (compiler-lzss-test-same? (& bytes) source)]
+            [(Err _) false])
+          "cached encoding does not round-trip")
+        (compiler-lzss-test-require-cache-in-span (& span) (& cache))))
+    (dirty_support.test-dirty-arena-finish! (& span))))
 
-(define (compiler-lzss-test-token-seq-eq?
+;; The price rows leave the columns below the minimum match unwritten.
+(define (compiler-lzss-test-require-prices-eq
+  [actual : (& actual (__tl_dyn-array u8))]
+  [expected : (& expected (__tl_dyn-array u8))]) : unit
+  (dirty_support.test-dirty-require-i64-eq
+    (array-length actual)
+    (array-length expected)
+    "price count")
+  (for [index (iterator.range 0 (array-length expected))]
+    (when
+      (>=
+        (% index (lzss.compiler-lzss-price-stride))
+        (lzss.compiler-lzss-min-match))
+      (dirty_support.test-dirty-require-i64-eq
+        (cast (array-ref actual index) : i64)
+        (cast (array-ref expected index) : i64)
+        "match price"))))
+
+(define (compiler-lzss-test-require-tokens-eq
   [actual : (& actual (__tl_dyn-array lzss.CompilerLzssToken))]
-  [expected : (& expected (__tl_dyn-array lzss.CompilerLzssToken))]) : bool
-  (let
-    [length : i64 (array-length actual)]
-    [index : i64 0]
-    [ok : bool (= length (array-length expected))]
-    (while (and ok (< index length))
-      (let
-        [actual-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        [expected-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        (if (or (< actual-index 0) (< expected-index 0))
-          (set! ok false)
-          (let
-            [actual-token : lzss.CompilerLzssToken
-              (array-ref actual actual-index)]
-            [expected-token : lzss.CompilerLzssToken
-              (array-ref expected expected-index)]
-            (when
-              (or
-                (!= actual-token.symbol expected-token.symbol)
-                (!= actual-token.length expected-token.length)
-                (!= actual-token.distance expected-token.distance))
-              (set! ok false)))))
-      (set! index (+ index 1)))
-    ok))
+  [expected : (& expected (__tl_dyn-array lzss.CompilerLzssToken))]) : unit
+  (dirty_support.test-dirty-require-i64-eq
+    (array-length actual)
+    (array-length expected)
+    "token count")
+  (for [index (iterator.range 0 (array-length expected))]
+    (let
+      [left : lzss.CompilerLzssToken (array-ref actual index)]
+      [right : lzss.CompilerLzssToken (array-ref expected index)]
+      (dirty_support.test-dirty-require
+        (and
+          (= left.symbol right.symbol)
+          (= left.length right.length)
+          (= left.distance right.distance))
+        "token differs"))))
 
-(define (compiler-lzss-test-u8-seq-eq?
-  [actual : (& actual (__tl_dyn-array u8))]
-  [expected : (& expected (__tl_dyn-array u8))]
-  [defined-start : i64]) : bool
-  (let
-    [length : i64 (array-length actual)]
-    [index : i64 defined-start]
-    [ok : bool (= length (array-length expected))]
-    (while (and ok (< index length))
-      (let
-        [actual-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        [expected-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        (if (or (< actual-index 0) (< expected-index 0))
-          (set! ok false)
-          (when
-            (!=
-              (array-ref actual actual-index)
-              (array-ref expected expected-index))
-            (set! ok false))))
-      (set! index (+ index 1)))
-    ok))
-
-(define (compiler-lzss-test-prices-eq?
-  [actual : (& actual (__tl_dyn-array u8))]
-  [expected : (& expected (__tl_dyn-array u8))]
-  [slots : i64]) : bool
-  (let
-    [stride : i64 (lzss.compiler-lzss-price-stride)]
-    [length : i64 (array-length actual)]
-    [row : i64 0]
-    [ok : bool
-      (and (= length (array-length expected)) (= length (* (+ slots 1) stride)))]
-    (while (and ok (<= row slots))
-      (let
-        [at : i64 (lzss.compiler-lzss-min-match)]
-        (while (and ok (< at stride))
-          (let
-            [index : i64 (+ (* row stride) at)]
-            [checked : i64 (dirty_support.test-checked-slot-index index length)]
-            (when
-              (or
-                (< checked 0)
-                (!= (array-ref actual checked) (array-ref expected checked)))
-              (set! ok false)))
-          (set! at (+ at 1))))
-      (set! row (+ row 1)))
-    ok))
-
-(define (compiler-lzss-test-dirty-tokenize-ok? [pattern : u8]) : bool
+;; Tokenize `history` + `source` straight in the span, first with an empty
+;; cache, then twice with the cache an encode filled.
+(define (compiler-lzss-test-dirty-tokenize-case!
+  [pattern : u8]
+  [bytes : i64]
+  [history : (& str)]
+  [source : (& str)]) : unit
+  ;; The encoder's lazy global model must not land in the span.
   (lzss.compiler-lzss-fixed-model-ensure!)
   (let
-    [empty : String ""]
-    [small-history : String "history-window: the quick brown fox"]
-    [small-source : String
-      "the quick brown fox jumps over the lazy dog; the quick brown fox"]
-    [small-joined : String
-      (str_cat.str-cat
-        (string.copy (& small-history))
-        (string.copy (& small-source)))]
-    [large-source : String (compiler-lzss-test-noise 31337 17000)]
-    [large-joined : String
-      (str_cat.str-cat
-        (string.copy (& small-history))
-        (string.copy (& large-source)))]
-    [slots-small : i64
-      (+
-        (lzss.compiler-lzss-distance-slot
-          (if (<
-            (string.string-length (& small-joined))
-            (lzss.compiler-lzss-window))
-            (+ (string.string-length (& small-joined)) 1)
-            (lzss.compiler-lzss-window)))
-        1)]
-    [slots-large : i64
-      (+
-        (lzss.compiler-lzss-distance-slot
-          (if (<
-            (string.string-length (& large-joined))
-            (lzss.compiler-lzss-window))
-            (+ (string.string-length (& large-joined)) 1)
-            (lzss.compiler-lzss-window)))
-        1)]
-    [ref-prices-small : (__tl_dyn-array u8)
-      (lzss.compiler-lzss-match-prices
-        (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))
-        (+ (string.string-length (& small-joined)) 1))]
-    [ref-prices-large : (__tl_dyn-array u8)
-      (lzss.compiler-lzss-match-prices
-        (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))
-        (+ (string.string-length (& large-joined)) 1))]
-    [ref-tokens-empty : (__tl_dyn-array lzss.CompilerLzssToken)
-      (lzss.compiler-lzss-tokenize
-        (& empty)
-        0
-        (& (array-ref lzss.compiler-lzss-fixed-model-cell 0)))]
-    [ref-tokens-small : (__tl_dyn-array lzss.CompilerLzssToken)
-      (lzss.compiler-lzss-tokenize
-        (& small-joined)
-        (string.string-length (& small-history))
-        (& (array-ref lzss.compiler-lzss-fixed-model-cell 0)))]
-    [ref-tokens-large : (__tl_dyn-array lzss.CompilerLzssToken)
-      (lzss.compiler-lzss-tokenize
-        (& large-joined)
-        (string.string-length (& small-history))
-        (& (array-ref lzss.compiler-lzss-fixed-model-cell 0)))]
-    ;; Empty: fresh cache on dirty storage.
-    [span-empty : dirty_support.TestDirtyArenaSpan
-      (compiler-lzss-test-dirty-span 1000000 pattern)]
-    [cache-empty : (__tl_dyn-array lzss.CompilerLzssDictCache)
+    [model : lzss.CompilerLzssModel
+      (lzss.compiler-lzss-model-from-spec (& lzss.compiler-lzss-fixed-spec))]
+    [base : i64 (string.string-length history)]
+    [joined : String (str_cat.str-cat history source)]
+    [distance : i64 (+ (string.string-length (& joined)) 1)]
+    [prices : (__tl_dyn-array u8)
+      (lzss.compiler-lzss-match-prices (& model) distance)]
+    [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
+      (lzss.compiler-lzss-tokenize (& joined) base (& model))]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span bytes pattern)]
+    [cache : (__tl_dyn-array lzss.CompilerLzssDictCache)
       (__tl_make-array lzss.CompilerLzssDictCache.Empty)]
-    [tokens-empty : (__tl_dyn-array lzss.CompilerLzssToken)
-      (lzss.compiler-lzss-tokenize-into
-        (& empty)
-        0
-        (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))
-        (& (array-ref cache-empty 0)))]
-    [empty-ok : bool
-      (and
-        (compiler-lzss-test-token-seq-eq? (& tokens-empty) (& ref-tokens-empty))
-        (compiler-lzss-test-tokens-contained? (& span-empty) (& tokens-empty))
-        (compiler-lzss-test-tail-contained? (& span-empty)))]
-    [_release-empty : unit
-      (dirty_support.test-dirty-arena-release (& span-empty))]
-    ;; Small: Empty then Ready (<= 16384)
-    [span-small : dirty_support.TestDirtyArenaSpan
-      (compiler-lzss-test-dirty-span 1000000 pattern)]
-    [cache-small : (__tl_dyn-array lzss.CompilerLzssDictCache)
-      (__tl_make-array lzss.CompilerLzssDictCache.Empty)]
-    [_seed-small : String
-      (lzss.compiler-lzss-encode-cached
-        (& cache-small)
-        (& small-history)
-        (& small-source))]
-    [prices-small : (__tl_dyn-array u8)
-      (lzss.compiler-lzss-match-prices
-        (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))
-        (+ (string.string-length (& small-joined)) 1))]
-    [tokens-small-1 : (__tl_dyn-array lzss.CompilerLzssToken)
-      (lzss.compiler-lzss-tokenize-into
-        (& small-joined)
-        (string.string-length (& small-history))
-        (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))
-        (& (array-ref cache-small 0)))]
-    [tokens-small-2 : (__tl_dyn-array lzss.CompilerLzssToken)
-      (lzss.compiler-lzss-tokenize-into
-        (& small-joined)
-        (string.string-length (& small-history))
-        (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))
-        (& (array-ref cache-small 0)))]
-    [small-ok : bool
-      (and
-        (compiler-lzss-test-prices-eq?
-          (& prices-small)
-          (& ref-prices-small)
-          slots-small)
-        (compiler-lzss-test-u8-contained? (& span-small) (& prices-small))
-        (compiler-lzss-test-token-seq-eq?
-          (& tokens-small-1)
-          (& ref-tokens-small))
-        (compiler-lzss-test-token-seq-eq?
-          (& tokens-small-2)
-          (& ref-tokens-small))
-        (compiler-lzss-test-tokens-contained? (& span-small) (& tokens-small-2))
-        (compiler-lzss-test-cache-contained? (& span-small) (& cache-small))
-        (compiler-lzss-test-tail-contained? (& span-small)))]
-    [_release-small : unit
-      (dirty_support.test-dirty-arena-release (& span-small))]
-    ;; Large: Empty then Ready (> 16384) with the copy-on-write head table.
-    [span-large : dirty_support.TestDirtyArenaSpan
-      (compiler-lzss-test-dirty-span 3500000 pattern)]
-    [cache-large : (__tl_dyn-array lzss.CompilerLzssDictCache)
-      (__tl_make-array lzss.CompilerLzssDictCache.Empty)]
-    [_seed-large : String
-      (lzss.compiler-lzss-encode-cached
-        (& cache-large)
-        (& small-history)
-        (& large-source))]
-    [prices-large : (__tl_dyn-array u8)
-      (lzss.compiler-lzss-match-prices
-        (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))
-        (+ (string.string-length (& large-joined)) 1))]
-    [tokens-large-1 : (__tl_dyn-array lzss.CompilerLzssToken)
-      (lzss.compiler-lzss-tokenize-into
-        (& large-joined)
-        (string.string-length (& small-history))
-        (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))
-        (& (array-ref cache-large 0)))]
-    [large-ok : bool
-      (and
-        (compiler-lzss-test-prices-eq?
-          (& prices-large)
-          (& ref-prices-large)
-          slots-large)
-        (compiler-lzss-test-u8-contained? (& span-large) (& prices-large))
-        (compiler-lzss-test-token-seq-eq?
-          (& tokens-large-1)
-          (& ref-tokens-large))
-        (compiler-lzss-test-tokens-contained? (& span-large) (& tokens-large-1))
-        (compiler-lzss-test-cache-contained? (& span-large) (& cache-large))
-        (compiler-lzss-test-tail-contained? (& span-large)))]
-    [_release-large : unit
-      (dirty_support.test-dirty-arena-release (& span-large))]
-    (and empty-ok small-ok large-ok)))
+    (compiler-lzss-test-require-prices-eq
+      (& (lzss.compiler-lzss-match-prices (& model) distance))
+      (& prices))
+    (for [round (iterator.range 0 3)]
+      (when
+        (and (= round 1) (> base 0))
+        (let
+          [_seed : String
+            (lzss.compiler-lzss-encode-cached (& cache) history source)]
+          (compiler-lzss-test-require-cache-in-span (& span) (& cache))))
+      (compiler-lzss-test-require-tokens-eq
+        (&
+          (lzss.compiler-lzss-tokenize-into
+            (& joined)
+            base
+            (& model)
+            (& (array-ref cache 0))))
+        (& tokens)))
+    (dirty_support.test-dirty-arena-finish! (& span))))
 
-(define (compiler-lzss-test-dirty-ok? [pattern : u8]) : bool
-  (and
-    (compiler-lzss-test-dirty-cached-ok? pattern)
-    (compiler-lzss-test-dirty-tokenize-ok? pattern)))
+;; Above 16384 bytes the tokenizer copies the cached head table.
+(define (compiler-lzss-test-dirty-tokenize! [pattern : u8]) : unit
+  (let
+    [history : String "history-window: the quick brown fox"]
+    (compiler-lzss-test-dirty-tokenize-case! pattern 3500000 "" "")
+    (compiler-lzss-test-dirty-tokenize-case!
+      pattern
+      2000000
+      (& history)
+      "the quick brown fox jumps over the lazy dog; the quick brown fox")
+    (compiler-lzss-test-dirty-tokenize-case!
+      pattern
+      6500000
+      (& history)
+      (& (compiler-lzss-test-noise 31337 17000)))))
 
 (test
   compiler-lzss-dirty-reuse
-  (unless
-    (and
-      (compiler-lzss-test-dirty-ok? (compiler-lzss-test-dirty-pattern 0))
-      (compiler-lzss-test-dirty-ok? (compiler-lzss-test-dirty-pattern 1)))
-    (string.tl_oob_abort)))
+  (dirty_support.test-dirty-arena-each-pattern!
+    compiler-lzss-test-dirty-cached!)
+  (dirty_support.test-dirty-arena-each-pattern!
+    compiler-lzss-test-dirty-tokenize!))

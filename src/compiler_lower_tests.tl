@@ -9,6 +9,7 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_diagnostic as cdiag)
 (import compiler_ir_types as ir)
+(import compiler_ir_text as irt)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
@@ -25332,730 +25333,269 @@
       "compiler-lower-state-reset! clears dense LowerNameCache and LowerTypeCache")))
 
 ;; --- dirty-arena coverage: IR builders and reachable blocks ------------------
-(define (dirty-ir-pattern [index : i64]) : u8
-  (if (= index 0)
-    (cast 0xA5 : u8)
-    (cast 0x01 : u8)))
+(define (dirty-ir-require-text
+  [actual : (& str)]
+  [expected : (& str)]
+  [message : (& str)]) : unit
+  (dirty_support.test-dirty-require
+    (string.eq actual expected)
+    (& (str_cat.str-cat message ": expected\n" expected "\nfound\n" actual))))
 
-(define (dirty-ir-tail-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]) : bool
+(define (dirty-ir-instructions) : String
+  "  %1 = mov 10 : i64
+  %2 = mov 20 : i64
+  %3 = mov %2 : i64
+  jump dirty.ir.exit
+  return %3
+")
+
+(define (dirty-ir-blocks) : String
+  "dirty.ir.a:
+  %1 = mov 10 : i64
+  jump dirty.ir.b
+
+dirty.ir.b:
+  return %1
+
+dirty.ir.c:
+")
+
+(define (dirty-ir-instruction-builders! [pattern : u8]) : unit
   (let
-    [probe : (__tl_dyn-array u8) (__tl_make-array u8 8)]
-    (dirty_support.test-dirty-arena-contains?
-      span
-      (unsafe
-        (ptr->int (__tl_array-data probe)))
-      8)))
-
-(define (dirty-ir-array-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [address : u64]
-  [bytes : i64]) : bool
-  (dirty_support.test-dirty-arena-contains? span address bytes))
-
-(define (dirty-ir-value-eq?
-  [actual : (& actual ir.CompilerIrValue)]
-  [expected : (& expected ir.CompilerIrValue)]) : bool
-  (string.eq
-    (ir.compiler-ir-value-render actual)
-    (ir.compiler-ir-value-render expected)))
-
-(define (dirty-ir-type-i64? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(ast.AstType.I64) true]
-    [_ false]))
-
-(define (dirty-ir-type-bool? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(ast.AstType.Bool) true]
-    [_ false]))
-
-(define (dirty-ir-instr-eq?
-  [actual : (& actual ir.CompilerIrInstr)]
-  [expected : (& expected ir.CompilerIrInstr)]) : bool
-  (match actual
-    [(ir.CompilerIrInstr.Mov dst value ty)
-      (match expected
-        [(ir.CompilerIrInstr.Mov dst2 value2 ty2)
-          (and
-            (= dst dst2)
-            (dirty-ir-type-i64? (& ty))
-            (dirty-ir-type-i64? (& ty2))
-            (dirty-ir-value-eq? (& value) (& value2)))]
-        [_ false])]
-    [(ir.CompilerIrInstr.Jump label)
-      (match expected
-        [(ir.CompilerIrInstr.Jump label2) (= label label2)]
-        [_ false])]
-    [(ir.CompilerIrInstr.Return value)
-      (match expected
-        [(ir.CompilerIrInstr.Return value2)
-          (string.eq
-            (ir.compiler-ir-maybe-value-render (& value))
-            (ir.compiler-ir-maybe-value-render (& value2)))]
-        [_ false])]
-    [(ir.CompilerIrInstr.Branch cond yes no)
-      (match expected
-        [(ir.CompilerIrInstr.Branch cond2 yes2 no2)
-          (and (= yes yes2) (= no no2) (dirty-ir-value-eq? (& cond) (& cond2)))]
-        [_ false])]
-    [_ false]))
-
-(define (dirty-ir-instr-seq-eq?
-  [actual : (& actual ir.CompilerIrInstrSeq)]
-  [expected : (& expected ir.CompilerIrInstrSeq)]) : bool
-  (let
-    [length : i64 actual.len]
-    [index : i64 0]
-    [ok : bool (= length expected.len)]
-    (while (and ok (< index length))
-      (let
-        [actual-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        [expected-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        (if (or (< actual-index 0) (< expected-index 0))
-          (set! ok false)
-          (when
-            (not
-              (dirty-ir-instr-eq?
-                (ir.compiler-ir-instr-seq-borrow actual actual-index)
-                (ir.compiler-ir-instr-seq-borrow expected expected-index)))
-            (set! ok false))))
-      (set! index (+ index 1)))
-    ok))
-
-(define (dirty-ir-value-seq-eq?
-  [actual : (& actual ir.CompilerIrValueSeq)]
-  [expected : (& expected ir.CompilerIrValueSeq)]) : bool
-  (let
-    [length : i64 actual.len]
-    [index : i64 0]
-    [ok : bool (= length expected.len)]
-    (while (and ok (< index length))
-      (let
-        [actual-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        [expected-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        (if (or (< actual-index 0) (< expected-index 0))
-          (set! ok false)
-          (when
-            (not
-              (dirty-ir-value-eq?
-                (ir.compiler-ir-value-seq-borrow actual actual-index)
-                (ir.compiler-ir-value-seq-borrow expected expected-index)))
-            (set! ok false))))
-      (set! index (+ index 1)))
-    ok))
-
-(define (dirty-ir-param-eq?
-  [actual : (& actual ir.CompilerIrParam)]
-  [expected : (& expected ir.CompilerIrParam)]) : bool
-  (match actual
-    [(ir.CompilerIrParam.Param name ty id)
-      (match expected
-        [(ir.CompilerIrParam.Param name2 ty2 id2)
-          (and
-            (= id id2)
-            (string.eq name name2)
-            (or
-              (and (dirty-ir-type-i64? (& ty)) (dirty-ir-type-i64? (& ty2)))
-              (and (dirty-ir-type-bool? (& ty)) (dirty-ir-type-bool? (& ty2)))))])]))
-
-(define (dirty-ir-param-seq-eq?
-  [actual : (& actual ir.CompilerIrParamSeq)]
-  [expected : (& expected ir.CompilerIrParamSeq)]) : bool
-  (let
-    [length : i64 actual.len]
-    [index : i64 0]
-    [ok : bool (= length expected.len)]
-    (while (and ok (< index length))
-      (let
-        [actual-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        [expected-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        (if (or (< actual-index 0) (< expected-index 0))
-          (set! ok false)
-          (when
-            (not
-              (dirty-ir-param-eq?
-                (ir.compiler-ir-param-seq-borrow actual actual-index)
-                (ir.compiler-ir-param-seq-borrow expected expected-index)))
-            (set! ok false))))
-      (set! index (+ index 1)))
-    ok))
-
-(define (dirty-ir-spmd-arg-eq?
-  [actual : (& actual ir.CompilerIrSpmdCallArg)]
-  [expected : (& expected ir.CompilerIrSpmdCallArg)]) : bool
-  (match actual
-    [(ir.CompilerIrSpmdCallArg.Arg class value ty)
-      (match expected
-        [(ir.CompilerIrSpmdCallArg.Arg class2 value2 ty2)
-          (and
-            (dirty-ir-type-i64? (& ty))
-            (dirty-ir-type-i64? (& ty2))
-            (ir.compiler-ir-spmd-value-class-eq? class class2)
-            (dirty-ir-value-eq? (& value) (& value2)))])]))
-
-(define (dirty-ir-spmd-arg-seq-eq?
-  [actual : (& actual ir.CompilerIrSpmdCallArgSeq)]
-  [expected : (& expected ir.CompilerIrSpmdCallArgSeq)]) : bool
-  (let
-    [length : i64 actual.len]
-    [index : i64 0]
-    [ok : bool (= length expected.len)]
-    (while (and ok (< index length))
-      (let
-        [actual-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        [expected-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        (if (or (< actual-index 0) (< expected-index 0))
-          (set! ok false)
-          (when
-            (not
-              (dirty-ir-spmd-arg-eq?
-                (& (array-ref actual.slots actual-index))
-                (& (array-ref expected.slots expected-index))))
-            (set! ok false))))
-      (set! index (+ index 1)))
-    ok))
-
-(define (dirty-ir-block-seq-eq?
-  [actual : (& actual ir.CompilerIrBlockSeq)]
-  [expected : (& expected ir.CompilerIrBlockSeq)]) : bool
-  (let
-    [length : i64 actual.len]
-    [index : i64 0]
-    [ok : bool (= length expected.len)]
-    (while (and ok (< index length))
-      (let
-        [actual-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        [expected-index : i64
-          (dirty_support.test-checked-slot-index index length)]
-        (if (or (< actual-index 0) (< expected-index 0))
-          (set! ok false)
-          (match (ir.compiler-ir-block-seq-borrow actual actual-index)
-            [(ir.CompilerIrBlock.Block alabel ains)
-              (match (ir.compiler-ir-block-seq-borrow expected expected-index)
-                [(ir.CompilerIrBlock.Block elabel eins)
-                  (when
-                    (or
-                      (not
-                        (string.eq
-                          (ir.compiler-ir-label-text alabel)
-                          (ir.compiler-ir-label-text elabel)))
-                      (not (dirty-ir-instr-seq-eq? ains eins)))
-                    (set! ok false))])])))
-      (set! index (+ index 1)))
-    ok))
-
-(define (dirty-ir-instr-seq-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [seq : (& seq ir.CompilerIrInstrSeq)]) : bool
-  (dirty-ir-array-contained?
-    span
-    (unsafe
-      (ptr->int (__tl_array-data seq.slots)))
-    (* (array-length seq.slots) (comptime (size-of (type ir.CompilerIrInstr))))))
-
-(define (dirty-ir-value-seq-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [seq : (& seq ir.CompilerIrValueSeq)]) : bool
-  (dirty-ir-array-contained?
-    span
-    (unsafe
-      (ptr->int (__tl_array-data seq.slots)))
-    (* (array-length seq.slots) (comptime (size-of (type ir.CompilerIrValue))))))
-
-(define (dirty-ir-param-seq-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [seq : (& seq ir.CompilerIrParamSeq)]) : bool
-  (dirty-ir-array-contained?
-    span
-    (unsafe
-      (ptr->int (__tl_array-data seq.slots)))
-    (* (array-length seq.slots) (comptime (size-of (type ir.CompilerIrParam))))))
-
-(define (dirty-ir-spmd-arg-seq-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [seq : (& seq ir.CompilerIrSpmdCallArgSeq)]) : bool
-  (dirty-ir-array-contained?
-    span
-    (unsafe
-      (ptr->int (__tl_array-data seq.slots)))
-    (*
-      (array-length seq.slots)
-      (comptime (size-of (type ir.CompilerIrSpmdCallArg))))))
-
-(define (dirty-ir-block-seq-contained?
-  [span : (& span dirty_support.TestDirtyArenaSpan)]
-  [seq : (& seq ir.CompilerIrBlockSeq)]) : bool
-  (dirty-ir-array-contained?
-    span
-    (unsafe
-      (ptr->int (__tl_array-data seq.slots)))
-    (* (array-length seq.slots) (comptime (size-of (type ir.CompilerIrBlock))))))
-
-(define (dirty-ir-value-builder-push2
-  [builder : (&mut builder ir.CompilerIrValueBuilder)]) : unit
-  (ir.compiler-ir-value-builder-push! builder (ir.CompilerIrValue.Var 10))
-  (ir.compiler-ir-value-builder-push! builder (ir.CompilerIrValue.Var 20)))
-
-(define (dirty-ir-instr-builder-push5
-  [builder : (&mut builder ir.CompilerIrInstrBuilder)]) : unit
-  (ir.compiler-ir-instr-builder-push!
-    builder
-    (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.I64 10) (ast.AstType.I64)))
-  (ir.compiler-ir-instr-builder-push!
-    builder
-    (ir.CompilerIrInstr.Mov 2 (ir.CompilerIrValue.I64 20) (ast.AstType.I64)))
-  (ir.compiler-ir-instr-builder-push!
-    builder
-    (ir.CompilerIrInstr.Mov 3 (ir.CompilerIrValue.Var 2) (ast.AstType.I64)))
-  (ir.compiler-ir-instr-builder-push! builder (ir.CompilerIrInstr.Jump 77))
-  (ir.compiler-ir-instr-builder-push!
-    builder
-    (ir.CompilerIrInstr.Return
-      (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 3)))))
-
-(define (dirty-ir-reachable-fixture) : ir.CompilerIrBlockBuilder
-  (let
-    [entry : i64 (ir.compiler-ir-label "dirty.reach.entry")]
-    [keep : i64 (ir.compiler-ir-label "dirty.reach.keep")]
-    [done : i64 (ir.compiler-ir-label "dirty.reach.done")]
-    [dead : i64 (ir.compiler-ir-label "dirty.reach.dead")]
-    [dead2 : i64 (ir.compiler-ir-label "dirty.reach.dead2")]
-    [empty-inputs : ir.CompilerIrPhiInputSeq
-      (ir.compiler-ir-phi-input-seq-empty)]
-    [one-input : ir.CompilerIrPhiInputSeq
-      (ir.compiler-ir-phi-input-seq-prepend
-        (ir.CompilerIrValue.Var 0)
-        entry
-        (& empty-inputs))]
-    [two-inputs : ir.CompilerIrPhiInputSeq
-      (ir.compiler-ir-phi-input-seq-prepend
-        (ir.CompilerIrValue.Var 2)
-        dead
-        (& one-input))]
-    [builder : ir.CompilerIrBlockBuilder
-      (ir.compiler-ir-block-builder-with-capacity 1)]
-    (ir.compiler-ir-block-builder-push!
-      (&mut builder)
-      (ir.CompilerIrBlock.Block
-        entry
-        (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Jump keep))))
-    (ir.compiler-ir-block-builder-push!
-      (&mut builder)
-      (ir.CompilerIrBlock.Block
-        keep
-        (ir.compiler-ir-instr-seq2
-          (ir.CompilerIrInstr.Phi 1 two-inputs (ast.AstType.I64))
-          (ir.CompilerIrInstr.Jump done))))
-    (ir.compiler-ir-block-builder-push!
-      (&mut builder)
-      (ir.CompilerIrBlock.Block
-        done
-        (ir.compiler-ir-instr-seq1
-          (ir.CompilerIrInstr.Return
-            (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 1))))))
-    (ir.compiler-ir-block-builder-push!
-      (&mut builder)
-      (ir.CompilerIrBlock.Block
-        dead
-        (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Jump keep))))
-    (ir.compiler-ir-block-builder-push!
-      (&mut builder)
-      (ir.CompilerIrBlock.Block
-        dead2
-        (ir.compiler-ir-instr-seq1
-          (ir.CompilerIrInstr.Return (ir.CompilerIrMaybeValue.No)))))
-    builder))
-
-(define (dirty-ir-block-builder-signature
-  [builder : (& builder ir.CompilerIrBlockBuilder)]) : String
-  (let
-    [out : String ""]
-    [index : i64 0]
-    (while (< index builder.len)
-      (let
-        [checked : i64
-          (dirty_support.test-checked-slot-index index builder.len)]
-        (when
-          (>= checked 0)
-          (match (& (array-ref builder.slots checked))
-            [(ir.CompilerIrBlock.Block label instrs)
-              (let
-                [phis : i64 0]
-                [ins : i64 0]
-                (while (< ins instrs.len)
-                  (match (ir.compiler-ir-instr-seq-borrow instrs ins)
-                    [(ir.CompilerIrInstr.Phi _ inputs _)
-                      (+= phis (cast inputs.len : i64))]
-                    [_ unit])
-                  (set! ins (+ ins 1)))
-                (set!
-                  out
-                  (str_cat.str-cat
-                    out
-                    "|"
-                    (ir.compiler-ir-label-text label)
-                    ":"
-                    (string.int->string instrs.len)
-                    ":"
-                    (string.int->string phis))))])))
-      (set! index (+ index 1)))
-    out))
-
-(define (dirty-ir-builders-ok? [pattern : u8]) : bool
-  (let
-    ;; Reference outputs built on clean memory before the dirty span.
-    [ref-instr-builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity 0)]
-    [_ref-instr-push : unit
-      (dirty-ir-instr-builder-push5 (&mut ref-instr-builder))]
-    [ref-instr : ir.CompilerIrInstrSeq
-      (ir.compiler-ir-instr-builder-to-seq ref-instr-builder)]
-    [ref-range-builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity 3)]
-    [_ref-range-push : unit
-      (begin
-        (ir.compiler-ir-instr-builder-push!
-          (&mut ref-range-builder)
-          (ir.CompilerIrInstr.Mov
-            2
-            (ir.CompilerIrValue.I64 20)
-            (ast.AstType.I64)))
-        (ir.compiler-ir-instr-builder-push!
-          (&mut ref-range-builder)
-          (ir.CompilerIrInstr.Mov
-            3
-            (ir.CompilerIrValue.Var 2)
-            (ast.AstType.I64)))
-        (ir.compiler-ir-instr-builder-push!
-          (&mut ref-range-builder)
-          (ir.CompilerIrInstr.Jump 77)))]
-    [ref-range : ir.CompilerIrInstrSeq
-      (ir.compiler-ir-instr-builder-to-seq ref-range-builder)]
-    [ref-value-trim-builder : ir.CompilerIrValueBuilder
-      (ir.compiler-ir-value-builder-with-capacity 4)]
-    [_ref-value-trim-push2 : unit
-      (dirty-ir-value-builder-push2 (&mut ref-value-trim-builder))]
-    [ref-value-trim : ir.CompilerIrValueSeq
-      (ir.compiler-ir-value-builder-to-seq ref-value-trim-builder)]
-    [ref-value-builder : ir.CompilerIrValueBuilder
-      (ir.compiler-ir-value-builder-with-capacity 4)]
-    [_ref-value-push2 : unit
-      (dirty-ir-value-builder-push2 (&mut ref-value-builder))]
-    [ref-value-snapshot : ir.CompilerIrValueSeq
-      (ir.compiler-ir-value-builder-snapshot (& ref-value-builder))]
-    [_ref-value-push3 : unit
-      (ir.compiler-ir-value-builder-push!
-        (&mut ref-value-builder)
-        (ir.CompilerIrValue.Var 30))]
-    [ref-value-final : ir.CompilerIrValueSeq
-      (ir.compiler-ir-value-builder-to-seq ref-value-builder)]
-    [ref-value-empty-builder : ir.CompilerIrValueBuilder
-      (ir.compiler-ir-value-builder-with-capacity 0)]
-    [ref-value-empty : ir.CompilerIrValueSeq
-      (ir.compiler-ir-value-builder-snapshot (& ref-value-empty-builder))]
-    [ref-param-builder : ir.CompilerIrParamBuilder
-      (ir.compiler-ir-param-builder-with-capacity 1)]
-    [_ref-param-push1 : unit
-      (ir.compiler-ir-param-builder-push!
-        (&mut ref-param-builder)
-        (ir.CompilerIrParam.Param "first" (ast.AstType.I64) 3))]
-    [ref-param-snapshot : ir.CompilerIrParamSeq
-      (ir.compiler-ir-param-builder-snapshot (& ref-param-builder))]
-    [_ref-param-push2 : unit
-      (ir.compiler-ir-param-builder-push!
-        (&mut ref-param-builder)
-        (ir.CompilerIrParam.Param "second" (ast.AstType.Bool) 7))]
-    [ref-param-final : ir.CompilerIrParamSeq
-      (ir.compiler-ir-param-builder-to-seq ref-param-builder)]
-    [ref-spmd-base-builder : ir.CompilerIrSpmdCallArgBuilder
-      (ir.compiler-ir-spmd-call-arg-builder-with-capacity 1)]
-    [_ref-spmd-base-push : unit
-      (ir.compiler-ir-spmd-call-arg-builder-push!
-        (&mut ref-spmd-base-builder)
-        (ir.CompilerIrSpmdCallArg.Arg
-          ir.CompilerIrSpmdValueClass.Varying
-          (ir.CompilerIrValue.Var 5)
-          (ast.AstType.I64)))]
-    [ref-spmd-base : ir.CompilerIrSpmdCallArgSeq
-      (ir.compiler-ir-spmd-call-arg-builder-to-seq ref-spmd-base-builder)]
-    [ref-spmd-appended : ir.CompilerIrSpmdCallArgSeq
-      (ir.compiler-ir-spmd-call-arg-seq-append
-        (& ref-spmd-base)
-        (ir.CompilerIrSpmdCallArg.Arg
-          ir.CompilerIrSpmdValueClass.Uniform
-          (ir.CompilerIrValue.I64 9)
-          (ast.AstType.I64)))]
-    [source-label-a : i64 (ir.compiler-ir-label "dirty.ir.block.a")]
-    [source-label-b : i64 (ir.compiler-ir-label "dirty.ir.block.b")]
-    [source-block-builder : ir.CompilerIrBlockBuilder
-      (ir.compiler-ir-block-builder-with-capacity 2)]
-    [_source-block-push-a : unit
-      (ir.compiler-ir-block-builder-push!
-        (&mut source-block-builder)
-        (ir.CompilerIrBlock.Block
-          source-label-a
-          (ir.compiler-ir-instr-seq2
-            (ir.CompilerIrInstr.Mov
-              1
-              (ir.CompilerIrValue.I64 10)
-              (ast.AstType.I64))
-            (ir.CompilerIrInstr.Jump source-label-b))))]
-    [_source-block-push-b : unit
-      (ir.compiler-ir-block-builder-push!
-        (&mut source-block-builder)
-        (ir.CompilerIrBlock.Block
-          source-label-b
-          (ir.compiler-ir-instr-seq1
-            (ir.CompilerIrInstr.Return
-              (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 1))))))]
-    [source-blocks : ir.CompilerIrBlockSeq
-      (match (ir.compiler-ir-block-builder-to-list source-block-builder)
-        [(ir.CompilerIrBlockList.Array seq) seq])]
-    [source-empty-blocks : ir.CompilerIrBlockSeq
-      (ir.CompilerIrBlockSeq (__tl_make-array ir.CompilerIrBlock 0) 0)]
-    [source-label-c : i64 (ir.compiler-ir-label "dirty.ir.block.c")]
-    [ref-block-builder : ir.CompilerIrBlockBuilder
-      (ir.compiler-ir-block-builder-with-capacity 1)]
-    [_ref-block-push-a : unit
-      (ir.compiler-ir-block-builder-push!
-        (&mut ref-block-builder)
-        (ir.CompilerIrBlock.Block
-          source-label-a
-          (ir.compiler-ir-instr-seq2
-            (ir.CompilerIrInstr.Mov
-              1
-              (ir.CompilerIrValue.I64 10)
-              (ast.AstType.I64))
-            (ir.CompilerIrInstr.Jump source-label-b))))]
-    [_ref-block-push-b : unit
-      (ir.compiler-ir-block-builder-push!
-        (&mut ref-block-builder)
-        (ir.CompilerIrBlock.Block
-          source-label-b
-          (ir.compiler-ir-instr-seq1
-            (ir.CompilerIrInstr.Return
-              (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 1))))))]
-    [_ref-block-push-c : unit
-      (ir.compiler-ir-block-builder-push!
-        (&mut ref-block-builder)
-        (ir.CompilerIrBlock.Block
-          source-label-c
-          (ir.compiler-ir-instr-seq-empty)))]
-    [ref-block-seq : ir.CompilerIrBlockSeq
-      (match (ir.compiler-ir-block-builder-to-list ref-block-builder)
-        [(ir.CompilerIrBlockList.Array seq) seq])]
-    ;; Dirty span.
+    [all : String (dirty-ir-instructions)]
+    [source : ir.CompilerIrInstrSeq (irt.instrs (string.copy (& all)))]
     [span : dirty_support.TestDirtyArenaSpan
       (dirty_support.test-dirty-arena-span 32768 pattern)]
-    ;; Instruction builder growth at capacity 0 -> 1 -> 2 -> 4 -> 8.
-    [instr-builder : ir.CompilerIrInstrBuilder
+    [grown : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity 0)]
-    [_instr-push : unit (dirty-ir-instr-builder-push5 (&mut instr-builder))]
-    [instr-seq : ir.CompilerIrInstrSeq
-      (ir.compiler-ir-instr-builder-to-seq instr-builder)]
-    ;; Instruction clone (empty and nonempty) and clone-range growth.
-    [cloned-instr : ir.CompilerIrInstrSeq
-      (ir.clone-compiler-ir-instr-seq (& ref-instr))]
-    [empty-instr-seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-seq-empty)]
-    [cloned-empty-instr : ir.CompilerIrInstrSeq
-      (ir.clone-compiler-ir-instr-seq (& empty-instr-seq))]
-    [clone-range-builder : ir.CompilerIrInstrBuilder
+    [middle : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity 1)]
-    [cloned-range : ir.CompilerIrInstrSeq
-      (begin
-        (ir.compiler-ir-instr-builder-clone-seq-range!
-          (&mut clone-range-builder)
-          (& ref-instr)
-          1
-          4)
-        (ir.compiler-ir-instr-builder-to-seq clone-range-builder))]
-    ;; Value builder trim, snapshot and empty snapshot.
-    [value-trim-builder : ir.CompilerIrValueBuilder
-      (ir.compiler-ir-value-builder-with-capacity 4)]
-    [_value-trim-push2 : unit
-      (dirty-ir-value-builder-push2 (&mut value-trim-builder))]
-    [value-trim : ir.CompilerIrValueSeq
-      (ir.compiler-ir-value-builder-to-seq value-trim-builder)]
-    [value-builder : ir.CompilerIrValueBuilder
-      (ir.compiler-ir-value-builder-with-capacity 4)]
-    [_value-push2 : unit (dirty-ir-value-builder-push2 (&mut value-builder))]
-    [value-snapshot : ir.CompilerIrValueSeq
-      (ir.compiler-ir-value-builder-snapshot (& value-builder))]
-    [_value-push3 : unit
-      (ir.compiler-ir-value-builder-push!
-        (&mut value-builder)
-        (ir.CompilerIrValue.Var 30))]
-    [value-final : ir.CompilerIrValueSeq
-      (ir.compiler-ir-value-builder-to-seq value-builder)]
-    [value-empty-builder : ir.CompilerIrValueBuilder
-      (ir.compiler-ir-value-builder-with-capacity 0)]
-    [value-empty-snapshot : ir.CompilerIrValueSeq
-      (ir.compiler-ir-value-builder-snapshot (& value-empty-builder))]
-    ;; Parameter builder boundary growth and snapshot.
-    [param-builder : ir.CompilerIrParamBuilder
-      (ir.compiler-ir-param-builder-with-capacity 1)]
-    [_param-push1 : unit
-      (ir.compiler-ir-param-builder-push!
-        (&mut param-builder)
-        (ir.CompilerIrParam.Param "first" (ast.AstType.I64) 3))]
-    [param-snapshot : ir.CompilerIrParamSeq
-      (ir.compiler-ir-param-builder-snapshot (& param-builder))]
-    [_param-push2 : unit
-      (ir.compiler-ir-param-builder-push!
-        (&mut param-builder)
-        (ir.CompilerIrParam.Param "second" (ast.AstType.Bool) 7))]
-    [param-final : ir.CompilerIrParamSeq
-      (ir.compiler-ir-param-builder-to-seq param-builder)]
-    ;; SPMD call-arg append allocates an uninit exact copy.
-    [spmd-base-builder : ir.CompilerIrSpmdCallArgBuilder
-      (ir.compiler-ir-spmd-call-arg-builder-with-capacity 1)]
-    [_spmd-base-push : unit
-      (ir.compiler-ir-spmd-call-arg-builder-push!
-        (&mut spmd-base-builder)
-        (ir.CompilerIrSpmdCallArg.Arg
-          ir.CompilerIrSpmdValueClass.Varying
-          (ir.CompilerIrValue.Var 5)
-          (ast.AstType.I64)))]
-    [spmd-base : ir.CompilerIrSpmdCallArgSeq
-      (ir.compiler-ir-spmd-call-arg-builder-to-seq spmd-base-builder)]
-    [spmd-appended : ir.CompilerIrSpmdCallArgSeq
-      (ir.compiler-ir-spmd-call-arg-seq-append
-        (& spmd-base)
-        (ir.CompilerIrSpmdCallArg.Arg
-          ir.CompilerIrSpmdValueClass.Uniform
-          (ir.CompilerIrValue.I64 9)
-          (ast.AstType.I64)))]
-    ;; Block builder growth and block-sequence clone (partly filled and empty).
-    [block-builder : ir.CompilerIrBlockBuilder
-      (ir.compiler-ir-block-builder-with-capacity 1)]
-    [block-a : ir.CompilerIrBlock
-      (ir.CompilerIrBlock.Block
-        source-label-a
-        (ir.compiler-ir-instr-seq2
-          (ir.CompilerIrInstr.Mov
-            1
-            (ir.CompilerIrValue.I64 10)
-            (ast.AstType.I64))
-          (ir.CompilerIrInstr.Jump source-label-b)))]
-    [block-b : ir.CompilerIrBlock
-      (ir.CompilerIrBlock.Block
-        source-label-b
-        (ir.compiler-ir-instr-seq1
-          (ir.CompilerIrInstr.Return
-            (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 1)))))]
-    [block-c : ir.CompilerIrBlock
-      (ir.CompilerIrBlock.Block source-label-c (ir.compiler-ir-instr-seq-empty))]
-    [_block-push-a : unit
-      (ir.compiler-ir-block-builder-push! (&mut block-builder) block-a)]
-    [_block-push-b : unit
-      (ir.compiler-ir-block-builder-push! (&mut block-builder) block-b)]
-    [_block-push-c : unit
-      (ir.compiler-ir-block-builder-push! (&mut block-builder) block-c)]
-    [block-list : ir.CompilerIrBlockList
-      (ir.compiler-ir-block-builder-to-list block-builder)]
-    [block-seq : ir.CompilerIrBlockSeq
-      (match block-list
-        [(ir.CompilerIrBlockList.Array seq) seq])]
-    [cloned-block-seq : ir.CompilerIrBlockSeq
-      (ir.clone-compiler-ir-block-seq (& source-blocks))]
-    [cloned-empty-block-seq : ir.CompilerIrBlockSeq
-      (ir.clone-compiler-ir-block-seq (& source-empty-blocks))]
-    [ok : bool
+    [empty : ir.CompilerIrInstrSeq
+      (ir.clone-compiler-ir-instr-seq (& (ir.compiler-ir-instr-seq-empty)))]
+    [cloned : ir.CompilerIrInstrSeq (ir.clone-compiler-ir-instr-seq (& source))]
+    (ir.compiler-ir-instr-builder-clone-seq-range! (&mut grown) (& source) 0 5)
+    (ir.compiler-ir-instr-builder-clone-seq-range! (&mut middle) (& source) 1 4)
+    (dirty_support.test-dirty-require
       (and
-        (= (array-length instr-seq.slots) 8)
-        (= instr-seq.len 5)
-        (dirty-ir-instr-seq-eq? (& instr-seq) (& ref-instr))
-        (dirty-ir-instr-seq-contained? (& span) (& instr-seq))
-        (dirty-ir-instr-seq-eq? (& cloned-instr) (& ref-instr))
-        (dirty-ir-instr-seq-contained? (& span) (& cloned-instr))
-        (= cloned-empty-instr.len 0)
-        (= (array-length cloned-empty-instr.slots) 0)
-        (= cloned-range.len 3)
-        (= (array-length cloned-range.slots) 4)
-        (dirty-ir-instr-seq-eq? (& cloned-range) (& ref-range))
-        (dirty-ir-value-seq-eq? (& value-trim) (& ref-value-trim))
-        (= value-trim.len 2)
-        (= (array-length value-trim.slots) 2)
-        (dirty-ir-value-seq-contained? (& span) (& value-trim))
-        (dirty-ir-value-seq-eq? (& value-snapshot) (& ref-value-snapshot))
-        (= value-snapshot.len 2)
-        (= (array-length value-snapshot.slots) 2)
-        (dirty-ir-value-seq-contained? (& span) (& value-snapshot))
-        (dirty-ir-value-seq-eq? (& value-final) (& ref-value-final))
-        (= value-final.len 3)
-        (dirty-ir-value-seq-eq? (& value-empty-snapshot) (& ref-value-empty))
-        (= value-empty-snapshot.len 0)
-        (= (array-length value-empty-snapshot.slots) 0)
-        (dirty-ir-param-seq-eq? (& param-snapshot) (& ref-param-snapshot))
-        (dirty-ir-param-seq-contained? (& span) (& param-snapshot))
-        (dirty-ir-param-seq-eq? (& param-final) (& ref-param-final))
-        (= (array-length param-final.slots) 2)
-        (dirty-ir-param-seq-contained? (& span) (& param-final))
-        (dirty-ir-spmd-arg-seq-eq? (& spmd-appended) (& ref-spmd-appended))
-        (dirty-ir-spmd-arg-seq-contained? (& span) (& spmd-appended))
-        (= block-seq.len 3)
-        (= (array-length block-seq.slots) 4)
-        (dirty-ir-block-seq-eq? (& block-seq) (& ref-block-seq))
-        (dirty-ir-block-seq-contained? (& span) (& block-seq))
-        (dirty-ir-block-seq-eq? (& cloned-block-seq) (& source-blocks))
-        (dirty-ir-block-seq-contained? (& span) (& cloned-block-seq))
-        (= cloned-empty-block-seq.len 0)
-        (= (array-length cloned-empty-block-seq.slots) 0)
-        (dirty-ir-tail-contained? (& span)))]
-    (dirty_support.test-dirty-arena-release (& span))
-    ok))
+        (= (array-length grown.slots) 8)
+        (= (array-length middle.slots) 4)
+        (= (array-length empty.slots) 0)
+        (= (array-length cloned.slots) 5)
+        (dirty_support.test-dirty-arena-array-contained?
+          (& span)
+          ir.CompilerIrInstr
+          (& grown.slots))
+        (dirty_support.test-dirty-arena-array-contained?
+          (& span)
+          ir.CompilerIrInstr
+          (& cloned.slots)))
+      "instruction capacity or placement")
+    (dirty-ir-require-text
+      (& (irt.instrs-text (ir.compiler-ir-instr-builder-to-seq grown)))
+      (& all)
+      "grown instructions")
+    (dirty-ir-require-text
+      (& (irt.instrs-text (ir.compiler-ir-instr-builder-to-seq middle)))
+      "  %2 = mov 20 : i64\n  %3 = mov %2 : i64\n  jump dirty.ir.exit\n"
+      "cloned instruction range")
+    (dirty-ir-require-text
+      (& (irt.instrs-text empty))
+      ""
+      "cloned empty instructions")
+    (dirty-ir-require-text
+      (& (irt.instrs-text cloned))
+      (& all)
+      "cloned instructions")
+    (dirty_support.test-dirty-arena-finish! (& span))))
 
-(define (dirty-ir-reachable-blocks-ok? [pattern : u8]) : bool
+(define (dirty-ir-block-builders! [pattern : u8]) : unit
   (let
-    ;; Clean reference before opening the span: keeps four-entry phi defined,
-    ;; drops the unreachable blocks and prunes the dead predecessor input.
-    [ref-builder : ir.CompilerIrBlockBuilder (dirty-ir-reachable-fixture)]
-    [ref : ir.CompilerIrBlockBuilder (lower.lower-reachable-blocks ref-builder)]
-    [ref-signature : String (dirty-ir-block-builder-signature (& ref))]
+    [all : String (dirty-ir-blocks)]
+    [source : ir.CompilerIrBlockSeq
+      (match (irt.blocks (string.copy (& all)))
+        [(ir.CompilerIrBlockList.Array seq) seq])]
     [span : dirty_support.TestDirtyArenaSpan
       (dirty_support.test-dirty-arena-span 32768 pattern)]
-    [actual-builder : ir.CompilerIrBlockBuilder (dirty-ir-reachable-fixture)]
-    [actual : ir.CompilerIrBlockBuilder
-      (lower.lower-reachable-blocks actual-builder)]
-    [actual-signature : String (dirty-ir-block-builder-signature (& actual))]
-    [slots-contained : bool
-      (dirty-ir-array-contained?
-        (& span)
-        (unsafe
-          (ptr->int (__tl_array-data actual.slots)))
-        (*
-          (array-length actual.slots)
-          (comptime (size-of (type ir.CompilerIrBlock)))))]
-    [ok : bool
+    [grown : ir.CompilerIrBlockBuilder
+      (ir.compiler-ir-block-builder-with-capacity 1)]
+    [cloned : ir.CompilerIrBlockSeq (ir.clone-compiler-ir-block-seq (& source))]
+    [empty : ir.CompilerIrBlockSeq
+      (ir.clone-compiler-ir-block-seq
+        (& (ir.CompilerIrBlockSeq (__tl_make-array ir.CompilerIrBlock 0) 0)))]
+    (for [block (& source)]
+      (ir.compiler-ir-block-builder-push!
+        (&mut grown)
+        (ir.clone-compiler-ir-block block)))
+    (dirty_support.test-dirty-require
       (and
-        (= ref.len 3)
-        (= actual.len 3)
-        (=
-          ref-signature
-          "|dirty.reach.entry:1:0|dirty.reach.keep:2:1|dirty.reach.done:1:0")
-        (string.eq actual-signature ref-signature)
-        slots-contained
-        (dirty-ir-tail-contained? (& span)))]
-    (dirty_support.test-dirty-arena-release (& span))
-    ok))
+        (= (array-length grown.slots) 4)
+        (= (array-length cloned.slots) 3)
+        (= (array-length empty.slots) 0)
+        (dirty_support.test-dirty-arena-array-contained?
+          (& span)
+          ir.CompilerIrBlock
+          (& grown.slots))
+        (dirty_support.test-dirty-arena-array-contained?
+          (& span)
+          ir.CompilerIrBlock
+          (& cloned.slots)))
+      "block capacity or placement")
+    (dirty-ir-require-text
+      (& (irt.blocks-text (ir.compiler-ir-block-builder-to-list grown)))
+      (& all)
+      "grown blocks")
+    (dirty-ir-require-text
+      (& (irt.blocks-text (ir.CompilerIrBlockList.Array cloned)))
+      (& all)
+      "cloned blocks")
+    (dirty_support.test-dirty-arena-finish! (& span))))
 
-(define (dirty-ir-all-ok? [pattern : u8]) : bool
-  (and (dirty-ir-builders-ok? pattern) (dirty-ir-reachable-blocks-ok? pattern)))
+;; A snapshot is an exact copy that later pushes leave alone; `to-seq` trims
+;; spare value capacity but shares parameter storage.
+(define (dirty-ir-operand-builders! [pattern : u8]) : unit
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (cis.InternStructuralSessionHandle 0)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 32768 pattern)]
+    [no-values : ir.CompilerIrValueSeq
+      (ir.compiler-ir-value-builder-snapshot
+        (& (ir.compiler-ir-value-builder-with-capacity 0)))]
+    [values : ir.CompilerIrValueBuilder
+      (ir.compiler-ir-value-builder-with-capacity 4)]
+    [params : ir.CompilerIrParamBuilder
+      (ir.compiler-ir-param-builder-with-capacity 1)]
+    [args : ir.CompilerIrSpmdCallArgBuilder
+      (ir.compiler-ir-spmd-call-arg-builder-with-capacity 1)]
+    (ir.compiler-ir-value-builder-push!
+      (&mut values)
+      (ir.CompilerIrValue.Var 10))
+    (ir.compiler-ir-value-builder-push!
+      (&mut values)
+      (ir.CompilerIrValue.Var 20))
+    (ir.compiler-ir-param-builder-push!
+      (&mut params)
+      (ir.CompilerIrParam.Param "first" (ast.AstType.I64) 3))
+    (ir.compiler-ir-spmd-call-arg-builder-push!
+      (&mut args)
+      (ir.CompilerIrSpmdCallArg.Arg
+        ir.CompilerIrSpmdValueClass.Varying
+        (ir.CompilerIrValue.Var 5)
+        (ast.AstType.I64)))
+    (let
+      [value-snapshot : ir.CompilerIrValueSeq
+        (ir.compiler-ir-value-builder-snapshot (& values))]
+      [param-snapshot : ir.CompilerIrParamSeq
+        (ir.compiler-ir-param-builder-snapshot (& params))]
+      [appended : ir.CompilerIrSpmdCallArgSeq
+        (ir.compiler-ir-spmd-call-arg-seq-append
+          (& (ir.compiler-ir-spmd-call-arg-builder-to-seq args))
+          (ir.CompilerIrSpmdCallArg.Arg
+            ir.CompilerIrSpmdValueClass.Uniform
+            (ir.CompilerIrValue.I64 9)
+            (ast.AstType.I64)))]
+      (ir.compiler-ir-value-builder-push!
+        (&mut values)
+        (ir.CompilerIrValue.Var 30))
+      (ir.compiler-ir-param-builder-push!
+        (&mut params)
+        (ir.CompilerIrParam.Param "second" (ast.AstType.Bool) 7))
+      (let
+        [value-final : ir.CompilerIrValueSeq
+          (ir.compiler-ir-value-builder-to-seq values)]
+        [param-final : ir.CompilerIrParamSeq
+          (ir.compiler-ir-param-builder-to-seq params)]
+        (dirty_support.test-dirty-require
+          (and
+            (= (array-length no-values.slots) 0)
+            (= (array-length value-snapshot.slots) 2)
+            (= (array-length value-final.slots) 3)
+            (= (array-length param-snapshot.slots) 1)
+            (= (array-length param-final.slots) 2)
+            (= (array-length appended.slots) 2)
+            (dirty_support.test-dirty-arena-array-contained?
+              (& span)
+              ir.CompilerIrValue
+              (& value-final.slots))
+            (dirty_support.test-dirty-arena-array-contained?
+              (& span)
+              ir.CompilerIrParam
+              (& param-final.slots))
+            (dirty_support.test-dirty-arena-array-contained?
+              (& span)
+              ir.CompilerIrSpmdCallArg
+              (& appended.slots)))
+          "operand capacity or placement")
+        (dirty-ir-require-text
+          (&
+            (str_cat.str-cat
+              (ir.compiler-ir-value-seq-render (& no-values))
+              "|"
+              (ir.compiler-ir-value-seq-render (& value-snapshot))
+              "|"
+              (ir.compiler-ir-value-seq-render (& value-final))
+              "|"
+              (ir.compiler-ir-param-seq-render session bases (& param-snapshot))
+              "|"
+              (ir.compiler-ir-param-seq-render session bases (& param-final))
+              "|"
+              (ir.compiler-ir-spmd-call-args-render session bases (& appended))))
+          "|%10, %20|%10, %20, %30|first=%3:i64|first=%3:i64, second=%7:bool|varying %5 : i64, uniform 9 : i64"
+          "operands")))
+    (dirty_support.test-dirty-arena-finish! (& span))))
+
+;; Pruning drops the unreachable blocks and their phi inputs.
+(define (dirty-ir-reachable-blocks! [pattern : u8]) : unit
+  (let
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 32768 pattern)]
+    [blocks : ir.CompilerIrBlockSeq
+      (match (irt.blocks
+        "dirty.reach.entry:
+           branch %0, dirty.reach.left, dirty.reach.keep
+         dirty.reach.dead:
+           jump dirty.reach.keep
+         dirty.reach.left:
+           jump dirty.reach.keep
+         dirty.reach.keep:
+           %1 = phi [%2, dirty.reach.dead], [%3, dirty.reach.entry], [%4, dirty.reach.left] : i64
+           jump dirty.reach.done
+         dirty.reach.dead2:
+           return
+         dirty.reach.done:
+           return %1")
+        [(ir.CompilerIrBlockList.Array seq) seq])]
+    [kept : ir.CompilerIrBlockBuilder
+      (lower.lower-reachable-blocks
+        (ir.CompilerIrBlockBuilder blocks.slots blocks.len))]
+    (dirty_support.test-dirty-require
+      (dirty_support.test-dirty-arena-array-contained?
+        (& span)
+        ir.CompilerIrBlock
+        (& kept.slots))
+      "reachable block placement")
+    (dirty-ir-require-text
+      (& (irt.blocks-text (ir.compiler-ir-block-builder-to-list kept)))
+      "dirty.reach.entry:
+  branch %0, dirty.reach.left, dirty.reach.keep
+
+dirty.reach.left:
+  jump dirty.reach.keep
+
+dirty.reach.keep:
+  %1 = phi [%3, dirty.reach.entry], [%4, dirty.reach.left] : i64
+  jump dirty.reach.done
+
+dirty.reach.done:
+  return %1
+"
+      "reachable blocks")
+    (dirty_support.test-dirty-arena-finish! (& span))))
 
 (test
   dirty-ir-builders-and-reachable-blocks
-  (test.assert-true
-    (and
-      (dirty-ir-all-ok? (dirty-ir-pattern 0))
-      (dirty-ir-all-ok? (dirty-ir-pattern 1)))
-    "IR builders and reachable-block pruning match clean references on dirty memory"))
+  (dirty_support.test-dirty-arena-each-pattern! dirty-ir-instruction-builders!)
+  (dirty_support.test-dirty-arena-each-pattern! dirty-ir-block-builders!)
+  (dirty_support.test-dirty-arena-each-pattern! dirty-ir-operand-builders!)
+  (dirty_support.test-dirty-arena-each-pattern! dirty-ir-reachable-blocks!))
