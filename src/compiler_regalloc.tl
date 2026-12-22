@@ -34375,7 +34375,9 @@
 (defstruct CompilerRegPlanAndSplitResult
   (split CompilerRegCallHoleSplit)
   (ep-live live.CompilerFunctionLiveness)
-  (ep-live-valid? bool))
+  (ep-live-valid? bool)
+  ;; Loop depth of each block of the planned function; empty when not computed.
+  (loop-depths (__tl_dyn-array i64)))
 
 ;; Combined scalar opt2 entry point: runs greedy allocation (returning live
 ;; `CompilerRegGreedyOccupancy`), occupancy-direct P3/P7 call-hole splitting,
@@ -34508,24 +34510,8 @@
     (CompilerRegPlanAndSplitResult
       (compiler-reg-call-hole-split-none vars final-plan ti temp-start)
       init.ep-live
-      true)))
-
-(define (compiler-reg-plan-and-split-scalar
-  [tsb : i64]
-  [abi : cabi.CompilerRegTargetAbi]
-  [func : (& ir.CompilerIrFunction)]
-  [temp-start : i64]
-  [ti : CompilerRegVarTypes]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [advisory-sink : cdiag.CompilerAdvisorySink]) : CompilerRegCallHoleSplit
-  (compiler-reg-plan-and-split-scalar-with-ep-live
-    tsb
-    abi
-    func
-    temp-start
-    ti
-    representations
-    advisory-sink).split)
+      true
+      init.carry.depths)))
 
 (define (compiler-reg-plan-function-stack-only-with-representations-and-metrics
   [func : (& ir.CompilerIrFunction)]
