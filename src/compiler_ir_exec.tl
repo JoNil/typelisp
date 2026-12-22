@@ -201,14 +201,19 @@
 (define work-limit : i64
   60000)
 
-;; `obj-canon` of a global: nothing reads it, nothing but its initializer writes
-;; it, and every number the initializer puts there is known (`settle!`).
+;; `obj-canon` of a global: nothing reads it; nothing but its initializer writes
+;; it; every number the initializer puts there is known; it is an array, given as
+;; {data, length}; and a third word counts at most that length (`settle!`).
 (define unread : i64
   1)
 (define unwritten : i64
   2)
 (define settled : i64
   4)
+(define array-cell : i64
+  8)
+(define counted : i64
+  16)
 
 ;; `obj-type` of a var's frame home.
 (define frame-home : i64
@@ -298,6 +303,8 @@
   (obj-run (__tl_dyn-array i64))
   ;; a local's number once it is visible
   (obj-canon (__tl_dyn-array i64))
+  ;; an array global's lengths in all runs of what writes them (`note-length!`)
+  (obj-lengths (__tl_dyn-array i64))
   (canon (__tl_dyn-array i64))
   (canon-count i64)
   (texts (__tl_dyn-array String))
@@ -396,6 +403,7 @@
     (set! x.obj-source (words slot-count))
     (set! x.obj-run (words slot-count))
     (set! x.obj-canon (words slot-count))
+    (set! x.obj-lengths (words slot-count))
     (set! x.canon (words slot-count))
     (set! x.mem-key (words memory-size))
     (set! x.mem-val (words memory-size))
@@ -744,6 +752,21 @@
     (match (imap.get (& x.fixed) address)
       [(LookupFound value) (return value)]
       [(LookupMissing) unit]))
+  (let
+    [slot (address-slot address)]
+    [offset (address-offset address)]
+    [canon
+      (if (< slot local-base)
+        (array-ref x.obj-canon slot)
+        0)]
+    [length (some-length (mix (mix 77 (array-ref x.obj-lengths slot)) x.seed))]
+    (when (and (= offset 8) (has? canon array-cell)) (return length))
+    (when
+      (and (= offset 16) (has? canon counted))
+      (return
+        (if (= (bit-and x.seed 1) 0)
+          length
+          (pick (mix address x.seed) (+ length 1))))))
   (let
     [hint (imap.get-value-or (& x.hints) address 0)]
     [h (mix address x.seed)]
@@ -3440,7 +3463,8 @@
     (match (& (array-ref globals.slots i))
       [(Global name _ (RuntimeGlobal initializer) _)
         (settle! x name initializer)]
-      [_ unit])))
+      [_ unit]))
+  (note-lengths! x))
 
 (define (listed-result [x : (& Exec)] [result : i64]) : i64
   (type-code x (& (ast.ast-type-segment-bases-get x.bases result))))
@@ -3526,21 +3550,17 @@
         (set! dropped? true)))
     dropped?))
 
-;; Run the initializer of a global nothing else writes. A word that comes out
-;; the same for every input is what the global holds, such as the length of an
-;; array; an address is only known to be one.
+;; Run the initializer of a global. If nothing else writes it, a word that comes
+;; out the same for every input is what the global holds, such as the length of
+;; an array; an address is only known to be one.
 (define (settle! [x : (&mut Exec)] [name : i64] [initializer : i64]) : unit
   (let
     [slot (global! x name)]
     [index (imap.get-value-or (& x.form-index) initializer -1)]
     [n (/ (+ (array-ref x.obj-size slot) 7) 8)]
-    [known? : bool true]
-    (when
-      (or
-        (< index 0)
-        (> n 64)
-        (not (has? (array-ref x.obj-canon slot) unwritten)))
-      (return unit))
+    [unwritten? (has? (array-ref x.obj-canon slot) unwritten)]
+    [flags : i64 (+ settled counted)]
+    (when (or (< index 0) (> n 64)) (return unit))
     (let
       [f (replace! (array-ref x.forms index) (form-empty))]
       [output (array-ref x.callees index).output]
@@ -3551,38 +3571,129 @@
       (for [seed (iterator.range 0 8)]
         (set! x.seed seed)
         (run! x (& f))
-        (when (!= x.log.end end-return) (set! known? false) (break))
+        (when (!= x.log.end end-return) (set! flags 0) (break))
         (for [i (iterator.range 0 n)]
           (let
             [v
               (if (>= output 0)
                 (word! x (+ (parameter! x (& f) output) (* 8 i)))
                 (returned! x i))]
+            [was (array-ref values i)]
+            (set! (array-ref values i) v)
             (cond
               [(!= x.rmask 255) (set! (array-ref kinds i) 2)]
               [(and
                   (>= (address-slot v) 0)
                   (< (address-slot v) (* 2 slot-count)))
                 (set! (array-ref kinds i) (larger 1 (array-ref kinds i)))]
-              [(= seed 0) (set! (array-ref values i) v)]
-              [(!= v (array-ref values i)) (set! (array-ref kinds i) 2)]
-              [else unit]))))
+              [(and (> seed 0) (!= v was)) (set! (array-ref kinds i) 2)]
+              [else unit])))
+        (when (> n 1) (note-length! x slot (array-ref values 1)))
+        (when
+          (or
+            (!= n 3)
+            (< (array-ref values 2) 0)
+            (> (array-ref values 2) (array-ref values 1)))
+          (set! flags (bit-and flags settled))))
       (set! (array-ref x.forms index) f)
       (set! x.fault end-none)
-      (when (not known?) (return unit))
+      (when (= flags 0) (return unit))
+      (when
+        (and
+          (> n 1)
+          (= (array-ref kinds 0) 1)
+          (!= (array-ref kinds 1) 1)
+          (has? (array-ref x.obj-type slot) t-inline-cell))
+        (set! flags (+ flags array-cell)))
       (for [i (iterator.range 0 n)]
-        (when (= (array-ref kinds i) 2) (set! known? false))
         (when
-          (= (array-ref kinds i) 0)
+          (= (array-ref kinds i) 2)
+          (set! flags (bit-and flags (bit-not settled))))
+        (when
+          (and unwritten? (= (array-ref kinds i) 0))
           (imap.insert-ref!
             (&mut x.fixed)
             (+ (slot-address slot) (* 8 i))
             (array-ref values i))))
+      (unless unwritten? (set! flags (bit-and flags (bit-not settled))))
+      (unless
+        (has? flags array-cell)
+        (set! flags (bit-and flags (bit-not counted))))
+      (set!
+        (array-ref x.obj-canon slot)
+        (bit-or (array-ref x.obj-canon slot) flags)))))
+
+;; Two array globals get the same length for a seed exactly if every run of a
+;; function that writes one left the same length in both. The compiler proves
+;; such pairs from the code; if it is wrong about one, some run shows it.
+(define (note-length! [x : (&mut Exec)] [slot : i64] [length : i64]) : unit
+  (set!
+    (array-ref x.obj-lengths slot)
+    (mix (array-ref x.obj-lengths slot) length)))
+
+;; Run every function that itself writes globals, and note the lengths it leaves.
+(define (note-lengths! [x : (&mut Exec)]) : unit
+  (for [index (iterator.range 0 x.form-count)]
+    (let
+      [f (replace! (array-ref x.forms index) (form-empty))]
+      [slots (written-globals x (& f))]
       (when
-        known?
-        (set!
-          (array-ref x.obj-canon slot)
-          (bit-or (array-ref x.obj-canon slot) settled))))))
+        (> (array-length slots) 0)
+        (small-values! x (& f.consts))
+        (for [i (iterator.range 0 (array-length slots))]
+          (note-length! x (array-ref slots i) f.name))
+        (for [seed (iterator.range 0 32)]
+          (set! x.seed seed)
+          (run! x (& f))
+          (when
+            (= x.log.end end-return)
+            (for [i (iterator.range 0 (array-length slots))]
+              (let
+                [slot (array-ref slots i)]
+                [address (+ (slot-address slot) 8)]
+                [length
+                  (if (written? x (memory-at x address) slot)
+                    (word! x address)
+                    -1)]
+                (note-length! x slot length)))))
+        (set! x.fault end-none))
+      (set! (array-ref x.forms index) f))))
+
+;; The array globals `f` writes itself, not through a call.
+(define (written-globals [x : (& Exec)] [f : (& ExecFn)]) : (__tl_dyn-array i64)
+  (let
+    [places (words f.vars)]
+    [found (words 256)]
+    [count : i64 0]
+    (for [round (iterator.range 0 3)]
+      (let
+        [pc : i64 0]
+        (while (< pc (array-length f.code))
+          (let
+            [op (array-ref f.code pc)]
+            [o (+ pc 5)]
+            [e (+ o (* 2 (array-ref f.code (+ pc 4))))]
+            [slot
+              (cond
+                [(= op op-store-cell) (array-ref f.code e)]
+                [(or (= op op-store) (= op op-copy-bytes) (= op op-move))
+                  (address-slot (operand-place x f (& places) o))]
+                [else -1])]
+            (scan-places! x f (&mut places) pc)
+            (when
+              (and
+                (= round 2)
+                (>= slot 0)
+                (< slot x.obj-count)
+                (< count 256)
+                (has? (array-ref x.obj-canon slot) array-cell)
+                (not
+                  (any? [i (iterator.range 0 count)]
+                    (= (array-ref found i) slot))))
+              (set! (array-ref found count) slot)
+              (+= count 1)))
+          (set! pc (array-ref f.code (+ pc 1))))))
+    (resized (& found) count count)))
 
 ;; Word `i` of the result the last run returned.
 (define (returned! [x : (&mut Exec)] [i : i64]) : i64
@@ -3756,26 +3867,24 @@
 
 ;; The compiler used a fact that holds for every caller but not for a free input.
 ;; The next step is not judged if it changed the function: only a run of the
-;; callers could tell. `name` is the global the fact is about, or -1. If it is
-;; settled, this module knows the global as well as the compiler does, and there
-;; is no assumption. The facts, and where `compiler_optimize` uses them:
-;;   two array globals always have the same length: `opt-len-eq-same-family?`,
-;;     `opt-bce-len-eq-canon!`
+;; callers could tell. `name` is the global the fact is about, or -1; there is no
+;; assumption if this module found the fact itself, which `known` stands for.
+;; The facts, and where `compiler_optimize` uses them:
 ;;   the length in a vector global fits its array: `opt-len-eq-len-fits?`
-;;   every array put into a global has one length: `opt-len-eq-constant`,
+;;   an array global always has one length: `opt-len-eq-constant`,
 ;;     `opt-cl-collect-gep`, `opt-descriptor-length-collect-var`
 ;;   a global is never negative: `opt-nonneg-global?`
 ;;   a parameter is the same global in every call: `opt-arg-global-of-value`
-;; What the compiler knows of a callee is not among them: this module finds that
-;; out by itself.
-(define (hook-assumption! [name : i64]) : unit
+;; Two more need no entry, because this module finds them out by itself in any
+;; case: what a callee does, and which array globals are equally long.
+(define (hook-assumption! [name : i64] [known : i64]) : unit
   (when
     (> (array-length hook.exec) 0)
     (let
       [x (&mut (array-ref hook.exec 0))]
       [slot (imap.get-value-or (& x.ids) (mix 1 name) -1)]
       (unless
-        (and (>= slot 0) (has? (array-ref x.obj-canon slot) settled))
+        (and (>= slot 0) (has? (array-ref x.obj-canon slot) known))
         (set! x.assumed? true)))))
 
 ;; Ends the compile with exit status 3 when there was an alarm, unless the
