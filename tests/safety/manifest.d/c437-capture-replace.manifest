@@ -1,0 +1,9 @@
+# Safety corpus cases: a write through a captured reference is not a write of
+# the capture (#12542).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+capture_replace_through_reference_ok|run-exit|tests/safety/capture_replace_through_reference_ok.tl|42|-
+capture_write_unreachable_ok|run-exit|tests/safety/capture_write_unreachable_ok.tl|42|-
+capture_write_uncalled_reject|check-fail|tests/safety/capture_write_uncalled_reject.tl|-|lambda cannot assign or mutably borrow captured binding `s`
+capture_write_rebind_reference_reject|check-fail|tests/safety/capture_write_rebind_reference_reject.tl|-|lambda cannot assign or mutably borrow captured binding `m`
+capture_replace_whole_reject|check-fail|tests/safety/capture_replace_whole_reject.tl|-|lambda cannot assign or mutably borrow captured binding `s`

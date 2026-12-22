@@ -275,6 +275,7 @@ jobs:
         env:
           TYPELISP_CI_TIMING: '1'
           TYPELISP_CI_COMPILER_ENVELOPES: '1'
+          TYPELISP_BOOTSTRAP_OVERLAP: '1'
           LANE_GATES: ${{ steps.plan.outputs.gates }}
           GH_TOKEN: ${{ github.token }} # Authenticates stage0 release-list and compare requests.
           TYPELISP_SELF_COMPILE_PR_NUMBER: ${{ github.event.pull_request.number }}

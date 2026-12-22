@@ -2554,7 +2554,10 @@
     ;; W3(c): the fused sweep above is the whole-program cell-writer scan.
     ;; Publishing here -- before any function is planned -- is what makes a
     ;; frozen global's read rematerialisable in the allocator.
-    (compiler_regalloc.compiler-reg-frozen-globals-finish!)
+    (compiler_regalloc.compiler-reg-frozen-globals-finish!
+      globals
+      functions
+      externs)
     (let
       [final-index : be_state.CompilerBackendRuntimeIndex
         (compiler-backend-runtime-index-arena-debug-call-links
