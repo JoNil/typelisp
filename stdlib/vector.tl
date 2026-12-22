@@ -564,12 +564,14 @@
                   (array data (cast count : u64) tail (cast free : u64))]
                 (unsafe
                   (ptr-read (ptr-cast (ptr-addr-of words) : (Ptr Block)))))))
-          ;; Whole words spanned by `count` elements. They exist or are about to
-          ;; be allocated behind a checked length, so the size cannot overflow.
+          ;; The bytes and whole words that `count` elements span. They exist or
+          ;; are about to be allocated behind a checked length, so neither
+          ;; overflows.
+          (define (slot-bytes [count : i64]) : u64
+            (unsafe
+              (ptr->int (ptr-offset (int->ptr (cast 0 : u64) : (Ptr ,T)) count))))
           (define (slot-words [count : i64]) : i64
-            (cast
-              (/ (+ (cast (* count (comptime (size-of (type ,T)))) : u64) 7) 8)
-              : i64))
+            (cast (/ (+ (slot-bytes count) 7) 8) : i64))
           (define (push-slot! [v : (&mut v Vec)] [value : ,T]) : unit
             (let
               [count : i64 (array-length v.state.slots)]
@@ -601,7 +603,7 @@
                         (stdlib.vector.vector-copy-bytes!
                           (ptr-cast (__tl_array-data block) : (MutPtr u8))
                           (ptr-cast (__tl_array-data v.state.slots) : (Ptr u8))
-                          (* count (comptime (size-of (type ,T))))))
+                          (cast (slot-bytes count) : i64)))
                       (set!
                         data
                         (unsafe
