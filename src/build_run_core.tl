@@ -10,6 +10,9 @@
 (import (vector.vector load.ResolvedCompilerOrigin core) as worker_origins)
 (import package_profile_core as pkg_profile)
 (import native_link_facts as nlf)
+(import native_link_lower as native_lower)
+(import native_link_manifest_profiles as native_profiles)
+(import native_link_manifest_types as native_types)
 
 ;; build_run_core.tl - Shared selfhost source build/run execution helpers.
 (import stdlib.clone as clone_gen)
@@ -105,6 +108,8 @@
 (defstruct SourceToolNativeLink
   (facts nlf.NativeLinkFacts)
   ;; Declared Windows application manifest policy (`Unset` means `Default`).
+  ;; Manifest schema v1 has no event for it, so it is outside the canonical
+  ;; bytes: a freshness key made from them (#7424) must add this field.
   (windows-manifest load.CompilerPkgWindowsManifest)
   ;; Who declared `windows-manifest`.
   (windows-manifest-origin nlf.NativeLinkOrigin)
@@ -116,6 +121,8 @@
   (let
     [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
     (nlf.native-link-facts-extend! (&mut facts) (& inputs.facts) false "")
+    (set! facts.root-package (string.copy (& inputs.facts.root-package)))
+    (set! facts.root-path (string.copy (& inputs.facts.root-path)))
     (SourceToolNativeLink
       facts
       (load.clone-compiler-pkg-windows-manifest (& inputs.windows-manifest))
@@ -352,7 +359,7 @@
     [out : SourceToolNativeLink (clone-source-tool-link-inputs inputs)]
     [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
     (nlf.native-link-facts-extend! (&mut facts) (& inputs.facts) true scope)
-    (set! out.facts facts)
+    (set! out.facts.rows facts.rows)
     out))
 
 (define (source-tool-link-inputs-from-decls
@@ -1416,39 +1423,20 @@
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
   [bin-path : String]
-  [archives : (& process.ProcessStringList)]
+  [facts : (& nlf.NativeLinkFacts)]
   [verify? : bool])
   (:cold) : ResultSourceToolCommand
-  (match (if verify?
-    (external_exec.freestanding-command
-      (& (process.command-executable (& tools.linker)))
-      (& (process.command-env (& tools.linker)))
-      (& obj-path)
-      archives
-      (& bin-path)
-      (& (native_tools.pinned-linker tools)))
-    (external_exec.freestanding-transcript-command
-      (& (process.command-executable (& tools.linker)))
-      (& (process.command-env (& tools.linker)))
-      (& obj-path)
-      archives
-      (& bin-path)))
+  (match (external_exec.freestanding-command
+    (& (process.command-executable (& tools.linker)))
+    (& (process.command-env (& tools.linker)))
+    (& obj-path)
+    facts
+    (& bin-path)
+    verify?
+    (& (native_tools.pinned-linker tools)))
     [(external_exec.ExternalHostReady command) (Ok command)]
     [(external_exec.ExternalHostRejected why)
       (Err (str_cat.str-cat "Error: external link plan rejected: " why))]))
-
-(define (source-tool-linker-command
-  [tools : (& native_tools.SourceToolBindings)]
-  [obj-path : String]
-  [bin-path : String]
-  [link-inputs : (& SourceToolNativeLink)])
-  (:cold) : ResultSourceToolCommand
-  (source-tool-linux-link-command
-    tools
-    obj-path
-    bin-path
-    (& (source-tool-link-inputs-archives link-inputs))
-    false))
 
 ;; Freestanding Win32: no CRT (no vcruntime140/ucrt/msvcrt) and only the
 ;; audited kernel32 plus ntdll system boundary.
@@ -1975,6 +1963,20 @@
     [(Ok) (Ok)]
     [(Err why) (Err (source-tool-output-write-error why))]))
 
+;; Refuse declarations no link can take, before one is planned.
+(define (source-tool-check-link-inputs
+  [target : be_state.CompilerBackendTarget]
+  [inputs : (& SourceToolNativeLink)])
+  (:cold) : SourceToolCommandStatus
+  (let
+    [why : String
+      (native_lower.link-fault
+        (& inputs.facts)
+        (be_facts.compiler-backend-target-windows? target))]
+    (if (string.eq (& why) "")
+      (Ok)
+      (Err why))))
+
 ;; A package prepares its dynamic inputs before checking freshness. Source
 ;; builds use the same preparation immediately before linking.
 (defenum SourceToolDynamicLink
@@ -2247,7 +2249,7 @@
               tools
               obj-path
               bin-path
-              (& archives)
+              (& link-inputs.facts)
               true))
           link-inputs
           cancel)
@@ -2441,6 +2443,7 @@
     [fallback : bool false]
     ;; The private link directory keeps the published image's basename.
     [pdb-name : String (fs.basename (& (source-tool-pdb-path (& bin-path))))]
+    [_ (try (source-tool-check-link-inputs target (& link-inputs)))]
     [_
       (try
         (with-scratch
@@ -2532,11 +2535,39 @@
           asm-path
           (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))))])))
 
+;; The members an archive's manifest lists, in its order.
+(define (source-tool-lower-archive!
+  [target : be_state.CompilerBackendTarget]
+  [members : (&mut (__tl_dyn-array archive_object.Member))])
+  (:cold) : SourceToolCommandStatus
+  (let
+    [count : i64 (array-length members)]
+    [names : (__tl_dyn-array String) (__tl_make-array String count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref names i) (string.copy (& (array-ref members i).name))))
+    (match (native_lower.lower
+      (& (nlf.native-link-facts-empty))
+      (native_profiles.freestanding-profile
+        (match target
+          [(Linux) (native_types.LinuxX86_64)]
+          [(Windows) (native_types.WindowsX86_64)]))
+      (native_types.StaticArchive)
+      (& names))
+      [(Err why) (Err (str_cat.str-cat "Error: cannot archive: " why))]
+      [(Ok lowered)
+        (for [i (iterator.range 0 count)]
+          (match (& (array-ref lowered.input.manifest.events i).payload)
+            [(native_types.FileInput path)
+              (set! (array-ref members i).name (string.copy (& path.relative)))]
+            [_ (return (Err "Error: native link manifest omits a member"))]))
+        (Ok)])))
+
 (define (source-tool-write-owned-archive
   [target : be_state.CompilerBackendTarget]
   [members : (__tl_dyn-array archive_object.Member)]
   [archive-path : (& str)])
   (:cold) : SourceToolCommandStatus
+  (try (source-tool-lower-archive! target (&mut members)))
   (match (archive.encode members target (archive.default-limits))
     [(Err reason)
       (Err
@@ -2832,6 +2863,7 @@
         [(Lowered _ _ owner _) owner.address]
         [_ 0])]
     [link-inputs : SourceToolNativeLink link-inputs]
+    [_ (set! link-inputs.facts.root-path (string.copy (& source)))]
     [result : SourceToolCommandStatus
       (match (source-tool-emit-program-assembly
         source

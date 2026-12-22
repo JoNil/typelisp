@@ -3935,6 +3935,8 @@ Metadata appears outside the function head after the return type:
 - `(:symbol "exact_name")` supplies the external linker symbol independently of
   the local TypeLisp name.
 - `(:link-lib "name")` adds a native library input for source `build`/`run`.
+  The name is a plain library name without a path separator (`/`, and `\` for
+  a Windows target); its directory goes in `:link-search`.
 - `(:link-search "dir")` adds a native library search directory for source
   `build`/`run`.
 - `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`.
@@ -5131,7 +5133,8 @@ Example:
   ```
 
   - `libraries`, `search-paths`, and `args` apply to every target. `libraries`
-    are native library names (`-l<name>` on Linux, `<name>.lib` on Windows),
+    are native library names (`-l<name>` on Linux, `<name>.lib` on Windows)
+    without a path separator (`/`, and `\` for a Windows target),
     `search-paths` are library search directories (`-L<dir>` / `/LIBPATH:<dir>`),
     and `args` are raw linker arguments passed through verbatim.
   - `linux-libraries`, `linux-search-paths`, `linux-args` and
@@ -11804,7 +11807,11 @@ optimizer level. `-Os` selects size optimization and is equivalent to
 default (release `2`, dev `0`).
 Source-file `build` and `run` accept `--link-lib <name>` (link a named
 native library), `--link-search <dir>` (linker search directory), and
-`--link-arg <arg>` (raw linker argument).
+`--link-arg <arg>` (raw linker argument). A library name has no path separator
+(`/`, and `\` for a Windows target); its directory goes in `--link-search`.
+Every library name, search path and raw argument, from the command line, an
+`extern` or a package, is at most 16,384 bytes without a NUL byte, and one link
+takes at most 8,192 of them and 4 MiB in all.
 
 `fmt --check` reports files that would change without writing them and
 prints each file's unified diff (three context lines) to stderr. The diff
