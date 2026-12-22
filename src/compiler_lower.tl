@@ -9283,6 +9283,7 @@
   (compiler-lower-state-set-debug-formals!
     lower-state
     (ir.CompilerDebugFormals.None))
+  (compiler-lower-state-set-entry-parameter-span! lower-state (No))
   (compiler-lower-checked-dest-pools-clear! lower-state))
 
 (define (lower-reset-file-state!) : unit

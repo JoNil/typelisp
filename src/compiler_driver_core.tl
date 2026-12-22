@@ -3331,6 +3331,9 @@
         (be_state.compiler-backend-state-set-optimize-for-size!
           backend-state
           (opt_level.opt-level-size? opt-level))
+        (be_state.compiler-backend-state-set-entry-parameter-span!
+          backend-state
+          (compiler_lower.compiler-lower-state-entry-parameter-span lower-state))
         ;; Ordinary emission and Windows COFF batches share this last walk
         ;; over the surviving startup globals and post-specialization bodies.
         (Program
@@ -3509,11 +3512,6 @@
                 (be_state.CompilerBackendDebugTypes.Graph
                   (compiler_lower.compiler-lower-state-debug-type-graph
                     lower-state))))]
-          [_install-entry-parameter : unit
-            (be_state.compiler-backend-state-set-entry-parameter-span!
-              backend-state
-              (compiler_lower.compiler-lower-state-entry-parameter-span
-                lower-state))]
           [mir-route-report : String (compiler-driver-mir-route-report-path)]
           [want-mir-route-report? : bool
             (> (string.string-length (& mir-route-report)) 0)]
