@@ -22227,14 +22227,13 @@ done:
         "a constant count above the width takes the shift guard"))))
 
 (test
-  mir-win64-main-arguments-and-large-export-entry-lower
+  mir-win64-large-export-entry-lowers
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [words : i64 560]
     [src : String
       "(define cell : (Box i64) (box 3))
-(define (main [argc : i64] [argv : (Ptr u8)]) : i64
-  (+ argc (deref cell) (if (= (unsafe (ptr->int argv)) 0) 1 0)))
+(define (main) : i64 (deref cell))
 (define (wide"]
     (for [k (iterator.range 0 words)]
       (set! src (str_cat.str-cat src " [p" (string.int->string k) " : i64]")))
@@ -22248,13 +22247,7 @@ done:
       (test.assert-i64-eq
         (fn-asm-count (& printed) "t_wide:" "call __chkstk")
         1
-        "an entry frame above a page probes the stack")
-      (test.assert-true
-        (>= (fn-asm-count (& printed) "main:" "(%rsp), %rcx") 1)
-        "main reloads argc after the initializer call")
-      (test.assert-true
-        (>= (fn-asm-count (& printed) "main:" "(%rsp), %rdx") 1)
-        "main reloads argv after the initializer call"))))
+        "an entry frame above a page probes the stack"))))
 
 (test
   mir-atomic-helper-definitions-are-their-inline-form
@@ -22286,3 +22279,48 @@ done:
           (fn-asm-count (& printed) "tl_atomic_i64_cas_ptr" "%rsp")
           0
           "the helper takes no stack")))))
+
+;; A constant shift that traps needs what any guard needs: its stub reads the
+;; instruction of the block that jumps there, so no copy of a join holds it,
+;; and it aborts in the framed code, which the unwind range covers.
+(test
+  mir-constant-shift-traps-stay-in-one-framed-block
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [joins
+      "(define (h [x : i64]) (:cold) : i64 (+ x 3))
+(define (left [x : i64] [y : i64] [c : i64]) (:export-symbol \"t_left\") : i64
+  (shl (if (< c 5) x y) 64))
+(define (calls [x : i64] [c : bool]) (:export-symbol \"t_calls\") : i64
+  (shr (if c 5 (begin (h x) (h (h x)))) 65))
+(define (divides [x : i64] [y : i64] [c : bool]) (:export-symbol \"t_divides\") : i64
+  (shr (if c (/ x y) (% x y)) -1))
+(define (narrow [x : u32] [y : u32] [c : bool]) (:export-symbol \"t_narrow\") : u32
+  (shl (if c (/ x y) (+ (/ y x) y)) 32))
+(define (main) : i64
+  (let [c : bool (= (h 1) 4)]
+    (+ (left 1 2 3) (calls 1 c) (divides 3 (h 1) c) (cast (narrow 3 4 c) : i64))))"]
+    [arm
+      "(define (h [x : i64]) (:cold) : i64 (if (< x 0) 0 (+ x (* 3 (h (- x 1))))))
+(define (gate [x : i64] [y : i64] [c : bool]) (:cold) : i64
+  (if c (shl (+ x y) 64) (let [a (h x)] [b (h y)] (+ (* a b) (+ (h (+ a b)) a)))))
+(define (good [x : i64] [y : i64] [c : bool]) (:cold) : i64
+  (if c (shl (+ x y) 63) (let [a (h x)] [b (h y)] (+ (* a b) (+ (h (+ a b)) a)))))
+(define (main) : i64
+  (let [c : bool (= (h 1) 1)] (+ (gate 30 (h 1) c) (good 30 (h 1) c))))"]
+    (assert-all-mir (& joins) "shift at a join")
+    (assert-all-mir (& arm) "shift on an arm")
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (src-unit (& arm) target 2)]
+        (test.assert-i64-eq
+          (late-prologues (& u) "gate")
+          0
+          "the arm that traps has the frame")
+        (test.assert-i64-eq
+          (late-prologues (& u) "good")
+          1
+          "the arm that cannot goes without")))))

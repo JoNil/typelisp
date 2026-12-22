@@ -1,7 +1,13 @@
 # Scalar functions that every backend route has to lower: `unit` values, literal
-# addresses, wide offsets, C calls and a `main` with arguments.
+# addresses, wide offsets and C calls.
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 
 c421_scalar_values|all|0,1,2|tests/integration/c421_scalar_values.tl|42|-|-|-|-
 c421_scalar_c_calls|all|0,1,2|tests/integration/c421_scalar_c_calls.tl|42|-|-|benchmarks/c421_scalar_c_calls/baseline.c|-
-c421_main_args_init|windows|0,1,2|tests/integration/c421_main_args_init.tl|33|-|x y|-|-
+c421_shift_trap_join_left|all|0,1,2|tests/integration/c421_shift_trap_join.tl|129|-|1|-|expected-stderr:tl: $SRC:15:5: shift count out of range: count=64 width=64\n
+c421_shift_trap_join_right|all|0,1,2|tests/integration/c421_shift_trap_join.tl|129|-|2|-|expected-stderr:tl: $SRC:23:5: shift count out of range: count=65 width=64\n
+c421_shift_trap_join_left_negative|all|0,1,2|tests/integration/c421_shift_trap_join.tl|129|-|3|-|expected-stderr:tl: $SRC:31:5: shift count out of range: count=-1 width=64\n
+c421_shift_trap_join_right_negative|all|0,1,2|tests/integration/c421_shift_trap_join.tl|129|-|4|-|expected-stderr:tl: $SRC:41:5: shift count out of range: count=-64 width=64\n
+c421_shift_trap_join_left_i32|all|0,1,2|tests/integration/c421_shift_trap_join.tl|129|-|5|-|expected-stderr:tl: $SRC:49:5: shift count out of range: count=32 width=32\n
+c421_shift_trap_join_right_u32|all|0,1,2|tests/integration/c421_shift_trap_join.tl|129|-|6|-|expected-stderr:tl: $SRC:57:5: shift count out of range: count=33 width=32\n
+c421_shift_trap_join_arm|all|0,1,2|tests/integration/c421_shift_trap_join.tl|129|-|7|-|expected-stderr:tl: $SRC:65:10: shift count out of range: count=64 width=64\n

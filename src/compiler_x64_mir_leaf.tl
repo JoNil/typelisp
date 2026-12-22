@@ -2152,55 +2152,6 @@
                   [else (mem! b mo.mir-op-store-sym 8 0 0 r-rax 0 0 gsid)])))))]
       [_ unit])))
 
-;; The outgoing-argument area holds the arguments of a `main` that takes any
-;; while its prologue calls initializers, which take none.
-(define (main-args-off [tp : bs.CompilerBackendTargetPolicy]) : i64
-  (abi.compiler-abi-outgoing-shadow-space tp.abi (Platform)))
-
-;; Save the register arguments of `main` there, or restore them.
-(define (move-main-args!
-  [b : (&mut mo.MirFnBuilder)]
-  [tp : bs.CompilerBackendTargetPolicy]
-  [st : bs.CompilerBackendState]
-  [globals : (& ir.CompilerIrGlobalSeq)]
-  [params : (& ir.CompilerIrParamSeq)]
-  [ppos : (& (__tl_dyn-array i64))]
-  [restore? : bool]) : unit
-  (when
-    (and (> params.len 0) (main-has-inits? st globals))
-    (for [w (it.range 0 (* params.len 2))]
-      (let
-        [c : i64 (array-ref ppos w)]
-        [off : i64 (+ (main-args-off tp) (* w 8))]
-        ;; The second word of a scalar reads as register 0.
-        (when
-          (and
-            (= (bit-and w 1) 1)
-            (= c 0)
-            (not (pos-is-xmm? (array-ref ppos (- w 1)))))
-          (continue))
-        (cond
-          [(pos-is-gp? c)
-            (let
-              [r : i64
-                (abi.compiler-abi-gp-arg-register-id tp.abi (Internal) c)]
-              (if restore?
-                (rsp-load! b r off)
-                (rsp-store-r! b r off)))]
-          [(pos-is-xmm? c)
-            (let
-              [x : i64
-                (-
-                  (abi.compiler-abi-float-arg-register-id
-                    tp.abi
-                    (Internal)
-                    (pos-xmm-idx c))
-                  32)]
-              (if restore?
-                (fp-load-rsp! b 8 x off)
-                (fp-store-rsp! b 8 x off)))]
-          [else unit])))))
-
 (define (emit-main-prologue-body!
   [b : (&mut mo.MirFnBuilder)]
   [bases : i64]
@@ -2208,8 +2159,6 @@
   [st : bs.CompilerBackendState]
   [pi : bs.CompilerBackendProgramIndex]
   [globals : (& ir.CompilerIrGlobalSeq)]
-  [params : (& ir.CompilerIrParamSeq)]
-  [ppos : (& (__tl_dyn-array i64))]
   [emit-entry : bool]
   [crt-entry : bool]) : unit
   (when
@@ -2230,7 +2179,6 @@
       (mem! b mo.mir-op-store-sym 8 0 0 abi.compiler-reg-id-rdx 0 0 s-envp)))
   (when
     (or tp.windows (and crt-entry tp.linux))
-    (move-main-args! b tp st globals params ppos false)
     (when
       (bs.compiler-backend-state-test-harness-entry? st)
       (let
@@ -2249,8 +2197,7 @@
               [s-st : i64
                 (mo.mir-fn-builder-intern-sym! b (& (array-ref startup k)))]
               (br! b mo.mir-op-call-sym 0 s-st)))
-          (emit-main-global-inits-sel! b bases tp st pi globals 2))))
-    (move-main-args! b tp st globals params ppos true)))
+          (emit-main-global-inits-sel! b bases tp st pi globals 2))))))
 
 (define (c-entry-debug-fn! [st : bs.CompilerBackendState]) : i64
   (if (bs.compiler-backend-state-debug-info? st)
@@ -6266,7 +6213,7 @@
 
 ;; Whether a non-terminator instruction in a duplicated target block is pure,
 ;; label-free and abort-free, so lowering it again preserves abort/SEH metadata.
-(define (dup-instr-ok? [ins : (& ir.CompilerIrInstr)]) : bool
+(define (dup-instr-ok? [bases : i64] [ins : (& ir.CompilerIrInstr)]) : bool
   (match ins
     [(or (Mov _ _ _) (UnOp _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
          (Word _ _ _ _) (Pack _ _ _) (Select _) (Gep _ _ _ _) (Load _ _ _)
@@ -6278,7 +6225,7 @@
         (or
           (not (ir.compiler-ir-binop-shift? op))
           (match r
-            [(I64 _) true]
+            [(I64 _) (not (const-shift-traps? bases ins))]
             [_ false])))]
     [_ false]))
 
@@ -6347,7 +6294,9 @@
     (when
       (= (- end k) 1)
       (if (> pe 0)
-        (unless (dup-instr-ok? (& (array-ref ins.slots k))) (return false))
+        (unless
+          (dup-instr-ok? ctx.bases (& (array-ref ins.slots k)))
+          (return false))
         (match (& (array-ref ins.slots k))
           [(BinOp _ op _ _ _)
             (unless
@@ -10465,8 +10414,8 @@
         (set! clob.gp (bit-or clob.gp (bit-and res 65535)))
         (set! clob.xmm (bit-or clob.xmm (bit-and (shr res 16) 65535)))))))
 
-;; Copy `size` bytes of a SysV memory-class argument from the address held by `arg` into outgoing `[%rsp + dst-off]`, preserving all live
-;; GP and XMM homes.
+;; Copy `size` bytes of a SysV memory-class argument from the address held by
+;; `arg` into outgoing `[%rsp + dst-off]`, preserving all live GP and XMM homes.
 (define (emit-private-memory-call-arg!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -12029,8 +11978,6 @@
               (+= n 1)))]))
     n))
 
-;; Abort sites of `seq`: BoundsCheck label `l` -> key `2l`, Div/Mod, variable
-;; shift, or stdlib.io/panic dst `d` -> `2d+1`; value `path-id << 32 | row location`.
 ;; Whether `ins` shifts by a constant its operand's width rules out, which
 ;; traps as the same count in a var does.
 (define (const-shift-traps? [bases : i64] [ins : (& ir.CompilerIrInstr)]) : bool
@@ -12046,6 +11993,8 @@
             (& (ir-ty ty)))))]
     [_ false]))
 
+;; Abort sites of `seq`: BoundsCheck label `l` -> key `2l`, Div/Mod, trapping
+;; shift, or stdlib.io/panic dst `d` -> `2d+1`; value `path-id << 32 | row location`.
 (define (abort-site-key
   [bases : i64]
   [st : bs.CompilerBackendState]
@@ -17423,17 +17372,7 @@
       (mo.mir-fn-builder-set-seh! b ctx.saved-cnt ctx.sub-bytes b.instrs.len)))
   (when
     ctx.main?
-    (emit-main-prologue-body!
-      b
-      ctx.bases
-      tp
-      st
-      pi
-      globals
-      params
-      ppos
-      emit-entry
-      crt-entry))
+    (emit-main-prologue-body! b ctx.bases tp st pi globals emit-entry crt-entry))
   (let
     [es : i64 b.instrs.len]
     [in-base : i64
@@ -20029,7 +19968,8 @@
             name
             ac
             (call-words bases fa pi name args (& scan.var-tys) ac (&mut none)))))]
-    [(BinOp _ op _ (I64 _) _) (> (divmod-kind op) 0)]
+    [(BinOp _ op _ (I64 _) _)
+      (or (> (divmod-kind op) 0) (const-shift-traps? bases ins))]
     [(BinOp _ op _ _ _)
       (or
         (> (divmod-kind op) 0)
@@ -21565,17 +21505,7 @@
                 rt-packed
                 (and main? (!= (bit-and rt-packed 128) 0))
                 seq)]
-            [_main-calls : unit
-              (when
-                main-inits?
-                (set! scan.has-calls? true)
-                (when
-                  (> params.len 0)
-                  (let
-                    [ob : i64 (+ (main-args-off tp) (* params.len 16))]
-                    (when
-                      (> ob scan.max-out-bytes)
-                      (set! scan.max-out-bytes ob)))))]
+            [_main-calls : unit (when main-inits? (set! scan.has-calls? true))]
             [regs : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
             [regs1 : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
             [slots : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
