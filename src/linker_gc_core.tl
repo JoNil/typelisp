@@ -243,7 +243,10 @@
     (while (< i n)
       (let
         ;; Every node of a cycle has an owner; start walks only there.
-        [at : i64 (if (< (array-ref c.nodes.slots i).owner 0) -1 i)]
+        [at : i64
+          (if (< (array-ref c.nodes.slots i).owner 0)
+            -1
+            i)]
         (while (and (>= at 0) (= (array-ref state at) (cast 0 : u8)))
           (set! (array-ref state at) (cast 1 : u8))
           (set! at (array-ref c.nodes.slots at).owner))

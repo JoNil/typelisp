@@ -530,9 +530,9 @@
       (UnknownNonAllocSection))))
 
 ;; A section header as eight words: one range check, then one raw copy.
-(define (header-words
-  [data : (& b (__tl_dyn-array u8))]
-  [at : i64]) : (Array u64 8)
+(define (header-words [data : (& b (__tl_dyn-array u8))] [at : i64]) : (Array
+    u64
+    8)
   (byte_buf_core.byte-buf-builder-check-range (array-length data) at 64)
   (let
     [words : (Array u64 8) (make-array u64 8)]
