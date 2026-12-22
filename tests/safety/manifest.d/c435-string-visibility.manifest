@@ -5,3 +5,6 @@ ctfe_string_wrong_module_reject|check-fail|tests/safety/ctfe_string_wrong_module
 spec_string_missing_reject|check-fail|tests/safety/spec_string_missing_reject.tl|tests/safety/spec_string_missing_dep.tl:5:12|error[E0201]: typecheck: unbound name string-length
 spec_string_conversion_reject|check-fail|tests/safety/spec_string_conversion_reject.tl|-|add (import stdlib.string.int->string)
 ctfe_string_imports|run-exit|tests/safety/ctfe_string_imports.tl|42|-
+ctfe_length_type_reject|check-fail|tests/safety/ctfe_length_type_reject.tl|-|error[E0206]: typecheck: call `length` argument 1 type mismatch: expected String, found bool
+spec_length_arity_reject|check-fail|tests/safety/spec_length_arity_reject.tl|-|error[E0202]: typecheck: call arity mismatch: length expected 1 argument, got 2 arguments
+ctfe_string_length_qualified_reject|check-fail|tests/safety/ctfe_string_length_qualified_reject.tl|-|error[E0201]: typecheck: unbound name string.length

@@ -74337,7 +74337,8 @@
       (and
         (or
           (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? helper)
-          (= helper cbi.compiler-builtin-id-length)
+          ;; Only bare length has an import-free builtin signature.
+          (and (= helper cbi.compiler-builtin-id-length) (!= name helper))
           (= helper cbi.compiler-builtin-id-string-to-int)
           (ctfe_support.ctfe-builtin-int-to-string-id? helper))
         (ctfe_support.ctfe-call-targets-checked? kinds))
