@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/macro-template-types.cases	stage2-macro-hygiene-resolution	@corpus	Type names in macro templates resolve in the macro module in every type position, on the native and source routes.

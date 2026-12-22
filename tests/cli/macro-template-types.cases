@@ -1,0 +1,378 @@
+# A type name in a macro template is the macro module's type in every type
+# position, whatever the caller calls that name (SPEC 3.7.2, #11910). The
+# native image and the source evaluation of a macro agree. The application
+# declares its own E and S, which are what its operands mean.
+do none
+target -
+opt 0 2
+
+case macro-template-types-package
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/types.tl
+(defenum Far (P) (Q))
+
+(defstruct Cell (v i64))
+end-file
+file dep/src/deep.tl
+(defenum E (X) (Y) (Z))
+
+(defmacro (param) : Expr
+  `((lambda ([e : E]) : i64 (match e [(X) 1] [(Y) 2] [(Z) 42])) E.Z))
+end-file
+file dep/src/lib.tl
+(import src.deep as deep)
+(import stdlib.vector as vector)
+(import src.types as types)
+(import src.types.Far as Near)
+(import (vector.vector Cell2 core) as cells)
+
+(defenum E (A) (B))
+
+(defstruct S (v i64))
+
+(defstruct Cell2 (w i64))
+
+(defmacro (gen) : Expr
+  `((lambda ([e : E]) : i64 42) E.B))
+
+(defmacro (param) : Expr
+  `((lambda ([e : E]) : i64 (match e [(A) 1] [(B) 42])) E.B))
+
+(defmacro (ret) : Expr
+  `(match ((lambda ([n : i64]) : E (if (= n 0) E.A E.B)) 1) [(A) 1] [(B) 42]))
+
+(defmacro (bind) : Expr
+  `(let [e : E E.B] (match e [(A) 1] [(B) 42])))
+
+(defmacro (annot) : Expr
+  `(match (ann E.B : E) [(A) 1] [(B) 42]))
+
+(defmacro (by-ref) : Expr
+  `(let [e : E E.B] ((lambda ([r : (& E)]) : i64 (match (deref r) [(A) 1] [(B) 42])) (& e))))
+
+(defmacro (named-ref) : Expr
+  `(let [e : E E.B] ((lambda ([r : (& a E)]) : i64 (match (deref r) [(A) 1] [(B) 42])) (& e))))
+
+(defmacro (arr) : Expr
+  `(let [es : (Array E 2) (array E.A E.B)] (match (array-ref es 1) [(A) 1] [(B) 42])))
+
+(defmacro (func) : Expr
+  `(let [f : (-> E i64) (lambda ([e : E]) : i64 (match e [(A) 1] [(B) 42]))] (f E.B)))
+
+(defmacro (tup) : Expr
+  `(let [t : (Tuple i64 E) (tuple 1 E.B)] (match (tuple-ref t 1) [(A) 1] [(B) 42])))
+
+(defmacro (cast-ptr) : Expr
+  `(let [p : (Ptr S) (unsafe (int->ptr (cast 42 : u64) : (Ptr S)))]
+     (cast (unsafe (ptr->int (ptr-cast p : (Ptr E)))) : i64)))
+
+(defmacro (struct-param) : Expr
+  `((lambda ([s : S]) : i64 s.v) (S 42)))
+
+(defmacro (size) : Expr
+  `(+ 34 (comptime (size-of (type S)))))
+
+(defmacro (dotted) : Expr
+  `((lambda ([e : types.Far] [c : types.Cell]) : i64 (match e [(P) 1] [(Q) c.v])) types.Far.Q (types.Cell 42)))
+
+(defmacro (alias) : Expr
+  `((lambda ([e : Near]) : i64 (match e [(P) 1] [(Q) 42])) Near.Q))
+
+(defmacro (generic) : Expr
+  `(let [v : cells.Vec (cells.new)]
+     (cells.push-ref! (&mut v) (Cell2 42))
+     ((lambda ([c : Cell2]) : i64 c.w) (cells.get (& v) 0 (Cell2 1)))))
+
+(defmacro (typed-arg [T : type] [e : Expr]) : Expr
+  `((lambda ([x : ,T] [k : E]) : ,T x) ,e E.B))
+
+(defmacro (via) : Expr
+  `((lambda ([e : E]) : i64 (match e [(A) 1] [(B) (deep.param)])) E.B))
+
+(defstruct View
+  (:lifetimes a)
+  (e (& a E)))
+
+(defmacro (life) : Expr
+  `(let [e : E E.B] ((lambda ([v : (View a)]) : i64 (match (deref v.e) [(A) 1] [(B) 42])) (View (& e)))))
+
+(defmacro (plain-t [T : type] [e : Expr]) : Expr
+  `((lambda ([x : T]) : T x) ,e))
+
+(defmacro (local-t [T : type] [e : Expr]) : Expr
+  (let [U : Expr (array-element-type T)]
+    `((lambda ([x : U]) : U x) ,e)))
+
+(defmacro (gen-decls) : Decls
+  `(begin
+     (defstruct Wrap (e E) (s S))
+     (define (made [w : (& w Wrap)] [es : (Array E 2)]) : i64
+       (match (array-ref es 1) [(A) 1] [(B) (match w.e [(A) 2] [(B) w.s.v])]))
+     (define (run-made) : i64
+       (let [w : Wrap (Wrap E.B (S 42))] (made (& w) (array E.A E.B))))))
+
+(defmacro (gen-mod) : Module
+  `(module made-mod
+     (define (pick [e : E]) : i64 (match e [(A) 1] [(B) 42]))
+     (define (go) : i64 (pick E.B))))
+
+(defmacro (over [body : Expr]) : Expr
+  `(let [e : E E.A] [s : S (S 1)] ,body))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+
+(dep.gen-decls)
+
+(import (dep.gen-mod) as mm)
+
+(defenum E (C) (A) (B))
+
+(defstruct S (other bool) (more i64) (v bool))
+
+;; The caller's E is the macro's own type argument.
+(define (own-e) : i64
+  (match (dep.typed-arg E E.C) [(C) 42] [(A) 1] [(B) 2]))
+
+(define (own-plain) : i64
+  (match (dep.plain-t E E.C) [(C) 42] [(A) 1] [(B) 2]))
+
+(define (own-local-t) : i64
+  (match (dep.local-t (Array E 1) E.C) [(C) 42] [(A) 1] [(B) 2]))
+
+;; The caller's locals keep their values under the template's `e` and `s`.
+(define (own-locals) : i64
+  (let
+    [e : E E.C]
+    [s : S (S false 42 true)]
+    (dep.over (match e [(C) s.more] [(A) 1] [(B) 2]))))
+
+;; A type name inside the caller's own operand stays the caller's.
+(define (own-operand) : i64
+  (dep.over (match ((lambda ([x : E]) : E x) E.C) [(C) 42] [(A) 1] [(B) 2])))
+
+(define (main) : i64
+  (cond
+    [(!= (dep.gen) 42) 1]
+    [(!= (dep.param) 42) 2]
+    [(!= (dep.ret) 42) 3]
+    [(!= (dep.bind) 42) 4]
+    [(!= (dep.annot) 42) 5]
+    [(!= (dep.by-ref) 42) 6]
+    [(!= (dep.named-ref) 42) 7]
+    [(!= (dep.arr) 42) 8]
+    [(!= (dep.func) 42) 9]
+    [(!= (dep.tup) 42) 10]
+    [(!= (dep.cast-ptr) 42) 11]
+    [(!= (dep.struct-param) 42) 12]
+    [(!= (dep.size) 42) 13]
+    [(!= (dep.dotted) 42) 14]
+    [(!= (dep.alias) 42) 15]
+    [(!= (dep.generic) 42) 16]
+    [(!= (dep.via) 42) 17]
+    [(!= (dep.life) 42) 18]
+    [(!= (run-made) 42) 19]
+    [(!= (mm.go) 42) 20]
+    [(!= (own-e) 42) 21]
+    [(!= (own-plain) 42) 22]
+    [(!= (own-locals) 42) 23]
+    [(!= (own-operand) 42) 24]
+    [(!= (own-local-t) 42) 25]
+    [else 42]))
+end-file
+step prebuilt-stdlib
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step source-stdlib
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+# A `->` type, a local type value and a comptime form keep the interpreter.
+step native-route
+cwd {{dir}}/app
+exec "{{compiler}}" expand --manifest-path typelisp.pkg --message-format json > "{{dir}}/routes"
+sh jq -e -s '[.[] | select(.kind | startswith("macro-")) | .invocations[] | select(.macro | startswith("dep.")) | select(.route != "native-tlci") | .macro] | sort == ["dep.src.lib/func","dep.src.lib/local-t","dep.src.lib/size"]' "{{dir}}/routes" >/dev/null
+
+case macro-template-types-source
+file types.tl
+(defenum Far (P) (Q))
+
+(defstruct Cell (v i64))
+end-file
+file deep.tl
+(defenum E (X) (Y) (Z))
+
+(defmacro (param) : Expr
+  `((lambda ([e : E]) : i64 (match e [(X) 1] [(Y) 2] [(Z) 42])) E.Z))
+end-file
+file lib.tl
+(import deep as deep)
+(import stdlib.vector as vector)
+(import types as types)
+(import types.Far as Near)
+(import (vector.vector Cell2 core) as cells)
+
+(defenum E (A) (B))
+
+(defstruct S (v i64))
+
+(defstruct Cell2 (w i64))
+
+(defmacro (gen) : Expr
+  `((lambda ([e : E]) : i64 42) E.B))
+
+(defmacro (param) : Expr
+  `((lambda ([e : E]) : i64 (match e [(A) 1] [(B) 42])) E.B))
+
+(defmacro (ret) : Expr
+  `(match ((lambda ([n : i64]) : E (if (= n 0) E.A E.B)) 1) [(A) 1] [(B) 42]))
+
+(defmacro (bind) : Expr
+  `(let [e : E E.B] (match e [(A) 1] [(B) 42])))
+
+(defmacro (annot) : Expr
+  `(match (ann E.B : E) [(A) 1] [(B) 42]))
+
+(defmacro (by-ref) : Expr
+  `(let [e : E E.B] ((lambda ([r : (& E)]) : i64 (match (deref r) [(A) 1] [(B) 42])) (& e))))
+
+(defmacro (named-ref) : Expr
+  `(let [e : E E.B] ((lambda ([r : (& a E)]) : i64 (match (deref r) [(A) 1] [(B) 42])) (& e))))
+
+(defmacro (arr) : Expr
+  `(let [es : (Array E 2) (array E.A E.B)] (match (array-ref es 1) [(A) 1] [(B) 42])))
+
+(defmacro (func) : Expr
+  `(let [f : (-> E i64) (lambda ([e : E]) : i64 (match e [(A) 1] [(B) 42]))] (f E.B)))
+
+(defmacro (tup) : Expr
+  `(let [t : (Tuple i64 E) (tuple 1 E.B)] (match (tuple-ref t 1) [(A) 1] [(B) 42])))
+
+(defmacro (cast-ptr) : Expr
+  `(let [p : (Ptr S) (unsafe (int->ptr (cast 42 : u64) : (Ptr S)))]
+     (cast (unsafe (ptr->int (ptr-cast p : (Ptr E)))) : i64)))
+
+(defmacro (struct-param) : Expr
+  `((lambda ([s : S]) : i64 s.v) (S 42)))
+
+(defmacro (size) : Expr
+  `(+ 34 (comptime (size-of (type S)))))
+
+(defmacro (dotted) : Expr
+  `((lambda ([e : types.Far] [c : types.Cell]) : i64 (match e [(P) 1] [(Q) c.v])) types.Far.Q (types.Cell 42)))
+
+(defmacro (alias) : Expr
+  `((lambda ([e : Near]) : i64 (match e [(P) 1] [(Q) 42])) Near.Q))
+
+(defmacro (generic) : Expr
+  `(let [v : cells.Vec (cells.new)]
+     (cells.push-ref! (&mut v) (Cell2 42))
+     ((lambda ([c : Cell2]) : i64 c.w) (cells.get (& v) 0 (Cell2 1)))))
+
+(defmacro (typed-arg [T : type] [e : Expr]) : Expr
+  `((lambda ([x : ,T] [k : E]) : ,T x) ,e E.B))
+
+(defmacro (via) : Expr
+  `((lambda ([e : E]) : i64 (match e [(A) 1] [(B) (deep.param)])) E.B))
+
+(defstruct View
+  (:lifetimes a)
+  (e (& a E)))
+
+(defmacro (life) : Expr
+  `(let [e : E E.B] ((lambda ([v : (View a)]) : i64 (match (deref v.e) [(A) 1] [(B) 42])) (View (& e)))))
+
+(defmacro (plain-t [T : type] [e : Expr]) : Expr
+  `((lambda ([x : T]) : T x) ,e))
+
+(defmacro (local-t [T : type] [e : Expr]) : Expr
+  (let [U : Expr (array-element-type T)]
+    `((lambda ([x : U]) : U x) ,e)))
+
+(defmacro (gen-decls) : Decls
+  `(begin
+     (defstruct Wrap (e E) (s S))
+     (define (made [w : (& w Wrap)] [es : (Array E 2)]) : i64
+       (match (array-ref es 1) [(A) 1] [(B) (match w.e [(A) 2] [(B) w.s.v])]))
+     (define (run-made) : i64
+       (let [w : Wrap (Wrap E.B (S 42))] (made (& w) (array E.A E.B))))))
+
+(defmacro (gen-mod) : Module
+  `(module made-mod
+     (define (pick [e : E]) : i64 (match e [(A) 1] [(B) 42]))
+     (define (go) : i64 (pick E.B))))
+
+(defmacro (over [body : Expr]) : Expr
+  `(let [e : E E.A] [s : S (S 1)] ,body))
+end-file
+file main.tl
+(import lib as dep)
+
+(dep.gen-decls)
+
+(import (dep.gen-mod) as mm)
+
+(defenum E (C) (A) (B))
+
+(defstruct S (other bool) (more i64) (v bool))
+
+;; The caller's E is the macro's own type argument.
+(define (own-e) : i64
+  (match (dep.typed-arg E E.C) [(C) 42] [(A) 1] [(B) 2]))
+
+(define (own-plain) : i64
+  (match (dep.plain-t E E.C) [(C) 42] [(A) 1] [(B) 2]))
+
+(define (own-local-t) : i64
+  (match (dep.local-t (Array E 1) E.C) [(C) 42] [(A) 1] [(B) 2]))
+
+;; The caller's locals keep their values under the template's `e` and `s`.
+(define (own-locals) : i64
+  (let
+    [e : E E.C]
+    [s : S (S false 42 true)]
+    (dep.over (match e [(C) s.more] [(A) 1] [(B) 2]))))
+
+;; A type name inside the caller's own operand stays the caller's.
+(define (own-operand) : i64
+  (dep.over (match ((lambda ([x : E]) : E x) E.C) [(C) 42] [(A) 1] [(B) 2])))
+
+(define (main) : i64
+  (cond
+    [(!= (dep.gen) 42) 1]
+    [(!= (dep.param) 42) 2]
+    [(!= (dep.ret) 42) 3]
+    [(!= (dep.bind) 42) 4]
+    [(!= (dep.annot) 42) 5]
+    [(!= (dep.by-ref) 42) 6]
+    [(!= (dep.named-ref) 42) 7]
+    [(!= (dep.arr) 42) 8]
+    [(!= (dep.func) 42) 9]
+    [(!= (dep.tup) 42) 10]
+    [(!= (dep.cast-ptr) 42) 11]
+    [(!= (dep.struct-param) 42) 12]
+    [(!= (dep.size) 42) 13]
+    [(!= (dep.dotted) 42) 14]
+    [(!= (dep.alias) 42) 15]
+    [(!= (dep.generic) 42) 16]
+    [(!= (dep.via) 42) 17]
+    [(!= (dep.life) 42) 18]
+    [(!= (run-made) 42) 19]
+    [(!= (mm.go) 42) 20]
+    [(!= (own-e) 42) 21]
+    [(!= (own-plain) 42) 22]
+    [(!= (own-locals) 42) 23]
+    [(!= (own-operand) 42) 24]
+    [(!= (own-local-t) 42) 25]
+    [else 42]))
+end-file
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42

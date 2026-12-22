@@ -775,8 +775,9 @@
       stdlib-roots
       cfgs
       1
+      false
       false)
-      [(Err msg)
+      [(or (Err msg) (InvalidSysroot msg))
         (Err
           (box
             (cdiag.compiler-diagnostic-at-start (string.copy entry-path) msg)))]
@@ -1171,8 +1172,9 @@
       (& stdlib-roots)
       cfgs
       1
+      false
       false)
-      [(Err tli-msg)
+      [(or (Err tli-msg) (InvalidSysroot tli-msg))
         (Err
           (cdiag.compiler-diagnostic-list-box-single
             (box
