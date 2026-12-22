@@ -3702,9 +3702,11 @@
 ;; probing). One operand spliced at several caller markers shares its nodes,
 ;; so OCC is the splice occurrence being checked or evaluated: 0 is the body,
 ;; -1 one with an unknown marker; `ctfe-kinds-enter!` numbers the others (OCCS).
-;; Each fact records its writer, or 0 once several agree. A disagreement with
-;; one other writer splits the fact (-2) into a value per occurrence; any
-;; other one, such as a revisit in another context, is a conflict.
+;; Until a disagreement KEY holds the common value. Remember the first
+;; contiguous run of writers in a single slot, and other writers in their
+;; own slots. A split swaps KEY and the run slot, encoding the run as
+;; -2 - run at KEY. This preserves the first writers without copying their
+;; value once per splice. All changes go through the same probe undo log.
 (defstruct CtfeKinds
   (arena i64)
   (map ctfe_key_map.Map)
@@ -3720,7 +3722,7 @@
         [b (box (CtfeKinds owner (ctfe_key_map.with-capacity 8) undo 0 0))]
         (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))))))
 
-;; The writer's slot and the bound on numbered occurrences.
+;; The reserved writer slot and mask for each 25-bit endpoint of a run.
 (define ctfe-kinds-writer-occ : i64
   33554431)
 
@@ -3761,6 +3763,22 @@
         (ctfe_key_map.insert-ref! (&mut s.map) key val))
       (ptr-write! cell s))))
 
+(define (ctfe-kinds-in-run? [run : i64] [occ : i64]) : bool
+  (and (>= occ (shr run 25)) (<= occ (bit-and run ctfe-kinds-writer-occ))))
+
+;; Only a known writer may read a split fact. A conflicting revisit has
+;; its own slot even if it originally belonged to the run.
+(define (ctfe-kinds-split-at
+  [cell : (MutPtr CtfeKinds)]
+  [key : i64]
+  [occ : i64]
+  [split : i64]) : i64
+  (let
+    [own (ctfe-kinds-at cell (ctfe-kinds-occ-key occ key))]
+    (if (and (< own 0) (ctfe-kinds-in-run? (- -2 split) occ))
+      (ctfe-kinds-at cell (ctfe-kinds-occ-key ctfe-kinds-writer-occ key))
+      own)))
+
 (define (ctfe-kinds-get [kinds : i64] [key : i64] [missing : i64]) : i64
   (when (= kinds 0) (return missing))
   (unsafe
@@ -3768,11 +3786,11 @@
       [cell (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))]
       [occ : i64 (deref cell).occ]
       [v (ctfe-kinds-at cell key)]
-      ;; No slot is ever written for an unknown occurrence (-1).
       (when
-        (= v -2)
-        (set! v (ctfe-kinds-at cell (ctfe-kinds-occ-key occ key)))
-        (when (= v -1) (set! v 16)))
+        (< v -1)
+        (when (< occ 0) (return 16))
+        (set! v (ctfe-kinds-split-at cell key occ v))
+        (when (< v 0) (set! v 16)))
       (when (< v 0) (return missing))
       v)))
 
@@ -3781,49 +3799,59 @@
   (unsafe
     (let
       [cell (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))]
-      [s (ptr-read cell)]
+      [occ (deref cell).occ]
       [prev (ctfe-kinds-at cell key)]
       [v
-        (if (and (< key 0) (= val 0) (!= s.undo -2))
+        (if (and (< key 0) (= val 0))
           16
           val)]
-      ;; The writer of a fact the body wrote is absent (-1).
-      [me (cond [(= s.occ 0) -1] [(< s.occ 0) 0] [else s.occ])]
       [writer (ctfe-kinds-occ-key ctfe-kinds-writer-occ key)]
-      [own (ctfe-kinds-occ-key s.occ key)]
-      [last : i64
-        (if (or (= prev -2) (= s.occs 0))
-          -1
-          (ctfe-kinds-at cell writer))]
-      (cond
-        [(or (= s.undo -2) (= prev -1))
-          (ctfe-kinds-set! cell key v)
-          (when (!= me -1) (ctfe-kinds-set! cell writer me))]
-        [(= prev v)
-          (when (and (!= last 0) (!= last me)) (ctfe-kinds-set! cell writer 0))]
-        [(= prev 16) unit]
-        [(>= prev 0)
-          (if (or (= me 0) (= last 0) (= last me))
-            (ctfe-kinds-set! cell key 16)
-            (begin
-              (ctfe-kinds-set! cell key -2)
-              (ctfe-kinds-set!
-                cell
-                (ctfe-kinds-occ-key
-                  (if (< last 0)
-                    0
-                    last)
-                  key)
-                prev)
-              (ctfe-kinds-set! cell own v)))]
-        [(= me 0) (ctfe-kinds-set! cell key 16)]
-        [else
-          (let
-            [mine (ctfe-kinds-at cell own)]
-            (cond
-              [(< mine 0) (ctfe-kinds-set! cell own v)]
-              [(!= mine v) (ctfe-kinds-set! cell own 16)]
-              [else unit]))]))))
+      (when (= (deref cell).undo -2) (return (ctfe-kinds-set! cell key val)))
+      ;; An absent writer slot encodes the run [0, 0] (the body). Zero
+      ;; marks an unknown writer, so a disagreement cannot be split safely.
+      (when (< occ 0) (ctfe-kinds-set! cell writer 0))
+      (when
+        (= prev -1)
+        (ctfe-kinds-set! cell key v)
+        (when (> occ 0) (ctfe-kinds-set! cell writer (+ (shl occ 25) occ)))
+        (return unit))
+      (when
+        (< occ 0)
+        (unless (= prev v) (ctfe-kinds-set! cell key 16))
+        (return unit))
+      (when
+        (>= prev 0)
+        (let
+          [run
+            (if (= (deref cell).occs 0)
+              0
+              (ctfe-kinds-at cell writer))]
+          (when
+            (= run 0)
+            (unless (= prev v) (ctfe-kinds-set! cell key 16))
+            (return unit))
+          (when (= run -1) (set! run 0))
+          (when
+            (= prev v)
+            (unless
+              (ctfe-kinds-in-run? run occ)
+              (if (= occ (+ (bit-and run ctfe-kinds-writer-occ) 1))
+                (ctfe-kinds-set! cell writer (+ run 1))
+                (ctfe-kinds-set! cell (ctfe-kinds-occ-key occ key) v)))
+            (return unit))
+          (ctfe-kinds-set! cell writer prev)
+          (set! prev (- -2 run))
+          (ctfe-kinds-set! cell key prev)))
+      (let
+        [mine (ctfe-kinds-split-at cell key occ prev)]
+        (unless
+          (= mine v)
+          (ctfe-kinds-set!
+            cell
+            (ctfe-kinds-occ-key occ key)
+            (if (< mine 0)
+              v
+              16)))))))
 
 ;; Enter the operand of caller marker MARKER (-1 when unknown, -2 for none)
 ;; and return the occurrence to restore. Only the checker (ALLOC?) numbers new

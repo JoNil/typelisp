@@ -6460,6 +6460,204 @@
     (arena.destroy-safe! owner)))
 
 (test
+  compiler-ctfe-kinds-agree-then-split
+  (let
+    [owner : arena.Arena (arena.make)]
+    [k (ctfe.ctfe-kinds-new (arena.raw-handle owner) -1)]
+    [want : ast.AstMaybeType (Some (I64))]
+    (ctfe.ctfe-call-targets-checked! k)
+    (ctfe.ctfe-kinds-put! k 10 2)
+    (for [marker (iterator.range 1 4)]
+      (let
+        [saved (ctfe.ctfe-kinds-enter! k marker true)]
+        (ctfe.ctfe-kinds-put! k 10 2)
+        (ctfe.ctfe-kinds-put! k 11 0)
+        (ctfe.ctfe-call-target-record! k 11 1 25)
+        (ctfe.ctfe-kinds-sub! k 11 (& want) 100 false)
+        (ctfe.ctfe-kinds-leave! k saved)))
+    ;; A rejected split restores both unanimity and each earlier writer.
+    (let
+      [mark (ctfe.ctfe-kinds-probe! k -2 false)]
+      [saved (ctfe.ctfe-kinds-enter! k 4 true)]
+      (ctfe.ctfe-kinds-put! k 10 5)
+      (ctfe.ctfe-kinds-put! k 11 7)
+      (ctfe.ctfe-call-target-record! k 11 2 0)
+      (ctfe.ctfe-kinds-sub! k 11 (& want) 200 false)
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k 10 -1) 5 "new writer")
+      (ctfe.ctfe-kinds-leave! k saved)
+      (ctfe.ctfe-kinds-probe! k mark false))
+    (let
+      [unknown (ctfe.ctfe-kinds-enter! k -1 false)]
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k 11 -1) 0 "shared zero")
+      (test.assert-i64-eq (ctfe.ctfe-call-target k 11) 101 "shared target")
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-sub! k 11 (& want) -1 false)
+        100
+        "shared map")
+      (ctfe.ctfe-kinds-leave! k unknown))
+    (let
+      [saved (ctfe.ctfe-kinds-enter! k 4 true)]
+      (ctfe.ctfe-kinds-put! k 10 7)
+      (ctfe.ctfe-kinds-put! k 11 5)
+      (ctfe.ctfe-call-target-record! k 11 3 0)
+      (ctfe.ctfe-kinds-sub! k 11 (& want) 300 false)
+      (ctfe.ctfe-kinds-leave! k saved))
+    (test.assert-i64-eq (ctfe.ctfe-kinds-get k 10 -1) 2 "body retained")
+    (test.assert-i64-eq (ctfe.ctfe-kinds-get k 11 -1) 16 "body never wrote")
+    (for [marker (iterator.range 1 5)]
+      (let
+        [saved (ctfe.ctfe-kinds-enter! k marker false)]
+        [last? (= marker 4)]
+        (test.assert-true (ctfe.ctfe-call-targets-checked? k) "checked calls")
+        (test.assert-i64-eq
+          (ctfe.ctfe-kinds-get k 10 -1)
+          (if last?
+            7
+            2)
+          "kind")
+        (test.assert-i64-eq
+          (ctfe.ctfe-kinds-get k 11 -1)
+          (if last?
+            5
+            0)
+          "zero")
+        (test.assert-i64-eq
+          (ctfe.ctfe-call-target k 11)
+          (if last?
+            3
+            101)
+          "target")
+        (test.assert-i64-eq
+          (ctfe.ctfe-kinds-sub! k 11 (& want) -1 false)
+          (if last?
+            300
+            100)
+          "map")
+        (ctfe.ctfe-kinds-leave! k saved)))
+    (let
+      [saved (ctfe.ctfe-kinds-enter! k -1 false)]
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-get k 10 -1)
+        16
+        "unknown has no body slot")
+      (test.assert-i64-eq (ctfe.ctfe-call-target k 11) -1 "unknown target")
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-sub! k 11 (& want) -1 false)
+        0
+        "unknown map")
+      (ctfe.ctfe-kinds-leave! k saved))
+    (arena.destroy-safe! owner)))
+
+(test
+  compiler-ctfe-kinds-agreement-revisit
+  (let
+    [owner : arena.Arena (arena.make)]
+    [k (ctfe.ctfe-kinds-new (arena.raw-handle owner) -1)]
+    [raw (ctfe.ctfe-kinds-new (arena.raw-handle owner) -2)]
+    (ctfe.ctfe-kinds-put! raw 7 100)
+    (ctfe.ctfe-kinds-put! raw 7 200)
+    (test.assert-i64-eq (ctfe.ctfe-kinds-get raw 7 -1) 200 "raw replacement")
+    (ctfe.ctfe-kinds-put! k 12 5)
+    (for [marker (iterator.range 1 3)]
+      (let
+        [saved (ctfe.ctfe-kinds-enter! k marker true)]
+        (ctfe.ctfe-kinds-put! k 10 2)
+        (ctfe.ctfe-kinds-put! k 11 7)
+        (when (= marker 2) (ctfe.ctfe-kinds-put! k 12 5))
+        (ctfe.ctfe-kinds-leave! k saved)))
+    (ctfe.ctfe-kinds-put! k 12 7)
+    (test.assert-i64-eq (ctfe.ctfe-kinds-get k 12 -1) 16 "body revisit")
+    (let
+      [a (ctfe.ctfe-kinds-enter! k 1 true)]
+      (ctfe.ctfe-kinds-put! k 10 7)
+      (test.assert-i64-eq (ctfe.ctfe-kinds-get k 10 -1) 16 "revisit conflicts")
+      (ctfe.ctfe-kinds-leave! k a))
+    (let
+      [b (ctfe.ctfe-kinds-enter! k 2 false)]
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-get k 10 -1)
+        2
+        "other agreement survives")
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-get k 12 -1)
+        5
+        "sparse writer survives")
+      (ctfe.ctfe-kinds-leave! k b))
+    (let
+      [unknown (ctfe.ctfe-kinds-enter! k -1 true)]
+      (ctfe.ctfe-kinds-put! k 11 7)
+      (ctfe.ctfe-kinds-leave! k unknown))
+    (ctfe.ctfe-kinds-put! k 11 2)
+    (test.assert-i64-eq
+      (ctfe.ctfe-kinds-get k 11 -1)
+      16
+      "unknown writer cannot split")
+    (arena.destroy-safe! owner)))
+
+(test
+  compiler-ctfe-kinds-writer-gaps
+  (let
+    [owner : arena.Arena (arena.make)]
+    [k (ctfe.ctfe-kinds-new (arena.raw-handle owner) -1)]
+    (let
+      [unknown (ctfe.ctfe-kinds-enter! k -1 true)]
+      (ctfe.ctfe-kinds-put! k 10 5)
+      (ctfe.ctfe-kinds-leave! k unknown))
+    (for [marker (iterator.range 1 257)]
+      (let
+        [saved (ctfe.ctfe-kinds-enter! k marker true)]
+        (ctfe.ctfe-kinds-put! k 10 5)
+        (ctfe.ctfe-kinds-put! k 11 2)
+        (ctfe.ctfe-kinds-leave! k saved)))
+    ;; A discarded extension, an occurrence with no fact and a nested
+    ;; occurrence are not writers of the common value.
+    (let
+      [saved (ctfe.ctfe-kinds-enter! k 257 true)]
+      [mark (ctfe.ctfe-kinds-probe! k -2 false)]
+      (ctfe.ctfe-kinds-put! k 11 2)
+      (ctfe.ctfe-kinds-probe! k mark false)
+      (ctfe.ctfe-kinds-leave! k saved))
+    (let
+      [saved (ctfe.ctfe-kinds-enter! k 258 true)]
+      [nested (ctfe.ctfe-kinds-enter! k 1 true)]
+      (ctfe.ctfe-kinds-leave! k nested)
+      (ctfe.ctfe-kinds-leave! k saved))
+    (let
+      [saved (ctfe.ctfe-kinds-enter! k 259 true)]
+      (ctfe.ctfe-kinds-put! k 11 2)
+      (ctfe.ctfe-kinds-leave! k saved))
+    (let
+      [saved (ctfe.ctfe-kinds-enter! k 260 true)]
+      (ctfe.ctfe-kinds-put! k 10 7)
+      (ctfe.ctfe-kinds-put! k 11 7)
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-get k 10 -1)
+        16
+        "first writer unknown")
+      (test.assert-i64-eq
+        (ctfe.ctfe-kinds-get k 11 -1)
+        7
+        "distinct late writer")
+      (ctfe.ctfe-kinds-leave! k saved))
+    (for [marker (iterator.range 1 260)]
+      (let
+        [saved (ctfe.ctfe-kinds-enter! k marker false)]
+        (test.assert-i64-eq
+          (ctfe.ctfe-kinds-get k 11 -1)
+          (if (or (= marker 257) (= marker 258))
+            16
+            2)
+          "only committed writers agree")
+        (when
+          (= marker 258)
+          (let
+            [nested (ctfe.ctfe-kinds-enter! k 1 false)]
+            (test.assert-i64-eq (ctfe.ctfe-kinds-get k 11 -1) 16 "nested gap")
+            (ctfe.ctfe-kinds-leave! k nested)))
+        (ctfe.ctfe-kinds-leave! k saved)))
+    (arena.destroy-safe! owner)))
+
+(test
   compiler-ctfe-kinds-splice-occurrences
   (let
     [owner : arena.Arena (arena.make)]
