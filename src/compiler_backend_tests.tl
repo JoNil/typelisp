@@ -2421,7 +2421,13 @@
           (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq-empty)
         (ir.CompilerIrReturnStorageAuthority.None))]
-    [result (backend.compiler-backend-emit-program-for-target program target)]
+    ;; Its parameter only gives the branch a value, so emit no entry for it.
+    [result
+      (compiler-backend-emit-program-with-spans-for-target-and-entry
+        program
+        (ir.compiler-source-spans-empty)
+        target
+        false)]
     (match result
       [(Err _) (= case-index 1)]
       [(Ok text)
@@ -34427,7 +34433,7 @@ entry:
       ;; a stack-slot address for it.
       (be_state.backend-and4
         (= (backend.compiler-backend-string-count asm "    call tl_alloc\n") 0)
-        (asm-has? asm "main:\n")
+        (asm-has? asm "_tl_sum_pairs:\n")
         true
         (not
           (let
