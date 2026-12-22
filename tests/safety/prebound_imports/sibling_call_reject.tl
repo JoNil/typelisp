@@ -2,4 +2,4 @@
 (import sibling_call)
 
 (define (main) : i64
-  (+ (sib.xgetbv true) (sibling_call.answer)))
+  (+ (sib.cpuid true) (sibling_call.answer)))

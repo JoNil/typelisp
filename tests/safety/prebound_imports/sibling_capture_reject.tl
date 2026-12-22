@@ -2,4 +2,4 @@
 (import sibling_capture)
 
 (define (main) : i64
-  (+ (sib.cpuid true) (sibling_capture.answer)))
+  (+ (sib.xgetbv true) (sibling_capture.answer)))
