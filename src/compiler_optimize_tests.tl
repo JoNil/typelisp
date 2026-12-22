@@ -81243,6 +81243,144 @@ return 0" true)
       (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& out)))
       0)))
 
+(define (opt-lp-cell-load? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(Load _ (GlobalAddr _) _) true]
+    [_ false]))
+
+;; `load &@g` instructions in block `label`.
+(define (opt-lp-count-cell-loads
+  [blocks : (& ir.CompilerIrBlockList)]
+  [label : String]) : i64
+  (match (opt.opt-cfg-find-block-ref blocks (ir.compiler-ir-label (& label)))
+    [(No) -1]
+    [(Some found)
+      (match found
+        [(Block _ instrs)
+          (let
+            [seen : i64 0]
+            (for [at (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (when
+                (opt-lp-cell-load? (ir.compiler-ir-instr-seq-borrow instrs at))
+                (+= seen 1)))
+            seen)])]))
+
+(define (opt-lp-promoted-body
+  [symbols : OptLpTestSymbols]
+  [body : ir.CompilerIrInstrSeq]) : ir.CompilerIrBlockList
+  (let
+    [func
+      (opt-lp-promoted-blocks symbols (opt-licm-loop-blocks-with-body body 9))]
+    (unless
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      (return (ir.compiler-ir-block-list-empty)))
+    (opt.opt-function-take-blocks! (&mut func))))
+
+;; How many globals `instr`, alone in a program that defines the test globals,
+;; exposes: a write could then reach them without naming them.
+(define (opt-lp-exposed-by
+  [symbols : OptLpTestSymbols]
+  [instr : ir.CompilerIrInstr]) : i64
+  (let
+    [body : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (opt-test-instrs instr (irt.instr "return 0"))))]
+    [func : ir.CompilerIrFunction (opt-licm-test-function body)]
+    [functions : ir.CompilerIrFunctionSeq (opt-gc-test-functions1 func)]
+    [facts
+      (opt.opt-program-facts-build
+        (&
+          (opt.opt-defined-cells
+            (& (opt-lp-test-globals symbols))
+            (& (ir.compiler-ir-extern-seq-empty))))
+        (& functions))]
+    (opt_i64_i64_map.len (& facts.addr-taken))))
+
+;; A `load &@g` is hoisted under the same proof as a `Global g` operand, and is
+;; not an exposure of g. Every other use of the address is.
+(define (compiler-optimize-licm-explicit-global-load-self-test) : i64
+  (let
+    [symbols : OptLpTestSymbols (opt-lp-test-symbols)]
+    [g1 : ir.CompilerIrValue (GlobalAddr symbols.g1)]
+    [g2 : ir.CompilerIrValue (GlobalAddr symbols.g2)]
+    ;; (a) the loop stores g1: its load stays. g2 is read twice, loaded once.
+    [stored : ir.CompilerIrBlockList
+      (opt-lp-promoted-body
+        symbols
+        (opt-test-instrs-with-tail
+          (opt-licm-loop-finish-instrs)
+          (ir.CompilerIrInstr.Load 6 g1 (I64))
+          (ir.CompilerIrInstr.Load 7 g2 (I64))
+          (ir.CompilerIrInstr.Load 8 g2 (I64))
+          (irt.instr "%10 = add %6, %7 : i64")
+          (irt.instr "%9 = add %10, %8 : i64")
+          (ir.CompilerIrInstr.Store symbols.g1 (Var 9) (I64))))]
+    ;; (b) a hidden read and a load of one cell share one preheader load
+    [mixed : ir.CompilerIrBlockList
+      (opt-lp-promoted-body
+        symbols
+        (opt-test-instrs-with-tail
+          (opt-licm-loop-finish-instrs)
+          (ir.CompilerIrInstr.Load 6 g1 (I64))
+          (ir.ir-binop 9 (Add) (Var 6) (Global symbols.g1) (I64))
+          (ir.CompilerIrInstr.Store symbols.g2 (Var 9) (I64))))]
+    ;; (c) a load at another type reads other bytes than the promoted value
+    [narrow : ir.CompilerIrBlockList
+      (opt-lp-promoted-body
+        symbols
+        (opt-test-instrs-with-tail
+          (opt-licm-loop-finish-instrs)
+          (ir.CompilerIrInstr.Load 6 g1 (I32))
+          (irt.instr "%9 = cast %6 : i32 to i64")
+          (ir.CompilerIrInstr.Store symbols.g2 (Var 9) (I64))))]
+    ;; (d) an unknown callee may write any cell
+    [called : ir.CompilerIrBlockList
+      (opt-lp-promoted-body
+        symbols
+        (opt-test-instrs-with-tail
+          (opt-licm-loop-finish-instrs)
+          (ir.CompilerIrInstr.Load 9 g1 (I64))
+          (ir.ir-call 11 symbols.callee (Nil) (I64))))]
+    (cond
+      [(!= (opt-lp-count-cell-loads (& stored) "entry") 1) 3]
+      [(!= (opt-lp-count-cell-loads (& stored) "loop") 1) 4]
+      [(!= (opt-lp-count-cell-loads (& mixed) "entry") 1) 5]
+      [(!= (opt-lp-count-cell-loads (& mixed) "loop") 0) 6]
+      [(!= (opt-lp-loop-body-cell-operands mixed) 0) 7]
+      [(!= (opt-lp-count-cell-loads (& narrow) "entry") 0) 8]
+      [(!= (opt-lp-count-cell-loads (& narrow) "loop") 1) 9]
+      [(!= (opt-lp-count-cell-loads (& called) "entry") 0) 10]
+      [(!= (opt-lp-count-cell-loads (& called) "loop") 1) 11]
+      [(!= (opt-lp-exposed-by symbols (Load 3 g1 (I64))) 0) 12]
+      [(!= (opt-lp-exposed-by symbols (Load 3 g1 (U8))) 0) 13]
+      ;; a cell that holds a handle or an aggregate, and a cell of another object
+      [(!=
+          (opt-lp-exposed-by symbols (Load 3 (GlobalAddr symbols.agg) (I64)))
+          1)
+        14]
+      [(!=
+          (opt-lp-exposed-by symbols (Load 3 (GlobalAddr symbols.callee) (I64)))
+          1)
+        15]
+      [(!= (opt-lp-exposed-by symbols (Mov 3 g1 (U64))) 1) 16]
+      [(!= (opt-lp-exposed-by symbols (StorePtr g1 (I64 1) (I64))) 1) 17]
+      [(!= (opt-lp-exposed-by symbols (StorePtr (Var 0) g1 (U64))) 1) 18]
+      [(!=
+          (opt-lp-exposed-by
+            symbols
+            (ir.ir-call 3 symbols.callee (One g1) (I64)))
+          1)
+        19]
+      [(!=
+          (opt-lp-exposed-by
+            symbols
+            (ir.CompilerIrInstr.Gep 3 g1 (I64 0) (ir.ir-type-pack (I64))))
+          1)
+        20]
+      [else 42])))
+
 (define (compiler-optimize-licm-global-promote-self-test) : i64
   (let
     [symbols : OptLpTestSymbols (opt-lp-test-symbols)]
@@ -98354,6 +98492,10 @@ return 5
     (compiler-optimize-licm-global-promote-self-test)
     42
     "compiler-optimize-licm-global-promote-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-licm-explicit-global-load-self-test)
+    42
+    "compiler-optimize-licm-explicit-global-load-self-test")
   (test.assert-i64-eq
     (compiler-optimize-licm-global-header-partial-self-test)
     42

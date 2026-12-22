@@ -1,0 +1,509 @@
+# A global read through its address, `(ptr-read (ptr-addr-of g))`, is an explicit
+# load. LICM moves it out of a loop only when nothing in the loop writes the
+# global: not the loop itself, a pointer, a callee, or another package. The
+# repeated and forwarded cases pin load reuse and summaries around such a load.
+target -
+opt 0 1 2 s
+
+file loops.tl
+(import stdlib.comptime)
+(import stdlib.io)
+
+(defmacro (rd [g : comptime.Expr]) : i64
+  `(unsafe (ptr-read (ptr-addr-of ,g))))
+
+(define direct : i64 1)
+(define named : i64 1)
+(define kept : i64 3)
+(define first : i64 1)
+(define unread : i64 9)
+(define table : (Array i64 8) (make-array i64 8))
+
+;; Written by the loop itself.
+(define (write-direct [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! s (+ (* s 3) (rd direct)))
+      (set! direct (+ (rd direct) i))
+      (+= i 1))
+    s))
+
+;; Recursive, so the loop below keeps the call.
+(define (bump-named [k : i64]) : unit
+  (if (> k 0)
+    (bump-named (- k 1))
+    (set! named (+ named 7))))
+
+;; `named` is written by a callee, `kept` by nobody.
+(define (write-callee [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! s (+ (* s 3) (+ (rd named) (rd kept))))
+      (bump-named 2)
+      (+= i 1))
+    s))
+
+;; The local keeps the value of the first trip.
+(define (save-first [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0] [x : i64 0] [later : bool false]
+    (while (< i n)
+      (set! x (if later x (rd first)))
+      (set! later true)
+      (set! s (+ (* s 10) x))
+      (set! first (+ (rd first) 1))
+      (+= i 1))
+    (+ (* s 10) (rd first))))
+
+;; The loop may run zero times.
+(define (fill [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! (array-ref table (bit-and i 7)) (rd unread))
+      (set! s (+ s (rd unread)))
+      (+= i 1))
+    s))
+
+(define (main) : i64
+  (let [n : i64 (io.arg-count)]
+    (io.println
+      "{} {} {} {} {} {}"
+      (write-direct (+ n 8))
+      (write-callee (+ n 8))
+      (save-first (+ n 3))
+      (fill (- n 1))
+      (fill (+ n 4))
+      (array-ref table 4))
+    (io.println "{} {} {}" direct named first)
+    0))
+end-file
+
+file pointers.tl
+(import stdlib.comptime)
+(import stdlib.io)
+
+(defmacro (rd [g : comptime.Expr]) : i64
+  `(unsafe (ptr-read (ptr-addr-of ,g))))
+
+(define local : i64 1)
+(define passed : i64 1)
+(define stored : i64 1)
+(define spun : i64 0)
+
+;; Written through a pointer the loop holds.
+(define (write-pointer [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    [p : (MutPtr i64) (unsafe (ptr-addr-of local))]
+    (while (< i n)
+      (set! s (+ (* s 3) (rd local)))
+      (unsafe (ptr-write! p (+ (rd local) 2)))
+      (+= i 1))
+    s))
+
+(define (poke [p : (MutPtr i64)] [k : i64]) : unit
+  (if (> k 0)
+    (poke p (- k 1))
+    (unsafe (ptr-write! p (+ (ptr-read p) 5)))))
+
+;; Written by a callee that is given the address.
+(define (write-passed [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! s (+ (* s 3) (rd passed)))
+      (poke (unsafe (ptr-addr-of passed)) 2)
+      (+= i 1))
+    s))
+
+;; Written by a store straight to the address.
+(define (write-address [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! s (+ (* s 3) (rd stored)))
+      (unsafe (ptr-write! (ptr-addr-of stored) (+ (rd stored) 4)))
+      (+= i 1))
+    s))
+
+;; A volatile store is a call that is given the address.
+(define (write-volatile [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (unsafe (volatile-store! (ptr-addr-of spun) (+ i 1)))
+      (set! s (+ (* s 3) (rd spun)))
+      (+= i 1))
+    s))
+
+(define (main) : i64
+  (let [n : i64 (io.arg-count)]
+    (io.println
+      "{} {} {} {}"
+      (write-pointer (+ n 8))
+      (write-passed (+ n 8))
+      (write-address (+ n 8))
+      (write-volatile (+ n 4)))
+    (io.println "{} {} {} {}" local passed stored spun)
+    0))
+end-file
+
+file reuse.tl
+(import stdlib.comptime)
+(import stdlib.io)
+
+(defmacro (rd [g : comptime.Expr]) : i64
+  `(unsafe (ptr-read (ptr-addr-of ,g))))
+
+(define cell : i64 5)
+(define loaded-only : i64 8)
+(define wide : i64 4660)
+(define fixed : i64 4660)
+(define limit : i64 4)
+(define row : (__tl_dyn-array i64) (__tl_make-array i64 4))
+
+(define (set-cell [v : i64] [k : i64]) : unit
+  (if (> k 0)
+    (set-cell v (- k 1))
+    (set! cell v)))
+
+;; Its only read is an explicit load, so it writes nothing and still depends on
+;; `cell`: two calls with a store between them differ.
+(define (read-cell [k : i64]) : i64
+  (if (> k 0)
+    (read-cell (- k 1))
+    (rd cell)))
+
+(define (reuse [v : i64]) : i64
+  (let [a : i64 (rd cell)]
+    (set! cell (+ v 1))
+    (let [b : i64 (rd cell)] [h : i64 cell]
+      (set-cell (+ v 2) 2)
+      (let [c : i64 (rd cell)] [e : i64 cell]
+        (+ a (* 10 (+ b (* 10 (+ h (* 10 (+ c (* 10 e))))))))))))
+
+(define (calls [v : i64]) : i64
+  (let [a : i64 (read-cell 2)]
+    (set! cell v)
+    (let [b : i64 (read-cell 2)]
+      (set-cell (+ v 1) 2)
+      (+ a (* 10 (+ b (* 10 (read-cell 2))))))))
+
+;; Nothing but an explicit load reads the cell this stores to.
+(define (keep-store [v : i64]) : i64
+  (set! loaded-only v)
+  (rd loaded-only))
+
+(define (low-byte [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! s
+        (+
+          (* s 100)
+          (+
+            (cast (unsafe (ptr-read (ptr-cast (ptr-addr-of wide) : (Ptr u8)))) : i64)
+            (cast (unsafe (ptr-read (ptr-cast (ptr-addr-of fixed) : (Ptr u8)))) : i64))))
+      (set! wide (+ wide 1))
+      (+= i 1))
+    (+ s fixed)))
+
+;; The bound changes inside the loop: every trip checks the index it uses.
+(define (guarded [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i (rd limit))
+      (set! s (+ s (+ 1 (array-ref row i))))
+      (when (= i 2) (set! limit n))
+      (+= i 1))
+    s))
+
+(define (main) : i64
+  (let [n : i64 (io.arg-count)]
+    (io.println
+      "{} {} {} {} {}"
+      (reuse n)
+      (calls (+ n 3))
+      (keep-store (+ n 5))
+      (low-byte (+ n 1))
+      (guarded (+ n 3)))
+    (io.println "{}" (guarded (+ n 5)))
+    0))
+end-file
+
+# The loop's bound is the global itself, written by the loop or by a callee. No
+# address leaves a load in this program: one that did would turn off the
+# per-global write facts for all of it, and with them the hoist under test.
+file bounds.tl
+(import stdlib.comptime)
+(import stdlib.io)
+
+(defmacro (rd [g : comptime.Expr]) : i64
+  `(unsafe (ptr-read (ptr-addr-of ,g))))
+
+(define shrinks : i64 9)
+(define grows : i64 3)
+(define called : i64 9)
+(define inlined : i64 3)
+(define mixed : i64 9)
+(define still : i64 7)
+(define moves : i64 1)
+(define row : (Array i64 16) (make-array i64 16))
+
+;; Recursive, so the loops below keep the calls.
+(define (set-called [v : i64] [k : i64]) : unit
+  (if (> k 0)
+    (set-called v (- k 1))
+    (set! called v)))
+
+(define (step-moves [k : i64]) : unit
+  (if (> k 0)
+    (step-moves (- k 1))
+    (set! moves (+ moves 2))))
+
+(define (set-inlined [v : i64]) : unit
+  (set! inlined v))
+
+(define (shrink [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i (rd shrinks))
+      (set! s (+ (* s 3) (+ 1 (array-ref row i))))
+      (when (= i 4) (set! shrinks n))
+      (+= i 1))
+    (+ (* s 100) i)))
+
+(define (grow [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i (rd grows))
+      (set! s (+ (* s 3) (+ 1 (array-ref row i))))
+      (when (= i 1) (set! grows n))
+      (+= i 1))
+    (+ (* s 100) i)))
+
+(define (callee-shrinks [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i (rd called))
+      (set! s (+ (* s 3) (+ 1 (array-ref row i))))
+      (when (= i 3) (set-called n 2))
+      (+= i 1))
+    (+ (* s 100) i)))
+
+(define (callee-grows [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i (rd inlined))
+      (set! s (+ (* s 3) (+ 1 (array-ref row i))))
+      (when (= i 2) (set-inlined n))
+      (+= i 1))
+    (+ (* s 100) i)))
+
+;; The bound is read both ways and written; `still` is read both ways and kept.
+(define (both-ways [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i mixed)
+      (set! s (+ (* s 3) (+ (rd mixed) (- (rd still) still))))
+      (when (= i 2) (set! mixed (- (rd mixed) n)))
+      (+= i 1))
+    (+ (* s 100) i)))
+
+;; Nothing writes the bound, a callee writes the other global.
+(define (bound-kept [seed : i64]) : i64
+  (let [i : i64 0] [s : i64 seed]
+    (while (< i (rd still))
+      (set! s (+ (* s 3) (rd moves)))
+      (step-moves 2)
+      (+= i 1))
+    (+ (* s 100) i)))
+
+(define (main) : i64
+  (let [n : i64 (io.arg-count)]
+    (io.println "{} {}" (shrink (+ n 5)) (grow (+ n 6)))
+    (io.println "{} {}" (callee-shrinks (+ n 4)) (callee-grows (+ n 5)))
+    (io.println "{} {}" (both-ways (+ n 3)) (bound-kept n))
+    (io.println "{} {} {} {} {} {}" shrinks grows called inlined mixed moves)
+    0))
+end-file
+
+# The shapes of #12449, #12488 and #12510, with every global read explicit.
+file shapes.tl
+(import stdlib.io)
+(import stdlib.iterator)
+
+(define rows : (MutPtr i64)
+  (unsafe (ptr-null : (MutPtr i64))))
+(define base : i64 0)
+(define dst : (MutPtr i64)
+  (unsafe (ptr-null : (MutPtr i64))))
+(define next1 : (MutPtr i64)
+  (unsafe (ptr-null : (MutPtr i64))))
+(define next2 : (MutPtr i64)
+  (unsafe (ptr-null : (MutPtr i64))))
+(define flag : bool true)
+(define ratio : f64 1.5)
+
+;; #12449: the loop moves to another table, or to another offset.
+(define (fill-rows [n : i64] [large : (MutPtr i64)]) : unit
+  (let [i : i64 0]
+    (while (< i n)
+      (when (= i 4) (set! rows large))
+      (unsafe (ptr-write! (ptr-offset (ptr-read (ptr-addr-of rows)) i) i))
+      (+= i 1))))
+
+(define (fill-offset [n : i64] [table : (MutPtr i64)]) : unit
+  (let [i : i64 0]
+    (while (< i n)
+      (when (= i 2) (set! base 4))
+      (unsafe
+        (ptr-write! (ptr-offset table (+ (ptr-read (ptr-addr-of base)) i)) (+ i 1)))
+      (+= i 1))))
+
+;; #12488: the first copied word replaces the pointer the loop copies to.
+(define (copy-up [src : (& (Array i64 4))] [n : i64]) : unit
+  (let [i : i64 0]
+    (while (< i n)
+      (unsafe
+        (ptr-write! (ptr-offset (ptr-read (ptr-addr-of dst)) i) (array-ref src i)))
+      (+= i 1))))
+
+;; #12510: the local keeps the global's value from the first trip.
+(define (keep-flag [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0] [x : bool false] [later : bool false]
+    (while (< i n)
+      (set! x (if later x (unsafe (ptr-read (ptr-addr-of flag)))))
+      (set! later true)
+      (set! s (+ (* s 10) (if x 1 2)))
+      (set! flag (not flag))
+      (+= i 1))
+    s))
+
+(define (keep-ratio [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0] [x : f64 0.0] [later : bool false]
+    (while (< i n)
+      (set! x (if later x (unsafe (ptr-read (ptr-addr-of ratio)))))
+      (set! later true)
+      (set! s (+ (* s 10) (cast (* x 2.0) : i64)))
+      (set! ratio (+ ratio 1.0))
+      (+= i 1))
+    s))
+
+(define (main) : i64
+  (let
+    [n : i64 (io.arg-count)]
+    [small : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [other : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+    [large : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [table : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [src : (Array i64 4) (array 0 11 12 13)]
+    [changed : i64 0]
+    (set! rows (unsafe (__tl_array-data small)))
+    (fill-rows (+ n 7) (unsafe (__tl_array-data large)))
+    (for [k (iterator.range 0 16)]
+      (when (!= (array-ref other k) 0) (+= changed 1)))
+    (io.println "rows={} other changed={}" (array-ref large 7) changed)
+    (fill-offset (+ n 3) (unsafe (__tl_array-data other)))
+    (io.println
+      "offset={} {} {} {}"
+      (array-ref other 1)
+      (array-ref other 2)
+      (array-ref other 6)
+      (array-ref other 7))
+    (set!
+      (array-ref src 0)
+      (cast (unsafe (ptr->int (__tl_array-data table))) : i64))
+    (set! dst (unsafe (ptr-cast (ptr-addr-of dst) : (MutPtr i64))))
+    (copy-up (& src) (+ n 3))
+    (io.println
+      "copied={} {} {} next={} {}"
+      (array-ref table 1)
+      (array-ref table 2)
+      (array-ref table 3)
+      (unsafe (ptr->int next1))
+      (unsafe (ptr->int next2)))
+    (io.println "flag={} ratio={}" (keep-flag (+ n 4)) (keep-ratio (+ n 4)))
+    0))
+end-file
+
+case explicit-global-load-loops
+source {{work}}/loops.tl
+do build-run
+exit 0
+stdout contains 12281 73776 11115 0 45 9
+stdout contains 37 64 5
+
+case explicit-global-load-pointers
+source {{work}}/pointers.tl
+do build-run
+exit 0
+stdout contains 19673 34421 29505 179
+stdout contains 19 46 37 5
+
+case explicit-global-load-reuse
+source {{work}}/reuse.tl
+do build-run
+exit 134
+stdout contains 33225 543 6 15165 4
+stderr contains array index out of bounds: index=4 length=4
+
+case explicit-global-load-bounds
+source {{work}}/bounds.tl
+do build-run
+exit 0
+stdout contains 36406 109307
+stdout contains 12105 36406
+stdout contains 107305 436607
+stdout contains 6 7 5 6 5 15
+
+case explicit-global-load-shapes
+source {{work}}/shapes.tl
+do build-run
+exit 0
+stdout contains rows=7 other changed=0
+stdout contains offset=2 0 3 4
+stdout contains copied=11 12 13 next=0 0
+stdout contains flag=11111 ratio=33333
+
+# A dependency changes its own global while the consumer, or the dependency's
+# own loop, reads it through its address (#12603, #12550).
+case explicit-global-load-package
+do none
+file cells/typelisp.pkg
+(package (name "cells") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file cells/src/lib.tl
+(module cells.src.lib)
+
+(define index : i64 1)
+
+(define (step! [k : i64]) : unit
+  (if (> k 0)
+    (step! (- k 1))
+    (set! index (+ index 1))))
+
+(define (library-loop [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! s (+ (* s 10) (unsafe (ptr-read (ptr-addr-of index)))))
+      (step! 2)
+      (+= i 1))
+    s))
+end-file
+file app/typelisp.pkg
+(package (name "cells_app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (cells "../cells")))
+end-file
+file app/src/main.tl
+(import cells.src.lib as dep)
+(import stdlib.io)
+
+(define (app-loop [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! s (+ (* s 10) (unsafe (ptr-read (ptr-addr-of dep.index)))))
+      (dep.step! 2)
+      (+= i 1))
+    s))
+
+(define (main) : i64
+  (let [n (+ (io.arg-count) 3)]
+    (cond
+      [(!= (app-loop n) 1234) 1]
+      [(!= (dep.library-loop n) 5678) 2]
+      [else 0])))
+end-file
+step build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+step run
+exec "{{dir}}/app/target/dev/cells_app{{exe}}"
+exit 0
