@@ -14342,9 +14342,9 @@
   ;; holds a different value per iteration). Only such a var may be re-read as
   ;; the base of a recomputed address.
   (stable (__tl_dyn-array bool))
-  ;; No instruction of this function can write a named global CELL, so a read of
-  ;; one is invariant across the whole body (the per-function version of
-  ;; `compiler-reg-global-frozen?`).
+  ;; No instruction of this function can write a named global CELL. This only
+  ;; prices a spill: another thread or object can still write the cell, so it is
+  ;; no licence to read it again (`compiler-reg-remat-cell?`).
   (cells-clean bool))
 
 ;; May a recomputed `gep BASE, K` re-read BASE here? A static address always
