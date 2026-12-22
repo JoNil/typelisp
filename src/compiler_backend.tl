@@ -28386,20 +28386,15 @@ tl_shared_object_init:
 
 (defenum ResultCompilerBackendPicSlots
   (:must-use)
-  (Ok backend_label_i64_map.Map i64)
+  (Ok i64)
   (Err String))
 
-(define (compiler-backend-pic-slot-key
-  [image : (& asm.Image)]
-  [section : i64]
-  [offset : i64]) : i64
-  (+ (* offset image.items.len) section))
-
+;; Resolve every section's relocations and count the absolute pointer slots in
+;; data and rodata.
 (define (compiler-backend-pic-slots!
   [image : (&mut img asm.Image)]
   [values : (&mut asm_resolve.Values)]) : ResultCompilerBackendPicSlots
   (let
-    [slots (backend_label_i64_map.new)]
     [count : i64 0]
     (for [id (iterator.range 0 image.items.len)]
       (let
@@ -28440,13 +28435,7 @@ tl_shared_object_init:
                       (return
                         (Err
                           (string.copy (& compiler-backend-pic-slot-message)))))
-                    (when
-                      data?
-                      (backend_label_i64_map.insert-ref!
-                        (&mut slots)
-                        (compiler-backend-pic-slot-key image id reloc.offset)
-                        symbol)
-                      (+= count 1))]
+                    (when data? (+= count 1))]
                   [_
                     (return
                       (Err (string.copy (& compiler-backend-pic-slot-message))))])]
@@ -28465,7 +28454,7 @@ tl_shared_object_init:
               [else
                 (return
                   (Err (string.copy (& compiler-backend-pic-slot-message))))])))))
-    (Ok slots count)))
+    (Ok count)))
 
 (define (compiler-backend-pic-has-extern?
   [text : (& str)]
@@ -28509,87 +28498,103 @@ tl_shared_object_init:
 
 (clone.gen-clone ResultCompilerBackendPicPatches)
 
-(define (compiler-backend-pic-site
-  [text : (& str)]
-  [table : (& asm_sym.Table)]
-  [previous : i64]
-  [start : i64]) : i64
-  ;; A compiler-emitted pointer slot has its own label followed by one .quad.
-  (if (and
-    (> (- start previous) 2)
-    (= (string.string-ref text (- start 2)) ':')
-    (string.is-string-prefix-at text "    .quad " start))
-    (asm_sym.lookup
-      table
-      (string.substring-view text previous (- (- start previous) 2)))
-    -1))
-
+;; Pair each pointer slot with the `.quad` line that emitted it. A section's
+;; relocations follow the order of its lines, so a line can only be its
+;; section's next slot, and must spell that slot's target. The slot's site is
+;; the label that opens its run of `.quad` and `.byte` lines. Several slots of
+;; one array share a site and differ in offset.
 (define (compiler-backend-pic-patches
   [text : (& str)]
   [image : (& img asm.Image)]
   [values : (& asm_resolve.Values)]
-  [slots : (& backend_label_i64_map.Map)]
   [count : i64]) : ResultCompilerBackendPicPatches
   (let
     [n (string.string-length text)]
     [start : i64 0]
-    [previous : i64 0]
+    [label : i64 0]
+    [label-end : i64 -1]
+    [next (__tl_make-array i64 image.items.len)]
     [patches (__tl_make-array i64 (* count 2))]
     [remaining : i64 count]
     [rows (text_buf.append (text_buf.empty) "typelisp-pic-fixups v1\n")]
     (while (and (> remaining 0) (< start n))
       (let
+        [line start]
         [newline (string.index-of-byte text start 10)]
         [end
           (if (< newline 0)
             n
             newline)]
         [operand (+ start 10)]
-        [site (compiler-backend-pic-site text (& image.table) previous start)]
-        (set! previous start)
         (set! start (+ end 1))
-        (when (< site 0) (continue))
+        (when
+          (not (string.is-string-prefix-at text "    .quad " line))
+          (cond
+            [(and (> end line) (= (string.string-ref text (- end 1)) ':'))
+              (set! label line)
+              (set! label-end (- end 1))]
+            [(not (string.is-string-prefix-at text "    .byte " line))
+              (set! label-end -1)]
+            [else unit])
+          (continue))
+        (when (< label-end 0) (continue))
         (let
-          [id (array-ref values.items site).section]
-          [offset (array-ref values.items site).offset]
-          (when (< id 0) (continue))
+          [site
+            (asm_sym.lookup
+              (& image.table)
+              (string.substring-view text label (- label-end label)))]
+          (when (< site 0) (continue))
           (let
-            [symbol
-              (backend_label_i64_map.lookup-value-or
-                (backend_label_i64_map.get
-                  slots
-                  (compiler-backend-pic-slot-key image id offset))
-                -1)]
-            (when (< symbol 0) (continue))
+            [id (array-ref values.items site).section]
+            (when (< id 0) (continue))
             (let
-              [target : (& img str)
-                (& (array-ref image.table.entries.slots symbol).name)]
-              [site-name : (& img str)
-                (& (array-ref image.table.entries.slots site).name)]
-              (unless
-                (and
-                  (= (string.string-length target) (- end operand))
-                  (string.is-string-prefix-at text target operand))
+              [section : (& img asm.Section)
+                (& (array-ref image.items.slots id))]
+              [kind (compiler-backend-pic-section-name (& section.name))]
+              [slot (array-ref next id)]
+              (while (and
+                (< slot section.relocations.len)
+                (!= (array-ref section.relocations.slots slot).ty 1))
+                (+= slot 1))
+              (set! (array-ref next id) slot)
+              (when
+                (or (string.eq (& kind) "") (= slot section.relocations.len))
                 (continue))
               (let
-                [patch (* (- count remaining) 2)]
-                (set! (array-ref patches patch) operand)
-                (set! (array-ref patches (+ patch 1)) end))
-              (set!
-                rows
-                (text_buf.append
+                [reloc : (& img asm.Rela)
+                  (& (array-ref section.relocations.slots slot))]
+                [symbol
+                  (match reloc.target
+                    [(Named symbol) symbol]
+                    [_ (continue)])]
+                [target : (& img str)
+                  (& (array-ref image.table.entries.slots symbol).name)]
+                [site-name : (& img str)
+                  (& (array-ref image.table.entries.slots site).name)]
+                (unless
+                  (and
+                    (= (string.string-length target) (- end operand))
+                    (string.is-string-prefix-at text target operand))
+                  (continue))
+                (let
+                  [patch (* (- count remaining) 2)]
+                  (set! (array-ref patches patch) operand)
+                  (set! (array-ref patches (+ patch 1)) end))
+                (set!
                   rows
-                  (str_cat.str-cat
-                    (compiler-backend-pic-section-name
-                      (& (array-ref image.items.slots id).name))
-                    " "
-                    (string.int->string offset)
-                    " "
-                    site-name
-                    " "
-                    target
-                    "\n")))
-              (-= remaining 1))))))
+                  (text_buf.append
+                    rows
+                    (str_cat.str-cat
+                      kind
+                      " "
+                      (string.int->string reloc.offset)
+                      " "
+                      site-name
+                      " "
+                      target
+                      "\n")))
+                (set! (array-ref next id) (+ slot 1))
+                (-= remaining 1)))))))
     (unless
       (= remaining 0)
       (return (Err (string.copy (& compiler-backend-pic-slot-message)))))
@@ -28627,13 +28632,8 @@ tl_shared_object_init:
             (& values))
           (return (ExternalSymbol)))
         (match (compiler-backend-pic-slots! image (&mut values))
-          [(Ok slots count)
-            (compiler-backend-pic-patches
-              final-text
-              image
-              (& values)
-              (& slots)
-              count)]
+          [(Ok count)
+            (compiler-backend-pic-patches final-text image (& values) count)]
           [(Err message) (Err message)])))))
 
 (define (compiler-backend-pic-render
