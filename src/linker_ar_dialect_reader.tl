@@ -650,16 +650,21 @@
                       (if bsd
                         (+ row width)
                         row)]
-                    ;; Table rows are present; width-4 big-endian rows align at 4.
+                    ;; The count check proved every row present. An index member
+                    ;; is only 2-aligned, so copy the row's bytes.
                     [offset : i64
                       (if (and (= width 4) (not little))
                         (let
-                          [raw : u32
-                            (unsafe
+                          [raw : u32 0]
+                          (unsafe
+                            (ptr-write!
+                              (ptr-cast
+                                (ptr-addr-of raw)
+                                : (MutPtr (Array u8 4)))
                               (ptr-read
                                 (ptr-cast
                                   (ptr-offset base offset-at)
-                                  : (Ptr u32))))]
+                                  : (Ptr (Array u8 4))))))
                           (when
                             (> 4 check.work-left)
                             (fail!
