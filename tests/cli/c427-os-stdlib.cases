@@ -56,6 +56,63 @@ in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
 contains libstdlib.a
 not-contains libstdlib-s.a
 
+# Packages of one graph may set different levels. The program links one stdlib
+# archive, that of its own level.
+case c427-mixed-levels
+cwd .
+file size/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl")
+  (profile dev (opt-level s)) (dependencies (kit "../kit-speed")))
+end-file
+file speed/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl")
+  (profile dev (opt-level 2)) (dependencies (kit "../kit-size")))
+end-file
+file main.tl
+(import stdlib.string)
+(import kit.src.lib as kit)
+(define (main) : i64 (string.string-length (kit.join "ab" "cde")))
+end-file
+file kit-speed/typelisp.pkg
+(package (name "kit") (version "1") (kind lib) (entry "src/lib.tl")
+  (profile dev (opt-level 2)))
+end-file
+file kit-size/typelisp.pkg
+(package (name "kit") (version "1") (kind lib) (entry "src/lib.tl")
+  (profile dev (opt-level s)))
+end-file
+file lib.tl
+(import stdlib.str_cat)
+(define (join [a : (& str)] [b : (& str)]) : String
+  (str_cat.str-cat a "-" b))
+end-file
+file setup.sh
+set -eu
+mkdir -p size/src speed/src kit-size/src kit-speed/src
+cp main.tl size/src/ && cp main.tl speed/src/
+cp lib.tl kit-size/src/ && cp lib.tl kit-speed/src/
+end-file
+step setup
+exec sh setup.sh
+step size
+run build --manifest-path size/typelisp.pkg
+stderr empty
+in file {{dir}}/size/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib-s.a
+not-contains libstdlib.a
+step size-run
+exec "{{dir}}/size/target/dev/app{{exe}}"
+exit 6
+step speed
+run build --manifest-path speed/typelisp.pkg
+stderr empty
+in file {{dir}}/speed/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib.a
+not-contains libstdlib-s.a
+step speed-run
+exec "{{dir}}/speed/target/dev/app{{exe}}"
+exit 6
+
 # An explicit sysroot without the archive of the requested level is an error.
 # A sysroot from the environment falls back to the source stdlib. The archive
 # of another level is never used instead.
