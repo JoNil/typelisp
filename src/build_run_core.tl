@@ -30,6 +30,7 @@
 (import compiler_object_archive as archive_object)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import linker_elf_static as static_elf)
+(import compiler_opt_level as opt_level)
 (import linker_pe_static as static_pe)
 (import linker_pe_manifest as pe_manifest)
 (import linker_pe_pair as pe_pair)
@@ -816,6 +817,7 @@
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
   [lint : SourceToolLint]
+  [strict : bool]
   [link-inputs : (&mut SourceToolNativeLink)])
   (:cold) : mir_obj.ResultMirObjectEmit
   ;; One source-tool compile is one job: it owns a pooled driver state,
@@ -827,6 +829,7 @@
       (cfg_core.compiler-cfg-snapshot-from-env cfgs)]
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope
       (compiler_driver_core.compiler-driver-package-runtime-scope-new home)]
+    [_strict : unit (set! scope.state.sysroot-strict strict)]
     [result : mir_obj.ResultMirObjectEmit
       (compiler_driver_core.compiler-driver-profile-total
         (compiler_driver_core.compiler-driver-state-profile (& scope.state))
@@ -889,7 +892,7 @@
     [failed : bool
       (match (& lowered)
         [(Ok _ _ _ _ _ _ _) false]
-        [(Err _ _) true])]
+        [_ true])]
     ;; Lint findings follow the check's diagnostics, as `typelisp check`
     ;; orders them.
     [report : ResultSourceToolString
@@ -910,6 +913,7 @@
               lower-state)
             (compiler_driver_core.compiler-driver-restore-frontend-return-arena!)
             (return (Err rendered))]
+          [(InvalidSysroot message) (return (Err message))]
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
@@ -2163,6 +2167,7 @@
   [obj-path : String]
   [bin-path : String]
   [link-inputs : SourceToolNativeLink]
+  [opt-level : i64]
   [debug? : bool]
   [pdb-name : String]
   [external-fallback : (&mut bool)]
@@ -2205,6 +2210,7 @@
                   (if debug?
                     (static_elf.RequireDwarf)
                     (static_elf.Preserve))
+                  (opt_level.opt-level-size? opt-level)
                   (source-tool-explaining? (& link-inputs)))))
               [(Linked)
                 (source-tool-native-event! target "typelisp-static-elf-v1" 0)
@@ -2398,6 +2404,7 @@
   [obj-path : String]
   [bin-path : String]
   [link-inputs : SourceToolNativeLink]
+  [opt-level : i64]
   [debug? : bool]
   [pdb-name : String]
   [external-fallback : (&mut bool)]
@@ -2412,6 +2419,7 @@
       obj-path
       bin-path
       link-inputs
+      opt-level
       debug?
       pdb-name
       external-fallback
@@ -2426,6 +2434,7 @@
   [bin-path : String]
   [object-unit : (& mir_obj.MirObjectUnit)]
   [link-inputs : SourceToolNativeLink]
+  [opt-level : i64]
   [debug? : bool])
   (:cold) : SourceToolCommandStatus
   (let
@@ -2452,6 +2461,7 @@
       obj-path
       bin-path
       link-inputs
+      opt-level
       debug?
       pdb-name
       (&mut fallback)
@@ -2690,7 +2700,7 @@
 ;; environment, a program the caller already lowered (the test harness), or
 ;; assembly the caller already emitted (doctests).
 (defenum SourceToolProgram
-  (Source cli_svec.Vec sym_i64_env.SymI64Env SourceToolLint)
+  (Source cli_svec.Vec sym_i64_env.SymI64Env SourceToolLint bool)
   (Lowered
     ir.CompilerIrProgram
     ir.CompilerSourceSpans
@@ -2767,7 +2777,7 @@
   [link-inputs : (&mut SourceToolNativeLink)])
   (:cold) : mir_obj.ResultMirObjectEmit
   (match program
-    [(Source stdlib-roots cfgs lint)
+    [(Source stdlib-roots cfgs lint strict)
       (source-tool-emit-assembly
         source
         target
@@ -2776,6 +2786,7 @@
         mode
         cfgs
         lint
+        strict
         link-inputs)]
     [(Lowered lowered spans lower-state harness-entry?)
       (match (compiler_driver_core.compiler-driver-emit-lowered-fresh
@@ -2839,6 +2850,7 @@
             (string.copy (& files.bin))
             (& object-unit)
             (source-tool-link-inputs-with-hydrated-archives link-inputs)
+            opt-level
             debug-info)])]
     (unless
       (= lower-owner 0)
@@ -3118,7 +3130,8 @@
             (Source
               stdlib-roots
               (target_cfg.compiler-target-user-cfgs (& cfg-names))
-              lint)
+              lint
+              true)
             target
             opt-level
             mode
@@ -3245,7 +3258,8 @@
         (Source
           stdlib-roots
           (target_cfg.compiler-target-user-cfgs (& cfg-names))
-          lint)
+          lint
+          false)
         target
         opt-level
         mode

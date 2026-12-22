@@ -655,10 +655,16 @@
   [tag : i64]) : unit
   (tc_core.macro-alias-cache-ensure! state)
   (tc_core.macro-alias-cache-build! state decls)
-  ;; Three keys of one bucket, wrapping past the end of the table.
-  (tc_core.macro-alias-cache-put! state 16384 16382 (+ tag 1))
-  (tc_core.macro-alias-cache-put! state 16384 32766 (+ tag 2))
-  (tc_core.macro-alias-cache-put! state 16384 49150 (+ tag 3)))
+  ;; Three keys of the last bucket, 16383, so the second and third wrap.
+  (tc_core.macro-alias-cache-put! state 16384 2169 (+ tag 1))
+  (tc_core.macro-alias-cache-put! state 16384 18553 (+ tag 2))
+  (tc_core.macro-alias-cache-put! state 16384 34937 (+ tag 3))
+  (dirty_support.test-dirty-require
+    (and
+      (= (tc_core.macro-alias-cache-get state 16384 2169) (+ tag 1))
+      (= (tc_core.macro-alias-cache-get state 16384 18553) (+ tag 2))
+      (= (tc_core.macro-alias-cache-get state 16384 34937) (+ tag 3)))
+    "colliding keys wrap past the end of the table"))
 
 (test
   macro-alias-cache-dirty-clear-and-reuse
@@ -713,9 +719,9 @@
           (dirty-alias-check! state 0 0)
           (dirty_support.test-dirty-require
             (and
-              (= (tc_core.macro-alias-cache-get state 16384 16382) -2)
-              (= (tc_core.macro-alias-cache-get state 16384 32766) -2)
-              (= (tc_core.macro-alias-cache-get state 16384 49150) -2))
+              (= (tc_core.macro-alias-cache-get state 16384 2169) -2)
+              (= (tc_core.macro-alias-cache-get state 16384 18553) -2)
+              (= (tc_core.macro-alias-cache-get state 16384 34937) -2))
             "colliding keys are cleared")
           ;; The second program binds a third of the aliases to other targets.
           (tc_core.macro-alias-index-invalidate! state)

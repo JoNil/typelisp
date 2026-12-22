@@ -26,7 +26,8 @@
       (build.SourceToolProgram.Source
         search
         (cfg.sym-i64-empty)
-        build.SourceToolLint.Disabled)
+        build.SourceToolLint.Disabled
+        false)
       target
       (string.>int (io.arg 3))
       (be_state.CompilerBackendMode.Scalar)

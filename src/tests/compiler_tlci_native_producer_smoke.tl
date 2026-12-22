@@ -2803,7 +2803,7 @@
             [lifetimes : ast.AstLifetimeList
               (ast.ty-node-lifetimes lifetimes-box)]
             (and
-              (= name (ci.intern expected-name))
+              (= name (producer-test-name-id expected-name))
               (= (ast.ast-lifetime-list-len (& lifetimes)) expected-count)
               (=
                 (ast.ast-lifetime-list-get

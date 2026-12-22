@@ -776,6 +776,8 @@ printf '/target/\n' > "$repo/.gitignore"
 cp "$selector" "$ROOT/scripts/ci-lane.sh" "$ROOT/scripts/lib-ci-gates.sh" "$ROOT/scripts/lib-ci-local.sh" \
     "$ROOT/scripts/lib-stage0.sh" "$ROOT/scripts/lib-linux-entry.sh" "$ROOT/scripts/lib-gate.sh" "$repo/scripts/"
 cp -R "$ROOT/scripts/ci-gates.d" "$ROOT/scripts/ci-affected-paths.d" "$repo/scripts/"
+mkdir -p "$repo/.github/workflows"
+cp "$ROOT/.github/workflows/ci.yml" "$repo/.github/workflows/"
 cat > "$repo/scripts/ci-verify.sh" <<'STUB'
 #!/usr/bin/env sh
 set -eu
