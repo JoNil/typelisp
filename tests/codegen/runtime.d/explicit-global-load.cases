@@ -224,6 +224,98 @@ file reuse.tl
     0))
 end-file
 
+# The loop's bound is the global itself, written by the loop or by a callee. No
+# address leaves a load in this program: one that did would turn off the
+# per-global write facts for all of it, and with them the hoist under test.
+file bounds.tl
+(import stdlib.comptime)
+(import stdlib.io)
+
+(defmacro (rd [g : comptime.Expr]) : i64
+  `(unsafe (ptr-read (ptr-addr-of ,g))))
+
+(define shrinks : i64 9)
+(define grows : i64 3)
+(define called : i64 9)
+(define inlined : i64 3)
+(define mixed : i64 9)
+(define still : i64 7)
+(define moves : i64 1)
+(define row : (Array i64 16) (make-array i64 16))
+
+;; Recursive, so the loops below keep the calls.
+(define (set-called [v : i64] [k : i64]) : unit
+  (if (> k 0)
+    (set-called v (- k 1))
+    (set! called v)))
+
+(define (step-moves [k : i64]) : unit
+  (if (> k 0)
+    (step-moves (- k 1))
+    (set! moves (+ moves 2))))
+
+(define (set-inlined [v : i64]) : unit
+  (set! inlined v))
+
+(define (shrink [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i (rd shrinks))
+      (set! s (+ (* s 3) (+ 1 (array-ref row i))))
+      (when (= i 4) (set! shrinks n))
+      (+= i 1))
+    (+ (* s 100) i)))
+
+(define (grow [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i (rd grows))
+      (set! s (+ (* s 3) (+ 1 (array-ref row i))))
+      (when (= i 1) (set! grows n))
+      (+= i 1))
+    (+ (* s 100) i)))
+
+(define (callee-shrinks [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i (rd called))
+      (set! s (+ (* s 3) (+ 1 (array-ref row i))))
+      (when (= i 3) (set-called n 2))
+      (+= i 1))
+    (+ (* s 100) i)))
+
+(define (callee-grows [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i (rd inlined))
+      (set! s (+ (* s 3) (+ 1 (array-ref row i))))
+      (when (= i 2) (set-inlined n))
+      (+= i 1))
+    (+ (* s 100) i)))
+
+;; The bound is read both ways and written; `still` is read both ways and kept.
+(define (both-ways [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i mixed)
+      (set! s (+ (* s 3) (+ (rd mixed) (- (rd still) still))))
+      (when (= i 2) (set! mixed (- (rd mixed) n)))
+      (+= i 1))
+    (+ (* s 100) i)))
+
+;; Nothing writes the bound, a callee writes the other global.
+(define (bound-kept [seed : i64]) : i64
+  (let [i : i64 0] [s : i64 seed]
+    (while (< i (rd still))
+      (set! s (+ (* s 3) (rd moves)))
+      (step-moves 2)
+      (+= i 1))
+    (+ (* s 100) i)))
+
+(define (main) : i64
+  (let [n : i64 (io.arg-count)]
+    (io.println "{} {}" (shrink (+ n 5)) (grow (+ n 6)))
+    (io.println "{} {}" (callee-shrinks (+ n 4)) (callee-grows (+ n 5)))
+    (io.println "{} {}" (both-ways (+ n 3)) (bound-kept n))
+    (io.println "{} {} {} {} {} {}" shrinks grows called inlined mixed moves)
+    0))
+end-file
+
 # The shapes of #12449, #12488 and #12510, with every global read explicit.
 file shapes.tl
 (import stdlib.io)
@@ -343,6 +435,15 @@ do build-run
 exit 134
 stdout contains 33225 543 6 15165 4
 stderr contains array index out of bounds: index=4 length=4
+
+case explicit-global-load-bounds
+source {{work}}/bounds.tl
+do build-run
+exit 0
+stdout contains 36406 109307
+stdout contains 12105 36406
+stdout contains 107305 436607
+stdout contains 6 7 5 6 5 15
 
 case explicit-global-load-shapes
 source {{work}}/shapes.tl
