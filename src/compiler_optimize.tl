@@ -24865,7 +24865,10 @@
 
 (defstruct OptLicmProvenance
   (ptrs OptLicmPtrEnv)
-  (roots OptLicmRootEnv))
+  (roots OptLicmRootEnv)
+  ;; The parameters whose address is not taken. What one points at existed before
+  ;; the call, so it is never an object of this activation's frame.
+  (outside OptVarSet))
 
 (defstruct OptLicmStoreState
   (summary OptLicmStoreSummary)
@@ -26220,12 +26223,11 @@
     [(or (LocalObject _) (LocalSlot _) (LocalHeader _)) true]
     [_ false]))
 
-;; Is this load's address a word of one of this activation's frame objects?
-;; With inline 16B DynArray descriptors (#7963), a local DynArray `Alloc` is a
-;; `LocalObject` whose header/data GEPs classify as `HeaderSlot`/`DataSlot`
-;; pointing back to that `LocalObject`/`LocalSlot`, so those slots are also
-;; frame words that a `frame-store?` (e.g. a call to `array-push!` on `(&mut a)`)
-;; may overwrite.
+;; Is this STORE address known to be a word of one of this activation's frame
+;; objects? With inline 16B DynArray descriptors (#7963), a local DynArray
+;; `Alloc` is a `LocalObject` whose header/data GEPs classify as
+;; `HeaderSlot`/`DataSlot` pointing back to that `LocalObject`/`LocalSlot`. A
+;; load asks opt-licm-load-may-read-frame? instead.
 (define (opt-licm-frame-word-source?
   [ptrs : (& ptrs OptLicmPtrEnv)]
   [src : (& src ir.CompilerIrValue)]) : bool
@@ -26238,13 +26240,45 @@
         [_ false])]
     [_ false]))
 
-;; The header-load-safety a Load candidate reads: the frame-word reading for a
-;; frame-word address, the descriptor one for everything else.
+;; May this LOAD read a word of one of this activation's frame objects, which a
+;; `frame-store?` (e.g. a call to `array-push!` on `(&mut a)`) can write? Yes,
+;; unless the address is known to be something else: element storage, a global's
+;; storage, or an object that a parameter pointed at when the function was
+;; entered. A missing fact proves nothing: a joined pointer, a loaded one and an
+;; address-taken one can all point into the frame, whatever header their type
+;; names.
+(define (opt-licm-load-may-read-frame?
+  [provenance : (& OptLicmProvenance)]
+  [src : (& ir.CompilerIrValue)]) : bool
+  (match src
+    [(Var ptr-var)
+      (let
+        [var : i64 ptr-var]
+        (for [_step (iterator.range 0 8)]
+          (when
+            (opt-var-set-contains? (& provenance.outside) var)
+            (return false))
+          (match (opt-licm-root-env-lookup (& provenance.roots) var)
+            [(or (Exclusive _) (Shared _)) (return false)]
+            [(or (Fresh _) (NoRoot)) unit])
+          (match (opt-licm-ptr-lookup (& provenance.ptrs) var)
+            [(or (DataBuffer _) (DataElement _) (GlobalSlot _)
+                 (GlobalDataSlot _))
+              (return false)]
+            [(or (HeaderSlot base) (DataSlot base) (InlineHeader base))
+              (set! var base)]
+            [(or (Unknown) (LocalObject _) (LocalSlot _) (LocalHeader _))
+              (return true)]))
+        true)]
+    [_ false]))
+
+;; The header-load-safety a Load candidate reads: the frame-word reading for an
+;; address that may be a frame word, the descriptor one for everything else.
 (define (opt-licm-store-summary-header-load-safe-for?
   [summary : OptLicmStoreSummary]
-  [ptrs : (& ptrs OptLicmPtrEnv)]
-  [src : (& src ir.CompilerIrValue)]) : bool
-  (if (opt-licm-frame-word-source? ptrs src)
+  [provenance : (& OptLicmProvenance)]
+  [src : (& ir.CompilerIrValue)]) : bool
+  (if (opt-licm-load-may-read-frame? provenance src)
     (opt-licm-store-summary-frame-load-safe? summary)
     (opt-licm-store-summary-header-load-safe? summary)))
 
@@ -26896,10 +26930,13 @@
 ;; the string path emits `Gep arr 0 u8` -- a U8-only match would classify array
 ;; data-slot GEPs as Unknown, turning element stores into header-or-unknown
 ;; stores and blocking descriptor-load hoisting.
-;; LICM-GDP: the globals whose declared type is a header type, filled once per
-;; program by opt-global-cell-summary-build-with-call-memory from the same
-;; declared types the summary records, and read by the gep classifier (which
-;; carries the var types, but no global type oracle).
+;; LICM-GDP: the globals that designate an object of their own: 2 if its declared
+;; type is a header type, 1 for any other object the cell holds inline. A global
+;; that holds any other pointer can point at everything, the frame included, so
+;; it has no entry. Filled once per program by
+;; opt-global-cell-summary-build-with-call-memory from the same declared types
+;; the summary records, and read by the gep classifier (which carries the var
+;; types, but no global type oracle).
 (define opt-licm-global-headers : OptSymMap
   (opt-sym-map-empty))
 
@@ -26914,6 +26951,9 @@
   (opt-sym-map-empty))
 
 (define (opt-licm-global-header? [global : i64]) : bool
+  (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 2))
+
+(define (opt-licm-global-object? [global : i64]) : bool
   (opt-sym-map-contains? (& opt-licm-global-headers) global))
 
 (define (opt-licm-global-header-mask [global : i64]) : i64
@@ -27211,7 +27251,7 @@
     [free-masks : OptSymMap (opt-sym-map-for-globals globals)]
     (for [index (iterator.range 0 (ir.compiler-ir-global-seq-count globals))]
       (match (ir.compiler-ir-global-seq-borrow globals index)
-        [(Global name ty _ _)
+        [(Global name ty _ storage)
           (let
             [sym : i64 (ir.compiler-ir-symbol-id name)]
             [mask : i64
@@ -27229,9 +27269,11 @@
                   type-segment-bases
                   (& ty)
                   representations))]
-            (when
-              (opt-licm-global-header-type? type-segment-bases (& ty))
-              (opt-sym-map-insert! (&mut headers) sym 1))
+            (if (opt-licm-global-header-type? type-segment-bases (& ty))
+              (opt-sym-map-insert! (&mut headers) sym 2)
+              (match storage
+                [(Inline _ _) (opt-sym-map-insert! (&mut headers) sym 1)]
+                [(Word) unit]))
             (when (!= mask 0) (opt-sym-map-insert! (&mut masks) sym mask))
             (when
               (!= fmask 0)
@@ -27656,7 +27698,13 @@
               (= k 0)
               (opt-licm-global-header? (ir.compiler-ir-symbol-id name))))
             (GlobalDataSlot name)
-            (GlobalSlot name))]
+            (if (or
+              (opt-licm-global-object? (ir.compiler-ir-symbol-id name))
+              (match (& base)
+                [(GlobalAddr _) true]
+                [_ false]))
+              (GlobalSlot name)
+              (Unknown)))]
         [_ (Unknown)])]
     [_ (Unknown)]))
 
@@ -27747,8 +27795,12 @@
   (let
     [obj (& cells.obj-mod-ref)]
     (match ptr
-      [(or (Global name) (GlobalAddr name))
+      [(GlobalAddr name)
         (opt-global-mod-ref-id-bit obj.index (ir.compiler-ir-symbol-id name))]
+      [(Global name)
+        (if (opt-licm-global-object? (ir.compiler-ir-symbol-id name))
+          (opt-global-mod-ref-id-bit obj.index (ir.compiler-ir-symbol-id name))
+          (opt-global-mod-ref-any))]
       [(Var var)
         (match (opt-licm-ptr-lookup ptrs var)
           [(or (GlobalSlot global) (GlobalDataSlot global))
@@ -27993,7 +28045,21 @@
   [instr : (& ir.CompilerIrInstr)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : unit
   (match (opt-instr-def-var instr)
-    [(Some dst) (opt-licm-ptr-unbind! (&mut state.ptrs) dst)]
+    [(Some dst)
+      (opt-licm-ptr-unbind! (&mut state.ptrs) dst)
+      ;; A store through its address can replace the pointer an address-taken
+      ;; var holds, so its definition gives it no kind and no root. Its
+      ;; `addr_of` below then copies none: that is the address of the pointer,
+      ;; not of the object pointed at. Only an `alloc` is that object itself.
+      (when
+        (and
+          (opt-addr-taken-write? instr)
+          (match instr
+            [(Alloc _ _) false]
+            [_ true]))
+        (opt-licm-root-env-set-offset! (&mut state.roots) dst (LookupMissing))
+        (opt-licm-root-env-remove! (&mut state.roots) dst)
+        (return unit))]
     [(None) unit])
   (opt-licm-root-env-update-instr!
     (&mut state.roots)
@@ -28038,20 +28104,6 @@
         src
         ty
         representations)]
-    ;; Storing a raw buffer into a descriptor's data slot gives it the same
-    ;; element-storage class a subsequent load would have. This survives
-    ;; load-CSE forwarding without making an object identity claim.
-    [(or (StorePtr ptr value _) (StoreOwned ptr value _))
-      (match ptr
-        [(Var ptr-var)
-          (match (opt-licm-ptr-lookup (& state.ptrs) ptr-var)
-            [(or (DataSlot object) (InlineHeader object) (LocalHeader object))
-              (match value
-                [(Var var)
-                  (opt-licm-ptr-bind! (&mut state.ptrs) var (DataBuffer object))]
-                [_ unit])]
-            [_ unit])]
-        [_ unit])]
     [(Alloc dst _) (opt-licm-ptr-bind! (&mut state.ptrs) dst (LocalObject dst))]
     [(AddrOf dst src _)
       (let
@@ -28302,7 +28354,18 @@
         (&mut roots)
         sret-index
         params)]
-    [state (OptLicmProvenance (opt-licm-ptr-env-new) roots)]
+    [outside : OptVarSet (opt-var-set-new 64)]
+    ;; The same holds for a parameter whose address is taken.
+    [_params-taken : unit
+      (for [position (iterator.range 0 params.len)]
+        (match (ir.compiler-ir-param-seq-borrow params position)
+          [(Param _ _ var)
+            (if (opt-addr-taken-operand? (& (ir.CompilerIrValue.Var var)))
+              (begin
+                (opt-licm-root-env-set-offset! (&mut roots) var (LookupMissing))
+                (opt-licm-root-env-remove! (&mut roots) var))
+              (opt-var-set-add! (&mut outside) var))]))]
+    [state (OptLicmProvenance (opt-licm-ptr-env-new) roots outside)]
     (opt-licm-provenance-scan!
       type-segment-bases
       types
@@ -30788,7 +30851,7 @@
               (and
                 (opt-licm-store-summary-header-load-safe-for?
                   cfg.legacy-store-summary
-                  (& cfg.analysis.provenance.ptrs)
+                  (& cfg.analysis.provenance)
                   (& src))
                 (opt-licm-header-slot-source?
                   cfg.type-segment-bases
@@ -30807,8 +30870,8 @@
               cfg.descriptor-header-hoist?
               (or
                 (not
-                  (opt-licm-frame-word-source?
-                    (& cfg.analysis.provenance.ptrs)
+                  (opt-licm-load-may-read-frame?
+                    (& cfg.analysis.provenance)
                     (& src)))
                 (not cfg.legacy-store-summary.frame-store?))
               (opt-licm-header-slot-source?
@@ -33457,7 +33520,8 @@
                       representations)
                     (OptLicmProvenance
                       (opt-licm-ptr-env-new)
-                      (OptLicmRootEnv (__tl_make-array OptLicmRootRow 0))))]
+                      (OptLicmRootEnv (__tl_make-array OptLicmRootRow 0))
+                      (opt-var-set-new 0)))]
                 ;; Loop-scope global promotion mints fresh vars, so the pass
                 ;; carries the frame counter in a cell and writes the final
                 ;; value back into the rewritten function.
