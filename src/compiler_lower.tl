@@ -2356,6 +2356,13 @@
         (lower-spmd-publish-spans state))
       (Err diagnostic)]))
 
+;; The gang of a loop that runs one lane at a time: its index NAME, the variable of the
+;; running lane's index, and the range's END. A cross-lane form finds another lane by it.
+(defstruct LowerSpmdLaneGang
+  (name i64)
+  (index i64)
+  (end i64))
+
 ;; Lowering threads one state through every expression in a function. Keep the
 ;; public carrier to one word and mutate its function-owned cell in place:
 ;; returning the former wide value from every variable allocation, emission,
@@ -2419,6 +2426,7 @@
   (serialized-lane i64)
   (serialized-range-mask i64)
   (serialized-remaining i64)
+  (serialized-gang LowerSpmdLaneGang)
   ;; Whether masked accesses check their own bounds: in an out-of-line SPMD
   ;; helper, which the caller's gang guard does not cover.
   (gang-checked? bool)
@@ -2571,6 +2579,7 @@
           -1
           -1
           -1
+          (LowerSpmdLaneGang -1 -1 -1)
           false
           false
           false)))))
@@ -2614,6 +2623,8 @@
   (LaneArray i64)
   (Uniform ir.CompilerIrValue)
   (BroadcastArray i64 ir.CompilerIrValue)
+  ;; A plan evaluated after checking that a lane of its gang is active.
+  (ActiveLane ir.CompilerIrValue (Box LowerVectorMapValue))
   (LaneIndex)
   (LaneCount)
   ;; Intra-gang permutation. The selector plan always has i64 elements even
@@ -2650,6 +2661,8 @@
     [(LaneArray id) (LaneArray id)]
     [(Uniform value) (Uniform value)]
     [(BroadcastArray id value) (BroadcastArray id value)]
+    [(ActiveLane lane src)
+      (ActiveLane lane (box (lower-clone-vector-map-value src)))]
     [(LaneIndex) (LaneIndex)]
     [(LaneCount) (LaneCount)]
     [(Shuffle source selector)
@@ -2693,7 +2706,9 @@
 (defstruct LowerVectorMapLocals
   (index lower_i64_i64_map.Map)
   (entries (__tl_dyn-array LowerVectorMapLocalEntry))
-  (count i64))
+  (count i64)
+  ;; The lanes other than 0 from which the plan broadcasts a uniform value.
+  (sources (__tl_dyn-array ir.CompilerIrValue)))
 
 (defstruct LowerVectorMapStore
   (array-var i64)
@@ -49733,6 +49748,60 @@
                                 (lower-spmd-numeric-failure-message decision)))))]
                       [(No) unit]))
                   (lower-spmd-select! state (CompilerFallback) reason 1)])))
+          (let
+            [log : LowerSpmdAccessLog
+              (lower-spmd-access-log
+                (& (LowerSpmdScope ctx env type-env))
+                state
+                index
+                value-id)]
+            (when
+              (> log.lanes 1)
+              (when
+                (>= log.one-gang 0)
+                (return
+                  (Err (box (lower-spmd-one-gang-diagnostic ctx log.one-gang)))))
+              ;; The one-lane loop of `foreach` folds each lane's value.
+              (let
+                [range
+                  (try
+                    (lower-spmd-range
+                      (LowerSpmdScope ctx env type-env)
+                      state
+                      (& acc-ty)
+                      init-id
+                      end-id
+                      start-id))]
+                [acc (lower-spmd-hold-value range.state range.init (& acc-ty))]
+                [acc-id
+                  (cis.intern-lower-private-identity-raw
+                    (lower-spmd-reduce-acc-id state))]
+                [lanes
+                  (lower-simd-lanes-for-elem-type
+                    (lower-state-mode state)
+                    (& acc-ty))]
+                (match (try
+                  (lower-scalar-foreach-lowered
+                    (LowerSpmdForeachBinding
+                      (LowerSpmdScope
+                        ctx
+                        (sym_i64_env.sym-i64-bind-id env acc-id acc)
+                        (tc_core.tc-bind-id type-env acc-id (deref (& acc-ty))))
+                      index-id)
+                    range.state
+                    index
+                    index-ty
+                    range.start
+                    range.end
+                    (if (> lanes 0)
+                      lanes
+                      log.lanes)
+                    (spmd-reduce-acc-update-expr
+                      state
+                      (tc_core.tc-context-pools ctx)
+                      op
+                      value-id)))
+                  [(Expr s _ _) (return (Ok (Expr s (Var acc) acc-ty)))]))))
           (lower-spmd-reduce-scaffold
             ctx
             state
@@ -50834,6 +50903,7 @@
           (I64)
           (Var bounds.x0)
           (Var bounds.x1)
+          1
           inlined-id))
         [(Expr row-state _ _)
           (set! s row-state)
@@ -51079,6 +51149,8 @@
         unit-id))
     (ast.ast-node-pool-context-expr-push pools (Begin stmts))))
 
+;; VALUE-ID for lane LANE-ID. A loop without a gang plan evaluates it again at that
+;; lane's index, once the lane is known to be active.
 (define (lower-spmd-lane-checked-value
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -51093,14 +51165,41 @@
       lane-id
       (& (I64))
       lane-id))
-    [(Expr lane-state lane-value _)
-      (lower-expr-id
-        (LowerExprScope ctx env type-env)
-        (lower-emit-spmd-broadcast-lane-check
-          lane-state
-          (& lane-value)
-          (& (I64 1)))
-        value-id)]))
+    [(Expr s lane-value _)
+      (let
+        [data (lower-state-box s)]
+        [slot : i64 (deref data).serialized-lane]
+        [gang : LowerSpmdLaneGang (deref data).serialized-gang]
+        (set!
+          s
+          (lower-emit-spmd-broadcast-lane-check
+            s
+            (& lane-value)
+            (& (I64 (deref data).serialized-width))))
+        (when
+          (>= gang.index 0)
+          (let
+            [lane : i64 (lower-spmd-hold-value s lane-value (& (I64)))]
+            [base : i64 (lower-spmd-i64-op s Sub gang.index slot)]
+            [active : i64 (lower-spmd-i64-op s Sub gang.end base)]
+            [checked : LowerState
+              (lower-emit-spmd-broadcast-lane-check
+                s
+                (& (Var lane))
+                (& (Var active)))]
+            [index : i64 (lower-spmd-i64-op checked Add base lane)]
+            (when
+              (= (sym_i64_env.sym-i64-lookup-id-or env gang.name -1) gang.index)
+              (set! env (sym_i64_env.sym-i64-bind-id env gang.name index)))
+            (set! (deref data).serialized-lane lane)
+            (set!
+              (deref data).serialized-gang
+              (LowerSpmdLaneGang gang.name index gang.end))))
+        (let
+          [result (lower-expr-id (LowerExprScope ctx env type-env) s value-id)]
+          (set! (deref data).serialized-lane slot)
+          (set! (deref data).serialized-gang gang)
+          result))]))
 
 (define (lower-spmd-broadcast
   [ctx : tc_core.TcContext]
@@ -51125,7 +51224,10 @@
   (let
     [mode : CompilerLowerMode (lower-state-mode state)]
     [sse2? : bool (lower-mode-sse2? mode)]
-    [reject? : bool (and (lower-mode-simd? mode) (not sse2?))]
+    [gang? : bool (>= (deref (lower-state-box state)).serialized-gang.index 0)]
+    [own? : bool
+      (lower-expr-is-program-index? ctx (lower-context-expr-get ctx lane-id))]
+    [reject? : bool (and (lower-mode-simd? mode) (not (or sse2? gang? own?)))]
     (lower-spmd-select!
       state
       (if reject?
@@ -51141,8 +51243,7 @@
       [reject? (Err (lower-err (lower-spmd-shuffle-diagnostic)))]
       ;; A lane that selects itself is active, also in the one-lane tail of a
       ;; native gang loop, where its slot need not be 0.
-      [(lower-expr-is-program-index? ctx (lower-context-expr-get ctx lane-id))
-        (lower-expr-id (LowerExprScope ctx env type-env) state value-id)]
+      [own? (lower-expr-id (LowerExprScope ctx env type-env) state value-id)]
       [else
         (lower-spmd-lane-checked-value ctx state env type-env value-id lane-id)])))
 
@@ -53416,6 +53517,10 @@
 ;; body checks none, and the walk's loop and helper call, -1 outside. GANG is 1 with
 ;; a lane identity and 2 or 3 with a cross-lane form. UNMASKED is an access masked
 ;; lowering rejects. COMPUTED-BROADCAST is a broadcast with no plan, or -1.
+;; The rest serves a loop without a gang plan, which runs one lane at a time. LANES is
+;; the gang width of its stores, or 1 if it does not observe the gang. ONE-GANG is a form
+;; that needs a gang plan, or -1: E0711 unless LANES is 1. USED has the marks of what the
+;; cross-lane forms read, and CHANGES those of what the body changes.
 (defstruct LowerSpmdAccessLog
   (fn-state CompilerLowerFunctionState)
   (items (__tl_dyn-array LowerSpmdAccess))
@@ -53426,15 +53531,28 @@
   (imported bool)
   (unmasked bool)
   (root i64)
-  (computed-broadcast i64))
+  (computed-broadcast i64)
+  (mode CompilerLowerMode)
+  (lanes i64)
+  (one-gang i64)
+  (used i64)
+  (changes i64))
 
 (define lower-spmd-any : i64
-  9223372036854775807)
+  9223372036854775680)
 
 ;; Marks a scalar the body binds that is the same in every lane; `lower-spmd-any`
 ;; marks one that may not be. Marks join by `or`, and array variables are smaller.
+;; Bits below 128 tell what an expression reads or does: 1 a callee without a body, 2 a
+;; global, 4 a field, box or form the walk does not name, 8 a store to a shared array,
+;; 16 a varying local or a call, which another lane cannot evaluate again, 64 observes
+;; the gang.
 (define lower-spmd-uniform : i64
   4611686018427387904)
+
+;; The name that B binds in an arm that only some lanes run.
+(define lower-spmd-arm : i64
+  -2)
 
 (defenum LowerSpmdAccessConflict
   (No)
@@ -53463,8 +53581,8 @@
             (or (!= i j) (> store.loop 0))
             (or
               (= store.array-var other.array-var)
-              (= store.array-var lower-spmd-any)
-              (= other.array-var lower-spmd-any))
+              (>= store.array-var lower-spmd-any)
+              (>= other.array-var lower-spmd-any))
             (or
               (<= lanes 0)
               (= store.offset lower-spmd-any)
@@ -53519,6 +53637,20 @@
     [mark : i64 0]
     [budget : i64 lower-snapshot-scan-budget]
     (match (& u)
+      [(or (Literal _) (Var _) (Unary _ _) (Binary _ _ _) (Cast _ _) (Ann _ _)
+           (ArrayRef _ _) (ArraySet _ _ _) (SpmdProgramIndex) (SpmdProgramCount)
+           (SpmdBroadcast _ _) (SpmdShuffle _ _) (Let _) (Match _) (If _ _ _)
+           (While _ _) (Begin _) (Unsafe _) (Set _ _) (Call _ _) (Borrow _ _ _)
+           (Tuple _) (TupleRef _ _) (Array _) (FixedMakeArray _ _)
+           (StringRef _ _) (Foreach _) (SpmdReduce _) (SpmdScan _)
+           (SpmdCompact _))
+        unit]
+      [(or (StructGet _ _) (BoxGet _)) (set! reads 4)]
+      [_
+        (set! reads 4)
+        (set! log.changes (bit-or log.changes 4))
+        (set! log.one-gang id)])
+    (match (& u)
       [(Let let-box)
         (match let-box
           [(Let bindings body-box)
@@ -53536,13 +53668,17 @@
                       (set!
                         mark
                         (lower-spmd-log-accesses! s idx (& nb) init log))
+                      (set! reads (bit-or reads (bit-and mark 127)))
                       (lower_i64_i64_map.insert-ref!
                         (&mut nb)
                         name
                         (if (< array lower-spmd-uniform)
                           array
                           (bit-or mark lower-spmd-uniform))))]))
-              (return (lower-spmd-log-accesses! s idx (& nb) body-box log)))])]
+              (return
+                (bit-or
+                  reads
+                  (lower-spmd-log-accesses! s idx (& nb) body-box log))))])]
       [(Match match-box)
         (match match-box
           [(Match scrut-box arms)
@@ -53557,6 +53693,9 @@
                   (let
                     [ab (lower_i64_i64_map.clone-map b)]
                     (lower-masked-vector-pattern-locals! pat idx mark (&mut ab))
+                    (when
+                      (and (> arms.len 1) (>= mark lower-spmd-any))
+                      (lower_i64_i64_map.insert-ref! (&mut ab) lower-spmd-arm 0))
                     (set!
                       reads
                       (bit-or
@@ -53572,6 +53711,19 @@
               idx
               b
               (& (lower-context-expr-get ctx idx-box)))]
+          [base : i64
+            (lower-spmd-array-view-base-name
+              ctx
+              (lower-context-expr-get ctx arr-box))]
+          [lanes : i64
+            (match (lower-contiguous-sequence-var
+              ctx
+              (sym_i64_env.sym-i64-bind-id (lower-spmd-scope-env s) base 0)
+              (lower-spmd-scope-type-env s)
+              (lower-context-expr-get ctx arr-box))
+              [(Some _ elem)
+                (lower-simd-lanes-for-elem (lower-clone-mode (& log.mode)) elem)]
+              [(No) -1])]
           (when
             (and (>= off 0) (< log.call 0) (< array-var lower-spmd-uniform))
             (set!
@@ -53581,22 +53733,7 @@
                 array-var
                 off)))
           (when
-            (or
-              (< off 0)
-              (and
-                (>= array-var lower-spmd-uniform)
-                (match (lower-contiguous-sequence-var
-                  ctx
-                  (sym_i64_env.sym-i64-bind-id
-                    (lower-spmd-scope-env s)
-                    (lower-spmd-array-view-base-name
-                      ctx
-                      (lower-context-expr-get ctx arr-box))
-                    0)
-                  (lower-spmd-scope-type-env s)
-                  (lower-context-expr-get ctx arr-box))
-                  [(Some _ _) false]
-                  [(No) true])))
+            (or (< off 0) (and (>= array-var lower-spmd-uniform) (< lanes 0)))
             (set! log.unmasked true))
           (set!
             reads
@@ -53605,7 +53742,20 @@
               (lower-spmd-log-accesses! s idx b idx-box log)))
           (match (& u)
             [(ArraySet _ _ value)
-              (lower-spmd-log-accesses! s idx b value log)
+              (when
+                (or
+                  (< lanes 0)
+                  (and (> (* lanes log.lanes) 0) (!= lanes log.lanes))
+                  (and
+                    (>= array-var lower-spmd-uniform)
+                    (lower_i64_i64_map.contains? b base)))
+                (set! log.one-gang id))
+              (when (> lanes 0) (set! log.lanes lanes))
+              (set!
+                reads
+                (bit-or
+                  (bit-or reads 8)
+                  (bit-and 127 (lower-spmd-log-accesses! s idx b value log))))
               (lower-spmd-log-access! log id array-var off true)]
             [_ (lower-spmd-log-access! log id array-var off false)]))
         (return reads)]
@@ -53613,24 +53763,32 @@
         (when (= loop 0) (set! log.loop (+ 1 (array-length log.items))))]
       [(SpmdProgramIndex)
         (set! log.gang (bit-or log.gang 1))
-        (set! reads lower-spmd-any)]
+        (set! reads (bit-or lower-spmd-any 64))]
       [(or (SpmdProgramCount) (ForeachActive _ _) (LaneValue _))
-        (set! log.gang (bit-or log.gang 1))]
-      [(SpmdBroadcast value lane)
+        (set! log.gang (bit-or log.gang 1))
+        (set! reads 64)]
+      [(or (SpmdBroadcast value lane) (SpmdShuffle value lane))
         (set! log.gang 2)
         (let
           [value-reads : i64 (lower-spmd-log-accesses! s idx b value log)]
+          [varying? : bool (>= value-reads lower-spmd-any)]
           [lane-reads : i64 (lower-spmd-log-accesses! s idx b lane log)]
+          [lane-expr : ast.AstExpr (lower-context-expr-get ctx lane)]
+          [source
+            (lower-simple-spmd-broadcast-lane
+              ctx
+              (lower-spmd-scope-env s)
+              (lower-spmd-scope-type-env s)
+              (lower-clone-ast-expr (& lane-expr)))]
           (when
             (and
-              (= value-reads lower-spmd-any)
+              varying?
+              (match (& u)
+                [(SpmdBroadcast _ _) true]
+                [_ false])
               (or
                 (>= lane-reads lower-spmd-uniform)
-                (match (lower-simple-spmd-broadcast-lane
-                  ctx
-                  (lower-spmd-scope-env s)
-                  (lower-spmd-scope-type-env s)
-                  (lower-context-expr-get ctx lane))
+                (match (& source)
                   [(Some _) false]
                   [(No) true])
                 (match (lower-row-origin-unwrap
@@ -53644,37 +53802,68 @@
                         (not (lower-expr-is-var? ctx index idx))))]
                   [_ true])))
             (set! log.computed-broadcast id))
-          (return value-reads))]
+          ;; A lane's own value needs no gang, and neither does a uniform one from
+          ;; lane 0 unless the body changes it.
+          (when
+            (lower-expr-is-program-index? ctx lane-expr)
+            (return (bit-or value-reads lower-spmd-any)))
+          (set! reads (bit-or value-reads lane-reads))
+          (when
+            (or
+              (lower_i64_i64_map.contains? b lower-spmd-arm)
+              (and varying? (!= (bit-and value-reads 16) 0)))
+            (set! reads (bit-or reads 64))
+            (set! log.one-gang id))
+          (when
+            (or
+              varying?
+              (match source
+                [(Some (I64 0)) false]
+                [_ true]))
+            (set! reads (bit-or reads 64)))
+          (set! log.used (bit-or log.used reads))
+          (return reads))]
       [(Var name)
         (let
-          [local : i64
-            (lower_i64_i64_map.get-value-or
-              b
-              name
-              (if (lower-spmd-names-index? name idx)
-                lower-spmd-any
-                0))]
-          (when
-            (>= local lower-spmd-uniform)
+          [local : i64 (lower_i64_i64_map.get-value-or b name 0)]
+          (cond
             ;; A name that the body writes, or may write, counts as varying.
-            (set!
-              reads
-              (if (or
-                (> local lower-spmd-uniform)
-                (lower-snapshot-writes-root?
-                  ctx
+            [(>= local lower-spmd-uniform)
+              (set!
+                reads
+                (if (or
+                  (>= local lower-spmd-any)
+                  (lower-snapshot-writes-root?
+                    ctx
+                    (lower-spmd-scope-type-env s)
+                    log.root
+                    name
+                    (&mut budget)
+                    false))
+                  (bit-or (bit-or local lower-spmd-any) 16)
+                  local))]
+            [(lower_i64_i64_map.contains? b name) unit]
+            [(lower-spmd-names-index? name idx) (set! reads lower-spmd-any)]
+            [(not
+                (tc_core.tc-name-lexically-bound-id?
                   (lower-spmd-scope-type-env s)
-                  log.root
-                  name
-                  (&mut budget)
-                  false))
-                lower-spmd-any
-                local))))]
-      [(SpmdShuffle _ _) (set! log.gang 2)]
+                  name))
+              (set! reads 2)]
+            [else unit]))]
+      [(Set name _)
+        (unless
+          (lower_i64_i64_map.contains? b name)
+          (set! reads 2)
+          (set! log.changes (bit-or log.changes 2)))]
       [_ unit])
     (let
       [kids (ast.ast-expr-ref-child-ids (& u))]
-      (for [i (iterator.range 0 kids.len)]
+      (for [i
+        (iterator.range
+          (match (& u)
+            [(Call _ _) 1]
+            [_ 0])
+          kids.len)]
         (set!
           reads
           (bit-or
@@ -53686,7 +53875,13 @@
               (ast.ast-expr-list-get (& kids) i 0)
               log)))))
     (match (& u)
-      [(Call func args) (lower-spmd-log-call! s idx b id func args log)]
+      [(Call func args)
+        (set!
+          reads
+          (bit-or reads (lower-spmd-log-call! s idx b id func args log)))]
+      ;; A nested loop has gangs of its own.
+      [(or (Foreach _) (SpmdReduce _) (SpmdScan _) (SpmdCompact _))
+        (set! reads (bit-and reads -65))]
       [_ unit])
     (set! log.loop loop)
     reads))
@@ -53704,7 +53899,7 @@
         id
         log.call)
       array-var
-      (if (or (< offset 0) (= array-var lower-spmd-any))
+      (if (or (< offset 0) (>= array-var lower-spmd-any))
         lower-spmd-any
         offset)
       log.loop
@@ -53720,7 +53915,7 @@
   [id : i64]
   [func : i64]
   [args : (& ast.AstExprList)]
-  [log : (&mut LowerSpmdAccessLog)]) : unit
+  [log : (&mut LowerSpmdAccessLog)]) : i64
   (let
     [ctx : tc_core.TcContext (lower-spmd-scope-ctx s)]
     [fn-state : CompilerLowerFunctionState
@@ -53730,7 +53925,7 @@
     [call : i64 log.call]
     [arrays (lower_i64_i64_map.with-capacity 8)]
     [name : tc_core.TcNameLookup
-      (if (= (lower-spmd-log-accesses! s idx b func log) 0)
+      (if (< (lower-spmd-log-accesses! s idx b func log) lower-spmd-uniform)
         (lower-spmd-inline-helper-name-id
           ctx
           (lower-spmd-scope-type-env s)
@@ -53754,7 +53949,8 @@
         fn-state
         func
         name)]
-    (when length? (return unit))
+    [marks : i64 18]
+    (when length? (return 0))
     (when (< call 0) (set! log.call id))
     (for [i (iterator.range 0 args.len)]
       (let
@@ -53775,23 +53971,36 @@
         (compiler-lower-function-state-inline-helper-stack-set!
           fn-state
           (lower-id-set-insert-ref (& stack) handle))
-        (lower-spmd-log-accesses!
-          (&
-            (lower-spmd-helper-body-scope
-              ctx
-              (lower-spmd-scope-type-env s)
-              handle
-              (& params)))
-          (&
-            (lower-spmd-index-key
-              (lower-spmd-helper-index-param ctx idx b (& params) args)))
-          (& arrays)
-          (lower-spmd-helper-body-id ctx handle)
-          log)
+        (set!
+          marks
+          (bit-or
+            16
+            (bit-and
+              127
+              (lower-spmd-log-accesses!
+                (&
+                  (lower-spmd-helper-body-scope
+                    ctx
+                    (lower-spmd-scope-type-env s)
+                    handle
+                    (& params)))
+                (&
+                  (lower-spmd-index-key
+                    (lower-spmd-helper-index-param ctx idx b (& params) args)))
+                (& arrays)
+                (lower-spmd-helper-body-id ctx handle)
+                log))))
         (compiler-lower-function-state-inline-helper-stack-set! fn-state stack)]
-      [(Ok (Imported _ _ _ _ _)) (set! log.imported true)]
-      [_ unit])
-    (set! log.call call)))
+      [(Ok (Scalar)) unit]
+      [(Ok (Imported _ _ _ _ _))
+        (set! log.imported true)
+        (set! log.changes 15)]
+      [_
+        (set! marks 21)
+        (set! log.changes (bit-or log.changes 5))
+        (set! log.one-gang id)])
+    (set! log.call call)
+    marks))
 
 (define (lower-spmd-access-log
   [scope : (& LowerSpmdScope)]
@@ -53810,13 +54019,30 @@
         false
         false
         expr-id
-        -1)]
-    (lower-spmd-log-accesses!
-      scope
-      index
-      (& (lower-masked-vector-empty-lane-locals))
-      expr-id
-      (&mut log))
+        -1
+        (lower-state-mode state)
+        0
+        -1
+        0
+        8)]
+    [marks : i64
+      (lower-spmd-log-accesses!
+        scope
+        index
+        (& (lower-masked-vector-empty-lane-locals))
+        expr-id
+        (&mut log))]
+    ;; A cross-lane form reads what the body changes: only a gang has the right order.
+    (when
+      (!= (bit-and (bit-and log.used log.changes) 15) 0)
+      (set! marks 64)
+      (set! log.one-gang expr-id))
+    (when
+      (= log.lanes 0)
+      (set!
+        log.lanes
+        (lower-simd-lanes-for-elem (lower-state-mode state) (I64))))
+    (when (= (bit-and marks 64) 0) (set! log.lanes 1))
     log))
 
 ;; What the SPMD fallback diagnostics look for in a vector body: an array
@@ -54525,6 +54751,7 @@
               (lower-vector-map-value-flags selector)))])]
     [(or (BroadcastArray _ _) (LaneArray _)) 25]
     [(or (LaneIndex) (LaneCount)) 9]
+    [(ActiveLane _ src) (bit-or 9 (lower-vector-map-value-flags src))]
     [(Stage _ staged value)
       (bit-or
         (lower-vector-map-value-flags staged)
@@ -54570,7 +54797,21 @@
   (LowerVectorMapLocals
     (lower_i64_i64_map.with-capacity 0)
     (__tl_make-array LowerVectorMapLocalEntry 0)
-    0))
+    0
+    (__tl_make-array ir.CompilerIrValue 0)))
+
+;; PLAN after a check that every lane LOCALS broadcasts from is active. The check
+;; holds for the gang, so it stays outside the shapes the planner accepts.
+(define (lower-vector-map-check-sources
+  [locals : (& LowerVectorMapLocals)]
+  [plan : LowerVectorMapValue]) : LowerVectorMapValue
+  (for [i (iterator.range 0 (array-length locals.sources))]
+    (set!
+      plan
+      (ActiveLane
+        (lower-ir-copy-value (& (array-ref locals.sources i)))
+        (box plan))))
+  plan)
 
 ;; Independent non-aliasing snapshot of LOCALS's active scope prefix.
 (define (lower-vector-map-locals-clone
@@ -54593,7 +54834,8 @@
     (LowerVectorMapLocals
       (lower_i64_i64_map.clone-map (& locals.index))
       entries
-      count)))
+      count
+      (__tl_make-array ir.CompilerIrValue 0))))
 
 ;; Current undo-trail depth for restoring LOCALS after a nested scope.
 (define (lower-vector-map-locals-checkpoint
@@ -55137,6 +55379,10 @@
                     (Some (BroadcastArray array-var lane-value))
                     (No))]
                 [(No)
+                  ;; Every gang runs lane 0.
+                  (match lane-value
+                    [(I64 0) unit]
+                    [_ (__tl_array-push! locals.sources lane-value)])
                   (lower-simple-vector-map-value
                     mctx
                     index
@@ -55264,7 +55510,7 @@
       (lower-array-var-set-merge
         (lower-vector-map-value-array-vars (deref lhs))
         (lower-vector-map-value-array-vars (deref rhs)))]
-    [(or (UnOp _ src) (Bitcast _ src) (Cast _ src))
+    [(or (UnOp _ src) (ActiveLane _ src) (Bitcast _ src) (Cast _ src))
       (lower-vector-map-value-array-vars (deref src))]))
 
 (define (lower-vector-map-store-list-empty) : LowerVectorMapStoreList
@@ -55386,7 +55632,11 @@
                             (& value-plan)
                             (& dst-elem))
                             (Some
-                              (LowerVectorMapStore dst-var value-plan)
+                              (LowerVectorMapStore
+                                dst-var
+                                (lower-vector-map-check-sources
+                                  (& locals)
+                                  value-plan))
                               dst-elem
                               lanes)
                             (No))]
@@ -55674,7 +55924,9 @@
                           (& value-plan)
                           (& elem))
                           (Value
-                            value-plan
+                            (lower-vector-map-check-sources
+                              (& locals)
+                              value-plan)
                             (lower-simple-vector-reduce-op op)
                             elem
                             lanes)
@@ -57121,7 +57373,8 @@
       (and
         (lower-reduce-group-relative? (deref left) elem-ty)
         (lower-reduce-group-relative? (deref right) elem-ty))]
-    [(UnOp _ src) (lower-reduce-group-relative? (deref src) elem-ty)]
+    [(or (UnOp _ src) (ActiveLane _ src))
+      (lower-reduce-group-relative? (deref src) elem-ty)]
     [(Bitcast from-ty src) (lower-reduce-group-relative? (deref src) from-ty)]
     [_ false]))
 
@@ -58138,7 +58391,7 @@
             elem-ty
             second
             next-cache)])]
-    [(UnOp _ src)
+    [(or (UnOp _ src) (ActiveLane _ src))
       (lower-vector-map-preheader-cache-leaves state lanes elem-ty src cache)]
     [(Bitcast from-ty src)
       (lower-vector-map-preheader-cache-leaves state lanes from-ty src cache)]
@@ -59303,6 +59556,23 @@
                     elem-ty)])])
           leaf-key
           cache)]
+      [(ActiveLane lane src)
+        (match (match target
+          [(Vector emit-mode)
+            (lower-vector-map-active-lanes
+              state
+              map-site.gang-index-var
+              map-site.gang-lanes
+              emit-mode)]
+          [(Scalar _ active) (Expr state (lower-ir-copy-value active) (I64))])
+          [(Expr s active _)
+            (lower-emit-vector-map-value
+              map-site
+              (lower-emit-spmd-broadcast-lane-check s lane (& active))
+              elem-ty
+              src
+              target
+              cache)])]
       [(LaneIndex)
         (lower-vector-map-finish-leaf
           (match target
@@ -59662,9 +59932,9 @@
     s))
 
 ;; Store the staged lanes `index-var .. end-var` of one gang, if the plan has a
-;; `scratch`. Their destination elements are already checked. SSE2 has no masked store in the typed backend,
-;; so it copies lane by lane, without a loop that would become a memory copy
-;; call.
+;; `scratch`. Their destination elements are already checked. SSE2 has no masked
+;; store in the typed backend, so it copies lane by lane, without a loop that
+;; would become a memory copy call.
 (define (lower-spmd-gang-tail-staged-stores
   [state : LowerState]
   [index-var : i64]
@@ -64711,6 +64981,8 @@
     [data (lower-state-box s)]
     [outer-lane : i64 (deref data).serialized-lane]
     [outer-width : i64 (deref data).serialized-width]
+    [outer-gang
+      (replace! (deref data).serialized-gang (LowerSpmdLaneGang -1 -1 -1))]
     (when
       identity?
       (let
@@ -64728,6 +65000,7 @@
           body-id)]
       (set! (deref data).serialized-lane outer-lane)
       (set! (deref data).serialized-width outer-width)
+      (set! (deref data).serialized-gang outer-gang)
       (match (try result)
         [(Expr post-body-state _ _)
           (set! s (lower-spmd-step-index post-body-state index-var index-ty))
@@ -64765,6 +65038,9 @@
   [index-id : i64]
   [index-var : i64]
   [index : (& index str)]
+  [start-value : ir.CompilerIrValue]
+  [end-value : ir.CompilerIrValue]
+  [lanes : i64]
   [body-id : i64]) : ResultLowerExpr
   (let
     [ptr (compiler-lower-function-state-ptr (lower-state-function-state state))]
@@ -64782,7 +65058,42 @@
       (set! (deref ptr).scalar-call-index-id index-id)
       (set! (deref ptr).scalar-call-index-var index-var))
     (let
+      [data (lower-state-box state)]
+      [gang? : bool (> lanes 1)]
+      [slot : i64
+        (if gang?
+          (lower-row-origin-binop
+            state
+            BitAnd
+            (Var
+              (lower-row-origin-binop
+                state
+                Sub
+                (Var index-var)
+                start-value
+                (I64)))
+            (I64 (- lanes 1))
+            (I64))
+          -1)]
+      [end : i64
+        (if gang?
+          (lower-spmd-hold-value state end-value (& (I64)))
+          -1)]
+      [lane (replace! (deref data).serialized-lane slot)]
+      [width (replace! (deref data).serialized-width lanes)]
+      [gang
+        (replace!
+          (deref data).serialized-gang
+          (LowerSpmdLaneGang
+            index-id
+            (if gang?
+              index-var
+              -1)
+            end))]
       [result (lower-expr-id (LowerExprScope ctx env type-env) state body-id)]
+      (set! (deref data).serialized-lane lane)
+      (set! (deref data).serialized-width width)
+      (set! (deref data).serialized-gang gang)
       (unsafe
         (set! (deref ptr).scalar-call-context previous)
         (set! (deref ptr).scalar-call-index-id prev-id)
@@ -64796,6 +65107,7 @@
   [index-ty : ast.AstType]
   [start-value : ir.CompilerIrValue]
   [end-value : ir.CompilerIrValue]
+  [lanes : i64]
   [body-id : i64]) : ResultLowerExpr
   (let
     [body : ast.AstExpr (lower-context-expr-get binding.scope.ctx body-id)]
@@ -64819,7 +65131,11 @@
         (lower-context-expr-push binding.scope.ctx lowered-body))]
     (lower-spmd-select! state (CompilerFallback) (MapShape) 1)
     (let
-      [index-var : i64 (lower-spmd-hold-value state start-value (& index-ty))]
+      [index-var : i64
+        (lower-spmd-hold-value
+          state
+          (lower-ir-copy-value (& start-value))
+          (& index-ty))]
       [header-label : i64 (lower-fresh-block-id state "foreach_header")]
       [body-label : i64 (lower-fresh-block-id state "foreach_body")]
       [exit-label : i64 (lower-fresh-block-id state "foreach_exit")]
@@ -64834,7 +65150,7 @@
               cond-var
               Lt
               (Var index-var)
-              end-value
+              (lower-ir-copy-value (& end-value))
               (deref (& index-ty))))
           (Var cond-var)
           body-label
@@ -64854,6 +65170,9 @@
           binding.index-id
           index-var
           index
+          start-value
+          end-value
+          lanes
           lowered-body-id))
         [(Expr post-body-state _ _)
           (Ok
@@ -65432,6 +65751,14 @@
     "lower: spmd-broadcast of a varying value needs an array element at the loop index and a literal or named lane here"
     "store the value in an array in one loop, then broadcast its element in the next; bind a computed lane before the loop"))
 
+(define (lower-spmd-one-gang-diagnostic [ctx : tc_core.TcContext] [id : i64])
+  (:cold) : cdiag.CompilerDiagnostic
+  (lower-spmd-shape-diagnostic
+    ctx
+    id
+    "lower: this SPMD loop has no gang plan, and its lane identity or cross-lane form needs one here"
+    "store the value in an array in one loop, then broadcast or shuffle its elements in the next; for the value a global has before the loop, read it into a `let` there"))
+
 (define (lower-spmd-shape-diagnostic
   [ctx : tc_core.TcContext]
   [id : i64]
@@ -65520,7 +65847,13 @@
         [(NativeMasked _) (or (> log.gang 0) log.unmasked)])
       (return plan))
     (match (lower-spmd-access-conflict (& log) lanes)
-      [(No) plan]
+      ;; Of the plans left, only the one-lane loop can observe the gang with LANES >= 0.
+      [(No)
+        (if (and (> log.lanes 1) (>= lanes 0) (>= log.one-gang 0))
+          (Rejected
+            (ShuffleShape)
+            (box (lower-spmd-one-gang-diagnostic ctx log.one-gang)))
+          plan)]
       [(Some store other)
         (if (and
           (not several?)
@@ -65643,6 +65976,9 @@
           index-ty
           start-value
           end-value
+          (if (or row? (not (lower-mode-simd? (lower-state-mode state))))
+            1
+            (lower-spmd-access-log (& binding.scope) state index body-id).lanes)
           body-id)]
       [(Rejected reason diagnostic)
         (lower-spmd-select! state (Rejected) reason 1)
@@ -66672,6 +67008,14 @@
     (lower-state-emit state (Mov var value (deref ty)))
     var))
 
+;; Emit `left op right` on two i64 vars into a fresh var.
+(define (lower-spmd-i64-op
+  [state : LowerState]
+  [op : ir.CompilerIrBinOp]
+  [left : i64]
+  [right : i64]) : i64
+  (lower-row-origin-binop state op (Var left) (Var right) (I64)))
+
 ;; `ok && (left op right)` as a fresh bool var.
 (define (lower-row-origin-and
   [state : LowerState]
@@ -66876,6 +67220,7 @@
           index-ty
           (Var start-var)
           (Var end-var)
+          1
           inlined-body-id))
         [(Expr scalar-state _ _)
           (lower-row-origin-close scalar-state (Jump join-label) join-label)
@@ -67286,6 +67631,7 @@
           index-ty
           start-value
           end-value
+          1
           body-id)))
     (when
       (and
@@ -67313,7 +67659,17 @@
             [(PrivateHelper)
               (let
                 [fallback? : bool
-                  (or row? (lower-mode-sse2? (lower-state-mode state)))]
+                  (or
+                    row?
+                    (and
+                      (lower-mode-sse2? (lower-state-mode state))
+                      (=
+                        (lower-spmd-access-log
+                          (& binding.scope)
+                          state
+                          index
+                          body-id).lanes
+                        1)))]
                 (lower-spmd-select!
                   state
                   (if fallback?
@@ -67330,6 +67686,7 @@
                       index-ty
                       start-value
                       end-value
+                      1
                       body-id)
                     (Err
                       (box
