@@ -84,10 +84,13 @@
         "%5 = mov %2 : u64\n")
       "%4 = mov %0 : i64
        %12 = add %1, 5 : i64
+       %13 = lt 0, %0 : i64
+       branch %13, pre, exit
+       pre:
        jump loop
        loop:
-       %3 = phi [0, entry], [%7, body] : i64
-       %9 = phi [%12, entry], [%8, body] : i64
+       %3 = phi [0, pre], [%7, body] : i64
+       %9 = phi [%12, pre], [%8, body] : i64
        %10 = gep %2, %9 : i64
        jump body
        body:
@@ -102,7 +105,7 @@
       " : i64
        branch %11, loop, exit
        exit:
-       return %9
+       return %12
        }")))
 
 ;; A snapshot %5 of the address-taken %3, then a store through %3's address.
@@ -227,10 +230,13 @@
       (if (= which 6)
         "%5 = addr_of %12\nstore_ptr %5, 100 : i64\n"
         "")
-      "jump loop
+      "%13 = lt 0, %0 : i64
+       branch %13, pre, exit
+       pre:
+       jump loop
        loop:
-       %3 = phi [0, entry], [%7, body] : i64
-       %9 = phi [%12, entry], [%8, body] : i64\n"
+       %3 = phi [0, pre], [%7, body] : i64
+       %9 = phi [%12, pre], [%8, body] : i64\n"
       (cond
         [(= which 1) "%5 = addr_of %3\nstore_ptr %5, 100 : i64\n"]
         [(= which 4) "%5 = addr_of %9\nstore_ptr %5, 100 : i64\n"]
@@ -253,7 +259,7 @@
       "%11 = lt %6, %0 : i64
        branch %11, loop, exit
        exit:
-       return %9
+       return %12
        }")))
 
 ;; The inner loop's counter phi %7 (`which` 1) or step %8 (2) has its address
@@ -424,7 +430,8 @@
           (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
           false
           (&mut (opt.opt-use-cache-new))
-          (& func))
+          (& func)
+          (& (ir.compiler-ir-representation-index-empty)))
           [(Result next _) next])]
       (test.assert-i64-eq
         (opt.opt-function-frame out)
@@ -445,7 +452,8 @@
           (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
           false
           (&mut (opt.opt-use-cache-new))
-          (& func))
+          (& func)
+          (& (ir.compiler-ir-representation-index-empty)))
           [(Result next _) next])]
       (test.assert-i64-eq
         (opt.opt-function-frame out)

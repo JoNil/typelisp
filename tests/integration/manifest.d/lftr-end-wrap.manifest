@@ -1,0 +1,5 @@
+# Native integration cases: a loop whose exit test LFTR moves to a sum or an address that wraps (#12428).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+lftr_sum_wrap|all|0,1,2|tests/integration/lftr_sum_wrap.tl|42|-|-|-|-
+lftr_address_wrap|all|0,1,2|tests/integration/lftr_address_wrap.tl|42|-|-|-|-

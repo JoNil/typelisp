@@ -1,0 +1,408 @@
+# A local that saves a global on the first trip of a loop must keep that value
+# when the loop changes the global (#12510). At -O2 the loop entry was threaded
+# past the header, and the join phi, which then named only the global and itself,
+# became a new read of the global on every trip. The same-arms case pins a join
+# whose arms read the global at the same moment: one read is enough there.
+# The parameter and local cases keep a variable whose address is taken, which can
+# change the same way; tests/addr-taken-matrix has them too, without -Os.
+target -
+opt 0 1 2 s
+
+file kept.tl
+(import stdlib.io)
+
+(define number : i64
+  1)
+(define flag : bool
+  true)
+(define ratio : f64
+  1.5)
+(define trips : i64
+  0)
+(define seen : i64
+  0)
+
+;; Each loop saves a global in a local on its first trip and then changes the
+;; global. The local must keep the first value.
+(define (keep-number [n : i64]) : unit
+  (let
+    [x : i64 0]
+    [later : bool false]
+    (while (< trips n)
+      (set!
+        x
+        (if later
+          x
+          number))
+      (set! later true)
+      (set! seen (+ (* seen 10) x))
+      (when (> seen 99999999) (set! seen 0))
+      (set! number (+ number 1))
+      (set! trips (+ trips 1)))))
+
+(define (keep-flag [n : i64]) : unit
+  (let
+    [x : bool false]
+    [later : bool false]
+    (while (< trips n)
+      (set!
+        x
+        (if later
+          x
+          flag))
+      (set! later true)
+      (set!
+        seen
+        (+
+          (* seen 10)
+          (if x
+            1
+            2)))
+      (when (> seen 99999999) (set! seen 0))
+      (set! flag (not flag))
+      (set! trips (+ trips 1)))))
+
+(define (keep-ratio [n : i64]) : unit
+  (let
+    [x : f64 0.0]
+    [later : bool false]
+    (while (< trips n)
+      (set!
+        x
+        (if later
+          x
+          ratio))
+      (set! later true)
+      (set! seen (+ (* seen 10) (cast (* x 2.0) : i64)))
+      (when (> seen 99999999) (set! seen 0))
+      (set! ratio (+ ratio 1.0))
+      (set! trips (+ trips 1)))))
+
+(define (keep-index [xs : (& (Array i64 8))] [n : i64]) : unit
+  (let
+    [x : i64 0]
+    [later : bool false]
+    (while (< trips n)
+      (set!
+        x
+        (if later
+          x
+          number))
+      (set! later true)
+      (set! seen (+ (* seen 10) (array-ref xs x)))
+      (when (> seen 99999999) (set! seen 0))
+      (set! number (+ number 3))
+      (set! trips (+ trips 1)))))
+
+;; Both arms read the global before it changes: one read is enough.
+(define (same-arms [n : i64]) : unit
+  (while (< trips n)
+    (let
+      [x : i64
+        (if (= (bit-and trips 1) 0)
+          number
+          number)]
+      (set! number (+ number 1))
+      (set! seen (+ (* seen 10) (- number x)))
+      (set! trips (+ trips 1)))))
+
+(define (reset!) : unit
+  (begin
+    (set! number 1)
+    (set! trips 0)
+    (set! seen 0)))
+
+(define (main) : i64
+  (let
+    [n : i64 (+ (io.arg-count) 4)]
+    [xs : (Array i64 8) (array 1 2 3 4 5 6 7 8)]
+    (keep-number n)
+    (io.println "number={}" seen)
+    (reset!)
+    (keep-flag n)
+    (io.println "flag={}" seen)
+    (reset!)
+    (keep-ratio n)
+    (io.println "ratio={}" seen)
+    (reset!)
+    (same-arms n)
+    (io.println "same-arms={}" seen)
+    (reset!)
+    (keep-index (& xs) n)
+    (io.println "index={}" seen)
+    0))
+end-file
+
+file chain.tl
+(import stdlib.io)
+
+(define g : i64
+  1)
+(define h : i64
+  5)
+(define trips : i64
+  0)
+(define seen : i64
+  0)
+
+(define (note! [x : i64]) : unit
+  (begin
+    (set! seen (+ (* seen 10) x))
+    (when (> seen 99999999) (set! seen 0))
+    (set! g (+ g 1))
+    (set! h (+ h 1))
+    (set! trips (+ trips 1))))
+
+;; two locals that name each other
+(define (pair [n : i64]) : unit
+  (let
+    [x : i64 0]
+    [y : i64 0]
+    [later : bool false]
+    (while (< trips n)
+      (let
+        [t : i64
+          (if later
+            y
+            g)]
+        (set!
+          y
+          (if later
+            x
+            g))
+        (set! x t))
+      (set! later true)
+      (note! x))))
+
+(define (pair-two [n : i64]) : unit
+  (let
+    [x : i64 0]
+    [y : i64 0]
+    [later : bool false]
+    (while (< trips n)
+      (let
+        [t : i64
+          (if later
+            y
+            g)]
+        (set!
+          y
+          (if later
+            x
+            h))
+        (set! x t))
+      (set! later true)
+      (note! x))))
+
+;; self behind a copy
+(define (copy [n : i64]) : unit
+  (let
+    [x : i64 0]
+    [later : bool false]
+    (while (< trips n)
+      (let
+        [t x]
+        (set!
+          x
+          (if later
+            t
+            g)))
+      (set! later true)
+      (note! x))))
+
+;; self through a join of its own
+(define (join [n : i64]) : unit
+  (let
+    [x : i64 0]
+    [later : bool false]
+    (while (< trips n)
+      (set!
+        x
+        (if later
+          (if (= (bit-and trips 1) 0)
+            x
+            x)
+          g))
+      (set! later true)
+      (note! x))))
+
+(define (nested [n : i64]) : unit
+  (let
+    [x : i64 0]
+    [later : bool false]
+    (while (< trips n)
+      (let
+        [k : i64 0]
+        (while (< k 2)
+          (set!
+            x
+            (if later
+              x
+              g))
+          (set! later true)
+          (+= k 1)))
+      (note! x))))
+
+(define (three [n : i64]) : unit
+  (let
+    [x : i64 0]
+    [st : i64 0]
+    (while (< trips n)
+      (set!
+        x
+        (match st
+          [1 x]
+          [2 x]
+          [_ g]))
+      (set! st (+ 1 (bit-and trips 1)))
+      (note! x))))
+
+(define (reset!) : unit
+  (begin
+    (set! g 1)
+    (set! h 5)
+    (set! trips 0)
+    (set! seen 0)))
+
+(define (main) : i64
+  (let
+    [n : i64 (+ (io.arg-count) 4)]
+    (pair n)
+    (io.println "pair {}" seen)
+    (reset!)
+    (pair-two n)
+    (io.println "pair-two {}" seen)
+    (reset!)
+    (copy n)
+    (io.println "copy {}" seen)
+    (reset!)
+    (join n)
+    (io.println "join {}" seen)
+    (reset!)
+    (nested n)
+    (io.println "nested {}" seen)
+    (reset!)
+    (three n)
+    (io.println "three {}" seen)
+    0))
+end-file
+
+file kept-parameter.tl
+;; x saves q on the first trip; the loop then changes q through its address.
+;; The phi that keeps x must not become a new read of q on every trip.
+;; Expected exit 111 at --opt-level 0, 1 and 2.
+(import stdlib.io)
+
+(define trips : i64
+  0)
+(define seen : i64
+  0)
+
+(define (run [n : i64] [q : i64]) : unit
+  (let
+    [x : i64 0]
+    [later : bool false]
+    [p : (MutPtr i64)
+      (unsafe
+        (ptr-addr-of q))]
+    (while (< trips n)
+      (set!
+        x
+        (if later
+          x
+          q))
+      (set! later true)
+      (set! seen (+ (* seen 10) x))
+      (when (> seen 99999999) (set! seen 0))
+      (unsafe
+        (ptr-write! p (+ (ptr-read p) 1)))
+      (set! trips (+ trips 1)))))
+
+(define (main) : i64
+  (run (+ (io.arg-count) 2) (io.arg-count))
+  seen)
+end-file
+
+file kept-local.tl
+;; x saves the local q on the first trip; the loop then changes q through its address.
+;; The phi that keeps x must not become a new read of q on every trip.
+;; Expected exit 111 at --opt-level 0, 1 and 2.
+(import stdlib.io)
+
+(define trips : i64
+  0)
+(define seen : i64
+  0)
+
+(define (run [n : i64]) : unit
+  (let
+    [q : i64 1]
+    [x : i64 0]
+    [later : bool false]
+    [p : (MutPtr i64)
+      (unsafe
+        (ptr-addr-of q))]
+    (while (< trips n)
+      (set!
+        x
+        (if later
+          x
+          q))
+      (set! later true)
+      (set! seen (+ (* seen 10) x))
+      (when (> seen 99999999) (set! seen 0))
+      (unsafe
+        (ptr-write! p (+ (ptr-read p) 1)))
+      (set! trips (+ trips 1)))))
+
+(define (main) : i64
+  (run (+ (io.arg-count) 2))
+  seen)
+end-file
+
+case kept-global-number
+source {{work}}/kept.tl
+do build-run
+stdout contains number=11111
+
+case kept-global-flag
+source {{work}}/kept.tl
+do build-run
+stdout contains flag=11111
+
+case kept-global-ratio
+source {{work}}/kept.tl
+do build-run
+stdout contains ratio=33333
+
+case kept-global-same-arms
+source {{work}}/kept.tl
+do build-run
+stdout contains same-arms=11111
+
+case kept-global-index
+source {{work}}/kept.tl
+do build-run
+exit 0
+stdout contains index=22222
+
+case kept-global-chain
+source {{work}}/chain.tl
+do build-run
+exit 0
+stdout contains pair 11111
+stdout contains pair-two 15151
+stdout contains copy 11111
+stdout contains join 11111
+stdout contains nested 11111
+stdout contains three 11111
+
+case kept-global-parameter
+source {{work}}/kept-parameter.tl
+do build-run
+exit 111
+
+case kept-global-local
+source {{work}}/kept-local.tl
+do build-run
+exit 111

@@ -7,7 +7,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 | Question | Current disposition |
 |---|---|
 | Is the report consistent with this checkout? | The `trusted-boundary-report` gate regenerates it, resolves its marked evidence references, and compares the bytes. |
-| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 84 of 84 distinct observed operations match the surface policy. Unreviewed owners remain. Blocked proofs remain. Submitted proofs await substantive review. Other production roots remain unassessed. |
+| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners remain. Blocked proofs remain. Submitted proofs await substantive review. Other production roots remain unassessed. |
 | Is the language ready for safety stabilization? | **Blocked.** Complete dispositions, resolved findings, substantive witnesses and passing gates for both supported hosts are required. |
 
 | Required input | Coverage in this report |
@@ -4896,7 +4896,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
         (NotObservable "moves array lanes to vars, never an addr_of")]
       [(string.eq pass "counter_sink") (Shared)]
       [(string.eq pass "bounds_bypass") (Shared)]
-      [(string.eq pass "rotation") (Shared)]
+      [(string.eq pass "rotation") (Taint)]
       [(string.eq pass "group_split")
         (NotObservable
           "splits group defs; an addr_of source is not a group def")]
@@ -4927,6 +4927,11 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "load_combine") (Shared)]
       [(string.eq pass "lftr") (Taint)]
       [(string.eq pass "post_lftr_licm") (Shared)]
+      [(string.eq pass "licm_unswitch") (Taint)]
+      [(string.eq pass "licm") (Shared)]
+      [(string.eq pass "pre_induction_sink") (Shared)]
+      [(string.eq pass "bounds_dom_le") (Shared)]
+      [(string.eq pass "mul_shift") (Taint)]
       [(string.eq pass "gep_offset") (Taint)]
       [(string.eq pass "phi_pre") (Shared)]
       [(string.eq pass "global_gvn") (Shared)]

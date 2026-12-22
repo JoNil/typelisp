@@ -417,6 +417,27 @@
 (define (tli-template-payload-empty) : TliTemplatePayload
   (TliTemplatePayload (__tl_make-array u8 0) (__tl_make-array u8 0)))
 
+;; A function row of an `Owned` record that was bounds- and tag-checked but not
+;; decoded. `at` is the row's file offset; the text ids index the string pool.
+(defstruct TliFnRowRef
+  (at i64)
+  (name-id i64)
+  (link-id i64)
+  (effect-flags i64)
+  ;; A plain TypeLisp function: no foreign ABI, export, extern or link input,
+  ;; and no arena or spawn callback parameter.
+  (plain? bool))
+
+;; The skimmed rows of one record, with the number of call and global-write
+;; set rows their summaries need, which the record checks against its tables.
+(defstruct TliFnRows
+  (rows (__tl_dyn-array TliFnRowRef))
+  (call-sets i64)
+  (write-sets i64))
+
+(define (tli-fn-rows-empty) : TliFnRows
+  (TliFnRows (__tl_make-array TliFnRowRef 0) 0 0))
+
 (defstruct TliModuleRecord
   (name String)
   (source-path String)
@@ -426,7 +447,9 @@
   (imports (__tl_dyn-array TliImport))
   (global-inits (__tl_dyn-array String))
   (types (__tl_dyn-array TliTypeDecl))
+  ;; Decoded rows, or none when `skimmed-fns` holds the record's rows.
   (functions (__tl_dyn-array TliFnDecl))
+  (skimmed-fns TliFnRows)
   (values (__tl_dyn-array TliValueDecl))
   (macros (__tl_dyn-array TliMacroHandle))
   (dispatches (__tl_dyn-array TliDispatchDecl))
@@ -443,6 +466,10 @@
   ;; Each distinct non-empty list of globals a summary writes or reads, once.
   (global-write-sets (__tl_dyn-array (__tl_dyn-array TliGlobalWrite)))
   (templates TliTemplatePayload))
+
+;; The wire function count, decoded or skimmed.
+(define (tli-record-fn-count [record : (& record TliModuleRecord)]) : i64
+  (+ (array-length record.functions) (array-length record.skimmed-fns.rows)))
 
 (defenum TliCompactValue
   (Var i64)

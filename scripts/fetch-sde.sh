@@ -4,8 +4,10 @@ set -eu
 # The maintainer approved Intel's Simplified Software License for CI (#8664).
 # Keep the complete, unmodified distribution, including its license notices.
 # stdout is the executable path; download/verification receipts go to stderr.
+# A caller that runs beside other SDE users passes its own unpack-dir: unpacking
+# replaces the distribution there. --identity prints the pinned release and hash.
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-[ "$#" -le 1 ] || { echo "usage: scripts/fetch-sde.sh [cache-dir]" >&2; exit 2; }
+[ "$#" -le 2 ] || { echo "usage: scripts/fetch-sde.sh [--identity | cache-dir [unpack-dir]]" >&2; exit 2; }
 SDE_CACHE=${1:-$ROOT/target/sde}
 SDE_RELEASE=10.13.1-2026-07-28
 case "$(uname -s)" in
@@ -21,9 +23,12 @@ case "$(uname -s)" in
         ;;
     *) echo "Intel SDE is unsupported on this host" >&2; exit 1 ;;
 esac
+[ "$SDE_CACHE" != --identity ] || { echo "$SDE_RELEASE $SDE_SHA256"; exit 0; }
 SDE_PACKAGE=sde-external-$SDE_RELEASE-$SDE_PLATFORM
-mkdir -p "$SDE_CACHE"
+SDE_UNPACK=${2:-$SDE_CACHE}
+mkdir -p "$SDE_CACHE" "$SDE_UNPACK"
 SDE_CACHE=$(CDPATH= cd -- "$SDE_CACHE" && pwd)
+SDE_UNPACK=$(CDPATH= cd -- "$SDE_UNPACK" && pwd)
 SDE_ARCHIVE=$SDE_CACHE/$SDE_PACKAGE.tar.xz
 if [ ! -f "$SDE_ARCHIVE" ]; then
     SDE_DOWNLOAD=$SDE_ARCHIVE.download.$$
@@ -37,10 +42,10 @@ fi
 # A cache hit is not provenance: reverify and extract the authenticated archive
 # every time, so an old or modified extracted executable cannot be reused.
 printf '%s  %s\n' "$SDE_SHA256" "$SDE_ARCHIVE" | sha256sum --check >&2
-rm -rf "$SDE_CACHE/$SDE_PACKAGE"
-tar -xJf "$SDE_ARCHIVE" -C "$SDE_CACHE"
-[ -x "$SDE_CACHE/$SDE_PACKAGE/$SDE_EXE" ] || {
+rm -rf "$SDE_UNPACK/$SDE_PACKAGE"
+tar -xJf "$SDE_ARCHIVE" -C "$SDE_UNPACK"
+[ -x "$SDE_UNPACK/$SDE_PACKAGE/$SDE_EXE" ] || {
     echo "Intel SDE archive lacks $SDE_EXE" >&2
     exit 1
 }
-printf '%s\n' "$SDE_CACHE/$SDE_PACKAGE/$SDE_EXE"
+printf '%s\n' "$SDE_UNPACK/$SDE_PACKAGE/$SDE_EXE"

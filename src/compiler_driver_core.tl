@@ -38,6 +38,7 @@
 (import compiler_load)
 (import compiler_check_core)
 (import compiler_tli_compact_ir as tli_compact_ir)
+(import compiler_tli_hydrate as tli_hydrate)
 (import tli_cli_core as tli_cli)
 (cfg embedded-stdlib-tlci (import compiler_build_identity as build_identity))
 (cfg
@@ -307,6 +308,7 @@
     be_state.CompilerBackendState
     compiler_typecheck_core.TcJobState
     compiler_lower.CompilerLowerState)
+  (InvalidSysroot String)
   (Err
     (Box compiler_diagnostic.CompilerDiagnostic)
     compiler_diagnostic.CompilerAdvisoryList))
@@ -334,6 +336,7 @@
   (builtin-ids (__tl_dyn-array cbi.CompilerBuiltinIdsState))
   (lower-state-address (__tl_dyn-array i64))
   (load-session compiler_load.CompilerLoadSessionState)
+  (sysroot-strict bool)
   (typecheck-state compiler_typecheck_core.TcJobState)
   (backend-state be_state.CompilerBackendState)
   (typecheck-prefix-cache compiler_typecheck_core.TcPrefixSnapshotCacheState)
@@ -444,6 +447,7 @@
             builtin-cell
             lower-cell
             load-session
+            false
             typecheck-state
             backend-state
             (compiler_typecheck_core.tc-prefix-snapshot-cache-state-new)
@@ -1387,6 +1391,21 @@
     (string.copy input-path)
     (compiler_ast_types.ty-node-pool-exhausted-message)))
 
+;; `lowered`, unless a demanded stdlib row did not decode.
+(define (compiler-driver-check-tli-failure
+  [state : (& CompilerDriverState)]
+  [input-path : (& str)]
+  [failure : String]
+  [lowered : ResultCompilerDriverLowered]) : ResultCompilerDriverLowered
+  (if (string.eq (& failure) "")
+    lowered
+    (Err
+      (box
+        (compiler_diagnostic.compiler-diagnostic-at-start
+          (string.copy input-path)
+          failure))
+      (compiler-driver-state-advisories state))))
+
 (define compiler-driver-last-hydrated-archive-path-state : String
   "")
 (define compiler-driver-last-hydrated-archive-paths-state : (__tl_dyn-array
@@ -1440,7 +1459,8 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]
-  [require-archive : bool]) : tli_cli.ResultTliCatalogOpen
+  [require-archive : bool]
+  [strict : bool]) : tli_cli.ResultTliCatalogOpen
   (compiler-driver-clear-last-hydrated-archive-path!)
   (tli_cli.tli-open-catalog-for-session!
     load-state
@@ -1449,7 +1469,8 @@
     stdlib-roots
     cfgs
     opt-level
-    require-archive))
+    require-archive
+    strict))
 
 (define (compiler-driver-open-package-tli-catalogs-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -1470,8 +1491,9 @@
     stdlib-roots
     cfgs
     opt-level
-    require-archive)
-    [(Err msg)
+    require-archive
+    false)
+    [(or (Err msg) (InvalidSysroot msg))
       (Err
         (box
           (compiler_diagnostic.compiler-diagnostic-at-start
@@ -1734,19 +1756,27 @@
         (set! compiler-driver-pending-startup-plan-present? true)
         hydrated.program))))
 
+;; Returns the diagnostic of a stdlib row that lowering or compact IR hydration
+;; demanded and could not decode, or "".
 (define (compiler-driver-finish-tli-hydrated-session!
-  [state : (& state CompilerDriverState)]) : unit
+  [state : (& state CompilerDriverState)]) : String
   ;; Lowering is the last TLI consumer. Copy the backend's archive facts into
   ;; the caller-owned arena that is current here, then retire the catalog and
   ;; drop the typecheck job's pointer into it.
   (compiler-driver-apply-tli-hydrated-backend-state!
     (& state.load-session)
     (compiler-driver-state-backend state))
-  (compiler_load.compiler-load-session-state-tli-release!
-    (& state.load-session))
-  (compiler_typecheck_core.tc-job-state-set-tli-facts-ptr!
-    (compiler-driver-state-typecheck state)
-    0))
+  (let
+    [failure : String
+      (tli_hydrate.tli-deferred-failure
+        (compiler_load.compiler-load-session-state-tli-facts-ptr
+          (& state.load-session)))]
+    (compiler_load.compiler-load-session-state-tli-release!
+      (& state.load-session))
+    (compiler_typecheck_core.tc-job-state-set-tli-facts-ptr!
+      (compiler-driver-state-typecheck state)
+      0)
+    failure))
 
 (define (compiler-driver-reset-file-state!) : unit
   ;; Compatibility reset for serial standalone helpers. Driver-state callers
@@ -3938,6 +3968,8 @@
         (compiler_ast_types.ast-node-pool-reader-clear!)
         (compiler-driver-restore-frontend-return-arena!)
         out)]
+    [(InvalidSysroot _)
+      (io.panic "compiler driver: unexpected strict sysroot error")]
     [(Err diag advisories)
       (compiler-driver-restore-frontend-return-arena!)
       (Emitted (Err diag) advisories)]))
@@ -5036,22 +5068,25 @@
     [load-start : i64 (events.compiler-phase-start)]
     ;; The sysroot archive is compiled for the executable code model (non-PIC),
     ;; so shared-object compiles stay on source stdlib.
-    (match (if (be_state.compiler-backend-state-shared-object-code-model?
-      (compiler-driver-state-backend state))
-      (begin
-        (compiler-driver-clear-last-hydrated-archive-path!)
-        (compiler_load.compiler-load-session-state-tli-release!
-          (& state.load-session))
-        tli_cli.ResultTliCatalogOpen.Ok)
-      (compiler-driver-open-tli-catalog-for-session!
-        (& state.load-session)
-        input-path
-        (compiler-driver-target-cfg-from-backend target)
-        (& stdlib-roots)
-        cfgs
-        opt-level
-        true))
-      [(Err tli-msg)
+    [opened : tli_cli.ResultTliCatalogOpen
+      (if (be_state.compiler-backend-state-shared-object-code-model?
+        (compiler-driver-state-backend state))
+        (begin
+          (compiler-driver-clear-last-hydrated-archive-path!)
+          (compiler_load.compiler-load-session-state-tli-release!
+            (& state.load-session))
+          tli_cli.ResultTliCatalogOpen.Ok)
+        (compiler-driver-open-tli-catalog-for-session!
+          (& state.load-session)
+          input-path
+          (compiler-driver-target-cfg-from-backend target)
+          (& stdlib-roots)
+          cfgs
+          opt-level
+          true
+          state.sysroot-strict))]
+    (match (& opened)
+      [(or (Err tli-msg) (InvalidSysroot tli-msg))
         (when
           (>= load-start -1)
           (events.compiler-phase-finish! load-start "load" input-path))
@@ -5066,12 +5101,15 @@
           ;; caller's arena before that arena is destroyed.
           (let
             [failed : ResultCompilerDriverLowered
-              (Err
-                (box
-                  (compiler_diagnostic.compiler-diagnostic-at-start
-                    (string.copy input-path)
-                    (string.copy (& tli-msg))))
-                (compiler-driver-state-advisories state))]
+              (match (& opened)
+                [(InvalidSysroot _) (InvalidSysroot (string.copy tli-msg))]
+                [_
+                  (Err
+                    (box
+                      (compiler_diagnostic.compiler-diagnostic-at-start
+                        (string.copy input-path)
+                        (string.copy tli-msg)))
+                    (compiler-driver-state-advisories state))])]
             (when
               route-source-allocations?
               (unsafe
@@ -5281,12 +5319,16 @@
                                     opt-level)))]
                             (compiler-driver-state-capture-active-interns!
                               state)
-                            (compiler-driver-finish-tli-hydrated-session! state)
-                            (compiler-driver-state-retain-lowered-types!
+                            (compiler-driver-check-tli-failure
                               state
-                              hydrated-program
-                              spans
-                              result-pools))
+                              input-path
+                              (compiler-driver-finish-tli-hydrated-session!
+                                state)
+                              (compiler-driver-state-retain-lowered-types!
+                                state
+                                hydrated-program
+                                spans
+                                result-pools)))
                           (let
                             [hydrated-program : compiler_ir_types.CompilerIrProgram
                               (compiler-driver-hydrate-tli-compact-ir!
@@ -5298,15 +5340,19 @@
                                   opt-level))]
                             (compiler-driver-state-capture-active-interns!
                               state)
-                            (compiler-driver-finish-tli-hydrated-session! state)
-                            (compiler-driver-lowered-from-pools-and-profile-state-and-backend-state
-                              hydrated-program
-                              spans
-                              result-pools
-                              (compiler-driver-state-profile state)
-                              (compiler-driver-state-backend state)
-                              (compiler-driver-state-typecheck state)
-                              (compiler-driver-state-owned-lower-state state))))))]
+                            (compiler-driver-check-tli-failure
+                              state
+                              input-path
+                              (compiler-driver-finish-tli-hydrated-session!
+                                state)
+                              (compiler-driver-lowered-from-pools-and-profile-state-and-backend-state
+                                hydrated-program
+                                spans
+                                result-pools
+                                (compiler-driver-state-profile state)
+                                (compiler-driver-state-backend state)
+                                (compiler-driver-state-typecheck state)
+                                (compiler-driver-state-owned-lower-state state)))))))]
                   [(Err diag)
                     (begin
                       (compiler_load.compiler-load-session-state-tli-release!
@@ -5953,7 +5999,7 @@
         pools
         handoff
         raw)]
-    [_finish-tli : unit
+    [_finish-tli : String
       (compiler-driver-finish-tli-hydrated-session! (& scope.state))]
     [_frontend : unit
       (begin
@@ -6488,6 +6534,8 @@
         (compiler_ast_types.ast-node-pool-reader-clear!)
         (compiler-driver-restore-frontend-return-arena!)
         out)]
+    [(InvalidSysroot _)
+      (io.panic "compiler driver: unexpected strict sysroot error")]
     [(Err diag advisories)
       (compiler-driver-restore-frontend-return-arena!)
       (Err diag advisories)]))

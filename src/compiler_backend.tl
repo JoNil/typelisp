@@ -11405,109 +11405,6 @@
             cursor
             out)))]))
 
-;; The register operand of a dual-load memory fold: the single-use loads
-;; LOAD-DST (the current instruction) and LOAD2-DST (at CURSOR) feed one
-;; associative, commutative integer op at CURSOR + 1, whose single-use result
-;; feeds the same op at CURSOR + 2 with that operand. No when the shape fails,
-;; or when the outer op is a `bit_and` whose compare at CURSOR + 3 the AVX2
-;; sign-bit plan rewrote: that compare is emitted by the `bit_and` step.
-(defenum CompilerBackendVectorDualLoadSide
-  (No)
-  (Left)
-  (Right))
-
-(define (compiler-backend-vector-dual-load-fold-value
-  [backend-state : be_state.CompilerBackendState]
-  [type-segment-bases : i64]
-  [use-counts : (& use-counts (__tl_dyn-array i64))]
-  [load-dst : i64]
-  [load2-dst : i64]
-  [lanes : i64]
-  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
-  [cursor : i64]) : CompilerBackendVectorDualLoadSide
-  (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs (+ cursor 1))
-    [(VectorBinOp t1)
-      (match (compiler_ir_types.compiler-ir-instr-seq-borrow
-        instrs
-        (+ cursor 2))
-        [(VectorBinOp t2)
-          (let
-            [t1-dst : i64 t1.dst]
-            [op1 (& t1.op)]
-            [t1-lhs (& t1.lhs)]
-            [t1-rhs (& t1.rhs)]
-            [t1-lanes : i64 t1.lanes]
-            [t1-ty (& t1.ty)]
-            [op2 (& t2.op)]
-            [t2-lhs (& t2.lhs)]
-            [t2-rhs (& t2.rhs)]
-            [t2-lanes : i64 t2.lanes]
-            [t2-ty (& t2.ty)]
-            [side : CompilerBackendVectorDualLoadSide
-              (if (be_operand.compiler-backend-branch-uses-var? t2-lhs t1-dst)
-                (Right)
-                (if (be_operand.compiler-backend-branch-uses-var? t2-rhs t1-dst)
-                  (Left)
-                  (No)))]
-            (if (and
-              (or
-                (and
-                  (be_operand.compiler-backend-branch-uses-var? t1-lhs load-dst)
-                  (be_operand.compiler-backend-branch-uses-var?
-                    t1-rhs
-                    load2-dst))
-                (and
-                  (be_operand.compiler-backend-branch-uses-var?
-                    t1-lhs
-                    load2-dst)
-                  (be_operand.compiler-backend-branch-uses-var? t1-rhs load-dst)))
-              (= t1-lanes lanes)
-              (= t2-lanes lanes)
-              (be_simd.compiler-backend-var-single-use? use-counts t1-dst)
-              (be_simd.compiler-backend-vector-binop-assoc-comm-int? op1 t1-ty)
-              (be_simd.compiler-backend-vector-binop-op-eq? op1 op2)
-              (compiler_optimize.opt-type-eq type-segment-bases elem-ty t1-ty)
-              (compiler_optimize.opt-type-eq type-segment-bases elem-ty t2-ty)
-              (be_simd.compiler-backend-vector-binop-memory-source-supported?
-                op1
-                t2-lanes
-                t2-ty)
-              (not
-                (and
-                  (match op2
-                    [(BitAnd) true]
-                    [_ false])
-                  (>
-                    (compiler-backend-vector-sign-bit-mode-at
-                      backend-state
-                      instrs
-                      (+ cursor 3))
-                    0))))
-              (let
-                [reg-value
-                  (match side
-                    [(Left) t2-lhs]
-                    [_ t2-rhs])]
-                (match side
-                  [(No) (No)]
-                  [_
-                    (if (or
-                      (be_operand.compiler-backend-branch-uses-var?
-                        reg-value
-                        load-dst)
-                      (be_operand.compiler-backend-branch-uses-var?
-                        reg-value
-                        load2-dst)
-                      (be_operand.compiler-backend-branch-uses-var?
-                        reg-value
-                        t1-dst))
-                      (No)
-                      side)]))
-              (No)))]
-        [_ (No)])]
-    [_ (No)]))
-
 (define (compiler-backend-emit-vector-load-step
   [ctx : (& ctx (be_state.CompilerBackendEmissionContext ctx_l))]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
@@ -11620,82 +11517,6 @@
                                 backend-state))
                             after-next
                             out))])))]
-              [(VectorLoad load2-dst base2 index2 lanes2 elem-ty2)
-                (let
-                  [side : CompilerBackendVectorDualLoadSide
-                    (if (and
-                      (< (+ cursor 2) instrs.len)
-                      (= lanes lanes2)
-                      (be_simd.compiler-backend-var-single-use?
-                        use-counts
-                        load-dst)
-                      (be_simd.compiler-backend-var-single-use?
-                        use-counts
-                        load2-dst)
-                      (compiler_optimize.opt-type-eq
-                        type-segment-bases
-                        elem-ty
-                        (& (be-ir-ty elem-ty2))))
-                      (compiler-backend-vector-dual-load-fold-value
-                        backend-state
-                        type-segment-bases
-                        use-counts
-                        load-dst
-                        load2-dst
-                        lanes
-                        (& elem-ty)
-                        instrs
-                        cursor)
-                      (No))]
-                  (match side
-                    [(No) unit]
-                    [_
-                      (let
-                        [op2-instr
-                          (compiler_ir_types.compiler-ir-instr-seq-borrow
-                            instrs
-                            (+ cursor 2))]
-                        (match op2-instr
-                          [(VectorBinOp t2)
-                            (let
-                              [t2-dst : i64 t2.dst]
-                              [op (& t2.op)]
-                              [t2-lanes : i64 t2.lanes]
-                              [ty (& t2.ty)]
-                              [reg-value
-                                (match side
-                                  [(Left) (& t2.lhs)]
-                                  [_ (& t2.rhs)])]
-                              [fused : be_state.ResultCompilerBackend
-                                (be_simd.compiler-backend-emit-vector-binop-dual-memory-source
-                                  (be_operand.compiler-backend-vector-mode
-                                    ty
-                                    t2-lanes)
-                                  type-segment-bases
-                                  assignments
-                                  t2-dst
-                                  op
-                                  reg-value
-                                  base
-                                  index
-                                  base2
-                                  index2
-                                  t2-lanes
-                                  ty
-                                  (&
-                                    (be_state.compiler-backend-instr-diagnostic-ref
-                                      spans
-                                      source-function
-                                      op2-instr))
-                                  backend-state)]
-                              (return
-                                (compiler-backend-emit-fused-result-rest
-                                  function-state
-                                  backend-state
-                                  fused
-                                  (+ cursor 3)
-                                  out)))]
-                          [_ unit]))]))]
               [(VectorBinOp vb)
                 (let
                   [bin-dst : i64 vb.dst]
@@ -15725,170 +15546,76 @@
         ;; clobbers.
         (Ok "")])))
 
-(define (compiler-backend-emit-spmd-private-param-spills-from
-  [entry : (&mut entry be_state.CompilerBackendAsmBuf)]
-  [floats : (&mut floats be_state.CompilerBackendAsmBuf)]
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
+;; The active mask and the varying and mask arguments of a private SPMD helper,
+;; which its caller passes outside the ordinary argument walk.
+(define (compiler-backend-spmd-special-param? [name : (& name str)]) : bool
+  (or
+    (compiler-backend-spmd-active-mask-param? name)
+    (compiler-backend-spmd-varying-param? name)
+    (compiler-backend-spmd-mask-param? name)))
+
+(define (compiler-backend-emit-spmd-private-special-params
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [params : (& compiler_ir_types.CompilerIrParamSeq)]
-  [param-index : i64]
-  [int-idx : i64]
-  [float-idx : i64]
-  [position : i64]
-  [stack-idx : i64]
-  [vector-index : i64]
-  [special-index : i64]
-  [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (>= param-index params.len)
-    (Ok "")
-    (match (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)
-      [(Param name ty var-id)
-        (let
-          [active? : bool (compiler-backend-spmd-active-mask-param? name)]
-          [varying? : bool (compiler-backend-spmd-varying-param? name)]
-          [mask? : bool (compiler-backend-spmd-mask-param? name)]
-          [special? : bool (or active? varying? mask?)]
-          [is-float : bool (be_operand.compiler-backend-float-type? ty)]
-          [uniform-float? : bool (and is-float (not special?))]
-          [on-stack : bool
-            (if special?
-              false
-              (be_scalar.compiler-backend-stack-call-arg-for-banks?
-                target
-                (Internal)
-                is-float
-                int-idx
-                float-idx
-                position))]
-          [head
-            (try
-              (if special?
-                (compiler-backend-emit-spmd-private-special-param
-                  assignments
-                  name
-                  ty
-                  var-id
-                  vector-index
-                  special-index
-                  backend-state)
-                (if on-stack
-                  (be_state.ResultCompilerBackend.Ok
-                    (let
-                      [addr : String
-                        (be_operand.compiler-backend-frame-offset-with-backend-state
-                          backend-state
-                          (be_facts.compiler-backend-incoming-stack-arg-offset
-                            target
-                            stack-idx))]
-                      (cond
-                        ;; #9302: a frame-homed uniform float is an entry copy
-                        ;; (compiler-backend-param-entry-memory-copy). Here the
-                        ;; old pick could land on a varying home this walk had
-                        ;; already loaded.
-                        [(compiler-backend-param-entry-float-copy?
-                          is-float
-                          assignments
-                          var-id
-                          backend-state)
-                          (compiler-backend-param-entry-float-copy!
-                            entry
-                            target
-                            assignments
-                            var-id
-                            addr
-                            ty
-                            backend-state)
-                          ""]
-                        [is-float
-                          (be_scalar.compiler-backend-emit-load-float-address-to-var
-                            assignments
-                            var-id
-                            addr
-                            ty
-                            ""
-                            backend-state)]
-                        [else
-                          (be_scalar.compiler-backend-emit-load-scalar-address-to-var
-                            type-segment-bases
-                            assignments
-                            var-id
-                            addr
-                            ty
-                            (& (__tl_make-array String 0))
-                            0
-                            ""
-                            backend-state)])))
-                  (match (if is-float
-                    (be_facts.compiler-backend-target-float-arg-reg-for-banks
-                      target
-                      (Internal)
-                      float-idx
-                      position)
-                    (be_facts.compiler-backend-target-arg-reg-for-banks
-                      target
-                      (Internal)
-                      int-idx
-                      position))
-                    [(Ok reg)
-                      (be_state.ResultCompilerBackend.Ok
-                        (be_operand.compiler-backend-emit-store-typed-var
-                          assignments
-                          var-id
-                          reg
-                          ty
-                          backend-state))]
-                    [(Err message)
-                      (be_state.ResultCompilerBackend.Err
-                        (box
-                          (compiler_diagnostic.compiler-diagnostic-at-start
-                            ""
-                            message)))]))))]
-          [_float : unit
+  (let
+    [out : be_state.CompilerBackendAsmBuf
+      (be_state.compiler-backend-asm-buf-with-capacity 0)]
+    [vector-index : i64 0]
+    [special-index : i64 0]
+    (for [param-index (iterator.range 0 params.len)]
+      (match (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)
+        [(Param name ty var-id)
+          (when
+            (compiler-backend-spmd-special-param? name)
+            (let
+              [asm
+                (try
+                  (compiler-backend-emit-spmd-private-special-param
+                    assignments
+                    name
+                    ty
+                    var-id
+                    vector-index
+                    special-index
+                    backend-state))]
+              (be_state.compiler-backend-asm-append (&mut out) asm))
             (when
-              uniform-float?
-              (be_state.compiler-backend-asm-append floats head))]
-          [tail
-            (try
-              (compiler-backend-emit-spmd-private-param-spills-from
-                entry
-                floats
-                type-segment-bases
-                target
-                assignments
-                params
-                (+ param-index 1)
-                (if (or special? is-float)
-                  int-idx
-                  (+ int-idx 1))
-                (if (or special? (not is-float))
-                  float-idx
-                  (+ float-idx 1))
-                (if special?
-                  position
-                  (+ position 1))
-                (if on-stack
-                  (+ stack-idx 1)
-                  stack-idx)
-                (if varying?
-                  (+ vector-index 1)
-                  vector-index)
-                (if special?
-                  (+ special-index 1)
-                  special-index)
-                vars
-                backend-state))]
-          (Ok
-            (if uniform-float?
-              tail
-              (str_cat.str-cat head tail))))])))
+              (compiler-backend-spmd-varying-param? name)
+              (+= vector-index 1))
+            (+= special-index 1))]))
+    (Ok (be_state.compiler-backend-asm-buf-finish (& out)))))
 
+(define (compiler-backend-spmd-uniform-params
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]) : compiler_ir_types.CompilerIrParamSeq
+  (let
+    [out : compiler_ir_types.CompilerIrParamSeq
+      (compiler_ir_types.compiler-ir-param-seq-empty)]
+    (for [param-index (iterator.range 0 params.len)]
+      (let
+        [param
+          (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)]
+        (match param
+          [(Param name _ _)
+            (unless
+              (compiler-backend-spmd-special-param? name)
+              (set!
+                out
+                (compiler_ir_types.compiler-ir-param-seq-append-one
+                  out
+                  (compiler_ir_types.clone-compiler-ir-param param))))])))
+    out))
+
+;; The caller marshals the uniform arguments with the ordinary Internal
+;; argument emitter, so they are taken in by the ordinary parameter walk: a
+;; two-word group or a by-memory aggregate then takes the same words on both
+;; sides.
 (define (compiler-backend-emit-spmd-private-param-spills
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [params : (& compiler_ir_types.CompilerIrParamSeq)]
+  [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
@@ -15915,41 +15642,34 @@
         (if opmask?
           (compiler-backend-emit-spmd-mask-entry-plan mask-plan)
           (be_state.ResultCompilerBackend.Ok "")))]
-    ;; #9302: the walk's entry copies (compiler-backend-param-entry-memory-copy)
-    ;; run ahead of the opmask plan and every special-parameter load.
-    [entry : be_state.CompilerBackendAsmBuf
-      (be_state.compiler-backend-asm-buf-with-capacity 0)]
-    ;; #9301: home uniform floats before a varying destination can overwrite an
-    ;; unread incoming XMM alias. Uniform homes use the scalar entry constraints;
-    ;; their XMM0-XMM15 bank is disjoint from incoming AVX-512 ZMM17-ZMM24.
-    ;; AVX2 special inputs stay in the caller's block until their loads run.
-    ;; Keep integer-entry scratch scheduling with the special loads.
-    [floats : be_state.CompilerBackendAsmBuf
-      (be_state.compiler-backend-asm-buf-with-capacity 0)]
-    [other-asm
+    [special-asm
       (try
-        (compiler-backend-emit-spmd-private-param-spills-from
-          (&mut entry)
-          (&mut floats)
-          type-segment-bases
-          target
+        (compiler-backend-emit-spmd-private-special-params
           assignments
           params
-          0
-          0
-          0
-          0
-          0
-          0
-          0
-          vars
           backend-state))]
-    (Ok
-      (str_cat.str-cat
-        (be_state.compiler-backend-asm-buf-finish (& entry))
-        mask-asm
-        (be_state.compiler-backend-asm-buf-finish (& floats))
-        other-asm))))
+    ;; #9302: entry copies run ahead of the opmask plan and every
+    ;; special-parameter load. #9301: float uniforms are homed before a varying
+    ;; destination can overwrite an unread incoming XMM alias; their XMM0-XMM15
+    ;; bank is disjoint from incoming AVX-512 ZMM17-ZMM24. Integer uniforms are
+    ;; homed after the special loads, which read the caller's block through
+    ;; %r10.
+    (compiler-backend-emit-param-spills-around
+      type-segment-bases
+      target
+      assignments
+      params
+      (& (compiler-backend-spmd-uniform-params params))
+      0
+      0
+      0
+      0
+      false
+      (& mask-asm)
+      (& special-asm)
+      program-index
+      vars
+      backend-state)))
 
 (define (compiler-backend-emit-private-memory-param-address
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -17296,16 +17016,42 @@
                         vars
                         backend-state)))))]))])))
 
-(define (compiler-backend-emit-param-spills
+;; The moves of `moves` whose destination is an XMM register, or is not. Entry
+;; moves never cross banks: only non-SSE groups get a GP pair.
+(define (compiler-backend-arg-moves-to-bank
+  [moves : (& be_calls.CompilerBackendArgMoveSeq)]
+  [xmm? : bool]) : be_calls.CompilerBackendArgMoveSeq
+  (let
+    [out : be_calls.CompilerBackendArgMoveSeq
+      (be_calls.compiler-backend-arg-move-seq-with-capacity moves.len)]
+    (for [index (iterator.range 0 moves.len)]
+      (match (& (array-ref moves.slots index))
+        [(BackendArgMove dest _)
+          (when
+            (= xmm? (compiler_abi.compiler-abi-xmm-register-id? dest))
+            (be_calls.compiler-backend-arg-move-push!
+              (&mut out)
+              (array-ref moves.slots index)))]))
+    out))
+
+;; Copy the incoming `params`, an in-order subset of `all-params` holding every
+;; ordinary argument, to their homes. `before` runs ahead of the copies of
+;; register arguments. A nonempty `special` runs once every frame and XMM home
+;; is written and before any GP home is. The homes of `all-params` stay off
+;; limits as staging registers.
+(define (compiler-backend-emit-param-spills-around
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [all-params : (& compiler_ir_types.CompilerIrParamSeq)]
   [params : (& compiler_ir_types.CompilerIrParamSeq)]
   [int-idx : i64]
   [float-idx : i64]
   [position : i64]
   [stack-idx : i64]
   [narrow-bool? : bool]
+  [before : (& str)]
+  [special : (& str)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
@@ -17333,7 +17079,7 @@
           type-segment-bases
           target
           assignments
-          params
+          all-params
           params
           0
           int-idx
@@ -17344,20 +17090,64 @@
           program-index
           vars
           backend-state))]
+    [split? : bool (not (string.eq special ""))]
+    [xmm-asm
+      (try
+        (if split?
+          (be_calls.compiler-backend-emit-entry-reg-moves
+            assignments
+            (compiler-backend-arg-moves-to-bank (& phase2) true)
+            backend-state)
+          (be_state.ResultCompilerBackend.Ok "")))]
     [phase2-asm
       (try
         (if (= phase2.len 0)
           (be_state.ResultCompilerBackend.Ok "")
           (be_calls.compiler-backend-emit-entry-reg-moves
             assignments
-            phase2
+            (if split?
+              (compiler-backend-arg-moves-to-bank (& phase2) false)
+              phase2)
             backend-state)))]
     (Ok
       (str_cat.str-cat
         (be_state.compiler-backend-asm-buf-finish (& entry))
+        before
         (be_state.compiler-backend-asm-buf-finish (& phase1))
+        xmm-asm
+        special
         phase2-asm
         (be_state.compiler-backend-asm-buf-finish (& phase3))))))
+
+(define (compiler-backend-emit-param-spills
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]
+  [int-idx : i64]
+  [float-idx : i64]
+  [position : i64]
+  [stack-idx : i64]
+  [narrow-bool? : bool]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [vars : i64]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (compiler-backend-emit-param-spills-around
+    type-segment-bases
+    target
+    assignments
+    params
+    params
+    int-idx
+    float-idx
+    position
+    stack-idx
+    narrow-bool?
+    ""
+    ""
+    program-index
+    vars
+    backend-state))
 
 (define (compiler-backend-emit-windows-main-argv-capture
   [target : be_state.CompilerBackendTarget]
@@ -23252,6 +23042,7 @@
                             target
                             assignments
                             emit-params
+                            program-index
                             slot-vars
                             program-index.backend-state)
                           (compiler-backend-emit-param-spills
@@ -28467,20 +28258,15 @@ tl_shared_object_init:
 
 (defenum ResultCompilerBackendPicSlots
   (:must-use)
-  (Ok backend_label_i64_map.Map i64)
+  (Ok i64)
   (Err String))
 
-(define (compiler-backend-pic-slot-key
-  [image : (& asm.Image)]
-  [section : i64]
-  [offset : i64]) : i64
-  (+ (* offset image.items.len) section))
-
+;; Resolve every section's relocations and count the absolute pointer slots in
+;; data and rodata.
 (define (compiler-backend-pic-slots!
   [image : (&mut img asm.Image)]
   [values : (&mut asm_resolve.Values)]) : ResultCompilerBackendPicSlots
   (let
-    [slots (backend_label_i64_map.new)]
     [count : i64 0]
     (for [id (iterator.range 0 image.items.len)]
       (let
@@ -28521,13 +28307,7 @@ tl_shared_object_init:
                       (return
                         (Err
                           (string.copy (& compiler-backend-pic-slot-message)))))
-                    (when
-                      data?
-                      (backend_label_i64_map.insert-ref!
-                        (&mut slots)
-                        (compiler-backend-pic-slot-key image id reloc.offset)
-                        symbol)
-                      (+= count 1))]
+                    (when data? (+= count 1))]
                   [_
                     (return
                       (Err (string.copy (& compiler-backend-pic-slot-message))))])]
@@ -28546,7 +28326,7 @@ tl_shared_object_init:
               [else
                 (return
                   (Err (string.copy (& compiler-backend-pic-slot-message))))])))))
-    (Ok slots count)))
+    (Ok count)))
 
 (define (compiler-backend-pic-has-extern?
   [text : (& str)]
@@ -28590,87 +28370,103 @@ tl_shared_object_init:
 
 (clone.gen-clone ResultCompilerBackendPicPatches)
 
-(define (compiler-backend-pic-site
-  [text : (& str)]
-  [table : (& asm_sym.Table)]
-  [previous : i64]
-  [start : i64]) : i64
-  ;; A compiler-emitted pointer slot has its own label followed by one .quad.
-  (if (and
-    (> (- start previous) 2)
-    (= (string.string-ref text (- start 2)) ':')
-    (string.is-string-prefix-at text "    .quad " start))
-    (asm_sym.lookup
-      table
-      (string.substring-view text previous (- (- start previous) 2)))
-    -1))
-
+;; Pair each pointer slot with the `.quad` line that emitted it. A section's
+;; relocations follow the order of its lines, so a line can only be its
+;; section's next slot, and must spell that slot's target. The slot's site is
+;; the label that opens its run of `.quad` and `.byte` lines. Several slots of
+;; one array share a site and differ in offset.
 (define (compiler-backend-pic-patches
   [text : (& str)]
   [image : (& img asm.Image)]
   [values : (& asm_resolve.Values)]
-  [slots : (& backend_label_i64_map.Map)]
   [count : i64]) : ResultCompilerBackendPicPatches
   (let
     [n (string.string-length text)]
     [start : i64 0]
-    [previous : i64 0]
+    [label : i64 0]
+    [label-end : i64 -1]
+    [next (__tl_make-array i64 image.items.len)]
     [patches (__tl_make-array i64 (* count 2))]
     [remaining : i64 count]
     [rows (text_buf.append (text_buf.empty) "typelisp-pic-fixups v1\n")]
     (while (and (> remaining 0) (< start n))
       (let
+        [line start]
         [newline (string.index-of-byte text start 10)]
         [end
           (if (< newline 0)
             n
             newline)]
         [operand (+ start 10)]
-        [site (compiler-backend-pic-site text (& image.table) previous start)]
-        (set! previous start)
         (set! start (+ end 1))
-        (when (< site 0) (continue))
+        (when
+          (not (string.is-string-prefix-at text "    .quad " line))
+          (cond
+            [(and (> end line) (= (string.string-ref text (- end 1)) ':'))
+              (set! label line)
+              (set! label-end (- end 1))]
+            [(not (string.is-string-prefix-at text "    .byte " line))
+              (set! label-end -1)]
+            [else unit])
+          (continue))
+        (when (< label-end 0) (continue))
         (let
-          [id (array-ref values.items site).section]
-          [offset (array-ref values.items site).offset]
-          (when (< id 0) (continue))
+          [site
+            (asm_sym.lookup
+              (& image.table)
+              (string.substring-view text label (- label-end label)))]
+          (when (< site 0) (continue))
           (let
-            [symbol
-              (backend_label_i64_map.lookup-value-or
-                (backend_label_i64_map.get
-                  slots
-                  (compiler-backend-pic-slot-key image id offset))
-                -1)]
-            (when (< symbol 0) (continue))
+            [id (array-ref values.items site).section]
+            (when (< id 0) (continue))
             (let
-              [target : (& img str)
-                (& (array-ref image.table.entries.slots symbol).name)]
-              [site-name : (& img str)
-                (& (array-ref image.table.entries.slots site).name)]
-              (unless
-                (and
-                  (= (string.string-length target) (- end operand))
-                  (string.is-string-prefix-at text target operand))
+              [section : (& img asm.Section)
+                (& (array-ref image.items.slots id))]
+              [kind (compiler-backend-pic-section-name (& section.name))]
+              [slot (array-ref next id)]
+              (while (and
+                (< slot section.relocations.len)
+                (!= (array-ref section.relocations.slots slot).ty 1))
+                (+= slot 1))
+              (set! (array-ref next id) slot)
+              (when
+                (or (string.eq (& kind) "") (= slot section.relocations.len))
                 (continue))
               (let
-                [patch (* (- count remaining) 2)]
-                (set! (array-ref patches patch) operand)
-                (set! (array-ref patches (+ patch 1)) end))
-              (set!
-                rows
-                (text_buf.append
+                [reloc : (& img asm.Rela)
+                  (& (array-ref section.relocations.slots slot))]
+                [symbol
+                  (match reloc.target
+                    [(Named symbol) symbol]
+                    [_ (continue)])]
+                [target : (& img str)
+                  (& (array-ref image.table.entries.slots symbol).name)]
+                [site-name : (& img str)
+                  (& (array-ref image.table.entries.slots site).name)]
+                (unless
+                  (and
+                    (= (string.string-length target) (- end operand))
+                    (string.is-string-prefix-at text target operand))
+                  (continue))
+                (let
+                  [patch (* (- count remaining) 2)]
+                  (set! (array-ref patches patch) operand)
+                  (set! (array-ref patches (+ patch 1)) end))
+                (set!
                   rows
-                  (str_cat.str-cat
-                    (compiler-backend-pic-section-name
-                      (& (array-ref image.items.slots id).name))
-                    " "
-                    (string.int->string offset)
-                    " "
-                    site-name
-                    " "
-                    target
-                    "\n")))
-              (-= remaining 1))))))
+                  (text_buf.append
+                    rows
+                    (str_cat.str-cat
+                      kind
+                      " "
+                      (string.int->string reloc.offset)
+                      " "
+                      site-name
+                      " "
+                      target
+                      "\n")))
+                (set! (array-ref next id) (+ slot 1))
+                (-= remaining 1)))))))
     (unless
       (= remaining 0)
       (return (Err (string.copy (& compiler-backend-pic-slot-message)))))
@@ -28708,13 +28504,8 @@ tl_shared_object_init:
             (& values))
           (return (ExternalSymbol)))
         (match (compiler-backend-pic-slots! image (&mut values))
-          [(Ok slots count)
-            (compiler-backend-pic-patches
-              final-text
-              image
-              (& values)
-              (& slots)
-              count)]
+          [(Ok count)
+            (compiler-backend-pic-patches final-text image (& values) count)]
           [(Err message) (Err message)])))))
 
 (define (compiler-backend-pic-render
