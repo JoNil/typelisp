@@ -6090,8 +6090,7 @@ entry:
       (set! g-rpo-num (__tl_make-array i64 (+ n 1)))
       (kernel))))")
 
-;; The unrolled loop, over all its blocks: a bounds check ends a block, so one
-;; block holds only the first copies.
+;; The unrolled loop, over all its blocks.
 (define (compiler-backend-fusion-pin-unroll-body [asm : String]) : String
   (let
     [body : String (compiler-backend-asm-function-body asm "_tl_kernel")]
@@ -6117,11 +6116,9 @@ entry:
               ;; Every unrolled clear store folds its address into an indexed
               ;; addressing mode: one instruction, no address temp at all.
               (= (backend.compiler-backend-string-count block ",8)\n") 64)
-              ;; No address is materialised: copies 2 to 15 each compute the
-              ;; index that their bounds check compares, and nothing else does.
-              ;; No scratch register or gep result takes the round trip
-              ;; through a frame slot.
-              (= (backend.compiler-backend-string-count block "leaq") 14)
+              ;; No address is materialised, and no scratch register or gep
+              ;; result takes the round trip through a frame slot.
+              (= (backend.compiler-backend-string-count block "leaq") 0)
               (= (backend.compiler-backend-string-count block ",8), ") 0)
               (= (backend.compiler-backend-string-count block "(%rsp)") 0)))]
         [(Err _) false])]

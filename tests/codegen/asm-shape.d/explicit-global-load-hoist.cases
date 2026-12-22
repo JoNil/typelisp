@@ -1,0 +1,44 @@
+# A loop that reads three globals through their addresses and writes one of them.
+# `limit` and `scale` are read once, into a register, before the loop. A load
+# that stays in the loop shows as a memory operand of the compare or multiply.
+opt 2 s
+
+file explicit_load.tl
+(import stdlib.io)
+
+(define limit : i64 0)
+(define scale : i64 0)
+(define moving : i64 1)
+(define table : (Array i64 256) (make-array i64 256))
+
+(define (setup [n : i64]) : unit
+  (set! limit (* n 100))
+  (set! scale (+ n 2)))
+
+(define (fill [seed : i64] [again : i64]) : i64
+  (when (> again 0) (set! moving (+ moving (fill (- seed 1) (- again 1)))))
+  (let [i : i64 0]
+    (while (< i (unsafe (ptr-read (ptr-addr-of limit))))
+      (set!
+        (array-ref table (bit-and i 255))
+        (+
+          (* (+ i seed) (unsafe (ptr-read (ptr-addr-of scale))))
+          (unsafe (ptr-read (ptr-addr-of moving)))))
+      (set! moving (+ moving i))
+      (+= i 1))
+    (array-ref table 7)))
+
+(define (main) : i64
+  (setup (io.arg-count))
+  (io.println "{} {}" (fill 3 1) (fill 4 2))
+  0)
+end-file
+
+case explicit-global-load-hoist
+source {{work}}/explicit_load.tl
+in fn _tl_explicit_load_fill
+count = 1 _tl_explicit_load_limit\(%rip\)
+count = 1 ^[[:space:]]+movq _tl_explicit_load_limit\(%rip\), %r[a-z0-9]+$
+count = 1 _tl_explicit_load_scale\(%rip\)
+count = 1 ^[[:space:]]+movq _tl_explicit_load_scale\(%rip\), %r[a-z0-9]+$
+match ^[[:space:]]+(addq|movq) _tl_explicit_load_moving\(%rip\), %r[a-z0-9]+$

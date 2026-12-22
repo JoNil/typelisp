@@ -1,4 +1,5 @@
-# The compact allocator belongs only to closed, ordinary Linux -Os images.
+# The compact allocator belongs only to ordinary Linux -Os images that are
+# closed, and to the runtime of the -Os stdlib archive.
 args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
 source tests/integration/alloc_zeroed_reuse.tl
 target linux-x86_64

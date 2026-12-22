@@ -4,6 +4,7 @@
 (import compiler_x64_executable_template_events as x64_events)
 (import compiler_x64_executable_template_evidence as x64_evidence)
 (import compiler_x64_executable_template_catalog as catalog)
+(import compiler_backend_program_data as program_data)
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
@@ -23,7 +24,8 @@
       404513486
       "full allocator hash")
     ;; Each render checks its complete payload against the selected identity.
-    (for [mode (iterator.range 0 8)]
+    ;; Mode 1 is an open image, mode 8 the runtime of the -Os stdlib archive.
+    (for [mode (iterator.range 0 9)]
       (let
         [features
           (runtime_common.CompilerBackendRuntimeFeatures
@@ -39,21 +41,24 @@
               95
               31))]
         [body
-          (runtime_linux.compiler-backend-runtime-functions-for-executable
-            (& features)
-            (!= mode 1)
-            (!= mode 2))]
+          (program_data.compiler-backend-runtime-functions-for-target
+            (Linux)
+            features
+            (and (!= mode 1) (!= mode 8))
+            (!= mode 2)
+            (= mode 8)
+            true)]
         (test.assert-true
           (and
             (=
               (string.contains
                 (& body)
                 "tl_alloc_zeroed:\n    pushq %rdi\n    call tl_alloc\n")
-              (= mode 0))
+              (or (= mode 0) (= mode 8)))
             (=
               (string.contains (& body) ".L_tl_alloc_zeroed_bulk:")
-              (!= mode 0)))
-          "only ordinary closed size builds share the allocator")))))
+              (and (!= mode 0) (!= mode 8))))
+          "only ordinary closed size builds and the archive share the allocator")))))
 
 (test
   compiler-x64-template-arena-sanitizer-variants
