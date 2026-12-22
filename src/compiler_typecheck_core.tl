@@ -24892,7 +24892,6 @@
   [declared-params : (& declared-params ast.AstTypeList)]
   [declared-ret : (& declared-ret ast.AstType)]
   [params : (& params ast.AstTypeList)]
-  [ret : ast.AstType]
   [key : i64]
   [lifetime? : bool]
   [spawn? : bool]
@@ -25316,7 +25315,6 @@
                       declared-params
                       declared-ret
                       params
-                      ret
                       key
                       lifetime?
                       spawn?
@@ -72775,15 +72773,14 @@
 
 (define (tc-sealed-module-ok [ctx : TcContext] [decl : (& ast.AstDecl)]) : ResultTcUnit
   (let
-    [generator : String
-      (tc-sealed-module-generator (& (tc-context-module ctx)))]
+    [generator : String (tc-sealed-module-generator (tc-context-module ctx))]
     (if (or
       (string.eq generator "")
       (macro-decl-import? decl)
       (tc-tli-hydrated-context? ctx)
       (match (ast.ast-decl-generated-meta-ref decl)
         [(Some by _ _ _)
-          (and (string.eq by generator) (tc-stdlib-macro? ctx (& by)))]
+          (and (string.eq by generator) (tc-stdlib-macro? ctx by))]
         [(No) false]))
       Ok
       (Err
