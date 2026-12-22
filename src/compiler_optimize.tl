@@ -35756,21 +35756,28 @@
             [(None) (No)])]
         [_ (No)])]))
 
-;; Whether VALUE is the same on every trip of the loop that defines LOOP-DEFS.
-;; A var is when the loop does not define it. `Global` and `RuntimeGlobal`
-;; operands read a cell that the loop may store to, so they never are;
-;; `opt-licm-value-invariant?` can admit a `Global` because LICM first proves
-;; that the loop writes no global, and nothing proves that here (#12449). Every
-;; other variant is a literal or a link-time address.
-(define (opt-induction-value-base-invariant?
-  [loop-defs : (& loop-defs opt_i64_i64_map.Map)]
-  [value : (& value ir.CompilerIrValue)]) : bool
+;; Whether an operand is the same on every trip of a loop. DEFINED? says that the
+;; loop defines it, which only a var can be. `Global` and `RuntimeGlobal` operands
+;; read a cell that the loop may write, by name or through a pointer, so they are
+;; not fixed (#12449, #12488). LICM can admit a `Global` because it first proves
+;; that the loop writes no global. Every other variant is a literal or a link-time
+;; address.
+(define (opt-loop-value-fixed?
+  [value : (& value ir.CompilerIrValue)]
+  [defined? : bool]) : bool
   (match value
-    [(Var var) (not (opt-used-contains loop-defs var))]
+    [(Var _) (not defined?)]
     [(or (Global _) (RuntimeGlobal _)) false]
     [(or (GlobalAddr _) (Function _) (I64 _) (F64 _) (Bool _) (Char _)
          (String _) (StrDesc _) (Bytes _) (Unit) (StaticArray _))
       true]))
+
+(define (opt-induction-value-base-invariant?
+  [loop-defs : (& loop-defs opt_i64_i64_map.Map)]
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (opt-loop-value-fixed?
+    value
+    (opt-used-contains loop-defs (opt-loop-call-value-var value))))
 
 ;; IND-BASE. The (invariant, var) split of an i64 `add` or `sub`: one operand
 ;; a var defined outside the loop, the other a var; `No` otherwise.
@@ -71215,7 +71222,8 @@
                     base-var)]
                 (if (and
                   (= offset-var iphi)
-                  (not
+                  (opt-loop-value-fixed?
+                    base
                     (let
                       [set (opt-unroll-block-defs (& instrs.slots) 0 last)]
                       (opt-var-set-contains? (& set) resolved-base))))
@@ -71239,6 +71247,14 @@
   (match value
     [(Var id) id]
     [_ (- 0 1)]))
+
+;; `opt-loop-value-fixed?` for a loop of one block, whose definitions are DEFS.
+(define (opt-loop-call-value-fixed?
+  [defs : (& defs OptVarSet)]
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (opt-loop-value-fixed?
+    value
+    (opt-var-set-contains? defs (opt-loop-call-value-var value))))
 
 ;; Only `inext` (whose exit value the rewrite materialises as `bound`) and the
 ;; loop compare (which keeps computing `bound < bound` = false) may be observed
@@ -71852,7 +71868,9 @@
                   base-var)]
               (and
                 (= (opt-copy-call-elem-width (& (ir-ty elem-ty))) width)
-                (not (opt-var-set-contains? (& defs) resolved-base))
+                (opt-loop-value-fixed?
+                  base
+                  (opt-var-set-contains? (& defs) resolved-base))
                 (opt-copy-call-index-tracks?
                   instrs
                   0
@@ -71909,10 +71927,7 @@
   [iphi : i64]
   [defs : (& defs OptVarSet)]) : bool
   (match counter-side
-    [(Var v)
-      (and
-        (= v iphi)
-        (not (opt-var-set-contains? defs (opt-loop-call-value-var other-side))))]
+    [(Var v) (and (= v iphi) (opt-loop-call-value-fixed? defs other-side))]
     [_ false]))
 
 ;; For either helper, only `inext` (materialised as
@@ -72315,10 +72330,7 @@
               (if (and
                 (>= inext-index 0)
                 (> step-index inext-index)
-                (not
-                  (opt-var-set-contains?
-                    defs
-                    (opt-loop-call-value-var (& seed))))
+                (opt-loop-call-value-fixed? defs (& seed))
                 (= (opt-copy-call-def-count instrs last p) 1)
                 (= (opt-copy-call-def-count instrs last step) 1)
                 (opt-copy-call-unit-step? instrs step-index p))
@@ -72389,16 +72401,10 @@
             (or
               (and
                 (opt-value-is-var? (& lhs) inext)
-                (not
-                  (opt-var-set-contains?
-                    (& defs)
-                    (opt-loop-call-value-var (& rhs)))))
+                (opt-loop-call-value-fixed? (& defs) (& rhs)))
               (and
                 (opt-value-is-var? (& rhs) inext)
-                (not
-                  (opt-var-set-contains?
-                    (& defs)
-                    (opt-loop-call-value-var (& lhs)))))))
+                (opt-loop-call-value-fixed? (& defs) (& lhs)))))
           false)]
       [_ false])))
 
