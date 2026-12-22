@@ -758,59 +758,6 @@ run_tracked_in() {
     return "$_rt_rc"
 }
 
-stage_readonly_tree() {
-    _srt_src=$1
-    _srt_dst=$2
-    rm -rf "$_srt_dst"
-    if [ "$NL_HOST_OS" != windows ]; then
-        ln -s "$_srt_src" "$_srt_dst"
-        return 0
-    fi
-    if ! cp -Rl "$_srt_src" "$_srt_dst" 2>/dev/null; then
-        rm -rf "$_srt_dst"
-        cp -R "$_srt_src" "$_srt_dst"
-    fi
-}
-
-link_shared_readonly_tree() {
-    _lsrt_src=$1
-    _lsrt_dst=$2
-    rm -rf "$_lsrt_dst"
-    if [ "$NL_HOST_OS" != windows ]; then
-        ln -s "$_lsrt_src" "$_lsrt_dst"
-        return 0
-    fi
-    if command -v cygpath >/dev/null 2>&1 &&
-        MSYS2_ARG_CONV_EXCL='*' cmd.exe /c mklink /J \
-            "$(cygpath -w "$_lsrt_dst")" "$(cygpath -w "$_lsrt_src")" \
-            >/dev/null 2>&1; then
-        return 0
-    fi
-    stage_readonly_tree "$_lsrt_src" "$_lsrt_dst"
-}
-
-unlink_shared_readonly_tree() {
-    _usrt_dst=$1
-    if [ "$NL_HOST_OS" != windows ]; then
-        rm -f "$_usrt_dst"
-        return 0
-    fi
-    if command -v cygpath >/dev/null 2>&1; then
-        MSYS2_ARG_CONV_EXCL='*' cmd.exe /c rmdir "$(cygpath -w "$_usrt_dst")" \
-            >/dev/null 2>&1 && return 0
-    fi
-    rm -rf "$_usrt_dst"
-}
-
-SURFACE_SHARED_TREE="$WORKDIR/surface-shared-tree"
-
-prepare_surface_shared_tree() {
-    rm -rf "$SURFACE_SHARED_TREE"
-    mkdir -p "$SURFACE_SHARED_TREE"
-    stage_readonly_tree "$ROOT/src" "$SURFACE_SHARED_TREE/src"
-    stage_readonly_tree "$ROOT/stdlib" "$SURFACE_SHARED_TREE/stdlib"
-}
-
 # build_profile_cli COMPILER LABEL SOURCE ASM OBJ BIN STDOUT STDERR ARGS...:
 # build a harness CLI with its original cfgs and roots. The Windows batch
 # plan can hand the same linker a COFF object without writing/reading assembly.
@@ -875,34 +822,45 @@ build_profile_cli() {
     fail "$_pc_label link failed"
 }
 
-# surface_fallback LABEL REL_FILE VALUE: stage an isolated copy of src/stdlib
-# and target/{build-stage0,embedded-stdlib-tlci} where REL_FILE holds VALUE,
-# build the profile CLI from that isolated tree without mutating $ROOT/target,
-# and verify its compile of the arithmetic fixture falls back to the source
-# prelude. Assembly parity against SURFACE_SOURCE_ASM is checked after join.
+# embedded_offsets TEXT FILE: the byte offset of every copy of TEXT in FILE.
+embedded_offsets() {
+    LC_ALL=C grep -aboUF -- "$1" "$2" | cut -d: -f1
+}
+
+# surface_fallback LABEL IDENTITY STALE: make the compiler that a tree whose
+# identity file holds STALE instead of IDENTITY builds, and verify that its
+# compile of the arithmetic fixture falls back to the source prelude. Each
+# identity file reaches the compiler as one named 40-byte static array, compared
+# with the embedded image's key at run time, so replacing those bytes in the
+# linked profile CLI yields the stale compiler without a self-compile. No other
+# data shares them, as it could with a string literal; the compiler-commit-stamp-field
+# CLI case checks that. The image carries its own copy of the producer
+# identity, which must stay: only the one copy outside the image is replaced.
+# Assembly parity against SURFACE_SOURCE_ASM is checked after join.
 surface_fallback() {
     _sf=$WORKDIR/surface-$1
-    _sf_root="$WORKDIR/surface-$1-root"
-    rm -rf "$_sf_root"
-    mkdir -p "$_sf_root/target/build-stage0" "$_sf_root/target/embedded-stdlib-tlci"
-    link_shared_readonly_tree "$SURFACE_SHARED_TREE/src" "$_sf_root/src"
-    link_shared_readonly_tree "$SURFACE_SHARED_TREE/stdlib" "$_sf_root/stdlib"
-    cp "$ROOT/target/build-stage0/git-hash.txt" "$_sf_root/target/build-stage0/git-hash.txt"
-    cp "$ROOT/target/build-stage0/tree-hash.txt" "$_sf_root/target/build-stage0/tree-hash.txt"
-    cp "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci.tlch" "$_sf_root/target/embedded-stdlib-tlci/stdlib.tlci.tlch"
-    cp "$ROOT/target/embedded-stdlib-tlci/source-hash.txt" "$_sf_root/target/embedded-stdlib-tlci/source-hash.txt"
-    printf '%s' "$3" > "$_sf_root/$2"
-    build_profile_cli "$COMPILER" "surface-$1-profile-cli" "$_sf_root/src/main.tl" \
-        "$_sf-profile.s" "$_sf-profile.$NL_OBJ_EXT" "$_sf-profile$NL_BIN_EXT" \
-        "$_sf-build.stdout" "$_sf-build.stderr" \
-        --stdlib-root "$_sf_root/stdlib" --stdlib-root "$_sf_root/src" \
-        --cfg compiler-build-identity --cfg compile-profile --cfg embedded-stdlib-tlci
-    unlink_shared_readonly_tree "$_sf_root/src"
-    unlink_shared_readonly_tree "$_sf_root/stdlib"
-    rm -rf "$_sf_root"
-    step "verify $1 surface fallback"
+    _sf_bin=$_sf-profile$NL_BIN_EXT
+    _sf_image=target/embedded-stdlib-tlci/stdlib.tlci.tlch
+    _sf_image_bytes=$(($(wc -c < "$_sf_image")))
+    [ "${#2}" -eq 40 ] && [ "${#3}" -eq 40 ] && [ "$2" != "$3" ] ||
+        fail "$1 needs two different 40-character identities: '$2' '$3'"
+    _sf_literal=
+    for _sf_at in $(embedded_offsets "$2" "$PROFILE_BIN"); do
+        for _sf_in_image in $(embedded_offsets "$2" "$_sf_image"); do
+            if [ "$_sf_at" -ge "$_sf_in_image" ] &&
+                cmp -s -n "$_sf_image_bytes" -i "$((_sf_at - _sf_in_image)):0" \
+                    "$PROFILE_BIN" "$_sf_image"; then
+                continue 2
+            fi
+        done
+        [ -z "$_sf_literal" ] || fail "$1: the profile CLI holds '$2' twice outside its embedded image"
+        _sf_literal=$_sf_at
+    done
+    [ -n "$_sf_literal" ] || fail "$1: the profile CLI does not hold '$2' outside its embedded image"
+    cp "$PROFILE_BIN" "$_sf_bin"
+    printf '%s' "$3" | dd of="$_sf_bin" bs=1 seek="$_sf_literal" conv=notrunc 2>/dev/null
     run_logged "$_sf.stdout" "$_sf.stderr" "$1 surface fallback fixture failed" \
-        "$_sf-profile$NL_BIN_EXT" compile tests/integration/arithmetic.tl -o "$_sf.s" \
+        "$_sf_bin" compile tests/integration/arithmetic.tl -o "$_sf.s" \
         --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args)
     profile_rows "$_sf.stdout" "$_sf.stderr" <<'ROWS'
 has compile-profile-detail|prelude.source_pipeline_entries|1
@@ -910,10 +868,7 @@ has compile-profile-detail|prelude.hydrations|0
 ROWS
 }
 
-MISMATCH_PRODUCER_IDENTITY=0000000000000000000000000000000000000000
-if [ "$MISMATCH_PRODUCER_IDENTITY" = "$PRODUCER_IDENTITY" ]; then
-    MISMATCH_PRODUCER_IDENTITY=1111111111111111111111111111111111111111
-fi
+MISMATCH_IDENTITY=0000000000000000000000000000000000000000
 
 run_profile_build() {
     build_profile_cli "$COMPILER" profile-enabled-cli src/main.tl "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN" \
@@ -951,8 +906,6 @@ ROWS
         "$COMPILER" test "$ROOT/src/tests/scan_storage_growth.tl" \
         --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
         --cfg compile-profile --opt-level 2 --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src"
-
-    surface_fallback producer-mismatch target/build-stage0/tree-hash.txt "$MISMATCH_PRODUCER_IDENTITY"
 }
 
 run_comptime_host_smoke() {
@@ -1547,10 +1500,13 @@ ROWS
 
 run_surface_lane() {
     PROFILE_ROWS_FILE="$WORKDIR/profile-rows-surface.txt"
+    step "verify source-mismatched surface fallback"
+    surface_fallback source-mismatch \
+        "$(cat target/embedded-stdlib-tlci/source-hash.txt)" "$MISMATCH_IDENTITY"
+    step "verify producer-compiler-mismatched surface fallback"
+    surface_fallback producer-mismatch "$PRODUCER_IDENTITY" "$MISMATCH_IDENTITY"
     run_selfhost_probe
     run_summary_checks
-    surface_fallback source-mismatch target/embedded-stdlib-tlci/source-hash.txt \
-        "$(cat target/embedded-stdlib-tlci/source-hash.txt)-mismatch"
 }
 
 run_profile_fixtures_b() {
@@ -2618,14 +2574,8 @@ run_identity_differential() {
     run_tracked sh scripts/verify-stdlib-tlci-identity-differential.sh "$PROFILE_BIN"
 }
 
-# Stage src/ and stdlib/ once so both concurrent surface_fallback cases share
-# one readonly tree instead of copying both directories twice.
-prepare_surface_shared_tree
-
-# At most two main.tl compiles run at a time. The compiler lane builds the
-# producer-mismatch CLI alongside the detail build, which hands its slot to the
-# surface lane: the selfhost probe, which builds the compact-summary CLI, then
-# the source-mismatch CLI.
+# One main.tl compile runs at a time: the detail build, then the selfhost probe,
+# which builds the compact-summary CLI with it alongside the fixture workers.
 ( lane profile-build run_profile_build ) > "$WORKDIR/lane-profile-build.log" 2>&1 &
 _pid_profile_build=$!
 ( lane compiler run_compiler_lane ) > "$WORKDIR/lane-compiler.log" 2>&1 &
