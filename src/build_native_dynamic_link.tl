@@ -11,6 +11,7 @@
 ;; link's cancel scope) and stores it. Before the link, every sealed file's
 ;; digest is checked against its profile row. Resolution then owns the bytes
 ;; shared by package freshness and the image writer.
+(import native_link_facts as nlf)
 (import native_link_manifest_types as n)
 (import toolchain_profile_probe as probe)
 (import toolchain_profile_linux_discovery as discovery)
@@ -30,7 +31,6 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
-(import stdlib.process)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.vector)
@@ -465,6 +465,7 @@
   [inputs : (&mut Inputs)]
   [dirs : (& svec.Vec)]
   [path : String]
+  [as-needed : bool]
   [depth : i64]) : LinkResult
   (let
     [data : driver.SourceData
@@ -498,7 +499,7 @@
                   [index (path-index (& inputs.named) (& found))]
                   (when
                     (< index 0)
-                    (try (read-searched! inputs dirs found (+ depth 1)))
+                    (try (read-searched! inputs dirs found false (+ depth 1)))
                     (set! index (- inputs.named.len 1)))
                   (set! (array-ref targets i) index))))
             (Script bytes parsed targets))])]
@@ -506,7 +507,7 @@
       (if (= depth 0)
         (&mut inputs.direct)
         (&mut inputs.named))
-      (driver.Source path false data))
+      (driver.Source path as-needed data))
     (Ok)))
 
 (define (suffix? [text : (& str)] [tail : (& str)]) : bool
@@ -556,20 +557,13 @@
 (define (link-inputs
   [s : (& s SealedProfile)]
   [debug? : bool]
-  [libs : (& process.ProcessStringList)]
-  [search-dirs : (& process.ProcessStringList)]
-  [library-path : (& str)]
-  [raw-args : (& process.ProcessStringList)]
-  [archives : (& process.ProcessStringList)]) : PlanResult
+  [rows : (& nlf.NativeLinkFacts)]
+  [library-path : (& str)]) : PlanResult
   (let
     [inputs : Inputs
       (Inputs driver.max-link-bytes (sources.new) -1 -1 (sources.new) -1)]
-    [dirs : svec.Vec (svec.new)]
+    [dirs : svec.Vec (nlf.native-link-search-paths rows)]
     [listed : svec.Vec (env.path-split-with-separator-vec library-path ":")]
-    (for [i (iterator.range 0 (process.args-count search-dirs))]
-      (svec.push-ref!
-        (&mut dirs)
-        (string.copy (process.args-ref search-dirs i))))
     (for [i (iterator.range 0 (svec.len (& listed)))]
       (let
         [dir : String (svec.get (& listed) i "")]
@@ -596,54 +590,51 @@
         ""
         false
         (driver.SourceData.Err "program object not assembled")))
-    ;; Libraries, raw arguments and archives form one group in the host
-    ;; link's order: an archive may need a library named before it.
+    ;; The rows form one group, so an archive may need a library named before
+    ;; it. `--as-needed` holds for the rows after it; `--no-undefined` is an
+    ;; executable's own rule.
     (set! inputs.group-start inputs.direct.len)
-    (for [i (iterator.range 0 (process.args-count libs))]
-      (let
-        [name : String (string.copy (process.args-ref libs i))]
-        [path : String (find-library (& dirs) (& name))]
-        (when
-          (string.eq (& path) "")
-          (return
-            (Err
-              (cat.str-cat
-                "cannot find -l"
-                name
-                ": no libNAME.so or libNAME.a in "
-                (joined (& dirs))
-                (if (= (array-length s.profile.search-roots) 0)
-                  " (the toolchain profile declares no library search root)"
-                  "")))))
-        (try (read-searched! (&mut inputs) (& dirs) path 0))))
-    ;; `--as-needed` holds for the program's later inputs; `--no-undefined`
-    ;; is an executable's own rule.
     (let
       [as-needed : bool false]
-      (for [i (iterator.range 0 (process.args-count raw-args))]
+      (for [row (& rows.rows)]
         (let
-          [arg : String (string.copy (process.args-ref raw-args i))]
-          (cond
-            [(string.eq (& arg) "-Wl,--as-needed") (set! as-needed true)]
-            [(string.eq (& arg) "-Wl,--no-as-needed") (set! as-needed false)]
-            [(string.eq (& arg) "-Wl,--no-undefined") unit]
-            ;; Raw scripts resolve against the driver's explicit inventory.
-            ;; Only -l libraries introduce additional search-path lookups.
-            [(input-path? (& arg))
-              (try (read-direct! (&mut inputs) arg as-needed))]
-            [else
-              (return
-                (Err
-                  (cat.str-cat
-                    "--link-arg `"
-                    arg
-                    "` has no internal dynamic-link rendering: only an existing object, archive or shared object path, -Wl,--as-needed, -Wl,--no-as-needed and -Wl,--no-undefined are linked")))])))
-      (for [i (iterator.range 0 (process.args-count archives))]
-        (try
-          (read-direct!
-            (&mut inputs)
-            (string.copy (process.args-ref archives i))
-            as-needed))))
+          [value : String (string.copy (& row.value))]
+          (match (& row.kind)
+            [(Library)
+              (let
+                [path : String (find-library (& dirs) (& value))]
+                (when
+                  (string.eq (& path) "")
+                  (return
+                    (Err
+                      (cat.str-cat
+                        "cannot find -l"
+                        value
+                        ": no libNAME.so or libNAME.a in "
+                        (joined (& dirs))
+                        (if (= (array-length s.profile.search-roots) 0)
+                          " (the toolchain profile declares no library search root)"
+                          "")))))
+                (try (read-searched! (&mut inputs) (& dirs) path as-needed 0)))]
+            [(Archive) (try (read-direct! (&mut inputs) value as-needed))]
+            [(RawArg)
+              (cond
+                [(string.eq (& value) "-Wl,--as-needed") (set! as-needed true)]
+                [(string.eq (& value) "-Wl,--no-as-needed")
+                  (set! as-needed false)]
+                [(string.eq (& value) "-Wl,--no-undefined") unit]
+                ;; Raw scripts resolve against the driver's explicit inventory.
+                ;; Only -l libraries introduce additional search-path lookups.
+                [(input-path? (& value))
+                  (try (read-direct! (&mut inputs) value as-needed))]
+                [else
+                  (return
+                    (Err
+                      (cat.str-cat
+                        "--link-arg `"
+                        value
+                        "` has no internal dynamic-link rendering: only an existing object, archive or shared object path, -Wl,--as-needed, -Wl,--no-as-needed and -Wl,--no-undefined are linked")))])]
+            [_ unit]))))
     (set! inputs.group-end inputs.direct.len)
     (try (profile-rows! (&mut inputs) s 1))
     (try (profile-rows! (&mut inputs) s 2))

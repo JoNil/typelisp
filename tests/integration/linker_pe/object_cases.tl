@@ -22,6 +22,8 @@
 (import linker_pe_layout as layout)
 (import linker_pe_resolve as resolve)
 (import linker_pe_static as linker)
+(import stdlib.vector)
+(import (vector.vector linker.LinkArchive core) as pe_archives)
 (import linker_pe_manifest as mf)
 (import linker_static_graph as graph)
 (import stdlib.byte_buf as buf)
@@ -107,11 +109,16 @@
 (define (bigobj-library [member : (& d (__tl_dyn-array u8))]) : String
   (library-of (fixture.to-bigobj member) member))
 
+(define (add-library! [libraries : (&mut pe_archives.Vec)] [path : (& str)]) : unit
+  (pe_archives.push-ref!
+    libraries
+    (linker.LinkArchive (string.copy path) false)))
+
 ;; The public link's inputs, written under `dir`: the primary object and,
 ;; unless `library` is "", one archive.
 (defstruct Inputs
   (object String)
-  (libraries process.ProcessStringList))
+  (libraries pe_archives.Vec))
 
 (define (inputs!
   [dir : (& str)]
@@ -121,13 +128,13 @@
     [object (cat.str-cat (string.copy dir) "/primary.obj")]
     [archive (cat.str-cat (string.copy dir) "/tls.lib")]
     [bytes (buf.from-array primary)]
-    [libs (process.args-empty)]
+    [libs (pe_archives.new)]
     (io.write-file (& object) (buf.as-bytes (& bytes)))
     (fs.remove-file-status (& archive))
     (unless
       (string.eq (& library) "")
       (io.write-file (& archive) (buf.str-as-bytes (& library)))
-      (set! libs (process.args-cons archive libs)))
+      (add-library! (&mut libs) (& archive)))
     (Inputs object libs)))
 
 ;; An image and the `--link-explain` ledger of the public release link.
@@ -147,7 +154,6 @@
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
-        0
         true
         "primary.exe")]
     [ledger (string.copy (& explained.explanation))]
@@ -173,7 +179,6 @@
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
-        0
         "primary.exe"
         "primary.pdb"
         true)]
@@ -471,12 +476,13 @@
     [bytes (buf.from-array primary)]
     [lazy-bytes (buf.from-array (owned (& lazy-lib)))]
     [import-bytes (buf.from-array (owned (& imports-lib)))]
+    [libs (pe_archives.new)]
     (io.write-file (& object) (buf.as-bytes (& bytes)))
     (io.write-file (& lazy) (buf.as-bytes (& lazy-bytes)))
     (io.write-file (& imports) (buf.as-bytes (& import-bytes)))
-    (Inputs
-      object
-      (process.args-cons imports (process.args-cons lazy (process.args-empty))))))
+    (add-library! (&mut libs) (& imports))
+    (add-library! (&mut libs) (& lazy))
+    (Inputs object libs)))
 
 (define (remove-lazy-inputs! [dir : (& str)]) : unit
   (for [name (array "/lazy-primary.obj" "/lazy.lib" "/kernel32.lib")]
@@ -529,7 +535,6 @@
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
-        0
         true
         "primary.exe")]
     (match explained.result
@@ -575,12 +580,12 @@
     (io.write-file (& object) (buf.as-bytes (& bytes)))
     (io.write-file (& library) (buf.as-bytes (& lib-bytes)))
     (let
-      [libraries
-        (process.args-cons (string.copy (& library)) (process.args-empty))]
+      [libraries (pe_archives.new)]
       [g (graph.new)]
       [s (imp.new)]
       [inspect (resolve.inspection false)]
       [out : String ""]
+      (add-library! (&mut libraries) (& library))
       (check
         (linker.resolve-graph!
           (& object)
@@ -617,7 +622,6 @@
             (& libraries)
             (& (process.args-empty))
             (& (mf.none))
-            0
             true
             "primary.exe")]
         (match explained.result

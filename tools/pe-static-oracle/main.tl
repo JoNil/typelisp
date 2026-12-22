@@ -1,6 +1,8 @@
 ;; Exercise raw COFF inputs that public source builds cannot express, and
 ;; independently corrupt verified output while retaining the original claims.
 (import linker_pe_static as linker)
+(import stdlib.vector)
+(import (vector.vector linker.LinkArchive core) as pe_archives)
 (import linker_pe_manifest as mf)
 (import linker_pe_exports as ex)
 (import linker_pe_export_policy as policy)
@@ -54,6 +56,16 @@
       (le.set-u32! out field old)
       rejected)))
 
+;; The archives named by the arguments from `first` on.
+(define (archives-from [first : i64]) : pe_archives.Vec
+  (let
+    [out (pe_archives.new)]
+    (for [i (iterator.range first (io.arg-count))]
+      (pe_archives.push-ref!
+        (&mut out)
+        (linker.LinkArchive (string.copy (io.arg i)) false)))
+    out))
+
 (define (mutations [object : (& str)]) : graph.Status
   (let
     [s (imp.new)]
@@ -61,7 +73,7 @@
       (try
         (linker.resolve-image
           object
-          (& (process.args-empty))
+          (& (pe_archives.new))
           (& (process.args-empty))
           (& (mf.default))
           (&mut s)
@@ -284,16 +296,12 @@
         4)]
     [inspect (resolve.inspection true)]
     [state (imp.new)]
-    [libs (process.args-empty)]
-    [i (- (io.arg-count) 1)]
+    [libs (archives-from first-lib)]
     (when
       (< (io.arg-count) first-lib)
       (return
         (Err
           "usage: --codeview-lines OBJECT IMAGE [ARCHIVE ...] or --pdb OBJECT IMAGE PDB [ARCHIVE ...] or --rsds OBJECT NEW_DIRECTORY PDB_BASENAME [ARCHIVE ...]")))
-    (while (>= i first-lib)
-      (set! libs (process.args-cons (string.copy (io.arg i)) libs))
-      (-= i 1))
     (let
       [g
         (try
@@ -371,17 +379,12 @@
 ;; argument `first` on.
 (define (link-main [first : i64] [manifest : mf.Request]) : graph.Status
   (let
-    [libs (process.args-empty)]
-    [i (- (io.arg-count) 1)]
-    (while (>= i (+ first 2))
-      (set! libs (process.args-cons (string.copy (io.arg i)) libs))
-      (-= i 1))
+    [libs (archives-from (+ first 2))]
     (match (linker.link
       (io.arg first)
       (& libs)
       (& (process.args-empty))
       (& manifest)
-      0
       false
       (& (fs.basename (io.arg (+ first 1))))).result
       [(Failed e) (graph.Status.Err e.message)]
@@ -405,16 +408,12 @@
     ;; a DLL exporting what its inputs' directives name.
     [(or (string.eq (io.arg 1) "--dynamic") (string.eq (io.arg 1) "--dll"))
       (let
-        [libs (process.args-empty)]
-        (when
-          (> (io.arg-count) 4)
-          (set! libs (process.args-cons (string.copy (io.arg 4)) libs)))
+        [libs (archives-from 4)]
         (match (linker.link-with-exports
           (io.arg 2)
           (& libs)
           (& (process.args-empty))
           (& (mf.default))
-          0
           false
           (reloc.Dynamic)
           (policy.sources (fs.basename (io.arg 3)))

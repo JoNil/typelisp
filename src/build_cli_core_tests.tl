@@ -349,7 +349,11 @@
     nodes
     (Release)
     target)
-    [(Ok inputs) (build_run_core.source-tool-link-inputs-archives inputs)]
+    [(Ok inputs)
+      (build_run_tests.source-tool-link-test-values
+        (Linux)
+        (& inputs)
+        (nlf.NativeLinkKind.Archive))]
     [(Err _) (process.args-single "error")]))
 
 (cfg
@@ -1657,25 +1661,40 @@
     (unless
       (and
         (build_run_tests.source-tool-string-list-eq?
-          (build_run_core.source-tool-link-inputs-libs (& linux))
+          (build_run_tests.source-tool-link-test-values
+            (Linux)
+            (& linux)
+            (nlf.NativeLinkKind.Library))
           expected-libs)
         (build_run_tests.source-tool-string-list-eq?
-          (build_run_core.source-tool-link-inputs-search-dirs (& linux))
+          (build_run_tests.source-tool-link-test-values
+            (Linux)
+            (& linux)
+            (nlf.NativeLinkKind.SearchPath))
           (process.args-cons
             "root/wb/vendor"
             (process.args-single "root/wa/vendor")))
         (build_run_tests.source-tool-string-list-eq?
-          (build_run_core.source-tool-link-inputs-raw-args (& linux))
+          (build_run_tests.source-tool-link-test-values
+            (Linux)
+            (& linux)
+            (nlf.NativeLinkKind.RawArg))
           (process.args-cons
             "-Wl,--as-needed"
             (process.args-single "-Wl,--as-needed")))
         (build_run_tests.source-tool-string-list-eq?
-          (build_run_core.source-tool-link-inputs-archives (& linux))
+          (build_run_tests.source-tool-link-test-values
+            (Linux)
+            (& linux)
+            (nlf.NativeLinkKind.Archive))
           (process.args-cons
             "root/wb/target/release/deps/libwb.a"
             (process.args-single "root/wa/target/release/deps/libwa.a")))
         (build_run_tests.source-tool-string-list-eq?
-          (build_run_core.source-tool-link-inputs-libs (& windows))
+          (build_run_tests.source-tool-link-test-values
+            (Windows)
+            (& windows)
+            (nlf.NativeLinkKind.Library))
           (process.args-cons "m" (process.args-single "a1win")))
         (= (nlf.native-link-facts-len (& origins)) 10)
         (string.eq
@@ -2670,7 +2689,10 @@
           [(Err failure)
             (io.panic (build.build-package-render-failure failure))])]
       [res-list : process.ProcessStringList
-        (build_run_core.source-tool-link-inputs-windows-resources (& merged))]
+        (build_run_tests.source-tool-link-test-values
+          (Windows)
+          (& merged)
+          (nlf.NativeLinkKind.WindowsResource))]
       [origins : nlf.NativeLinkFacts
         (nlf.native-link-declared (& merged.facts))]
       [has-res-origin? : bool false]

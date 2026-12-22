@@ -7,6 +7,8 @@
 (import linker_elf_static as elf)
 (import linker_pe_manifest as manifest)
 (import linker_pe_static as pe)
+(import stdlib.vector)
+(import (vector.vector pe.LinkArchive core) as pe_archives)
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
 (import stdlib.io)
@@ -142,10 +144,9 @@ tl_shift_abort_at:
     (if windows?
       (match (pe.link
         obj
-        (& (process.args-empty))
+        (& (pe_archives.new))
         (& (process.args-empty))
         (& (manifest.default))
-        0
         false
         "abort-rows.exe").result
         [(Failed e) (io.panic e.message)]

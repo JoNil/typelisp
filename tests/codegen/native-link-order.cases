@@ -1,0 +1,153 @@
+# The order of a native link's inputs (#7421, SPEC 4.6): options link in the
+# order they are written, so each link picks the definition gcc picks. Run by
+# scripts/verify-native-link-linux.sh.
+hosts linux
+do none
+target -
+opt -
+
+case definitions
+file x.c
+int f(void) { return 1; }
+int g(void) { return 10; }
+end-file
+file y.c
+int f(void) { return 2; }
+end-file
+file af.c
+int f(void) { return 3; }
+end-file
+file ag.c
+int g(void) { return 20; }
+end-file
+file bf.c
+int f(void) { return 4; }
+end-file
+file bg.c
+int g(void) { return 40; }
+end-file
+file h.c
+int f(void);
+int h(void) { return f() + 100; }
+end-file
+file fg.tl
+(extern (f) : i32)
+(extern (g) : i32)
+(define (main) : i64 (cast (+ (f) (g)) : i64))
+end-file
+file only-f.tl
+(extern (f) : i32)
+(define (main) : i64 (cast (f) : i64))
+end-file
+file only-h.tl
+(extern (h) : i32)
+(define (main) : i64 (cast (h) : i64))
+end-file
+file fg-main.c
+int f(void);
+int g(void);
+int main(void) { return f() + g(); }
+end-file
+file only-f-main.c
+int f(void);
+int main(void) { return f(); }
+end-file
+file only-h-main.c
+int h(void);
+int main(void) { return h(); }
+end-file
+# `order.sh PROGRAM INPUT...` links PROGRAM with TypeLisp and with gcc, whose
+# inputs form the same one group, and prints both programs' exit codes or why
+# they did not link.
+file -x order.sh
+program=$1
+shift
+printf '%s' "$program $*:"
+gcc -no-pie "$program-main.c" -L. -Wl,--start-group "$@" -Wl,--end-group -o gcc.out 2> gcc.err && linked=0 || linked=1
+set -- "$linked" "$@"
+count=$#
+while [ "$count" -gt 1 ]; do
+    input=$2
+    linked=$1
+    shift 2
+    case "$input" in
+        -l*) set -- "$linked" "$@" --link-lib "${input#-l}" ;;
+        *) set -- "$linked" "$@" --link-arg "$input" ;;
+    esac
+    count=$((count - 1))
+done
+shift
+if "{{compiler}}" build "$program.tl" --link-search . "$@" -o tl.out > /dev/null 2> tl.err; then
+    ./tl.out && status=0 || status=$?
+    printf ' %s' "$status"
+else
+    printf ' %s' "$(sed -n 's/.*\(duplicate symbol: [a-z]*\).*/\1/p' tl.err | head -n 1)"
+fi
+if [ "$linked" = 0 ]; then
+    ./gcc.out && status=0 || status=$?
+    printf ', gcc %s\n' "$status"
+else
+    printf ', gcc %s\n' "$(grep -o 'multiple definition' gcc.err | head -n 1)"
+fi
+end-file
+file expected
+fg ./libY.a -lX: duplicate symbol: f, gcc multiple definition
+fg -lX ./libY.a: 11, gcc 11
+fg ./libA.a -lB: 23, gcc 23
+fg -lB ./libA.a: 44, gcc 44
+fg -lA -lB: 23, gcc 23
+fg -lB -lA: 44, gcc 44
+only-h ./libA.a -lH ./libB.a: 104, gcc 104
+only-h ./libB.a -lH ./libA.a: 103, gcc 103
+only-f ./y.o -lA: 2, gcc 2
+only-f -lA ./y.o: duplicate symbol: f, gcc multiple definition
+end-file
+sh cd "{{dir}}" && for name in x y af ag bf bg h; do gcc -O1 -fno-pie -c $name.c -o $name.o || exit 1; done
+sh cd "{{dir}}" && ar rcs libX.a x.o && ar rcs libY.a y.o && ar rcs libA.a af.o ag.o && ar rcs libB.a bf.o bg.o && ar rcs libH.a h.o
+sh cd "{{dir}}" && while IFS= read -r line; do sh order.sh ${line%%:*} || exit 1; done < expected > actual
+exec diff "{{dir}}/expected" "{{dir}}/actual"
+stdout empty
+# The error names both inputs.
+sh cd "{{dir}}" && ! "{{compiler}}" build fg.tl --link-search . --link-arg ./libY.a --link-lib X -o duplicate 2> duplicate.err
+in file {{dir}}/duplicate.err
+contains duplicate symbol: f
+contains note: first defined in libY.a(y.o), again in libX.a(x.o)
+# The same link from another working directory has the same bytes.
+sh mkdir -p "{{dir}}/deeper/down"
+sh cd "{{dir}}" && "{{compiler}}" build fg.tl --link-search . --link-lib B --link-arg ./libA.a -o here > /dev/null
+sh cd "{{dir}}/deeper/down" && "{{compiler}}" build ../../fg.tl --link-search ../.. --link-lib B --link-arg ../../libA.a -o there > /dev/null
+exec cmp "{{dir}}/here" "{{dir}}/deeper/down/there"
+
+# `--as-needed` holds for the inputs after it, libraries included, and a
+# library links again where it is no longer only as needed.
+case as-needed
+file main.tl
+(define (main) : i64 0)
+end-file
+file main.c
+int main(void) { return 0; }
+end-file
+file expected
+0 0
+1 1
+1 1
+end-file
+# `needed.sh TYPELISP-OPTIONS -- GCC-OPTIONS` prints whether each needs libm.
+file -x needed.sh
+options=
+while [ "$1" != -- ]; do
+    options="$options $1"
+    shift
+done
+shift
+"{{compiler}}" build main.tl $options -o tl.out > /dev/null
+gcc -no-pie main.c -Wl,--no-as-needed "$@" -o gcc.out
+needed() { readelf -d "$1" | grep -c 'NEEDED.*libm\.so' || :; }
+echo "$(needed tl.out) $(needed gcc.out)"
+end-file
+sh cd "{{dir}}" && sh needed.sh --link-arg -Wl,--as-needed --link-lib m -- -Wl,--as-needed -lm > after
+sh cd "{{dir}}" && sh needed.sh --link-lib m --link-arg -Wl,--as-needed -- -lm -Wl,--as-needed > before
+sh cd "{{dir}}" && sh needed.sh --link-arg -Wl,--as-needed --link-lib m --link-arg -Wl,--no-as-needed --link-lib m -- -Wl,--as-needed -lm -Wl,--no-as-needed -lm > again
+sh cd "{{dir}}" && cat after before again > actual
+exec diff "{{dir}}/expected" "{{dir}}/actual"
+stdout empty

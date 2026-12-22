@@ -22,6 +22,7 @@
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector n.NativeRootBinding core) as bindings)
+(import (vector.vector i64 core) as ints)
 
 ;: The most fact rows, and archive members, one link may have.
 (define max-rows : i64
@@ -116,7 +117,10 @@
 
 (defstruct Lowered
   (input n.NativeLinkSemanticInput)
-  (roots (__tl_dyn-array n.NativeRootBinding)))
+  (roots (__tl_dyn-array n.NativeRootBinding))
+  ;; The index of each row event's fact, in event order: the fact holds the
+  ;; host's spelling, which the manifest leaves out.
+  (order ints.Vec))
 
 (defenum ResultLowered
   (:must-use)
@@ -128,7 +132,8 @@
   ;; The root package's directory, or the entry file's.
   (root String)
   (events builder.NativeEventBuilder)
-  (roots bindings.Vec))
+  (roots bindings.Vec)
+  (order ints.Vec))
 
 ;; `path` normalized by the target's rules, with a `/` after each name, or ""
 ;; for ".". A byte an id does not keep, `:` and `_` are `_<code>_`, so distinct
@@ -287,14 +292,15 @@
     [(or (Package _ path _ _) (DependencyArchive _ path)) (string.copy path)]
     [_ ""]))
 
-;; Append the event of row `fact`. `rank` counts the rows before it in its
+;; Append the event of row `index`. `rank` counts the rows before it in its
 ;; class, so an option that is no link input never moves a command line row.
 (define (append-row!
   [l : (&mut Lowering)]
   [facts : (& nlf.NativeLinkFacts)]
-  [fact : (& nlf.NativeLinkFact)]
+  [index : i64]
   [rank : i64]) : unit
   (let
+    [fact (nlf.native-link-facts-ref facts index)]
     [value (& fact.value)]
     ;; The root that names the row's directories, and its host directory.
     [id : String "invocation"]
@@ -314,9 +320,9 @@
             id
             (bind-root! l (& (str_cat.str-cat "package." package)) (& base)))
           (let
-            [index : u64
+            [element : u64
               (match (& fact.origin)
-                [(Package _ _ _ element) (cast element : u64)]
+                [(Package _ _ _ position) (cast position : u64)]
                 [_ (cast 0 : u64)])]
             [manifest : n.NativePathRef
               (place-file! l (& id) (& base) path (n.PackageManifestFile))]
@@ -325,7 +331,7 @@
                 manifest
                 (string.copy package)
                 (nlf.native-link-field fact)
-                index)
+                element)
               (n.DependencyOrigin
                 ;; A test program has no package of its own.
                 (if (string.eq (& facts.root-package) "")
@@ -334,7 +340,7 @@
                 (string.copy package)
                 manifest
                 (nlf.native-link-field fact)
-                index)))]
+                element)))]
         [(Undeclared)
           (set! id "runtime")
           (set! base (directory l.windows? value))
@@ -355,6 +361,7 @@
             (place-file! l (& id) (& base) value (n.ResourceFile)))]
         ;; No v1 event; see `SourceToolNativeLink.windows-manifest`.
         [(WindowsManifest) (return unit)])]
+    (ints.push-ref! (&mut l.order) index)
     (builder.append! (&mut l.events) origin payload)))
 
 ;; The rows of one schedule step: the root package's rows, `extern` rows,
@@ -398,7 +405,7 @@
                   (nlf.native-link-kind-tag
                     (& (array-ref facts.rows.slots i).kind))
                   order)
-                (append-row! l facts (nlf.native-link-facts-ref facts i) rank)
+                (append-row! l facts i rank)
                 (+= rank 1)))))
         (set! first end)))))
 
@@ -465,7 +472,8 @@
           (directory windows? (& facts.root-path))
           (builder.event-builder
             (+ count rows (array-length profile.inputs) 18))
-          (bindings.new))]
+          (bindings.new)
+          (ints.new))]
       (when link? (append-profile-inputs! (&mut l) (& profile) true))
       (for [i (iterator.range 0 count)]
         (let
@@ -551,10 +559,29 @@
               (& limits)
               (codec.TrustReservedProfile))]
           (if checked.ok
-            (Ok (Lowered input roots))
+            (Ok (Lowered input roots l.order))
             (Err
               (str_cat.str-cat
                 "native link manifest: "
                 (& (array-ref checked.diagnostics 0).field)
                 ": "
                 (& (array-ref checked.diagnostics 0).detail)))))))))
+
+(defenum ResultRows
+  (:must-use)
+  (Ok nlf.NativeLinkFacts)
+  (Err String))
+
+;: The rows of a link whose object the caller holds, in the order of their
+;: manifest events and without the repeats that link once.
+(define (link-rows [facts : (& nlf.NativeLinkFacts)] [windows? : bool]) : ResultRows
+  (let
+    [why : String (link-fault facts windows?)]
+    (unless (string.eq (& why) "") (return (Err why)))
+    (match (lower
+      facts
+      (profiles.native-inputs-profile windows?)
+      (n.FreestandingStaticExecutable)
+      (& (__tl_make-array String 0)))
+      [(Ok lowered) (Ok (nlf.native-link-linked facts (& lowered.order)))]
+      [(Err why) (Err (str_cat.str-cat "Error: cannot link: " why))])))
