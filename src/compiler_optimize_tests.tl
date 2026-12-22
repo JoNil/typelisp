@@ -64416,17 +64416,15 @@ done:
             1))
         21]
       ;; (d) a global: the phi that carries itself stays, the join still folds.
-      [(not
-          (=
-            (opt-count-phi-blocks (ir.compiler-ir-block-list-view global-self))
-            1))
+      [(!=
+          (opt-count-phi-blocks (ir.compiler-ir-block-list-view global-self))
+          1)
         22]
-      [(not
-          (=
-            (opt-count-mov-dst-blocks
-              (ir.compiler-ir-block-list-view global-self)
-              1)
-            0))
+      [(!=
+          (opt-count-mov-dst-blocks
+            (ir.compiler-ir-block-list-view global-self)
+            1)
+          0)
         23]
       [(not
           (opt-uniform-phi-folded?
@@ -64434,10 +64432,7 @@ done:
             1
             (Global (ir.compiler-ir-test-symbol "cell"))))
         24]
-      [(not
-          (=
-            (opt-count-phi-blocks (ir.compiler-ir-block-list-view taken-self))
-            1))
+      [(!= (opt-count-phi-blocks (ir.compiler-ir-block-list-view taken-self)) 1)
         25]
       [(not
           (opt-uniform-phi-folded?
