@@ -78416,7 +78416,12 @@
                                           (ffi_abi.ffi-abi-decl-source-for-error
                                             ""
                                             ""
-                                            (& decl-path)))
+                                            (&
+                                              (lower-decl-location-path
+                                                true
+                                                (& paths)
+                                                cursor.index
+                                                (& decl-path)))))
                                         (& decls)
                                         cursor.index
                                         0))))))]

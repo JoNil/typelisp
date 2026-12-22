@@ -7635,10 +7635,10 @@ compiled for one backend mode.
   (avx2 add-arrays-avx2)
   (avx512 add-arrays-avx512))
 
-(define (main [a : (& (Slice i64))]
-              [b : (& (Slice i64))]
-              [out : (&mut (Slice i64))]
-              [n : i64]) : unit
+(define (sum-into [a : (& (Slice i64))]
+                  [b : (& (Slice i64))]
+                  [out : (&mut (Slice i64))]
+                  [n : i64]) : unit
   (add-arrays a b out n))
 ```
 
