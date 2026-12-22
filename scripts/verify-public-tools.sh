@@ -128,8 +128,11 @@ cli_transcripts_files() {
                 tests/cli/public-lint-cross-command.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-prebuilt-function-demand.cases \
+                tests/cli/public-prebuilt-spent-macros.cases \
                 tests/cli/public-prebuilt-function-validation.cases \
+                tests/cli/public-prebuilt-lazy-roots.cases \
                 tests/cli/public-prebuilt-lazy-rows.cases \
+                tests/cli/public-prebuilt-module-calls.cases \
                 tests/cli/public-prebuilt-runtime-ownership.cases \
                 tests/cli/public-prebuilt-runtime-call-identity.cases \
                 tests/cli/public-prebuilt-module-id-policy.cases \
