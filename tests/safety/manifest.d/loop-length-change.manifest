@@ -1,0 +1,8 @@
+# Safety corpus cases: loops whose array or cursor changes under a passed bounds check (#12446).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+loop_shorter_array_read_trap|run-trap|tests/safety/loop_shorter_array_read_trap.tl|134|array index out of bounds: index=19 length=3
+loop_shorter_array_write_trap|run-trap|tests/safety/loop_shorter_array_write_trap.tl|134|array index out of bounds: index=19 length=3
+loop_shorter_array_first_trap|run-trap|tests/safety/loop_shorter_array_first_trap.tl|134|array index out of bounds: index=20 length=3
+loop_shorter_array_branch_trap|run-trap|tests/safety/loop_shorter_array_branch_trap.tl|134|array index out of bounds: index=20 length=3
+loop_wrapped_cursor_trap|run-trap|tests/safety/loop_wrapped_cursor_trap.tl|134|array index out of bounds: index=20 length=3
