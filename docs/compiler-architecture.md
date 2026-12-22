@@ -205,7 +205,8 @@ assemble the target object in-process and publish through the normal build
 artifact transaction.
 
 For a freestanding Linux executable using the prebuilt stdlib, the default
-runtime comes from `tl_runtime.o` in `libstdlib.a`. The sysroot builder
+runtime comes from `tl_runtime.o` in `libstdlib.a`, or in `libstdlib-s.a` for
+`-Os`, whose runtime holds the compact zeroed allocator. The sysroot builder
 finishes the runtime text as the executable emitter does and gives each
 helper its own section for linker garbage collection. The entry object keeps argc, argv, envp and the
 program's local abort sites. It references the runtime's TLS and public

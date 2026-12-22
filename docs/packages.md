@@ -115,7 +115,8 @@ its selected runtime target. `kind "bin"` builds the executable; `kind
 `src/main.tl` and `staticlib` from `src/lib.tl`.
 A library archive built as the `build` root also carries the source stdlib
 code it calls (`--no-prebuilt-stdlib`). With the prebuilt stdlib, a C consumer
-links `<sysroot>/lib/<target>/libstdlib.a` after it, as a `bin` does.
+links `<sysroot>/lib/<target>/libstdlib.a` after it (`libstdlib-s.a` for
+`-Os`), as a `bin` does.
 If that code reaches a stdlib global that needs startup init, as `stdlib.env`
 does, the archive carries none of it: only a TypeLisp `bin` can link it.
 

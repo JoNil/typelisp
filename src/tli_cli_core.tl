@@ -6,6 +6,7 @@
 (import cli_option_core as cli)
 (import compiler_build_identity as identity)
 (import compiler_load)
+(import compiler_opt_level as opt_level)
 (import compiler_embedded_stdlib as embedded)
 (import compiler_tli_codec as tli_codec)
 (import compiler_tli_hydrate as hydrate)
@@ -61,15 +62,19 @@
 (define (tli-sysroot-bundle-path [dir : (& str)]) : String
   (fs.path-join dir "stdlib.tli"))
 
-(define (tli-sysroot-archive-path [dir : (& str)]) : String
-  (fs.path-join dir "libstdlib.a"))
+;; One sysroot build compiles both archives from the program that `stdlib.tli`
+;; describes, so the interface fits either. `-Os` links the size-optimized one.
+(define (tli-sysroot-archive-path [dir : (& str)] [opt-level : i64]) : String
+  (fs.path-join
+    dir
+    (if (opt_level.opt-level-size? opt-level)
+      "libstdlib-s.a"
+      "libstdlib.a")))
 
-(define (tli-sysroot-archive-exists? [dir : (& str)]) : bool
-  (let
-    [path : String (tli-sysroot-archive-path dir)]
-    (match (fs.try-file-kind (& path))
-      [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
-      [_ false])))
+(define (tli-sysroot-archive-exists? [path : (& str)]) : bool
+  (match (fs.try-file-kind path)
+    [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
+    [_ false]))
 
 (define (tli-sysroot-options-explicit? [options : (& cli.TliSysrootOptions)]) : bool
   (> (string.string-length (& options.explicit-root)) 0))
@@ -445,6 +450,7 @@
   [roots-len : i64]
   [env-stdlib-root : (& str)]
   [cfg-digest : (& (Array u8 32))]
+  [opt-level : i64]
   [require-archive : bool]
   [override-checked : bool]) : TliSysrootOpenCatalog
   (cfg (not embedded-stdlib-tlci) (return Inactive))
@@ -467,10 +473,12 @@
       (let
         [explicit? : bool (tli-sysroot-options-explicit? options)]
         [bundle-path : String (tli-sysroot-bundle-path (& dir))]
-        [archive-path : String (tli-sysroot-archive-path (& dir))]
+        [archive-path : String (tli-sysroot-archive-path (& dir) opt-level)]
         [triple : String (tli-sysroot-target-triple target)]
         (when
-          (and require-archive (not (tli-sysroot-archive-exists? (& dir))))
+          (and
+            require-archive
+            (not (tli-sysroot-archive-exists? (& archive-path))))
           (if explicit?
             (return
               (Error
@@ -535,7 +543,7 @@
   [target : target_cfg.CompilerTargetCfg]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
-  [_opt-level : i64]
+  [opt-level : i64]
   [require-archive : bool]) : TliSysrootOpenCatalog
   (let
     [env-stdlib-root : String (string.copy (& options.environment-stdlib-root))]
@@ -547,6 +555,7 @@
       (svec.len stdlib-roots)
       (& env-stdlib-root)
       (& cfg-digest)
+      opt-level
       require-archive
       false)))
 
@@ -648,6 +657,7 @@
               roots-len
               (& env-stdlib-root)
               cfg-digest
+              opt-level
               require-archive
               true))]
         [outcome : TliBatchCatalogOutcome

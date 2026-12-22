@@ -11661,10 +11661,10 @@ After every row succeeds, the compiler writes
 `coff-object` or `assembly`. An object uses reason `none`, a forced row
 uses `forced-assembly`, and an automatic no-entry row uses
 `missing-entry-symbol`. `archive` is `stdlib-archive` when lowering used
-the prebuilt stdlib, so the linker must include the sysroot `libstdlib.a`.
-Other rows use `none`. Each row is loaded, checked, lowered, and optimized
-once. A compile, assembly, or file-write error aborts the batch before it
-publishes the result plan.
+the prebuilt stdlib, so the linker must include the sysroot `libstdlib.a`
+(`libstdlib-s.a` for `-Os`). Other rows use `none`. Each row is loaded,
+checked, lowered, and optimized once. A compile, assembly, or file-write error
+aborts the batch before it publishes the result plan.
 
 A compiler built with `--cfg compile-profile` additionally writes
 `compile-batch-profile` rows to stderr at stable per-entry boundaries: entry

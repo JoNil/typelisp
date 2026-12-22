@@ -1,0 +1,152 @@
+# The sysroot carries two stdlib archives for one `stdlib.tli`: a program built
+# at -Os links the size-optimized `libstdlib-s.a`, every other level links
+# `libstdlib.a`. Neither replaces the other when one is missing.
+do none
+target -
+opt -
+
+case c427-archive-by-level
+cwd .
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl")
+  (dependencies (kit "../kit")))
+end-file
+file app/src/main.tl
+(import stdlib.io)
+(import stdlib.string)
+(import kit.src.lib as kit)
+(define (main) : i64
+  (io.println "words: {}" (kit.join "ab" "cde"))
+  (string.string-length (kit.join "ab" "cde")))
+end-file
+file kit/typelisp.pkg
+(package (name "kit") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file kit/src/lib.tl
+(import stdlib.str_cat)
+(define (join [a : (& str)] [b : (& str)]) : String
+  (str_cat.str-cat a "-" b))
+end-file
+step size
+run build --manifest-path app/typelisp.pkg -Os
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+contains libstdlib-s.a
+not-contains libstdlib.a
+step size-run
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 6
+stdout contains words: ab-cde
+# Changing the level in the same target directory changes the archive.
+step speed
+run build --manifest-path app/typelisp.pkg --opt-level 2
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib.a
+not-contains libstdlib-s.a
+step speed-run
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 6
+stdout contains words: ab-cde
+step debug
+run build --manifest-path app/typelisp.pkg --opt-level 0
+stderr empty
+in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
+contains libstdlib.a
+not-contains libstdlib-s.a
+
+# An explicit sysroot without the archive of the requested level is an error.
+# A sysroot from the environment falls back to the source stdlib. The archive
+# of another level is never used instead.
+case c427-missing-archive
+cwd .
+file setup.sh
+set -eu
+mkdir -p nosize nospeed
+cp -r "$(dirname "$1")/lib" nosize/lib
+cp -r nosize/lib nospeed/lib
+rm nosize/lib/*/libstdlib-s.a nospeed/lib/*/libstdlib.a
+end-file
+step setup
+exec sh setup.sh "{{compiler}}"
+sh cp "{{root}}/tests/integration/prebuilt_stdlib_hello_io.tl" "{{dir}}/main.tl"
+step explicit-size
+run build main.tl --sysroot nosize -Os -o size{{exe}}
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains libstdlib-s.a
+test ! -e "{{dir}}/size{{exe}}"
+step explicit-speed
+run build main.tl --sysroot nosize --opt-level 2 -o speed{{exe}}
+stderr empty
+step explicit-speed-run
+exec "{{dir}}/speed{{exe}}"
+exit 42
+stdout contains hello prebuilt
+step explicit-no-speed-archive
+run build main.tl --sysroot nospeed --opt-level 2 -o other{{exe}}
+exit 1
+stderr contains sysroot: missing prebuilt stdlib archive:
+stderr contains libstdlib.a
+step explicit-size-archive-alone
+run build main.tl --sysroot nospeed -Os -o alone{{exe}}
+stderr empty
+step explicit-size-archive-alone-run
+exec "{{dir}}/alone{{exe}}"
+exit 42
+step automatic-size
+exec env TYPELISP_SYSROOT=nosize "{{compiler}}" compile main.tl --target {{host-target}} -Os -o size.s
+stderr empty
+in file {{dir}}/size.s
+not-contains .extern _tl_stdlib_
+step automatic-size-run
+exec env TYPELISP_SYSROOT=nosize "{{compiler}}" run main.tl -Os
+exit 42
+stdout contains hello prebuilt
+step automatic-speed
+exec env TYPELISP_SYSROOT=nosize "{{compiler}}" compile main.tl --target {{host-target}} --opt-level 2 -o speed.s
+stderr empty
+in file {{dir}}/speed.s
+contains .extern _tl_stdlib_
+
+# Worker threads use the archive's runtime, allocator and thread-exit paths.
+case c427-size-threads
+cwd .
+file typelisp.pkg
+(package (name "threads") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+sh mkdir -p "{{dir}}/src" && cp "{{root}}/tests/integration/thread_runtime.tl" "{{dir}}/src/main.tl"
+step raw
+run build -Os
+stderr empty
+in file {{dir}}/target/dev/threads{{exe}}.runtime-inputs
+contains libstdlib-s.a
+step raw-run
+exec "{{dir}}/target/dev/threads{{exe}}"
+exit 42
+sh cp "{{root}}/tests/integration/sync_channel_string_thread_runtime.tl" "{{dir}}/src/main.tl"
+step channel
+run build -Os
+stderr empty
+in file {{dir}}/target/dev/threads{{exe}}.runtime-inputs
+contains libstdlib-s.a
+step channel-run
+exec "{{dir}}/target/dev/threads{{exe}}"
+exit 42
+
+# The -Os archive's Linux runtime member holds the compact allocator. The
+# other archive keeps the vector clear.
+case c427-archive-runtime
+hosts linux
+cwd .
+file shape.sh
+for archive in libstdlib-s.a libstdlib.a; do
+    objdump -d --no-show-raw-insn "$(dirname "$1")/lib/x86_64-unknown-linux-gnu/$archive" |
+        awk -v archive="$archive" '/^[0-9a-f]+ <tl_alloc_zeroed>:/ { on = 1; next } /^$/ { on = 0 } on && /rep stos/ { size++ } on && /movups/ { speed++ } END { print archive, (size > 0), (speed > 0) }'
+done
+end-file
+step shape
+exec sh shape.sh "{{compiler}}"
+stdout contains libstdlib-s.a 1 0
+stdout contains libstdlib.a 0 1

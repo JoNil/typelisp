@@ -1189,7 +1189,6 @@ tl_alloc_zeroed:
     [arena-debug : bool features.arena-debug]
     [compact? : bool
       (and
-        closed
         opt-size?
         (not
           (or profile arena-debug features.backtrace features.startup-profile))
