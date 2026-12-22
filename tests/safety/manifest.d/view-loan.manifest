@@ -1,0 +1,19 @@
+# Safety corpus cases: loans of a match view and of its fields against writes and borrows of the view and its owner, and borrows stored through it (#10400, #10506, #10693).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+view_loan_call_result_reject|check-fail|tests/safety/view_loan_call_result_reject.tl|tests/safety/view_loan_call_result_reject.tl:62:19|error[E0207]: typecheck: cannot assign to borrowed place `p.n`
+view_loan_call_write_reject|check-fail|tests/safety/view_loan_call_write_reject.tl|tests/safety/view_loan_call_write_reject.tl:49:28|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+view_loan_field_write_owner_shared_reject|check-fail|tests/safety/view_loan_field_write_owner_shared_reject.tl|tests/safety/view_loan_field_write_owner_shared_reject.tl:60:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_loan_let_mut_call_write_reject|check-fail|tests/safety/view_loan_let_mut_call_write_reject.tl|tests/safety/view_loan_let_mut_call_write_reject.tl:47:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+view_loan_let_mut_read_reject|check-fail|tests/safety/view_loan_let_mut_read_reject.tl|tests/safety/view_loan_let_mut_read_reject.tl:47:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+view_loan_mut_then_call_shared_reject|check-fail|tests/safety/view_loan_mut_then_call_shared_reject.tl|tests/safety/view_loan_mut_then_call_shared_reject.tl:47:24|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+view_loan_mut_then_shared_reject|check-fail|tests/safety/view_loan_mut_then_shared_reject.tl|tests/safety/view_loan_mut_then_shared_reject.tl:47:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+view_loan_nested_write_reject|check-fail|tests/safety/view_loan_nested_write_reject.tl|tests/safety/view_loan_nested_write_reject.tl:56:3|error[E0207]: typecheck: cannot read mutably borrowed place `p.inner.ptr`
+view_loan_owner_read_field_mut_reject|check-fail|tests/safety/view_loan_owner_read_field_mut_reject.tl|tests/safety/view_loan_owner_read_field_mut_reject.tl:63:25|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_loan_owner_read_whole_mut_reject|check-fail|tests/safety/view_loan_owner_read_whole_mut_reject.tl|tests/safety/view_loan_owner_read_whole_mut_reject.tl:49:21|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_loan_store_call_reject|check-fail|tests/safety/view_loan_store_call_reject.tl|tests/safety/view_loan_store_call_reject.tl:41:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+view_loan_store_let_mut_reject|check-fail|tests/safety/view_loan_store_let_mut_reject.tl|tests/safety/view_loan_store_let_mut_reject.tl:41:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+view_loan_store_set_reject|check-fail|tests/safety/view_loan_store_set_reject.tl|tests/safety/view_loan_store_set_reject.tl:39:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+view_loan_store_whole_reject|check-fail|tests/safety/view_loan_store_whole_reject.tl|tests/safety/view_loan_store_whole_reject.tl:41:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+view_loan_struct_holder_reject|check-fail|tests/safety/view_loan_struct_holder_reject.tl|tests/safety/view_loan_struct_holder_reject.tl:62:19|error[E0207]: typecheck: cannot assign to borrowed place `p.n`
+view_loan_two_field_variant_reject|check-fail|tests/safety/view_loan_two_field_variant_reject.tl|tests/safety/view_loan_two_field_variant_reject.tl:61:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`

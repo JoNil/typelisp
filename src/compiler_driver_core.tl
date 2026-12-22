@@ -6215,6 +6215,7 @@
             (& manifest-dir)
             (& stdlib-roots)
             (& input-path)
+            emit-entry
             (& decls)
             (& paths))]
         (Ok decls owned-paths modules seen))]

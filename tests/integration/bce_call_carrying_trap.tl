@@ -1,21 +1,21 @@
-;; bce_call_carrying_trap.tl - trap parity THROUGH a cloned call.
+;; bce_call_carrying_trap.tl - trap parity THROUGH a call in a counted loop.
 ;;
-;; The multi-block bounds-check versioner now duplicates a direct call into its
-;; fast clone. A trap raised INSIDE that callee has to report identically
+;; An optimizer that copies a loop to drop its bounds checks may copy the direct
+;; call in it too. A trap raised INSIDE that callee has to report identically
 ;; whichever copy of the call site reached it: the abort names the callee's own
-;; failing index, and the clone changed nothing about the callee.
+;; failing index, and a copy changes nothing about the callee.
 ;;
 ;; Both walkers below hand `bump` a `marks` array shorter than their window, so
 ;; `bump` aborts on its own `array-ref` the moment the window passes the end.
-;; They differ only in which path gets there:
+;; They differ only in how much a copy without checks would save:
 ;;
-;;   arg 0  `walk-fast` derives THREE checks against its one duplicated call
-;;          site, clears opt-bce-mb-call-clone-min-derived, and versions -- the
-;;          guard holds for this window, so the abort is raised from the CLONED
-;;          call.
-;;   arg 1  `walk-slow` is the same loop with one array fewer: two derived
-;;          checks do not pay for a duplicated call, the versioner refuses it
-;;          outright, and the abort is raised from the ORIGINAL call.
+;;   arg 0  `walk-fast` has THREE checks on its counter around the one call,
+;;          the shape that pays best for copying the call. Its window is in
+;;          range for the loop's own checks, so a guard over them holds and the
+;;          abort can only come from the callee.
+;;   arg 1  `walk-slow` is the same loop with one array fewer, so two checks
+;;          have to pay for the call. Whether or not a pass copies either loop,
+;;          both aborts are raised by `bump`.
 ;;
 ;; The manifest pins both stderr messages, and they are the same message.
 (import stdlib.io)

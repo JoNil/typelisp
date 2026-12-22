@@ -192,12 +192,6 @@
           false)
         (OptimizeMustUseDecision
           "compiler_optimize"
-          "OptBceVersionGuardResult"
-          false)
-        (OptimizeMustUseDecision "compiler_optimize" "OptBceMbFarResult" false)
-        (OptimizeMustUseDecision "compiler_optimize" "OptBceHoistResult" false)
-        (OptimizeMustUseDecision
-          "compiler_optimize"
           "OptGepOffsetPreheaderResult"
           false)
         (OptimizeMustUseDecision
@@ -280,7 +274,6 @@
         (OptimizeMustUseDecision "compiler_optimize" "OptLftrMaybePlan" false)
         (OptimizeMustUseDecision "compiler_optimize" "OptRangeMergePlan" false)
         (OptimizeMustUseDecision "compiler_optimize" "OptUcePlan" false)
-        (OptimizeMustUseDecision "compiler_optimize" "OptBceMbPreCheck" false)
         (OptimizeMustUseDecision "compiler_optimize" "OptBgMaybeCheck" false)
         (OptimizeMustUseDecision "compiler_optimize" "OptBgSeqPlan" false)
         (OptimizeMustUseDecision "compiler_optimize" "OptBgBoundPlan" false)
