@@ -1,0 +1,256 @@
+# A macro body gives the same result when its package's native TLCI code runs it
+# as when source CTFE does (#12475). `macros.tl` is both a dependency's module,
+# which runs natively where the producer supports the body, and a module of the
+# consumer, which runs in source CTFE. Native scalars are i64, so a body with
+# another integer type must fall back to source CTFE.
+do none
+target -
+opt -
+
+case macro-scalar-routes
+file producer/typelisp.pkg
+(package (name "producer") (version "1.0.0") (kind "lib"))
+end-file
+file producer/src/lib.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defmacro (let-u8) : i64
+  (let [x : u8 255] [y : u8 (+ x 1)] (comptime.expr-int (cast y : i64))))
+(defmacro (let-u16) : i64
+  (let [x : u16 0] [y : u16 (- x 1)] (comptime.expr-int (cast y : i64))))
+(defmacro (let-u32) : i64
+  (let [x : u32 65536] [y : u32 (* x 65537)] (comptime.expr-int (cast y : i64))))
+(defmacro (let-u64) : i64
+  (let [x : u64 0] [y : u64 (- x 1)] (if (> y 5) `1 `2)))
+(defmacro (let-i8) : i64
+  (let [x : i8 -128] [y : i8 (- x 1)] (comptime.expr-int (cast y : i64))))
+(defmacro (let-i16) : i64
+  (let [x : i16 32767] [y : i16 (+ x 1)] (comptime.expr-int (cast y : i64))))
+(defmacro (let-i32) : i64
+  (let [x : i32 2147483647] [y : i32 (+ x 1)] (comptime.expr-int (cast y : i64))))
+(defmacro (let-untyped-copy) : i64
+  (let [x : u8 255] [z x] [y (+ z 1)] (comptime.expr-int (cast y : i64))))
+(defmacro (let-nested) : i64
+  (let [x : i64 1] (let [z : u8 255] [w : i64 (cast (+ z 1) : i64)] (comptime.expr-int (+ w x)))))
+(defmacro (if-operand) : i64
+  (let [x : i32 2147483647] (if (< (+ x 1) 0) `1 `2)))
+(defmacro (match-operand) : i64
+  (let [x : u8 255] (match (cast (+ x 1) : i64) [0 `10] [256 `11] [_ `12])))
+(defmacro (bool-operand) : i64
+  (let [x : u8 255] [b : bool (= (+ x 1) 0)] (if b `1 `2)))
+(defmacro (set-u8) : i64
+  (let [x : u8 255] (set! x (+ x 1)) (comptime.expr-int (cast x : i64))))
+(defmacro (while-u8) : i64
+  (let [x : u8 250] [i : i64 0] (while (> x 0) (set! x (+ x 1)) (set! i (+ i 1))) (comptime.expr-int i)))
+(defmacro (cast-u8) : i64
+  (let [x : i64 300] (comptime.expr-int (cast (cast x : u8) : i64))))
+(defmacro (cast-char) : i64
+  (let [x : i64 300] (comptime.expr-int (cast (cast x : char) : i64))))
+(defmacro (ann-u8) : i64
+  (let [x (ann 255 : u8)] (comptime.expr-int (cast (+ x 1) : i64))))
+(defmacro (operand-u8 [e : Expr]) : i64
+  (match e [(comptime.Expr.Int n) (let [y : u8 (cast n : u8)] (comptime.expr-int (cast y : i64)))] [_ `0]))
+(defmacro (unquote-u8) : i64
+  (let [x : u8 255] `(+ 7 ,(comptime.expr-int (cast (+ x 1) : i64)))))
+(defmacro (div-u64) : i64
+  (let [x : u64 18446744073709551615] (comptime.expr-int (cast (/ x 6148914691236517205) : i64))))
+(defmacro (rem-u64) : i64
+  (let [x : u64 18446744073709551615] (comptime.expr-int (cast (% x 10) : i64))))
+(defmacro (shr-u64) : i64
+  (let [x : u64 18446744073709551615] (comptime.expr-int (cast (shr x 60) : i64))))
+(defmacro (shl-u8) : i64
+  (let [x : u8 255] (comptime.expr-int (cast (shl x 4) : i64))))
+(defmacro (literal-let) : i64
+  (let [x 2147483647] (if (< (+ x 1) 0) `1 `2)))
+(defmacro (literal-while) : i64
+  (let [x 2147483600] [i : i64 0] (while (> x 0) (set! x (+ x 10)) (set! i (+ i 1))) (comptime.expr-int i)))
+(defmacro (literal-if-let [e : Expr]) : i64
+  (let [x (if (comptime.expr-string? e) 0 2147483647)] (if (< (+ x 1) 0) `1 `2)))
+(defmacro (literal-if-compare [e : Expr]) : i64
+  (if (< (+ (if (comptime.expr-string? e) 0 2147483647) 1) 0) `1 `2))
+(defmacro (literal-if-match [e : Expr]) : i64
+  (match (* (if (comptime.expr-string? e) 0 65536) 65536) [0 `3] [_ `4]))
+(defmacro (literal-if-cast [e : Expr]) : i64
+  (let [x : i64 (cast (+ (if (comptime.expr-string? e) 0 2147483647) 1) : i64)] (if (< x 0) `1 `2)))
+(defmacro (literal-match-compare) : i64
+  (let [k : String "b"] (if (< (+ (match k ["a" 1] [_ 2147483647]) 1) 0) `1 `2)))
+(defmacro (literal-cast) : i64
+  (comptime.expr-int (cast (+ 2147483647 1) : i64)))
+(defmacro (literal-compare) : i64
+  (if (< (+ 2147483647 1) 0) `1 `2))
+(defmacro (cast-literal-compare) : i64
+  (if (< (+ (cast 2147483647 : i64) 1) 0) `1 `2))
+(defmacro (cast-literal-match) : i64
+  (match (* (cast 65536 : i64) 65536) [0 `3] [_ `4]))
+(defmacro (i64-if [e : Expr]) : i64
+  (let [x : i64 (+ (if (comptime.expr-string? e) 0 2147483647) 1)] (if (< x 0) `1 `2)))
+(defmacro (i64-add) : i64
+  (let [x : i64 9223372036854775807] [y : i64 (+ x 1)] (if (< y 0) `1 `2)))
+(defmacro (i64-sub) : i64
+  (let [x : i64 -9223372036854775807] [y : i64 (- x 2)] (if (> y 0) `1 `2)))
+(defmacro (i64-mul) : i64
+  (let [x : i64 9223372036854775807] (comptime.expr-int (* x 2))))
+(defmacro (i64-set) : i64
+  (let [x : i64 9223372036854775807] (set! x (+ x 1)) (if (< x 0) `1 `2)))
+(defmacro (i64-char) : i64
+  (let [s : String "Az"] [c (string.string-ref s 1)] (comptime.expr-int (- (cast c : i64) 48))))
+(defmacro (text-u8) : String
+  (let [x : u8 255] (comptime.expr-string (comptime.int->string (cast (+ x 1) : i64)))))
+(defmacro (text-u64) : String
+  (let [x : u64 18446744073709551615] (comptime.expr-string (comptime.int->string (cast x : i64)))))
+(defmacro (text-literal-cast) : String
+  (comptime.expr-string (comptime.int->string (cast (* 65536 65537) : i64))))
+(defmacro (text-i64) : String
+  (let [x : i64 -9223372036854775807] (comptime.expr-string (comptime.int->string (- x 1)))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (producer "../producer")))
+end-file
+file app/src/main.tl
+(import stdlib.io)
+(import stdlib.string)
+(import producer.src.lib as native)
+(import macros as source)
+(define (check [name : String] [native : i64] [source : i64] [want : i64]) : i64
+  (if (and (= native want) (= source want))
+    0
+    (begin
+      (io.println "{}: native {}, source {}, want {}" name native source want)
+      1)))
+(define (check-text [name : String] [native : String] [source : String] [want : String]) : i64
+  (if (and (string.eq native want) (string.eq source want))
+    0
+    (begin
+      (io.println "{}: native {}, source {}, want {}" name native source want)
+      1)))
+(define (main) : i64
+  (let [bad : i64 0]
+    (+= bad (check "let-u8" (native.let-u8) (source.let-u8) 0))
+    (+= bad (check "let-u16" (native.let-u16) (source.let-u16) 65535))
+    (+= bad (check "let-u32" (native.let-u32) (source.let-u32) 65536))
+    (+= bad (check "let-u64" (native.let-u64) (source.let-u64) 1))
+    (+= bad (check "let-i8" (native.let-i8) (source.let-i8) 127))
+    (+= bad (check "let-i16" (native.let-i16) (source.let-i16) -32768))
+    (+= bad (check "let-i32" (native.let-i32) (source.let-i32) -2147483648))
+    (+= bad (check "let-untyped-copy" (native.let-untyped-copy) (source.let-untyped-copy) 0))
+    (+= bad (check "let-nested" (native.let-nested) (source.let-nested) 1))
+    (+= bad (check "if-operand" (native.if-operand) (source.if-operand) 1))
+    (+= bad (check "match-operand" (native.match-operand) (source.match-operand) 10))
+    (+= bad (check "bool-operand" (native.bool-operand) (source.bool-operand) 1))
+    (+= bad (check "set-u8" (native.set-u8) (source.set-u8) 0))
+    (+= bad (check "while-u8" (native.while-u8) (source.while-u8) 6))
+    (+= bad (check "cast-u8" (native.cast-u8) (source.cast-u8) 44))
+    (+= bad (check "cast-char" (native.cast-char) (source.cast-char) 44))
+    (+= bad (check "ann-u8" (native.ann-u8) (source.ann-u8) 0))
+    (+= bad (check "operand-u8" (native.operand-u8 300) (source.operand-u8 300) 44))
+    (+= bad (check "unquote-u8" (native.unquote-u8) (source.unquote-u8) 7))
+    (+= bad (check "div-u64" (native.div-u64) (source.div-u64) 3))
+    (+= bad (check "rem-u64" (native.rem-u64) (source.rem-u64) 5))
+    (+= bad (check "shr-u64" (native.shr-u64) (source.shr-u64) 15))
+    (+= bad (check "shl-u8" (native.shl-u8) (source.shl-u8) 240))
+    (+= bad (check "literal-let" (native.literal-let) (source.literal-let) 1))
+    (+= bad (check "literal-while" (native.literal-while) (source.literal-while) 5))
+    (+= bad (check "literal-if-let" (native.literal-if-let 7) (source.literal-if-let 7) 1))
+    (+= bad (check "literal-if-compare" (native.literal-if-compare 7) (source.literal-if-compare 7) 1))
+    (+= bad (check "literal-if-match" (native.literal-if-match 7) (source.literal-if-match 7) 3))
+    (+= bad (check "literal-if-cast" (native.literal-if-cast 7) (source.literal-if-cast 7) 1))
+    (+= bad (check "literal-match-compare" (native.literal-match-compare) (source.literal-match-compare) 1))
+    (+= bad (check "literal-cast" (native.literal-cast) (source.literal-cast) -2147483648))
+    (+= bad (check "literal-compare" (native.literal-compare) (source.literal-compare) 1))
+    (+= bad (check "cast-literal-compare" (native.cast-literal-compare) (source.cast-literal-compare) 2))
+    (+= bad (check "cast-literal-match" (native.cast-literal-match) (source.cast-literal-match) 4))
+    (+= bad (check "i64-if" (native.i64-if 7) (source.i64-if 7) 2))
+    (+= bad (check "i64-add" (native.i64-add) (source.i64-add) 1))
+    (+= bad (check "i64-sub" (native.i64-sub) (source.i64-sub) 1))
+    (+= bad (check "i64-mul" (native.i64-mul) (source.i64-mul) -2))
+    (+= bad (check "i64-set" (native.i64-set) (source.i64-set) 1))
+    (+= bad (check "i64-char" (native.i64-char) (source.i64-char) 74))
+    (+= bad (check-text "text-u8" (native.text-u8) (source.text-u8) "0"))
+    (+= bad (check-text "text-u64" (native.text-u64) (source.text-u64) "-1"))
+    (+= bad (check-text "text-literal-cast" (native.text-literal-cast) (source.text-literal-cast) "65536"))
+    (+= bad (check-text "text-i64" (native.text-i64) (source.text-i64) "-9223372036854775808"))
+    bad))
+end-file
+cwd {{dir}}/app
+sh cp "{{dir}}/producer/src/lib.tl" "{{dir}}/app/src/macros.tl"
+run build --opt-level 0
+exec "{{dir}}/app/target/dev/app{{exe}}"
+run build --opt-level 1
+exec "{{dir}}/app/target/dev/app{{exe}}"
+run build --opt-level 2
+exec "{{dir}}/app/target/dev/app{{exe}}"
+run build --opt-level s
+exec "{{dir}}/app/target/dev/app{{exe}}"
+# Without this the values above could agree because nothing ran natively, or
+# because a wrong native result happened to match.
+exec "{{compiler}}" expand --manifest-path typelisp.pkg --message-format json > "{{dir}}/routes.ndjson"
+sh jq -e -s '[.[] | select(.kind == "macro-invocations") | .invocations[] | select(.macro | startswith("producer.")) | select(.route == "native-tlci") | .macro | sub(".*/"; "")] == ["literal-cast","literal-compare","cast-literal-compare","cast-literal-match","i64-if","i64-add","i64-sub","i64-mul","i64-set","i64-char","text-literal-cast","text-i64"]' "{{dir}}/routes.ndjson" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "macro-invocations") | .invocations[] | select(.macro | startswith("macros")) | .route] | length == 44 and all(. == "source-ctfe")' "{{dir}}/routes.ndjson" >/dev/null
+
+# Division stays in source CTFE, which rejects a zero divisor and the minimum
+# value divided by -1. A dependency's macro reports the same errors.
+case macro-division-errors
+file producer/typelisp.pkg
+(package (name "producer") (version "1.0.0") (kind "lib"))
+end-file
+file producer/src/lib.tl
+(import stdlib.comptime)
+(defmacro (div-zero) : i64
+  (let [x : i64 5] [z : i64 0] (comptime.expr-int (/ x z))))
+(defmacro (rem-zero-u8) : i64
+  (let [x : u8 5] [z : u8 0] (comptime.expr-int (cast (% x z) : i64))))
+(defmacro (div-min) : i64
+  (let [x : i64 (- -9223372036854775807 1)] [z : i64 -1] (comptime.expr-int (/ x z))))
+(defmacro (rem-min-i32) : i64
+  (let [x : i32 -2147483648] [z : i32 -1] (comptime.expr-int (cast (% x z) : i64))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (producer "../producer")))
+end-file
+file div-zero.tl
+(import producer.src.lib as producer)
+(define (main) : i64 (producer.div-zero))
+end-file
+file rem-zero-u8.tl
+(import producer.src.lib as producer)
+(define (main) : i64 (producer.rem-zero-u8))
+end-file
+file div-min.tl
+(import producer.src.lib as producer)
+(define (main) : i64 (producer.div-min))
+end-file
+file rem-min-i32.tl
+(import producer.src.lib as producer)
+(define (main) : i64 (producer.rem-min-i32))
+end-file
+cwd {{dir}}/app
+sh cp "{{dir}}/div-zero.tl" "{{dir}}/app/src/main.tl"
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains division by zero in comptime
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains division by zero in comptime
+sh cp "{{dir}}/rem-zero-u8.tl" "{{dir}}/app/src/main.tl"
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains modulo by zero in comptime
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains modulo by zero in comptime
+sh cp "{{dir}}/div-min.tl" "{{dir}}/app/src/main.tl"
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains signed division overflow in comptime (minimum value divided by -1)
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains signed division overflow in comptime (minimum value divided by -1)
+sh cp "{{dir}}/rem-min-i32.tl" "{{dir}}/app/src/main.tl"
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains signed remainder overflow in comptime (minimum value modulo -1)
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains signed remainder overflow in comptime (minimum value modulo -1)
