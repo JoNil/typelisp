@@ -282,12 +282,22 @@
         (- tls.end tls.start)
         tls.alignment))))
 
-(define (plan-selected! [g : (&mut g graph.Graph)] [entry : i64]) : plan.ResultPlan
+(define (plan-selected!
+  [g : (&mut g graph.Graph)]
+  [entry : i64]
+  [compact? : bool]) : plan.ResultPlan
   (try (backtrace.prepare! g))
   (let
     [frames : unwind.Prepared (try (unwind.prepare! g))]
     [tables : sframe.Prepared (try (sframe.prepare! g))]
-    [p : plan.Plan (try (plan.plan! g entry))]
+    [p : plan.Plan
+      (try
+        (plan.plan!
+          g
+          entry
+          (if compact?
+            plan.compact-align
+            plan.page)))]
     (try
       (unwind.relocate!
         g
@@ -391,7 +401,8 @@
   [entry-name : (& str)]
   [policy : build_id.Policy]
   [manifest : (& bytes)]
-  [profile : (& bytes)]) : ResultImage
+  [profile : (& bytes)]
+  [compact? : bool]) : ResultImage
   (match policy
     [(build_id.Required kind)
       (unless
@@ -408,7 +419,7 @@
       (plan.retain-bounded! g)
       (try (graph.mark! g)))
     (let
-      [p : plan.Plan (try (plan-selected! g entry))]
+      [p : plan.Plan (try (plan-selected! g entry compact?))]
       [metadata : tables.Tables (try (tables.build g (& p)))]
       [out : (__tl_dyn-array u8) (try (emit g (& p) (& metadata)))]
       (try (verify.structure (& out) (& p)))

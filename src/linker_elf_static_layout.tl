@@ -5,6 +5,7 @@
 (import compiler_object_layout as layout)
 (import linker_gc_core as gc)
 (import stdlib.iterator)
+(import stdlib.math)
 (import stdlib.sort)
 (import (sort.vec i64) as array_sort)
 (import stdlib.str_cat_runtime as cat)
@@ -18,6 +19,11 @@
   4096)
 (define max-image : i64
   build_id.max-image)
+
+;; -Os file alignment. It keeps bit 6 of code addresses independent of `.rodata`
+;; size: one realistic program ran 1.6x slower with that bit flipped.
+(define compact-align : i64
+  128)
 
 ;; PT_GNU_EH_FRAME follows the optional PT_TLS, and PT_GNU_SFRAME follows
 ;; both as the last program header.
@@ -60,8 +66,8 @@
     [else input.tbss]))
 
 ;; Ranges and graph offsets are always relative virtual addresses. Each load
-;; starts on a virtual page of its own, but the file packs them: a load's
-;; address is only congruent to its file position modulo the page (`plan!`).
+;; starts on a virtual page of its own; its address is only congruent to its
+;; file position modulo the page (`plan!`), so the file can pack the loads.
 ;; The first load, the read-only classes, has file position = address. RW
 ;; precedes text when it occupies no file bytes.
 (define (zero-rw? [p : (& Plan)]) : bool
@@ -524,7 +530,7 @@
     [cursor : i64 (try (place-arrays! g p (&mut placed) start))]
     (place-sections! g input.data (& placed) cursor)))
 
-(define (plan! [g : (&mut g graph.Graph)] [entry : i64]) : ResultPlan
+(define (plan! [g : (&mut g graph.Graph)] [entry : i64] [file-align : i64]) : ResultPlan
   (let
     [p : Plan
       (Plan
@@ -606,16 +612,10 @@
           [class : i64 (array-ref order pos)]
           [a : i64 (array-ref p.ranges class).alignment]
           ;; `.text` and `.data` each start a load, on the next free page at
-          ;; the page offset of its packed, cache-line aligned file position.
+          ;; the page offset of its file position.
           (when
             (or (= class input.code) (= class input.data))
-            (set!
-              file
-              (align
-                file
-                (if (> a 64)
-                  a
-                  64)))
+            (set! file (align file (math.i64-max a file-align)))
             ;; Inputs are at most page aligned (`input.add-object!`).
             (set! cursor (+ (align cursor page) (% file page)))
             (if (= class input.code)

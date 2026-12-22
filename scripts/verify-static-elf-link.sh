@@ -34,12 +34,13 @@ llvm_strip=$(command -v llvm-strip || command -v llvm-strip-18) ||
     { echo 'llvm-strip is required' >&2; exit 1; }
 
 # The loads are congruent modulo their page alignment, never writable and
-# executable, share no virtual page and are packed in the file: fewer than
-# `gap` (default 64) padding bytes precede each one that has file bytes.
+# executable, share no virtual page and are packed in the file: each one that
+# has file bytes starts at the next multiple of `gap`, by default the -Os
+# alignment of 128. Other levels align to a page.
 packed_loads() {
     readelf -Wl "$1" |
         awk '$1 == "LOAD" {f = ""; for (i = 7; i < NF; i++) f = f $i; print $2, $3, $5, $6, f, $NF}' | (
-        gap=${2:-64}
+        gap=${2:-128}
         loads=0 end=0 last_page=-1
         while read -r offset address filesz memsz flags align; do
             test "$align" = 0x1000
@@ -51,6 +52,7 @@ packed_loads() {
             if test "$((filesz))" -gt 0; then
                 test "$((offset - end))" -ge 0
                 test "$((offset - end))" -lt "$gap"
+                test "$((offset % gap))" = 0
                 end=$((offset + filesz))
             fi
             last_page=$(((address + memsz - 1) / 4096))
@@ -67,7 +69,7 @@ stripped_images() {
     "$llvm_strip" -o "$1.llvm-stripped" "$1"
     for image in "$1" "$1.stripped" "$1.llvm-stripped"; do
         "$RUN/driver" --validate-image "$image"
-        packed_loads "$image" "${2:-64}"
+        packed_loads "$image" "${2:-128}"
     done
 }
 
@@ -181,7 +183,8 @@ for source in "$RUN/argv.tl" tests/integration/runtime_panic_site_trap.tl tests/
     grep -Eq 'GNU_STACK .* RW ' "$RUN/layout"
     grep -q ' TLS ' "$RUN/layout"
     if grep -Eq 'RWE|INTERP|DYNAMIC' "$RUN/layout"; then exit 1; fi
-    stripped_images "$binary"
+    # The default level pads each load to a file page.
+    stripped_images "$binary" 4096
     for image in "$binary.stripped" "$binary.llvm-stripped"; do
         capture "$RUN/s" "$image" hello
         for field in out err status; do cmp "$RUN/a.$field" "$RUN/s.$field"; done
@@ -753,6 +756,7 @@ space: .zero 16
 ASM
 as -mx86-used-note=no "$RUN/mutation.s" -o "$RUN/mutation.o"
 "$RUN/driver" --mutations "$RUN/mutation.o"
+"$RUN/driver" --mutations "$RUN/mutation.o" compact
 
 # Layout only: .text contains an address and TPOFF32, never execute it.
 # GNU strip ends RW at the last non-TLS byte. The gap belongs to NOBITS
@@ -776,7 +780,7 @@ space: $init
 word: .zero 16
 ASM
         as -mx86-used-note=no "$stem.s" -o "$stem.o"
-        "$RUN/driver" "$stem.o" '' "$stem.bin"
+        "$RUN/driver" "$stem.o" '' "$stem.bin" compact
         stripped_images "$stem.bin"
         for image in "$stem.bin" "$stem.bin.stripped" "$stem.bin.llvm-stripped"; do
             readelf -WSlx .text "$image" > "$RUN/layout"
@@ -859,8 +863,8 @@ printf '\n.section .init_array,"aw",@init_array\n.quad 0\n' >> "$RUN/constructor
 for case_name in zero relocated mixed tls-gap mixed-gap constructor; do
     stem="$RUN/$case_name"
     as -mx86-used-note=no "$stem.s" -o "$stem.o"
-    "$RUN/driver" "$stem.o" '' "$stem.bin"
-    "$RUN/driver" --mutations "$stem.o"
+    "$RUN/driver" "$stem.o" '' "$stem.bin" compact
+    "$RUN/driver" --mutations "$stem.o" compact
     if test "$case_name" = zero || test "$case_name" = tls-gap; then
         readelf -WS "$stem.bin" | grep -Eq '\.data +NOBITS '
         compact_image "$stem.bin" 42 ''
@@ -885,11 +889,11 @@ packed_case() {
     stem="$RUN/packed-$1"
     cat > "$stem.s"
     as -mx86-used-note=no "$stem.s" -o "$stem.o"
-    "$RUN/driver" "$stem.o" '' "$stem.bin"
-    "$RUN/driver" --mutations "$stem.o"
-    stripped_images "$stem.bin" "${2:-64}"
+    "$RUN/driver" "$stem.o" '' "$stem.bin" compact
+    "$RUN/driver" --mutations "$stem.o" compact
+    stripped_images "$stem.bin" "${2:-128}"
     for image in "$stem.bin" "$stem.bin.stripped" "$stem.bin.llvm-stripped"; do
-        test "${2:-64}" != 64 || test "$(wc -c < "$image")" -lt 4096
+        test "${2:-128}" != 128 || test "$(wc -c < "$image")" -lt 4096
         capture "$RUN/packed" "$image"
         test "$(cat "$RUN/packed.status")" = 42
     done
@@ -961,6 +965,19 @@ capture "$RUN/bad" "$RUN/driver" "$RUN/over-aligned.o" '' "$RUN/bad-image"
 test "$(cat "$RUN/bad.status")" != 0
 grep -q 'ELF section exceeds layout limits' "$RUN/bad.err"
 test ! -e "$RUN/bad-image"
+
+# Only -Os packs, and a package relinks when just the level changes.
+mkdir -p "$RUN/levels/src"
+printf '(package (name "levels") (version "0.1.0") (kind "bin") (entry "src/main.tl"))\n' > "$RUN/levels/typelisp.pkg"
+printf '(define (main) : i64 42)\n' > "$RUN/levels/src/main.tl"
+for row in '2 4096' 's 128' '0 4096' 's 128'; do
+    set -- $row
+    denied "$TL" build --manifest-path "$RUN/levels/typelisp.pkg" --opt-level "$1" >/dev/null
+    level_image=$(find "$RUN/levels/target" -type f -name levels)
+    packed_loads "$level_image" "$2"
+    capture "$RUN/level" "$level_image"
+    test "$(cat "$RUN/level.status")" = 42
+done
 
 # A start/stop marker is provided only for an actual live output table.
 cat > "$RUN/no-table.s" <<'ASM'
@@ -1123,7 +1140,7 @@ if test -n "$ctor_cc"; then
     ld -r "$RUN/ctor1.o" "$RUN/ctor2.o" "$RUN/ctor3.o" -o "$RUN/ctor.o"
     ar crs "$RUN/ctor.a" "$RUN/ctor4.o"
     ld -static -e _tl_start --gc-sections "$RUN/ctor.o" "$RUN/ctor.a" -o "$RUN/ctor.gnu"
-    "$RUN/driver" "$RUN/ctor.o" "$RUN/ctor.a" "$RUN/ctor.internal"
+    "$RUN/driver" "$RUN/ctor.o" "$RUN/ctor.a" "$RUN/ctor.internal" compact
     "$RUN/ctor.gnu" > "$RUN/ctor.gnu.out"
     "$RUN/ctor.internal" > "$RUN/ctor.internal.out"
     test "$(cat "$RUN/ctor.gnu.out")" = '-:1 -:3 | 5:3 10:2 101:1 200:1 200:2 200:4 65535:1 -:1 -:2 -:3 -:4 | f-:3 f-:1 f200:2 f101:4 f101:1 '

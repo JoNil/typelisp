@@ -4713,6 +4713,7 @@
 
 (define (build-package-link-assembly
   [tools : (& native_tools.SourceToolBindings)]
+  [opt-level : i64]
   [debug? : bool]
   [kind : load.CompilerPkgKind]
   [name : (& str)]
@@ -4735,6 +4736,7 @@
         (string.copy obj-path)
         (string.copy artifact-path)
         link-inputs
+        opt-level
         debug?
         pdb-name
         external-fallback
@@ -8150,6 +8152,7 @@
                       [(Ok)
                         (build-package-link-assembly
                           tools
+                          opt-level
                           debug
                           kind
                           (& name)
