@@ -210,6 +210,54 @@ file limit.tl
     0))
 end-file
 
+file twice.tl
+(import stdlib.io)
+(import stdlib.iterator)
+
+(defstruct Row
+  (a i64)
+  (b i64)
+  (c i64))
+
+(define rows : (MutPtr Row)
+  (unsafe
+    (ptr-null : (MutPtr Row))))
+
+(define (sum [n : i64] [next : (MutPtr Row)]) : i64
+  (let
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i n)
+      (set!
+        s
+        (+
+          (* s 3)
+          (unsafe
+            (ptr-read (ptr-offset rows (* i 2)))).b))
+      (when (= i 1) (set! rows next))
+      (+= i 1))
+    s))
+
+(define (main) : i64
+  (let
+    [first : (__tl_dyn-array Row) (__tl_make-array Row 8)]
+    [second : (__tl_dyn-array Row) (__tl_make-array Row 8)]
+    (for [k (iterator.range 0 8)]
+      (set! (array-ref first k) (Row k (+ k 10) k))
+      (set! (array-ref second k) (Row k (+ k 1000) k)))
+    (set!
+      rows
+      (unsafe
+        (__tl_array-data first)))
+    (io.println
+      "moved={}"
+      (sum
+        (+ (io.arg-count) 3)
+        (unsafe
+          (__tl_array-data second))))
+    0))
+end-file
+
 case induction-global-pointer-write
 source {{work}}/write.tl
 do build-run
@@ -241,3 +289,9 @@ exit 0
 stdout contains direct=9
 stdout contains called=12
 stdout contains last=11 0
+
+case induction-global-pointer-twice
+source {{work}}/twice.tl
+do build-run
+exit 0
+stdout contains moved=4396

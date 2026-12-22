@@ -261,11 +261,6 @@
   [name : (& name str)]) : TliHydrateResult
   (tli-catalog-hydrate-inner! catalog name true))
 
-;; CLI preflight precedes the compile job's effective cfg selection. Consume
-;; this catalog so records verified here never enter the job's cfg cache.
-(define (tli-catalog-check-prelude [catalog : TliCatalog]) : TliHydrateResult
-  (tli-catalog-hydrate-inner! (&mut catalog) "stdlib.core_macros" false))
-
 ;; Transfer decoded storage without pre-marking any multi-catalog traversal
 ;; states. The multi-catalog still walks pins and computes its own postorder.
 (define (tli-catalog-decoded-flags [catalog : (& TliCatalog)]) : (__tl_dyn-array

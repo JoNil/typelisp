@@ -12089,6 +12089,22 @@
       (set! b.rows.len row)
       j)))
 
+;; Whatever enters the block of a tramp (tramp 0's is `first`) enters its
+;; `mir-blk` instead: a stub `share-abort-stub!` emptied has no label or bytes,
+;; and may end the function. A check may be a `jmp` here (`compact-block-xmm!`).
+(define (enter-shared-stubs!
+  [b : (&mut mo.MirFnBuilder)]
+  [first : i64]
+  [tramps : (& phi_tramps.Vec)]) : unit
+  (for [i (it.range 0 b.instrs.len)]
+    (let
+      [t : i64 (- (mo.mir-instr-block (& (array-ref b.instrs.slots i))) first)]
+      (when
+        (and (>= t 0) (< t tramps.len))
+        (mo.mir-instr-set-block!
+          (&mut (array-ref b.instrs.slots i))
+          (array-ref tramps.slots t).mir-blk)))))
+
 ;; Jump to a new cold abort stub for instruction `ii` when `cc` fails.
 (define (jcc-abort!
   [b : (&mut mo.MirFnBuilder)]
@@ -19036,13 +19052,7 @@
       (set! (array-ref hit k) false))
     (for [i (it.range 0 b.instrs.len)]
       (let
-        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
-        [op : i64 (cast ins.op : i64)]
-        [t : i64
-          (cond
-            [(or (= op mo.mir-op-jmp) (= op mo.mir-op-jcc)) ins.imm]
-            [(= op mo.mir-op-blk-label) (bit-and ins.imm 0xfffff)]
-            [else -1])]
+        [t : i64 (mo.mir-instr-block (& (array-ref b.instrs.slots i)))]
         (when (and (>= t 0) (< t n)) (set! (array-ref hit t) true))))
     hit))
 
@@ -21000,16 +21010,7 @@
                     ret-gp
                     (mo.mir-fn-builder-clobber-gp-in b t0 b.instrs.len)))))))
         (+= ti 1)))
-    ;; Checks jump to their tramp's stub; an emptied block has no label or bytes.
-    (for [i (it.range 0 b.instrs.len)]
-      (let
-        [x : mo.MirInstr (array-ref b.instrs.slots i)]
-        [t : i64 (- x.imm (+ (array-length ctx.order) ctx.boff))]
-        (when
-          (and (= (cast x.op : i64) mo.mir-op-jcc) (>= t 0) (< t tramps.len))
-          (set!
-            (array-ref b.instrs.slots i).imm
-            (array-ref tramps.slots t).mir-blk))))
+    (enter-shared-stubs! b (+ (array-length ctx.order) ctx.boff) (& tramps))
     ;; Keep `.word` case offsets of a compact table within 16 bits.
     (when
       (and ctx.compact? (> b.instrs.len 2000))

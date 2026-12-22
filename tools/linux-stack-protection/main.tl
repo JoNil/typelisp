@@ -90,7 +90,8 @@
           (build.SourceToolProgram.Source
             search
             (cfg.sym-i64-empty)
-            build.SourceToolLint.Disabled)
+            build.SourceToolLint.Disabled
+            false)
           (be_state.CompilerBackendTarget.Linux)
           (string.>int (io.arg 3))
           (be_state.CompilerBackendMode.Scalar)
