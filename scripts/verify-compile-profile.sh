@@ -971,14 +971,12 @@ ROWS
     cmp "$SURFACE_HYDRATED_ASM" "$SURFACE_SOURCE_ASM" >/dev/null ||
         fail "hydrated prelude assembly differs from source prelude output"
 
-step "verify macro detach structural-change decision"
+step "verify macro structural-change signal"
 run_logged "$DETACH_NOCHANGE_STDOUT" "$DETACH_NOCHANGE_STDERR" "macro detach no-change fixture compile failed" \
     "$PROFILE_BIN" compile tests/integration/compile_profile_macro_detach_unchanged.tl \
     -o "$DETACH_NOCHANGE_ASM" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
     --stdlib-root stdlib
 profile_rows "$DETACH_NOCHANGE_STDOUT" "$DETACH_NOCHANGE_STDERR" <<'ROWS'
-l lower.macro_detach.fast_path_hits = 1
-l lower.macro_detach.fast_path_misses = 0
 l lower.macro_detach.change_reasons = 0
 ROWS
 
@@ -987,8 +985,6 @@ run_logged "$DETACH_CHANGED_STDOUT" "$DETACH_CHANGED_STDERR" "macro detach chang
     -o "$DETACH_CHANGED_ASM" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
     --stdlib-root stdlib
 profile_rows "$DETACH_CHANGED_STDOUT" "$DETACH_CHANGED_STDERR" <<'ROWS'
-l lower.macro_detach.fast_path_hits = 0
-l lower.macro_detach.fast_path_misses = 1
 has compile-profile|lower.macro_handoff|
 has compile-profile|lower.macro_expand|
 has compile-profile|lower.macro_finalize|

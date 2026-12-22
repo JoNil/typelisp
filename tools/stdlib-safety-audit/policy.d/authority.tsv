@@ -11,7 +11,6 @@ authority	surface:>	builtin/ctfe,lsp/hover/lsp-builtin-hover,parser/dispatch,par
 authority	surface:>=	builtin/ctfe,lsp/hover/lsp-builtin-hover,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 authority	surface:__tl_array-data	parser/dispatch,parser/expression,typechecker/unsafe-context/tc-array-data-type	-	-	compiler-private	unsafe	unassessed	src/compiler_parse_core.tl	UnsafeContext	borrow-escape	Keep array backing storage live and prevent reallocation or conflicting access.	-	-	expression	parse	src/compiler_parse_core.tl
 authority	surface:__tl_array-length	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-authority	surface:__tl_array-push!	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 authority	surface:__tl_array-set!	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 authority	surface:__tl_array-take!	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 authority	surface:__tl_box-get	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl

@@ -15,18 +15,13 @@
 (define (wrap [a : arena.Arena]) : Holder
   (Holder a 1))
 
-(define (apply-to
-  [f : (-> (& Holder) bool i64)]
-  [h : (& Holder)]
-  [store? : bool]) : i64
-  (f h store?))
-
 (define (main) : i64
   (let
     [o (arena.make)]
     [h (wrap o)]
     [other (Holder (arena.current) 2)]
-    [state (Holder (arena.current) 3)]
+    [kept (Holder (arena.current) 3)]
+    [state (&mut kept)]
     [f
       (lambda ([x : (& Holder)] [store? : bool]) : i64
         (if store?
@@ -36,6 +31,6 @@
           (let
             [t (in-arena state.a (string.append "ab" "cd"))]
             (len (& t)))))]
-    (apply-to f (& h) true)
+    (f (& h) true)
     (arena.destroy-safe! o)
-    (apply-to f (& other) false)))
+    (f (& other) false)))
