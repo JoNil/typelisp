@@ -36432,6 +36432,12 @@
 ;; loop only ever passes 5 round, so the phi is 5. With any other value the
 ;; inputs disagree and it stays a phi.
 (define (opt-uniform-phi-loop-blocks [carried : ir.CompilerIrValue]) : ir.CompilerIrBlockList
+  (opt-uniform-phi-loop-from-blocks (I64 5) carried))
+
+;; The same loop with any entry value.
+(define (opt-uniform-phi-loop-from-blocks
+  [entry-value : ir.CompilerIrValue]
+  [carried : ir.CompilerIrValue]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
     (irt.blocks
       "latch:
@@ -36446,7 +36452,7 @@
         (ir.CompilerIrInstr.Phi
           1
           (ir.compiler-ir-phi-input-seq-prepend
-            (I64 5)
+            entry-value
             (ir.compiler-ir-label "entry")
             (&
               (ir.compiler-ir-phi-input-seq-prepend
@@ -63994,6 +64000,24 @@ done:
           (& (opt-uniform-phi-mixed-join-blocks))))]
     [mixed-join-block : ir.CompilerIrBlock
       (opt-uniform-phi-block-of mixed-join (ir.compiler-ir-label "join"))]
+    ;; A global's cell may change between trips, so a self input keeps the phi.
+    [global-self : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks
+        (opt-uniform-phi-loop-from-blocks
+          (Global (ir.compiler-ir-test-symbol "cell"))
+          (Var 1)))]
+    [global-join : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks
+        (irt.blocks
+          "entry:
+             branch %0, then, else
+           then:
+             jump join
+           else:
+             jump join
+           join:
+             %1 = phi [@cell, then], [@cell, else] : i64
+             return %1"))]
     [chain-pipeline : ir.CompilerIrFunction
       (opt-test-optimize-function
         (ast.ast-node-pool-reader-context-current)
@@ -64119,6 +64143,25 @@ done:
             (opt-count-phi-blocks (ir.compiler-ir-block-list-view mixed-join))
             1))
         21]
+      ;; (d) a global: the phi that carries itself stays, the join still folds.
+      [(not
+          (=
+            (opt-count-phi-blocks (ir.compiler-ir-block-list-view global-self))
+            1))
+        22]
+      [(not
+          (=
+            (opt-count-mov-dst-blocks
+              (ir.compiler-ir-block-list-view global-self)
+              1)
+            0))
+        23]
+      [(not
+          (opt-uniform-phi-folded?
+            (ir.compiler-ir-block-list-view global-join)
+            1
+            (Global (ir.compiler-ir-test-symbol "cell"))))
+        24]
       [(not
           (opt.opt-verify-ok? (& (opt.opt-verify-function (& chain-pipeline)))))
         17]

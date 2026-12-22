@@ -42466,6 +42466,11 @@
 ;; through one of them, so it dominates this block too -- which is why LLVM
 ;; consults `valueDominatesPHI` only for the undef/poison arm.
 ;;
+;; A `Global` is neither: it reads a cell when the phi does. Without a self
+;; input the fold reads it at the same moment as the edges did. With one, the phi
+;; keeps the value of an earlier trip, which the loop may have overwritten in the
+;; cell since, so the phi stays (#12510).
+;;
 ;; `found` doubles as "nothing seen yet" (`No` before the first non-self input)
 ;; and as the answer; a disagreement returns `No` immediately, so the two never
 ;; overlap. All-self-reference inputs leave `No`, which keeps the phi.
@@ -42482,15 +42487,21 @@
   [found : ir.CompilerIrMaybeValue]) : ir.CompilerIrMaybeValue
   (let
     [agreed : ir.CompilerIrMaybeValue found]
+    [self? : bool false]
     (for [index (iterator.range 0 (cast inputs.len : i64))]
       (let
         [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
-        (unless
-          (opt-value-is-var? (& input.value) dst)
+        (if (opt-value-is-var? (& input.value) dst)
+          (set! self? true)
           (if (opt-phi-uniform-agrees? (& agreed) (& input.value))
             (set! agreed (Some (deref (& input.value))))
             (return (No))))))
-    agreed))
+    (match (& agreed)
+      [(Some (or (Global _) (RuntimeGlobal _)))
+        (if self?
+          (No)
+          agreed)]
+      [_ agreed])))
 
 (define (opt-phi-uniform-value
   [inputs : (& ir.CompilerIrPhiInputSeq)]
