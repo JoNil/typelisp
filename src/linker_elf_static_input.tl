@@ -1090,21 +1090,38 @@
 (defstruct MemberState
   (loaded bool)
   (probed bool)
-  (first-hint i64)
   (definitions names.Map))
+
+;; Link each hint to its member's previous one (index + 1, 0 ends), then the
+;; last hint of each member. Only a link that probes a member needs it.
+(define (member-hints [lib : (& (ar.ArArchive input))]) : (__tl_dyn-array i64)
+  (let
+    [count : i64 (array-length lib.hints)]
+    [links : (__tl_dyn-array i64)
+      (__tl_make-array i64 (+ count (array-length lib.members)))]
+    (for [i (iterator.range 0 count)]
+      (let
+        [last : (&mut links i64)
+          (&mut
+            (array-ref links (+ count (array-ref lib.hints i).target.ordinal)))]
+        [prior : i64 (deref last)]
+        (set! (deref last) (+ i 1))
+        (set! (array-ref links i) prior)))
+    links))
 
 ;; Keep only indexed names. The cache is bounded by the ar index even if
 ;; many ELF symbols share offsets into the same string table.
 (define (probe-definitions!
   [state : (&mut MemberState)]
-  [previous : (& (Slice i64))]
+  [links : (& (Slice i64))]
+  [ordinal : i64]
   [lib : (& lib (ar.ArArchive input))]
   [bytes : (& input str)]
   [member-offset : i64]
   [obj : (& o (elf.ElfObject raw))]) : unit
   (set! state.definitions (names.new))
   (let
-    [link : i64 state.first-hint]
+    [link : i64 (array-ref links (+ (array-length lib.hints) ordinal))]
     (while (> link 0)
       (let
         [i : i64 (- link 1)]
@@ -1113,7 +1130,7 @@
           (&mut state.definitions)
           (string.substring bytes hint.name-offset hint.name-size)
           0)
-        (set! link (array-ref previous i)))))
+        (set! link (array-ref links i)))))
   (for [i (iterator.range 0 (array-length obj.symbols))]
     (let
       [s : (& o elf.ElfSymbol) (& (array-ref obj.symbols i))]
@@ -1180,7 +1197,7 @@
         [count : i64 (array-length lib.hints)]
         [states : (__tl_dyn-array MemberState)
           (__tl_make-array MemberState (array-length lib.members))]
-        [previous : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [links : (__tl_dyn-array i64) (__tl_make-array i64 0)]
         [slots : i64
           (let
             [n : i64 1]
@@ -1203,11 +1220,7 @@
           (let
             [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
             [b : i64 (bucket (& q) bytes hint.name-offset hint.name-size)]
-            [state : (&mut states MemberState)
-              (&mut (array-ref states hint.target.ordinal))]
             [head : (&mut q i64) (&mut (array-ref q.heads b))]
-            (set! (array-ref previous i) state.first-hint)
-            (set! state.first-hint (+ i 1))
             (set! (array-ref q.next i) (deref head))
             (set! (deref head) (+ i 1))))
         (schedule! (&mut q) g (& lib) bytes 0 -1)
@@ -1278,9 +1291,13 @@
                       [(ReadObject obj)
                         (when
                           (and (!= prior graph.undefined) (not state.probed))
+                          (when
+                            (= (array-length links) 0)
+                            (set! links (member-hints (& lib))))
                           (probe-definitions!
                             state
-                            (slice-view previous 0 count)
+                            (slice-view links 0 (array-length links))
+                            ordinal
                             (& lib)
                             bytes
                             m.content-offset
