@@ -1428,6 +1428,26 @@
             (cast ins.dst : i64)))]
       [else -1])))
 
+;; The bytes memory instruction `ins` accesses, at most. A vector table form
+;; counts as its whole register, more than a broadcast reads.
+(define (mir-instr-mem-bytes [ins : (& MirInstr)]) : i64
+  (let
+    [op : i64 (cast ins.op : i64)]
+    [cc : i64 (cast ins.cc : i64)]
+    [width : i64 (cast ins.width : i64)]
+    (cond
+      [(or (= op mir-op-load-xmm) (= op mir-op-store-xmm)) 16]
+      [(!= op mir-op-fp) 8]
+      [(= cc mir-fp-vec-mem)
+        (if (>= width mir-fp-evex-width)
+          64
+          width)]
+      [(and
+          (or (= cc mir-fp-load) (= cc mir-fp-store))
+          (= (cast ins.flags : i64) mir-fp-vec-flag))
+        16]
+      [else 8])))
+
 (define (mir-instr-disp [ins : MirInstr]) : i64
   (cond
     [(= (cast ins.src1 : i64) mir-rip-reg)

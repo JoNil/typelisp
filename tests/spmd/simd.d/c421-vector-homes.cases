@@ -1,0 +1,10 @@
+# C421: vectors and lane masks spilled to the frame. A select whose mask and
+# operands are all spilled reloads each into a register of its own.
+target -
+
+case c421-vector-spills-run
+source tests/spmd/c421_vector_spills.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
