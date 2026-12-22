@@ -267,7 +267,7 @@ stderr empty
 in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
 contains stdlib-mode 6:source
 not-contains libstdlib
-in file {{dir}}/kit/target/dev/deps/libkit.a.runtime-inputs
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
 contains stdlib-mode 6:source
 step automatic-package-exe
 exec "{{dir}}/app/target/dev/app{{exe}}"
@@ -288,7 +288,7 @@ stdout contains Doc tests passed: 1 example(s)
 step automatic-library
 exec env TYPELISP_SYSROOT=other "{{compiler}}" build --manifest-path kit/typelisp.pkg --opt-level {{opt}}
 stderr empty
-in file {{dir}}/kit/target/dev/libkit.a.runtime-inputs
+in file {{dir}}/kit/target/dev/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
 contains stdlib-mode 8:prebuilt
 # With the archive back, a dependency cached from the source build is stale.
 step restored-package
@@ -297,7 +297,7 @@ stderr empty
 in file {{dir}}/app/target/dev/app{{exe}}.runtime-inputs
 contains stdlib-mode 8:prebuilt
 contains {{archive}}
-in file {{dir}}/kit/target/dev/deps/libkit.a.runtime-inputs
+in file {{dir}}/kit/target/dev/deps/{{lib-prefix}}kit{{lib-suffix}}.runtime-inputs
 contains stdlib-mode 8:prebuilt
 step restored-package-exe
 exec "{{dir}}/app/target/dev/app{{exe}}"
