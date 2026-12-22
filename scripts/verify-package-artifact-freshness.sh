@@ -236,7 +236,7 @@ check_driver_checked_handoff() {
         route {
             if ($0 ~ /compiler-driver-state-begin-checked-lower!/) begin_calls += 1
             if ($0 ~ /compiler-driver-state-finish-checked-lower!/) finish_calls += 1
-            if ($0 ~ /compiler-lower-checked-dest-pools-(use|clear|abort-uncommitted)!|compiler-driver-state-adopt-pools!/) forbidden += 1
+            if ($0 ~ /compiler-lower-checked-dest-pools-(use|clear)!|compiler-driver-state-adopt-pools!/) forbidden += 1
         }
         owner && $0 ~ /\(arena[.]from-raw-handle \(compiler-driver-state-surface-arena state\)\)/ { retained += 1 }
         END { exit !(routes == 3 && owners == 2 && begin_calls == 3 && finish_calls == 3 && retained == 2 && forbidden == 0) }

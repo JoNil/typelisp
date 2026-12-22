@@ -245,7 +245,8 @@
 
 ;; #9097: a lambda whose only mention of a capture is a dotted field place is
 ;; typed again once that place is rewritten. Shape 0 passes it as an argument
-;; (the Capture rerun) and calls a macro in its body; shape 1 binds it with
+;; (the Capture rerun) and calls a macro in its body, and is rejected once typed
+;; again: that place writes its by-value capture (#12474); shape 1 binds it with
 ;; `let` inside an immediately called lambda (the capture class moves from
 ;; none); shape 2 also captures a move-only value by name (the class moves
 ;; between two closure routes). The `let` shapes keep their macro call in
@@ -285,14 +286,14 @@
       "(define (main) : i64 (add-one 41))\n")))
 
 ;; One check of `source` with inlay hints on: the lambda bodies it typed again
-;; for their captures (-1 when the check fails), the macro transformers it ran,
+;; for their captures (-1 when the check does not accept the source, or, if
+;; `writes-capture?`, reject its capture write), the macro transformers it ran,
 ;; and the hints it recorded for the `u16` binding in the lambda body.
 (cfg
   test
-  (define (compiler-check-capture-retype-profile [source : String]) : (Tuple
-      i64
-      i64
-      i64)
+  (define (compiler-check-capture-retype-profile
+    [source : String]
+    [writes-capture? : bool]) : (Tuple i64 i64 i64)
     (let
       [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
       [hints : tc_core.TcInlayHintState (tc_core.tc-job-state-inlay-hints job)]
@@ -306,8 +307,18 @@
           (svec.new)
           (check_core.compiler-check-language-cfgs)
           job)
-          [(Ok _ _) true]
-          [(Err _ _) false])]
+          [(Ok _ _) (not writes-capture?)]
+          [(Err diagnostics _)
+            (let
+              [diags : cdiag.CompilerDiagnosticList (deref diagnostics)]
+              (and
+                writes-capture?
+                (= (cdiag.compiler-diagnostic-list-count diags) 1)
+                (string.contains
+                  (&
+                    (cdiag.compiler-diagnostic-message
+                      (& (cdiag.compiler-diagnostic-list-get diags 0))))
+                  "lambda cannot assign or mutably borrow captured binding `c.value`")))])]
       [found : i64 0]
       (for [i (iterator.range 0 (tc_core.tc-inlay-hints-size-for-state hints))]
         (when
@@ -328,10 +339,12 @@
     (let
       [typed-again : (Tuple i64 i64 i64)
         (compiler-check-capture-retype-profile
-          (compiler-check-capture-retype-source shape false))]
+          (compiler-check-capture-retype-source shape false)
+          (= shape 0))]
       [typed-once : (Tuple i64 i64 i64)
         (compiler-check-capture-retype-profile
-          (compiler-check-capture-retype-source shape true))]
+          (compiler-check-capture-retype-source shape true)
+          (= shape 0))]
       (test.assert-i64-eq
         (tuple-ref typed-again 0)
         1

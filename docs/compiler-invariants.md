@@ -1408,8 +1408,7 @@ loader errors and the final artifact path share one cleanup owner. The
 backend's terminal release API forbids later emission through that state and
 leaves its borrowed emission and carrier arenas with their owners.
 Native export compilation starts only after runtime cleanup. A failed checked
-lower releases a still-live source/checked pool before replacement; a rollover
-abort must not revisit its already destroyed original context.
+lower releases a still-live source/checked pool before replacement.
 
 Dependency verification records `runtime-finished` from the runtime child's
 load session immediately before its first release. Surface hydration and skip

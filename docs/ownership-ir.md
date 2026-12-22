@@ -958,7 +958,7 @@ the graph instead, E0205 at the end, naming the arena and where it begins:
   `arena_end_with_cleanup_destroy_reject`.
 
 Two were sound programs and are accepted: `arena_brand_invalidate_lambda_store_ok`
-(the lambda stores into its own copy of the captured struct) and
+(the lambda stores into a local copy of the captured struct) and
 `arena_brand_invalidate_signature_param_ok` (the alias is read before the
 destroy). The inline test `arena-lender-public-rule` pins the same verdicts
 on the R-predicate witnesses.
@@ -997,6 +997,13 @@ callee). The selected producer publishes closures to the ownership core:
   That storage end is not the body ending the capture: the normalized body
   lists such `Invalidate`s (`storage-ends`), and the call capability ignores
   them, so a closure that only borrows its captures stays shared.
+- The body may not write a by-value capture: lowering reads a memory-class
+  capture in place in the environment all calls share, so a nested call would
+  write storage an outer call borrows (#12474). `normalize-check-capture-writes`
+  scans the certified body once for a store into, or an exclusive loan of, a
+  place a capture's storage holds. Every write form reaches the body as one of
+  the two. A referent behind a captured reference or raw pointer has a root of
+  its own.
 - A plain closure (shared, every capture Copy without references or regions)
   is a function value of its `(-> ...)` type. Any other closure's type is its
   environment, a tuple of its capability marker and its captures, so it holds
