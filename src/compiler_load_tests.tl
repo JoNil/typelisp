@@ -4779,6 +4779,16 @@
         "C:/pkg/"
         (& roots)
         "C:/pkg/src/main.tl"
+        true
+        (& decls)
+        (& paths))]
+    [library-owned : ast.AstDeclPathList
+      (load.compiler-load-package-owned-paths-for-decls
+        "app"
+        "C:/pkg/"
+        (& roots)
+        "C:/pkg/src/main.tl"
+        false
         (& decls)
         (& paths))]
     [runtime-owned-ok : bool
@@ -4787,6 +4797,10 @@
       (string.eq (compiler-load-test-path-at (& owned) 1) "app/src/main.tl")]
     [entry-main-ok : bool
       (string.eq (compiler-load-test-path-at (& owned) 2) "")]
+    [library-main-ok : bool
+      (string.eq
+        (compiler-load-test-path-at (& library-owned) 2)
+        "app/src/main.tl")]
     [stdlib-normalized-ok : bool
       (string.eq
         (load.compiler-load-package-owned-path
@@ -4811,6 +4825,7 @@
       runtime-owned-ok
       helper-owned-ok
       entry-main-ok
+      library-main-ok
       stdlib-normalized-ok
       empty-root-owned-ok
       selfhost-root-owned-ok)))

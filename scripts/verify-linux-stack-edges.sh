@@ -12,6 +12,8 @@ compile_edge() {
     as "$WORK/$edge.s" -o "$WORK/$edge.o"
     link_linux_bin "$WORK/$edge.s" "$WORK/$edge.o" "$WORK/$edge"
 }
+# A worker's mapping: a 65,536-byte guard, 1,048,576 of stack and, in a program
+# without other thread-local data, 8,192 for its thread block.
 cat > "$WORK/worker-failure.gdb" <<'STACK_EOF'
 set pagination off
 set confirm off
@@ -28,7 +30,7 @@ if $entry
   if $orig_rax == 11
     printf "UNMAP=%ld\n", $rsi
   end
-  if ($kind == 0 && $orig_rax == 9 && $rsi == 4096) || ($kind == 1 && $orig_rax == 9 && $rsi == 1114112) || ($kind == 2 && $orig_rax == 10 && $rsi == 1048576) || ($kind == 3 && $orig_rax == 56)
+  if ($kind == 0 && $orig_rax == 9 && $rsi == 4096) || ($kind == 1 && $orig_rax == 9 && $rsi == 1122304) || ($kind == 2 && $orig_rax == 10 && $rsi == 1056768) || ($kind == 3 && $orig_rax == 56)
     printf "INJECTED=%d\n", $kind
     set $orig_rax = -1
   end
@@ -192,7 +194,7 @@ for kind in 0 1 2 3; do
     actual=$(grep -c '^UNMAP=' "$log" || true)
     [ "$actual" -eq "$expected" ] || fail "worker failure $kind cleanup count $actual"
     if [ "$kind" -ge 2 ]; then
-        grep -x 'UNMAP=1114112' "$log" >/dev/null || fail "worker stack cleanup missing"
+        grep -x 'UNMAP=1122304' "$log" >/dev/null || fail "worker stack cleanup missing"
     fi
     if [ "$kind" -ge 1 ]; then
         grep -x 'UNMAP=4096' "$log" >/dev/null || fail "worker control cleanup missing"
@@ -236,19 +238,20 @@ for variant in small large; do
 done
 fixture_inventory_require "$WORK/fixtures.tsv" tests/fixtures/linux_stack_foreign.tl
 # The foreign hosts below link this object without libstdlib.a, so it carries
-# its stdlib code itself instead of calling into the prebuilt archive.
+# its stdlib code itself instead of calling into the prebuilt archive. A library
+# object keeps every function, so the links drop the ones that need the allocator.
 bounded foreign-compile 512 "$COMPILER" compile tests/fixtures/linux_stack_foreign.tl \
     --no-entry --stdlib-root stdlib --no-prebuilt-stdlib --opt-level 2 \
     -o "$WORK/foreign.s"
 as "$WORK/foreign.s" -o "$WORK/foreign.o"
 as "$WORK/foreign-copy.s" -o "$WORK/foreign-copy.o"
-cc -no-pie "$WORK/foreign.o" "$WORK/foreign-copy.o" -o "$WORK/foreign-crt"
+cc -no-pie -Wl,--gc-sections "$WORK/foreign.o" "$WORK/foreign-copy.o" -o "$WORK/foreign-crt"
 status=0
 bounded foreign-crt 512 "$WORK/foreign-crt" || status=$?
 [ "$status" -eq 42 ] || fail "CRT entry returned $status"
 for mode in 0 1 2; do
     as --defsym "MODE=$mode" "$WORK/foreign-host.s" -o "$WORK/foreign-host-$mode.o"
-    ld -e _start "$WORK/foreign-host-$mode.o" "$WORK/foreign.o" "$WORK/foreign-copy.o" -o "$WORK/foreign-host-$mode"
+    ld -e _start --gc-sections "$WORK/foreign-host-$mode.o" "$WORK/foreign.o" "$WORK/foreign-copy.o" -o "$WORK/foreign-host-$mode"
     if [ "$mode" -lt 2 ]; then
         status=0
         bounded "foreign-host-$mode" 512 "$WORK/foreign-host-$mode" || status=$?

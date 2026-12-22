@@ -259,6 +259,8 @@ The modules have narrow responsibilities:
 | `native_link_manifest_wire` | `stdlib.serialize` strategy and byte-key order |
 | `native_link_manifest_binary` | Bounded canonical framing and two-pass parser |
 | `native_link_manifest_codec` | Typed records, declared-set normalization and profile digest |
+| `native_link_manifest_profile_codec` | Decode-only profile and manifest records |
+| `native_link_lower` | Build link facts to one validated, round-tripped manifest |
 | `native_link_manifest_render` | Bounded human tree renderer |
 | `native_link_manifest` | Validated encode/decode/fingerprint/render boundary |
 

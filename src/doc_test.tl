@@ -1141,6 +1141,7 @@
               (& package-run.manifest-dir)
               roots
               path
+              true
               (& decls)
               (& paths))]
           (doc-test-runnable-emitted

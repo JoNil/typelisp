@@ -185,9 +185,6 @@ function display_name(raw, value) {
 
     if (raw == "main" || raw == "_start" || raw == "_tl_start" || raw ~ /^tl_/) {
         module = "runtime/entry"
-    } else if (raw ~ /^_tl___enum_obj_/) {
-        module = "generated/enum-objects"
-        family = "enum-object"
     } else if (raw ~ /^_tl_/) {
         family = "ordinary"
         body = raw
@@ -227,7 +224,6 @@ _tl_build_cli_core_stdlib_hashmap_generated_String_i64_get	53	4	30	T
 tl_alloc	13	2	40	T
 _tl_compiler_ir_types_clone_u24CompilerIrInstr	29	3	50	T
 _tl___global_init_compiler_intern_compiler_intern_pool_slots	11	1	60	T
-_tl___enum_obj_core_Option	5	1	70	T
 _tl_no_such_module_generated_helper	3	1	80	T
 EOF
     classify_symbols "$fixture_raw" "$fixture_actual"
@@ -250,7 +246,6 @@ END { exit(found ? 0 : 1) }
     assert_fixture tl_alloc runtime/entry runtime
     assert_fixture _tl_compiler_ir_types_clone_u24CompilerIrInstr src/compiler_ir_types.tl clone
     assert_fixture _tl___global_init_compiler_intern_compiler_intern_pool_slots src/compiler_intern.tl global-init
-    assert_fixture _tl___enum_obj_core_Option generated/enum-objects enum-object
     assert_fixture _tl_no_such_module_generated_helper generated/type-lisp ordinary
     if ! awk -F '\t' '
 $1 == "_tl_compiler_backend_compiler_backend_parse_question_bang_u24" &&
@@ -261,10 +256,10 @@ END { exit(found ? 0 : 1) }
         exit 1
     fi
     fixture_sum=$(awk -F '\t' '{ total += $5 } END { print total + 0 }' "$fixture_actual")
-    fixture_text=230
+    fixture_text=225
     fixture_remainder=$((fixture_text - fixture_sum))
-    if [ "$fixture_sum" -ne 222 ] || [ "$fixture_remainder" -ne 8 ]; then
-        echo "self-test failed: linked text reconciliation expected 222 + 8 = 230" >&2
+    if [ "$fixture_sum" -ne 217 ] || [ "$fixture_remainder" -ne 8 ]; then
+        echo "self-test failed: linked text reconciliation expected 217 + 8 = 225" >&2
         exit 1
     fi
     echo "[selfhost-size] self-test passed"

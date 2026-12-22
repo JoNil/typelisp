@@ -2093,9 +2093,11 @@
 ;; Program admission before any emission: every same-program private SPMD
 ;; helper and call must satisfy its explicit ABI descriptor (#7405), then the
 ;; symbol tables must be consistent. Both the assembly and object paths admit a
-;; program only through here. An executable (`emit-entry`) must define `main`:
-;; nothing synthesizes one, so a program without it is rejected before any
-;; code is emitted rather than linked against a missing symbol.
+;; program only through here. An executable (`emit-entry`) must define `main`
+;; without parameters and with an `i64` or `unit` result: nothing synthesizes a
+;; `main`, and no entry code passes it arguments or a place for its result. Any
+;; other program is rejected before any code is emitted, rather than linked
+;; against a missing symbol or run with leftover registers.
 (define (compiler-backend-extern-symbol-referenced?
   [runtime-index : (& runtime-index be_state.CompilerBackendRuntimeIndex)]
   [referenced-functions : (& referenced-functions backend_i64_i64_map.Map)]
@@ -2109,6 +2111,30 @@
     (backend_i64_i64_map.contains? referenced-functions extern-name-id)
     (backend_i64_i64_map.contains? referenced-functions source-name-id)
     (backend_i64_i64_map.contains? referenced-functions link-symbol-id)))
+
+;; What is wrong with the program's `main` as an executable entry, or "".
+(define (compiler-backend-entry-problem
+  [index : be_state.CompilerBackendProgramIndex]) : String
+  (match (compiler-backend-index-function-signature
+    index
+    cbi.compiler-builtin-id-fix-main)
+    [(No)
+      "executable has no `main`: define `(define (main) : i64 ...)` as its entry point, or emit library code without one (a `staticlib` package or `typelisp compile --no-entry`)"]
+    [(Some params ret)
+      (cond
+        ;; A result returned through memory adds a leading physical parameter
+        ;; that is not one of the source parameters.
+        [(>
+            (compiler_ast_types.ast-type-list-len (& params))
+            (+
+              (be_operand.compiler-backend-index-function-leading-sret
+                index
+                cbi.compiler-builtin-id-fix-main)
+              1))
+          "executable `main` takes no parameters: read the program arguments with `io.arg-count` and `io.arg` from `stdlib.io`"]
+        [(not (compiler_ast_types.ast-type-entry-result? (& ret)))
+          "executable `main` must return `i64` or `unit`: an `i64` result is the exit code, and `unit` exits with 0"]
+        [else ""])]))
 
 (define (compiler-backend-validate-program
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
@@ -2147,25 +2173,28 @@
       (if (or collections.has-spmd-private collections.has-spmd-call)
         (compiler_ir_types.compiler-ir-spmd-private-abi-program-error functions)
         "")]
+    [entry-problem : String
+      (if emit-entry
+        (compiler-backend-entry-problem index)
+        "")]
     (cond
       [(> (string.string-length spmd-abi-error) 0)
         (Err
           (box
             (compiler_diagnostic.compiler-diagnostic-internal-at-start
               spmd-abi-error)))]
-      [(and
-          emit-entry
-          (not
-            (backend_i64_i64_map.contains?
-              (& runtime-index.defines)
-              cbi.compiler-builtin-id-fix-main)))
+      [(> (string.string-length entry-problem) 0)
         (Err
           (box
             (compiler_diagnostic.compiler-diagnostic-emission
               (MissingEntry)
-              (compiler_diagnostic.compiler-diagnostic-at-start
+              (compiler_diagnostic.compiler-diagnostic-from-ast-span
                 ""
-                "executable has no `main`: define `(define (main) : i64 ...)` as its entry point, or emit library code without one (a `staticlib` package or `typelisp compile --no-entry`)"))))]
+                (match (be_state.compiler-backend-state-entry-span
+                  index.backend-state)
+                  [(Some span) span]
+                  [(No) (compiler_ast_types.ast-source-span 1 1 1 1)])
+                entry-problem))))]
       [else
         (compiler-backend-validate-function-symbols
           globals

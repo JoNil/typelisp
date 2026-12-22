@@ -1,0 +1,13 @@
+# Varying `and`, `or`, `not` and nested `if` conditions whose lanes disagree, and
+# uniform ones, write what the scalar loop writes. A guarded read does not trap in
+# the lanes its first operand turns away.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+case condition-lanes
+source tests/spmd/condition_lanes.tl
+do link-run
+exit 0
+stdout is 1312 checks, 0 failures
+stderr empty

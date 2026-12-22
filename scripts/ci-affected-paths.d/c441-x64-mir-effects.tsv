@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/compiler_x64_mir_effects.tl	stage2-selfhost-compile-manifest,stage2-inline-typelisp-tests	@compiler	Registers each typed MIR instruction uses and writes, and the size of its memory access.
+src/compiler_x64_mir_effects_tests.tl	stage2-inline-typelisp-tests	@compiler	Effects rows over every opcode, sub-op and vector row, against the registers the printed instruction names and writes.
+src/compile_manifest.d/c441-x64-mir-effects.manifest	stage2-selfhost-compile-manifest	-	Selfhost compile manifest entry for compiler_x64_mir_effects.

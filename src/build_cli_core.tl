@@ -4645,8 +4645,8 @@
         "compiler-surface-producer")
       cfgs)))
 
-;; Package lowering names declarations by owned `<package>/...` paths and the
-;; entry `main` by none. Report the declaring file as `check` does.
+;; Package lowering names declarations by owned `<package>/...` paths and an
+;; executable's entry `main` by none. Report the declaring file as `check` does.
 (define (build-package-diagnostic-physical-path
   [source : (& test_cli_core.TlTestDiagnosticSource)]
   [path : String])
@@ -4889,16 +4889,23 @@
 ;; A binary's whole native link plan: the root manifest's `(link ...)` inputs,
 ;; then its `extern` link metadata, then the dependency section.
 (define (build-package-effective-link-inputs
+  [package : (& str)]
+  [manifest-path : (& str)]
   [manifest-inputs : (& build_run_core.SourceToolNativeLink)]
   [metadata-inputs : (& build_run_core.SourceToolNativeLink)]
   [dep-inputs : (& build_run_core.SourceToolNativeLink)])
   (:cold) : build_run_core.SourceToolNativeLink
-  (build_run_core.source-tool-link-inputs-merge-with
-    (&
+  (let
+    [out : build_run_core.SourceToolNativeLink
       (build_run_core.source-tool-link-inputs-merge-with
-        manifest-inputs
-        metadata-inputs))
-    dep-inputs))
+        (&
+          (build_run_core.source-tool-link-inputs-merge-with
+            manifest-inputs
+            metadata-inputs))
+        dep-inputs)]
+    (set! out.facts.root-package (string.copy package))
+    (set! out.facts.root-path (string.copy manifest-path))
+    out))
 
 (define (build-package-catalog-dep-root
   [manifest-dir : (& str)]
@@ -6482,11 +6489,12 @@
                   (match target
                     [(Linux)
                       (try
-                        (build_run_core.source-tool-linker-command
+                        (build_run_core.source-tool-linux-link-command
                           tools
                           (string.copy obj-path)
                           (string.copy artifact-path)
-                          (& command-inputs)))]
+                          (& command-inputs.facts)
+                          false))]
                     [(Windows)
                       (let
                         [pdb-name : String
@@ -7976,6 +7984,15 @@
     [txn : gen.Txn (gen.txn (gen.no-faults))]
     [old : pg.Admission (pg.read-record (& (pg.record-path (& artifact-path))))]
     [dynamic : build_run_core.SourceToolDynamicLink (Other)]
+    (when
+      (build-package-kind-entry? kind)
+      (match (build_run_core.source-tool-check-link-inputs
+        target
+        (& link-inputs))
+        [(Err message)
+          (events.report-error message)
+          (return 1)]
+        [(Ok) unit]))
     ;; Discovery owns a private probe directory beside the eventual object.
     ;; Leave its cancel scope before freshness lookup or stage creation.
     (when
@@ -9441,7 +9458,8 @@
                   (string.copy (& request.manifest.name))
                   (> (array-length macro-names) 0)
                   (make-array u8 32)
-                  macro-names)]
+                  macro-names
+                  (tli_extract.tli-extract-template-modules (& templates)))]
               [bundle : tli.TliBundle
                 (tli_extract.tli-extract-checked-with-companion
                   ctx
@@ -10356,6 +10374,7 @@
                   (& request.manifest-dir)
                   (& request.resolved.stdlib-bindings)
                   (& request.entry-path)
+                  request.emit-entry
                   (& decls)
                   (& paths))]
               (if is-lib
@@ -10386,6 +10405,8 @@
                       (& paths))]
                   [effective-link-inputs : build_run_core.SourceToolNativeLink
                     (build-package-effective-link-inputs
+                      (& request.manifest.name)
+                      (& request.manifest-path)
                       (& request.manifest-link-inputs)
                       (& metadata-link-inputs)
                       (& request.dep-link-inputs))]
@@ -12072,6 +12093,11 @@
     (let
       [why : String (native_tools.selection-problem (& tools))]
       (unless (string.eq (& why) "") (events.report-error why) (return 1)))
+    (unless
+      (build-package-kind-lib? (load.clone-compiler-pkg-kind (& manifest.kind)))
+      (tli_cli.tli-sysroot-settle-archive!
+        (&mut graph-options.paths.sysroot)
+        (& resolved.values)))
     ;; The graph holds the root's test-validation view. Production emission,
     ;; catalogs, and link inputs later narrow it to the normal view.
     (match (build-package-resolve-manifest-deps

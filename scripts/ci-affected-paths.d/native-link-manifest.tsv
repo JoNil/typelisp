@@ -3,3 +3,6 @@ src/native_link_manifest*.tl	stage2-selfhost-compile-manifest,stage2-static-elf-
 src/tests/native_link_manifest_*.tl	stage2-inline-typelisp-tests	@compiler	Host-independent codec, admission and native-link consumer tests.
 tests/fixtures/native-link/*	stage2-inline-typelisp-tests	@corpus	Byte-exact fixtures embedded in the focused inline tests.
 tests/integration/native_link_manifest_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	The same pure v1 smoke runs on both hosts at all pinned optimization levels.
+src/native_link_lower.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus	@compiler	Lowers every link's facts into the manifest the GNU ld route and archives consume.
+src/tests/native_link_lower_tests.tl	stage2-inline-typelisp-tests	@compiler	Schedule, origin, byte identity and limit tests of the lowering.
+tests/fixtures/native-link-lower/*	stage2-inline-typelisp-tests	@corpus	The full schedule golden embedded in the lowering tests.

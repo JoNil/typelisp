@@ -1,6 +1,7 @@
 ;; Naming queries reveal nothing about the representation and stay allowed
 ;; outside the module family (#8735).
 (import opaque_dep)
+(import stdlib.string.string-length)
 
 (define (main) : i64
   (+

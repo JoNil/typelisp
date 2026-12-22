@@ -174,7 +174,14 @@
   [helpers : (__tl_dyn-array plan.ExternalToolBinding)]
   [env : (__tl_dyn-array plan.ExternalEnvRow)]
   [output : (& output str)]) : plan.ExternalLinkRequest
-  (plan.ExternalLinkRequest input roots tool helpers env (string.copy output)))
+  (plan.ExternalLinkRequest
+    input
+    roots
+    tool
+    helpers
+    env
+    (string.copy output)
+    false))
 
 (define (work-binding [host : (& host str)]) : (__tl_dyn-array
     n.NativeRootBinding)

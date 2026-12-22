@@ -1,9 +1,10 @@
-;; The loop transforms' address-taken gate (#9420): BCE versioning and its
-;; hoist, unrolling, fill/copy-call recognition and LFTR refuse a loop that
+;; The loop transforms' address-taken gate (#9420): unrolling, fill/copy-call recognition and LFTR refuse a loop that
 ;; reads or writes a value a store can change through a pointer -- an
 ;; address-taken local or a value computed from one -- and keep optimizing
 ;; every other loop. Each transform installs the set for its own function.
 (import compiler_optimize as opt)
+(import stdlib.vector)
+(import (vector.vector opt.OptNaturalLoop core) as opt_natural_loop_vec)
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
 (import compiler_ast_types as ast)
@@ -154,24 +155,6 @@
        return %6
        }")))
 
-;; Whether `func` has a block `label` that reads `var`.
-(define (block-reads?
-  [func : (& func ir.CompilerIrFunction)]
-  [label : (& str)]
-  [var : i64]) : bool
-  (let
-    [blocks (opt.opt-function-blocks func)]
-    (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label label))
-      [(Some (Block _ instrs))
-        (opt.opt-var-set-contains?
-          (&
-            (opt.opt-unroll-uses-before
-              (& instrs)
-              0
-              (ir.compiler-ir-instr-seq-count instrs)))
-          var)]
-      [(No) false])))
-
 ;; Branches decide `n >= 0` (and, with `both`, `n < bound`) before the
 ;; preheader stores -1 through a pointer: through n's own address when
 ;; `mutable`, else into unrelated memory. The counter starts at n.
@@ -206,16 +189,6 @@
        done:
        return 0
        }")))
-
-;; The fast clone's checks, or -1 when the loop was not versioned.
-(define (fast-clone-checks [func : (& func ir.CompilerIrFunction)]) : i64
-  (let
-    [blocks (opt.opt-function-blocks func)]
-    (match (opt.opt-cfg-find-block
-      blocks
-      (ir.compiler-ir-label "body__bce_fast"))
-      [(Some (Block _ instrs)) (opt.opt-count-bounds-instr-seq (& instrs))]
-      [(No) -1])))
 
 ;; LFTR retires the counter %3/%6/%7 and tests the pointer %9 (step %8) in its
 ;; place. `which` takes one var's address and stores through it after its
@@ -343,21 +316,6 @@
        return %8
        }")))
 
-;; Whether `func`'s guard block holds an unsigned `<`.
-(define (guard-unsigned-lt? [func : (& func ir.CompilerIrFunction)]) : bool
-  (let
-    [blocks (opt.opt-function-blocks func)]
-    (match (opt.opt-cfg-find-block
-      blocks
-      (ir.compiler-ir-label "loop__bce_guard"))
-      [(Some (Block _ instrs))
-        (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-          (match (ir.compiler-ir-instr-seq-borrow instrs index)
-            [(BinOp _ (Lt) _ _ ty) (when (= ty.bits 9) (return true))]
-            [_ unit]))
-        false]
-      [(No) false])))
-
 (define (reset!) : unit
   (opt.opt-function-addr-taken-install! 0 (& (irt.blocks "empty:\nreturn"))))
 
@@ -376,46 +334,60 @@
 (define (valid? [func : (& func ir.CompilerIrFunction)]) : bool
   (opt.opt-verify-ok? (& (opt.opt-verify-function func))))
 
-;; BCE or unrolling on `func`, after a reset, with both sides verified.
-(define (transform [unroll? : bool] [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+;; Unrolling on `func`, after a reset, with both sides verified.
+(define (unroll [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (let
     [_reset (reset!)]
     [_valid (test.assert-true (valid? (& func)) "the fixture is valid IR")]
     [out
-      (if unroll?
-        (opt.opt-unroll-function
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (& func)
-          (& (ir.compiler-ir-representation-index-empty)))
-        (opt.opt-bce-version-function
-          (& func)
-          (& (ir.compiler-ir-representation-index-empty))))]
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& func)
+        (& (ir.compiler-ir-representation-index-empty)))]
     [_valid-out
       (test.assert-true (valid? (& out)) "the transformed fixture is valid IR")]
     out))
 
-;; Whether the transform left `out` alone: it allocated no var past `frame`.
-(define (gate-refused? [out : (& out ir.CompilerIrFunction)] [frame : i64]) : bool
-  (= (opt.opt-function-frame out) frame))
+;; The gate itself: whether the loop headed by `header` touches a tainted
+;; value, or `func` branches on one.
+(define (tainted? [func : (& func ir.CompilerIrFunction)] [header : (& str)]) : bool
+  (let
+    [blocks (opt.opt-function-blocks func)]
+    [_valid (test.assert-true (valid? func) "the fixture is valid IR")]
+    [_addr-taken (install-addr-taken func)]
+    [_taint (opt.opt-loop-taint-install! (opt.opt-function-frame func) blocks)]
+    [loops : opt_natural_loop_vec.Vec (opt.opt-cfg-natural-loops blocks)]
+    [view (opt_natural_loop_vec.view (& loops))]
+    [id (ir.compiler-ir-label header)]
+    (for [i (iterator.range 0 (array-length view))]
+      (let
+        [loop (& (array-ref view i))]
+        (match loop
+          [(Loop label _ _ _ _)
+            (when
+              (= label id)
+              (return
+                (opt.opt-loop-tainted? blocks (opt.opt-natural-loop-body loop))))])))
+    (test.assert-true false "the fixture has the loop")
+    false))
 
 (test
   loop-addr-taken-gate-drivers
-  (for [kind (iterator.range 0 3)]
-    (for [mode
-      (iterator.range
-        0
-        (if (= kind 2)
-          4
-          6))]
-      (let
-        [out (transform (= kind 2) (loop-function kind mode))]
-        ;; The unchecked unroll loop never reads the length mode 2 makes
-        ;; mutable, so nothing it reads is tainted.
-        (test.assert-true
-          (=
-            (> (opt.opt-function-frame out) 16)
-            (or (= mode 0) (= mode 5) (and (= kind 2) (= mode 2))))
-          "only a loop free of address-taken values is transformed")))))
+  (for [mode (iterator.range 0 4)]
+    (let
+      [out (unroll (loop-function 2 mode))]
+      ;; The unchecked unroll loop never reads the length mode 2 makes
+      ;; mutable, so nothing it reads is tainted.
+      (test.assert-true
+        (= (> (opt.opt-function-frame out) 16) (or (= mode 0) (= mode 2)))
+        "only a loop free of address-taken values is unrolled")))
+  (for [kind (iterator.range 0 2)]
+    (for [mode (iterator.range 0 6)]
+      (test.assert-true
+        (=
+          (tainted? (& (loop-function kind mode)) "loop")
+          (not (or (= mode 0) (= mode 5))))
+        "a checked loop that reads an address-taken value is tainted"))))
 
 (test
   loop-addr-taken-gate-lftr
@@ -466,11 +438,9 @@
   loop-addr-taken-gate-snapshots
   (for [kind (iterator.range 0 2)]
     (for [mode (iterator.range 0 2)]
-      (let
-        [out (transform false (snapshot-function kind mode))]
-        (test.assert-true
-          (gate-refused? (& out) 16)
-          "a loop on a snapshot of mutable storage is refused whole")))))
+      (test.assert-true
+        (tainted? (& (snapshot-function kind mode)) "loop")
+        "a loop on a snapshot of mutable storage is tainted"))))
 
 (define (fusion-function) : ir.CompilerIrFunction
   (irt.func
@@ -502,26 +472,18 @@
 (test
   loop-addr-taken-gate-fusion
   (test.assert-true
-    (gate-refused? (& (transform false (fusion-function))) 16)
-    "checks of a mutable index are neither fused nor versioned"))
+    (tainted? (& (fusion-function)) "loop")
+    "a loop that checks a mutable index is tainted"))
 
 (test
   loop-addr-taken-gate-entry-facts
   (for [both (iterator.range 0 2)]
-    (test.assert-true
-      (gate-refused?
-        (& (transform false (entry-fact-function (= both 1) true)))
-        16)
-      "branch facts on a mutable seed decide nothing"))
-  (let
-    [out (transform false (entry-fact-function true false))]
-    (test.assert-i64-eq
-      (fast-clone-checks (& out))
-      0
-      "an ordinary seed's branch facts still version the loop")
-    (test.assert-true
-      (not (block-reads? (& out) "loop__bce_guard" 0))
-      "the guard drops the conjuncts its dominating branches decide")))
+    (for [mutable (iterator.range 0 2)]
+      (test.assert-true
+        (=
+          (tainted? (& (entry-fact-function (= both 1) (= mutable 1))) "loop")
+          (= mutable 1))
+        "a loop is tainted by a mutable seed and not by an ordinary one"))))
 
 ;; The loop itself reads nothing tainted, but its entry branches carry stale
 ;; facts: mode 0 stores through the address of the branch condition %5 (so the
@@ -561,39 +523,35 @@
   loop-addr-taken-gate-branch-facts
   (for [mode (iterator.range 0 2)]
     (test.assert-true
-      (gate-refused? (& (transform false (branch-fact-function mode))) 16)
-      "a function that branches on a tainted value has no loop versioned")))
+      (tainted? (& (branch-fact-function mode)) "loop")
+      "a function that branches on a tainted value has every loop tainted")))
 
 (test
   loop-addr-taken-gate-length-slot
   (for [redirected (iterator.range 0 2)]
-    (let
-      [out (transform false (length-slot-function (= redirected 1)))]
-      (if (= redirected 1)
-        (test.assert-true
-          (gate-refused? (& out) 16)
-          "a bound loaded through a redirected slot pointer is refused")
-        (test.assert-true
-          (guard-unsigned-lt? (& out))
-          "an ordinary length slot still proves the bound nonnegative")))))
+    (test.assert-true
+      (=
+        (tainted? (& (length-slot-function (= redirected 1))) "loop")
+        (= redirected 1))
+      "a bound is tainted only when its slot pointer can be redirected")))
 
 (test
   loop-addr-taken-gate-counters
-  (for [kind (iterator.range 0 3)]
-    (for [which
-      (iterator.range
-        0
-        (if (= kind 1)
-          2
-          3))]
-      (let
-        [out (transform (= kind 2) (nested-counter-function kind which))]
-        (test.assert-true
-          (= (> (opt.opt-function-frame out) 32) (= which 0))
-          "a counter whose phi or step is address-taken is not counted")))))
+  (for [which (iterator.range 0 3)]
+    (let
+      [out (unroll (nested-counter-function 2 which))]
+      (test.assert-true
+        (= (> (opt.opt-function-frame out) 32) (= which 0))
+        "a counter whose phi or step is address-taken is not counted")))
+  (for [kind (iterator.range 0 2)]
+    (for [which (iterator.range 0 (- 3 kind))]
+      (test.assert-true
+        (=
+          (tainted? (& (nested-counter-function kind which)) "loop")
+          (!= which 0))
+        "a checked loop with an address-taken counter is tainted"))))
 
-;; A descending inner loop the clone-free hoist would take: the counter %7's
-;; address is taken after the inner loop, and the next outer trip stores 100
+;; A descending inner loop: the counter %7's address is taken after the inner loop, and the next outer trip stores 100
 ;; through it.
 (define (descending-function) : ir.CompilerIrFunction
   (irt.func
@@ -627,19 +585,11 @@
        return 0
        }"))
 
-(define (loop-checks [func : (& func ir.CompilerIrFunction)]) : i64
-  (let
-    [blocks (opt.opt-function-blocks func)]
-    (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "loop"))
-      [(Some (Block _ instrs)) (opt.opt-count-bounds-instr-seq (& instrs))]
-      [(No) -1])))
-
 (test
-  loop-addr-taken-gate-descending-hoist
-  (test.assert-i64-eq
-    (loop-checks (& (transform false (descending-function))))
-    1
-    "the clone-free hoist keeps the check of a mutable counter"))
+  loop-addr-taken-gate-descending
+  (test.assert-true
+    (tainted? (& (descending-function)) "loop")
+    "a loop whose counter an outer trip can overwrite is tainted"))
 
 ;; Value flow decides taint: a bound computed from the address-taken %13 is
 ;; tainted (mode 0), a load through an `addr_of` result is a snapshot of
@@ -672,10 +622,9 @@
        return %7
        }")))
 
-;; An outer loop that calls out and runs an inner loop, so BCE's clone-free
-;; bound tightening takes it: `mutable` stores 4 through the bound's address on
+;; An outer loop that calls out and runs an inner loop: `mutable` stores 4 through the bound's address on
 ;; every trip, otherwise the store goes to unrelated memory.
-(define (tighten-function [mutable : bool]) : ir.CompilerIrFunction
+(define (calling-loop-function [mutable : bool]) : ir.CompilerIrFunction
   (irt.func
     (str_cat.str-cat
       "function @tighten(data=%9:u64) -> i64 vars 32 {
@@ -709,20 +658,13 @@
        }")))
 
 (test
-  loop-addr-taken-gate-tighten
+  loop-addr-taken-gate-calling-loop
   (for [mutable (iterator.range 0 2)]
-    (let
-      [out (transform false (tighten-function (= mutable 1)))]
-      [blocks (opt.opt-function-blocks (& out))]
-      (test.assert-true
-        (=
-          (match (opt.opt-cfg-find-block
-            blocks
-            (ir.compiler-ir-label "header__pred_exit"))
-            [(Some _) true]
-            [(No) false])
-          (= mutable 0))
-        "bound tightening refuses a loop on a mutable bound"))))
+    (test.assert-true
+      (=
+        (tainted? (& (calling-loop-function (= mutable 1))) "header")
+        (= mutable 1))
+      "a loop is tainted only when it can store to its bound")))
 
 ;; bounds_narrow's accepted loop: a guarded rotation whose latch compares against
 ;; the bound %0. `mutable` takes %0's address and stores 2 through it first.
@@ -785,15 +727,9 @@
 (test
   loop-addr-taken-gate-value-flow
   (for [mode (iterator.range 0 3)]
-    (let
-      [out (transform false (flow-function mode))]
-      (if (= mode 0)
-        (test.assert-true
-          (gate-refused? (& out) 24)
-          "a value computed from mutable storage is tainted")
-        (test.assert-true
-          (> (opt.opt-function-frame out) 24)
-          "an address, and a load through one, carry no taint")))))
+    (test.assert-true
+      (= (tainted? (& (flow-function mode)) "loop") (= mode 0))
+      "a value computed from mutable storage carries taint, an address and a load through one do not")))
 
 ;; A constant-trip byte-word loop (8 trips) whose length %2 is, with `mutable`,
 ;; address-taken and stored to before the loop.
@@ -829,7 +765,7 @@
   loop-addr-taken-gate-const-trip
   (for [mutable (iterator.range 0 2)]
     (let
-      [out (transform true (const-word-function (= mutable 1)))]
+      [out (unroll (const-word-function (= mutable 1)))]
       (test.assert-true
         (= (> (opt.opt-function-frame out) 40) (= mutable 0))
         "constant-trip unrolling refuses a loop on a mutable length"))))
