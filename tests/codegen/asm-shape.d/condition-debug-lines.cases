@@ -1,0 +1,29 @@
+# With --debug, the call in each operand of a condition over several lines keeps
+# that operand's line, so a breakpoint or a backtrace finds it. The rows list the
+# line in effect at each call and say nothing about block order.
+do none
+target linux-x86_64 windows-x86_64
+opt 0 1 2 s
+
+file lines.expected
+13
+15
+16
+17
+18
+19
+20
+28
+29
+30
+38
+40
+41
+42
+end-file
+
+case condition-debug-lines
+run compile "{{root}}/tests/codegen/condition_lowering/lines.tl" --debug --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/lines.s"
+exit 0
+sh awk '$1 ~ /file$/ && /condition_lowering[/]lines[.]tl"$/ { unit = $2 } $1 == ".loc" { file = $2; line = $3 } $1 == ".cv_loc" { file = $3; line = $4 } $1 ~ /^call/ && /ask/ { print (file == unit ? line : "file " file) }' "{{dir}}/lines.s" | sort -u > "{{dir}}/lines.actual"
+sh cmp "{{work}}/lines.expected" "{{dir}}/lines.actual"
