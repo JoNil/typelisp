@@ -56901,10 +56901,35 @@
   [acc-var : i64]
   [input : (& LowerSpmdReduceInput)]
   [elem-ty : (& elem-ty ast.AstType)]
-  [lanes : i64]) : ResultLowerExpr
+  [lanes : i64]
+  [negative-start? : bool]) : ResultLowerExpr
   (let
     [s : LowerState state]
     [value-var : i64 0]
+    (match input
+      ;; A negative start runs every gang here, so find the gang of this index.
+      [(Value value-plan)
+        (when
+          (and
+            negative-start?
+            (!= (bit-and (lower-vector-map-value-flags value-plan) 8) 0))
+          (let
+            [offset : i64 (lower-spmd-i64-op s Sub index-var base-index-var)]
+            [skipped : i64
+              (lower-row-origin-binop
+                s
+                BitAnd
+                (Var offset)
+                (I64 (- 0 lanes))
+                (I64))]
+            (set!
+              base-index-var
+              (lower-spmd-i64-op s Add base-index-var skipped))
+            (set!
+              active-lanes
+              (Var
+                (lower-row-origin-binop s Sub active-lanes (Var skipped) (I64))))))]
+      [_ unit])
     (match input
       [(Array array-var index-id)
         (match (lower-sequence-element-addr
@@ -57783,7 +57808,8 @@
   [kernel : LowerSpmdReduction]
   [input : LowerSpmdReduceInput]
   [elem-ty : ast.AstType]
-  [split-u-var : i64]) : ResultLowerExpr
+  [split-u-var : i64]
+  [negative-start? : bool]) : ResultLowerExpr
   (let
     [mapped?
       (match (& input)
@@ -57952,7 +57978,8 @@
         scaffold.registers.acc-var
         (& input)
         (& elem-ty)
-        kernel.lanes))
+        kernel.lanes
+        negative-start?))
       [(Expr tail-state _ _)
         (Ok
           (lower-spmd-reduce-finish-split-addend
@@ -58042,7 +58069,8 @@
                 (LowerSpmdReduction op vector-op lanes)
                 (Array var index-id)
                 elem-ty
-                split-u-var)]
+                split-u-var
+                false)]
             [(Value value-plan vector-op _ lanes)
               (lower-avx2-spmd-reduce-build
                 scope
@@ -58051,7 +58079,12 @@
                 (LowerSpmdReduction op vector-op lanes)
                 (Value value-plan)
                 elem-ty
-                split-u-var)]
+                split-u-var
+                (<
+                  (lower-masked-vector-index-literal-offset
+                    ctx
+                    (lower-context-expr-get ctx start-id))
+                  0))]
             [(No _) (Err (lower-err "lower: missing vector reduce plan"))]))])))
 
 (define (lower-emit-tail-mask

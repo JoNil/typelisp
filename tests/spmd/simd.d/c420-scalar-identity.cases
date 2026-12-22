@@ -1,5 +1,5 @@
-# Lane identity, broadcasts and shuffles in loops that no gang plan covers (#12479,
-# #12535, #12536, #12537). Such a loop runs one lane at a time, but its lanes
+# Lane identity, broadcasts and shuffles in loops that no gang plan covers (#12478,
+# #12479, #12535, #12536, #12537). Such a loop runs one lane at a time, but its lanes
 # keep their gangs. The expected values follow from SPEC section 5.15, not from compiler
 # output: W consecutive indexes from the start form a gang, where W is 1 in scalar mode
 # and 16, 32 or 64 bytes of the stored element in sse2, avx2 and avx512.
@@ -122,6 +122,18 @@ file c420_reduce_selector_i32.tl
   (let [s (make-array i32 64)] [j : i64 0]
     (while (< j 64) (set! (array-ref s j) (cast (% j 5) : i32)) (set! j (+ j 1)))
     (cast (f (& s) 32) : i64)))
+end-file
+file c420_reduce_negative.tl
+(define (main) : i64
+  (spmd-reduce sum ([i : i64 -3 4]) 0 (+ (program-count) (program-index))))
+end-file
+file c420_reduce_negative_table.tl
+(define (f [o : (& (Slice i64))] [s : i64] [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 s n]) 0 (array-ref o (program-index))))
+(define (main) : i64
+  (let [o (make-array i64 8)] [k : i64 0]
+    (while (< k 8) (set! (array-ref o k) (* k 10)) (set! k (+ k 1)))
+    (f (& o) -3 4)))
 end-file
 file c420_uniform_lane1.tl
 (define (f [a : (&mut (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
@@ -784,6 +796,15 @@ exit scalar=28 sse2=24 avx2=16 avx512=0
 case c420-identity-reduce-selector-i32
 source {{work}}/c420_reduce_selector_i32.tl
 exit 61
+
+# Seven indexes: 7 * W and the slots 0 to W - 1 repeated.
+case c420-identity-reduce-negative-start
+source {{work}}/c420_reduce_negative.tl
+exit scalar=7 sse2=17 avx2=37 avx512=77
+
+case c420-identity-reduce-negative-table
+source {{work}}/c420_reduce_negative_table.tl
+exit scalar=0 sse2=30 avx2=90 avx512=210
 
 # Nine lanes leave a last gang of one, so lane 1 is not active there.
 case c420-identity-uniform-lane1
