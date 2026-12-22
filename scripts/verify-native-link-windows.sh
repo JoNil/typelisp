@@ -33,6 +33,7 @@ if [ ! -x "$COMPILER" ]; then
 fi
 
 . "$ROOT/scripts/lib-native-link.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 
 resolve_lld_link_command() {
     if command -v lld-link >/dev/null 2>&1; then
@@ -1000,8 +1001,7 @@ TL
         sleep 0.1
         attempt=$((attempt + 1))
     done
-    winpid=$(tr -cd '0-9' < "/proc/$build/winpid")
-    taskkill //F //PID "$winpid" > /dev/null || fail "could not terminate the build ($work)"
+    native_kill "$build" || fail "could not terminate the build ($work)"
     wait "$build" || true
     # Job teardown and process release complete asynchronously.
     attempt=0

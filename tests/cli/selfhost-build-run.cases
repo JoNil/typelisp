@@ -539,7 +539,7 @@ in file {{note}}
 contains ordinary checkout data
 sh CCV_checkout=$(dirname "$(dirname "{{note}}")")
 test ! -e "{{checkout}}/target/typelisp/locks/package-lock.writer-lock"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # The package cache: a first fetch fills it, an offline rebuild hits it, a
@@ -850,7 +850,7 @@ exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config"
 stderr empty
 stdout contains Fresh {{native-dir}}/root/target/dev/gc_root{{exe}}
 sh cc_dir_unlink "{{entry}}/target/outside-link"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # typelisp.lock: --locked needs an entry, the first build writes it, an
@@ -1118,7 +1118,7 @@ contains lock changed since resolution; rerun against the current lock
 in file {{dir}}/root/typelisp.lock
 contains (commit "{{rev3}}")
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # A shared dependency of two dependencies is built once.
@@ -1302,7 +1302,7 @@ test -z "{{entry}}"
 sh CCV_staged=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/_staging" -mindepth 1 -print -quit)
 test -z "{{staged}}"
 test ! -e "{{dir}}/root/typelisp.lock"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case selfhost-cli-package-graph-bad-kind
