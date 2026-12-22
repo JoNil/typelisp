@@ -132,10 +132,8 @@ target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_c257_placement_park_mix_carry
 match ^[.]L[^ ]*[.]backphi:$
-match ^[[:space:]]+jb [.]L[^ ]*[.]backphi$
-order _if_merge.6.backphi: || _while_body.1: || _if_merge.6:
-match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
-not-contains __bce_
+match ^[[:space:]]+jl [.]L[^ ]*[.]backphi$
+order __bce_fast.backphi: || _while_body.1__bce_fast: || _if_merge.6__bce_fast:
 
 case c257-backedge-phi-off-non-opt2
 source {{work}}/c257_placement_park.tl

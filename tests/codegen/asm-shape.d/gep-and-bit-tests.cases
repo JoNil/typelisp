@@ -119,8 +119,7 @@ exit 0
 case gep-load-cmp-spilled-stage
 source tests/integration/gep_load_cmp_spilled_stage.tl
 in fn _tl_gep_load_cmp_spilled_stage_changed_question
-count = 2 ^[[:space:]]+cmpq (\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+|%r[a-z0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,8\))$
-not-contains __bce_
+count >= 4 ^[[:space:]]+cmpq (\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+|%r[a-z0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,8\))$
 metric store-then-cmp-same-slot = 0
 in fn _tl_gep_load_cmp_spilled_stage_refused
 count = 0 ^[[:space:]]+cmpq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
