@@ -2377,11 +2377,10 @@
         (lower-spmd-publish-spans state))
       (Err diagnostic)]))
 
-;; An assigned view's own storage: the var holding the slot's address, and the
-;; bool var that says whether the view's address is that slot now.
+;; The slot of an assigned view: the var holding its address, and its size.
 (defstruct LowerAssignedView
   (home i64)
-  (own i64))
+  (size i64))
 
 ;; Lowering threads one state through every expression in a function. Keep the
 ;; public carrier to one word and mutate its function-owned cell in place:
@@ -14910,13 +14909,22 @@
 ;; another variable owns. One whose name some `set!` of the body assigns is that
 ;; address plus a slot of its own: `set!` writes the new value into the slot and
 ;; points the address at it (`lower-assign-view`), and never writes through the
-;; old address. A view bound from it takes a copy exactly when the address is
-;; the slot, which the next `set!` overwrites, and shares the viewed storage
-;; otherwise (`lower-bind-view`). Which of the two holds is known only at run
-;; time, so a flag var records it. The address has no storage root at any point:
-;; nothing takes over or shares what is read through it.
-;; The index in `assigned-views` of the assigned view whose address `var-id`
-;; holds or is derived from, or -1.
+;; old address.
+;;
+;; The next `set!` overwrites the slot, so a view bound from an address in it
+;; takes a copy; any other address is the viewed storage, which writes through a
+;; mutable view must reach, and is shared (`lower-bind-view`). Which of the two
+;; an address is depends on the path that led to it, so the program asks the
+;; address itself: it is compared with every slot made so far. Nothing has to
+;; know or pass on where an address came from (a field, a join, a block's or a
+;; match's value), so no form can lose it. Only two things skip a comparison:
+;;   * no slot made so far: a slot is out of reach before its view is bound;
+;;   * a slot smaller than the new view, which cannot lie inside it.
+;; An assigned view's address has no storage root, so what is read through it is
+;; never shared or taken over.
+;; The index in `assigned-views` of the assigned view bound to `var-id`, or -1.
+;; Only a `set!` of that view's own name asks: an address derived from it answers
+;; the same, but a join of several does not.
 (define (lower-state-assigned-view-index [s : LowerState] [v : i64]) : i64
   (let
     [root : i64 (lower-state-storage-root s v)]
@@ -14928,7 +14936,14 @@
   (let
     [d (lower-state-box s)]
     [views (& (__tl-project-field (__tl-box-place d) assigned-views))]
-    (LowerAssignedView (array-ref views index).home (array-ref views index).own)))
+    (LowerAssignedView
+      (array-ref views index).home
+      (array-ref views index).size)))
+
+(define (lower-state-assigned-view-count [s : LowerState]) : i64
+  (let
+    [d (lower-state-box s)]
+    (array-length (& (__tl-project-field (__tl-box-place d) assigned-views)))))
 
 (define (lower-view-address-type
   [ctx : tc_core.TcContext]
@@ -14937,13 +14952,57 @@
     (lower-one-word-register-storage-type ctx ty)
     (U64)))
 
+;; Whether the address in `var-id`, of a value of `size` bytes, lies in the slot
+;; of an assigned view, as a bool computed when the program runs; `Unit` when no
+;; slot could hold it.
+(define (lower-view-in-slot [state : LowerState] [var-id : i64] [size : i64]) : LowerExpr
+  (let
+    [current : LowerState state]
+    [found : ir.CompilerIrValue Unit]
+    [count : i64 (lower-state-assigned-view-count state)]
+    (for [index (iterator.range 0 count)]
+      (let
+        [slot : LowerAssignedView (lower-state-assigned-view state index)]
+        (when
+          (>= slot.size size)
+          ;; One unsigned comparison: an address below the slot wraps around.
+          (match (lower-emit-binop
+            current
+            (Sub)
+            (Var var-id)
+            (Var slot.home)
+            (U64))
+            [(Expr offset-state offset _)
+              (match (lower-emit-binop
+                offset-state
+                (Lt)
+                offset
+                (I64 slot.size)
+                (U64))
+                [(Expr inside-state inside _)
+                  (match found
+                    [(Unit)
+                      (set! current inside-state)
+                      (set! found inside)]
+                    [_
+                      (match (lower-emit-binop
+                        inside-state
+                        (Or)
+                        found
+                        inside
+                        (Bool))
+                        [(Expr either-state either _)
+                          (set! current either-state)
+                          (set! found either)])])])]))))
+    (Expr current found (Bool))))
+
 ;; The address of a view that is a copy in `home` of the value at `var-id` when
-;; `own` is true, and `var-id` itself otherwise.
-(define (lower-view-copy-when-own
+;; `copy?` holds, and `var-id` itself otherwise.
+(define (lower-view-copy-when
   [ctx : tc_core.TcContext]
   [state : LowerState]
+  [copy? : ir.CompilerIrValue]
   [var-id : i64]
-  [own : i64]
   [home : i64]
   [ty : (& ast.AstType)]) : LowerExpr
   (match (lower-state-fresh-label state "view_own")
@@ -14958,7 +15017,7 @@
                   (lower-state-finish-block
                     (lower-state-emit
                       bound-state
-                      (Branch (Var own) own-label seen-label))
+                      (Branch copy? own-label seen-label))
                     own-label)]
                 [seen-start : LowerState
                   (lower-state-finish-block
@@ -14994,8 +15053,9 @@
                       (Var address)
                       (deref ty))]))])])]))
 
-;; The address a new view `name` of the storage at `var-id` holds: `var-id`
-;; itself, unless `name` is assigned or `var-id` lies in an assigned view.
+;; The address a new view `name` of the storage at `var-id` holds: a copy's if
+;; `var-id` lies in an assigned view's slot, else `var-id`. An assigned `name`
+;; gets its slot here.
 (define (lower-bind-view
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -15007,74 +15067,57 @@
       (compiler-lower-function-state-name-assigned?
         (lower-state-function-state state)
         name)]
-    [source : i64 (lower-state-assigned-view-index state var-id)]
-    (when
-      (and (not assigned?) (< source 0))
-      (return (Ok (Expr state (Var var-id) (deref ty)))))
-    (match (try
-      (lower-reserve-inline-storage state (lower-type-size ctx ty) ty))
-      [(Expr home-state (Var home) _)
+    [size : i64 (lower-type-size ctx ty)]
+    (match (lower-view-in-slot state var-id size)
+      [(Expr tested-state in-slot _)
         (let
-          [source-own : i64
-            (if (< source 0)
-              -1
-              (lower-state-assigned-view home-state source).own)]
-          [bound : LowerExpr
-            (if (< source 0)
-              (Expr home-state (Var var-id) (deref ty))
-              (lower-view-copy-when-own
-                ctx
-                home-state
-                var-id
-                source-own
-                home
-                ty))]
-          (if (not assigned?)
-            (Ok bound)
-            (match bound
-              [(Expr bound-state address _)
-                (match (lower-state-alloc-var bound-state)
-                  [(Alloc own-state own)
-                    (match (lower-state-alloc-var own-state)
-                      [(Alloc view-state view)
-                        (let
-                          [d (lower-state-box view-state)]
-                          [index : i64
-                            (array-length
-                              (&
-                                (__tl-project-field
-                                  (__tl-box-place d)
-                                  assigned-views)))]
-                          (__tl_array-push!
-                            (__tl-project-field
-                              (__tl-box-place d)
-                              assigned-views)
-                            (LowerAssignedView home own))
-                          (lower-state-dense-set!
-                            (&mut
+          [tested? : bool
+            (match (& in-slot)
+              [(Unit) false]
+              [_ true])]
+          (when
+            (not (or assigned? tested?))
+            (return (Ok (Expr tested-state (Var var-id) (deref ty)))))
+          (match (try (lower-reserve-inline-storage tested-state size ty))
+            [(Expr home-state (Var home) _)
+              (let
+                [bound : LowerExpr
+                  (if tested?
+                    (lower-view-copy-when ctx home-state in-slot var-id home ty)
+                    (Expr home-state (Var var-id) (deref ty)))]
+                (if (not assigned?)
+                  (Ok bound)
+                  (match bound
+                    [(Expr bound-state address _)
+                      (match (lower-state-alloc-var bound-state)
+                        [(Alloc view-state view)
+                          (let
+                            [d (lower-state-box view-state)]
+                            [index : i64
+                              (lower-state-assigned-view-count view-state)]
+                            (__tl_array-push!
                               (__tl-project-field
                                 (__tl-box-place d)
-                                storage-roots))
-                            view
-                            (- -1 index))
-                          (Ok
-                            (Expr
-                              (lower-state-emit
+                                assigned-views)
+                              (LowerAssignedView home size))
+                            (lower-state-dense-set!
+                              (&mut
+                                (__tl-project-field
+                                  (__tl-box-place d)
+                                  storage-roots))
+                              view
+                              (- -1 index))
+                            (Ok
+                              (Expr
                                 (lower-state-emit
                                   view-state
                                   (Mov
-                                    own
-                                    (if (< source 0)
-                                      (Bool false)
-                                      (Var source-own))
-                                    (Bool)))
-                                (Mov
-                                  view
-                                  address
-                                  (lower-view-address-type ctx ty)))
-                              (Var view)
-                              (deref ty))))])])])))]
-      [_ (Err (lower-err "lower: a view's storage has no address"))])))
+                                    view
+                                    address
+                                    (lower-view-address-type ctx ty)))
+                                (Var view)
+                                (deref ty))))])])))]
+            [_ (Err (lower-err "lower: a view's storage has no address"))]))])))
 
 ;; `(set! view value)` for the assigned view at `var-id`.
 (define (lower-assign-view
@@ -15085,17 +15128,15 @@
   [value : ir.CompilerIrValue]
   [ty : (& ast.AstType)]) : LowerState
   (lower-state-emit
-    (lower-state-emit
-      (lower-store-inline-value-at-offset
-        ctx
-        state
-        (& (ir.CompilerIrValue.Var view.home))
-        0
-        value
-        ty
-        (lower-type-size ctx ty))
-      (Mov var-id (Var view.home) (lower-view-address-type ctx ty)))
-    (Mov view.own (Bool true) (Bool))))
+    (lower-store-inline-value-at-offset
+      ctx
+      state
+      (& (ir.CompilerIrValue.Var view.home))
+      0
+      value
+      ty
+      view.size)
+    (Mov var-id (Var view.home) (lower-view-address-type ctx ty))))
 
 ;; True when `var-id` is bound to `name` as the owner of its own storage: the
 ;; var points into a root whose owning binding is exactly `name`.
