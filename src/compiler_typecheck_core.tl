@@ -27696,7 +27696,11 @@
     (cond
       [never? true]
       [(= form 1)
-        (not (and arena? (!= (tc-selected-child-view store lease id) 0)))]
+        (or
+          (not arena?)
+          (and
+            (= (tc-selected-child-view store lease id) 0)
+            (tc-selected-call-owned? ctx store lease id)))]
       [(= form 2)
         (and
           (> count 0)
@@ -27773,6 +27777,39 @@
             (tc-selected-owned-source-place? ctx arena? store lease (& place))]
           [(TcSelectedMaybePlace.No) false])]
       [else false])))
+
+;; Whether occurrence `id`, if it is a call, gives a value of the caller's own.
+;; Its declared result type decides: one with a region tag, `(in r T)`, may be
+;; a view of storage the callee reached; an untagged one can't, whatever
+;; references the value holds.
+(define (tc-selected-call-owned?
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : (& id typed.TypedOccurrenceId)]) : bool
+  (let
+    [signature : ast.AstType
+      (match (typed.typed-occurrence-get!
+        store
+        lease
+        (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
+        [(typed.TypedNodeResult.Ok node)
+          (match (& node.operation)
+            [(typed.TypedOperation.Call call)
+              (array-ref
+                store.types
+                (array-ref store.calls call.handle.index).signature.handle.index).value]
+            [_ (return true)])]
+        [(typed.TypedNodeResult.Err _) (return false)])]
+    (match (& signature)
+      [(ast.AstType.Func params ret)
+        (match (ast.ast-ty-func-declaration params ret)
+          [(ast.AstType.Func _ result)
+            (not
+              (tc-selected-type-contains-view?
+                (tc-resolve-type ctx (ast.ty-node-get result))))]
+          [_ false])]
+      [_ false])))
 
 ;; Whether `type` is a move-only value tagged with a region, no handle.
 (define (tc-selected-tagged-value-type?
