@@ -1,4 +1,4 @@
-;; Control for #12105: an ordinary module global copied to a let read in an
+;; Control for #12105: an ordinary module global copied to a let read in a
 ;; masked foreach returns the global value. Exit 77 in every mode.
 (define g : i64
   77)
