@@ -317,9 +317,9 @@ seen=$(awk -F '\t' -v checks=" $checks " '/^[0-9]+\t/ && index(checks, " " $1 " 
 # their values, at a call after the loop and where a check of the loop aborts.
 # Every mode is built and verified, and runs where the CPU has it.
 fixture=$FIXTURES/vectors.tl
-loop_line=$(awk '/^ *\(\[i : i64 0 n\]\)/ { print NR; exit }' "$fixture")
+read_line=$(awk '/\(array-ref a i\)/ { print NR; exit }' "$fixture")
 call_line=$(awk '/\(report \(array-ref out 0\)/ { print NR; exit }' "$fixture")
-[ -n "$loop_line" ] && [ -n "$call_line" ] || fail "vectors.tl has no loop or no call of report"
+[ -n "$read_line" ] && [ -n "$call_line" ] || fail "vectors.tl has no read of a or no call of report"
 # vector_formals FILE STOP ARGS LINE N: stop at STOP and check blend's frame, by
 # its number, and main below it.
 vector_formals() {
@@ -332,7 +332,7 @@ vector_formals() {
     grep -Eq '^#[0-9]+ .* main \(' "$out" || fail_with "$out" "$mode: lost main below blend"
     gdb -nx -q -batch -ex "break $2" -ex run -ex "frame $frame" -ex 'info args' \
         --args "$exe" $run_args > "$out.args" 2>&1
-    for value in "n = $5" 'gain = 3' 'ratio = 2.5' 'bias = 71'; do
+    for value in "n = $5" 'gain = 3' '_ratio = 2.5' 'bias = 71'; do
         grep -Fxq "$value" "$out.args" || fail_with "$out.args" "$mode: blend has no '$value' in frame $frame"
     done
 }
@@ -351,7 +351,7 @@ for mode in sse2 avx2 avx512; do
     grep -qw "$isa" /proc/cpuinfo || { echo "vectors.tl $mode: built and verified, not run"; continue; }
     vector_formals "$exe.call" "'vectors.tl::report'" 1 "$call_line" 22
     grep -Eq '^#0 .*report \(x=91, y=71\)' "$exe.call" || fail_with "$exe.call" "$mode: wrong lane sum"
-    vector_formals "$exe.abort" tl_oob_abort_at '1 2 3 4 5' "$loop_line" 26
+    vector_formals "$exe.abort" tl_oob_abort_at '1 2 3 4 5' "$read_line" 26
 done
 
 # At the ret of an empty body the entry CFA is back, so the caller shows. An

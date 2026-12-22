@@ -12,7 +12,7 @@
   [out : (&mut (Slice i64))]
   [n : i64]
   [gain : i64]
-  [ratio : f64]
+  [_ratio : f64]
   [bias : i64]) : i64
   (foreach
     ([i : i64 0 n])
