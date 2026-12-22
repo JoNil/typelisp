@@ -228,6 +228,8 @@ done
 attempt staging '' staging 0
 printf 'HTTP/1.1 401 private\r\nX-Private: https://private@example.invalid\r\nContent-Length: 0\r\n\r\n' > "$root/FETCH"
 attempt authentication '' authentication 2
+printf 'HTTP/1.1 200 OK\r\nContent-Type: application/x-git-upload-pack-result\r\nContent-Length: 100663296\r\n\r\n' > "$root/FETCH"
+attempt wire-limit 'exceeded the fetch limits' limit 2
 rm "$root/FETCH"
 if [ "$6" = linux-x86_64 ]; then
     for fault in cancel swapped-file swapped-dir publication cleanup; do

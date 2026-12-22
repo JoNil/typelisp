@@ -252,7 +252,10 @@
     [fetch?
       (and
         post?
-        (string.is-string-prefix-at (& body) "0012command=fetch\n" 0)
+        (or
+          (string.is-string-prefix-at (& body) "0012command=fetch\n" 0)
+          ;; Git may omit the trailing LF of the v2 fetch command line.
+          (string.is-string-prefix-at (& body) "0011command=fetch" 0))
         (not (string.contains (& body) "command=ls-refs")))]
     [listing?
       (and

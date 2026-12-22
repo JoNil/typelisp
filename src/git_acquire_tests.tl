@@ -199,6 +199,17 @@
         (wire_fixture.gp-line "packfile")
         (packets body)))))
 
+;; Insert one sideband-2 progress packet before transcript[2]'s final flush.
+(define (v2-progress!) : unit
+  (let
+    [final : String (string.copy (& (array-ref transcript 2)))]
+    (set!
+      (array-ref transcript 2)
+      (str_cat.str-cat
+        (string.substring (& final) 0 (- (string.string-length (& final)) 4))
+        (wire_fixture.gp-band 2 "Enumerating objects: 3, done.\n")
+        "0000"))))
+
 (define (ref-line [id : String] [name : String]) : String
   (wire_fixture.gp-line (str_cat.str-cat id " " name)))
 
