@@ -86,17 +86,21 @@
        return 0
        }")))
 
-(define plain-tail : String
+(define (plain-tail) : String
   "%7 = add %6, 1 : i64
    %8 = lt %7, %0 : i64")
 
 (define (index-loop [pre : String] [index : String]) : i64
-  (one-loop "" "0" "" pre index "%1" plain-tail))
+  (one-loop "" "0" "" pre index "%1" (plain-tail)))
 
 (define (tail-loop [tail : String]) : i64
   (one-loop "" "0" "" "" "%6" "%1" tail))
 
-(define (entry-loop [entry : String] [seed : String] [length : String] [limit : String]) : i64
+(define (entry-loop
+  [entry : String]
+  [seed : String]
+  [length : String]
+  [limit : String]) : i64
   (one-loop
     entry
     seed
@@ -104,11 +108,8 @@
     ""
     "%6"
     length
-    (str_cat.str-cat
-      "%7 = add %6, 1 : i64
-       %8 = lt %7, "
-      limit
-      " : i64")))
+    (str_cat.str-cat "%7 = add %6, 1 : i64
+       %8 = lt %7, " limit " : i64")))
 
 (define (takes [checks : i64] [what : String]) : unit
   (test.assert-i64-eq checks 0 what))
@@ -133,44 +134,38 @@
       "%20")
     "two offsets of one base")
   (takes
-    (index-loop
-      "%20 = cast %6 : i64 to u64
-       %21 = mov %20 : u64"
-      "%21")
+    (index-loop "%20 = cast %6 : i64 to u64
+       %21 = mov %20 : u64" "%21")
     "copies and i64/u64 casts")
   (takes (entry-loop "" "%2" "%1" "%0") "any seed")
-  (takes (entry-loop "%20 = load %3 : i64" "0" "%20" "%0") "a length loaded before"))
+  (takes
+    (entry-loop "%20 = load %3 : i64" "0" "%20" "%0")
+    "a length loaded before"))
 
 (test
   counted-version-counter-rules
   (refuses
-    (tail-loop
-      "%7 = add %6, 2 : i64
+    (tail-loop "%7 = add %6, 2 : i64
        %8 = lt %7, %0 : i64")
     "step two")
   (refuses
-    (tail-loop
-      "%7 = add %6, -1 : i64
+    (tail-loop "%7 = add %6, -1 : i64
        %8 = lt %7, %0 : i64")
     "step down")
   (refuses
-    (tail-loop
-      "%7 = add %6, 1 : i64
+    (tail-loop "%7 = add %6, 1 : i64
        %8 = le %7, %0 : i64")
     "an inclusive limit")
   (refuses
-    (tail-loop
-      "%7 = add %6, 1 : i64
+    (tail-loop "%7 = add %6, 1 : i64
        %8 = ne %7, %0 : i64")
     "a test for equality")
   (refuses
-    (tail-loop
-      "%7 = add %6, 1 : i64
+    (tail-loop "%7 = add %6, 1 : i64
        %8 = lt %7, %0 : u64")
     "an unsigned test")
   (refuses
-    (tail-loop
-      "%7 = add %6, 1 : i64
+    (tail-loop "%7 = add %6, 1 : i64
        %8 = lt %6, %0 : i64")
     "a test of this trip's counter")
   (refuses
@@ -189,10 +184,12 @@
        %8 = lt %7, %20 : i64")
     "a limit loaded in the loop")
   (refuses
-    (one-loop "" "0" "" "%20 = load %3 : i64" "%6" "%20" plain-tail)
+    (one-loop "" "0" "" "%20 = load %3 : i64" "%6" "%20" (plain-tail))
     "a length loaded in the loop")
   (refuses (entry-loop "" "0" "%1" "@limit_cell") "a limit read from a global")
-  (refuses (entry-loop "" "0" "@length_cell" "%0") "a length read from a global")
+  (refuses
+    (entry-loop "" "0" "@length_cell" "%0")
+    "a length read from a global")
   (refuses (entry-loop "" "@seed_cell" "%1" "%0") "a seed read from a global")
   (refuses (entry-loop "" "0" "%1" "%30") "a limit that nothing defines")
   (refuses (entry-loop "" "0" "%30" "%0") "a length that nothing defines")
@@ -201,28 +198,16 @@
     (index-loop "%20 = add %30, %6 : i64" "%20")
     "a base that nothing defines")
   (refuses
-    (entry-loop
-      "%20 = mov %0 : i64
-       %20 = mov %4 : i64"
-      "0"
-      "%1"
-      "%20")
+    (entry-loop "%20 = mov %0 : i64
+       %20 = mov %4 : i64" "0" "%1" "%20")
     "a limit with two definitions")
   (refuses
-    (entry-loop
-      "%20 = mov %0 : i64
-       %21 = addr_of %20"
-      "0"
-      "%1"
-      "%20")
+    (entry-loop "%20 = mov %0 : i64
+       %21 = addr_of %20" "0" "%1" "%20")
     "an address-taken limit")
   (refuses
-    (entry-loop
-      "%20 = mov %1 : i64
-       %21 = addr_of %20"
-      "0"
-      "%20"
-      "%0")
+    (entry-loop "%20 = mov %1 : i64
+       %21 = addr_of %20" "0" "%20" "%0")
     "an address-taken length"))
 
 (define (cursor [update : String]) : i64
@@ -233,7 +218,7 @@
     update
     "%10"
     "%1"
-    plain-tail))
+    (plain-tail)))
 
 (test
   counted-version-cursor-rules
@@ -241,8 +226,7 @@
   (takes (cursor "%11 = add %10, 1 : i64") "a cursor up by one")
   (refuses (cursor "%11 = add %10, 2 : i64") "a cursor up by two")
   (refuses
-    (cursor
-      "%20 = add %10, 1 : i64
+    (cursor "%20 = add %10, 1 : i64
        %11 = add %20, 1 : i64")
     "a cursor up by one twice")
   (refuses (cursor "%11 = sub %10, 1 : i64") "a cursor down")
@@ -250,8 +234,7 @@
   (refuses (cursor "%11 = add %6, 1 : i64") "a cursor that takes the counter")
   (refuses (cursor "%11 = load %3 : i64") "a cursor that is loaded")
   (refuses
-    (cursor
-      "%11 = mov %10 : i64
+    (cursor "%11 = mov %10 : i64
        %11 = add %10, 2 : i64")
     "a cursor with two next values"))
 
@@ -328,13 +311,11 @@
       "%20 = add %6, 1 : i64"
       "%20"
       "%1"
-      plain-tail)
+      (plain-tail))
     "seed + kmin overflows")
   (refuses
-    (index-loop
-      "%20 = add %2, %6 : i64
-       %21 = add %20, %4 : i64"
-      "%21")
+    (index-loop "%20 = add %2, %6 : i64
+       %21 = add %20, %4 : i64" "%21")
     "two bases"))
 
 (test
@@ -346,7 +327,9 @@
       "%6")
     "a loaded index keeps its check in the copy")
   (refuses (index-loop "%20 = call touch(%6) : i64" "%6") "a call")
-  (refuses (index-loop "store @limit_cell, %6 : i64" "%6") "a store to a global")
+  (refuses
+    (index-loop "store @limit_cell, %6 : i64" "%6")
+    "a store to a global")
   (refuses
     (copy-checks
       "function @escape(n=%0:i64, len=%1:i64) -> i64 vars 12 {
@@ -372,7 +355,7 @@
        %6 = phi [0, entry], [%7, loop] : i64
        bounds_check %6, %1 message \"few_ok\"
        %7 = add %6, 1 : i64
-       %8 = lt %7, 2 : i64
+       %8 = lt %7, 1 : i64
        branch %8, loop, exit
        exit:
        return 0
@@ -442,11 +425,10 @@
   (refuses (kept-global "@limit_cell") "a phi of the global")
   (refuses (kept-global "%3") "a phi of a copy of the global"))
 
-;; The outer header is also the preheader, and the inner loop leaves straight to it: its
-;; phis need an input for the copy's edge too.
+;; The outer header is also the preheader, and the inner loop leaves straight to it.
 (test
   counted-version-exit-to-preheader
-  (takes
+  (refuses
     (copy-checks
       "function @again(n=%0:i64, len=%1:i64, m=%2:i64) -> i64 vars 16 {
        entry:
@@ -467,4 +449,4 @@
        exit:
        return %3
        }")
-    "valid IR when an exit is the preheader"))
+    "an exit to the preheader"))

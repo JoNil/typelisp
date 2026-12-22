@@ -91646,10 +91646,6 @@
 ;;
 ;; A guard operand is a literal, or a var from outside the loop whose one definition
 ;; dominates the preheader (`opt-counted-operand-ok?`).
-;; The most distinct (base, phi, length) triples, each up to three compares.
-(define (opt-counted-group-max) : i64
-  8)
-
 (defstruct OptCountedGroup
   (base i64)
   (entry ir.CompilerIrValue)
@@ -91670,16 +91666,6 @@
   (doms (& doms OptDomInfo))
   (header-at i64)
   (preheader-at i64))
-
-;; C426 lands this as #12508; keep the signature. An operand reads the same value on
-;; every trip unless the loop defines it (DEFINED?) or it names a global's cell.
-(define (opt-loop-value-fixed?
-  [value : (& value ir.CompilerIrValue)]
-  [defined? : bool]) : bool
-  (match value
-    [(Var _) (not defined?)]
-    [(or (Global _) (RuntimeGlobal _)) false]
-    [_ true]))
 
 ;; A cell read, or a copy of one that a pass can forward.
 (define (opt-counted-reads-cell?
@@ -91909,9 +91895,11 @@
   (Some OptCountedPlan))
 
 ;; Whether the loop may be copied: straight scalar code, every block ending in its own
-;; jump or branch, so that nothing depends on the order of the blocks.
+;; jump or branch, so that nothing depends on the order of the blocks. None may leave to
+;; the preheader (an outer loop's header can be both): the copy names the guard there.
 (define (opt-counted-body-ok?
   [scan : (& (OptCountedScan blocks defs members doms))]
+  [preheader : i64]
   [instr-max : i64]) : bool
   (let
     [total : i64 0]
@@ -91930,7 +91918,9 @@
                     (ir.compiler-ir-instr-seq-borrow instrs index))
                   (return false)))
               (match (ir.compiler-ir-instr-seq-borrow instrs last)
-                [(or (Jump _) (Branch _ _ _)) unit]
+                [(Jump target) (when (= target preheader) (return false))]
+                [(Branch _ yes no)
+                  (when (or (= yes preheader) (= no preheader)) (return false))]
                 [_ (return false)])
               (+= total (- last first)))])))
     (<= total instr-max)))
@@ -91950,7 +91940,8 @@
     [keep : OptBceMbKeep (opt-bce-mb-keep-empty)]
     [groups : OptCountedGroups
       (OptCountedGroups
-        (__tl_make-array OptCountedGroup (opt-counted-group-max))
+        ;; Each group costs up to three compares.
+        (__tl_make-array OptCountedGroup 8)
         0)]
     ;; Removed checks that run on every trip. The copy must save at least one.
     [saved : i64 0]
@@ -92207,19 +92198,6 @@
                 (&mut fast)
                 0
                 fast.len))
-            ;; An outer loop can have the preheader as its header and leave this
-            ;; loop straight to it, so its phis need the new edge as well.
-            (when
-              (and
-                (not (opt-label-contains plan.labels label))
-                (> (opt-unroll-phi-prefix-count (& instrs) 0) 0))
-              (set!
-                instrs
-                (opt-clone-extend-exit-instrs
-                  (& instrs)
-                  0
-                  (& remap)
-                  (& fast-labels))))
             (ir.compiler-ir-block-builder-push!
               (&mut out)
               (Block
@@ -92237,7 +92215,16 @@
                       plan.header
                       guard-label
                       false)]
-                  [else instrs])))]))
+                  [(or
+                      (opt-label-contains plan.labels label)
+                      (= (opt-unroll-phi-prefix-count (& instrs) 0) 0))
+                    instrs]
+                  [else
+                    (opt-clone-extend-exit-instrs
+                      (& instrs)
+                      0
+                      (& remap)
+                      (& fast-labels))])))]))
       (ir.compiler-ir-block-builder-to-list out))))
 
 ;; Plan every loop on the function as it is, then rewrite. Loops with no loop inside
@@ -92289,7 +92276,7 @@
                     (opt-clone-suffixed header "__bce_guard")))
                 (not (opt-loop-preheaders-remainder-tail? blocks header))
                 (not (opt-bce-mb-has-nested-loop? loops header labels))
-                (opt-counted-body-ok? (& scan) instr-max)
+                (opt-counted-body-ok? (& scan) preheader instr-max)
                 (not (opt-loop-tainted-with-index? index blocks labels)))
               (match (counted.counted-loop
                 view
