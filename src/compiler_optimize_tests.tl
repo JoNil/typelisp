@@ -109255,17 +109255,14 @@ i0.cont:
   [exprs : (&mut exprs opt.OptExprTable)]
   [instrs : (&mut ir.CompilerIrInstrSeq)]) : i64
   (let
-    [orig : ir.CompilerIrInstrSeq
-      (ir.CompilerIrInstrSeq (opt.opt-copy-instr-slots instrs) instrs.len)]
-    [cloned? : bool true]
+    [changed? : bool false]
     (opt.opt-fold-strength-cse-rewrite!
       type-segment-bases
       exprs
       (&mut (Nil))
       (&mut (Nil))
-      (& orig)
-      instrs
-      (&mut cloned?))))
+      (&mut changed?)
+      instrs)))
 
 (define (opt-load-copy-instr-seq-rewrite!
   [type-segment-bases : i64]
@@ -109273,7 +109270,7 @@ i0.cont:
   [load-cse? : bool]
   [state : (&mut opt.OptLoadCseState)]
   [words : (&mut words opt.OptExprTable)]
-  [instrs : (&mut ir.CompilerIrInstrSeq)]) : unit
+  [instrs : (&mut ir.CompilerIrInstrSeq)]) : bool
   (let
     [run : opt.OptLoadRunCtx
       (opt.OptLoadRunCtx
@@ -109320,20 +109317,19 @@ i0.cont:
             opt.opt-load-cse-table-cap-floor
             0
             (opt.opt-load-global-bases-empty))]
-        (match (opt.optimize-block-hs-full
-          (opt.OptBlockRewriteOptions type-segment-bases mask)
-          hs
-          0
-          (- 0 1)
-          (&mut seed-facts)
-          (&mut run)
-          (&mut load-state)
-          tables
-          (& block))
-          [(Some next)
-            (match block
-              [(Block label _) (Block label next)])]
-          [(No) block])))))
+        (match block
+          [(Block label instrs)
+            (opt.optimize-block-hs-full
+              (opt.OptBlockRewriteOptions type-segment-bases mask)
+              hs
+              0
+              false
+              (&mut seed-facts)
+              (&mut run)
+              (&mut load-state)
+              tables
+              (&mut instrs))
+            (Block label instrs)])))))
 
 (define (opt-gep-split-function
   [type-segment-bases : i64]
@@ -116862,10 +116858,10 @@ other:
 
 (test
   c361-level1-dce-fusion-preserves-borrowed-input-slots
-  ;; `opt-cfg-simplify-blocks-in-place` returns untouched blocks sharing the
-  ;; caller's borrowed `(& func)` instruction slots. Level-1 DCE (both `Copy`
-  ;; and `Escape` modes) and fixpoint DCE must emit fused instructions into
-  ;; fresh output slots without mutating `(& func)` in place.
+  ;; `opt-cfg-simplify-blocks-in-place` consumes its input, but DCE only borrows
+  ;; `(& func)`. Level-1 DCE (both `Copy` and `Escape` modes) and fixpoint DCE
+  ;; must emit fused instructions into fresh output slots without mutating
+  ;; `(& func)` in place.
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
