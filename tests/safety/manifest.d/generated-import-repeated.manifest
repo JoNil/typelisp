@@ -6,3 +6,4 @@ generated_import_stdlib_shadow_reject|check-fail|tests/safety/generated_import_s
 generated_import_stdlib_duplicate_reject|check-fail|tests/safety/generated_import_stdlib_duplicate_reject.tl|-|duplicate value declaration generated.neg_duplicate/modulus
 generated_macro_error_path_reject|check-fail|tests/safety/generated_macro_error_path_reject.tl|tests/safety/generated_macro_error_path_dep.tl:10:12|unbound name missing-late
 generated_macro_error_path_import_reject|check-fail|tests/safety/generated_macro_error_path_import_reject.tl|tests/safety/generated_macro_error_path_dep.tl:20:12|unbound name missing-later
+generated_macro_error_path_module_reject|check-fail|tests/safety/generated_macro_error_path_module_reject.tl|tests/safety/generated_macro_error_path_dep.tl:10:12|unbound name missing-late
