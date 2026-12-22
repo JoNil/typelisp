@@ -577,7 +577,20 @@
       [df-idx
         (mir_dbg.mir-debug-sink-push-fn!
           ds
-          (& (mir_dbg.MirDebugFn 0 "demo::fn" "src/demo.tl" 10 2 true 0 0)))]
+          (&
+            (mir_dbg.MirDebugFn
+              0
+              "demo::fn"
+              "src/demo.tl"
+              10
+              2
+              true
+              0
+              0
+              0
+              ""
+              0
+              0)))]
       (set! b.debug-fn df-idx)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (mir_obj.mir-fn-builder-note-loc!
@@ -695,7 +708,20 @@
       [df-idx
         (mir_dbg.mir-debug-sink-push-fn!
           ds
-          (& (mir_dbg.MirDebugFn 0 "demo::win" "src\\demo.tl" 20 3 false 0 0)))]
+          (&
+            (mir_dbg.MirDebugFn
+              0
+              "demo::win"
+              "src\\demo.tl"
+              20
+              3
+              false
+              0
+              0
+              0
+              ""
+              0
+              0)))]
       (set! b.debug-fn df-idx)
       ;; Block 0: leaf fast-path ahead of SEH range.
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
@@ -945,7 +971,7 @@
       [df-idx
         (mir_dbg.mir-debug-sink-push-fn!
           ds
-          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0)))]
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0)))]
       (set! b.debug-fn df-idx)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (push-op!
@@ -1023,7 +1049,7 @@
       [df-idx
         (mir_dbg.mir-debug-sink-push-fn!
           ds
-          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0)))]
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0)))]
       [s-entry (mir_obj.mir-fn-builder-intern-sym! (&mut b) "__tl$c_entry")]
       (set! b.debug-fn df-idx)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
@@ -1063,7 +1089,7 @@
       [df-idx
         (mir_dbg.mir-debug-sink-push-fn!
           ds
-          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0)))]
+          (& (mir_dbg.MirDebugFn -2 "" "" 0 0 false 0 0 0 "" 0 0)))]
       (set! b.debug-fn df-idx)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)
@@ -1835,6 +1861,10 @@
                 1
                 false
                 0
+                0
+                0
+                ""
+                0
                 0)))]
         [dc
           (mir_dbg.mir-debug-sink-push-fn!
@@ -1847,6 +1877,10 @@
                 20
                 1
                 false
+                0
+                0
+                0
+                ""
                 0
                 0)))]
         (set! bw.debug-fn dw)
@@ -1944,7 +1978,20 @@
       [df-idx
         (mir_dbg.mir-debug-sink-push-fn!
           ds
-          (& (mir_dbg.MirDebugFn 0 "dso::fault" "src/dso.tl" 7 3 false 0 0)))]
+          (&
+            (mir_dbg.MirDebugFn
+              0
+              "dso::fault"
+              "src/dso.tl"
+              7
+              3
+              false
+              0
+              0
+              0
+              ""
+              0
+              0)))]
       (set! b.debug-fn df-idx)
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       (push-op! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0 0 0 0)

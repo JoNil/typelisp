@@ -45,6 +45,21 @@ bootstrap_resolve_fixpoint() {
     return 0
 }
 
+# Settle the image stage2 embeds. BOOTSTRAP_SEED_IMAGE_STATUS is the exit status
+# of the seed's overlapped build of it, or empty without one. Whoever built it,
+# bootstrap_run_stage3_speculative proves it in this same run by comparing it
+# with stage2's own image: a wrong one costs a recompile and the stage4 proof.
+# Callers provide bootstrap_build_stage1_image TIMING_PHASE.
+bootstrap_resolve_stage1_image() {
+    [ "$BOOTSTRAP_SEED_IMAGE_STATUS" != 0 ] || return 0
+    if [ -z "$BOOTSTRAP_SEED_IMAGE_STATUS" ]; then
+        bootstrap_build_stage1_image image
+        return
+    fi
+    echo "[bootstrap] FALLBACK: the seed could not build the embedded stdlib image; stage1 builds it"
+    bootstrap_build_stage1_image image-fallback
+}
+
 # Speculatively compile stage2 -> stage3.s while the stage2 embedded-stdlib
 # image builds in the background, then sync the stage2 image, recompile
 # stage2 -> stage3.s if the embedded image changed, and record the stage3

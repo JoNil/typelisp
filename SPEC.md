@@ -4027,6 +4027,14 @@ A library with no global to initialize has no constructor, and reading the
 arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.
 
+On Linux an exported function may allocate on any thread of the C program, with
+or without a constructor, if the program links the sysroot `libstdlib.a`. The
+thread that calls it has no current arena at first, like a new TypeLisp thread
+(`arena.current` is null), and its first allocation outside a scope makes one.
+No TypeLisp code runs when a thread that C created exits, so that arena is never
+freed. `with-scratch` and `with-arena` free what their body allocated, as they
+do elsewhere. On Windows a library that allocates does not link into a C program.
+
 Example:
 ```lisp test=check name=extern-declaration
 (extern (foreign-add [a : i64] [b : i64]) : i64)
@@ -9334,9 +9342,17 @@ Other unbound names receive a `did you mean NAME?` help diagnostic when a
 deterministic best candidate is within the checker's bounded spelling distance
 among names visible at that source location.
 
-**CPU intrinsics.** The low-level CPU instruction forms `cpuid-eax`,
-`cpuid-ebx`, `cpuid-ecx`, `cpuid-edx`, and `xgetbv` are compiler intrinsics.
-Public CPU capability checks use `stdlib.cpu`. The private polymorphic
+**CPU intrinsics.** The compiler recognizes `cpuid-eax`, `cpuid-ebx`,
+`cpuid-ecx`, `cpuid-edx` and `xgetbv` only as call heads when no visible
+binding claims the name. The register queries take two integer arguments
+(leaf and subleaf) and `xgetbv` takes one integer index. All five return
+`i64`. They have no intrinsic function value and cannot run at compile time.
+
+The tuple-returning `cpuid` is an ordinary function. Use
+`(import stdlib.cpu.cpuid)` for the bare name or `(import stdlib.cpu)` for
+`cpu.cpuid` and the public CPU capability checks.
+
+The private polymorphic
 `__tl_float_sqrt` intrinsic accepts exactly one `f64` or `f32` and lowers to
 SSE2 `sqrtsd` or `sqrtss` in scalar code, and to packed `sqrtpd`/`sqrtps`
 (SSE2) or `vsqrtpd`/`vsqrtps` (AVX2, AVX-512) inside eligible SIMD `foreach`
