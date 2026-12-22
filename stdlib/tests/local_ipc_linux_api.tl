@@ -6,6 +6,7 @@
 (import stdlib.byte_buf)
 (import stdlib.local_ipc)
 (import stdlib.local_ipc_linux as linux)
+(import stdlib.net_linux_core as core)
 (cfg (all test (not windows)) (import stdlib.local_ipc_slots as slots))
 (cfg (all test (not windows)) (import stdlib.profile))
 (cfg (all test (not windows)) (import stdlib.str_cat))
@@ -183,8 +184,8 @@
 (test
   local-ipc-linux-abi
   (let
-    [request : linux.LinuxPollFd
-      (linux.LinuxPollFd
+    [request : core.LinuxPollFd
+      (core.LinuxPollFd
         (cast 67305985 : i32)
         (cast 1541 : i16)
         (cast 2055 : i16))]
@@ -193,7 +194,7 @@
         (cast 67305985 : i32)
         (cast 134678021 : u32)
         (cast 202050057 : u32))]
-    [length : linux.LinuxSockLen (linux.LinuxSockLen (cast 67305985 : u32))]
+    [length : core.LinuxSockLen (core.LinuxSockLen (cast 67305985 : u32))]
     (test.assert-true
       (unsafe
         (counted-bytes? (ptr-cast (ptr-addr-of request) : (MutPtr u8)) 8))
@@ -1246,8 +1247,8 @@
       (test.assert-i64-eq first-result 0 "first client queued")
       (test.assert-i64-eq probe-result -11 "backlog full: EAGAIN")
       (let
-        [request : linux.LinuxPollFd
-          (linux.LinuxPollFd
+        [request : core.LinuxPollFd
+          (core.LinuxPollFd
             (cast probe : i32)
             (cast linux.pollout : i16)
             (cast 0 : i16))]
@@ -1261,12 +1262,11 @@
               1
               0
               0))]
-        [seen : linux.LinuxPollFd
+        [seen : core.LinuxPollFd
           (unsafe
-            (ptr-read
-              (ptr-cast (ptr-addr-of request) : (Ptr linux.LinuxPollFd))))]
-        [error : linux.LinuxSockLen (linux.LinuxSockLen (cast 7 : u32))]
-        [length : linux.LinuxSockLen (linux.LinuxSockLen (cast 4 : u32))]
+            (ptr-read (ptr-cast (ptr-addr-of request) : (Ptr core.LinuxPollFd))))]
+        [error : core.LinuxSockLen (core.LinuxSockLen (cast 7 : u32))]
+        [length : core.LinuxSockLen (core.LinuxSockLen (cast 4 : u32))]
         [so-error : i64
           (unsafe
             (sys5
@@ -1276,11 +1276,11 @@
               4
               (cast (ptr->int (ptr-cast (ptr-addr-of error) : (Ptr u8))) : i64)
               (cast (ptr->int (ptr-cast (ptr-addr-of length) : (Ptr u8))) : i64)))]
-        [error-value : linux.LinuxSockLen
+        [error-value : core.LinuxSockLen
           (unsafe
-            (ptr-read (ptr-cast (ptr-addr-of error) : (Ptr linux.LinuxSockLen))))]
+            (ptr-read (ptr-cast (ptr-addr-of error) : (Ptr core.LinuxSockLen))))]
         [peer-storage : (Array u64 14) (make-array u64 14)]
-        [peer-length : linux.LinuxSockLen (linux.LinuxSockLen (cast 112 : u32))]
+        [peer-length : core.LinuxSockLen (core.LinuxSockLen (cast 112 : u32))]
         [peer-name : i64
           (unsafe
             (sys

@@ -2,6 +2,7 @@
 (import stdlib.net)
 (import stdlib.net_linux as linux)
 (import stdlib.net_linux_sys as sys)
+(import stdlib.net_linux_core as core)
 (import stdlib.local_ipc_slots as slots)
 (import stdlib.byte_buf)
 (import stdlib.test)
@@ -47,7 +48,7 @@
         (let
           [ptr
             (unsafe
-              (int->ptr (cast a : u64) : (MutPtr sys.LinuxPollFd)))]
+              (int->ptr (cast a : u64) : (MutPtr core.LinuxPollFd)))]
           [p
             (unsafe
               (ptr-read ptr))]
@@ -60,7 +61,7 @@
           (if (= polls 1)
             (begin
               (unsafe
-                (ptr-write! ptr (sys.LinuxPollFd 18 2 32)))
+                (ptr-write! ptr (core.LinuxPollFd 18 2 32)))
               -4)
             (begin
               (test.assert-i64-eq
@@ -73,7 +74,7 @@
                 "revocation visible")
               (test.assert-i64-eq closes 0 "lease keeps fd open")
               (unsafe
-                (ptr-write! ptr (sys.LinuxPollFd 17 1 16)))
+                (ptr-write! ptr (core.LinuxPollFd 17 1 16)))
               1)))]
       [(= nr 3)
         (test.assert-i64-eq a 17 "owned descriptor")
@@ -82,9 +83,9 @@
       [else (io.panic "unexpected syscall")])))
 
 (unsafe
-  (define (backend) : sys.Host
-    (sys.Host
-      (sys.Injected
+  (define (backend) : core.Host
+    (core.Host
+      (core.Injected
         (lambda ([n : i64]
           [a : i64]
           [b : i64]
@@ -226,7 +227,7 @@
   (set! descriptor-result raw)
   (set! syscall-count 0)
   (let
-    [backend (sys.Host (sys.Injected atomic-host) now)]
+    [backend (core.Host (core.Injected atomic-host) now)]
     [table (slots.make-table 3)]
     [create (request (net.Create))]
     [buffer (byte_buf.new)]
@@ -290,8 +291,8 @@
     (set! req.limits (net.default-limits))
     (let
       [backend
-        (sys.Host
-          (sys.Injected
+        (core.Host
+          (core.Injected
             (lambda ([nr : i64]
               [a : i64]
               [_b : i64]
@@ -306,8 +307,8 @@
                   (test.assert-i64-eq ms 100 "pending connect bounded poll")
                   (unsafe
                     (ptr-write!
-                      (int->ptr (cast a : u64) : (MutPtr sys.LinuxPollFd))
-                      (sys.LinuxPollFd
+                      (int->ptr (cast a : u64) : (MutPtr core.LinuxPollFd))
+                      (core.LinuxPollFd
                         17
                         4
                         (match fault
@@ -353,19 +354,19 @@
 
 (define (main) : i64
   (test.assert-i64-eq
-    (comptime (size-of (type sys.UnixAddress)))
+    (comptime (size-of (type core.UnixAddress)))
     110
     "sockaddr_un size")
   (test.assert-i64-eq
-    (comptime (align-of (type sys.UnixAddress)))
+    (comptime (align-of (type core.UnixAddress)))
     2
     "sockaddr_un alignment")
   (test.assert-i64-eq
-    (comptime (offset-of (type sys.UnixAddress) family))
+    (comptime (offset-of (type core.UnixAddress) family))
     0
     "sun_family")
   (test.assert-i64-eq
-    (comptime (offset-of (type sys.UnixAddress) path))
+    (comptime (offset-of (type core.UnixAddress) path))
     2
     "sun_path")
   (atomic-cases 41)

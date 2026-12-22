@@ -50,9 +50,6 @@
 (import stdlib.time)
 (import stdlib.net_linux_core)
 (import stdlib.net_linux_core.host-errno)
-
-;; lint-allow: unused-import -- preserves the IPC-qualified Linux pollfd layout.
-(import stdlib.net_linux_core.LinuxPollFd)
 (import stdlib.net_linux_core.LinuxSockLen)
 
 ;: Linux x86-64 syscall numbers.

@@ -7,6 +7,7 @@
 ;# A UDP data attempt queries the live peer and then makes one transfer syscall.
 (import stdlib.net)
 (import stdlib.net_linux_sys as sys)
+(import stdlib.net_linux_core as core)
 (import stdlib.byte_buf)
 (import stdlib.time)
 (import stdlib.local_ipc_slots as slots)
@@ -26,7 +27,7 @@
 ;: Publish only after all resource fields are initialized.
 (unsafe
   (define (publish
-    [backend : sys.Host]
+    [backend : core.Host]
     [table : (& slots.SlotTable)]
     [fd : i64]
     [family : i64]
@@ -71,7 +72,7 @@
 ;: is never reissued. A write/error wake permits a consuming SO_ERROR query.
 (unsafe
   (define (configure
-    [backend : sys.Host]
+    [backend : core.Host]
     [fd : i64]
     [family : i64]
     [req : net.NetRequest]
@@ -164,7 +165,7 @@
 ;: Roll back every unpublished descriptor once, outside the operation budget.
 (unsafe
   (define (create
-    [backend : sys.Host]
+    [backend : core.Host]
     [table : (& slots.SlotTable)]
     [req : net.NetRequest]
     [buffer : byte_buf.ByteBuf]) : net.NetReply
@@ -210,7 +211,7 @@
 ;: Dispatch an already validated request while the generation holds the descriptor.
 (unsafe
   (define (live-operation
-    [backend : sys.Host]
+    [backend : core.Host]
     [table : (& slots.SlotTable)]
     [fd : i64]
     [family : i64]
@@ -293,7 +294,7 @@
 ;: Finish revocation now or hand cleanup to the last active operation.
 (unsafe
   (define (close-token
-    [backend : sys.Host]
+    [backend : core.Host]
     [table : (& slots.SlotTable)]
     [token : i64]
     [buffer : byte_buf.ByteBuf]) : net.NetReply
@@ -371,7 +372,7 @@
 ;: Claim the generation while accessing any native state. Callbacks run before the claim.
 (unsafe
   (define (dispatch
-    [backend : sys.Host]
+    [backend : core.Host]
     [table : (& slots.SlotTable)]
     [ctx : i64]
     [req : net.NetRequest]
@@ -494,12 +495,12 @@
 
 ;: Adapter storage lives in the same arena as the dispatch closure.
 (defstruct AdapterState
-  (backend sys.Host)
+  (backend core.Host)
   (table slots.SlotTable))
 
 ;: Construct an independent table with 256 simultaneous owners.
 (unsafe
-  (define (adapter-with-host [backend : sys.Host]) : net.NetAdapter
+  (define (adapter-with-host [backend : core.Host]) : net.NetAdapter
     (let
       [storage (__tl_make-array (AdapterState backend (slots.make-table 3)))]
       [state
@@ -519,4 +520,4 @@
 ;: Linux x86-64 TCP and UDP factory. Each adapter supports 256 simultaneous descriptor owners.
 (define (adapter) : net.NetAdapter
   (unsafe
-    (adapter-with-host (sys.Host (sys.Kernel) now-ms))))
+    (adapter-with-host (core.Host (core.Kernel) now-ms))))

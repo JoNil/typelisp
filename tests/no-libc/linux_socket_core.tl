@@ -1,20 +1,21 @@
 ;# Native core smoke with independent Linux descriptor ownership.
 (import stdlib.net_linux_sys as sys)
+(import stdlib.net_linux_core as core)
 
 (define (now [_ctx : i64]) : i64
   0)
 
 ;: Query descriptor-local FD_CLOEXEC and the shared O_NONBLOCK file status.
-(define (flags-ok? [backend : sys.Host] [fd : i64]) : bool
+(define (flags-ok? [backend : core.Host] [fd : i64]) : bool
   (let
     [get-fd : i64 1]
     [get-fl : i64 3]
     [descriptor
       (unsafe
-        (sys.host backend (sys.Fcntl) fd get-fd 0 0 0 0))]
+        (sys.host backend (core.Fcntl) fd get-fd 0 0 0 0))]
     [status
       (unsafe
-        (sys.host backend (sys.Fcntl) fd get-fl 0 0 0 0))]
+        (sys.host backend (core.Fcntl) fd get-fl 0 0 0 0))]
     (and
       (>= descriptor 0)
       (>= status 0)
@@ -23,7 +24,7 @@
 
 (define (main) : i64
   (let
-    [backend (sys.Host (sys.Kernel) now)]
+    [backend (core.Host (core.Kernel) now)]
     [fd
       (unsafe
         (sys.create-fd backend sys.af-unix sys.sock-stream))]

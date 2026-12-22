@@ -4,8 +4,8 @@
 (import stdlib.tests.net_conformance as conformance)
 (import stdlib.net_linux as linux)
 (import stdlib.net_linux_sys as sys)
+(import stdlib.net_linux_core as core)
 (import stdlib.local_ipc_slots as slots)
-(import stdlib.local_ipc_linux as ipc)
 (import stdlib.net.ip)
 (import stdlib.byte_buf)
 (import stdlib.test)
@@ -295,7 +295,7 @@
           (let
             [p
               (unsafe
-                (int->ptr (cast a : u64) : (MutPtr ipc.LinuxPollFd)))]
+                (int->ptr (cast a : u64) : (MutPtr core.LinuxPollFd)))]
             [pollfd
               (unsafe
                 (ptr-read p))]
@@ -351,9 +351,9 @@
         [else unit])
       expected.result)))
 
-(define (host) : sys.Host
-  (sys.Host
-    (sys.Injected
+(define (host) : core.Host
+  (core.Host
+    (core.Injected
       (lambda ([nr : i64]
         [a : i64]
         [b : i64]
@@ -1173,14 +1173,14 @@
       (= (comptime (offset-of (type sys.UserMsg) control-len)) 40)
       (= (comptime (offset-of (type sys.UserMsg) flags)) 48)
       (= (comptime (offset-of (type sys.UserMsg) tail)) 52)
-      (= (comptime (size-of (type ipc.LinuxPollFd))) 8)
-      (= (comptime (align-of (type ipc.LinuxPollFd))) 4)
-      (= (comptime (offset-of (type ipc.LinuxPollFd) fd)) 0)
-      (= (comptime (offset-of (type ipc.LinuxPollFd) events)) 4)
-      (= (comptime (offset-of (type ipc.LinuxPollFd) revents)) 6)
-      (= (comptime (size-of (type ipc.LinuxSockLen))) 4)
-      (= (comptime (align-of (type ipc.LinuxSockLen))) 4)
-      (= (comptime (offset-of (type ipc.LinuxSockLen) value)) 0))
+      (= (comptime (size-of (type core.LinuxPollFd))) 8)
+      (= (comptime (align-of (type core.LinuxPollFd))) 4)
+      (= (comptime (offset-of (type core.LinuxPollFd) fd)) 0)
+      (= (comptime (offset-of (type core.LinuxPollFd) events)) 4)
+      (= (comptime (offset-of (type core.LinuxPollFd) revents)) 6)
+      (= (comptime (size-of (type core.LinuxSockLen))) 4)
+      (= (comptime (align-of (type core.LinuxSockLen))) 4)
+      (= (comptime (offset-of (type core.LinuxSockLen) value)) 0))
     "Linux user ABI"))
 
 (define (invalid-address? [a : sys.Address] [size : u32] [af : i64]) : bool

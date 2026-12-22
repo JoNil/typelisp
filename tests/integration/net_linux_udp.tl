@@ -1,7 +1,7 @@
 (import stdlib.net)
 (import stdlib.net_linux as linux)
 (import stdlib.net_linux_sys as sys)
-(import stdlib.local_ipc_linux as ipc)
+(import stdlib.net_linux_core as core)
 (import stdlib.net.ip)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -331,7 +331,7 @@
     (let
       [p
         (unsafe
-          (ptr-read (int->ptr (cast a : u64) : (Ptr ipc.LinuxPollFd))))]
+          (ptr-read (int->ptr (cast a : u64) : (Ptr core.LinuxPollFd))))]
       (test.assert-true
         (and (= b 1) (<= 1 c) (<= c 100) (= p.events 1))
         "finite native UDP read poll")
@@ -433,7 +433,7 @@
     wait-api
     (unsafe
       (linux.adapter-with-host
-        (sys.Host (Injected native-wait-host) linux.now-ms))))
+        (core.Host (Injected native-wait-host) linux.now-ms))))
   (set! poll-returned 0)
   (set! start-wait 0)
   (set! waiter-tid 0)

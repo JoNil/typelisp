@@ -3,7 +3,7 @@
 (import stdlib.tests.net_conformance as conformance)
 (import stdlib.net_linux as linux)
 (import stdlib.net_linux_sys as sys)
-(import stdlib.local_ipc_linux as ipc)
+(import stdlib.net_linux_core as core)
 (import stdlib.net.ip)
 (import stdlib.test)
 (import stdlib.io)
@@ -182,7 +182,7 @@
           (let
             [p
               (unsafe
-                (int->ptr (cast a : u64) : (MutPtr ipc.LinuxPollFd)))]
+                (int->ptr (cast a : u64) : (MutPtr core.LinuxPollFd)))]
             [pollfd
               (unsafe
                 (ptr-read p))]
@@ -293,8 +293,8 @@
 (define (adapter) : net.NetAdapter
   (unsafe
     (linux.adapter-with-host
-      (sys.Host
-        (sys.Injected
+      (core.Host
+        (core.Injected
           (lambda ([nr : i64]
             [a : i64]
             [b : i64]

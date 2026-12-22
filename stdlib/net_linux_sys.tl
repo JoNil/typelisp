@@ -4,27 +4,9 @@
 (import stdlib.net.ip)
 (import stdlib.local_ipc_slots as slots)
 (import stdlib.net_linux_core)
-
-;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
-(import stdlib.net_linux_core.LinuxPollFd)
 (import stdlib.net_linux_core.LinuxSockLen)
-
-;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
-(import stdlib.net_linux_core.UnixAddress)
-
-;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
-(import stdlib.net_linux_core.Syscalls)
-
-;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
-(import stdlib.net_linux_core.Kernel)
-
-;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
-(import stdlib.net_linux_core.Injected)
 (import stdlib.net_linux_core.Host)
 (import stdlib.net_linux_core.SocketCall)
-
-;; lint-allow: unused-import -- re-exports shared Linux core ABI types.
-(import stdlib.net_linux_core.Fcntl)
 (import stdlib.net_linux_core.PollResult)
 (import stdlib.byte_buf)
 (cfg (not windows) (import stdlib.crypto_random))

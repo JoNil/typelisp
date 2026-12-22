@@ -2,7 +2,7 @@
 (import stdlib.net)
 (import stdlib.net_linux as linux)
 (import stdlib.net_linux_sys as sys)
-(import stdlib.local_ipc_linux as ipc)
+(import stdlib.net_linux_core as core)
 (import stdlib.net.ip)
 (import stdlib.byte_buf)
 (import stdlib.thread)
@@ -360,7 +360,7 @@
     [api
       (unsafe
         (linux.adapter-with-host
-          (sys.Host (sys.Injected backpressure-host) linux.now-ms)))]
+          (core.Host (core.Injected backpressure-host) linux.now-ms)))]
     [budget (limits 5000)]
     [payload (byte_buf.with-capacity 16384)]
     [received (byte_buf.with-capacity 2)]
@@ -478,7 +478,7 @@
       (test.assert-true
         (match (unsafe
           (sys.wait-one
-            (sys.Host (sys.Kernel) linux.now-ms)
+            (core.Host (core.Kernel) linux.now-ms)
             kernel-send.fd
             100
             true))
@@ -532,7 +532,7 @@
       (let
         [pollfd
           (unsafe
-            (ptr-read (int->ptr (cast a : u64) : (Ptr ipc.LinuxPollFd))))]
+            (ptr-read (int->ptr (cast a : u64) : (Ptr core.LinuxPollFd))))]
         (unsafe
           (atomic-store! (ptr-addr-of wait-fd) (cast pollfd.fd : i64)))
         (let
@@ -655,7 +655,7 @@
     ;; Submit a connection to wake poll. The listener can close as soon as
     ;; it wakes, so the actor only needs the kernel to queue the handshake.
     (let
-      [host (sys.Host (sys.Kernel) linux.now-ms)]
+      [host (core.Host (core.Kernel) linux.now-ms)]
       [client
         (unsafe
           (sys.open-socket host 4 (net.Stream)))]
@@ -679,7 +679,7 @@
     [api
       (unsafe
         (linux.adapter-with-host
-          (sys.Host (sys.Injected wait-host) linux.now-ms)))]
+          (core.Host (core.Injected wait-host) linux.now-ms)))]
     [budget (net.NetLimits (net.Deadline deadline) cancel-wait? 256)]
     (set! wait-fd -1)
     (set! wait-entries 0)

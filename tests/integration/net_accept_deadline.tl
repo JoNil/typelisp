@@ -6,7 +6,7 @@
 (import stdlib.net.ip)
 (import stdlib.test)
 (cfg (not windows) (import stdlib.net_linux as sockets))
-(cfg (not windows) (import stdlib.net_linux_sys as sys))
+(cfg (not windows) (import stdlib.net_linux_core as core))
 (cfg windows (import stdlib.net_windows as sockets))
 
 ;: The accept deadline on the injected clock.
@@ -54,7 +54,7 @@
       (test.assert-i64-eq loaded.context 0 "Winsock table loaded")
       (net.NetAdapter 0 now-ms native-dispatch))
     (unsafe
-      (sockets.adapter-with-host (sys.Host (sys.Kernel) now-ms)))))
+      (sockets.adapter-with-host (core.Host (core.Kernel) now-ms)))))
 
 ;: Arm the clock for the duration of each accept dispatch.
 (define (server-adapter) : net.NetAdapter
