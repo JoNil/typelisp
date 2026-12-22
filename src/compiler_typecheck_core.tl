@@ -149077,14 +149077,8 @@
                       (macro-materialize-only-known-modules?
                         (& loaded-decls)
                         (& seen))]
-                    [imported-decls : ast.AstDeclList
-                      (if known?
-                        (ast.ast-decl-list-new)
-                        loaded-decls)]
-                    [imported-paths : ast.AstDeclPathList
-                      (if known?
-                        (ast.ast-decl-path-list-new)
-                        loaded-paths)]
+                    ;; The import names the module the file declares, which only
+                    ;; these rows tell when it has no surface summary.
                     [after-import-expected : ast.AstMaybeModuleName
                       (if tli-hit
                         expected
@@ -149094,7 +149088,15 @@
                           kind
                           expected
                           alias
-                          (& imported-decls)))]
+                          (& loaded-decls)))]
+                    [imported-decls : ast.AstDeclList
+                      (if known?
+                        (ast.ast-decl-list-new)
+                        loaded-decls)]
+                    [imported-paths : ast.AstDeclPathList
+                      (if known?
+                        (ast.ast-decl-path-list-new)
+                        loaded-paths)]
                     [source-import : ast.AstDeclList
                       (ast.ast-decl-list-singleton decl)]
                     [tail-decls : ast.AstDeclList
