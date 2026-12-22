@@ -11647,9 +11647,8 @@
           (test_cli_core.tltest-inline-typecheck-file-with-cfg
             (& source)
             (& resolved.stdlib-bindings)
-            (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
-              target
-              (& resolved.values.cfgs))
+            target
+            (& resolved.values.cfgs)
             "typecheck-prefix-inline-build")]
         (if (= inline-test-status 0)
           (begin

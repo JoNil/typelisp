@@ -210,9 +210,8 @@
             (& source)
             (&
               (cli_svec.from-slice (cli_svec.view (& resolved.stdlib-bindings))))
-            (driver.compiler-driver-fresh-inline-test-cfgs
-              target
-              (& resolved.values.cfgs))
+            target
+            (& resolved.values.cfgs)
             "typecheck-prefix-inline-run")]
         (if (= inline-test-status 0)
           (begin
