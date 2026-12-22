@@ -2,6 +2,7 @@
 ;; vector rows, consistent with the older partial lists, right on the
 ;; instructions with implicit operands.
 (import compiler_abi as abi)
+(import compiler_backend_program_data as be_data)
 (import compiler_x64_encode_vector_forms as forms)
 (import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_object as mo)
@@ -10,6 +11,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.text_buf)
 
 (define no-reg : i64
   mo.mir-no-reg)
@@ -137,12 +139,34 @@
       expected
       "row")))
 
+;; How many sub-ops or conditions (`cc`) opcode `op` tells apart.
 (define (sub-ops [op : i64]) : i64
-  (let
-    [n : i64 (fx.mir-sub-op-count op)]
-    (if (= n 256)
-      1
-      n)))
+  (cond
+    [(any? [alu
+        (array
+          mo.mir-op-alu-rr
+          mo.mir-op-alu-ri
+          mo.mir-op-alu-rm
+          mo.mir-op-alu-rm-sym
+          mo.mir-op-alu-mi
+          mo.mir-op-alu-mr)]
+        (= op alu))
+      8]
+    [(any? [four
+        (array
+          mo.mir-op-shift-imm
+          mo.mir-op-shift-cl
+          mo.mir-op-muldiv
+          mo.mir-op-atomic)]
+        (= op four))
+      4]
+    [(any? [condition (array mo.mir-op-setcc mo.mir-op-cmovcc mo.mir-op-jcc)]
+        (= op condition))
+      16]
+    [(= op mo.mir-op-jcc-local) (+ mo.mir-cc-jmp-local 1)]
+    [(= op mo.mir-op-sys) 5]
+    [(= op mo.mir-op-fp) mo.mir-fp-subop-count]
+    [else 1]))
 
 (define (in-range? [e : (& fx.MirEffects)]) : bool
   (and
@@ -170,7 +194,7 @@
         (let
           [seen? : bool false]
           (for [w (array (cast 1 : i64) 2 4 8 16)]
-            (for [flags (iterator.range 0 8)]
+            (for [flags (iterator.range 0 17)]
               (let
                 [ins : mo.MirInstr (mk op w cc 1 2 3 0 flags 1)]
                 (when
@@ -257,7 +281,10 @@
           [(= cc 1) 0x000f]
           [(= cc 2) 0x0005]
           [(= cc 3) 0]
-          [else (bit-or 0x0800 (reg-bit (cast ins.src1 : i64)))])]
+          [else
+            (bit-or
+              (bit-or 0x0800 (shr (bit-and (cast ins.flags : i64) 4) 2))
+              (reg-bit (cast ins.src1 : i64)))])]
       ;; Finding: a vector instruction with a general result (`vmovq`,
       ;; `kmovw`, `vpextrq`, `vpmovmskb`, `cvttsd2si`) has none there.
       [(vec? ins)
@@ -289,6 +316,9 @@
     [old-gp : i64 (reg-bit (mo.mir-instr-written-reg (deref ins)))]
     [old-xmm : i64 (reg-bit (mo.mir-instr-written-xmm (deref ins)))]
     (if (and
+      (=
+        (fx.mir-instr-writes ins)
+        (bit-or e.gp-w (bit-or (shl e.xmm-w 16) (shl e.k-w 32))))
       (= (bit-xor e.gp-w old-gp) (gp-difference ins))
       (= (bit-xor e.xmm-w old-xmm) (xmm-difference ins)))
       ""
@@ -325,7 +355,7 @@
     (for [op (iterator.range 0 mo.mir-op-count)]
       (for [cc (iterator.range 0 (sub-ops op))]
         (for [w (array (cast 1 : i64) 2 4 8)]
-          (for [flags (iterator.range 0 8)]
+          (for [flags (iterator.range 0 17)]
             (for [r (iterator.range 0 12)]
               (for [imm (array (cast 0 : i64) 1 7 -16 0x800000010)]
                 (let
@@ -490,42 +520,69 @@
 
 (test
   x64-mir-effects-match-clobber-scan
-  ;; The table against `mir-fn-builder-clobber-gp-in`, %rsp apart, for the
-  ;; instructions that write more than `mir-instr-written-reg` names, `dst` as
-  ;; lowering sets it.
-  (for [ins
+  ;; Against `mir-fn-builder-clobber-gp-in`, %rsp apart, for the instructions
+  ;; that write more than `mir-instr-written-reg` names: every sub-op, `flags`
+  ;; and register (in `src1`, or an atomic's `dst`); the other `dst`s as lowering
+  ;; sets them.
+  (for [op
     (array
-      (mk mo.mir-op-muldiv 8 0 0 6 0 0 0 0)
-      (mk mo.mir-op-muldiv 8 3 0 6 0 0 0 0)
-      (mk mo.mir-op-cxt 8 0 2 0 0 0 0 0)
-      (mk mo.mir-op-sys 0 0 0 0 0 0 0 0)
-      (mk mo.mir-op-sys 0 1 0 0 0 0 0 0)
-      (mk mo.mir-op-sys 0 2 0 0 0 0 0 0)
-      (mk mo.mir-op-sys 8 3 0 0 0 0 0 0)
-      (mk mo.mir-op-sys 8 4 0 7 0 0 2 0)
-      (mk mo.mir-op-rep-stosq 0 0 0 0 0 0 0 0)
-      (mk mo.mir-op-atomic 8 3 6 7 no-reg 0 0 0)
-      (mk mo.mir-op-push-r 8 0 0 3 0 0 0 0)
-      (mk mo.mir-op-pop-r 8 0 3 0 0 0 0 0)
-      (mk mo.mir-op-leave 8 0 0 0 0 0 0 0))]
-    (let
-      [b (mo.mir-fn-builder-new)]
-      [e : fx.MirEffects (fx.mir-instr-effects (& ins))]
-      (mo.mir-fn-builder-push-instr!
-        (&mut b)
-        (cast ins.op : i64)
-        (cast ins.width : i64)
-        (cast ins.cc : i64)
-        (cast ins.dst : i64)
-        (cast ins.src1 : i64)
-        (cast ins.src2 : i64)
-        (cast ins.scale : i64)
-        (cast ins.flags : i64)
-        ins.imm)
-      (test.assert-i64-eq
-        (bit-and e.gp-w (bit-not 16))
-        (mo.mir-fn-builder-clobber-gp (& b))
-        (spell (& e))))))
+      mo.mir-op-muldiv
+      mo.mir-op-cxt
+      mo.mir-op-sys
+      mo.mir-op-rep-stosq
+      mo.mir-op-atomic
+      mo.mir-op-push-r
+      mo.mir-op-pop-r
+      mo.mir-op-leave)]
+    (for [cc (iterator.range 0 (sub-ops op))]
+      (for [flags (iterator.range 0 256)]
+        (for [reg (iterator.range 0 16)]
+          (let
+            [d : i64
+              (cond
+                [(= op mo.mir-op-cxt) 2]
+                [(or (= op mo.mir-op-atomic) (= op mo.mir-op-pop-r)) reg]
+                [else 0])]
+            [ins : mo.MirInstr (mk op 8 cc d reg no-reg 0 flags 0)]
+            [b (mo.mir-fn-builder-new)]
+            (mo.mir-fn-builder-push-instr!
+              (&mut b)
+              op
+              8
+              cc
+              d
+              reg
+              no-reg
+              0
+              flags
+              0)
+            (test.assert-i64-eq
+              (bit-and (fx.mir-instr-writes (& ins)) (bit-not 16))
+              (bit-and (mo.mir-fn-builder-clobber-gp (& b)) (bit-not 16))
+              (string.int->string op))))))))
+
+(test
+  x64-mir-effects-arena-access-in-shared-object
+  ;; The rewrite of the finished assembly borrows %rax for the store, which the
+  ;; instruction does not name; the load needs only its own %rax.
+  (for [arena
+    (array
+      (mk mo.mir-op-sys 8 3 0 0 0 0 4 0)
+      (mk mo.mir-op-sys 8 4 0 7 0 0 4 0))]
+    (match (be_data.compiler-backend-shared-object-assembly
+      (str_cat.str-cat
+        "    .text\nf:\n    "
+        (mir_print.mir-instr-format-placeholder (& arena))
+        "\n"))
+      [(Ok text)
+        (test.assert-true
+          (string.contains (& (text_buf.render text)) "@gottpoff(%rip), %rax")
+          "through %rax")]
+      [(Err _) (test.assert-true false "rewritten")])
+    (test.assert-i64-eq
+      (bit-and (fx.mir-instr-writes (& arena)) 1)
+      1
+      "writes %rax")))
 
 (test
   x64-mir-effects-spot-general-rows
@@ -634,6 +691,12 @@
       (mk mo.mir-op-sys 0 1 0 0 0 0 0 0)
       "cpuid | %rax %rcx > %rax %rcx %rdx %rbx")
     (spot (mk mo.mir-op-sys 0 2 0 0 0 0 0 0) "xgetbv | %rcx > %rax %rdx")
+    (spot
+      (mk mo.mir-op-sys 8 4 0 7 0 0 0 0)
+      "leaq .L_tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff | %rdi > %rdi %r11 flags:w mem:w 8")
+    (spot
+      (mk mo.mir-op-sys 8 4 0 7 0 0 4 0)
+      "leaq .L_tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff | %rdi > %rax %rdi %r11 flags:w mem:w 8")
     (spot
       (mk mo.mir-op-push-r 8 0 0 3 0 0 0 0)
       "pushq %rbx | %rbx %rsp > %rsp mem:w 8 copy")
