@@ -25343,6 +25343,13 @@
       [(Var id) (opt-addr-taken-var? (& opt-function-addr-taken.marks) id)]
       [_ false])))
 
+;; opt-addr-taken-operand? for a var id at hand.
+(define (opt-addr-taken-id? [id : i64]) : bool
+  (cfg test (opt-addr-taken-require-current! "opt-addr-taken-id?"))
+  (and
+    (> (opt-addr-taken-count) 0)
+    (opt-addr-taken-var? (& opt-function-addr-taken.marks) id)))
+
 (define (opt-addr-taken-def?
   [marks : (& marks (__tl_dyn-array bool))]
   [instr : (& instr ir.CompilerIrInstr)]) : bool
@@ -141885,7 +141892,7 @@
   [facts : (&mut OptAliasFacts)]
   [var : i64]
   [kind : OptAliasKind]) : unit
-  (when (< var 0) (return unit))
+  (when (or (< var 0) (opt-addr-taken-id? var)) (return unit))
   (let
     [code : i32 (cast (opt-alias-kind-encode kind) : i32)]
     [len : i64 (array-length (& facts.slots))]
@@ -142018,14 +142025,11 @@
     (for [position (iterator.range 0 params.len)]
       (match (ir.compiler-ir-param-seq-borrow params position)
         [(Param _ ty var)
-          (unless
-            (opt-addr-taken-operand? (& (ir.CompilerIrValue.Var var)))
-            (match (opt-alias-param-root-kind type-segment-bases ty)
-              [(SharedCheckedRef)
-                (opt-alias-bind! (&mut facts) var (SharedRef))]
-              [(ExclusiveCheckedRef)
-                (opt-alias-bind! (&mut facts) var (ExclusiveRef))]
-              [(NotCheckedRef) unit]))]))
+          (match (opt-alias-param-root-kind type-segment-bases ty)
+            [(SharedCheckedRef) (opt-alias-bind! (&mut facts) var (SharedRef))]
+            [(ExclusiveCheckedRef)
+              (opt-alias-bind! (&mut facts) var (ExclusiveRef))]
+            [(NotCheckedRef) unit])]))
     facts))
 
 ;; A memory effect that can mutate or unknown-observe memory clears all facts.
@@ -144262,6 +144266,11 @@
   (match kind
     [(OptLoadLocUnknown) unit]
     [_
+      ;; A store through its address can make an address-taken var point
+      ;; elsewhere, so its definition gives it no address (#12573). Asked here
+      ;; and in opt-alias-bind!, where a fact is recorded: most instructions
+      ;; record none.
+      (when (opt-addr-taken-id? var) (return unit))
       (if kinds.dense?
         (when
           (and (>= var 0) (< var (array-length run.work.kinds)))
@@ -144501,15 +144510,6 @@
   (match (opt-instr-def-var instr)
     [(Some dst) (opt-load-kinds-invalidate-def! (&mut run.work) kinds dst)]
     [(None) unit])
-  ;; A store through its address can change an address-taken var, so neither its
-  ;; definition nor an earlier `gep` of it says where it points now.
-  (when
-    (or
-      (opt-addr-taken-write? instr)
-      (match instr
-        [(Gep _ base _ _) (opt-addr-taken-operand? base)]
-        [_ false]))
-    (return unit))
   (match instr
     [(Gep dst base offset ty)
       (match base
@@ -144581,8 +144581,14 @@
                     [sz : i64 (opt-load-loc-ir-type-size type-segment-bases ty)]
                     [canon-base : i64 (opt-load-canon-var canon bvar)]
                     [byte-off : i64 (* k sz)]
+                    ;; Nor may an address-taken base name a field: an earlier
+                    ;; `gep` of it can point into another object by now.
                     (when
-                      (and (> sz 0) (!= bvar dst) (!= canon-base dst))
+                      (and
+                        (> sz 0)
+                        (!= bvar dst)
+                        (!= canon-base dst)
+                        (not (opt-addr-taken-id? bvar)))
                       (let
                         [kind : OptLoadLocKind
                           (opt-load-loc-field-checked
@@ -144764,7 +144770,6 @@
   (match (opt-instr-def-var instr)
     [(Some dst) (opt-alias-remove-var! facts dst)]
     [(None) unit])
-  (when (opt-addr-taken-write? instr) (return unit))
   (match instr
     [(Load dst src ty)
       (match src
