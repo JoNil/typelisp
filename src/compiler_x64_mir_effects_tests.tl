@@ -159,6 +159,110 @@
               (register-named (& (string.substring text start (- i start)))))))))
     mask))
 
+;; The registers an instruction writes by its text and the x86 manual, as a
+;; mask: the last operand of each line, when it is a register, and what the
+;; mnemonic implies.
+(define (written-in [text : (& str)]) : i64
+  (let
+    [mask : i64 0]
+    [n : i64 (string.string-length text)]
+    [start : i64 0]
+    (while (< start n)
+      (let
+        [newline : i64 (string.index-of-byte text start 10)]
+        [end : i64
+          (if (< newline 0)
+            n
+            newline)]
+        [line : String (string.substring text start (- end start))]
+        (set! mask (bit-or mask (written-in-line (& (string.trim (& line))))))
+        (set! start (+ end 1))))
+    mask))
+
+(define (written-in-line [line : (& str)]) : i64
+  (let
+    [n : i64 (string.string-length line)]
+    [head : i64
+      (cond
+        [(string.is-string-prefix-at line "lock " 0) 5]
+        [(string.is-string-prefix-at line "rep " 0) 4]
+        [else 0])]
+    [space : i64 (string.index-of-byte line head 32)]
+    [operands : i64
+      (if (< space 0)
+        n
+        space)]
+    [name : String (string.substring line head (- operands head))]
+    [depth : i64 0]
+    [first-end : i64 n]
+    [last : i64 operands]
+    ;; The commas of an address are inside its parentheses.
+    (for [i (iterator.range operands n)]
+      (let
+        [c : char (string.string-ref line i)]
+        (cond
+          [(= c '(') (+= depth 1)]
+          [(= c ')') (-= depth 1)]
+          [(and (= c ',') (= depth 0))
+            (when (= first-end n) (set! first-end i))
+            (set! last (+ i 1))]
+          [else unit])))
+    (let
+      [one-operand? : bool (= first-end n)]
+      [muldiv? : bool
+        (or
+          (word? (& name) " mull mulq divl divq idivl idivq ")
+          (and one-operand? (word? (& name) " imull imulq ")))]
+      (bit-or
+        ;; What writes no operand: it sets flags, stores at (%rdi) or on the
+        ;; stack, or has its results in fixed registers. An indirect jump or
+        ;; call has `*` before its operand, which is thus no bare register.
+        (if (or
+          muldiv?
+          (word?
+            (& name)
+            " cmpb cmpw cmpl cmpq testb testw testl testq btl btq comiss ucomiss ucomisd ptest vmaskmovdqu pushq "))
+          0
+          (bare-register line last n))
+        (bit-or
+          ;; These write their other operand too.
+          (if (word? (& name) " xchgl xchgq xaddl xaddq ")
+            (bare-register line operands first-end)
+            0)
+          (cond
+            [muldiv? 0x0005]
+            [(word? (& name) " cltd cqto ") 0x0004]
+            [(word? (& name) " cmpxchgl cmpxchgq ") 0x0001]
+            [(word? (& name) " stosq ") 0x0082]
+            [(word? (& name) " syscall ") 0x0803]
+            [(word? (& name) " cpuid ") 0x000f]
+            [(word? (& name) " xgetbv ") 0x0005]
+            [(word? (& name) " leave ") 0x0030]
+            ;; Not a call, after which %rsp is what it was.
+            [(word? (& name) " pushq popq ret ") 0x0010]
+            [else 0]))))))
+
+;; Whether `name` is one of `words`, each with a space on both sides.
+(define (word? [name : (& str)] [words : (& str)]) : bool
+  (string.contains words (& (str_cat.str-cat " " (string.copy name) " "))))
+
+;; The register that is the operand in [start, end) of `line`: none for an
+;; address, an immediate, `%fs:` or an opmask.
+(define (bare-register [line : (& str)] [start : i64] [end : i64]) : i64
+  (let
+    [operand : String
+      (string.trim (& (string.substring line start (- end start))))]
+    (if (string.is-string-prefix-at (& operand) "%" 0)
+      (named-in (& operand))
+      0)))
+
+;; %rax, if the arena store `ins` is for a shared object: what becomes of its
+;; text there borrows it.
+(define (arena-borrows [ins : (& mo.MirInstr)]) : i64
+  (if (and (= (cast ins.op : i64) mo.mir-op-sys) (= (cast ins.cc : i64) 4))
+    (shr (bit-and (cast ins.flags : i64) 4) 2)
+    0))
+
 ;; The general registers `ins` uses that its text does not name.
 (define (implicit [ins : (& mo.MirInstr)]) : i64
   (let
@@ -176,8 +280,7 @@
           [(= cc 1) 0x000f]
           [(= cc 2) 0x0007]
           [(= cc 3) 0]
-          ;; What a shared object's store borrows.
-          [else (shr (bit-and (cast ins.flags : i64) 4) 2)])]
+          [else (arena-borrows ins)])]
       [(any? [stack
           (array
             mo.mir-op-push-r
@@ -196,14 +299,15 @@
       [else 0])))
 
 ;; "", or how the masks of `ins`, not one of the layout's, are wrong: it uses
-;; what its text names and the implicit registers, writes only what it uses, and
-;; a field is a general register just when the text has it.
+;; what its text names and the implicit registers, writes just what its text
+;; says, and a field is a general register just when the text has it.
 (define (check-masks [ins : (& mo.MirInstr)]) : String
   (let
     [text : String (mir_print.mir-instr-format-placeholder ins)]
     [named : i64 (named-in (& text))]
     [uses : i64 (fx.mir-instr-uses ins)]
     [writes : i64 (fx.mir-instr-writes ins)]
+    [written : i64 (bit-or (written-in (& text)) (arena-borrows ins))]
     [fields : i64
       (bit-or
         (field-reg ins 2 (cast ins.dst : i64))
@@ -212,7 +316,7 @@
           (field-reg ins 0 (cast ins.src2 : i64))))]
     (if (and
       (= uses (bit-or named (implicit ins)))
-      (= (bit-and writes (bit-not uses)) 0)
+      (= writes written)
       (= (bit-and fields (bit-not named)) 0)
       (=
         (bit-and
@@ -226,6 +330,8 @@
         (spell uses)
         " >"
         (spell writes)
+        " not >"
+        (spell written)
         " fields"
         (spell fields)
         "\n"))))
@@ -289,6 +395,7 @@
       (for [cc (iterator.range 0 (sub-ops op))]
         (let
           [seen? : bool false]
+          [wrong : String ""]
           (for [w (array (cast 1 : i64) 2 4 8)]
             (for [flags (iterator.range 0 17)]
               (for [r (iterator.range 0 12)]
@@ -312,10 +419,11 @@
                       (when
                         (and
                           (not (layout? op))
-                          (< (string.string-length (& report)) 2000))
-                        (set!
-                          report
-                          (str_cat.str-cat report (check-masks (& ins)))))))))))
+                          (= (string.string-length (& wrong)) 0))
+                        (set! wrong (check-masks (& ins))))))))))
+          (when
+            (< (string.string-length (& report)) 2000)
+            (set! report (str_cat.str-cat report wrong)))
           (unless
             seen?
             (set!
