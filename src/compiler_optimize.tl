@@ -118765,6 +118765,7 @@
 
 (define (opt-inline-mod-ref-scan-instr?
   [scan : (&mut scan OptInlineModRefScan)]
+  [own : (& OptSymMap)]
   [check-call-args? : bool]
   [instr : (& ir.CompilerIrInstr)]) : bool
   (when
@@ -118781,6 +118782,8 @@
     (for [use (& uses)]
       (match use.kind
         [(GlobalAddrUse) (set! scan.addr-taken? true)]
+        [(GlobalUse)
+          (when (opt-foreign-cell? own use.id) (set! scan.addr-taken? true))]
         [_ unit])))
   scan.addr-taken?)
 
@@ -118840,50 +118843,63 @@
 
 (define (opt-inline-mod-ref-admitted?
   [functions : (& ir.CompilerIrFunctionSeq)]
-  [global-count : i64]
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]
   [count : i64]
   [require-global-call-arg? : bool]) : bool
   (and
-    (> global-count 0)
+    (> globals.len 0)
     (<= count (opt-summary-function-limit))
     (let
       [addr-taken? : bool false]
       [scan : OptInlineModRefScan (OptInlineModRefScan false false)]
+      [own : OptSymMap (opt-defined-cells globals externs)]
       (opt-functions-walk
         any
         addr-taken?
         functions
         opt-inline-mod-ref-scan-instr?
         (&mut scan)
+        (& own)
         require-global-call-arg?)
       (and
         (not addr-taken?)
         (or (not require-global-call-arg?) scan.global-call-arg?)))))
 
+;; Only a closed program is admitted. A library's globals can be named, and their
+;; addresses taken, by a program compiled later against it.
 (define (opt-inline-mod-ref-admitted-index?
   [index : (& (OptFunctionIndexRef funcs))]
-  [global-count : i64]
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]
   [count : i64]
   [require-global-call-arg? : bool]) : bool
   (and
-    (> global-count 0)
+    (> globals.len 0)
     (<= count (opt-summary-function-limit))
     (let
       [scan : OptInlineModRefScan (OptInlineModRefScan false false)]
+      [own : OptSymMap (opt-defined-cells globals externs)]
+      [main? : bool false]
       (for [i (iterator.range 0 count)]
         (match (opt-function-index-ref-at-slot index i)
-          [(Function _ _ _ _ blocks _ _)
+          [(Function name _ _ _ blocks _ _)
+            (when
+              (string.eq (ir.compiler-ir-symbol-text name) "main")
+              (set! main? true))
             (when
               (opt-blocks-any-borrowed?
                 blocks
                 opt-inline-mod-ref-scan-instr?
                 (&mut scan)
+                (& own)
                 require-global-call-arg?)
               (return false))]))
-      (or (not require-global-call-arg?) scan.global-call-arg?))))
+      (and main? (or (not require-global-call-arg?) scan.global-call-arg?)))))
 
 (define (opt-inline-owned-state-install-with-program!
   [globals : (& ir.CompilerIrGlobalSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]
   [program : (& (OptProgramIndex funcs))]
   [require-global-call-arg? : bool]) : unit
   (let
@@ -118892,7 +118908,8 @@
       count
       (if (opt-inline-mod-ref-admitted-index?
         (& program.functions)
-        globals.len
+        globals
+        externs
         count
         require-global-call-arg?)
         (opt-inline-mod-ref-build-from-program globals program count)
@@ -118900,12 +118917,13 @@
 
 (define (opt-inline-owned-state-install!
   [functions : (& ir.CompilerIrFunctionSeq)]
-  [globals : (& globals ir.CompilerIrGlobalSeq)]) : unit
+  [globals : (& globals ir.CompilerIrGlobalSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]) : unit
   (let
     [count : i64 (opt-function-seq-count functions)]
     (opt-inline-owned-state-publish!
       count
-      (if (opt-inline-mod-ref-admitted? functions globals.len count false)
+      (if (opt-inline-mod-ref-admitted? functions globals externs count false)
         (opt-inline-mod-ref-build-from-program
           globals
           (& (opt-program-index-build functions))
@@ -129458,6 +129476,7 @@
                         [_install-owned-state : unit
                           (opt-inline-owned-state-install-with-program!
                             globals
+                            externs
                             (& program)
                             true)]
                         (match program
@@ -130431,6 +130450,27 @@
   (addr-taken opt_i64_i64_map.Map)
   (total-instrs i64))
 
+;; Whether another object can name the cell `name`, so that its address may be
+;; taken where no walk of this program's functions sees it. OWN is
+;; `compiler-ir-own-cells`. Every "no global's address is taken" fact counts such
+;; a cell as address-taken once the program names it.
+(define (opt-foreign-cell? [own : (& OptSymMap)] [name : i64]) : bool
+  (not (opt-sym-map-contains? own (ir.compiler-ir-symbol-id name))))
+
+(define (opt-own-cells
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]) : OptSymMap
+  (opt-sym-map-from-map
+    (& (ir.compiler-ir-own-cells globals functions externs))))
+
+;; For a library's own summary, and for the inliner, which looks for `main` in
+;; the walk that reads this.
+(define (opt-defined-cells
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]) : OptSymMap
+  (opt-sym-map-from-map (& (ir.compiler-ir-defined-cells globals externs))))
+
 (defstruct OptProgramFacts
   (:lifetimes funcs)
   (index (OptProgramIndex funcs))
@@ -130440,11 +130480,13 @@
   (icache-scale i64))
 
 (define (opt-program-facts-build
+  [own : (& OptSymMap)]
   [functions : (& funcs ir.CompilerIrFunctionSeq)]) : (OptProgramFacts funcs)
   (let
     [count : i64 (opt-function-seq-count functions)]
     [disqualified : OptGlobalDisqualifications
       (opt-const-globals-disqualified
+        own
         (opt-function-index-capacity count)
         functions)]
     (match disqualified
@@ -132103,17 +132145,25 @@
 ;; erase that address fact. The shared operand visitor includes every role.
 (define (opt-const-globals-disq-use!
   [scan : (&mut scan OptGlobalDisqualifications)]
+  [own : (& OptSymMap)]
   [use : (& ir.CompilerIrUse)]) : unit
   (match use.kind
-    [(GlobalAddrUse)
-      (let
-        [id : i64 (ir.compiler-ir-symbol-id use.id)]
-        (opt_i64_i64_map.insert-ref! (&mut scan.disq) id 1)
-        (opt_i64_i64_map.insert-ref! (&mut scan.addr-taken) id 1))]
+    [(or (GlobalAddrUse) (GlobalUse))
+      (when
+        (or
+          (match use.kind
+            [(GlobalAddrUse) true]
+            [_ false])
+          (opt-foreign-cell? own use.id))
+        (let
+          [id : i64 (ir.compiler-ir-symbol-id use.id)]
+          (opt_i64_i64_map.insert-ref! (&mut scan.disq) id 1)
+          (opt_i64_i64_map.insert-ref! (&mut scan.addr-taken) id 1)))]
     [_ unit]))
 
 (define (opt-const-globals-disq-instr!
   [scan : (&mut OptGlobalDisqualifications)]
+  [own : (& OptSymMap)]
   [uses : (&mut ir.CompilerIrUseList)]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
@@ -132126,9 +132176,10 @@
   (set! uses.len 0)
   (ir.compiler-ir-instr-symbol-uses-into! instr uses)
   (for [at (iterator.range 0 uses.len)]
-    (opt-const-globals-disq-use! scan (& (array-ref uses.slots at)))))
+    (opt-const-globals-disq-use! scan own (& (array-ref uses.slots at)))))
 
 (define (opt-const-globals-disqualified
+  [own : (& OptSymMap)]
   [capacity : i64]
   [functions : (& ir.CompilerIrFunctionSeq)]) : OptGlobalDisqualifications
   (let
@@ -132155,6 +132206,7 @@
                           [_ unit])
                         (opt-const-globals-disq-instr!
                           (&mut scan)
+                          own
                           (&mut uses)
                           instr)))]))])]))
     scan))
@@ -133993,7 +134045,10 @@
     [_externs : unit (opt-effect-links-install! externs)]
     [_clear-ext : unit (opt-external-summaries-clear!)]
     [disq : OptGlobalDisqualifications
-      (opt-const-globals-disqualified capacity functions)]
+      (opt-const-globals-disqualified
+        (& (opt-defined-cells globals externs))
+        capacity
+        functions)]
     [index (opt-program-index-build functions)]
     [descriptor-globals : opt_i64_i64_map.Map
       (opt-call-memory-descriptor-globals
@@ -134232,7 +134287,10 @@
       (let
         [count : i64 (opt-function-seq-count reachable-functions)]
         [capacity : i64 (opt-function-index-capacity count)]
-        [facts (opt-program-facts-build reachable-functions)]
+        [facts
+          (opt-program-facts-build
+            (& (opt-own-cells globals reachable-functions externs))
+            reachable-functions)]
         [_externs : unit (opt-effect-links-install! externs)]
         [summaries : OptProgramSummaries
           (if (<= count (opt-program-summary-function-limit))
@@ -139596,7 +139654,10 @@
       (let
         [capacity : i64 (opt-function-index-capacity count)]
         ;; Address facts come from operands independently of direct stores.
-        [facts (opt-program-facts-build (& functions))]
+        [facts
+          (opt-program-facts-build
+            (& (opt-own-cells globals (& functions) externs))
+            (& functions))]
         [addr-taken : opt_i64_i64_map.Map facts.addr-taken]
         [mod-ref : OptGlobalModRef
           (opt-global-mod-ref-build
@@ -140051,7 +140112,9 @@
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptGlobalCellSummary
   (let
     [count : i64 (ir.compiler-ir-global-seq-count globals)]
-    (if (= count 0)
+    ;; A program without globals can still name cells of another object, which
+    ;; the address-taken set then holds.
+    (if (and (= count 0) (= (opt_i64_i64_map.len (& facts.addr-taken)) 0))
       (opt-global-cell-summary-empty)
       (let
         [capacity : i64 (opt-function-index-capacity count)]
@@ -140242,7 +140305,12 @@
         (or
           (not (or (opt-bool-type? ty) (opt-narrow-int-or-char-type? ty)))
           (opt-global-cell-has? cell (ir.compiler-ir-symbol-id name) 16))
-        (not (opt-global-cell-has? cell (ir.compiler-ir-symbol-id name) 1)))]
+        ;; A cell this program does not define counts as address-taken, but
+        ;; needs no refusal here: every pointer write and every call that may
+        ;; write memory ends its substitution.
+        (or
+          (not (opt-global-cell-has? cell (ir.compiler-ir-symbol-id name) 1))
+          (not (opt-global-cell-has? cell (ir.compiler-ir-symbol-id name) 16))))]
     [_ false]))
 
 (define (opt-global-snapshot-global-killed?
