@@ -33,6 +33,7 @@
 (import (hashmap.hashmap String i64) as build_string_i64_map)
 (import (vector.vector String) as cli_svec)
 (import build_run_core)
+(import native_link_facts as nlf)
 (import build_run_core_tests as build_run_tests)
 (cfg test (import cli_event_core as events))
 (cfg test (import compiler_ast_types as ast))
@@ -1585,7 +1586,7 @@
   test
   (define (build-package-graph-test-link-inputs
     [nodes : (& build.BuildPackageGraphNodeVec)]
-    [target : be_state.CompilerBackendTarget]) : build_run_core.SourceToolLinkInputs
+    [target : be_state.CompilerBackendTarget]) : build_run_core.SourceToolNativeLink
     (match (build.build-package-graph-link-inputs
       false
       true
@@ -1594,9 +1595,11 @@
       target)
       [(Ok inputs) inputs]
       [(Err _)
-        (build_run_core.source-tool-link-inputs-add-lib
+        (build_run_core.source-tool-link-inputs-add
           (build_run_core.source-tool-link-inputs-empty)
-          "error")])))
+          (nlf.NativeLinkKind.Library)
+          "error"
+          (nlf.NativeLinkOrigin.Undeclared))])))
 
 (cfg
   test
@@ -1642,12 +1645,11 @@
           (build.build-package-graph-node-vec-with-capacity 2)
           (build-package-graph-test-wrapper "root/wa" "wa" "a1" "a1win"))
         (build-package-graph-test-wrapper "root/wb" "wb" "b1" ""))]
-    [linux : build_run_core.SourceToolLinkInputs
+    [linux : build_run_core.SourceToolNativeLink
       (build-package-graph-test-link-inputs (& nodes) (Linux))]
-    [windows : build_run_core.SourceToolLinkInputs
+    [windows : build_run_core.SourceToolNativeLink
       (build-package-graph-test-link-inputs (& nodes) (Windows))]
-    [origins : build_run_core.SourceToolLinkOrigins
-      (build_run_core.source-tool-link-inputs-origins (& linux))]
+    [origins : nlf.NativeLinkFacts (nlf.native-link-declared (& linux.facts))]
     [expected-libs : process.ProcessStringList
       (process.args-cons
         "m"
@@ -1675,16 +1677,28 @@
         (build_run_tests.source-tool-string-list-eq?
           (build_run_core.source-tool-link-inputs-libs (& windows))
           (process.args-cons "m" (process.args-single "a1win")))
-        (= (process.args-count origins.kinds) 10)
-        (string.eq (process.args-ref origins.kinds 0) "archive")
+        (= (nlf.native-link-facts-len (& origins)) 10)
         (string.eq
-          (process.args-ref origins.declared-by 0)
+          (&
+            (nlf.native-link-kind-name
+              (& (deref (nlf.native-link-facts-ref (& origins) 0)).kind)))
+          "archive")
+        (string.eq
+          (&
+            (nlf.native-link-declared-by
+              (nlf.native-link-facts-ref (& origins) 0)))
           "package `wb` (root/wb/typelisp.pkg)")
-        (string.eq (process.args-ref origins.values 4) "b1")
         (string.eq
-          (process.args-ref origins.declared-by 4)
+          (& (deref (nlf.native-link-facts-ref (& origins) 4)).value)
+          "b1")
+        (string.eq
+          (&
+            (nlf.native-link-declared-by
+              (nlf.native-link-facts-ref (& origins) 4)))
           "package `wb` (root/wb/typelisp.pkg) field `linux-libraries`")
-        (string.eq (process.args-ref origins.values 2) "root/wb/vendor"))
+        (string.eq
+          (& (deref (nlf.native-link-facts-ref (& origins) 2)).value)
+          "root/wb/vendor"))
       (io.panic "build: dependency link propagation smoke failed"))))
 
 (cfg
@@ -2645,7 +2659,7 @@
         (build.build-package-graph-node-vec-push
           (build.build-package-graph-node-vec-with-capacity 1)
           dep-ok)]
-      [merged : build_run_core.SourceToolLinkInputs
+      [merged : build_run_core.SourceToolNativeLink
         (match (build.build-package-graph-link-inputs
           false
           true
@@ -2657,17 +2671,21 @@
             (io.panic (build.build-package-render-failure failure))])]
       [res-list : process.ProcessStringList
         (build_run_core.source-tool-link-inputs-windows-resources (& merged))]
-      [origins : build_run_core.SourceToolLinkOrigins
-        (build_run_core.source-tool-link-inputs-origins (& merged))]
+      [origins : nlf.NativeLinkFacts
+        (nlf.native-link-declared (& merged.facts))]
       [has-res-origin? : bool false]
-      (for [i (iterator.range 0 (process.args-count origins.kinds))]
-        (when
-          (and
-            (string.eq (process.args-ref origins.kinds i) "windows-resource")
-            (string.contains
-              (& (process.args-ref origins.declared-by i))
-              "windows-resources"))
-          (set! has-res-origin? true)))
+      (for [i (iterator.range 0 (nlf.native-link-facts-len (& origins)))]
+        (let
+          [fact (nlf.native-link-facts-ref (& origins) i)]
+          (when
+            (and
+              (nlf.native-link-kind?
+                fact
+                (& (nlf.NativeLinkKind.WindowsResource)))
+              (string.contains
+                (& (nlf.native-link-declared-by fact))
+                "windows-resources"))
+            (set! has-res-origin? true))))
       (unless
         (and
           (= (process.args-count res-list) 1)
