@@ -85296,8 +85296,8 @@
 ;; The free-name walkers: whether an expression names one of `names` where
 ;; `bound` does not shadow it, as a read or a `set!` target. With `sets-only?`
 ;; only assignments count (a `set!` target or the root of a `replace` place);
-;; lambda capture checks use that to reject mutation of captured bindings while
-;; allowing local parameter/let assignment inside the lambda.
+;; the spawn capture check uses that to reject mutation of captured bindings
+;; while allowing local parameter/let assignment inside the lambda.
 (define (tc-expr-uses-free-names?
   [expr-bases : i64]
   [expr : (& ast.AstExpr)]
@@ -85705,14 +85705,6 @@
                 (& bound)
                 false)
               (cond
-                [(tc-expr-uses-free-name-ref?
-                    expr-bases
-                    (& body)
-                    (& name)
-                    (& bound)
-                    true)
-                  (return
-                    (Err "typecheck: lambda cannot assign captured binding"))]
                 [(tc-type-env-scoped-carrier-cleanup-owner-active? carrier key)
                   (return
                     (tc-err-unit

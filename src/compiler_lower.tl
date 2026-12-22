@@ -2445,6 +2445,9 @@
   (serialized-lane i64)
   (serialized-range-mask i64)
   (serialized-remaining i64)
+  ;; Whether masked accesses check their own bounds: in an out-of-line SPMD
+  ;; helper, which the caller's gang guard does not cover.
+  (gang-checked? bool)
   ;; Whether an instruction emitted after a terminator opened a block nothing
   ;; branches to (`lower-state-leave-terminated-block!`): building the
   ;; function's blocks then drops the unreachable ones.
@@ -2594,6 +2597,7 @@
           -1
           -1
           -1
+          false
           false
           false)))))
 
@@ -51572,16 +51576,24 @@
           unit)))
     max-offset))
 
+;; VALUE, or -1 when a cast to TY may change the i64 index it describes.
+(define (lower-index-cast-value [ty : ast.AstType] [value : i64]) : i64
+  (if (lower-bounds-operand-width-64? (& ty))
+    value
+    -1))
+
 (define (lower-masked-vector-index-literal-offset
   [ctx : tc_core.TcContext]
   [expr : ast.AstExpr]) : i64
   (match (ast.ast-expr-unspan-owned-with-segment-bases
     (tc_core.tc-context-expr-bases ctx)
     expr)
-    [(or (Ann inner-box _) (Cast inner-box _))
+    [(or (Ann inner-box ty-id) (Cast inner-box ty-id))
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-masked-vector-index-literal-offset ctx inner))]
+        (lower-index-cast-value
+          (tc_core.tc-resolve-type ctx (tc_core.tc-context-type-get ctx ty-id))
+          (lower-masked-vector-index-literal-offset ctx inner)))]
     [(Literal (Int n text-id))
       (let
         [value : i64 (ast.ast-lit-int-value n text-id)]
@@ -51621,10 +51633,14 @@
         (tc_core.tc-context-expr-bases ctx)
         expr)]
     (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(or (Ann inner-box _) (Cast inner-box _))
+      [(or (Ann inner-box ty-id) (Cast inner-box ty-id))
         (let
           [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-          (lower-index-offset ctx index bound (& inner)))]
+          (lower-index-cast-value
+            (tc_core.tc-resolve-type
+              ctx
+              (tc_core.tc-context-type-get ctx ty-id))
+            (lower-index-offset ctx index bound (& inner))))]
       [(Var name)
         (if (and
           (not (lower_i64_i64_map.contains? bound name))
@@ -60093,7 +60109,7 @@
       (lower-avx512-masked-unsupported
         ctx
         expr-id
-        "non-contiguous array indexes in this AVX-512 slice")
+        "non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast")
       (if (= offset 0)
         (Ok (Expr state (Var m.site.index-var) (I64)))
         (Ok
@@ -60196,6 +60212,79 @@
                 expr-id
                 "uniform non-lane values inside masked vector expressions")))]))))
 
+;; Trap unless every active lane of the masked access at INDEX-ID, element
+;; `index-value + lane` of SEQUENCE-VAR, is in bounds. A whole gang that fits
+;; skips the lane loop, which checks each active lane in order. Neither
+;; comparison wraps, whatever the index or the length.
+(define (lower-emit-gang-bounds-check
+  [m : (& LowerMaskedEmitCtx)]
+  [state : LowerState]
+  [sequence-var : i64]
+  [index-value : (& ir.CompilerIrValue)]
+  [index-id : i64]) : LowerState
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (when (not (deref data).gang-checked?) (return state))
+    (let
+      [s : LowerState state]
+      [lanes : i64 m.site.lanes]
+      [length : ir.CompilerIrValue Unit]
+      [last : ir.CompilerIrValue Unit]
+      [fits : ir.CompilerIrValue Unit]
+      [started : ir.CompilerIrValue Unit]
+      [lane-index : ir.CompilerIrValue Unit]
+      [lanes-label : i64 (lower-fresh-block-id s "gang_bounds_lanes")]
+      [ok-label : i64 (lower-fresh-block-id s "gang_bounds_ok")]
+      (lower-spmd-bind-value!
+        s
+        length
+        (lower-sequence-len-value s sequence-var))
+      (lower-spmd-bind-value!
+        s
+        last
+        (lower-emit-binop
+          s
+          (Sub)
+          (lower-ir-copy-value (& length))
+          (I64 lanes)
+          (I64)))
+      (lower-spmd-bind-value!
+        s
+        fits
+        (lower-vector-loop-i64-compare s (Le) index-value (& last)))
+      (lower-spmd-bind-value!
+        s
+        started
+        (lower-vector-loop-i64-compare s (Ge) index-value (& (I64 0))))
+      (lower-spmd-bind-value!
+        s
+        fits
+        (lower-emit-binop s (And) fits started (Bool)))
+      (set! s (lower-spmd-branch-to-exit s fits ok-label lanes-label))
+      (let
+        [loop : LowerActiveLoop
+          (lower-open-active-loop
+            s
+            (lower-active-bits s (lower-mctx-mask m) lanes))]
+        (lower-spmd-bind-value!
+          s
+          lane-index
+          (lower-emit-binop
+            s
+            (Add)
+            (lower-ir-copy-value index-value)
+            (Var loop.lane)
+            (I64)))
+        (set! s (lower-emit-bounds-check s lane-index length))
+        (set!
+          s
+          (lower-state-record-latest-bounds-check-at-id
+            (& (lower-mctx-ctx m))
+            s
+            index-id))
+        (set! s (lower-spmd-end-block s (Jump loop.header) loop.exit)))
+      (lower-spmd-jump-to s ok-label))))
+
 (define (lower-avx512-masked-array-ref
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
@@ -60231,7 +60320,7 @@
               (lower-avx512-masked-unsupported
                 ctx
                 expr-id
-                "non-contiguous array indexes in this AVX-512 slice")
+                "non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast")
               (match (lower-masked-load-cache-get
                 state
                 array-var
@@ -60242,7 +60331,12 @@
                   (match (try (lower-avx512-masked-index-value m state idx-id))
                     [(Expr idx-state idx-value _)
                       (match (lower-emit-active-load
-                        idx-state
+                        (lower-emit-gang-bounds-check
+                          m
+                          idx-state
+                          array-var
+                          (& idx-value)
+                          idx-id)
                         array-var
                         idx-value
                         (lower-mctx-mask m)
@@ -60299,7 +60393,12 @@
                     (Ok
                       (Expr
                         (lower-emit-active-store
-                          value-state
+                          (lower-emit-gang-bounds-check
+                            m
+                            value-state
+                            array-var
+                            (& idx-value)
+                            idx-id)
                           array-var
                           idx-value
                           value-ir
@@ -60375,7 +60474,12 @@
                   (match (lower-avx512-masked-index-value m state idx-box)
                     [(Ok (Expr idx-state idx-value _))
                       (match (lower-sequence-data-pointer-value
-                        idx-state
+                        (lower-emit-gang-bounds-check
+                          m
+                          idx-state
+                          array-var
+                          (& idx-value)
+                          idx-box)
                         array-var)
                         [(Expr data-state data-ptr _)
                           (match (lower-emit-elem-addr-gep
@@ -63075,6 +63179,9 @@
     [body-err : (Box cdiag.CompilerDiagnostic)
       (box (cdiag.compiler-diagnostic-at-start "" ""))]
     [failed? : bool false]
+    (let
+      [data : (Box LowerStateData) (lower-state-box state)]
+      (set! (deref data).gang-checked? (not scalar?)))
     (if scalar?
       (match (lower-tail-expr
         (LowerExprScope ctx env type-env)
@@ -78045,53 +78152,8 @@
         (set! eager.slots merged.slots)
         (set! eager.len merged.len))]))
 
-(define (lower-any-referenced-extern-has-inline-ir?
-  [facts-ptr : i64]
-  [needed-syms : (& lower_i64_i64_map.Map)]
-  [cur-externs : (& ir.CompilerIrExternBuilder)]) : bool
-  (if (= facts-ptr 0)
-    false
-    (unsafe
-      (let
-        [facts : tli_hydrate.TliHydratedFacts
-          (ptr-read
-            (int->ptr
-              (cast facts-ptr : u64)
-              : (Ptr tli_hydrate.TliHydratedFacts)))]
-        (for [ei (iterator.range 0 cur-externs.len)]
-          (match (& (array-ref cur-externs.slots ei))
-            [(ir.CompilerIrExtern.Extern ename _ _ _ _ elink _ provided _ _ _ _)
-              (when
-                (and
-                  (not provided)
-                  (>= elink 0)
-                  (lower_i64_i64_map.contains?
-                    needed-syms
-                    (ir.compiler-ir-symbol-id ename)))
-                (let
-                  [slot : i64
-                    (tli_hydrate.tli-hydrated-facts-fn-summary-slot-by-link
-                      (& facts)
-                      elink)]
-                  (when
-                    (>= slot 0)
-                    (let
-                      [eflags : i64
-                        (tli_hydrate.tli-hydrated-facts-fn-summary-at
-                          (& facts)
-                          slot).effect-flags]
-                      [ir-len : i64
-                        (tli_hydrate.tli-hydrated-facts-fn-summary-at
-                          (& facts)
-                          slot).inline-ir-len]
-                      (when
-                        (and
-                          (!= (bit-and eflags tli.tli-fn-has-inline-ir) 0)
-                          (> ir-len 0))
-                        (return true))))))]))
-        false))))
-
-;; An inlined body can bring in calls that nothing here declares. Its types'
+;; A hydrated extern's signature names types that no lowered body has laid out,
+;; and an inlined body can bring in calls that nothing here declares. Their
 ;; layouts must be known before the typecheck owner is retired.
 (define (lower-warm-hydrated-type-layouts! [ctx : tc_core.TcContext]) : unit
   (tc_core.tc-with-tli-facts
@@ -78398,13 +78460,7 @@
         eager-decl-indices
         (&mut mat-externs)
         (& mat-indices))
-      (when
-        (lower-any-referenced-extern-has-inline-ir?
-          (tc_core.tc-job-state-tli-facts-ptr
-            (tc_core.tc-context-job-state pass.ctx))
-          (& needed-syms)
-          (& (deref cur-externs)))
-        (lower-warm-hydrated-type-layouts! pass.ctx)))))
+      (lower-warm-hydrated-type-layouts! pass.ctx))))
 
 (define (lower-decls-record-hydrated-cleanup!
   [decl-ctx : tc_core.TcContext]

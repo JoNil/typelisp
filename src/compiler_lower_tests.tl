@@ -10916,7 +10916,11 @@
         (string.copy destination)
         " is unsupported in masked control context for "
         backend
-        " backend; SIMD cross-lane conversion has no implemented strategy; use scalar backend")]
+        " backend; SIMD cross-lane conversion has no implemented strategy; use scalar backend"
+        ;; Integer rows also say which array index a gang accepts.
+        (if (or (string.eq source "f32") (string.eq destination "f32"))
+          ""
+          "; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast"))]
     (match (lower.lower-compiler-source-with-mode
       (compiler-lower-masked-cast-value-source
         (string.copy source)

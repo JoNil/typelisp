@@ -65,9 +65,9 @@ ret_u32:
 .section .note.GNU-stack,"",@progbits
 end-file
 
-# Under register pressure an extern word is re-read at its use. The narrowing cast
-# folded into that use still takes only the low bits, also when a shared object
-# reaches the word through the GOT.
+# A C function can change an extern word, so a value read from it before a call is
+# kept across the call, also under register pressure (#12603). The narrowing cast
+# still takes only the low bits.
 file reread_extern.tl
 (extern wide-word (:symbol "wide_word") : i64)
 (extern (same [x : i64]) : i64 (:symbol "same_word"))
@@ -101,6 +101,100 @@ same_word:
     movq %rdi, %rax
     ret
 .section .note.GNU-stack,"",@progbits
+end-file
+
+# The same call, but it does change the word.
+file reread_extern_change.s
+.data
+.globl wide_word
+wide_word:
+    .quad 1311768467294899695
+.text
+.globl same_word
+same_word:
+    movq $1, wide_word(%rip)
+    movq %rdi, %rax
+    ret
+.section .note.GNU-stack,"",@progbits
+end-file
+
+# Nothing outside this program can write its own global, and the program never
+# does, so under register pressure that word is re-read at its use. The narrowing
+# cast folded into the use takes only the low bits (#11717).
+file reread_own.tl
+(define wide-word : i64 1311768467294899695)
+(extern (same [x : i64]) : i64 (:symbol "same_word"))
+
+(define (reread [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [k : i64])
+  (:cold) : f64
+  (let
+    [word : i64 wide-word]
+    [r : i64 (same a)]
+    [rest : i64
+      (+
+        r
+        (bit-xor
+          (* k a)
+          (bit-xor
+            (* a b)
+            (bit-xor (* b c) (bit-xor (* c d) (bit-xor (* d e) (* e k)))))))]
+    (+ (cast (cast word : i16) : f64) (cast rest : f64))))
+
+(define (main) : i64 (if (= (reread 0 0 0 0 0 0) -12817.0) 42 1))
+end-file
+
+# No instruction here can write memory, so the extern word is still read at its
+# use, and a shared object reaches it through the GOT.
+file reread_quiet.tl
+(extern wide-word (:symbol "wide_word") : i64)
+
+(define (reread
+  [a0 : i64]
+  [a1 : i64]
+  [a2 : i64]
+  [a3 : i64]
+  [a4 : i64]
+  [a5 : i64])
+  (:cold) : f64
+  (let
+    [word : i64 wide-word]
+    [v0 : i64 (+ (* a0 3) (bit-xor a1 1))]
+    [v1 : i64 (+ (* a1 4) (bit-xor a2 8))]
+    [v2 : i64 (+ (* a2 5) (bit-xor a3 15))]
+    [v3 : i64 (+ (* a3 6) (bit-xor a4 22))]
+    [v4 : i64 (+ (* a4 7) (bit-xor a5 29))]
+    [v5 : i64 (+ (* a5 8) (bit-xor a0 36))]
+    [v6 : i64 (+ (* a0 9) (bit-xor a1 43))]
+    [v7 : i64 (+ (* a1 10) (bit-xor a2 50))]
+    [v8 : i64 (+ (* a2 11) (bit-xor a3 57))]
+    [v9 : i64 (+ (* a3 12) (bit-xor a4 64))]
+    [v10 : i64 (+ (* a4 13) (bit-xor a5 71))]
+    [v11 : i64 (+ (* a5 14) (bit-xor a0 78))]
+    [v12 : i64 (+ (* a0 15) (bit-xor a1 85))]
+    [v13 : i64 (+ (* a1 16) (bit-xor a2 92))]
+    [v14 : i64 (+ (* a2 17) (bit-xor a3 99))]
+    [v15 : i64 (+ (* a3 18) (bit-xor a4 106))]
+    [rest : i64
+      (+
+        (* v0 v1)
+        (* v1 v4)
+        (* v2 v7)
+        (* v3 v10)
+        (* v4 v13)
+        (* v5 v0)
+        (* v6 v3)
+        (* v7 v6)
+        (* v8 v9)
+        (* v9 v12)
+        (* v10 v15)
+        (* v11 v2)
+        (* v12 v5)
+        (* v13 v8)
+        (* v14 v11)
+        (* v15 v14))]
+    (+ (cast (cast word : i16) : f64) (cast rest : f64))))
+
+(define (main) : i64 (if (= (reread 0 0 0 0 0 0) 39839.0) 42 1))
 end-file
 
 case narrow-int-to-float-c-return
@@ -175,7 +269,7 @@ stderr empty
 exec "{{dir}}/main"
 exit 42
 
-case narrow-int-to-float-reread-extern-run
+case narrow-int-to-float-saved-extern-run
 hosts linux
 do none
 target -
@@ -186,15 +280,90 @@ stderr empty
 exec "{{dir}}/main"
 exit 42
 
-case narrow-int-to-float-reread-extern-shared-object
+case narrow-int-to-float-saved-extern-changed-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+run assemble "{{work}}/reread_extern_change.s" -o "{{dir}}/word.o"
+exec "{{compiler}}" build "{{work}}/reread_extern.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/word.o" -o "{{dir}}/main"
+stderr empty
+exec "{{dir}}/main"
+exit 42
+
+case narrow-int-to-float-saved-extern
+source {{work}}/reread_extern.tl
+target linux-x86_64 windows-x86_64
+opt 2 s
+in fn _tl_reread_extern_reread
+count = 1 wide_word
+narrow after:^[[:space:]]+call same_word$
+not-match wide_word
+match ^[[:space:]]+movswq %r8w, %r8$
+
+case narrow-int-to-float-saved-extern-shared-object
 hosts linux
 do none
 target -
 opt 2 s
 exec env TYPELISP_BACKEND_CODE_MODEL=shared-object "{{compiler}}" compile "{{work}}/reread_extern.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/dso.s"
 stderr empty
-exec grep -A 3 'wide_word@GOTPCREL(%rip), %r8$' "{{dir}}/dso.s"
-stdout contains movq (%r8), %r8
+exec awk '/call same_word/ { called = 1 } /wide_word[@(]/ { if (called) late++; else early++ } END { print early + 0, late + 0 }' "{{dir}}/dso.s"
+stdout contains 1 0
+
+case narrow-int-to-float-reread-own-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+run assemble "{{work}}/reread_extern_word.s" -o "{{dir}}/word.o"
+exec "{{compiler}}" build "{{work}}/reread_own.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/word.o" -o "{{dir}}/main"
+stderr empty
+exec "{{dir}}/main"
+exit 42
+
+case narrow-int-to-float-reread-own
+source {{work}}/reread_own.tl
+target linux-x86_64 windows-x86_64
+opt 2 s
+in fn _tl_reread_own_reread
+count = 1 _tl_reread_own_wide_word
+narrow after:^[[:space:]]+call same_word$
+count = 1 ^[[:space:]]+movq _tl_reread_own_wide_word\(%rip\), %r8$
+after ^[[:space:]]+movq _tl_reread_own_wide_word\(%rip\), %r8$
+next-line ^[[:space:]]+movswq %r8w, %r8$
+
+case narrow-int-to-float-reread-own-shared-object
+hosts linux
+do none
+target -
+opt 2 s
+exec env TYPELISP_BACKEND_CODE_MODEL=shared-object "{{compiler}}" compile "{{work}}/reread_own.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/dso.s"
+stderr empty
+exec grep -A 1 '_tl_reread_own_wide_word(%rip), %r8$' "{{dir}}/dso.s"
+stdout contains movq _tl_reread_own_wide_word(%rip), %r8
+stdout contains movswq %r8w, %r8
+
+case narrow-int-to-float-reread-quiet-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+run assemble "{{work}}/reread_extern_word.s" -o "{{dir}}/word.o"
+exec "{{compiler}}" build "{{work}}/reread_quiet.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/word.o" -o "{{dir}}/main"
+stderr empty
+exec "{{dir}}/main"
+exit 42
+
+case narrow-int-to-float-reread-quiet-shared-object
+hosts linux
+do none
+target -
+opt 2 s
+exec env TYPELISP_BACKEND_CODE_MODEL=shared-object "{{compiler}}" compile "{{work}}/reread_quiet.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/dso.s"
+stderr empty
+exec grep -A 2 'wide_word@GOTPCREL(%rip), %r8$' "{{dir}}/dso.s"
+stdout match (movq|movswq) [(]%r8[)], %r8
 stdout contains movswq %r8w, %r8
 
 case narrow-int-to-float-wrap-run
