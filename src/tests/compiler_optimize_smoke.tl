@@ -2617,10 +2617,10 @@
     "a one-reference cyclic bounds+switch callee is taken in a loop-free caller, bounds check and cloned CFG intact"))
 
 (test
-  inline-vm-run-bounds-loop-exception
+  inline-bounds-loop-any-name
   (test.assert-true
-    (ot.compiler-optimize-inline-vm-run-bounds-loop-ok?)
-    "vm-run and the same-shaped qs-partition both inline at opt2 on shape, not on name; opt1 still refuses both"))
+    (ot.compiler-optimize-inline-bounds-loop-any-name-ok?)
+    "vm-run and the same-shaped qs-partition both inline at opt2 on shape, not on name; opt1 refuses both"))
 
 (test
   inline-bounds-loop-in-loop-site
@@ -3249,7 +3249,7 @@
   (test.assert-i64-eq
     (ot.opt-inline-switch-span-case-code "bench.tl::vm-run" true 2)
     15
-    "span-aware inliner admits exact vm-run and preserves cloned spans"))
+    "span-aware inliner admits the shape under the name vm-run and preserves cloned spans"))
 
 (test
   inline-qs-partition-bounds-loop-span-positive

@@ -19638,8 +19638,7 @@
   (irt.instr "%3 = phi [10, zero], [20, one] : i64"))
 
 ;; A cyclic bounds-carrying Switch callee remains behind the acyclic gate even
-;; when absorbable, unless its exact IR-symbol leaf is the `vm-run`
-;; exception.
+;; when absorbable. No callee name is an exception.
 (define (opt-inline-switch-callee-named [callee-name : i64]) : ir.CompilerIrFunction
   (Function
     callee-name
@@ -19880,7 +19879,7 @@
           (opt.opt-inline-structure-ok? blocks)))]
     [(No) false]))
 
-(define (compiler-optimize-inline-vm-run-bounds-loop-ok?) : bool
+(define (compiler-optimize-inline-bounds-loop-any-name-ok?) : bool
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [vm-text : String "bench.tl::vm-run"]
@@ -19902,18 +19901,21 @@
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-switch-functions-named symbols vm-name)
         1)]
+    [other-opt1 : ir.CompilerIrFunctionSeq
+      (opt-test-inline-program-functions
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-inline-switch-functions-named symbols other-name)
+        1)]
     (and
+      ;; Both escape the acyclic gate on their SHAPE: one reference, call-free,
+      ;; cyclic, in a loop-free caller is the hot-loop-leaf band's loop-free
+      ;; tier, which reads no name.
       (opt-inline-switch-case-result-ok? vm-opt2 (& vm-text) 0 1)
-      ;; `qs-partition` is not a `vm-run` leaf, so the name-matching exception
-      ;; above does not admit it. It escapes the acyclic gate on its SHAPE --
-      ;; one reference, call-free, cyclic, in a loop-free caller is the
-      ;; hot-loop-leaf band's loop-free tier, which needs no name. The exception
-      ;; is not dead: it still admits a `vm-run` leaf the band refuses on size
-      ;; or on caller shape, which is why it stays.
       (opt-inline-switch-case-result-ok? other-opt2 (& other-text) 0 1)
-      ;; opt1 still refuses BOTH: below opt2 the multiblock inliner does not run
-      ;; at all, so the widened band cannot reach this shape there.
-      (opt-inline-switch-case-result-ok? vm-opt1 (& vm-text) 1 0))))
+      ;; opt1 refuses BOTH: below opt2 the multiblock inliner does not run at
+      ;; all, so the band cannot reach this shape there.
+      (opt-inline-switch-case-result-ok? vm-opt1 (& vm-text) 1 0)
+      (opt-inline-switch-case-result-ok? other-opt1 (& other-text) 1 0))))
 
 ;; --- loop-bearing bounds callee admission (in-loop site + cascade) ----------
 ;;
@@ -29038,9 +29040,8 @@
             (opt-inline-phi-span-ok-blocks? rest spans caller-name line col))])]))
 
 ;; The span cases run at a chosen optimizer LEVEL. The negative direction used
-;; to be supplied by a callee name the opt2 gate refused (`qs-partition`, when
-;; the acyclic gate's only escape was the `vm-run` name match); the hot-loop-leaf
-;; band admits that shape on its own terms now, so the refusing case is selected
+;; to be supplied by a callee the opt2 gate refused (`qs-partition`); the
+;; hot-loop-leaf band admits that shape now, so the refusing case is selected
 ;; by level instead -- below opt2 the multiblock inliner does not run, the call
 ;; survives, and its caller-side span must still be intact.
 (define (opt-inline-switch-span-case-code
