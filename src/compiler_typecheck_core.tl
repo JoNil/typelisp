@@ -112804,7 +112804,9 @@
   ;; The last row that took an address; places before it may be aliased.
   (last-address i64)
   ;; Per declaration, whether its result holds a callback: 0 not asked, 1 no, 2 yes.
-  (results (__tl_dyn-array u8)))
+  (results (__tl_dyn-array u8))
+  ;; Per declaration and row, the answers of `tc-demand-picked?` in the same form.
+  (picked tc_i64_i64_map.Map))
 
 (define (tc-demand-ctx [w : (& TcDemandBuilder)]) : TcContext
   (TcContext
@@ -112999,7 +113001,7 @@
   (let
     [args : i64 0]
     (when (!= value 0) (tc-demand-emit! w tli.demand-arg value 0) (set! args 1))
-    (tc-demand-call! w callee args (+ (bit-and w.mode 3) 8) site)))
+    (tc-demand-call! w callee args (+ (tc-demand-scope w value) 16) site)))
 
 ;; Whether call `id` of `func` gives a value holding a callback, for all that is
 ;; known. The result type of a declaration is the same at each of its calls.
@@ -113038,6 +113040,71 @@
             : u8)))
       returns?)))
 
+;; Whether the lambda whose rows run from `at` to `end` uses a callback bound
+;; outside it.
+(define (tc-demand-captures?
+  [rows : (& effect_words.Vec)]
+  [at : i64]
+  [end : i64]) : bool
+  (for [i (iterator.range (+ (/ at 5) 1) (/ end 5))]
+    (let
+      [row (* i 5)]
+      [tag (array-ref rows.slots row)]
+      [left (array-ref rows.slots (+ row 1))]
+      [right
+        (if (= tag tli.demand-call)
+          0
+          (array-ref rows.slots (+ row 2)))]
+      (when
+        (and
+          (>= tag tli.demand-copy)
+          (<= tag tli.demand-call)
+          (or (and (> left 0) (< left at)) (and (> right 0) (< right at))))
+        (return true))))
+  false)
+
+;; The mode of a call that is given row `value`, its callee or an argument: 1 in
+;; an arena scope, 2 in unsafe code, 4 under a handle that may be the caller's.
+;; There the check of what an arena still holds where it ends
+;; (`tc-call-flow-moves!`) covers what a callee picks for itself. It cannot see a
+;; callback this function was given.
+(define (tc-demand-scope [w : (&mut TcDemandBuilder)] [value : i64]) : i64
+  (let
+    [scope (bit-and w.mode 3)]
+    (if (or (= (bit-and w.mode 8) 0) (tc-demand-picked? w value))
+      scope
+      (bit-or scope 4))))
+
+;; Whether row `value` names only declarations and lambdas that capture no
+;; callback.
+(define (tc-demand-picked? [w : (&mut TcDemandBuilder)] [value : i64]) : bool
+  (when (= value 0) (return true))
+  (let
+    [key (bit-or (shl w.c.declaration 32) value)]
+    [known (tc_i64_i64_map.get-value-or (& w.picked) key 0)]
+    (when (!= known 0) (return (= known 2)))
+    (let
+      [op (array-ref w.rows.slots value)]
+      [left (array-ref w.rows.slots (+ value 1))]
+      [right (array-ref w.rows.slots (+ value 2))]
+      [picked?
+        (cond
+          [(= op tli.demand-name) true]
+          [(= op tli.demand-empty) true]
+          [(= op tli.demand-copy) (tc-demand-picked? w left)]
+          [(= op tli.demand-join)
+            (and (tc-demand-picked? w left) (tc-demand-picked? w right))]
+          [(= op tli.demand-lambda)
+            (not (tc-demand-captures? (& w.rows) value right))]
+          [else false])]
+      (tc_i64_i64_map.insert-ref!
+        (&mut w.picked)
+        key
+        (if picked?
+          2
+          1))
+      picked?)))
+
 (define (tc-demand-invoke!
   [w : (&mut TcDemandBuilder)]
   [func : i64]
@@ -113057,7 +113124,7 @@
     [direct?
       (and
         named?
-        (< w.mode 4)
+        (= (bit-and w.mode 4) 0)
         (>= target 0)
         (< target w.c.graph.indirect)
         (> w.rows.len 0)
@@ -113082,6 +113149,7 @@
     (let
       [returns? (tc-demand-returns? w func target id)]
       [site (tc-context-semantic-id ctx func)]
+      [scope : i64 0]
       ;; Such a call passes on its callee's effects and demands alone. The graph
       ;; edge gives them back to this contract if the callee turns out to have
       ;; any, or to be unknown (`tc-demand-propagate!`).
@@ -113089,7 +113157,7 @@
         (and direct? (= actuals.len 0) (not returns?))
         (global_effects.add-call!
           (&mut w.c.graph)
-          (+ (* w.c.declaration 4) w.mode)
+          (+ (* w.c.declaration 4) (bit-and w.mode 3))
           target)
         (return 0))
       (when direct? (set! head (tc-demand-edge! w tli.demand-name target 0)))
@@ -113102,15 +113170,14 @@
               [_ unit])]
           [_ unit])
         (set! head (tc-demand-edge! w tli.demand-unknown 0 0)))
+      (set! scope (tc-demand-scope w head))
       (for [i (iterator.range 0 actuals.len)]
-        (tc-demand-emit! w tli.demand-arg (effect_words.get (& actuals) i 0) 0))
+        (let
+          [actual (effect_words.get (& actuals) i 0)]
+          (set! scope (bit-or scope (tc-demand-scope w actual)))
+          (tc-demand-emit! w tli.demand-arg actual 0)))
       (set! result w.rows.len)
-      (tc-demand-call!
-        w
-        head
-        actuals.len
-        (+ (bit-and w.mode 3) (* 4 (+ 1 args.len)))
-        site)
+      (tc-demand-call! w head actuals.len (+ scope (* 8 (+ 1 args.len))) site)
       (if returns?
         result
         0))))
@@ -113238,7 +113305,13 @@
           (match (tc-demand-type-of w op)
             [(Some ty)
               (match (tc-type-strip-region-ref (& ty))
-                [(Func _ _) (tc-demand-call! w value 0 (bit-and w.mode 1) -1)]
+                [(Func _ _)
+                  (tc-demand-call!
+                    w
+                    value
+                    0
+                    (bit-and (tc-demand-scope w value) 5)
+                    -1)]
                 [_ unit])]
             [_ unit]))
         0]
@@ -113377,9 +113450,12 @@
                     1]
                   [(InArena cleanup _)
                     (tc-demand-expr! w cleanup)
-                    (if (tc-arena-store-fact? (& w.c.tagged) cleanup 6)
-                      0
-                      1)]
+                    (cond
+                      [(tc-arena-independent? ctx (&mut w.c) cleanup) 0]
+                      ;; With no region it can still be a handle the caller
+                      ;; ends (`tc-demand-scope`).
+                      [(tc-arena-store-fact? (& w.c.tagged) cleanup 6) 8]
+                      [else 1])]
                   [(WithScratch _) 1]
                   [(Unsafe _) 2]
                   [_ 0])))
@@ -113740,7 +113816,7 @@
     (tc-demand-push! row tag callee 0 0 -1)
     (when
       (!= mode 0)
-      (tc-demand-push! row tli.demand-call slot 0 (+ mode 4) -1))))
+      (tc-demand-push! row tli.demand-call slot 0 (+ mode 8) -1))))
 
 ;; Add to each contract what its omitted calls (`tc-demand-invoke!`) need: first
 ;; the effects of the callees, to a fixpoint, then a call of every callee whose
@@ -113897,7 +113973,8 @@
         false
         0
         0
-        (__tl_make-array u8 count))]
+        (__tl_make-array u8 count)
+        (tc_i64_i64_map.with-capacity 16))]
     (when (> imported 0) (tc-demand-install! ctx (&mut rows) done count))
     (when eager (tc-global-call-effects-collect! ctx state -1 true))
     (unsafe
@@ -114582,6 +114659,29 @@
     (set! writes (tc-demand-next f writes)))
   0)
 
+;; Whether callback `via` is built from what a call of `target` was given.
+(define (tc-demand-given?
+  [f : (&mut TcDemands)]
+  [target : i64]
+  [args : i64]
+  [dynamic : bool]
+  [via : i64]) : bool
+  (let
+    [parts
+      (if dynamic
+        (tc-demand-built-from! f target)
+        0)]
+    (while (> args 0)
+      (set!
+        parts
+        (tc-demand-union!
+          f
+          parts
+          (tc-demand-parts! f (tc-demand-first f args) 0)
+          0))
+      (set! args (tc-demand-next f args)))
+    (= (tc-demand-union! f parts (tc-demand-built-from! f via) 0) parts)))
+
 (define (tc-demand-apply!
   [f : (&mut TcDemands)]
   [index : i64]
@@ -114593,7 +114693,7 @@
   [dynamic : bool]) : unit
   (let
     [fr (array-ref f.frames.slots index)]
-    [scoped? (!= (bit-or (bit-and fr.flags 16) (bit-and mode 1)) 0)]
+    [scoped? (!= (bit-or (bit-and fr.flags 16) (bit-and mode 5)) 0)]
     [key (tuple fr.decl site)]
     [effects : i64 0]
     [failure : i64 0]
@@ -114680,7 +114780,14 @@
           (!= (bit-and effects 32) 0)
           (= (tc-demand-result f fr.decl (- -2 site) 0) 0))))
     (when
-      (and (!= via 0) (!= (bit-and mode 1) 0) (!= effects 0))
+      (and
+        (!= via 0)
+        (!= effects 0)
+        (or
+          (!= (bit-and mode 1) 0)
+          (and
+            (!= (bit-and mode 4) 0)
+            (tc-demand-given? f target args dynamic via))))
       (set! failure via)
       (when
         (or (= (bit-and mode 2) 0) (tc-demand-input? f index via))
@@ -114795,15 +114902,15 @@
           (> target 0)
           (set! seen true)
           (when
-            (or (not dynamic) (tc-demand-arity? f target (- (shr mode 2) 1)))
+            (or (not dynamic) (tc-demand-arity? f target (- (shr mode 3) 1)))
             (tc-demand-apply! f index slot target actual mode site dynamic)))
         (set! targets (tc-demand-next f targets))))
     (when
       (and
         (not seen)
         (= f.phase 2)
-        (>= mode 4)
-        (or (> actual 0) (!= (bit-and mode 1) 0)))
+        (>= mode 8)
+        (or (> actual 0) (!= (bit-and mode 5) 0)))
       (tc-demand-apply! f index slot 1 actual mode site true))))
 
 (define (tc-demand-evaluate! [f : (&mut TcDemands)] [index : i64]) : unit
@@ -114851,26 +114958,11 @@
               [shared (tc_i64_i64_map.get-value-or (& f.instances) key 0)]
               (when
                 (= shared 0)
-                (set! shared slot)
-                (for [j (iterator.range (+ (/ at 5) 1) (/ b 5))]
-                  (-= f.budget 1)
-                  (let
-                    [k (* j 5)]
-                    [tag (tc-demand-word f fr.decl k)]
-                    [left (tc-demand-word f fr.decl (+ k 1))]
-                    [right
-                      (if (= tag tli.demand-call)
-                        0
-                        (tc-demand-word f fr.decl (+ k 2)))]
-                    (when
-                      (and
-                        (>= tag tli.demand-copy)
-                        (<= tag tli.demand-call)
-                        (or
-                          (and (> left 0) (< left at))
-                          (and (> right 0) (< right at))))
-                      (set! shared -1)
-                      (break))))
+                (set!
+                  shared
+                  (if (tc-demand-captures? (& (array-ref f.rows fr.decl)) at b)
+                    -1
+                    slot))
                 (tc_i64_i64_map.insert-ref! (&mut f.instances) key shared))
               (tc-demand-atom!
                 f

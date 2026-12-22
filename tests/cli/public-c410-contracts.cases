@@ -2343,3 +2343,338 @@ step builder-shared-tli
 run compile "{{dir}}/app/builder-shared.tl" --extra-tli "{{dir}}/builder.tli" -o "{{dir}}/out.s" --target {{host-target}}
 exit nonzero
 stderr contains error[E0205]
+
+# A handle without a region may still be one the caller ends. Only a handle that
+# outlives every call, a global one here, takes a callback out of the scope. What
+# a function picks by name is left to the check at the arena's end.
+# That check rejects `slotted-safe` through a `.tli`, with or without contracts, so
+# only its source form is listed.
+case callback-contract-handles-given
+file lib/root.tl
+(import given)
+(define (main) : i64 0)
+end-file
+file lib/given.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define pool : arena.Arena (arena.make))
+(define (get-pool) : arena.Arena pool)
+(define (copy [a : (& arena.Arena)]) : arena.Arena (deref a))
+(define (plain [f : (-> unit)]) : unit (f))
+(define slot : (-> unit) noop)
+(define (install [f : (-> unit)]) : unit (set! slot f))
+(defstruct Job (h arena.Arena) (f (-> unit)))
+(define (borrowed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (f)))
+(define (relayed [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (deref a) (plain f)))
+(define (local [a : (& arena.Arena)] [f : (-> unit)]) : unit (let [h (deref a)] (in-arena h (f))))
+(define (element [a : (& arena.Arena)] [f : (-> unit)]) : unit
+  (let [hs (array (deref a))] (in-arena (array-ref hs 0) (f))))
+(define (result [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (copy a) (f)))
+(define (in-pool [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena pool (in-arena (deref a) (f))))
+(define (job [j : (& Job)]) : unit (in-arena j.h (j.f)))
+(define (field [a : (& arena.Arena)] [f : (-> unit)]) : unit (let [j (Job (deref a) f)] (job (& j))))
+(define (slotted [a : (& arena.Arena)] [f : (-> unit)]) : unit (install f) (in-arena (deref a) (slot)))
+(define (global [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena pool (f)))
+(define (getter [a : (& arena.Arena)] [f : (-> unit)]) : unit (in-arena (get-pool) (f)))
+end-file
+file app/borrowed-safe.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.borrowed (& a) l.noop) (arena.destroy-safe! a)) 0)
+end-file
+file app/borrowed-bad.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.borrowed (& a) keep) (arena.destroy-safe! a)) 0)
+end-file
+file app/relayed-safe.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.relayed (& a) l.noop) (arena.destroy-safe! a)) 0)
+end-file
+file app/relayed-bad.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.relayed (& a) keep) (arena.destroy-safe! a)) 0)
+end-file
+file app/local-safe.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.local (& a) l.noop) (arena.destroy-safe! a)) 0)
+end-file
+file app/local-bad.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.local (& a) keep) (arena.destroy-safe! a)) 0)
+end-file
+file app/element-safe.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.element (& a) l.noop) (arena.destroy-safe! a)) 0)
+end-file
+file app/element-bad.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.element (& a) keep) (arena.destroy-safe! a)) 0)
+end-file
+file app/result-safe.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.result (& a) l.noop) (arena.destroy-safe! a)) 0)
+end-file
+file app/result-bad.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.result (& a) keep) (arena.destroy-safe! a)) 0)
+end-file
+file app/in-pool-safe.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.in-pool (& a) l.noop) (arena.destroy-safe! a)) 0)
+end-file
+file app/in-pool-bad.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.in-pool (& a) keep) (arena.destroy-safe! a)) 0)
+end-file
+file app/field-safe.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.field (& a) l.noop) (arena.destroy-safe! a)) 0)
+end-file
+file app/field-bad.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.field (& a) keep) (arena.destroy-safe! a)) 0)
+end-file
+file app/slotted-safe.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.slotted (& a) l.noop) (arena.destroy-safe! a)) 0)
+end-file
+file app/slotted-bad.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.slotted (& a) keep) (arena.destroy-safe! a)) 0)
+end-file
+file app/global.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.global (& a) keep) (arena.destroy-safe! a)) 0)
+end-file
+file app/getter.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (l.getter (& a) keep) (arena.destroy-safe! a)) 0)
+end-file
+file app/chosen-here.tl
+(import given as l)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define (main) : i64 (let [j (l.Job (arena.make) noop)] (in-arena j.h (l.plain keep))) 0)
+end-file
+step emit
+run compile "{{dir}}/lib/root.tl" --emit-tli -o "{{dir}}/given.tli" --target {{host-target}}
+exit 0
+step borrowed-safe
+run check "{{dir}}/app/borrowed-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step borrowed-safe-tli
+run compile "{{dir}}/app/borrowed-safe.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step borrowed-bad
+run check "{{dir}}/app/borrowed-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step borrowed-bad-tli
+run compile "{{dir}}/app/borrowed-bad.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step relayed-safe
+run check "{{dir}}/app/relayed-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step relayed-safe-tli
+run compile "{{dir}}/app/relayed-safe.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step relayed-bad
+run check "{{dir}}/app/relayed-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step relayed-bad-tli
+run compile "{{dir}}/app/relayed-bad.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step local-safe
+run check "{{dir}}/app/local-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step local-safe-tli
+run compile "{{dir}}/app/local-safe.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step local-bad
+run check "{{dir}}/app/local-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step local-bad-tli
+run compile "{{dir}}/app/local-bad.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step element-safe
+run check "{{dir}}/app/element-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step element-safe-tli
+run compile "{{dir}}/app/element-safe.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step element-bad
+run check "{{dir}}/app/element-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step element-bad-tli
+run compile "{{dir}}/app/element-bad.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step result-safe
+run check "{{dir}}/app/result-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step result-safe-tli
+run compile "{{dir}}/app/result-safe.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step result-bad
+run check "{{dir}}/app/result-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step result-bad-tli
+run compile "{{dir}}/app/result-bad.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step in-pool-safe
+run check "{{dir}}/app/in-pool-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step in-pool-safe-tli
+run compile "{{dir}}/app/in-pool-safe.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step in-pool-bad
+run check "{{dir}}/app/in-pool-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step in-pool-bad-tli
+run compile "{{dir}}/app/in-pool-bad.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-safe
+run check "{{dir}}/app/field-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step field-safe-tli
+run compile "{{dir}}/app/field-safe.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step field-bad
+run check "{{dir}}/app/field-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step field-bad-tli
+run compile "{{dir}}/app/field-bad.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step slotted-safe
+run check "{{dir}}/app/slotted-safe.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step slotted-bad
+run check "{{dir}}/app/slotted-bad.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step slotted-bad-tli
+run compile "{{dir}}/app/slotted-bad.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step global
+run check "{{dir}}/app/global.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step global-tli
+run compile "{{dir}}/app/global.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step getter
+run check "{{dir}}/app/getter.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step getter-tli
+run compile "{{dir}}/app/getter.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
+step chosen-here
+run check "{{dir}}/app/chosen-here.tl" --stdlib-root "{{dir}}/lib" --target {{host-target}}
+exit 0
+step chosen-here-tli
+run compile "{{dir}}/app/chosen-here.tl" --extra-tli "{{dir}}/given.tli" -o "{{dir}}/out.s" --target {{host-target}}
+exit 0
