@@ -450,3 +450,35 @@
        return %3
        }")
     "an exit to the preheader"))
+
+;; A later pass can merge the guard into the block above it. The copy that is left must
+;; keep the slow loop from getting a second one under the same labels.
+(test
+  counted-version-once
+  (let
+    [func
+      (irt.func
+        "function @once(n=%0:i64, len=%1:i64) -> i64 vars 24 {
+         entry:
+         %2 = le %0, %1 : u64
+         branch %2, loop__bce_fast, before
+         loop__bce_fast:
+         %10 = phi [0, entry], [%11, loop__bce_fast] : i64
+         %11 = add %10, 1 : i64
+         %12 = lt %11, %0 : i64
+         branch %12, loop__bce_fast, exit
+         before:
+         jump loop
+         loop:
+         %6 = phi [0, before], [%7, loop] : i64
+         bounds_check %6, %1 message \"once_ok\"
+         %7 = add %6, 1 : i64
+         %8 = lt %7, %0 : i64
+         branch %8, loop, exit
+         exit:
+         return 0
+         }")]
+    (assert-valid (& func))
+    (test.assert-true
+      (not (has-block? (& (versioned (& func))) "loop__bce_guard"))
+      "the slow loop is left alone")))

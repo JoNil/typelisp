@@ -3473,7 +3473,8 @@ undefined, defined twice, address-taken or defined on one path only, a cursor
 that moves by anything but 0 or 1 on some path, literals whose sum or span
 overflows, a call, an escaping value, or an exit to the preheader. Read the
 pass's own answer there: with `--verify-ir` or later passes a wrong copy can
-disappear. `tests/safety/counted_version_*.tl` check the traps end to end.
+disappear. `tests/codegen/runtime.d/counted-version.cases` checks the traps end to
+end at every level.
 
 `src/tests/value_addr_taken.tl` covers #9420 sections 2-6 with direct pass
 fixtures: div/rem branch facts, wide global multiply copies, pure-call copy

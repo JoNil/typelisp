@@ -92264,6 +92264,8 @@
                   (opt-cfg-block-exists?
                     blocks
                     (opt-clone-suffixed header "__bce_guard")))
+                ;; Later passes can merge the guard away and leave the copy.
+                (opt-bce-mb-fast-labels-fresh? blocks labels)
                 (not (opt-loop-preheaders-remainder-tail? blocks header))
                 (not (opt-bce-mb-has-nested-loop? loops header labels))
                 (opt-counted-body-ok? (& scan) preheader instr-max)
