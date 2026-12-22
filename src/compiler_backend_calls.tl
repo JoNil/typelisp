@@ -10531,7 +10531,7 @@
                   "private SPMD call argument"
                   "zmm"
                   ty
-                  "%zmm14"
+                  dst
                   backend-state)
                   [(Ok use)
                     (match use
@@ -10955,8 +10955,11 @@
               mask-count
               0
               call-space)
-            uniform-asm
+            ;; No value is homed in the vector argument registers, so these
+            ;; moves cannot lose a uniform, while the uniform moves can
+            ;; overwrite the home of a varying argument.
             vector-asm
+            uniform-asm
             "    call "
             (be_operand.compiler-backend-call-symbol-index
               name
