@@ -73636,7 +73636,17 @@
                         shape.phi-count
                         (Nil))
                         [(No) (No)]
-                        [(Some recs) (Some groups skips recs)])))])]))))))
+                        [(Some recs)
+                          ;; Only the loop may enter an exit that gets merge phis.
+                          (if (or
+                            (match (& recs)
+                              [(Nil) true]
+                              [_ false])
+                            (opt-loop-call-only-pred?
+                              (opt-cfg-preds-tail blocks exit-label)
+                              label))
+                            (Some groups skips recs)
+                            (No))])))])]))))))
 
 ;; Guard emission result: the instructions in evaluation order and the var
 ;; holding the and of all group conditions.

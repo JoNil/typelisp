@@ -4971,3 +4971,97 @@
     (smoke-bounds-induct-signed "%7 = sub %5, 9223372036854775807 : i64")
     1
     "a difference that can wrap is not"))
+
+;; A constant-trip loop over a checked index, entered from ENTRY. FIRST and LAST
+;; are the blocks around it, and the loop leaves for `tail`. Returns whether the
+;; unroller built its bounds guard; the result must verify either way, and the
+;; loop must be gone from the unguarded form.
+(define (smoke-const-guard-built? [first : String] [last : String]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @f(mem=%0:i64, len=%1:i64, b=%2:i64) -> i64 vars 14 {
+           "
+          first
+          "
+           loop:
+             %4 = phi [0, entry], [%5, loop] : i64
+             %6 = phi [1, entry], [%7, loop] : i64
+             %8 = add %2, %4 : i64
+             bounds_check %8, %1 message \"ok\"
+             %7 = add %6, %8 : i64
+             %5 = add %4, 1 : i64
+             %9 = lt %5, 6 : i64
+             branch %9, loop, tail
+           "
+          last
+          "
+         }"))]
+    [_input (smoke-assert-verified (& func))]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& func)
+        (& ot.opt-test-representations))]
+    [guarded?
+      (opt.opt-cfg-block-exists?
+        (opt.opt-function-blocks (& out))
+        (ir.compiler-ir-label "loop__bce_guard"))]
+    [_output (smoke-assert-verified (& out))]
+    [self-edge?
+      (opt.opt-label-contains
+        (opt.opt-cfg-preds-tail
+          (opt.opt-function-blocks (& out))
+          (ir.compiler-ir-label "loop"))
+        (ir.compiler-ir-label "loop"))]
+    (test.assert-true
+      (= self-edge? guarded?)
+      "only the guard's slow path keeps the loop")
+    guarded?))
+
+(test
+  const-guard-exit-predecessors
+  (test.assert-true
+    (smoke-const-guard-built?
+      "entry:
+             jump loop"
+      "tail:
+             return %7")
+    "a loop value read after the loop is merged")
+  (test.assert-true
+    (not
+      (smoke-const-guard-built?
+        "entry:
+             jump loop"
+        "tail:
+             %10 = load %0 : i64
+             %11 = add %10, %7 : i64
+             store_ptr %0, %11 : i64
+             %12 = lt %11, 100 : i64
+             branch %12, tail, done
+           done:
+             return %11"))
+    "an exit that heads a loop and reads a loop value has no phi for its back edge")
+  (test.assert-true
+    (smoke-const-guard-built?
+      "entry:
+             jump loop"
+      "tail:
+             %11 = load %0 : i64
+             %12 = lt %11, 100 : i64
+             branch %12, tail, done
+           done:
+             return %11")
+    "an exit that reads no loop value needs no phi")
+  (test.assert-true
+    (smoke-const-guard-built?
+      "tail:
+             %11 = load %0 : i64
+             %12 = lt %11, 100 : i64
+             branch %12, entry, done
+           entry:
+             jump loop"
+      "done:
+             return %11")
+    "the first block, also entered by the call, reads no loop value"))
