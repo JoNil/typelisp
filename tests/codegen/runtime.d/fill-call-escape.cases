@@ -1,0 +1,30 @@
+# A fill loop becomes one call and its body runs once, so a cast of the index
+# read after the loop must keep the loop: the result is the last index, not the
+# first (#12430).
+target -
+opt 0 1 2 s
+
+file fill.tl
+(import stdlib.io)
+(import stdlib.iterator)
+
+(define (fill [xs : (&mut (Slice i64))] [n : i64]) : u64
+  (let
+    [last : u64 0]
+    (for [i (iterator.range 0 n)]
+      (set! last (cast i : u64))
+      (set! (array-ref xs i) 7))
+    last))
+
+(define (main) : i64
+  (let
+    [args : i64 (io.arg-count)]
+    [xs : (Array i64 6) (array 1 2 3 4 5 6)]
+    [last : u64 (fill (&mut xs) (+ args 5))]
+    (+ (* 10 (cast last : i64)) (array-ref xs 5))))
+end-file
+
+case fill-call-cast-escape
+source {{work}}/fill.tl
+do build-run
+exit 57
