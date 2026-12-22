@@ -642,8 +642,7 @@
   [joined : (& joined str)]
   [history : i64]) : bool
   (let
-    [model : lzss.CompilerLzssModel
-      (lzss.compiler-lzss-model-from-spec (& lzss.compiler-lzss-fixed-spec))]
+    [model (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))]
     [raw : i64 (- (string.string-length joined) history)]
     [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
       (lzss.compiler-lzss-tokenize joined history model)]
