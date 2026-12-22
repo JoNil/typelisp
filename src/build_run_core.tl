@@ -1412,29 +1412,26 @@
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : (& SourceToolNativeLink)]
+  [archives : (& process.ProcessStringList)]
   [verify? : bool])
   (:cold) : ResultSourceToolCommand
-  (let
-    [archives : process.ProcessStringList
-      (source-tool-link-inputs-archives link-inputs)]
-    (match (if verify?
-      (external_exec.freestanding-command
-        (& (process.command-executable (& tools.linker)))
-        (& (process.command-env (& tools.linker)))
-        (& obj-path)
-        (& archives)
-        (& bin-path)
-        (& (native_tools.pinned-linker tools)))
-      (external_exec.freestanding-transcript-command
-        (& (process.command-executable (& tools.linker)))
-        (& (process.command-env (& tools.linker)))
-        (& obj-path)
-        (& archives)
-        (& bin-path)))
-      [(external_exec.ExternalHostReady command) (Ok command)]
-      [(external_exec.ExternalHostRejected why)
-        (Err (str_cat.str-cat "Error: external link plan rejected: " why))])))
+  (match (if verify?
+    (external_exec.freestanding-command
+      (& (process.command-executable (& tools.linker)))
+      (& (process.command-env (& tools.linker)))
+      (& obj-path)
+      archives
+      (& bin-path)
+      (& (native_tools.pinned-linker tools)))
+    (external_exec.freestanding-transcript-command
+      (& (process.command-executable (& tools.linker)))
+      (& (process.command-env (& tools.linker)))
+      (& obj-path)
+      archives
+      (& bin-path)))
+    [(external_exec.ExternalHostReady command) (Ok command)]
+    [(external_exec.ExternalHostRejected why)
+      (Err (str_cat.str-cat "Error: external link plan rejected: " why))]))
 
 (define (source-tool-linker-command
   [tools : (& native_tools.SourceToolBindings)]
@@ -1442,7 +1439,12 @@
   [bin-path : String]
   [link-inputs : (& SourceToolNativeLink)])
   (:cold) : ResultSourceToolCommand
-  (source-tool-linux-link-command tools obj-path bin-path link-inputs false))
+  (source-tool-linux-link-command
+    tools
+    obj-path
+    bin-path
+    (& (source-tool-link-inputs-archives link-inputs))
+    false))
 
 ;; Freestanding Win32: no CRT (no vcruntime140/ucrt/msvcrt) and only the
 ;; audited kernel32 plus ntdll system boundary.
@@ -1765,7 +1767,8 @@
 
 (define (source-tool-static-elf?
   [target : be_state.CompilerBackendTarget]
-  [inputs : (& SourceToolNativeLink)])
+  [inputs : (& SourceToolNativeLink)]
+  [archives : (& process.ProcessStringList)])
   (:cold) : bool
   (and
     (match target
@@ -1773,15 +1776,13 @@
       [(Windows) false])
     (not (source-tool-linux-crt-entry? target inputs))
     (let
-      [archives : process.ProcessStringList
-        (source-tool-link-inputs-archives inputs)]
-      [count : i64 (process.args-count (& archives))]
+      [count : i64 (process.args-count archives)]
       (or
         (= count 0)
         (and
           (= count 1)
           (let
-            [archive : String (process.args-ref (& archives) 0)]
+            [archive : String (process.args-ref archives 0)]
             [hydrated : String
               (compiler_driver_core.compiler-driver-last-hydrated-archive-path)]
             (or
@@ -1794,9 +1795,6 @@
                 (fs.windows?)
                 (source-tool-package-archive? inputs (& archive))))))))))
 
-;; `<name>.lib` in the build's working directory, else `<dir>/<name>.lib` in
-;; the first search directory that holds it, as link.exe resolves `name.lib`
-;; before /LIBPATH; "" when none does.
 ;; `<name>.lib` in the build's working directory, else `<dir>/<name>.lib` in
 ;; the first search directory that holds it, as link.exe resolves `name.lib`
 ;; before /LIBPATH; "" when none does.
@@ -1821,6 +1819,7 @@
 ;; "".
 (defstruct SourceToolPeInputs
   (archives process.ProcessStringList)
+  (library-count i64)
   (reason String))
 
 (define (source-tool-pe-raw-reason [inputs : (& SourceToolNativeLink)]) : String
@@ -1849,6 +1848,7 @@
       (return
         (SourceToolPeInputs
           archives
+          0
           (if (> (process.args-count (& dirs)) 0)
             (str_cat.str-cat
               "native search directory: "
@@ -1865,10 +1865,12 @@
           (return
             (SourceToolPeInputs
               archives
+              (process.args-count (& libs))
               (str_cat.str-cat "native library: " (process.args-ref (& libs) 0)))))
         (set! found (process.args-append found (process.args-single path)))))
     (SourceToolPeInputs
       (process.args-append found archives)
+      (process.args-count (& libs))
       (source-tool-pe-raw-reason inputs))))
 
 ;; Write the PDB, then its image, and compare both read-backs with the
@@ -2186,7 +2188,7 @@
         [archives : process.ProcessStringList
           (source-tool-link-inputs-archives (& link-inputs))]
         (when
-          (source-tool-static-elf? target (& link-inputs))
+          (source-tool-static-elf? target (& link-inputs) (& archives))
           (let
             [archive : String
               (if (= (process.args-count (& archives)) 1)
@@ -2239,7 +2241,7 @@
               tools
               obj-path
               bin-path
-              (& link-inputs)
+              (& archives)
               true))
           link-inputs
           cancel)
@@ -2258,9 +2260,6 @@
           (try (source-tool-resolve-windows-manifest (& link-inputs)))]
         [native : SourceToolPeInputs (source-tool-pe-inputs (& link-inputs))]
         [reason : String (string.copy (& native.reason))]
-        [library-count : i64
-          (process.args-count
-            (& (source-tool-link-inputs-libs (& link-inputs))))]
         [resources : process.ProcessStringList
           (source-tool-link-inputs-windows-resources (& link-inputs))]
         (when
@@ -2276,7 +2275,7 @@
                       (& native.archives)
                       (& resources)
                       (& manifest-request)
-                      library-count
+                      native.library-count
                       (& (source-tool-fs-basename (& bin-path)))
                       (& pdb-name)
                       (source-tool-explaining? (& link-inputs))))
@@ -2301,7 +2300,7 @@
                       (& native.archives)
                       (& resources)
                       (& manifest-request)
-                      library-count
+                      native.library-count
                       (source-tool-explaining? (& link-inputs))
                       (& (source-tool-fs-basename (& bin-path)))))
                     [(NeedsHost why)

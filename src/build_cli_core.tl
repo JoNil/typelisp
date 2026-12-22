@@ -6447,7 +6447,11 @@
               (build-package-transcript-field
                 "runtime artifact tool"
                 "typelisp-dynamic-elf-v1")]
-            [(build_run_core.source-tool-static-elf? target link-inputs)
+            [(build_run_core.source-tool-static-elf?
+                target
+                link-inputs
+                (&
+                  (build_run_core.source-tool-link-inputs-archives link-inputs)))
               (str_cat.str-cat
                 (build-package-transcript-field
                   "runtime artifact tool"

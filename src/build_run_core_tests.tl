@@ -1087,6 +1087,30 @@
           (process.args-single "-x")))
       "raw argument scopes")))
 
+;; Scope and value stay apart where their concatenations are equal.
+(test
+  source-tool-link-facts-raw-argument-scope-boundary
+  (let
+    [left : build_run.SourceToolNativeLink
+      (source-tool-link-test-add
+        (build_run.source-tool-link-inputs-empty)
+        (nlf.NativeLinkKind.RawArg)
+        "0b")]
+    [right : build_run.SourceToolNativeLink
+      (source-tool-link-test-add
+        (build_run.source-tool-link-inputs-empty)
+        (nlf.NativeLinkKind.RawArg)
+        "b")]
+    [both : build_run.SourceToolNativeLink
+      (build_run.source-tool-link-inputs-merge-with
+        (& (build_run.source-tool-link-inputs-scoped (& left) "a"))
+        (& (build_run.source-tool-link-inputs-scoped (& right) "a0")))]
+    (test.assert-true
+      (source-tool-string-list-eq?
+        (build_run.source-tool-link-inputs-raw-args (& both))
+        (source-tool-test-strings2 "0b" "b"))
+      "raw argument scope boundary")))
+
 ;; A hydrated archive links but is nobody's declaration.
 (test
   source-tool-link-facts-hydrated-archive-is-unlisted

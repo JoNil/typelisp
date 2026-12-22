@@ -6,9 +6,11 @@
 (import stdlib.clone as clone_gen)
 (import stdlib.iterator)
 (import stdlib.process)
+(import stdlib.set)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.vector)
+(import (set.set String) as value_set)
 (import (vector.vector String) as cli_svec)
 
 (defenum NativeLinkKind
@@ -101,27 +103,19 @@
     [(WindowsResource) "windows-resource"]
     [(WindowsManifest) "windows-manifest"]))
 
+(define (native-link-kind-tag [kind : (& NativeLinkKind)]) : i64
+  (match kind
+    [(Library) 0]
+    [(SearchPath) 1]
+    [(RawArg) 2]
+    [(Archive) 3]
+    [(WindowsResource) 4]
+    [(WindowsManifest) 5]))
+
 (define (native-link-kind?
   [fact : (& NativeLinkFact)]
   [kind : (& NativeLinkKind)]) : bool
-  (string.eq
-    (& (native-link-kind-name (& fact.kind)))
-    (& (native-link-kind-name kind))))
-
-;; Whether `later` repeats `earlier`: a raw argument also has to share its
-;; scope.
-(define (native-link-repeats?
-  [later : (& NativeLinkFact)]
-  [earlier : (& NativeLinkFact)]) : bool
-  (and
-    (native-link-kind? earlier (& later.kind))
-    (string.eq (& earlier.value) (& later.value))
-    (or
-      (not
-        (match (& later.kind)
-          [(RawArg) true]
-          [_ false]))
-      (string.eq (& earlier.scope) (& later.scope)))))
+  (= (native-link-kind-tag (& fact.kind)) (native-link-kind-tag kind)))
 
 ;; The first-seen values of `kind`, exact duplicates removed, which never
 ;; changes what the linker resolves: a search directory applies to every
@@ -133,22 +127,27 @@
   [kind : NativeLinkKind]) : process.ProcessStringList
   (let
     [out : cli_svec.Vec (cli_svec.new)]
+    [seen : value_set.Set (value_set.new)]
     (for [i (iterator.range 0 (fact_vec.len (& facts.rows)))]
-      (when
-        (native-link-kind? (& (array-ref facts.rows.slots i)) (& kind))
-        (let
-          [seen : bool false]
-          (for [j (iterator.range 0 i)]
-            (when
-              (native-link-repeats?
-                (& (array-ref facts.rows.slots i))
-                (& (array-ref facts.rows.slots j)))
-              (set! seen true)))
-          (unless
-            seen
-            (cli_svec.push-ref!
-              (&mut out)
-              (string.copy (& (array-ref facts.rows.slots i).value)))))))
+      (let
+        [fact (& (array-ref facts.rows.slots i))]
+        (when
+          (native-link-kind? fact (& kind))
+          (let
+            [key : String
+              (match (& kind)
+                ;; The length says where the scope ends and the value starts.
+                [(RawArg)
+                  (str_cat.str-cat
+                    (string.int->string (string.string-length (& fact.scope)))
+                    ":"
+                    (& fact.scope)
+                    (& fact.value))]
+                [_ (string.copy (& fact.value))])]
+            (unless
+              (value_set.contains-borrowed? (& seen) (& key))
+              (value_set.insert! seen key)
+              (cli_svec.push-ref! (&mut out) (string.copy (& fact.value))))))))
     (process.args-from-string-vec (& out))))
 
 (define (native-link-has? [facts : (& NativeLinkFacts)] [kind : NativeLinkKind]) : bool

@@ -9,7 +9,7 @@ The closed Linux executable route builds and admits this manifest before
 reading the generated object or hydrated stdlib archive. The PE resolver uses
 the Windows profile's named provider map. #7421–#7424, #7368, #7099/#7103 and
 #7266 track the broader producers, adapters, consumers and cache projection.
-The contract has no dependency on `build_run_core.SourceToolLinkInputs`.
+The contract has no dependency on `build_run_core.SourceToolNativeLink`.
 
 ## Save and inspect imported profiles
 
