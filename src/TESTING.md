@@ -2832,7 +2832,8 @@ standalone replay and Windows COFF/forced-assembly checks apply to every group.
 Linux compares a batch output with a standalone compile in each nonempty group.
 `--self-test-batch-observability` also checks mixed levels, empty groups, chunk
 boundaries, exact target/stdlib flags and invalid level metadata. Setting
-`TYPELISP_INTEGRATION_BATCH_SIZE=0` retains standalone compilation for all rows.
+`TYPELISP_INTEGRATION_BATCH_SIZE=0` retains standalone compilation for all rows
+and turns off the comparison with and without `--verify-ir`.
 
 The `c_function_pointer_flow` row uses a native C provider from
 `benchmarks/c_function_pointer_flow/baseline.c` to exercise typed code addresses

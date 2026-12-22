@@ -3170,13 +3170,18 @@ EOF
     cat > "$_fake_compiler" <<'EOF'
 #!/bin/sh
 emit() {
-    case "$FAKE_FAULT$flagged" in breaks0) exit 1 ;; differs1) text=other ;; *) text=code ;; esac
+    case "$FAKE_FAULT$flagged$2" in
+        breaks0*) echo "planted crash" >&2; exit 1 ;;
+        rejects*) echo "error $flagged" >&2; exit 1 ;;
+        differs1* | batch0--batch) text=other ;;
+        *) text=code ;;
+    esac
     printf 'main:\n%s\n' "$text" > "$1"
 }
 case " $* " in *' --verify-ir '*) flagged=1 ;; *) flagged=0 ;; esac
-for out; do :; done
-[ "$2" = --batch ] || { emit "$out"; exit; }
-while IFS='|' read -r src out; do emit "$out"; done < "$3"
+for arg; do [ "${prev:-}" != -o ] || out=$arg; prev=$arg; done
+[ "$2" = --batch ] || { emit "$out" alone; exit; }
+while IFS='|' read -r src out; do emit "$out" "$2"; done < "$3"
 EOF
     while IFS='|' read -r FAKE_FAULT _uf_want _uf_text; do
         export FAKE_FAULT
@@ -3191,23 +3196,39 @@ EOF
             printf 'prog|tests/prog.tl|0|-|-|-\n' > "$MANIFEST_UNIQUE"
             printf '%s\n' "$_uf_stem.tl|$_uf_stem.s" > "$WORKDIR/batch-embedded-1.list"
             printf '%s\n' 'batch-embedded-1|64' > "$WORKDIR/uf.queue"
-            if [ "$FAKE_FAULT" != none ]; then
+            if [ "$FAKE_FAULT" = off ]; then
+                INTEGRATION_BATCH_SIZE=0
+            elif [ "$FAKE_FAULT" != none ]; then
                 printf '%s\n' "$_uf_stem.tl|$_uf_stem.unflagged.s" > "$WORKDIR/batch-embedded-unflagged-1.list"
                 printf '%s\n' 'batch-embedded-unflagged-1|64' >> "$WORKDIR/uf.queue"
             fi
             integration_batch_run_pool "$WORKDIR/uf.queue"
             integration_unflagged_compare
         ) > "$_dir/unflagged.log" 2>&1 < /dev/null || _uf_rc=$?
-        [ "$_uf_rc" -eq "$_uf_want" ] && grep -Fq "$_uf_text" "$_dir/unflagged.log" && continue
+        [ "$_uf_rc" -eq "$_uf_want" ] && tr '\n' ' ' < "$_dir/unflagged.log" | grep -Eq "$_uf_text" &&
+            ! grep -Fq '(end of file)' "$_dir/unflagged.log" && continue
         echo "FAIL: unflagged comparison self-test $FAKE_FAULT exited $_uf_rc" >&2
         cat "$_dir/unflagged.log" >&2
         exit 1
     done <<'EOF'
-same|0|compared 1 build(s) with and without --verify-ir, 0 failed
+same|0|compared 1 build\(s\) with and without --verify-ir, 0 failed
 differs|1|first differing assembly line: 2
-breaks|1|FAIL: prog: compiling without --verify-ir failed or wrote no file
+batch|1|line: 2 .*equal\. .*--batch [^ ]*/batch-embedded-1\.list --verify-ir .*--batch [^ ]*/batch-embedded-unflagged-1\.list --std
+breaks|1|FAIL: prog: compiling without --verify-ir failed or wrote no file .*  \| planted crash
 none|1|FAIL: no build was compared
+off|0|batch size 0: the comparison with and without --verify-ir is off
 EOF
+    # The flagged rejection must match in both exit code and diagnostics.
+    FAKE_FAULT=rejects
+    printf 'error 1\n' > "$_dir/same.err"
+    printf 'error 0\n' > "$_dir/other.err"
+    if ! flagged_reject_same 1 "$_dir/same.err" "$_fake_compiler" compile prog.tl ||
+        flagged_reject_same 2 "$_dir/same.err" "$_fake_compiler" compile prog.tl > "$_dir/reject.log" ||
+        flagged_reject_same 1 "$_dir/other.err" "$_fake_compiler" compile prog.tl >> "$_dir/reject.log" ||
+        [ "$(grep -c 'changes the rejection' "$_dir/reject.log")" -ne 2 ]; then
+        echo "FAIL: flagged_reject_same self-test" >&2
+        exit 1
+    fi
 
     # ci_timing_run is reentrant (#7956): the batch precompile is timed around
     # its per-chunk rows. Each call records exactly its own row, with its own
@@ -5570,21 +5591,28 @@ integration_batch_sentinel() {
     done
 }
 
-# Explain one failed pair by compiling it again outside its batch.
+# Explain one failed pair: first what differs in the batch outputs, then the
+# same comparison for the program compiled alone, in files of its own.
 integration_unflagged_report() {
     _ufr_stem=${2%.tl}
     echo "FAIL: ${_ufr_stem##*/}: $3"
     awk -F '|' -v name="${_ufr_stem##*/}" '$1 == name { print "  program: " $2 }' "$MANIFEST_UNIQUE"
     echo "  batch group: $1"
-    # A Windows object has no lines, so its pair is compared as assembly.
-    [ -s "$_ufr_stem.s" ] || integration_batch_group_run "$1" \
-        "$COMPILER" compile "$2" -o "$_ufr_stem.s" 2>&1 || true
+    if [ -s "$_ufr_stem.s" ] && [ -s "$_ufr_stem.unflagged.s" ]; then
+        unflagged_first_difference "$_ufr_stem.s" "$_ufr_stem.unflagged.s"
+    elif [ -s "$_ufr_stem.obj" ] && [ -s "$_ufr_stem.unflagged.obj" ]; then
+        echo "  $(cmp "$_ufr_stem.obj" "$_ufr_stem.unflagged.obj")"
+    fi
+    echo "  Compiled alone, outside the batch:"
+    integration_batch_group_run "$1" "$COMPILER" compile "$2" -o "$_ufr_stem.alone.s" 2>&1 || true
     integration_batch_group_run "$1-unflagged" \
-        unflagged_same "$_ufr_stem.s" "$COMPILER" compile "$2" || return 0
-    echo "  This assembly is equal outside the batch. Compile the batch both ways:"
-    set -- "$1" "  $COMPILER compile --batch $_uf_list${WINDOWS_COFF_ARTIFACTS:+ --windows-coff-plan $_uf_list.plan}"
-    integration_batch_group_run "$1" echo "$2"
-    integration_batch_group_run "$1-unflagged" echo "$2"
+        unflagged_same "$_ufr_stem.alone.s" "$COMPILER" compile "$2" || return 0
+    echo "  the assembly is equal. Only the two batches show the bug:"
+    for _ufr_group in "$1" "$1-unflagged"; do
+        _ufr_list=$(grep -Fl "$2|" "$WORKDIR/batch-$_ufr_group"-[0-9]*.list)
+        integration_batch_group_run "$_ufr_group" echo "  $COMPILER compile --batch" \
+            "$_ufr_list${WINDOWS_COFF_ARTIFACTS:+ --windows-coff-plan $_ufr_list.plan}"
+    done
 }
 
 # Every build of the unflagged share must have the same output files, with the
@@ -5592,6 +5620,10 @@ integration_unflagged_report() {
 integration_unflagged_compare() {
     _uf_pairs=0
     _uf_bad=0
+    if [ "$INTEGRATION_BATCH_SIZE" -eq 0 ]; then
+        echo "[integration] batch size 0: the comparison with and without --verify-ir is off in this mode"
+        return 0
+    fi
     for _uf_list in "$WORKDIR"/batch-*-unflagged-[0-9]*.list; do
         [ -f "$_uf_list" ] || continue
         _uf_group=${_uf_list##*/batch-}
@@ -6314,6 +6346,7 @@ if [ "$HOST_OS" = windows ] && [ "$WINDOWS_MANIFEST_QUEUED" -gt 0 ]; then
 fi
 
 integration_batch_require_success || exit 1
+: "${_uf_pairs?FAIL: integration_unflagged_compare never ran}"
 if [ "$failed" -gt 0 ]; then
     echo "$failed integration case(s) failed out of $ran" >&2
     exit 1

@@ -53,6 +53,29 @@ gate_stdlib_needs_test_cfg() {
     esac
 }
 
+# unflagged_first_difference FLAGGED UNFLAGGED
+#   Print the first line on which two assembly files differ.
+unflagged_first_difference() {
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        do { n++; x = (getline p < a); y = (getline q < b) } while (x > 0 && y > 0 && p == q)
+        print "  first differing assembly line: " n
+        print "    flagged:   " (x > 0 ? p : "(end of file)")
+        print "    unflagged: " (y > 0 ? q : "(end of file)")
+    }'
+}
+
+# unflagged_commands FLAGGED UNFLAGGED COMPILER compile SOURCE [FLAG...]
+#   Print how to repeat the comparison from the repository root. A fuzzer whose
+#   work files are gone sets UNFLAGGED_REPRO to the command that remakes them.
+unflagged_commands() {
+    [ -z "${UNFLAGGED_REPRO:-}" ] || { echo "  $UNFLAGGED_REPRO"; return 0; }
+    _uc_flagged=$1
+    _uc_plain=$2
+    shift 2
+    echo "  $* --verify-ir -o $_uc_flagged"
+    echo "  $* -o $_uc_plain"
+}
+
 # unflagged_same FLAGGED COMPILER compile SOURCE [FLAG...]
 #   Users compile without --verify-ir, which must not change the output. Run
 #   the command without the flag and require FLAGGED's exact assembly.
@@ -67,14 +90,9 @@ unflagged_same() {
         return 0
     fi
     echo "--verify-ir changes the output (exit $_us_rc without it). This is a compiler bug, not a flaky test:"
-    echo "  $* --verify-ir -o $_us_flagged"
-    echo "  $* -o $_us_plain"
-    awk -v a="$_us_flagged" -v b="$_us_plain" 'BEGIN {
-        do { n++; x = (getline p < a); y = (getline q < b) } while (x > 0 && y > 0 && p == q)
-        print "  first differing assembly line: " n
-        print "    flagged:   " (x > 0 ? p : "(none)")
-        print "    unflagged: " (y > 0 ? q : "(none)")
-    }'
+    unflagged_commands "$_us_flagged" "$_us_plain" "$@"
+    [ "$_us_rc" -eq 0 ] || tail -n 40 "$_us_plain.log" | sed 's/^/  | /'
+    [ ! -s "$_us_plain" ] || unflagged_first_difference "$_us_flagged" "$_us_plain"
     return 1
 }
 
@@ -90,8 +108,7 @@ flagged_reject_same() {
     "$@" --verify-ir -o "$_fr_out.s" > "$_fr_out.out" 2> "$_fr_out.err" || _fr_rc=$?
     [ "$_fr_rc" -ne "$_fr_want" ] || ! cmp -s "$_fr_err" "$_fr_out.err" || return 0
     echo "--verify-ir changes the rejection (exit $_fr_rc with it, $_fr_want without). This is a compiler bug, not a flaky test:"
-    echo "  $* --verify-ir -o $_fr_out.s"
-    echo "  $* -o $_fr_out.s"
+    unflagged_commands "$_fr_out.s" "$_fr_out.s" "$@"
     diff "$_fr_err" "$_fr_out.err" | head -n 4
     return 1
 }

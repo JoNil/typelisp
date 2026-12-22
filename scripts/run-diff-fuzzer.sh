@@ -128,9 +128,9 @@ if [ "${1:-}" = "--_worker" ]; then
         unflagged_same "$WORK/$_rus_name.s" "$COMPILER" compile "$SRC" "$@" \
             --stdlib-root "$STDLIB_ROOT" > "$WORK/$_rus_name.unflagged.err" 2>&1 && return 0
         cat "$WORK/$_rus_name.unflagged.err" >&2
-        save_failure "verify-ir-changes-output" "$_rus_name,$REPRO"
+        save_failure "verify-ir-changes-output" "$_rus_name,$UNFLAGGED_REPRO"
     }
-    REPRO="run-diff-fuzzer.sh --seeds 1 --seed-start $SEED --campaign $CAMPAIGN"
+    UNFLAGGED_REPRO="scripts/run-diff-fuzzer.sh --compiler $COMPILER --seeds 1 --seed-start $SEED --campaign $CAMPAIGN"
     # 1. Check vs build(opt0) agreement.
     check_rc=0
     "$COMPILER" check "$SRC" --stdlib-root "$STDLIB_ROOT" \
@@ -165,7 +165,7 @@ if [ "${1:-}" = "--_worker" ]; then
         if [ "$VERIFY_IR" -eq 1 ] && [ $((SEED % UNFLAGGED_SHARE)) -eq 0 ] &&
             ! flagged_reject_same "$build0_rc" "$WORK/build0.err" "$COMPILER" compile "$SRC" \
                 --opt-level 0 --backend-mode scalar --stdlib-root "$STDLIB_ROOT" >&2; then
-            save_failure "verify-ir-changes-rejection" "$REPRO"
+            save_failure "verify-ir-changes-rejection" "$UNFLAGGED_REPRO"
         fi
         ctl_rc=0
         "$COMPILER" check "${SRC%.tl}.ctl.tl" --stdlib-root "$STDLIB_ROOT" \

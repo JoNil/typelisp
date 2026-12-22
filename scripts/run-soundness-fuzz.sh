@@ -65,6 +65,9 @@ if [ "${1:-}" = "--_worker" ]; then
     RES="$OUT_DIR/results/seed_$SEED.tsv"
     mkdir -p "$WORK"
 
+    # A replay keeps its work files, so its compile commands can be repeated.
+    [ "$KEEP" -eq 1 ] || UNFLAGGED_REPRO="scripts/run-soundness-fuzz.sh --compiler $COMPILER --replay $SEED"
+
     crashed() {
         [ "$1" -ge 124 ]
     }
