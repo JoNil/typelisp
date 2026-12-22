@@ -1547,6 +1547,8 @@
 ;; the struct node. Both carry the nominal display name, a view into
 ;; intern-owned storage. Compiling the same file again on a reused debug state,
 ;; after another state ran in between, must render names the debug graph owns.
+;; The rows are matched from the line start: the `.macro` preamble always holds
+;; the bare directive names.
 (define (compiler-driver-debug-recursive-nominal-ok?) : bool
   (let
     [paths : cli.CompilerInvocationPaths (cli.compiler-invocation-paths)]
@@ -1579,14 +1581,10 @@
         false)]
     (and
       (> (string.string-length other) 0)
-      (compiler-driver-pic-smoke-contains?
-        (& first)
-        "    .tl_dwarf_type 0, 16, ")
-      (compiler-driver-pic-smoke-contains?
-        (& again)
-        "    .tl_dwarf_type 0, 16, ")
+      (compiler-driver-pic-smoke-contains? (& first) "\n.tl_dwarf_type 0, 16, ")
+      (compiler-driver-pic-smoke-contains? (& again) "\n.tl_dwarf_type 0, 16, ")
       (compiler-driver-pic-smoke-contains? (& again) "\"Node\"\n")
-      (compiler-driver-pic-smoke-contains? (& again) "    .tl_dwarf_member ")
+      (compiler-driver-pic-smoke-contains? (& again) "\n.tl_dwarf_member ")
       (string.eq first again))))
 
 (define (compiler-driver-debug-recursive-nominal-smoke-main) : i64
