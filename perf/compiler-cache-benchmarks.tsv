@@ -7,6 +7,7 @@ benchmark-size-vs-clang.sh	size-only	-	size	Output-size comparison has no compil
 bench.sh	runtime-only	-	runtime	Generic runtime benchmark runner.
 check-compiler-scaling.sh	compile-benchmark	--cache-misses	compile-opt0,compile-opt1,compile-opt2	Scaling compile invocations; check phases stay Cachegrind-only.
 check-compiler-cache-coverage.sh	correctness-only	-	coverage	Registry coverage audit for compiler cache-miss benchmark harnesses.
+check-compiler-global-count.sh	correctness-only	-	correctness	Per-file ratchet for mutated compiler globals.
 check-compiler-state-schema.sh	correctness-only	-	correctness	Compiler state schema validation.
 ci-compiler-artifact.sh	correctness-only	-	correctness	Compiler artifact packaging and identity.
 ci-compiler-artifacts.tsv	correctness-only	-	correctness	Compiler artifact inventory consumed by packaging checks.

@@ -1,6 +1,6 @@
 path	required	advisory	reason
 src/***.tl	compiler-global-count-ratchet	@compiler	Any source can write a compiler global. The equivalent single and double star patterns have other owners.
 tools/compiler-global-count/*	compiler-global-count-ratchet	-	Whole-form counter and write classification.
-scripts/check-compiler-global-count.sh	compiler-global-count-ratchet	-	Per-file comparison and regression fixtures.
+scripts/check-compiler-global-count.sh	compiler-global-count-ratchet,spmd-mode-instruction-count-harness-self-tests	-	Per-file comparison and regression fixtures. The compiler cache registry audits this script name.
 scripts/lib-source-ratchet.sh	compiler-global-count-ratchet,shared-view-count-ratchet	-	Shared base resolution.
 scripts/check-shared-view-count.sh	shared-view-count-ratchet	-	Shared-view comparison and base resolution tests.
