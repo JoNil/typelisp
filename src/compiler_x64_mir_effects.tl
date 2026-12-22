@@ -7,7 +7,7 @@
 
 ;; What an opcode does with registers, in hex digits from the right: 0 to 2 how
 ;; it uses the one that `src2`, `src1` and `dst` name (0 not, 1 reads it, 5 as
-;; the base or index of an address, 2 writes it, and 8 more for a vector
+;; the base or index of an address, 2 writes it, 3 both, and 8 more for a vector
 ;; register), 3 to 5 the implicit general registers it reads, 6 to 8 those it
 ;; writes, and 9, of an `fp` sub-op, the `flags` that select its memory form.
 (defstruct OpRow
@@ -26,26 +26,26 @@
     (OpRow mo.mir-op-store-i 0x550)
     (OpRow mo.mir-op-lea-sym 0x200)
     (OpRow mo.mir-op-lea-idx 0x255)
-    (OpRow mo.mir-op-alu-rr 0x210)
-    (OpRow mo.mir-op-alu-ri 0x200)
-    (OpRow mo.mir-op-imul-rr 0x210)
+    (OpRow mo.mir-op-alu-rr 0x310)
+    (OpRow mo.mir-op-alu-ri 0x300)
+    (OpRow mo.mir-op-imul-rr 0x310)
     (OpRow mo.mir-op-imul-ri 0x210)
-    (OpRow mo.mir-op-shift-imm 0x200)
-    (OpRow mo.mir-op-shift-cl 0x2200)
-    (OpRow mo.mir-op-neg 0x200)
-    (OpRow mo.mir-op-not 0x200)
+    (OpRow mo.mir-op-shift-imm 0x300)
+    (OpRow mo.mir-op-shift-cl 0x2300)
+    (OpRow mo.mir-op-neg 0x300)
+    (OpRow mo.mir-op-not 0x300)
     (OpRow mo.mir-op-cmp-rr 0x011)
     (OpRow mo.mir-op-cmp-ri 0x010)
     (OpRow mo.mir-op-test-rr 0x011)
     (OpRow mo.mir-op-test-ri 0x010)
     (OpRow mo.mir-op-setcc 0x200)
-    (OpRow mo.mir-op-cmovcc 0x210)
+    (OpRow mo.mir-op-cmovcc 0x310)
     (OpRow mo.mir-op-jmp 0x000)
     (OpRow mo.mir-op-jcc 0x000)
     (OpRow mo.mir-op-ret 0x10010000)
     (OpRow mo.mir-op-load-sym 0x200)
-    (OpRow mo.mir-op-alu-rm 0x255)
-    (OpRow mo.mir-op-alu-rm-sym 0x200)
+    (OpRow mo.mir-op-alu-rm 0x355)
+    (OpRow mo.mir-op-alu-rm-sym 0x300)
     (OpRow mo.mir-op-cmp-mr 0x155)
     (OpRow mo.mir-op-cmp-mi 0x055)
     (OpRow mo.mir-op-xorps-zero 0xa00)
@@ -55,8 +55,8 @@
     (OpRow mo.mir-op-leave 0x30020000)
     (OpRow mo.mir-op-call-sym 0x10000)
     (OpRow mo.mir-op-jmp-sym 0x000)
-    (OpRow mo.mir-op-inc 0x200)
-    (OpRow mo.mir-op-dec 0x200)
+    (OpRow mo.mir-op-inc 0x300)
+    (OpRow mo.mir-op-dec 0x300)
     (OpRow mo.mir-op-store-sym 0x001)
     (OpRow mo.mir-op-test-mi 0x550)
     (OpRow mo.mir-op-load-xmm 0xa55)
@@ -64,11 +64,11 @@
     (OpRow mo.mir-op-label 0x000)
     (OpRow mo.mir-op-blk-label 0x000)
     (OpRow mo.mir-op-load-sym-idx 0x201)
-    (OpRow mo.mir-op-muldiv 0x5005010)
+    (OpRow mo.mir-op-muldiv 0x5001010)
     (OpRow mo.mir-op-cxt 0x4001000)
     (OpRow mo.mir-op-jcc-local 0x000)
     (OpRow mo.mir-op-local 0x000)
-    (OpRow mo.mir-op-imul-rm-sym 0x200)
+    (OpRow mo.mir-op-imul-rm-sym 0x300)
     (OpRow mo.mir-op-alu-mi 0x055)
     (OpRow mo.mir-op-alu-mr 0x155)
     (OpRow mo.mir-op-ud2 0x000)
@@ -91,9 +91,9 @@
     (OpRow 4 0x800000010))) ; arena store: also `src1`
 (define atomic-rows : (Array OpRow 4)
   (array
-    (OpRow 0 0x255) ; xchg
+    (OpRow 0 0x355) ; xchg
     (OpRow 1 0x155) ; lock add
-    (OpRow 2 0x255) ; lock xadd
+    (OpRow 2 0x355) ; lock xadd
     (OpRow 3 0x1001155))) ; lock cmpxchg
 
 ;; By `cc`, up to the vector ones: the register form, if there are two.
@@ -102,20 +102,20 @@
     (OpRow mo.mir-fp-load 0xa55)
     (OpRow mo.mir-fp-store 0x559)
     (OpRow mo.mir-fp-mov 0xa90)
-    (OpRow mo.mir-fp-arith 0x4000000a90)
+    (OpRow mo.mir-fp-arith 0x4000000b90)
     (OpRow mo.mir-fp-sqrt 0x1000000a90)
-    (OpRow mo.mir-fp-neg 0xa55) ; `xorps` of a sign mask
+    (OpRow mo.mir-fp-neg 0xb55) ; `xorps` of a sign mask
     (OpRow mo.mir-fp-cmp 0x1000000990)
     (OpRow mo.mir-fp-cvt-ff 0x1000000a90)
     (OpRow mo.mir-fp-cvt-i2f 0x2000000a10)
     (OpRow mo.mir-fp-cvt-f2i 0x290)
     (OpRow mo.mir-fp-g2x 0xa10)
     (OpRow mo.mir-fp-x2g 0x290)
-    (OpRow mo.mir-fp-logic 0xa90)
-    (OpRow mo.mir-fp-minmax 0x2000000a90)
-    (OpRow mo.mir-fp-cmps 0xa90)
+    (OpRow mo.mir-fp-logic 0xb90)
+    (OpRow mo.mir-fp-minmax 0x2000000b90)
+    (OpRow mo.mir-fp-cmps 0xb90)
     (OpRow mo.mir-fp-bsr 0x210) ; of zero undefined, not the old value
-    (OpRow mo.mir-fp-bts-ri 0x200)))
+    (OpRow mo.mir-fp-bts-ri 0x300)))
 
 (define (vec? [ins : (& mo.MirInstr)]) : bool
   (and
@@ -130,9 +130,10 @@
     [op : i64 (cast ins.op : i64)]
     [cc : i64 (cast ins.cc : i64)]
     (cond
+      [(or (< op mo.mir-op-sys) (= op mo.mir-op-rep-stosq))
+        (array-ref op-rows op).facts]
       [(= op mo.mir-op-sys) (array-ref sys-rows cc).facts]
       [(= op mo.mir-op-atomic) (array-ref atomic-rows cc).facts]
-      [(!= op mo.mir-op-fp) (array-ref op-rows op).facts]
       [(= cc mo.mir-fp-vzeroupper) 0]
       ;; With a memory source, the address is in `src1` and `src2`.
       [(!=
@@ -170,9 +171,10 @@
       (bit-and (shr facts 24) 0xfff)
       (shl (bit-and role 1) (+ (bit-and dst 15) (* 4 (bit-and role 4)))))))
 
-;; Register `reg` of a field used as `role`: none for an absent one or %rip.
+;; Register `reg` of a field used as `role`, if that reads it: none for an absent
+;; one or %rip.
 (define (field-bit [role : i64] [reg : i64]) : i64
-  (if (or (= role 0) (> reg 15))
+  (if (or (= (bit-and role 1) 0) (> reg 15))
     0
     (shl 1 (+ reg (* 2 (bit-and role 8))))))
 
@@ -180,15 +182,25 @@
 (define (mir-instr-uses [ins : (& mo.MirInstr)]) : i64
   (if (vec? ins)
     (vec-uses ins)
-    (let
-      [facts : i64 (facts-of ins)]
+    (bit-or (mir-instr-writes ins) (mir-instr-reads ins))))
+
+;; The registers `ins`, no vector instruction, reads. The source of a zero idiom
+;; is one.
+(define (mir-instr-reads [ins : (& mo.MirInstr)]) : i64
+  (let
+    [facts : i64 (facts-of ins)]
+    (bit-or
+      ;; Only a divide takes the high half.
+      (if (and
+        (= (cast ins.op : i64) mo.mir-op-muldiv)
+        (> (cast ins.cc : i64) 1))
+        5
+        (bit-and (shr facts 12) 0xfff))
       (bit-or
-        (bit-or (bit-and (shr facts 12) 0xfff) (mir-instr-writes ins))
+        (field-bit (digit facts 2) (cast ins.dst : i64))
         (bit-or
-          (field-bit (digit facts 2) (cast ins.dst : i64))
-          (bit-or
-            (field-bit (digit facts 1) (cast ins.src1 : i64))
-            (field-bit (digit facts 0) (cast ins.src2 : i64))))))))
+          (field-bit (digit facts 1) (cast ins.src1 : i64))
+          (field-bit (digit facts 0) (cast ins.src2 : i64)))))))
 
 (define (digit [facts : i64] [n : i64]) : i64
   (bit-and (shr facts (* 4 n)) 15))
@@ -214,9 +226,12 @@
 
 ;; Whether `ins` has a memory operand, or `lea` its address, based on `src1`.
 (define (mir-instr-mem? [ins : (& mo.MirInstr)]) : bool
-  (if (vec? ins)
-    (= (cast ins.cc : i64) mo.mir-fp-vec-mem)
-    (= (digit (facts-of ins) 1) 5)))
+  (let
+    [op : i64 (cast ins.op : i64)]
+    (cond
+      [(< op mo.mir-op-sys) (= (digit (array-ref op-rows op).facts 1) 5)]
+      [(vec? ins) (= (cast ins.cc : i64) mo.mir-fp-vec-mem)]
+      [else (= (digit (facts-of ins) 1) 5)])))
 
 ;; The index field of that operand: a store has it in `dst`.
 (define (mir-instr-index [ins : (& mo.MirInstr)]) : i64

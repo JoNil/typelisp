@@ -17130,6 +17130,25 @@
       (return r)))
   -1)
 
+;; What `reg-dead-in-blk?` and the reload scan look past: loads, moves and
+;; arithmetic into registers. A choice, not an effect: more would change code.
+(define (plain-op? [op : i64]) : bool
+  (or
+    (= op mo.mir-op-mov-rr)
+    (= op mo.mir-op-mov-ri)
+    (= op mo.mir-op-load)
+    (= op mo.mir-op-load-sym)
+    (= op mo.mir-op-lea-sym)
+    (= op mo.mir-op-lea-idx)
+    (= op mo.mir-op-alu-rr)
+    (= op mo.mir-op-alu-ri)
+    (= op mo.mir-op-alu-rm)
+    (= op mo.mir-op-alu-rm-sym)
+    (= op mo.mir-op-imul-rr)
+    (= op mo.mir-op-imul-rm-sym)
+    (= op mo.mir-op-shift-imm)
+    (= op mo.mir-op-muldiv)))
+
 ;; True when register `s` is unconditionally overwritten in `b.instrs[from..end)`
 ;; before any instruction reads it.
 (define (reg-dead-in-blk?
@@ -17139,42 +17158,13 @@
   [s : i64]) : bool
   (for [j (it.range from end)]
     (let
-      [ins : mo.MirInstr (array-ref b.instrs.slots j)]
-      [op : i64 (cast ins.op : i64)]
-      [w : i64 (cast ins.width : i64)]
-      [d : i64 (cast ins.dst : i64)]
-      [s1 : i64 (cast ins.src1 : i64)]
-      [s2 : i64 (cast ins.src2 : i64)]
-      (cond
-        [(or
-            (= op mo.mir-op-mov-ri)
-            (= op mo.mir-op-load-sym)
-            (= op mo.mir-op-lea-sym))
-          (when
-            (and (= d s) (or (= op mo.mir-op-lea-sym) (>= w 4)))
-            (return true))]
-        [(or (= op mo.mir-op-load) (= op mo.mir-op-lea-idx))
-          (when (or (= s1 s) (= s2 s)) (return false))
-          (when
-            (and (= d s) (or (= op mo.mir-op-lea-idx) (>= w 4)))
-            (return true))]
-        [(= op mo.mir-op-mov-rr)
-          (when (= s1 s) (return false))
-          (when (and (= d s) (>= w 4)) (return true))]
-        [(or (= op mo.mir-op-alu-rr) (= op mo.mir-op-imul-rr))
-          (when (or (= d s) (= s1 s)) (return false))]
-        [(or
-            (= op mo.mir-op-alu-ri)
-            (= op mo.mir-op-alu-rm-sym)
-            (= op mo.mir-op-imul-rm-sym)
-            (= op mo.mir-op-shift-imm))
-          (when (= d s) (return false))]
-        [(= op mo.mir-op-alu-rm)
-          (when (or (= d s) (= s1 s) (= s2 s)) (return false))]
-        [(and (= op mo.mir-op-muldiv) (<= (cast ins.cc : i64) 1))
-          (when (or (= s r-rax) (= s1 s)) (return false))
-          (when (and (= s 2) (>= w 4)) (return true))]
-        [else (return false)])))
+      [ins (& (array-ref b.instrs.slots j))]
+      (when
+        (or
+          (not (plain-op? (cast ins.op : i64)))
+          (!= (bit-and (fx.mir-instr-reads ins) (shl 1 s)) 0))
+        (return false))
+      (when (!= (bit-and (fx.mir-instr-writes ins) (shl 1 s)) 0) (return true))))
   false)
 
 ;; When a 64-bit `mov s, d` kills `s` inside the block, rename `s` to `d` in
@@ -17388,7 +17378,7 @@
       [ld : mo.MirInstr (array-ref b.instrs.slots i)]
       [d : i64 (cast ld.dst : i64)]
       [wr : i64 (shl 1 r-rsp)]
-      [rd : i64 0]
+      [used : i64 0]
       [p : i64 (- i 1)]
       (while (and (spill-load? ld) (>= p scan-start) (> p (- i 64)))
         (let
@@ -17413,8 +17403,7 @@
               (= (cast c.src1 : i64) r)
               (!= (cast c.src2 : i64) r)
               (!= (cast c.src2 : i64) d)
-              (= (bit-and rd (shl 1 d)) 0)
-              (= (bit-and wr (shl 1 d)) 0))
+              (= (bit-and used (shl 1 d)) 0))
             (set! h.dst ld.dst)
             (set! c.src1 ld.dst)
             (set! (array-ref b.instrs.slots p) h)
@@ -17434,64 +17423,29 @@
                 (unless
                   (or (>= hdisp (+ ld.imm 8)) (<= (+ hdisp hw) ld.imm))
                   (break))
-                (when
-                  (= op mo.mir-op-store-r)
-                  (set! rd (bit-or rd (reg-bit (cast h.src2 : i64)))))
+                (set! used (bit-or used (fx.mir-instr-uses (& h))))
                 (-= p 1))]
             [(or
+              (plain-op? op)
               (reg-compare? op)
               (= op mo.mir-op-cmp-mr)
               (= op mo.mir-op-cmp-mi)
-              (= op mo.mir-op-test-mi))
-              (set!
-                rd
-                (bit-or
-                  rd
-                  (bit-or
-                    (pick (reg-compare? op) 0 (reg-bit (cast h.dst : i64)))
-                    (bit-or
-                      (reg-bit (cast h.src1 : i64))
-                      (reg-bit (cast h.src2 : i64))))))
-              (-= p 1)]
-            [(= op mo.mir-op-muldiv)
-              (set! wr (bit-or wr ar-div-mask))
-              (set!
-                rd
-                (bit-or rd (bit-or ar-div-mask (reg-bit (cast h.src1 : i64)))))
-              (-= p 1)]
-            [(and
-              (< (cast h.dst : i64) 16)
-              (!= (cast h.dst : i64) r-rsp)
-              (or
-                (= op mo.mir-op-load)
-                (= op mo.mir-op-lea-idx)
-                (= op mo.mir-op-mov-rr)
-                (= op mo.mir-op-mov-ri)
-                (= op mo.mir-op-mov-zx)
-                (= op mo.mir-op-mov-sx)
-                (= op mo.mir-op-lea-sym)
-                (= op mo.mir-op-load-sym)
-                (= op mo.mir-op-setcc)
-                (= op mo.mir-op-alu-rr)
-                (= op mo.mir-op-alu-ri)
-                (= op mo.mir-op-alu-rm)
-                (= op mo.mir-op-alu-rm-sym)
-                (= op mo.mir-op-shift-imm)
-                (= op mo.mir-op-imul-rr)
-                (= op mo.mir-op-imul-ri)
-                (= op mo.mir-op-imul-rm-sym)
-                (= op mo.mir-op-inc)
-                (= op mo.mir-op-dec)
-                (= op mo.mir-op-neg)
-                (= op mo.mir-op-not)))
-              (set! wr (bit-or wr (shl 1 (cast h.dst : i64))))
-              (set!
-                rd
-                (bit-or
-                  (bit-or rd (reg-bit (cast h.dst : i64)))
-                  (bit-or
-                    (reg-bit (cast h.src1 : i64))
-                    (reg-bit (cast h.src2 : i64)))))
+              (= op mo.mir-op-test-mi)
+              (= op mo.mir-op-mov-zx)
+              (= op mo.mir-op-mov-sx)
+              (= op mo.mir-op-setcc)
+              (= op mo.mir-op-imul-ri)
+              (= op mo.mir-op-inc)
+              (= op mo.mir-op-dec)
+              (= op mo.mir-op-neg)
+              (= op mo.mir-op-not))
+              (let
+                [writes : i64 (fx.mir-instr-writes (& h))]
+                (when (!= (bit-and writes (shl 1 r-rsp)) 0) (break))
+                (set! wr (bit-or wr writes))
+                (set!
+                  used
+                  (bit-or used (bit-or writes (fx.mir-instr-reads (& h))))))
               (-= p 1)]
             [else (break)])))))
   (rename-dead-copies! b start)
@@ -17928,7 +17882,7 @@
           (and (!= drop 0) (not (saves? (& ins))))
           (set! drop (bit-and drop (bit-not (fx.mir-instr-uses (& ins))))))
         (when
-          (and (fx.mir-instr-mem? (& ins)) (= (cast ins.src1 : i64) r-rsp))
+          (and (= (cast ins.src1 : i64) r-rsp) (fx.mir-instr-mem? (& ins)))
           (set! frame? true))
         (when
           (or
@@ -18158,9 +18112,9 @@
                   writes))])]
         (cond
           [(and
+              (= src r-rsp)
               (fx.mir-instr-mem? (& ins))
               (!= op mo.mir-op-atomic)
-              (= src r-rsp)
               (>= (mo.mir-instr-disp ins) 0)
               (not (csx-slot? ins csx)))
             (let
