@@ -3,15 +3,15 @@
 (import compiler_ast_types as ast)
 (import compiler_ir_exec as exec)
 (import compiler_ir_text as irt)
+(import compiler_ir_types as ir)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
 
-(define (alarm [before : String] [after : String]) : String
+(define (program [before : String]) : (__tl_dyn-array exec.Exec)
   (let
     [cell (exec.exec-new)]
     [bases (ast.ast-node-pool-reader-type-segment-bases)]
-    [changed (irt.func after)]
     (match (irt.program before)
       [(Program globals functions externs _)
         (exec.program!
@@ -20,7 +20,32 @@
           (& globals)
           (& functions)
           (& externs))])
-    (exec.pass! (&mut (array-ref cell 0)) bases "changed" (& changed))))
+    cell))
+
+(define (step! [x : (&mut exec.Exec)] [pass : (& str)] [after : String]) : String
+  (exec.pass!
+    x
+    (ast.ast-node-pool-reader-type-segment-bases)
+    pass
+    (& (irt.func after))))
+
+(define (alarm [before : String] [after : String]) : String
+  (let
+    [cell (program before)]
+    (step! (&mut (array-ref cell 0)) "changed" after)))
+
+;; The same where the compiler knows that a word of a global is always `fact`.
+(define (alarm-knowing
+  [name : String]
+  [offset : i64]
+  [fact : i64]
+  [before : String]
+  [after : String]) : String
+  (let
+    [cell (program before)]
+    [x (&mut (array-ref cell 0))]
+    (exec.note-fact! x (ir.compiler-ir-symbol name) offset fact)
+    (step! x "changed" after)))
 
 (define (same! [name : String] [before : String] [after : String]) : unit
   (test.assert-string-eq (alarm before after) "" name))
@@ -60,6 +85,65 @@
      entry:
        %1 = mul %0, 2 : i64
        return %1
+     }
+     "
+    f))
+
+;; `f` with functions in front of it that several cases call.
+(define (with-send [f : String]) : String
+  (str_cat.str-cat
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @send(p=%0:(Ptr i64), i=%1:i64) -> unit vars 4 {
+     entry:
+       %2 = gep %0, %1 : i64
+       %3 = load %2 : i64
+       %4 = call out(%3) : unit
+       return
+     }
+     "
+    f))
+
+(define (with-fill [f : String]) : String
+  (with-send
+    (str_cat.str-cat
+      "function @fill(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
+     entry:
+       copy_bytes %0, %1, 32
+       return %0
+     }
+     "
+      f)))
+
+(define (with-long-fill [f : String]) : String
+  (str_cat.str-cat
+    "function @fill(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 4680 align 8 output (Array i64 585) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 585)) {
+     entry:
+       %2 = call tl_memcpy(%0, %1, 4680) : unit
+       return %0
+     }
+     "
+    f))
+
+;; Two global arrays of four elements.
+(define (with-arrays [f : String]) : String
+  (str_cat.str-cat
+    "global @ga : (__tl_dyn-array i64) = runtime-init@initga inline 16 8
+     global @gb : (__tl_dyn-array i64) = runtime-init@initgb inline 16 8
+     function @initga(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
+     entry:
+       %1 = call tl_alloc(32) : u64
+       store_ptr %0, %1 : u64
+       %2 = gep %0, 8 : u8
+       store_ptr %2, 4 : i64
+       return %0
+     }
+     function @initgb(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
+     entry:
+       %1 = call tl_alloc(32) : u64
+       store_ptr %0, %1 : u64
+       %2 = gep %0, 8 : u8
+       store_ptr %2, 4 : i64
+       return %0
      }
      "
     f))
@@ -209,7 +293,7 @@
     "the bits of an f32 literal"
     "function @f() -> u32 vars 2 {
      entry:
-       %0 = bitcast float-bits:4613937818241073152 : f32 to u32
+       %0 = bitcast float-bits:1077936128 : f32 to u32
        return %0
      }"
     "function @f() -> u32 vars 2 {
@@ -817,12 +901,8 @@
   ir-exec-result-memory
   (same!
     "a result of 4680 bytes written in place"
-    "function @fill(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 4680 align 8 output (Array i64 585) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 585)) {
-     entry:
-       %2 = call tl_memcpy(%0, %1, 4680) : unit
-       return %0
-     }
-     function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
+    (with-long-fill
+      "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
      entry:
        %2 = alloc (Array i64 585)
        %3 = addr_of %2 storage 585
@@ -830,7 +910,7 @@
        %5 = gep %0, 8 : u8
        %6 = call tl_memcpy(%5, %3, 4680) : unit
        return %0
-     }"
+     }")
     "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
      entry:
        %5 = gep %0, 8 : u8
@@ -840,17 +920,13 @@
   (differs!
     "the end of a long result is lost"
     "+4608 = "
-    "function @fill(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 4680 align 8 output (Array i64 585) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 585)) {
-     entry:
-       %2 = call tl_memcpy(%0, %1, 4680) : unit
-       return %0
-     }
-     function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
+    (with-long-fill
+      "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
      entry:
        %5 = gep %0, 8 : u8
        %4 = call fill(%5, %1) : u64
        return %0
-     }"
+     }")
     "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 4688 align 8 output (Array i64 586) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 586)) {
      entry:
        %2 = alloc (Array i64 585)
@@ -862,20 +938,8 @@
      }")
   (same!
     "a callee reads the result in its final place"
-    "extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @send(p=%0:(Ptr i64), i=%1:i64) -> unit vars 4 {
-     entry:
-       %2 = gep %0, %1 : i64
-       %3 = load %2 : i64
-       %4 = call out(%3) : unit
-       return
-     }
-     function @fill(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
-     entry:
-       copy_bytes %0, %1, 32
-       return %0
-     }
-     function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
+    (with-fill
+      "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
      entry:
        %2 = alloc (Array i64 4)
        %3 = addr_of %2 storage 4
@@ -883,7 +947,7 @@
        %5 = call send(%3, 0) : unit
        copy_bytes %0, %3, 32
        return %0
-     }"
+     }")
     "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
      entry:
        %4 = call fill([sret arg 0] %0, %1) : u64
@@ -893,20 +957,8 @@
   (differs!
     "a callee reads a word of the result that changed"
     "callee reads"
-    "extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @send(p=%0:(Ptr i64), i=%1:i64) -> unit vars 4 {
-     entry:
-       %2 = gep %0, %1 : i64
-       %3 = load %2 : i64
-       %4 = call out(%3) : unit
-       return
-     }
-     function @fill(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 4 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
-     entry:
-       copy_bytes %0, %1, 32
-       return %0
-     }
-     function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
+    (with-fill
+      "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
      entry:
        %2 = alloc (Array i64 4)
        %3 = addr_of %2 storage 4
@@ -914,7 +966,7 @@
        %5 = call send(%3, 0) : unit
        copy_bytes %0, %3, 32
        return %0
-     }"
+     }")
     "function @f(r=%0:u64, p=%1:(Ptr u8)) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 32 align 8 output (Array i64 4) result u64 params (u64 (Ptr u8)) source (-> (Ptr u8) (Array i64 4)) {
      entry:
        %4 = call fill([sret arg 0] %0, %1) : u64
@@ -928,15 +980,8 @@
   ir-exec-undefined-for-a-callee
   (same!
     "a callee may find anything in a word nothing wrote"
-    "extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @send(p=%0:(Ptr i64), i=%1:i64) -> unit vars 4 {
-     entry:
-       %2 = gep %0, %1 : i64
-       %3 = load %2 : i64
-       %4 = call out(%3) : unit
-       return
-     }
-     function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
+    (with-send
+      "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
        %2 = alloc i64
        %3 = addr_of %2 storage 4
@@ -945,7 +990,7 @@
        store_ptr %5, %0 : i64
        %6 = call send(%3, %1) : unit
        return
-     }"
+     }")
     "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
        %2 = alloc i64
@@ -960,16 +1005,9 @@
      }")
   (differs!
     "a word the callee can read changed"
-    "callee reads 3|callee reads 0"
-    "extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @send(p=%0:(Ptr i64), i=%1:i64) -> unit vars 4 {
-     entry:
-       %2 = gep %0, %1 : i64
-       %3 = load %2 : i64
-       %4 = call out(%3) : unit
-       return
-     }
-     function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
+    "|callee reads 0"
+    (with-send
+      "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
        %2 = alloc i64
        %3 = addr_of %2 storage 4
@@ -978,7 +1016,7 @@
        store_ptr %5, %0 : i64
        %6 = call send(%3, %1) : unit
        return
-     }"
+     }")
     "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
        %2 = alloc i64
@@ -992,15 +1030,8 @@
   (differs!
     "a word the callee can read lost its value"
     "callee reads 0|end"
-    "extern @out symbol \"out\" : (-> i64 unit) abi c
-     function @send(p=%0:(Ptr i64), i=%1:i64) -> unit vars 4 {
-     entry:
-       %2 = gep %0, %1 : i64
-       %3 = load %2 : i64
-       %4 = call out(%3) : unit
-       return
-     }
-     function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
+    (with-send
+      "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
        %2 = alloc i64
        %3 = addr_of %2 storage 4
@@ -1011,7 +1042,7 @@
        store_ptr %5, %0 : i64
        %6 = call send(%3, %1) : unit
        return
-     }"
+     }")
     "function @f(a=%0:i64, i=%1:i64) -> unit vars 20 {
      entry:
        %2 = alloc i64
@@ -1024,44 +1055,17 @@
      }"))
 
 (test
-  ir-exec-assumption
-  (let
-    [cell (exec.exec-new)]
-    [x (&mut (array-ref cell 0))]
-    [bases (ast.ast-node-pool-reader-type-segment-bases)]
-    [one (irt.func "function @f() -> i64 vars 1 {\n entry:\n return 1\n }")]
-    [two (irt.func "function @f() -> i64 vars 1 {\n entry:\n return 2\n }")]
-    (exec.pass! x bases "first" (& one))
-    (set! x.assumed? true)
-    (test.assert-string-eq
-      (exec.pass! x bases "assuming" (& two))
-      ""
-      "a step that rests on a fact about all callers is not judged")
-    (test.assert-i64-eq x.not-judged 1 "it is counted")
-    (test.assert-i64-eq x.alarms 0 "it is no alarm")
-    (exec.pass! x bases "plain" (& one))
-    (test.assert-i64-eq x.alarms 1 "the step after it is judged")))
-
-(test
   ir-exec-initializers
   (same!
     "the length its initializer gave an array"
-    "global @ga : (__tl_dyn-array i64) = runtime-init@init inline 16 8
-     function @init(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
-     entry:
-       %1 = call tl_alloc(32) : u64
-       store_ptr %0, %1 : u64
-       %2 = gep %0, 8 : u8
-       store_ptr %2, 4 : i64
-       return %0
-     }
-     function @f() -> i64 vars 20 {
+    (with-arrays
+      "function @f() -> i64 vars 20 {
      entry:
        %1 = gep @ga, 8 : u8
        %2 = load %1 : i64
        bounds_check 3, %2 message \"x\"
        return 1
-     }"
+     }")
     "function @f() -> i64 vars 20 {
      entry:
        return 1
@@ -1069,16 +1073,8 @@
   (differs!
     "another function gives it another length"
     "trap bounds|return 1"
-    "global @ga : (__tl_dyn-array i64) = runtime-init@init inline 16 8
-     function @init(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
-     entry:
-       %1 = call tl_alloc(32) : u64
-       store_ptr %0, %1 : u64
-       %2 = gep %0, 8 : u8
-       store_ptr %2, 4 : i64
-       return %0
-     }
-     function @reset(n=%0:i64) -> unit vars 4 {
+    (with-arrays
+      "function @reset(n=%0:i64) -> unit vars 4 {
      entry:
        %1 = gep @ga, 8 : u8
        store_ptr %1, %0 : i64
@@ -1090,23 +1086,15 @@
        %2 = load %1 : i64
        bounds_check 3, %2 message \"x\"
        return 1
-     }"
+     }")
     "function @f() -> i64 vars 20 {
      entry:
        return 1
      }")
   (same!
     "a constant offset far outside a global"
-    "global @ga : (__tl_dyn-array i64) = runtime-init@init inline 16 8
-     function @init(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
-     entry:
-       %1 = call tl_alloc(32) : u64
-       store_ptr %0, %1 : u64
-       %2 = gep %0, 8 : u8
-       store_ptr %2, 4 : i64
-       return %0
-     }
-     function @far(a=%0:i64) -> unit vars 4 {
+    (with-arrays
+      "function @far(a=%0:i64) -> unit vars 4 {
      entry:
        %1 = gep @ga, 1152921504606846976 : i64
        %2 = gep %1, 1152921504606846976 : i64
@@ -1116,7 +1104,7 @@
      function @f() -> i64 vars 20 {
      entry:
        return 1
-     }"
+     }")
     "function @f() -> i64 vars 20 {
      entry:
        return 1
@@ -1126,25 +1114,8 @@
   ir-exec-equal-lengths
   (same!
     "two arrays always reset together to one length"
-    "global @ga : (__tl_dyn-array i64) = runtime-init@initga inline 16 8
-     global @gb : (__tl_dyn-array i64) = runtime-init@initgb inline 16 8
-     function @initga(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
-     entry:
-       %1 = call tl_alloc(32) : u64
-       store_ptr %0, %1 : u64
-       %2 = gep %0, 8 : u8
-       store_ptr %2, 4 : i64
-       return %0
-     }
-     function @initgb(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
-     entry:
-       %1 = call tl_alloc(32) : u64
-       store_ptr %0, %1 : u64
-       %2 = gep %0, 8 : u8
-       store_ptr %2, 4 : i64
-       return %0
-     }
-     function @reset(n=%0:i64, m=%1:i64, p=%2:u64) -> unit vars 8 {
+    (with-arrays
+      "function @reset(n=%0:i64, m=%1:i64, p=%2:u64) -> unit vars 8 {
      entry:
        store_ptr @ga, %2 : u64
        %3 = gep @ga, 8 : u8
@@ -1163,7 +1134,7 @@
        %4 = load %3 : i64
        bounds_check %0, %4 message \"b\"
        return 1
-     }"
+     }")
     "function @f(i=%0:i64) -> i64 vars 20 {
      entry:
        %1 = gep @ga, 8 : u8
@@ -1176,25 +1147,8 @@
   (differs!
     "reset together, but to two lengths"
     "trap bounds|return 1"
-    "global @ga : (__tl_dyn-array i64) = runtime-init@initga inline 16 8
-     global @gb : (__tl_dyn-array i64) = runtime-init@initgb inline 16 8
-     function @initga(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
-     entry:
-       %1 = call tl_alloc(32) : u64
-       store_ptr %0, %1 : u64
-       %2 = gep %0, 8 : u8
-       store_ptr %2, 4 : i64
-       return %0
-     }
-     function @initgb(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) {
-     entry:
-       %1 = call tl_alloc(32) : u64
-       store_ptr %0, %1 : u64
-       %2 = gep %0, 8 : u8
-       store_ptr %2, 4 : i64
-       return %0
-     }
-     function @reset(n=%0:i64, m=%1:i64, p=%2:u64) -> unit vars 8 {
+    (with-arrays
+      "function @reset(n=%0:i64, m=%1:i64, p=%2:u64) -> unit vars 8 {
      entry:
        store_ptr @ga, %2 : u64
        %3 = gep @ga, 8 : u8
@@ -1213,7 +1167,7 @@
        %4 = load %3 : i64
        bounds_check %0, %4 message \"b\"
        return 1
-     }"
+     }")
     "function @f(i=%0:i64) -> i64 vars 20 {
      entry:
        %1 = gep @ga, 8 : u8
@@ -1222,177 +1176,827 @@
        %3 = gep @gb, 8 : u8
        %4 = load %3 : i64
        return 1
-     }")
+     }"))
+
+(test
+  ir-exec-constructed-lengths
   (same!
-    "a count that fits its storage"
-    "global @gv : Pair = runtime-init@initv inline 24 8
-     function @initv(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 24 align 8 output Pair result u64 params (u64) source (-> Pair) {
-     entry:
-       %1 = call tl_alloc(32) : u64
-       store_ptr %0, %1 : u64
-       %2 = gep %0, 8 : u8
-       store_ptr %2, 4 : i64
-       %3 = gep %0, 16 : u8
-       store_ptr %3, 2 : i64
-       return %0
-     }
-     function @reset(n=%0:i64) -> unit vars 8 {
-     entry:
-       %1 = gep @gv, 16 : u8
-       store_ptr %1, %0 : i64
-       return
-     }
-     function @f(i=%0:i64) -> i64 vars 20 {
-     entry:
-       %1 = gep @gv, 16 : u8
-       %2 = load %1 : i64
-       bounds_check %0, %2 message \"a\"
-       %3 = gep @gv, 8 : u8
-       %4 = load %3 : i64
-       bounds_check %0, %4 message \"b\"
-       return 1
-     }"
-    "function @f(i=%0:i64) -> i64 vars 20 {
-     entry:
-       %1 = gep @gv, 16 : u8
-       %2 = load %1 : i64
-       bounds_check %0, %2 message \"a\"
-       %3 = gep @gv, 8 : u8
-       %4 = load %3 : i64
-       return 1
-     }")
-  (differs!
-    "a count that does not"
-    "trap bounds|return 1"
-    "global @gv : Pair = runtime-init@initv inline 24 8
-     function @initv(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 24 align 8 output Pair result u64 params (u64) source (-> Pair) {
-     entry:
-       %1 = call tl_alloc(32) : u64
-       store_ptr %0, %1 : u64
-       %2 = gep %0, 8 : u8
-       store_ptr %2, 4 : i64
-       %3 = gep %0, 16 : u8
-       store_ptr %3, 9 : i64
-       return %0
-     }
-     function @reset(n=%0:i64) -> unit vars 8 {
-     entry:
-       %1 = gep @gv, 16 : u8
-       store_ptr %1, %0 : i64
-       return
-     }
-     function @f(i=%0:i64) -> i64 vars 20 {
-     entry:
-       %1 = gep @gv, 16 : u8
-       %2 = load %1 : i64
-       bounds_check %0, %2 message \"a\"
-       %3 = gep @gv, 8 : u8
-       %4 = load %3 : i64
-       bounds_check %0, %4 message \"b\"
-       return 1
-     }"
-    "function @f(i=%0:i64) -> i64 vars 20 {
-     entry:
-       %1 = gep @gv, 16 : u8
-       %2 = load %1 : i64
-       bounds_check %0, %2 message \"a\"
-       %3 = gep @gv, 8 : u8
-       %4 = load %3 : i64
-       return 1
-     }")
-  (same!
-    "a vector whose constructor fills it"
-    "global @gv : Pair = runtime-init@initv inline 24 8
-     function @make(r=%0:u64, n=%1:i64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 24 align 8 output Pair result u64 params (u64 i64) source (-> i64 Pair) {
+    "a constructor and a store give one length"
+    (with-arrays
+      "function @make(r=%0:u64, n=%1:i64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64 i64) source (-> i64 (__tl_dyn-array i64)) {
      entry:
        %5 = mul %1, 8 : i64
        %2 = call tl_alloc(%5) : u64
        store_ptr %0, %2 : u64
        %3 = gep %0, 8 : u8
        store_ptr %3, %1 : i64
-       %4 = gep %0, 16 : u8
-       store_ptr %4, %1 : i64
        return %0
      }
-     function @initv(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 24 align 8 output Pair result u64 params (u64) source (-> Pair) {
+     function @reset(n=%0:i64, p=%1:u64) -> unit vars 8 {
      entry:
-       %1 = call make([sret arg 0] %0, 4) : u64
-       return %0
-     }
-     function @reset(n=%0:i64) -> unit vars 8 {
-     entry:
-       %1 = alloc Pair
-       %2 = addr_of %1 storage 3
-       %3 = call make([sret arg 0] %2, %0) : u64
-       copy_bytes @gv, %2, 24
+       %2 = alloc (__tl_dyn-array i64)
+       %3 = addr_of %2 storage 2
+       %4 = call make([sret arg 0] %3, %0) : u64
+       copy_bytes @ga, %3, 16
+       store_ptr @gb, %1 : u64
+       %5 = gep @gb, 8 : u8
+       store_ptr %5, %0 : i64
        return
      }
      function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @gv, 16 : u8
+       %1 = gep @ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
-       %3 = gep @gv, 8 : u8
+       %3 = gep @gb, 8 : u8
        %4 = load %3 : i64
        bounds_check %0, %4 message \"b\"
        return 1
-     }"
+     }")
     "function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @gv, 16 : u8
+       %1 = gep @ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
-       %3 = gep @gv, 8 : u8
-       %4 = load %3 : i64
        return 1
      }")
   (differs!
-    "a constructor that counts one element too many"
+    "the constructor makes room for one more"
     "trap bounds|return 1"
-    "global @gv : Pair = runtime-init@initv inline 24 8
-     function @make(r=%0:u64, n=%1:i64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 24 align 8 output Pair result u64 params (u64 i64) source (-> i64 Pair) {
+    (with-arrays
+      "function @make(r=%0:u64, n=%1:i64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64 i64) source (-> i64 (__tl_dyn-array i64)) {
      entry:
        %5 = mul %1, 8 : i64
        %2 = call tl_alloc(%5) : u64
        store_ptr %0, %2 : u64
        %3 = gep %0, 8 : u8
-       store_ptr %3, %1 : i64
-       %4 = gep %0, 16 : u8
-       store_ptr %4, 5 : i64
+       %4 = add %1, 1 : i64
+       store_ptr %3, %4 : i64
        return %0
      }
-     function @initv(r=%0:u64) -> u64 vars 6 abi return-storage internal-leading arg 0 bytes 24 align 8 output Pair result u64 params (u64) source (-> Pair) {
+     function @reset(n=%0:i64, p=%1:u64) -> unit vars 8 {
      entry:
-       %1 = call make([sret arg 0] %0, 4) : u64
-       return %0
-     }
-     function @reset(n=%0:i64) -> unit vars 8 {
-     entry:
-       %1 = alloc Pair
-       %2 = addr_of %1 storage 3
-       %3 = call make([sret arg 0] %2, %0) : u64
-       copy_bytes @gv, %2, 24
+       %2 = alloc (__tl_dyn-array i64)
+       %3 = addr_of %2 storage 2
+       %4 = call make([sret arg 0] %3, %0) : u64
+       copy_bytes @ga, %3, 16
+       store_ptr @gb, %1 : u64
+       %5 = gep @gb, 8 : u8
+       store_ptr %5, %0 : i64
        return
      }
      function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @gv, 16 : u8
+       %1 = gep @ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
-       %3 = gep @gv, 8 : u8
+       %3 = gep @gb, 8 : u8
        %4 = load %3 : i64
        bounds_check %0, %4 message \"b\"
        return 1
-     }"
+     }")
     "function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @gv, 16 : u8
+       %1 = gep @ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
-       %3 = gep @gv, 8 : u8
-       %4 = load %3 : i64
        return 1
      }"))
+
+;; Each fact as the check has to use it: a step that needs it is right with it
+;; and wrong without it.
+(define (needs! [name : String] [with : String] [without : String]) : unit
+  (test.assert-string-eq with "" (string.copy (& name)))
+  (test.assert-true
+    (string.contains (& without) "|ALARM|")
+    (str_cat.str-cat "nobody said that " name)))
+
+(define (fact-needed!
+  [name : String]
+  [global : String]
+  [offset : i64]
+  [fact : i64]
+  [before : String]
+  [after : String]) : unit
+  (needs!
+    name
+    (alarm-knowing
+      global
+      offset
+      fact
+      (string.copy (& before))
+      (string.copy (& after)))
+    (alarm before after)))
+
+;; After `call`, a count checked against its limit fits the array too.
+(define (count-fits! [call : String]) : unit
+  (let
+    [head
+      (str_cat.str-cat
+        "function @f(i=%0:i64) -> i64 vars 20 {
+     entry:
+       "
+        call
+        "
+       %1 = gep @gv, 16 : u8
+       %2 = load %1 : i64
+       bounds_check %0, %2 message \"a\"
+       ")]
+    (fact-needed!
+      "a count fits its array"
+      "gv"
+      16
+      exec.counted
+      (str_cat.str-cat
+        "global @gv : Pair = runtime-init@initv inline 24 8
+     function @reset(n=%0:i64) -> unit vars 8 {
+     entry:
+       %1 = gep @gv, 16 : u8
+       store_ptr %1, %0 : i64
+       return
+     }
+     "
+        (& head)
+        "%3 = gep @gv, 8 : u8
+       %4 = load %3 : i64
+       bounds_check %0, %4 message \"b\"
+       return 1
+     }")
+      (str_cat.str-cat (& head) "return 1\n     }"))))
+
+(test
+  ir-exec-facts
+  (fact-needed!
+    "a global is never negative"
+    "len"
+    0
+    exec.not-negative
+    (with-callees
+      "function @f() -> bool vars 20 {
+     entry:
+       %1 = lt @len, 0 : i64
+       return %1
+     }")
+    "function @f() -> bool vars 20 {
+     entry:
+       return false
+     }")
+  (fact-needed!
+    "it is not after a call that writes it either"
+    "len"
+    0
+    exec.not-negative
+    (with-callees
+      "function @f() -> bool vars 20 {
+     entry:
+       %0 = call shrink() : unit
+       %1 = lt @len, 0 : i64
+       return %1
+     }")
+    "function @f() -> bool vars 20 {
+     entry:
+       %0 = call shrink() : unit
+       return false
+     }")
+  (let
+    [text
+      (alarm-knowing
+        "len"
+        0
+        exec.not-negative
+        (with-callees
+          "function @f(i=%0:i64) -> i64 vars 20 {
+     entry:
+       bounds_check %0, @len message \"m\"
+       return 1
+     }")
+        "function @f(i=%0:i64) -> i64 vars 20 {
+     entry:
+       return 1
+     }")]
+    (test.assert-true
+      (string.contains (& text) "trap bounds|return 1")
+      "a wrong step is one with a fact too"))
+  (fact-needed!
+    "an array always has four elements"
+    "ga"
+    8
+    4
+    (with-arrays
+      "function @reset(n=%0:i64) -> unit vars 4 {
+     entry:
+       %1 = gep @ga, 8 : u8
+       store_ptr %1, %0 : i64
+       return
+     }
+     function @f(n=%0:i64) -> i64 vars 20 {
+     entry:
+       %3 = call reset(%0) : unit
+       %1 = gep @ga, 8 : u8
+       %2 = load %1 : i64
+       bounds_check 3, %2 message \"x\"
+       return 1
+     }")
+    "function @f(n=%0:i64) -> i64 vars 20 {
+     entry:
+       %3 = call reset(%0) : unit
+       return 1
+     }")
+  (count-fits! "%9 = mov 0 : i64")
+  (count-fits! "%9 = call reset(%0) : unit")
+  (let
+    [before
+      (with-arrays
+        "function @f(a=%0:(MutPtr (__tl_dyn-array i64))) -> i64 vars 20 {
+     entry:
+       %1 = gep %0, 8 : u8
+       %2 = load %1 : i64
+       %3 = gep @ga, 8 : u8
+       %4 = load %3 : i64
+       %5 = sub %2, %4 : i64
+       return %5
+     }")]
+    [after
+      "function @f(a=%0:(MutPtr (__tl_dyn-array i64))) -> i64 vars 20 {
+     entry:
+       return 0
+     }"]
+    [cell (program (string.copy (& before)))]
+    [x (&mut (array-ref cell 0))]
+    (exec.note-fact!
+      x
+      (ir.compiler-ir-symbol "f")
+      0
+      (ir.compiler-ir-symbol "ga"))
+    (needs!
+      "a parameter is one global in every call"
+      (step! x "changed" (string.copy after))
+      (alarm before after))))
+
+(test
+  ir-exec-callees-that-trap
+  (differs!
+    "a call whose check can fail is gone"
+    "call chk|end"
+    "function @chk(i=%0:i64) -> i64 vars 2 {
+     entry:
+       bounds_check %0, 4 message \"m\"
+       return 0
+     }
+     function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       %1 = call chk(%0) : i64
+       return
+     }"
+    "function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       return
+     }")
+  (differs!
+    "a call that never returns is gone, seen through another"
+    "call mid|end"
+    "function @die(i=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = call tl_oob_abort() : never
+     }
+     function @mid(i=%0:i64) -> i64 vars 2 {
+     entry:
+       %1 = call die(%0) : i64
+       return %1
+     }
+     function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       %1 = call mid(%0) : i64
+       return
+     }"
+    "function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       return
+     }")
+  (differs!
+    "a call whose division can fail is gone"
+    "call part|end"
+    "function @part(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+     entry:
+       %2 = div %0, %1 : i64
+       return %2
+     }
+     function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       %1 = call part(7, %0) : i64
+       return
+     }"
+    "function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       return
+     }")
+  (differs!
+    "a call whose shift can fail is gone"
+    "call part|end"
+    "function @part(a=%0:i64, b=%1:i64) -> i64 vars 4 {
+     entry:
+       %2 = shl %0, %1 : i64
+       return %2
+     }
+     function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       %1 = call part(7, %0) : i64
+       return
+     }"
+    "function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       return
+     }")
+  (same!
+    "the same check once instead of twice"
+    "function @chk(i=%0:i64) -> i64 vars 2 {
+     entry:
+       bounds_check %0, 4 message \"m\"
+       return 0
+     }
+     function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       %1 = call chk(%0) : i64
+       %2 = call chk(%0) : i64
+       return
+     }"
+    "function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       %1 = call chk(%0) : i64
+       return
+     }")
+  (same!
+    "a division and a shift by constants cannot fail"
+    "function @part(a=%0:i64) -> i64 vars 4 {
+     entry:
+       %1 = div %0, 8 : i64
+       %2 = shl %1, 3 : i64
+       return %2
+     }
+     function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       %1 = call part(%0) : i64
+       return
+     }"
+    "function @f(a=%0:i64) -> unit vars 20 {
+     entry:
+       return
+     }"))
+
+;; A callee that writes `%3`, one of two pointers.
+(define (with-choice [first : String] [second : String] [f : String]) : String
+  (str_cat.str-cat
+    "function @w(p=%0:(MutPtr i64), q=%1:(MutPtr (MutPtr i64)), c=%2:bool) -> unit vars 12 {
+     entry:
+       %4 = alloc i64
+       %5 = addr_of %4
+       %6 = alloc i64
+       %7 = addr_of %6
+       %8 = load %1 : (MutPtr i64)
+       branch %2, yes, no
+     yes:
+       jump go
+     no:
+       jump go
+     go:
+       %3 = phi ["
+    first
+    ", yes], ["
+    second
+    ", no] : (MutPtr i64)
+       store_ptr %3, 8 : i64
+       return
+     }
+     "
+    f))
+
+(test
+  ir-exec-a-write-somewhere
+  (let
+    [calls
+      "function @f(p=%0:(MutPtr i64), q=%1:(MutPtr (MutPtr i64)), c=%2:bool) -> unit vars 20 {
+     entry:
+       %3 = call w(%0, %1, %2) : unit
+       return
+     }"]
+    [gone
+      "function @f(p=%0:(MutPtr i64), q=%1:(MutPtr (MutPtr i64)), c=%2:bool) -> unit vars 20 {
+     entry:
+       return
+     }"]
+    (differs!
+      "through one parameter or another"
+      "call w|end"
+      (with-choice "%0" "%1" (string.copy calls))
+      (string.copy gone))
+    (differs!
+      "to the callee's own memory or through a pointer it found"
+      "call w|end"
+      (with-choice "%5" "%8" (string.copy calls))
+      (string.copy gone))
+    (same!
+      "to the callee's own memory either way"
+      (with-choice "%5" "%7" calls)
+      gone)))
+
+(test
+  ir-exec-through-a-pointer-in-memory
+  (differs!
+    "an element kept across a callee that writes the array"
+    "return"
+    "function @w(v=%0:(MutPtr u8)) -> unit vars 8 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       store_ptr %1, 8 : i64
+       return
+     }
+     function @f(v=%0:(MutPtr u8)) -> i64 vars 20 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       %2 = load %1 : i64
+       %3 = call w(%0) : unit
+       %4 = load %1 : i64
+       return %4
+     }"
+    "function @f(v=%0:(MutPtr u8)) -> i64 vars 20 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       %2 = load %1 : i64
+       %3 = call w(%0) : unit
+       return %2
+     }")
+  (differs!
+    "one that then puts another array there, seen through another callee"
+    "return"
+    "function @w(v=%0:(MutPtr u8), i=%1:i64) -> unit vars 8 {
+     entry:
+       %2 = load %0 : (MutPtr i64)
+       %3 = gep %2, %1 : i64
+       store_ptr %0, 0 : u64
+       store_ptr %3, 8 : i64
+       return
+     }
+     function @mid(v=%0:(MutPtr u8)) -> unit vars 8 {
+     entry:
+       %1 = call w(%0, 0) : unit
+       return
+     }
+     function @f(v=%0:(MutPtr u8)) -> i64 vars 20 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       %2 = load %1 : i64
+       %3 = call mid(%0) : unit
+       %4 = load %1 : i64
+       return %4
+     }"
+    "function @f(v=%0:(MutPtr u8)) -> i64 vars 20 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       %2 = load %1 : i64
+       %3 = call mid(%0) : unit
+       return %2
+     }")
+  (same!
+    "one that only reads the array"
+    "function @r(v=%0:(MutPtr u8)) -> i64 vars 8 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       %2 = load %1 : i64
+       return %2
+     }
+     function @f(v=%0:(MutPtr u8)) -> i64 vars 20 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       %2 = load %1 : i64
+       %3 = call r(%0) : i64
+       %4 = load %1 : i64
+       return %4
+     }"
+    "function @f(v=%0:(MutPtr u8)) -> i64 vars 20 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       %2 = load %1 : i64
+       return %2
+     }")
+  (differs!
+    "it reads an element that is stored after it"
+    "return"
+    "function @r(v=%0:(MutPtr u8)) -> i64 vars 8 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       %2 = load %1 : i64
+       return %2
+     }
+     function @f(v=%0:(MutPtr u8)) -> i64 vars 20 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       store_ptr %1, 5 : i64
+       %3 = call r(%0) : i64
+       return %3
+     }"
+    "function @f(v=%0:(MutPtr u8)) -> i64 vars 20 {
+     entry:
+       %1 = load %0 : (MutPtr i64)
+       %3 = call r(%0) : i64
+       store_ptr %1, 5 : i64
+       return %3
+     }"))
+
+(test
+  ir-exec-any-number
+  (differs!
+    "a second field that can be negative"
+    "return 1|return 0"
+    "function @f(p=%0:(Ptr u8)) -> bool vars 20 {
+     entry:
+       %1 = gep %0, 1 : i64
+       %2 = load %1 : i64
+       %3 = lt %2, 0 : i64
+       return %3
+     }"
+    "function @f(p=%0:(Ptr u8)) -> bool vars 20 {
+     entry:
+       return false
+     }")
+  (differs!
+    "a second field that can be large"
+    "return 0|return 1"
+    "function @f(p=%0:(Ptr u8)) -> bool vars 20 {
+     entry:
+       %1 = gep %0, 1 : i64
+       %2 = load %1 : i64
+       %3 = lt %2, 41 : i64
+       return %3
+     }"
+    "function @f(p=%0:(Ptr u8)) -> bool vars 20 {
+     entry:
+       return true
+     }")
+  (differs!
+    "a field behind a pointer that can be negative"
+    "return 1|return 0"
+    "function @f(p=%0:(Ptr u8)) -> bool vars 20 {
+     entry:
+       %4 = load %0 : (Ptr i64)
+       %5 = load %4 : i64
+       %1 = gep %0, 8 : u8
+       %2 = load %1 : i64
+       %3 = lt %2, 0 : i64
+       return %3
+     }"
+    "function @f(p=%0:(Ptr u8)) -> bool vars 20 {
+     entry:
+       %4 = load %0 : (Ptr i64)
+       %5 = load %4 : i64
+       return false
+     }")
+  (same!
+    "the length of an array cannot"
+    "function @f(p=%0:(Ptr (__tl_dyn-array i64))) -> bool vars 20 {
+     entry:
+       %1 = gep %0, 1 : i64
+       %2 = load %1 : i64
+       %3 = lt %2, 0 : i64
+       return %3
+     }"
+    "function @f(p=%0:(Ptr (__tl_dyn-array i64))) -> bool vars 20 {
+     entry:
+       return false
+     }"))
+
+;; `gv` is a `Pair` of five words whose type has an array at the fourth.
+(define (layout-needed! [name : String] [before : String] [after : String]) : unit
+  (let
+    [before
+      (str_cat.str-cat
+        "global @gv : Pair = runtime-init@initv inline 40 8
+     function @w(p=%0:(MutPtr u8)) -> unit vars 4 {
+     entry:
+       %1 = gep %0, 32 : u8
+       store_ptr %1, 1 : i64
+       return
+     }
+     "
+        before)]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [cell (exec.exec-new)]
+    [x (&mut (array-ref cell 0))]
+    (set! x.reps (ir.compiler-ir-representation-index-empty))
+    (match (irt.program (string.copy (& before)))
+      [(Program globals functions externs _)
+        (match (& (array-ref globals.slots 0))
+          [(Global _ ty _ _)
+            (match (ast.ast-aggregate-type-key bases (& ty))
+              [(Some key)
+                (ir.compiler-ir-representation-index-set-header-mask!
+                  (&mut x.reps)
+                  key
+                  8)]
+              [(None) unit])])
+        (exec.program! x bases (& globals) (& functions) (& externs))])
+    (needs!
+      name
+      (step! x "changed" (string.copy (& after)))
+      (alarm before after))))
+
+(test
+  ir-exec-type-layout
+  (layout-needed!
+    "a pointer's type has an array there"
+    "function @f(p=%0:(Ptr Pair)) -> bool vars 20 {
+     entry:
+       %1 = gep %0, 32 : u8
+       %2 = load %1 : i64
+       %3 = lt %2, 0 : i64
+       return %3
+     }"
+    "function @f(p=%0:(Ptr Pair)) -> bool vars 20 {
+     entry:
+       return false
+     }")
+  (layout-needed!
+    "the type of a local that a callee fills has one there"
+    "function @f() -> bool vars 20 {
+     entry:
+       %0 = alloc Pair
+       %1 = addr_of %0 storage 5
+       %4 = call w(%1) : unit
+       %5 = gep %1, 32 : u8
+       %2 = load %5 : i64
+       %3 = lt %2, 0 : i64
+       return %3
+     }"
+    "function @f() -> bool vars 20 {
+     entry:
+       %0 = alloc Pair
+       %1 = addr_of %0 storage 5
+       %4 = call w(%1) : unit
+       return false
+     }"))
+
+(test
+  ir-exec-what-a-callee-is-given
+  (differs!
+    "another number for a callee that passes it on"
+    "argument 0"
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @tell(a=%0:i64) -> unit vars 4 {
+     entry:
+       %1 = call out(%0) : unit
+       return
+     }
+     function @f() -> unit vars 20 {
+     entry:
+       %1 = call tell(1) : unit
+       return
+     }"
+    "function @f() -> unit vars 20 {
+     entry:
+       %1 = call tell(2) : unit
+       return
+     }")
+  (differs!
+    "another number for a callee without effects"
+    "return"
+    (with-callees
+      "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = call twice(%0) : i64
+       return %2
+     }")
+    "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = call twice(%1) : i64
+       return %2
+     }")
+  (differs!
+    "memory that a pointer in the argument leads to"
+    "= 5"
+    "extern @keep symbol \"keep\" : (-> (Ptr u8) unit) abi c
+     function @f() -> unit vars 20 {
+     entry:
+       %0 = alloc i64
+       %1 = addr_of %0
+       store_ptr %1, 5 : i64
+       %2 = alloc u64
+       %3 = addr_of %2
+       store_ptr %3, %1 : u64
+       %4 = call keep(%3) : unit
+       return
+     }"
+    "function @f() -> unit vars 20 {
+     entry:
+       %0 = alloc i64
+       %1 = addr_of %0
+       store_ptr %1, 6 : i64
+       %2 = alloc u64
+       %3 = addr_of %2
+       store_ptr %3, %1 : u64
+       %4 = call keep(%3) : unit
+       return
+     }")
+  (differs!
+    "new memory whose address is returned"
+    "= 5"
+    "function @f() -> u64 vars 20 {
+     entry:
+       %0 = call tl_alloc(8) : u64
+       store_ptr %0, 5 : i64
+       return %0
+     }"
+    "function @f() -> u64 vars 20 {
+     entry:
+       %0 = call tl_alloc(8) : u64
+       store_ptr %0, 6 : i64
+       return %0
+     }"))
+
+(test
+  ir-exec-an-unchecked-fault
+  (same!
+    "what comes after it may go"
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @f() -> i64 vars 20 {
+     entry:
+       %0 = alloc i64
+       %1 = addr_of %0
+       %2 = gep %1, 1 : i64
+       %4 = call out(1) : unit
+       %3 = load %2 : i64
+       %5 = call out(2) : unit
+       return 1
+     }"
+    "function @f() -> i64 vars 20 {
+     entry:
+       %4 = call out(1) : unit
+       return 1
+     }")
+  (differs!
+    "what comes before it may not"
+    "call out|end"
+    "extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @f() -> unit vars 20 {
+     entry:
+       %0 = alloc i64
+       %1 = addr_of %0
+       %2 = gep %1, 1 : i64
+       %4 = call out(1) : unit
+       %3 = load %2 : i64
+       return
+     }"
+    "function @f() -> unit vars 20 {
+     entry:
+       return
+     }"))
+
+(test
+  ir-exec-last-read
+  (let
+    [cell
+      (program
+        "global @w : i64 = 7
+     extern @out symbol \"out\" : (-> i64 unit) abi c
+     function @f() -> i64 vars 1 {
+     entry:
+       store @w, 5 : i64
+       %0 = call g() : unit
+       return 1
+     }
+     function @g() -> unit vars 2 {
+     entry:
+       %0 = mov @w : i64
+       %1 = call out(1) : unit
+       return
+     }")]
+    [x (&mut (array-ref cell 0))]
+    [stores
+      "function @f() -> i64 vars 1 {
+     entry:
+       store @w, 5 : i64
+       %0 = call g() : unit
+       return 1
+     }"]
+    [plain
+      "function @f() -> i64 vars 1 {
+     entry:
+       %0 = call g() : unit
+       return 1
+     }"]
+    (step! x "early" (string.copy plain))
+    (test.assert-i64-eq x.alarms 1 "the callee still reads the global")
+    (step! x "undo" stores)
+    (step!
+      x
+      "forward"
+      "function @g() -> unit vars 2 {
+     entry:
+       %1 = call out(1) : unit
+       return
+     }")
+    (test.assert-string-eq
+      (step! x "dead_global_store" plain)
+      ""
+      "no function reads the global any more")))
 
 (test
   ir-exec-handles
@@ -1441,40 +2045,6 @@
      no:
        return 0
      }"))
-
-(test
-  ir-exec-last-read
-  (let
-    [cell (exec.exec-new)]
-    [x (&mut (array-ref cell 0))]
-    [bases (ast.ast-node-pool-reader-type-segment-bases)]
-    [stores
-      (irt.func
-        "function @f() -> i64 vars 1 {\n entry:\n store @w, 7 : i64\n return 1\n }")]
-    [plain (irt.func "function @f() -> i64 vars 1 {\n entry:\n return 1\n }")]
-    [silent (irt.func "function @g() -> i64 vars 1 {\n entry:\n return 7\n }")]
-    (match (irt.program
-      "global @w : i64 = 7
-     function @f() -> i64 vars 1 {
-     entry:
-       store @w, 7 : i64
-       return 1
-     }
-     function @g() -> i64 vars 1 {
-     entry:
-       store @w, 7 : i64
-       return @w
-     }")
-      [(Program globals functions externs _)
-        (exec.program! x bases (& globals) (& functions) (& externs))])
-    (exec.pass! x bases "early" (& plain))
-    (test.assert-i64-eq x.alarms 1 "another function still reads the global")
-    (exec.pass! x bases "undo" (& stores))
-    (exec.pass! x bases "forward" (& silent))
-    (test.assert-string-eq
-      (exec.pass! x bases "dead_global_store" (& plain))
-      ""
-      "no function reads the global any more")))
 
 (test
   ir-exec-inputs-that-meet
@@ -1810,21 +2380,8 @@
        return %1
      }")
   (same!
-    "no function whose address is taken writes it"
+    "a global nothing writes is kept"
     "global @len : i64 = 4
-     function @shrink() -> unit vars 0 {
-     entry:
-       store @len, 1 : i64
-       return
-     }
-     function @other() -> unit vars 0 {
-     entry:
-       return
-     }
-     function @table() -> (-> unit) vars 1 {
-     entry:
-       return fn@other
-     }
      function @f(g=%0:(-> unit)) -> i64 vars 20 {
      entry:
        %1 = mov @len : i64

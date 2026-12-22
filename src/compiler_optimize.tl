@@ -762,13 +762,6 @@
   (compiler-opt-debug-observe-function! type-segment-bases pass (& func))
   func)
 
-(cfg
-  ir-exec
-  (define (opt-note-assumption! [name : i64] [known : i64]) : unit
-    (unless
-      compiler-opt-debug-suppressed?
-      (ir_exec.hook-assumption! name known))))
-
 (define (compiler-opt-debug-observe-function!
   [type-segment-bases : i64]
   [pass : String]
@@ -60353,7 +60346,12 @@
               (and (>= var 0) (< var frame))
               (set!
                 (array-ref slots var)
-                (opt-global-cell-arg-global cells name position)))]))
+                (opt-global-cell-arg-global cells name position))
+              (cfg
+                ir-exec
+                (when
+                  (> (array-ref slots var) 0)
+                  (ir_exec.hook-fact! name position (- (array-ref slots var) 1)))))]))
       slots)))
 
 (define (opt-arg-global-cell-any-fact?
@@ -60389,13 +60387,7 @@
         (>= var 0)
         (< var (array-length slots))
         (opt-gvn-stable-var? sources var))
-        (begin
-          (cfg
-            ir-exec
-            (when
-              (> (array-ref slots var) 0)
-              (opt-note-assumption! -1 ir_exec.settled)))
-          (- (array-ref slots var) 1))
+        (- (array-ref slots var) 1)
         (- 0 1))]
     [_ (- 0 1)]))
 
@@ -133434,7 +133426,7 @@
                 (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
               (when
                 (and (>= n 0) (opt-bounds-ir-length-slot? offset ty))
-                (cfg ir-exec (opt-note-assumption! name ir_exec.settled))
+                (cfg ir-exec (ir_exec.hook-fact! name 8 n))
                 (opt-var-len-set! (&mut next) frame dst n)))]
           [_ unit])]
       [_ unit])
@@ -133977,7 +133969,7 @@
               (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
             (when
               (>= n 0)
-              (cfg ir-exec (opt-note-assumption! name ir_exec.settled))
+              (cfg ir-exec (ir_exec.hook-fact! name 8 n))
               (opt-var-len-set! (&mut next) frame dst n))))]
       [_ unit])
     next))
@@ -137455,7 +137447,11 @@
       (if (= family 0)
         -1
         (opt-global-cell-row table (- 0 family) 32))]
-    (cfg ir-exec (when (>= r 0) (opt-note-assumption! name ir_exec.settled)))
+    (cfg
+      ir-exec
+      (when
+        (>= r 0)
+        (ir_exec.hook-fact! name 8 (array-ref table.rows r).len-eq)))
     (if (>= r 0)
       (array-ref table.rows r).len-eq
       (- 0 1))))
@@ -137478,7 +137474,7 @@
   [name : i64]) : bool
   (let
     [fits? : bool (opt-len-eq-encoded-fits? (opt-len-eq-lookup table name))]
-    (cfg ir-exec (when fits? (opt-note-assumption! name ir_exec.counted)))
+    (cfg ir-exec (when fits? (ir_exec.hook-fact! name 16 ir_exec.counted)))
     fits?))
 
 ;; --- per-function value tables the writer analysis reads ---------------------
@@ -140678,7 +140674,9 @@
       (let
         [nonneg? : bool
           (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
-        (cfg ir-exec (when nonneg? (opt-note-assumption! name ir_exec.settled)))
+        (cfg
+          ir-exec
+          (when nonneg? (ir_exec.hook-fact! name 0 ir_exec.not-negative)))
         nonneg?)]
     [_ false]))
 
