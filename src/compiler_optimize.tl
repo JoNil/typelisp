@@ -19881,31 +19881,18 @@
         no)]
     [_ (- 0 1)]))
 
-;; Lazy copy-on-write 1:1 rewrite: scan first, allocate/copy via
-;; `opt-copy-instr-slots` only on the first foldable branch, and return the
-;; original sequence unchanged when none fold.
+;; Folds each constant branch of the owned sequence in its own slot.
 (define (opt-cfg-fold-branches-instr-seq [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (let
-    [count : i64 instrs.len]
-    [copied? : bool false]
-    [out : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr 0)]
-    (for [index (iterator.range 0 count)]
-      (when
-        (opt-cfg-foldable-branch-instr?
-          (ir.compiler-ir-instr-seq-borrow instrs index))
-        (unless
-          copied?
-          (set! out (opt-copy-instr-slots (& instrs)))
-          (set! copied? true))
-        (set!
-          (array-ref out index)
-          (ir.CompilerIrInstr.Jump
-            (opt-cfg-fold-branch-target
-              (ir.compiler-ir-instr-seq-borrow instrs index))))))
-    (if copied?
-      (ir.CompilerIrInstrSeq out count)
-      instrs)))
+  (for [index (iterator.range 0 instrs.len)]
+    (when
+      (opt-cfg-foldable-branch-instr?
+        (ir.compiler-ir-instr-seq-borrow instrs index))
+      (let
+        [target : i64
+          (opt-cfg-fold-branch-target
+            (ir.compiler-ir-instr-seq-borrow instrs index))]
+        (ir.compiler-ir-instr-seq-set! (&mut instrs) index (Jump target)))))
+  instrs)
 
 (define (opt-cfg-fold-branches-block [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
   (match block
@@ -42582,9 +42569,9 @@
             (set! (array-ref slots read) displaced)))
         (+= write 1)))))
 
-;; Lazy copy-on-write 1:1 rewrite: allocate/copy `out` only on the first phi
-;; that filters an input or folds to a `Mov`, while tracking the contiguous phi
-;; prefix so `opt-cfg-clean-hoist-phis!` restores it when a phi folds to `Mov`.
+;; Rewrites the owned sequence in place where a phi filters an input or folds to
+;; a `Mov`, while tracking the contiguous phi prefix so
+;; `opt-cfg-clean-hoist-phis!` restores it when a phi folds to `Mov`.
 (define (opt-cfg-clean-instr-seq
   [index : (& index OptCfgIndex)]
   [block-label : i64]
@@ -42594,40 +42581,27 @@
       (match (opt-cfg-index-id index block-label)
         [(Some id) id]
         [(None) (- 0 1)])]
-    [count : i64 instrs.len]
-    [copied? : bool false]
-    [out : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr 0)]
     [prefix : i64 0]
     [state : i64 0]
-    (for [pos (iterator.range 0 count)]
+    (for [pos (iterator.range 0 instrs.len)]
       (match (ir.compiler-ir-instr-seq-borrow instrs pos)
         [(Phi dst inputs ty)
           (if (opt-cfg-phi-needs-clean? index block-id dst inputs)
-            (begin
-              (unless
-                copied?
-                (set! out (opt-copy-instr-slots (& instrs)))
-                (set! copied? true))
-              (set!
-                (array-ref out pos)
-                (opt-cfg-clean-phi index block-id dst inputs (deref (& ty))))
+            (let
+              [cleaned : ir.CompilerIrInstr
+                (opt-cfg-clean-phi index block-id dst inputs (deref (& ty)))]
               (when
                 (= prefix pos)
                 (+= prefix 1)
-                (set!
-                  state
-                  (opt-cfg-clean-prefix-state state (& (array-ref out pos))))))
+                (set! state (opt-cfg-clean-prefix-state state (& cleaned))))
+              (ir.compiler-ir-instr-seq-set! (&mut instrs) pos cleaned))
             (when
               (= prefix pos)
               (+= prefix 1)
               (when (= state 1) (set! state 2))))]
         [_ unit]))
-    (if copied?
-      (begin
-        (when (= state 2) (opt-cfg-clean-hoist-phis! (&mut out) prefix))
-        (ir.CompilerIrInstrSeq out count))
-      instrs)))
+    (when (= state 2) (opt-cfg-clean-hoist-phis! (&mut instrs.slots) prefix))
+    instrs))
 
 (define (opt-cfg-filter-clean-block-list
   [index : (& index OptCfgIndex)]
@@ -42669,10 +42643,10 @@
 (define (opt-cfg-simplify-blocks [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (opt-cfg-simplify-blocks-with-mode blocks false))
 
-;; Level 1's CFG cleanup leaves its input alone: branches fold copy-on-write
-;; only when a tail branch folds, unreachable blocks compact out without cloning
-;; untouched instruction arrays, and phis copy-on-write only blocks that change
-;; while accumulating exact post-clean `used` counts for DCE.
+;; Level 1's CFG cleanup consumes its input: tail branches and phis are rewritten
+;; in the owned instruction arrays and unreachable blocks compact out, while
+;; accumulating exact post-clean `used` counts for DCE. A folded branch still
+;; moves the blocks to a new list, so a storage comparison sees the change.
 (define (opt-cfg-simplify-blocks-in-place
   [blocks : ir.CompilerIrBlockList]
   [used : (&mut (__tl_dyn-array i32))]) : ir.CompilerIrBlockList
@@ -42694,25 +42668,23 @@
                       (opt-cfg-foldable-branch-instr?
                         (ir.compiler-ir-instr-seq-borrow instrs last))))])]
             (if foldable?
-              (match (ir.compiler-ir-block-seq-borrow input bi)
+              (match (ir.compiler-ir-block-seq-take! (&mut input) bi)
                 [(Block label instrs)
                   (let
                     [last : i64 (- instrs.len 1)]
-                    [next-slots : (__tl_dyn-array ir.CompilerIrInstr)
-                      (opt-copy-instr-slots instrs)]
-                    [count : i64 instrs.len]
                     [target : i64
                       (opt-cfg-fold-branch-target
                         (ir.compiler-ir-instr-seq-borrow instrs last))]
-                    (set!
-                      (array-ref next-slots last)
-                      (ir.CompilerIrInstr.Jump target))
+                    (ir.compiler-ir-instr-seq-set!
+                      (&mut instrs)
+                      last
+                      (Jump target))
                     (opt-cow-block-slots-take!
                       (&mut input)
                       (&mut folded-slots)
                       (&mut folded?)
                       bi
-                      (Block label (ir.CompilerIrInstrSeq next-slots count))))])
+                      (Block label instrs)))])
               (when
                 folded?
                 (set!
@@ -44247,21 +44219,17 @@
   [old : i64]
   [preds : OptLabelSet]) : unit
   (for [i (iterator.range 0 len)]
-    (let
-      [c : OptMaybeInstrSeq
-        (match (& (array-ref slots i))
-          [(Block bl ins)
-            (if (and
-              (= bl label)
-              (> ins.len 0)
-              (match (ir.compiler-ir-instr-seq-borrow ins 0)
-                [(Phi _ _ _) true]
-                [_ false]))
-              (OptMaybeInstrSeq.Some
-                (ir.CompilerIrInstrSeq (opt-copy-instr-slots ins) ins.len))
-              (OptMaybeInstrSeq.No))])]
-      (match c
-        [(Some seq)
+    (when
+      (match (& (array-ref slots i))
+        [(Block bl ins)
+          (and
+            (= bl label)
+            (> ins.len 0)
+            (match (ir.compiler-ir-instr-seq-borrow ins 0)
+              [(Phi _ _ _) true]
+              [_ false]))])
+      (match (ir.compiler-ir-block-array-take! slots i)
+        [(Block _ seq)
           (for [slot (iterator.range 0 seq.len)]
             (match (ir.compiler-ir-instr-seq-borrow seq slot)
               [(Phi dst inputs ty)
@@ -44273,9 +44241,8 @@
                     (opt-bool-branch-repair-phi-inputs inputs old preds)
                     ty))]
               [_ (break)]))
-          (set! (array-ref slots i) (Block label seq))
-          (return unit)]
-        [(No) unit]))))
+          (set! (array-ref slots i) (Block label seq))])
+      (return unit))))
 
 (define (opt-bool-branch-repair-targets!
   [slots : (&mut (__tl_dyn-array ir.CompilerIrBlock))]
@@ -44508,14 +44475,6 @@
                   [(No) unit]))]
             [_ unit]))]))
   (No))
-
-;; The bool-branch fuser mutates its working copy, so it clones the block
-;; contents first: a straight row copy, no cons round trip.
-(define (opt-bool-branch-clone-instr-seq [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (ir.CompilerIrInstrSeq (opt-copy-instr-slots (& instrs)) instrs.len))
-
-(define (opt-bool-branch-clone-blocks [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (opt-blocks-map-seq blocks opt-bool-branch-clone-instr-seq))
 
 (define (opt-cow-block!
   [blocks : (& ir.CompilerIrBlockList)]
@@ -60805,10 +60764,9 @@
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : OptMaybeInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [out : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr 0)]
+    [out : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity 0)]
     [allocated? : bool false]
-    [write : i64 0]
     (for [pos (iterator.range 0 count)]
       (let
         [instr (ir.compiler-ir-instr-seq-borrow instrs pos)]
@@ -60956,23 +60914,22 @@
               [(No) false]))
           (unless
             allocated?
-            (set! out (opt-copy-instr-slots instrs))
+            (set! out (ir.compiler-ir-instr-builder-with-capacity count))
+            (ir.compiler-ir-instr-builder-clone-seq-range!
+              (&mut out)
+              instrs
+              0
+              pos)
             (set! allocated? true)))
         (when
-          allocated?
-          (match replaced
-            [(Some replacement) (set! (array-ref out pos) replacement)]
-            [(No) unit]))
-        (when
-          keep?
-          (when
-            (and allocated? (< write pos))
-            (set!
-              (array-ref out write)
-              (replace! (array-ref out pos) (Jump (ir.compiler-ir-label-none)))))
-          (+= write 1))))
+          (and allocated? keep?)
+          (ir.compiler-ir-instr-builder-push!
+            (&mut out)
+            (match replaced
+              [(Some replacement) replacement]
+              [(No) (ir.clone-compiler-ir-instr instr)])))))
     (if allocated?
-      (OptMaybeInstrSeq.Some (ir.CompilerIrInstrSeq out write))
+      (OptMaybeInstrSeq.Some (ir.compiler-ir-instr-builder-to-seq out))
       (OptMaybeInstrSeq.No))))
 
 ;; --- a compare every joining edge already decided ----------------------------
@@ -62043,8 +62000,7 @@
     (when
       forced-any?
       (let
-        [out : (__tl_dyn-array ir.CompilerIrInstr)
-          (opt-copy-instr-slots instrs)]
+        [out : ir.CompilerIrInstrSeq (ir.clone-compiler-ir-instr-seq instrs)]
         (for [pos (iterator.range 0 count)]
           (let
             [dst : i64
@@ -62052,10 +62008,11 @@
                 (ir.compiler-ir-instr-seq-borrow instrs pos))]
             (when
               (opt-bounds-dom-range-forced? state dst)
-              (set!
-                (array-ref out pos)
-                (ir.CompilerIrInstr.Mov dst (Bool true) (Bool))))))
-        (return (OptMaybeInstrSeq.Some (ir.CompilerIrInstrSeq out count)))))
+              (ir.compiler-ir-instr-seq-set!
+                (&mut out)
+                pos
+                (Mov dst (Bool true) (Bool))))))
+        (return (OptMaybeInstrSeq.Some out))))
     (match (opt-bounds-dom-range-merge-plan
       blocks
       env
@@ -62067,13 +62024,13 @@
       [(No) (OptMaybeInstrSeq.No)]
       [(DropMid low-dst)
         (let
-          [out : (__tl_dyn-array ir.CompilerIrInstr)
-            (opt-copy-instr-slots instrs)]
-          (set!
-            (array-ref out (- count 2))
-            (ir.CompilerIrInstr.Mov low-dst (Bool true) (Bool)))
+          [out : ir.CompilerIrInstrSeq (ir.clone-compiler-ir-instr-seq instrs)]
+          (ir.compiler-ir-instr-seq-set!
+            (&mut out)
+            (- count 2)
+            (Mov low-dst (Bool true) (Bool)))
           (set! (deref drop-edge?) true)
-          (OptMaybeInstrSeq.Some (ir.CompilerIrInstrSeq out count)))]
+          (OptMaybeInstrSeq.Some out))]
       [(Some merged-op idx bound low-dst high-dst)
         (when
           (and (>= high-dst 0) (< high-dst (array-length state.force-true)))
@@ -83113,16 +83070,12 @@
   [stub-labels : OptLabelSet]) : unit
   (for [block (ir.compiler-ir-block-list-view blocks)]
     (match block
-      [(Block label instrs)
+      [(Block label _)
         (when
           (opt-label-contains stub-labels label)
           (ir.compiler-ir-block-builder-push!
             out
-            (ir.CompilerIrBlock.Block
-              label
-              (ir.CompilerIrInstrSeq
-                (opt-copy-instr-slots instrs)
-                (ir.compiler-ir-instr-seq-count instrs)))))])))
+            (ir.clone-compiler-ir-block block)))])))
 
 ;; --- guard condition derivation ------------------------------------------------
 ;; Seed equality for the bounded header phi: both seeds are preheader-edge
@@ -98055,9 +98008,6 @@
                       (let
                         [icount : i64
                           (ir.compiler-ir-instr-seq-count (& instrs))]
-                        [block-changed? : bool false]
-                        [out-instrs : (__tl_dyn-array ir.CompilerIrInstr)
-                          (__tl_make-array ir.CompilerIrInstr 0)]
                         (for [ii (iterator.range 0 icount)]
                           (match (ir.compiler-ir-instr-seq-borrow instrs ii)
                             [(Phi _ _ _) unit]
@@ -98129,20 +98079,10 @@
                                               loops
                                               bi
                                               (array-ref def-block-id l)))))
-                                      (unless
-                                        block-changed?
-                                        (set!
-                                          out-instrs
-                                          (opt-copy-instr-slots (& instrs)))
-                                        (set! block-changed? true))
-                                      (set!
-                                        (array-ref out-instrs ii)
-                                        (ir.CompilerIrInstr.BinOp
-                                          dst
-                                          op
-                                          (Var r)
-                                          (Var l)
-                                          ty))
+                                      (ir.compiler-ir-instr-seq-set!
+                                        (&mut instrs)
+                                        ii
+                                        (BinOp dst op (Var r) (Var l) ty))
                                       (set! changed? true)))]
                                 [_ unit])]))
                         (for [ii (iterator.range 0 icount)]
@@ -98157,11 +98097,7 @@
                                 (ir.compiler-ir-instr-seq-borrow instrs ii))]))
                         (set!
                           (array-ref out-blocks bi)
-                          (if block-changed?
-                            (ir.CompilerIrBlock.Block
-                              label
-                              (ir.CompilerIrInstrSeq out-instrs icount))
-                            (ir.CompilerIrBlock.Block label instrs)))))]))
+                          (ir.CompilerIrBlock.Block label instrs))))]))
               (if changed?
                 (Array (ir.CompilerIrBlockSeq out-blocks bcount))
                 (begin
