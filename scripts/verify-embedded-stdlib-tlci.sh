@@ -172,6 +172,7 @@ run_checkout_root_self_test
 run_native_identity_self_test
 
 . "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 gate_compiler
 
 case "$(uname -s)" in
@@ -203,7 +204,7 @@ mkdir -p "$WORKDIR"
 ACTIVE_BG_PIDS=
 cleanup_bg_pids() {
     for _bg_pid in $ACTIVE_BG_PIDS; do
-        kill "$_bg_pid" 2>/dev/null || true
+        native_kill "$_bg_pid" 2>/dev/null || true
     done
     for _bg_pid in $ACTIVE_BG_PIDS; do
         wait "$_bg_pid" 2>/dev/null || true
@@ -277,7 +278,7 @@ _pid_tools=$!
     _aux_child=
     cleanup_aux_child() {
         if [ -n "$_aux_child" ]; then
-            kill "$_aux_child" 2>/dev/null || true
+            native_kill "$_aux_child" 2>/dev/null || true
             wait "$_aux_child" 2>/dev/null || true
             _aux_child=
         fi
@@ -551,7 +552,7 @@ _pid_identity=$!
     _mut_child=
     cleanup_mut_child() {
         if [ -n "$_mut_child" ]; then
-            kill "$_mut_child" 2>/dev/null || true
+            native_kill "$_mut_child" 2>/dev/null || true
             wait "$_mut_child" 2>/dev/null || true
             _mut_child=
         fi

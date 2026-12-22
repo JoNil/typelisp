@@ -7,6 +7,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 . "$ROOT/scripts/lib-native-link.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 native_link_detect_host
 configure_toolchain
 
@@ -706,10 +707,10 @@ ACTIVE_BG_PIDS=
 WORKER_CHILD_PID=
 cleanup_bg_pids() {
     for _bg_pid in $ACTIVE_BG_PIDS; do
-        kill "$_bg_pid" 2>/dev/null || true
+        native_kill "$_bg_pid" 2>/dev/null || true
     done
     if [ -n "$WORKER_CHILD_PID" ]; then
-        kill "$WORKER_CHILD_PID" 2>/dev/null || true
+        native_kill "$WORKER_CHILD_PID" 2>/dev/null || true
     fi
     for _bg_pid in $ACTIVE_BG_PIDS; do
         wait "$_bg_pid" 2>/dev/null || true
@@ -725,7 +726,7 @@ trap 'trap "" HUP INT TERM; cleanup_bg_pids; exit 1' HUP INT TERM
 
 cleanup_worker_child() {
     if [ -n "$WORKER_CHILD_PID" ]; then
-        kill "$WORKER_CHILD_PID" 2>/dev/null || true
+        native_kill "$WORKER_CHILD_PID" 2>/dev/null || true
         wait "$WORKER_CHILD_PID" 2>/dev/null || true
         WORKER_CHILD_PID=
     fi

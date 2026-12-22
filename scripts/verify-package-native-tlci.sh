@@ -84,6 +84,7 @@ TRANSITION_EVIDENCE="$TRANSITION/evidence.txt"
 
 GATE_FAIL_PREFIX='[package-native-tlci] '
 . "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 
 # Windows package emission may profile package lowering and side-assembly
 # regeneration as separate jobs. Validate the first job that exercised a route;
@@ -684,7 +685,7 @@ case "$NL_BOOTSTRAP_TARGET" in windows*) cache_git=$(cygpath -w "$cache_git") ;;
 "$cache_fixture/refs$cache_exe" "$cache_git" "$cache_root_native" < /dev/null \
     > "$cache_fixture/server.log" 2>&1 &
 cache_server=$!
-trap 'kill "$cache_server" 2> /dev/null || :' EXIT
+trap 'native_kill "$cache_server" 2> /dev/null || :' EXIT
 "$cache_fixture/refs$cache_exe" "$cache_root_native" || fail "git fixture server did not start"
 cat > "$cache_app/typelisp.pkg" <<EOF_MANIFEST
 (package

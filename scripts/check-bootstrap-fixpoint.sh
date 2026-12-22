@@ -48,6 +48,7 @@ cd "$ROOT"
 # / OBJ_EXT / BIN_EXT and defines configure_toolchain, run_with_heartbeat, and
 # assemble_and_link.
 . "$ROOT/scripts/lib-native-link.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 native_link_detect_host
 . "$ROOT/scripts/lib-bootstrap-fixpoint-control.sh"
 . "$ROOT/scripts/lib-build-provenance.sh"
@@ -307,15 +308,15 @@ BOOTSTRAP_BG_CHILD_PID=
 BOOTSTRAP_SYSROOT_PID=
 bootstrap_cleanup_bg() {
     if [ -n "$BOOTSTRAP_SYSROOT_PID" ]; then
-        kill "$BOOTSTRAP_SYSROOT_PID" 2>/dev/null || true
+        native_kill "$BOOTSTRAP_SYSROOT_PID" 2>/dev/null || true
         wait "$BOOTSTRAP_SYSROOT_PID" 2>/dev/null || true
         BOOTSTRAP_SYSROOT_PID=
     fi
     if [ -n "$BOOTSTRAP_BG_CHILD_PID" ]; then
-        kill "$BOOTSTRAP_BG_CHILD_PID" 2>/dev/null || true
+        native_kill "$BOOTSTRAP_BG_CHILD_PID" 2>/dev/null || true
     fi
     if [ -n "$BOOTSTRAP_BG_PID" ]; then
-        kill "$BOOTSTRAP_BG_PID" 2>/dev/null || true
+        native_kill "$BOOTSTRAP_BG_PID" 2>/dev/null || true
     fi
     if [ -n "$BOOTSTRAP_BG_CHILD_PID" ]; then
         wait "$BOOTSTRAP_BG_CHILD_PID" 2>/dev/null || true

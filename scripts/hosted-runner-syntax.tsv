@@ -8,6 +8,8 @@
 # wrapper rows: the file defining a shell function that runs jq with its
 # arguments, the function, and how many leading arguments precede the jq
 # options and filter. Its calls are collected like jq calls.
+# kill rows: a file, its number of lines with a plain kill that cannot reach a
+# native Windows program, and why.
 # bash rows: a tracked shebang-less *.sh file that is Bash, not sh.
 tool	linux	jq	jq-1.7.1	ubuntu-24.04 image 20261012.334: jq 1.7.1-3ubuntu0.24.04.2
 tool	linux	sh	dash	ubuntu-24.04 image 20261012.334: /bin/sh is dash 0.5.12
@@ -15,3 +17,20 @@ tool	windows	jq	jq-1.8.2	windows-2025-vs2026 image 20261021.278.1: jq 1.8.2
 wrapper	scripts/lib-ci-compiler-artifact.sh	cica_jq	0
 wrapper	scripts/verify-cross-static-link.sh	assert_events	1
 bash	scripts/typelisp-cache-completion.sh
+kill	scripts/app-corpus-interrupt.sh	1	an MSYS2 sleep
+kill	scripts/check-hosted-runner-syntax.sh	2	self-test plants, never run
+kill	scripts/lib-linux-memory-limit.sh	3	Linux only
+kill	scripts/lib-lsp-client.sh	1	its own watchdog subshell
+kill	scripts/lib-native-kill.sh	2	the branches for other hosts and MSYS2 programs
+kill	scripts/lib-native-link.sh	2	its own heartbeat subshells
+kill	scripts/lib-package-lock-test-wait.sh	1	the branch for hosts other than Windows
+kill	scripts/verify-archive-cancellation.sh	2	Linux only
+kill	scripts/verify-build-invariance-batch.sh	3	a sleep and pool worker shells
+kill	scripts/verify-fs-rooted-linux.sh	1	Linux only
+kill	scripts/verify-integration.sh	2	run_linux_manifest_program
+kill	scripts/verify-linux-memory-limit.sh	1	Linux only
+kill	scripts/verify-package-link-cancellation.sh	9	Linux only
+kill	scripts/verify-selfhost-compile-manifest.sh	2	its own heartbeat subshell and that shell's sleep
+kill	scripts/verify-ssh-openssh-loopback.sh	1	Linux only
+kill	tests/cli/public-git-native-checkout.cases	3	the Linux-only fault loop
+kill	tests/cli/selfhost-run-child-lifetime.cases	4	hosts linux

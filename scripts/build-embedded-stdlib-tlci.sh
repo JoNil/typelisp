@@ -9,6 +9,7 @@ cd "$ROOT"
 . "$ROOT/scripts/lib-build-provenance.sh"
 . "$ROOT/scripts/lib-ci-compiler-artifact.sh"
 . "$ROOT/scripts/lib-bounded-pool.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 
 # The source hash below goes through `git hash-object`, which needs a resolvable
 # repository; check up front rather than dying partway through the build.
@@ -104,7 +105,7 @@ TOOL_TEMP=
 ACTIVE_CHILD_PID=
 cleanup_build_script() {
     if [ -n "$ACTIVE_CHILD_PID" ]; then
-        kill "$ACTIVE_CHILD_PID" 2>/dev/null || true
+        native_kill "$ACTIVE_CHILD_PID" 2>/dev/null || true
     fi
     if [ -n "$ACTIVE_CHILD_PID" ]; then
         wait "$ACTIVE_CHILD_PID" 2>/dev/null || true
