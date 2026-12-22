@@ -1711,6 +1711,20 @@
       (set! compiler-driver-pending-external-summaries-present? false)
       (compiler_optimize.OptExternalSummaries out))))
 
+;; O0 keeps the startup wrapper of every prebuilt module, used or not. In a
+;; `--no-entry` object the constructor would call them all, and an object that
+;; needs none could no longer link without `libstdlib.a`, so prune those there.
+(define (compiler-driver-hydration-level
+  [state : (& CompilerDriverState)]
+  [opt-level : i64])
+  (:cold) : i64
+  (if (and
+    (= opt-level 0)
+    (be_state.compiler-backend-state-no-entry?
+      (compiler-driver-state-backend state)))
+    1
+    opt-level))
+
 (define (compiler-driver-hydrate-tli-compact-ir!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -3498,21 +3512,10 @@
           [mir-route-report : String (compiler-driver-mir-route-report-path)]
           [want-mir-route-report? : bool
             (> (string.string-length (& mir-route-report)) 0)]
-          [use-mir-asm? : bool
-            (or
-              (opt_level.opt-level-mir-asm?
-                opt-level
-                (compiler_ir_types.compiler-source-spans-debug?
-                  (& optimized-spans)))
-              want-mir-route-report?)]
           [mir-asm-route? : bool
-            (and
-              use-mir-asm?
-              (match route
-                [(Assembly) true]
-                [(Buffer) true]
-                [(Pic) true]
-                [_ false]))]
+            (match route
+              [(or (Assembly) (Buffer) (Pic)) true]
+              [_ false])]
           [result : ResultCompilerDriverEmit
             (if mir-asm-route?
               (let
@@ -3620,32 +3623,6 @@
                       (arena.tl_arena_destroy mir-handle))
                     printed)))
               (match route
-                [(Assembly)
-                  (match (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                    backend-state
-                    pools
-                    optimized
-                    emit-target
-                    mode
-                    optimized-spans
-                    emit-entry
-                    crt-entry
-                    profile-state)
-                    [(Ok asm) (Assembly asm)]
-                    [(Err diagnostic) (Err diagnostic)])]
-                [(Buffer)
-                  (match (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
-                    backend-state
-                    pools
-                    optimized
-                    emit-target
-                    mode
-                    optimized-spans
-                    emit-entry
-                    crt-entry
-                    profile-state)
-                    [(Ok buf) (Buffer buf)]
-                    [(Err diagnostic) (Err diagnostic)])]
                 [(MirObject)
                   (match (compiler_backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
                     backend-state
@@ -3671,20 +3648,7 @@
                                 (string.copy input-path)
                                 message)))])]
                     [(Err diagnostic) (Err diagnostic)])]
-                [(Pic)
-                  (match (compiler_backend.compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                    backend-state
-                    pools
-                    optimized
-                    emit-target
-                    mode
-                    optimized-spans
-                    emit-entry
-                    crt-entry
-                    profile-state)
-                    [(Ok output) (Pic output)]
-                    [(Err diagnostic) (Err diagnostic)])]
-                [(Ir) (io.panic "compiler driver: invalid assembly emit route")]))]
+                [_ (io.panic "compiler driver: invalid assembly emit route")]))]
           (when
             dwarf-formals?
             (be_state.compiler-backend-state-set-debug-formals!
@@ -5291,7 +5255,9 @@
                                   (& state.load-session)
                                   result-pools
                                   program
-                                  opt-level))]
+                                  (compiler-driver-hydration-level
+                                    state
+                                    opt-level)))]
                             (compiler-driver-state-capture-active-interns!
                               state)
                             (compiler-driver-check-tli-failure
@@ -5310,7 +5276,9 @@
                                 (& state.load-session)
                                 result-pools
                                 program
-                                opt-level)]
+                                (compiler-driver-hydration-level
+                                  state
+                                  opt-level))]
                             (compiler-driver-state-capture-active-interns!
                               state)
                             (compiler-driver-check-tli-failure

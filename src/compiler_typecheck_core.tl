@@ -85305,8 +85305,8 @@
 ;; The free-name walkers: whether an expression names one of `names` where
 ;; `bound` does not shadow it, as a read or a `set!` target. With `sets-only?`
 ;; only assignments count (a `set!` target or the root of a `replace` place);
-;; lambda capture checks use that to reject mutation of captured bindings while
-;; allowing local parameter/let assignment inside the lambda.
+;; the spawn capture check uses that to reject mutation of captured bindings
+;; while allowing local parameter/let assignment inside the lambda.
 (define (tc-expr-uses-free-names?
   [expr-bases : i64]
   [expr : (& ast.AstExpr)]
@@ -85714,14 +85714,6 @@
                 (& bound)
                 false)
               (cond
-                [(tc-expr-uses-free-name-ref?
-                    expr-bases
-                    (& body)
-                    (& name)
-                    (& bound)
-                    true)
-                  (return
-                    (Err "typecheck: lambda cannot assign captured binding"))]
                 [(tc-type-env-scoped-carrier-cleanup-owner-active? carrier key)
                   (return
                     (tc-err-unit
@@ -124612,7 +124604,7 @@
 
 (define (macro-unop-symbol-id [op : ast.AstUnOp]) : i64
   (match op
-    [(Neg) (cbi.compiler-builtin-ctfe "-")]
+    [(Neg) (ci.intern "neg")]
     [(Not) (cbi.compiler-builtin-ctfe "not")]
     [(BitNot) (cbi.compiler-builtin-ctfe "bit-not")]))
 
@@ -125507,7 +125499,7 @@
     [(LaneValue _) (ci.intern "lane-value")]
     [(Binary op _ _) (macro-binop-symbol-id op)]
     [(ArrayRef _ _) (cbi.compiler-builtin-ctfe "array-ref")]
-    [(Replace _ _) (cbi.compiler-builtin-ctfe "expr-replace")]
+    [(Replace _ _) (ci.intern "replace!")]
     [(ArrayPush _ _) (ci.intern "__tl_array-push!")]
     [(StringRef _ _) (cbi.compiler-builtin-ctfe "string-ref")]
     [(PtrWrite _ _) (cbi.compiler-builtin-ctfe "ptr-write!")]

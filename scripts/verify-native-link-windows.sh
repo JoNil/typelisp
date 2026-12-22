@@ -33,6 +33,7 @@ if [ ! -x "$COMPILER" ]; then
 fi
 
 . "$ROOT/scripts/lib-native-link.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 
 resolve_lld_link_command() {
     if command -v lld-link >/dev/null 2>&1; then
@@ -767,9 +768,10 @@ EOF
         inspect_msvc_archive
     fi
 
-    # check_archive_consumer ROUTE REASON LINKER: a clean consumer build links
-    # the package archive and the declared native library with LINKER, whose
-    # link plan states REASON ("" for the internal linker), and the image runs.
+    # check_archive_consumer ROUTE REASON LINKER STATE: a clean consumer build
+    # links its own archive of the package, reported as STATE, and the declared
+    # native library with LINKER, whose link plan states REASON ("" for the
+    # internal linker), and the image runs.
     check_archive_consumer() {
         route=$1
         rm -rf "$ARCHIVE_APP_PKG/target"
@@ -782,7 +784,8 @@ EOF
             fail "archive package consumer build failed ($ARCHIVE_SMOKE_NAME, $route)"
         fi
         # JSON mode keeps artifact progress on stderr.
-        printf 'Fresh %s\nBuilt %s\n' "$(cygpath -m "$ARCHIVE_LIB")" "$(cygpath -m "$ARCHIVE_APP")" \
+        printf '%s %s\nBuilt %s\n' "$4" "$(cygpath -m "$ARCHIVE_LIB_PKG/target/dev/deps/archive_lib.lib")" \
+            "$(cygpath -m "$ARCHIVE_APP")" \
             > "$ARCHIVE_WORKDIR/build-consumer-$route.expected.stderr"
         diff -u --strip-trailing-cr "$ARCHIVE_WORKDIR/build-consumer-$route.expected.stderr" \
             "$ARCHIVE_WORKDIR/build-consumer-$route.stderr"
@@ -825,7 +828,7 @@ EOF
     (
         TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe
         export TYPELISP_WINDOWS_LINK
-        check_archive_consumer internal '' typelisp-static-pe-v1
+        check_archive_consumer internal '' typelisp-static-pe-v1 Built
     )
 
     # A raw linker argument selects the host linker. Auto-discovery may
@@ -837,7 +840,7 @@ EOF
     fi
     write_archive_app_manifest '
   (link (windows-args "/NOLOGO"))'
-    check_archive_consumer host 'native linker argument: /NOLOGO' "$EXPECTED_LINKER"
+    check_archive_consumer host 'native linker argument: /NOLOGO' "$EXPECTED_LINKER" Fresh
     cmp "$LINK_LIB_DIR/ffi_add7.lib" "$FOREIGN_LIB"
     echo "[windows-native-archive:$ARCHIVE_SMOKE_NAME] deterministic archive smoke passed"
 )
@@ -998,8 +1001,7 @@ TL
         sleep 0.1
         attempt=$((attempt + 1))
     done
-    winpid=$(tr -cd '0-9' < "/proc/$build/winpid")
-    taskkill //F //PID "$winpid" > /dev/null || fail "could not terminate the build ($work)"
+    native_kill "$build" || fail "could not terminate the build ($work)"
     wait "$build" || true
     # Job teardown and process release complete asynchronously.
     attempt=0
