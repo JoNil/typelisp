@@ -20846,10 +20846,10 @@
 
 ;; A call head carrying the runtime identity. The flag test keeps the common case
 ;; to one load, and the flag covers every creator of such a record.
-(defmacro (tc-runtime-identity-head? [session : Expr] [raw-name : Expr]) : bool
+(defmacro (tc-runtime-identity-head? [ctx : Expr] [raw-name : Expr]) : bool
   `(and
     cis.intern-macro-global-runtime-owned?
-    (macro-hygiene-global-runtime-binding-id? ,session ,raw-name)))
+    (macro-hygiene-global-runtime-binding-id? ,ctx ,raw-name)))
 
 ;; A call head carrying the trusted RuntimePrivateIntrinsic role minted strictly
 ;; under admitted stdlib provenance during macro hygiene (#11186).
@@ -20868,7 +20868,7 @@
   [raw-name : i64]
   [name-id : i64]
   [name : String]) : TcSliceViewCallKind
-  (if (tc-runtime-identity-head? (tc-context-structural-session ctx) raw-name)
+  (if (tc-runtime-identity-head? ctx raw-name)
     (begin
       (set! tc-builtin-classify-unshadowed? true)
       (let
@@ -24195,7 +24195,7 @@
   (if (or
     tc-builtin-classify-unshadowed?
     (< name 0)
-    (tc-runtime-identity-head? (tc-context-structural-session ctx) name))
+    (tc-runtime-identity-head? ctx name))
     -1
     (let
       [key : i64 (tc-call-head-key ctx env name)]
@@ -50291,7 +50291,12 @@
     (=
       (tc-qualified-name-module-id lookup-id)
       cbi.compiler-builtin-id-fix-stdlib_dot_string)
-    (tc-stdlib-string-provided? ctx base-id)))
+    (=
+      (tc-stdlib-module-state
+        ctx
+        cbi.compiler-builtin-id-fix-stdlib_dot_string
+        base-id)
+      1)))
 
 ;; --- per-epoch module -> decl-position index ----------------------------------
 ;; The job-owned header indexes module ids to program-order declaration and
@@ -50302,6 +50307,7 @@
 ;; table identity/generation. A splice invalidation retains the payload only
 ;; when every recorded module/import shape still matches the current view;
 ;; declaration changes that preserve that shape cannot change its positions.
+;; `origins` is `tc-stdlib-module-state` of each module, 0 until asked.
 (defstruct TcModuleDeclIndexStateData
   (ready bool)
   (decl-count i64)
@@ -50314,6 +50320,7 @@
   (starts (__tl_dyn-array i64))
   (ends (__tl_dyn-array i64))
   (positions (__tl_dyn-array i64))
+  (origins (__tl_dyn-array i64))
   (import-starts (__tl_dyn-array i64))
   (import-ends (__tl_dyn-array i64))
   (import-positions (__tl_dyn-array i64))
@@ -50330,6 +50337,7 @@
     -1
     0
     (tc-empty-index-map)
+    (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
@@ -50523,6 +50531,7 @@
             (+= run (array-ref cnt (* i 2)))
             (+= irun (array-ref cnt (+ (* i 2) 1))))]
         [pos : (__tl_dyn-array i64) (__tl_make-array-uninit i64 run)]
+        [origins : (__tl_dyn-array i64) (__tl_make-array i64 nmod)]
         [ipos : (__tl_dyn-array i64) (__tl_make-array-uninit i64 irun)]
         (set! cur-mod empty-module-id)
         (set! s -1)
@@ -50548,6 +50557,7 @@
         (set! (deref module-index).starts st)
         (set! (deref module-index).ends en)
         (set! (deref module-index).positions pos)
+        (set! (deref module-index).origins origins)
         (set! (deref module-index).import-starts ist)
         (set! (deref module-index).import-ends ien)
         (set! (deref module-index).import-positions ipos)
@@ -50579,15 +50589,86 @@
       [modules : tc_i64_i64_map.Map (deref index).modules]
       (tc_i64_i64_map.get-value-or (& modules) module-id -1))))
 
-;; Whether this program's `stdlib.string` declares helper BASE-ID and is the
-;; stdlib's.
-(define (tc-stdlib-string-provided? [ctx : TcContext] [base-id : i64]) : bool
-  (csym.compiler-symbols-handle-found?
-    (tc-stdlib-value-handle
-      ctx
-      cbi.compiler-builtin-id-fix-stdlib_dot_string
-      base-id
-      (csym.compiler-symbols-missing-handle))))
+;; Where the source declarations and loaded rows of module MODULE-ID come from:
+;; 1 all from the stdlib, -1 not all, 0 the program has none. Kept in the module
+;; index, which a splice that adds a declaration to any module rebuilds.
+(define (tc-stdlib-module-rows-state [ctx : TcContext] [module-id : i64]) : i64
+  (match (tc-context-program ctx)
+    [(Program decls-box)
+      (unsafe
+        (let
+          [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+          [decls (& (deref decls-box))]
+          [state : TcMacroState (tc-context-macro-state ctx)]
+          [module-index : (MutPtr TcModuleDeclIndexStateData)
+            (tc-module-decl-index-state-ptr state)]
+          [_ensure : unit (tc-module-decl-index-ensure! state decls)]
+          [slot : i64
+            (tc-module-decl-index-slot
+              (ptr-cast module-index : (Ptr TcModuleDeclIndexStateData))
+              module-id)]
+          (when (< slot 0) (return 0))
+          (when
+            (!= (array-ref (deref module-index).origins slot) 0)
+            (return (array-ref (deref module-index).origins slot)))
+          (let
+            [origin : i64
+              (if (all? [j
+                (iterator.range
+                  (array-ref (deref module-index).starts slot)
+                  (array-ref (deref module-index).ends slot))]
+                (let
+                  [index : i64 (array-ref (deref module-index).positions j)]
+                  (and
+                    (=
+                      (csym.compiler-symbols-owner-module-id-at-index-or
+                        symbols
+                        index
+                        -1)
+                      module-id)
+                    (tc-stdlib-provided? ctx index))))
+                1
+                -1)]
+            ;; Symbols of an earlier program do not decide for this one.
+            (when
+              (= (csym.compiler-symbols-decl-count symbols) decls.len)
+              (set! (array-ref (deref module-index).origins slot) origin))
+            origin)))]))
+
+;; Where this program's module MODULE-ID, which has a stdlib module's name, comes
+;; from: 1 the stdlib, -1 elsewhere, 0 the program has no such module. In a
+;; module that also holds foreign declarations the one of NAME-ID decides. A
+;; prebuilt interface loads only the rows a program uses, so one without rows is
+;; known by the origin recorded for it.
+(define (tc-stdlib-module-state
+  [ctx : TcContext]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (let
+    [rows : i64 (tc-stdlib-module-rows-state ctx module-id)]
+    [handle : i64
+      (if (= rows 1)
+        (csym.compiler-symbols-missing-handle)
+        (csym.compiler-symbols-lookup-value-in-module-id-or
+          (tc-context-symbols ctx)
+          module-id
+          name-id
+          (csym.compiler-symbols-missing-handle)))]
+    [origin : i64
+      (if (= rows 0)
+        (tc-tli-hydrated-module-provenance-id ctx module-id)
+        -1)]
+    (cond
+      [(csym.compiler-symbols-handle-found? handle)
+        (if (tc-stdlib-provided? ctx (csym.compiler-symbol-handle-index handle))
+          1
+          -1)]
+      [(< origin 0) rows]
+      [(=
+          (tc-provider-id-for-provenance ctx origin)
+          (cload.compiler-load-provider-stdlib))
+        1]
+      [else -1])))
 
 ;; Whether an import declared in module `target-module-id` matches `name`:
 ;; with `name` below 0, it imports a stdlib string module; otherwise it may
@@ -50640,9 +50721,12 @@
                             (=
                               import-module
                               cbi.compiler-builtin-id-fix-stdlib_dot_string)
-                            (tc-stdlib-string-provided?
-                              ctx
-                              cbi.compiler-builtin-id-string-length))
+                            (=
+                              (tc-stdlib-module-state
+                                ctx
+                                import-module
+                                cbi.compiler-builtin-id-string-length)
+                              1))
                           (match kind
                             [(ast.AstImportKind.Module) false]
                             [(or (ast.AstImportKind.ModuleItem _)
@@ -54221,9 +54305,9 @@
         (tc-context-symbols ctx)
         cbi.compiler-builtin-id-arena-type
         (csym.compiler-symbols-missing-handle))]
-    (and
-      (csym.compiler-symbols-handle-found? handle)
-      (tc-stdlib-provided? ctx (csym.compiler-symbol-handle-index handle)))))
+    (if (csym.compiler-symbols-handle-found? handle)
+      (tc-stdlib-provided? ctx (csym.compiler-symbol-handle-index handle))
+      (= (tc-stdlib-module-state ctx cbi.compiler-builtin-id-arena-module -1) 1))))
 
 ;; MESSAGE, naming `--stdlib-root` when the program's `stdlib.arena` is a file
 ;; the stdlib does not provide.
@@ -74900,8 +74984,7 @@
     [kind : i64 (tc-process-syscall-spelling-kind name-id)]
     (cond
       [(< kind 0) -1]
-      [(tc-runtime-identity-head? (tc-context-structural-session ctx) raw-name)
-        kind]
+      [(tc-runtime-identity-head? ctx raw-name) kind]
       [(!= head -1) -1]
       [else kind])))
 
@@ -75027,8 +75110,7 @@
   [arg-count : i64])
   (:cold) : TcCallBuiltinName
   (let
-    [runtime-head? : bool
-      (tc-runtime-identity-head? (tc-context-structural-session ctx) raw-name)]
+    [runtime-head? : bool (tc-runtime-identity-head? ctx raw-name)]
     [runtime-private-head? : bool
       (and
         runtime-head?
@@ -75288,7 +75370,7 @@
     [fa
       (if (and
         (>= raw-name 0)
-        (not (tc-runtime-identity-head? s raw-name))
+        (not (tc-runtime-identity-head? ctx raw-name))
         (not (tc-hygiene-global-name-id? s raw-name))
         (< (tc-name-first-dot-id s raw-name) 0)
         (not (ci.intern-qualified? raw-name)))
@@ -126973,40 +127055,42 @@
       [(No) false]
       [(Some record)
         (match record.role
-          [(Legacy) false]
+          ;; An admitted stdlib macro alone mints this role.
+          [(or (Legacy) (RuntimePrivateIntrinsic)) false]
           [_
             (let
               [module-id : i64 record.definition-module-id]
-              [handle : i64
-                (csym.compiler-symbols-lookup-value-in-module-id-or
-                  (tc-context-symbols ctx)
-                  module-id
-                  record.source-name-id
-                  (csym.compiler-symbols-missing-handle))]
               (or
                 (and
                   (!= module-id cbi.compiler-builtin-id-runtime-module)
                   (!= module-id cbi.compiler-builtin-id-fix-stdlib_dot_string))
-                (and
-                  (csym.compiler-symbols-handle-found? handle)
-                  (not
-                    (tc-stdlib-provided?
-                      ctx
-                      (csym.compiler-symbol-handle-index handle))))))])])))
+                (<
+                  (tc-stdlib-module-state ctx module-id record.source-name-id)
+                  0)))])])))
 
 ;; Does the macro-hygiene global `name-id` carry the runtime module's identity:
 ;; a builtin spelling that a use-site binding would otherwise have captured?
 (define (macro-hygiene-global-runtime-binding-id?
-  [session : cis.InternStructuralSessionHandle]
+  [ctx : TcContext]
   [name-id : i64]) : bool
   (if (< name-id (ci.intern-structural-key-base))
     false
     (match (cis.intern-structural-session-macro-global-record-for-raw
-      session
+      (tc-context-structural-session ctx)
       name-id)
       [(No) false]
       [(Some record)
-        (= record.definition-module-id cbi.compiler-builtin-id-runtime-module)])))
+        (and
+          (= record.definition-module-id cbi.compiler-builtin-id-runtime-module)
+          (match record.role
+            [(RuntimePrivateIntrinsic) true]
+            [_
+              (>=
+                (tc-stdlib-module-state
+                  ctx
+                  cbi.compiler-builtin-id-runtime-module
+                  record.source-name-id)
+                0)]))])))
 
 ;; Does the macro-hygiene global `name-id` carry the trusted
 ;; RuntimePrivateIntrinsic role minted strictly under admitted stdlib

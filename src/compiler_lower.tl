@@ -40737,8 +40737,7 @@
                             (and
                               cis.intern-macro-global-runtime-owned?
                               (tc_core.macro-hygiene-global-runtime-binding-id?
-                                (tc_core.tc-context-structural-session
-                                  scope.ctx)
+                                scope.ctx
                                 raw-name)))
                           (lower-top-level-builtin-available-id?
                             scope.ctx
@@ -41868,9 +41867,7 @@
             (or
               (and
                 cis.intern-macro-global-runtime-owned?
-                (tc_core.macro-hygiene-global-runtime-binding-id?
-                  (tc_core.tc-type-env-structural-session type-env)
-                  raw-name))
+                (tc_core.macro-hygiene-global-runtime-binding-id? ctx raw-name))
               (not (tc_core.tc-name-bound-id? type-env name-id)))
             (not (tc_core.macro-hygiene-global-user-binding-id? ctx raw-name))))]
       [_ false])))

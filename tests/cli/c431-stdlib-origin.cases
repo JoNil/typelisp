@@ -578,3 +578,281 @@ exit 1
 stderr contains error[E0206]: typecheck: call `
 stderr contains argument 1 type mismatch
 stderr contains main.tl:2:
+
+# The bare string helpers of a program that uses nothing else of the real
+# stdlib.string. A prebuilt interface loads only the rows a program uses, so its
+# module's origin decides, not one of its functions.
+case c431-origin-bare-helpers
+file eq.tl
+(import stdlib.string)
+(define (main) : i64 (if (string-eq "ab" "ab") 42 2))
+end-file
+file append.tl
+(import stdlib.string)
+(define (main) : i64 (* 6 (length (string-append "abc" "defg"))))
+end-file
+file concat.tl
+(import stdlib.string)
+(define (main) : i64 (* 6 (length (string-concat "abc" "defg"))))
+end-file
+file eq-alias.tl
+(import stdlib.string as s)
+(define (main) : i64 (if (string-eq "ab" "ab") 42 2))
+end-file
+file eq-lambda.tl
+(import stdlib.string)
+(define (main) : i64
+  (let [same (lambda ([a : String]) : i64 (if (string-eq a "ab") 42 2))] (same "ab")))
+end-file
+file eq-selected.tl
+(import stdlib.string.int->string)
+(define (main) : i64 (if (string-eq "7" (int->string 7)) 42 2))
+end-file
+step eq-prebuilt
+run run "{{dir}}/eq.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step eq-source
+run run "{{dir}}/eq.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step append-prebuilt
+run run "{{dir}}/append.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step append-source
+run run "{{dir}}/append.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step concat-prebuilt
+run run "{{dir}}/concat.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step concat-source
+run run "{{dir}}/concat.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step eq-alias-prebuilt
+run run "{{dir}}/eq-alias.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step eq-alias-source
+run run "{{dir}}/eq-alias.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step eq-lambda-prebuilt
+run run "{{dir}}/eq-lambda.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step eq-lambda-source
+run run "{{dir}}/eq-lambda.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step eq-selected-prebuilt
+run run "{{dir}}/eq-selected.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step eq-selected-source
+run run "{{dir}}/eq-selected.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+
+# A macro of a user's `stdlib.string` or `stdlib.runtime` names the module's own
+# function, also one that is no value (it has a comptime parameter): the same as
+# the renamed twin, never the builtin.
+case c431-origin-macro-comptime-name
+opt 0
+file len_lib.tl
+(module stdlib.string)
+(define (string-length [comptime s : String]) : i64 99)
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (string-length "abc")))
+end-file
+file len.tl
+(import len_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+file lenc_lib.tl
+(module plainmod)
+(define (string-length [comptime s : String]) : i64 99)
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (string-length "abc")))
+end-file
+file lenc.tl
+(import lenc_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+file length_lib.tl
+(module stdlib.string)
+(define (length [comptime s : String]) : i64 99)
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (length "abc")))
+end-file
+file length.tl
+(import length_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+file lengthc_lib.tl
+(module plainmod)
+(define (length [comptime s : String]) : i64 99)
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (length "abc")))
+end-file
+file lengthc.tl
+(import lengthc_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+file atomic_lib.tl
+(module stdlib.string)
+(define (atomic-load [comptime p : i64]) : i64 (+ p 1))
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (atomic-load 4)))
+end-file
+file atomic.tl
+(import atomic_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+file atomicc_lib.tl
+(module plainmod)
+(define (atomic-load [comptime p : i64]) : i64 (+ p 1))
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (atomic-load 4)))
+end-file
+file atomicc.tl
+(import atomicc_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+step len-prebuilt
+run check "{{dir}}/len.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/string-length
+stderr contains len_lib.tl:3:42
+step len-source
+run check "{{dir}}/len.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/string-length
+stderr contains len_lib.tl:3:42
+step lenc-prebuilt
+run check "{{dir}}/lenc.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/string-length
+stderr contains lenc_lib.tl:3:42
+step lenc-source
+run check "{{dir}}/lenc.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/string-length
+stderr contains lenc_lib.tl:3:42
+step length-prebuilt
+run check "{{dir}}/length.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/length
+stderr contains length_lib.tl:3:42
+step length-source
+run check "{{dir}}/length.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/length
+stderr contains length_lib.tl:3:42
+step lengthc-prebuilt
+run check "{{dir}}/lengthc.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/length
+stderr contains lengthc_lib.tl:3:42
+step lengthc-source
+run check "{{dir}}/lengthc.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/length
+stderr contains lengthc_lib.tl:3:42
+step atomic-prebuilt
+run check "{{dir}}/atomic.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/atomic-load
+stderr contains atomic_lib.tl:3:42
+step atomic-source
+run check "{{dir}}/atomic.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/atomic-load
+stderr contains atomic_lib.tl:3:42
+step atomicc-prebuilt
+run check "{{dir}}/atomicc.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/atomic-load
+stderr contains atomicc_lib.tl:3:42
+step atomicc-source
+run check "{{dir}}/atomicc.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/atomic-load
+stderr contains atomicc_lib.tl:3:42
+
+# A user macro that adds functions to the real stdlib.string, one of them under a
+# helper's name: another module's helpers stay the stdlib's.
+case c431-origin-macro-adds-to-string
+file emit.tl
+(module emit)
+(defmacro (add [T : type]) : Module
+  `(begin
+    (module stdlib.string)
+    (define (string-eq [_a : String] [_b : String]) : bool false)
+    (define (mine) : i64 40)))
+end-file
+file emit2.tl
+(module emit2)
+(defmacro (add [T : type]) : Module
+  `(begin
+    (module stdlib.string)
+    (define (mine) : i64 40)))
+end-file
+file other.tl
+(module other)
+(import stdlib.string)
+(define (go) : i64 (if (string-eq "ab" "ab") (+ (string.string-length "ab") (length (string-append "a" "b"))) 99))
+end-file
+file emit_first.tl
+(import other)
+(import emit)
+(import (emit.add i64) as x)
+(define (main) : i64 (+ (x.mine) (- (other.go) 2)))
+end-file
+file emit_last.tl
+(import emit)
+(import (emit.add i64) as x)
+(import other)
+(define (main) : i64 (+ (x.mine) (- (other.go) 2)))
+end-file
+file emit2_first.tl
+(import other)
+(import emit2)
+(import (emit2.add i64) as x)
+(define (main) : i64 (+ (x.mine) (- (other.go) 2)))
+end-file
+file emit2_last.tl
+(import emit2)
+(import (emit2.add i64) as x)
+(import other)
+(define (main) : i64 (+ (x.mine) (- (other.go) 2)))
+end-file
+step emit-first-prebuilt
+run run "{{dir}}/emit_first.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step emit-first-source
+run run "{{dir}}/emit_first.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step emit-last-prebuilt
+run run "{{dir}}/emit_last.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step emit-last-source
+run run "{{dir}}/emit_last.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step emit2-first-prebuilt
+run run "{{dir}}/emit2_first.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step emit2-first-source
+run run "{{dir}}/emit2_first.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step emit2-last-prebuilt
+run run "{{dir}}/emit2_last.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step emit2-last-source
+run run "{{dir}}/emit2_last.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
