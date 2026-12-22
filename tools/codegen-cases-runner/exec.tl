@@ -1234,6 +1234,7 @@
   (str_cat.str-cat
     "set -f\n"
     "cc_native_path() { if [ \"$CC_HOST\" = windows ] && command -v cygpath >/dev/null 2>&1; then cygpath -m \"$1\"; else printf '%s\\n' \"$1\"; fi; }\n"
+    "native_kill() { . \"$ROOT/scripts/lib-native-kill.sh\"; native_kill \"$@\"; }\n"
     "cc_link_static() { as \"$1\" -o \"$2.o\" && ld \"$2.o\" -o \"$2\" -static -e _tl_start; }\n"
     "cc_dir_link() { if [ \"$CC_HOST\" = windows ]; then TYPELISP_TEST_JUNCTION_LINK=$(cygpath -aw \"$1\") TYPELISP_TEST_JUNCTION_TARGET=$(cygpath -aw \"$2\") powershell.exe -NoLogo -NoProfile -NonInteractive -Command '$null = New-Item -ItemType Junction -Path $env:TYPELISP_TEST_JUNCTION_LINK -Target $env:TYPELISP_TEST_JUNCTION_TARGET' >/dev/null; else ln -s \"$2\" \"$1\"; fi; }\n"
     "cc_dir_unlink() { if [ \"$CC_HOST\" = windows ]; then TYPELISP_TEST_JUNCTION_LINK=$(cygpath -aw \"$1\") powershell.exe -NoLogo -NoProfile -NonInteractive -Command '[System.IO.Directory]::Delete($env:TYPELISP_TEST_JUNCTION_LINK)' >/dev/null; else rm \"$1\"; fi; }\n"

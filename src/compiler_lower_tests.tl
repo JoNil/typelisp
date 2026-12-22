@@ -24755,8 +24755,12 @@
           0)
         (=
           (array-length (__tl-project-field (__tl-box-place data) pinned-homes))
+          0)
+        (=
+          (array-length
+            (__tl-project-field (__tl-box-place data) storage-root-lent))
           0))
-      "lower-state-new starts all six dense tables empty")
+      "lower-state-new starts all seven dense tables empty")
     (test.assert-true
       (and
         (= (lower.lower-state-storage-root state 0) -1)
@@ -24770,7 +24774,9 @@
         (= (lower.lower-state-storage-raw-view-kind state 0) 0)
         (= (lower.lower-state-storage-raw-view-kind state -1) 0)
         (= (lower.lower-state-home-pin-count state 0) 0)
-        (= (lower.lower-state-home-pin-count state -1) 0))
+        (= (lower.lower-state-home-pin-count state -1) 0)
+        (= (lower.lower-state-storage-lent state 0) 0)
+        (= (lower.lower-state-storage-lent state -1) 0))
       "absent and negative var lookups return default values")
     ;; Zero values in +1 tables must not collide with the 0 absent sentinel,
     ;; and negative values must stay absent without growing empty tables.

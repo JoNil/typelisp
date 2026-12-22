@@ -2431,6 +2431,9 @@
   (storage-roots (__tl_dyn-array i64))
   (storage-root-kinds (__tl_dyn-array i64))
   (storage-root-names (__tl_dyn-array i64))
+  ;; Root -> 1 once a Copy value read out of it stayed in place
+  ;; (`lower-state-storage-lend!`).
+  (storage-root-lent (__tl_dyn-array i64))
   ;; Vars holding a `ptr-read` view (> 0) or fresh unnamed Phi join (< 0: -(min_root + 1)).
   (storage-raw-views (__tl_dyn-array i64))
   ;; The assigned views of this function (see "Assigned views" below).
@@ -2584,6 +2587,7 @@
           (__tl_make-array i64 0)
           -1
           0
+          (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
@@ -14635,6 +14639,17 @@
 ;;     storage it is. Pattern bindings never own a root; they either alias one
 ;;     under the written-roots proof (`lower-bind-owned-pattern-name`) or get
 ;;     their own fresh root.
+;;   * Moving a value hands its storage to a new owner, which may write it by
+;;     another name: a `let` that adopts it, the callee of a by-value argument,
+;;     a `for` over an owned array or a borrowed temporary. No written-name
+;;     proof sees that write. So a root is `lent` from the moment a Copy value
+;;     read out of it stays in place, as a binding or as an operand waiting for
+;;     later ones (`lower-state-storage-lend!`), and a move out of a lent root
+;;     takes a copy instead of the storage (`lower-storage-lent-move?`). A
+;;     value that shares storage is bound before the move is lowered: a name
+;;     that outlives one trip of a loop is bound outside the loop, and a value
+;;     moved inside a loop body belongs to that trip. A move itself never lends:
+;;     its source is dead, so the storage still has one reader.
 (define lower-storage-kind-fresh : i64
   1)
 (define lower-storage-kind-param : i64
@@ -14763,6 +14778,46 @@
         (& (__tl-project-field (__tl-box-place d) storage-root-names))
         r)
       1)))
+
+(define (lower-state-storage-lent [s : LowerState] [r : i64]) : i64
+  (let
+    [d (lower-state-box s)]
+    (lower-state-dense-get
+      (& (__tl-project-field (__tl-box-place d) storage-root-lent))
+      r)))
+
+;; Record that a Copy value of type `ty` read out of the storage `value` points
+;; into stays there while other code runs.
+(define (lower-state-storage-lend!
+  [ctx : tc_core.TcContext]
+  [s : LowerState]
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : unit
+  (match value
+    [(Var id)
+      (let
+        [root : i64 (lower-state-storage-root s id)]
+        (when
+          (and (>= root 0) (lower-type-copyable-borrowed? ctx ty))
+          (let
+            [d (lower-state-box s)]
+            (lower-state-dense-set!
+              (&mut (__tl-project-field (__tl-box-place d) storage-root-lent))
+              root
+              1))))]
+    [_ unit]))
+
+;; Whether moving a value of type `ty` out of `root` must leave the storage
+;; behind: an earlier Copy read still uses it. The operand of a tail call never
+;; asks (`LowerSnapshotMode`): the call ends this activation and its reads.
+(define (lower-storage-lent-move?
+  [ctx : tc_core.TcContext]
+  [s : LowerState]
+  [root : i64]
+  [ty : (& ast.AstType)]) : bool
+  (and
+    (= (lower-state-storage-lent s root) 1)
+    (not (lower-type-copyable-borrowed? ctx ty))))
 
 (define (lower-state-storage-raw-view-note-kind!
   [s : LowerState]
@@ -26914,7 +26969,9 @@
 ;; a later operand naming the root (snapshotted by the evaluation-order proof)
 ;; or rejected by the borrow checker. Globals, heap places, dereferences,
 ;; closure environments and control-flow joins have no root and are
-;; snapshotted into a fresh frame slot.
+;; snapshotted into a fresh frame slot. A callee may write a move-only
+;; parameter, so a move out of lent storage is snapshotted too, whatever the
+;; callee does.
 (define (lower-call-argument-unstable?
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -26931,6 +26988,7 @@
               [root : i64 (lower-state-storage-root state var-id)]
               (and
                 (>= root 0)
+                (not (lower-storage-lent-move? ctx state root ty))
                 ;; A raw view escapes the borrow checker, so another operand
                 ;; may hold a `&mut` path to its storage. Any such path names
                 ;; the root's owner, so a view is stable only if that name is
@@ -27268,8 +27326,6 @@
             [(ast.AstExpr.SpmdReduce _) true]
             [(ast.AstExpr.SpmdScan _) true]
             [(ast.AstExpr.SpmdCompact _) true]
-            [(ast.AstExpr.ForOwnedState _) true]
-            [(ast.AstExpr.ForOwnedStep _) true]
             [(ast.AstExpr.WithResource _)
               (or
                 (not moved?)
@@ -27281,6 +27337,8 @@
                   root
                   budget
                   moved?))]
+            ;; A `for` over an owned array (`ForOwnedState`, `ForOwnedStep`)
+            ;; assigns only its hidden state.
             [_
               (lower-snapshot-writes-root-children?
                 ctx
@@ -28653,8 +28711,9 @@
 
 ;; A call argument that borrows a temporary (section 3.10). The operand is
 ;; evaluated by value into storage that lives until the call returns: an inline
-;; aggregate already denotes its storage, a `String` is its own `str` view, and
-;; any other value is copied into a frame slot. A fixed array passed to a
+;; aggregate stays in its storage if neither the callee nor a later argument can
+;; write a place it was read from, a `String` is its own `str` view, and any
+;; other value is copied into a frame slot. A fixed array passed to a
 ;; `Slice` formal is packed with its length. A cleanup-owning value is cleaned
 ;; after the call returns.
 (define (lower-call-arg-temporary-borrow
@@ -28672,6 +28731,7 @@
         scope.ctx
         (deref arg-ty)
         (& operand))]
+    [mark : i64 (lower-state-next-var state)]
     [lowered : ResultLowerExpr
       (lower-with-expression-source
         state
@@ -28708,7 +28768,29 @@
                   (& value)
                   (& resolved-ty)
                   arg-ty))
-              (LowerExpr.Expr value-state value (deref arg-ty)))]
+              (let
+                [owner : i64 (lower-value-storage-owner value-state (& value))]
+                (if (lower-hidden-owner-keeps-storage!
+                  scope.ctx
+                  value-state
+                  (& value)
+                  (& resolved-ty)
+                  mark
+                  (and
+                    (>= owner 0)
+                    (compiler-lower-function-state-name-written?
+                      (lower-state-function-state value-state)
+                      owner))
+                  (match (lower-type-strip-region-borrowed arg-ty)
+                    [(MutRef _ _) true]
+                    [_ false]))
+                  (LowerExpr.Expr value-state value (deref arg-ty))
+                  (try
+                    (lower-local-storage-value
+                      scope.ctx
+                      value-state
+                      value
+                      (& resolved-ty))))))]
           (match stored
             [(LowerExpr.Expr stored-state reference _)
               (let
@@ -28914,8 +28996,17 @@
     0
     (lower_arg_writeback_vec.new)))
 
+;; What the operands are for. A tail call's callee runs after this frame is
+;; gone, so a copy in the frame would be gone too. `lower-tail-call-unsafe-args?`
+;; has admitted a memory-class operand only as the bare name of a by-value
+;; parameter: its incoming storage is passed on, lent or not, because no read of
+;; this activation is left. A move-only parameter may have been written; if that
+;; left an address into this frame in reach of the call, the backend's
+;; `compiler-ir-blocks-expose-frame-at?` makes it an ordinary call. This holds
+;; for the operands themselves; a call nested in one has a mode of its own.
 (defenum LowerSnapshotMode
   (Call)
+  (TailCall)
   (ExistingDestination)
   (FreshDestination))
 
@@ -28963,7 +29054,15 @@
             ordinary-call?
             (lower-call-argument-unstable? scope.ctx state (& value) ty))))]
     (if (not snapshot?)
-      (ResultLowerExpr.Ok (lower-settle-view-address scope.ctx state value ty))
+      (begin
+        ;; A later operand may move the owner of this one's storage.
+        (when
+          (and
+            (< (+ operand.index 1) args.len)
+            (lower-inline-aggregate-abi-copy-needed? scope.ctx ty))
+          (lower-state-storage-lend! scope.ctx state (& value) ty))
+        (ResultLowerExpr.Ok
+          (lower-settle-view-address scope.ctx state value ty)))
       (lower-snapshot-argument scope.ctx state (& value) ty true))))
 
 (define (lower-typed-args-as-at
@@ -29494,7 +29593,26 @@
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& ast.AstTypeList)]) : ResultLowerArgs
-  (lower-args-as-at scope state (& args) types 0 false false))
+  (lower-args-as-at scope state args types (Call)))
+
+(define (lower-tail-call-args
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [args : (& args ast.AstExprList)]
+  [func-ty : ast.AstType]) : ResultLowerArgs
+  (match (tc_core.tc-type-strip-region
+    (tc_core.tc-resolve-type scope.ctx func-ty))
+    [(Func param-types _)
+      (lower-args-as-at
+        scope
+        state
+        args
+        (&
+          (tc_core.tc-resolve-type-list
+            scope.ctx
+            (tc_core.tc-context-type-list scope.ctx param-types)))
+        (TailCall))]
+    [_ (lower-args scope state (deref args))]))
 
 ;; Every constructor operand must be a value before destination writes start.
 ;; The last memory aggregate may alias an earlier destination field too; a
@@ -29504,7 +29622,7 @@
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& ast.AstTypeList)]) : ResultLowerArgs
-  (lower-args-as-at scope state (& args) types 0 true false))
+  (lower-args-as-at scope state args types (ExistingDestination)))
 
 ;; A constructor whose destination is reserved after its operands are
 ;; evaluated: no operand can alias that fresh storage, so an operand needs a
@@ -29515,18 +29633,14 @@
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& ast.AstTypeList)]) : ResultLowerArgs
-  (lower-args-as-at scope state (& args) types 0 true true))
+  (lower-args-as-at scope state args types (FreshDestination)))
 
-;; `writes` is the `lower-operand-snapshot` status of the arguments from
-;; `index` on.
 (define (lower-args-as-at
   [scope : LowerExprScope]
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& types ast.AstTypeList)]
-  [index : i64]
-  [snapshot-final? : bool]
-  [fresh-destination? : bool]) : ResultLowerArgs
+  [snapshot-mode : LowerSnapshotMode]) : ResultLowerArgs
   (let
     [wb : lower_arg_writeback_vec.Vec (lower_arg_writeback_vec.with-capacity 0)]
     (lower-typed-args-as-at
@@ -29534,13 +29648,9 @@
       state
       args
       types
-      index
+      0
       false
-      (if snapshot-final?
-        (if fresh-destination?
-          (FreshDestination)
-          (ExistingDestination))
-        (Call))
+      snapshot-mode
       (&mut wb))))
 
 ;; Mutable-reference formals need call-aware lowering for writebacks.
@@ -31260,6 +31370,91 @@
       [(Var name) name]
       [_ -1])))
 
+;; Whether a compiler-made owner of a value of type `ty` may hold it where it
+;; already is, in the storage `value` points into, instead of in a copy: the
+;; storage is a temporary the value's own expression made (an unnamed root from
+;; `mark` on), or neither side can change it for the other. `source-written?` says that the
+;; storage's owning name may be written while the value lives, `written?` that
+;; the new owner may write it. Sharing lends a Copy value's storage; a moved
+;; value takes its storage over.
+(define (lower-hidden-owner-keeps-storage!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]
+  [mark : i64]
+  [source-written? : bool]
+  [written? : bool]) : bool
+  (or
+    (not (lower-inline-aggregate-abi-copy-needed? ctx ty))
+    (>= (lower-fresh-root-min state value false) mark)
+    (let
+      [root : i64
+        (match value
+          [(Var id) (lower-state-storage-root state id)]
+          [_ -1])]
+      [keeps? : bool
+        (and
+          (>= root 0)
+          (lower-state-raw-address-free? state)
+          (not source-written?)
+          (not (lower-storage-lent-move? ctx state root ty))
+          (or
+            (not written?)
+            (and
+              (not (lower-type-copyable-borrowed? ctx ty))
+              (!=
+                (lower-state-storage-root-kind state root)
+                lower-storage-kind-param))))]
+      (when keeps? (lower-state-storage-lend! ctx state value ty))
+      keeps?)))
+
+;; The name owning the storage `value` points into, or -1.
+(define (lower-value-storage-owner
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]) : i64
+  (match value
+    [(Var id)
+      (let
+        [root : i64 (lower-state-storage-root state id)]
+        (if (< root 0)
+          -1
+          (lower-state-storage-root-name state root)))]
+    [_ -1]))
+
+;; The array a `for` over an owned array visits, in storage the body cannot
+;; change (SPEC: the array evaluates into hidden loop state).
+(define (lower-for-owned-source
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [source-id : i64]
+  [body-id : i64]) : ResultLowerExpr
+  (let
+    [mark : i64 (lower-state-next-var state)]
+    (match (try (lower-expr-id scope state source-id))
+      [(Expr source-state value ty)
+        (let
+          [owner : i64 (lower-value-storage-owner source-state (& value))]
+          [budget : i64 lower-snapshot-scan-budget]
+          (if (lower-hidden-owner-keeps-storage!
+            scope.ctx
+            source-state
+            (& value)
+            (& ty)
+            mark
+            (and
+              (>= owner 0)
+              (lower-snapshot-writes-root?
+                scope.ctx
+                scope.type-env
+                body-id
+                owner
+                (&mut budget)
+                false))
+            false)
+            (Ok (Expr source-state value ty))
+            (lower-local-storage-value scope.ctx source-state value (& ty))))])))
+
 (define (lower-for-owned-state
   [scope : LowerExprScope]
   [state : LowerState]
@@ -31276,7 +31471,7 @@
           scope.ctx
           source-id
           "lower: invalid scalar for owned-array state names"))
-      (match (try (lower-expr-id scope state source-id))
+      (match (try (lower-for-owned-source scope state source-id body-id))
         [(Expr source-state source-value source-ty)
           (match (lower-state-alloc-var source-state)
             [(Alloc source-allocated source-var)
@@ -32479,6 +32674,16 @@
                               left-box
                               right-box))))
                         [(LowerExpr.Expr snapshot-state snapshot-value _)
+                          ;; The right operand may move the left one's owner.
+                          (when
+                            (lower-inline-aggregate-abi-copy-needed?
+                              scope.ctx
+                              (& left-value-ty))
+                            (lower-state-storage-lend!
+                              scope.ctx
+                              snapshot-state
+                              (& snapshot-value)
+                              (& left-value-ty)))
                           (match (try
                             (lower-expr-expected-id
                               scope
@@ -39101,24 +39306,6 @@
                 (lower-state-emit-at-id ctx allocated instr origin)
                 (Var var-id)
                 result-ty)))])]))
-
-(define (lower-indirect-call-args
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [args : ast.AstExprList]
-  [func-ty : ast.AstType]) : ResultLowerArgs
-  (match (tc_core.tc-type-strip-region
-    (tc_core.tc-resolve-type scope.ctx func-ty))
-    [(Func param-types _)
-      (lower-args-as
-        scope
-        state
-        args
-        (&
-          (tc_core.tc-resolve-type-list
-            scope.ctx
-            (tc_core.tc-context-type-list scope.ctx param-types))))]
-    [_ (lower-args scope state args)]))
 
 (define (lower-indirect-call-args-with-writebacks
   [scope : LowerExprScope]
@@ -46585,7 +46772,8 @@
 ;; A `let` initialized by moving a whole move-only binding may take over its
 ;; storage instead of copying it (move elision): the graph has checked that the
 ;; moved binding is never read again, and the written-roots scan shows it is
-;; never reassigned, so no other name reaches that storage afterwards. A view's
+;; never reassigned, so no other name reaches that storage afterwards, unless an
+;; earlier Copy read still uses it (`lower-storage-lent-move?`). A view's
 ;; storage is another binding's, whose name must not be written either. A raw
 ;; address escaping the body could still reach it, so the body must have none.
 ;; A parameter's incoming storage (a `param` root) never qualifies: a by-value
@@ -46627,20 +46815,23 @@
   (and
     (>= root 0)
     (!= (lower-state-storage-root-kind state root) lower-storage-kind-param)
+    (not (lower-storage-lent-move? ctx state root ty))
     (not (lower-type-copyable-borrowed? ctx ty))
     (lower-state-raw-address-free? state)))
 
 ;; Whether a `let` or `with` binding `name` holds its initializer's value where
 ;; that value already is, whatever its type. Otherwise the binding needs storage
 ;; of its own, unless it takes over a moved value's.
-(define (lower-binding-keeps-storage?
+(define (lower-binding-keeps-storage!
+  [ctx : tc_core.TcContext]
   [state : LowerState]
   ;; The bindings around the initializer.
   [env : (& sym_i64_env.SymI64Env)]
   [name : i64]
   ;; The first variable the initializer could have made.
   [init-mark : i64]
-  [var-id : i64]) : bool
+  [var-id : i64]
+  [ty : (& ast.AstType)]) : bool
   (or
     ;; An initializer whose value points into fresh storage reserved while
     ;; lowering this very initializer cannot be reached by any other live
@@ -46658,8 +46849,9 @@
           (< (lower-state-storage-root-name state root) 0)
           (lower-state-raw-address-free? state))))
     ;; Existing storage no one writes: the binding may share it under the same
-    ;; proof as a pattern binding. It does not become the storage's owner.
-    (lower-binding-may-alias-storage? state name var-id)))
+    ;; proof as a pattern binding. It does not become the storage's owner, and
+    ;; a Copy value lends the storage.
+    (lower-binding-shares-storage! ctx state name var-id ty)))
 
 ;; --- binding alias proof (#7900) -----------------------------------------------
 ;; A let binding of a memory-class value read from existing storage may share
@@ -47275,12 +47467,14 @@
                       [(Err _) false]))
                   (lower-inline-aggregate-abi-copy-needed? ctx (& init-ty)))
                 (lower-bind-view ctx init-state name id (& init-ty))]
-              [(lower-binding-keeps-storage?
+              [(lower-binding-keeps-storage!
+                  ctx
                   init-state
                   (& env)
                   name
                   init-mark
-                  id)
+                  id
+                  (& init-ty))
                 (ResultLowerExpr.Ok
                   (LowerExpr.Expr init-state init-value init-ty))]
               [(lower-let-may-adopt-moved-storage?
@@ -47738,12 +47932,14 @@
         (if (match (& value)
           [(Var id)
             (or
-              (lower-binding-keeps-storage?
+              (lower-binding-keeps-storage!
+                scope.ctx
                 init-state
                 (& scope.env)
                 name
                 init-mark
-                id)
+                id
+                (& init-ty))
               ;; A branch whose arms each made a temporary.
               (>= (lower-fresh-root-min init-state (& value) false) init-mark)
               ;; A `set!` of the binding may leave the moved value's storage
@@ -68110,7 +68306,8 @@
 ;; instead of copying it: the storage has a root, the body has no escaping raw
 ;; addresses, and the written-roots scan shows that neither `name` nor the
 ;; root's owner is ever written. Then nothing writes the storage while the
-;; binding lives (every other alias exists only under this same proof), so the
+;; binding lives (every other alias exists only under this same proof, and a
+;; move leaves lent storage alone, `lower-binding-shares-storage!`), so the
 ;; shared storage always holds the bound value.
 (define (lower-binding-may-alias-storage?
   [state : LowerState]
@@ -68132,6 +68329,19 @@
         (< root-name 0)
         (not
           (compiler-lower-function-state-name-written? function-state root-name))))))
+
+;; Whether `name` shares the storage `var-id` points into. A Copy value of type
+;; `ty` that does lends that storage, so a later move of its owner leaves it.
+(define (lower-binding-shares-storage!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [name : i64]
+  [var-id : i64]
+  [ty : (& ast.AstType)]) : bool
+  (let
+    [shares? : bool (lower-binding-may-alias-storage? state name var-id)]
+    (when shares? (lower-state-storage-lend! ctx state (& (Var var-id)) ty))
+    shares?))
 
 ;; A by-value pattern binding owns its payload (SPEC 4.x, "match
 ;; scrutinees"): a write through the binding must not reach the scrutinee, and
@@ -68234,7 +68444,7 @@
         (Err
           (lower-err
             "lower: pattern binding copy did not materialize a variable"))])
-    (if (lower-binding-may-alias-storage? state name var-id)
+    (if (lower-binding-shares-storage! scope.ctx state name var-id (& ty))
       (ResultLowerEnv.Ok
         (lower-mark-loop-borrowed-home! scope.ctx state name var-id (& ty))
         (sym_i64_env.sym-i64-bind-id scope.env name var-id)
@@ -71934,22 +72144,10 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [name : i64]
-  [args : ast.AstExprList]) : ResultLowerArgs
+  [args : (& ast.AstExprList)]) : ResultLowerArgs
   (match (lower-scope-lookup-type-id scope state name)
-    [(Ok fn-ty)
-      (match (tc_core.tc-type-strip-region
-        (tc_core.tc-resolve-type scope.ctx fn-ty))
-        [(Func param-types _)
-          (lower-args-as
-            scope
-            state
-            args
-            (&
-              (tc_core.tc-resolve-type-list
-                scope.ctx
-                (tc_core.tc-context-type-list scope.ctx param-types))))]
-        [_ (lower-args scope state args)])]
-    [(Err _) (lower-args scope state args)]))
+    [(Ok fn-ty) (lower-tail-call-args scope state args fn-ty)]
+    [(Err _) (lower-args scope state (deref args))]))
 
 (define (lower-tail-call-indirect-supported?
   [scope : LowerExprScope]
@@ -72026,10 +72224,10 @@
                     (& args)))])]
           (match captured-func
             [(Expr func-state func-value lowered-func-ty)
-              (match (lower-indirect-call-args
+              (match (lower-tail-call-args
                 scope
                 func-state
-                args
+                (& args)
                 lowered-func-ty)
                 [(Ok args-state values)
                   (match (lower-tail-call-prepend-current-sret-arg
@@ -73156,7 +73354,7 @@
                 ;; returns and may need cleanup afterwards, so the call cannot
                 ;; replace the frame.
                 (not (lower-call-args-borrow-temporary? scope (& args))))
-              (match (lower-tail-call-args-for-target scope state name args)
+              (match (lower-tail-call-args-for-target scope state name (& args))
                 [(ResultLowerArgs.Ok args-state values)
                   (match (lower-tail-call-prepend-current-sret-arg
                     scope.ctx
