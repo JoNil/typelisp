@@ -44740,6 +44740,27 @@
 ;;   6 gep 16, bound = length of the walked array
 ;;   7 gep 16, bound = length of another array
 ;;   8 sum + 3 under `le`
+;;   9 sum + 3, preheader is the function's first block, whose only branch in is
+;;     a later `lt seed, n`: the call edge proves nothing
+(define (opt-lftr-called-entry-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @lftr_called_entry(n=%0:i64, s=%1:i64, q=%2:i64) -> i64 vars 16 {
+     outer:
+     jump loop
+     loop:
+     %3 = phi [%1, outer], [%5, loop] : i64
+     %4 = phi [%2, outer], [%6, loop] : i64
+     %5 = add %3, 1 : i64
+     %6 = add %4, 3 : i64
+     %7 = lt %5, %0 : i64
+     branch %7, loop, latch
+     latch:
+     %9 = lt %1, %0 : i64
+     branch %9, outer, exit
+     exit:
+     return 0
+     }"))
+
 (define (opt-lftr-wrap-function [mode : i64]) : ir.CompilerIrFunction
   (let
     [pointer? : bool (and (>= mode 4) (<= mode 7))]
@@ -44796,9 +44817,12 @@
          }"))))
 
 (define (compiler-optimize-lftr-wrap-self-test) : i64
-  (for [mode (iterator.range 0 9)]
+  (for [mode (iterator.range 0 10)]
     (let
-      [func (opt-lftr-wrap-function mode)]
+      [func
+        (if (= mode 9)
+          (opt-lftr-called-entry-function)
+          (opt-lftr-wrap-function mode))]
       [uses : opt.OptUseCache (opt.opt-use-cache-new)]
       [out
         (match (opt.opt-lftr-function-with-context-result
@@ -57428,6 +57452,8 @@ exit:
 ;;   2 the seed is a phi, proven below the bound on both of its edges: as 1
 ;;   3 one of those edges proves nothing: as 0
 ;;   4 `le i + 2, n`, whose sum can wrap: not unrolled
+;;   5 entered from the function's first block, whose only branch in is a later
+;;     `lt s, n`: the call edge proves nothing, as 0
 (define (opt-unroll-mb-entry-function [mode : i64]) : ir.CompilerIrFunction
   (irt.func
     (str_cat.str-cat
@@ -57436,24 +57462,29 @@ exit:
        %4 = gep %2, %3 : i64\n"
       (cond
         [(or (= mode 0) (= mode 4)) "jump other\n"]
+        [(= mode 5) "jump h__bce_fast\n"]
         [else "%5 = lt %1, %0 : i64\nbranch %5, other, exit\n"])
-      "other:
+      (if (= mode 5)
+        "h__bce_fast:
+       %9 = phi [%1, entry], [%15, l__bce_fast] : i64\n"
+        (str_cat.str-cat
+          "other:
        %6 = add %1, 1 : i64\n"
-      (if (= mode 2)
-        "%7 = lt %6, %0 : i64\nbranch %7, step, pre\n"
-        "%7 = lt %3, 9 : i64\nbranch %7, step, pre\n")
-      "step:
+          (if (= mode 2)
+            "%7 = lt %6, %0 : i64\nbranch %7, step, pre\n"
+            "%7 = lt %3, 9 : i64\nbranch %7, step, pre\n")
+          "step:
        jump pre
        pre:
        %8 = phi [%1, other], ["
-      (if (>= mode 2)
-        "%6"
-        "%1")
-      ", step] : i64
+          (if (>= mode 2)
+            "%6"
+            "%1")
+          ", step] : i64
        jump h__bce_fast
        h__bce_fast:
-       %9 = phi [%8, pre], [%15, l__bce_fast] : i64
-       %10 = load %4 : i64
+       %9 = phi [%8, pre], [%15, l__bce_fast] : i64\n"))
+      "%10 = load %4 : i64
        %11 = lt 7, %10 : i64
        branch %11, t__bce_fast, e__bce_fast
        t__bce_fast:
@@ -57469,13 +57500,18 @@ exit:
       (if (= mode 4)
         "%16 = add %15, 1 : i64\n%17 = le %16, %0 : i64\n"
         "%17 = lt %15, %0 : i64\n")
-      "branch %17, h__bce_fast, exit
-       exit:
+      (if (= mode 5)
+        "branch %17, h__bce_fast, again
+       again:
+       %18 = lt %1, %0 : i64
+       branch %18, entry, exit\n"
+        "branch %17, h__bce_fast, exit\n")
+      "exit:
        return 0
        }")))
 
 (define (compiler-optimize-unroll-mb-entry-self-test) : i64
-  (for [mode (iterator.range 0 5)]
+  (for [mode (iterator.range 0 6)]
     (let
       [func (opt-unroll-mb-entry-function mode)]
       [out
@@ -57503,7 +57539,7 @@ exit:
               4))
           (=
             tests
-            (if (or (= mode 0) (= mode 3))
+            (if (or (= mode 0) (= mode 3) (= mode 5))
               1
               0)))
         (return (+ mode 1)))))

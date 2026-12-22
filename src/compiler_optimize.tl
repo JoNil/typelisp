@@ -41731,7 +41731,8 @@
 ;; is `label` itself when it defines neither operand (a back edge into their
 ;; definition would speak of the previous trip's values). For a phi `lhs` it is
 ;; the phi's own block, reading each edge's input: that fact holds for as long as
-;; the phi does if `rhs` never changes, as a parameter or a literal.
+;; the phi does if `rhs` never changes, as a parameter or a literal. The
+;; function's first block is no such merge: the call itself enters it too.
 (define (opt-loop-entry-proves?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [label : i64]
@@ -41784,6 +41785,7 @@
         (or
           (<= fuel 0)
           (= (opt-label-count preds) 0)
+          (= merge (opt-cfg-entry-label blocks))
           (and (not through-phi?) (or (= low-home label) (= high-home label))))
         (return false))
       (for [k (iterator.range 0 (opt-label-count preds))]
