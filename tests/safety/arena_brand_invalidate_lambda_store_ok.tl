@@ -1,5 +1,5 @@
-;; #9256: a lambda captures by value, so its store of `v` goes into its own
-;; copy of `bx`. The body's `bx` still refers to `z` when it is read after the
+;; #9256: a lambda captures by value, so its local copy of `bx` holds `v` and
+;; never reaches the enclosing binding. The body's `bx` still refers to `z` when it is read after the
 ;; arena ends.
 (import stdlib.arena)
 
@@ -18,7 +18,8 @@
     [bx : (RefBox y) (RefBox (& z))]
     [k : i64
       ((lambda () : i64
-          (begin
+          (let
+            [bx bx]
             (set! bx.value v)
             0)))]
     (begin
