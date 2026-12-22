@@ -712,26 +712,10 @@
   (source-release-expr-storage-arena i64)
   (source-release-type-storage-arena i64)
   (frontend-release-arena i64)
-  (frontend-released bool)
-  (rolled-over bool)
-  (deferred bool)
-  (deferred-expr-capacity i64)
-  (deferred-type-capacity i64))
+  (frontend-released bool))
 
 (define (compiler-lower-checked-pools-state-empty) : CompilerLowerCheckedPoolsState
-  (CompilerLowerCheckedPoolsState
-    false
-    false
-    (NoContext)
-    0
-    0
-    0
-    0
-    false
-    false
-    false
-    0
-    0))
+  (CompilerLowerCheckedPoolsState false false (NoContext) 0 0 0 0 false))
 
 (defstruct CompilerLowerState
   (address i64))
@@ -1387,21 +1371,9 @@
                 handoff.source-release-type-storage-arena
                 (hash.combine
                   handoff.frontend-release-arena
-                  (hash.combine
-                    (if handoff.frontend-released
-                      1
-                      0)
-                    (hash.combine
-                      (if handoff.rolled-over
-                        1
-                        0)
-                      (hash.combine
-                        (if handoff.deferred
-                          1
-                          0)
-                        (hash.combine
-                          handoff.deferred-expr-capacity
-                          handoff.deferred-type-capacity)))))))))))))
+                  (if handoff.frontend-released
+                    1
+                    0))))))))))
 
 (define (compiler-lower-structural-session-fingerprint
   [session : cis.InternStructuralSessionHandle]) : i64
@@ -3228,11 +3200,7 @@
       source-release-expr-storage-arena
       source-release-type-storage-arena
       frontend-release-arena
-      false
-      false
-      false
-      0
-      0)))
+      false)))
 
 (define (compiler-lower-checked-dest-pools-clear!
   [lower-state : CompilerLowerState]) : unit
@@ -3267,82 +3235,12 @@
     [(Context pools) pools]
     [(NoContext) (io.panic "lower: checked-pool handoff has no active context")]))
 
-(define (lower-checked-dest-pools-materialize-deferred!
-  [lower-state : CompilerLowerState]) : unit
-  (let
-    [handoff : CompilerLowerCheckedPoolsState
-      (compiler-lower-state-checked-pools lower-state)]
-    (if handoff.deferred
-      (let
-        [dest-arena : i64 (arena.tl_arena_make)]
-        [dest-pools : ast.AstNodePoolContext
-          (ast.ast-node-pool-context-new-with-capacities-in-arena
-            handoff.deferred-expr-capacity
-            handoff.deferred-type-capacity
-            dest-arena)]
-        (set! handoff.context (Context dest-pools))
-        (set! handoff.deferred false)
-        (compiler-lower-state-set-checked-pools! lower-state handoff))
-      unit)))
-
 (define (compiler-lower-checked-dest-pools-current
   [lower-state : CompilerLowerState]) : ast.AstNodePoolContext
-  ;; The post-macro destination is intentionally absent during the macro
-  ;; walk. Materialize it only when the caller is ready to compact, after
-  ;; macro-owned scratch generations have already been released.
-  (lower-checked-dest-pools-materialize-deferred! lower-state)
   (let
     [handoff : CompilerLowerCheckedPoolsState
       (compiler-lower-state-checked-pools lower-state)]
-    [pools : ast.AstNodePoolContext
-      (compiler-lower-checked-pools-context handoff)]
-    pools))
-
-(define (compiler-lower-checked-dest-pools-abort-uncommitted!
-  [lower-state : CompilerLowerState]) : unit
-  (let
-    [handoff : CompilerLowerCheckedPoolsState
-      (compiler-lower-state-checked-pools lower-state)]
-    [macro-frontend-arena : i64
-      (if handoff.rolled-over
-        handoff.frontend-release-arena
-        0)]
-    (when
-      handoff.rolled-over
-      ;; Rollover installs the macro frontend as the active allocation arena.
-      ;; Move back to the driver's surviving first destination before releasing
-      ;; either abort-owned generation; otherwise the frontend destroy leaves a
-      ;; dangling current arena for the next pool-context installation.
-      (unless
-        (> handoff.source-release-arena 0)
-        (io.panic "compiler lower abort: missing surviving source arena"))
-      (unsafe
-        (arena.tl_arena_set handoff.source-release-arena))
-      ;; The driver's original destination is the compact macro source after a
-      ;; rollover. Release a materialized second destination here; if expansion
-      ;; failed before demand, it never existed. The driver then releases the
-      ;; original source through its stable owner.
-      (if handoff.deferred
-        unit
-        (let
-          [owned-dest-pools : ast.AstNodePoolContext
-            (compiler-lower-checked-pools-context handoff)]
-          [dest-pools : ast.AstNodePoolContext owned-dest-pools]
-          (ast.ast-node-pool-context-destroy-storage! dest-pools)
-          (unsafe
-            (arena.tl_arena_destroy
-              (ast.ast-node-pool-context-base-arena dest-pools)))))
-      ;; Rollover cut a fresh arena for macro-owned list spines after the
-      ;; original frontend was retired. Neither the driver nor its stable
-      ;; first destination owns that arena, so abort must release it here.
-      (if (= macro-frontend-arena 0)
-        unit
-        (unsafe
-          (arena.tl_arena_destroy macro-frontend-arena))))
-    ;; Abort is a terminal transition. Remove every borrowed arena/context and
-    ;; capacity even when no rollover occurred; the driver retains ownership
-    ;; of its original destination and releases it separately.
-    (compiler-lower-checked-dest-pools-clear! lower-state)))
+    (compiler-lower-checked-pools-context handoff)))
 
 (define (lower-checked-dest-pools-deactivate-after-commit!
   [lower-state : CompilerLowerState]) : unit
@@ -3353,86 +3251,6 @@
       handoff.committed
       (set! handoff.active false)
       (compiler-lower-state-set-checked-pools! lower-state handoff))))
-
-(define (lower-checked-dest-pools-rollover-for-macro!
-  [lower-state : CompilerLowerState]) : unit
-  (let
-    [handoff : CompilerLowerCheckedPoolsState
-      (compiler-lower-state-checked-pools lower-state)]
-    (if handoff.committed
-      (let
-        [owned-source-pools : ast.AstNodePoolContext
-          (compiler-lower-checked-pools-context handoff)]
-        [source-pools : ast.AstNodePoolContext owned-source-pools]
-        [source-arena : i64 (ast.ast-node-pool-context-base-arena source-pools)]
-        [expr-capacity : i64
-          (ast.ast-node-pool-context-expr-capacity source-pools)]
-        [type-capacity : i64
-          (ast.ast-node-pool-context-type-capacity source-pools)]
-        [macro-frontend-arena : i64 (arena.tl_arena_make)]
-        ;; The first compact generation is now the macro walk's read/write
-        ;; source. Keep macro-owned lists in a fresh frontend arena. Defer the
-        ;; second compact generation until expansion returns so its empty
-        ;; backing arrays do not overlap the whole macro walk.
-        (set! handoff.deferred-expr-capacity expr-capacity)
-        (set! handoff.deferred-type-capacity type-capacity)
-        (set! handoff.deferred true)
-        (set! handoff.source-release-arena source-arena)
-        (set!
-          handoff.source-release-expr-storage-arena
-          (ast.ast-node-pool-context-expr-storage-arena source-pools))
-        (set!
-          handoff.source-release-type-storage-arena
-          (ast.ast-node-pool-context-type-storage-arena source-pools))
-        (set! handoff.frontend-release-arena macro-frontend-arena)
-        ;; The driver's original frontend has already been retired. Preserve
-        ;; that fact so an error between the two compactions restores allocation
-        ;; to the caller arena rather than to the unmapped original frontend.
-        (set! handoff.frontend-released true)
-        (set! handoff.committed false)
-        (set! handoff.rolled-over true)
-        (set! handoff.active true)
-        (compiler-lower-state-set-checked-pools! lower-state handoff)
-        (unsafe
-          (arena.tl_arena_set macro-frontend-arena)))
-      unit)))
-
-;; Macro expansion rebuilt only temporary list spines and proved that every
-;; retained declaration/path/node is still the first compact generation.  Drop
-;; the macro frontend, cancel the deferred second destination, and make that
-;; generation the driver's committed result.
-(define (lower-checked-dest-pools-retain-macro-source!
-  [lower-state : CompilerLowerState]
-  [source-pools : ast.AstNodePoolContext]) : unit
-  (let
-    [handoff : CompilerLowerCheckedPoolsState
-      (compiler-lower-state-checked-pools lower-state)]
-    (if (and handoff.active handoff.rolled-over)
-      (let
-        [macro-frontend-arena : i64 handoff.frontend-release-arena]
-        [source-arena : i64 (ast.ast-node-pool-context-base-arena source-pools)]
-        (unsafe
-          (arena.tl_arena_set source-arena))
-        (set! handoff.context (Context source-pools))
-        (unsafe
-          (ast.ast-node-pool-context-install! source-pools))
-        (if (= macro-frontend-arena 0)
-          unit
-          (unsafe
-            (arena.tl_arena_destroy macro-frontend-arena)))
-        (set! handoff.source-release-arena 0)
-        (set! handoff.source-release-expr-storage-arena 0)
-        (set! handoff.source-release-type-storage-arena 0)
-        (set! handoff.frontend-release-arena 0)
-        (set! handoff.deferred false)
-        (set! handoff.deferred-expr-capacity 0)
-        (set! handoff.deferred-type-capacity 0)
-        (set! handoff.rolled-over false)
-        (set! handoff.committed true)
-        (set! handoff.active false)
-        (set! handoff.frontend-released true)
-        (compiler-lower-state-set-checked-pools! lower-state handoff))
-      unit)))
 
 (define (lower-copy-string-into-pools
   [text : String]
@@ -3510,14 +3328,10 @@
         [final-type-state : ast.AstTypeNodePoolState
           (ast.ast-type-pool-cell-read pools.type-pool)]
         (set! handoff.committed true)
-        (set! handoff.rolled-over false)
         (set! handoff.source-release-arena 0)
         (set! handoff.source-release-expr-storage-arena 0)
         (set! handoff.source-release-type-storage-arena 0)
         (set! handoff.frontend-release-arena 0)
-        (set! handoff.deferred false)
-        (set! handoff.deferred-expr-capacity 0)
-        (set! handoff.deferred-type-capacity 0)
         (unsafe
           (arena.tl_arena_set dest-arena))
         ;; `ast-program-compact-with-pools` and the original destination both
@@ -80183,11 +79997,12 @@
   (cache-scope String)
   (paths ast.AstDeclPathList))
 
+;; Copy the expanded program, without its spent macros, into the checked pools.
 (define (lower-driver-compact-and-detach-pools
   [lower-state : CompilerLowerState]
+  [job-state : tc_core.TcJobState]
   [src-pools : ast.AstNodePoolContext]
   [detach? : bool]
-  [keep-retained? : bool]
   [program : ast.AstProgram]
   [entry-path : String]
   [source-root : String]
@@ -80195,12 +80010,21 @@
   [paths : ast.AstDeclPathList]) : LowerDriverDetachedPayload
   (if detach?
     (let
+      [live : tc_core.MacroSegmentedProgramFlatView
+        (match program
+          [(Program decls)
+            (tc_core.macro-program-drop-spent
+              job-state
+              (ast.ast-node-pool-context-expr-segment-bases src-pools)
+              (deref decls)
+              paths)])]
+      [live-program : ast.AstProgram (ast.ast-program live.decls)]
       [compaction : ast.AstProgramCompaction
         (ast.ast-program-compact-with-pools
           src-pools
           (compiler-lower-checked-dest-pools-current lower-state)
-          (& program)
-          keep-retained?)]
+          (& live-program)
+          true)]
       [out-pools : ast.AstNodePoolContext
         (match (& compaction)
           [(AstProgramCompaction _ pools)
@@ -80209,7 +80033,7 @@
         (match compaction
           [(AstProgramCompaction out _) out])]
       ;; The copy keeps every declaration's slot, and so its source position.
-      (match (& program)
+      (match (& live-program)
         [(Program source)
           (match (& out-program)
             [(Program out)
@@ -80223,7 +80047,7 @@
         (lower-copy-string-into-pools entry-path out-pools)
         (lower-copy-string-into-pools source-root out-pools)
         (lower-copy-string-into-pools cache-scope out-pools)
-        (lower-copy-paths-into-pools paths out-pools)))
+        (lower-copy-paths-into-pools live.paths out-pools)))
     (LowerDriverDetachedPayload
       src-pools
       program
@@ -80544,15 +80368,8 @@
         prev-module-id)
       result)))
 
-(define (lower-program-has-module-macro-import? [program : (& ast.AstProgram)]) : bool
-  (match program
-    [(Program decls)
-      (any? [i (iterator.range 0 (ast.ast-decl-list-len decls))]
-        (tc_core.macro-decl-module-import-placeholder?
-          (ast.ast-decl-list-ref decls i)))]))
-
-;; Staged driver pipeline: generate -> pre-macro detach -> macro-expand ->
-;; post-macro detach -> specialize -> prune -> typecheck -> lower.
+;; Staged driver pipeline: generate -> macro-expand -> detach -> specialize ->
+;; prune -> typecheck -> lower.
 (define (lower-driver-run-program
   [driver : (LowerDriverContext load prefix)]
   [intern-state : ci.InternCompatState]
@@ -80603,218 +80420,141 @@
       (match generated-result
         [(Ok generated generated-paths)
           (let
-            [checked-pools? : bool
+            [checked-detach? : bool
               (compiler-lower-checked-dest-pools-active? driver.lower-state)]
-            ;; A module-macro import guarantees a structural change. Expand it
-            ;; in the load pools and keep the frontend alive for borrowed include
-            ;; data until the final copy. Other programs can retire the frontend
-            ;; early and retain the first compacted AST on an unchanged walk.
-            [detach-before-macro? : bool
-              (and
-                checked-pools?
-                (not (lower-program-has-module-macro-import? (& generated))))]
-            [pre-macro : LowerDriverDetachedPayload
-              (lower-driver-compact-and-detach-pools
-                driver.lower-state
-                driver.pools
-                detach-before-macro?
-                false
-                generated
-                entry-path
-                source-root
-                cache-scope
-                generated-paths)]
-            (match pre-macro
-              [(LowerDriverDetachedPayload
-                pre-pools
-                pre-program
-                pre-entry-path
-                pre-source-root
-                pre-cache-scope
-                pre-paths)
-                (when
-                  checked-pools?
-                  (lower-clear-macro-expanded-source-caches-into-pools!
-                    driver.job-state
-                    pre-pools)
-                  (load.compiler-load-session-state-program-cache-clear!
-                    driver.load-state)
-                  (load.compiler-load-session-state-runtime-prelude-cache-clear!
-                    driver.load-state)
-                  (tc_core.tc-prefix-snapshot-cache-clear-for-state!
-                    driver.prefix-cache))
-                (when
-                  detach-before-macro?
-                  (lower-checked-dest-pools-commit!
-                    driver.lower-state
-                    pre-pools))
-                (let
-                  [committed-macro-pools : ast.AstNodePoolContext
-                    (if detach-before-macro?
-                      (compiler-lower-checked-dest-pools-current
-                        driver.lower-state)
-                      pre-pools)]
-                  (when
-                    detach-before-macro?
-                    (lower-checked-dest-pools-rollover-for-macro!
-                      driver.lower-state))
-                  (cfg
-                    compile-profile
-                    (compiler-lower-profile-finish
-                      driver.lower-state
-                      "macro_handoff"))
-                  (cfg
-                    (any compile-profile test)
-                    (compiler-lower-profile-reset! driver.lower-state)
-                    unit)
-                  (cfg
-                    compile-profile
-                    (compiler-lower-profile-start driver.lower-state))
-                  (cfg
-                    embedded-stdlib-tlci
-                    (embedded_tlci.compiler-embedded-stdlib-tlci-group-cache-scope-enter!))
-                  (let
-                    [expanded-result : tc_core.ResultMacroExpand
-                      (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
-                        driver.load-state
-                        pre-program
-                        pre-paths
-                        committed-macro-pools
-                        driver.source-names
-                        driver.job-state
-                        stdlib-roots
-                        (& pre-source-root)
-                        cfgs
-                        (&mut (__tl-box-place intern-box)))]
-                    [macro-result : tc_core.ResultMacroExpand
-                      (post-expand expanded-result)]
-                    (ci.intern-compat-state-capture-from-globals!
-                      (&mut (__tl-box-place intern-box)))
-                    (let
-                      [result : ResultCompilerLower
-                        (match macro-result
-                          [(Ok expanded expanded-paths)
-                            (cfg
-                              compile-profile
-                              (begin
-                                (compiler-lower-profile-finish
-                                  driver.lower-state
-                                  "macro_expand")
-                                (compiler-lower-profile-pools
-                                  "macro_expand"
-                                  committed-macro-pools)))
-                            (let
-                              [checked-detach? : bool
-                                (compiler-lower-checked-dest-pools-active?
-                                  driver.lower-state)]
-                              [macro-changed? : bool
-                                (tc_core.macro-expand-program-structurally-changed?
-                                  (tc_core.tc-job-state-macro-state
-                                    driver.job-state))]
-                              ;; When `macro-changed?` is false, expansion
-                              ;; returned the unchanged pre-macro `expanded`
-                              ;; and `expanded-paths` in `committed-macro-pools`.
-                              ;; The test harness (the one caller whose
-                              ;; POST-EXPAND alters them) never runs with
-                              ;; checked pools active.
-                              [retain-macro-source? : bool
-                                (and detach-before-macro? (not macro-changed?))]
-                              [detach-load-pools? : bool
-                                (and checked-detach? (not retain-macro-source?))]
-                              [_profile-decision : unit
-                                (cfg
-                                  compile-profile
-                                  (begin
-                                    (compiler-lower-profile-counter
-                                      "macro_detach.fast_path_hits"
-                                      (if retain-macro-source?
-                                        1
-                                        0))
-                                    (compiler-lower-profile-counter
-                                      "macro_detach.fast_path_misses"
-                                      (if detach-load-pools?
-                                        1
-                                        0))
-                                    (compiler-lower-profile-counter
-                                      "macro_detach.change_reasons"
-                                      (tc_core.macro-expand-program-structural-change-reasons-value))
-                                    (when
-                                      checked-detach?
-                                      (compiler-lower-profile-start
-                                        driver.lower-state))))]
-                              [post-macro : LowerDriverDetachedPayload
-                                (lower-driver-compact-and-detach-pools
-                                  driver.lower-state
-                                  committed-macro-pools
-                                  detach-load-pools?
-                                  true
-                                  expanded
-                                  pre-entry-path
-                                  pre-source-root
-                                  pre-cache-scope
-                                  expanded-paths)]
-                              [_commit-post-macro : unit
-                                (begin
-                                  (when
-                                    checked-detach?
-                                    (lower-clear-macro-expanded-source-caches-into-pools!
-                                      driver.job-state
-                                      post-macro.pools))
-                                  (cond
-                                    [detach-load-pools?
-                                      (lower-checked-dest-pools-commit!
-                                        driver.lower-state
-                                        post-macro.pools)]
-                                    [retain-macro-source?
-                                      (lower-checked-dest-pools-retain-macro-source!
-                                        driver.lower-state
-                                        post-macro.pools)]
-                                    [else unit]))]
-                              [committed-pools : ast.AstNodePoolContext
-                                (if checked-detach?
-                                  (compiler-lower-checked-dest-pools-current
-                                    driver.lower-state)
-                                  post-macro.pools)]
+            ;; Expansion reads the load pools and may borrow include data from
+            ;; the frontend, so both stay live until the one copy below.
+            (when
+              checked-detach?
+              (lower-clear-macro-expanded-source-caches-into-pools!
+                driver.job-state
+                driver.pools)
+              (load.compiler-load-session-state-program-cache-clear!
+                driver.load-state)
+              (load.compiler-load-session-state-runtime-prelude-cache-clear!
+                driver.load-state)
+              (tc_core.tc-prefix-snapshot-cache-clear-for-state!
+                driver.prefix-cache))
+            (cfg
+              compile-profile
+              (compiler-lower-profile-finish driver.lower-state "macro_handoff"))
+            (cfg
+              (any compile-profile test)
+              (compiler-lower-profile-reset! driver.lower-state)
+              unit)
+            (cfg
+              compile-profile
+              (compiler-lower-profile-start driver.lower-state))
+            (cfg
+              embedded-stdlib-tlci
+              (embedded_tlci.compiler-embedded-stdlib-tlci-group-cache-scope-enter!))
+            (let
+              [expanded-result : tc_core.ResultMacroExpand
+                (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
+                  driver.load-state
+                  generated
+                  generated-paths
+                  driver.pools
+                  driver.source-names
+                  driver.job-state
+                  stdlib-roots
+                  (& source-root)
+                  cfgs
+                  (&mut (__tl-box-place intern-box)))]
+              [macro-result : tc_core.ResultMacroExpand
+                (post-expand expanded-result)]
+              (ci.intern-compat-state-capture-from-globals!
+                (&mut (__tl-box-place intern-box)))
+              (let
+                [result : ResultCompilerLower
+                  (match macro-result
+                    [(Ok expanded expanded-paths)
+                      (cfg
+                        compile-profile
+                        (begin
+                          (compiler-lower-profile-finish
+                            driver.lower-state
+                            "macro_expand")
+                          (compiler-lower-profile-pools
+                            "macro_expand"
+                            driver.pools)))
+                      (let
+                        [_profile-decision : unit
+                          (cfg
+                            compile-profile
+                            (begin
+                              (compiler-lower-profile-counter
+                                "macro_detach.change_reasons"
+                                (tc_core.macro-expand-program-structural-change-reasons-value))
                               (when
                                 checked-detach?
-                                (lower-checked-dest-pools-deactivate-after-commit!
-                                  driver.lower-state)
-                                (cfg
-                                  compile-profile
-                                  (compiler-lower-profile-finish
-                                    driver.lower-state
-                                    "macro_finalize")))
-                              (lower-driver-run-expanded
-                                (LowerDriverContext
-                                  driver.lower-state
-                                  driver.job-state
-                                  driver.mode
-                                  committed-pools
-                                  driver.source-names
-                                  driver.load-state
-                                  driver.prefix-cache
-                                  (cbi.state-capture))
-                                post-macro.entry-path
-                                post-macro.program
-                                post-macro.paths
-                                stdlib-roots
-                                post-macro.cache-scope))]
-                          [(Err diag)
-                            (cfg
-                              compile-profile
-                              (compiler-lower-profile-finish
-                                driver.lower-state
-                                "macro_expand"))
-                            (Err
-                              (box
-                                (cdiag.compiler-diagnostic-copy
-                                  (lower-diagnostic-with-fallback-path
-                                    (deref diag)
-                                    pre-entry-path))))])]
+                                (compiler-lower-profile-start
+                                  driver.lower-state))))]
+                        [post-macro : LowerDriverDetachedPayload
+                          (lower-driver-compact-and-detach-pools
+                            driver.lower-state
+                            driver.job-state
+                            driver.pools
+                            checked-detach?
+                            expanded
+                            entry-path
+                            source-root
+                            cache-scope
+                            expanded-paths)]
+                        [_commit-post-macro : unit
+                          (when
+                            checked-detach?
+                            (lower-clear-macro-expanded-source-caches-into-pools!
+                              driver.job-state
+                              post-macro.pools)
+                            (lower-checked-dest-pools-commit!
+                              driver.lower-state
+                              post-macro.pools))]
+                        [committed-pools : ast.AstNodePoolContext
+                          (if checked-detach?
+                            (compiler-lower-checked-dest-pools-current
+                              driver.lower-state)
+                            post-macro.pools)]
+                        (when
+                          checked-detach?
+                          (lower-checked-dest-pools-deactivate-after-commit!
+                            driver.lower-state)
+                          (cfg
+                            compile-profile
+                            (compiler-lower-profile-finish
+                              driver.lower-state
+                              "macro_finalize")))
+                        (lower-driver-run-expanded
+                          (LowerDriverContext
+                            driver.lower-state
+                            driver.job-state
+                            driver.mode
+                            committed-pools
+                            driver.source-names
+                            driver.load-state
+                            driver.prefix-cache
+                            (cbi.state-capture))
+                          post-macro.entry-path
+                          post-macro.program
+                          post-macro.paths
+                          stdlib-roots
+                          post-macro.cache-scope))]
+                    [(Err diag)
                       (cfg
-                        embedded-stdlib-tlci
-                        (embedded_tlci.compiler-embedded-stdlib-tlci-group-cache-scope-leave!))
-                      result)))]))]
+                        compile-profile
+                        (compiler-lower-profile-finish
+                          driver.lower-state
+                          "macro_expand"))
+                      (Err
+                        (box
+                          (cdiag.compiler-diagnostic-copy
+                            (lower-diagnostic-with-fallback-path
+                              (deref diag)
+                              entry-path))))])]
+                (cfg
+                  embedded-stdlib-tlci
+                  (embedded_tlci.compiler-embedded-stdlib-tlci-group-cache-scope-leave!))
+                result)))]
         [(Err diag)
           (cfg
             compile-profile

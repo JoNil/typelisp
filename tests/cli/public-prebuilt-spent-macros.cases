@@ -1,0 +1,185 @@
+# A build drops the hydrated macros nothing can name once expansion is done.
+# The later checks must still see every macro a program can name: each case
+# reports exactly what the source stdlib does.
+do none
+target -
+opt 1
+
+# The implicit prelude's macros stay visible in every module.
+case prebuilt-spent-macros-prelude
+file main.tl
+(import stdlib.io)
+
+(define (same [x : i64]) : i64 x)
+
+(define (main) : i64
+  (io.println "{}" 1)
+  (let [when : (-> i64 i64) same]
+    3))
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains `when` is a macro here and cannot be declared as a function
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+same "{{dir}}/prebuilt.txt" "{{stderr}}"
+
+# So do those of a module a wildcard import names.
+case prebuilt-spent-macros-wildcard-import
+file main.tl
+(import stdlib.io.*)
+
+(define (same [x : i64]) : i64 x)
+
+(define (main) : i64
+  (let [println : (-> i64 i64) same]
+    3))
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains `println` is a macro here and cannot be declared as a function
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+same "{{dir}}/prebuilt.txt" "{{stderr}}"
+
+# And a selected macro.
+case prebuilt-spent-macros-selected-import
+file main.tl
+(import stdlib.io.println)
+
+(define (main) : i64
+  (println "{}" 7)
+  42)
+end-file
+file shadow.tl
+(import stdlib.io.println)
+
+(define (same [x : i64]) : i64 x)
+
+(define (main) : i64
+  (let [println : (-> i64 i64) same]
+    3))
+end-file
+step accepted
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step prebuilt
+run compile "{{dir}}/shadow.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains `println` is a macro here and cannot be declared as a function
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run compile "{{dir}}/shadow.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+same "{{dir}}/prebuilt.txt" "{{stderr}}"
+
+# A module import binds only qualified names, so its macros are dropped. A
+# value of the same name is legal, and a later diagnostic keeps its position.
+case prebuilt-spent-macros-module-import
+file main.tl
+(import stdlib.io)
+
+(define (next [x : i64]) : i64 (+ x 1))
+
+(define (main) : i64
+  (let [println : (-> i64 i64) next]
+    (io.println "{}" (println 41))
+    (println 41)))
+end-file
+file misuse.tl
+(import stdlib.io)
+
+(define (main) : i64
+  (io.println "{}" 1)
+  (set! io.println 3)
+  3)
+end-file
+step accepted
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step prebuilt
+run compile "{{dir}}/misuse.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains unbound name io.println
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run compile "{{dir}}/misuse.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+same "{{dir}}/prebuilt.txt" "{{stderr}}"
+
+# A hydrated module's own names were checked when its interface was written. A
+# file that joins the module can add a macro that hides one of them. The source
+# stdlib rejects the same files, some at a call the macro breaks first.
+case prebuilt-joined-module-root
+opt 0 1
+file main.tl
+(module stdlib.string)
+(import stdlib.io)
+
+(defmacro (eq [x : Expr]) : Expr x)
+
+(define (main) : i64
+  (io.println "{}" 4)
+  3)
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains `eq` is a macro here and cannot be declared as a function
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+
+case prebuilt-joined-module-import
+opt 0 1
+file dep.tl
+(module stdlib.string)
+
+(defmacro (concat [x : Expr]) : Expr x)
+end-file
+file main.tl
+(import dep)
+(import stdlib.io)
+
+(define (main) : i64
+  (io.println "{}" (dep.concat 4))
+  3)
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains `concat` is a macro here and cannot be declared as a function
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+
+# Every module sees the prelude's macros, so joining the prelude can hide a
+# name in a module the file never mentions.
+case prebuilt-joined-prelude
+opt 0 1
+file main.tl
+(import stdlib.io)
+
+(module stdlib.core_macros
+  (defmacro (trim [x : Expr]) : Expr x))
+
+(define (main) : i64
+  (io.println "{}" 4)
+  3)
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains `trim` is a macro here and cannot be declared as a function
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+stderr contains `trim` is a macro here and cannot be declared as a function
