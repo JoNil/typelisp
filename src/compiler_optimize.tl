@@ -46,6 +46,7 @@
 (import compiler_backend_div_magic as be_div)
 (import compiler_opt_level as opt_level)
 (import compiler_opt_range as opt_range)
+(import compiler_opt_counted_loop as counted)
 (import compiler_opt_ipa_pack as opt_ipa_pack)
 (import compiler_ir_return_storage as return_storage)
 (import compiler_intern as ci)
@@ -25538,6 +25539,7 @@
       [(string.eq pass "rotate_ssa") (Shared)]
       [(string.eq pass "dead_phi") (NotObservable "drops dead phis")]
       [(string.eq pass "induction") (Taint)]
+      [(string.eq pass "counted_version") (Taint)]
       [(string.eq pass "flag_exit") (Taint)]
       [(string.eq pass "fill_call") (Taint)]
       [(string.eq pass "copy_call") (Taint)]
@@ -91612,6 +91614,808 @@
           representations)
           [(Result next _) next]))]))
 
+;; --- check-free copies of counted loops (counted_version) ----------------------
+;;
+;; `H` becomes `H__bce_guard`, which chooses between `H__bce_fast`, a copy without the
+;; bounds checks that the guard proves, and `H`, the loop as it was. `H` keeps every
+;; check, so a program that aborts does so at the same check, after the same output.
+;;
+;; THE GUARD. The counter is i64, steps by one and goes round while `next < limit`.
+;; Each checked index is `base + p + k` modulo 2^64: `k` a literal, `base` nothing or
+;; one var from outside, and `p` the counter or another header phi that every path
+;; round the loop raises by 0 or 1. For the checks that share base, `p` and length:
+;;
+;;   seed <s limit                       there is a first trip, and `next` cannot wrap
+;;   T = limit - seed                    so this u64 is exactly the most trips
+;;   a = base + entry(p) + kmin  <u len
+;;   r = len - a                         so this does not borrow, and 1 <= r
+;;   d = kmax - kmin             <u r    so `r - d` does not borrow either
+;;   T <=u r - d
+;;
+;; WHY THE LAST TEST IS EXACT. In trip t, 0 <= t < T, `p` has risen by at most t, so an
+;; index is `a + j` with 0 <= j <= (T - 1) + d. T <= r - d gives j <= r - 1, and then
+;; a + j <= len - 1: nothing wraps and every check passes. When it fails, a loop that
+;; makes all T trips with the counter as `p` reaches a + (T - 1) + d >= len.
+;; Nothing here needs a sign for the limit or for a length: any 64 bits will do.
+;;
+;; A guard operand is a literal, or a var from outside the loop whose one definition
+;; dominates the preheader (`opt-counted-operand-ok?`).
+;; The most distinct (base, phi, length) triples, each up to three compares.
+(define (opt-counted-group-max) : i64
+  8)
+
+(defstruct OptCountedGroup
+  (phi i64)
+  (base i64)
+  (entry ir.CompilerIrValue)
+  (length ir.CompilerIrValue)
+  (lo i64)
+  (hi i64))
+
+(defstruct OptCountedGroups
+  (items (__tl_dyn-array OptCountedGroup))
+  (len i64))
+
+;; Everything read about one loop before anything is changed.
+(defstruct OptCountedScan
+  (:lifetimes blocks defs members doms)
+  (blocks (& blocks (Slice ir.CompilerIrBlock)))
+  (defs (& defs counted.LoopDefs))
+  (members (& members (__tl_dyn-array bool)))
+  (doms (& doms OptDomInfo))
+  (header-at i64)
+  (preheader-at i64))
+
+;; C426 lands this as #12508; keep the signature. An operand reads the same value on
+;; every trip unless the loop defines it (DEFINED?) or it names a global's cell.
+(define (opt-loop-value-fixed?
+  [value : (& value ir.CompilerIrValue)]
+  [defined? : bool]) : bool
+  (match value
+    [(Var _) (not defined?)]
+    [(or (Global _) (RuntimeGlobal _)) false]
+    [_ true]))
+
+;; A cell read, or a copy of one that a pass can forward.
+(define (opt-counted-reads-cell?
+  [scan : (& (OptCountedScan blocks defs members doms))]
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (match value
+    [(or (Global _) (RuntimeGlobal _)) true]
+    [(Var var)
+      (match (counted.loop-def-of scan.blocks scan.defs var)
+        [(Some _ instr)
+          (match instr
+            [(Mov _ (or (Global _) (RuntimeGlobal _)) _) true]
+            [_ false])]
+        [(No) false])]
+    [_ false]))
+
+;; A var must also not be a phi of a global: `opt-phi-uniform-value-from` can replace
+;; such a phi by the cell, which the loop may have written since (#12510).
+(define (opt-counted-operand-ok?
+  [scan : (& (OptCountedScan blocks defs members doms))]
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (match value
+    [(I64 _) true]
+    [(Var var)
+      (when
+        (or
+          (not
+            (opt-loop-value-fixed?
+              value
+              (counted.loop-defines? scan.defs scan.members var)))
+          (not
+            (opt-dom-info-dominates-id?
+              scan.doms
+              (counted.loop-def-block scan.defs var)
+              scan.preheader-at)))
+        (return false))
+      (match (counted.loop-def-of scan.blocks scan.defs var)
+        [(Some _ instr)
+          (match instr
+            [(Phi _ inputs _)
+              (for [at (iterator.range 0 (cast inputs.len : i64))]
+                (let
+                  [input (ir.compiler-ir-phi-input-seq-borrow inputs at)]
+                  (when
+                    (opt-counted-reads-cell? scan (& input.value))
+                    (return false))))]
+            [_ unit])]
+        [(No) unit])
+      true]
+    [_ false]))
+
+;; How far a value lies above PHI in one trip: 0 or 1, or -1 when some path into it
+;; does anything else. FUEL is shared by all paths, so nested merges stay cheap.
+(define (opt-counted-rise
+  [scan : (& (OptCountedScan blocks defs members doms))]
+  [phi : i64]
+  [value : (& value ir.CompilerIrValue)]
+  [fuel : (&mut fuel i64)]) : i64
+  (-= (deref fuel) 1)
+  (let
+    [source : ir.CompilerIrValue
+      (counted.loop-value scan.blocks scan.defs scan.members (deref value))]
+    (when (< (deref fuel) 0) (return -1))
+    (when (opt-value-is-var? (& source) phi) (return 0))
+    (match (counted.loop-def scan.blocks scan.defs scan.members (& source))
+      [(Some at instr)
+        (match instr
+          [(Phi _ inputs _)
+            (let
+              [rise : i64 0]
+              (when (= at scan.header-at) (return -1))
+              (for [index (iterator.range 0 (cast inputs.len : i64))]
+                (let
+                  [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
+                  [one : i64 (opt-counted-rise scan phi (& input.value) fuel)]
+                  (when (< one 0) (return -1))
+                  (when (> one rise) (set! rise one))))
+              rise)]
+          [(BinOp _ (Add) lhs (I64 1) ty)
+            (if (and
+              (ir.ir-type-i64-or-u64? ty)
+              (= (opt-counted-rise scan phi (& lhs) fuel) 0))
+              1
+              -1)]
+          [_ -1])]
+      [(No) -1])))
+
+;; An index as `base + phi + k` modulo 2^64; -1 for a part not found yet.
+(defstruct OptCountedIndex
+  (phi i64)
+  (base i64)
+  (k i64)
+  (overflow? bool))
+
+(define (opt-counted-index!
+  [scan : (& (OptCountedScan blocks defs members doms))]
+  [index : (&mut OptCountedIndex)]
+  [value : (& value ir.CompilerIrValue)]
+  [fuel : i64]) : bool
+  (match (counted.loop-value scan.blocks scan.defs scan.members (deref value))
+    [(I64 k)
+      (match (opt-bce-version-k-add index.k k)
+        [(Some sum)
+          (set! index.k sum)
+          true]
+        [(No)
+          (set! index.overflow? true)
+          false])]
+    [(Var var)
+      (match (counted.loop-def scan.blocks scan.defs scan.members (& (Var var)))
+        [(No)
+          (when (>= index.base 0) (return false))
+          (set! index.base var)
+          true]
+        [(Some at instr)
+          (match instr
+            [(Phi _ _ _)
+              (when (or (>= index.phi 0) (!= at scan.header-at)) (return false))
+              (set! index.phi var)
+              true]
+            [(BinOp _ op lhs rhs ty)
+              (when
+                (or (<= fuel 0) (not (ir.ir-type-i64-or-u64? ty)))
+                (return false))
+              (match op
+                [(Add)
+                  (and
+                    (opt-counted-index! scan index (& lhs) (- fuel 1))
+                    (opt-counted-index! scan index (& rhs) (- fuel 1)))]
+                [(Sub)
+                  (match (counted.loop-value
+                    scan.blocks
+                    scan.defs
+                    scan.members
+                    rhs)
+                    ;; Negating the least i64 gives it back, which is right modulo 2^64.
+                    [(I64 k)
+                      (and
+                        (opt-counted-index! scan index (& lhs) (- fuel 1))
+                        (opt-counted-index! scan index (& (I64 (- 0 k))) 0))]
+                    [_ false])]
+                [_ false])]
+            [_ false])])]
+    [_ false]))
+
+(defstruct OptCountedGuard
+  (instrs ir.CompilerIrInstrBuilder)
+  (frame i64)
+  ;; The conjunction so far, and how many compares it holds.
+  (all ir.CompilerIrValue)
+  (tests i64)
+  ;; False once a test can never pass.
+  (ok? bool))
+
+(define (opt-counted-emit!
+  [guard : (&mut OptCountedGuard)]
+  [op : ir.CompilerIrBinOp]
+  [lhs : ir.CompilerIrValue]
+  [rhs : ir.CompilerIrValue]
+  [ty : ast.AstType]) : ir.CompilerIrValue
+  (let
+    [dst : i64 guard.frame]
+    (+= guard.frame 1)
+    (ir.compiler-ir-instr-builder-push!
+      (&mut guard.instrs)
+      (ir.ir-binop dst op lhs rhs ty))
+    (Var dst)))
+
+;; LHS op RHS for add and sub, which wrap like the loop's own arithmetic.
+(define (opt-counted-math!
+  [guard : (&mut OptCountedGuard)]
+  [sub? : bool]
+  [lhs : ir.CompilerIrValue]
+  [rhs : ir.CompilerIrValue]) : ir.CompilerIrValue
+  (match rhs
+    [(I64 0) (return lhs)]
+    [(I64 b)
+      (match lhs
+        [(I64 a)
+          (return
+            (I64
+              (if sub?
+                (- a b)
+                (+ a b))))]
+        [_ unit])]
+    [_ unit])
+  (opt-counted-emit!
+    guard
+    (if sub?
+      (Sub)
+      (Add))
+    lhs
+    rhs
+    (I64)))
+
+(define (opt-counted-test!
+  [guard : (&mut OptCountedGuard)]
+  [op : ir.CompilerIrBinOp]
+  [lhs : ir.CompilerIrValue]
+  [rhs : ir.CompilerIrValue]
+  [ty : ast.AstType]) : unit
+  (match (opt-bce-version-cond-fold (& op) (& lhs) (& rhs) (& ty))
+    [(True) unit]
+    [(False) (set! guard.ok? false)]
+    [(Unknown)
+      (let
+        [test : ir.CompilerIrValue (opt-counted-emit! guard op lhs rhs ty)]
+        (set!
+          guard.all
+          (if (= guard.tests 0)
+            test
+            (opt-counted-emit! guard (And) (deref (& guard.all)) test (Bool))))
+        (+= guard.tests 1))]))
+
+;; What the rewrite of one loop needs.
+(defstruct OptCountedPlan
+  (header i64)
+  (preheader i64)
+  (counter i64)
+  (labels OptLabelSet)
+  (keep OptBceMbKeep)
+  (guard OptCountedGuard))
+
+(defenum OptMaybeCountedPlan
+  (No)
+  (Some OptCountedPlan))
+
+;; Whether the loop may be copied: straight scalar code, every block ending in its own
+;; jump or branch, so that nothing depends on the order of the blocks.
+(define (opt-counted-body-ok?
+  [scan : (& (OptCountedScan blocks defs members doms))]
+  [instr-max : i64]) : bool
+  (let
+    [total : i64 0]
+    (for [at (iterator.range 0 (array-length scan.blocks))]
+      (when
+        (array-ref scan.members at)
+        (match (& (array-ref scan.blocks at))
+          [(Block _ instrs)
+            (let
+              [first : i64 (opt-unroll-phi-prefix-count instrs 0)]
+              [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
+              (when (< last first) (return false))
+              (for [index (iterator.range first last)]
+                (unless
+                  (opt-bce-version-body-instr-ok?
+                    (ir.compiler-ir-instr-seq-borrow instrs index))
+                  (return false)))
+              (match (ir.compiler-ir-instr-seq-borrow instrs last)
+                [(or (Jump _) (Branch _ _ _)) unit]
+                [_ (return false)])
+              (+= total (- last first)))])))
+    (<= total instr-max)))
+
+;; Read one loop: which checks fit, and the guard that proves them. `No` leaves the
+;; loop alone, and nothing has been changed then.
+(define (opt-counted-plan
+  [scan : (& (OptCountedScan blocks defs members doms))]
+  [loop : (& counted.CountedLoop)]
+  [labels : OptLabelSet]
+  [latch-at : i64]
+  [frame : i64]) : OptMaybeCountedPlan
+  (let
+    [seed : ir.CompilerIrValue (deref (counted.loop-seed loop))]
+    [limit : ir.CompilerIrValue (deref (counted.loop-limit loop))]
+    [keep : OptBceMbKeep (opt-bce-mb-keep-empty)]
+    [groups : OptCountedGroups
+      (OptCountedGroups
+        (__tl_make-array OptCountedGroup (opt-counted-group-max))
+        0)]
+    ;; Removed checks that run on every trip. The copy must save at least one.
+    [saved : i64 0]
+    (unless
+      (and
+        (= (counted.loop-step loop) 1)
+        (match (counted.loop-order loop)
+          [(Lt) true]
+          [_ false])
+        (ir.ir-type-i64? (counted.loop-order-type loop))
+        (opt-counted-operand-ok? scan (& seed))
+        (opt-counted-operand-ok? scan (& limit)))
+      (return (No)))
+    (for [at (iterator.range 0 (array-length scan.blocks))]
+      (when
+        (array-ref scan.members at)
+        (match (& (array-ref scan.blocks at))
+          [(Block label instrs)
+            (for [index
+              (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs index)
+                [(BoundsCheck value length _)
+                  (match (opt-counted-check!
+                    scan
+                    loop
+                    value
+                    length
+                    (&mut groups))
+                    [(Refuse) (return (No))]
+                    [(Keep) (opt-bce-mb-keep-push! (&mut keep) label index)]
+                    [(Drop)
+                      (when
+                        (opt-dom-info-dominates-id? scan.doms at latch-at)
+                        (+= saved 1))])]
+                [_ unit]))])))
+    (when (= saved 0) (return (No)))
+    (let
+      [guard : OptCountedGuard
+        (OptCountedGuard
+          (ir.compiler-ir-instr-builder-with-capacity 16)
+          frame
+          (Bool true)
+          0
+          true)]
+      (opt-counted-test! (&mut guard) (Lt) seed limit (I64))
+      (let
+        [trips : ir.CompilerIrValue
+          (opt-counted-math! (&mut guard) true limit seed)]
+        (for [at (iterator.range 0 groups.len)]
+          (unless
+            (opt-counted-group-tests!
+              (&mut guard)
+              (& (array-ref groups.items at))
+              trips)
+            (return (No))))
+        ;; Too few trips to pay for the tests.
+        (match trips
+          [(I64 count)
+            (when
+              (and (< count 64) (>= (* 3 guard.tests) (* 2 (* count saved))))
+              (return (No)))]
+          [_ unit]))
+      (if guard.ok?
+        (Some
+          (OptCountedPlan
+            (counted.loop-header loop)
+            (counted.loop-preheader loop)
+            (counted.loop-counter loop)
+            labels
+            keep
+            guard))
+        (No)))))
+
+(defenum OptCountedVerdict
+  ;; The check stays in the copy, or goes, or the whole loop is refused.
+  (Keep)
+  (Drop)
+  (Refuse))
+
+(define (opt-counted-check!
+  [scan : (& (OptCountedScan blocks defs members doms))]
+  [loop : (& counted.CountedLoop)]
+  [value : (& value ir.CompilerIrValue)]
+  [length : (& length ir.CompilerIrValue)]
+  [groups : (&mut OptCountedGroups)]) : OptCountedVerdict
+  (let
+    [index : OptCountedIndex (OptCountedIndex -1 -1 0 false)]
+    [bound : ir.CompilerIrValue
+      (counted.loop-value scan.blocks scan.defs scan.members (deref length))]
+    [fits? : bool (opt-counted-index! scan (&mut index) value 8)]
+    (when index.overflow? (return (Refuse)))
+    (when (or (not fits?) (< index.phi 0)) (return (Keep)))
+    ;; A length that the loop computes or loads keeps its check.
+    (match (& bound)
+      [(Var var)
+        (when
+          (counted.loop-defines? scan.defs scan.members var)
+          (return (Keep)))]
+      [_ unit])
+    (match (counted.loop-def
+      scan.blocks
+      scan.defs
+      scan.members
+      (& (Var index.phi)))
+      [(Some _ instr)
+        (match instr
+          [(Phi _ inputs _)
+            (match (counted.loop-phi
+              inputs
+              (counted.loop-preheader loop)
+              (counted.loop-latch loop))
+              [(Some entry back)
+                (let
+                  [fuel : i64 32]
+                  (when
+                    (< (opt-counted-rise scan index.phi (& back) (&mut fuel)) 0)
+                    (return (Keep))))
+                (unless
+                  (and
+                    (opt-counted-operand-ok? scan (& bound))
+                    (opt-counted-operand-ok? scan (& entry))
+                    (or
+                      (< index.base 0)
+                      (opt-counted-operand-ok? scan (& (Var index.base)))))
+                  (return (Refuse)))
+                (opt-counted-group-add! groups (& index) entry bound)]
+              [(No) (Keep)])]
+          [_ (Keep)])]
+      [(No) (Keep)])))
+
+(define (opt-counted-group-add!
+  [groups : (&mut OptCountedGroups)]
+  [index : (& OptCountedIndex)]
+  [entry : ir.CompilerIrValue]
+  [length : ir.CompilerIrValue]) : OptCountedVerdict
+  (for [at (iterator.range 0 groups.len)]
+    (let
+      [group (&mut (array-ref groups.items at))]
+      (when
+        (and
+          (= group.phi index.phi)
+          (= group.base index.base)
+          (opt-value-eq (& group.length) (& length)))
+        (when (< index.k group.lo) (set! group.lo index.k))
+        (when (> index.k group.hi) (set! group.hi index.k))
+        (return (Drop)))))
+  (when (>= groups.len (array-length groups.items)) (return (Keep)))
+  (set!
+    (array-ref groups.items groups.len)
+    (OptCountedGroup index.phi index.base entry length index.k index.k))
+  (+= groups.len 1)
+  (Drop))
+
+;; The tests of the section header for one group. False when kmax - kmin, or a literal
+;; entry plus kmin, does not fit in an i64.
+(define (opt-counted-group-tests!
+  [guard : (&mut OptCountedGuard)]
+  [group : (& OptCountedGroup)]
+  [trips : ir.CompilerIrValue]) : bool
+  (match group.entry
+    [(I64 entry)
+      (match (opt-bce-version-k-add entry group.lo)
+        [(No) (return false)]
+        [_ unit])]
+    [_ unit])
+  (when
+    (and (< group.lo 0) (> group.hi (+ 9223372036854775807 group.lo)))
+    (return false))
+  (let
+    [span : ir.CompilerIrValue (I64 (- group.hi group.lo))]
+    [length : ir.CompilerIrValue (deref (& group.length))]
+    [start : ir.CompilerIrValue
+      (opt-counted-math! guard false (deref (& group.entry)) (I64 group.lo))]
+    [first : ir.CompilerIrValue
+      (if (< group.base 0)
+        start
+        (opt-counted-math! guard false (Var group.base) start))]
+    [zero? : bool (opt-i64-zero? (& first))]
+    ;; From index 0, `r` is the length itself and 1 <= T proves the first test.
+    (unless zero? (opt-counted-test! guard (Lt) first length (U64)))
+    (let
+      [room : ir.CompilerIrValue (opt-counted-math! guard true length first)]
+      (unless
+        (opt-i64-zero? (& span))
+        (opt-counted-test! guard (Lt) span room (U64)))
+      (opt-counted-test!
+        guard
+        (Le)
+        trips
+        (opt-counted-math! guard true room span)
+        (U64)))
+    true))
+
+;; Put the guard and the copy in front of the loop. The loop itself changes in one
+;; place: its header phis name the guard as the block they are entered from.
+(define (opt-counted-rewrite
+  [edits : (&mut edits OptCloneSpans)]
+  [blocks : ir.CompilerIrBlockList]
+  [plan : OptCountedPlan]
+  [cell : (&mut cell (__tl_dyn-array i64))]) : ir.CompilerIrBlockList
+  (let
+    [guard-label : i64 (opt-clone-suffixed plan.header "__bce_guard")]
+    [remap : (__tl_dyn-array ir.CompilerIrValue)
+      (__tl_make-array ir.CompilerIrValue (array-ref cell 0))]
+    [body : ir.CompilerIrBlockBuilder
+      (ir.compiler-ir-block-builder-with-capacity 8)]
+    [out : ir.CompilerIrBlockBuilder
+      (ir.compiler-ir-block-builder-with-capacity
+        (+ (ir.compiler-ir-block-list-count (& blocks)) 8))]
+    (opt-unroll-remap-fill (&mut remap) 0)
+    (for [block (ir.compiler-ir-block-list-view (& blocks))]
+      (match block
+        [(Block label _)
+          (when
+            (opt-label-contains plan.labels label)
+            (ir.compiler-ir-block-builder-push!
+              (&mut body)
+              (ir.clone-compiler-ir-block block)))]))
+    (let
+      [body : ir.CompilerIrBlockList
+        (ir.compiler-ir-block-builder-to-list body)]
+      [_defs : unit
+        (opt-bce-mb-alloc-defs!
+          (ir.compiler-ir-block-list-view (& body))
+          (&mut remap)
+          cell)]
+      [fast : ir.CompilerIrBlockSeq
+        (ir.compiler-ir-block-list-seq
+          (opt-bce-mb-clone-group
+            edits
+            (ir.compiler-ir-block-list-view (& body))
+            (&
+              (OptBceMbCloneInputs
+                (& remap)
+                (opt-bce-label-set-copy (& plan.labels))
+                false
+                plan.counter))
+            (opt-bce-mb-all-labels-from
+              (ir.compiler-ir-block-list-view (& blocks))
+              (Nil))
+            plan.preheader
+            guard-label
+            (& plan.keep)))]
+      [fast-labels : OptCloneLabels
+        (Body (opt-bce-label-set-copy (& plan.labels)) "__bce_fast")]
+      [seq : ir.CompilerIrBlockSeq (ir.compiler-ir-block-list-seq blocks)]
+      (for [at (iterator.range 0 seq.len)]
+        (match (ir.compiler-ir-block-seq-take! (&mut seq) at)
+          [(Block label instrs)
+            (when
+              (= label plan.header)
+              (ir.compiler-ir-instr-builder-push!
+                (&mut plan.guard.instrs)
+                (Branch
+                  plan.guard.all
+                  (opt-clone-suffixed plan.header "__bce_fast")
+                  plan.header))
+              (ir.compiler-ir-block-builder-push!
+                (&mut out)
+                (Block
+                  guard-label
+                  (ir.compiler-ir-instr-builder-to-seq
+                    (replace!
+                      plan.guard.instrs
+                      (ir.compiler-ir-instr-builder-with-capacity 0)))))
+              (ir.compiler-ir-block-builder-append-seq-range!
+                (&mut out)
+                (&mut fast)
+                0
+                fast.len))
+            (ir.compiler-ir-block-builder-push!
+              (&mut out)
+              (Block
+                label
+                (cond
+                  [(= label plan.header)
+                    (opt-relabel-phi-instrs
+                      (& instrs)
+                      0
+                      plan.preheader
+                      guard-label)]
+                  [(= label plan.preheader)
+                    (opt-loop-preheaders-retarget-instrs
+                      instrs
+                      plan.header
+                      guard-label
+                      false)]
+                  [(or
+                      (opt-label-contains plan.labels label)
+                      (= (opt-unroll-phi-prefix-count (& instrs) 0) 0))
+                    instrs]
+                  [else
+                    (opt-clone-extend-exit-instrs
+                      (& instrs)
+                      0
+                      (& remap)
+                      (& fast-labels))])))]))
+      (ir.compiler-ir-block-builder-to-list out))))
+
+;; Plan every loop on the function as it is, then rewrite. Loops with no loop inside
+;; share no block, so one rewrite cannot change what the plan of another read.
+(define (opt-counted-plans
+  [context : (& context OptCfgContext)]
+  [params : (& ir.CompilerIrParamSeq)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [frame : i64]
+  [next-frame : (&mut next-frame i64)]
+  [instr-max : i64]) : (__tl_dyn-array OptMaybeCountedPlan)
+  (let
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [defs : counted.LoopDefs (counted.loop-defs frame params view)]
+    [marks : (__tl_dyn-array i64) (__tl_make-array i64 (+ frame 1))]
+    [index (& context.doms.index)]
+    [loops-guard (opt-cfg-natural-loops-with-context blocks context)]
+    [loops
+      (opt_natural_loop_vec.view (opt-cfg-natural-loops-ref (& loops-guard)))]
+    [plans : (__tl_dyn-array OptMaybeCountedPlan)
+      (__tl_make-array OptMaybeCountedPlan (array-length loops))]
+    (for [li (iterator.range 0 (array-length loops))]
+      (match (& (array-ref loops li))
+        [(Loop header latch body (Some preheader) 1)
+          (let
+            [labels : OptLabelSet (opt-bce-label-set-copy (& body.labels))]
+            [header-at : i64 (opt-global-block-id (& context.doms) header)]
+            [latch-at : i64 (opt-global-block-id (& context.doms) latch)]
+            [preheader-at : i64
+              (opt-global-block-id (& context.doms) preheader)]
+            [scan
+              (OptCountedScan
+                view
+                (& defs)
+                (& body.members)
+                (& context.doms)
+                header-at
+                preheader-at)]
+            (when
+              (and
+                (> header-at 0)
+                (>= latch-at 0)
+                (>= preheader-at 0)
+                (opt-counted-jumps-to? (& (array-ref view preheader-at)) header)
+                (not (opt-label-has-marker? header (opt-label-marker-bce-fast)))
+                (not
+                  (opt-cfg-block-exists?
+                    blocks
+                    (opt-clone-suffixed header "__bce_guard")))
+                (not (opt-loop-preheaders-remainder-tail? blocks header))
+                (not (opt-bce-mb-has-nested-loop? loops header labels))
+                (opt-counted-body-ok? (& scan) instr-max)
+                (not (opt-loop-tainted-with-index? index blocks labels)))
+              (match (counted.counted-loop
+                view
+                (& defs)
+                (& body.members)
+                header-at
+                latch-at
+                preheader)
+                [(Some loop)
+                  (match (opt-counted-plan
+                    (& scan)
+                    (& loop)
+                    labels
+                    latch-at
+                    (deref next-frame))
+                    [(Some plan)
+                      (let
+                        [body-blocks : ir.CompilerIrBlockList
+                          (opt-loop-body-clone-blocks blocks index body)]
+                        (unless
+                          (opt-bce-mb-dense-defs-escape?
+                            (&mut marks)
+                            (+ li 1)
+                            (ir.compiler-ir-block-list-view (& body-blocks))
+                            view
+                            labels)
+                          (set! (deref next-frame) plan.guard.frame)
+                          (set! (array-ref plans li) (Some plan))))]
+                    [(No) unit])]
+                [(No) unit])))]
+        [_ unit]))
+    plans))
+
+(define (opt-counted-jumps-to? [block : (& ir.CompilerIrBlock)] [target : i64]) : bool
+  (match block
+    [(Block _ instrs)
+      (let
+        [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+        (and
+          (> count 0)
+          (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
+            [(Jump label) (= label target)]
+            [_ false])))]))
+
+(define (opt-counted-planned?
+  [plans : (& (__tl_dyn-array OptMaybeCountedPlan))]) : bool
+  (for [at (iterator.range 0 (array-length plans))]
+    (match (& (array-ref plans at))
+      [(Some _) (return true)]
+      [(No) unit]))
+  false)
+
+(define (opt-counted-version-function
+  [edits : (&mut edits OptCloneSpans)]
+  [icache-scale : i64]
+  [context : OptCfgContext]
+  [verified? : bool]
+  [uses-cache : (&mut OptUseCache)]
+  [func : ir.CompilerIrFunction]) : OptFunctionCtxResult
+  (match (& func)
+    [(Function _ params _ frame blocks _ _)
+      (unless
+        (and
+          (opt-ssa-blocks-have-phi? blocks)
+          (opt-bce-mb-loops-have-check? blocks (& context))
+          (or
+            verified?
+            (opt-verify-entry? "counted_version" (& func) (& context))))
+        (return (Result func context)))
+      (opt-loop-taint-install! frame blocks)
+      (let
+        [next-frame : i64 frame]
+        [plans : (__tl_dyn-array OptMaybeCountedPlan)
+          (opt-counted-plans
+            (& context)
+            params
+            blocks
+            frame
+            (&mut next-frame)
+            (if (>= icache-scale 4)
+              64
+              160))]
+        [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+        (unless (opt-counted-planned? (& plans)) (return (Result func context)))
+        (set! (array-ref cell 0) next-frame)
+        (let
+          [name : i64 (opt-function-name (& func))]
+          [current : ir.CompilerIrBlockList
+            (opt-function-take-blocks! (&mut func))]
+          (for [at (iterator.range 0 (array-length plans))]
+            (match (replace! (array-ref plans at) (OptMaybeCountedPlan.No))
+              [(Some plan)
+                (opt-counted-trace! name (& plan))
+                (set!
+                  current
+                  (opt-counted-rewrite edits current plan (&mut cell)))]
+              [(No) unit]))
+          (opt-use-cache-bump! uses-cache)
+          (let
+            [next-context : OptCfgContext
+              (opt-cfg-context-build-tail-only (& current))]
+            (Result
+              (opt-function-replace-frame-blocks
+                func
+                (array-ref cell 0)
+                current)
+              next-context))))]))
+
+(define (opt-counted-trace! [function : i64] [plan : (& OptCountedPlan)]) : unit
+  (when
+    (and compiler-opt-debug-trace-passes (not compiler-opt-debug-suppressed?))
+    (io.print-error
+      (str_cat.str-cat
+        "counted-version|"
+        (ir.compiler-ir-symbol-text function)
+        "|"
+        (ir.compiler-ir-label-text plan.header)
+        "|tests="
+        (string.int->string plan.guard.tests)
+        "|kept="
+        (string.int->string (opt-bce-mb-keep-count (& plan.keep)))
+        "\n"))))
+
 ;; --- x2 unrolling for versioned conditional diamonds ---------------------------
 ;;
 ;; The straight-line unroller above deliberately starts with a self-loop
@@ -112882,6 +113686,22 @@
               (set! opt-bce-in-priced-pipeline? false)
               res))
           "bce_version"))]
+    ;; Counted loops get a check-free copy here, before the fill, copy and unroll stages
+    ;; that only take loops without checks.
+    [s
+      (if size-opt?
+        s
+        (opt-stage-ssa-loop
+          "counted_version"
+          s
+          verified?
+          (opt-counted-version-function
+            edits
+            summaries.icache-scale
+            ctx
+            admitted?
+            (&mut uses)
+            func)))]
     ;; P-B's late slot: the versioner has had every loop now, so the
     ;; length-equality relation is read inside loop bodies too (see
     ;; opt-len-eq-late-sweep).
