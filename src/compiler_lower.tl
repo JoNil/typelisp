@@ -871,6 +871,8 @@
   [debug-bindings
     : ir.CompilerDebugBindings
     (unobserved (ir.compiler-debug-bindings-empty))]
+  ;; A `--no-entry` program: its `main` is a library's own declaration.
+  [no-entry : bool false]
   [module-ownership-enabled : bool false]
   [module-ownership
     : LowerModuleOwnershipCell
@@ -6629,7 +6631,7 @@
         source-id
         source-name)
       logical-id
-      (= logical-id cbi.compiler-builtin-id-fix-main))))
+      (lower-entry-main-id? lower-state logical-id))))
 
 (define (lower-name-env-add-module-extern-binding-id
   [state : CompilerLowerState]
@@ -6772,7 +6774,9 @@
   [logical-id : i64]
   [source-id : i64]
   [logical-name : (& str)]) : i64
-  (if (= logical-id cbi.compiler-builtin-id-fix-main)
+  (if (lower-entry-main-id?
+    (compiler-lower-state-from-name-cache names)
+    logical-id)
     source-id
     (lower-name-cache-ir-symbol names logical-id source-id logical-name)))
 
@@ -7180,14 +7184,10 @@
   [entry-path : (& str)]
   [decl-path : String]
   [source-name : String]) : String
-  (if (and
-    (string.eq source-name "main")
-    (lower-normalized-paths-equal? lower-state (& decl-path) entry-path))
-    "main"
-    (str_cat.str-cat
-      (lower-module-id lower-state entry-path decl-path)
-      "::"
-      source-name)))
+  (str_cat.str-cat
+    (lower-module-id lower-state entry-path decl-path)
+    "::"
+    source-name))
 
 (define (lower-entry-main-module-active-current
   [lower-state : CompilerLowerState]) : bool
@@ -7218,6 +7218,7 @@
   [module : (& str)]
   [source-name : (& str)]) : bool
   (and
+    (not (compiler-lower-state-no-entry lower-state))
     (string.eq source-name "main")
     (lower-entry-main-module-match? lower-state module)
     (lower-normalized-paths-equal? lower-state decl-path entry-path)))
@@ -7238,6 +7239,15 @@
     source-name)
     cbi.compiler-builtin-id-fix-main
     (lower-module-name-key-id-by-id module-id source-id)))
+
+;; Is LOGICAL-ID the entry `main` of an executable, the one declaration whose
+;; symbol is `main`? A module-less `main` has the same id in every program.
+(define (lower-entry-main-id?
+  [lower-state : CompilerLowerState]
+  [logical-id : i64]) : bool
+  (and
+    (= logical-id cbi.compiler-builtin-id-fix-main)
+    (not (compiler-lower-state-no-entry lower-state))))
 
 (define (lower-decl-entry-path?
   [lower-state : CompilerLowerState]
@@ -7440,11 +7450,16 @@
   (lower-entry-main-module-set! lower-state module)
   (compiler-lower-state-set-entry-main-module-id! lower-state module-id))
 
+;; The one function a program is entered through, or -1 to keep every function:
+;; a library's callers can reach any of them.
 (define (lower-entry-main-logical-id
+  [lower-state : CompilerLowerState]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]) : i64
-  (if (lower_i64_i64_map.contains?
-    (& all-functions)
-    cbi.compiler-builtin-id-fix-main)
+  (if (and
+    (not (compiler-lower-state-no-entry lower-state))
+    (lower_i64_i64_map.contains?
+      (& all-functions)
+      cbi.compiler-builtin-id-fix-main))
     cbi.compiler-builtin-id-fix-main
     -1))
 
@@ -7488,7 +7503,7 @@
         module-id
         source-id
         source-name)]
-    (if (= logical-id cbi.compiler-builtin-id-fix-main)
+    (if (lower-entry-main-id? lower-state logical-id)
       "main"
       (let
         [qualified : String
@@ -7532,7 +7547,7 @@
         source-id
         source-name)
       logical-id
-      (= logical-id cbi.compiler-builtin-id-fix-main))))
+      (lower-entry-main-id? lower-state logical-id))))
 
 (define (lower-current-decl-logical-name-cache-id
   [names : (& names LowerNameCache)]
@@ -7739,11 +7754,12 @@
       (str_cat.str-cat module "/" source-name))))
 
 (define (lower-alias-logical-symbol-direct?
+  [lower-state : CompilerLowerState]
   [logical-id : i64]
   [source-id : i64]
   [path-aware : bool]) : bool
   (if path-aware
-    (= logical-id cbi.compiler-builtin-id-fix-main)
+    (lower-entry-main-id? lower-state logical-id)
     (lower-logical-symbol-id-direct? logical-id source-id)))
 
 (define (lower-import-alias-key-id [importer-module-id : i64] [alias-id : i64]) : i64
@@ -7901,6 +7917,7 @@
                               path-aware)]
                           [direct : bool
                             (lower-alias-logical-symbol-direct?
+                              lower-state
                               logical-id
                               name
                               path-aware)]
@@ -13927,7 +13944,8 @@
               paths
               entry-path
               name-cache)]
-          [main-id : i64 (lower-entry-main-logical-id all-functions)]
+          [main-id : i64
+            (lower-entry-main-logical-id lower-state all-functions)]
           [provider-roots : svec.Vec (load.compiler-load-provider-roots)]
           [result : LowerPrunedModeResult
             (if (>= main-id 0)
@@ -78885,7 +78903,7 @@
                                         cursor.index
                                         0))))))]
                           [logical-name : String
-                            (if (= logical-id cbi.compiler-builtin-id-fix-main)
+                            (if (lower-entry-main-id? lower-state logical-id)
                               "main"
                               (lower-current-decl-logical-name-cache-id
                                 (& cur-name-cache)
