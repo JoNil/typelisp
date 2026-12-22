@@ -7341,9 +7341,7 @@
       (ctfe-struct-field-reflection? name)
       (not (string.eq name "struct-field-count"))
       (not
-        (and
-          (string.eq name "struct-field-type")
-          (ctfe-stdlib-macro-body? env))))
+        (and (string.eq name "struct-field-type") (ctfe-stdlib-macro-body? env))))
       (ctfe-field-reflection-ok env ty index -1 expr)
       ResultCtfeUnit.Ok)))
 

@@ -97213,7 +97213,7 @@
     [resolved : ast.AstType (tc-type-without-regions (tc-resolve-type ctx ty))]
     (match (& resolved)
       [(or (Struct name) (StructArgs name _))
-        (if (tc-foreign-field-construction? ctx name)
+        (if (tc-foreign-field-zero? ctx name)
           (Err (tc-field-opacity-message ctx name "cannot initialize"))
           (match (try (tc-struct-decl-id ctx name))
             [(TcStructDecl _ _ fields)
@@ -97289,7 +97289,7 @@
         (match (& elem)
           [(or (Struct name) (StructArgs name _))
             (when
-              (tc-foreign-field-construction? ctx name)
+              (tc-foreign-field-zero? ctx name)
               (return
                 (Err (tc-field-opacity-message ctx name "cannot initialize"))))]
           [_ unit]))]
@@ -103967,24 +103967,55 @@
           (csym.compiler-symbol-handle-index handle)
           -1)))))
 
-;; What to use instead of a private field of struct NAME: the collection
-;; functions its module has, as "; use its module's `len`, `slots`". Looked up by
-;; name, so a prebuilt dependency reports what its source would.
+;; Whether struct NAME is a generated vector's consuming iterator.
+(define (tc-generated-into-iter? [name : i64])
+  (:cold) : bool
+  (let
+    [display : String (tc-nominal-name-id-display name)]
+    (and
+      (ctfe_support.ctfe-string-prefix? (& display) "stdlib.vector.generated.")
+      (ctfe_support.ctfe-string-suffix? (& display) "/IntoIter"))))
+
+;; Whether zero-initializing struct NAME here would forge its private fields. A
+;; zeroed consuming iterator is one with nothing left to yield (#12626).
+(define (tc-foreign-field-zero? [ctx : TcContext] [name : i64]) : bool
+  (and
+    (tc-foreign-field-construction? ctx name)
+    (not (tc-generated-into-iter? name))))
+
+;; What to use instead of a private field of a generated vector or its consuming
+;; iterator, as "; use its module's `len`, `slots`": the functions its module has
+;; that take that type. Looked up by name, so a prebuilt dependency reports what
+;; its source would. Other types get no hint.
 (define (tc-opaque-field-api-hint [ctx : TcContext] [name : i64])
   (:cold) : String
   (let
     [functions : (Array String 8)
       (array
+        "into-next"
         "len"
         "slots"
         "view"
         "view-mut"
         "set-ref!"
         "push-ref!"
-        "pop-ref!"
-        "into-next")]
+        "pop-ref!")]
+    [display : String (tc-nominal-name-id-display name)]
+    [iterator? : bool (tc-generated-into-iter? name)]
+    [start : i64
+      (if iterator?
+        0
+        1)]
+    [end : i64
+      (if (and
+        (ctfe_support.ctfe-string-prefix?
+          (& display)
+          "stdlib.vector.generated.")
+        (ctfe_support.ctfe-string-suffix? (& display) "/Vec"))
+        8
+        1)]
     [hint : String ""]
-    (for [i (iterator.range 0 8)]
+    (for [i (iterator.range start end)]
       (when
         (csym.compiler-symbols-handle-found?
           (tc-move-nominal-module-value-handle
