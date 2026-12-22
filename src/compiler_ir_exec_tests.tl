@@ -1717,6 +1717,131 @@
      }"))
 
 (test
+  ir-exec-tail-calls
+  (same!
+    "a result copied into the memory for its own"
+    "function @f(r=%0:u64, n=%1:i64) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 24 align 8 output (Array i64 3) result u64 params (u64 i64) source (-> i64 (Array i64 3)) {
+     entry:
+       %2 = gt %1, 0 : i64
+       branch %2, more, done
+     more:
+       %3 = sub %1, 1 : i64
+       %4 = alloc (Array i64 3)
+       %5 = addr_of %4 storage 3
+       %6 = call f([sret arg 0] %5, %3) : u64
+       copy_bytes %0, %5, 24
+       return %0
+     done:
+       store_ptr %0, 7 : i64
+       return %0
+     }"
+    "function @f(r=%0:u64, n=%1:i64) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 24 align 8 output (Array i64 3) result u64 params (u64 i64) source (-> i64 (Array i64 3)) {
+     entry:
+       jump head
+     head:
+       %7 = phi [%1, entry], [%3, more] : i64
+       %2 = gt %7, 0 : i64
+       branch %2, more, done
+     more:
+       %3 = sub %7, 1 : i64
+       jump head
+     done:
+       store_ptr %0, 7 : i64
+       return %0
+     }")
+  (differs!
+    "another array is copied there"
+    "call f"
+    "function @f(r=%0:u64, n=%1:i64) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 24 align 8 output (Array i64 3) result u64 params (u64 i64) source (-> i64 (Array i64 3)) {
+     entry:
+       %2 = gt %1, 0 : i64
+       branch %2, more, done
+     more:
+       %3 = sub %1, 1 : i64
+       %4 = alloc (Array i64 3)
+       %5 = addr_of %4 storage 3
+       %6 = call f([sret arg 0] %5, %3) : u64
+       copy_bytes %0, %0, 24
+       return %0
+     done:
+       store_ptr %0, 7 : i64
+       return %0
+     }"
+    "function @f(r=%0:u64, n=%1:i64) -> u64 vars 20 abi return-storage internal-leading arg 0 bytes 24 align 8 output (Array i64 3) result u64 params (u64 i64) source (-> i64 (Array i64 3)) {
+     entry:
+       jump head
+     head:
+       %7 = phi [%1, entry], [%3, more] : i64
+       %2 = gt %7, 0 : i64
+       branch %2, more, done
+     more:
+       %3 = sub %7, 1 : i64
+       jump head
+     done:
+       store_ptr %0, 7 : i64
+       return %0
+     }")
+  (same!
+    "through a function value"
+    "function @f(n=%0:i64, a=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = mov fn@f : (-> i64 i64 i64)
+       %3 = gt %0, 0 : i64
+       branch %3, more, done
+     more:
+       %4 = sub %0, 1 : i64
+       %5 = add %1, 1 : i64
+       tailcall* %2(%4, %5) : (-> i64 i64 i64)
+     done:
+       return %1
+     }"
+    "function @f(n=%0:i64, a=%1:i64) -> i64 vars 20 {
+     entry:
+       jump head
+     head:
+       %6 = phi [%0, entry], [%4, more] : i64
+       %7 = phi [%1, entry], [%5, more] : i64
+       %3 = gt %6, 0 : i64
+       branch %3, more, done
+     more:
+       %4 = sub %6, 1 : i64
+       %5 = add %7, 1 : i64
+       jump head
+     done:
+       return %7
+     }")
+  (differs!
+    "through a function value, with another step"
+    "return"
+    "function @f(n=%0:i64, a=%1:i64) -> i64 vars 20 {
+     entry:
+       %2 = mov fn@f : (-> i64 i64 i64)
+       %3 = gt %0, 0 : i64
+       branch %3, more, done
+     more:
+       %4 = sub %0, 1 : i64
+       %5 = add %1, 1 : i64
+       tailcall* %2(%4, %5) : (-> i64 i64 i64)
+     done:
+       return %1
+     }"
+    "function @f(n=%0:i64, a=%1:i64) -> i64 vars 20 {
+     entry:
+       jump head
+     head:
+       %6 = phi [%0, entry], [%4, more] : i64
+       %7 = phi [%1, entry], [%5, more] : i64
+       %3 = gt %6, 0 : i64
+       branch %3, more, done
+     more:
+       %4 = sub %6, 1 : i64
+       %5 = add %7, 2 : i64
+       jump head
+     done:
+       return %7
+     }"))
+
+(test
   ir-exec-steps
   (differs!
     "it ended before and now it never does"

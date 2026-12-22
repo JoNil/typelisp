@@ -2657,25 +2657,79 @@
               -1)
             (written-by! x id (slot-address (+ param-slots i)))))))))
 
-;; A call of the function itself whose result it returns. The compiler turns it
-;; into a jump, so it runs as one in every version.
-(define (self-tail-call? [f : (& ExecFn)] [pc : i64]) : bool
+;; The parameter that names the memory for the result, or -1.
+(define (output-parameter [f : (& ExecFn)]) : i64
+  (for [i (iterator.range 0 (/ (array-length f.params) 2))]
+    (when (has? (array-ref f.params (+ (* 2 i) 1)) t-output) (return i)))
+  -1)
+
+;; A call of the function itself whose result it returns, by value or by a copy
+;; into the memory for its own result. The compiler turns it into a jump, so it
+;; runs as one in every version, unless an argument points into the frame.
+(define (self-tail-call? [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : bool
   (let
-    [next (array-ref f.code (+ pc 1))]
-    (and
-      (=
-        (array-ref f.code (+ pc (+ 5 (* 2 (array-ref f.code (+ pc 4))))))
-        f.name)
-      (= (array-ref f.code next) op-return)
+    [n (- (array-ref f.code (+ pc 4)) 1)]
+    [e (+ pc (+ 7 (* 2 n)))]
+    [name : i64 (array-ref f.code e)]
+    [output (output-parameter f)]
+    [next : i64 (array-ref f.code (+ pc 1))]
+    [own : i64 0]
+    (when
+      (= name indirect)
+      (let
+        [slot (address-slot (raw-value! x f (+ pc 5)))]
+        (when
+          (and (live-slot? x slot) (= (array-ref x.obj-kind slot) obj-function))
+          (set! name (- (array-ref x.obj-name slot) 1)))))
+    (when (!= name f.name) (return false))
+    (when
+      (>= output 0)
+      (set! own (parameter! x f output))
+      (when
+        (= (array-ref f.code next) op-copy-bytes)
+        (unless
+          (and
+            (= (raw-value! x f (+ next 5)) own)
+            (=
+              (raw-value! x f (+ next 7))
+              (raw-value! x f (+ pc (+ 7 (* 2 output)))))
+            (= (array-ref f.code (+ next 9)) (output-bytes x f)))
+          (return false))
+        (set! next (array-ref f.code (+ next 1)))))
+    (when (!= (array-ref f.code next) op-return) (return false))
+    (unless
       (or
         (= (width f.ret) 0)
         (and
           (= (array-ref f.code (+ next 5)) k-var)
-          (= (array-ref f.code (+ next 6)) (array-ref f.code (+ pc 2))))))))
+          (= (array-ref f.code (+ next 6)) (array-ref f.code (+ pc 2))))
+        (and (>= output 0) (= (raw-value! x f (+ next 5)) own)))
+      (return false))
+    (not
+      (any? [i (iterator.range 0 n)]
+        (and
+          (!= i output)
+          (let
+            [v (raw-value! x f (+ pc (+ 7 (* 2 i))))]
+            (and
+              (= (bit-and x.rmask 255) 255)
+              (local? x v)
+              (= (array-ref x.obj-type (address-slot v)) frame-home))))))))
+
+(define (output-bytes [x : (& Exec)] [f : (& ExecFn)]) : i64
+  (let
+    [index (imap.get-value-or (& x.callee-index) f.name -1)]
+    (if (< index 0)
+      -1
+      (array-ref x.callees index).output-bytes)))
 
 (define (restart! [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : unit
   (let
     [n (arguments! x f pc)]
+    [output (output-parameter f)]
+    (when
+      (>= output 0)
+      (set! (array-ref x.args output) (parameter! x f output)))
     (for [var (iterator.range 0 f.vars)]
       (set! (array-ref x.mask var) 0)
       (when
@@ -2796,7 +2850,7 @@
                 (goto! x v (array-ref f.code e) (array-ref f.code (+ e 1))))]
             [(= op op-switch) (run-switch! x f o)]
             [(= op op-call)
-              (if (self-tail-call? f pc)
+              (if (self-tail-call? x f pc)
                 (begin
                   (restart! x f pc)
                   0)
@@ -3546,8 +3600,18 @@
         [slot (address-slot (effect callee i 1))]
         (when
           (and (= (effect callee i 0) 1) (< slot param-slots))
-          (set! (array-ref x.obj-kind slot) obj-input)
-          (set! (array-ref x.obj-canon slot) 0))))))
+          (note-written! x slot))))
+    ;; The list above ends at some length, this one doesn't.
+    (let
+      [f (replace! (array-ref x.forms index) (form-empty))]
+      [slots (written-globals x (& f))]
+      (for [i (iterator.range 0 (array-length slots))]
+        (note-written! x (array-ref slots i)))
+      (set! (array-ref x.forms index) f))))
+
+(define (note-written! [x : (&mut Exec)] [slot : i64]) : unit
+  (set! (array-ref x.obj-kind slot) obj-input)
+  (set! (array-ref x.obj-canon slot) 0))
 
 ;; Which globals the current bodies read, and which functions they use as
 ;; values. Whether a global was read before and no longer is.
@@ -3784,11 +3848,11 @@
         (set! x.fault end-none))
       (set! (array-ref x.forms index) f))))
 
-;; The array globals `f` writes itself, not through a call.
-(define (written-globals [x : (& Exec)] [f : (& ExecFn)]) : (__tl_dyn-array i64)
+;; The globals `f` writes itself, not through a call.
+(define (written-globals [x : (&mut Exec)] [f : (& ExecFn)]) : (__tl_dyn-array
+    i64)
   (let
     [places (words f.vars)]
-    [found (words 256)]
     [count : i64 0]
     (for [round (iterator.range 0 3)]
       (let
@@ -3801,7 +3865,10 @@
             [slot
               (cond
                 [(= op op-store-cell) (array-ref f.code e)]
-                [(or (= op op-store) (= op op-copy-bytes) (= op op-move))
+                [(or
+                    (= op op-store)
+                    (= op op-copy-bytes)
+                    (and (>= op op-zero) (<= op op-copy8)))
                   (address-slot (operand-place x f (& places) o))]
                 [else -1])]
             (scan-places! x f (&mut places) pc)
@@ -3810,15 +3877,14 @@
                 (= round 2)
                 (>= slot 0)
                 (< slot x.obj-count)
-                (< count 256)
-                (has? (array-ref x.obj-canon slot) array-cell)
+                (global? x slot)
                 (not
                   (any? [i (iterator.range 0 count)]
-                    (= (array-ref found i) slot))))
-              (set! (array-ref found count) slot)
+                    (= (array-ref x.found i) slot))))
+              (set! (array-ref x.found count) slot)
               (+= count 1)))
           (set! pc (array-ref f.code (+ pc 1))))))
-    (resized (& found) count count)))
+    (resized (& x.found) count count)))
 
 ;; Word `i` of the result the last run returned.
 (define (returned! [x : (&mut Exec)] [i : i64]) : i64
