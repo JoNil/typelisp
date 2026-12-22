@@ -1,0 +1,156 @@
+# An executable's `main` takes no parameters: the entry code passes none, so
+# they would hold leftover registers (#12594). Every executable path reports
+# the first one, like a missing `main`, and writes no code; every other path
+# keeps accepting the same source.
+do none
+target -
+opt -
+
+file reference.tl
+(import stdlib.string)
+(define label : String (string.concat "ab" "c"))
+(define (main [r : (& i64)]) : i64 (deref r))
+end-file
+file counts.tl
+; (define (main [not : i64]) : i64 0)
+(define (helper [x : i64]) : i64 x)
+(define (main ; the entry
+  [argc : i64]
+  [argv : (Ptr u8)]) : i64
+  (helper argc))
+end-file
+file unused.tl
+(define (main [_u : unit]) : i64 7)
+end-file
+file good.tl
+(import counts)
+(define (main) : i64 (counts.main 5 (unsafe (int->ptr 0 : (Ptr u8)))))
+end-file
+file emit.tl
+(defmacro (emit-main [name : Expr]) : Decls
+  `(define (,name [argc : i64]) : i64 argc))
+end-file
+file generated.tl
+(import emit)
+
+(emit.emit-main main)
+end-file
+file tested.tl
+(import stdlib.test)
+(define (main [argc : i64]) : i64 argc)
+(test sum
+  (test.assert-i64-eq (+ 40 2) 42 "sum"))
+end-file
+
+case entry-parameters-compile
+each linux-x86_64 windows-x86_64
+step compile
+run compile "{{work}}/reference.tl" --target {{each}} -o "{{dir}}/out.s"
+exit 1
+stdout empty
+stderr contains error[E0724]: executable `main` takes no parameters: read the program arguments with `io.arg-count` and `io.arg` from `stdlib.io`
+stderr contains /reference.tl:3:15
+test ! -e "{{dir}}/out.s"
+step compile-optimized
+run compile "{{work}}/counts.tl" --target {{each}} --opt-level 2 -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0724]: executable `main` takes no parameters
+stderr contains /counts.tl:4:3
+test ! -e "{{dir}}/out.s"
+step compile-source-stdlib
+run compile "{{work}}/reference.tl" --target {{each}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" -o "{{dir}}/out.s"
+exit 1
+stderr contains /reference.tl:3:15
+test ! -e "{{dir}}/out.s"
+step compile-unit-parameter
+run compile "{{work}}/unused.tl" --target {{each}} --opt-level 2 -o "{{dir}}/out.s"
+exit 1
+stderr contains /unused.tl:1:15
+test ! -e "{{dir}}/out.s"
+step compile-generated
+run compile "{{work}}/generated.tl" --target {{each}} -o "{{dir}}/out.s"
+exit 1
+stderr contains executable `main` takes no parameters
+stderr contains /generated.tl:3:1
+test ! -e "{{dir}}/out.s"
+step batch
+file -x rows.txt
+{{work}}/good.tl|{{dir}}/row1.s
+{{work}}/counts.tl|{{dir}}/row2.s
+{{work}}/good.tl|{{dir}}/row3.s
+end-file
+run compile --batch "{{dir}}/rows.txt" --target {{each}}
+exit nonzero
+stderr contains /counts.tl:4:3
+stderr contains compile: batch source failed: {{work}}/counts.tl
+test ! -e "{{dir}}/row2.s"
+step no-entry
+run compile "{{work}}/counts.tl" --target {{each}} --no-entry -o "{{dir}}/library.s"
+stderr empty
+test -s "{{dir}}/library.s"
+step check
+run check "{{work}}/counts.tl" --target {{each}}
+stderr empty
+stdout contains Type checking passed!
+
+case entry-parameters-host
+step build
+run build "{{work}}/reference.tl" -o "{{dir}}/app{{exe}}"
+exit 1
+stderr contains /reference.tl:3:15
+test ! -e "{{dir}}/app{{exe}}"
+step build-optimized
+run build "{{work}}/reference.tl" --opt-level 2 -o "{{dir}}/app{{exe}}"
+exit 1
+stderr contains /reference.tl:3:15
+test ! -e "{{dir}}/app{{exe}}"
+step run
+run run "{{work}}/counts.tl" -- one two
+exit 1
+stderr contains /counts.tl:4:3
+step imported-main
+run build "{{work}}/good.tl" -o "{{dir}}/good{{exe}}"
+stderr empty
+exec "{{dir}}/good{{exe}}"
+exit 5
+step test
+run test "{{work}}/tested.tl"
+stderr contains 1 passed; 0 failed
+step lint
+run lint "{{work}}/tested.tl"
+stdout contains lint: 0 finding(s)
+if-host linux
+step c-runtime-entry
+run build "{{work}}/counts.tl" --link-lib c -o "{{dir}}/app"
+exit 1
+stderr contains /counts.tl:4:3
+test ! -e "{{dir}}/app"
+end-if
+
+case entry-parameters-package
+file typelisp.pkg
+(package
+  (name "entry_parameters")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/app.tl"))
+end-file
+file src/app.tl
+(define (main
+  [argc : i64]) : i64
+  argc)
+end-file
+run build --manifest-path "{{dir}}/typelisp.pkg"
+exit nonzero
+stderr contains executable `main` takes no parameters
+stderr contains {{native-dir}}/src/app.tl:2:3
+test ! -e "{{dir}}/target/dev/entry_parameters{{exe}}"
+test ! -e "{{dir}}/target/dev/entry_parameters.s"
+step release
+run build --release --manifest-path "{{dir}}/typelisp.pkg"
+exit nonzero
+stderr contains {{native-dir}}/src/app.tl:2:3
+test ! -e "{{dir}}/target/release/entry_parameters{{exe}}"
+step check
+run check --manifest-path "{{dir}}/typelisp.pkg"
+stdout contains Type checking passed!

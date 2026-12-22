@@ -878,6 +878,11 @@
   [debug-formals
     : ir.CompilerDebugFormals
     (unobserved ir.CompilerDebugFormals.None)]
+  ;; Where the entry `main` declares its first parameter. Only an executable
+  ;; rejects one, so the backend decides and this is just the location.
+  [entry-parameter-span
+    : ir.CompilerMaybeSourceSpan
+    (unobserved ir.CompilerMaybeSourceSpan.No)]
   [program-has-in-arena : i64 (unobserved -1)]
   [profile : profile_state.CompilerProfileState (unobserved seed.profile-state)])
 
@@ -78396,6 +78401,25 @@
                               logical-module-id
                               name
                               (lower-name-id-text lower-state name))]
+                          [_entry-parameter : unit
+                            (when
+                              (and
+                                (= logical-id cbi.compiler-builtin-id-fix-main)
+                                (> params.len 0))
+                              (compiler-lower-state-set-entry-parameter-span!
+                                lower-state
+                                (Some
+                                  (ffi_abi.ffi-abi-span-ast
+                                    (&
+                                      (ffi_abi.ffi-abi-decl-span
+                                        (&
+                                          (ffi_abi.ffi-abi-decl-source-for-error
+                                            ""
+                                            ""
+                                            (& decl-path)))
+                                        (& decls)
+                                        cursor.index
+                                        0))))))]
                           [logical-name : String
                             (if (= logical-id cbi.compiler-builtin-id-fix-main)
                               "main"

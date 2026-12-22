@@ -3866,6 +3866,9 @@ Defines a named function.
   Library, check, documentation, lint, format and no-entry (`--no-entry`,
   `--pic`) paths accept it and emit no entry symbol, and `typelisp test`
   supplies its own private harness entry.
+  An executable's `main` takes no parameters: those same commands reject one
+  that declares any, at the first parameter, and a program reads its arguments
+  with `arg-count` and `arg` from `stdlib.io`.
 - Recursion is supported.
 - Varargs are **not** supported.
 

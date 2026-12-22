@@ -105,6 +105,7 @@ cli_transcripts_files() {
         3)
             printf '%s\n' \
                 tests/cli/public-emission-diagnostic-codes.cases \
+                tests/cli/public-entry-parameters.cases \
                 tests/cli/public-lint.cases \
                 tests/cli/public-lint-boolean-if.cases \
                 tests/cli/public-lint-manual-result-fix.cases \

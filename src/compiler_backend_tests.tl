@@ -2522,33 +2522,46 @@
 (define (compiler-backend-missing-main-source) : String
   "(define token-value : i64 7)")
 
-(define (compiler-backend-missing-main-rejected?
-  [result : be_state.ResultCompilerBackend]) : bool
+;; No entry code passes `main` arguments, so parameters are rejected the same
+;; way (#12594), even ones that take no register.
+(define (compiler-backend-main-parameters-source) : String
+  "(define (main [count : i64] [values : (Ptr u8)]) : i64 count)")
+
+(define (compiler-backend-main-unit-parameter-source) : String
+  "(define (main [_nothing : unit]) : i64 7)")
+
+(define (compiler-backend-entry-rejected?
+  [result : be_state.ResultCompilerBackend]
+  [message : String]) : bool
   (match result
     [(Ok _) false]
     [(Err diag)
       (string.contains
         (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-        "executable has no `main`")]))
+        message)]))
 
-(define (compiler-backend-missing-main-ok?) : bool
-  (match (lower.lower-compiler-source (compiler-backend-missing-main-source))
+(define (compiler-backend-entry-rejection-ok?
+  [source : String]
+  [message : String]) : bool
+  (match (lower.lower-compiler-source source)
     [(Ok program spans lower-owner)
       (let
         [ok : bool
           (and
-            (compiler-backend-missing-main-rejected?
+            (compiler-backend-entry-rejected?
               (compiler-backend-emit-program-with-spans-for-target-and-entry
                 (ir.clone-compiler-ir-program (& program))
                 (ir.compiler-source-spans-escape (& spans))
                 (be_state.CompilerBackendTarget.Linux)
-                true))
-            (compiler-backend-missing-main-rejected?
+                true)
+              message)
+            (compiler-backend-entry-rejected?
               (compiler-backend-emit-program-with-spans-for-target-and-entry
                 (ir.clone-compiler-ir-program (& program))
                 (ir.compiler-source-spans-escape (& spans))
                 (be_state.CompilerBackendTarget.Windows)
-                true))
+                true)
+              message)
             (match (compiler-backend-emit-program-with-spans-for-target-and-entry
               program
               spans
@@ -2557,7 +2570,10 @@
               [(Ok asm)
                 (and
                   (asm-has? asm ".text\n")
-                  (asm-lacks? asm ".globl _tl_start\n" "_tl_start:\n" "main:\n"))]
+                  (asm-lacks? asm ".globl _tl_start\n" "_tl_start:\n")
+                  (or
+                    (string.contains source "(main")
+                    (asm-lacks? asm "main:\n")))]
               [(Err _) false]))]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
@@ -40027,7 +40043,15 @@ entry:
         (compiler-backend-float-to-u64-cast-homes-ok?)
         (compiler-backend-float-to-u64-threshold-collection-ok?)
         (compiler-backend-spill-int-cast-home-ok?)
-        (compiler-backend-missing-main-ok?))
+        (compiler-backend-entry-rejection-ok?
+          (compiler-backend-missing-main-source)
+          "executable has no `main`")
+        (compiler-backend-entry-rejection-ok?
+          (compiler-backend-main-parameters-source)
+          "executable `main` takes no parameters")
+        (compiler-backend-entry-rejection-ok?
+          (compiler-backend-main-unit-parameter-source)
+          "executable `main` takes no parameters"))
       (and
         (compiler-backend-aggregate-ok?)
         (compiler-backend-private-abi-decoding-ok?)
