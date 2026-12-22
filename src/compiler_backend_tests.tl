@@ -37176,6 +37176,7 @@ entry:
       target
       (reg-homes homes)
       (& (irt.params params))
+      index
       vars
       backend-state)))
 
