@@ -97,6 +97,7 @@ cli_transcripts_files() {
                 tests/cli/public-cond-diagnostics.cases \
                 tests/cli/public-reserved-form-names.cases \
                 tests/cli/public-macro-names.cases \
+                tests/cli/public-macro-output-paths.cases \
                 tests/cli/public-for-callable-names.cases \
                 tests/cli/public-extern-value-types.cases \
                 tests/cli/public-constructor-function-value.cases

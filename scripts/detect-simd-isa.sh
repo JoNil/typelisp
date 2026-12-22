@@ -60,16 +60,22 @@ case "$HOST" in
         if [ ! -x "$PROBE_EXE" ] \
             || [ "$PROBE_SRC" -nt "$PROBE_EXE" ] \
             || [ "$ROOT/stdlib/cpu.tl" -nt "$PROBE_EXE" ]; then
-            # Build from a temp copy so the compiler's .s/.obj intermediates land
-            # beside the copy in TMPDIR rather than polluting the repo tree; the
+            # Gates start together and share this cache, so each builds in a
+            # directory of its own (which also keeps the compiler's .s/.obj out
+            # of the repo tree) and renames the finished probe into place. The
             # stdlib import still resolves through --stdlib-root.
-            PROBE_TMP="${TMPDIR:-/tmp}/tl-simd-detect.tl"
-            cp "$PROBE_SRC" "$PROBE_TMP"
-            if ! "$COMPILER" build "$PROBE_TMP" -o "$PROBE_EXE" \
+            PROBE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tl-simd-detect.XXXXXX")
+            trap 'rm -rf "$PROBE_DIR" || :' EXIT
+            trap 'exit 1' HUP INT TERM
+            cp "$PROBE_SRC" "$PROBE_DIR/detect.tl"
+            if ! "$COMPILER" build "$PROBE_DIR/detect.tl" -o "$PROBE_DIR/probe.exe" \
                 --stdlib-root "$ROOT/stdlib" >/dev/null 2>&1; then
                 echo "detect-simd-isa: failed to build TypeLisp cpuid detector with '$COMPILER'" >&2
                 exit 1
             fi
+            # Windows cannot replace a probe another gate is running: keep ours.
+            mv -f "$PROBE_DIR/probe.exe" "$PROBE_EXE" 2>/dev/null ||
+                PROBE_EXE="$PROBE_DIR/probe.exe"
         fi
         "$PROBE_EXE"
         ;;

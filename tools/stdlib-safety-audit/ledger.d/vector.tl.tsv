@@ -1,5 +1,6 @@
 shared	linux
 blocked-call-closure	macro:stdlib.vector/vector	unknown
+call	macro:stdlib.vector/swap-place!	function:stdlib.comptime/expr-replace
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-cons
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-nth
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string
@@ -8,7 +9,8 @@ call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-var
 call	macro:stdlib.vector/vector	function:stdlib.comptime/type-expr
 decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	99	1	ordinary	-	-	-
 decl	extern:stdlib.vector/vector-copy-bytes!	extern	stdlib/vector.tl	102	3	unsafe	-	-	-
-decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	115	1	ordinary	-	-	-
+decl	macro:stdlib.vector/swap-place!	macro	stdlib/vector.tl	106	1	ordinary	-	-	-
+decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	120	1	ordinary	-	-	-
 extern-link	extern:stdlib.vector/tl_oob_abort	tl_oob_abort
 extern-link	extern:stdlib.vector/vector-copy-bytes!	tl_memcpy
 operation	macro:stdlib.vector/vector	surface:+
@@ -27,6 +29,7 @@ reaches-operation	macro:stdlib.vector/vector	surface:string-eq
 reaches-operation	macro:stdlib.vector/vector	surface:while
 scc	extern:stdlib.vector/tl_oob_abort	extern:stdlib.vector/tl_oob_abort
 scc	extern:stdlib.vector/vector-copy-bytes!	extern:stdlib.vector/vector-copy-bytes!
+scc	macro:stdlib.vector/swap-place!	macro:stdlib.vector/swap-place!
 scc	macro:stdlib.vector/vector	macro:stdlib.vector/vector
 unresolved-call	macro:stdlib.vector/vector	unknown#1
 unresolved-call	macro:stdlib.vector/vector	unknown#10
@@ -41,6 +44,7 @@ unresolved-call	macro:stdlib.vector/vector	unknown#9
 unsafe-declaration-path	extern:stdlib.vector/vector-copy-bytes!	present
 shared	windows
 blocked-call-closure	macro:stdlib.vector/vector	unknown
+call	macro:stdlib.vector/swap-place!	function:stdlib.comptime/expr-replace
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-cons
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-nth
 call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string
@@ -49,7 +53,8 @@ call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-var
 call	macro:stdlib.vector/vector	function:stdlib.comptime/type-expr
 decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	99	1	ordinary	-	-	-
 decl	extern:stdlib.vector/vector-copy-bytes!	extern	stdlib/vector.tl	102	3	unsafe	-	-	-
-decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	115	1	ordinary	-	-	-
+decl	macro:stdlib.vector/swap-place!	macro	stdlib/vector.tl	106	1	ordinary	-	-	-
+decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	120	1	ordinary	-	-	-
 extern-link	extern:stdlib.vector/tl_oob_abort	tl_oob_abort
 extern-link	extern:stdlib.vector/vector-copy-bytes!	tl_memcpy
 operation	macro:stdlib.vector/vector	surface:+
@@ -68,6 +73,7 @@ reaches-operation	macro:stdlib.vector/vector	surface:string-eq
 reaches-operation	macro:stdlib.vector/vector	surface:while
 scc	extern:stdlib.vector/tl_oob_abort	extern:stdlib.vector/tl_oob_abort
 scc	extern:stdlib.vector/vector-copy-bytes!	extern:stdlib.vector/vector-copy-bytes!
+scc	macro:stdlib.vector/swap-place!	macro:stdlib.vector/swap-place!
 scc	macro:stdlib.vector/vector	macro:stdlib.vector/vector
 unresolved-call	macro:stdlib.vector/vector	unknown#1
 unresolved-call	macro:stdlib.vector/vector	unknown#10
