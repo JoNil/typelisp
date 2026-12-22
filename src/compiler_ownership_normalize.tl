@@ -3605,37 +3605,45 @@
   [id : typed.TypedOccurrenceId]
   [place : i64]
   [context : i64]) : NormalizeUnit
+  (if (=
+    (array-ref
+      w.store.types
+      (array-ref w.store.occurrences id.handle.index).type.handle.index).view
+    0)
+    (Ok unit)
+    (normalize-view-taken! w id place context)))
+
+(define (normalize-view-taken!
+  [w : (&mut w (NormalizeWalk s st l i))]
+  [id : typed.TypedOccurrenceId]
+  [place : i64]
+  [context : i64]) : NormalizeUnit
   (let
     [record (& (array-ref w.store.occurrences id.handle.index))]
-    [type (& record.type)]
-    (unless
-      (array-ref w.store.types type.handle.index).view?
-      (return (Ok unit)))
-    (let
-      [source
-        (try
-          (normalize-source-copy!
-            w.state
-            (& (array-ref w.store.origins record.origin.handle.index).source)))]
-      [ty (typed.TypedTypeId (normalize-handle-copy type.handle))]
-      [direct : i64 (normalize-direct-origin (& w.state) place)]
-      [loan : i64
-        (if (>= direct 0)
-          direct
-          (normalize-local-referent-loan (& w.state) place))]
-      (Err
-        (box
-          (OwnershipNormalizeFailure.MoveOut
-            (OwnershipMoveOutDiagnostic
-              -1
-              (normalize-no-i64s)
-              (if (and (>= loan 0) (try (normalize-move-out-mutable? w loan)))
-                2
-                1)
-              source
-              (NormalizeMaybeType.Some ty)
-              context
-              true)))))))
+    [source
+      (try
+        (normalize-source-copy!
+          w.state
+          (& (array-ref w.store.origins record.origin.handle.index).source)))]
+    [ty (typed.TypedTypeId (normalize-handle-copy record.type.handle))]
+    [direct : i64 (normalize-direct-origin (& w.state) place)]
+    [loan : i64
+      (if (>= direct 0)
+        direct
+        (normalize-local-referent-loan (& w.state) place))]
+    (Err
+      (box
+        (OwnershipNormalizeFailure.MoveOut
+          (OwnershipMoveOutDiagnostic
+            -1
+            (normalize-no-i64s)
+            (if (and (>= loan 0) (try (normalize-move-out-mutable? w loan)))
+              2
+              1)
+            source
+            (NormalizeMaybeType.Some ty)
+            context
+            true))))))
 
 (define (normalize-owned-child!
   [w : (&mut w (NormalizeWalk s st l i))]
@@ -5633,10 +5641,11 @@
           (!= value.type type)
           (and
             (not assign?)
-            (not
+            (=
               (array-ref
                 w.store.types
-                (array-ref w.store.binders binder.handle.index).type.handle.index).view?))))
+                (array-ref w.store.binders binder.handle.index).type.handle.index).view
+              0))))
       (try
         (normalize-owned-value!
           w
@@ -9325,9 +9334,11 @@
                 [id (normalize-child-id (& w.store) node index)]
                 (when
                   (and
-                    (array-ref
-                      w.store.types
-                      (array-ref w.store.occurrences id.handle.index).type.handle.index).view?
+                    (!=
+                      (array-ref
+                        w.store.types
+                        (array-ref w.store.occurrences id.handle.index).type.handle.index).view
+                      0)
                     (not
                       (array-ref w.store.occurrences id.handle.index).lent-argument?)
                     (normalize-call-takes? (& w.store) node index writes?))
@@ -10166,6 +10177,82 @@
       (set! index (+ index 1)))
     -1))
 
+;; Whether occurrence `id` gives a view reached as its part. A read asks the
+;; binder, whatever type it was published with.
+(define (normalize-part-view?
+  [store : (& store typed.TypedStore)]
+  [id : (& id typed.TypedOccurrenceId)]) : bool
+  (let
+    [occurrence (& (array-ref store.occurrences id.handle.index))]
+    [type : i64
+      (match (& occurrence.operation)
+        ;; Forming the view's place takes nothing by itself.
+        [(typed.TypedOperation.FormPlace _) -1]
+        [(typed.TypedOperation.Read binder)
+          (cast
+            (array-ref store.binders binder.handle.index).type.handle.index
+            : i64)]
+        [(typed.TypedOperation.MovePlace place)
+          (cast
+            (array-ref store.places place.handle.index).type.handle.index
+            : i64)]
+        [_ (cast occurrence.type.handle.index : i64)])]
+    (and (>= type 0) (= (array-ref store.types type).view 2))))
+
+;; A view reached as its part (`typed.TypedType.view` 2) has the type an owned
+;; value of that part has, so no type tells its move out of the owner behind
+;; it. Reject one that `node` takes: only a form that passes it on as a view
+;; (`view?`: the form's own value is one), binds it as one, drops it, borrows
+;; it for a call or computes a value that cannot hold it takes nothing.
+(define (normalize-part-views-kept!
+  [w : (&mut w (NormalizeWalk s st l i))]
+  [node : (& node NormalizeNode)]
+  [view? : bool]) : NormalizeUnit
+  (let
+    [index : i64 0]
+    (while (< index node.child-count)
+      (let
+        [id : typed.TypedOccurrenceId
+          (normalize-child-id (& w.store) node index)]
+        (when
+          (and
+            (normalize-part-view? (& w.store) (& id))
+            (not
+              (match (& node.operation)
+                [(or (NormalizeOperation.If) (NormalizeOperation.ArenaScope)
+                     (NormalizeOperation.Arm)
+                     ;; `in-arena`.
+                     (NormalizeOperation.Primitive
+                       (typed.TypedPrimitive.Builtin 116 _)))
+                  view?]
+                [(NormalizeOperation.Sequence)
+                  (or view? (< (+ index 1) node.child-count))]
+                [(NormalizeOperation.Match borrowed?) borrowed?]
+                [(NormalizeOperation.Initialize binder)
+                  (!=
+                    (array-ref
+                      w.store.types
+                      (array-ref w.store.binders binder.handle.index).type.handle.index).view
+                    0)]
+                [(NormalizeOperation.Call _ _ _ _ _ _)
+                  (array-ref w.store.occurrences id.handle.index).lent-argument?]
+                ;; `array-length` gives a number; a store gives unit.
+                [(NormalizeOperation.Primitive _)
+                  (and (!= node.type 0) (normalize-primitive-type? node.type))]
+                [_ false])))
+          (return
+            (normalize-view-taken!
+              w
+              id
+              ;; The value has no place yet.
+              -2
+              (match (& node.operation)
+                [(NormalizeOperation.Call _ _ _ _ _ _) 2]
+                [(NormalizeOperation.Return _) 4]
+                [_ 0])))))
+      (set! index (+ index 1)))
+    (Ok unit)))
+
 (define (normalize-execute!
   [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
@@ -10213,6 +10300,13 @@
         (Err
           (normalize-err-structural
             "ownership normalization: selected child arity"))))
+    (when
+      w.store.part-views?
+      (try
+        (normalize-part-views-kept!
+          w
+          node
+          (!= (array-ref w.store.types node.typed).view 0))))
     (match (& node.operation)
       [(NormalizeOperation.Literal literal)
         (if (normalize-literal-type? literal node.type)
@@ -11798,6 +11892,13 @@
             (Err
               (normalize-err-structural
                 "ownership normalization: match arm shape"))))
+        (when
+          w.store.part-views?
+          (try
+            (normalize-part-views-kept!
+              w
+              (& arm-node)
+              (!= (array-ref w.store.types node.typed).view 0))))
         (let
           [entry : NormalizeArmEntry
             (try
@@ -19229,7 +19330,7 @@
                   (>= shape 0)
                   (>= record 0)
                   (< record (array-length input.heads))
-                  (not (array-ref w.store.types record).view?)
+                  (!= (array-ref w.store.types record).view 1)
                   (>= (array-ref input.heads record) 0))
                 (set! (array-ref shapes.views.items shape) false)))
             (set! at (+ at 1))))]
@@ -20929,7 +21030,12 @@
     [value
       : NormalizeValue
       ;; The body's value is what it returns.
-      (try (normalize-in-context! (&mut w) root entry 0 false 4))]
+      (try
+        (begin
+          (when
+            (normalize-part-view? (& w.store) (& root))
+            (try (normalize-view-taken! (&mut w) root -2 4)))
+          (normalize-in-context! (&mut w) root entry 0 false 4)))]
     [_issued : unit
       (when
         (normalize-deferred-pending? (& w.state))

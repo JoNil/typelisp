@@ -557,10 +557,14 @@
 
 (defstruct TypedType
   (serial u32)
-  ;; A move-only value reached through a loan. Its Region may also be
-  ;; the active allocation region. Keep these records distinct even when
-  ;; the checked types (including every lifetime name) are identical.
-  (view? bool)
+  ;; Whether this is a view, a move-only value reached through a loan: 0 no,
+  ;; 1 one whose uses go through that loan, 2 one that is reached as the part
+  ;; it stands for, so that each reference the part holds keeps its own loans
+  ;; (a pattern's binder of such a part). No view may move out of its owner.
+  ;; Its Region may also be the active allocation region. Keep these records
+  ;; distinct even when the checked types (including every lifetime name) are
+  ;; identical.
+  (view i64)
   (value ast.AstType))
 
 ;; Table capacities are bounded (records <= 65536, children <= 1048576), so the
@@ -612,6 +616,9 @@
   ;; decrements it, so it may overcount but never misses a mint. Zero means
   ;; the body has no lender and normalization skips all lender work.
   (lender-sites i64)
+  ;; Whether a type record of a view reached as its part was added
+  ;; (`TypedType.view` 2). Sticky as `lender-sites` is.
+  (part-views? bool)
   ;; Type record index + 1 by shallow type (`typed-type-add!`), 0 empty; the
   ;; used count includes entries a rollback left stale past `type-count`.
   (type-slots-used i64)
@@ -815,6 +822,7 @@
           capacity.records
           capacity.records
           0
+          false
           0
           ;; Each record table is allocated when it is first needed
           ;; (`typed-reserve-records!`), within the charged capacity.
@@ -1236,7 +1244,7 @@
 (define (typed-type-slot
   [store : (& store TypedStore)]
   [type : (& type ast.AstType)]
-  [view? : bool]) : i64
+  [view : i64]) : i64
   (let
     [mask : i64 (- (array-length store.type-slots) 1)]
     [slot : i64
@@ -1248,7 +1256,7 @@
       (not
         (and
           (<= entry store.type-count)
-          (= view? (array-ref store.types (- entry 1)).view?)
+          (= view (array-ref store.types (- entry 1)).view)
           (ast.ty-node-shallow-ref-eq?
             (& (array-ref store.types (- entry 1)).value)
             type))))
@@ -1274,7 +1282,7 @@
           (typed-type-slot
             store
             (& (array-ref store.types index).value)
-            (array-ref store.types index).view?))
+            (array-ref store.types index).view))
         (+ index 1))
       (set! index (+ index 1)))
     (set! store.type-slots-used store.type-count)
@@ -1286,19 +1294,19 @@
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [type : ast.AstType]) : TypedTypeIdResult
-  (typed-type-record! store lease type false))
+  (typed-type-record! store lease type 0))
 
 (define (typed-type-record!
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [type : ast.AstType]
-  [view? : bool]) : TypedTypeIdResult
+  [view : i64]) : TypedTypeIdResult
   (typed-charge-fast! store lease 1)
   (when
     (>= (* 2 (+ store.type-slots-used 1)) (array-length store.type-slots))
     (try (typed-type-slots-rehash! store lease)))
   (let
-    [slot : i64 (typed-type-slot store (& type) view?)]
+    [slot : i64 (typed-type-slot store (& type) view)]
     [at : i64 (- (array-ref store.type-slots slot) 1)]
     (when
       (>= at 0)
@@ -1319,7 +1327,8 @@
       [handle : TypedHandle (typed-fresh! store store.type-count)]
       (set!
         (array-ref store.types store.type-count)
-        (TypedType handle.serial view? type))
+        (TypedType handle.serial view type))
+      (when (= view 2) (set! store.part-views? true))
       (set! store.type-count (+ store.type-count 1))
       (set! (array-ref store.type-slots slot) store.type-count)
       (set! store.type-slots-used (+ store.type-slots-used 1))

@@ -5265,8 +5265,8 @@
             (unless views-only? (return (TcSelectedMaybeTypeId.Found type)))
             ;; A mixed join requires owned alternatives. Normalization
             ;; diagnoses the move at the borrowed alternative.
-            (unless
-              (array-ref store.types type.handle.index).view?
+            (when
+              (= (array-ref store.types type.handle.index).view 0)
               (return TcSelectedMaybeTypeId.No))
             (set! joined (TcSelectedMaybeTypeId.Found type))
             (+= index 1)]
@@ -5276,22 +5276,23 @@
 
 ;; Only a loan-producing operation, or one forwarding such a value, can
 ;; introduce a view. The selected occurrence retains its checked region
-;; independently, including when a call substitutes the active arena.
-(define (tc-selected-result-view?
+;; independently, including when a call substitutes the active arena. Which
+;; kind of view the result is (`typed.TypedType.view`), 0 for none.
+(define (tc-selected-result-view
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [operation : (& operation typed.TypedOperation)]
-  [children : (& children (__tl_dyn-array typed.TypedOccurrenceId))]) : bool
+  [children : (& children (__tl_dyn-array typed.TypedOccurrenceId))]) : i64
   (match operation
-    [(typed.TypedOperation.Borrow _) true]
+    [(typed.TypedOperation.Borrow _) 1]
     [(typed.TypedOperation.Read binder)
       (match (typed.typed-binder-get!
         store
         lease
         (typed.TypedBinderId (typed.typed-handle-copy (& binder.handle))))
         [(typed.TypedBinderView.Ok row)
-          (array-ref store.types row.type.handle.index).view?]
-        [_ false])]
+          (array-ref store.types row.type.handle.index).view]
+        [_ 0])]
     [_
       (match (tc-selected-read-result-type-id!
         store
@@ -5299,20 +5300,22 @@
         operation
         true
         children)
-        [(TcSelectedMaybeTypeId.Found _) true]
-        [_ false])]))
+        [(TcSelectedMaybeTypeId.Found type)
+          (array-ref store.types type.handle.index).view]
+        [_ 0])]))
 
-(define (tc-selected-child-view?
+;; Which kind of view the value of occurrence `id` is, 0 for none.
+(define (tc-selected-child-view
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
-  [id : (& id typed.TypedOccurrenceId)]) : bool
+  [id : (& id typed.TypedOccurrenceId)]) : i64
   (match (typed.typed-occurrence-get!
     store
     lease
     (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
     [(typed.TypedNodeResult.Ok row)
-      (array-ref store.types row.type.handle.index).view?]
-    [_ false]))
+      (array-ref store.types row.type.handle.index).view]
+    [_ 0]))
 
 ;; An occurrence published with its intrinsic result (`tc-selected-publish`
 ;; derives it for every form).
@@ -5417,26 +5420,26 @@
                         (typed.TypedTypeIdResult.Err error)]
                       [(TcSelectedMaybeTypeId.No)
                         (let
-                          [view? : bool
-                            (and
-                              (not never?)
-                              (match (& ty)
-                                [(ast.AstType.Region _ _)
-                                  (or
-                                    call-view?
-                                    (tc-selected-result-view?
+                          [view : i64
+                            (match (& ty)
+                              [(ast.AstType.Region _ _)
+                                (cond
+                                  [never? 0]
+                                  [call-view? 1]
+                                  [else
+                                    (tc-selected-result-view
                                       cap.store
                                       cap.lease
                                       (& operation)
-                                      (& children)))]
-                                [_ false]))]
+                                      (& children))])]
+                              [_ 0])]
                           (typed.typed-type-record!
                             cap.store
                             cap.lease
                             (if never?
                               ast.AstType.Never
                               ty)
-                            view?))])])
+                            view))])])
                   [(typed.TypedTypeIdResult.Err error)
                     (tc-selected-failed error cap)]
                   [(typed.TypedTypeIdResult.Ok type-id)
@@ -10202,19 +10205,21 @@
       carrier
       slot
       entry.ty
-      ;; A borrowed pattern can bind a move-only part as a view. A part
-      ;; with loans of its own uses the pattern's existing loan routes,
-      ;; which preserve the permissions of each nested reference.
-      (and
-        (match position
-          [(TcSelectedMaybePlace.No) true]
-          [_ false])
-        (match (& entry.ty)
-          [(ast.AstType.Region _ _)
-            (tc-selected-type-loan-free?
-              (tc-selected-strip-regions (& entry.ty)))]
-          [_ false])
-        (not (tc-type-copyable-ref? ctx (& entry.ty))))
+      ;; A borrowed pattern binds a move-only part as a view. A part with
+      ;; loans of its own uses the pattern's existing loan routes, which
+      ;; preserve the permissions of each nested reference.
+      (match position
+        [(TcSelectedMaybePlace.Some _) 0]
+        [(TcSelectedMaybePlace.No)
+          (match (& entry.ty)
+            [(ast.AstType.Region _ _)
+              (cond
+                [(tc-type-copyable-ref? ctx (& entry.ty)) 0]
+                [(tc-selected-type-loan-free?
+                    (tc-selected-strip-regions (& entry.ty)))
+                  1]
+                [else 2])]
+            [_ 0])])
       kind
       source)
       [(TcSelectedBinderLookup.Ok found)
@@ -11279,7 +11284,7 @@
                             projection.container-type.handle.index))]
                       (when
                         (or
-                          container.view?
+                          (= container.view 1)
                           (match (tc-type-strip-region-ref (& container.value))
                             [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _))
                               true]
@@ -11300,9 +11305,11 @@
             (when
               (and
                 (!= cursor place)
-                (array-ref
-                  store.types
-                  (array-ref store.places cursor).type.handle.index).view?)
+                (=
+                  (array-ref
+                    store.types
+                    (array-ref store.places cursor).type.handle.index).view
+                  1))
               (return
                 (if element?
                   3
@@ -11455,9 +11462,11 @@
                                 (TcSelectedSink.Capture cap))]
                             [else
                               (TcSelectedDerefProbe.Direct
-                                (array-ref
-                                  cap.store.types
-                                  (array-ref cap.store.places place).type.handle.index).view?
+                                (!=
+                                  (array-ref
+                                    cap.store.types
+                                    (array-ref cap.store.places place).type.handle.index).view
+                                  0)
                                 (TcSelectedSink.Capture cap))]))]))
                     [(TcSelectedDerefProbe.Deref after)
                       (tc-selected-scrutinee-read
@@ -11841,7 +11850,9 @@
                     TcSelectedSink.Query)]
                 [(TcSelectedSink.Capture cap)
                   (if (and
-                    (tc-selected-child-view? cap.store cap.lease (& value))
+                    (!=
+                      (tc-selected-child-view cap.store cap.lease (& value))
+                      0)
                     (tc-selected-view-scrutinee? ctx ty))
                     (TcSelectedScrutinee.Ok
                       ty
@@ -11875,8 +11886,8 @@
   (let
     [type-id : typed.TypedTypeId
       (match (let
-        [view? : bool (tc-selected-child-view? store lease (& value))]
-        (typed.typed-type-record! store lease (deref ty) view?))
+        [view : i64 (tc-selected-child-view store lease (& value))]
+        (typed.typed-type-record! store lease (deref ty) view))
         [(typed.TypedTypeIdResult.Ok id) id]
         [(typed.TypedTypeIdResult.Err error)
           (return (TcSelectedInitBinderResult.Err error))])]
@@ -18012,7 +18023,7 @@
           (& outer)
           (array-ref captures index).slot
           (deref (& (array-ref capture-types index)))
-          false
+          0
           typed.TypedBinderKind.Capture
           source)
           [(TcSelectedBinderLookup.Ok found)
@@ -27308,7 +27319,7 @@
                   (or
                     (and
                       (>= type-index 0)
-                      (array-ref cap.store.types type-index).view?)
+                      (= (array-ref cap.store.types type-index).view 1))
                     (tc-selected-view-binder-type? ctx env place-type)))
                   (let
                     [referent : ast.AstType
@@ -27608,9 +27619,7 @@
 ;; none. Any other form is not known to (fail-closed: its taker stays a view).
 ;; With `arena?` the value is a move-only one tagged with an arena's region,
 ;; not a handle: a read through a reference into the arena has the same type,
-;; so an occurrence recorded as a view (`typed.TypedType.view?`) is none. The
-;; reverse doesn't hold: a pattern's view of a part with loans of its own isn't
-;; recorded as one (`tc-selected-pattern-binder!`).
+;; so an occurrence recorded as a view (`typed.TypedType.view`) is none.
 (define (tc-selected-owned-source?
   [ctx : TcContext]
   [arena? : bool]
@@ -27671,7 +27680,8 @@
         [(typed.TypedNodeResult.Err _) (return false)])]
     (cond
       [never? true]
-      [(= form 1) (not (and arena? (tc-selected-child-view? store lease id)))]
+      [(= form 1)
+        (not (and arena? (!= (tc-selected-child-view store lease id) 0)))]
       [(= form 2)
         (and
           (> count 0)
@@ -29473,7 +29483,7 @@
   [bindings : (&mut bindings TcSelectedBindings)]
   [carrier : (& carrier TcTypeEnvScopedCarrier)]
   [type : ast.AstType]
-  [view? : bool]
+  [view : i64]
   [kind : typed.TypedBinderKind]
   [source : (& source ownership.OwnershipSource)]) : TcSelectedBinderLookup
   (tc-selected-binding-note-at!
@@ -29483,7 +29493,7 @@
     carrier
     (- carrier.sidecar.stack.slot-count 1)
     type
-    view?
+    view
     kind
     source))
 
@@ -29495,7 +29505,7 @@
   [carrier : (& carrier TcTypeEnvScopedCarrier)]
   [index : i64]
   [type : ast.AstType]
-  [view? : bool]
+  [view : i64]
   [kind : typed.TypedBinderKind]
   [source : (& source ownership.OwnershipSource)]) : TcSelectedBinderLookup
   (try (typed.typed-charge! store lease 1))
@@ -29528,7 +29538,7 @@
       (try (tc-selected-bindings-reserve! store lease bindings (+ index 1)))
       (let
         [type-id : typed.TypedTypeId
-          (try (typed.typed-type-record! store lease type view?))]
+          (try (typed.typed-type-record! store lease type view))]
         [_source-charged : unit
           (try
             (typed.typed-charge!
@@ -29578,7 +29588,7 @@
     bindings
     env
     (& type)
-    false
+    0
     kind
     source)
     [(TcSelectedBinderLookup.Ok _) (typed.TypedResult.Ok unit)]
@@ -29590,7 +29600,7 @@
   [bindings : (&mut bindings TcSelectedBindings)]
   [env : TcTypeEnv]
   [type : (& type ast.AstType)]
-  [view? : bool]
+  [view : i64]
   [kind : typed.TypedBinderKind]
   [source : (& source ownership.OwnershipSource)]) : TcSelectedBinderLookup
   (try (typed.typed-charge! store lease 1))
@@ -29610,7 +29620,7 @@
         bindings
         (& carrier)
         (deref type)
-        view?
+        view
         kind
         source))))
 
@@ -42497,7 +42507,7 @@
           (&mut cap.bindings)
           body-env
           ty
-          false
+          0
           typed.TypedBinderKind.Local
           source)
           [(TcSelectedBinderLookup.Err error)
@@ -60724,8 +60734,10 @@
                   (when
                     (< types 0)
                     (set! types (tc-selected-parameter-types ctx params)))
-                  (tc-selected-loan-type? ctx types (& resolved))]
-                [_ false])
+                  (if (tc-selected-loan-type? ctx types (& resolved))
+                    1
+                    0)]
+                [_ 0])
               kind
               (& source))
               [(TcSelectedBinderLookup.Ok _) unit]
@@ -77580,23 +77592,23 @@
                           (return (tc-selected-failed error cap))]
                         [(typed.TypedResult.Ok _) unit]))
                     (let
-                      [view? : bool
-                        (and
-                          (not takes?)
-                          (match (& binding-ty)
-                            [(ast.AstType.Region _ _) true]
-                            [_ false])
-                          (tc-selected-child-view?
-                            cap.store
-                            cap.lease
-                            (& child)))]
+                      [view : i64
+                        (match (& binding-ty)
+                          [(ast.AstType.Region _ _)
+                            (if takes?
+                              0
+                              (tc-selected-child-view
+                                cap.store
+                                cap.lease
+                                (& child)))]
+                          [_ 0])]
                       (tc-selected-current-binding-note-id!
                         cap.store
                         cap.lease
                         (&mut cap.bindings)
                         env
                         (& binding-ty)
-                        view?
+                        view
                         ;; A `let` of a value that reaches a cleanup-owning
                         ;; aggregate owns a cleanup obligation (SPEC 4.7.1).
                         (cond
@@ -152942,7 +152954,7 @@
             ;; storage. The original type remains available to the lender
             ;; graph, which relates the loan to the signature and place.
             (when
-              (array-ref store.types index).view?
+              (= (array-ref store.types index).view 1)
               (match (& ty)
                 [(ast.AstType.Region lifetime _)
                   (when
