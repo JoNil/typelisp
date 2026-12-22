@@ -17,6 +17,7 @@
 (import compiler_symbols as symbols)
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
+(import compiler_x64_mir_shrink as mir_shrink)
 (import compiler_ffi_abi as ffi_abi)
 (import compiler_global_effects as effects)
 (import compiler_intern as intern)
@@ -4946,6 +4947,19 @@
           (set! records (str_cat.str-cat records field)))))
     records))
 
+(define (tli-partition-member-file
+  [slot : i64]
+  [module-name : (& str)]
+  [is-stdlib? : bool])
+  (:cold) : String
+  (str_cat.str-cat
+    (tli-partition-pad3 slot)
+    (if is-stdlib?
+      "-"
+      "_")
+    (tli-partition-sanitize-module-filename module-name)
+    ".s"))
+
 (define (tli-emit-partitioned-modules!
   [bundle : (&mut tli.TliBundle)]
   [tli-out : (& str)]
@@ -5350,6 +5364,17 @@
                   (if (< m module-count)
                     (string.copy (& (array-ref sorted-names m)))
                     (tli-partition-providers-module))]
+                ;; The backend keeps crypto code in its fixed -O2 shape, so
+                ;; the -Os sysroot archive only lists such a member and the
+                ;; builder script reuses the other archive's object.
+                [shared? : bool
+                  (and
+                    is-stdlib?
+                    (opt_level.opt-level-size? opt-level)
+                    (mir_shrink.crypto-symbol?
+                      (&
+                        (be_state.compiler-backend-user-symbol-uncached
+                          (string.copy (& mod-name))))))]
                 [g-builder : ir.CompilerIrGlobalBuilder
                   (ir.compiler-ir-global-builder-with-capacity 16)]
                 [f-builder : ir.CompilerIrFunctionBuilder
@@ -5372,8 +5397,16 @@
                       (ir.compiler-ir-clone-function
                         pools
                         (& (array-ref whole-functions.slots i))))))
-                (if (and (= g-builder.len 0) (= f-builder.len 0))
-                  (+= skipped-modules 1)
+                (if (or (= (+ g-builder.len f-builder.len) 0) shared?)
+                  (if (= (+ g-builder.len f-builder.len) 0)
+                    (+= skipped-modules 1)
+                    (set!
+                      manifest-buf
+                      (text_buf.append
+                        (text_buf.append
+                          manifest-buf
+                          (tli-partition-member-file m (& mod-name) is-stdlib?))
+                        "\n")))
                   (let
                     [be-state-mod : be_state.CompilerBackendState
                       (be_state.compiler-backend-state-new
@@ -5680,14 +5713,10 @@
                             mod-reps)
                           (let
                             [file-name : String
-                              (str_cat.str-cat
-                                (tli-partition-pad3 m)
-                                (if is-stdlib?
-                                  "-"
-                                  "_")
-                                (tli-partition-sanitize-module-filename
-                                  (& mod-name))
-                                ".s")]
+                              (tli-partition-member-file
+                                m
+                                (& mod-name)
+                                is-stdlib?)]
                             (match (if (not
                               (be_state.compiler-backend-state-shared-object-code-model?
                                 be-state-mod))

@@ -24,9 +24,13 @@
         [(string.eq (& kind) "maximum") (set! v.len 9223372036854775807)]
         [(string.eq (& kind) "slots")
           (set! v.len 2)
-          (set! v.state.live (__tl_make-array bool 2))]
+          (unsafe
+            (ptr-write! (ptr-offset (ptr-addr-of v.len) -1) 2))]
+        ;; The bitmap is sealed (#12562), so only a raw write can give it a
+        ;; false length, which is the word before `len`.
         [(string.eq (& kind) "live")
-          (set! v.state.live (__tl_make-array bool 0))]
+          (unsafe
+            (ptr-write! (ptr-offset (ptr-addr-of v.len) -1) 0))]
         [else unit])
       (tokens.set-ref! (&mut v) 0 (Token 42))
       42)))

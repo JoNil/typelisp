@@ -1,0 +1,5 @@
+# Selfhost compile manifest fragment for the shared counted-loop description (C416).
+# Format: case|id|source|assembly|main-policy|direct|stage ... end
+
+case|selfhost_compiler_opt_counted_loop|src/compiler_opt_counted_loop.tl|assembly|none|direct
+end

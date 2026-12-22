@@ -2945,7 +2945,7 @@
           (runtime_linux.compiler-backend-runtime-functions-for-executable
             features
             closed
-            (and opt-size? freestanding (not archives)))]
+            (and opt-size? freestanding (or closed archives)))]
         [(be_state.CompilerBackendTarget.Windows)
           (runtime_windows.compiler-backend-runtime-functions-for-executable
             features
@@ -3927,7 +3927,14 @@
                         (cond
                           [(not emit-entry) ""]
                           [runtime-member?
-                            (runtime_common.compiler-backend-runtime-entry-data)]
+                            (str_cat.str-cat
+                              (runtime_common.compiler-backend-runtime-entry-data)
+                              (runtime_linux.compiler-backend-runtime-arena-data
+                                false
+                                false
+                                true
+                                true
+                                false))]
                           [else
                             (compiler-backend-runtime-data-for-target
                               target

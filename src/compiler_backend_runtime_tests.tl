@@ -133,6 +133,10 @@
       (compiler-backend-runtime-test-full-features)]
     [linux-min-data : String
       (runtime_linux.compiler-backend-runtime-data (& minimal) false false)]
+    [linux-freestanding-data : String
+      (runtime_linux.compiler-backend-runtime-data (& minimal) true false)]
+    [linux-member-data : String
+      (runtime_linux.compiler-backend-runtime-data (& minimal) true true)]
     [windows-min-data : String
       (runtime_windows.compiler-backend-runtime-data (& minimal) false)]
     [linux-full-data : String
@@ -205,9 +209,22 @@
             (& windows-full-functions)
             "tl_alloc_global:"))
         "global storage emits its private owner and allocator together only when selected")
+      ;; `stdlib.thread` finds the arena slot as the word before the private one.
       (test.assert-true
-        (compiler-backend-runtime-test-contains? (& linux-min-data) ".tbss")
-        "Linux runtime data owns the TLS arena slot")
+        (and
+          (compiler-backend-runtime-test-contains?
+            (& linux-min-data)
+            "    .section .tdata,\"awT\",@progbits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .quad .L_tl_null_arena\n    .globl tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n")
+          (compiler-backend-runtime-test-contains?
+            (& linux-full-data)
+            "tl_current_arena:\n    .quad .L_tl_null_arena\n    .globl tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n    .globl tl_backtrace_stack_low\n")
+          (compiler-backend-runtime-test-contains?
+            (& linux-freestanding-data)
+            "    .section .tbss,\"awT\",@nobits\n    .balign 8\n    .globl tl_current_arena\ntl_current_arena:\n    .zero 8\n    .globl tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n")
+          (compiler-backend-runtime-test-contains?
+            (& linux-member-data)
+            "    .weak tl_current_arena\ntl_current_arena:\n    .quad __tl_null_arena\n    .weak tl_thread_local_word\ntl_thread_local_word:\n    .zero 8\n"))
+        "every Linux layout keeps the private word directly after the arena slot")
       (test.assert-true
         (not
           (compiler-backend-runtime-test-contains?

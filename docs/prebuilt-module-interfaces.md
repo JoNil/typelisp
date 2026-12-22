@@ -39,8 +39,9 @@ linked binary. Until that GC exists an archive consumer keeps whole module
 members; the wire format above is unchanged.
 
 Distribution keeps the artifacts apart: a compact `.tli` bundle (one file per
-interface, or one stdlib bundle) beside an external sysroot archive
-`<sysroot>/lib/<target>/libstdlib.a` and its `.tlci` companion. Neither archive
+interface, or one stdlib bundle) beside the external sysroot archives
+`<sysroot>/lib/<target>/libstdlib.a` and `libstdlib-s.a` and the `.tlci`
+companion. Neither archive
 members nor `.tli` bytes are embedded in the stage0 image, so
 `scripts/check-stage0-size.sh` keeps its ledger — the 10,000,000-byte target
 rows and the 15,000,000-byte limit from
@@ -509,7 +510,7 @@ external summaries from packed `TliFnSummary` facts (`call_memory`,
 `call_clean`, `return_alias`, `global_writes`, `PURE`, `NEVER_RETURNS`).
 `opt-strip-available-externally!` drops all available-externally bodies and
 extern-declared globals before backend emission so out-of-line calls link
-against `libstdlib.a`.
+against the sysroot archive.
 
 A job may attach several bundles (the sysroot `stdlib.tli` plus each package
 dependency's `.tli`). Hydration walks every attached bundle in one startup
@@ -568,6 +569,16 @@ stdlib root explicitly overrides the embedded stdlib (or when disabled via
 SPMD `foreach` (in entry and non-entry modules) compile directly against
 prebuilt `stdlib.tli` + `libstdlib.a` via the `compact_ir` section.
 
+`-Os` links `libstdlib-s.a` instead. One sysroot build emits both archives from
+the program that `stdlib.tli` describes before code generation, so the
+interface and the exported symbols do not depend on the archive. Crypto modules
+keep their fixed `-O2` code: both archives hold the same object for them, and
+the sysroot build checks this. When the selected archive is missing, an
+explicit `--sysroot` is an error and automatic discovery uses the source
+stdlib. The other archive is never a substitute. A command that links a package
+graph settles this once, from the root's level, before it builds a dependency,
+so every package of the graph uses the same stdlib.
+
 ## Staged delivery and retirement conditions
 
 1. **Stage 1 — format and codec.** This document, a standalone `.tli`
@@ -575,7 +586,7 @@ prebuilt `stdlib.tli` + `libstdlib.a` via the `compact_ir` section.
    `typelisp inspect` support, and a stdlib emit/read round-trip whose
    re-emitted bytes are bit-identical; no consumer changes semantics yet.
 2. **Stage 2 — prebuilt stdlib.** Per-function section GC and
-   `<sysroot>/lib/<target>/libstdlib.a`, a `stdlib.tli` loader that typechecks
+   `<sysroot>/lib/<target>/libstdlib{,-s}.a`, a `stdlib.tli` loader that typechecks
    and lowers against the interface, and the opt2 compact-IR path; stdlib
    consumers stop loading source.
 3. **Stage 3 — packages and incrementality.** `kind "lib"` packages publish a
