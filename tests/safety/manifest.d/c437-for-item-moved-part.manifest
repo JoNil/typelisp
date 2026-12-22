@@ -21,3 +21,5 @@ with_owner_field_break_reject|check-fail|tests/safety/with_owner_field_break_rej
 with_owner_field_nested_loop_reject|check-fail|tests/safety/with_owner_field_nested_loop_reject.tl|-|cleanup owner `owner` moved before with scope exit
 with_owner_match_payload_reject|check-fail|tests/safety/with_owner_match_payload_reject.tl|-|cleanup owner `owner` moved before with scope exit
 for_item_parts_ok|run-exit|tests/safety/for_item_parts_ok.tl|42|-
+macro_scope_new_value_ok|run-exit|tests/safety/macro_scope_new_value_ok.tl|0|-
+macro_scope_part_after_branch_reject|check-fail|tests/safety/macro_scope_part_after_branch_reject.tl|tests/safety/macro_scope_part_after_branch_reject.tl:28:15|cannot store into a part of `k`, which moved whole

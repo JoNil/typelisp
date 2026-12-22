@@ -155060,7 +155060,8 @@
                     ""
                     where))]))
           (cond
-            [(= diagnostic.status 4) (tc-move-help)]
+            [(or (= diagnostic.status 4) (= diagnostic.status 8))
+              (tc-selected-with-owner-moved-help diagnostic.status)]
             [(= diagnostic.exit -2)
               "store a whole new value into the owner, or move the part before the owner moves"]
             [invalidate?

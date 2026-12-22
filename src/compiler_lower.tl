@@ -22980,7 +22980,10 @@
 ;; checker must allow a whole move at just these arguments: keep this in step
 ;; with `item-argument` in `normalize-argument!`
 ;; (src/compiler_ownership_normalize.tl), where macro expansions and
-;; annotations of the name are the same read.
+;; annotations of the name are the same read. That also counts the operand of
+;; `box` and of `array`, which clears no flag here: typing already rejects an
+;; owner there ("cannot store cleanup-required resource in ordinary
+;; aggregate").
 (define (lower-disarm-move-aware-resource-expr
   [scope : LowerExprScope]
   [state : LowerState]
@@ -32906,17 +32909,15 @@
                                   (lower-state-invalidate-tail-storage
                                     assign-value-state)
                                   assign-value-state)]
-                              (when
-                                (tc_core.tc-type-reaches-cleanup?
-                                  scope.ctx
-                                  target-ty)
-                                (set!
+                              ;; Whatever its type: a macro may give any type a scope
+                              ;; cleanup.
+                              (set!
+                                assign-state
+                                (lower-mark-move-aware-resource
                                   assign-state
-                                  (lower-mark-move-aware-resource
-                                    assign-state
-                                    scope.env
-                                    name-id
-                                    true)))
+                                  scope.env
+                                  name-id
+                                  true))
                               (ResultLowerExpr.Ok
                                 (LowerExpr.Expr
                                   (if (lower-inline-aggregate-abi-copy-needed?

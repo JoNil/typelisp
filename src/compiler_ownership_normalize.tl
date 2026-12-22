@@ -5450,10 +5450,12 @@
                 "place that must be empty partly holds a value")
               3]
             [else 0])]
-        ;; A cleanup or `:invalidate` obligation (exits 0-5) only: arena
-        ;; release, overwrite and unheld checks keep their own wording.
+        ;; A cleanup or `:invalidate` obligation (exits -1 to 5) only: arena
+        ;; release, overwrite and unheld checks keep their own wording, and a
+        ;; store into a part of a moved owner (-2) is wrong where it stands.
+        [exit : i64 (array-ref state.exit-kinds.items found)]
         [join : NormalizeJoinResult
-          (if (and (= status 1) (<= (array-ref state.exit-kinds.items found) 5))
+          (if (and (= status 1) (>= exit -1) (<= exit 5))
             (normalize-obligation-join state checked failure.block)
             NormalizeJoinResult.No)]
         [owner-name : i64 (normalize-binder-name state owner)]
@@ -5467,7 +5469,7 @@
             (match (& join)
               [(NormalizeJoinResult.Some parted) (+ 4 parted.kind)]
               [(NormalizeJoinResult.No) status])
-            (array-ref state.exit-kinds.items found)
+            exit
             (match (& join)
               [(NormalizeJoinResult.Some parted)
                 (own.ownership-source-copy (& parted.source))]
@@ -6260,7 +6262,10 @@
                 ;; The argument reads the binder itself, so lowering disarms
                 ;; it if it is a move-aware owner: keep this in step with
                 ;; `lower-disarm-move-aware-resource-expr`
-                ;; (src/compiler_lower.tl).
+                ;; (src/compiler_lower.tl). The operand of `box` and of
+                ;; `array` also gets here, though lowering does not disarm it:
+                ;; typing already rejects an owner there ("cannot store
+                ;; cleanup-required resource in ordinary aggregate").
                 (set! w.state.item-argument (+ place 1))
                 (let
                   [value : NormalizeValue
