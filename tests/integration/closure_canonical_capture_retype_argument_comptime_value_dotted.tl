@@ -12,6 +12,4 @@
       c.value
       (apply
         (lambda ([n : i64]) : i64
-          (begin
-            (set! c.value n)
-            (comptime (+ 1 1))))))))
+          (- (+ c.value (comptime (+ 1 1))) (* 20 n)))))))

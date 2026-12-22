@@ -365,8 +365,9 @@ descriptor values. Non-capturing lambdas use static descriptors; capturing
 lambdas snapshot supported captures (scalars, function values, `String`,
 aggregates, fixed arrays — recursively deep-copied) into heap environments
 that outlive the creating frame. Local non-escaping closures may capture
-immutable references; escaping closures reject reference captures, and
-mutation of captured names is rejected by design. A borrow of a by-value
+immutable references; escaping closures reject reference captures. A lambda
+may not write or mutably borrow a by-value capture or a part of it: copy it into
+a `let` in the lambda, or capture a `&mut` reference. A borrow of a by-value
 capture borrows the lambda's own copy, so it cannot outlive the call; capture
 a reference to the enclosing binding to return or store a borrow of it.
 Direct, mutual, and supported indirect function-value tail calls are optimized
