@@ -49,6 +49,7 @@
     [home : i64 (tl_arena_current)]
     [arena : i64 (tl_arena_make)]
     (unsafe
+      ;; lint-allow: raw-arena-op -- the test fills and rewinds its own arena.
       (tl_arena_set arena))
     ;; Establish the first arena chunk before the mark, then keep the dirty
     ;; span small enough that it stays inside that same chunk. Rewinding to
@@ -63,6 +64,7 @@
       [end : u64 (+ start (cast bytes : u64))]
       (test-dirty-arena-fill-range! start bytes pattern)
       (unsafe
+        ;; lint-allow: raw-arena-op -- the test fills and rewinds its own arena.
         (tl_region_reset mark))
       ;; Poisoning rewrote the freed range; restore the chosen dirty pattern.
       (test-dirty-arena-fill-range! start bytes pattern)
@@ -101,8 +103,10 @@
 
 (define (test-dirty-arena-release [span : (& span TestDirtyArenaSpan)]) : unit
   (unsafe
+    ;; lint-allow: raw-arena-op -- restores the arena the span replaced.
     (tl_arena_set span.home))
   (unsafe
+    ;; lint-allow: raw-arena-op -- the span owns this arena.
     (tl_arena_destroy span.arena))
   unit)
 
