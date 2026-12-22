@@ -155815,6 +155815,25 @@
                   "pass a value that does not depend on the arena, or clone it out of the arena first"
                   (tc-selected-source-span (& diagnostic.borrow))
                   "the arena begins here")))))
+        ;; A lambda writes its by-value capture (SPEC 5.14).
+        (when
+          (= diagnostic.access 10)
+          (return
+            (ResultTcUnit.Err
+              (tc-selected-expansion-framed
+                core.source.expansion
+                (tc-rich-error-with-help
+                  (tc-selected-source-span (& core.source))
+                  (str_cat.str-cat
+                    (cdiag.compiler-diagnostic-typecheck-tag
+                      (cdiag.CompilerTypecheckKind.BorrowViolation))
+                    "typecheck: lambda cannot assign or mutably borrow captured binding `"
+                    (tc-selected-path-text
+                      ctx
+                      diagnostic.name
+                      (& diagnostic.fields))
+                    "`")
+                  "every call of the closure shares its captures: copy the capture into a `let` in the lambda and change that, or capture a `&mut` reference to the binding")))))
         (let
           [name : String
             (tc-selected-path-text ctx diagnostic.name (& diagnostic.fields))]

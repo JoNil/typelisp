@@ -1,4 +1,4 @@
-;; #9097: an argument closure checked again over its captures folds the comptime value in its body; the place is a dotted field place.
+;; #9097: an argument closure that reads its by-value capture folds the comptime value in its body; the place is a dotted field place.
 (defstruct Cell
   (value i64))
 
@@ -12,6 +12,4 @@
       c.value
       (apply
         (lambda ([n : i64]) : i64
-          (begin
-            (set! c.value n)
-            (comptime (+ 1 1))))))))
+          (- (+ c.value (comptime (+ 1 1))) (* 20 n)))))))
