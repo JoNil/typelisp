@@ -3786,7 +3786,9 @@ A global without an annotation takes its type from its initializer, which
 sees the same functions, globals and constructors as an annotated one: those
 its module declares, in any order, and those it imports. Globals whose
 initializers only name each other have no type and are rejected. An
-initializer that calls a macro currently needs the annotation.
+initializer that calls a macro, or names an item a macro generates (such as
+one of a generated module, through an alias or a flat import), currently needs
+the annotation.
 
 Global initializers are typechecked like ordinary expressions but must be
 closed over top-level declarations that are safe to evaluate during global
