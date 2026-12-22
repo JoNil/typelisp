@@ -112797,7 +112797,6 @@
   (ks ast.AstExprList)
   (fc i64)
   (mode i64)
-  (depth i64)
   (returns bool)
   ;; Bindings below this one outlive the innermost loop or lambda.
   (loop-base i64)
@@ -113353,6 +113352,9 @@
           (tc-demand-pop! w outer)]))
     joined))
 
+;; Add the rows of expression `raw` and return the one holding its value, or 0
+;; if that holds no callback. It nests no deeper than the expressions that
+;; parsed and type checked (`compiler-parse-expr-depth-limit`).
 (define (tc-demand-expr! [w : (&mut TcDemandBuilder)] [raw : i64]) : i64
   (when (< raw 0) (return 0))
   (let
@@ -113369,8 +113371,6 @@
         (return 0)]
       [(Var name) (return (tc-demand-name! w name))]
       [_ unit])
-    (when (> w.depth 512) (return (tc-demand-edge! w tli.demand-overflow 0 0)))
-    (+= w.depth 1)
     (set!
       result
       (match expr
@@ -113619,7 +113619,6 @@
         [_ (tc-demand-default! w expr id)]))
     (tc-demand-pop! w outer)
     (set! w.loop-base outer-loop)
-    (-= w.depth 1)
     result))
 
 (define (tc-demand-decl-name [decl : (& ast.AstDecl)]) : i64
@@ -113969,7 +113968,6 @@
         (ast.ast-expr-list-with-capacity 32)
         0
         0
-        0
         false
         0
         0
@@ -114313,10 +114311,10 @@
                 ;; is the same frame.
                 (when
                   (and (= kind 3) (> value 0) (< (tc-demand-first f value) 0))
-                  (set! value (tc-demand-filter! f value -2 0)))
+                  (set! value (tc-demand-filter! f value -2)))
                 (when
                   (and (> kind 1) (!= kind 3) (> value 0))
-                  (set! value (tc-demand-filter! f value (- (shr kind 1) 1) 0)))
+                  (set! value (tc-demand-filter! f value (- (shr kind 1) 1))))
                 (+= at 5))
               (set! reversed (tc-demand-cons! f value reversed))
               (set! remaining (tc-demand-next f remaining))
@@ -114471,7 +114469,7 @@
     [shape : i64 0]
     (while (> args 0)
       (let
-        [parts (tc-demand-parts! f (tc-demand-first f args) 0)]
+        [parts (tc-demand-parts! f (tc-demand-first f args))]
         (when
           (tc-demand-member? f parts code)
           (while (< (tc-demand-first f parts) -16777216)
@@ -114492,10 +114490,9 @@
 
 ;; What the values `items` are built from. A maker's origins are fixed, so this
 ;; is kept for every tail of the set, beside the unions: none has an empty side.
-(define (tc-demand-parts! [f : (&mut TcDemands)] [items : i64] [depth : i64]) : i64
+(define (tc-demand-parts! [f : (&mut TcDemands)] [items : i64]) : i64
   (when (= items 0) (return 0))
   (-= f.budget 1)
-  (when (> depth 1024) (set! f.budget -1) (return 0))
   (let
     [key (tc-demand-key items 0)]
     [known (tc_i64_i64_map.get-value-or (& f.unions) key 0)]
@@ -114504,7 +114501,7 @@
       [parts
         (tc-demand-union!
           f
-          (tc-demand-parts! f (tc-demand-next f items) (+ depth 1))
+          (tc-demand-parts! f (tc-demand-next f items))
           (tc-demand-built-from! f (tc-demand-first f items))
           0)]
       (tc_i64_i64_map.insert-ref! (&mut f.unions) key parts)
@@ -114677,7 +114674,7 @@
         (tc-demand-union!
           f
           parts
-          (tc-demand-parts! f (tc-demand-first f args) 0)
+          (tc-demand-parts! f (tc-demand-first f args))
           0))
       (set! args (tc-demand-next f args)))
     (= (tc-demand-union! f parts (tc-demand-built-from! f via) 0) parts)))
@@ -114840,17 +114837,12 @@
         (= (array-ref p.slots (+ at 1)) arity)
         (= (array-ref p.slots (+ at 1)) tli.demand-open-arity)))))
 
-(define (tc-demand-filter!
-  [f : (&mut TcDemands)]
-  [items : i64]
-  [arity : i64]
-  [depth : i64]) : i64
+(define (tc-demand-filter! [f : (&mut TcDemands)] [items : i64] [arity : i64]) : i64
   (when (= items 0) (return 0))
-  (when (> depth 1024) (set! f.budget -1) (return 0))
   (let
     [item (tc-demand-first f items)]
     [rest (tc-demand-next f items)]
-    [tail (tc-demand-filter! f rest arity (+ depth 1))]
+    [tail (tc-demand-filter! f rest arity)]
     (cond
       [(if (= arity -2)
           (> item 2)
