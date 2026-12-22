@@ -24,6 +24,7 @@
 (import compiler_profile_state as profile_state)
 (import stdlib.io)
 (import stdlib.byte_buf)
+(import stdlib.byte_buf_core)
 (import stdlib.arena)
 (import stdlib.comptime)
 (import stdlib.hashmap)
@@ -102206,6 +102207,62 @@ i0.cont:
     (match (opt-verify-program (& program))
       [(Ok) false]
       [(Err message) (string.contains (& message) needle)])))
+
+;; Verifies one `(Array u64 2)` global whose static data has `bytes` bytes.
+(define (opt-verify-static-global
+  [bytes : i64]
+  [storage : ir.CompilerIrGlobalStorage]) : String
+  (let
+    [payload : byte_buf_core.ByteBufBuilder
+      (byte_buf_core.byte-buf-builder-new)]
+    [builder : ir.CompilerIrGlobalBuilder
+      (ir.compiler-ir-global-builder-with-capacity 1)]
+    (for [_ (iterator.range 0 bytes)]
+      (byte_buf_core.byte-buf-builder-push (&mut payload) (cast 0 : u8)))
+    (for [byte (iterator.range 0 8)]
+      (byte_buf_core.byte-buf-builder-push
+        (&mut payload)
+        (cast (bit-and (shr bytes (* 8 byte)) 255) : u8)))
+    (ir.compiler-ir-global-builder-push!
+      (&mut builder)
+      (ir.CompilerIrGlobal.Global
+        (opt-test-symbol "static_cell")
+        (ast.ast-ty-array (& (U64)) 2)
+        (StaticArray
+          (ir.compiler-ir-payload
+            (& (byte_buf_core.byte-buf-builder-finish-string (& payload)))))
+        storage))
+    (match (opt-verify-program
+      (&
+        (opt-verify-program-authorized
+          (Program
+            (ir.compiler-ir-global-builder-to-seq builder)
+            (ir.compiler-ir-function-seq-empty)
+            (ir.compiler-ir-extern-seq-empty)
+            (ir.CompilerIrReturnStorageAuthority.None)))))
+      [(Ok) ""]
+      [(Err message) message])))
+
+(test
+  verify-static-data-global-storage
+  (test.assert-owned-string-eq
+    (opt-verify-static-global 16 (ir.CompilerIrGlobalStorage.Inline 16 8))
+    ""
+    "static data that fills its inline cell verifies")
+  (test.assert-owned-string-eq
+    (opt-verify-static-global 0 (ir.CompilerIrGlobalStorage.Word))
+    ""
+    "static data without bytes keeps a word cell")
+  (test.assert-true
+    (string.contains
+      (& (opt-verify-static-global 8 (ir.CompilerIrGlobalStorage.Inline 16 8)))
+      "does not fill inline global @static_cell")
+    "static data smaller than its inline cell is rejected")
+  (test.assert-true
+    (string.contains
+      (& (opt-verify-static-global 16 (ir.CompilerIrGlobalStorage.Word)))
+      "static data in word global @static_cell")
+    "static data in a word cell is rejected"))
 
 (test
   verify-inline-global-storage-and-sret-soundness
