@@ -71909,13 +71909,11 @@
         (not (opt-var-set-contains? defs (opt-loop-call-value-var other-side))))]
     [_ false]))
 
-;; For either helper, only `inext` (materialised as
-;; `bound`) and the loop compare (which keeps computing `bound < bound` = false)
-;; may be observed from outside the block -- but it must ALSO cover Load, which
-;; this pass's body scan admits and fill_call's never sees. The kept load runs
-;; once at the seed index, so its result is the FIRST iteration's element where
-;; the loop left the LAST one; an outside use (directly, or through an exit phi
-;; naming it) would read the wrong element, so it rejects.
+;; Only `inext` (materialised as `bound`) and the loop compare (which keeps
+;; computing `bound < bound` = false) may be observed from outside the block.
+;; Every other value the kept body defines is the FIRST iteration's where the
+;; loop left the LAST one, so an outside use (directly, or through an exit phi
+;; naming it) rejects, whatever instruction defines it.
 (define (opt-loop-call-escape-ok?
   [instrs : (& ir.CompilerIrInstrSeq)]
   [phi-count : i64]
@@ -71923,18 +71921,12 @@
   [outside : (& outside OptVarSet)]
   [inext : i64]
   [cond-var : i64]
-  [copy? : bool]
   [derived : (& derived (__tl_dyn-array i64))]) : bool
   (for [index (iterator.range 0 last)]
     (let
       [dst : i64
-        (match (ir.compiler-ir-instr-seq-borrow instrs index)
-          [(or (Phi d _ _) (Mov d _ _) (Gep d _ _ _) (BinOp d _ _ _ _)) d]
-          [(Load d _ _)
-            (if copy?
-              d
-              -1)]
-          [_ (- 0 1)])]
+        (ir.compiler-ir-instr-dst
+          (ir.compiler-ir-instr-seq-borrow instrs index))]
       (when
         (and
           (>= dst 0)
@@ -72462,7 +72454,6 @@
                         label))
                     shape.inext
                     shape.cond-var
-                    copy?
                     (& shape.derived)))
                   (begin
                     (set! state.changed? true)

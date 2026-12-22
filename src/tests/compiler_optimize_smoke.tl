@@ -4859,3 +4859,58 @@
             (ir.compiler-ir-label "header__pred_exit"))
           (= use 0))
         "only a limit compare the latch branch alone reads is replaced"))))
+
+;; The rewritten body runs once, so its cast %8 is the first index's. The loop
+;; may become a call only when nothing outside reads that cast.
+(define (smoke-loop-call-cast [copy? : bool] [escapes? : bool]) : unit
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @f(dst=%0:u64, src=%1:u64, n=%2:i64) -> u64 vars 13 {
+           entry:
+             %3 = lt 0, %2 : i64
+             branch %3, body__bce_guard, exit
+           body__bce_guard:
+             jump body__bce_fast
+           body__bce_fast:
+             %4 = phi [0, body__bce_guard], [%9, body__bce_fast] : i64
+             %8 = cast %4 : i64 to u64
+             %7 = gep %0, %4 : i64
+           "
+          (if copy?
+            "%5 = gep %1, %4 : i64
+             %6 = load %5 : i64
+             store_ptr %7, %6 : i64"
+            "store_ptr %7, 7 : i64")
+          "
+             %9 = add %4, 1 : i64
+             %10 = lt %9, %2 : i64
+             branch %10, body__bce_fast, exit
+           exit:
+             %11 = phi [0, entry], ["
+          (if escapes?
+            "%8"
+            "1")
+          ", body__bce_fast] : u64
+             return %11
+         }"))]
+    [out
+      (if copy?
+        (ot.opt-copy-call-function (& func))
+        (ot.opt-fill-call-function (& func)))]
+    (test.assert-true
+      (=
+        (opt.opt-function-eq
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& func)
+          (& out))
+        escapes?)
+      "only a loop whose cast is read outside keeps its body")))
+
+(test
+  loop-call-cast-escape
+  (smoke-loop-call-cast false false)
+  (smoke-loop-call-cast false true)
+  (smoke-loop-call-cast true false)
+  (smoke-loop-call-cast true true))
