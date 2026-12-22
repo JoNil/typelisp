@@ -7601,9 +7601,13 @@
             (& (array-ref names form))
             " index and bounds must have type i64")]
         [signed : String
-          (str_cat.str-cat (& message) ": expected i64, found i32")]
+          (str_cat.str-cat
+            (& message)
+            "; cast the bound, for example `(cast n : i64)`: expected i64, found i32")]
         [unsigned : String
-          (str_cat.str-cat (& message) ": expected i64, found u32")]
+          (str_cat.str-cat
+            (& message)
+            "; cast the bound, for example `(cast n : i64)`: expected i64, found u32")]
         [index-hint : String
           (str_cat.str-cat
             (& message)
@@ -7628,6 +7632,9 @@
             (compiler-typecheck-error-ok?
               (compiler-typecheck-spmd-range-source form "i64" "0" "u")
               (string.copy (& unsigned)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "true")
+              (str_cat.str-cat (& message) ": expected i64, found bool"))
             (compiler-typecheck-error-ok?
               (compiler-typecheck-spmd-range-source form "u8" "0" "9")
               (str_cat.str-cat (& index-hint) "u8)`"))
