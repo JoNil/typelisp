@@ -57934,8 +57934,7 @@
 ;; Packed 8B/var def table: `(block_id + 1) << 32 | instr_idx` (0 = absent).
 (define (opt-packed-defs-build
   [frame : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [first-only? : bool]) : (__tl_dyn-array i64)
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : (__tl_dyn-array i64)
   (let
     [out : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [view (ir.compiler-ir-block-list-view blocks)]
@@ -57947,15 +57946,9 @@
             (for [ii (iterator.range 0 instrs.len)]
               (let
                 [ins (ir.compiler-ir-instr-seq-borrow instrs ii)]
-                [dst : i64
-                  (if first-only?
-                    (opt-bce-mb-instr-dst-or ins -1)
-                    (ir.compiler-ir-instr-dst-or ins -1))]
+                [dst : i64 (ir.compiler-ir-instr-dst-or ins -1)]
                 (when
-                  (and
-                    (>= dst 0)
-                    (< dst frame)
-                    (or (not first-only?) (= (array-ref out dst) 0)))
+                  (and (>= dst 0) (< dst frame))
                   (set! (array-ref out dst) (bit-or hi ii))))))]))
     out))
 
@@ -62622,7 +62615,7 @@
     [index : (& context OptCfgIndex) (& context.doms.index)]
     [count : i64 (opt-cfg-index-block-count index)]
     [children : OptCfgCsr (opt-gvn-dom-children doms)]
-    [defs : (__tl_dyn-array i64) (opt-packed-defs-build frame (& blocks) false)]
+    [defs : (__tl_dyn-array i64) (opt-packed-defs-build frame (& blocks))]
     [var-facts : (__tl_dyn-array u8)
       (opt-bounds-dom-var-facts
         type-segment-bases
@@ -65485,8 +65478,7 @@
 ;;   B: phis...; body...; inext = iphi - 1; c = inext >= floor; Branch c B EXIT
 ;;
 ;; (`inext > floor` and the reversed operand orders `floor <= inext` /
-;; `floor < inext` too), which is the descending latch ALIAS-1's versioner
-;; reads in `opt-bce-mb-counter-direction`. The guard mirrors term for term:
+;; `floor < inext` too). The guard mirrors term for term:
 ;;
 ;;   ngroup = floor + K;  gok = (ngroup >= floor) and (seed >= ngroup)
 ;;
@@ -66039,14 +66031,6 @@
                 (No))]
             [(No) (No)]))]
       [_ (No)])))
-
-(define (opt-unroll-invariant-bound?
-  [defs : (& defs opt_i64_i64_map.Map)]
-  [bound : (& bound ir.CompilerIrValue)]) : bool
-  (match bound
-    [(I64 _) true]
-    [(Var id) (not (opt-used-contains defs id))]
-    [_ false]))
 
 (define (opt-var-set-invariant-bound?
   [defs : (& defs OptVarSet)]
@@ -67350,9 +67334,7 @@
 ;; rewrite is about to emit:
 ;;
 ;;  * UNIT MAGNITUDE. Every guard here states that the K-th counter value from
-;;    `seed` is exactly `seed +- K`, and only a unit step makes that true. (The
-;;    versioner admits any literal step, opt-bce-mb-counter-literal-step, but
-;;    its guard reasons about the SET of trip values, not the K-th one.)
+;;    `seed` is exactly `seed +- K`, and only a unit step makes that true.
 ;;  * DIRECTION AGREEMENT with the latch. An incrementing counter latched by
 ;;    `>= floor` is not a counted loop at all, and neither is a decrementing
 ;;    one latched by `< bound`; the latch fixed `mode`, so the step must agree
@@ -76802,9 +76784,6 @@
   (No)
   (Some i64 i64))
 
-(define opt-bce-version-zero : ir.CompilerIrValue
-  (I64 0))
-
 ;; Relabel the loop phis' outside-pred inputs to the guard block.
 (define (opt-relabel-phi-instrs
   [instrs : (& ir.CompilerIrInstrSeq)]
@@ -76834,47 +76813,16 @@
 
 ;; --- multi-block loop recognition ---------------------------------------------
 ;;
-;; The latch result carries its condition, exit label and continuation polarity.
+;; The latch result carries its condition and exit label.
 (defenum OptBceMbMaybeLatch
   (No)
-  (Some i64 i64 bool))
+  (Some i64 i64))
 
-;; iphi, seed, inext, bound, step (the counter's literal step), delta and
-;; wrap-step (the shifted-limit pair documented at opt-bce-mb-counter-k-max's
-;; THE TWO COMPARE FORMS).
-;;
-;; A POSITIVE step is the ascending loop: `seed` is the counter's inclusive
-;; first value and `bound` the exclusive limit its `<` compare tests.
-;;
-;; A NEGATIVE step is the descending loop, and the two roles swap. `seed` is
-;; still the counter's first value -- now the range's TOP -- and `bound` is the
-;; INCLUSIVE bottom the loop's `>=` compare tests.
-;;
-;; DELTA is the literal to ADD to `bound` for the range's exclusive limit: the
-;; executed counter set lies in [seed, bound + delta) rather than [seed, bound),
-;; because the compare that bounds the counter need not test the counter itself
-;; against the exclusive limit. WRAP-STEP is the no-wrap magnitude a guard over
-;; the shifted limit has to prove. Both are derived, per compare form, at the
-;; recovery.
+;; The counter of a loop that runs again while `inext < bound`, a signed compare:
+;; iphi, seed, inext and bound, with `inext = iphi + 1`.
 (defenum OptBceMbMaybeCounter
   (No)
-  ;; iphi, seed, inext, bound, step, delta, wrap-step, and VT-1's invariant
-  ;; OFFSET: the compare reads `offset + iphi` rather than the counter itself,
-  ;; and the counter's exclusive limit is `bound - offset`. Literal 0 is "the
-  ;; compare reads the counter", which is every shape before VT-1 and still the
-  ;; common one. The final flag identifies an interval midpoint; iphi/inext then
-  ;; both name that value, seed/bound are the inclusive initial ends, and delta
-  ;; is 1.
-  (Some
-    i64
-    ir.CompilerIrValue
-    i64
-    ir.CompilerIrValue
-    i64
-    i64
-    i64
-    ir.CompilerIrValue
-    bool))
+  (Some i64 ir.CompilerIrValue i64 ir.CompilerIrValue))
 
 ;; The var this instruction defines FOR THIS PASS, or `fallback`.
 ;;
@@ -76945,47 +76893,28 @@
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [var : i64]
   [fuel : i64]) : i64
-  (opt-bce-mb-copy-root blocks var fuel false))
-
-(defmacro (opt-bce-copy-root-with
-  [cur : Expr]
-  [find : Expr]
-  [fuel : Expr]
-  [integer? : Expr]) : Expr
-  `(let
-    [left : i64 ,fuel]
+  (let
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [left : i64 fuel]
     (while (> left 0)
-      (match ,find
+      (match (opt-bce-mb-find-def view var)
         [(Some instr)
           (match instr
             [(Mov _ (Var src) ty)
-              (if (if ,integer?
-                (opt-affine-64bit-type? (& ty))
-                (not (opt-narrow-int-or-char-type? (& ty))))
+              (if (not (opt-narrow-int-or-char-type? (& ty)))
                 (begin
-                  (set! ,cur src)
+                  (set! var src)
                   (-= left 1))
                 (set! left 0))]
             [(Cast _ (Var src) ft tt)
               (if (opt-bounds-dom-reinterpret-cast? ft tt)
                 (begin
-                  (set! ,cur src)
+                  (set! var src)
                   (-= left 1))
                 (set! left 0))]
             [_ (set! left 0)])]
         [_ (set! left 0)]))
-    ,cur))
-
-(define (opt-bce-mb-copy-root
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [var : i64]
-  [fuel : i64]
-  [integer? : bool]) : i64
-  (opt-bce-copy-root-with
-    var
-    (opt-bce-mb-find-def (ir.compiler-ir-block-list-view blocks) var)
-    fuel
-    integer?))
+    var))
 
 (define (opt-bce-mb-collect-defs
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
@@ -77013,22 +76942,12 @@
 
 ;; --- shape scan ---------------------------------------------------------------
 ;;
-;; The latch ends on the loop test, so it closes the back edge from one arm and
-;; leaves the loop from the other, `Branch c header exit` or `Branch c exit
-;; header`. The second spelling is a real shape and not a different one: a
-;; rotation or a flag exit that swaps the arms leaves the very same test, and
-;; reading it needs the compare's NEGATION (`c` holds where the loop exits, so
-;; the loop continues where `c` fails). `flipped-ok?` decides whether the caller
-;; reads that spelling; `negated?` reports which one was found, and the counter
-;; recovery below reads the compare accordingly.
-;;
-;; The unroller is written for `Branch c header exit` alone: it reads
-;; `inext <op> bound` as the CONTINUING test and passes false.
+;; The latch ends on the loop test: `Branch c header exit`. The other arm order
+;; leaves where `c` holds, so its test means the opposite, and it is refused.
 (define (opt-bce-mb-latch-branch
   [block : (& block ir.CompilerIrBlock)]
   [header : i64]
-  [body-labels : OptLabelSet]
-  [flipped-ok? : bool]) : OptBceMbMaybeLatch
+  [body-labels : OptLabelSet]) : OptBceMbMaybeLatch
   (match block
     [(Block _ instrs)
       (let
@@ -77043,863 +76962,92 @@
                     [(and
                         (= then-label header)
                         (not (opt-label-contains body-labels else-label)))
-                      (Some cond-var else-label false)]
-                    [(and
-                        flipped-ok?
-                        (= else-label header)
-                        (not (opt-label-contains body-labels then-label)))
-                      (Some cond-var then-label true)]
+                      (Some cond-var else-label)]
                     [else (No)])]
                 [_ (No)])]
             [_ (No)])))]))
 
-;; The literal step of the instruction defining `inext`, or `No` for a shape
-;; that is not a literal increment at all -- never 0, so a caller asking for a
-;; zero step (the strict interval's `hi = mid`) cannot mistake `mid * 3` or
-;; `mid + x` for one. Any literal step of either sign: the
-;; derivations reason about the SET of executed-trip counter values, which a
-;; descending counter has just as much as an ascending one, and the shared
-;; guard finisher adds the no-wrap condition where the magnitude needs it.
-;; I64 only, because the guard reasons in SIGNED 64-bit arithmetic.
-;;
-;; A decrement reaches this in either spelling -- `Sub iphi, k` as written, or
-;; a folded `Add iphi, -k` -- so both are recovered. `Sub` by i64 MIN is
-;; refused: its negation is not representable.
-(define (opt-bce-mb-counter-literal-step
-  [op : (& ir.CompilerIrBinOp)]
-  [rhs : (& ir.CompilerIrValue)]
-  [ity : (& ast.AstType)]) : OptUnrollMaybeI64
-  (match ity
-    [(I64)
-      (match rhs
-        [(I64 k)
-          (match op
-            [(Add) (Some k)]
-            [(Sub)
-              (if (= k (- (- 0 9223372036854775807) 1))
-                (No)
-                (Some (- 0 k)))]
-            [_ (No)])]
-        [_ (No)])]
-    [_ (No)]))
-
-;; The largest literal offset a shifted limit may carry. Nothing in the
-;; argument needs it small -- the peel's own overflow check is what keeps the
-;; arithmetic mathematical -- but the shift's soundness rests on
-;; `counter + k` staying above i64 MIN for a non-negative counter, and a cap
-;; states that in one place instead of leaving it to the reader of each rule.
-;; A scanning predicate's offset is the width of the pattern it matches.
-(define (opt-bce-mb-counter-k-max) : i64
-  4096)
-
-;; THE TWO COMPARE FORMS, and the one difference between them.
-;;
-;; Both recoveries below peel a literal offset off the compare's left operand
-;; and land on the counter phi, so both describe the loop's test as
-;;
-;;     iphi + k <op> bound            (op the direction's, `k` from the peel)
-;;
-;; measured from the PHI in each case -- the do-while's `inext < bound` is just
-;; `iphi + step < bound` after the peel walks through the increment, which is
-;; why one peel serves both. What differs is WHICH counter value the passing
-;; test licenses:
-;;
-;;   * TOP-TESTED: the compare dominates the body, so it licenses ITS OWN
-;;     iteration. `iphi <= bound - k - 1` (or `- k` for an inclusive `<=`)
-;;     bounds the executed counter directly:  delta = shift - k.
-;;   * BOTTOM-TESTED: the compare is in the latch and licenses the NEXT
-;;     iteration, whose counter is `iphi + step`:  delta = shift - k + step.
-;;
-;; The unshifted spellings fall out of the same two formulas: a top-tested
-;; `iphi < bound` peels to k = 0 (delta 0), and a do-while's `inext < bound`
-;; peels to k = step (delta = 0 - step + step = 0).
-;;
-;; WRAP MAGNITUDE, likewise per form. The finisher's conjunct must keep the
-;; largest sum the COMPARE itself computes representable:
-;;
-;;   * top-tested: the compare also runs at the first FAILING counter, which is
-;;     one step past the last passing one, so the sum reaches
-;;     `limit - 1 + step + k`:  w = step + k.
-;;   * bottom-tested: it only ever runs at an executed counter, at most
-;;     `limit - 1`, so the sum reaches `limit - 1 + k`:  w = k.
-;;
-;; and `opt-bce-mb-counter-wrap-step` folds w to 1 -- the value that emits
-;; nothing -- exactly when the conjunct it would ask for is vacuous. Both
-;; unshifted spellings fold to "emit iff step > 1".
-;;
-;; DESCENDING keeps delta 0 (its unshifted spelling produces exactly that) and
-;; refuses anything else: its wrap magnitude is that of the mirrored range's
-;; `seed + 1` limit, not of the bottom, so a shifted descending bottom would
-;; have no conjunct covering its compare's sum. No known loop asks for one.
-(defenum OptBceMbMaybeWrapStep
-  (No)
-  (Some i64))
-
-(define (opt-bce-mb-counter-wrap-step [w : i64] [delta : i64]) : OptBceMbMaybeWrapStep
-  (match (opt-bce-version-k-add w delta)
-    [(No) (No)]
-    [(Some effective)
-      (Some
-        (if (> effective 1)
-          w
-          1))]))
-
-(defstruct OptBceMbCounterShift
-  (:lifetimes offset)
-  (shift i64)
-  (k i64)
-  (bottom? bool)
-  (offset (& offset ir.CompilerIrValue)))
-
-;; The recovered counter with its shifted limit: the per-form `delta` and `w`
-;; above, or No when a literal cannot be formed mathematically, the offset is
-;; over the cap, or a descending shape came out shifted.
-(define (opt-bce-mb-counter-shifted
-  [iphi : i64]
-  [seed : (& ir.CompilerIrValue)]
-  [inext : i64]
-  [bound : (& ir.CompilerIrValue)]
-  [step : i64]
-  [shifted : (& (OptBceMbCounterShift shifted-offset))]) : OptBceMbMaybeCounter
-  (if (or
-    (> shifted.k (opt-bce-mb-counter-k-max))
-    (< shifted.k (- 0 (opt-bce-mb-counter-k-max))))
-    (No)
-    (match (opt-bce-version-k-add
-      (- shifted.shift shifted.k)
-      (if shifted.bottom?
-        step
-        0))
-      [(No) (No)]
-      [(Some delta)
-        (if (and (< step 0) (not (= delta 0)))
-          (No)
-          (match (opt-bce-version-k-add
-            shifted.k
-            (if shifted.bottom?
-              0
-              step))
-            [(No) (No)]
-            [(Some w)
-              (match (opt-bce-mb-counter-wrap-step w delta)
-                [(No) (No)]
-                [(Some wrap-step)
-                  ;; VT-1. An invariant OFFSET is admitted for the two
-                  ;; UNSHIFTED ascending spellings at unit step, and for
-                  ;; nothing else. The range argument above
-                  ;; opt-bce-mb-counter-offset-side is stated over
-                  ;; `offset + i` increasing by one until it first reaches
-                  ;; `bound`; a larger step would need the compare's own sum to
-                  ;; be shown representable one step past the limit (the `w`
-                  ;; conjunct the finisher states over the LIMIT, not over
-                  ;; `bound`), and a shifted or descending spelling would move
-                  ;; an end of the range the subtraction has not accounted for.
-                  (if (and
-                    (not (opt-i64-zero? shifted.offset))
-                    (not (and (= step 1) (= delta 0) (= wrap-step 1))))
-                    (No)
-                    (Some
-                      iphi
-                      (deref seed)
-                      inext
-                      (deref bound)
-                      step
-                      delta
-                      wrap-step
-                      (deref shifted.offset)
-                      false))])]))])))
-
-;; The counter increment behind a header phi's latch input: `iphi + step` with a
-;; literal step whose sign the compare's direction demands. `inext` is the
-;; back-edge value's own var, which the 2x multi-block unroller reads.
-(define (opt-bce-mb-counter-increment
-  [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
-  [iphi : i64]
-  [seed : (& ir.CompilerIrValue)]
-  [back-raw : i64]
-  [bound : (& ir.CompilerIrValue)]
-  [descending? : bool]
-  [shifted : (& (OptBceMbCounterShift shifted-offset))]) : OptBceMbMaybeCounter
-  (let
-    [inext : i64 (opt-bce-mb-resolve body-blocks back-raw 16)]
-    (match (opt-bce-mb-find-def
-      (ir.compiler-ir-block-list-view body-blocks)
-      inext)
-      [(No) (No)]
-      [(Some instr)
-        (match instr
-          [(BinOp _ add-op add-lhs add-rhs ity)
-            (match (opt-bce-mb-counter-literal-step
-              (& add-op)
-              (& add-rhs)
-              (& (ir-ty ity)))
-              [(No) (No)]
-              [(Some step)
-                (if (and
-                  ;; The step's sign must be the one the compare's direction
-                  ;; assumes: a counter walking AWAY from the limit it is tested
-                  ;; against has no bounded trip range at all.
-                  (if descending?
-                    (< step 0)
-                    (> step 0))
-                  (match add-lhs
-                    [(Var add-src)
-                      (= (opt-bce-mb-resolve body-blocks add-src 16) iphi)]
-                    [_ false]))
-                  (opt-bce-mb-counter-shifted
-                    iphi
-                    seed
-                    inext
-                    bound
-                    step
-                    shifted)
-                  (No))])]
-          ;; MONOTONE CURSOR (#8261): the back-edge value is a merge whose
-          ;; inputs are each `iphi` or `iphi + 1` (the bounded-value rule the
-          ;; conditionally advancing phis already use, here against the phi
-          ;; itself). Such a cursor never shrinks and the top-tested compare
-          ;; `iphi < bound` dominates the body, so every executed trip still
-          ;; sees `seed <= iphi < bound` -- the unit counter's value range --
-          ;; but a trip may leave it where it was. Only that plain spelling is
-          ;; recovered: ascending, top-tested, unshifted, compared directly.
-          [(Phi _ _ _)
-            (if (and
-              (not descending?)
-              (not shifted.bottom?)
-              (= shifted.shift 0)
-              (= shifted.k 0)
-              (opt-i64-zero? shifted.offset)
-              (opt-bce-mb-bounded-update?
-                body-blocks
-                iphi
-                iphi
-                1
-                (& (Var inext))
-                8))
-              (opt-bce-mb-counter-shifted iphi seed inext bound 1 shifted)
-              (No))]
-          [_ (No)])])))
-
-(defstruct OptBceMbCounterScan
-  (:lifetimes body-blocks)
-  (body-blocks (& body-blocks ir.CompilerIrBlockList))
-  (latch i64)
-  (preheader i64))
-
-;; The counter phi the peeled compare operand landed on: an i64 HEADER phi (only
-;; header phis carry latch-edge inputs) split as (seed from the preheader,
-;; increment from the latch).
-(define (opt-bce-mb-counter-from-phi
-  [scan : (& (OptBceMbCounterScan body))]
-  [core : i64]
-  [bound : (& ir.CompilerIrValue)]
-  [descending? : bool]
-  [shifted : (& (OptBceMbCounterShift shifted-offset))]) : OptBceMbMaybeCounter
-  (match (opt-bce-mb-find-def
-    (ir.compiler-ir-block-list-view scan.body-blocks)
-    core)
-    [(No) (No)]
-    [(Some instr)
-      (match instr
-        [(Phi _ inputs pty)
-          (match pty
-            [(I64)
-              (match (opt-unroll-split-phi-inputs inputs scan.latch)
-                [(Split seed back pred-label)
-                  (if (not (= pred-label scan.preheader))
-                    (No)
-                    (match back
-                      [(Var back-raw)
-                        (opt-bce-mb-counter-increment
-                          scan.body-blocks
-                          core
-                          (& seed)
-                          back-raw
-                          bound
-                          descending?
-                          shifted)]
-                      [_ (No)]))]
-                [(No) (No)])]
-            [_ (No)])]
-        [_ (No)])]))
-
-;; One compare, either form: an invariant right operand, literal addends peeled
-;; off the left one, and the counter phi underneath. The peel is the transitive
-;; one every index recovery uses -- walking through the increment is exactly
-;; what makes the do-while's `inext + k` and the top-tested `iphi + k` one
-;; statement -- and it stops at the phi, which is not a literal-addend link.
-;;
-;; The bound is read as the loop-INVARIANT value it names, through in-loop
-;; copies of a value the loop does not define (`%t = mov %n` with `%n` outside):
-;; the copy writes `%n` on every trip, so every reading of `%t` is a reading of
-;; `%n`, and `%n` is what the guard -- which runs before the loop -- can name.
-;; `carried?` also accepts a limit a header phi carries unchanged.
-(define (opt-bce-mb-counter-compare
-  [scan : (& (OptBceMbCounterScan body))]
-  [defs : (& defs opt_i64_i64_map.Map)]
-  [cmp-lhs : (& ir.CompilerIrValue)]
-  [cmp-rhs : (& ir.CompilerIrValue)]
-  [carried? : bool]
-  [descending? : bool]
-  [shift : i64]
-  [bottom? : bool]) : OptBceMbMaybeCounter
-  (match (if carried?
-    (opt-bce-mask-invariant
-      scan.body-blocks
-      defs
-      cmp-rhs
-      scan.preheader
-      scan.latch)
-    (opt-bce-mb-invariant-operand scan.body-blocks defs cmp-rhs))
-    [(No) (No)]
-    [(Some bound)
-      (match (opt-bce-mb-strided-peel scan.body-blocks cmp-lhs 0 8)
-        [(No) (No)]
-        [(Some core k)
-          (match (opt-bce-mb-counter-from-phi
-            scan
-            core
-            (& bound)
-            descending?
-            (& (OptBceMbCounterShift shift k bottom? (& opt-bce-version-zero))))
-            [(Some iphi seed inext bound step delta wrap offset interval?)
-              (Some iphi seed inext bound step delta wrap offset interval?)]
-            ;; VT-1: the same test written over `offset + i`.
-            [(No)
-              (opt-bce-mb-counter-offset-compare
-                scan
-                (& (OptBceMbOffsetScan defs shift k bottom?))
-                core
-                (& bound)
-                descending?)])])]))
-
-(defstruct OptBceMbOffsetScan
-  (:lifetimes defs)
-  (defs (& defs opt_i64_i64_map.Map))
-  (shift i64)
-  (k0 i64)
-  (bottom? bool))
-
-;; --- the loop test written over an offset counter -------------------------------
-;;
-;; VT-1. The recovery above lands on the counter phi only when the compare's
-;; left operand IS the counter (up to literal addends). A copy loop written
-;; `while (< (+ src i) end)` -- `out[fill + i] = in[src + i]` -- tests `src + i`
-;; instead, with `src` loop-invariant, and no counter is recovered at all: the
-;; loop keeps both checks over its whole trip count, and the counter-free phase
-;; cannot help because neither index is invariant or masked.
-;;
-;; The recovery here is the same one, run on the counter side of an Add whose
-;; other side is loop-invariant; what it adds is the OFFSET, which a guard
-;; subtracts from the bound to get the counter's limit.
-;;
-;; THE RANGE ARGUMENT, in full.
-;; Write `b` for the invariant offset, `N` for the compare's invariant right
-;; operand, `s0` for the counter's seed, and take the unit-step ascending
-;; spelling (the only one opt-bce-mb-counter-shifted admits with an offset).
-;; The guard states, on top of everything it already stated:
-;;
-;;   (O1) b >= 0
-;;   (O2) N >= b
-;;
-;; and computes `M = N - b` (one Sub). The counter's exclusive limit is M:
-;;
-;;   * M IS the mathematical difference. (O1) and (O2) put b in [0, N] with N
-;;     in [0, i64-MAX], so `N - b` lies in [0, N] and the subtraction cannot
-;;     wrap.
-;;   * `b + s0` is the mathematical sum. The finisher's own once-only pair
-;;     gives `s0 >= 0` and `s0 < M` (it emits both whenever a counter-cased
-;;     derivation fired, which is the only way this limit is ever read), so
-;;     `b + s0 < b + M = N <= i64-MAX`; with both addends non-negative the sum
-;;     is representable and `wrap(b + s0) = b + s0`.
-;;   * By induction over the trips, every `b + i` the compare evaluates is the
-;;     mathematical sum: the loop only continues while `b + i < N`, one more
-;;     step reaches at most `N`, and `N <= i64-MAX`. So no evaluation of the
-;;     test ever wraps, and `b + i < N` is exactly `i < M`.
-;;   * Hence the executed counter values are exactly the ones in [s0, M) --
-;;     the same closed statement about the SET of counter values every
-;;     derivation in this pass is written over, with `M` as the bound.
-;;
-;; The bottom-tested spelling reads the same: its compare is over `b + inext`,
-;; the peel folds the increment into `k = step`, and `delta` comes out 0 again,
-;; so the limit is M and the first trip is the one `s0 < M` licenses.
-;;
-;; WHAT STAYS OUT. A descending compare (its mirror would have to subtract at
-;; the other end of the range) and a shifted or non-unit step (see
-;; opt-bce-mb-counter-shifted).
-(define (opt-bce-mb-counter-offset-side
-  [scan : (& (OptBceMbCounterScan body))]
-  [offset-scan : (& (OptBceMbOffsetScan defs))]
-  [counter-side : (& counter-side ir.CompilerIrValue)]
-  [offset-side : (& offset-side ir.CompilerIrValue)]
-  [bound : (& ir.CompilerIrValue)]) : OptBceMbMaybeCounter
-  (match (opt-bce-mb-invariant-operand
-    scan.body-blocks
-    offset-scan.defs
-    offset-side)
-    [(No) (No)]
-    [(Some offset)
-      (if (opt-i64-zero? offset)
-        ;; A literal-zero offset is the plain form, which the caller already
-        ;; tried; admitting it here would only re-run it.
-        (No)
-        (match (opt-bce-mb-strided-peel scan.body-blocks counter-side 0 8)
-          [(No) (No)]
-          [(Some core k1)
-            (match (opt-bce-version-k-add offset-scan.k0 k1)
-              [(No) (No)]
-              [(Some k)
-                (opt-bce-mb-counter-from-phi
-                  scan
-                  core
-                  bound
-                  false
-                  (&
-                    (OptBceMbCounterShift
-                      offset-scan.shift
-                      k
-                      offset-scan.bottom?
-                      (& offset))))])]))]))
-
-(define (opt-bce-mb-counter-offset-compare
-  [scan : (& (OptBceMbCounterScan body))]
-  [offset : (& (OptBceMbOffsetScan defs))]
-  [core : i64]
-  [bound : (& ir.CompilerIrValue)]
-  [descending? : bool]) : OptBceMbMaybeCounter
-  (if descending?
-    (No)
-    (match (opt-bce-mb-find-def
-      (ir.compiler-ir-block-list-view scan.body-blocks)
-      core)
-      [(No) (No)]
-      [(Some instr)
-        (match instr
-          [(BinOp _ op lhs rhs ty)
-            (if (not
-              (and (opt-binop-eq (& op) (& (Add))) (ir.ir-type-i64-or-u64? ty)))
-              (No)
-              (match (opt-bce-mb-counter-offset-side scan offset rhs lhs bound)
-                [(Some iphi seed inext cbound step delta wrap offset interval?)
-                  (Some iphi seed inext cbound step delta wrap offset interval?)]
-                [(No)
-                  (opt-bce-mb-counter-offset-side scan offset lhs rhs bound)]))]
-          [_ (No)])])))
-
-;; Which way does this compare let the counter walk, and by how much does its
-;; own order move the limit?
-;;
-;; `Lt` is the plain ascending test: `bound` is the
-;; EXCLUSIVE top of the counter's range, so the shift it carries is 0. `Le` is
-;; the same walk with an INCLUSIVE top, one higher: shift 1. `Ge` is the
-;; descending mirror: `bound` is the INCLUSIVE bottom, the value the last
-;; executed trip may still hold. All three put the counter's whole executed
-;; range in one closed interval.
-;;
-;; `Gt` -- the exclusive DESCENDING bottom -- reads as `Ge` over the SAME
-;; interval: its executed values are `[bound + 1, seed]`, a subset of the
-;; `[bound, seed]` the inclusive reading states, so a guard derived over that
-;; interval is stronger than necessary and never weaker. No shift moves the
-;; range's bottom, so the descending wrap argument is the one `Ge` already
-;; makes.
-(defenum OptBceMbCounterDirection
-  (No)
-  ;; the literal the compare's own order adds to the exclusive limit
-  (Ascending i64)
-  (Descending))
-
-;; `negated?` reads the table through the compare's EXACT NEGATION, which is
-;; what a latch that exits where the compare holds states (see
-;; opt-bce-mb-latch-branch): `!(a lt b)` is `a ge b`, `!(a ge b)` is `a lt b`,
-;; `!(a gt b)` is `a le b`, and `!(a le b)` is `a gt b`. One table, read
-;; either way, so the two spellings of a test can never disagree.
-(define (opt-bce-mb-counter-direction
-  [op : (& ir.CompilerIrBinOp)]
-  [negated? : bool]) : OptBceMbCounterDirection
-  (match op
-    [(Lt)
-      (if negated?
-        (Descending)
-        (Ascending 0))]
-    [(Le)
-      (if negated?
-        (Descending)
-        (Ascending 1))]
-    [(Ge)
-      (if negated?
-        (Ascending 0)
-        (Descending))]
-    [(Gt)
-      (if negated?
-        (Ascending 1)
-        (Descending))]
-    [_ (No)]))
-
-;; The compare of `cond-var`, dispatched on its direction. `bottom?` says which
-;; form the caller found it in: the latch branch of a do-while, or the entry
-;; guard chain of a top-tested loop. `negated?` says the branch exits where
-;; this compare holds (see opt-bce-mb-latch-branch), so the direction is the one
-;; its EXACT NEGATION reads: `!(a ge b)` is `a lt b`, `!(a gt b)` is `a le b`,
-;; `!(a lt b)` is `a ge b`, and `!(a le b)` is `a gt b`.
-;;
-;; The compare's operand type must be the SIGNED i64 the trip range is stated
-;; in. Unsigned order negates just as exactly, but the range, the limit and the
-;; no-wrap conjunct around it are all signed arithmetic, so an unsigned compare's
-;; negation is not the predicate this recovery would then derive from; float
-;; compares have no exact negation at all (NaN). The positive spellings never
-;; needed the test -- the counter phi is I64, and the compare's operands are the
-;; phi's type -- and it stays off that path unchanged.
-(define (opt-bce-mb-counter-of-cond
+;; The counter that `cond-var`, the latch's condition, tests: `next < bound`,
+;; signed, where `next` peels to the header phi plus one, the phi's seed comes from
+;; the preheader, and the loop does not define `bound`. A bound copied in the loop
+;; is read as the value it copies.
+(define (opt-bce-mb-counter-step
   [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
   [defs : (& defs opt_i64_i64_map.Map)]
   [latch : i64]
   [preheader : i64]
-  [cond-var : i64]
-  [version? : bool]
-  [bottom? : bool]
-  [negated? : bool]) : OptBceMbMaybeCounter
+  [cond-var : i64]) : OptBceMbMaybeCounter
   (match (opt-bce-mb-find-def
     (ir.compiler-ir-block-list-view body-blocks)
     cond-var)
     [(No) (No)]
     [(Some instr)
       (match instr
-        [(BinOp _ cmp-op cmp-lhs cmp-rhs ty)
-          (if (if negated?
-            (not (ir.ir-type-i64? ty))
-            (not (or (ir.ir-type-i64? ty) (ir.ir-type-bool? ty))))
-            (No)
-            (let
-              [direction : OptBceMbCounterDirection
-                (opt-bce-mb-counter-direction (& cmp-op) negated?)]
-              [carried? (and version? (ir.ir-type-i64? ty))]
-              (match direction
+        [(BinOp _ (Lt) lhs rhs ty)
+          (unless (or (ir.ir-type-i64? ty) (ir.ir-type-bool? ty)) (return (No)))
+          (match (opt-bce-mb-invariant-operand body-blocks defs rhs)
+            [(No) (No)]
+            [(Some bound)
+              (match (opt-bce-mb-strided-peel body-blocks lhs 0 8)
                 [(No) (No)]
-                [(Ascending shift)
-                  (opt-bce-mb-counter-compare
-                    (& (OptBceMbCounterScan body-blocks latch preheader))
-                    defs
-                    (& cmp-lhs)
-                    (& cmp-rhs)
-                    carried?
-                    false
-                    shift
-                    bottom?)]
-                [(Descending)
-                  (opt-bce-mb-counter-compare
-                    (& (OptBceMbCounterScan body-blocks latch preheader))
-                    defs
-                    (& cmp-lhs)
-                    (& cmp-rhs)
-                    carried?
-                    true
-                    0
-                    bottom?)])))]
+                [(Some iphi k)
+                  (if (= k 1)
+                    (opt-bce-mb-counter-from-phi
+                      body-blocks
+                      latch
+                      preheader
+                      iphi
+                      bound)
+                    (No))])])]
         [_ (No)])]))
 
-(define (opt-bce-mb-counter-resolve
-  [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
-  [defs : (& defs opt_i64_i64_map.Map)]
+;; `iphi` as a counter: an i64 phi, seeded from the preheader, that the latch gives
+;; its own value plus one.
+(define (opt-bce-mb-counter-from-phi
+  [body-blocks : (& ir.CompilerIrBlockList)]
   [latch : i64]
   [preheader : i64]
-  [cond-var : i64]
-  [version? : bool]
-  [bottom? : bool]
-  [negated? : bool]) : OptBceMbMaybeCounter
-  (match (opt-bce-mb-counter-of-cond
-    body-blocks
-    defs
-    latch
-    preheader
-    cond-var
-    version?
-    bottom?
-    negated?)
-    [(No)
-      (if negated?
-        (No)
-        (opt-bce-mb-interval-counter
-          body-blocks
-          defs
-          latch
-          preheader
-          cond-var
-          bottom?))]
-    [(Some iphi seed inext bound step delta wrap offset interval?)
-      (if (and (not bottom?) (< step 0))
-        (No)
-        (Some iphi seed inext bound step delta wrap offset interval?))]))
-
-;; The latch compare of a do-while loop.
-(define (opt-bce-mb-counter-step
-  [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
-  [defs : (& defs opt_i64_i64_map.Map)]
-  [latch : i64]
-  [preheader : i64]
-  [cond-var : i64]
-  [version? : bool]
-  [negated? : bool]) : OptBceMbMaybeCounter
-  (opt-bce-mb-counter-resolve
-    body-blocks
-    defs
-    latch
-    preheader
-    cond-var
-    version?
-    true
-    negated?))
-
-;; A shrinking interval preserves lo0 <= lo <= mid <= hi <= hi0 on every
-;; executed trip. Each end either stays put or becomes mid +/- 1; the next
-;; trip tests lo <= hi. The entry guard proves 0 <= lo0 <= hi0 <= MAX/2,
-;; so (lo + hi)/2, either a signed division or shift, cannot wrap. Even the
-;; crossing updates are representable. A failed guard runs the unchanged loop
-;; and retains the original check order and diagnostics.
-;;
-;; The midpoint is an inexact range value, never a trip counter. It may move
-;; in either direction; no derived-induction or bounded-phi rule may read it
-;; as a count of latch crossings. Counter-independent and affine-index rules
-;; consume only its guarded [lo0, hi0 + 1) range.
-(defenum OptBceIntervalEnd
-  (No)
-  (Some ir.CompilerIrValue))
-
-(defstruct OptBceMbIntervalScan
-  (:lifetimes blocks defs)
-  (blocks (& blocks ir.CompilerIrBlockList))
-  (defs (& defs opt_i64_i64_map.Map))
-  (latch i64)
-  (preheader i64)
-  (bottom? bool)
-  ;; The `lo < hi` form, whose high end is replaced by the midpoint itself
-  ;; (`hi = mid`) rather than by `mid - 1`. Only that pairing is read as strict:
-  ;; while `lo < hi` holds, `lo <= mid < hi`, so the midpoint stays in
-  ;; `[lo0, hi0)` and the range's exclusive limit is `hi0` itself.
-  (strict? bool))
-
-(define (opt-bce-mb-interval-end
-  [scan : (& (OptBceMbIntervalScan blocks defs))]
-  [phi : i64]
-  [mid : i64]
-  [step : i64]
-  [compared : (& ir.CompilerIrValue)]) : OptBceIntervalEnd
-  (match (opt-bce-mb-find-def (ir.compiler-ir-block-list-view scan.blocks) phi)
+  [iphi : i64]
+  [bound : ir.CompilerIrValue]) : OptBceMbMaybeCounter
+  (match (opt-bce-mb-find-def (ir.compiler-ir-block-list-view body-blocks) iphi)
+    [(No) (No)]
     [(Some instr)
       (match instr
         [(Phi _ inputs (I64))
-          (match (opt-unroll-split-phi-inputs inputs scan.latch)
+          (match (opt-unroll-split-phi-inputs inputs latch)
+            [(No) (No)]
             [(Split seed back pred)
-              (if (and
-                (= pred scan.preheader)
-                (opt-unroll-invariant-bound? scan.defs (& seed))
-                (opt-value-eq
-                  (& (opt-bce-mb-canon-value scan.blocks compared))
-                  (&
-                    (if scan.bottom?
-                      (opt-bce-mb-canon-value scan.blocks (& back))
-                      (Var phi))))
-                (opt-bce-mb-bounded-update? scan.blocks phi mid step (& back) 8))
-                (Some seed)
-                (No))]
-            [(No) (No)])]
-        [_ (No)])]
-    [(No) (No)]))
+              (match back
+                [(Var raw)
+                  (let
+                    [inext : i64 (opt-bce-mb-resolve body-blocks raw 16)]
+                    (if (and
+                      (= pred preheader)
+                      (opt-bce-mb-increments? body-blocks inext iphi))
+                      (Some iphi seed inext bound)
+                      (No)))]
+                [_ (No)])])]
+        [_ (No)])]))
 
-(define (opt-bce-mb-interval-pair
-  [scan : (& (OptBceMbIntervalScan blocks defs))]
-  [mid : i64]
-  [lo : i64]
-  [hi : i64]
-  [bias : i64]
-  [lhs : (& ir.CompilerIrValue)]
-  [rhs : (& ir.CompilerIrValue)]) : OptBceMbMaybeCounter
-  (if (or (= lo hi) (and (!= bias 0) (not scan.strict?)))
-    (No)
-    (match (opt-bce-mb-interval-end scan lo mid (- 1 bias) lhs)
-      [(No) (No)]
-      [(Some seed)
-        (match (opt-bce-mb-interval-end
-          scan
-          hi
-          mid
-          (if (and scan.strict? (= bias 0))
-            0
-            -1)
-          rhs)
-          [(No) (No)]
-          [(Some bound)
-            (Some
-              mid
-              seed
-              mid
-              bound
-              1
-              (if (and scan.strict? (= bias 0))
-                0
-                1)
-              1
-              (I64 0)
-              true)])])))
-
-(define (opt-bce-mb-half-op? [op : (& ir.CompilerIrBinOp)] [d : i64]) : bool
-  (match op
-    [(or (Div) (SafeDiv)) (= d 2)]
-    [_ (and (ir.compiler-ir-binop-shr? op) (= d 1))]))
-
-(define (opt-bce-mb-interval-half-diff
-  [scan : (& (OptBceMbIntervalScan blocks defs))]
-  [mid : i64]
-  [lo-raw : i64]
-  [half-raw : i64]
-  [lhs : (& ir.CompilerIrValue)]
-  [rhs : (& ir.CompilerIrValue)]) : OptBceMbMaybeCounter
-  (let
-    [v (ir.compiler-ir-block-list-view scan.blocks)]
-    (match (opt-bce-mb-find-def v (opt-bce-mb-resolve scan.blocks half-raw 16))
-      [(Some instr)
-        (match instr
-          [(BinOp _ op (Var diff) (I64 d) _irty0)
-            (when
-              (or (<= _irty0.bits 1) (= _irty0.bits 9))
-              (when
-                (opt-bce-mb-half-op? (& op) d)
-                (match (opt-bce-mb-find-def
-                  v
-                  (opt-bce-mb-resolve scan.blocks diff 16))
-                  [(Some inner)
-                    (match inner
-                      [(BinOp _ (Sub) (Var hi) (Var lo2) _irty0)
-                        (when
-                          (<= _irty0.bits 1)
-                          (let
-                            [lo (opt-bce-mb-resolve scan.blocks lo-raw 16)]
-                            (when
-                              (= lo (opt-bce-mb-resolve scan.blocks lo2 16))
-                              (return
-                                (opt-bce-mb-interval-pair
-                                  scan
-                                  mid
-                                  lo
-                                  (opt-bce-mb-resolve scan.blocks hi 16)
-                                  0
-                                  lhs
-                                  rhs)))))]
-                      [_ unit])]
-                  [_ unit])))]
-          [_ unit])]
-      [_ unit]))
-  (No))
-
-(define (opt-bce-mb-interval-midpoint
-  [scan : (& (OptBceMbIntervalScan blocks defs))]
-  [instr : (& ir.CompilerIrInstr)]
-  [lhs : (& ir.CompilerIrValue)]
-  [rhs : (& ir.CompilerIrValue)]) : OptBceMbMaybeCounter
-  (match instr
-    [(BinOp mid (Add) (Var a) (Var b) _irty0)
-      (if (<= _irty0.bits 1)
-        (let
-          [first (opt-bce-mb-interval-half-diff scan mid a b lhs rhs)]
-          (match (& first)
-            [(No) (opt-bce-mb-interval-half-diff scan mid b a lhs rhs)]
-            [_ first]))
-        (No))]
-    [(BinOp mid op (Var sum) (I64 divisor) _irty0)
-      (if (or (> _irty0.bits 1) (not (opt-bce-mb-half-op? (& op) divisor)))
-        (No)
-        (let
-          [v (ir.compiler-ir-block-list-view scan.blocks)]
-          [bias : i64 0]
-          [core : i64 (opt-bce-mb-resolve scan.blocks sum 16)]
-          (match (opt-bce-mb-find-def v core)
-            [(Some instr)
-              (match instr
-                [(BinOp _ (Add) al ar _irty0)
-                  (when
-                    (<= _irty0.bits 1)
-                    (match (opt-affine-var-const (& al) (& ar))
-                      [(Some inner 1)
-                        (set! bias 1)
-                        (set! core (opt-bce-mb-resolve scan.blocks inner 16))]
-                      [_ unit]))]
-                [_ unit])]
-            [_ unit])
-          (match (opt-bce-mb-find-def v core)
-            [(Some instr)
-              (match instr
-                [(BinOp _ (Add) (Var left) (Var right) _irty0)
-                  (if (<= _irty0.bits 1)
-                    (let
-                      [lo (opt-bce-mb-resolve scan.blocks left 16)]
-                      [hi (opt-bce-mb-resolve scan.blocks right 16)]
-                      [first
-                        (opt-bce-mb-interval-pair scan mid lo hi bias lhs rhs)]
-                      (match (& first)
-                        [(No)
-                          (opt-bce-mb-interval-pair scan mid hi lo bias lhs rhs)]
-                        [_ first]))
-                    (No))]
-                [_ (No)])]
-            [_ (No)])))]
-    [_ (No)]))
-
-(define (opt-bce-mb-interval-counter
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [defs : (& opt_i64_i64_map.Map)]
-  [latch : i64]
-  [preheader : i64]
-  [cond-var : i64]
-  [bottom? : bool]) : OptBceMbMaybeCounter
+;; Whether `inext` is `iphi + 1`, written as an add or as a subtraction.
+(define (opt-bce-mb-increments?
+  [body-blocks : (& ir.CompilerIrBlockList)]
+  [inext : i64]
+  [iphi : i64]) : bool
   (match (opt-bce-mb-find-def
-    (ir.compiler-ir-block-list-view blocks)
-    (opt-bce-mb-resolve blocks cond-var 16))
+    (ir.compiler-ir-block-list-view body-blocks)
+    inext)
+    [(No) false]
     [(Some instr)
       (match instr
-        [(BinOp _ op lhs rhs _irty0)
-          (if (<= _irty0.bits 1)
-            (match op
-              [(or (Le) (Lt))
-                (opt-bce-mb-interval-scan
-                  (&
-                    (OptBceMbIntervalScan
-                      blocks
-                      defs
-                      latch
-                      preheader
-                      bottom?
-                      (match op
-                        [(Lt) true]
-                        [_ false])))
-                  (ir.compiler-ir-block-list-view blocks)
-                  (& lhs)
-                  (& rhs))]
-              [_ (No)])
-            (No))]
-        [_ (No)])]
-    [(No) (No)]))
-
-(define (opt-bce-mb-interval-scan
-  [scan : (& (OptBceMbIntervalScan blocks defs))]
-  [remaining : (& remaining (Slice ir.CompilerIrBlock))]
-  [lhs : (& ir.CompilerIrValue)]
-  [rhs : (& ir.CompilerIrValue)]) : OptBceMbMaybeCounter
-  (match remaining
-    [(slice) (No)]
-    [(slice block & rest)
-      (match block
-        [(Block _ instrs)
-          (for [index
-            (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-            (match (opt-bce-mb-interval-midpoint
-              scan
-              (ir.compiler-ir-instr-seq-borrow instrs index)
-              lhs
-              rhs)
-              [(No) unit]
-              [(Some iphi seed inext bound step delta wrap offset interval?)
-                (return
-                  (Some iphi seed inext bound step delta wrap offset interval?))]))])
-      (opt-bce-mb-interval-scan scan rest lhs rhs)]))
+        [(BinOp _ op (Var src) (I64 k) ty)
+          (and
+            (ir.ir-type-i64? ty)
+            (or
+              (and (= k 1) (opt-binop-eq op (& (Add))))
+              (and (= k -1) (opt-binop-eq op (& (Sub)))))
+            (= (opt-bce-mb-resolve body-blocks src 16) iphi))]
+        [_ false])]))
 
 ;; Every header phi must split as (preheader, latch): the header then has
 ;; exactly the two expected predecessors.
@@ -78104,119 +77252,18 @@
   [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
   [defs : (& defs opt_i64_i64_map.Map)]
   [value : (& value ir.CompilerIrValue)]) : ir.CompilerIrMaybeValue
-  (opt-bce-mask-invariant
-    body-blocks
-    defs
-    value
-    (ir.compiler-ir-label-none)
-    (ir.compiler-ir-label-none)))
-
-;; A CONDITIONALLY ADVANCING BOUNDED PHI, and why its clause stays in the guard.
-;;
-;; The rule below proves an index in range by putting the phi inside the
-;; COUNTER's trip range: same seed, growth of at most 1 per latch crossing, so
-;; `seed <= sphi <= counter < bound <= len`. The clause it emits is therefore the
-;; loop's TRIP COUNT against the array the phi indexes -- exact for a phi that
-;; advances on every crossing, an over-approximation for one that advances only
-;; on some. Since ONE false clause deselects the fast path for the whole loop,
-;; an over-approximation can cost every removal the guard did prove.
-;;
-;; A line indexer is that case: a byte counter over `text` and a LINE counter
-;; incremented on newlines only, indexing `starts` and `lengths`. The guard
-;; reads `n <= lengths.len && n <= starts.len && n <= text.len` with n the byte
-;; count, far above the line count, so it fails on the first clause and the
-;; `text[i]` read the third had proved goes through the checked path anyway.
-;;
-;; DECLINING the derivation there -- keeping the two line-counter checks in the
-;; clone, which partial versioning is built to do -- loses overall, and the
-;; reason is a cost the "keep instead of poison" rule cannot see: a clone that
-;; keeps ANY BoundsCheck is no longer eligible for the check-free downstream
-;; passes. `opt-unroll-body-load-store-instr-ok?` refuses a BoundsCheck, so a
-;; quicksort partition clone (`store` vs `scan`) and a hash-table compaction
-;; clone lose their 2x multi-block unroll, and `fill_call`/`copy_call` are
-;; gated on the same check-freeness. Nothing static separates the shapes
-;; either: the compaction loop's `live` advances exactly as conditionally as
-;; the line counter and indexes arrays the counter never touches, and its
-;; clause is simply TRUE at runtime where the other is false.
-;;
-;; So the derivation stays as it is -- the sound, least specific rule -- and the
-;; conjunction keeps the clause. Separating the two shapes needs a runtime
-;; decision rather than a static one: a SECOND guard level (all clauses -> a
-;; check-free clone, primary clauses only -> a partial clone, else the original),
-;; which is a three-copy design this pass does not have and a growth budget that
-;; would have to price it.
-;; The bounded header phi's back-edge value: sphi itself, sphi + 1, or a
-;; merge phi whose inputs are each sphi / sphi+1 -- per latch crossing the
-;; phi grows by at most the counter's step and never shrinks, so it stays
-;; within [seed, scan] for every executed iteration.
-(define (opt-bce-mb-bounded-update?
-  [body-blocks : (& ir.CompilerIrBlockList)]
-  [unchanged : i64]
-  [update-base : i64]
-  [step : i64]
-  [value : (& ir.CompilerIrValue)]
-  [fuel : i64]) : bool
   (match value
+    [(I64 k) (Some (I64 k))]
     [(Var raw)
       (let
-        [id : i64 (opt-bce-mb-resolve body-blocks raw 16)]
-        (cond
-          [(= id unchanged) true]
-          ;; step 0: the update IS its base (`hi = mid` of the strict interval)
-          [(and (= step 0) (= id update-base)) true]
-          [(<= fuel 0) false]
-          [else
-            (match (opt-bce-mb-find-def
-              (ir.compiler-ir-block-list-view body-blocks)
-              id)
-              [(Some instr)
-                (match instr
-                  [(BinOp _ op lhs rhs ty)
-                    (and
-                      (match (opt-bce-mb-counter-literal-step
-                        (& op)
-                        (& rhs)
-                        (& (ir-ty ty)))
-                        [(Some literal) (= literal step)]
-                        [(No) false])
-                      (match lhs
-                        [(Var src)
-                          (=
-                            (opt-bce-mb-resolve body-blocks src 16)
-                            update-base)]
-                        [_ false]))]
-                  [(Phi _ inputs _)
-                    (opt-bce-mb-bounded-updates?
-                      body-blocks
-                      unchanged
-                      update-base
-                      step
-                      inputs
-                      (- fuel 1))]
-                  [_ false])]
-              [(No) false])]))]
-    [_ false]))
-
-(define (opt-bce-mb-bounded-updates?
-  [body-blocks : (& ir.CompilerIrBlockList)]
-  [unchanged : i64]
-  [update-base : i64]
-  [step : i64]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
-  [fuel : i64]) : bool
-  (for [index (iterator.range 0 (cast inputs.len : i64))]
-    (let
-      [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
-      (unless
-        (opt-bce-mb-bounded-update?
-          body-blocks
-          unchanged
-          update-base
-          step
-          (& input.value)
-          fuel)
-        (return false))))
-  (> (cast inputs.len : i64) 0))
+        [id : i64
+          (if (opt-used-contains defs raw)
+            (opt-bce-mb-resolve body-blocks raw 16)
+            raw)]
+        (if (opt-used-contains defs id)
+          (No)
+          (Some (Var id))))]
+    [_ (No)]))
 
 ;; Derive the sufficient invariant condition for one check's index operand.
 ;; Underivable checks kept in the fast clone, identified by (block label,
@@ -78347,96 +77394,6 @@
                           [_ (Some id k)])]
                       [_ (Some id k)]))]
                 [_ (Some id k)])])))]
-    [_ (No)]))
-
-;; --- P-E: a header phi the loop never changes --------------------------------
-;;
-;; `capacity` in a hash-intern probe loop is a header phi, so the loop-def set
-;; calls it variant and the mask `capacity - 1` with it -- yet the only arm
-;; that assigns it is the MISS arm, which grows the table and then leaves the
-;; loop, so nothing but the phi's own value ever comes back around the back
-;; edge:
-;;
-;;   while_header.0:  %562 = phi [%561, if_merge.8], [%323, entry]
-;;   if_merge.8:      %561 = mov %562
-;;
-;; The rule is a value argument, not a control-flow one: if every input that is
-;; not the phi itself is the SAME value from outside the loop, then by induction
-;; on iterations the phi is that value on every one of them. A second distinct
-;; incoming value, or an incoming value the loop defines, refuses.
-;; For a counter limit, also require the actual preheader and latch edges.
-;; Verified SSA makes the seed available at the end of that preheader. The
-;; versioner's header-phi and loop-taint gates still run before cloning.
-(define (opt-bce-mb-self-phi-value
-  [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
-  [defs : (& defs opt_i64_i64_map.Map)]
-  [id : i64]
-  [preheader : i64]
-  [limit-latch : i64]) : ir.CompilerIrMaybeValue
-  (match (opt-bce-mb-find-def (ir.compiler-ir-block-list-view body-blocks) id)
-    [(Some instr)
-      (match instr
-        [(Phi _ inputs pty)
-          (unless (opt-affine-64bit-type? pty) (return (No)))
-          (when
-            (>= limit-latch 0)
-            (return
-              (match (opt-unroll-split-phi-inputs inputs limit-latch)
-                [(Split seed (Var back) pred)
-                  (if (and
-                    (= pred preheader)
-                    (opt-unroll-invariant-bound? defs (& seed))
-                    (= (opt-bce-mb-copy-root body-blocks back 16 true) id))
-                    (Some seed)
-                    (No))]
-                [_ (No)])))
-          (let
-            [seed : ir.CompilerIrMaybeValue (No)]
-            (for [i (iterator.range 0 (cast inputs.len : i64))]
-              (let
-                [input (ir.compiler-ir-phi-input-seq-borrow inputs i)]
-                [outside : ir.CompilerIrValue (Unit)]
-                (match (& input.value)
-                  [(Var raw)
-                    (let
-                      [root (opt-bce-mb-resolve body-blocks raw 16)]
-                      (when (= root id) (continue))
-                      (when (opt-used-contains defs root) (return (No)))
-                      (set! outside (Var root)))]
-                  [(I64 k) (set! outside (I64 k))]
-                  [_ (return (No))])
-                (match (& seed)
-                  [(No) (set! seed (Some outside))]
-                  [(Some seen)
-                    (unless (opt-value-eq seen (& outside)) (return (No)))])))
-            seed)]
-        [_ (No)])]
-    [_ (No)]))
-
-;; Resolve copies once. Only callers with a preheader may look through a
-;; self phi. Supplying the latch requests the stricter counter-limit proof.
-(define (opt-bce-mask-invariant
-  [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
-  [defs : (& defs opt_i64_i64_map.Map)]
-  [value : (& value ir.CompilerIrValue)]
-  [preheader : i64]
-  [limit-latch : i64]) : ir.CompilerIrMaybeValue
-  (match value
-    [(I64 k) (Some (I64 k))]
-    [(Var raw)
-      (unless (opt-used-contains defs raw) (return (Some (Var raw))))
-      (let
-        [id (opt-bce-mb-copy-root body-blocks raw 16 (>= limit-latch 0))]
-        (cond
-          [(and (!= id raw) (not (opt-used-contains defs id))) (Some (Var id))]
-          [(< preheader 0) (No)]
-          [else
-            (opt-bce-mb-self-phi-value
-              body-blocks
-              defs
-              id
-              preheader
-              limit-latch)]))]
     [_ (No)]))
 
 ;; Even a unique backedge into the first block says nothing about the
@@ -79216,7 +78173,7 @@
   [exit-label : i64]) : OptUnrollMbMaybeShape
   (match counter
     [(No) (No)]
-    [(Some iphi seed inext bound step delta wrap bound-offset interval?)
+    [(Some iphi seed inext bound)
       (match (opt-cfg-find-block-ref blocks header)
         [(No) (No)]
         [(Some block)
@@ -79225,23 +78182,6 @@
               (let
                 [phi-count : i64 (opt-unroll-phi-prefix-count instrs 0)]
                 (if (and
-                  ;; The shared recognizer also admits literal steps > 1 (for
-                  ;; the versioner's guarded versioning); the 2x unroller's own
-                  ;; shape arithmetic stays step-1 only, so those keep their
-                  ;; old refusal here.
-                  (not interval?)
-                  (= step 1)
-                  ;; Likewise a SHIFTED limit (`iphi + k <op> bound`): this
-                  ;; unroller's odd-trip guard names `bound` directly, so a
-                  ;; shape whose real limit is `bound + delta` keeps the same
-                  ;; refusal rather than being handed the wrong one.
-                  (= delta 0)
-                  ;; `inext + 1 <= bound` has delta 0 as well, but its sum can
-                  ;; wrap where `inext < bound` cannot.
-                  (= wrap 1)
-                  ;; And VT-1's OFFSET shape, whose real limit is
-                  ;; `bound - offset`: the same refusal for the same reason.
-                  (opt-i64-zero? bound-offset)
                   (>= phi-count 1)
                   (<= phi-count 2)
                   (opt-bce-mb-header-phis-ok? instrs phi-count latch preheader)
@@ -79307,14 +78247,12 @@
                   (match (opt-bce-mb-latch-branch
                     latch-block
                     header
-                    body-labels
-                    false)
+                    body-labels)
                     [(No) (No)]
-                    [(Some cond-var exit-label _)
+                    [(Some cond-var exit-label)
                       (let
-                        ;; The counter recognizer is the versioner's analysis
-                        ;; over a block list of the loop's own, and the shape
-                        ;; keeps that copy for the unrolled clone.
+                        ;; The counter is read from a block list of the loop's
+                        ;; own, which the shape keeps for the unrolled clone.
                         [body-blocks : ir.CompilerIrBlockList
                           (opt-loop-body-clone-blocks
                             blocks
@@ -79330,9 +78268,7 @@
                             defs
                             latch
                             pred
-                            cond-var
-                            false
-                            false)]
+                            cond-var)]
                         (opt-unroll-mb-shape-finish
                           blocks
                           header

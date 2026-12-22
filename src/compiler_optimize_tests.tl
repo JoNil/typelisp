@@ -51984,7 +51984,7 @@ exit:
             false))])))
 
 ;; What `opt-bce-mb-counter-step` reads from a do-while loop whose latch holds
-;; `latch`: step value, seed, bound, step, delta, wrap step and offset, or "no".
+;; `latch`: phi, seed, next value and bound, or "no".
 (define (opt-counter-step-text [seed : String] [latch : String]) : String
   (let
     [blocks : ir.CompilerIrBlockList
@@ -52009,71 +52009,74 @@ exit:
       defs
       (ir.compiler-ir-label "latch")
       (ir.compiler-ir-label "pre")
-      9
-      false
-      false)
+      9)
       [(No) (string.copy "no")]
-      [(Some _ seed-value inext bound step delta wrap offset _)
+      [(Some iphi seed-value inext bound)
         (str_cat.str-cat
           "%"
-          (string.int->string inext)
+          (string.int->string iphi)
           " "
           (ir.compiler-ir-value-render (& seed-value))
+          " %"
+          (string.int->string inext)
           " "
-          (ir.compiler-ir-value-render (& bound))
-          " "
-          (string.int->string step)
-          " "
-          (string.int->string delta)
-          " "
-          (string.int->string wrap)
-          " "
-          (ir.compiler-ir-value-render (& offset)))])))
+          (ir.compiler-ir-value-render (& bound)))])))
 
-;; The multi-block unroller's counter recovery, one row per spelling of the test.
+;; The one counter shape the multi-block unroller takes, and its neighbours.
 (test
   loop-counter-recovery
   (let
-    [rows : (Array String 36)
+    [rows : (Array String 45)
       (array
         "0"
         "%8 = add %3, 1 : i64\n%9 = lt %8, %0 : i64"
-        "%8 0 %0 1 0 1 0"
+        "%3 0 %8 %0"
         "%2"
+        "%8 = add %3, 1 : i64\n%9 = lt %8, 100 : bool"
+        "%3 %2 %8 100"
+        ;; a decrement by minus one, copies of the step and of the bound
+        "0"
+        "%6 = sub %3, -1 : i64\n%8 = mov %6 : i64\n%7 = mov %0 : i64\n%9 = lt %8, %7 : i64"
+        "%3 0 %6 %0"
+        ;; the literal parts add up to one
+        "0"
+        "%8 = add %3, 1 : i64\n%6 = add %3, 3 : i64\n%7 = sub %6, 2 : i64\n%9 = lt %7, %0 : i64"
+        "%3 0 %8 %0"
+        ;; the counter before its step, or after another one
+        "0"
         "%8 = add %3, 1 : i64\n%9 = lt %3, %0 : i64"
-        "%8 %2 %0 1 1 1 0"
+        "no"
+        "0"
+        "%8 = add %3, 1 : i64\n%7 = add %8, 1 : i64\n%9 = lt %7, %0 : i64"
+        "no"
+        ;; another order, an unsigned one
         "0"
         "%8 = add %3, 1 : i64\n%9 = le %8, %0 : i64"
-        "%8 0 %0 1 1 1 0"
-        "0"
-        "%8 = add %3, 2 : i64\n%9 = lt %8, %0 : i64"
-        "%8 0 %0 2 0 2 0"
-        ;; a copy of the bound made in the loop
-        "0"
-        "%7 = mov %0 : i64\n%8 = add %3, 1 : i64\n%9 = lt %8, %7 : i64"
-        "%8 0 %0 1 0 1 0"
-        ;; descending, inclusive bottom
-        "%2"
-        "%8 = sub %3, 1 : i64\n%9 = ge %8, 0 : i64"
-        "%8 %2 0 -1 0 1 0"
-        ;; `%1 + i < n`, only at step one
-        "0"
-        "%8 = add %3, 1 : i64\n%7 = add %1, %8 : i64\n%9 = lt %7, %0 : i64"
-        "%8 0 %0 1 0 1 %1"
-        "0"
-        "%8 = add %3, 2 : i64\n%7 = add %1, %8 : i64\n%9 = lt %7, %0 : i64"
         "no"
-        ;; the test walks away from the step
-        "0"
-        "%8 = add %3, 1 : i64\n%9 = ge %8, %0 : i64"
-        "no"
-        ;; no order, a step that is not a literal, a bound the loop computes
         "0"
         "%8 = add %3, 1 : i64\n%9 = ne %8, %0 : i64"
         "no"
         "0"
+        "%8 = add %3, 1 : i64\n%9 = ge %8, %0 : i64"
+        "no"
+        "0"
+        "%8 = add %3, 1 : i64\n%9 = lt %8, %0 : u64"
+        "no"
+        ;; another step: two, down, not a literal
+        "0"
+        "%8 = add %3, 2 : i64\n%9 = lt %8, %0 : i64"
+        "no"
+        "%2"
+        "%8 = sub %3, 1 : i64\n%9 = ge %8, 0 : i64"
+        "no"
+        "0"
         "%8 = add %3, %1 : i64\n%9 = lt %8, %0 : i64"
         "no"
+        ;; `%1 + i < n`
+        "0"
+        "%8 = add %3, 1 : i64\n%7 = add %1, %8 : i64\n%9 = lt %7, %0 : i64"
+        "no"
+        ;; a bound the loop computes
         "0"
         "%8 = add %3, 1 : i64\n%7 = mul %3, %0 : i64\n%9 = lt %8, %7 : i64"
         "no")]
@@ -74746,66 +74749,6 @@ return 0" true)
       [(not (= (opt-lga-site-args level1 symbols.helper-one) 1)) 21]
       [else 42])))
 
-;; --- P-E: the header phi an exiting arm leaves alone --------------------------
-;;
-;; intern_table's probe loop reassigns `capacity` only on the MISS arm, and that
-;; arm leaves the loop, so the back edge carries nothing but the phi's own value
-;; (`%561 = mov %562` into `%562 = phi [%561, latch], [%323, preheader]`). The
-;; mask `capacity - 1` is then loop-invariant after all, which is what the
-;; multi-block counter-free mask derivation needs. An arm that CONTINUES the
-;; loop with a new value refuses.
-(define (opt-pe-loop-defs [count : i64]) : opt_i64_i64_map.Map
-  (let
-    [map : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 16)]
-    (for [var (iterator.range 1 (+ count 1))]
-      (opt_i64_i64_map.insert-ref! (&mut map) var 1))
-    map))
-
-;; `header` defines the phi as var 1; `latch` defines the value the back edge
-;; carries as var 2.
-(define (opt-pe-loop-blocks [back : ir.CompilerIrInstr]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (irt.block
-      "header:
-         %1 = phi [%2, latch], [%9, preheader] : i64
-         jump latch")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "latch")
-      (opt-test-instr-seq-prepend back (irt.instrs "jump header")))))
-
-(define (opt-pe-self-phi-value [back : ir.CompilerIrInstr]) : i64
-  (match (let
-    [body-blocks (opt-pe-loop-blocks back)]
-    [defs (opt-pe-loop-defs 2)]
-    (opt.opt-bce-mb-self-phi-value
-      body-blocks
-      defs
-      1
-      (ir.compiler-ir-label "preheader")
-      (ir.compiler-ir-label-none)))
-    [(No) (- 0 1)]
-    [(Some value)
-      (match value
-        [(Var var) var]
-        [_ (- 0 2)])]))
-
-(define (compiler-optimize-pe-exit-only-phi-self-test) : i64
-  (let
-    ;; the exiting arm's shape: the back edge carries the phi itself
-    [carried : i64 (opt-pe-self-phi-value (Mov 2 (Var 1) (I64)))]
-    ;; an arm that continues the loop with a NEW value
-    [advanced : i64 (opt-pe-self-phi-value (irt.instr "%2 = add %1, 1 : i64"))]
-    ;; a second, DIFFERENT value from outside the loop
-    [two-entries : i64 (opt-pe-self-phi-value (Mov 2 (Var 10) (I64)))]
-    (cond
-      ;; admitted: the phi is the preheader's value on every iteration
-      [(not (= carried 9)) 1]
-      ;; refused: the back edge carries a value the loop computed
-      [(not (= advanced (- 0 1))) 2]
-      ;; refused: two distinct incoming values
-      [(not (= two-entries (- 0 1))) 3]
-      [else 42])))
-
 ;; --- element-storage write attribution --------------------------------------
 ;;
 ;; The shape a `(&mut Vec)` slot accessor lowers to, whose writes a root walk
@@ -76086,13 +76029,6 @@ return 0" true)
     (compiler-optimize-lga-root-budget-self-test)
     42
     "a reverse-ordered pointer-root chain that still changes on LGA's last propagation round reports an unsettled analysis, with its incomplete root and write masks never mistaken for a complete answer"))
-
-(test
-  bce-version-exit-only-header-phi
-  (test.assert-i64-eq
-    (compiler-optimize-pe-exit-only-phi-self-test)
-    42
-    "a header phi whose back edge carries nothing but the phi itself -- the shape an arm that leaves the loop after reassigning it produces -- counts as the preheader's value for the multi-block mask derivations; a back edge carrying a value the loop computed, and a second distinct incoming value, each refuse"))
 
 (test
   call-memory-element-write-attribution
@@ -88962,10 +88898,6 @@ return 5
     (compiler-optimize-lga-specialization-self-test)
     42
     "compiler-optimize-lga-specialization-self-test")
-  (test.assert-i64-eq
-    (compiler-optimize-pe-exit-only-phi-self-test)
-    42
-    "compiler-optimize-pe-exit-only-phi-self-test")
   (test.assert-i64-eq
     (compiler-optimize-call-memory-element-write-self-test)
     42
@@ -108258,22 +108190,15 @@ other:
            return %3
          }")]
     (match (& dup-fn)
-      [(Function _ _ _ frame blocks _ _)
+      [(Function _ _ _ _ blocks _ _)
         (let
-          [pdefs : (__tl_dyn-array i64)
-            (opt.opt-packed-defs-build frame blocks true)]
           [mdefs : opt_i64_i64_map.Map
             (opt.opt-bce-mb-collect-defs
               (ir.compiler-ir-block-list-view blocks)
               (opt_i64_i64_map.with-capacity 8))]
-          [first : i64 (array-ref pdefs 2)]
-          (test.assert-i64-eq
-            first
-            (shl 1 32)
-            "the packed table keeps the first def of %2")
           (test.assert-true
             (match (opt_i64_i64_map.get (& mdefs) 2)
-              [(LookupFound at) (= at first)]
+              [(LookupFound at) (= at (shl 1 32))]
               [(LookupMissing) false])
             "the def map keeps the first def of %2")
           (test.assert-i64-eq
