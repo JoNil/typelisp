@@ -199,7 +199,6 @@
     (edge! (&mut g) text 28 out r-rex-gotpcrelx -4)
     (edge! (&mut g) data 0 puts r-64 0)
     (edge! (&mut g) data 8 start r-64 0)
-    (graph.resolve-winners! (&mut g))
     (image.link!
       (&mut g)
       (&
@@ -225,7 +224,6 @@
     [rows : (__tl_dyn-array bind.Provider) (providers)]
     (set! (array-ref names 0) "puts")
     (edge! (&mut g) text 4 puts r-plt32 -4)
-    (graph.resolve-winners! (&mut g))
     (image.link!
       (&mut g)
       (&
@@ -656,7 +654,6 @@
     (edge! (&mut g) text 20 puts 10 0)
     (edge! (&mut g) data 0 start r-64 0)
     (edge! (&mut g) data 8 puts r-64 0)
-    (graph.resolve-winners! (&mut g))
     (image.link!
       (&mut g)
       (&
@@ -827,7 +824,6 @@
     [names : (__tl_dyn-array String) (__tl_make-array "puts" "stdout")]
     [rows : (__tl_dyn-array bind.Provider) (providers)]
     (edge! (&mut g) text 4 out r-pc32 -4)
-    (graph.resolve-winners! (&mut g))
     (image.link!
       (&mut g)
       (&
@@ -1001,7 +997,6 @@
       [(Err why) (test.assert-owned-string-eq why "" "add hook")])
     (edge! (&mut g) text 4 hook r-rex-gotpcrelx -4)
     (edge! (&mut g) text 12 start r-rex-gotpcrelx -4)
-    (graph.resolve-winners! (&mut g))
     (image.link!
       (&mut g)
       (&
@@ -1107,7 +1102,6 @@
           ""))]
     (edge! (&mut g) text 4 small r-pc32 -4)
     (edge! (&mut g) text 12 vec r-pc32 -4)
-    (graph.resolve-winners! (&mut g))
     (image.link!
       (&mut g)
       (&
@@ -1182,7 +1176,6 @@
           128
           (string.copy version)))]
     (edge! (&mut g) text 4 stdout r-pc32 -4)
-    (graph.resolve-winners! (&mut g))
     (image.link!
       (&mut g)
       (&
@@ -1228,7 +1221,6 @@
     (match (input.add-object! (&mut g) (&mut groups) (& tls-lib-sframe) true)
       [(Ok) unit]
       [(Err why) (test.assert-owned-string-eq why "" "read the object")])
-    (graph.resolve-winners! (&mut g))
     (match (image.link!
       (&mut g)
       (&
@@ -1399,7 +1391,6 @@
       (when
         (= target to-discarded)
         (graph.discard! (&mut g) dropped (gc.ComdatLoser)))
-      (graph.resolve-winners! (&mut g))
       (image.link!
         (&mut g)
         (&
@@ -1859,7 +1850,6 @@
       (edge! (&mut g) data 16 x r-64 0)
       (edge! (&mut g) data 8 puts r-64 0)
       (edge! (&mut g) data 0 x r-64 0)
-      (graph.resolve-winners! (&mut g))
       (image.link!
         (&mut g)
         (&
@@ -2234,7 +2224,6 @@
     (edge! (&mut g) text 40 get r-plt32 -4)
     (edge! (&mut g) text 48 tb r-dtpoff32 0)
     (edge! (&mut g) relro 0 start r-64 0)
-    (graph.resolve-winners! (&mut g))
     (image.link!
       (&mut g)
       (&
@@ -2361,7 +2350,6 @@
     (edge! (&mut g) text 40 get r-plt32 -4)
     (edge! (&mut g) text 48 tl r-dtpoff32 0)
     (when tpoff (edge! (&mut g) text 56 tl r-tpoff32 0))
-    (graph.resolve-winners! (&mut g))
     (image.link!
       (&mut g)
       (&
@@ -2460,7 +2448,6 @@
         false
         (loader.shared-segments false))]
     (edge! (&mut g) relro 0 api r-64 0)
-    (graph.resolve-winners! (&mut g))
     (match (image.link!
       (&mut g)
       (&
@@ -2549,7 +2536,6 @@
     (edge! (&mut g) data 8 stop r-64 0)
     (edge! (&mut g) data 16 first r-64 0)
     (edge! (&mut g) data 24 last r-64 0)
-    (graph.resolve-winners! (&mut g))
     (image.link!
       (&mut g)
       (&
