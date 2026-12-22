@@ -5486,7 +5486,7 @@ run compile "{{dir}}/app/slot-safe.tl" --extra-tli "{{dir}}/own.tli" -o "{{dir}}
 exit 0
 
 # A lambda written inside `in-arena` allocates where it runs, also when it leaves
-# the body through a global or as its result.
+# the body through a global or as its result. Each twin runs outside any scope.
 case callback-contract-lambda-leaves-in-arena
 file slot.tl
 (import stdlib.arena)
@@ -5498,6 +5498,16 @@ file slot.tl
 (define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
 (define (main) : i64 (in-arena home (set! slot (lambda () : unit (keep)))) (with-arena z (slot)) (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
 end-file
+file slot-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define home : arena.Arena (arena.current))
+(define (nop) : unit unit)
+(define slot : (-> unit) nop)
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (main) : i64 (in-arena home (set! slot (lambda () : unit (keep)))) (slot) (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
+end-file
 file let.tl
 (import stdlib.arena)
 (import stdlib.string)
@@ -5507,6 +5517,16 @@ file let.tl
 (define slot : (-> unit) nop)
 (define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
 (define (main) : i64 (let [f : (-> unit) (in-arena home (lambda () : unit (keep)))] (with-arena z (f)) (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7)))))
+end-file
+file let-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define home : arena.Arena (arena.current))
+(define (nop) : unit unit)
+(define slot : (-> unit) nop)
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (main) : i64 (let [f : (-> unit) (in-arena home (lambda () : unit (keep)))] (f) (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7)))))
 end-file
 file store.tl
 (import stdlib.arena)
@@ -5518,7 +5538,7 @@ file store.tl
 (define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
 (define (main) : i64 (in-arena home (set! slot (lambda () : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb"))))) (with-arena z (slot)) (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
 end-file
-file safe.tl
+file store-safe.tl
 (import stdlib.arena)
 (import stdlib.string)
 (define saved : String "")
@@ -5526,23 +5546,452 @@ file safe.tl
 (define (nop) : unit unit)
 (define slot : (-> unit) nop)
 (define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (main) : i64 (in-arena home (set! slot (lambda () : unit (keep)))) (slot) (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
+(define (main) : i64 (in-arena home (set! slot (lambda () : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb"))))) (slot) (with-arena y (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
 end-file
 step slot
 run check "{{dir}}/slot.tl"
 exit nonzero
 stderr contains error[E0205]
+step slot-safe
+run run "{{dir}}/slot-safe.tl" --target {{host-target}}
+exit 0
 step let
 run check "{{dir}}/let.tl"
 exit nonzero
 stderr contains error[E0205]
+step let-safe
+run run "{{dir}}/let-safe.tl" --target {{host-target}}
+exit 0
 step store
 run check "{{dir}}/store.tl"
 exit nonzero
 stderr contains error[E0205]
-step safe
-run check "{{dir}}/safe.tl"
+step store-safe
+run run "{{dir}}/store-safe.tl" --target {{host-target}}
 exit 0
-step safe-run
-run run "{{dir}}/safe.tl" --target {{host-target}}
+
+# An interface answers for the callbacks its own functions pick under a handle.
+# The last three only run what the caller gives them, next to an unrelated
+# storing function of the same type.
+case callback-contract-interface-picks-callback
+file local/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define slot0 : (-> unit) nop0)
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (give0) : (-> unit) keep0)
+(define (f [p : (& arena.Arena)]) : unit (let [l : (-> unit) keep0] (in-arena (deref p) (l))))
+end-file
+file local/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file local/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define saved1 : String "x")
+(define (keep1) : unit (set! saved1 (string.append "a" "b")))
+(define (main) : i64 (let [a (arena.make)] (m0.f (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file local-safe/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define slot0 : (-> unit) nop0)
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (give0) : (-> unit) nop0)
+(define (f [p : (& arena.Arena)]) : unit (let [l : (-> unit) nop0] (in-arena (deref p) (l))))
+end-file
+file local-safe/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file local-safe/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define saved1 : String "x")
+(define (keep1) : unit (set! saved1 (string.append "a" "b")))
+(define (main) : i64 (let [a (arena.make)] (m0.f (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file result/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define slot0 : (-> unit) nop0)
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (give0) : (-> unit) keep0)
+(define (f [p : (& arena.Arena)]) : unit (in-arena (deref p) ((give0))))
+end-file
+file result/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file result/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define saved1 : String "x")
+(define (keep1) : unit (set! saved1 (string.append "a" "b")))
+(define (main) : i64 (let [a (arena.make)] (m0.f (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file result-safe/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define slot0 : (-> unit) nop0)
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (give0) : (-> unit) nop0)
+(define (f [p : (& arena.Arena)]) : unit (in-arena (deref p) ((give0))))
+end-file
+file result-safe/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file result-safe/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define saved1 : String "x")
+(define (keep1) : unit (set! saved1 (string.append "a" "b")))
+(define (main) : i64 (let [a (arena.make)] (m0.f (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file result-passed/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define slot0 : (-> unit) nop0)
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (give0) : (-> unit) keep0)
+(define (f [p : (& arena.Arena)]) : unit (in-arena (deref p) (run0 (give0))))
+end-file
+file result-passed/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file result-passed/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define saved1 : String "x")
+(define (keep1) : unit (set! saved1 (string.append "a" "b")))
+(define (main) : i64 (let [a (arena.make)] (m0.f (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file result-passed-safe/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define slot0 : (-> unit) nop0)
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (give0) : (-> unit) nop0)
+(define (f [p : (& arena.Arena)]) : unit (in-arena (deref p) (run0 (give0))))
+end-file
+file result-passed-safe/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file result-passed-safe/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define saved1 : String "x")
+(define (keep1) : unit (set! saved1 (string.append "a" "b")))
+(define (main) : i64 (let [a (arena.make)] (m0.f (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file local-beside-param/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define slot0 : (-> unit) nop0)
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (give0) : (-> unit) keep0)
+(define (f [p : (& arena.Arena)] [g : (-> unit)]) : unit (let [l : (-> unit) keep0] (in-arena (deref p) (l))))
+end-file
+file local-beside-param/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file local-beside-param/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define saved1 : String "x")
+(define (keep1) : unit (set! saved1 (string.append "a" "b")))
+(define (main) : i64 (let [a (arena.make)] (m0.f (& a) m0.nop0) (arena.destroy-safe! a)) 0)
+end-file
+file local-beside-param-safe/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define slot0 : (-> unit) nop0)
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (give0) : (-> unit) nop0)
+(define (f [p : (& arena.Arena)] [g : (-> unit)]) : unit (let [l : (-> unit) nop0] (in-arena (deref p) (l))))
+end-file
+file local-beside-param-safe/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file local-beside-param-safe/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define saved1 : String "x")
+(define (keep1) : unit (set! saved1 (string.append "a" "b")))
+(define (main) : i64 (let [a (arena.make)] (m0.f (& a) m0.nop0) (arena.destroy-safe! a)) 0)
+end-file
+file called-in-lambda/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define slot0 : (-> unit) nop0)
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (give0) : (-> unit) keep0)
+(define (f [p : (& arena.Arena)]) : unit (let [l : (-> unit) keep0] (in-arena (deref p) (l))))
+end-file
+file called-in-lambda/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file called-in-lambda/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define saved1 : String "x")
+(define (keep1) : unit (set! saved1 (string.append "a" "b")))
+(define (main) : i64 (let [a (arena.make)] ((lambda ([p4 : (& arena.Arena)]) : unit (m0.f p4)) (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file called-in-lambda-safe/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define slot0 : (-> unit) nop0)
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (give0) : (-> unit) nop0)
+(define (f [p : (& arena.Arena)]) : unit (let [l : (-> unit) nop0] (in-arena (deref p) (l))))
+end-file
+file called-in-lambda-safe/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file called-in-lambda-safe/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define saved1 : String "x")
+(define (keep1) : unit (set! saved1 (string.append "a" "b")))
+(define (main) : i64 (let [a (arena.make)] ((lambda ([p4 : (& arena.Arena)]) : unit (m0.f p4)) (& a)) (arena.destroy-safe! a)) 0)
+end-file
+file caller-callback/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (f [p : (& arena.Arena)] [g : (-> unit)]) : unit (in-arena (deref p) (g)))
+end-file
+file caller-callback/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file caller-callback/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define n : i64 0)
+(define (bump) : unit (set! n (+ n 1)))
+(define (main) : i64 (let [a (arena.make)] (m0.f (& a) bump) (arena.destroy-safe! a)) 0)
+end-file
+file caller-field/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define (run0 [f : (-> unit)]) : unit (f))
+(defstruct H (cb (-> unit)))
+(define (f [p : (& arena.Arena)] [h : (& H)]) : unit (in-arena (deref p) ((deref h).cb)))
+end-file
+file caller-field/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file caller-field/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define n : i64 0)
+(define (bump) : unit (set! n (+ n 1)))
+(define (main) : i64 (let [a (arena.make)] (let [h (m0.H bump)] (m0.f (& a) (& h))) (arena.destroy-safe! a)) 0)
+end-file
+file caller-local/lib/m0.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved0 : String "x")
+(define (nop0) : unit unit)
+(define (keep0) : unit (set! saved0 (string.append "a" "b")))
+(define (run0 [f : (-> unit)]) : unit (f))
+(define (f [p : (& arena.Arena)] [g : (-> unit)]) : unit (let [l : (-> unit) g] (in-arena (deref p) (l))))
+end-file
+file caller-local/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file caller-local/app/m1.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import m0)
+(define n : i64 0)
+(define (bump) : unit (set! n (+ n 1)))
+(define (main) : i64 (let [a (arena.make)] (m0.f (& a) bump) (arena.destroy-safe! a)) 0)
+end-file
+step local-emit
+run compile "{{dir}}/local/lib/root.tl" --emit-tli -o "{{dir}}/local/m0.tli" --target {{host-target}}
+exit 0
+step local
+run check "{{dir}}/local/app/m1.tl" --stdlib-root "{{dir}}/local/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step local-tli
+run compile "{{dir}}/local/app/m1.tl" --extra-tli "{{dir}}/local/m0.tli" -o "{{dir}}/local/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step local-safe-emit
+run compile "{{dir}}/local-safe/lib/root.tl" --emit-tli -o "{{dir}}/local-safe/m0.tli" --target {{host-target}}
+exit 0
+step local-safe
+run check "{{dir}}/local-safe/app/m1.tl" --stdlib-root "{{dir}}/local-safe/lib" --target {{host-target}}
+exit 0
+step local-safe-tli
+run compile "{{dir}}/local-safe/app/m1.tl" --extra-tli "{{dir}}/local-safe/m0.tli" -o "{{dir}}/local-safe/out.s" --target {{host-target}}
+exit 0
+step result-emit
+run compile "{{dir}}/result/lib/root.tl" --emit-tli -o "{{dir}}/result/m0.tli" --target {{host-target}}
+exit 0
+step result
+run check "{{dir}}/result/app/m1.tl" --stdlib-root "{{dir}}/result/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step result-tli
+run compile "{{dir}}/result/app/m1.tl" --extra-tli "{{dir}}/result/m0.tli" -o "{{dir}}/result/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step result-safe-emit
+run compile "{{dir}}/result-safe/lib/root.tl" --emit-tli -o "{{dir}}/result-safe/m0.tli" --target {{host-target}}
+exit 0
+step result-safe
+run check "{{dir}}/result-safe/app/m1.tl" --stdlib-root "{{dir}}/result-safe/lib" --target {{host-target}}
+exit 0
+step result-safe-tli
+run compile "{{dir}}/result-safe/app/m1.tl" --extra-tli "{{dir}}/result-safe/m0.tli" -o "{{dir}}/result-safe/out.s" --target {{host-target}}
+exit 0
+step result-passed-emit
+run compile "{{dir}}/result-passed/lib/root.tl" --emit-tli -o "{{dir}}/result-passed/m0.tli" --target {{host-target}}
+exit 0
+step result-passed
+run check "{{dir}}/result-passed/app/m1.tl" --stdlib-root "{{dir}}/result-passed/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step result-passed-tli
+run compile "{{dir}}/result-passed/app/m1.tl" --extra-tli "{{dir}}/result-passed/m0.tli" -o "{{dir}}/result-passed/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step result-passed-safe-emit
+run compile "{{dir}}/result-passed-safe/lib/root.tl" --emit-tli -o "{{dir}}/result-passed-safe/m0.tli" --target {{host-target}}
+exit 0
+step result-passed-safe
+run check "{{dir}}/result-passed-safe/app/m1.tl" --stdlib-root "{{dir}}/result-passed-safe/lib" --target {{host-target}}
+exit 0
+step result-passed-safe-tli
+run compile "{{dir}}/result-passed-safe/app/m1.tl" --extra-tli "{{dir}}/result-passed-safe/m0.tli" -o "{{dir}}/result-passed-safe/out.s" --target {{host-target}}
+exit 0
+step local-beside-param-emit
+run compile "{{dir}}/local-beside-param/lib/root.tl" --emit-tli -o "{{dir}}/local-beside-param/m0.tli" --target {{host-target}}
+exit 0
+step local-beside-param
+run check "{{dir}}/local-beside-param/app/m1.tl" --stdlib-root "{{dir}}/local-beside-param/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step local-beside-param-tli
+run compile "{{dir}}/local-beside-param/app/m1.tl" --extra-tli "{{dir}}/local-beside-param/m0.tli" -o "{{dir}}/local-beside-param/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step local-beside-param-safe-emit
+run compile "{{dir}}/local-beside-param-safe/lib/root.tl" --emit-tli -o "{{dir}}/local-beside-param-safe/m0.tli" --target {{host-target}}
+exit 0
+step local-beside-param-safe
+run check "{{dir}}/local-beside-param-safe/app/m1.tl" --stdlib-root "{{dir}}/local-beside-param-safe/lib" --target {{host-target}}
+exit 0
+step local-beside-param-safe-tli
+run compile "{{dir}}/local-beside-param-safe/app/m1.tl" --extra-tli "{{dir}}/local-beside-param-safe/m0.tli" -o "{{dir}}/local-beside-param-safe/out.s" --target {{host-target}}
+exit 0
+step called-in-lambda-emit
+run compile "{{dir}}/called-in-lambda/lib/root.tl" --emit-tli -o "{{dir}}/called-in-lambda/m0.tli" --target {{host-target}}
+exit 0
+step called-in-lambda
+run check "{{dir}}/called-in-lambda/app/m1.tl" --stdlib-root "{{dir}}/called-in-lambda/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step called-in-lambda-tli
+run compile "{{dir}}/called-in-lambda/app/m1.tl" --extra-tli "{{dir}}/called-in-lambda/m0.tli" -o "{{dir}}/called-in-lambda/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step called-in-lambda-safe-emit
+run compile "{{dir}}/called-in-lambda-safe/lib/root.tl" --emit-tli -o "{{dir}}/called-in-lambda-safe/m0.tli" --target {{host-target}}
+exit 0
+step called-in-lambda-safe
+run check "{{dir}}/called-in-lambda-safe/app/m1.tl" --stdlib-root "{{dir}}/called-in-lambda-safe/lib" --target {{host-target}}
+exit 0
+step called-in-lambda-safe-tli
+run compile "{{dir}}/called-in-lambda-safe/app/m1.tl" --extra-tli "{{dir}}/called-in-lambda-safe/m0.tli" -o "{{dir}}/called-in-lambda-safe/out.s" --target {{host-target}}
+exit 0
+step caller-callback-emit
+run compile "{{dir}}/caller-callback/lib/root.tl" --emit-tli -o "{{dir}}/caller-callback/m0.tli" --target {{host-target}}
+exit 0
+step caller-callback
+run check "{{dir}}/caller-callback/app/m1.tl" --stdlib-root "{{dir}}/caller-callback/lib" --target {{host-target}}
+exit 0
+step caller-callback-tli
+run compile "{{dir}}/caller-callback/app/m1.tl" --extra-tli "{{dir}}/caller-callback/m0.tli" -o "{{dir}}/caller-callback/out.s" --target {{host-target}}
+exit 0
+step caller-field-emit
+run compile "{{dir}}/caller-field/lib/root.tl" --emit-tli -o "{{dir}}/caller-field/m0.tli" --target {{host-target}}
+exit 0
+step caller-field
+run check "{{dir}}/caller-field/app/m1.tl" --stdlib-root "{{dir}}/caller-field/lib" --target {{host-target}}
+exit 0
+step caller-field-tli
+run compile "{{dir}}/caller-field/app/m1.tl" --extra-tli "{{dir}}/caller-field/m0.tli" -o "{{dir}}/caller-field/out.s" --target {{host-target}}
+exit 0
+step caller-local-emit
+run compile "{{dir}}/caller-local/lib/root.tl" --emit-tli -o "{{dir}}/caller-local/m0.tli" --target {{host-target}}
+exit 0
+step caller-local
+run check "{{dir}}/caller-local/app/m1.tl" --stdlib-root "{{dir}}/caller-local/lib" --target {{host-target}}
+exit 0
+step caller-local-tli
+run compile "{{dir}}/caller-local/app/m1.tl" --extra-tli "{{dir}}/caller-local/m0.tli" -o "{{dir}}/caller-local/out.s" --target {{host-target}}
 exit 0

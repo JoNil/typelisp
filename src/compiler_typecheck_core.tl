@@ -115886,7 +115886,8 @@
 (define (tc-flow-value-keeps?
   [ctx : TcContext]
   [ty : ast.AstMaybeType]
-  [arity : i64]) : bool
+  [arity : i64]
+  [assume? : bool]) : bool
   (let
     [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
     [indirect : i64
@@ -115916,18 +115917,23 @@
                   true))]
             [_ indirect])]
         [(No) (tc-arena-store-arity-call-node! ctx arity)])]
-    (tc-flow-node-keeps? ctx indirect node)))
+    (tc-flow-node-keeps? ctx indirect node assume?)))
 
 ;; Whether effect-graph node `node` may store an allocation into a global, by
-;; the arena-store summary.
-(define (tc-flow-node-keeps? [ctx : TcContext] [indirect : i64] [node : i64]) : bool
+;; the arena-store summary. If not and `assume?`, an interface tells its readers
+;; to check their own functions (`tc-arena-store-assume!`).
+(define (tc-flow-node-keeps?
+  [ctx : TcContext]
+  [indirect : i64]
+  [node : i64]
+  [assume? : bool]) : bool
   (let
     [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
     (tc-global-call-effects-collect! ctx state node true)
     (or
       (tc-arena-store-stores? state indirect node false)
       (begin
-        (tc-arena-store-assume! state node)
+        (when assume? (tc-arena-store-assume! state node))
         false))))
 
 ;; Whether node `node` may store an allocation into a global, or `through?`
@@ -116089,7 +116095,7 @@
           (when
             (and
               (!= (bit-and (array-ref row 0) tli.tli-call-flow-values) 0)
-              (tc-flow-node-keeps? ctx c.graph.indirect index))
+              (tc-flow-node-keeps? ctx c.graph.indirect index true))
             (tc-flow-add! c index 0 tc-flow-unknown))
           0)
         3))))
@@ -116402,12 +116408,12 @@
   (let
     [ty (tc-global-effect-known-type ctx c id c.bindings.len)]
     (cond
-      [(!= c.subject -2) (tc-flow-value-keeps? ctx ty arity)]
+      [(!= c.subject -2) (tc-flow-value-keeps? ctx ty arity true)]
       [(tc-flow-takes-handle? ctx ty) true]
-      ;; The reader of a row knows which functions there are.
+      ;; The reader of a row knows which other functions there are.
       [else
         (tc-flow-add! c at 0 tli.tli-call-flow-values)
-        false])))
+        (tc-flow-value-keeps? ctx ty arity false)])))
 
 ;; Record what the call of `func` with `args` does, and return its origin.
 (define (tc-flow-call!
@@ -116505,7 +116511,7 @@
             (if (and
               calls?
               (>= function 0)
-              (not (tc-flow-node-keeps? ctx c.graph.indirect function)))
+              (not (tc-flow-node-keeps? ctx c.graph.indirect function true)))
               held
               (bit-or held (tc-flow-allocated c)))
             (cond
@@ -156920,7 +156926,7 @@
   [ty : ast.AstMaybeType]
   [last : i64]) : bool
   (if (= function -1)
-    (tc-flow-value-keeps? ctx ty 1)
+    (tc-flow-value-keeps? ctx ty 1 true)
     (begin
       (when
         (or
