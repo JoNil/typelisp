@@ -4806,6 +4806,124 @@
   ir-type-hash-matches-opt-type-hash
   (smoke-require-42 (smoke-ir-type-hash-self-test)))
 
+;; Tightening replaces the latch's limit compare %11. A loop that reads %11
+;; anywhere else must keep it: in the next trip (through a phi of the
+;; preheader), after the loop, or later in the latch.
+(test
+  bce-tighten-limit-compare-uses
+  (for [use (iterator.range 0 4)]
+    (let
+      [blocks
+        (smoke-bce-checked-version
+          (irt.func
+            (str_cat.str-cat
+              "function @f(n=%0:i64, len=%1:i64) -> i64 vars 13 {
+               start:
+                 jump pre
+               pre:
+               "
+              (if (= use 1)
+                "%3 = phi [false, start], [%11, latch] : bool\n"
+                "")
+              "  jump header
+               header:
+                 %4 = phi [0, pre], [%10, latch] : i64
+                 bounds_check %4, %1 message \"ok\"
+                 jump inner
+               inner:
+                 %5 = phi [0, header], [%6, inner] : i64
+                 %6 = add %5, 1 : i64
+                 %7 = lt %6, 2 : i64
+                 branch %7, inner, after
+               after:
+                 %8 = call next("
+              (if (= use 1)
+                "%3"
+                "%4")
+              ") : i64
+                 jump latch
+               latch:
+                 %10 = add %4, 1 : i64
+                 %11 = lt %10, %0 : i64
+               "
+              (if (= use 3)
+                "%12 = call sink(%11) : i64\n"
+                "")
+              "  branch %11, header, "
+              (if (= use 1)
+                "pre"
+                "done")
+              "\n"
+              (cond
+                [(= use 0) "done:\n return %0"]
+                [(= use 1) ""]
+                [(= use 2) "done:\n %12 = call sink(%11) : i64\n return %12"]
+                [else "done:\n return %12"])
+              "
+             }")))]
+      (test.assert-true
+        (=
+          (opt.opt-cfg-block-exists?
+            (& blocks)
+            (ir.compiler-ir-label "header__pred_exit"))
+          (= use 0))
+        "only a limit compare the latch branch alone reads is replaced"))))
+
+;; The rewritten body runs once, so its cast %8 is the first index's. The loop
+;; may become a call only when nothing outside reads that cast.
+(define (smoke-loop-call-cast [copy? : bool] [escapes? : bool]) : unit
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @f(dst=%0:u64, src=%1:u64, n=%2:i64) -> u64 vars 13 {
+           entry:
+             %3 = lt 0, %2 : i64
+             branch %3, body__bce_guard, exit
+           body__bce_guard:
+             jump body__bce_fast
+           body__bce_fast:
+             %4 = phi [0, body__bce_guard], [%9, body__bce_fast] : i64
+             %8 = cast %4 : i64 to u64
+             %7 = gep %0, %4 : i64
+           "
+          (if copy?
+            "%5 = gep %1, %4 : i64
+             %6 = load %5 : i64
+             store_ptr %7, %6 : i64"
+            "store_ptr %7, 7 : i64")
+          "
+             %9 = add %4, 1 : i64
+             %10 = lt %9, %2 : i64
+             branch %10, body__bce_fast, exit
+           exit:
+             %11 = phi [0, entry], ["
+          (if escapes?
+            "%8"
+            "1")
+          ", body__bce_fast] : u64
+             return %11
+         }"))]
+    [out
+      (if copy?
+        (ot.opt-copy-call-function (& func))
+        (ot.opt-fill-call-function (& func)))]
+    (test.assert-true
+      (=
+        (opt.opt-function-eq
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& func)
+          (& out))
+        escapes?)
+      "only a loop whose cast is read outside keeps its body")))
+
+(test
+  loop-call-cast-escape
+  (smoke-loop-call-cast false false)
+  (smoke-loop-call-cast false true)
+  (smoke-loop-call-cast true false)
+  (smoke-loop-call-cast true true))
+
 (define (smoke-bounds-dom-left [func : ir.CompilerIrFunction]) : i64
   (smoke-assert-verified (& func))
   (let
@@ -4980,3 +5098,149 @@
     (smoke-bounds-induct-signed "%7 = sub %5, 9223372036854775807 : i64")
     1
     "a difference that can wrap is not"))
+
+;; A constant-trip loop over a checked index, entered from ENTRY. FIRST and LAST
+;; are the blocks around it, and the loop leaves for `tail`. Returns whether the
+;; unroller built its bounds guard; the result must verify either way, and the
+;; loop must be gone from the unguarded form.
+(define (smoke-const-guard-built? [first : String] [last : String]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @f(mem=%0:i64, len=%1:i64, b=%2:i64) -> i64 vars 14 {
+           "
+          first
+          "
+           loop:
+             %4 = phi [0, entry], [%5, loop] : i64
+             %6 = phi [1, entry], [%7, loop] : i64
+             %8 = add %2, %4 : i64
+             bounds_check %8, %1 message \"ok\"
+             %7 = add %6, %8 : i64
+             %5 = add %4, 1 : i64
+             %9 = lt %5, 6 : i64
+             branch %9, loop, tail
+           "
+          last
+          "
+         }"))]
+    [_input (smoke-assert-verified (& func))]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& func)
+        (& ot.opt-test-representations))]
+    [guarded?
+      (opt.opt-cfg-block-exists?
+        (opt.opt-function-blocks (& out))
+        (ir.compiler-ir-label "loop__bce_guard"))]
+    [_output (smoke-assert-verified (& out))]
+    [self-edge?
+      (opt.opt-label-contains
+        (opt.opt-cfg-preds-tail
+          (opt.opt-function-blocks (& out))
+          (ir.compiler-ir-label "loop"))
+        (ir.compiler-ir-label "loop"))]
+    (test.assert-true
+      (= self-edge? guarded?)
+      "only the guard's slow path keeps the loop")
+    guarded?))
+
+(test
+  const-guard-exit-predecessors
+  (test.assert-true
+    (smoke-const-guard-built?
+      "entry:
+             jump loop"
+      "tail:
+             return %7")
+    "a loop value read after the loop is merged")
+  (test.assert-true
+    (not
+      (smoke-const-guard-built?
+        "entry:
+             jump loop"
+        "tail:
+             %10 = load %0 : i64
+             %11 = add %10, %7 : i64
+             store_ptr %0, %11 : i64
+             %12 = lt %11, 100 : i64
+             branch %12, tail, done
+           done:
+             return %11"))
+    "an exit that heads a loop and reads a loop value has no phi for its back edge")
+  (test.assert-true
+    (smoke-const-guard-built?
+      "entry:
+             jump loop"
+      "tail:
+             %11 = load %0 : i64
+             %12 = lt %11, 100 : i64
+             branch %12, tail, done
+           done:
+             return %11")
+    "an exit that reads no loop value needs no phi")
+  (test.assert-true
+    (smoke-const-guard-built?
+      "tail:
+             %11 = load %0 : i64
+             %12 = lt %11, 100 : i64
+             branch %12, entry, done
+           entry:
+             jump loop"
+      "done:
+             return %11")
+    "the first block, also entered by the call, reads no loop value"))
+
+;; Whether a loop that stores 7 as a STORE through element I of an array of
+;; STRIDE becomes one fill call.
+(define (smoke-fill-stride-call? [stride : String] [store : String]) : bool
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @f(dst=%0:u64, n=%1:i64) -> i64 vars 7 {
+           entry:
+             %2 = lt 0, %1 : i64
+             branch %2, body__bce_guard, exit
+           body__bce_guard:
+             jump body__bce_fast
+           body__bce_fast:
+             %3 = phi [0, body__bce_guard], [%5, body__bce_fast] : i64
+             %4 = gep %0, %3 : "
+          stride
+          "
+             store_ptr %4, 7 : "
+          store
+          "
+             %5 = add %3, 1 : i64
+             %6 = lt %5, %1 : i64
+             branch %6, body__bce_fast, exit
+           exit:
+             return 0
+         }"))]
+    [_input (smoke-assert-verified (& func))]
+    [out (ot.opt-fill-call-function (& func))]
+    [_output (smoke-assert-verified (& out))]
+    (not
+      (opt.opt-function-eq
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& func)
+        (& out)))))
+
+(test
+  fill-call-element-stride
+  (test.assert-true
+    (and
+      (smoke-fill-stride-call? "i64" "i64")
+      (smoke-fill-stride-call? "u64" "u64"))
+    "eight-byte stores eight bytes apart are one fill")
+  (for [stride (array "u8" "i8" "i32" "u32")]
+    (test.assert-true
+      (not (smoke-fill-stride-call? (string.copy (& stride)) "i64"))
+      (str_cat.str-cat "eight-byte stores overlap at a stride of " stride)))
+  (for [store (array "u8" "i32")]
+    (test.assert-true
+      (not (smoke-fill-stride-call? "i64" (string.copy (& store))))
+      (str_cat.str-cat "a fill would write the gap after each " store))))

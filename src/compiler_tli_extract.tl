@@ -3416,6 +3416,7 @@
           inits
           (tli-extract-finish-vector tli.TliTypeDecl tys)
           (tli-extract-finish-vector tli.TliFnDecl fns)
+          (tli.tli-fn-rows-empty)
           (tli-extract-finish-vector tli.TliValueDecl vals)
           (tli-extract-finish-vector tli.TliMacroHandle macs)
           (tli-extract-finish-vector tli.TliDispatchDecl disps)

@@ -2505,3 +2505,156 @@
       (Fields 2 0 1 -1 -1 -1 2))
     (VectorForm "xorpd" "mx xx" (Legacy) 1 1 0 0x57 (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "xorps" "mx xx" (Legacy) 1 0 0 0x57 (Fields 1 0 -1 -1 0 1 0))))
+
+;; Rows of `vector-forms` that MIR vector instructions name. A row added to the
+;; table moves the ones after it; `x64-mir-vector-row-numbers` pins each number
+;; to its mnemonic and signatures. `-z` is the 512-bit EVEX form, `-i` a shift
+;; or permutation by an immediate, `-gk` and `-g` a GP source.
+(define addps : i64
+  1)
+(define divps : i64
+  30)
+(define kandw : i64
+  40)
+(define kmovw-kk : i64
+  53)
+(define kmovw-gk : i64
+  55)
+(define mulps : i64
+  122)
+(define paddq : i64
+  128)
+(define pand : i64
+  130)
+(define pandn : i64
+  131)
+(define pcmpeqd : i64
+  133)
+(define pmuludq : i64
+  153)
+(define por : i64
+  154)
+(define pshufd : i64
+  156)
+(define pslld-i : i64
+  157)
+(define psllq-i : i64
+  160)
+(define psrad-i : i64
+  164)
+(define psrldq-i : i64
+  170)
+(define psrlq-i : i64
+  171)
+(define psubq : i64
+  177)
+(define punpcklqdq : i64
+  182)
+(define pxor : i64
+  184)
+(define shufps : i64
+  185)
+(define sqrtps : i64
+  187)
+(define subps : i64
+  191)
+(define vaddps : i64
+  202)
+(define vaddps-z : i64
+  203)
+(define valignq-z : i64
+  209)
+(define vblendvpd : i64
+  210)
+(define vbroadcastss : i64
+  215)
+(define vbroadcastss-z : i64
+  216)
+(define vextracti128 : i64
+  226)
+(define vextracti64x4-z : i64
+  230)
+(define vmaskmovps-load : i64
+  250)
+(define vmaskmovps-store : i64
+  251)
+(define vmovdqu-load : i64
+  263)
+(define vmovdqu-store : i64
+  264)
+(define vmovdqu64-z-load : i64
+  269)
+(define vmovdqu64-z-store : i64
+  270)
+(define vmovups-load : i64
+  284)
+(define vmovups-store : i64
+  285)
+(define vmovups-z-load : i64
+  286)
+(define vmovups-z-store : i64
+  287)
+(define vmulps : i64
+  290)
+(define vmulps-z : i64
+  291)
+(define vpaddq : i64
+  302)
+(define vpaddq-z : i64
+  303)
+(define vpand : i64
+  306)
+(define vpandq-z : i64
+  311)
+(define vpbroadcastq : i64
+  320)
+(define vpbroadcastq-z : i64
+  321)
+(define vpbroadcastq-z-g : i64
+  322)
+(define vpcmpeqd : i64
+  330)
+(define vpcmpeqq : i64
+  332)
+(define vpcmpq-z : i64
+  344)
+(define vperm2i128 : i64
+  350)
+(define vpermq-i : i64
+  353)
+(define vpmaskmovq-load : i64
+  366)
+(define vpmaskmovq-store : i64
+  367)
+(define vpmullq-z : i64
+  401)
+(define vpmuludq : i64
+  404)
+(define vpshufd : i64
+  411)
+(define vpslldq-i : i64
+  418)
+(define vpsllq-i : i64
+  420)
+(define vpsrldq-i : i64
+  444)
+(define vpsrlq-i : i64
+  446)
+(define vpsubq : i64
+  465)
+(define vpsubq-z : i64
+  466)
+(define vpunpckhqdq : i64
+  470)
+(define vpxor : i64
+  472)
+(define vpxord-z : i64
+  473)
+(define vsqrtps : i64
+  479)
+(define vsqrtps-z : i64
+  480)
+(define vsubps : i64
+  483)
+(define vsubps-z : i64
+  484)
