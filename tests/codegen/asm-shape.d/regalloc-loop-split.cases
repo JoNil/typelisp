@@ -12,5 +12,7 @@ source tests/integration/regalloc_loop_split.tl
 target linux-x86_64
 opt 2
 in fn _tl_regalloc_loop_split_forces
-narrow ranges:^[.]L[^ ]*while_body[.]4__bce_fast:$~^[.]L[^ ]*while_exit[.]5__bce_fast:$
+not-contains __bce_
+narrow ranges:^[.]L[^ ]*_while_body[.]4:$~^[.]L[^ ]*_while_exit[.]5:$
+match ^[[:space:]]+j(ae|be) [.]L[^ ]*bounds_ok[^ ]*$
 count = 0 ^[[:space:]]+movq %r[a-z0-9]+, [0-9]+\(%rsp\)$

@@ -1,0 +1,51 @@
+# A dependency's struct and enum constructors take a whole-array borrow for a
+# Slice field. The consumer lowers them, from the dependency's source and from
+# its built interface, and the field must hold the array's length (#12487).
+do none
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+case package-slice-constructor-length
+file views/typelisp.pkg
+(package (name "views") (version "0.1.0") (kind "staticlib"))
+end-file
+file views/src/lib.tl
+(defstruct View (:lifetimes r) (s (&mut r (Slice i64))) (n i64))
+(defenum Choice (:lifetimes r) (Some (& r (Slice i64)) i64) (None))
+(define (total [c : (Choice r)]) : i64
+  (match c [(Choice.Some s n) (+ (array-length s) n)] [(Choice.None) 0]))
+end-file
+file app/typelisp.pkg
+(package (name "views_app") (version "0.1.0") (kind "bin")
+  (dependencies (views "../views")))
+end-file
+file app/src/main.tl
+(import views.src.lib as views)
+(define (store [i : i64]) (:cold) : i64
+  (let [a : (Array i64 32) (make-array i64 32)] [v (views.View (&mut a) 9)]
+    (set! (array-ref v.s i) 5)
+    (array-ref a i)))
+(define (main) : i64
+  (let [a : (Array i64 32) (make-array i64 32)]
+    (if (= (+ (views.total (views.Choice.Some (& a) 1)) (store 31)) 38)
+      (store 32)
+      1)))
+end-file
+step first-build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} --backend-mode {{mode}}
+step first-run
+exec "{{dir}}/app/target/dev/views_app{{exe}}"
+exit 134
+stderr contains array index out of bounds: index=32 length=32
+step rebuild-against-interface
+file app/src/main.tl
+(import views.src.lib as views)
+(define (main) : i64
+  (let [a : (Array i64 32) (make-array i64 32)] [v (views.View (&mut a) 9)]
+    (+ v.n (array-length v.s))))
+end-file
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} --backend-mode {{mode}}
+step rebuild-run
+exec "{{dir}}/app/target/dev/views_app{{exe}}"
+exit 41

@@ -2511,7 +2511,7 @@
         test-cfgs
         1
         false)
-        [(Err tli-msg)
+        [(or (Err tli-msg) (InvalidSysroot tli-msg))
           (compiler_load.compiler-load-tli-release!)
           (ResultTlTestInlineCheck.Err
             (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))]
@@ -2647,14 +2647,16 @@
         stdlib-roots
         (tltest-stdlib-tli-cfgs cfgs)
         opt-level
-        require-archive)
+        require-archive
+        false)
         [(Ok)
           (compiler_load.compiler-load-session-state-tli-prefer-readable-sources!
             (& load-state)
             entry-path
             stdlib-roots)
           tli_cli.ResultTliCatalogOpen.Ok]
-        [(Err msg) (tli_cli.ResultTliCatalogOpen.Err msg)])
+        [(or (Err msg) (InvalidSysroot msg))
+          (tli_cli.ResultTliCatalogOpen.Err msg)])
       (begin
         (driver.compiler-driver-clear-last-hydrated-archive-path!)
         (compiler_load.compiler-load-session-state-tli-release! (& load-state))
@@ -2700,7 +2702,7 @@
     cfgs
     opt-level
     require-archive)
-    [(Err tli-msg)
+    [(or (Err tli-msg) (InvalidSysroot tli-msg))
       (Err
         (box
           (cdiag.compiler-diagnostic-tool
@@ -7189,7 +7191,7 @@
       test-cfgs
       opt-level
       (not checking?))
-      [(Err tli-msg)
+      [(or (Err tli-msg) (InvalidSysroot tli-msg))
         (compiler_load.compiler-load-tli-release!)
         (io.print-error
           (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))
@@ -8125,7 +8127,7 @@
       cfgs
       opt-level
       true)
-      [(Err tli-msg)
+      [(or (Err tli-msg) (InvalidSysroot tli-msg))
         (compiler_load.compiler-load-tli-release!)
         (io.print-error
           (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))
