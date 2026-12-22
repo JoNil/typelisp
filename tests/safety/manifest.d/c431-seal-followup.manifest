@@ -5,3 +5,5 @@ c431_vec_private_cleanup_ok|run-exit|tests/safety/c431_vec_private_cleanup_ok.tl
 c431_vec_private_plain_reject|check-fail|tests/safety/c431_vec_private_plain_reject.tl|stdlib/vector.tl|error[E0221]: typecheck: cannot initialize c431_private_element/Gauge with an opaque field outside its module family
 c431_vec_private_debug_reject|check-fail|tests/safety/c431_vec_private_debug_reject.tl|stdlib/debug.tl:104:20|cannot reflect an opaque field outside its module family
 c431_vec_function_debug_reject|check-fail|tests/safety/c431_vec_function_debug_reject.tl|stdlib/debug.tl:104:20|debug: unsupported kind function
+sealed_modules_vector_cursor_reject|check-fail|tests/safety/sealed_modules/vector_cursor_reject.tl|tests/safety/sealed_modules/vector_cursor_lib.tl:5:1|error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.cursor`
+sealed_modules_vector_macro_reject|check-fail|tests/safety/sealed_modules/vector_macro_reject.tl|tests/safety/sealed_modules/vector_macro_reject.tl:11:1|error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.core.viamacro`

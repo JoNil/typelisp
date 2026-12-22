@@ -72757,10 +72757,11 @@
               (- (string.string-length generator) (+ slash 1)))))
         (cload.compiler-load-provider-stdlib)))))
 
-;; The one macro that may declare a module named like `module`, or "" when any
-;; code may. The checker trusts these module names: a `.tli` row keeps nothing
-;; else of its generator, and `tc-sealed-module-ok` rejects every other source
-;; of one before a `.tli` can hold it (#12644, #12647).
+;; The macro that may declare a module named like `module`, or "" when any code
+;; may; `stdlib.sort/vec` may add to a vector's. The checker trusts these module
+;; names: a `.tli` row keeps nothing else of its generator, and
+;; `tc-sealed-module-ok` rejects every other source of one before a `.tli` can
+;; hold it (#12644, #12647).
 (define (tc-sealed-module-generator [module : (& str)]) : String
   (cond
     [(not (tc-string-prefix? module "stdlib.")) ""]
@@ -72770,6 +72771,8 @@
       "stdlib.sync/channel"]
     [(tc-string-prefix? module "stdlib.sync.mutex.generated.")
       "stdlib.sync/mutex"]
+    [(tc-string-prefix? module "stdlib.vector.generated.")
+      "stdlib.vector/vector"]
     [else ""]))
 
 (define (tc-sealed-module-ok [ctx : TcContext] [decl : (& ast.AstDecl)]) : ResultTcUnit
@@ -72781,7 +72784,13 @@
       (tc-tli-hydrated-context? ctx)
       (match (ast.ast-decl-generated-meta-ref decl)
         [(Some by _ _ _)
-          (and (string.eq by generator) (tc-stdlib-macro? ctx by))]
+          (and
+            (or
+              (string.eq by generator)
+              (and
+                (string.eq by "stdlib.sort/vec")
+                (string.eq generator "stdlib.vector/vector")))
+            (tc-stdlib-macro? ctx by))]
         [(No) false]))
       Ok
       (Err
@@ -103494,21 +103503,20 @@
           (csym.compiler-symbol-handle-index handle)
           -1)))))
 
-;; Whether NAME is the struct with display suffix KIND of a generated vector.
-(define (tc-generated-vector-struct? [name : i64] [kind : String])
+;; Whether NAME is struct ITEM of a module the stdlib `vector` generated.
+(define (tc-generated-vector-struct? [name : i64] [item : String])
   (:cold) : bool
-  (let
-    [display : String (tc-nominal-name-id-display name)]
-    (and
-      (ctfe_support.ctfe-string-prefix? (& display) "stdlib.vector.generated.")
-      (ctfe_support.ctfe-string-suffix? (& display) kind))))
+  (tc-sealed-name?
+    (& (tc-nominal-name-id-display name))
+    "stdlib.vector/vector"
+    item))
 
 ;; Whether zero-initializing struct NAME here would forge its private fields. A
 ;; zeroed consuming iterator is one with nothing left to yield (#12626).
 (define (tc-foreign-field-zero? [ctx : TcContext] [name : i64]) : bool
   (and
     (tc-foreign-field-construction? ctx name)
-    (not (tc-generated-vector-struct? name "/IntoIter"))))
+    (not (tc-generated-vector-struct? name "IntoIter"))))
 
 (define (tc-field-opacity-message [name : i64] [operation : String])
   (:cold) : String
@@ -103522,9 +103530,9 @@
       " with an opaque field outside its module family"
       ;; Functions of its module that take the type itself.
       (cond
-        [(tc-generated-vector-struct? name "/Vec")
+        [(tc-generated-vector-struct? name "Vec")
           "; use its module's `len`, `slots`, `view`, `view-mut`, `set-ref!`, `push-ref!`"]
-        [(tc-generated-vector-struct? name "/IntoIter")
+        [(tc-generated-vector-struct? name "IntoIter")
           "; use its module's `into-next`"]
         [else ""]))))
 

@@ -1069,8 +1069,9 @@ a `make-array` length produces E0221.
 A struct with any opaque field reserves its constructor and all positional
 and by-name struct patterns to its defining family. This includes matching only
 public fields and implicit construction of elements in zero-initialized arrays.
-The consuming iterator of a generated vector may be zero-initialized anywhere: it
-is one with nothing left to yield.
+The consuming iterator of a generated vector whose elements have no cleanup may
+be zero-initialized anywhere: it is one with nothing left to yield. One whose
+elements have cleanup may not (E0209).
 These restrictions also produce E0221 inside `unsafe`. The same family and provider rules apply to
 macro expansions. To expose a by-value enum with a private representation,
 wrap the enum in a struct with one opaque field. For a generated vector
@@ -1506,10 +1507,11 @@ parsed by user programs, and direct runtime observation of identity metadata
 is rejected. Generated identities always use canonical module identities,
 never import aliases or source-relative paths.
 
-The checker knows the thread and synchronization operations by the modules
-their generators declare: `stdlib.thread.generated.*` belongs to
-`thread.handle`, `stdlib.sync.channel.generated.*` to `sync.channel` and
-`stdlib.sync.mutex.generated.*` to `sync.mutex`. A declaration in such a module
+The checker knows the thread and synchronization operations and the generated
+vectors by the modules their generators declare: `stdlib.thread.generated.*`
+belongs to `thread.handle`, `stdlib.sync.channel.generated.*` to `sync.channel`,
+`stdlib.sync.mutex.generated.*` to `sync.mutex` and `stdlib.vector.generated.*`
+to `vector.vector`, to which `sort.vec` may add. A declaration in such a module
 from any other source, whether written by hand or made by another macro, is
 rejected (E0221).
 
