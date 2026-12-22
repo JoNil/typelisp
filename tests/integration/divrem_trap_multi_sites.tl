@@ -5,13 +5,11 @@
   (let
     [w : i64 2]
     (while (> w 0)
-      (if (= mode 0)
-        (set! x (/ x -1))
-        (if (= mode 1)
-          (set! x (% x -1))
-          (if (= mode 2)
-            (set! x (/ x 0))
-            (set! x (% x 0)))))
+      (cond
+        [(= mode 0) (set! x (/ x -1))]
+        [(= mode 1) (set! x (% x -1))]
+        [(= mode 2) (set! x (/ x 0))]
+        [else (set! x (% x 0))])
       (set! w (- w 1))))
   (cast x : i64))
 
