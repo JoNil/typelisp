@@ -4,99 +4,6 @@
 # base from the wrong place.
 target -
 
-# &mut Slice stores, plain and masked
-case c420-helper-slice-store
-source tests/spmd/c420_helper_slice_store.tl
-opt 0 1 2 s
-mode scalar sse2 avx2 avx512
-do link-run
-exit 42
-
-# & Slice loads, plain and masked
-case c420-helper-slice-load
-source tests/spmd/c420_helper_slice_load.tl
-opt 0 1 2 s
-mode scalar sse2 avx2 avx512
-do link-run
-exit 42
-
-# two slices in one call
-case c420-helper-two-slices
-source tests/spmd/c420_helper_two_slices.tl
-opt 0 1 2 s
-mode scalar sse2 avx2 avx512
-do link-run
-exit 42
-
-# slices that arrive on the stack
-case c420-helper-stack-words
-source tests/spmd/c420_helper_stack_words.tl
-opt 0 1 2 s
-mode scalar sse2 avx2 avx512
-do link-run
-exit 42
-
-# uniform floats between slices
-case c420-helper-floats
-source tests/spmd/c420_helper_floats.tl
-opt 0 1 2 s
-mode scalar sse2 avx2 avx512
-do link-run
-exit 42
-
-# structs by value: one word, two words, in memory, a slice view
-case c420-helper-aggregates
-source tests/spmd/c420_helper_aggregates.tl
-opt 0 1 2 s
-mode scalar sse2 avx2 avx512
-do link-run
-exit 42
-
-# The helpers above stay out of line at every level, so the cases test the call.
-case c420-helper-slice-store-call
-source tests/spmd/c420_helper_slice_store.tl
-opt 0 2
-mode sse2 avx2 avx512
-do compile
-match call .*__tl_spmd_ret_varying_
-
-case c420-helper-slice-load-call
-source tests/spmd/c420_helper_slice_load.tl
-opt 0 2
-mode sse2 avx2 avx512
-do compile
-match call .*__tl_spmd_ret_varying_
-
-case c420-helper-two-slices-call
-source tests/spmd/c420_helper_two_slices.tl
-opt 0 2
-mode sse2 avx2 avx512
-do compile
-match call .*__tl_spmd_ret_varying_
-
-case c420-helper-stack-words-call
-source tests/spmd/c420_helper_stack_words.tl
-opt 0 2
-mode sse2 avx2 avx512
-do compile
-match call .*__tl_spmd_ret_varying_
-
-case c420-helper-floats-call
-source tests/spmd/c420_helper_floats.tl
-opt 0 2
-mode sse2 avx2 avx512
-do compile
-match call .*__tl_spmd_ret_varying_
-
-case c420-helper-aggregates-call
-source tests/spmd/c420_helper_aggregates.tl
-opt 0 2
-mode sse2 avx2 avx512
-do compile
-match call .*__tl_spmd_ret_varying_
-
-# --- Shapes that lowering rejects, unchanged by #12477. Each runs in the other modes.
-
 file c420_reject_store_f32.tl
 (define (put [a : (&mut (Slice f32))] [i : i64] [x : f32]) : unit
   (set! (array-ref a i) (+ (+ (+ (+ (+ (+ (+ x (cast 1 : f32)) (cast 2 : f32)) (cast 3 : f32)) (cast 4 : f32)) (cast 5 : f32)) (cast 6 : f32)) (cast 7 : f32))))
@@ -209,6 +116,99 @@ file c420_reject_struct_slice.tl
       (set! k (+ k 1)))
     42))
 end-file
+
+# &mut Slice stores, plain and masked
+case c420-helper-slice-store
+source tests/spmd/c420_helper_slice_store.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# & Slice loads, plain and masked
+case c420-helper-slice-load
+source tests/spmd/c420_helper_slice_load.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# two slices in one call
+case c420-helper-two-slices
+source tests/spmd/c420_helper_two_slices.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# slices that arrive on the stack
+case c420-helper-stack-words
+source tests/spmd/c420_helper_stack_words.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# uniform floats between slices
+case c420-helper-floats
+source tests/spmd/c420_helper_floats.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# structs by value: one word, two words, in memory, a slice view
+case c420-helper-aggregates
+source tests/spmd/c420_helper_aggregates.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# The helpers above stay out of line at every level, so the cases test the call.
+case c420-helper-slice-store-call
+source tests/spmd/c420_helper_slice_store.tl
+opt 0 2
+mode sse2 avx2 avx512
+do compile
+match call .*__tl_spmd_ret_varying_
+
+case c420-helper-slice-load-call
+source tests/spmd/c420_helper_slice_load.tl
+opt 0 2
+mode sse2 avx2 avx512
+do compile
+match call .*__tl_spmd_ret_varying_
+
+case c420-helper-two-slices-call
+source tests/spmd/c420_helper_two_slices.tl
+opt 0 2
+mode sse2 avx2 avx512
+do compile
+match call .*__tl_spmd_ret_varying_
+
+case c420-helper-stack-words-call
+source tests/spmd/c420_helper_stack_words.tl
+opt 0 2
+mode sse2 avx2 avx512
+do compile
+match call .*__tl_spmd_ret_varying_
+
+case c420-helper-floats-call
+source tests/spmd/c420_helper_floats.tl
+opt 0 2
+mode sse2 avx2 avx512
+do compile
+match call .*__tl_spmd_ret_varying_
+
+case c420-helper-aggregates-call
+source tests/spmd/c420_helper_aggregates.tl
+opt 0 2
+mode sse2 avx2 avx512
+do compile
+match call .*__tl_spmd_ret_varying_
+
+# --- Shapes that lowering rejects, unchanged by #12477. Each runs in the other modes.
 
 # A store of 4-byte elements at an i64 index in a helper
 case c420-reject-store-f32
