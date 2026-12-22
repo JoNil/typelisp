@@ -11,9 +11,9 @@
 ;# resolves it, symlinks included. The tool then reopens every path itself,
 ;# so this is a check immediately before use, not sealing through use.
 (import external_link_plan as plan)
+(import native_link_facts as nlf)
+(import native_link_lower as lower)
 (import native_link_manifest_types as n)
-(import native_link_manifest_builder as builder)
-(import native_link_manifest_core as core)
 (import native_link_manifest_profiles as profiles)
 (import toolchain_profile_revalidate as rv)
 (import stdlib.byte_buf)
@@ -206,127 +206,33 @@
   (ExternalHostReady process.ProcessCommand)
   (ExternalHostRejected String))
 
-(defenum FreestandingStep
-  (FreestandingPlanned plan.ExternalStep)
-  (FreestandingRejected String))
-
-;: Logical root and relative name of a host path: its directory and basename.
-(define (host-root [path : (& p str)]) : (Tuple String String)
-  (let
-    [i : i64 (- (string.string-length path) 1)]
-    (while (and (>= i 0) (!= (string.string-ref path i) '/'))
-      (set! i (- i 1)))
-    (cond
-      [(< i 0) (tuple "." (string.copy path))]
-      [(= i 0)
-        (tuple "/" (string.substring path 1 (- (string.string-length path) 1)))]
-      [else
-        (tuple
-          (string.substring path 0 i)
-          (string.substring
-            path
-            (+ i 1)
-            (- (string.string-length path) (+ i 1))))])))
-
-(define (host-file!
-  [events : (&mut e builder.NativeEventBuilder)]
-  [roots : (&mut r (__tl_dyn-array n.NativeRootBinding))]
-  [logical : (&mut l (__tl_dyn-array n.LogicalRoot))]
-  [index : i64]
-  [path : (& p str)]
-  [kind : n.NativeFileKind]
-  [origin : n.NativeLinkProvenance]) : unit
-  (let
-    [split : (Tuple String String) (host-root path)]
-    [id : String (str_cat.str-cat "input" (string.int->string index))]
-    (set!
-      (array-ref roots index)
-      (n.NativeRootBinding (string.copy (& id)) (tuple-ref split 0)))
-    (set!
-      (array-ref logical index)
-      (n.LogicalRoot (string.copy (& id)) (n.UnspecifiedContent)))
-    (builder.append!
-      events
-      origin
-      (n.FileInput
-        (n.NativePathRef id (tuple-ref split 1) kind (n.UnspecifiedContent))))))
-
-;: The freestanding GNU/Linux executable link of a source or package build:
-;: the object, then every dependency archive in one ordered group, under the
-;: compiler-owned freestanding profile, with `seal?` as in `bind-tool`. A
-;: linker `pinned` to a selected profile's row identity is bound to it
-;: unread. The configured env rows are the child's whole environment.
-(define (freestanding-step
+;: The freestanding GNU/Linux link command of a source or package build:
+;: `facts` lowered to a manifest under the compiler-owned freestanding
+;: profile. The configured env rows are the child's whole environment. With
+;: `verify?` the command is to be spawned: the inputs are rechecked, and a
+;: linker `pinned` to a selected profile's row is hashed and compared with
+;: that row, any other sealed by its bytes. Without, it is for a build
+;: transcript: nothing is read, and it must never be spawned.
+(define (freestanding-command
   [linker : (& t str)]
   [env : (& v process.ProcessEnvList)]
   [object : (& o str)]
-  [archives : (& a process.ProcessStringList)]
+  [facts : (& f nlf.NativeLinkFacts)]
   [output : (& out str)]
-  [seal? : bool]
-  [pinned : (& p n.ExpectedContent)]) : FreestandingStep
+  [verify? : bool]
+  [pinned : (& p n.ExpectedContent)]) : ExternalHostCommand
   (let
-    [count : i64 (+ 1 (process.args-count archives))]
-    [profile : n.NativeToolchainProfile
-      (profiles.freestanding-profile (n.LinuxX86_64))]
-    [kind : n.NativeOutputKind (n.FreestandingStaticExecutable)]
-    [limits : core.NativeLinkLimits (core.default-limits)]
-    [events : builder.NativeEventBuilder (builder.event-builder (+ count 20))]
-    [roots : (__tl_dyn-array n.NativeRootBinding)
-      (__tl_make-array n.NativeRootBinding count)]
-    [logical : (__tl_dyn-array n.LogicalRoot)
-      (__tl_make-array n.LogicalRoot count)]
     [rows : (__tl_dyn-array plan.ExternalEnvRow)
       (__tl_make-array plan.ExternalEnvRow (process.env-count env))]
-    [base : String (tuple-ref (host-root linker) 1)]
-    (host-file!
-      (&mut events)
-      (&mut roots)
-      (&mut logical)
-      0
-      object
-      (n.ObjectFile)
-      (n.ArtifactOrigin
-        "typelisp.external-executable"
-        "native-object"
-        (cast 0 : u64)))
-    (when
-      (> count 1)
-      (builder.append!
-        (&mut events)
-        (n.ArtifactOrigin
-          "typelisp.external-executable"
-          "dependency-group"
-          (cast 0 : u64))
-        (n.BeginGroup (cast 1 : u64)))
-      (for [i (iterator.range 1 count)]
-        (host-file!
-          (&mut events)
-          (&mut roots)
-          (&mut logical)
-          i
-          (& (process.args-ref archives (- i 1)))
-          (n.StaticArchiveFile)
-          (n.ArtifactOrigin
-            "typelisp.external-executable"
-            "dependency-archive"
-            (cast i : u64))))
-      (builder.append!
-        (&mut events)
-        (n.ArtifactOrigin
-          "typelisp.external-executable"
-          "dependency-group"
-          (cast 1 : u64))
-        (n.EndGroup (cast 1 : u64))))
-    (builder.append-controls-with-section-gc!
-      (&mut events)
-      (& profile)
-      (& kind)
-      (n.CollectUnusedSections)
-      (builder.ExplicitSectionGcOrigin
-        (n.CompilerRuntimeOrigin
-          "typelisp.external-link.section-gc"
-          (cast 0 : u64)))
-      (& limits))
+    [base : String (fs.basename linker)]
+    [lowered : lower.Lowered
+      (match (lower.lower
+        facts
+        (profiles.freestanding-profile (n.LinuxX86_64))
+        (n.FreestandingStaticExecutable)
+        (& (__tl_make-array (string.copy object))))
+        [(Ok value) value]
+        [(Err why) (return (ExternalHostRejected why))])]
     (for [i (iterator.range 0 (process.env-count env))]
       (set!
         (array-ref rows i)
@@ -334,18 +240,6 @@
           (process.env-name-ref env i)
           (process.env-value-ref env i))))
     (let
-      [input : n.NativeLinkSemanticInput
-        (match (builder.finish
-          events
-          (& profile)
-          kind
-          "typelisp.external-executable"
-          logical
-          (n.HermeticInputs)
-          (& limits))
-          [(builder.BuiltManifest manifest)
-            (n.NativeLinkSemanticInput manifest profile)]
-          [(builder.BuildRejected why) (return (FreestandingRejected why))])]
       [flavor : plan.ExternalToolFlavor
         (if (or (string.eq (& base) "ld.lld") (string.eq (& base) "lld"))
           (plan.LldElf)
@@ -359,56 +253,26 @@
               (n.ExactContent
                 (n.ContentIdentity identity.algorithm-version identity.sha256)))]
           [(n.UnspecifiedContent)
-            (match (bind-tool flavor linker seal?)
+            (match (bind-tool flavor linker verify?)
               [(ExternalAdmitted binding) binding]
-              [(ExternalAdmitFailed why) (return (FreestandingRejected why))])])]
+              [(ExternalAdmitFailed why) (return (ExternalHostRejected why))])])]
       [request : plan.ExternalLinkRequest
         (plan.ExternalLinkRequest
-          input
-          roots
+          lowered.input
+          lowered.roots
           tool
           (__tl_make-array plan.ExternalToolBinding 0)
           rows
-          (string.copy output))]
+          (string.copy output)
+          true)]
       (match (plan.render (& request))
         [(plan.ExternalRejected why)
-          (FreestandingRejected (plan.rejection-text (& why)))]
-        [(plan.ExternalPlanned step) (FreestandingPlanned step)]))))
-
-;: The freestanding link command to spawn, with the inputs rechecked
-;: immediately before use. A linker `pinned` to a selected profile's row is
-;: hashed and compared with that row; any other is sealed by its bytes.
-(define (freestanding-command
-  [linker : (& t str)]
-  [env : (& v process.ProcessEnvList)]
-  [object : (& o str)]
-  [archives : (& a process.ProcessStringList)]
-  [output : (& out str)]
-  [pinned : (& p n.ExpectedContent)]) : ExternalHostCommand
-  (match (freestanding-step linker env object archives output true pinned)
-    [(FreestandingRejected why) (ExternalHostRejected why)]
-    [(FreestandingPlanned step)
-      (match (match pinned
-        [(n.ExactContent _) (verify (& step))]
-        [(n.UnspecifiedContent) (verify-inputs (& step))])
-        [(ExternalStale why) (ExternalHostRejected why)]
-        [_ (ExternalHostReady (command (& step)))])]))
-
-;: The same command for a build transcript. Nothing is read or hashed; the
-;: command must never be spawned.
-(define (freestanding-transcript-command
-  [linker : (& t str)]
-  [env : (& v process.ProcessEnvList)]
-  [object : (& o str)]
-  [archives : (& a process.ProcessStringList)]
-  [output : (& out str)]) : ExternalHostCommand
-  (match (freestanding-step
-    linker
-    env
-    object
-    archives
-    output
-    false
-    (& (n.UnspecifiedContent)))
-    [(FreestandingRejected why) (ExternalHostRejected why)]
-    [(FreestandingPlanned step) (ExternalHostReady (command (& step)))]))
+          (ExternalHostRejected (plan.rejection-text (& why)))]
+        [(plan.ExternalPlanned step)
+          (match (if verify?
+            (match pinned
+              [(n.ExactContent _) (verify (& step))]
+              [(n.UnspecifiedContent) (verify-inputs (& step))])
+            (ExternalVerified))
+            [(ExternalStale why) (ExternalHostRejected why)]
+            [_ (ExternalHostReady (command (& step)))])]))))
