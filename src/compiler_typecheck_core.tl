@@ -69509,12 +69509,13 @@
         [_ false])]
     [_ false]))
 
-;; Closed, call-local whole-array unsizing.  This is intentionally separate
-;; from tc-type-compatible?/tc-match-inferred-type-for-expected: a fixed Array
-;; reference can become a Slice reference only at a typed call boundary, with
-;; matching mutability. The decomposition names the two element types and the
-;; mutability; the typecheck predicate below decides compatibility and lowering
-;; asks only for the shape, because typecheck has already proven the call.
+;; Closed whole-array unsizing.  This is intentionally separate from
+;; tc-type-compatible?/tc-match-inferred-type-for-expected: a fixed Array
+;; reference can become a Slice reference only as an argument of a typed call or
+;; of a struct or enum constructor, with matching mutability. The decomposition
+;; names the two element types and the mutability; the typecheck predicate below
+;; decides compatibility and lowering asks only for the shape, because typecheck
+;; has already proven the argument.
 (defenum TcArraySliceUnsize
   (No)
   (Shared ast.AstType ast.AstType)
@@ -73991,7 +73992,7 @@
       (set! index (+ index 1)))
     TcMaybeString.No))
 
-;; Call-only compatibility extensions. Keep ordinary inferred-type matching
+;; Extensions for call and constructor arguments. Keep inferred-type matching
 ;; unchanged, then admit the closed whole-array reference unsize and an owned
 ;; String temporary ARG passed to a borrowed str formal its storage outlives.
 ;; The effective-argument pass has already rejected non-place values of every
