@@ -41,13 +41,14 @@ SC_UNBUILDABLE_BASE_WALK_LIMIT=${TYPELISP_SELF_COMPILE_UNBUILDABLE_WALK_LIMIT:-5
 # value measured by this gate is directly comparable with the hosted values the
 # retired checked row recorded: the -o path length changes the count.
 SC_HARNESS_OUTPUT=target/instruction-count-check/measure
-SC_HARNESS_LOG=self_compile-compile_cli_opt1-1.cachegrind.out
+SC_HARNESS_LOG=self_compile-compile_cli_opt1-1.icount.out
 # The measurement procedure: the harness files that define the measured
-# command, its environment, the Cachegrind flags and the Ir extraction. The
+# command, its environment, the SDE release, hash and flags, and the count
+# extraction. The
 # measured argv, cwd and env are recorded separately. Build-recipe scripts are
 # deliberately not part of it: they shape the compiler under test, so their
 # effect is part of a PR's own cost, like a compiler source change.
-SC_PROCEDURE_FILES="scripts/measure-instruction-counts.sh scripts/lib-benchmark.sh"
+SC_PROCEDURE_FILES="scripts/measure-instruction-counts.sh scripts/lib-benchmark.sh scripts/fetch-sde.sh"
 
 # Tolerance and bounds. TYPELISP_IR_SELF_COMPILE_TOLERANCE_PPM keeps its name
 # and 5000 ppm default from the retired checked-row gate. The landed window
@@ -71,12 +72,14 @@ sc_pr_gate_ppm_set() {
 
 # Reuse key and measurement identity: two measurements may be subtracted only
 # when every one of these fields is equal. The kernel is
-# recorded as info.kernel but not bound: Cachegrind counts guest user-space
-# instructions of a static binary, and hosted runners alternate kernels. That
-# field is not required, so a record published before it was recorded (it then
-# carried key.kernel) stays readable; a missing kernel is simply unknown.
-SC_COMPARABLE_KEYS="metric argv_normalized cwd env procedure key.image_os key.valgrind key.as key.ld key.workspace key.arch"
-SC_RECORD_REQUIRED_KEYS="schema metric ir_count commit tree role argv argv_normalized cwd env procedure compiler_sha256 compiler_commit key.image_os key.valgrind key.as key.ld key.workspace key.arch info.image_version info.cpu authority"
+# recorded as info.kernel but not bound: SDE counts user-space instructions of
+# a static binary, and hosted runners alternate kernels. That field is not
+# required, so a record published before it was recorded (it then carried
+# key.kernel) stays readable; a missing kernel is simply unknown. key.sde is not
+# required either: a record counted by Cachegrind (it carries key.valgrind) is
+# valid evidence of its commit but, lacking key.sde, compares with nothing.
+SC_COMPARABLE_KEYS="metric argv_normalized cwd env procedure key.image_os key.sde key.as key.ld key.workspace key.arch"
+SC_RECORD_REQUIRED_KEYS="schema metric ir_count commit tree role argv argv_normalized cwd env procedure compiler_sha256 compiler_commit key.image_os key.as key.ld key.workspace key.arch info.image_version info.cpu authority"
 
 sc_log() {
     printf '[self-compile] %s\n' "$*" >&2
@@ -182,7 +185,7 @@ sc_records_comparable() {
                 key = names[i]
                 a = ((1 SUBSEP key) in rec) ? rec[1, key] : "x<missing>"
                 b = ((2 SUBSEP key) in rec) ? rec[2, key] : "x<missing>"
-                if (a != b || a == "xunknown" || a == "x<missing>") {
+                if (a != b || a == "xunknown" || a == "x<missing>" || a == "x") {
                     print key ": " substr(a, 2) " | " substr(b, 2)
                     bad = 1
                 }
@@ -791,7 +794,7 @@ sc_ledger_entry() {
         sc_record_line binary_problem "$(tr '\n' ';' < "$_sle_dir/binary-problem")"
         _sle_failures="$_sle_failures comparability"
     fi
-    sc_record_line pair_identity "$(sc_record_get "$_sle_dir/landed.tsv" info.kernel 2>/dev/null || echo unknown)|$(sc_record_get "$_sle_dir/landed.tsv" key.valgrind)|$(sc_record_get "$_sle_dir/landed.tsv" key.as)|$(sc_record_get "$_sle_dir/landed.tsv" procedure)"
+    sc_record_line pair_identity "$(sc_record_get "$_sle_dir/landed.tsv" info.kernel 2>/dev/null || echo unknown)|$(sc_record_get "$_sle_dir/landed.tsv" key.sde || sc_record_get "$_sle_dir/landed.tsv" key.valgrind)|$(sc_record_get "$_sle_dir/landed.tsv" key.as)|$(sc_record_get "$_sle_dir/landed.tsv" procedure)"
 
     # The PR's declaration uses its originally measured base B. The landed
     # window applies the full SC_TOLERANCE_PPM to the landed parent p.
