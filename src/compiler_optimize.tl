@@ -25558,6 +25558,7 @@
       [(string.eq pass "load_combine") (Shared)]
       [(string.eq pass "lftr") (Taint)]
       [(string.eq pass "post_lftr_licm") (Shared)]
+      [(string.eq pass "licm_unswitch") (Taint)]
       [(string.eq pass "gep_offset") (Taint)]
       [(string.eq pass "phi_pre") (Shared)]
       [(string.eq pass "global_gvn") (Shared)]
@@ -35208,6 +35209,15 @@
         all-loops
         (& (array-ref remaining i)))
         [(Some shape)
+          ;; The address-taken gate refuses a tainted loop (#9420): the clone
+          ;; renames parameters and loop definitions, and a pointer to one
+          ;; still names the original (#12454).
+          (when
+            (opt-loop-tainted-with-index?
+              context.doms.index
+              (& current)
+              (opt-label-add shape.body-labels shape.header))
+            (continue))
           (match (if (>
             (opt-label-count shape.body-labels)
             (opt-licm-unswitch-clone-max-blocks))
@@ -35318,6 +35328,7 @@
         [(Function _ _ _ frame blocks _ _)
           ;; Off-pipeline entry: install the set for the function it rewrites.
           (opt-function-addr-taken-install! frame blocks)
+          (opt-loop-taint-install! frame blocks)
           (opt-cfg-context-build-with-mode blocks tail-only?)])]
     [mark edits.rows.len]
     (match (opt-licm-unswitch-function-rewrite-result edits ctx false func)
@@ -114559,7 +114570,9 @@
     [s
       (if size-opt?
         s
-        (opt-pass-observed
+        (opt-stage-effect
+          "licm_unswitch"
+          s
           (if (and
             (not (opt-verify-diagnostics-active?))
             (opt-pass-context-valid? (& s))
@@ -114575,8 +114588,7 @@
                 type-segment-bases
                 (not s.priced?)
                 s.no-mid-term?
-                func)))
-          "licm_unswitch"))]
+                func)))))]
     ;; A wide power-of-two global multiply becomes a shift only here, after
     ;; every pass that treats a shift as a possible abort
     ;; (opt-const-global-mul-shift-final).
