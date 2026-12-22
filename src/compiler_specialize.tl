@@ -82,6 +82,7 @@
   (address i64))
 
 (defstruct SpecLocalScope
+  ;; A template with no runtime binders needs no backing store.
   (state SpecTemplateShadowState)
   (head i64))
 
@@ -1109,6 +1110,16 @@
     (set! data.active-head wanted-head)
     (spec-template-shadow-state-data-set! state data)))
 
+(define (spec-local-bind [scope : SpecLocalScope] [name-id : i64]) : SpecLocalScope
+  (let
+    [state
+      (if (= scope.state.address 0)
+        (spec-template-shadow-state-new 0)
+        scope.state)]
+    (SpecLocalScope
+      state
+      (spec-template-shadow-state-append state scope.head name-id))))
+
 (define (spec-local-lookup
   [scope : SpecLocalScope]
   [render : (-> i64 String)]
@@ -1405,7 +1416,7 @@
       data.imports
       data.shadow-state
       -1
-      (SpecLocalScope (spec-template-shadow-state-new 0) -1)
+      (SpecLocalScope (SpecTemplateShadowState 0) -1)
       module
       decl)))
 
@@ -1517,12 +1528,7 @@
         (if (< alias-slot 0)
           head
           (spec-template-shadow-state-append data.shadow-state head alias-slot)))
-      (SpecLocalScope
-        data.locals.state
-        (spec-template-shadow-state-append
-          data.locals.state
-          data.locals.head
-          name-id))
+      (spec-local-bind data.locals name-id)
       data.module
       data.decl)))
 
