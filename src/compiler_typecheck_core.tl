@@ -114271,11 +114271,16 @@
     (bit-or (arena_store_nodes.get-value-or (& f.results) k 0) v)))
 
 ;; The frame of `target` called with `args`. A frame is keyed by the callable and
-;; what the actual values are built from, lent cells included, so a recursive call
-;; reads the previous approximation of its own frame. There are finitely many: a
-;; declaration has one for each choice of code and base values, and so has each
-;; lambda of each of those. Parameters drop what their types rule out.
-(define (tc-demand-frame! [f : (&mut TcDemands)] [target : i64] [args : i64]) : i64
+;; the actual values, lent cells included, so a recursive call reads the previous
+;; approximation of its own frame. There are finitely many: values made by calls
+;; tell only `tc-demand-exact-contexts` calls of a body apart. After those, all
+;; its calls in an arena scope share one frame, and all others another: storing is
+;; allowed in one and not in the other. Parameters drop what their types rule out.
+(define (tc-demand-frame!
+  [f : (&mut TcDemands)]
+  [target : i64]
+  [args : i64]
+  [scoped? : bool]) : i64
   (when
     (and (> args 0) (< target (+ (array-length f.rows) 3)))
     (let
@@ -114335,7 +114340,6 @@
     [index f.frames.len]
     [base f.cells.len]
     [size : i64 0]
-    [shape args]
     [origins : i64 0]
     [code : i64 0]
     (when (>= known 0) (return known))
@@ -114352,33 +114356,44 @@
       (set! origins (tc-demand-built-from! f target)))
     (when
       (> args 0)
-      (set! shape (tc-demand-shape! f args code))
       (let
         [contexts-key (tc-demand-key code 0)]
         [contexts (tc_i64_i64_map.get-value-or (& f.instances) contexts-key 0)]
-        [same
-          (tc_i64_i64_map.get-value-or
-            (& f.instances)
-            (tc-demand-key target shape)
-            -1)]
-        [sets shape]
-        (while (> sets 0)
-          (set! origins (tc-demand-union! f origins (tc-demand-first f sets) 0))
-          (set! sets (tc-demand-next f sets)))
-        (when
-          (!= shape args)
-          (if (< contexts tc-demand-exact-contexts)
-            (begin
-              (tc_i64_i64_map.insert-ref!
-                (&mut f.instances)
-                contexts-key
-                (+ contexts 1))
-              (set! shape args))
+        [limit : i64 tc-demand-exact-contexts]
+        [made? false]
+        [remaining args]
+        (while (> remaining 0)
+          (let
+            [value (tc-demand-first f remaining)]
+            [parts (tc-demand-parts! f value)]
+            (when (!= parts value) (set! made? true))
             (when
-              (>= same 0)
-              (tc_i64_i64_map.insert-ref! (&mut f.instances) key same)
-              (tc-demand-join-args! f same args)
-              (return same))))))
+              (tc-demand-member? f parts code)
+              (set! limit tc-demand-own-contexts))
+            (set! origins (tc-demand-union! f origins parts 0))
+            (set! remaining (tc-demand-next f remaining))))
+        (cond
+          [(not made?) unit]
+          [(< contexts limit)
+            (tc_i64_i64_map.insert-ref!
+              (&mut f.instances)
+              contexts-key
+              (+ contexts 1))]
+          [else
+            (set!
+              key
+              (tc-demand-key
+                target
+                (if scoped?
+                  -3
+                  -2)))
+            (set! known (tc_i64_i64_map.get-value-or (& f.instances) key -1))
+            (when
+              (>= known 0)
+              (tc-demand-join-args! f known args)
+              (return known))
+            ;; What this frame makes may be built from anything.
+            (set! origins (tc-demand-cons! f 1 0))])))
     (set!
       size
       (/
@@ -114410,18 +114425,17 @@
         0
         origins))
     (tc_i64_i64_map.insert-ref! (&mut f.instances) key index)
-    (tc_i64_i64_map.insert-ref!
-      (&mut f.instances)
-      (tc-demand-key target shape)
-      index)
     (tc-demand-dirty! f index)
     index))
 
-;; How many frames one body or lambda has for the exact closures it is given.
-;; Past that, calls of one shape share a frame (`tc-demand-shape!`).
-;; Nothing in this compiler needs more.
+;; How many calls of one body or lambda that pass closures made by other calls
+;; have a frame of their own. The rest share one, or a program composing
+;; callbacks in a loop would need a frame for each combination. Fewer do once
+;; such a closure was made by the body itself, as each could then lead to another.
 (define tc-demand-exact-contexts : i64
   64)
+(define tc-demand-own-contexts : i64
+  4)
 
 ;; A number below every atom for the body or lambda at `start` of `declaration`:
 ;; made of the index of the first frame solved for it.
@@ -114458,30 +114472,6 @@
         (return maker.origins))))
   (tc-demand-cons! f atom 0))
 
-;; `args` with each value replaced by what it is built from. Calls of one shape
-;; share a frame, or a closure that wraps its own last result would need a new
-;; one each time. Once `code`, the callee's own, is among them, only the values
-;; no call made still tell its calls apart. An argument that is missing keeps its
-;; place, so it never hides behind another call's.
-(define (tc-demand-shape! [f : (&mut TcDemands)] [args : i64] [code : i64]) : i64
-  (let
-    [reversed : i64 0]
-    [shape : i64 0]
-    (while (> args 0)
-      (let
-        [parts (tc-demand-parts! f (tc-demand-first f args))]
-        (when
-          (tc-demand-member? f parts code)
-          (while (< (tc-demand-first f parts) -16777216)
-            (set! parts (tc-demand-next f parts)))
-          (set! parts (tc-demand-cons! f code parts)))
-        (set! reversed (tc-demand-cons! f parts reversed))
-        (set! args (tc-demand-next f args))))
-    (while (> reversed 0)
-      (set! shape (tc-demand-cons! f (tc-demand-first f reversed) shape))
-      (set! reversed (tc-demand-next f reversed)))
-    shape))
-
 (define (tc-demand-member? [f : (& TcDemands)] [items : i64] [value : i64]) : bool
   (while (> items 0)
     (when (= (tc-demand-first f items) value) (return true))
@@ -114507,15 +114497,14 @@
       (tc_i64_i64_map.insert-ref! (&mut f.unions) key parts)
       parts)))
 
-;; Frame `index` is also called with `args`, of its shape: its parameters hold
-;; what any of these calls passes. In each place they pass the same cells,
-;; declarations and unknowns, and differ only in closures.
+;; Frame `index` is also called with `args`: its parameters hold what any of the
+;; calls sharing it passes.
 (define (tc-demand-join-args! [f : (&mut TcDemands)] [index : i64] [args : i64]) : unit
   (let
     [known (array-ref f.frames.slots index).args]
     [reversed : i64 0]
     [joined : i64 0]
-    (while (> args 0)
+    (while (or (> args 0) (> known 0))
       (set!
         reversed
         (tc-demand-cons!
@@ -114677,7 +114666,9 @@
           (tc-demand-parts! f (tc-demand-first f args))
           0))
       (set! args (tc-demand-next f args)))
-    (= (tc-demand-union! f parts (tc-demand-built-from! f via) 0) parts)))
+    (or
+      (tc-demand-member? f parts 1)
+      (= (tc-demand-union! f parts (tc-demand-built-from! f via) 0) parts))))
 
 (define (tc-demand-apply!
   [f : (&mut TcDemands)]
@@ -114719,7 +114710,7 @@
           (when (tc-demand-flag! f index 4) unit)
           (return unit))
         (let
-          [child (tc-demand-frame! f target args)]
+          [child (tc-demand-frame! f target args scoped?)]
           (when (< child 0) (return unit))
           (let
             [callee (array-ref f.frames.slots child)]
@@ -115094,7 +115085,8 @@
           (= (tc-demand-word f index 5) tli.demand-param)
           (= (tc-demand-word f index 1) tli.demand-open-arity))
           -1
-          0))]
+          0)
+        false)]
     (when
       (and
         (>= root 0)
