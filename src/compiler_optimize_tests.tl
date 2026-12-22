@@ -72373,6 +72373,66 @@ done:
       [(not (opt-cc-iv-test-refused? (& step-first))) 30]
       [else 42])))
 
+;; One byte copy loop with its destination, source and index offset as given.
+(define (opt-cc-test-addresses
+  [dst : (& str)]
+  [src : (& str)]
+  [offset : (& str)]) : ir.CompilerIrFunction
+  (opt-copy-call-function
+    (&
+      (irt.func
+        (str_cat.str-cat
+          "function @cc_fn(src=%0:u64, bound=%1:i64, dst=%2:u64, offset=%3:i64) -> i64 vars 12 {
+       cc.entry:
+         jump while_body.35__bce_guard
+       while_body.35__bce_guard:
+         %4 = lt 0, %1 : i64
+         branch %4, while_body.35__bce_fast, cc.exit
+       while_body.35__bce_fast:
+         %5 = phi [0, while_body.35__bce_guard], [%10, while_body.35__bce_fast] : i64
+         %6 = add %5, "
+          offset
+          " : i64
+         %7 = gep "
+          src
+          ", %6 : u8
+         %8 = load %7 : u8
+         %9 = gep "
+          dst
+          ", %5 : u8
+         store_ptr %9, %8 : u8
+         %10 = add %5, 1 : i64
+         %11 = lt %10, %1 : i64
+         branch %11, while_body.35__bce_fast, cc.exit
+       cc.exit:
+         return 0
+       }")))))
+
+;; A `Global` operand reads a cell that the copy itself may overwrite, so a loop
+;; whose addresses need one stays a loop (#12488). This calls the pass directly:
+;; the source tests in tests/codegen/runtime.d/copy-global-pointer.cases reach it
+;; only while a versioning pass makes `__bce_fast` loops.
+(define (compiler-optimize-copy-call-global-self-test) : i64
+  (cond
+    [(not
+        (opt-cc-iv-test-has?
+          (& (opt-cc-test-addresses "%2" "%0" "%3"))
+          opt-cc-iv-test-copy-call?))
+      1]
+    [(opt-cc-iv-test-has?
+        (& (opt-cc-test-addresses "@cell" "%0" "%3"))
+        opt-cc-iv-test-copy-call?)
+      2]
+    [(opt-cc-iv-test-has?
+        (& (opt-cc-test-addresses "%2" "@cell" "%3"))
+        opt-cc-iv-test-copy-call?)
+      3]
+    [(opt-cc-iv-test-has?
+        (& (opt-cc-test-addresses "%2" "%0" "@cell"))
+        opt-cc-iv-test-copy-call?)
+      4]
+    [else 42]))
+
 (define (compiler-optimize-copy-call-self-test) : i64
   (let
     [c1 : ir.CompilerIrFunction
@@ -80594,6 +80654,13 @@ return 0" true)
     (compiler-optimize-copy-call-derived-iv-self-test)
     42
     "a byte copy whose destination has its own induction variable, stepping with the zero-seeded counter, folds it to seed + counter and becomes one tl_mem_copy_fwd with the exit value seed + bound; a step of 2, a redefined phi and a step ahead of the counter's do not"))
+
+(test
+  copy-call-global-address
+  (test.assert-i64-eq
+    (compiler-optimize-copy-call-global-self-test)
+    42
+    "a copy loop whose destination, source or index offset is a global stays a loop; the same loop on vars becomes one copy call"))
 
 (test
   string-literal-length-fold

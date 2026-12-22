@@ -3,7 +3,9 @@
 # so at -O2 the writes went past the pointer into the globals stored after it.
 # The source and offset cases copy one byte at a time into the global itself.
 # None of these functions is cold: a cold function skips the pass. The fixed
-# case pins a pointer that keeps its value.
+# case pins a pointer that keeps its value. Copy_call rewrites only loops that a
+# versioning pass made, so without one these cases pass whatever copy_call does;
+# the inline test copy-call-global-address calls it directly.
 target -
 opt 0 1 2 s
 

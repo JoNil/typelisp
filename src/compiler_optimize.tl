@@ -35749,6 +35749,10 @@
 ;; not fixed (#12449, #12488). LICM can admit a `Global` because it first proves
 ;; that the loop writes no global. Every other variant is a literal or a link-time
 ;; address.
+;;
+;; The caller must first refuse a loop where `opt-loop-tainted?` holds: a var
+;; whose address is taken can change although the loop does not define it. And
+;; `GlobalAddr` fixes the address only, not what the memory there holds.
 (define (opt-loop-value-fixed?
   [value : (& value ir.CompilerIrValue)]
   [defined? : bool]) : bool
@@ -42504,11 +42508,11 @@
             (set! agreed (Some (deref (& input.value))))
             (return (No))))))
     (match (& agreed)
-      [(Some (or (Global _) (RuntimeGlobal _)))
-        (if self?
+      [(Some value)
+        (if (and self? (not (opt-loop-value-fixed? value false)))
           (No)
           agreed)]
-      [_ agreed])))
+      [(No) (No)])))
 
 (define (opt-phi-uniform-value
   [inputs : (& ir.CompilerIrPhiInputSeq)]
@@ -71235,7 +71239,8 @@
       [_ unit]))
   (No))
 
-;; -1 for a non-Var value: never a block-local definition, so always invariant.
+;; The var a value names, or -1. No loop defines -1, but that does not make the
+;; value fixed: a `Global` is not (`opt-loop-value-fixed?`).
 (define (opt-loop-call-value-var [value : (& value ir.CompilerIrValue)]) : i64
   (match value
     [(Var id) id]
