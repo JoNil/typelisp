@@ -207,3 +207,72 @@ step shape
 exec sh shape.sh "{{compiler}}"
 stdout contains libstdlib-s.a 1 0
 stdout contains libstdlib.a 0 1
+
+# A check that always fails becomes a plain jump to its abort, in the program
+# and in the archive. An archive function reports no location. The division
+# joins -O2 when #12450 is fixed.
+case c427-divide-abort
+opt s
+cwd .
+file divide.tl
+(import stdlib.io)
+(define (main) : i64
+  (let
+    [n : i64 (+ (io.arg-count) 7)]
+    [i : i64 (- n 1)]
+    [z : i64 6]
+    (while (>= i 0)
+      (begin
+        (let [d : i64 (% n (% z 2))] unit)
+        (-= i 1)))
+    (io.println "done {}" i)
+    0))
+end-file
+step build
+run build divide.tl --opt-level {{opt}} -o divide{{exe}}
+stderr empty
+step run
+exec "{{dir}}/divide{{exe}}"
+exit 135
+stdout empty
+stderr match ^tl: divide.tl:9:23: integer division or remainder error: dividend=8 divisor=0$
+
+case c427-index-and-archive-abort
+opt 2 s
+cwd .
+file index.tl
+(import stdlib.io)
+(define (pick [n : i64]) : i64
+  (let
+    [items (__tl_make-array i64 4)]
+    [at : i64 9]
+    (set! (array-ref items 0) n)
+    (+ (array-ref items 0) (array-ref items at))))
+(define (main) : i64
+  (io.println "got {}" (pick (io.arg-count)))
+  0)
+end-file
+file helper.tl
+(import stdlib.ffi)
+(import stdlib.io)
+(define (main) : i64
+  (ffi.test-assert-copy-ok (ffi.FfiCStringBufferTooSmall 3) 1)
+  (io.println "done")
+  0)
+end-file
+step index
+run build index.tl --opt-level {{opt}} -o index{{exe}}
+stderr empty
+step index-run
+exec "{{dir}}/index{{exe}}"
+exit 134
+stdout empty
+stderr match ^tl: index.tl:7:45: array index out of bounds: index=9 length=4$
+step archive
+run build helper.tl --opt-level {{opt}} -o helper{{exe}}
+stderr empty
+step archive-run
+exec "{{dir}}/helper{{exe}}"
+exit 135
+stdout empty
+stderr match ^tl: integer division or remainder error$

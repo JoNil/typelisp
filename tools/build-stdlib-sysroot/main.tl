@@ -568,7 +568,7 @@
         [b (& (array-ref size.members i))]
         [name (archive.member-name (& speed) a)]
         (unless
-          (string.eq (& name) (archive.member-name (& size) b))
+          (string.eq name (archive.member-name (& size) b))
           (archive-failure "staged archives differ in their modules"))
         ;; A member is named `<slot>-<module>`.
         (when
@@ -576,10 +576,7 @@
             (&
               (str_cat.str-cat
                 "_tl_"
-                (string.substring
-                  (& name)
-                  4
-                  (- (string.string-length (& name)) 4)))))
+                (string.substring name 4 (- (string.string-length name) 4)))))
           (+= shared 1)
           (unless
             (string.eq
@@ -588,7 +585,7 @@
             (archive-failure
               (str_cat.str-cat
                 "crypto member differs between archives: "
-                (string.copy (& name))))))))
+                (string.copy name)))))))
     (io.println
       "build-stdlib-sysroot: {} modules, {} identical crypto members"
       count
