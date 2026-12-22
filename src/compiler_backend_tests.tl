@@ -26979,6 +26979,45 @@ entry:
         (compiler-backend-remat-narrow-load-asm (Remat (I64 -1)) (U8))
         "    movl $255, %r8d\n"))))
 
+;; A float whose uses read its global's cell: a load reads the cell, an operand is
+;; the cell, and a store of the value it already holds writes nothing.
+(define (compiler-backend-remat-float-cell-ok?) : bool
+  (let
+    [home : regalloc.CompilerRegLocation
+      (RematLoad (ci.intern "tls_current_arena"))]
+    [homes : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignments-prepend
+        (& (regalloc.CompilerRegAssignment 0 home))
+        (regalloc.compiler-reg-assignment-table-empty))]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (and
+      (string.eq
+        (be_operand.compiler-backend-emit-float-var-transfer
+          true
+          homes
+          0
+          "%xmm2"
+          (& (F64))
+          state)
+        "    movsd _tl_tls_current_arena(%rip), %xmm2\n")
+      (string.eq
+        (be_scalar.compiler-backend-float-memory-operand
+          homes
+          (& (Var 0))
+          (& (F32))
+          state)
+        "_tl_tls_current_arena(%rip)")
+      (string.eq
+        (be_operand.compiler-backend-emit-store-float-var
+          homes
+          0
+          "%xmm2"
+          (& (F64))
+          state)
+        ""))))
+
 (define (compiler-backend-spill-int-to-float-cast-asm [to-ty : ast.AstType]) : be_state.ResultCompilerBackend
   (be_scalar.compiler-backend-emit-cast
     (ast.ast-node-pool-reader-type-segment-bases)
@@ -40039,6 +40078,7 @@ entry:
         (compiler-backend-direct-int-to-float-cast-home-ok?)
         (compiler-backend-narrow-int-to-float-cast-home-ok?)
         (compiler-backend-remat-narrow-load-ok?)
+        (compiler-backend-remat-float-cell-ok?)
         (compiler-backend-spill-int-to-float-cast-home-ok?)
         (compiler-backend-spill-u64-to-float-cast-home-ok?)
         (compiler-backend-direct-float-to-int-cast-home-ok?)
@@ -42942,7 +42982,8 @@ entry:
   return %0
 }"]
                   [(= kind 1)
-                    ;; All word reads are simultaneously live before the summation.
+                    ;; All word reads are simultaneously live before the summation. The last
+                    ;; ones are added first, so each of those reads its cell at the add.
                     "function @read() -> u64 vars 39 {
 entry:
   %0 = load &@subject : u64
@@ -42965,25 +43006,25 @@ entry:
   %17 = load &@subject : u64
   %18 = load &@subject : u64
   %19 = load &@subject : u64
-  %20 = add %0, %1 : u64
-  %21 = add %20, %2 : u64
-  %22 = add %21, %3 : u64
-  %23 = add %22, %4 : u64
-  %24 = add %23, %5 : u64
-  %25 = add %24, %6 : u64
-  %26 = add %25, %7 : u64
-  %27 = add %26, %8 : u64
-  %28 = add %27, %9 : u64
-  %29 = add %28, %10 : u64
-  %30 = add %29, %11 : u64
-  %31 = add %30, %12 : u64
-  %32 = add %31, %13 : u64
-  %33 = add %32, %14 : u64
-  %34 = add %33, %15 : u64
-  %35 = add %34, %16 : u64
-  %36 = add %35, %17 : u64
-  %37 = add %36, %18 : u64
-  %38 = add %37, %19 : u64
+  %20 = add %19, %18 : u64
+  %21 = add %20, %17 : u64
+  %22 = add %21, %16 : u64
+  %23 = add %22, %15 : u64
+  %24 = add %23, %14 : u64
+  %25 = add %24, %13 : u64
+  %26 = add %25, %12 : u64
+  %27 = add %26, %11 : u64
+  %28 = add %27, %10 : u64
+  %29 = add %28, %9 : u64
+  %30 = add %29, %8 : u64
+  %31 = add %30, %7 : u64
+  %32 = add %31, %6 : u64
+  %33 = add %32, %5 : u64
+  %34 = add %33, %4 : u64
+  %35 = add %34, %3 : u64
+  %36 = add %35, %2 : u64
+  %37 = add %36, %1 : u64
+  %38 = add %37, %0 : u64
   return %38
 }"]
                   [else
@@ -43024,7 +43065,7 @@ entry:
                       [_ unit]))
                   (test.assert-true
                     (and (> registers 0) (> reloads 0))
-                    "register pressure must rematerialize a load through its original address"))]))
+                    "a load read at its use must keep its original address"))]))
           (match (compiler-backend-test-emit-program-with-state
             state
             (be_state.CompilerBackendTarget.Linux)

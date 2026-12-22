@@ -109,6 +109,20 @@ file cell_fold.tl
     0))
 end-file
 
+# The C call takes the struct in memory, which the text backend emits.
+file cell_c_argument.tl
+(defstruct Words
+  (:repr c)
+  (a i64) (b i64) (c i64))
+(extern (take [w : Words] [x : f64]) : i64 (:symbol "take_words"))
+(define ratio : f64 9.0)
+(define (pass) (:cold) : i64
+  (take (Words 1 2 3) (unsafe (ptr-read (ptr-addr-of ratio)))))
+(define (main) : i64
+  (set! ratio 8.0)
+  (pass))
+end-file
+
 # A library: a program compiled later may write each of its globals.
 file cell_library.tl
 (import stdlib.comptime)
@@ -198,3 +212,13 @@ in fn _tl_cell_library_twice
 count-fixed = 1 _tl_cell_library_count(%rip)
 in fn _tl_cell_library_crowded
 count-fixed = 1 _tl_cell_library_count(%rip)
+
+# The float is read from its cell, not through a register that holds its address.
+case cell-fold-c-argument
+source {{work}}/cell_c_argument.tl
+target linux-x86_64
+opt 0 1 2 s
+mode scalar avx2
+in fn _tl_cell_c_argument_pass
+count-fixed = 1 _tl_cell_c_argument_ratio(%rip)
+match ^[[:space:]]+v?movsd _tl_cell_c_argument_ratio\(%rip\), %xmm[0-9]+$

@@ -346,6 +346,132 @@ file pressure.tl
     0))
 end-file
 
+file versioned.tl
+;; `saved` is loaded once before each loop. The guard in front of the loop proves its
+;; bounds checks from that value, and the loop then raises the global far past the
+;; array. More values are live than there are registers.
+(import stdlib.comptime)
+(import stdlib.io)
+
+(defmacro (rd [g : comptime.Expr]) : i64
+  `(unsafe (ptr-read (ptr-addr-of ,g))))
+
+(define stored : i64 0)
+(define pointed : i64 0)
+(define called : i64 0)
+(define start : i64 0)
+
+(define (raise-called [k : i64]) (:cold) : unit
+  (if (> k 0) (raise-called (- k 1)) (set! called (+ called 1000000))))
+
+(define (limit-stored [xs : (& (Slice i64))] [p : (MutPtr i64)] [a : i64] [n : i64]) : i64
+  (let [saved : i64 (rd stored)] [i : i64 0] [x : i64 0]
+    [v0 : i64 (+ a 0)] [v1 : i64 (+ a 1)] [v2 : i64 (+ a 2)] [v3 : i64 (+ a 3)] [v4 : i64 (+ a 4)] [v5 : i64 (+ a 5)] [v6 : i64 (+ a 6)] [v7 : i64 (+ a 7)] [v8 : i64 (+ a 8)] [v9 : i64 (+ a 9)] [v10 : i64 (+ a 10)] [v11 : i64 (+ a 11)] [v12 : i64 (+ a 12)] [v13 : i64 (+ a 13)]
+    (while (< i saved)
+      (set! x (array-ref xs i))
+      (set! v0 (bit-xor (+ (* v0 3) v5) x))
+      (set! v1 (bit-xor (+ (* v1 3) v6) x))
+      (set! v2 (bit-xor (+ (* v2 3) v7) x))
+      (set! v3 (bit-xor (+ (* v3 3) v8) x))
+      (set! v4 (bit-xor (+ (* v4 3) v9) x))
+      (set! v5 (bit-xor (+ (* v5 3) v10) x))
+      (set! v6 (bit-xor (+ (* v6 3) v11) x))
+      (set! v7 (bit-xor (+ (* v7 3) v12) x))
+      (set! v8 (bit-xor (+ (* v8 3) v13) x))
+      (set! v9 (bit-xor (+ (* v9 3) v0) x))
+      (set! v10 (bit-xor (+ (* v10 3) v1) x))
+      (set! v11 (bit-xor (+ (* v11 3) v2) x))
+      (set! v12 (bit-xor (+ (* v12 3) v3) x))
+      (set! v13 (bit-xor (+ (* v13 3) v4) x))
+      (set! stored (+ stored 1000000))
+      (+= i 1))
+    (+ (+ (* 7 x) saved) (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9) v10) v11) v12) v13))))
+
+(define (limit-pointed [xs : (& (Slice i64))] [p : (MutPtr i64)] [a : i64] [n : i64]) : i64
+  (let [saved : i64 (rd pointed)] [i : i64 0] [x : i64 0]
+    [v0 : i64 (+ a 0)] [v1 : i64 (+ a 1)] [v2 : i64 (+ a 2)] [v3 : i64 (+ a 3)] [v4 : i64 (+ a 4)] [v5 : i64 (+ a 5)] [v6 : i64 (+ a 6)] [v7 : i64 (+ a 7)] [v8 : i64 (+ a 8)] [v9 : i64 (+ a 9)] [v10 : i64 (+ a 10)] [v11 : i64 (+ a 11)] [v12 : i64 (+ a 12)] [v13 : i64 (+ a 13)]
+    (while (< i saved)
+      (set! x (array-ref xs i))
+      (set! v0 (bit-xor (+ (* v0 3) v5) x))
+      (set! v1 (bit-xor (+ (* v1 3) v6) x))
+      (set! v2 (bit-xor (+ (* v2 3) v7) x))
+      (set! v3 (bit-xor (+ (* v3 3) v8) x))
+      (set! v4 (bit-xor (+ (* v4 3) v9) x))
+      (set! v5 (bit-xor (+ (* v5 3) v10) x))
+      (set! v6 (bit-xor (+ (* v6 3) v11) x))
+      (set! v7 (bit-xor (+ (* v7 3) v12) x))
+      (set! v8 (bit-xor (+ (* v8 3) v13) x))
+      (set! v9 (bit-xor (+ (* v9 3) v0) x))
+      (set! v10 (bit-xor (+ (* v10 3) v1) x))
+      (set! v11 (bit-xor (+ (* v11 3) v2) x))
+      (set! v12 (bit-xor (+ (* v12 3) v3) x))
+      (set! v13 (bit-xor (+ (* v13 3) v4) x))
+      (unsafe (ptr-write! p (+ (ptr-read p) 1000000)))
+      (+= i 1))
+    (+ (+ (* 7 x) saved) (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9) v10) v11) v12) v13))))
+
+(define (limit-called [xs : (& (Slice i64))] [p : (MutPtr i64)] [a : i64] [n : i64]) : i64
+  (let [saved : i64 (rd called)] [i : i64 0] [x : i64 0]
+    [v0 : i64 (+ a 0)] [v1 : i64 (+ a 1)] [v2 : i64 (+ a 2)] [v3 : i64 (+ a 3)] [v4 : i64 (+ a 4)] [v5 : i64 (+ a 5)] [v6 : i64 (+ a 6)] [v7 : i64 (+ a 7)] [v8 : i64 (+ a 8)] [v9 : i64 (+ a 9)] [v10 : i64 (+ a 10)] [v11 : i64 (+ a 11)] [v12 : i64 (+ a 12)] [v13 : i64 (+ a 13)]
+    (while (< i saved)
+      (set! x (array-ref xs i))
+      (set! v0 (bit-xor (+ (* v0 3) v5) x))
+      (set! v1 (bit-xor (+ (* v1 3) v6) x))
+      (set! v2 (bit-xor (+ (* v2 3) v7) x))
+      (set! v3 (bit-xor (+ (* v3 3) v8) x))
+      (set! v4 (bit-xor (+ (* v4 3) v9) x))
+      (set! v5 (bit-xor (+ (* v5 3) v10) x))
+      (set! v6 (bit-xor (+ (* v6 3) v11) x))
+      (set! v7 (bit-xor (+ (* v7 3) v12) x))
+      (set! v8 (bit-xor (+ (* v8 3) v13) x))
+      (set! v9 (bit-xor (+ (* v9 3) v0) x))
+      (set! v10 (bit-xor (+ (* v10 3) v1) x))
+      (set! v11 (bit-xor (+ (* v11 3) v2) x))
+      (set! v12 (bit-xor (+ (* v12 3) v3) x))
+      (set! v13 (bit-xor (+ (* v13 3) v4) x))
+      (raise-called 1)
+      (+= i 1))
+    (+ (+ (* 7 x) saved) (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9) v10) v11) v12) v13))))
+
+(define (index-stored [xs : (& (Slice i64))] [p : (MutPtr i64)] [a : i64] [n : i64]) : i64
+  (let [saved : i64 (rd start)] [i : i64 0] [x : i64 0]
+    [v0 : i64 (+ a 0)] [v1 : i64 (+ a 1)] [v2 : i64 (+ a 2)] [v3 : i64 (+ a 3)] [v4 : i64 (+ a 4)] [v5 : i64 (+ a 5)] [v6 : i64 (+ a 6)] [v7 : i64 (+ a 7)] [v8 : i64 (+ a 8)] [v9 : i64 (+ a 9)] [v10 : i64 (+ a 10)] [v11 : i64 (+ a 11)] [v12 : i64 (+ a 12)] [v13 : i64 (+ a 13)]
+    (while (< i n)
+      (set! x (array-ref xs (+ saved i)))
+      (set! v0 (bit-xor (+ (* v0 3) v5) x))
+      (set! v1 (bit-xor (+ (* v1 3) v6) x))
+      (set! v2 (bit-xor (+ (* v2 3) v7) x))
+      (set! v3 (bit-xor (+ (* v3 3) v8) x))
+      (set! v4 (bit-xor (+ (* v4 3) v9) x))
+      (set! v5 (bit-xor (+ (* v5 3) v10) x))
+      (set! v6 (bit-xor (+ (* v6 3) v11) x))
+      (set! v7 (bit-xor (+ (* v7 3) v12) x))
+      (set! v8 (bit-xor (+ (* v8 3) v13) x))
+      (set! v9 (bit-xor (+ (* v9 3) v0) x))
+      (set! v10 (bit-xor (+ (* v10 3) v1) x))
+      (set! v11 (bit-xor (+ (* v11 3) v2) x))
+      (set! v12 (bit-xor (+ (* v12 3) v3) x))
+      (set! v13 (bit-xor (+ (* v13 3) v4) x))
+      (set! start (+ start 1000000))
+      (+= i 1))
+    (+ (+ (* 7 x) saved) (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9) v10) v11) v12) v13))))
+
+(define (main) : i64
+  (let [n : i64 (io.arg-count)] [store : (__tl_dyn-array i64) (__tl_make-array i64 8)] [j : i64 0]
+    (while (< j 8) (set! (array-ref store j) (+ (* j 11) n)) (+= j 1))
+    (set! stored (+ n 5))
+    (set! pointed (+ n 6))
+    (set! called (+ n 7))
+    (set! start (+ n 2))
+    (let [xs (slice-view store 0 8)]
+      (io.println "{} {}" (limit-pointed xs (unsafe (ptr-addr-of pointed)) 4 n)
+        (limit-stored xs (unsafe (ptr-addr-of pointed)) 3 n))
+      (io.println "{} {}" (limit-called xs (unsafe (ptr-addr-of pointed)) 5 n)
+        (index-stored xs (unsafe (ptr-addr-of pointed)) 6 (+ n 4))))
+    (io.println "{} {} {} {}" stored pointed called start)
+    0))
+end-file
+
 case cell-load-fold-writes
 source {{work}}/hazards.tl
 do build-run
@@ -373,6 +499,23 @@ exit 0
 stdout contains 1555672667747128176 1555672667747128293 1555672667747128294
 stdout contains 1555672667747128179 -5632265897189460681 1555672667747128178
 stdout contains 51 61 71 81 94
+
+case cell-load-fold-versioned
+source {{work}}/versioned.tl
+do build-run
+exit 0
+stdout contains 8086079 1516309
+stdout contains 42510737 290615
+stdout contains 6000006 7000007 8000008 5000003
+
+# The versioner did drop that loop's check, and its limit is loaded once.
+case cell-load-fold-versioned-shape
+source {{work}}/versioned.tl
+target linux-x86_64
+opt 2
+in fn _tl_versioned_limit_pointed
+match __bce_fast.*:$
+count-fixed = 1 _tl_versioned_pointed(%rip)
 
 # The writer is another object: a package changes its own global while the
 # consumer, or the package itself, holds the value (#12603).
