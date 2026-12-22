@@ -12,6 +12,7 @@ ci-compiler-artifact.sh	correctness-only	-	correctness	Compiler artifact packagi
 ci-compiler-artifacts.tsv	correctness-only	-	correctness	Compiler artifact inventory consumed by packaging checks.
 measure-compile-batch-memory.ps1	runtime-only	-	memory	Windows compile batch peak-memory measurement.
 measure-crypto-gcm.sh	runtime-only	-	runtime	Crypto GCM runtime measurement.
+measure-git-checkout.ps1	runtime-only	-	runtime,memory	Git checkout wall-clock, peak-memory and allocation measurement; compiles only its fixture programs, untimed.
 measure-heavy-closure-profile.sh	profile-check	-	profile	Heavy closure profile inspection.
 measure-instruction-counts.sh	compile-benchmark	--compiler-cache-misses	self_compile-opt0,self_compile-opt1,self_compile-opt2	Cachegrind benchmark harness; the cache-miss pass covers only the self_compile compiler invocation.
 measure-ispc-spmd.sh	runtime-only	-	runtime	ISPC/SPMD runtime comparison.
