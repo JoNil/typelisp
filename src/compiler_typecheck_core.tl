@@ -34671,6 +34671,7 @@
     (cond
       ;; No written lifetime can name the unconstrained one (#8998).
       [(= lifetime-name-id (tc-unconstrained-lifetime-id)) "_"]
+      [(= lifetime-name-id (tc-call-temporary-lifetime-id)) "<temporary>"]
       [(tc-scratch-region-id? lifetime-name-id) "<scratch>"]
       [(ci.intern-renderable-id? lifetime-name-id)
         (tc-binder-lifetime-display-name (ci.intern-str lifetime-name-id))]
@@ -35883,21 +35884,9 @@
   -1)
 (define tc-shadow-memo-value : bool
   false)
-(define tc-binder-lifetime-active-gen : i64
-  -1)
-(define tc-binder-lifetime-active-id : i64
-  -1)
 
 (define (tc-binder-lifetime-active-marker-id) : i64
-  (let
-    [generation : i64 (ci.intern-generation)]
-    (if (= tc-binder-lifetime-active-gen generation)
-      tc-binder-lifetime-active-id
-      (let
-        [marker-id : i64 (ci.intern "\n__typelisp_binder_lifetime_active")]
-        (set! tc-binder-lifetime-active-id marker-id)
-        (set! tc-binder-lifetime-active-gen generation)
-        marker-id))))
+  cbi.compiler-builtin-id-tc-binder-lifetime-active)
 
 ;; Negative ids form an allocation-free binder-lifetime alias namespace (#8890):
 ;; - Non-structural ids (< 2^62): negative even ids in (-2^62, -4], disjoint
@@ -38059,30 +38048,6 @@
             target-lifetime-id
             result))))))
 
-;; This private marker is stable only within an intern generation.  Remember its
-;; canonical ID without carrying it through every recursive environment walk.
-(define tc-intern-marker-generations : (Array i64 6)
-  (array -1 -1 -1 -1 -1 -1))
-(define tc-intern-marker-caches : (Array i64 6)
-  (array -1 -1 -1 -1 -1 -1))
-
-(define (tc-intern-cached-marker-id-fill
-  [slot : i64]
-  [text : String]
-  [generation : i64]) : i64
-  (let
-    [marker-id : i64 (ci.intern text)]
-    (set! (array-ref tc-intern-marker-caches slot) marker-id)
-    (set! (array-ref tc-intern-marker-generations slot) generation)
-    marker-id))
-
-(defmacro (tc-intern-cached-marker-id [slot : Expr] [text : Expr]) : Expr
-  `(let
-    [generation : i64 (ci.intern-generation)]
-    (if (= (array-ref tc-intern-marker-generations ,slot) generation)
-      (array-ref tc-intern-marker-caches ,slot)
-      (tc-intern-cached-marker-id-fill ,slot ,text generation))))
-
 ;; Set when a call argument is typed as a borrowed temporary, so the call can
 ;; check its temporaries afterwards without classifying every argument
 ;; (`tc-call-temporary-borrow-scope-exit`).
@@ -39689,16 +39654,13 @@
   cbi.compiler-builtin-id-tc-active-region)
 
 (define (tc-signature-lifetime-marker-id) : i64
-  (tc-intern-cached-marker-id 0 "\n__typelisp_signature_lifetime_marker"))
+  cbi.compiler-builtin-id-tc-signature-lifetime)
 
 (define (tc-call-temporary-lifetime-id) : i64
-  (tc-intern-cached-marker-id 1 "<temporary>"))
+  cbi.compiler-builtin-id-tc-temporary-lifetime)
 
 (define (tc-unconstrained-lifetime-id) : i64
-  (tc-intern-cached-marker-id 2 (tc-unconstrained-lifetime-name)))
-
-(define (tc-unconstrained-lifetime-name) : String
-  "\n__typelisp_unconstrained_lifetime")
+  cbi.compiler-builtin-id-tc-unconstrained-lifetime)
 
 (define (tc-cleanup-owner-marker-id) : i64
   cbi.compiler-builtin-id-tc-cleanup-owner)
@@ -40993,11 +40955,11 @@
     [(No) false]))
 
 (define (tc-lambda-level-marker-id) : i64
-  (tc-intern-cached-marker-id 3 "\n__typelisp_lambda_level_marker"))
+  cbi.compiler-builtin-id-tc-lambda-level)
 
 ;; Bound in the scope a spawn task body is checked in.
 (define (tc-spawn-task-marker-id) : i64
-  (tc-intern-cached-marker-id 5 "\n__typelisp_spawn_task_marker"))
+  cbi.compiler-builtin-id-tc-spawn-task)
 
 ;; How many lambda bodies enclose the scope ENV (#9098): a lambda body binds
 ;; its level as the length of a marker array type.
@@ -60416,7 +60378,7 @@
   0)
 
 (define (tc-invalidate-marker-id) : i64
-  (tc-intern-cached-marker-id 4 "\n__typelisp_invalidate_marker"))
+  cbi.compiler-builtin-id-tc-invalidate)
 
 ;; The (lifetime, parameter) pairs of a parameter list's `:invalidate` effects.
 (define (tc-param-list-invalidate-pairs [params : (& params ast.AstParamList)]) : ast.AstLifetimeList
@@ -67437,10 +67399,12 @@
     [i : i64 0]
     [ok : bool (> n 0)]
     ;; Compiler-private names are implementation details, not useful fixes.
-    (if (and
-      (> n 1)
-      (string.char-eq (string.string-ref name 0) '_')
-      (string.char-eq (string.string-ref name 1) '_'))
+    (if (or
+      (and (> n 0) (string.char-eq (string.string-ref name 0) '\n'))
+      (and
+        (> n 1)
+        (string.char-eq (string.string-ref name 0) '_')
+        (string.char-eq (string.string-ref name 1) '_')))
       (set! ok false)
       unit)
     (while (and ok (< i n))
@@ -70205,8 +70169,6 @@
           [text : String (tc-env-key-name-text key)]
           (and
             (> (string.string-length (& text)) 0)
-            (not (tc-string-prefix? (& text) "__"))
-            (not (tc-string-prefix? (& text) " "))
             (not (tc-string-prefix? (& text) "\n"))))
         (not (tc-type-carries-own-lifetime? (& ty) key))
         (tc-name-lexically-bound-id? env key)
@@ -97635,7 +97597,7 @@
 ;; step, so one portable name serves every form. The leading newline makes it
 ;; unspellable in user source, matching `tc-scratch-region-name-prefix`.
 (define (tc-clone-out-result-name) : i64
-  (ci.intern "\n__tl-scratch-result"))
+  cbi.compiler-builtin-id-tc-scratch-result)
 
 (define (tc-scratch-region-id? [region : i64]) : bool
   (and
@@ -159091,7 +159053,6 @@
   (compiler-typecheck-reset-file-state-for-job! (tc-serial-job-state)))
 
 (define (compiler-typecheck-reset-intern-owned-state!) : unit
-  (set! (array-ref tc-intern-marker-generations 0) -1)
   (tc-source-dotted-alias-key-cache-reset!)
   (tc-source-dotted-full-path-key-cache-reset!)
   (tc-source-qualified-variant-key-cache-reset!))

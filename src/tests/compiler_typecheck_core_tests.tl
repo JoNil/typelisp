@@ -6663,6 +6663,7 @@
 (cfg
   test
   (define (tc-type-env-scoped-job-isolation-smoke?) : bool
+    (cbi.compiler-builtin-initialize-for-parse!)
     (let
       [job-a : tc_core.TcJobState (tc_core.tc-job-state-new)]
       [job-b : tc_core.TcJobState (tc_core.tc-job-state-new)]
