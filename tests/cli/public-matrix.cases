@@ -683,7 +683,7 @@ sh rm "{{dir}}/wrap/vendor/libffi_add7.a" && ar rcs "{{dir}}/wrap/vendor/libffi_
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target linux-x86_64 --opt-level 0
 stderr empty
 stdout match ^Built .*/app/target/dev/wrap_app$
-stdout contains Fresh {{dir}}/wrap/target/dev/libwrap.a
+stdout contains Fresh {{dir}}/wrap/target/dev/deps/libwrap.a
 stdout not-contains wrap.tlci
 stdout not-contains wrap_app.tlci
 test -s "{{dir}}/wrap/target/dev/wrap.tli"
@@ -698,13 +698,13 @@ run run --manifest-path "{{dir}}/app/typelisp.pkg" --release
 exit 42
 stderr empty
 step propagated-release-doctest
-sh mv "{{dir}}/wrap/target/dev/libwrap.a" "{{dir}}/wrap/target/dev/libwrap.saved"
-sh printf 'CORRUPT' > "{{dir}}/wrap/target/dev/libwrap.a"
+sh mv "{{dir}}/wrap/target/dev/deps/libwrap.a" "{{dir}}/wrap/target/dev/deps/libwrap.saved"
+sh printf 'CORRUPT' > "{{dir}}/wrap/target/dev/deps/libwrap.a"
 run doc --test --manifest-path "{{dir}}/app/typelisp.pkg" --release
 stderr empty
 stdout contains Doc tests passed: 1 example(s)
-test "$(cat "{{dir}}/wrap/target/dev/libwrap.a")" = CORRUPT
-sh mv -f "{{dir}}/wrap/target/dev/libwrap.saved" "{{dir}}/wrap/target/dev/libwrap.a"
+test "$(cat "{{dir}}/wrap/target/dev/deps/libwrap.a")" = CORRUPT
+sh mv -f "{{dir}}/wrap/target/dev/deps/libwrap.saved" "{{dir}}/wrap/target/dev/deps/libwrap.a"
 step propagated-dev-doctest
 run doc --test --manifest-path "{{dir}}/app/typelisp.pkg"
 stderr empty
@@ -1135,8 +1135,8 @@ not-contains {{o2b}}
 step selfhost-build-package-worker-opt-default
 run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata selfhost_opt_worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9
 stderr empty
-test -f "{{dir}}/worker/target/dev/selfhost_opt_worker.s"
-in file {{dir}}/worker/target/dev/selfhost_opt_worker.s
+test -f "{{dir}}/worker/target/dev/deps/selfhost_opt_worker.s"
+in file {{dir}}/worker/target/dev/deps/selfhost_opt_worker.s
 contains {{o0}}
 not-contains {{o2a}}
 not-contains {{o2b}}
@@ -1208,8 +1208,8 @@ sh rm -rf "{{dir}}/worker/target"
 step selfhost-build-package-worker-opt-before-profile
 run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata selfhost_opt_worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9 --opt-level 2 --profile dev
 stderr empty
-test -f "{{dir}}/worker/target/dev/selfhost_opt_worker.s"
-in file {{dir}}/worker/target/dev/selfhost_opt_worker.s
+test -f "{{dir}}/worker/target/dev/deps/selfhost_opt_worker.s"
+in file {{dir}}/worker/target/dev/deps/selfhost_opt_worker.s
 contains-any {{o2a}} || {{o2b}}
 not-contains {{o0}}
 sh rm -rf "{{dir}}/optpkg/target"

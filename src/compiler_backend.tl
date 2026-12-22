@@ -21553,28 +21553,6 @@
                     total))
                 (Array (compiler_ir_types.CompilerIrBlockSeq out sn)))))])]))
 
-;; Exclude formals whose incoming slots can be overwritten or exposed by
-;; address. Copying a scalar value out of its slot leaves the home intact.
-(define (compiler-backend-dwarf-uncertain-formals!
-  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
-  [uncertain : (&mut (__tl_dyn-array bool))]) : unit
-  (match blocks
-    [(Array seq)
-      (for [b (iterator.range 0 seq.len)]
-        (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
-          [(Block _ instrs)
-            (for [i (iterator.range 0 instrs.len)]
-              (let
-                [ins : (& blocks compiler_ir_types.CompilerIrInstr)
-                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)]
-                [var : i64
-                  (match ins
-                    [(AddrOf _ src _) src]
-                    [_ (compiler_ir_types.compiler-ir-instr-dst-or ins -1)])]
-                (when
-                  (and (>= var 0) (< var (array-length uncertain)))
-                  (set! (array-ref uncertain var) true))))]))]))
-
 (defstruct CompilerBackendDwarfParameterHome
   (first i64)
   (second i64)
@@ -21590,37 +21568,11 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [backend-state : be_state.CompilerBackendState]) : CompilerBackendDwarfParameterHome
   (let
-    [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
-      (& (array-ref graph.nodes type-id))]
-    [struct? (= node.kind compiler_ir_types.compiler-debug-type-struct)]
-    [scalar?
-      (and
-        (= node.kind compiler_ir_types.compiler-debug-type-scalar)
-        (> (be_scalar.compiler-backend-dwarf-scalar-encoding (& node.name)) 0))]
-    [pointer?
-      (and
-        (= node.kind compiler_ir_types.compiler-debug-type-pointer)
-        (let
-          [target (& (array-ref graph.nodes node.target))]
-          (=
-            (if (= target.kind compiler_ir_types.compiler-debug-type-forward)
-              (__tl-project-field (array-ref graph.nodes target.target) kind)
-              target.kind)
-            compiler_ir_types.compiler-debug-type-struct)))]
+    [group? (be_facts.compiler-backend-group-var? backend-state var)]
     [indirect : i64
-      (if (and struct? (= node.register-words 0))
-        1
-        0)]
-    (unless
-      (or scalar? pointer? (and struct? (> node.size 0)))
-      (return (CompilerBackendDwarfParameterHome 0 0 0)))
-    (let
-      [group? (be_facts.compiler-backend-group-var? backend-state var)]
-      (when
-        (if (and struct? (= node.register-words 2))
-          (not group?)
-          group?)
-        (return (CompilerBackendDwarfParameterHome 0 0 0)))
+      (be_scalar.compiler-backend-dwarf-parameter-indirect graph type-id group?)]
+    (if (< indirect 0)
+      (CompilerBackendDwarfParameterHome 0 0 0)
       (match (be_operand.compiler-backend-emit-assignment-lookup
         backend-state
         assignments
@@ -21676,16 +21628,18 @@
       [uncertain : (__tl_dyn-array bool) (__tl_make-array bool extent)]
       (when
         (> extent 0)
-        (compiler-backend-dwarf-uncertain-formals! blocks (&mut uncertain)))
+        (be_scalar.compiler-backend-dwarf-uncertain-formals!
+          blocks
+          (&mut uncertain)))
       (for [i (iterator.range 0 params.len)]
         (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
           [(Param name _ var)
             (let
               [type-id
-                (cond
-                  [(< i (array-length types)) (array-ref types i)]
-                  [(string.is-string-prefix-at name "$" 0) -1]
-                  [else -2])]
+                (be_scalar.compiler-backend-dwarf-parameter-type
+                  (& types)
+                  i
+                  name)]
               [home : CompilerBackendDwarfParameterHome
                 (match (& graph)
                   [(Graph graph)
@@ -26251,6 +26205,53 @@ tl_shared_object_init:
     .size tl_shared_object_init, . - tl_shared_object_init
 "))
 
+(define (compiler-backend-c-export?
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)])
+  (:cold) : bool
+  (for [i (iterator.range 0 externs.len)]
+    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
+      [(Extern _ _ _ _ (C) _ _ provided _ _ _ _) (when provided (return true))]
+      [_ unit]))
+  false)
+
+;; Run CALLS, the initializers of a library with a C export, when its image
+;; loads (#12406); "" without either. The table slot, GCC priority 101 or MSVC
+;; `init_seg(lib)`, precedes ordinary C and C++ constructors, which may already
+;; call an export. `_tl_start` never ran, so the constructor saves `main`'s
+;; arguments, which glibc passes to it, in cells that yield to an executable's own.
+;; Only this object defines them: a library without a constructor that reads them
+;; fails to link instead of finding none. The thread has no current arena either:
+;; the runtime member installs one if some reference already linked it. That
+;; reference is weak, so the initializer itself never needs `libstdlib.a`. Nothing
+;; reads the last two slots: only glibc defines the first and only the startup files
+;; the second, so an ELF object does not link where the constructor would not run.
+;; The loader always runs a shared object's, so that model omits the second.
+;; Windows has no runtime member, so no C program links an allocating library
+;; there. `__xc_a` keeps a COFF object from linking without the CRT that walks
+;; the table.
+(define (compiler-backend-library-init
+  [target : be_state.CompilerBackendTarget]
+  [shared-object? : bool]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
+  [calls : (& str)])
+  (:cold) : String
+  (cond
+    [(or (string.eq calls "") (not (compiler-backend-c-export? externs))) ""]
+    [(be_state.compiler-backend-target-elf? target)
+      (str_cat.str-cat
+        "    .section .init_array.00101,\"aw\",@init_array\n    .balign 8\n    .quad tl_library_init\n    .section .bss.tl_host_args,\"aw\",@nobits\n    .balign 8\n    .weak __tl_argc\n__tl_argc:\n    .zero 8\n    .weak __tl_argv\n__tl_argv:\n    .zero 8\n    .weak __tl_envp\n__tl_envp:\n    .zero 8\n    .data\n    .balign 8\n.L_tl_library_init_host:\n    .weak tl_host_arena_init\n    .quad tl_host_arena_init, __tl_argc, __tl_argv, __tl_envp, gnu_get_libc_version"
+        (if shared-object?
+          ""
+          ", _init")
+        "\n    .text\ntl_library_init:\n    subq $8, %rsp\n    movslq %edi, %rdi\n    movq .L_tl_library_init_host+8(%rip), %rax\n    movq %rdi, (%rax)\n    movq .L_tl_library_init_host+16(%rip), %rax\n    movq %rsi, (%rax)\n    movq .L_tl_library_init_host+24(%rip), %rax\n    movq %rdx, (%rax)\n    movq .L_tl_library_init_host(%rip), %rax\n    testq %rax, %rax\n    je .L_tl_library_init_calls\n    call *%rax\n.L_tl_library_init_calls:\n"
+        calls
+        "    addq $8, %rsp\n    ret\n")]
+    [else
+      (str_cat.str-cat
+        "    .section .rdata,\"dr\"\n    .balign 8\n    .quad __xc_a\n    .section .CRT$XCL,\"dr\"\n    .balign 8\n    .quad tl_library_init\n    .text\n.seh_proc tl_library_init\ntl_library_init:\n    pushq %rsi\n    .seh_pushreg %rsi\n    pushq %rdi\n    .seh_pushreg %rdi\n    subq $8, %rsp\n    .seh_stackalloc 8\n    .seh_endprologue\n"
+        calls
+        "    addq $8, %rsp\n    popq %rdi\n    popq %rsi\n    ret\n    .seh_endproc\n")]))
+
 ;; Emit a full program for `target`. Windows x64 has ABI-correct user function
 ;; entry/calls and target-specific runtime helpers.
 ;; Backend entry points come in two flavors: the original
@@ -26728,6 +26729,24 @@ tl_shared_object_init:
                                           target-policy.shared-object)))
                                     "")))
                               (cond
+                                ;; An archive member's globals belong to the
+                                ;; wrappers among the startup symbols.
+                                [(be_state.compiler-backend-state-library-object?
+                                    backend-state)
+                                  (compiler-backend-library-init
+                                    target
+                                    target-policy.shared-object
+                                    externs
+                                    (&
+                                      (if (be_state.compiler-backend-state-no-entry?
+                                        backend-state)
+                                        (be_data.compiler-backend-global-initializers
+                                          type-segment-bases
+                                          target
+                                          globals
+                                          program-index)
+                                        (be_data.compiler-backend-startup-init-calls
+                                          backend-state))))]
                                 [(not emit-entry) ""]
                                 [target-policy.shared-object
                                   (compiler-backend-shared-object-init
@@ -26874,6 +26893,22 @@ tl_shared_object_init:
             (compiler_diagnostic.compiler-diagnostic-at-start
               ""
               (compiler-backend-shared-object-target-message target))))))
+    ;; Nothing runs an initializer in a raw image, so its global would read 0.
+    (when
+      pic-emit?
+      (match (& program)
+        [(Program globals _ _ _)
+          (for [i (iterator.range 0 globals.len)]
+            (match (compiler_ir_types.compiler-ir-global-seq-borrow globals i)
+              [(Global name _ (RuntimeGlobal _) _)
+                (return
+                  (Err
+                    (compiler-backend-pic-error
+                      (str_cat.str-cat
+                        "backend: --pic cannot initialize global `"
+                        (compiler_ir_types.compiler-ir-symbol-text name)
+                        "` at startup; give it a constant initializer"))))]
+              [_ unit]))]))
     (be_state.compiler-backend-state-set-library-object!
       backend-state
       (and (not emit-entry) (not pic-emit?)))
@@ -28452,6 +28487,13 @@ tl_shared_object_init:
         copied
         (- (string.string-length text) copied)))))
 
+(define (compiler-backend-pic-error [message : String])
+  (:cold) : (Box compiler_diagnostic.CompilerDiagnostic)
+  (box
+    (compiler_diagnostic.compiler-diagnostic-emission
+      (PicExternal)
+      (compiler_diagnostic.compiler-diagnostic-at-start "" message))))
+
 (define (compiler-backend-pic-asm
   [final-text : (& str)]
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackendPic
@@ -28463,12 +28505,8 @@ tl_shared_object_init:
           rows))]
     [(ExternalSymbol)
       (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-emission
-            (PicExternal)
-            (compiler_diagnostic.compiler-diagnostic-at-start
-              ""
-              (string.copy (& compiler-backend-pic-extern-message))))))]
+        (compiler-backend-pic-error
+          (string.copy (& compiler-backend-pic-extern-message))))]
     [(Err message)
       (Err
         (box
@@ -28502,37 +28540,6 @@ tl_shared_object_init:
     [final-text
       (compiler-backend-whole-text-finish (text_buf.render buf) target)]
     (compiler-backend-pic-asm (& final-text) target)))
-
-(define (compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendPic
-  (let
-    [problem : String
-      (compiler-backend-state-authorize-return-storage!
-        backend-state
-        pools
-        program
-        target)]
-    (if (> (string.string-length problem) 0)
-      (be_state.ResultCompilerBackendPic.Err
-        (be_state.compiler-backend-return-storage-authority-diagnostic problem))
-      (compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-        backend-state
-        (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
-        program
-        target
-        mode
-        spans
-        emit-entry
-        crt-entry
-        profile-state))))
 
 (define (compiler-backend-emit-source-pic-for-target
   [src : String]
