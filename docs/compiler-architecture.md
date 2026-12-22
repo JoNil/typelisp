@@ -225,9 +225,10 @@ thread the null arena `_tl_start` would have installed and saves the program
 arguments, which glibc passes to every constructor. `stdlib.env` and
 `stdlib.args` read those. A TypeLisp executable that enters through the C
 runtime defines its own `tl_host_arena_init`, because an archive it links as a
-native library runs its constructor first. The constructor refers to it weakly: a library that allocates already links the runtime member through
-`tl_alloc`, and one that does not still links without `libstdlib.a`. Windows has no
-runtime member, so there a C program cannot link an allocating library yet.
+native library runs its constructor first. The constructor refers to it weakly:
+a library that allocates already links the runtime member through `tl_alloc`,
+and one that does not still links without `libstdlib.a`. Windows has no runtime
+member, so there a C program cannot link an allocating library yet.
 
 The [sysroot resolver](../src/tli_cli_core.tl) resolves the requested target
 before opening a TLI catalog. In automatic mode an absent foreign target

@@ -129,6 +129,9 @@ an undefined `tl_` or `__tl_` symbol. One that needs none of it may link, and
 then works, as `env.var-exists?` does at `-O2`. On Linux a C program whose
 library uses `stdlib.env` or `stdlib.args` needs glibc; with musl it crashes. A
 `bin` that links the library still initializes each global once.
+Libraries linked into one C program need distinct package names: symbols are named
+by package and module, so two packages with one name can silently share code and
+initializers.
 
 Package `build`, `run`, `check`, `test`, `lint`, and `doc` accept
 `--profile dev|release`. `--release` is shorthand for `--profile release`.
