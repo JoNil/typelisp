@@ -830,7 +830,7 @@ profile crt/crtn.o | crt 4
     (add-cli! (&mut facts) (nlf.NativeLinkKind.RawArg) "--link-arg" "-x" 1)
     (expect-text
       (lower.link-fault (& facts) false)
-      "Error: native link input: more than 8192 declarations"
+      "Error: native link input: more than 2048 declarations"
       "one row more")
     (match (lower.lower
       (& facts)
@@ -841,7 +841,7 @@ profile crt/crtn.o | crt 4
       [(Err why)
         (expect-text
           why
-          "a native link takes at most 8192 inputs"
+          "a native link takes at most 2048 inputs"
           "one row more")])))
 
 (test
@@ -872,3 +872,191 @@ profile crt/crtn.o | crt 4
       (test.assert-true
         (< (- (events.peak-rss-kib 0) before) 1048576)
         "less than 1 GiB"))))
+
+;; `app` depends on `two`, whose search path is `../lib`. `app` and `two` are
+;; the directories as one working directory names them.
+(define (sibling-facts [app : (& str)] [two : (& str)]) : nlf.NativeLinkFacts
+  (let
+    [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (set! facts.root-package "app")
+    (set! facts.root-path (str_cat.str-cat app "typelisp.pkg"))
+    (add!
+      (&mut facts)
+      (nlf.NativeLinkKind.SearchPath)
+      (str_cat.str-cat two "../lib")
+      (nlf.NativeLinkOrigin.Package
+        "two"
+        (str_cat.str-cat two "typelisp.pkg")
+        (nlf.NativeLinkPlatform.AllTargets)
+        0))
+    facts))
+
+(test
+  native-link-lower-bytes-ignore-the-working-directory
+  (let
+    [links : (__tl_dyn-array lower.Lowered)
+      (__tl_make-array
+        (linked (& (sibling-facts "/co/app/" "/co/two/")) "main.o")
+        (linked (& (sibling-facts "" "../two/")) "main.o")
+        (linked (& (sibling-facts "../" "../../two/")) "main.o")
+        (linked (& (sibling-facts "app/" "app/../two/")) "main.o"))]
+    (for [i (iterator.range 0 (array-length links))]
+      (test.assert-true
+        (string.contains
+          (& (schedule-text (& (array-ref links i))))
+          "dir package.two:..:lib | app -> two package.two/typelisp.pkg")
+        (schedule-text (& (array-ref links i))))
+      (test.assert-true
+        (same-bytes? (& (array-ref links 0)) (& (array-ref links i)))
+        (str_cat.str-cat "spelling " (string.int->string i)))))
+  (expect-text
+    (ids true ".." "..\\..\\two" (__tl_make-array "..\\..\\lib" "..\\x" "x"))
+    "p:..:lib root:x invocation:x "
+    "a root directory above"))
+
+(define (archive-facts [path : (& str)]) : nlf.NativeLinkFacts
+  (let
+    [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (add-cli! (&mut facts) (nlf.NativeLinkKind.Archive) "--archive" path 1)
+    facts))
+
+(test
+  native-link-lower-splits-files-by-the-targets-rules
+  ;; On Linux it is one file name, which no manifest path can hold.
+  (match (lower.lower
+    (& (archive-facts "out\\l.a"))
+    (c-profile)
+    (n.DynamicExecutable)
+    (& (__tl_make-array (string.copy "main.o"))))
+    [(Ok value) (test.assert-true false (schedule-text (& value)))]
+    [(Err why) (test.assert-true (string.contains (& why) "event.input") why)])
+  (for [windows (iterator.range 0 2)]
+    (let
+      [value : lower.Lowered
+        (lowered
+          (&
+            (archive-facts
+              (if (= windows 0)
+                "out\\l.a"
+                "out/l.a")))
+          (profiles.freestanding-profile (n.WindowsX86_64))
+          (n.FreestandingStaticExecutable)
+          "main.obj")]
+      (test.assert-true
+        (string.contains
+          (& (schedule-text (& value)))
+          "file invocation:out/l.a | cli 0")
+        (schedule-text (& value)))
+      (test.assert-true
+        (string.eq (& (array-ref value.roots 1).host-path) "out")
+        "the archive's directory")))
+  ;; The entry file `w\main.tl` is in the working directory.
+  (let
+    [facts : nlf.NativeLinkFacts (extern-facts "w\\main.tl")]
+    (set! facts.root-path "w\\main.tl")
+    (test.assert-true
+      (string.contains
+        (& (schedule-text (& (linked (& facts) "main.o"))))
+        "extern source:w_92_main.tl f")
+      (schedule-text (& (linked (& facts) "main.o"))))))
+
+;; The most rows and bytes `link-fault` takes: each row has a directory of its
+;; own, whose id has the length of all others. Every byte of `~` takes five.
+(define (largest-facts [packages? : bool]) : nlf.NativeLinkFacts
+  (let
+    [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    [each : i64 (/ lower.max-total-bytes lower.max-rows)]
+    (for [i (iterator.range 0 lower.max-rows)]
+      (let
+        [name : String (string.int->string (+ 100000 i))]
+        (if packages?
+          (add!
+            (&mut facts)
+            (nlf.NativeLinkKind.SearchPath)
+            (str_cat.str-cat (& name) "/" (repeated "~" (/ (- each 60) 6)))
+            ;; `package.<name>` is as long as the search path's id.
+            (nlf.NativeLinkOrigin.Package
+              (str_cat.str-cat (& name) (repeated "n" (* 5 (/ (- each 60) 6))))
+              (str_cat.str-cat (& name) "/typelisp.pkg")
+              (nlf.NativeLinkPlatform.AllTargets)
+              0))
+          (add-cli!
+            (&mut facts)
+            (nlf.NativeLinkKind.SearchPath)
+            "--link-search"
+            (& (str_cat.str-cat (& name) (repeated "~" (- each 6))))
+            i))))
+    facts))
+
+(test
+  native-link-lower-largest-inputs-lower
+  (for [packages (iterator.range 0 2)]
+    (let
+      [facts : nlf.NativeLinkFacts (largest-facts (= packages 1))]
+      (expect-text (lower.link-fault (& facts) false) "" "within the limits")
+      (test.assert-i64-eq
+        (array-length (linked (& facts) "main.o").input.manifest.roots)
+        (+ 1 (* lower.max-rows (+ packages 1)))
+        "the object, each directory and each package have a root"))))
+
+(test
+  native-link-lower-largest-archive-lowers
+  (let
+    [members : (__tl_dyn-array String)
+      (__tl_make-array String lower.max-members)]
+    (for [i (iterator.range 0 lower.max-members)]
+      (set!
+        (array-ref members i)
+        (str_cat.str-cat "d" (string.int->string i) "/m.o")))
+    (match (lower.lower
+      (& (nlf.native-link-facts-empty))
+      (profiles.freestanding-profile (n.LinuxX86_64))
+      (n.StaticArchive)
+      (& members))
+      [(Ok value)
+        (test.assert-i64-eq
+          (array-length value.roots)
+          lower.max-members
+          "each member's directory has a root")]
+      [(Err why) (test.assert-true false why)])))
+
+(test
+  native-link-fault-counts-the-paths-that-declare-a-row
+  (for [case (iterator.range 0 4)]
+    (let
+      [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+      [half : String (repeated "d" (/ lower.max-total-bytes 2))]
+      (for [row (iterator.range 0 2)]
+        (add!
+          (&mut facts)
+          (nlf.NativeLinkKind.Library)
+          "x"
+          (match case
+            [0 (nlf.NativeLinkOrigin.Extern "" (string.copy (& half)))]
+            [1 (nlf.NativeLinkOrigin.Extern (string.copy (& half)) "")]
+            [2
+              (nlf.NativeLinkOrigin.Package
+                "p"
+                (string.copy (& half))
+                (nlf.NativeLinkPlatform.AllTargets)
+                row)]
+            [_ (nlf.NativeLinkOrigin.Cli "--link-lib" row)])))
+      (when (= case 3) (set! facts.root-path (string.copy (& half))))
+      (test.assert-true
+        (string.contains
+          (& (lower.link-fault (& facts) false))
+          "exceeds the size limit of all link inputs")
+        (str_cat.str-cat "case " (string.int->string case))))))
+
+(test
+  native-link-lower-leaves-a-deep-directory-in-bounded-memory
+  (let
+    [before : i64 (events.peak-rss-kib 0)]
+    [deep : String (str_cat.str-cat "/co/" (repeated "d/" 2000))]
+    (expect-text
+      (ids false "/r" (& deep) (__tl_make-array "/co/lib"))
+      (str_cat.str-cat "p" (repeated ":.." 2000) ":lib ")
+      "two thousand directories up")
+    (test.assert-true
+      (< (- (events.peak-rss-kib 0) before) 131072)
+      "less than 128 MiB")))
