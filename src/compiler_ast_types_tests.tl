@@ -5,6 +5,7 @@
 (import compiler_intern as ci)
 (cfg test (import compiler_intern_tests as intern_tests))
 (import compiler_builtin_ids as cbi)
+(cfg test (import compiler_dirty_arena_test_support as dirty_support))
 (cfg test (import stdlib.io))
 (import stdlib.arena)
 (import stdlib.string)
@@ -1552,6 +1553,615 @@
       step6-ok
       active-before-restore
       active-after-restore)))
+
+;; The tests below extend the truncation at the end of the lifecycle above to
+;; whole pools. One pool is dirtied and reused: its new segments, slot tables,
+;; index and child lists come from a dirty arena, a first generation of nodes
+;; crosses a segment boundary, and the cursors are truncated before a second
+;; generation is pushed over the same slots. The reference pool gets the second
+;; generation alone, on zero-filled segments.
+(cfg
+  test
+  (defstruct AstDirtyPools
+    (span dirty_support.TestDirtyArenaSpan)
+    (pools ast.AstNodePoolContext)
+    (expr-storage i64)
+    (type-storage i64)))
+
+(cfg
+  test
+  (define (ast-dirty-pools-new [pattern : u8]) : AstDirtyPools
+    (let
+      [span : dirty_support.TestDirtyArenaSpan
+        (dirty_support.test-dirty-arena-span 4194304 pattern)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 1 1)]
+      [cell : (MutPtr ast.AstExprNodePoolState)
+        (ast.ast-expr-pool-cell-ptr pools.expr-pool)]
+      [cursor : (MutPtr ast.AstTypePoolCursor)
+        (ast-type-node-pool-test-cursor
+          (& (ast.ast-type-pool-cell-read pools.type-pool)))]
+      [expr-storage : i64
+        (unsafe
+          (deref cell).storage-arena)]
+      [type-storage : i64
+        (unsafe
+          (deref cursor).storage-arena)]
+      ;; Later segments and lists then reuse the dirty span.
+      (unsafe
+        (set! (deref cell).storage-arena span.arena)
+        (set! (deref cursor).storage-arena span.arena))
+      (AstDirtyPools span pools expr-storage type-storage))))
+
+(cfg
+  test
+  (define (ast-dirty-pools-release! [dirty : (& AstDirtyPools)]) : unit
+    (dirty_support.test-dirty-arena-release (& dirty.span))
+    (unsafe
+      ;; lint-allow: raw-arena-op -- the pool's first segments, detached above.
+      (arena.destroy (arena.from-raw-handle dirty.expr-storage))
+      ;; lint-allow: raw-arena-op -- the pool's first segments, detached above.
+      (arena.destroy (arena.from-raw-handle dirty.type-storage)))))
+
+;; Pushes `steps` types, allocating their lists in `storage`; `seed` keeps the
+;; generations apart.
+(cfg
+  test
+  (define (ast-dirty-push-types!
+    [storage : i64]
+    [pools : ast.AstNodePoolContext]
+    [steps : i64]
+    [seed : i64]) : unit
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle storage))
+      (ast-dirty-push-types-here! pools steps seed))))
+
+(cfg
+  test
+  (define (ast-dirty-push-types-here!
+    [pools : ast.AstNodePoolContext]
+    [steps : i64]
+    [seed : i64]) : unit
+    (let
+      [near : i64 (- (ast.ast-node-pool-context-type-len pools) 1)]
+      [cell : u64 (ast.ast-type-pool-cell-cursor pools.type-pool)]
+      (for [step (iterator.range 0 steps)]
+        (let
+          [items : (__tl_dyn-array i64) (__tl_make-array near 0 near)]
+          [node : ast.AstType
+            (match (% step 8)
+              [1 (Region (+ seed step) near)]
+              [2 (Ref (+ seed step) near)]
+              [3 (Tuple (ast.ast-type-pool-list-intern! cell (& items) 3))]
+              [4 (Func (ast.ast-type-pool-list-intern! cell (& items) 2) near)]
+              [5 (Array near (+ seed step))]
+              [6
+                (match (% (/ (+ seed step) 8) 4)
+                  [0 (I32)]
+                  [1 (Bool)]
+                  [2 (F64)]
+                  [_ (String)])]
+              [_ (Var (+ seed step))])]
+          (set! near (ast.ast-node-pool-context-type-push pools node)))))))
+
+;; Pushes expressions `from..to`. Kinds repeat every eight ids, shifted by
+;; `seed`: leaves, a cast, a child list grown in `storage`, a chain of nested
+;; wrappers and a wrapper around an older node, which may lie below a
+;; truncation mark.
+(cfg
+  test
+  (define (ast-dirty-push-exprs!
+    [storage : i64]
+    [pools : ast.AstNodePoolContext]
+    [from : i64]
+    [to : i64]
+    [seed : i64]) : unit
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle storage))
+      (ast-dirty-push-exprs-here! pools from to seed))))
+
+(cfg
+  test
+  (define (ast-dirty-push-exprs-here!
+    [pools : ast.AstNodePoolContext]
+    [from : i64]
+    [to : i64]
+    [seed : i64]) : unit
+    (let
+      [type-len : i64 (ast.ast-node-pool-context-type-len pools)]
+      (for [k (iterator.range from to)]
+        (let
+          [span : ast.AstSourceSpan (ast.ast-source-span (+ k seed) 1 k 9)]
+          [node : ast.AstExpr
+            (match (if (< k 9)
+              0
+              (% (+ k seed) 8))
+              [1 (Var (+ seed (+ k 100)))]
+              [2 (Spanned (- k 1) span)]
+              [3 (MacroExpansion (- k 1) seed 0)]
+              [4 (Spanned (- k 1) span)]
+              [5 (Cast (- k 1) (% (* k 7) type-len))]
+              [6
+                (let
+                  [children : ast.AstExprList (ast.ast-expr-list-new)]
+                  (for [back (iterator.range 1 10)]
+                    (ast.ast-expr-list-push (&mut children) (- k back)))
+                  (Begin children))]
+              [7 (Spanned (- k 7) span)]
+              [_ (Literal (ast.ast-lit-int (+ k seed)))])]
+          (dirty_support.test-dirty-require-i64-eq
+            (ast.ast-node-pool-context-expr-push pools node)
+            k
+            "expression ids continue from the cursor"))))))
+
+(cfg
+  test
+  (define (ast-dirty-list-eq?
+    [a : (& a ast.AstExprList)]
+    [b : (& b ast.AstExprList)]) : bool
+    (and
+      (= a.len b.len)
+      (<= a.len (ast.ast-expr-list-capacity a))
+      (all? [index (iterator.range 0 a.len)]
+        (=
+          (ast.ast-expr-list-get a index -1)
+          (ast.ast-expr-list-get b index -2))))))
+
+(cfg
+  test
+  (define (ast-dirty-expr-eq? [a : (& a ast.AstExpr)] [b : (& b ast.AstExpr)]) : bool
+    (match a
+      [(Var x)
+        (match b
+          [(Var y) (= x y)]
+          [_ false])]
+      [(Spanned x left)
+        (match b
+          [(Spanned y right) (and (= x y) (ast.ast-source-span-eq? left right))]
+          [_ false])]
+      [(MacroExpansion x p q)
+        (match b
+          [(MacroExpansion y r s) (and (= x y) (= p r) (= q s))]
+          [_ false])]
+      [(Cast x t)
+        (match b
+          [(Cast y u) (and (= x y) (= t u))]
+          [_ false])]
+      [(Begin xs)
+        (match b
+          [(Begin ys) (ast-dirty-list-eq? xs ys)]
+          [_ false])]
+      [(Literal (Int x _))
+        (match b
+          [(Literal (Int y _)) (= x y)]
+          [_ false])]
+      [_ false])))
+
+(cfg
+  test
+  (define (ast-dirty-maybe-span-eq?
+    [a : ast.AstMaybeSourceSpan]
+    [b : ast.AstMaybeSourceSpan]) : bool
+    (match a
+      [(Some left)
+        (match b
+          [(Some right) (ast.ast-source-span-eq? left right)]
+          [(No) false])]
+      [(No)
+        (match b
+          [(No) true]
+          [_ false])])))
+
+;; Whether every row, source view and unwrap answer below the cursor is the
+;; reference's and names only ids of the active pools.
+(cfg
+  test
+  (define (ast-dirty-check-exprs!
+    [actual : ast.AstNodePoolContext]
+    [expected : ast.AstNodePoolContext]) : unit
+    (let
+      [len : i64 (ast.ast-node-pool-context-expr-len actual)]
+      [type-len : i64 (ast.ast-node-pool-context-type-len actual)]
+      [bases : i64 (ast.ast-node-pool-context-expr-segment-bases (& actual))]
+      [expected-bases : i64
+        (ast.ast-node-pool-context-expr-segment-bases (& expected))]
+      [state : ast.AstExprNodePoolState
+        (ast.ast-expr-pool-cell-read actual.expr-pool)]
+      [expected-state : ast.AstExprNodePoolState
+        (ast.ast-expr-pool-cell-read expected.expr-pool)]
+      (dirty_support.test-dirty-require-i64-eq
+        len
+        (ast.ast-node-pool-context-expr-len expected)
+        "both expression cursors agree")
+      (for [id (iterator.range 0 len)]
+        (let
+          [node : ast.AstExpr
+            (ast.ast-node-pool-context-expr-get (& actual) id)]
+          [wanted : ast.AstExpr
+            (ast.ast-node-pool-context-expr-get (& expected) id)]
+          [children : ast.AstExprList (ast.ast-expr-ref-child-ids (& node))]
+          (dirty_support.test-dirty-require
+            (ast-dirty-expr-eq? (& node) (& wanted))
+            "a reused expression row holds the node pushed last")
+          (for [index (iterator.range 0 children.len)]
+            (let
+              [child : i64 (ast.ast-expr-list-get (& children) index -1)]
+              (dirty_support.test-dirty-require
+                (and (>= child 0) (< child len))
+                "every child id lies in the active pool")))
+          (match (& node)
+            [(Cast _ ty)
+              (dirty_support.test-dirty-require
+                (and (>= ty 0) (< ty type-len))
+                "every type id lies in the active pool")]
+            [_ unit])
+          (dirty_support.test-dirty-require
+            (ast-dirty-maybe-span-eq?
+              (ast.ast-expr-node-pool-state-view-span (& state) id)
+              (ast.ast-expr-node-pool-state-view-span (& expected-state) id))
+            "the view span is the reference's")
+          (dirty_support.test-dirty-require
+            (ast-dirty-maybe-span-eq?
+              (ast.ast-expr-node-pool-state-canonical-span (& state) id)
+              (ast.ast-expr-node-pool-state-canonical-span
+                (& expected-state)
+                id))
+            "the canonical span is the reference's")
+          (dirty_support.test-dirty-require-i64-eq
+            (ast.ast-expr-segment-bases-unwrapped-id bases id)
+            (ast.ast-expr-segment-bases-unwrapped-id expected-bases id)
+            "the unwrapped id is the reference's")))
+      (dirty_support.test-dirty-require
+        (ast-unwrap-memo-range-matches-naive? bases 0 len)
+        "the unwrap memo agrees with a walk of the reused rows")
+      (dirty_support.test-dirty-require
+        (ast.ast-expr-node-pool-state-span-oracle-ok? (& state))
+        "the span sidecar agrees with the reused rows"))))
+
+(cfg
+  test
+  (define (ast-dirty-type-list-eq?
+    [a-bases : i64]
+    [a : i64]
+    [b-bases : i64]
+    [b : i64]
+    [limit : i64]) : bool
+    (and
+      (ast.ast-type-list-store-valid? a-bases a)
+      (ast.ast-type-list-store-valid? b-bases b)
+      (=
+        (ast.ast-type-list-store-len a-bases a)
+        (ast.ast-type-list-store-len b-bases b))
+      (all? [index (iterator.range 0 (ast.ast-type-list-store-len a-bases a))]
+        (let
+          [item : i64 (ast.ast-type-list-store-get a-bases a index)]
+          (and
+            (>= item 0)
+            (< item limit)
+            (= item (ast.ast-type-list-store-get b-bases b index))))))))
+
+;; Row `id` of both pools. List ids may differ: truncation keeps the lists of
+;; the discarded generation. Every child id is below its parent's.
+(cfg
+  test
+  (define (ast-dirty-type-eq? [a-bases : i64] [b-bases : i64] [id : i64]) : bool
+    (let
+      [a : ast.AstType (ast.ast-type-segment-bases-get a-bases id)]
+      [b : ast.AstType (ast.ast-type-segment-bases-get b-bases id)]
+      (match (& a)
+        [(Tuple xs)
+          (match (& b)
+            [(Tuple ys) (ast-dirty-type-list-eq? a-bases xs b-bases ys id)]
+            [_ false])]
+        [(Func xs x)
+          (match (& b)
+            [(Func ys y)
+              (and
+                (= x y)
+                (< x id)
+                (ast-dirty-type-list-eq? a-bases xs b-bases ys id))]
+            [_ false])]
+        [(or (Region _ x) (Ref _ x) (Array x _))
+          (and (>= x 0) (< x id) (ast.ty-node-shallow-ref-eq? (& a) (& b)))]
+        [_ (ast.ty-node-shallow-ref-eq? (& a) (& b))]))))
+
+(cfg
+  test
+  (define (ast-dirty-check-types!
+    [actual : ast.AstNodePoolContext]
+    [expected : ast.AstNodePoolContext]) : unit
+    (let
+      [len : i64 (ast.ast-node-pool-context-type-len actual)]
+      [bases : i64 (ast.ast-node-pool-context-type-segment-bases actual)]
+      [expected-bases : i64
+        (ast.ast-node-pool-context-type-segment-bases expected)]
+      (dirty_support.test-dirty-require-i64-eq
+        len
+        (ast.ast-node-pool-context-type-len expected)
+        "both type cursors agree")
+      (for [id (iterator.range 0 len)]
+        (dirty_support.test-dirty-require
+          (ast-dirty-type-eq? bases expected-bases id)
+          "a reused type row holds the type pushed last")
+        (dirty_support.test-dirty-require-i64-eq
+          (cast (ast.ast-type-segment-bases-flags-get bases id) : i64)
+          (cast (ast.ast-type-segment-bases-flags-get expected-bases id) : i64)
+          "the flags are the reference's")))))
+
+;; The newest child list grew twice in the dirty span: its unused capacity
+;; still holds the pattern, and its length keeps reads inside the ids.
+(cfg
+  test
+  (define (ast-dirty-check-list-storage!
+    [span : (& span dirty_support.TestDirtyArenaSpan)]
+    [pools : ast.AstNodePoolContext]) : unit
+    (let
+      [id : i64 (- (ast.ast-node-pool-context-expr-len pools) 1)]
+      [found? : bool false]
+      (while (and (not found?) (>= id 0))
+        (match (ast.ast-node-pool-context-expr-get (& pools) id)
+          [(Begin children)
+            (let
+              [capacity : i64 (ast.ast-expr-list-capacity (& children))]
+              [tail : u64
+                (+
+                  (unsafe
+                    (ptr->int (ast.ast-expr-list-data-ptr (& children))))
+                  (cast (* children.len 8) : u64))]
+              (dirty_support.test-dirty-require-i64-eq
+                children.len
+                9
+                "the list holds nine ids")
+              (dirty_support.test-dirty-require-i64-eq
+                capacity
+                16
+                "the list grew from 4 to 16")
+              (dirty_support.test-dirty-require
+                (dirty_support.test-dirty-arena-range-matches?
+                  span
+                  tail
+                  (* (- capacity children.len) 8))
+                "unused list capacity holds the dirty pattern")
+              (dirty_support.test-dirty-require-i64-eq
+                (ast.ast-expr-list-get (& children) children.len -1)
+                -1
+                "a read past the length misses")
+              (set! found? true))]
+          [_ (-= id 1)]))
+      (dirty_support.test-dirty-require
+        found?
+        "the generation has a child list"))))
+
+;; Start of segment `segment` in the table at `bases`, whose biased entries
+;; count `row-bytes` per id.
+(cfg
+  test
+  (define (ast-dirty-segment-address
+    [bases : i64]
+    [segment : i64]
+    [segment-bytes : i64]) : u64
+    (cast
+      (+
+        (unsafe
+          (ptr-read (ptr-offset (int->ptr bases : (Ptr i64)) segment)))
+        (* segment segment-bytes))
+      : u64)))
+
+;; Nodes of a doomed generation rewritten in place, below the mark under the
+;; protected floor and above it, before the truncation.
+(cfg
+  test
+  (define (ast-dirty-rewrite! [pools : ast.AstNodePoolContext] [mark : i64]) : unit
+    (let
+      [len : i64 (ast.ast-node-pool-context-expr-len pools)]
+      [span : ast.AstSourceSpan (ast.ast-source-span 90001 2 90001 3)]
+      (ast.ast-node-protected-floor-set! mark)
+      (for [back (iterator.range 1 9)]
+        (when
+          (>= (- mark back) 0)
+          (ast.ast-node-pool-context-expr-set!
+            pools
+            (- mark back)
+            (& (ast.AstExpr.Var (+ 70000 back))))))
+      (for [ahead (iterator.range 16 200)]
+        (ast.ast-node-pool-context-expr-set!
+          pools
+          (+ mark ahead)
+          (&
+            (if (= (% ahead 3) 0)
+              (ast.AstExpr.Literal (ast.ast-lit-int ahead))
+              (ast.AstExpr.Spanned (- (+ mark ahead) (% ahead 11)) span)))))
+      (ast.ast-node-protected-restore!)
+      (ast.ast-node-protected-floor-set! 0)
+      (dirty_support.test-dirty-require-i64-eq
+        (ast.ast-node-pool-context-expr-len pools)
+        len
+        "a rewrite never moves the cursor"))))
+
+(cfg
+  test
+  (define (ast-dirty-pool-reuse-check!
+    [pattern : u8]
+    [expr-mark : i64]
+    [type-steps : i64]
+    [rewrite? : bool]) : unit
+    (let
+      [expr-size : i64 ast.ast-expr-node-pool-segment-size]
+      [home : i64 (arena.tl_arena_make)]
+      [expected : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities-in-arena
+          (* 2 expr-size)
+          (* 2 ast.ast-type-node-pool-segment-size)
+          home)]
+      [dirty : AstDirtyPools (ast-dirty-pools-new pattern)]
+      [actual : ast.AstNodePoolContext dirty.pools]
+      [bases : i64 (ast.ast-node-pool-context-expr-segment-bases (& actual))]
+      [type-bases : i64 (ast.ast-node-pool-context-type-segment-bases actual)]
+      ;; The prefix both pools keep.
+      [_prefix : unit
+        (begin
+          (ast-dirty-push-types! home expected type-steps 0)
+          (ast-dirty-push-types! dirty.span.arena actual type-steps 0)
+          (when
+            (> expr-mark 0)
+            (ast-dirty-push-exprs! home expected 0 expr-mark 0)
+            (ast-dirty-push-exprs! dirty.span.arena actual 0 expr-mark 0)))]
+      [type-mark : i64 (ast.ast-node-pool-context-type-len actual)]
+      ;; The discarded generation crosses both segment boundaries.
+      [_doomed : unit
+        (begin
+          (ast-dirty-push-types! dirty.span.arena actual 1200 100000)
+          (ast-dirty-push-exprs!
+            dirty.span.arena
+            actual
+            expr-mark
+            (+ expr-size 600)
+            3)
+          (when rewrite? (ast-dirty-rewrite! actual expr-mark)))]
+      [segment : u64 (ast-dirty-segment-address bases 1 (* expr-size 32))]
+      [type-segment : u64
+        (ast-dirty-segment-address
+          type-bases
+          1
+          (* ast.ast-type-node-pool-segment-size 24))]
+      (dirty_support.test-dirty-require
+        (and
+          (dirty_support.test-dirty-arena-contains?
+            (& dirty.span)
+            segment
+            (* expr-size 32))
+          (dirty_support.test-dirty-arena-contains?
+            (& dirty.span)
+            type-segment
+            (* ast.ast-type-node-pool-segment-size 24)))
+        "the second segments lie in the dirty span")
+      ;; Rows past the cursor still hold the pattern: the segment was handed
+      ;; out without initialization.
+      (dirty_support.test-dirty-require
+        (dirty_support.test-dirty-arena-range-matches?
+          (& dirty.span)
+          (+ segment (cast (* 600 32) : u64))
+          (* (- expr-size 600) 32))
+        "unwritten rows of the second segment hold the dirty pattern")
+      (ast.ast-node-pool-context-reset-to! actual expr-mark type-mark)
+      (ast.ast-node-pool-context-type-dedup-clear! expected)
+      ;; Nothing of the discarded generation is visible before the reuse.
+      (dirty_support.test-dirty-require
+        (match (ast.ast-expr-node-pool-state-view-span
+          (& (ast.ast-expr-pool-cell-read actual.expr-pool))
+          expr-mark)
+          [(No) true]
+          [_ false])
+        "a truncated id has no source view")
+      (ast-dirty-check-types! actual expected)
+      (ast-dirty-check-exprs! actual expected)
+      ;; The surviving generation, over the same slots.
+      (ast-dirty-push-types! home expected 1180 200000)
+      (ast-dirty-push-types! dirty.span.arena actual 1180 200000)
+      (ast-dirty-push-exprs! home expected expr-mark (+ expr-size 300) 0)
+      (ast-dirty-push-exprs!
+        dirty.span.arena
+        actual
+        expr-mark
+        (+ expr-size 300)
+        0)
+      (dirty_support.test-dirty-require
+        (and
+          (= (ast.ast-expr-pool-cursor-segments bases) 2)
+          (= segment (ast-dirty-segment-address bases 1 (* expr-size 32)))
+          (=
+            (ast.ast-type-pool-cursor-segment-count
+              (ast.ast-type-pool-cell-cursor actual.type-pool))
+            2)
+          (=
+            type-segment
+            (ast-dirty-segment-address
+              type-bases
+              1
+              (* ast.ast-type-node-pool-segment-size 24))))
+        "the surviving generation reuses both second segments")
+      (ast-dirty-check-types! actual expected)
+      (ast-dirty-check-exprs! actual expected)
+      (ast-dirty-check-list-storage! (& dirty.span) actual)
+      (ast-dirty-pools-release! (& dirty))
+      (ast.ast-node-pool-context-destroy-storage! expected)
+      (unsafe
+        ;; lint-allow: raw-arena-op -- the test owns the reference pool's arena.
+        (arena.destroy (arena.from-raw-handle home))))))
+
+(cfg
+  test
+  (test
+    compiler-ast-pool-dirty-truncate-and-reuse
+    (for [pattern (iterator.range 0 2)]
+      (let
+        [byte : u8
+          (if (= pattern 0)
+            (cast 0xA5 : u8)
+            (cast 0x01 : u8))]
+        ;; Below the boundary, on it, just past it, and a whole-pool reset.
+        (ast-dirty-pool-reuse-check! byte 16300 700 false)
+        (ast-dirty-pool-reuse-check! byte 16300 700 true)
+        (ast-dirty-pool-reuse-check! byte 16384 1100 true)
+        (ast-dirty-pool-reuse-check! byte 16390 700 false)
+        (ast-dirty-pool-reuse-check! byte 0 0 false)))))
+
+;; Field alignments are copied into uninitialized storage and padded: the
+;; padding and the exact copy never show the storage's old contents.
+(cfg
+  test
+  (test
+    compiler-ast-field-aligns-dirty-copy
+    (for [pattern (iterator.range 0 2)]
+      (let
+        [span : dirty_support.TestDirtyArenaSpan
+          (dirty_support.test-dirty-arena-span
+            4096
+            (if (= pattern 0)
+              (cast 0xA5 : u8)
+              (cast 0x01 : u8)))]
+        [wide : ast.AstStructRepr
+          (ast.ast-struct-repr-with-field-align
+            (ast.ast-struct-repr-with-field-align
+              (ast.ast-struct-repr-c-with 32 (ast.ast-no-field-aligns))
+              1
+              8)
+            6
+            16)]
+        [copy : ast.AstStructRepr (ast.ast-struct-repr-copy (& wide))]
+        (match (ast.ast-struct-repr-value-ref (& copy))
+          [(C align fields)
+            (begin
+              (dirty_support.test-dirty-require-i64-eq
+                align
+                32
+                "the struct alignment is copied")
+              (dirty_support.test-dirty-require-i64-eq
+                (ast.ast-field-aligns-len fields)
+                7
+                "the copy ends at the last declared field")
+              (dirty_support.test-dirty-require
+                (dirty_support.test-dirty-arena-contains?
+                  (& span)
+                  (unsafe
+                    (ptr->int (__tl_array-data fields.slots)))
+                  56)
+                "the copy lies in the dirty span"))]
+          [(Default)
+            (dirty_support.test-dirty-require
+              false
+              "an aligned struct keeps its layout")])
+        (for [field (iterator.range 0 9)]
+          (dirty_support.test-dirty-require-i64-eq
+            (ast.ast-struct-repr-field-declared-align (& copy) field)
+            (match field
+              [1 8]
+              [6 16]
+              [_ 0])
+            "only declared fields carry an alignment"))
+        (dirty_support.test-dirty-arena-release (& span))))))
 
 (define (compiler-ast-decl-unwrapped-ref-ok?) : bool
   (let
