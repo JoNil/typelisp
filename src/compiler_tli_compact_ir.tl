@@ -2568,7 +2568,7 @@
     -1
     (hydrate.tli-multi-gid-bundle-index
       multi
-      (array-ref facts.fn-summaries.slots slot).record-index)))
+      (hydrate.tli-hydrated-facts-fn-summary-at facts slot).record-index)))
 
 ;; The summary slot of archive symbol `link-id` when its owning bundle carries
 ;; `compact_ir`; `-1` otherwise.
@@ -2594,9 +2594,26 @@
       (return true)))
   false)
 
+;; The gid of the hydrated module that owns archive symbol `link-id`, or -1.
+;; `sym-to-mod` maps values and dispatches, whose summaries name no module; a
+;; function's summary does.
+(define (tli-startup-symbol-gid
+  [facts : (& hydrate.TliHydratedFacts)]
+  [sym-to-mod : (& i64_map.Map)]
+  [link-id : i64]) : i64
+  (match (i64_map.get sym-to-mod link-id)
+    [(LookupFound gid) gid]
+    [_
+      (let
+        [slot : i64
+          (hydrate.tli-hydrated-facts-fn-summary-slot-by-link facts link-id)]
+        (if (< slot 0)
+          -1
+          (hydrate.tli-hydrated-facts-fn-summary-at facts slot).record-index))]))
+
 (define (tli-build-startup-init-plan
   [multi : (& multi hydrate.TliMultiCatalog)]
-  [facts : (& hydrate.TliHydratedFacts)]
+  [facts : (& facts hydrate.TliHydratedFacts)]
   [functions : (& ir.CompilerIrFunctionSeq)]
   [globals : (& ir.CompilerIrGlobalSeq)]
   [externs : (& ir.CompilerIrExternSeq)]
@@ -2654,13 +2671,8 @@
                 (& (array-ref rec.global-inits k))))
             (+= next-init 1))
           (let
-            [fn-count : i64 (array-length rec.functions)]
+            [fn-count : i64 (tli.tli-record-fn-count rec)]
             [val-count : i64 (array-length rec.values)]
-            (for [fi (iterator.range 0 fn-count)]
-              (let
-                [id : i64
-                  (array-ref (array-ref facts.archive-symbols.slots pos) fi)]
-                (when (>= id 0) (i64_map.insert-ref! (&mut sym-to-mod) id mi))))
             (for [vi (iterator.range 0 val-count)]
               (unless
                 (array-ref rec.values vi).is-extern
@@ -2749,7 +2761,9 @@
                           (string.copy
                             (intern.intern-compat-state-str (& interns) lid)))]
                       [arch-id : i64 (hydrate.tli-hydrate-name (& arch))]
-                      (if (i64_map.contains? (& sym-to-mod) arch-id)
+                      (if (>=
+                        (tli-startup-symbol-gid facts (& sym-to-mod) arch-id)
+                        0)
                         (begin
                           (i64_map.insert-ref! (&mut cand-seen) sid 1)
                           (i64_vec.push-ref! (&mut cand-sids) sid)
@@ -2789,7 +2803,7 @@
                     [sid : i64
                       (array-ref
                         (array-ref facts.archive-symbols.slots pos)
-                        (+ (array-length rec.functions) vi))]
+                        (+ (tli.tli-record-fn-count rec) vi))]
                     (when
                       (and
                         (i64_map.contains? (& ref-syms) sid)
@@ -2830,8 +2844,9 @@
                   [cur : String (string.copy (& (array-ref bfs.slots cursor)))]
                   [cur-lid : i64 (hydrate.tli-hydrate-name (& cur))]
                   (+= cursor 1)
-                  (match (i64_map.get (& sym-to-mod) cur-lid)
-                    [(LookupFound mi)
+                  (match (tli-startup-symbol-gid facts (& sym-to-mod) cur-lid)
+                    [-1 unit]
+                    [mi
                       (let
                         [slot : i64
                           (tli-compact-ir-slot-by-link multi facts cur-lid)]
@@ -2840,7 +2855,9 @@
                             (>= slot 0)
                             (!=
                               (bit-and
-                                (array-ref facts.fn-summaries.slots slot).effect-flags
+                                (hydrate.tli-hydrated-facts-fn-summary-at
+                                  facts
+                                  slot).effect-flags
                                 tli.tli-fn-no-module-inits)
                               0))]
                         (unless
@@ -2855,14 +2872,14 @@
                             (when
                               (>= slot 0)
                               (let
-                                [eflags : i64
-                                  (array-ref facts.fn-summaries.slots slot).effect-flags]
-                                [ir-off : i64
-                                  (array-ref facts.fn-summaries.slots slot).inline-ir-offset]
-                                [ir-len : i64
-                                  (array-ref facts.fn-summaries.slots slot).inline-ir-len]
-                                [ir-sha : (Array u8 32)
-                                  (array-ref facts.fn-summaries.slots slot).inline-ir-sha256]
+                                [row
+                                  (hydrate.tli-hydrated-facts-fn-summary-at
+                                    facts
+                                    slot)]
+                                [eflags : i64 row.effect-flags]
+                                [ir-off : i64 row.inline-ir-offset]
+                                [ir-len : i64 row.inline-ir-len]
+                                [ir-sha : (Array u8 32) row.inline-ir-sha256]
                                 (when
                                   (and
                                     (!=
@@ -2917,10 +2934,12 @@
                                                     body.ir-body.extern-refs
                                                     ri).abi
                                                   0)
-                                                (not
-                                                  (i64_map.contains?
+                                                (<
+                                                  (tli-startup-symbol-gid
+                                                    facts
                                                     (& sym-to-mod)
-                                                    next-lid)))
+                                                    next-lid)
+                                                  0))
                                               (set! expanded? false)
                                               (match (i64_map.get
                                                 (& uncat-idx-by-lid)
@@ -2964,8 +2983,7 @@
                                 (for [k (iterator.range 0 init-count)]
                                   (when
                                     (array-ref mod-trans (+ base k))
-                                    (set! (array-ref needed k) true))))))))]
-                    [(LookupMissing) unit])))
+                                    (set! (array-ref needed k) true))))))))])))
               (let
                 [nc : i64 0]
                 (for [k (iterator.range 0 init-count)]
@@ -3112,7 +3130,7 @@
 
 (define (tli-hydrate-compact-ir-into-program!
   [multi : (& multi hydrate.TliMultiCatalog)]
-  [facts : (& hydrate.TliHydratedFacts)]
+  [facts : (& facts hydrate.TliHydratedFacts)]
   [pools : ast.AstNodePoolContext]
   [program : ir.CompilerIrProgram]
   [opt-level : i64]) : TliHydratedCompactProgram
@@ -3319,14 +3337,12 @@
                       (let
                         [target-name : i64 (i64_vec.get (& wl-names) cursor 0)]
                         [slot : i64 (i64_vec.get (& wl-slots) cursor 0)]
-                        [eflags : i64
-                          (array-ref facts.fn-summaries.slots slot).effect-flags]
-                        [ir-off : i64
-                          (array-ref facts.fn-summaries.slots slot).inline-ir-offset]
-                        [ir-len : i64
-                          (array-ref facts.fn-summaries.slots slot).inline-ir-len]
-                        [ir-sha : (Array u8 32)
-                          (array-ref facts.fn-summaries.slots slot).inline-ir-sha256]
+                        [row
+                          (hydrate.tli-hydrated-facts-fn-summary-at facts slot)]
+                        [eflags : i64 row.effect-flags]
+                        [ir-off : i64 row.inline-ir-offset]
+                        [ir-len : i64 row.inline-ir-len]
+                        [ir-sha : (Array u8 32) row.inline-ir-sha256]
                         (+= cursor 1)
                         (when
                           (and
@@ -3671,39 +3687,26 @@
                                         elink
                                         1)
                                       (let
+                                        [row
+                                          (hydrate.tli-hydrated-facts-fn-summary-at
+                                            facts
+                                            slot)]
                                         [gw-len : i64
-                                          (array-length
-                                            (array-ref
-                                              facts.fn-summaries.slots
-                                              slot).global-writes)]
+                                          (array-length row.global-writes)]
                                         [gw-ids : (__tl_dyn-array i64)
                                           (__tl_make-array i64 gw-len)]
                                         (for [wi (iterator.range 0 gw-len)]
                                           (set!
                                             (array-ref gw-ids wi)
-                                            (array-ref
-                                              (array-ref
-                                                facts.fn-summaries.slots
-                                                slot).global-writes
-                                              wi).symbol-id))
+                                            (array-ref row.global-writes wi).symbol-id))
                                         (ext_sum_vec.push-ref!
                                           (&mut sum-vec)
                                           (opt.OptExternalFnSummary
                                             elink
-                                            (array-ref
-                                              facts.fn-summaries.slots
-                                              slot).effect-flags
-                                            (array-ref
-                                              facts.fn-summaries.slots
-                                              slot).call-memory
-                                            (cast
-                                              (array-ref
-                                                facts.fn-summaries.slots
-                                                slot).call-clean
-                                              : i64)
-                                            (array-ref
-                                              facts.fn-summaries.slots
-                                              slot).return-alias
+                                            row.effect-flags
+                                            row.call-memory
+                                            (cast row.call-clean : i64)
+                                            row.return-alias
                                             gw-ids))))))]))
                           (let
                             [scount : i64 (ext_sum_vec.len (& sum-vec))]

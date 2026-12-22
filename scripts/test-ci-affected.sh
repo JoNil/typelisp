@@ -518,6 +518,10 @@ verify_host_plans() {
         case "$pr" in \#* | pr) continue ;; esac
         printf '@@\t%s\trequired\t%s\n' "$host" "$work/$host-$pr.ids" >> "$work/$host-replay.batch"
         cat "$ROOT/tests/fixtures/ci-affected/$pr.paths" >> "$work/$host-replay.batch"
+        # A changed harness selects the full table and would hide a missing
+        # map row, so the other paths must select the gate by themselves.
+        printf '\n@@\t%s\trequired\t%s\n' "$host" "$work/$host-$pr.narrow.ids" >> "$work/$host-replay.batch"
+        grep -v '^scripts/' "$ROOT/tests/fixtures/ci-affected/$pr.paths" >> "$work/$host-replay.batch"
         printf '\n' >> "$work/$host-replay.batch"
         # Check the captured original diff when history is available. Shallow
         # checkouts still run the regression offline from the committed fixture.
@@ -587,7 +591,8 @@ verify_host_plans() {
         printf '%s\t%s\t%s\n' "$batched" "$path" "$gate" >> "$work/$host-replay.rows"
     done < "$work/$host-script-replay.tsv"
     # Constructed script inputs and the reported independent source guards.
-    for row in 'tests/spmd/package_callable/src/lib.tl package-native-tlci-dependency-macros' 'tests/spmd/package_consumer/src/main.tl package-native-tlci-dependency-macros' 'stdlib/tests/json_sequence_api.tl stage2-stdlib-selfhost-verifier' 'tests/integration/tail_call_stack_forward.tl stage2-regalloc-backend-asm-shape-gates' 'src/tests/compiler_typed_occurrence_smoke.tl stage2-native-integration-corpus' 'tests/safety/global_mut_borrow_deref_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_field_overlap_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_initializer_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_noncall_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_store_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/mut_borrow_forwarded_diagnostic_location_reject.tl stage2-public-tool-cli-transcripts-3' 'stdlib/json.tl stage2-docs-pages-build-path' 'stdlib/json.tl stage2-stdlib-documentation' 'stdlib/json.tl stage2-stdlib-modules-and-fixtures' 'stdlib/json.tl stage2-repository-doctests' 'src/build_cli_core.tl stage2-public-tool-corpora' 'src/compiler_driver_core.tl stage2-public-tool-corpora' 'src/compiler_lower.tl stage2-public-tool-corpora' 'src/lsp_frame_core.tl stage2-public-tool-corpora' 'src/main.tl cli-help-surface' 'src/compile_cli_core.tl cli-help-surface'; do
+    for row in 'tests/spmd/package_callable/src/lib.tl package-native-tlci-dependency-macros' 'tests/spmd/package_consumer/src/main.tl package-native-tlci-dependency-macros' 'stdlib/tests/json_sequence_api.tl stage2-stdlib-selfhost-verifier' 'tests/integration/tail_call_stack_forward.tl stage2-regalloc-backend-asm-shape-gates' 'src/tests/compiler_typed_occurrence_smoke.tl stage2-native-integration-corpus' 'tests/safety/global_mut_borrow_deref_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_field_overlap_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_initializer_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_noncall_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_store_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/mut_borrow_forwarded_diagnostic_location_reject.tl stage2-public-tool-cli-transcripts-3' 'stdlib/json.tl stage2-docs-pages-build-path' 'stdlib/json.tl stage2-stdlib-documentation' 'stdlib/json.tl stage2-stdlib-modules-and-fixtures' 'stdlib/json.tl stage2-repository-doctests' 'src/build_cli_core.tl stage2-public-tool-corpora' 'src/compiler_driver_core.tl stage2-public-tool-corpora' 'src/compiler_lower.tl stage2-public-tool-corpora' 'src/lsp_frame_core.tl stage2-public-tool-corpora' 'src/main.tl cli-help-surface' 'src/compile_cli_core.tl cli-help-surface' \
+        'src/compiler_typecheck_core.tl stage2-public-tool-cli-transcripts-4' 'src/compiler_typecheck_core.tl linux-compiler-scaling-budgets' 'src/compiler_backend.tl stage2-regalloc-backend-asm-shape-gates' 'src/compiler_x64_mir_object.tl stage2-regalloc-backend-asm-shape-gates' 'src/compiler_tli_extract.tl stage2-inline-typelisp-tests' 'src/compiler_optimize_tests.tl stage2-inline-typelisp-tests' 'src/compiler_liveness.tl stage2-native-integration-corpus' 'src/compiler_semantic_lint_facts.tl stage2-public-tool-cli-transcripts-3' 'src/build_run_core.tl stage2-linux-stack-protection' 'src/compiler_driver_core.tl package-native-tlci-dependency-macros' 'src/compiler_opt_range.tl stage2-spmd-simd-comparison' 'tests/codegen/runtime.d/dropped-length.cases ci-affected-selector-self-test' 'tests/codegen/asm-shape.d/icf-exports.cases ci-affected-selector-self-test'; do
         path=${row% *}
         gate=${row##* }
         if ! grep -Fx "$gate" "$work/$host.full" >/dev/null; then continue; fi
@@ -645,6 +650,8 @@ verify_host_plans() {
     while IFS=$TAB read -r pr run base head gate; do
         case "$pr" in \#* | pr) continue ;; esac
         has_gate "$work/$host-$pr.ids" "$gate"
+        has_gate "$work/$host-$pr.narrow.ids" "$gate"
+        [ "$(wc -l < "$work/$host-$pr.narrow.ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "historical sources selected the full table: #$pr"
     done < "$ROOT/tests/fixtures/ci-affected/history.tsv"
 
     trig_idx=0
@@ -1284,4 +1291,4 @@ cmp "$work/kahn.actual" "$work/kahn.expected" || fail 'Kahn topological (priorit
 # The fixture repository's .git must not block clean --experiments after
 # success. Every failure exits above and retains its evidence.
 rm -rf -- "${work:?}"
-echo "ci-affected self-tests passed (Linux/Windows plans and checkout filters, three historical failed-run diffs, Git discovery, worker and job guards, local cache and scope, and execution)"
+echo "ci-affected self-tests passed (Linux/Windows plans and checkout filters, four historical failed-run diffs, Git discovery, worker and job guards, local cache and scope, and execution)"

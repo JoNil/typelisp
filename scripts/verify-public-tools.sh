@@ -64,7 +64,8 @@ cli_transcripts_files() {
                 tests/cli/public-inline-dispatch.cases \
                 tests/cli/public-package-dispatch.cases \
                 tests/cli/public-matrix.cases \
-                tests/cli/public-dispatch-library.cases
+                tests/cli/public-dispatch-library.cases \
+                tests/cli/public-dispatch-unsafe-variant.cases
             ;;
         2)
             printf '%s\n' \
@@ -126,6 +127,7 @@ cli_transcripts_files() {
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-prebuilt-function-demand.cases \
                 tests/cli/public-prebuilt-function-validation.cases \
+                tests/cli/public-prebuilt-lazy-rows.cases \
                 tests/cli/public-prebuilt-runtime-ownership.cases \
                 tests/cli/public-prebuilt-runtime-call-identity.cases \
                 tests/cli/public-prebuilt-module-id-policy.cases \
