@@ -290,18 +290,20 @@
   (result LinkResult)
   (explanation String))
 
+;; `compact?` packs the loads in the file, as -Os does (`layout.compact-align`).
 (define (link-with-debug-sections
   [object : (& str)]
   [archive : (& str)]
   [path : (& str)]
   [origins : LinkInputOrigins]
   [debug : DebugSections]
+  [compact? : bool]
   [explain? : bool]) : Explained
   (let
     [g : graph.Graph (graph.new)]
     (explain.set-enabled! (&mut g.explain) explain?)
     (let
-      [result (link-graph! (&mut g) object archive path origins debug)]
+      [result (link-graph! (&mut g) object archive path origins debug compact?)]
       (Explained
         result
         (if explain?
@@ -314,7 +316,8 @@
   [archive : (& str)]
   [path : (& str)]
   [origins : LinkInputOrigins]
-  [debug : DebugSections]) : LinkResult
+  [debug : DebugSections]
+  [compact? : bool]) : LinkResult
   (let
     [limits (manifest.default-limits)]
     [require-dwarf?
@@ -342,7 +345,8 @@
         (& closed.entry)
         closed.id.policy
         (byte_buf.as-bytes (& closed.id.manifest))
-        (byte_buf.as-bytes (& closed.id.profile)))
+        (byte_buf.as-bytes (& closed.id.profile))
+        compact?)
         [(Ok data)
           (let
             [out (byte_buf.from-array data)]
@@ -367,5 +371,6 @@
         (if strip-debug
           (Strip)
           (Preserve))
+        false
         false)]
     linked.result))

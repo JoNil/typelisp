@@ -1,0 +1,39 @@
+# A loop limit that is not a length can be negative or huge. The bounds check
+# must still abort on the first index out of range, and a loop in range must
+# finish (#12432). The sources are the safety corpus's. That corpus runs them at
+# the default level only. At -O2 the struct field, the tuple and the global
+# write missed the abort with the bug. The enum payload is a control: it never
+# did, and neither did the huge limits.
+do none
+target -
+opt 0 1 2 s
+each struct_field tuple enum_payload global
+
+case loop-limit
+run build "{{root}}/tests/safety/loop_limit_{{each}}_trap.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/limit{{exe}}"
+exit 0
+step read-negative
+exec "{{dir}}/limit{{exe}}" r -2 -1
+exit nonzero
+stdout empty
+stderr contains array index out of bounds: index=-2 length=8
+step write-negative
+exec "{{dir}}/limit{{exe}}" w -2 -1
+exit nonzero
+stdout empty
+stderr contains array index out of bounds: index=-2 length=8
+step read-huge
+exec "{{dir}}/limit{{exe}}" r 0 9223372036854775807
+exit nonzero
+stdout empty
+stderr contains array index out of bounds: index=8 length=8
+step write-huge
+exec "{{dir}}/limit{{exe}}" w 0 9223372036854775807
+exit nonzero
+stdout empty
+stderr contains array index out of bounds: index=8 length=8
+step write-in-range
+exec "{{dir}}/limit{{exe}}" w 1 5
+exit 42
+stdout is 5
+stderr empty
