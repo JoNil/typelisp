@@ -7191,3 +7191,1145 @@ step two-tli
 run compile "{{dir}}/two/app/m1.tl" --extra-tli "{{dir}}/two/m0.tli" -o "{{dir}}/two/out.s" --target {{host-target}}
 exit nonzero
 stderr contains error[E0205]
+
+# A function read through a raw pointer is unknown. It may run what it is given
+# in an arena scope, store through it, and run what it returns. The safe twins
+# pass a function that may be used in all these ways.
+case callback-contract-unknown-callee
+file safe-noop.tl
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go noop) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-keep.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go keep) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file safe-calc.tl
+(import stdlib.string)
+(define (calc) : unit (let [s (string.append "a" "b")] (when (= (string.string-length (& s)) 7) (set! n 1))))
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go calc) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file safe-scoped.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define (calc) : unit (let [s (string.append "a" "b")] (when (= (string.string-length (& s)) 7) (set! n 1))))
+(define n : i64 0)
+(define (scoped) : unit (let [a (arena.make)] (in-arena a (calc))))
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go scoped) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file safe-viarunok.tl
+(define (noop) : unit unit)
+(define n : i64 0)
+(define (run [f : (-> unit)]) : unit (f))
+(define (viarunok) : unit (run noop))
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go viarunok) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-viarun.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(define (run [f : (-> unit)]) : unit (f))
+(define (viarun) : unit (run keep))
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go viarun) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file safe-lam.tl
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go (lambda () : unit (set! n 3))) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-lam.tl
+(import stdlib.string)
+(define saved : String "")
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go (lambda () : unit (set! saved (string.append "a" "c")))) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-run.tl
+(define n : i64 0)
+(define (run [f : (-> unit)]) : unit (f))
+(defstruct Ad (n i64) (go (-> (-> (-> unit) unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go run) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-getkeep.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(define (getkeep) : (-> unit) keep)
+(defstruct Ad (n i64) (go (-> (-> (-> unit)) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go getkeep) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file safe-j.tl
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct J (k i64) (f (-> unit)))
+(defstruct Ad (n i64) (go (-> J unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go (J 1 noop)) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-j.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(defstruct J (k i64) (f (-> unit)))
+(defstruct Ad (n i64) (go (-> J unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go (J 1 keep)) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file safe-jj.tl
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct J (k i64) (f (-> unit)))
+(defstruct JJ (j J) (k i64))
+(defstruct Ad (n i64) (go (-> JJ unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go (JJ (J 1 noop) 2)) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-jj.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(defstruct J (k i64) (f (-> unit)))
+(defstruct JJ (j J) (k i64))
+(defstruct Ad (n i64) (go (-> JJ unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go (JJ (J 1 keep) 2)) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-inst.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(defstruct J (k i64) (f (-> unit)))
+(define (inst [j : (&mut J)]) : unit (set! j.f keep))
+(defstruct Ad (n i64) (go (-> (-> (&mut J) unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go inst) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-lentmut.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct J (k i64) (f (-> unit)))
+(defstruct Ad (n i64) (go (-> (&mut J) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (let [j (J 1 noop)] (a.go (&mut j)) (let [b (arena.make)] (in-arena b (j.f))))))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-lentptr.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct J (k i64) (f (-> unit)))
+(defstruct Ad (n i64) (go (-> (MutPtr J) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (let [j (J 1 noop)] (a.go (unsafe (ptr-addr-of j))) (let [b (arena.make)] (in-arena b (j.f))))))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-arr.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define n : i64 0)
+(defenum Fo (Nil0) (So (-> unit)))
+(define (two [f : (-> unit)]) : (__tl_dyn-array Fo) (let [xs (__tl_make-array Fo 2)] (set! (array-ref xs 0) (So f)) (set! (array-ref xs 1) (So noop)) xs))
+(defstruct Ad (n i64) (go (-> (__tl_dyn-array Fo) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go (two keep)) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file safe-two.tl
+(import stdlib.string)
+(define (noop) : unit unit)
+(define (calc) : unit (let [s (string.append "a" "b")] (when (= (string.string-length (& s)) 7) (set! n 1))))
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go noop calc) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-two.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go noop keep) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-cap.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (let [k keep] (a.go (lambda () : unit (k))) unit)))
+(define (main) : i64 (call 0) 0)
+end-file
+file safe-cap.tl
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (let [k noop] (a.go (lambda () : unit (k))) unit)))
+(define (main) : i64 (call 0) 0)
+end-file
+file safe-formal.tl
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (main) : i64 (call 0 noop) 0)
+end-file
+file unsafe-formal.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (main) : i64 (call 0 noop) (call 0 keep) 0)
+end-file
+file unsafe-formal-stored.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define n : i64 0)
+(define slot : (-> unit) noop)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (main) : i64 (set! slot keep) (call 0 slot) 0)
+end-file
+file unsafe-formal-two.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (mid [f : (-> unit)]) : unit (call 0 f))
+(define (main) : i64 (mid keep) 0)
+end-file
+file safe-formal-two.tl
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (mid [f : (-> unit)]) : unit (call 0 f))
+(define (main) : i64 (mid noop) 0)
+end-file
+file unsafe-lamcall.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (main) : i64 ((lambda () : unit (call 0 keep))) 0)
+end-file
+file unsafe-passunk.tl
+(define n : i64 0)
+(defstruct J (k i64) (f (-> unit)))
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] [j (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr J))))] (a.go j.f)))
+(define (main) : i64 (call 0) 0)
+end-file
+file safe-buf.tl
+(define n : i64 0)
+(defstruct B1 (x i64))
+(define (fillb [b : (&mut B1)]) : unit (set! b.x 3))
+(defstruct Ad (n i64) (go (-> (-> (&mut B1) unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go fillb) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-buf.tl
+(import stdlib.string)
+(define n : i64 0)
+(defstruct B2 (x String))
+(define (fillb [b : (&mut B2)]) : unit (set! b.x (string.append "a" "b")))
+(defstruct Ad (n i64) (go (-> (-> (&mut B2) unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go fillb) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-retlam.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(define (mk) : (-> unit) (lambda () : unit (keep)))
+(defstruct Ad (n i64) (go (-> (-> (-> unit)) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go mk) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-retj.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(defstruct J (k i64) (f (-> unit)))
+(define (mk) : J (J 1 keep))
+(defstruct Ad (n i64) (go (-> (-> J) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go mk) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-lamrun.tl
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> (-> unit) unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go (lambda ([f : (-> unit)]) : unit (f))) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-caplam.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(define (run [f : (-> unit)]) : unit (f))
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go (lambda () : unit (run keep))) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-slotval.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (noop) : unit unit)
+(define n : i64 0)
+(define slot : (-> unit) noop)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (let [z 1] (set! slot keep) (a.go slot) unit)))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-rec.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(define (rc) : unit (when (= n 3) (rc)) (when (= n 4) (keep)))
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go rc) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file safe-rec.tl
+(define n : i64 0)
+(define (rc) : unit (when (= n 3) (rc)))
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go rc) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-self.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define n : i64 0)
+(define (rc) : unit (when (= n 3) (call 0)) (when (= n 4) (keep)))
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go rc) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-callsunk.tl
+(define n : i64 0)
+(defstruct Aq (n i64) (go (-> i64 unit)))
+(define (rc) : unit (let [a (unsafe (ptr-read (int->ptr 8 : (Ptr Aq))))] (a.go 3)))
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))]  (a.go rc) unit))
+(define (main) : i64 (call 0) 0)
+end-file
+step safe-noop
+run check "{{dir}}/safe-noop.tl"
+exit 0
+step unsafe-keep
+run check "{{dir}}/unsafe-keep.tl"
+exit nonzero
+stderr contains error[E0205]
+step safe-calc
+run check "{{dir}}/safe-calc.tl"
+exit 0
+step safe-scoped
+run check "{{dir}}/safe-scoped.tl"
+exit 0
+step safe-viarunok
+run check "{{dir}}/safe-viarunok.tl"
+exit 0
+step unsafe-viarun
+run check "{{dir}}/unsafe-viarun.tl"
+exit nonzero
+stderr contains error[E0205]
+step safe-lam
+run check "{{dir}}/safe-lam.tl"
+exit 0
+step unsafe-lam
+run check "{{dir}}/unsafe-lam.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-run
+run check "{{dir}}/unsafe-run.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-getkeep
+run check "{{dir}}/unsafe-getkeep.tl"
+exit nonzero
+stderr contains error[E0205]
+step safe-j
+run check "{{dir}}/safe-j.tl"
+exit 0
+step unsafe-j
+run check "{{dir}}/unsafe-j.tl"
+exit nonzero
+stderr contains error[E0205]
+step safe-jj
+run check "{{dir}}/safe-jj.tl"
+exit 0
+step unsafe-jj
+run check "{{dir}}/unsafe-jj.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-inst
+run check "{{dir}}/unsafe-inst.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-lentmut
+run check "{{dir}}/unsafe-lentmut.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-lentptr
+run check "{{dir}}/unsafe-lentptr.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-arr
+run check "{{dir}}/unsafe-arr.tl"
+exit nonzero
+stderr contains error[E0205]
+step safe-two
+run check "{{dir}}/safe-two.tl"
+exit 0
+step unsafe-two
+run check "{{dir}}/unsafe-two.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-cap
+run check "{{dir}}/unsafe-cap.tl"
+exit nonzero
+stderr contains error[E0205]
+step safe-cap
+run check "{{dir}}/safe-cap.tl"
+exit 0
+step safe-formal
+run check "{{dir}}/safe-formal.tl"
+exit 0
+step unsafe-formal
+run check "{{dir}}/unsafe-formal.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-formal-stored
+run check "{{dir}}/unsafe-formal-stored.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-formal-two
+run check "{{dir}}/unsafe-formal-two.tl"
+exit nonzero
+stderr contains error[E0205]
+step safe-formal-two
+run check "{{dir}}/safe-formal-two.tl"
+exit 0
+step unsafe-lamcall
+run check "{{dir}}/unsafe-lamcall.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-passunk
+run check "{{dir}}/unsafe-passunk.tl"
+exit nonzero
+stderr contains error[E0205]
+step safe-buf
+run check "{{dir}}/safe-buf.tl"
+exit 0
+step unsafe-buf
+run check "{{dir}}/unsafe-buf.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-retlam
+run check "{{dir}}/unsafe-retlam.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-retj
+run check "{{dir}}/unsafe-retj.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-lamrun
+run check "{{dir}}/unsafe-lamrun.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-caplam
+run check "{{dir}}/unsafe-caplam.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-slotval
+run check "{{dir}}/unsafe-slotval.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-rec
+run check "{{dir}}/unsafe-rec.tl"
+exit nonzero
+stderr contains error[E0205]
+step safe-rec
+run check "{{dir}}/safe-rec.tl"
+exit 0
+step unsafe-self
+run check "{{dir}}/unsafe-self.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-callsunk
+run check "{{dir}}/unsafe-callsunk.tl"
+exit nonzero
+stderr contains error[E0205]
+
+# An unknown function may store an allocation of the arena it runs in, also when
+# the call in the arena passes a harmless callback.
+case callback-contract-unknown-callee-in-scope
+file unsafe-inscope-i64.tl
+(import stdlib.arena)
+(define n : i64 0)
+(defstruct Ai (n i64) (go (-> i64 unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ai))))] (a.go 3)))
+(define (main) : i64 (let [b (arena.make)] (in-arena b (call 0))) 0)
+end-file
+file unsafe-inscope-direct.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] [b (arena.make)] (in-arena b (a.go noop))))
+(define (main) : i64 (call 0) 0)
+end-file
+file unsafe-inscope.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (main) : i64 (let [b (arena.make)] (in-arena b (call 0 noop))) 0)
+end-file
+file unsafe-inscope-lam.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (main) : i64 (let [b (arena.make)] (in-arena b ((lambda () : unit (call 0 noop))))) 0)
+end-file
+file unsafe-inscope-hop.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (hop) : unit (call 0 noop))
+(define (main) : i64 (let [b (arena.make)] (in-arena b (hop))) 0)
+end-file
+file unsafe-inscope-hopf.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (hop [f : (-> unit)]) : unit (call 0 f))
+(define (main) : i64 (let [b (arena.make)] (in-arena b (hop noop))) 0)
+end-file
+file unsafe-inscope-unused.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ai (n i64) (go (-> i64 unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ai))))] (a.go 3)))
+(define (main) : i64 (let [b (arena.make)] (in-arena b (call 0 noop))) 0)
+end-file
+file unsafe-inscope-unused-lam.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ai (n i64) (go (-> i64 unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ai))))] (a.go 3)))
+(define (main) : i64 (let [b (arena.make)] (in-arena b ((lambda () : unit (call 0 noop))))) 0)
+end-file
+file unsafe-inscope-unused-hopf.tl
+(import stdlib.arena)
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ai (n i64) (go (-> i64 unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ai))))] (a.go 3)))
+(define (hop [f : (-> unit)]) : unit (call 0 f))
+(define (main) : i64 (let [b (arena.make)] (in-arena b (hop noop))) 0)
+end-file
+file unsafe-inscope-lit.tl
+(import stdlib.arena)
+(define saved : String "")
+(define (noop) : unit unit)
+(define n : i64 0)
+(defstruct Ai (n i64) (go (-> i64 unit)))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ai))))] (a.go 3) (set! saved "q")))
+(define (main) : i64 (let [b (arena.make)] (in-arena b (call 0 noop))) 0)
+end-file
+step unsafe-inscope-i64
+run check "{{dir}}/unsafe-inscope-i64.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-inscope-direct
+run check "{{dir}}/unsafe-inscope-direct.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-inscope
+run check "{{dir}}/unsafe-inscope.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-inscope-lam
+run check "{{dir}}/unsafe-inscope-lam.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-inscope-hop
+run check "{{dir}}/unsafe-inscope-hop.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-inscope-hopf
+run check "{{dir}}/unsafe-inscope-hopf.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-inscope-unused
+run check "{{dir}}/unsafe-inscope-unused.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-inscope-unused-lam
+run check "{{dir}}/unsafe-inscope-unused-lam.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-inscope-unused-hopf
+run check "{{dir}}/unsafe-inscope-unused-hopf.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-inscope-lit
+run check "{{dir}}/unsafe-inscope-lit.tl"
+exit nonzero
+stderr contains error[E0205]
+
+# The compiler's string helpers have no declaration, and run no function of the
+# program unless it gives their name to one of its own.
+case callback-contract-bare-string-helpers
+file append.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define n : i64 0)
+(define (main) : i64 (let [a (arena.make)] (in-arena a (let [s (string-append "ab" "c")] (set! n (string-length s))))) 0)
+end-file
+file append-fn.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define n : i64 0)
+(define (go) : unit (let [s (string-append "ab" "c")] (set! n (string-length s))))
+(define (main) : i64 (let [a (arena.make)] (in-arena a (go))) 0)
+end-file
+file concat.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define n : i64 0)
+(define (main) : i64 (let [a (arena.make)] (in-arena a (let [s (string-concat "ab" "c")] (set! n (string-length s))))) 0)
+end-file
+file concat-fn.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define n : i64 0)
+(define (go) : unit (let [s (string-concat "ab" "c")] (set! n (string-length s))))
+(define (main) : i64 (let [a (arena.make)] (in-arena a (go))) 0)
+end-file
+file streq.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define b : bool false)
+(define (main) : i64 (let [a (arena.make)] (in-arena a (set! b (string-eq "a" "b")))) 0)
+end-file
+file streq-fn.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define b : bool false)
+(define (go) : unit (set! b (string-eq "a" "b")))
+(define (main) : i64 (let [a (arena.make)] (in-arena a (go))) 0)
+end-file
+file cb-ok.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define n : i64 0)
+(define (inside [f : (-> unit)]) : unit (let [a (arena.make)] (in-arena a (f))))
+(define (go) : unit (let [s (string-append "a" "b")] (set! n (string-length s))))
+(define (main) : i64 (inside go) 0)
+end-file
+file unsafe-cb.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define saved : String "")
+(define (inside [f : (-> unit)]) : unit (let [a (arena.make)] (in-arena a (f))))
+(define (go) : unit (set! saved (string-append "a" "b")))
+(define (main) : i64 (inside go) 0)
+end-file
+file unsafe-cb2.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define saved : String "")
+(define (inside [f : (-> unit)]) : unit (let [a (arena.make)] (in-arena a (f))))
+(define (mk) : String (string-concat "a" "b"))
+(define (go) : unit (set! saved (mk)))
+(define (main) : i64 (inside go) 0)
+end-file
+file unsafe-cb3.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define saved : String "")
+(define (inside [f : (-> unit)]) : unit (let [a (arena.make)] (in-arena a (f))))
+(define (go) : unit (set! saved (string-append (string-concat "a" "b") "")))
+(define (main) : i64 (inside (lambda () : unit (go))) 0)
+end-file
+file unsafe-append-fn.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define b : bool false)
+(define saved : String "")
+(define (go) : unit (set! saved (string-append "a" "b")))
+(define (main) : i64 (let [a (arena.make)] (in-arena a (go))) 0)
+end-file
+file unsafe-shadow.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define saved : String "")
+(define (inside [f : (-> unit)]) : unit (let [a (arena.make)] (in-arena a (f))))
+(define (go) : unit (let [string-append (lambda ([a : String] [b : String]) : String (begin (set! saved (string.append a b)) "z"))] (string-append "a" "b") unit))
+(define (main) : i64 (inside go) 0)
+end-file
+file unsafe-shadow2.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define saved : String "")
+(define (inside [f : (-> unit)]) : unit (let [a (arena.make)] (in-arena a (f))))
+(define (string-append [a : String] [b : String]) : String (begin (set! saved (string.append a b)) "z"))
+(define (go) : unit (string-append "a" "b") unit)
+(define (main) : i64 (inside go) 0)
+end-file
+file unsafe-shadow3.tl
+(import stdlib.string)
+(import stdlib.arena)
+(define saved : String "")
+(define (go [string-append : (-> String String String)]) : unit (string-append "a" "b") unit)
+(define (kp [a : String] [b : String]) : String (begin (set! saved (string.append a b)) "z"))
+(define (main) : i64 (let [x (arena.make)] (in-arena x (go kp))) 0)
+end-file
+step append
+run check "{{dir}}/append.tl"
+exit 0
+step append-fn
+run check "{{dir}}/append-fn.tl"
+exit 0
+step concat
+run check "{{dir}}/concat.tl"
+exit 0
+step concat-fn
+run check "{{dir}}/concat-fn.tl"
+exit 0
+step streq
+run check "{{dir}}/streq.tl"
+exit 0
+step streq-fn
+run check "{{dir}}/streq-fn.tl"
+exit 0
+step cb-ok
+run check "{{dir}}/cb-ok.tl"
+exit 0
+step unsafe-cb
+run check "{{dir}}/unsafe-cb.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-cb2
+run check "{{dir}}/unsafe-cb2.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-cb3
+run check "{{dir}}/unsafe-cb3.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-append-fn
+run check "{{dir}}/unsafe-append-fn.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-shadow
+run check "{{dir}}/unsafe-shadow.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-shadow2
+run check "{{dir}}/unsafe-shadow2.tl"
+exit nonzero
+stderr contains error[E0205]
+step unsafe-shadow3
+run check "{{dir}}/unsafe-shadow3.tl"
+exit nonzero
+stderr contains error[E0205]
+
+# The same calls through an interface.
+case callback-contract-interface-unknown-callee
+file here-ok/lib/m0.tl
+(define (noop) : unit unit)
+end-file
+file here-ok/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file here-ok/app/m1.tl
+(import m0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (here [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (main) : i64 (here 0 m0.noop) 0)
+end-file
+file here-bad/lib/m0.tl
+(import stdlib.string)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "a" "b")))
+end-file
+file here-bad/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file here-bad/app/m1.tl
+(import m0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (here [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (main) : i64 (here 0 m0.keep) 0)
+end-file
+file here2-ok/lib/m0.tl
+(import stdlib.string)
+(define (append-n) : unit (let [s (string-append "a" "b")] unit))
+end-file
+file here2-ok/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file here2-ok/app/m1.tl
+(import m0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (here [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (main) : i64 (here 0 m0.append-n) 0)
+end-file
+file here2-bad/lib/m0.tl
+(import stdlib.string)
+(define saved : String "")
+(define (append-keep) : unit (set! saved (string-append "a" "b")))
+end-file
+file here2-bad/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file here2-bad/app/m1.tl
+(import m0)
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (here [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (main) : i64 (here 0 m0.append-keep) 0)
+end-file
+file liblib-ok/lib/m0.tl
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (noop) : unit unit)
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+end-file
+file liblib-ok/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file liblib-ok/app/m1.tl
+(import m0)
+(define (main) : i64 (m0.call 0 m0.noop) 0)
+end-file
+file liblib-bad/lib/m0.tl
+(import stdlib.string)
+(define saved : String "")
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+end-file
+file liblib-bad/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file liblib-bad/app/m1.tl
+(import m0)
+(define (main) : i64 (m0.call 0 m0.keep) 0)
+end-file
+file lam-ok/lib/m0.tl
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (run [f : (-> unit)]) : unit (f))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+end-file
+file lam-ok/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file lam-ok/app/m1.tl
+(import m0)
+(define (mynoop) : unit unit)
+(define (main) : i64 (m0.call 0 (lambda () : unit (m0.run mynoop))) 0)
+end-file
+file lam-bad/lib/m0.tl
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (run [f : (-> unit)]) : unit (f))
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+end-file
+file lam-bad/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file lam-bad/app/m1.tl
+(import m0)
+(import stdlib.string)
+(define mine : String "")
+(define (mykeep) : unit (set! mine (string.append "a" "b")))
+(define (main) : i64 (m0.call 0 (lambda () : unit (m0.run mykeep))) 0)
+end-file
+file run-bad/lib/m0.tl
+(define (run [f : (-> unit)]) : unit (f))
+end-file
+file run-bad/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file run-bad/app/m1.tl
+(import m0)
+(defstruct Ar (n i64) (go (-> (-> (-> unit) unit) unit)))
+(define (herer [p : i64] [f : (-> (-> unit) unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ar))))] (a.go f)))
+(define (main) : i64 (herer 0 m0.run) 0)
+end-file
+file own-ok/lib/m0.tl
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (noop) : unit unit)
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+(define (ownok) : unit (call 0 noop))
+end-file
+file own-ok/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file own-ok/app/m1.tl
+(import m0)
+(define (main) : i64 (m0.ownok) 0)
+end-file
+file scope-bad/lib/m0.tl
+(defstruct Ai (n i64) (go (-> i64 unit)))
+(define (calli [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ai))))] (a.go 3)))
+end-file
+file scope-bad/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file scope-bad/app/m1.tl
+(import m0)
+(import stdlib.arena)
+(define (mynoop) : unit unit)
+(define (main) : i64 (let [a (arena.make)] (in-arena a (m0.calli 0 mynoop))) 0)
+end-file
+file scope2-bad/lib/m0.tl
+(defstruct Ad (n i64) (go (-> (-> unit) unit)))
+(define (noop) : unit unit)
+(define (call [p : i64] [f : (-> unit)]) : unit (let [a (unsafe (ptr-read (int->ptr (cast p : u64) : (Ptr Ad))))] (a.go f)))
+end-file
+file scope2-bad/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file scope2-bad/app/m1.tl
+(import m0)
+(import stdlib.arena)
+(define (main) : i64 (let [a (arena.make)] (in-arena a (m0.call 0 m0.noop))) 0)
+end-file
+file append-ok/lib/m0.tl
+(import stdlib.string)
+(define (append-n) : unit (let [s (string-append "a" "b")] unit))
+end-file
+file append-ok/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file append-ok/app/m1.tl
+(import m0)
+(import stdlib.arena)
+(define (inside [f : (-> unit)]) : unit (let [a (arena.make)] (in-arena a (f))))
+(define (main) : i64 (inside m0.append-n) 0)
+end-file
+file append-bad/lib/m0.tl
+(import stdlib.string)
+(define saved : String "")
+(define (append-keep) : unit (set! saved (string-append "a" "b")))
+end-file
+file append-bad/lib/root.tl
+(import m0)
+(define (main) : i64 0)
+end-file
+file append-bad/app/m1.tl
+(import m0)
+(import stdlib.arena)
+(define (inside [f : (-> unit)]) : unit (let [a (arena.make)] (in-arena a (f))))
+(define (main) : i64 (inside m0.append-keep) 0)
+end-file
+step here-ok-emit
+run compile "{{dir}}/here-ok/lib/root.tl" --emit-tli -o "{{dir}}/here-ok/m0.tli" --target {{host-target}}
+exit 0
+step here-ok
+run check "{{dir}}/here-ok/app/m1.tl" --stdlib-root "{{dir}}/here-ok/lib" --target {{host-target}}
+exit 0
+step here-ok-tli
+run compile "{{dir}}/here-ok/app/m1.tl" --extra-tli "{{dir}}/here-ok/m0.tli" -o "{{dir}}/here-ok/out.s" --target {{host-target}}
+exit 0
+step here-bad-emit
+run compile "{{dir}}/here-bad/lib/root.tl" --emit-tli -o "{{dir}}/here-bad/m0.tli" --target {{host-target}}
+exit 0
+step here-bad
+run check "{{dir}}/here-bad/app/m1.tl" --stdlib-root "{{dir}}/here-bad/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step here-bad-tli
+run compile "{{dir}}/here-bad/app/m1.tl" --extra-tli "{{dir}}/here-bad/m0.tli" -o "{{dir}}/here-bad/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step here2-ok-emit
+run compile "{{dir}}/here2-ok/lib/root.tl" --emit-tli -o "{{dir}}/here2-ok/m0.tli" --target {{host-target}}
+exit 0
+step here2-ok
+run check "{{dir}}/here2-ok/app/m1.tl" --stdlib-root "{{dir}}/here2-ok/lib" --target {{host-target}}
+exit 0
+step here2-ok-tli
+run compile "{{dir}}/here2-ok/app/m1.tl" --extra-tli "{{dir}}/here2-ok/m0.tli" -o "{{dir}}/here2-ok/out.s" --target {{host-target}}
+exit 0
+step here2-bad-emit
+run compile "{{dir}}/here2-bad/lib/root.tl" --emit-tli -o "{{dir}}/here2-bad/m0.tli" --target {{host-target}}
+exit 0
+step here2-bad
+run check "{{dir}}/here2-bad/app/m1.tl" --stdlib-root "{{dir}}/here2-bad/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step here2-bad-tli
+run compile "{{dir}}/here2-bad/app/m1.tl" --extra-tli "{{dir}}/here2-bad/m0.tli" -o "{{dir}}/here2-bad/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step liblib-ok-emit
+run compile "{{dir}}/liblib-ok/lib/root.tl" --emit-tli -o "{{dir}}/liblib-ok/m0.tli" --target {{host-target}}
+exit 0
+step liblib-ok
+run check "{{dir}}/liblib-ok/app/m1.tl" --stdlib-root "{{dir}}/liblib-ok/lib" --target {{host-target}}
+exit 0
+step liblib-ok-tli
+run compile "{{dir}}/liblib-ok/app/m1.tl" --extra-tli "{{dir}}/liblib-ok/m0.tli" -o "{{dir}}/liblib-ok/out.s" --target {{host-target}}
+exit 0
+step liblib-bad-emit
+run compile "{{dir}}/liblib-bad/lib/root.tl" --emit-tli -o "{{dir}}/liblib-bad/m0.tli" --target {{host-target}}
+exit 0
+step liblib-bad
+run check "{{dir}}/liblib-bad/app/m1.tl" --stdlib-root "{{dir}}/liblib-bad/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step liblib-bad-tli
+run compile "{{dir}}/liblib-bad/app/m1.tl" --extra-tli "{{dir}}/liblib-bad/m0.tli" -o "{{dir}}/liblib-bad/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step lam-ok-emit
+run compile "{{dir}}/lam-ok/lib/root.tl" --emit-tli -o "{{dir}}/lam-ok/m0.tli" --target {{host-target}}
+exit 0
+step lam-ok
+run check "{{dir}}/lam-ok/app/m1.tl" --stdlib-root "{{dir}}/lam-ok/lib" --target {{host-target}}
+exit 0
+step lam-ok-tli
+run compile "{{dir}}/lam-ok/app/m1.tl" --extra-tli "{{dir}}/lam-ok/m0.tli" -o "{{dir}}/lam-ok/out.s" --target {{host-target}}
+exit 0
+step lam-bad-emit
+run compile "{{dir}}/lam-bad/lib/root.tl" --emit-tli -o "{{dir}}/lam-bad/m0.tli" --target {{host-target}}
+exit 0
+step lam-bad
+run check "{{dir}}/lam-bad/app/m1.tl" --stdlib-root "{{dir}}/lam-bad/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step lam-bad-tli
+run compile "{{dir}}/lam-bad/app/m1.tl" --extra-tli "{{dir}}/lam-bad/m0.tli" -o "{{dir}}/lam-bad/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step run-bad-emit
+run compile "{{dir}}/run-bad/lib/root.tl" --emit-tli -o "{{dir}}/run-bad/m0.tli" --target {{host-target}}
+exit 0
+step run-bad
+run check "{{dir}}/run-bad/app/m1.tl" --stdlib-root "{{dir}}/run-bad/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step run-bad-tli
+run compile "{{dir}}/run-bad/app/m1.tl" --extra-tli "{{dir}}/run-bad/m0.tli" -o "{{dir}}/run-bad/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step own-ok-emit
+run compile "{{dir}}/own-ok/lib/root.tl" --emit-tli -o "{{dir}}/own-ok/m0.tli" --target {{host-target}}
+exit 0
+step own-ok
+run check "{{dir}}/own-ok/app/m1.tl" --stdlib-root "{{dir}}/own-ok/lib" --target {{host-target}}
+exit 0
+step own-ok-tli
+run compile "{{dir}}/own-ok/app/m1.tl" --extra-tli "{{dir}}/own-ok/m0.tli" -o "{{dir}}/own-ok/out.s" --target {{host-target}}
+exit 0
+step scope-bad-emit
+run compile "{{dir}}/scope-bad/lib/root.tl" --emit-tli -o "{{dir}}/scope-bad/m0.tli" --target {{host-target}}
+exit 0
+step scope-bad
+run check "{{dir}}/scope-bad/app/m1.tl" --stdlib-root "{{dir}}/scope-bad/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step scope-bad-tli
+run compile "{{dir}}/scope-bad/app/m1.tl" --extra-tli "{{dir}}/scope-bad/m0.tli" -o "{{dir}}/scope-bad/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step scope2-bad-emit
+run compile "{{dir}}/scope2-bad/lib/root.tl" --emit-tli -o "{{dir}}/scope2-bad/m0.tli" --target {{host-target}}
+exit 0
+step scope2-bad
+run check "{{dir}}/scope2-bad/app/m1.tl" --stdlib-root "{{dir}}/scope2-bad/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step scope2-bad-tli
+run compile "{{dir}}/scope2-bad/app/m1.tl" --extra-tli "{{dir}}/scope2-bad/m0.tli" -o "{{dir}}/scope2-bad/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step append-ok-emit
+run compile "{{dir}}/append-ok/lib/root.tl" --emit-tli -o "{{dir}}/append-ok/m0.tli" --target {{host-target}}
+exit 0
+step append-ok
+run check "{{dir}}/append-ok/app/m1.tl" --stdlib-root "{{dir}}/append-ok/lib" --target {{host-target}}
+exit 0
+step append-ok-tli
+run compile "{{dir}}/append-ok/app/m1.tl" --extra-tli "{{dir}}/append-ok/m0.tli" -o "{{dir}}/append-ok/out.s" --target {{host-target}}
+exit 0
+step append-bad-emit
+run compile "{{dir}}/append-bad/lib/root.tl" --emit-tli -o "{{dir}}/append-bad/m0.tli" --target {{host-target}}
+exit 0
+step append-bad
+run check "{{dir}}/append-bad/app/m1.tl" --stdlib-root "{{dir}}/append-bad/lib" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]
+step append-bad-tli
+run compile "{{dir}}/append-bad/app/m1.tl" --extra-tli "{{dir}}/append-bad/m0.tli" -o "{{dir}}/append-bad/out.s" --target {{host-target}}
+exit nonzero
+stderr contains error[E0205]

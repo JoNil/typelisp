@@ -112728,6 +112728,29 @@
           "stdlib.arena/current")]
       [_ false])))
 
+;; The callee of a call of `name`, or -1 if it runs no function of the program. A
+;; string helper of the compiler such as `string-append` is no declaration.
+(define (tc-demand-callee! [w : (&mut TcDemandBuilder)] [name : i64]) : i64
+  (let
+    [ctx (tc-demand-ctx w)]
+    [callee (tc-effect-named-callee! (& ctx) (&mut w.c) name)]
+    (when
+      (and (= callee w.c.graph.indirect) (>= name 0))
+      (let
+        [session (tc-context-structural-session ctx)]
+        [handle (tc-global-effect-collector-handle! (& ctx) (&mut w.c) name)]
+        (when
+          (and
+            (!= handle -2)
+            (not (csym.compiler-symbols-handle-found? handle))
+            (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id?
+              (tc-builtin-call-name-id
+                session
+                name
+                (tc-hygiene-global-name-id? session name))))
+          (return -1))))
+    callee))
+
 (define (tc-demand-invoke!
   [w : (&mut TcDemandBuilder)]
   [func : i64]
@@ -112742,7 +112765,7 @@
         (tc-global-effect-unwrapped-id w.c.expr-bases func))
         [(Var name)
           (set! named? true)
-          (tc-effect-named-callee! (& ctx) (&mut w.c) name)]
+          (tc-demand-callee! w name)]
         [_ (tc-effect-callee! ctx (&mut w.c) func)])]
     [direct?
       (and
@@ -113884,20 +113907,18 @@
 
 (define (tc-demand-places! [f : (&mut TcDemands)] [cell : i64]) : i64
   (let
-    [places (array-ref f.cells.slots cell).places]
+    [named : i64 0]
     [items (array-ref f.cells.slots cell).values]
+    ;; Addresses come first and in order, so their cells are a set as built here.
     (while (and (> items 0) (< (tc-demand-first f items) 0))
-      (set!
-        places
-        (tc-demand-union!
-          f
-          places
-          (tc-demand-cons! f (- 0 (tc-demand-first f items)) 0)
-          0))
+      (set! named (tc-demand-cons! f (- 0 (tc-demand-first f items)) named))
       (set! items (tc-demand-next f items)))
-    (if (= places 0)
+    (set!
+      named
+      (tc-demand-union! f (array-ref f.cells.slots cell).places named 0))
+    (if (= named 0)
       (tc-demand-cons! f cell 0)
-      places)))
+      named)))
 
 ;; The cells an address of `cell` may name: what its pointers lead to and, when
 ;; it also holds a callback that none of them does, `cell` itself. That is an
@@ -114327,6 +114348,23 @@
     (set! writes (tc-demand-next f writes)))
   0)
 
+;; Whether function `item`, passed to an unknown one, neither takes nor returns a
+;; value holding a function. Its effects are then all that running it can do.
+(define (tc-demand-plain? [f : (&mut TcDemands)] [index : i64] [item : i64]) : bool
+  (when (< item 3) (return (= item 2)))
+  (let
+    [frame (tc-demand-frame! f item 0 true)]
+    (when (< frame 0) (return false))
+    (let
+      [fr (array-ref f.frames.slots frame)]
+      [at (+ fr.start 5)]
+      (tc-demand-watch! f fr.base index)
+      (when (!= (array-ref f.cells.slots fr.base).values 0) (return false))
+      (when (>= at (array-ref f.rows fr.decl).len) (return true))
+      (let
+        [op (tc-demand-word f fr.decl at)]
+        (and (!= op tli.demand-param) (!= op tli.demand-forward))))))
+
 (define (tc-demand-apply!
   [f : (&mut TcDemands)]
   [index : i64]
@@ -114354,7 +114392,24 @@
         (and (< target (+ count 3)) (= (array-ref f.rows (- target 3)).len 0)))
         (tc-demand-atom! f slot 1)
         (set! effects 7)
-        (when (or (!= target 1) (!= args 0)) (set! failure 1))]
+        (when (!= target 1) (set! failure 1))
+        ;; An unknown function may run what it is given in an arena scope. It may
+        ;; also write to a place it is lent, pass any function to one that takes
+        ;; one, and run what one returns.
+        (while (> args 0)
+          (let
+            [items (tc-demand-first f args)]
+            (while (> items 0)
+              (let
+                [item (tc-demand-first f items)]
+                (if (tc-demand-plain? f index item)
+                  (tc-demand-apply! f index slot item 0 1 -1 true)
+                  (set! failure 1)))
+              (set! items (tc-demand-next f items))))
+          (set! args (tc-demand-next f args)))
+        (when
+          (= failure 0)
+          (set! failure (array-ref f.frames.slots index).failure))]
       [(and (< target (+ count 3)) (= (array-ref f.rows (- target 3)).len 5))
         (let
           [d (- target 3)]
@@ -114449,6 +114504,7 @@
           (!= failure 0)
           (< site 0)
           (!= (bit-and effects 32) 0)
+          (tc-demand-member? f run 1)
           (= (tc-demand-result f fr.decl (- -2 site) 0) 0))))
     (when
       (and (!= via 0) (or given? (and (!= effects 0) (!= (bit-and mode 1) 0))))
