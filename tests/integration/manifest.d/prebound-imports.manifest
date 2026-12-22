@@ -1,0 +1,2 @@
+prebound_imports|all|0,1,2|tests/integration/prebound_imports/main.tl|42|-|-|dep.tl defs.tl|-
+prebound_shadow|all|0,1,2|tests/integration/prebound_imports/shadow.tl|42|-|-|dep.tl defs.tl user.tl|-

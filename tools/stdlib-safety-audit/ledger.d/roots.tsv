@@ -320,10 +320,10 @@ decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/len	function	tools
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next-mut	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
-decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-live!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-live!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-owned	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
-decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-slot!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-slot!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-bytes	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-words	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -831,6 +831,7 @@ operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	sur
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:array-length
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:begin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:*
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:+
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:-
@@ -2213,6 +2214,7 @@ reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:!=
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:%
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:*
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:+
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:-
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:/
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:<
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:<=
@@ -2222,15 +2224,18 @@ reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:>=
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:atomic-cas!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:atomic-store!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:begin
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:bit-and
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:cast
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:if
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:int->ptr
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr->int
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-addr-of
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-cast
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-offset
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-read
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:ptr-write!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:syscall
+reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:tls-current-arena-set!
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:unsafe
 reaches-operation	function:stdlib.thread.generated.i64/spawn	surface:while
 reaches-operation	function:stdlib.thread.generated.i64/wait-for	surface:!=
@@ -3080,10 +3085,10 @@ decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/len	function	tools
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next-mut	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
-decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-live!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-live!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-owned	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
-decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-slot!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-slot!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-bytes	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-words	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -3591,6 +3596,7 @@ operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	sur
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:array-length
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:begin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:*
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:+
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:-

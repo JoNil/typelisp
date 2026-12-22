@@ -14014,7 +14014,7 @@
       (set! index (+ index 1)))))
 
 ;; The reserved `program` lifetime (`tc-program-lifetime-id?`) and the spelling
-;; of typechecking's unconstrained lifetime (`tc-unconstrained-lifetime-name`,
+;; of typechecking's unconstrained lifetime (`tc-unconstrained-lifetime-id`,
 ;; #8998), which outlive every region.
 (define (normalize-program-lifetime? [name : i64]) : bool
   (and

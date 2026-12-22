@@ -2093,9 +2093,10 @@
 ;; Program admission before any emission: every same-program private SPMD
 ;; helper and call must satisfy its explicit ABI descriptor (#7405), then the
 ;; symbol tables must be consistent. Both the assembly and object paths admit a
-;; program only through here. An executable (`emit-entry`) must define `main`:
-;; nothing synthesizes one, so a program without it is rejected before any
-;; code is emitted rather than linked against a missing symbol.
+;; program only through here. An executable (`emit-entry`) must define `main`
+;; without parameters: nothing synthesizes a `main` and no entry code passes it
+;; arguments, so either error is rejected before any code is emitted rather than
+;; linked against a missing symbol or run with leftover registers.
 (define (compiler-backend-extern-symbol-referenced?
   [runtime-index : (& runtime-index be_state.CompilerBackendRuntimeIndex)]
   [referenced-functions : (& referenced-functions backend_i64_i64_map.Map)]
@@ -2109,6 +2110,23 @@
     (backend_i64_i64_map.contains? referenced-functions extern-name-id)
     (backend_i64_i64_map.contains? referenced-functions source-name-id)
     (backend_i64_i64_map.contains? referenced-functions link-symbol-id)))
+
+;; Does the source `main` declare parameters? A result returned through memory
+;; adds a leading physical parameter that is not one of them.
+(define (compiler-backend-main-has-parameters?
+  [index : be_state.CompilerBackendProgramIndex]) : bool
+  (match (compiler-backend-index-function-signature
+    index
+    cbi.compiler-builtin-id-fix-main)
+    [(Some params _)
+      (>
+        (compiler_ast_types.ast-type-list-len (& params))
+        (+
+          (be_operand.compiler-backend-index-function-leading-sret
+            index
+            cbi.compiler-builtin-id-fix-main)
+          1))]
+    [(No) false]))
 
 (define (compiler-backend-validate-program
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
@@ -2166,6 +2184,18 @@
               (compiler_diagnostic.compiler-diagnostic-at-start
                 ""
                 "executable has no `main`: define `(define (main) : i64 ...)` as its entry point, or emit library code without one (a `staticlib` package or `typelisp compile --no-entry`)"))))]
+      [(and emit-entry (compiler-backend-main-has-parameters? index))
+        (Err
+          (box
+            (compiler_diagnostic.compiler-diagnostic-emission
+              (MissingEntry)
+              (compiler_diagnostic.compiler-diagnostic-from-ast-span
+                ""
+                (match (be_state.compiler-backend-state-entry-parameter-span
+                  index.backend-state)
+                  [(Some span) span]
+                  [(No) (compiler_ast_types.ast-source-span 1 1 1 1)])
+                "executable `main` takes no parameters: read the program arguments with `io.arg-count` and `io.arg` from `stdlib.io`"))))]
       [else
         (compiler-backend-validate-function-symbols
           globals

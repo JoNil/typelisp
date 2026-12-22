@@ -558,7 +558,9 @@ the actual backing array before constructing a view. Raw append paths check
 their destination extent; the TLS append adapter also validates the existing
 live prefix before reserve. Generated cleanup-owning `Vec.set-ref!` checks the
 live length against both the element and liveness arrays before taking,
-cleaning or writing an element. These guards do not make public representations
+cleaning or writing an element. The two arrays are opaque fields (#12562), so
+only the public `len` and `capacity` can be forged without a raw write. These
+guards do not make public representations
 unforgeable; they reject malformed representations at these raw-memory
 boundaries.
 

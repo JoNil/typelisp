@@ -1664,17 +1664,6 @@
     (set! data.accelerator-enabled enabled)
     (tc_core.tc-topenv-membership-state-data-set! membership data)))
 
-(define (tc-job-state-set-thread-name-kind-enabled!
-  [state : tc_core.TcJobState]
-  [enabled : bool]) : unit
-  (let
-    [thread-state : tc_core.TcThreadNameKindState
-      (tc_core.tc-job-state-thread-name-kind state)]
-    [data : tc_core.TcThreadNameKindStateData
-      (tc_core.tc-thread-name-kind-state-data thread-state)]
-    (set! data.accelerator-enabled enabled)
-    (tc_core.tc-thread-name-kind-state-data-set! thread-state data)))
-
 (define (tc-body-state-new-with-job-state [job-state : tc_core.TcJobState]) : tc_core.TcBodyState
   (tc_core.tc-body-state-new-with-job-state-and-source-names
     job-state
@@ -6663,6 +6652,7 @@
 (cfg
   test
   (define (tc-type-env-scoped-job-isolation-smoke?) : bool
+    (cbi.compiler-builtin-initialize-for-parse!)
     (let
       [job-a : tc_core.TcJobState (tc_core.tc-job-state-new)]
       [job-b : tc_core.TcJobState (tc_core.tc-job-state-new)]
@@ -8760,50 +8750,6 @@
     (if (tc-arena-generated-brand-ids-ok?)
       unit
       (io.panic "typecheck: generated Arena brand ID test failed"))))
-
-(cfg
-  test
-  (define (tc-thread-name-kind-job-owned-smoke?) : bool
-    (let
-      [job-a : tc_core.TcJobState (tc_core.tc-job-state-new)]
-      [job-b : tc_core.TcJobState (tc_core.tc-job-state-new)]
-      [state-a : tc_core.TcThreadNameKindState
-        (tc_core.tc-job-state-thread-name-kind job-a)]
-      [state-b : tc_core.TcThreadNameKindState
-        (tc_core.tc-job-state-thread-name-kind job-b)]
-      [name-id : ci.InternId
-        (ci.intern-id-from-renderable (ci.intern "thread-kind-owned"))]
-      [a-ordinary : i64
-        (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "ordinary")]
-      [b-spawn : i64
-        (tc_core.tc-thread-name-kind-owned state-b 301 401 name-id "spawn")]
-      [a-cached : i64
-        (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "spawn")]
-      ;; Reusing a numeric ID under a different owner must invalidate A's entry.
-      [a-new-owner : i64
-        (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "spawn")]
-      (tc-job-state-set-thread-name-kind-enabled! job-a false)
-      (let
-        [uncached : i64
-          (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "ordinary")]
-        [data : tc_core.TcThreadNameKindStateData
-          (tc_core.tc-thread-name-kind-state-data state-a)]
-        (and
-          (= a-ordinary 0)
-          (= b-spawn 2)
-          (= a-cached 0)
-          (= a-new-owner 2)
-          (= uncached 0)
-          (= (tc_i64_i64_map.len (& data.kinds)) 1)
-          (< (tc_i64_i64_map.capacity (& data.kinds)) (ci.intern-capacity)))))))
-
-(cfg
-  test
-  (test
-    tc-thread-name-kind-job-owned
-    (if (tc-thread-name-kind-job-owned-smoke?)
-      unit
-      (io.panic "typecheck: job-owned thread-name kind smoke failed"))))
 
 (define (tc-module-index-test-decls
   [module-id : i64]
