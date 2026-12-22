@@ -211,7 +211,11 @@ collecting {
 }
 ' "$SOURCE_ROOT/src/compiler_embedded_stdlib_payload.tl" > "$MANIFEST"
 
-if PRODUCER_IDENTITY=$("$COMPILER" --producer-identity 2>/dev/null); then
+# The bootstrap names the identity of the compiler that will embed the image
+# when an older compiler builds the tool.
+if [ -n "${TYPELISP_EMBEDDED_STDLIB_PRODUCER_IDENTITY:-}" ]; then
+    PRODUCER_IDENTITY=$TYPELISP_EMBEDDED_STDLIB_PRODUCER_IDENTITY
+elif PRODUCER_IDENTITY=$("$COMPILER" --producer-identity 2>/dev/null); then
     :
 else
     # Transition fallback for the previously published stage0, which reports

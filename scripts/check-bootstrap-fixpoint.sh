@@ -32,6 +32,9 @@ set -eu
 # concurrent module assemblies. Stage2 builds it beside stage2 -> stage3.s; see
 # bootstrap_start_sysroot.
 #
+# TYPELISP_BOOTSTRAP_OVERLAP=1 (hosted CI lanes) lets the seed build the image
+# stage2 embeds beside stage0 -> stage1.s; see bootstrap_resolve_stage1_image.
+#
 # TYPELISP_BOOTSTRAP_WORKDIR isolates a second bootstrap in the same job, and
 # TYPELISP_BOOTSTRAP_SKIP_CLI_SMOKE=1 skips the redundant stage1 CLI surface
 # checks for that second run. CI uses these together for the TLCI mutation
@@ -106,6 +109,9 @@ case "$BOOTSTRAP_PHASE" in
         exit 2
         ;;
 esac
+# The mutation witness needs stage1 to build its own image.
+BOOTSTRAP_OVERLAP=${TYPELISP_BOOTSTRAP_OVERLAP:-0}
+[ "$BOOTSTRAP_TLCI_MUTATION" -eq 0 ] || BOOTSTRAP_OVERLAP=0
 # Mutation mode keeps the single-process order: each stage's snapshot inspects
 # the image its own stage just built.
 if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ] && [ "$BOOTSTRAP_PHASE" != all ]; then
@@ -345,20 +351,34 @@ bootstrap_bg_run() {
 trap 'bootstrap_cleanup_bg' EXIT
 trap 'trap "" HUP INT TERM; bootstrap_cleanup_bg; exit 1' HUP INT TERM
 
+# bootstrap_start_bg NAME COMMAND...: run COMMAND in the background with its own
+# logs and timing rows, which bootstrap_join_bg LABEL [LOG] waits for and replays.
+bootstrap_start_bg() {
+    BOOTSTRAP_BG_LOG="$WORKDIR/bg-$1"
+    shift
+    : > "$BOOTSTRAP_BG_LOG.timing"
+    (
+        bootstrap_bg_install_traps
+        if ci_timing_enabled; then
+            TYPELISP_CI_TIMING_FILE=$BOOTSTRAP_BG_LOG.timing
+        fi
+        "$@"
+    ) > "$BOOTSTRAP_BG_LOG.stdout" 2> "$BOOTSTRAP_BG_LOG.stderr" &
+    BOOTSTRAP_BG_PID=$!
+}
+
 bootstrap_join_bg() {
     _bjb_label=$1
-    _bjb_timing=$2
-    _bjb_stdout=$3
-    _bjb_stderr=$4
+    _bjb_log=${2:-$BOOTSTRAP_BG_LOG}
     _bjb_rc=0
     if [ -n "$BOOTSTRAP_BG_PID" ]; then
         wait "$BOOTSTRAP_BG_PID" || _bjb_rc=$?
         BOOTSTRAP_BG_PID=
     fi
-    [ ! -s "$_bjb_stdout" ] || cat "$_bjb_stdout"
-    [ ! -s "$_bjb_stderr" ] || cat "$_bjb_stderr" >&2
-    if ci_timing_enabled && [ -s "$_bjb_timing" ]; then
-        cat "$_bjb_timing" >> "$TYPELISP_CI_TIMING_FILE"
+    [ ! -s "$_bjb_log.stdout" ] || cat "$_bjb_log.stdout"
+    [ ! -s "$_bjb_log.stderr" ] || cat "$_bjb_log.stderr" >&2
+    if ci_timing_enabled && [ -s "$_bjb_log.timing" ]; then
+        cat "$_bjb_log.timing" >> "$TYPELISP_CI_TIMING_FILE"
     fi
     if [ "$_bjb_rc" -ne 0 ]; then
         echo "[bootstrap] overlapped step failed ($_bjb_label, exit $_bjb_rc)" >&2
@@ -375,6 +395,18 @@ build_bootstrap_embedded_stdlib() {
         TYPELISP_EMBEDDED_STDLIB_WORKDIR="$_bbes_workdir" \
         "$ROOT/scripts/build-embedded-stdlib-tlci.sh" \
         "$_bbes_compiler" "$_bbes_image" "$HOST_OS"
+}
+
+bootstrap_build_stage1_image() {
+    bootstrap_step stage1 "$1" build_bootstrap_embedded_stdlib "$STAGE1_BIN"
+}
+
+# The seed compiles the builder tool from this tree, without its own (older)
+# prebuilt stdlib, and stamps the image with the identity stage1 will have.
+build_bootstrap_seed_image() {
+    export TYPELISP_SYSROOT=none
+    export TYPELISP_EMBEDDED_STDLIB_PRODUCER_IDENTITY="$BUILD_PRODUCER_IDENTITY"
+    build_bootstrap_embedded_stdlib "$COMPILER"
 }
 
 # Keep the stage2 outputs together under the bootstrap workdir, independent
@@ -889,7 +921,7 @@ bootstrap_stage3_compile() {
 }
 
 bootstrap_stage3_join_bg() {
-    bootstrap_join_bg "stage2 witness/smoke/image" "$_s2_aux_timing" "$_s2_aux_out" "$_s2_aux_err" || return $?
+    bootstrap_join_bg "stage2 witness/smoke/image" || return $?
     bootstrap_join_sysroot
 }
 
@@ -931,19 +963,10 @@ bootstrap_sysroot_image_key() {
 bootstrap_start_sysroot() {
     [ -n "$BOOTSTRAP_SYSROOT_TARGET" ] || return 0
     BOOTSTRAP_SYSROOT_IMAGE_KEY=$(bootstrap_sysroot_image_key) || return $?
-    _sys_timing="$WORKDIR/bg-stage2-sysroot.timing"
-    _sys_out="$WORKDIR/bg-stage2-sysroot.stdout"
-    _sys_err="$WORKDIR/bg-stage2-sysroot.stderr"
-    : > "$_sys_timing"
     mkdir -p "$BOOTSTRAP_SYSROOT_STAGE2_DIR"
-    (
-        bootstrap_bg_install_traps
-        if ci_timing_enabled; then
-            TYPELISP_CI_TIMING_FILE=$_sys_timing
-        fi
-        build_bootstrap_sysroot "$STAGE2_BIN" "$BOOTSTRAP_SYSROOT_STAGE2_DIR"
-    ) > "$_sys_out" 2> "$_sys_err" &
-    BOOTSTRAP_SYSROOT_PID=$!
+    bootstrap_start_bg stage2-sysroot build_bootstrap_sysroot "$STAGE2_BIN" "$BOOTSTRAP_SYSROOT_STAGE2_DIR"
+    BOOTSTRAP_SYSROOT_PID=$BOOTSTRAP_BG_PID
+    BOOTSTRAP_BG_PID=
 }
 
 bootstrap_join_sysroot() {
@@ -951,7 +974,7 @@ bootstrap_join_sysroot() {
     BOOTSTRAP_BG_PID=$BOOTSTRAP_SYSROOT_PID
     BOOTSTRAP_SYSROOT_PID=
     BOOTSTRAP_SYSROOT_STATUS=0
-    bootstrap_join_bg "stage2 sysroot" "$_sys_timing" "$_sys_out" "$_sys_err" ||
+    bootstrap_join_bg "stage2 sysroot" "$WORKDIR/bg-stage2-sysroot" ||
         BOOTSTRAP_SYSROOT_STATUS=$?
 }
 
@@ -992,58 +1015,57 @@ bootstrap_stage3_record() {
     mv -f "$WORKDIR/stage3-route.tmp" "$WORKDIR/stage3-route"
 }
 
+bootstrap_stage1_mutation_checks() {
+    bootstrap_mutation_step stage1 snapshot \
+        bootstrap_tlci_mutation_snapshot stage1 "$STAGE1_BIN"
+    bootstrap_mutation_step stage1 witness bootstrap_tlci_mutation_source_route
+}
+
+bootstrap_stage2_aux() {
+    bootstrap_mutation_step stage2 witness bootstrap_tlci_mutation_native_route
+    if [ "$BOOTSTRAP_SKIP_CLI_SMOKE" -eq 0 ]; then
+        bootstrap_step stage2 cli-smoke check_stage2_embedded_stdlib
+    fi
+    bootstrap_step stage2 image build_bootstrap_stage2_image "$_s2_img_dir" "$_s2_img_out"
+}
+
 bootstrap_compiler_phase() {
+    BOOTSTRAP_SEED_IMAGE_STATUS=
+    [ "$BOOTSTRAP_OVERLAP" = 0 ] ||
+        bootstrap_start_bg seed-image bootstrap_step stage0 image build_bootstrap_seed_image
+
     echo "[bootstrap] stage0 -> stage1.s"
     bootstrap_step stage0 compile run_bootstrap_compile "stage0 -> stage1.s" "$COMPILER" compile "$BOOTSTRAP_SRC" -o "$STAGE1_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --stdlib-root "$BOOTSTRAP_STDLIB_ROOT" --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2
+
+    if [ "$BOOTSTRAP_OVERLAP" != 0 ]; then
+        BOOTSTRAP_SEED_IMAGE_STATUS=0
+        bootstrap_join_bg "seed image" || BOOTSTRAP_SEED_IMAGE_STATUS=$?
+    fi
 
     bootstrap_step stage1 link assemble_seed_output_and_link "$COMPILER" "stage1" "$STAGE1_ASM" "$STAGE1_OBJ" "$STAGE1_BIN"
 
     if [ "$BOOTSTRAP_SKIP_CLI_SMOKE" -eq 0 ]; then
-        _s1_smoke_timing="$WORKDIR/bg-stage1-cli-smoke.timing"
-        _s1_smoke_out="$WORKDIR/bg-stage1-cli-smoke.stdout"
-        _s1_smoke_err="$WORKDIR/bg-stage1-cli-smoke.stderr"
-        : > "$_s1_smoke_timing"
-        (
-            bootstrap_bg_install_traps
-            if ci_timing_enabled; then
-                TYPELISP_CI_TIMING_FILE=$_s1_smoke_timing
-            fi
-            bootstrap_step stage1 cli-smoke check_stage1_compile_cli
-        ) > "$_s1_smoke_out" 2> "$_s1_smoke_err" &
-        BOOTSTRAP_BG_PID=$!
+        bootstrap_start_bg stage1-cli-smoke bootstrap_step stage1 cli-smoke check_stage1_compile_cli
     fi
 
-    bootstrap_step stage1 image build_bootstrap_embedded_stdlib "$STAGE1_BIN"
+    bootstrap_resolve_stage1_image
 
     if [ "$BOOTSTRAP_SKIP_CLI_SMOKE" -eq 0 ]; then
-        bootstrap_join_bg "stage1 cli-smoke" "$_s1_smoke_timing" "$_s1_smoke_out" "$_s1_smoke_err"
+        bootstrap_join_bg "stage1 cli-smoke"
     fi
 
     # Stage1 snapshot and interpreted-source mutation witness only read the
     # freshly built stage1 image and source tree, so overlap them beside
     # stage1 -> stage2.s (one tiny check process beside one compiler build).
     if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
-        _s1_mut_timing="$WORKDIR/bg-stage1-mutation.timing"
-        _s1_mut_out="$WORKDIR/bg-stage1-mutation.stdout"
-        _s1_mut_err="$WORKDIR/bg-stage1-mutation.stderr"
-        : > "$_s1_mut_timing"
-        (
-            bootstrap_bg_install_traps
-            if ci_timing_enabled; then
-                TYPELISP_CI_TIMING_FILE=$_s1_mut_timing
-            fi
-            bootstrap_mutation_step stage1 snapshot \
-                bootstrap_tlci_mutation_snapshot stage1 "$STAGE1_BIN"
-            bootstrap_mutation_step stage1 witness bootstrap_tlci_mutation_source_route
-        ) > "$_s1_mut_out" 2> "$_s1_mut_err" &
-        BOOTSTRAP_BG_PID=$!
+        bootstrap_start_bg stage1-mutation bootstrap_stage1_mutation_checks
     fi
 
     echo "[bootstrap] stage1 -> stage2.s"
     bootstrap_step stage1 compile run_bootstrap_compile "stage1 -> stage2.s" "$STAGE1_BIN" compile "$BOOTSTRAP_SRC" -o "$STAGE2_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_STDLIB_ROOT" --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
 
     if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
-        bootstrap_join_bg "stage1 mutation snapshot/witness" "$_s1_mut_timing" "$_s1_mut_out" "$_s1_mut_err"
+        bootstrap_join_bg "stage1 mutation snapshot/witness"
     fi
 
     bootstrap_step stage2 link assemble_and_link_stage2
@@ -1058,23 +1080,8 @@ bootstrap_compiler_phase() {
     _s2_img_dir="$WORKDIR/stage2-image-build"
     _s2_img_out="$_s2_img_dir/stdlib.tlci"
     mkdir -p "$_s2_img_dir"
-    _s2_aux_timing="$WORKDIR/bg-stage2-aux.timing"
-    _s2_aux_out="$WORKDIR/bg-stage2-aux.stdout"
-    _s2_aux_err="$WORKDIR/bg-stage2-aux.stderr"
-    : > "$_s2_aux_timing"
-    (
-        bootstrap_bg_install_traps
-        if ci_timing_enabled; then
-            TYPELISP_CI_TIMING_FILE=$_s2_aux_timing
-        fi
-        bootstrap_mutation_step stage2 witness bootstrap_tlci_mutation_native_route
-        if [ "$BOOTSTRAP_SKIP_CLI_SMOKE" -eq 0 ]; then
-            bootstrap_step stage2 cli-smoke check_stage2_embedded_stdlib
-        fi
-        bootstrap_step stage2 image build_bootstrap_stage2_image "$_s2_img_dir" "$_s2_img_out"
-    ) > "$_s2_aux_out" 2> "$_s2_aux_err" &
-    BOOTSTRAP_BG_PID=$!
     bootstrap_start_sysroot
+    bootstrap_start_bg stage2-aux bootstrap_stage2_aux
 
     echo "[bootstrap] stage2 -> stage3.s"
     # stage2+ compile with the embedded stdlib (no stdlib root): the byte-equal
