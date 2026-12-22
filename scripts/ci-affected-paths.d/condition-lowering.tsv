@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/codegen/condition_lowering/*	stage2-global-initializers,stage2-regalloc-backend-asm-shape-gates	@corpus	The runtime.d condition-lowering cases build and run these at every level, and asm-shape.d/condition-debug-lines.cases reads the operand lines of lines.tl.
