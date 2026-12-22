@@ -1,0 +1,13 @@
+# A narrow foreach store index is extended before its bounds check (#12533).
+
+target -
+opt -
+
+case narrow-index-store-trap
+source tests/spmd/narrow_index_store_trap.tl
+do link-run
+mode scalar sse2 avx2 avx512
+opt 0 1 2
+exit 134
+in stderr
+contains array index out of bounds: index=-128 length=400

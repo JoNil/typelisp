@@ -1,7 +1,14 @@
 #!/usr/bin/env sh
 set -eu
 
-# verify-pic-relocations.sh - object-level gate for --pic assembly/fixups.
+# verify-pic-relocations.sh - object and run gate for --pic assembly/fixups.
+#
+# A probe checks the shape of the assembly, its fixup table and its objects.
+# tests/fixtures/pic/static_arrays.tl then runs at -O0, -O1, -O2 and -Os. A
+# start stub stores each fixup row's target address in its slot and calls main,
+# in an image loaded away from its target's default base. Linux also runs the
+# Windows target: it links the PE, then calls its flat image through the Win64
+# ABI from an ELF wrapper.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -43,15 +50,18 @@ EOF
 compile_pic() {
     _target=$1
     _asm=$2
-    if ! "$COMPILER" compile "$FIXTURE" \
+    _source=$3
+    _level=$4
+    if ! "$COMPILER" compile "$_source" \
         --pic \
+        --opt-level "$_level" \
         --target "$_target" \
         -o "$_asm" \
         --stdlib-root "$ROOT/stdlib" \
         --stdlib-root "$ROOT/src" \
         > "$WORKDIR/compile.$_target.stdout" \
         2> "$WORKDIR/compile.$_target.stderr"; then
-        echo "PIC compile failed for $_target" >&2
+        echo "PIC compile of $_source failed for $_target at -O$_level" >&2
         sed 's/^/  /' "$WORKDIR/compile.$_target.stdout" >&2 || true
         sed 's/^/  /' "$WORKDIR/compile.$_target.stderr" >&2 || true
         return 1
@@ -128,8 +138,10 @@ validate_fixups() {
             echo "fixup site label is not present in assembly: $_site" >&2
             return 1
         fi
-        if ! grep -Fx "$_target:" "$_asm" >/dev/null; then
-            echo "fixup target label is not present in assembly: $_target" >&2
+        # A string stored inside another one is defined by .set.
+        if ! grep -Fx "$_target:" "$_asm" >/dev/null &&
+            ! grep -F ".set $_target, " "$_asm" >/dev/null; then
+            echo "fixup target is not defined in assembly: $_target" >&2
             return 1
         fi
     done < "$_rows"
@@ -149,7 +161,7 @@ verify_linux_pic() {
     _obj="$WORKDIR/pic_probe_linux.o"
     _relocs="$WORKDIR/pic_probe_linux.relocs"
 
-    compile_pic linux-x86_64 "$_asm"
+    compile_pic linux-x86_64 "$_asm" "$FIXTURE" 1
     validate_fixups "$_asm" "$_asm.fixups"
     if ! as "$_asm" -o "$_obj" > "$WORKDIR/as.stdout" 2> "$WORKDIR/as.stderr"; then
         echo "PIC assembly did not assemble with GNU as" >&2
@@ -180,7 +192,7 @@ verify_windows_pic() {
     _obj="$WORKDIR/pic_probe_windows.obj"
     _relocs="$WORKDIR/pic_probe_windows.relocs"
 
-    compile_pic windows-x86_64 "$_asm"
+    compile_pic windows-x86_64 "$_asm" "$FIXTURE" 1
     validate_fixups "$_asm" "$_asm.fixups"
     if ! "$COMPILER" assemble "$_asm" -o "$_obj" --target windows-x86_64 \
         > "$WORKDIR/assemble.stdout" 2> "$WORKDIR/assemble.stderr"; then
@@ -197,10 +209,122 @@ verify_windows_pic() {
     fi
 }
 
+# pic_image_asm ASM RODATA
+#   ASM between labels that mark the start of its data and rodata sections,
+#   then a stub, pic_relocate, that applies ASM.fixups. The abort entries trap.
+pic_image_asm() {
+    printf '.data\n.Lpic_data:\n%s\n.Lpic_rodata:\n' "$2"
+    cat "$1"
+    printf '\n%s\n.Lpic_rodata_end:\n.text\npic_relocate:\n' "$2"
+    awk 'NR > 1 {
+        print "    leaq " $4 "(%rip), %rax"
+        print "    movq %rax, .Lpic_" $1 "+" $2 "(%rip)"
+    }' "$1.fixups"
+    echo '    ret'
+    for _abort in tl_oob_abort_at tl_div_abort_at tl_shift_abort_at tl_panic_at; do
+        printf '.globl %s\n%s:\n    ud2\n' "$_abort" "$_abort"
+    done
+    printf '.globl pic_start\npic_start:\n'
+}
+
+expect_42() {
+    _status=0
+    "$1" || _status=$?
+    if [ "$_status" -ne 42 ]; then
+        echo "$1: PIC image exited $_status, expected 42" >&2
+        return 1
+    fi
+}
+
+run_linux_pic() {
+    _asm="$WORKDIR/run_linux_O$1.s"
+    _image="$WORKDIR/run_linux_O$1.image"
+    compile_pic linux-x86_64 "$_asm" "$RUN_FIXTURE" "$1"
+    validate_fixups "$_asm" "$_asm.fixups"
+    pic_image_asm "$_asm" '.section .rodata' > "$_image.s"
+    # mprotect the rodata pages writable, then relocate, call main and exit.
+    cat >> "$_image.s" <<'EOF'
+    leaq .Lpic_rodata(%rip), %rdi
+    andq $-4096, %rdi
+    leaq .Lpic_rodata_end(%rip), %rsi
+    subq %rdi, %rsi
+    movl $3, %edx
+    movl $10, %eax
+    syscall
+    call pic_relocate
+    call main
+    movl %eax, %edi
+    movl $60, %eax
+    syscall
+EOF
+    as "$_image.s" -o "$_image.o"
+    ld -pie --no-dynamic-linker -z text -e pic_start "$_image.o" -o "$_image"
+    if readelf -rW "$_image" | grep R_X86_64_ >&2; then
+        echo "PIC image needs relocations outside the fixup table" >&2
+        return 1
+    fi
+    expect_42 "$_image"
+}
+
+run_windows_pic() {
+    _asm="$WORKDIR/run_windows_O$1.s"
+    _name="run_windows_O$1.image"
+    _image="$WORKDIR/$_name"
+    compile_pic windows-x86_64 "$_asm" "$RUN_FIXTURE" "$1"
+    validate_fixups "$_asm" "$_asm.fixups"
+    pic_image_asm "$_asm" '.section .rdata,"dr"' > "$_image.s"
+    cat >> "$_image.s" <<'EOF'
+    subq $40, %rsp
+    call pic_relocate
+    call main
+    addq $40, %rsp
+    ret
+EOF
+    "$COMPILER" assemble "$_image.s" -o "$_image.obj" --target windows-x86_64 > /dev/null
+    if [ "$HOST_OS" = windows ]; then
+        (
+            cd "$WORKDIR"
+            lld-link -nologo -nodefaultlib -subsystem:console -entry:pic_start \
+                -base:0x200000000 -section:.rdata,rw "$_name.obj" "-out:$_name.exe"
+        )
+        expect_42 "$_image.exe"
+        return
+    fi
+    ld -m i386pep -e pic_start "$_image.obj" -o "$_image.exe"
+    _entry=$(objdump -f "$_image.exe" | sed -n 's/^start address //p')
+    _first=$(objdump -h "$_image.exe" | awk '$2 == ".text" { print "0x" $4 }')
+    objcopy -O binary "$_image.exe" "$_image.bin"
+    cat > "$_image.elf.s" <<EOF
+.section .image,"awx",@progbits
+.balign 4096
+.Limage:
+    .incbin "$_image.bin"
+.text
+.globl _start
+_start:
+    subq \$32, %rsp
+    call .Limage + $_entry - $_first
+    movl %eax, %edi
+    movl \$60, %eax
+    syscall
+EOF
+    as "$_image.elf.s" -o "$_image.elf.o"
+    ld -pie --no-dynamic-linker --no-warn-rwx-segments "$_image.elf.o" -o "$_image.elf"
+    expect_42 "$_image.elf"
+}
+
 if [ "$HOST_OS" = linux ]; then
     verify_linux_pic
 else
     verify_windows_pic
 fi
+
+RUN_FIXTURE="$ROOT/tests/fixtures/pic/static_arrays.tl"
+for level in 0 1 2 s; do
+    if [ "$HOST_OS" = linux ]; then
+        run_linux_pic "$level"
+    fi
+    run_windows_pic "$level"
+done
 
 echo "PIC relocation verification passed for $HOST_OS"

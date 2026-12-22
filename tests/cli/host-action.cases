@@ -331,10 +331,10 @@ step build-package
 run build --release --manifest-path "{{dir}}/pkg/typelisp.pkg" --opt-level 0
 test -x "{{dir}}/pkg/target/release/stage1_pkg"
 test -f "{{dir}}/pkg/target/release/stage1_pkg.s"
-test -s "{{dir}}/pkg/vendor/math/target/release/libstage1_math.a"
+test -s "{{dir}}/pkg/vendor/math/target/release/deps/libstage1_math.a"
 test ! -e "{{dir}}/pkg/target/release/stage1_pkg.tlci"
 test -s "{{dir}}/pkg/vendor/math/target/release/stage1_math.tlci"
-stdout contains Built {{dir}}/pkg/vendor/math/target/release/libstage1_math.a
+stdout contains Built {{dir}}/pkg/vendor/math/target/release/deps/libstage1_math.a
 stdout contains Built {{dir}}/pkg/target/release/stage1_pkg
 stdout contains Built {{dir}}/pkg/vendor/math/target/release/stage1_math.tlci
 stdout not-contains stage1_pkg.tlci
@@ -390,10 +390,10 @@ sh rm -rf "{{dir}}/pkg/target" "{{dir}}/pkg/vendor/math/target/dev"
 run build --manifest-path "{{dir}}/pkg/typelisp.pkg" --profile dev
 test -x "{{dir}}/pkg/target/dev/stage1_pkg"
 test -f "{{dir}}/pkg/target/dev/stage1_pkg.s"
-test -s "{{dir}}/pkg/vendor/math/target/dev/libstage1_math.a"
+test -s "{{dir}}/pkg/vendor/math/target/dev/deps/libstage1_math.a"
 test ! -e "{{dir}}/pkg/target/dev/stage1_pkg.tlci"
 test -s "{{dir}}/pkg/vendor/math/target/dev/stage1_math.tlci"
-stdout contains Built {{dir}}/pkg/vendor/math/target/dev/libstage1_math.a
+stdout contains Built {{dir}}/pkg/vendor/math/target/dev/deps/libstage1_math.a
 stdout contains Built {{dir}}/pkg/target/dev/stage1_pkg
 stdout contains Built {{dir}}/pkg/vendor/math/target/dev/stage1_math.tlci
 stdout not-contains stage1_pkg.tlci

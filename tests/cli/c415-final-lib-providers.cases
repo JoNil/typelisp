@@ -1,7 +1,7 @@
 # A library archive built as the `build` root is the final artifact: no bin
 # re-links its source stdlib providers, so the archive carries the provider
 # code its modules reach, and a C program links it alone. A dependency build
-# of the same library drops them again for its bin (#12395).
+# of the same library writes another archive without them for its bin (#12395).
 do none
 target -
 opt 0 1 2 s
@@ -73,8 +73,8 @@ step run
 exec "{{dir}}/prog"
 exit 3
 
-# A bin's dependency build of a root-built archive drops its providers, so the
-# bin links one copy; a root build carries them again.
+# A bin's dependency build writes its own archive, which drops the providers, so
+# the bin links one copy; the root archive keeps them.
 case c415-root-then-dependency
 hosts linux
 file lib/typelisp.pkg
@@ -106,12 +106,12 @@ step app
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
 exit 5
 step dependency-members
-exec ar t "{{dir}}/lib/target/dev/libc415dep.a"
+exec ar t "{{dir}}/lib/target/dev/deps/libc415dep.a"
 in stdout
 not-contains stdlib-providers
 step root-again
 run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
-stdout contains Built
+stdout contains Fresh
 step root-link
 exec cc "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc415dep.a" -o "{{dir}}/prog"
 step root-run
@@ -186,10 +186,9 @@ step run
 exec "{{dir}}/prog"
 exit 6
 
-# No C program runs startup init, so a library that reaches a provider global
-# needing it embeds no providers: a C link fails instead of reading zero, and a
-# bin reuses the archive and initializes the global. A path naming the provider
-# stem does not make that archive stale.
+# The library's constructor also initializes a provider global that needs it
+# (#12406), so a C program reads the real value. A bin's dependency build drops
+# the providers and the bin initializes the global.
 case c415-staticlib-provider-init
 hosts linux
 file x_stdlib-providers.d/lib/typelisp.pkg
@@ -221,11 +220,18 @@ run build --manifest-path "{{dir}}/x_stdlib-providers.d/lib/typelisp.pkg" --targ
 stdout contains Built
 step root-link
 exec cc "{{dir}}/main.c" "{{dir}}/x_stdlib-providers.d/lib/target/dev/libc415init.a" -o "{{dir}}/prog"
-exit 1
-stderr contains undefined reference to `_tl_stdlib_
+step root-run
+exec "{{dir}}/prog"
+exit 83
+step root-again
+run build --manifest-path "{{dir}}/x_stdlib-providers.d/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+stdout contains Fresh
 step app-build
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
-stdout contains Fresh {{dir}}/x_stdlib-providers.d/lib/target/dev/libc415init.a
+stdout contains Built {{dir}}/x_stdlib-providers.d/lib/target/dev/deps/libc415init.a
+step app-again
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+stdout contains Fresh {{dir}}/x_stdlib-providers.d/lib/target/dev/deps/libc415init.a
 step app
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 exit 83
@@ -234,13 +240,17 @@ run build --manifest-path "{{dir}}/x_stdlib-providers.d/lib/typelisp.pkg" --targ
 stdout contains Built
 step app-prebuilt-build
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
-stdout contains Fresh {{dir}}/x_stdlib-providers.d/lib/target/dev/libc415init.a
+stdout contains Built {{dir}}/x_stdlib-providers.d/lib/target/dev/deps/libc415init.a
+step app-prebuilt-again
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+stdout contains Fresh {{dir}}/x_stdlib-providers.d/lib/target/dev/deps/libc415init.a
 step app-prebuilt
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 exit 83
 
 # `stdlib.env` reads a startup-initialized global, so a library that uses it
-# builds as the root and works in a bin.
+# builds as the root and works in a bin, whose dependency build drops the
+# providers the root archive carries.
 case c415-lib-env
 hosts linux
 file lib/typelisp.pkg
@@ -260,9 +270,15 @@ end-file
 step root
 run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
 stdout contains Built
+step root-again
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Fresh
 step app
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
-stdout contains Fresh {{dir}}/lib/target/dev/libc415env.a
+stdout contains Built {{dir}}/lib/target/dev/deps/libc415env.a
+step app-again
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Fresh {{dir}}/lib/target/dev/deps/libc415env.a
 step app-run
 exec env C415_VALUE=seven77 "{{dir}}/app/target/dev/app"
 exit 7
