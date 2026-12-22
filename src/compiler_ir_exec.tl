@@ -174,6 +174,10 @@
 (define local-base : i64
   65536)
 
+;; Frame homes are below it, what the run allocates is above.
+(define heap-base : i64
+  114688)
+
 ;; The upper half of slot 0's address: no small number, no pair of them packed
 ;; into a word and no float near one looks like it.
 (define address-base : i64
@@ -299,6 +303,8 @@
   (ids imap.Map)
   (obj-count i64)
   (local-count i64)
+  ;; vars of the function that runs
+  (vars i64)
   (obj-kind (__tl_dyn-array i64))
   (obj-size (__tl_dyn-array i64))
   ;; a global's type code, or t-desc for a descriptor
@@ -632,24 +638,45 @@
 
 (define (local! [x : (&mut Exec)] [size : i64]) : i64
   (let
-    [slot (+ local-base x.local-count)]
+    [slot (+ heap-base x.local-count)]
     (when
       (or (>= slot slot-count) (< size 0) (>= size open-size))
       (fail! x end-unknown (reason! x "allocation size or count"))
       (return 0))
     (+= x.local-count 1)
-    (set! (array-ref x.obj-kind slot) obj-local)
-    (set! (array-ref x.obj-size slot) size)
-    (forget! x slot)
-    (set! (array-ref x.obj-run slot) 0)
-    (set! (array-ref x.obj-canon slot) 0)
-    (set! (array-ref x.obj-type slot) 0)
+    (local-at! x slot size)))
+
+;; The home of a var in the frame. Its slot follows from the var: a program can
+;; compute with an address, and dropping one var must not move the others.
+(define (home! [x : (&mut Exec)] [var : i64] [size : i64]) : i64
+  (let
+    [slot (+ local-base var)]
+    (when
+      (>= slot heap-base)
+      (fail! x end-unknown (reason! x "too many vars"))
+      (return 0))
+    (local-at! x slot size)
+    (set! (array-ref x.obj-type slot) frame-home)
     (slot-address slot)))
 
+(define (local-at! [x : (&mut Exec)] [slot : i64] [size : i64]) : i64
+  (set! (array-ref x.obj-kind slot) obj-local)
+  (set! (array-ref x.obj-size slot) size)
+  (forget! x slot)
+  (set! (array-ref x.obj-run slot) 0)
+  (set! (array-ref x.obj-canon slot) 0)
+  (set! (array-ref x.obj-type slot) 0)
+  (slot-address slot))
+
 (define (live-slot? [x : (& Exec)] [slot : i64]) : bool
-  (or
-    (and (>= slot 0) (< slot x.obj-count))
-    (and (>= slot local-base) (< slot (+ local-base x.local-count)))))
+  (cond
+    [(< slot 0) false]
+    [(< slot local-base) (< slot x.obj-count)]
+    [(< slot heap-base)
+      (and
+        (< (- slot local-base) x.vars)
+        (!= (array-ref x.home (- slot local-base)) 0))]
+    [else (< slot (+ heap-base x.local-count))]))
 
 (define (local? [x : (& Exec)] [v : i64]) : bool
   (let
@@ -1064,8 +1091,11 @@
       [(= (array-ref x.obj-kind (address-slot address)) obj-static)
         (fail! x end-unknown (reason! x "write to a constant"))]
       [else
-        (write! x address (smaller w 8) v mask)
-        (when (> w 8) (write! x (+ address 8) 8 hi (shr mask 8)))])))
+        (if (> w 8)
+          (begin
+            (write! x address 8 v (bit-and mask 255))
+            (write! x (+ address 8) 8 hi (shr mask 8)))
+          (write! x address w v mask))])))
 
 ;; `step` is the unit the copy moves at a time; overlap shows for the forward
 ;; copies, which are the loops they replace.
@@ -2800,15 +2830,15 @@
     (set! x.hi (words (* 2 f.vars)))
     (set! x.mask (words (* 2 f.vars)))
     (set! x.home (words (* 2 f.vars))))
+  (set! x.vars f.vars)
   (for [var (iterator.range 0 f.vars)]
     (set! (array-ref x.mask var) 0)
     (set! (array-ref x.home var) 0)
     (when
       (> (array-ref f.homes var) 0)
       (let
-        [home (local! x (array-ref f.homes var))]
-        (set! (array-ref x.home var) home)
-        (set! (array-ref x.obj-type (address-slot home)) frame-home))))
+        [home (home! x var (array-ref f.homes var))]
+        (set! (array-ref x.home var) home))))
   (for [i (iterator.range 0 (/ (array-length f.params) 2))]
     (let
       [v (parameter! x f i)]

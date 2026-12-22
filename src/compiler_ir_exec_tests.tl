@@ -1842,6 +1842,111 @@
      }"))
 
 (test
+  ir-exec-local-addresses
+  (same!
+    "a pair with a local address, stored whole or in halves"
+    "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2
+       store_ptr %3, 1 : i64
+       %4 = alloc i64
+       %5 = addr_of %4
+       store_ptr %5, 5 : i64
+       %6 = pack [%5, %1] : String
+       store_ptr %0, %6 : String
+       return
+     }"
+    "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
+     entry:
+       %4 = alloc i64
+       %5 = addr_of %4
+       store_ptr %5, 5 : i64
+       store_ptr %0, %5 : u64
+       %7 = gep %0, 8 : u8
+       %8 = add %1, 0 : i64
+       store_ptr %7, %8 : i64
+       return
+     }")
+  (differs!
+    "its second half is off by one"
+    "object"
+    "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2
+       store_ptr %3, 1 : i64
+       %4 = alloc i64
+       %5 = addr_of %4
+       store_ptr %5, 5 : i64
+       %6 = pack [%5, %1] : String
+       store_ptr %0, %6 : String
+       return
+     }"
+    "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
+     entry:
+       %4 = alloc i64
+       %5 = addr_of %4
+       store_ptr %5, 5 : i64
+       store_ptr %0, %5 : u64
+       %7 = gep %0, 8 : u8
+       %8 = add %1, 1 : i64
+       store_ptr %7, %8 : i64
+       return
+     }")
+  (same!
+    "a number computed from an address, a dead local gone"
+    "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2
+       store_ptr %3, 1 : i64
+       %4 = alloc i64
+       %5 = addr_of %4
+       store_ptr %5, 5 : i64
+       %6 = cast %5 : u64 to i64
+       %7 = sub 7, %6 : i64
+       store_ptr %0, %7 : i64
+       return
+     }"
+    "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
+     entry:
+       %4 = alloc i64
+       %5 = addr_of %4
+       store_ptr %5, 5 : i64
+       %6 = cast %5 : u64 to i64
+       %7 = sub 7, %6 : i64
+       store_ptr %0, %7 : i64
+       return
+     }")
+  (differs!
+    "another number computed from it"
+    "object"
+    "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2
+       store_ptr %3, 1 : i64
+       %4 = alloc i64
+       %5 = addr_of %4
+       store_ptr %5, 5 : i64
+       %6 = cast %5 : u64 to i64
+       %7 = sub 7, %6 : i64
+       store_ptr %0, %7 : i64
+       return
+     }"
+    "function @f(p=%0:(MutPtr u8), n=%1:i64) -> unit vars 20 {
+     entry:
+       %4 = alloc i64
+       %5 = addr_of %4
+       store_ptr %5, 5 : i64
+       %6 = cast %5 : u64 to i64
+       %7 = sub 8, %6 : i64
+       store_ptr %0, %7 : i64
+       return
+     }"))
+
+(test
   ir-exec-steps
   (differs!
     "it ended before and now it never does"
