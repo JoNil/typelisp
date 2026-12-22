@@ -3072,8 +3072,8 @@
         last))))
 
 (define (opt-dense-test-ssa-rename-block-newest?
-  [blocks : (& blocks opt.OptSsaRenameBlocks)]) : bool
-  (match (opt.opt-ssa-rename-blocks-ref blocks 0)
+  [blocks : (&mut blocks opt.OptSsaRenameBlocks)]) : bool
+  (match (opt.opt-ssa-rename-blocks-take! blocks 0)
     [(RenameBlock label instrs)
       (and
         (= label 4)
@@ -3084,10 +3084,10 @@
     [_ false]))
 
 (define (opt-dense-test-ssa-rename-block-is?
-  [blocks : (& blocks opt.OptSsaRenameBlocks)]
+  [blocks : (&mut blocks opt.OptSsaRenameBlocks)]
   [index : i64]
   [expected-label : i64]) : bool
-  (match (opt.opt-ssa-rename-blocks-ref blocks index)
+  (match (opt.opt-ssa-rename-blocks-take! blocks index)
     [(RenameBlock label _) (= label expected-label)]
     [_ false]))
 
@@ -3490,9 +3490,9 @@
             (& ssa-renamed)
             8))
         41]
-      [(not (opt-dense-test-ssa-rename-block-newest? ssa-renamed)) 43]
-      [(not (opt-dense-test-ssa-rename-block-is? ssa-renamed 1 8)) 44]
-      [(not (opt-dense-test-ssa-rename-block-is? ssa-renamed 8 1)) 45]
+      [(not (opt-dense-test-ssa-rename-block-newest? (&mut ssa-renamed))) 43]
+      [(not (opt-dense-test-ssa-rename-block-is? (&mut ssa-renamed) 1 8)) 44]
+      [(not (opt-dense-test-ssa-rename-block-is? (&mut ssa-renamed) 8 1)) 45]
       [(not (= (array-length ssa-edges.vars) 6)) 46]
       [(not (opt-dense-test-ssa-edge-missing? ssa-edges 0)) 47]
       [(not (= (array-ref ssa-edges.offsets 0) 0)) 48]
@@ -8130,6 +8130,15 @@
      %2 = alloc i64
      return"))
 
+;; The dead `mov` leaves a gap above %1. %0 must still see its neighbour, or the
+;; sweep drops half of an adjacent pair.
+(define (opt-dce-alloc-run-above-dead-instrs) : ir.CompilerIrInstrSeq
+  (irt.instrs
+    "%0 = alloc i64
+     %1 = alloc i64
+     %2 = mov 0 : i64
+     return"))
+
 (define (opt-dce-clean-list-count [instrs : (& instrs ir.CompilerIrInstrSeq)]) : i64
   (let
     [used : opt_i64_i64_map.Map
@@ -8161,6 +8170,8 @@
       [(not (= (opt-dce-clean-array-count isolated) 1)) 4]
       [(not (= (opt-dce-clean-array-count used) 3)) 5]
       [(not (= (opt-dce-clean-array-count run) 4)) 6]
+      [(!= (opt-dce-clean-array-count (opt-dce-alloc-run-above-dead-instrs)) 3)
+        7]
       [else 42])))
 
 ;; Forward block order sees v0 before the later dead v1 that uses it. One DCE
@@ -8271,7 +8282,7 @@
           (ir.compiler-ir-label "entry")
           (ir.clone-compiler-ir-instr-seq (& instrs))))]
     [dead-result : opt.OptBlockListPassResult
-      (opt.opt-dce-block-list-array-pass
+      (opt-dce-block-list-array-pass
         (&mut (opt.opt-collect-blocks-uses-array 8 dead-blocks))
         dead-blocks)]
     [live-blocks : ir.CompilerIrBlockList
@@ -8280,12 +8291,12 @@
           (ir.compiler-ir-label "entry")
           (ir.clone-compiler-ir-instr-seq (& cleaned))))]
     [live-result : opt.OptBlockListPassResult
-      (opt.opt-dce-block-list-array-pass
+      (opt-dce-block-list-array-pass
         (&mut (opt.opt-collect-blocks-uses-array 8 live-blocks))
         live-blocks)]
     [cross-blocks : ir.CompilerIrBlockList (opt-dce-cross-block-chain)]
     [cross-once : ir.CompilerIrBlockList
-      (match (opt.opt-dce-block-list-array-pass
+      (match (opt-dce-block-list-array-pass
         (&mut (opt.opt-collect-blocks-uses-array 2 cross-blocks))
         (ir.clone-compiler-ir-block-list (& cross-blocks)))
         [(Result next _) next])]
@@ -91979,7 +91990,7 @@ exit:
             (ir.clone-compiler-ir-param-seq params)
             ty
             frame
-            (opt.opt-bool-branch-clone-blocks
+            (opt-bool-branch-clone-blocks
               (ir.clone-compiler-ir-block-list blocks))
             (ir.clone-compiler-ir-function-abi function-abi)
             cold?)])]
@@ -92008,7 +92019,7 @@ exit:
           [blocks : ir.CompilerIrBlockList
             (let
               [blocks (opt.opt-function-blocks (& func))]
-              (opt.opt-bool-branch-clone-blocks
+              (opt-bool-branch-clone-blocks
                 (ir.clone-compiler-ir-block-list blocks)))]
           (set! called? true)
           (opt.OptBlockRewriteResult.Result
@@ -92097,7 +92108,7 @@ exit:
       (opt-branch-transaction-test-edit
         (let
           [blocks (opt.opt-function-blocks func)]
-          (opt.opt-bool-branch-clone-blocks
+          (opt-bool-branch-clone-blocks
             (ir.clone-compiler-ir-block-list blocks)))
         true)]
     [context : opt.OptCfgContext
@@ -92504,7 +92515,7 @@ exit:
       want
       "map DCE preserves live values and possible count traps")
     (test.assert-bool-eq
-      (opt.opt-instr-dead-array? uses slots 1 0 (& instr))
+      (opt-instr-dead-array? uses slots 1 0 (& instr))
       want
       "array DCE agrees on typed shift bounds")))
 
@@ -101567,7 +101578,7 @@ i0.cont:
         (array-ref expected id)
         "count every operand occurrence, including raw AddrOf storage"))
     (let
-      [clean (opt.opt-dce-block-list-array-in-place uses blocks)]
+      [clean (opt-dce-block-list-array-in-place uses blocks)]
       [remaining (opt.opt-collect-blocks-uses-array 8 (& clean))]
       (for [id (iterator.range 0 3)]
         (test.assert-i64-eq
@@ -103552,7 +103563,7 @@ i0.cont:
     [used : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array 5 (& o1-cross-block))]
     [swept : ir.CompilerIrBlockList
-      (opt.opt-dce-block-list-array-in-place used o1-cross-block)]
+      (opt-dce-block-list-array-in-place used o1-cross-block)]
     (test.assert-i64-eq
       (opt-test-count-phis (& swept))
       0
@@ -108902,7 +108913,7 @@ i0.cont:
   [remaining : i64]) : opt.OptBlockListPassResult
   (opt-test-bool-branch-fuse-blocks-raw
     type-segment-bases
-    (opt.opt-bool-branch-clone-blocks (ir.clone-compiler-ir-block-list blocks))
+    (opt-bool-branch-clone-blocks (ir.clone-compiler-ir-block-list blocks))
     frame
     remaining
     (&mut (opt.opt-use-cache-new))))
@@ -114158,9 +114169,7 @@ i0.cont:
         8
         (opt.opt-function-blocks (& s0.func)))]
     [swept : ir.CompilerIrBlockList
-      (opt.opt-dce-block-list-array-in-place
-        used
-        (opt.opt-pass-take-blocks! s0))]
+      (opt-dce-block-list-array-in-place used (opt.opt-pass-take-blocks! s0))]
     [s1 : opt.OptPassState (opt.opt-pass-with-blocks swept s0)]
     [epoch-after-commit : i64
       (let
@@ -115354,16 +115363,66 @@ other:
         rewritten
         (ir.clone-compiler-ir-block-list blocks))]))
 
+(define (opt-instr-dead-array?
+  [items : (__tl_dyn-array i32)]
+  [slots : (__tl_dyn-array ir.CompilerIrInstr)]
+  [count : i64]
+  [index : i64]
+  [_instr : (& ir.CompilerIrInstr)]) : bool
+  (match (opt.opt-dce-step! (&mut items) (& slots) count index true)
+    [(Dead) true]
+    [_ false]))
+
+(define (opt-dce-block-list-array-pass
+  [items : (&mut (__tl_dyn-array i32))]
+  [blocks : ir.CompilerIrBlockList]) : opt.OptBlockListPassResult
+  (if (opt.opt-dce-blocks-array-have-dead! items (& blocks))
+    (Result (opt.opt-dce-move-blocks items blocks) true)
+    (Result blocks false)))
+
+(define (opt-dce-block-list-array-in-place
+  [items : (__tl_dyn-array i32)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (let
+    [deleted? : bool false]
+    [swept : ir.CompilerIrBlockList
+      (match blocks
+        [(Array seq)
+          (let
+            [index : i64 (- seq.len 1)]
+            (while (>= index 0)
+              (match (ir.compiler-ir-block-seq-take! (&mut seq) index)
+                [(Block label instrs)
+                  (let
+                    [before : i64 instrs.len]
+                    (opt.opt-dce-compact-instr-seq! (&mut items) (&mut instrs))
+                    (when (< instrs.len before) (set! deleted? true))
+                    (set! (array-ref seq.slots index) (Block label instrs)))])
+              (-= index 1)))
+          (Array seq)])]
+    (opt.opt-level1-prune-remaining-dead-phis (&mut items) deleted? swept)))
+
+(define (opt-bool-branch-clone-blocks [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (ir.clone-compiler-ir-block-list (& blocks)))
+
 (define (opt-test-dce-instr-seq-array
   [items : (__tl_dyn-array i32)]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (opt.opt-dce-copy-instr-seq (opt.OptDceKeep.Copy) (&mut items) instrs))
+  (opt-test-dce-instr-seq-array-in-place!
+    items
+    (ir.clone-compiler-ir-instr-seq (& instrs))))
 
 (define (opt-test-dce-instr-seq-array-escape
   [pools : ast.AstNodePoolContext]
   [items : (__tl_dyn-array i32)]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (opt.opt-dce-copy-instr-seq (opt.OptDceKeep.Escape pools) (&mut items) instrs))
+  (match (opt.opt-dce-block-list-array-escape
+    pools
+    (&mut items)
+    (ir.compiler-ir-blocks (Block (ir.compiler-ir-label "entry") instrs)))
+    [(Array seq)
+      (match (ir.compiler-ir-block-seq-take! (&mut seq) 0)
+        [(Block _ escaped) escaped])]))
 
 (define (opt-test-dce-instr-seq-array-in-place!
   [items : (__tl_dyn-array i32)]
@@ -116594,17 +116653,13 @@ other:
           [(Function _ _ _ frame blocks _ _)
             (let
               [counts (opt.opt-collect-blocks-uses-array frame blocks)]
-              [_copied
-                (opt.opt-dce-copy-blocks
-                  (opt.OptDceKeep.Copy)
-                  (&mut counts)
-                  blocks)]
+              [_copied (opt.opt-dce-block-list-array (& counts) blocks)]
               [esc-counts (opt.opt-collect-blocks-uses-array frame blocks)]
               [_escaped
                 (opt.opt-dce-block-list-array-escape
                   pools
                   (&mut esc-counts)
-                  blocks)]
+                  (ir.clone-compiler-ir-block-list blocks))]
               unit)])]
       [not-copy : ir.CompilerIrFunction
         (opt.optimize-function-level1-with-summaries
@@ -116691,17 +116746,13 @@ other:
           [(Function _ _ _ frame blocks _ _)
             (let
               [counts (opt.opt-collect-blocks-uses-array frame blocks)]
-              [_copied
-                (opt.opt-dce-copy-blocks
-                  (opt.OptDceKeep.Copy)
-                  (&mut counts)
-                  blocks)]
+              [_copied (opt.opt-dce-block-list-array (& counts) blocks)]
               [esc-counts (opt.opt-collect-blocks-uses-array frame blocks)]
               [_escaped
                 (opt.opt-dce-block-list-array-escape
                   pools
                   (&mut esc-counts)
-                  blocks)]
+                  (ir.clone-compiler-ir-block-list blocks))]
               unit)])]
       [bit-copy : ir.CompilerIrFunction
         (opt.optimize-function-level1-with-summaries
@@ -116765,17 +116816,13 @@ other:
           [(Function _ _ _ frame blocks _ _)
             (let
               [counts (opt.opt-collect-blocks-uses-array frame blocks)]
-              [_copied
-                (opt.opt-dce-copy-blocks
-                  (opt.OptDceKeep.Copy)
-                  (&mut counts)
-                  blocks)]
+              [_copied (opt.opt-dce-block-list-array (& counts) blocks)]
               [esc-counts (opt.opt-collect-blocks-uses-array frame blocks)]
               [_escaped
                 (opt.opt-dce-block-list-array-escape
                   pools
                   (&mut esc-counts)
-                  blocks)]
+                  (ir.clone-compiler-ir-block-list blocks))]
               unit)])]
       [rot-copy : ir.CompilerIrFunction
         (opt.optimize-function-level1-with-summaries
