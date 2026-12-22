@@ -6068,34 +6068,17 @@ entry:
       (set! g-rpo-num (__tl_make-array i64 (+ n 1)))
       (kernel))))")
 
-;; Slice one emitted basic block: labels start a line, every instruction is
-;; indented, so the block runs from its label to the next line-initial dot.
-(define (compiler-backend-asm-label-block [body : String] [label : String]) : String
-  (let
-    [marker : String (str_cat.str-cat label ":\n")]
-    [start : i64 (backend.compiler-backend-string-find-from body marker 0)]
-    (if (< start 0)
-      ""
-      (let
-        [block-start : i64 (+ start (string.string-length marker))]
-        [next : i64
-          (backend.compiler-backend-string-find-from body "\n." block-start)]
-        [block-end : i64
-          (if (< next 0)
-            (string.string-length body)
-            next)]
-        (string.substring body block-start (- block-end block-start))))))
-
+;; The unrolled loop, over all its blocks.
 (define (compiler-backend-fusion-pin-unroll-body [asm : String]) : String
   (let
     [body : String (compiler-backend-asm-function-body asm "_tl_kernel")]
-    [marker : i64
+    [start : i64
       (backend.compiler-backend-string-find-from body "__unroll_body:\n" 0)]
-    (if (< marker 0)
+    [end : i64
+      (backend.compiler-backend-string-find-from body "__unroll_done:\n" 0)]
+    (if (or (< start 0) (< end start))
       ""
-      (compiler-backend-asm-label-block
-        (string.substring body marker (- (string.string-length body) marker))
-        "__unroll_body"))))
+      (string.substring body start (- end start)))))
 
 (define (compiler-backend-fusion-pin-store-fusion-ok?) : bool
   (let
@@ -6110,10 +6093,11 @@ entry:
               (not (string.eq block ""))
               ;; Every unrolled clear store folds its address into an indexed
               ;; addressing mode: one instruction, no address temp at all.
-              (>= (backend.compiler-backend-string-count block ",8)\n") 64)
+              (= (backend.compiler-backend-string-count block ",8)\n") 64)
               ;; No address is materialised, and no scratch register or gep
               ;; result takes the round trip through a frame slot.
               (= (backend.compiler-backend-string-count block "leaq") 0)
+              (= (backend.compiler-backend-string-count block ",8), ") 0)
               (= (backend.compiler-backend-string-count block "(%rsp)") 0)))]
         [(Err _) false])]
     ok))
