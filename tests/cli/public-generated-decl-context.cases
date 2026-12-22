@@ -204,12 +204,87 @@ while IFS='|' read -r query type expected; do
 done < layouts
 exit $failed
 end-file
+file cycle.tl
+(import stdlib.comptime)
+(defmacro (late-and) : Decls
+  `(defmacro (and [a : bool] [b : bool]) : bool `false))
+(defmacro (late-nine) : Decls
+  `(defmacro (nine) : i64 (comptime.expr-int 9)))
+(defmacro (late-type) : Decls
+  `(defstruct Late (a i64) (b i64) (c i64)))
+(defmacro (prelude) : Module
+  `(begin
+    (module generated.cycle_prelude)
+    (import cycle_and)
+    (late-and)
+    (define value : i64 (cycle_and.wrap))))
+(defmacro (macro-file) : Module
+  `(begin
+    (module generated.cycle_macro_file)
+    (import stdlib.comptime)
+    (import cycle_nine)
+    (late-nine)
+    (define value : i64 (cycle_nine.wrap))))
+(defmacro (macro-module) : Module
+  `(begin
+    (module generated.cycle_macro)
+    (import stdlib.comptime)
+    (import (macro-user) as user)
+    (late-nine)
+    (define value : i64 (user.wrap))))
+(defmacro (macro-user) : Module
+  `(begin
+    (module generated.cycle_macro_user)
+    (import (macro-module))
+    (defmacro (wrap) : i64 `(nine))))
+(defmacro (type-module) : Module
+  `(begin
+    (module generated.cycle_type)
+    (import (type-user) as user)
+    (define one : i64 1)
+    (late-type)))
+(defmacro (type-user) : Module
+  `(begin
+    (module generated.cycle_type_user)
+    (import (type-module))
+    (defstruct Wrap (x Late) (y i64))))
+end-file
+file cycle_and.tl
+(import cycle)
+(import (cycle.prelude))
+(defmacro (wrap) : i64
+  `(if (and true true) 1 2))
+end-file
+file cycle_nine.tl
+(import cycle)
+(import (cycle.macro-file))
+(defmacro (wrap) : i64
+  `(nine))
+end-file
+file cycles.txt
+late-prelude-name|2|(import (cycle.prelude) as m)|m.value
+late-macro-file|9|(import (cycle.macro-file) as m)|m.value
+late-macro-module|9|(import (cycle.macro-module) as m)|m.value
+late-type|32|(import (cycle.type-module) as m)(import (cycle.type-user) as n)|(reflect.size n.Wrap)
+end-file
+file cycles
+# A module imported without an alias while it is still being generated: the
+# import sees what the module's later macro calls declare.
+failed=0
+while IFS='|' read -r name expected decls value; do
+    printf '(import cycle)(import reflect)%s\n(define (main) : i64 %s)\n' "$decls" "$value" > main.tl
+    sh run-row "$expected" "$name" || failed=1
+done < cycles.txt
+exit $failed
+end-file
 step reflection
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh reflection
 step names
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh names
 step nesting
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh nesting
+step cycles
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh cycles
 step early
 sh cd "{{dir}}" && "{{compiler}}" check early.tl 2>&1 | tr -d '\r' | head -1 | diff early.expected - >&2
 step candidates

@@ -118619,15 +118619,6 @@
       (or
         (tc-macro-walk-field state macro-live-prescan-summary-import)
         (macro-program-has-summary-macro-import? decls)))
-    ;; A selected import can rename a macro, so names come from every splice.
-    (tc-macro-walk-set!
-      state
-      macro-live-prescan-visible-names
-      (macro-collect-macro-names-in
-        state
-        decls
-        module-id
-        (tc-macro-walk-field state macro-live-prescan-visible-names)))
     ;; Replay retained wildcard and item imports over the new symbols. None names
     ;; a module that this splice generates.
     (unless
@@ -121176,6 +121167,7 @@
   [state : TcJobState]
   [middle : (& ast.AstDeclList)]
   [middle-paths : (& ast.AstDeclPathList)]
+  [module-id : i64]
   [macro-expansion? : bool]) : unit
   (let
     [macro-state : TcMacroState (tc-job-state-macro-state state)]
@@ -121183,6 +121175,16 @@
     (in-arena
       (unsafe
         (arena.from-raw-handle storage))
+      ;; Every splice passes here, so this alone keeps the names and import
+      ;; targets that the prescan collected current.
+      (tc-macro-walk-set!
+        macro-state
+        macro-live-prescan-visible-names
+        (macro-collect-macro-names-in
+          macro-state
+          middle
+          module-id
+          (tc-macro-walk-field macro-state macro-live-prescan-visible-names)))
       (macro-segmented-program-splice-current-in-scratch!
         state
         middle
@@ -147669,6 +147671,7 @@
                                         walk-state
                                         (& expanded)
                                         (& expanded-paths)
+                                        cur-module-id
                                         true)]
                                     [_commit-marker-prefix : unit
                                       (let
@@ -147793,6 +147796,7 @@
                                         walk-state
                                         (& expanded)
                                         (& expanded-paths)
+                                        cur-module-id
                                         true)]
                                     [generated-ext : MacroMaybeGeneratedModuleExtension
                                       (macro-generated-module-extension
@@ -147881,6 +147885,7 @@
                                     walk-state
                                     (& materialized-decls)
                                     (& materialized-paths)
+                                    cur-module-id
                                     false)]
                                 (set!
                                   cur-materialize-seen
