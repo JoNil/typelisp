@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+compiler-global-count-ratchet	11	all	mutated compiler globals per declaring file	bootstrap-compiler	stage2	1024	-	scripts/check-compiler-global-count.sh --self-test && scripts/check-compiler-global-count.sh	linux-1	windows-1	compiler,stdlib,corpus	Reads compiler sources with the compiler reader and compares production writes against the Git base.

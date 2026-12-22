@@ -269,111 +269,6 @@ count_weighted() {
             }' "$_cw_files"
 }
 
-# True when the working tree differs from HEAD in any tracked or untracked
-# `.tl` file under src/ or stdlib/.
-has_dirty_tl_sources() {
-    _dirty=$(
-        {
-            git -C "$ROOT" -c core.quotePath=false diff --name-only HEAD -- src stdlib 2>/dev/null || true
-            git -C "$ROOT" -c core.quotePath=false ls-files --others --exclude-standard -- src stdlib 2>/dev/null || true
-        } | awk '{ gsub(/\r/, ""); if (/\.tl$/) print }'
-    )
-    [ -n "$_dirty" ]
-}
-
-# Resolve the git base commit into RESOLVED_BASE_COMMIT and RESOLVED_BASE_LABEL.
-# Fails closed if the checkout is not a git repository or the base cannot be
-# determined.
-resolve_base_commit() {
-    if [ ! -e "$ROOT/.git" ]; then
-        echo "check-shared-view-count: $ROOT is not a git repository root (cannot resolve base commit)" >&2
-        exit 1
-    fi
-    _rb_head=$(git -C "$ROOT" rev-parse --verify HEAD 2>/dev/null) || {
-        echo "check-shared-view-count: cannot resolve git HEAD in $ROOT" >&2
-        exit 1
-    }
-
-    if [ -n "$BASE_OVERRIDE" ]; then
-        _rb_target=$(git -C "$ROOT" rev-parse --verify --end-of-options "$BASE_OVERRIDE^{commit}" 2>/dev/null) || {
-            echo "check-shared-view-count: invalid base revision: $BASE_OVERRIDE" >&2
-            exit 1
-        }
-        RESOLVED_BASE_COMMIT=$_rb_target
-        RESOLVED_BASE_LABEL="$BASE_OVERRIDE ($_rb_target)"
-        return 0
-    fi
-
-    _rb_base_ref=""
-    _rb_merge_base=""
-
-    # GitHub Actions pull_request workflows (such as .github/workflows/ci.yml)
-    # check out the synthetic two-parent merge commit (github.sha) at
-    # fetch-depth: 2, where HEAD^1 is the exact base commit on the target
-    # branch and HEAD^2 is the PR head commit (without fetching origin/main).
-    if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] &&
-       [ -n "${GITHUB_SHA:-}" ] && [ "$_rb_head" = "$GITHUB_SHA" ]; then
-        _rb_p1=$(git -C "$ROOT" rev-parse --verify HEAD^1 2>/dev/null || true)
-        _rb_p2=$(git -C "$ROOT" rev-parse --verify HEAD^2 2>/dev/null || true)
-        if [ -n "$_rb_p1" ] && [ -n "$_rb_p2" ]; then
-            _rb_base_ref="HEAD^1"
-            _rb_merge_base=$_rb_p1
-        fi
-    fi
-
-    if [ -z "$_rb_merge_base" ]; then
-        if [ -n "${GITHUB_BASE_REF:-}" ]; then
-            for _rb_cand in "origin/$GITHUB_BASE_REF" "$GITHUB_BASE_REF"; do
-                if _rb_target=$(git -C "$ROOT" rev-parse --verify --end-of-options "$_rb_cand^{commit}" 2>/dev/null); then
-                    _rb_base_ref=$_rb_cand
-                    _rb_merge_base=$(git -C "$ROOT" merge-base "$_rb_target" "$_rb_head" 2>/dev/null) || {
-                        echo "check-shared-view-count: cannot compute merge-base between $_rb_cand and HEAD (is the checkout too shallow?)" >&2
-                        exit 1
-                    }
-                    break
-                fi
-            done
-            if [ -z "$_rb_merge_base" ]; then
-                echo "check-shared-view-count: cannot resolve git base ref for GITHUB_BASE_REF=$GITHUB_BASE_REF (checked origin/$GITHUB_BASE_REF, $GITHUB_BASE_REF)" >&2
-                exit 1
-            fi
-        else
-            for _rb_cand in origin/main main; do
-                if _rb_target=$(git -C "$ROOT" rev-parse --verify --end-of-options "$_rb_cand^{commit}" 2>/dev/null); then
-                    _rb_base_ref=$_rb_cand
-                    _rb_merge_base=$(git -C "$ROOT" merge-base "$_rb_target" "$_rb_head" 2>/dev/null) || {
-                        echo "check-shared-view-count: cannot compute merge-base between $_rb_cand and HEAD (is the checkout too shallow?)" >&2
-                        exit 1
-                    }
-                    break
-                fi
-            done
-            if [ -z "$_rb_merge_base" ]; then
-                echo "check-shared-view-count: cannot resolve git base ref (checked origin/main, main)" >&2
-                exit 1
-            fi
-        fi
-    fi
-
-    if [ "$_rb_merge_base" = "$_rb_head" ]; then
-        if has_dirty_tl_sources; then
-            RESOLVED_BASE_COMMIT=$_rb_head
-            RESOLVED_BASE_LABEL="HEAD ($_rb_head)"
-            return 0
-        fi
-        _rb_parent=$(git -C "$ROOT" rev-parse --verify HEAD^1 2>/dev/null) || {
-            echo "check-shared-view-count: HEAD equals base $_rb_base_ref and has no first parent HEAD^1 (is the checkout too shallow?)" >&2
-            exit 1
-        }
-        RESOLVED_BASE_COMMIT=$_rb_parent
-        RESOLVED_BASE_LABEL="HEAD^1 ($_rb_parent)"
-        return 0
-    fi
-
-    RESOLVED_BASE_COMMIT=$_rb_merge_base
-    RESOLVED_BASE_LABEL="$_rb_base_ref ($_rb_merge_base)"
-}
-
 # Extract src/ and stdlib/ from a git commit into an isolated temp directory
 # without touching the working tree, then count with the exact same counter.
 count_uses_at_commit() {
@@ -407,7 +302,8 @@ run_check() {
             return 0
         fi
     fi
-    resolve_base_commit
+    . "$FIXTURE_METRICS_TOOLS/lib-source-ratchet.sh"
+    resolve_base_commit check-shared-view-count 'src/*.tl' 'stdlib/*.tl'
     _rc_base_uses=$(count_uses_at_commit "$RESOLVED_BASE_COMMIT")
     source_files "$ROOT" > "$METRICS_WORK/current-files"
     _rc_uses=$(count_uses "$METRICS_WORK/current-files")
