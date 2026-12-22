@@ -46,25 +46,32 @@
                     -1)))))]))
     (LoopDefs slots)))
 
+;; What every question about one loop reads: the function's blocks, their definitions,
+;; and a mark for each block of the loop.
+(defstruct LoopBody
+  (:lifetimes blocks defs members)
+  (blocks (& blocks (Slice ir.CompilerIrBlock)))
+  (defs (& defs LoopDefs))
+  (members (& members (__tl_dyn-array bool))))
+
 ;; The position of the block that holds VAR's only definition; the entry block for a
 ;; parameter; -1 when the var has no definition or several.
-(define (loop-def-block [defs : (& defs LoopDefs)] [var : i64]) : i64
-  (if (or (< var 0) (>= var (array-length defs.slots)))
+(define (loop-def-block [body : (& (LoopBody blocks defs members))] [var : i64]) : i64
+  (if (or (< var 0) (>= var (array-length body.defs.slots)))
     -1
     (let
-      [slot : i64 (array-ref defs.slots var)]
+      [slot : i64 (array-ref body.defs.slots var)]
       (cond [(= slot -2) 0] [(<= slot 0) -1] [else (- (shr slot 32) 1)]))))
 
 ;; Whether a block of the loop holds the var's definition, or one of several.
-(define (loop-defines?
-  [defs : (& defs LoopDefs)]
-  [members : (& members (__tl_dyn-array bool))]
-  [var : i64]) : bool
+(define (loop-defines? [body : (& (LoopBody blocks defs members))] [var : i64]) : bool
   (let
-    [block : i64 (loop-def-block defs var)]
+    [block : i64 (loop-def-block body var)]
     (cond
-      [(and (>= block 0) (< block (array-length members)))
-        (and (!= (array-ref defs.slots var) -2) (array-ref members block))]
+      [(and (>= block 0) (< block (array-length body.members)))
+        (and
+          (!= (array-ref body.defs.slots var) -2)
+          (array-ref body.members block))]
       [else true])))
 
 (defenum LoopDef
@@ -74,46 +81,40 @@
   (Some i64 (& blocks ir.CompilerIrInstr)))
 
 ;; VAR's only definition; `No` for a parameter.
-(define (loop-def-of
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [defs : (& defs LoopDefs)]
-  [var : i64]) : (LoopDef blocks)
+(define (loop-def-of [body : (& (LoopBody blocks defs members))] [var : i64]) : (LoopDef
+    blocks)
   (let
-    [at : i64 (loop-def-block defs var)]
-    (if (or (< at 0) (= (array-ref defs.slots var) -2))
+    [at : i64 (loop-def-block body var)]
+    (if (or (< at 0) (= (array-ref body.defs.slots var) -2))
       (No)
-      (match (& (array-ref blocks at))
+      (match (& (array-ref body.blocks at))
         [(Block _ instrs)
           (Some
             at
             (ir.compiler-ir-instr-seq-borrow
               instrs
-              (bit-and (array-ref defs.slots var) 4294967295)))]))))
+              (bit-and (array-ref body.defs.slots var) 4294967295)))]))))
 
 ;; The loop's own definition of VALUE, `No` for anything defined outside it.
 (define (loop-def
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [defs : (& defs LoopDefs)]
-  [members : (& members (__tl_dyn-array bool))]
+  [body : (& (LoopBody blocks defs members))]
   [value : (& value ir.CompilerIrValue)]) : (LoopDef blocks)
   (match value
     [(Var var)
-      (if (loop-defines? defs members var)
-        (loop-def-of blocks defs var)
+      (if (loop-defines? body var)
+        (loop-def-of body var)
         (No))]
     [_ (No)]))
 
 ;; VALUE behind the copies and the i64/u64 casts that the loop makes of it. A copy
 ;; made outside the loop stays: it can be the snapshot of a cell written since.
 (define (loop-value
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [defs : (& defs LoopDefs)]
-  [members : (& members (__tl_dyn-array bool))]
+  [body : (& (LoopBody blocks defs members))]
   [value : ir.CompilerIrValue]) : ir.CompilerIrValue
   (let
     [current : ir.CompilerIrValue value]
     (for [_ (iterator.range 0 16)]
-      (match (loop-def blocks defs members (& current))
+      (match (loop-def body (& current))
         [(Some _ instr)
           (match instr
             [(Mov _ source _)
@@ -219,18 +220,16 @@
   (match block
     [(Block label _) label]))
 
-;; Recognise the loop of the blocks marked in MEMBERS, which has one latch. HEADER-AT
-;; and LATCH-AT are positions in BLOCKS, as in DEFS.
+;; Recognise the loop of BODY, which has one latch. HEADER-AT and LATCH-AT are the
+;; positions of two of its blocks.
 (define (counted-loop
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [defs : (& defs LoopDefs)]
-  [members : (& members (__tl_dyn-array bool))]
+  [body : (& (LoopBody blocks defs members))]
   [header-at : i64]
   [latch-at : i64]
   [preheader : i64]) : MaybeCountedLoop
   (let
-    [header : i64 (loop-block-label (& (array-ref blocks header-at)))]
-    (match (& (array-ref blocks latch-at))
+    [header : i64 (loop-block-label (& (array-ref body.blocks header-at)))]
+    (match (& (array-ref body.blocks latch-at))
       [(Block latch instrs)
         (let
           [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
@@ -244,17 +243,13 @@
                     else-label
                     then-label)]
                 (when (and (not again?) (!= else-label header)) (return (No)))
-                (for [at (iterator.range 0 (array-length blocks))]
+                (for [at (iterator.range 0 (array-length body.blocks))]
                   (when
                     (and
-                      (array-ref members at)
-                      (= (loop-block-label (& (array-ref blocks at))) exit))
+                      (array-ref body.members at)
+                      (= (loop-block-label (& (array-ref body.blocks at))) exit))
                     (return (No))))
-                (match (loop-def
-                  blocks
-                  defs
-                  members
-                  (& (loop-value blocks defs members cond)))
+                (match (loop-def body (& (loop-value body cond)))
                   [(Some _ compare)
                     (match compare
                       [(BinOp _ order lhs rhs ty)
@@ -268,13 +263,11 @@
                                   (loop-order-negate order))]
                               [_ (return (No))])]
                           (match (loop-counter-of
-                            blocks
-                            defs
-                            members
+                            body
                             header-at
                             latch
                             preheader
-                            (& (loop-value blocks defs members lhs)))
+                            (& (loop-value body lhs)))
                             [(Some counter seed next step)
                               (Some
                                 (CountedLoop
@@ -285,7 +278,7 @@
                                   counter
                                   seed
                                   next
-                                  (loop-value blocks defs members rhs)
+                                  (loop-value body rhs)
                                   step
                                   order
                                   ty))]
@@ -302,32 +295,26 @@
 ;; NEXT as `counter + step`, where the counter is a header phi that takes exactly this
 ;; value round the back edge.
 (define (loop-counter-of
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [defs : (& defs LoopDefs)]
-  [members : (& members (__tl_dyn-array bool))]
+  [body : (& (LoopBody blocks defs members))]
   [header-at : i64]
   [latch : i64]
   [preheader : i64]
   [next : (& next ir.CompilerIrValue)]) : LoopCounter
-  (match (loop-def blocks defs members next)
+  (match (loop-def body next)
     [(Some _ update)
       (match update
         [(BinOp next-var (Add) lhs rhs ty)
-          (match (loop-value blocks defs members rhs)
+          (match (loop-value body rhs)
             [(I64 amount)
               (if (or (= amount 0) (not (ir.ir-type-i64-or-u64? ty)))
                 (No)
-                (match (loop-def
-                  blocks
-                  defs
-                  members
-                  (& (loop-value blocks defs members lhs)))
+                (match (loop-def body (& (loop-value body lhs)))
                   [(Some at phi)
                     (match phi
                       [(Phi counter inputs _)
                         (match (loop-phi inputs preheader latch)
                           [(Some seed back)
-                            (match (loop-value blocks defs members back)
+                            (match (loop-value body back)
                               [(Var again)
                                 (if (and (= again next-var) (= at header-at))
                                   (Some counter seed next-var amount)

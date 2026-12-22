@@ -91660,8 +91660,8 @@
 ;; Everything read about one loop before anything is changed.
 (defstruct OptCountedScan
   (:lifetimes blocks defs members doms)
+  (body (counted.LoopBody blocks defs members))
   (blocks (& blocks (Slice ir.CompilerIrBlock)))
-  (defs (& defs counted.LoopDefs))
   (members (& members (__tl_dyn-array bool)))
   (doms (& doms OptDomInfo))
   (header-at i64)
@@ -91674,7 +91674,7 @@
   (match value
     [(or (Global _) (RuntimeGlobal _)) true]
     [(Var var)
-      (match (counted.loop-def-of scan.blocks scan.defs var)
+      (match (counted.loop-def-of (& scan.body) var)
         [(Some _ instr)
           (match instr
             [(Mov _ (or (Global _) (RuntimeGlobal _)) _) true]
@@ -91695,14 +91695,14 @@
           (not
             (opt-loop-value-fixed?
               value
-              (counted.loop-defines? scan.defs scan.members var)))
+              (counted.loop-defines? (& scan.body) var)))
           (not
             (opt-dom-info-dominates-id?
               scan.doms
-              (counted.loop-def-block scan.defs var)
+              (counted.loop-def-block (& scan.body) var)
               scan.preheader-at)))
         (return false))
-      (match (counted.loop-def-of scan.blocks scan.defs var)
+      (match (counted.loop-def-of (& scan.body) var)
         [(Some _ instr)
           (match instr
             [(Phi _ inputs _)
@@ -91727,10 +91727,10 @@
   (-= (deref fuel) 1)
   (let
     [source : ir.CompilerIrValue
-      (counted.loop-value scan.blocks scan.defs scan.members (deref value))]
+      (counted.loop-value (& scan.body) (deref value))]
     (when (< (deref fuel) 0) (return -1))
     (when (opt-value-is-var? (& source) phi) (return 0))
-    (match (counted.loop-def scan.blocks scan.defs scan.members (& source))
+    (match (counted.loop-def (& scan.body) (& source))
       [(Some at instr)
         (match instr
           [(Phi _ inputs _)
@@ -91765,7 +91765,7 @@
   [index : (&mut OptCountedIndex)]
   [value : (& value ir.CompilerIrValue)]
   [fuel : i64]) : bool
-  (match (counted.loop-value scan.blocks scan.defs scan.members (deref value))
+  (match (counted.loop-value (& scan.body) (deref value))
     [(I64 k)
       (match (opt-bce-version-k-add index.k k)
         [(Some sum)
@@ -91775,7 +91775,7 @@
           (set! index.overflow? true)
           false])]
     [(Var var)
-      (match (counted.loop-def scan.blocks scan.defs scan.members (& (Var var)))
+      (match (counted.loop-def (& scan.body) (& (Var var)))
         [(No)
           (when (>= index.base 0) (return false))
           (set! index.base var)
@@ -91796,11 +91796,7 @@
                     (opt-counted-index! scan index (& lhs) (- fuel 1))
                     (opt-counted-index! scan index (& rhs) (- fuel 1)))]
                 [(Sub)
-                  (match (counted.loop-value
-                    scan.blocks
-                    scan.defs
-                    scan.members
-                    rhs)
+                  (match (counted.loop-value (& scan.body) rhs)
                     ;; Negating the least i64 gives it back, which is right modulo 2^64.
                     [(I64 k)
                       (and
@@ -92031,22 +92027,16 @@
   (let
     [index : OptCountedIndex (OptCountedIndex -1 -1 0 false)]
     [bound : ir.CompilerIrValue
-      (counted.loop-value scan.blocks scan.defs scan.members (deref length))]
+      (counted.loop-value (& scan.body) (deref length))]
     [fits? : bool (opt-counted-index! scan (&mut index) value 8)]
     (when index.overflow? (return (Refuse)))
     (when (or (not fits?) (< index.phi 0)) (return (Keep)))
     ;; A length that the loop computes or loads keeps its check.
     (match (& bound)
       [(Var var)
-        (when
-          (counted.loop-defines? scan.defs scan.members var)
-          (return (Keep)))]
+        (when (counted.loop-defines? (& scan.body) var) (return (Keep)))]
       [_ unit])
-    (match (counted.loop-def
-      scan.blocks
-      scan.defs
-      scan.members
-      (& (Var index.phi)))
+    (match (counted.loop-def (& scan.body) (& (Var index.phi)))
       [(Some _ instr)
         (match instr
           [(Phi _ inputs _)
@@ -92257,8 +92247,8 @@
               (opt-global-block-id (& context.doms) preheader)]
             [scan
               (OptCountedScan
+                (counted.LoopBody view (& defs) (& body.members))
                 view
-                (& defs)
                 (& body.members)
                 (& context.doms)
                 header-at
@@ -92279,9 +92269,7 @@
                 (opt-counted-body-ok? (& scan) preheader instr-max)
                 (not (opt-loop-tainted-with-index? index blocks labels)))
               (match (counted.counted-loop
-                view
-                (& defs)
-                (& body.members)
+                (& scan.body)
                 header-at
                 latch-at
                 preheader)
