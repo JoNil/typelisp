@@ -1378,7 +1378,8 @@
 
 (define (compiler-backend-string-source) : String
   "(define greeting : String \"hi\")
-(define (main) : String \"hi\")")
+(define (greet) : String \"hi\")
+(define (main) : i64 (length (greet)))")
 
 (define (compiler-backend-aggregate-source) : String
   "(defstruct Point (x i64) (y i64))
@@ -1450,11 +1451,12 @@
   (heavy 1 2 3 4 5 6))")
 
 (define (compiler-backend-regalloc-f64-source) : String
-  "(define (main) : f64
+  "(define (sum) : f64
   (let
     [a : f64 1.5]
     [b : f64 2.5]
-    (+ a b)))")
+    (+ a b)))
+(define (main) : i64 (cast (sum) : i64))")
 
 (define (compiler-backend-smoke-function-symbol-ok? [asm : (& asm str)]) : bool
   (or (asm-has? asm ".globl _tl_inc") (asm-has? asm ".globl _tl_f")))
@@ -2535,6 +2537,18 @@
 
 (define (compiler-backend-main-unit-parameter-source) : String
   "(define (main [_nothing : unit]) : i64 7)")
+
+;; Nor does it read any result but an exit code, or pass storage for one that
+;; is returned through memory (#12620).
+(define (compiler-backend-main-struct-result-source) : String
+  "(defstruct Big (a i64) (b i64) (c i64) (d i64) (e i64))
+(define (main) : Big (Big 1 2 3 4 5))")
+
+(define (compiler-backend-main-string-result-source) : String
+  "(define (main) : String \"hi\")")
+
+(define (compiler-backend-main-bool-result-source) : String
+  "(define (main) : bool true)")
 
 (define (compiler-backend-entry-rejected?
   [result : be_state.ResultCompilerBackend]
@@ -4420,7 +4434,7 @@
         ;; path keeps the two copied operands in their identity slots at
         ;; -16/-32. The left operand needs no snapshot (the right operand
         ;; cannot write it), so the sum reads -16 directly into -40.
-        (asm-has? asm "main:\n")
+        (asm-has? asm "_tl_sum:\n")
         (asm-has? asm "    movsd -16(%rsp), %xmm2\n")
         (asm-has? asm "    addsd -32(%rsp), %xmm2\n")
         (asm-has? asm "    movsd %xmm2, -40(%rsp)\n")
@@ -4429,7 +4443,7 @@
         (asm-lacks? asm "    movsd -16(%rsp), %xmm0\n")
         (not
           (let
-            [text (compiler-backend-asm-function-body asm "main")]
+            [text (compiler-backend-asm-function-body asm "_tl_sum")]
             (asm-has? text "%xmm3"))))]
     [(Err _) false]))
 
@@ -14204,10 +14218,10 @@ entry:
 (define (compiler-backend-windows-runtime-guard-source) : String
   "(extern (tl_alloc [arg0 : u64]) : u64)
 (extern (tl_region_reset [arg0 : u64]) : unit)
-(define (main) : u64
+(define (main) : i64
   (begin
     (tl_region_reset (cast 0 : u64))
-    (tl_alloc (cast 0 : u64))))")
+    (cast (tl_alloc (cast 0 : u64)) : i64)))")
 
 (define (compiler-backend-windows-runtime-guard-ok?) : bool
   (match (backend.compiler-backend-emit-source-for-target
@@ -40057,7 +40071,16 @@ entry:
           "executable `main` takes no parameters")
         (compiler-backend-entry-rejection-ok?
           (& (compiler-backend-main-unit-parameter-source))
-          "executable `main` takes no parameters"))
+          "executable `main` takes no parameters")
+        (compiler-backend-entry-rejection-ok?
+          (& (compiler-backend-main-struct-result-source))
+          "executable `main` must return `i64` or `unit`")
+        (compiler-backend-entry-rejection-ok?
+          (& (compiler-backend-main-string-result-source))
+          "executable `main` must return `i64` or `unit`")
+        (compiler-backend-entry-rejection-ok?
+          (& (compiler-backend-main-bool-result-source))
+          "executable `main` must return `i64` or `unit`"))
       (and
         (compiler-backend-aggregate-ok?)
         (compiler-backend-private-abi-decoding-ok?)

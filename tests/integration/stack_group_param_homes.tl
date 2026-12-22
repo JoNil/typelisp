@@ -145,7 +145,7 @@
       (- depth 1)
       (+ (* acc 10) (array-ref view 0)))))
 
-(define (main) : i32
+(define (main) : i64
   (let
     [xs : (Array i64 3) (array 1 2 3)]
     [ys : (Array i64 2) (array 7 9)]
