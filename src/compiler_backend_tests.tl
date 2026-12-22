@@ -37236,16 +37236,19 @@ entry:
     (be_state.CompilerBackendTarget.Linux)
     (Avx2)
     "__tl_spmd_active_mask_avx2=%0:bool, a=%1:i64, b=%2:f64, __tl_spmd_varying_arg_avx2_x=%3:f64"
-    "%1=%r10 %2=%xmm3 %3=%ymm0"
+    "%0=spill:-32 %1=%r10 %2=%xmm12 %3=%ymm2"
     4)
     [(Ok text)
       (let
         [float-home : i64
-          (backend.compiler-backend-string-find-from text ", %xmm3\n" 0)]
+          (backend.compiler-backend-string-find-from
+            text
+            "movsd %xmm0, %xmm12\n"
+            0)]
         [special : i64
           (backend.compiler-backend-string-find-from
             text
-            "    vmovdqu 32(%r10), %ymm0\n"
+            "    vmovdqu 32(%r10), %ymm2\n"
             0)]
         [int-home : i64
           (backend.compiler-backend-string-find-from
