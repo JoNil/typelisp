@@ -37187,8 +37187,8 @@
 ;;     value must be nameable both on surviving edges and on the redirected
 ;;     runs. Reject other escaping uses.
 ;;
-;; C4 and C8 count effective uses because removed bounds checks can strand
-;; dead casts until DCE. Conversion runs after induction and before BCE
+;; C4 and C8 skip readers that DCE retires, because removed bounds checks can
+;; strand dead casts until then. Conversion runs after induction and before BCE
 ;; versioning so the optimizer can use the simplified loop in the next round.
 (defenum OptFlagExitEdge
   ;; The clearing predecessor, the phi block its edge flows into, the value the
@@ -38877,25 +38877,37 @@
               merge
               closure))])]))
 
-(define (opt-flag-exit-body-uses!
+(define (opt-flag-exit-body-defs!
   [blocks : (& ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [body : (& OptLoopBody)]
-  [defined : (&mut defined (__tl_dyn-array i64))]
-  [inside : (&mut (__tl_dyn-array i32))]) : unit
+  [defined : (&mut defined (__tl_dyn-array i64))]) : unit
   (for [bi (iterator.range 0 (opt-loop-body-block-count body))]
     (match (opt-loop-body-block-at blocks index body bi)
       [(Block _ instrs)
         (for [pos (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-          (let
-            [instr (ir.compiler-ir-instr-seq-borrow instrs pos)]
-            (opt-add-instr-uses! inside instr)
-            (match (opt-instr-def-var instr)
-              [(Some dst)
-                (when
-                  (and (>= dst 0) (< dst (array-length defined)))
-                  (set! (array-ref defined dst) 1))]
-              [(None) unit])))])))
+          (match (opt-instr-def-var
+            (ir.compiler-ir-instr-seq-borrow instrs pos))
+            [(Some dst)
+              (when
+                (and (>= dst 0) (< dst (array-length defined)))
+                (set! (array-ref defined dst) 1))]
+            [(None) unit]))])))
+
+;; Does DCE retire this instruction? USES are the effective counts, and this is
+;; the rule that made them (`opt-gep-offset-settle-instrs!`).
+(define (opt-flag-exit-dead-reader?
+  [uses : (& (__tl_dyn-array i32))]
+  [instr : (& ir.CompilerIrInstr)]) : bool
+  (and
+    (opt-gep-offset-strandable? instr)
+    (match (opt-instr-def-var instr)
+      [(Some dst)
+        (and
+          (>= dst 0)
+          (< dst (array-length uses))
+          (<= (array-ref uses dst) (cast 0 : i32)))]
+      [(None) false])))
 
 ;; --- clear-edge shape ---------------------------------------------------------
 ;; A clear predecessor may end in a Jump or a Branch: only the arm that carries
@@ -40504,9 +40516,12 @@
         exit-site.label
         inputs.closure))))
 
-;; C4 and C8: the effective-use sweeps, plus the two new places a loop value may
-;; legally be read -- X's own phis, and everything X dominates (which the minted
-;; exit phis serve). `mint` comes back marking the values that need one.
+;; C4 and C8. Every read of a loop value outside the loop must be one that an exit
+;; phi can serve: in X's own phis, or in a position X dominates (`mint` comes back
+;; marking those values). In the loop a flag value may be read only by the gate and
+;; by the flag's own definitions. Each read is judged where it stands. A sum of use
+;; counts cannot do this: one dead reader counted on one side only hides one real
+;; read (#12622). Readers that DCE retires do not matter.
 (define (opt-flag-exit-uses-ok?
   [inputs
     : (&
@@ -40521,18 +40536,14 @@
     [body : (& body OptLoopBody) inputs.body]
     [blocks : (& blocks (Slice ir.CompilerIrBlock))
       (ir.compiler-ir-block-list-view inputs.blocks)]
-    [allowed : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
     [defined : (__tl_dyn-array i64) (__tl_make-array i64 inputs.frame)]
-    [inside : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
-    [xdom : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
-    [xphi : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
+    ;; Reads that no exit phi serves, and reads in the loop that are neither the
+    ;; gate's nor a flag definition's.
+    [unserved : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
+    [in-loop : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
+    [served : (__tl_dyn-array i32) (__tl_make-array i32 inputs.frame)]
     ;; Use the saved loop body for C8, including during a seeded trial.
-    (opt-flag-exit-body-uses!
-      inputs.found
-      index
-      body
-      (&mut defined)
-      (&mut inside))
+    (opt-flag-exit-body-defs! inputs.found index body (&mut defined))
     (for [bi (iterator.range 0 (array-length blocks))]
       (match (& (array-ref blocks bi))
         [(Block label instrs)
@@ -40553,14 +40564,17 @@
                         [(Branch _ _ _) true]
                         [_ false])
                       (opt-flag-exit-drop-instr? instr true gate-site.extra)))]
-                [closure-def? : bool
+                [flag-def? : bool
                   (match (opt-instr-def-var instr)
                     [(Some dst) (opt-flag-exit-closure-dst? inputs.closure dst)]
                     [(None) false])]
-                [allow-all? : bool (or gate-use? closure-def?)]
-                (when allow-all? (opt-add-instr-uses! (&mut allowed) instr))
-                (unless
-                  in-body?
+                [ignore? : bool
+                  (or
+                    gate-use?
+                    flag-def?
+                    (opt-flag-exit-dead-reader? (& inputs.use-facts.uses) instr))]
+                (if in-body?
+                  (unless ignore? (opt-add-instr-uses! (&mut in-loop) instr))
                   (match instr
                     [(Phi _ phi-inputs _)
                       (for [pi (iterator.range 0 (cast phi-inputs.len : i64))]
@@ -40569,48 +40583,46 @@
                             (ir.compiler-ir-phi-input-seq-borrow phi-inputs pi)]
                           (match (& edge.value)
                             [(Var var)
+                              ;; A flag value on an exit edge is folded, not
+                              ;; minted.
                               (let
-                                [from-exit? : bool
-                                  (opt-label-contains edges.exits edge.label)]
-                                (when
-                                  (and (not allow-all?) from-exit?)
-                                  (opt-used-array-add (&mut allowed) var))
+                                [folded? : bool
+                                  (and
+                                    (opt-label-contains edges.exits edge.label)
+                                    (opt-flag-exit-closure-dst?
+                                      inputs.closure
+                                      var))]
                                 (cond
-                                  [(= label exit-site.label)
-                                    (opt-used-array-add (&mut xphi) var)]
-                                  [(and
-                                      (opt-flag-exit-xdom?
-                                        doms
-                                        exit-site.label
-                                        edge.label)
-                                      (not
-                                        (and
-                                          from-exit?
-                                          (>= var 0)
-                                          (< var (array-length inputs.closure))
-                                          (> (array-ref inputs.closure var) 0))))
-                                    (opt-used-array-add (&mut xdom) var)]
-                                  [else unit]))]
+                                  [(or folded? (= label exit-site.label)) unit]
+                                  [(opt-flag-exit-xdom?
+                                      doms
+                                      exit-site.label
+                                      edge.label)
+                                    (opt-used-array-add (&mut served) var)]
+                                  [ignore? unit]
+                                  [else
+                                    (opt-used-array-add (&mut unserved) var)]))]
                             [_ unit])))]
-                    [_ (when under-x? (opt-add-instr-uses! (&mut xdom) instr))])))))]))
+                    [_
+                      (if under-x?
+                        (opt-add-instr-uses! (&mut served) instr)
+                        (unless
+                          ignore?
+                          (opt-add-instr-uses! (&mut unserved) instr)))])))))]))
     (for [var (iterator.range 0 inputs.frame)]
       (let
-        [outside : i64
-          (+
-            (cast (array-ref xdom var) : i64)
-            (cast (array-ref xphi var) : i64))]
-        [used : i64 (cast (array-ref (& inputs.use-facts.uses) var) : i64)]
+        [flag? : bool (= (array-ref inputs.closure var) 1)]
         [defined? : bool (= (array-ref defined var) 1)]
         (when
-          (and defined? (> (array-ref xdom var) 0))
-          (set! (array-ref mint var) 1))
-        (when
-          (if (= (array-ref inputs.closure var) 1)
-            (> used (+ (cast (array-ref allowed var) : i64) outside))
+          (or
+            (and flag? (> (array-ref in-loop var) (cast 0 : i32)))
             (and
-              defined?
-              (> used (+ (cast (array-ref inside var) : i64) outside))))
-          (return false))))
+              (or flag? defined?)
+              (> (array-ref unserved var) (cast 0 : i32))))
+          (return false))
+        (when
+          (and defined? (> (array-ref served var) (cast 0 : i32)))
+          (set! (array-ref mint var) 1))))
     true))
 
 ;; Everything the redirected edges have to carry, worked out once the structure
