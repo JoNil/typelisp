@@ -4,6 +4,7 @@
 (import compiler_ownership_core as own)
 (import compiler_ownership_core_tests as core_fixture)
 (import compiler_ownership_dump as dump)
+(import compiler_dirty_arena_test_support as dirty_support)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
 (import stdlib.test)
@@ -4437,3 +4438,347 @@
     [compact : i64 (normalize-test-reassigned-view-alias-work 0)]
     [padded : i64 (normalize-test-reassigned-view-alias-work 200)]
     (and (> compact 0) (= compact padded))))
+
+;; --- dirty-arena coverage for ownership normalization ------------------------
+(define (dirty-norm-pattern [index : i64]) : u8
+  (if (= index 0)
+    (cast 0xA5 : u8)
+    (cast 0x01 : u8)))
+
+(define (dirty-norm-tail-contained?
+  [span : (& span dirty_support.TestDirtyArenaSpan)]) : bool
+  (let
+    [probe : (__tl_dyn-array u8) (__tl_make-array u8 8)]
+    (dirty_support.test-dirty-arena-contains?
+      span
+      (unsafe
+        (ptr->int (__tl_array-data probe)))
+      8)))
+
+(define (dirty-norm-references-signature [mode : i64]) : String
+  (let
+    [intern-state : ci.InternCompatState
+      (ci.intern-compat-state-capture-active)]
+    [lease : (typed.TypedBodyLease intern-state)
+      (fixture.typed-test-lease (& intern-state) (cast (+ 801 mode) : u64))]
+    [store : typed.TypedStore (fixture.typed-test-store (& lease))]
+    [origin : typed.TypedOriginId
+      (fixture.typed-test-origin! (&mut store) (& lease))]
+    [int-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
+    [text-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.String)]
+    [shared-type : typed.TypedTypeId
+      (fixture.typed-test-type!
+        (&mut store)
+        (& lease)
+        (ast.ast-ty-ref 1 (& (ast.AstType.String))))]
+    [mutable-type : typed.TypedTypeId
+      (fixture.typed-test-type!
+        (&mut store)
+        (& lease)
+        (ast.AstType.MutRef
+          1
+          (ast.ast-node-pool-reader-type-push (& (ast.AstType.String)))))]
+    ;; Call records only need arity; the normalizer types arguments itself.
+    [one-params : ast.AstTypeList (ast.ast-type-list-new)]
+    [two-params : ast.AstTypeList (ast.ast-type-list-new)]
+    [_params : unit
+      (begin
+        (ast.ast-type-list-push
+          (&mut one-params)
+          (ast.ty-node-push (& (ast.AstType.I64))))
+        (ast.ast-type-list-push
+          (&mut two-params)
+          (ast.ty-node-push (& (ast.AstType.I64))))
+        (ast.ast-type-list-push
+          (&mut two-params)
+          (ast.ty-node-push (& (ast.AstType.I64)))))]
+    [unary : typed.TypedTypeId
+      (fixture.typed-test-type!
+        (&mut store)
+        (& lease)
+        (ast.ast-ty-func one-params (& (ast.AstType.I64))))]
+    [signature : typed.TypedTypeId
+      (fixture.typed-test-type!
+        (&mut store)
+        (& lease)
+        (ast.ast-ty-func two-params (& (ast.AstType.I64))))]
+    [text : typed.TypedBinderId
+      (match (typed.typed-binder-add!
+        (&mut store)
+        (& lease)
+        (typed.TypedTypeId (typed.typed-handle-copy (& text-type.handle)))
+        typed.TypedBinderKind.Parameter
+        (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+        77)
+        [(typed.TypedBinderResult.Ok id) id]
+        [(typed.TypedBinderResult.Err _)
+          (io.panic "normalize fixture text binder")])]
+    [place : typed.TypedPlaceId
+      (match (typed.typed-place-add!
+        (&mut store)
+        (& lease)
+        (typed.TypedPlaceKind.Root text))
+        [(typed.TypedPlaceResult.Ok id) id]
+        [_ (io.panic "normalize fixture place")])]
+    [first : typed.TypedOccurrenceId
+      (normalize-test-borrow!
+        (&mut store)
+        (& lease)
+        (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+        (typed.TypedTypeId (typed.typed-handle-copy (& text-type.handle)))
+        (typed.TypedPlaceId (typed.typed-handle-copy (& place.handle)))
+        (if (or (= mode 0) (= mode 1))
+          (typed.TypedTypeId (typed.typed-handle-copy (& shared-type.handle)))
+          (typed.TypedTypeId (typed.typed-handle-copy (& mutable-type.handle))))
+        (>= mode 2))]
+    ;; The second argument's own operand: a shared borrow (mode 2) or a read.
+    [operand : typed.TypedOccurrenceId
+      (if (= mode 2)
+        (normalize-test-borrow!
+          (&mut store)
+          (& lease)
+          (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+          (typed.TypedTypeId (typed.typed-handle-copy (& text-type.handle)))
+          (typed.TypedPlaceId (typed.typed-handle-copy (& place.handle)))
+          (typed.TypedTypeId (typed.typed-handle-copy (& shared-type.handle)))
+          false)
+        (normalize-test-node!
+          (&mut store)
+          (& lease)
+          (typed.TypedTypeId (typed.typed-handle-copy (& text-type.handle)))
+          (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+          (typed.TypedOperation.Read text)
+          (normalize-test-empty)))]
+    [second : typed.TypedOccurrenceId
+      (if (= mode 4)
+        (normalize-test-borrow!
+          (&mut store)
+          (& lease)
+          (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+          (typed.TypedTypeId (typed.typed-handle-copy (& text-type.handle)))
+          (typed.TypedPlaceId (typed.typed-handle-copy (& place.handle)))
+          (typed.TypedTypeId (typed.typed-handle-copy (& mutable-type.handle)))
+          true)
+        (normalize-test-call!
+          (&mut store)
+          (& lease)
+          (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+          (typed.TypedTypeId (typed.typed-handle-copy (& unary.handle)))
+          (typed.TypedTypeId (typed.typed-handle-copy (& int-type.handle)))
+          3
+          (normalize-test-one operand)))]
+    [root : typed.TypedOccurrenceId
+      (if (= mode 1)
+        (let
+          [peek : typed.TypedOccurrenceId
+            (normalize-test-call!
+              (&mut store)
+              (& lease)
+              (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+              (typed.TypedTypeId (typed.typed-handle-copy (& unary.handle)))
+              (typed.TypedTypeId (typed.typed-handle-copy (& int-type.handle)))
+              4
+              (normalize-test-one first))]
+          (normalize-test-node!
+            (&mut store)
+            (& lease)
+            (typed.TypedTypeId (typed.typed-handle-copy (& int-type.handle)))
+            (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+            (typed.TypedOperation.Binary ast.AstBinOp.Add)
+            (fixture.typed-test-children2 peek second)))
+        (normalize-test-call!
+          (&mut store)
+          (& lease)
+          (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+          (typed.TypedTypeId (typed.typed-handle-copy (& signature.handle)))
+          (typed.TypedTypeId (typed.typed-handle-copy (& int-type.handle)))
+          5
+          (fixture.typed-test-children2 first second)))]
+    [classes : (__tl_dyn-array norm.OwnershipNormalizeTypeClass)
+      (__tl_make-array norm.OwnershipNormalizeTypeClass 0)]
+    [index : i64 0]
+    (while (<= index (cast signature.handle.index : i64))
+      (let
+        [class : norm.OwnershipNormalizeTypeClass
+          (norm.OwnershipNormalizeTypeClass -1 true 0 -1 false)]
+        (when
+          (= index (cast text-type.handle.index : i64))
+          (set! class (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false)))
+        (when
+          (= index (cast shared-type.handle.index : i64))
+          (set! class (norm.OwnershipNormalizeTypeClass 1 true 1 -1 false)))
+        (when
+          (= index (cast mutable-type.handle.index : i64))
+          (set! class (norm.OwnershipNormalizeTypeClass 2 false 2 -1 false)))
+        (__tl_array-push! classes class)
+        (set! index (+ index 1))))
+    (match (norm.ownership-normalize!
+      (&mut store)
+      (& lease)
+      root
+      int-type
+      classes
+      (norm.ownership-normalize-default-limits))
+      [(norm.OwnershipNormalizeResult.Ok output)
+        (match (dump.ownership-dump
+          (& output.body)
+          (own.ownership-default-limits)
+          "fixture.tl")
+          [(dump.OwnershipDumpResult.Ok text) text]
+          [_ "dump-err"])]
+      [(norm.OwnershipNormalizeResult.Err failure)
+        (match failure
+          [(norm.OwnershipNormalizeFailure.Borrowed _ diagnostic)
+            (str_cat.str-cat
+              "borrowed:"
+              (string.int->string diagnostic.name)
+              ":"
+              (string.int->string diagnostic.access))]
+          [_ "other-err"])])))
+
+(define (dirty-norm-test-store
+  [lease : (& lease (typed.TypedBodyLease intern))]) : typed.TypedStore
+  (match (typed.typed-store-new lease (typed.TypedLimits 128 256 64 1000000))
+    [(typed.TypedStoreResult.Ok store) store]
+    [_ (io.panic "dirty norm fixture store")]))
+
+(define (dirty-norm-lenders-signature [count : i64]) : String
+  (let
+    [intern : ci.InternCompatState (ci.intern-compat-state-new)]
+    [lease : (typed.TypedBodyLease intern)
+      (fixture.typed-test-lease (& intern) (cast 9201 : u64))]
+    [store : typed.TypedStore (dirty-norm-test-store (& lease))]
+    [origin : typed.TypedOriginId
+      (fixture.typed-test-origin! (&mut store) (& lease))]
+    [unit-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.Unit)]
+    [children : (__tl_dyn-array typed.TypedOccurrenceId)
+      (__tl_make-array typed.TypedOccurrenceId count)]
+    [index : i64 0]
+    (while (< index count)
+      (let
+        [literal : typed.TypedOccurrenceId
+          (normalize-test-node!
+            (&mut store)
+            (& lease)
+            unit-type
+            origin
+            (typed.TypedOperation.Literal ast.AstLiteral.Unit)
+            (normalize-test-empty))]
+        (set!
+          (array-ref children index)
+          (normalize-test-node!
+            (&mut store)
+            (& lease)
+            unit-type
+            origin
+            (typed.TypedOperation.ArenaScope (+ 120 index))
+            (normalize-test-one literal))))
+      (set! index (+ index 1)))
+    (let
+      [root : typed.TypedOccurrenceId
+        (normalize-test-node!
+          (&mut store)
+          (& lease)
+          unit-type
+          origin
+          typed.TypedOperation.Sequence
+          children)]
+      [variances : norm.OwnershipNormalizeVariances
+        (norm.ownership-normalize-variances-empty)]
+      [limits : norm.OwnershipNormalizeLimits
+        (norm.ownership-normalize-default-limits)]
+      (set! limits.verify-ir? true)
+      (set! store.lender-sites 1)
+      (set!
+        variances.lenders
+        (norm.OwnershipNormalizeLenderInput.Gated
+          (__tl_make-array
+            (norm.OwnershipNormalizeArena
+              (__tl_make-array (cast 3 : i64))
+              (__tl_make-array 32)
+              (__tl_make-array bool 0)
+              (__tl_make-array bool 0)
+              (__tl_make-array i64 0)))))
+      (match (norm.ownership-normalize-with-products!
+        (&mut store)
+        (& lease)
+        root
+        unit-type
+        (__tl_make-array norm.OwnershipNormalizeTypeClass 0)
+        (__tl_make-array norm.OwnershipNormalizeProduct 0)
+        variances
+        (norm.ownership-normalize-global-writes-empty)
+        limits)
+        [(norm.OwnershipNormalizeResult.Ok output)
+          (match (dump.ownership-dump
+            (& output.body)
+            (own.ownership-default-limits)
+            "fixture.tl")
+            [(dump.OwnershipDumpResult.Ok text) text]
+            [_ "dump-err"])]
+        [_ "err"]))))
+
+(define (dirty-norm-lenders-ok? [pattern : u8]) : bool
+  (let
+    [reference : String (dirty-norm-lenders-signature 20)]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 250000 pattern)]
+    [actual : String (dirty-norm-lenders-signature 20)]
+    [ok : bool
+      (and
+        (> (string.string-length (& reference)) 0)
+        (string.eq (& actual) (& reference))
+        (dirty-norm-tail-contained? (& span)))]
+    (dirty_support.test-dirty-arena-release (& span))
+    ok))
+
+(define (dirty-norm-references-ok? [pattern : u8]) : bool
+  (let
+    [reference : String (dirty-norm-references-signature 1)]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 196608 pattern)]
+    [actual : String (dirty-norm-references-signature 1)]
+    [diagnostic0 : String (dirty-norm-references-signature 0)]
+    [ok : bool
+      (and
+        (> (string.string-length (& reference)) 0)
+        (string.eq (& actual) (& reference))
+        (string.eq diagnostic0 "borrowed:77:1")
+        (dirty-norm-tail-contained? (& span)))]
+    (dirty_support.test-dirty-arena-release (& span))
+    ok))
+
+(define (dirty-norm-diagnostics-ok? [pattern : u8]) : bool
+  (let
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 196608 pattern)]
+    [fields-fail : bool (normalize-test-fields? 0)]
+    [fields-ok : bool (normalize-test-fields? 1)]
+    [references-fail : bool (normalize-test-references? 0)]
+    [resource-fail : bool (normalize-test-primitive? 8 false)]
+    [ok : bool
+      (and
+        fields-fail
+        fields-ok
+        references-fail
+        resource-fail
+        (dirty-norm-tail-contained? (& span)))]
+    (dirty_support.test-dirty-arena-release (& span))
+    ok))
+
+(define (dirty-norm-all-ok? [pattern : u8]) : bool
+  (and
+    (dirty-norm-lenders-ok? pattern)
+    (dirty-norm-references-ok? pattern)
+    (dirty-norm-diagnostics-ok? pattern)))
+
+(test
+  ownership-normalize-dirty-reuse
+  (test.assert-true
+    (and
+      (dirty-norm-all-ok? (dirty-norm-pattern 0))
+      (dirty-norm-all-ok? (dirty-norm-pattern 1)))
+    "normalizer growth, inserted loan uses and projected failure diagnostics match clean references on dirty memory"))
