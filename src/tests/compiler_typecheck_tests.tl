@@ -14353,6 +14353,61 @@
       (set! ok? false))
     ok?))
 
+;; Every hidden marker as a name a macro makes, in each position a name can
+;; take: the macro call is rejected before the name can mean anything (#12591).
+(define (compiler-typecheck-macro-made-markers-ok?) : bool
+  (let
+    [markers : svec.Vec (compiler-typecheck-hidden-marker-names)]
+    [positions : (Array String 12)
+      (array
+        "(define (,nm [x : i64]) : i64 x)"
+        "(define (g [,nm : i64]) : i64 42)"
+        "(define ,nm : i64 42)"
+        "(defstruct ,nm (x i64))"
+        "(defstruct S (,nm i64))"
+        "(defenum ,nm (A i64))"
+        "(defenum S (,nm i64))"
+        "(begin (module ,nm) (define (g) : i64 42))"
+        "(import stdlib.string as ,nm)"
+        "(define (g [x : (Ptr ,nm)]) : i64 42)"
+        "(defmacro (,nm [x : Expr]) : Expr x)"
+        "(extern (,nm) : i64)")]
+    [ok? : bool (> (svec.len (& markers)) 0)]
+    (for [position (iterator.range 0 (array-length positions))]
+      (for [index (iterator.range 0 (svec.len (& markers)))]
+        (let
+          [spelling : String
+            (str_cat.str-cat
+              "\\n"
+              (string.trim (& (svec.get (& markers) index ""))))]
+          [want : String
+            (str_cat.str-cat
+              "E0503:5:1:typecheck: macro makes a name that source cannot write: \""
+              (string.copy (& spelling))
+              "\"")]
+          [got : String
+            (compiler-typecheck-first-diagnostic-text
+              (str_cat.str-cat
+                "(import stdlib.comptime)
+(defmacro (mk [name : Expr]) : Decls
+  (let [nm : Expr (comptime.expr-var (comptime.expr-string-value name))]
+    `"
+                (string.copy (& (array-ref positions position)))
+                "))
+(mk \""
+                spelling
+                "\")
+(define (main) : i64 42)"))]
+          (unless
+            (string.eq got want)
+            (io.println
+              "macro-made name in position {} gives `{}`, not `{}`"
+              position
+              got
+              want)
+            (set! ok? false)))))
+    ok?))
+
 (define (compiler-typecheck-self-test) : i64
   (if (compiler-typecheck-lazy-table-storage-ok?)
     unit
@@ -14376,6 +14431,9 @@
   (compiler-typecheck-self-test-diagnostics)
   (compiler-typecheck-self-test-models)
   (compiler-typecheck-self-test-builtins)
+  (if (compiler-typecheck-macro-made-markers-ok?)
+    unit
+    (io.panic "typecheck: macro-made hidden marker test failed"))
   (if (compiler-typecheck-hidden-markers-ok?)
     unit
     (io.panic "typecheck: hidden marker name test failed"))

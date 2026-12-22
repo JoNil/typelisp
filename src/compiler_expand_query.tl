@@ -792,27 +792,6 @@
           out.buf
           (text_buf.append (replace! out.buf (text_buf.empty)) chunk))))))
 
-(define (compiler-expand-string-literal [text : String])
-  (:cold) : String
-  (let
-    [buf : text_buf.TextBuf (text_buf.append (text_buf.empty) "\"")]
-    [index : i64 0]
-    [count : i64 (string.string-length (& text))]
-    (while (< index count)
-      (let
-        [c : char (string.char-at (& text) index)]
-        (set!
-          buf
-          (cond
-            [(= c '"') (text_buf.append buf "\\\"")]
-            [(= c '\\') (text_buf.append buf "\\\\")]
-            [(= c '\n') (text_buf.append buf "\\n")]
-            [(= c '\t') (text_buf.append buf "\\t")]
-            [(= c '\r') (text_buf.append buf "\\r")]
-            [else (text_buf.append buf (string.substring (& text) index 1))])))
-      (set! index (+ index 1)))
-    (text_buf.render (text_buf.append buf "\""))))
-
 (define (compiler-expand-char-literal [c : char])
   (:cold) : String
   (cond
@@ -998,7 +977,7 @@
         [start : i64 (compiler-expand-segment-open! out (& span))]
         (compiler-expand-text-append!
           out
-          (compiler-expand-string-literal (ci.intern-id-str text-id)))
+          (tc.tc-string-literal-text (ci.intern-id-str text-id)))
         (compiler-expand-segment-close! out start))]
     [(Char c span)
       (let

@@ -1,0 +1,69 @@
+# A dependency's macro, which runs as native TLCI code, cannot make a name that
+# source cannot write, whichever constructor makes it (#12591). `make-good` shows
+# that this package's macros do run natively. `pattern-list-bindings` appends an
+# index, so every constructor ends up with the same text.
+do none
+target -
+opt -
+each expr-var pattern-binding pattern-binding-typed pattern-variant pattern-list-bindings expr-struct-get expr-struct-set expr-let-scope expr-shared-let-scope expr-resource-scope expr-set-var expr-lambda1 syntax-name-fresh module-hook
+
+case macro-made-names
+file producer/typelisp.pkg
+(package (name "producer") (version "1.0.0") (kind "lib"))
+end-file
+file producer/src/lib.tl
+(import stdlib.comptime)
+(defmacro (make-good [body : Expr]) : Expr
+  (comptime.expr-let-scope "good-name?!" body body))
+(defmacro (make-expr-var [body : Expr]) : Expr
+  (comptime.expr-call (comptime.expr-var "bad name0") (comptime.expr-list-cons body (comptime.expr-list-empty))))
+(defmacro (make-pattern-binding [body : Expr]) : Expr
+  (comptime.expr-match body (comptime.match-arm-list-cons (comptime.match-arm (comptime.pattern-binding "bad name0") `42) (comptime.match-arm-list-empty))))
+(defmacro (make-pattern-binding-typed [body : Expr]) : Expr
+  (comptime.expr-match body (comptime.match-arm-list-cons (comptime.match-arm (comptime.pattern-binding-typed "bad name0" `i64) `42) (comptime.match-arm-list-empty))))
+(defmacro (make-pattern-variant [body : Expr]) : Expr
+  (comptime.expr-match body (comptime.match-arm-list-cons (comptime.match-arm (comptime.pattern-variant "bad name0" (comptime.pattern-list-empty)) `42) (comptime.match-arm-list-empty))))
+(defmacro (make-pattern-list-bindings [body : Expr]) : Expr
+  (comptime.expr-match body (comptime.match-arm-list-cons (comptime.match-arm (comptime.pattern-variant "W" (comptime.pattern-list-bindings "bad name" 1)) `42) (comptime.match-arm-list-empty))))
+(defmacro (make-expr-struct-get [body : Expr]) : Expr
+  (comptime.expr-struct-get body "bad name0"))
+(defmacro (make-expr-struct-set [body : Expr]) : Expr
+  (comptime.expr-struct-set body "bad name0" `42))
+(defmacro (make-expr-let-scope [body : Expr]) : Expr
+  (comptime.expr-let-scope "bad name0" body body))
+(defmacro (make-expr-shared-let-scope [body : Expr]) : Expr
+  (comptime.expr-shared-let-scope "bad name0" body body))
+(defmacro (make-expr-resource-scope [body : Expr]) : Expr
+  (comptime.expr-resource-scope "bad name0" body `unit body false))
+(defmacro (make-expr-set-var [body : Expr]) : Expr
+  (comptime.expr-set-var "bad name0" body))
+(defmacro (make-expr-lambda1 [body : Expr]) : Expr
+  (comptime.expr-lambda1 "bad name0" (type i64) body))
+(defmacro (make-syntax-name-fresh [body : Expr]) : Expr
+  (comptime.expr-let-scope (comptime.syntax-name-fresh "bad name0") body body))
+(defmacro (make-module-hook [body : Expr]) : Expr
+  (comptime.module-hook "" "bad name0"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (producer "../producer")))
+end-file
+file app/src/main.tl
+(import producer.src.lib as producer)
+(define (main) : i64
+  (producer.make-good 42))
+end-file
+file -x bad.tl
+(import producer.src.lib as producer)
+(define (main) : i64
+  (producer.make-{{each}} 42))
+end-file
+cwd {{dir}}/app
+exec "{{compiler}}" expand --manifest-path typelisp.pkg --message-format json > "{{dir}}/routes.ndjson"
+sh jq -e -s '[.[] | select(.kind == "macro-invocations") | .invocations[] | select(.macro | startswith("producer")) | .route] == ["native-tlci"]' "{{dir}}/routes.ndjson" >/dev/null
+sh cp "{{dir}}/bad.tl" "{{dir}}/app/src/main.tl"
+exec "{{compiler}}" check --manifest-path typelisp.pkg
+exit 1
+stdout empty
+stderr contains error[E0503]: typecheck: macro makes a name that source cannot write: "bad name0"
+stderr contains src/main.tl:3:4

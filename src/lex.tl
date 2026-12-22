@@ -452,6 +452,19 @@
   (string.substring-bounds-check src start (- n start))
   (scan-symbol-end-in-bounds src start n))
 
+;; Whether the lexer reads all of `text` as one symbol token.
+(define (symbol-text? [text : (& text str)]) : bool
+  (let
+    [n : i64 (string.string-length text)]
+    [first : i64
+      (if (and (> n 1) (= (string.string-ref text 0) '-'))
+        1
+        0)]
+    (and
+      (> n 0)
+      (not (is-digit (string.string-ref text first)))
+      (= (scan-symbol-end text 0 n) n))))
+
 ;; `scan-symbol-end` for a range its caller already bounds: `0 <= start < n`
 ;; and `n` at most the length of `src`, as in the lexer's main loop.
 (define (scan-symbol-end-in-bounds [src : (& src str)] [start : i64] [n : i64]) : i64
