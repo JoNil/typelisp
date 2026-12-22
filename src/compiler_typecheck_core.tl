@@ -61469,7 +61469,7 @@
     (tc-topenv-explicit-build-end!
       scope
       env
-      (tc-build-top-env-typed-list-in-module ctx decls env module module-id))))
+      (tc-build-top-env-list-in-module ctx decls env module module-id))))
 
 (define (tc-bind-top-env-enum-in-module
   [ctx : TcContext]
@@ -61640,7 +61640,7 @@
     [(ModuleBody name body-box)
       (let
         [module : String (tc-env-key-name-text name)]
-        (tc-build-top-env-typed-list-in-module ctx body-box env module name))]
+        (tc-build-top-env-list-in-module ctx body-box env module name))]
     [(Unsafe inner-box)
       (match inner-box
         [(or (DefFn _ name _ _ _ _) (Extern _ name _ _ _))
@@ -61653,16 +61653,30 @@
             (Ok (tc-bind-top-signature ctx env module-id name ty true)))]
         [_ (Ok env)])]
     [(Def decl-meta name _ _)
-      (if (tc-decl-inferred-global? ctx decl)
-        (Ok env)
-        (let
-          [ty : ast.AstType
-            (try
-              (tc-top-decl-type-with-env-ref
-                (tc-context-with-module-id ctx module module-id)
-                env
-                decl))]
-          (Ok (tc-bind-top-signature ctx env module-id name ty false))))]
+      ;; A whole-program build types inferred globals once everything else is
+      ;; bound (`tc-bind-inferred-globals`). Only a splice types them here, and
+      ;; one that names a later declaration waits for that build.
+      (let
+        [inferred? : bool (tc-decl-inferred-global? ctx decl)]
+        (when
+          (and
+            inferred?
+            (!=
+              (bit-and
+                (tc-topenv-membership-mode
+                  (tc-job-state-topenv-membership (tc-context-job-state ctx)))
+                1)
+              0))
+          (return (Ok env)))
+        (match (tc-top-decl-type-with-env-ref
+          (tc-context-with-module-id ctx module module-id)
+          env
+          decl)
+          [(Ok ty) (Ok (tc-bind-top-signature ctx env module-id name ty false))]
+          [(Err message)
+            (if inferred?
+              (Ok env)
+              (Err message))]))]
     [(or (DefFn _ name _ _ _ _) (DefDispatch _ name _))
       (let
         [dispatch? : bool (tc-decl-dispatch? decl)]
@@ -61788,9 +61802,7 @@
       (Ok current-env)
       (Err message))))
 
-;; Whether DECL is a global typed by its initializer. The declaration sweep of
-;; a top-env build leaves it unbound: its initializer sees every declaration
-;; and import of its module, as an annotated one does (SPEC 4.1).
+;; Whether DECL is a global typed by its initializer.
 (define (tc-decl-inferred-global?
   [ctx : TcContext]
   [decl : (& decl ast.AstDecl)]) : bool
@@ -61807,103 +61819,168 @@
           [_ true]))]
     [_ false]))
 
-;; Top-env rows a pass could not bind yet, and the first one's error.
-(defstruct TcTopEnvStuck
-  (count i64)
-  (message String))
-
-(define (tc-top-env-stuck-note!
-  [stuck : (&mut stuck TcTopEnvStuck)]
-  [message : String])
-  (:cold) : unit
-  (when (= stuck.count 0) (set! stuck.message message))
-  (+= stuck.count 1))
-
-;; Type and bind the inferred globals of rows [START, END) of DECLS, which
-;; begin in module MODULE-ID. One may read another declared later, so the rows
-;; are gone over again while fewer of them fail; STUCK takes the rest. The
-;; names an initializer binds are not top-env names, so alias fanout is off.
-(define (tc-bind-inferred-globals
-  [ctx : TcContext]
-  [decls : (& decls ast.AstDeclList)]
-  [start : i64]
-  [end : i64]
-  [module-id : i64]
-  [env : TcTypeEnv]
-  [stuck : (&mut stuck TcTopEnvStuck)]) : TcTypeEnv
+;; The symbol index of the inferred global NAME denotes in CTX's module, or -1.
+(define (tc-named-inferred-global [ctx : TcContext] [name : i64]) : i64
   (let
-    [membership : TcTopEnvMembershipState
-      (tc-job-state-topenv-membership (tc-context-job-state ctx))]
-    [mode : i64 (tc-topenv-membership-mode membership)]
+    [handle : i64 (tc-move-value-symbol-handle-id ctx name)]
+    (if (and
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-value-define))
+      (tc-decl-inferred-global?
+        ctx
+        (csym.compiler-symbols-decl-ref-at-index
+          (tc-context-symbols ctx)
+          (csym.compiler-symbol-handle-index handle))))
+      (csym.compiler-symbol-handle-index handle)
+      -1)))
+
+;; Type and bind every inferred global: its initializer sees what an annotated
+;; one does (SPEC 4.1). A depth-first walk types the globals an initializer
+;; names before it, so each is typed once in any order, in a scope that adds
+;; just those to BASE, the cached environment of all else. A STATES entry is 0
+;; before its global is reached, 1 while those it names are typed, 2 once its
+;; own typing failed, and else 3 more than its type's id.
+(define (tc-bind-inferred-globals [ctx : TcContext] [env : TcTypeEnv]) : ResultTcEnv
+  (let
+    [session (tc-context-structural-session ctx)]
+    [symbols (tc-context-symbols (& ctx))]
+    [count : i64 (csym.compiler-symbols-decl-count symbols)]
+    [states : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [stack : ast.AstExprList (ast.ast-expr-list-new)]
+    [names : ast.AstExprList (ast.ast-expr-list-new)]
+    ;; The first failure in declaration order is the one reported.
+    [failed : i64 count]
+    [failure : String ""]
+    [base : TcTypeEnv env]
     [out : TcTypeEnv env]
-    [failed : TcTopEnvStuck (TcTopEnvStuck 0 "")]
-    [previous : i64 -1]
-    (tc-topenv-membership-set-alias-fanout-active! membership false)
-    (tc-topenv-membership-set-explicit-build-active! membership true)
-    (while (!= failed.count previous)
-      (set! previous failed.count)
-      (set! failed (TcTopEnvStuck 0 ""))
-      (let
-        [owner : i64 module-id]
-        (for [index (iterator.range start end)]
-          (let
-            [decl (ast.ast-decl-list-ref-borrowed decls index)]
-            (match decl
-              [(Module next) (set! owner next)]
-              [(Def _ name (No) _)
+    (for [first (iterator.range 0 count)]
+      (when
+        (tc-decl-inferred-global?
+          ctx
+          (csym.compiler-symbols-decl-ref-at-index symbols first))
+        (set! base (tc-env-with-cache-layer-over-explicit base))
+        (ast.ast-expr-list-push (&mut stack) first))
+      (while (> stack.len 0)
+        (let
+          [index : i64 (ast.ast-expr-list-get (& stack) (- stack.len 1) 0)]
+          [state : i64 (array-ref states index)]
+          [module : i64
+            (csym.compiler-symbols-owner-module-id-at-index-or symbols index -1)]
+          [module-ctx : TcContext
+            (tc-context-with-module-id ctx (tc-env-key-name-text module) module)]
+          [decl (csym.compiler-symbols-decl-ref-at-index symbols index)]
+          [scope : TcTypeEnv base]
+          (if (= state 0)
+            (set! (array-ref states index) 1)
+            (ast.ast-expr-list-truncate! (&mut stack) (- stack.len 1)))
+          (match decl
+            [(Def _ name _ expr)
+              (when
+                (< state 2)
+                (ast.ast-expr-list-truncate! (&mut names) 0)
+                (let
+                  [query : TcFreeVarQuery
+                    (Collect
+                      session
+                      (unsafe
+                        (ptr-addr-of names)))]
+                  [bound : TcFreeVarBound (Keys Nil)]
+                  [_ : bool
+                    (tc-expr-uses-free-var?
+                      (tc-context-expr-segment-bases ctx)
+                      (& (tc-context-expr-get ctx expr))
+                      (& query)
+                      (& bound))]
+                  unit)
+                (for [slot (iterator.range 0 names.len)]
+                  (let
+                    [raw : i64 (ast.ast-expr-list-get (& names) slot 0)]
+                    [source : i64 (tc-dotted-name-source-id session raw)]
+                    [direct : i64 (tc-named-inferred-global module-ctx raw)]
+                    ;; `g.x` can also read a field of the global `g`. ROOT is
+                    ;; the name an import can bind, or -1 for a module's `m.x`.
+                    [root : i64
+                      (cond
+                        [(not (ci.intern-dotted? source)) source]
+                        [(>= direct 0) -1]
+                        [else (ci.intern-leading-dot-id source)])]
+                    [named : i64
+                      (if (or (>= direct 0) (< root 0))
+                        direct
+                        (tc-named-inferred-global
+                          module-ctx
+                          (tc-dotted-name-with-source-id session raw root)))]
+                    (when
+                      (>= named 0)
+                      (let
+                        [named-state : i64 (array-ref states named)]
+                        [importer : i64
+                          (if (macro-hygiene-global-id? session raw)
+                            (macro-hygiene-global-module-id session raw)
+                            module)]
+                        [owner : i64
+                          (csym.compiler-symbols-owner-module-id-at-index-or
+                            symbols
+                            named
+                            -1)]
+                        (when
+                          (= (+ state named-state) 0)
+                          (ast.ast-expr-list-push (&mut stack) named))
+                        (when
+                          (and (= state 1) (> named-state 2))
+                          (let
+                            [ty : ast.AstType
+                              (ast.ty-node-get (- named-state 3))]
+                            (set!
+                              scope
+                              (tc-bind-id
+                                scope
+                                (tc-module-name-id-by-id
+                                  owner
+                                  (csym.compiler-symbols-decl-name-id-at-index
+                                    symbols
+                                    named))
+                                ty))
+                            ;; An import of it is not bound yet.
+                            (when
+                              (>= root 0)
+                              (set!
+                                scope
+                                (tc-bind-import-alias-value-id
+                                  ctx
+                                  scope
+                                  importer
+                                  importer
+                                  owner
+                                  true
+                                  root
+                                  ty
+                                  false)))))))))
                 (when
-                  (tc-decl-inferred-global? ctx decl)
+                  (= state 1)
                   (match (tc-top-decl-type-with-env-ref
-                    (tc-context-with-module-id
-                      ctx
-                      (tc-env-key-name-text owner)
-                      owner)
-                    (tc-hygiene-global-env out)
+                    module-ctx
+                    (tc-hygiene-global-env scope)
                     decl)
                     [(Ok ty)
                       (set!
+                        (array-ref states index)
+                        (+ (ast.ty-node-push (& ty)) 3))
+                      (set!
                         out
-                        (tc-bind-top-signature ctx out owner name ty false))]
+                        (tc-bind-top-signature ctx out module name ty false))]
                     [(Err message)
-                      (tc-top-env-stuck-note! (&mut failed) message)]))]
-              [_ unit]))))
-      (when (= failed.count 0) (set! previous 0)))
-    (when
-      (> failed.count 0)
-      (tc-top-env-stuck-note! stuck failed.message)
-      (+= stuck.count (- failed.count 1)))
-    (tc-topenv-membership-set-alias-fanout-active!
-      membership
-      (!= (bit-and mode 2) 0))
-    (tc-topenv-membership-set-explicit-build-active!
-      membership
-      (!= (bit-and mode 4) 0))
-    out))
-
-;; Bind DECLS and type its inferred globals: a module body or a splice, whose
-;; module's imports are bound already.
-(define (tc-build-top-env-typed-list-in-module
-  [ctx : TcContext]
-  [decls : (& decls ast.AstDeclList)]
-  [env : TcTypeEnv]
-  [module : String]
-  [module-id : i64]) : ResultTcEnv
-  (let
-    [declared : TcTypeEnv
-      (try (tc-build-top-env-list-in-module ctx decls env module module-id))]
-    [stuck : TcTopEnvStuck (TcTopEnvStuck 0 "")]
-    [typed : TcTypeEnv
-      (tc-bind-inferred-globals
-        ctx
-        decls
-        0
-        (ast.ast-decl-list-len decls)
-        module-id
-        declared
-        (&mut stuck))]
-    (if (= stuck.count 0)
-      (Ok typed)
-      (Err stuck.message))))
+                      (when
+                        (< index failed)
+                        (set! failed index)
+                        (set! failure message))
+                      (set! (array-ref states index) 2)])))]
+            [_ unit]))))
+    (if (< failed count)
+      (Err failure)
+      (Ok out))))
 
 (define (tc-bind-enum-variant-aliases-at
   [ctx : TcContext]
@@ -62054,7 +62131,14 @@
          (Extern _ name _ _ _))
       (let
         [ty : ast.AstType
-          (try (tc-import-alias-source-value-type env module name))]
+          (match (tc-import-alias-source-value-type env module name)
+            [(Ok ty) ty]
+            [(Err message)
+              ;; Not typed yet (`tc-build-top-env-aliases`).
+              (return
+                (if (tc-decl-inferred-global? ctx decl)
+                  (Ok env)
+                  (Err message)))])]
         (Ok
           (tc-bind-import-alias-value-id
             ctx
@@ -62238,25 +62322,50 @@
   [env : TcTypeEnv]
   [target : i64]
   [alias : i64]
-  [importer : i64]
-  [stuck : (&mut stuck TcTopEnvStuck)]) : TcTypeEnv
+  [importer : i64]) : ResultTcEnv
   (match (tc-import-alias-summary-index-lookup index target)
-    [(Missing) env]
+    [(Missing) (Ok env)]
     [(Found slot)
       (let
         [decls (& (array-ref index.decls slot))]
         [current : TcTypeEnv env]
         (for [i (iterator.range 0 decls.len)]
-          (match (tc-bind-import-alias-decl-in-module
-            ctx
+          (set!
             current
-            alias
-            importer
-            target
-            (ast.ast-decl-list-ref-borrowed decls i))
-            [(Ok next-env) (set! current next-env)]
-            [(Err message) (tc-top-env-stuck-note! stuck message)]))
-        current)]))
+            (try
+              (tc-bind-import-alias-decl-in-module
+                ctx
+                current
+                alias
+                importer
+                target
+                (ast.ast-decl-list-ref-borrowed decls i)))))
+        (Ok current))]))
+
+;; Bind the program's import aliases and its inferred globals, whose
+;; initializers can name an import: the aliases of those globals follow.
+(define (tc-build-top-env-aliases
+  [ctx : TcContext]
+  [decls : (& ast.AstDeclList)]
+  [env : TcTypeEnv]
+  [module-id : i64]) : ResultTcEnv
+  (let
+    [membership : TcTopEnvMembershipState
+      (tc-job-state-topenv-membership (tc-context-job-state ctx))]
+    [aliased : TcTypeEnv
+      (try (tc-build-top-env-aliases-list ctx decls env module-id))]
+    (tc-topenv-membership-set-alias-fanout-active! membership false)
+    (let
+      [typed : TcTypeEnv
+        (try
+          (tc-topenv-explicit-build-end!
+            (tc-topenv-explicit-build-begin! ctx aliased)
+            aliased
+            (tc-bind-inferred-globals ctx aliased)))]
+      (tc-topenv-membership-set-alias-fanout-active! membership true)
+      (if (= typed.head aliased.head)
+        (Ok typed)
+        (tc-build-top-env-aliases-list ctx decls typed module-id)))))
 
 (define (tc-build-top-env-aliases-list
   [ctx : TcContext]
@@ -62274,9 +62383,8 @@
   (let
     [cur-env : TcTypeEnv env]
     [cur-module-id : i64 module-id]
-    [segment-start : i64 0]
-    [stuck : TcTopEnvStuck (TcTopEnvStuck 0 "")]
-    [previous-stuck : i64 -1]
+    [message : String ""]
+    [ok : bool true]
     [enclosing-arena : i64 (arena.tl_arena_current)]
     [index-arena : i64 (arena.tl_arena_make)]
     [_switch-to-index : unit
@@ -62290,21 +62398,9 @@
     [seen-aliases : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 512)]
     [count : i64 (ast.ast-decl-list-len decls)]
     [index : i64 0]
-    (while (< index count)
+    (while (and ok (< index count))
       (match (ast.ast-decl-list-unwrapped-ref-at decls index)
-        [(Module next-module)
-          (set!
-            cur-env
-            (tc-bind-inferred-globals
-              ctx
-              decls
-              segment-start
-              index
-              cur-module-id
-              cur-env
-              (&mut stuck)))
-          (set! segment-start index)
-          (set! cur-module-id next-module)]
+        [(Module next-module) (set! cur-module-id next-module)]
         [(Import
             decl-meta
             (Spec (ModuleItem item) _ (Some target-module) (Some alias) _))
@@ -62360,7 +62456,17 @@
                             target-module
                             item
                             (csym.compiler-symbols-missing-handle)))]
-                      (if (or has-type? has-macro?)
+                      ;; Not typed yet (`tc-build-top-env-aliases`).
+                      [inferred? : bool
+                        (>=
+                          (tc-named-inferred-global
+                            (tc-context-with-module-id
+                              ctx
+                              (tc-env-key-name-text target-module)
+                              target-module)
+                            item)
+                          0)]
+                      (if (or has-type? has-macro? inferred?)
                         (begin
                           (when
                             (and
@@ -62393,7 +62499,8 @@
                     (cload.compiler-load-module-has-pending-generator?
                       decls
                       target-module)
-                    (tc-top-env-stuck-note! (&mut stuck) step-message))])))]
+                    (set! message step-message)
+                    (set! ok false))])))]
         [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
           (let
             [alias-key : i64
@@ -62407,16 +62514,17 @@
               (tc_i64_i64_map.contains? (& seen-aliases) seen-key)
               (tc_i64_i64_map.insert-ref! (&mut seen-aliases) seen-key 1)
               (if (= alias cbi.compiler-builtin-id-fix-empty)
-                (set!
+                (match (tc-bind-import-alias-module-with-index
+                  ctx
+                  (& summary-index)
                   cur-env
-                  (tc-bind-import-alias-module-with-index
-                    ctx
-                    (& summary-index)
-                    cur-env
-                    target-module
-                    alias-key
-                    cur-module-id
-                    (&mut stuck)))
+                  target-module
+                  alias-key
+                  cur-module-id)
+                  [(Ok next-env) (set! cur-env next-env)]
+                  [(Err step-message)
+                    (set! message step-message)
+                    (set! ok false)])
                 (begin
                   (let
                     [summary-backed : bool
@@ -62431,36 +62539,12 @@
                       summary-backed))
                   unit))))]
         [_ unit])
-      (+= index 1)
-      (when
-        (= index count)
-        (set!
-          cur-env
-          (tc-bind-inferred-globals
-            ctx
-            decls
-            segment-start
-            count
-            cur-module-id
-            cur-env
-            (&mut stuck)))
-        ;; Modules that import each other can need a global of one typed before
-        ;; an import of the other binds: go over the rows while that helps.
-        (when
-          (and
-            (> stuck.count 0)
-            (or (< previous-stuck 0) (< stuck.count previous-stuck)))
-          (set! previous-stuck stuck.count)
-          (set! stuck (TcTopEnvStuck 0 ""))
-          (tc_i64_i64_map.clear-ref! (&mut seen-aliases))
-          (set! index 0)
-          (set! segment-start 0)
-          (set! cur-module-id module-id))))
+      (+= index 1))
     (unsafe
       (arena.tl_arena_destroy index-arena))
-    (if (= stuck.count 0)
+    (if (string.eq message "")
       (Ok cur-env)
-      (Err stuck.message))))
+      (Err message))))
 
 ;; A transformer can reflect on any exported value or introduce a name that
 ;; did not occur in its operands. Publish the entire admitted surface to the
@@ -62670,15 +62754,12 @@
             base-env
             body-state.intern-table-id
             body-state.intern-generation)]
-        (match (tc-topenv-explicit-build-end!
-          (tc-topenv-explicit-build-begin! ctx base-env)
-          base-env
-          (tc-build-top-env-list-in-module
-            ctx
-            decls-box
-            (tc-interface-bindings ctx base-env expanding)
-            ""
-            cbi.compiler-builtin-id-fix-empty))
+        (match (tc-build-top-env-list-explicit-in-module
+          ctx
+          decls-box
+          (tc-interface-bindings ctx base-env expanding)
+          ""
+          cbi.compiler-builtin-id-fix-empty)
           [(Ok env)
             (let
               [cached-env : TcTypeEnv (tc-env-with-cache env)]
@@ -62688,7 +62769,7 @@
                   true)]
               ;; Alias fanout copies canonical entries by lookup; cache the
               ;; source env before adding aliases so that copy is O(1).
-              (match (tc-build-top-env-aliases-list
+              (match (tc-build-top-env-aliases
                 ctx
                 decls-box
                 cached-env
@@ -84533,7 +84614,9 @@
   (SourceIds cis.InternStructuralSessionHandle i64 i64)
   ;; One environment key (`tc-env-name-key-id`): a binder is told apart from
   ;; a same-spelled one by its hygiene identity, as scope lookup does.
-  (Keys cis.InternStructuralSessionHandle i64))
+  (Keys cis.InternStructuralSessionHandle i64)
+  ;; Every free name, appended to a list; the walk itself finds nothing.
+  (Collect cis.InternStructuralSessionHandle (MutPtr ast.AstExprList)))
 
 (defenum TcFreeVarBound
   (Names TcStringList)
@@ -84569,7 +84652,7 @@
               items
               (tc-env-key-source-id-or-neg session name-id)))]
         [_ bound])]
-    [(Keys session _)
+    [(or (Keys session _) (Collect session _))
       (match bound
         [(Keys items)
           (Keys
@@ -84692,6 +84775,22 @@
       [(Keys bound-keys) (not (tc-name-id-list-contains bound-keys target))]
       [_ true])))
 
+(define (tc-free-var-collect!
+  [session : cis.InternStructuralSessionHandle]
+  [names : (MutPtr ast.AstExprList)]
+  [bound : (& bound TcFreeVarBound)]
+  [var-name : i64]) : bool
+  (let
+    [key : i64 (tc-free-var-root-key session var-name)]
+    (when
+      (tc-free-var-key-matches? key bound key)
+      (unsafe
+        (let
+          [list : ast.AstExprList (ptr-read names)]
+          (ast.ast-expr-list-push (&mut list) var-name)
+          (ptr-write! names list))))
+    false))
+
 (define (tc-free-var-exact-matches?
   [query : (& query TcFreeVarQuery)]
   [bound : (& bound TcFreeVarBound)]
@@ -84712,7 +84811,9 @@
       (tc-free-var-key-matches?
         target
         bound
-        (tc-env-name-key-id session var-name))]))
+        (tc-env-name-key-id session var-name))]
+    [(Collect session names)
+      (tc-free-var-collect! session names bound var-name)]))
 
 (define (tc-expr-id-uses-free-var-with?
   [expr-bases : i64]
@@ -84908,7 +85009,9 @@
           (tc-free-var-key-matches?
             target
             bound
-            (tc-free-var-root-key session var-name))])]
+            (tc-free-var-root-key session var-name))]
+        [(Collect session names)
+          (tc-free-var-collect! session names bound var-name)])]
     [(or (Literal _) (Break) (Continue) (TypeLiteral _) (PtrNull _)
          (BinaryData _) (ProgramArgc) (ProgramArgv) (ProgramEnvp)
          (SpmdProgramIndex) (SpmdProgramCount))

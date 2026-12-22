@@ -9,6 +9,7 @@
 (import defs.Right)
 (import defs.Right as none)
 (import defs.Point as Place)
+(import defs.point as renamed-point)
 
 (define called
   (count-down 1))
@@ -28,6 +29,15 @@
   none)
 (define place
   (Place 42))
+(define field
+  renamed-point.x)
+(define deferred
+  (lambda ([n : i64])
+    (+ n shadowed)))
+(define shadowed
+  (let
+    [deferred base]
+    (+ deferred 0)))
 (define function
   again)
 (define nested
@@ -61,6 +71,8 @@
     [(!= (function 1) 42) 10]
     [(!= nested 42) 11]
     [(!= follows 42) 12]
+    [(!= field 42) 13]
+    [(!= (deferred 0) 42) 14]
     [else 0]))
 
 (import defs.late as last-import)

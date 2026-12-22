@@ -17,5 +17,7 @@
   late)
 (define base
   (count-down 2))
+(define point
+  (Point 42))
 (define late
   42)

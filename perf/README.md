@@ -598,6 +598,7 @@ units there are, never what a unit does:
 | `fields` | width of one struct | one `i64` field, initialized once and read once |
 | `expansions` | macro expansions within one module | one `decls` function, defined by its own `: Decls` macro invocation inside one generated module |
 | `wrap` | call-free blocks behind an early exit | one branch storing to a global, in each of three arms that end in a call; measured by `build` phases, since typed MIR runs only when an object is written |
+| `globals` | unannotated globals in reverse dependency order | one function global whose initializer calls the global declared after it |
 
 Every program checks itself: the generator evaluates the same arithmetic while
 it emits the source, and `main` returns 42 only if the compiled program
@@ -660,8 +661,8 @@ justifies a regression. A row whose growth is not linear names the issue that
 owns the defect in its `owner` column; the PR that fixes the defect refreshes
 the row, which turns the fix into a permanent regression check. New dimensions
 and phases are new rows; do not widen the tolerances to admit a slower
-compiler. The complete gate builds the generator, validates 15 programs and
-runs 30 Cachegrind measurements.
+compiler. The complete gate builds the generator, validates 21 programs and
+runs 36 Cachegrind measurements.
 
 This is the compiler-scaling half of #7773. It does not replace the
 self-compile row or the memory checks: it bounds how cost grows, not how large
