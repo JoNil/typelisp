@@ -1,0 +1,230 @@
+# What a condition runs, in which order, what it cleans and where it traps, before
+# and after conditions are lowered as direct branches. The expected values follow
+# from SPEC 5.4 (operators and short-circuiting), 5.6, 5.9 and 4.7.1, and hold at
+# every level on both hosts.
+target -
+opt 0 1 2 s
+args --stdlib-root {{root}}/stdlib
+
+# Every condition shape in ten positions with every combination of operand values.
+case condition-order
+source tests/codegen/condition_lowering/order.tl
+do build-run
+exit 0
+stdout is 5614 checks, 0 failures
+
+case condition-cleanup
+source tests/codegen/condition_lowering/cleanup.tl
+do build-run
+exit 0
+stdout is 46 checks, 0 failures
+
+# Locals written through a borrow or a pointer inside an operand.
+case condition-written-locals
+source tests/codegen/condition_lowering/written.tl
+do build-run
+exit 0
+stdout is 117 checks, 0 failures
+
+# One program, one run for each trap. Lines are pinned and columns are not.
+case condition-traps
+do none
+run build "{{root}}/tests/codegen/condition_lowering/traps.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/traps{{exe}}"
+exit 0
+
+# Bounds under `and`. When several operands would trap, the first one that runs does.
+step bounds-1
+exec "{{dir}}/traps{{exe}}" 0 9 8 7
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:25:[0-9]+: array index out of bounds: index=9 length=4$
+step bounds-2
+exec "{{dir}}/traps{{exe}}" 0 0 -1 7
+exit 134
+stdout match ^1$
+stderr match ^tl: (.*[/\\])?traps[.]tl:26:[0-9]+: array index out of bounds: index=-1 length=4$
+step bounds-3
+exec "{{dir}}/traps{{exe}}" 0 0 1 4
+exit 134
+stdout match ^12$
+stderr match ^tl: (.*[/\\])?traps[.]tl:27:[0-9]+: array index out of bounds: index=4 length=4$
+step bounds-none
+exec "{{dir}}/traps{{exe}}" 0 0 1 2
+exit 0
+stdout is 123then
+stderr empty
+
+# Division by zero under `or`. A true operand hides the ones after it.
+step divide-1
+exec "{{dir}}/traps{{exe}}" 1 0 0 0
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:36:[0-9]+: integer division or remainder error: dividend=600001 divisor=0$
+step divide-2
+exec "{{dir}}/traps{{exe}}" 1 2 0 0
+exit 135
+stdout match ^1$
+stderr match ^tl: (.*[/\\])?traps[.]tl:37:[0-9]+: integer division or remainder error: dividend=600002 divisor=0$
+step divide-3
+exec "{{dir}}/traps{{exe}}" 1 2 2 0
+exit 135
+stdout match ^12$
+stderr match ^tl: (.*[/\\])?traps[.]tl:38:[0-9]+: integer division or remainder error: dividend=600003 divisor=0$
+step divide-hidden
+exec "{{dir}}/traps{{exe}}" 1 1 0 0
+exit 0
+stdout is 1then
+stderr empty
+
+# Quotient overflow in the test and both arms of a nested `if`.
+step overflow-1
+exec "{{dir}}/traps{{exe}}" 2 -1 -1 -1
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:48:[0-9]+: integer division or remainder error: dividend=-9223372036854775808 divisor=-1$
+step overflow-2
+exec "{{dir}}/traps{{exe}}" 2 -2 -1 1
+exit 135
+stdout match ^1$
+stderr match ^tl: (.*[/\\])?traps[.]tl:49:[0-9]+: integer division or remainder error: dividend=-9223372036854775808 divisor=-1$
+step overflow-3
+exec "{{dir}}/traps{{exe}}" 2 2 1 -1
+exit 135
+stdout match ^1$
+stderr match ^tl: (.*[/\\])?traps[.]tl:50:[0-9]+: integer division or remainder error: dividend=-9223372036854775808 divisor=-1$
+step overflow-other-arm
+exec "{{dir}}/traps{{exe}}" 2 -2 1 -1
+exit 0
+stdout is 12then
+stderr empty
+
+# Shift counts in the condition of a loop.
+step shift-1
+exec "{{dir}}/traps{{exe}}" 3 64 64 64
+exit 129
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:57:[0-9]+: shift count out of range: count=64 width=64$
+step shift-2
+exec "{{dir}}/traps{{exe}}" 3 0 -1 64
+exit 129
+stdout match ^1$
+stderr match ^tl: (.*[/\\])?traps[.]tl:59:[0-9]+: shift count out of range: count=-1 width=64$
+step shift-3
+exec "{{dir}}/traps{{exe}}" 3 0 1 64
+exit 129
+stdout match ^12$
+stderr match ^tl: (.*[/\\])?traps[.]tl:60:[0-9]+: shift count out of range: count=64 width=64$
+step shift-hidden
+exec "{{dir}}/traps{{exe}}" 3 0 0 64
+exit 0
+stdout is 12then
+stderr empty
+
+# Operands without side effects on one line. The operands tell them apart.
+step one-line-1
+exec "{{dir}}/traps{{exe}}" 4 9 0 9
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:66:[0-9]+: array index out of bounds: index=9 length=4$
+step one-line-2
+exec "{{dir}}/traps{{exe}}" 4 0 0 9
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:66:[0-9]+: integer division or remainder error: dividend=60 divisor=0$
+step one-line-3
+exec "{{dir}}/traps{{exe}}" 4 0 1 8
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:66:[0-9]+: array index out of bounds: index=8 length=4$
+step one-line-hidden
+exec "{{dir}}/traps{{exe}}" 4 0 7 8
+exit 0
+stdout is else
+stderr empty
+
+# The same kind of operands on three lines.
+step bare-1
+exec "{{dir}}/traps{{exe}}" 5 9 0 9
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:78:[0-9]+: array index out of bounds: index=9 length=4$
+step bare-2
+exec "{{dir}}/traps{{exe}}" 5 0 0 9
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:79:[0-9]+: integer division or remainder error: dividend=8000060 divisor=0$
+step bare-3
+exec "{{dir}}/traps{{exe}}" 5 0 1 8
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:80:[0-9]+: array index out of bounds: index=8 length=4$
+step bare-hidden
+exec "{{dir}}/traps{{exe}}" 5 0 7 8
+exit 0
+stdout is then
+stderr empty
+
+# A macro from another file: its own operands name its file, the caller's operand
+# names the caller's.
+step macro-and-1
+exec "{{dir}}/traps{{exe}}" 6 8 0 0
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_macros[.]tl:9:[0-9]+: array index out of bounds: index=9 length=4$
+step macro-and-2
+exec "{{dir}}/traps{{exe}}" 6 0 0 0
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:89:[0-9]+: integer division or remainder error: dividend=60 divisor=0$
+step macro-and-3
+exec "{{dir}}/traps{{exe}}" 6 0 1 0
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_macros[.]tl:11:[0-9]+: integer division or remainder error: dividend=60 divisor=0$
+step macro-and-hidden
+exec "{{dir}}/traps{{exe}}" 6 0 7 0
+exit 0
+stdout is else
+stderr empty
+step macro-or-1
+exec "{{dir}}/traps{{exe}}" 7 0 9 9
+exit 135
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_macros[.]tl:19:[0-9]+: integer division or remainder error: dividend=60 divisor=0$
+step macro-or-2
+exec "{{dir}}/traps{{exe}}" 7 1 9 9
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:95:[0-9]+: array index out of bounds: index=9 length=4$
+step macro-or-3
+exec "{{dir}}/traps{{exe}}" 7 1 0 7
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?trap_macros[.]tl:21:[0-9]+: array index out of bounds: index=8 length=4$
+step macro-or-hidden
+exec "{{dir}}/traps{{exe}}" 7 2 9 9
+exit 0
+stdout is then
+stderr empty
+
+# A panic as an operand.
+step panic-1
+exec "{{dir}}/traps{{exe}}" 8 0 0 0
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:101:[0-9]+: panic: first operand$
+step panic-2
+exec "{{dir}}/traps{{exe}}" 8 1 0 0
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:102:[0-9]+: panic: second operand$
+step panic-3
+exec "{{dir}}/traps{{exe}}" 8 1 1 0
+exit 134
+stdout empty
+stderr match ^tl: (.*[/\\])?traps[.]tl:103:[0-9]+: panic: third operand$
+step panic-hidden
+exec "{{dir}}/traps{{exe}}" 8 1 2 1
+exit 0
+stdout is then
+stderr empty

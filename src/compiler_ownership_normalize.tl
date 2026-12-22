@@ -4597,9 +4597,11 @@
           [(= (array-ref state.owner-kinds.items index) 8)
             (try (normalize-retire! state block place))]
           ;; The cleanup runs with the owner still held, so its effects come
-          ;; before the owner is consumed.
+          ;; before the owner is consumed. It takes the owner by value, so it
+          ;; may write what a `&mut` in it refers to, as any move does.
           [(= (array-ref state.owner-kinds.items index) 2)
             (try (normalize-owner-cleanup-writes! state block place source))
+            (try (normalize-access-referents! state block place true source))
             (try
               (normalize-exit-check!
                 state
@@ -4617,6 +4619,7 @@
           ;; drop-liveness, without the init test).
           [(= (array-ref state.owner-kinds.items index) 6)
             (try (normalize-owner-cleanup-writes! state block place source))
+            (try (normalize-access-referents! state block place true source))
             (try
               (normalize-note-use!
                 state
@@ -10499,6 +10502,12 @@
                             state
                             (array-ref state.body.loans loan).place)
                           (array-ref state.probe-targets index))
+                        ;; Only an exclusive loan excludes a read.
+                        (or
+                          (<
+                            (array-ref state.probe-globals index)
+                            state.global-writes.read-base)
+                          (array-ref state.body.loans loan).exclusive?)
                         (own.ownership-loan-live? (& liveness) point loan))
                       ;; The borrow reaches the probe: earlier in its block,
                       ;; or in a block with a path of edges to it.

@@ -1,0 +1,344 @@
+# A foreach whose lanes reach each other's stores of one array keeps the scalar
+# result (#12426). A gang reads all of its lanes before it stores, so such a body
+# runs in scalar order. Gathers from another array, and bodies a lane identity
+# form ties to the gang, keep their vector plans.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file cast_unsigned.tl
+(define (run [a : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 90) (set! (array-ref a (+ i 1)) (array-ref a (cast (cast i : u64) : i64))) unit)))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 40)] [k : i64 0]
+    (while (< k 40) (set! (array-ref a k) k) (set! k (+ k 1)))
+    (set! (array-ref a 0) 42)
+    (run (&mut a) 16)
+    (array-ref a 16)))
+end-file
+
+file cast_signed.tl
+(define (run [a : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 90) (set! (array-ref a (+ (cast i : i64) 1)) (array-ref a (cast i : i64))) unit)))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 40)] [k : i64 0]
+    (while (< k 40) (set! (array-ref a k) k) (set! k (+ k 1)))
+    (set! (array-ref a 0) 42)
+    (run (&mut a) 16)
+    (array-ref a 16)))
+end-file
+
+file cast_helper.tl
+(define (copy-next [a : (&mut (__tl_dyn-array i64))] [i : i64]) : unit
+  (if (> i 90) (set! (array-ref a (+ i 1)) 1) (set! (array-ref a (+ i 1)) (array-ref a i))))
+(define (run [a : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (copy-next a (cast (cast i : i32) : i64))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 40)] [k : i64 0]
+    (while (< k 40) (set! (array-ref a k) k) (set! k (+ k 1)))
+    (set! (array-ref a 0) 42)
+    (run (&mut a) 16)
+    (array-ref a 16)))
+end-file
+
+file cast_narrow.tl
+(define (run [a : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 90) (set! (array-ref a (+ i 1)) (array-ref a (cast (cast i : i32) : i64))) unit)))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 40)] [k : i64 0]
+    (while (< k 40) (set! (array-ref a k) k) (set! k (+ k 1)))
+    (set! (array-ref a 0) 42)
+    (run (&mut a) 16)
+    (array-ref a 16)))
+end-file
+
+file helper_trap.tl
+(define (copy-next [a : (&mut (__tl_dyn-array i64))] [i : i64]) : unit
+  (if (> i 90) (set! (array-ref a (+ i 1)) 1) (set! (array-ref a (+ i 1)) (array-ref a i))))
+(define (run [a : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (copy-next a i)))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 16)] [k : i64 0]
+    (while (< k 16) (set! (array-ref a k) k) (set! k (+ k 1)))
+    (set! (array-ref a 0) 42)
+    (run (&mut a) 16)
+    7))
+end-file
+
+file masked_stores.tl
+(define (f [out : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [lo : i64]) : unit
+  (foreach ([i : i64 lo 40])
+    (when (< (array-ref a i) (array-ref b i)) (begin (set! (array-ref out i) 1) (set! (array-ref out (+ i 1)) 2)))))
+(define (main) : i64
+  (let [out (make-array i64 64)] [a (make-array i64 64)] [b (make-array i64 64)] [j : i64 0] [h : i64 0]
+  (while (< j 64) (set! (array-ref a j) (bit-and (* j 7) 15)) (set! (array-ref b j) 9) (set! j (+ j 1)))
+  (f (&mut out) (& a) (& b) 3) (set! j 0)
+  (while (< j 64) (set! h (% (+ (* h 3) (array-ref out j)) 251)) (set! j (+ j 1))) h))
+end-file
+
+file masked_store_branches.tl
+(define (f [out : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [lo : i64]) : unit
+  (foreach ([i : i64 lo 40])
+    (if (< (array-ref a i) (array-ref b i)) (set! (array-ref out i) 1) (set! (array-ref out (+ i 1)) 2))))
+(define (main) : i64
+  (let [out (make-array i64 64)] [a (make-array i64 64)] [b (make-array i64 64)] [j : i64 0] [h : i64 0]
+  (while (< j 64) (set! (array-ref a j) (bit-and (* j 7) 15)) (set! (array-ref b j) 9) (set! j (+ j 1)))
+  (f (&mut out) (& a) (& b) 3) (set! j 0)
+  (while (< j 64) (set! h (% (+ (* h 3) (array-ref out j)) 251)) (set! j (+ j 1))) h))
+end-file
+
+file several_same_lane.tl
+(define (run [a : (&mut (Slice i64))] [b : (&mut (Slice i64))] [c : (& (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (+ (array-ref c i) 1))
+      (set! (array-ref b i) (* 2 (array-ref a i))))))
+(define (main) : i64
+  (let [a (make-array i64 20)] [b (make-array i64 20)] [c (make-array i64 20)] [x (make-array i64 20)] [k : i64 1]
+    (while (< k 20) (set! (array-ref c k) k) (set! (array-ref x k) (- k 1)) (set! k (+ k 1)))
+    (run (&mut a) (&mut b) (& c) (& x) 17)
+    (array-ref b 15)))
+end-file
+
+file several_gathered.tl
+(define (run [a : (&mut (Slice i64))] [b : (&mut (Slice i64))] [c : (& (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (+ (array-ref c i) 1))
+      (set! (array-ref b i) (array-ref a (array-ref x i))))))
+(define (main) : i64
+  (let [a (make-array i64 20)] [b (make-array i64 20)] [c (make-array i64 20)] [x (make-array i64 20)] [k : i64 1]
+    (while (< k 20) (set! (array-ref c k) k) (set! (array-ref x k) (- k 1)) (set! k (+ k 1)))
+    (run (&mut a) (&mut b) (& c) (& x) 17)
+    (* 2 (+ 1 (array-ref b 15)))))
+end-file
+
+file several_repeated.tl
+(define (run [a : (&mut (Slice i64))] [b : (&mut (Slice i64))] [c : (& (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) 1)
+      (set! (array-ref a i) (* 2 (+ (array-ref c i) 1))))))
+(define (main) : i64
+  (let [a (make-array i64 20)] [b (make-array i64 20)] [c (make-array i64 20)] [x (make-array i64 20)] [k : i64 1]
+    (while (< k 20) (set! (array-ref c k) k) (set! (array-ref x k) (- k 1)) (set! k (+ k 1)))
+    (run (&mut a) (&mut b) (& c) (& x) 17)
+    (array-ref a 15)))
+end-file
+
+file several_constant.tl
+(define (run [a : (&mut (Slice i64))] [b : (&mut (Slice i64))] [c : (& (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) 1)
+      (set! (array-ref a i) 32))))
+(define (main) : i64
+  (let [a (make-array i64 20)] [b (make-array i64 20)] [c (make-array i64 20)] [x (make-array i64 20)] [k : i64 1]
+    (while (< k 20) (set! (array-ref c k) k) (set! (array-ref x k) (- k 1)) (set! k (+ k 1)))
+    (run (&mut a) (&mut b) (& c) (& x) 17)
+    (array-ref a 15)))
+end-file
+
+file helper_offset.tl
+(define (put [a : (&mut (__tl_dyn-array i64))] [j : i64] [v : i64]) : unit
+  (if (> j 90) (set! (array-ref a j) 1) (set! (array-ref a j) (+ v 0))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 40)]
+    (foreach ([i : i64 0 16]) (put (&mut a) (+ i 1) (array-ref a i)))
+    0))
+end-file
+
+case c420-overlap-run
+source tests/spmd/{{each}}.tl
+each gather_overlap masked_overlap
+do link-run
+exit 42
+
+case c420-gang-kept-run
+source tests/spmd/gather_overlap_gang.tl
+mode scalar avx2 avx512
+do link-run
+exit 42
+
+# SSE2 has no gather plan for its two overlapping lane-identity loops.
+case c420-gang-kept-sse2-reject
+source tests/spmd/gather_overlap_gang.tl
+mode sse2
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store
+
+# Two masked stores to one array at different offsets, in one branch and in the
+# two branches of an `if`. This pins today's result, the scalar one at every gang
+# width. SPEC rejects overlapping masked stores, so both become errors with #12595.
+case c420-masked-stores-run
+source {{work}}/masked_stores.tl
+do link-run
+exit 213
+
+case c420-masked-store-branches-run
+source {{work}}/masked_store_branches.tl
+do link-run
+exit 17
+
+# Several stores, one of an array that another access of the body reaches.
+case c420-several-stores-run
+source {{work}}/several_{{each}}.tl
+each same_lane gathered repeated constant
+mode scalar sse2
+do link-run
+exit 32
+
+case c420-several-stores-reject
+source {{work}}/several_{{each}}.tl
+each same_lane gathered repeated
+mode avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains this store may not share its array with another access
+contains the overlapping
+contains read from a separate array, or write the loop as an ordinary `for`
+
+# Without an array read the scalar reference is accepted.
+case c420-several-constant-stores-run
+source {{work}}/several_constant.tl
+mode avx2 avx512
+do link-run
+exit 32
+
+# Out-of-line helpers that load and store the array they are given.
+case c420-helper-overlap-run
+source tests/spmd/helper_overlap.tl
+do link-run
+exit 42
+
+# A 64-bit cast keeps the index, and any other cast makes the element unknown.
+case c420-overlap-cast-run
+source {{work}}/cast_{{each}}.tl
+each unsigned signed helper
+do link-run
+exit 42
+
+case c420-overlap-narrow-cast-scalar-order
+source {{work}}/cast_narrow.tl
+mode scalar sse2
+do link-run
+exit 42
+
+case c420-overlap-narrow-cast-reject
+source {{work}}/cast_narrow.tl
+mode avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+# A helper that runs in scalar order traps where scalar mode does.
+case c420-helper-overlap-traps
+source {{work}}/helper_trap.tl
+do link-run
+exit 134
+in stderr
+contains helper_trap.tl:2:66: array index out of bounds: index=16 length=16
+
+# A helper that only reaches the element at the index keeps the gang.
+case c420-helper-same-element-gang
+source tests/spmd/helper_overlap.tl
+mode sse2 avx2 avx512
+do compile
+in fn _tl___tl_spmd_ret_varying___tl_lambda_helper_overlap_add_here_0
+contains paddq
+
+# A helper takes no index but the foreach index itself.
+case c420-helper-offset-reject
+source {{work}}/helper_offset.tl
+do compile
+exit 1
+in stderr
+contains error[E0214]
+
+case c420-disjoint-gather-i64
+source tests/spmd/gather_overlap_gang.tl
+mode avx2 avx512
+do compile
+in fn _tl_gather_overlap_gang_{{each}}
+each gather_i64 index_in_place split_gather lane_offset lane_tagged
+contains vpgatherqq
+
+case c420-disjoint-gather-i32
+source tests/spmd/gather_overlap_gang.tl
+mode avx2 avx512
+do compile
+in fn _tl_gather_overlap_gang_gather_i32
+contains vpgatherqd
+
+case c420-disjoint-gather-f32
+source tests/spmd/gather_overlap_gang.tl
+mode avx2 avx512
+do compile
+in fn _tl_gather_overlap_gang_gather_f32
+contains vgatherqps
+
+# Reading ahead of the store, or a whole gang behind it, is not a conflict.
+case c420-masked-order-kept
+source tests/spmd/masked_overlap.tl
+mode avx2 avx512
+do compile
+in fn _tl_masked_overlap_{{each}}
+each ahead apart
+contains vpaddq
+
+# An imported helper only has the specializations its package built, so an
+# overlapping body that calls one has no scalar order to run in. The error names
+# both accesses.
+case c420-imported-helper-reject
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(define (helper [x : i64])
+  (:spmd-callable
+    (specialization
+      (lanes 8)
+      (args varying)
+      (result varying)
+      (index-param none)))
+  : i64
+  (+ x 1))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import provider.src.lib as provider)
+(define (count-up [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 100) (set! (array-ref a (+ i 1)) (provider.helper (array-ref a i))) unit)))
+(define (main) : i64
+  (let [a (make-array i64 43)]
+    (count-up (&mut a) 42)
+    (array-ref a 42)))
+end-file
+mode avx512
+do none
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store
+contains an imported SPMD helper cannot run in scalar order
+contains main.tl:4:19
+contains the overlapping read is here
+contains main.tl:4:64
+contains read from a separate array, or write the loop as an ordinary `for`

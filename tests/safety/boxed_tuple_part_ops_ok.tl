@@ -11,5 +11,5 @@
       (match b
         [(box (tuple c k)) (+ (- (deref c) n) (+ 40 k))]))))
 
-(define (main) : i32
-  (g))
+(define (main) : i64
+  (cast (g) : i64))
