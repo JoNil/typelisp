@@ -30,6 +30,49 @@ capture() {
     echo "$status" >"$prefix.status"
 }
 
+llvm_strip=$(command -v llvm-strip || command -v llvm-strip-18) ||
+    { echo 'llvm-strip is required' >&2; exit 1; }
+
+# The loads are congruent modulo their page alignment, never writable and
+# executable, share no virtual page and are packed in the file: each one that
+# has file bytes starts at the next multiple of `gap`, by default the -Os
+# alignment of 128. Other levels align to a page.
+packed_loads() {
+    readelf -Wl "$1" |
+        awk '$1 == "LOAD" {f = ""; for (i = 7; i < NF; i++) f = f $i; print $2, $3, $5, $6, f, $NF}' | (
+        gap=${2:-128}
+        loads=0 end=0 last_page=-1
+        while read -r offset address filesz memsz flags align; do
+            test "$align" = 0x1000
+            test "$((offset % 4096))" = "$((address % 4096))"
+            case $flags in *W*E*) exit 1 ;; esac
+            test "$((address / 4096))" -gt "$last_page"
+            # A load without file bytes has any congruent offset (GNU strip
+            # rewrites it); the others are packed in order.
+            if test "$((filesz))" -gt 0; then
+                test "$((offset - end))" -ge 0
+                test "$((offset - end))" -lt "$gap"
+                test "$((offset % gap))" = 0
+                end=$((offset + filesz))
+            fi
+            last_page=$(((address + memsz - 1) / 4096))
+            loads=$((loads + 1))
+        done
+        test "$loads" = 3
+    )
+}
+
+# GNU strip and llvm-strip keep the loads packed and the image valid.
+# `$1.stripped` and `$1.llvm-stripped` are left for the caller to run.
+stripped_images() {
+    strip -o "$1.stripped" "$1"
+    "$llvm_strip" -o "$1.llvm-stripped" "$1"
+    for image in "$1" "$1.stripped" "$1.llvm-stripped"; do
+        "$RUN/driver" --validate-image "$image"
+        packed_loads "$image" "${2:-128}"
+    done
+}
+
 note_descriptor() {
     set -- $(readelf -Wl "$1" | awk '$1 == "NOTE" {print $2, $5, $6, $7, $NF}')
     test "$#" = 5 && test "$(($2))" = 48 && test "$(($3))" = 48 &&
@@ -140,6 +183,12 @@ for source in "$RUN/argv.tl" tests/integration/runtime_panic_site_trap.tl tests/
     grep -Eq 'GNU_STACK .* RW ' "$RUN/layout"
     grep -q ' TLS ' "$RUN/layout"
     if grep -Eq 'RWE|INTERP|DYNAMIC' "$RUN/layout"; then exit 1; fi
+    # The default level pads each load to a file page.
+    stripped_images "$binary" 4096
+    for image in "$binary.stripped" "$binary.llvm-stripped"; do
+        capture "$RUN/s" "$image" hello
+        for field in out err status; do cmp "$RUN/a.$field" "$RUN/s.$field"; done
+    done
     entry=$(readelf -h "$binary" | awk '/Entry point/ {print $NF}')
     start=$(nm "$binary" | awk '$3 == "_tl_start" {print "0x"$1}')
     test "$((entry))" = "$((start))"
@@ -707,6 +756,7 @@ space: .zero 16
 ASM
 as -mx86-used-note=no "$RUN/mutation.s" -o "$RUN/mutation.o"
 "$RUN/driver" --mutations "$RUN/mutation.o"
+"$RUN/driver" --mutations "$RUN/mutation.o" compact
 
 # Layout only: .text contains an address and TPOFF32, never execute it.
 # GNU strip ends RW at the last non-TLS byte. The gap belongs to NOBITS
@@ -730,10 +780,9 @@ space: $init
 word: .zero 16
 ASM
         as -mx86-used-note=no "$stem.s" -o "$stem.o"
-        "$RUN/driver" "$stem.o" '' "$stem.bin"
-        strip -o "$stem.stripped" "$stem.bin"
-        for image in "$stem.bin" "$stem.stripped"; do
-            "$RUN/driver" --validate-image "$image"
+        "$RUN/driver" "$stem.o" '' "$stem.bin" compact
+        stripped_images "$stem.bin"
+        for image in "$stem.bin" "$stem.bin.stripped" "$stem.bin.llvm-stripped"; do
             readelf -WSlx .text "$image" > "$RUN/layout"
             grep -q ' 00000000 f0ffffff ' "$RUN/layout" # TPOFF = -16
             awk '
@@ -758,9 +807,8 @@ done
 # RW has no file pages. Its empty span and the TLS offset must remain
 # inside the file after ordinary GNU strip, even for a multi-page BSS.
 compact_image() {
-    strip -o "$1.stripped" "$1"
-    for image in "$1" "$1.stripped"; do
-        "$RUN/driver" --validate-image "$image"
+    stripped_images "$1"
+    for image in "$1" "$1.stripped" "$1.llvm-stripped"; do
         readelf -Wl "$image" | awk '
             $1 == "LOAD" {
                 n++
@@ -774,6 +822,7 @@ compact_image() {
         test "$(cat "$RUN/compact.out")" = "$3"
     done
     test "$(readelf -n "$1")" = "$(readelf -n "$1.stripped")"
+    test "$(readelf -n "$1")" = "$(readelf -n "$1.llvm-stripped")"
 }
 
 # Cross the RW/text gap with both absolute and PC-relative references.
@@ -814,17 +863,15 @@ printf '\n.section .init_array,"aw",@init_array\n.quad 0\n' >> "$RUN/constructor
 for case_name in zero relocated mixed tls-gap mixed-gap constructor; do
     stem="$RUN/$case_name"
     as -mx86-used-note=no "$stem.s" -o "$stem.o"
-    "$RUN/driver" "$stem.o" '' "$stem.bin"
-    "$RUN/driver" --mutations "$stem.o"
+    "$RUN/driver" "$stem.o" '' "$stem.bin" compact
+    "$RUN/driver" --mutations "$stem.o" compact
     if test "$case_name" = zero || test "$case_name" = tls-gap; then
         readelf -WS "$stem.bin" | grep -Eq '\.data +NOBITS '
         compact_image "$stem.bin" 42 ''
     else
         readelf -WS "$stem.bin" | grep -Eq '\.data +PROGBITS '
         readelf -Wl "$stem.bin" | awk '$1 == "LOAD" && ++n == 3 && $7 == "RW" && $5 !~ /^0x0+$/ {rw++} END {if (!rw) exit 1}'
-        strip -o "$stem.stripped" "$stem.bin"
-        "$RUN/driver" --validate-image "$stem.bin"
-        "$RUN/driver" --validate-image "$stem.stripped"
+        stripped_images "$stem.bin"
     fi
 done
 
@@ -834,6 +881,103 @@ llvm-dwarfdump --verify "$RUN/zero-debug"
 verify_note "$RUN/zero-debug" "$RUN/debug.manifest" "$RUN/debug.profile"
 "$RUN/driver" --verify-replay "$RUN/zero-debug" "$RUN/debug.manifest" "$RUN/debug.profile"
 compact_image "$RUN/zero-debug" 37 'argument hello'
+
+# The file holds no page padding before `.text` or `.data`: each image below is
+# smaller than a page, unless a section is aligned to one. Every variant
+# exits 42, stripped by either tool or not.
+packed_case() {
+    stem="$RUN/packed-$1"
+    cat > "$stem.s"
+    as -mx86-used-note=no "$stem.s" -o "$stem.o"
+    "$RUN/driver" "$stem.o" '' "$stem.bin" compact
+    "$RUN/driver" --mutations "$stem.o" compact
+    stripped_images "$stem.bin" "${2:-128}"
+    for image in "$stem.bin" "$stem.bin.stripped" "$stem.bin.llvm-stripped"; do
+        test "${2:-128}" != 128 || test "$(wc -c < "$image")" -lt 4096
+        capture "$RUN/packed" "$image"
+        test "$(cat "$RUN/packed.status")" = 42
+    done
+}
+exit_edi='mov $60, %eax; syscall'
+packed_case text <<ASM
+.text
+.globl _tl_start
+_tl_start: mov \$42, %edi; $exit_edi
+ASM
+packed_case data <<ASM
+.text
+.globl _tl_start
+_tl_start: mov x(%rip), %edi; $exit_edi
+.data
+x: .long 42
+ASM
+packed_case bss <<ASM
+.text
+.globl _tl_start
+_tl_start: movl \$42, x(%rip); mov x(%rip), %edi; $exit_edi
+.bss
+x: .zero 8192
+ASM
+packed_case data-bss <<ASM
+.text
+.globl _tl_start
+_tl_start: mov x(%rip), %edi; add y(%rip), %edi; $exit_edi
+.data
+x: .long 42
+.bss
+y: .zero 64
+ASM
+packed_case constructor <<ASM
+.text
+.globl _tl_start
+_tl_start: mov \$__init_array_start, %rbx; call *(%rbx); mov x(%rip), %edi; $exit_edi
+set: movl \$42, x(%rip); ret
+.section .init_array,"aw",@init_array
+.quad set
+.bss
+x: .zero 4
+ASM
+# The largest input alignment, a page, holds for the address, with RW after or
+# (all zero) before text. A larger one is rejected.
+for row in 'aligned 42 0' 'aligned-zero 0 42'; do
+    set -- $row
+    packed_case "$1" 4096 <<ASM
+.section .text.big,"ax"
+.balign 4096
+.globl _tl_start
+_tl_start:
+    lea _tl_start(%rip), %rax; test \$4095, %eax; jnz 1f
+    lea x(%rip), %rax; test \$4095, %eax; jnz 1f
+    lea y(%rip), %rax; test \$4095, %eax; jnz 1f
+    movl x(%rip), %edi; addl \$$3, y(%rip); addl y(%rip), %edi; $exit_edi
+1:  mov \$1, %edi; $exit_edi
+.data
+.balign 4096
+x: .long $2
+.bss
+.balign 4096
+y: .zero 16
+ASM
+done
+printf '.text\n.globl _tl_start\n_tl_start: ret\n.data\n.balign 8192\n.long 1\n' |
+    as -mx86-used-note=no -o "$RUN/over-aligned.o"
+capture "$RUN/bad" "$RUN/driver" "$RUN/over-aligned.o" '' "$RUN/bad-image"
+test "$(cat "$RUN/bad.status")" != 0
+grep -q 'ELF section exceeds layout limits' "$RUN/bad.err"
+test ! -e "$RUN/bad-image"
+
+# Only -Os packs, and a package relinks when just the level changes.
+mkdir -p "$RUN/levels/src"
+printf '(package (name "levels") (version "0.1.0") (kind "bin") (entry "src/main.tl"))\n' > "$RUN/levels/typelisp.pkg"
+printf '(define (main) : i64 42)\n' > "$RUN/levels/src/main.tl"
+for row in '2 4096' 's 128' '0 4096' 's 128'; do
+    set -- $row
+    denied "$TL" build --manifest-path "$RUN/levels/typelisp.pkg" --opt-level "$1" >/dev/null
+    level_image=$(find "$RUN/levels/target" -type f -name levels)
+    packed_loads "$level_image" "$2"
+    capture "$RUN/level" "$level_image"
+    test "$(cat "$RUN/level.status")" = 42
+done
 
 # A start/stop marker is provided only for an actual live output table.
 cat > "$RUN/no-table.s" <<'ASM'
@@ -996,11 +1140,16 @@ if test -n "$ctor_cc"; then
     ld -r "$RUN/ctor1.o" "$RUN/ctor2.o" "$RUN/ctor3.o" -o "$RUN/ctor.o"
     ar crs "$RUN/ctor.a" "$RUN/ctor4.o"
     ld -static -e _tl_start --gc-sections "$RUN/ctor.o" "$RUN/ctor.a" -o "$RUN/ctor.gnu"
-    "$RUN/driver" "$RUN/ctor.o" "$RUN/ctor.a" "$RUN/ctor.internal"
+    "$RUN/driver" "$RUN/ctor.o" "$RUN/ctor.a" "$RUN/ctor.internal" compact
     "$RUN/ctor.gnu" > "$RUN/ctor.gnu.out"
     "$RUN/ctor.internal" > "$RUN/ctor.internal.out"
     test "$(cat "$RUN/ctor.gnu.out")" = '-:1 -:3 | 5:3 10:2 101:1 200:1 200:2 200:4 65535:1 -:1 -:2 -:3 -:4 | f-:3 f-:1 f200:2 f101:4 f101:1 '
     cmp "$RUN/ctor.gnu.out" "$RUN/ctor.internal.out"
+    stripped_images "$RUN/ctor.internal"
+    for image in "$RUN/ctor.internal.stripped" "$RUN/ctor.internal.llvm-stripped"; do
+        "$image" > "$RUN/ctor.stripped.out"
+        cmp "$RUN/ctor.gnu.out" "$RUN/ctor.stripped.out"
+    done
 else
     echo 'Constructor-array oracle: SKIP, neither gcc nor clang is installed.'
 fi
