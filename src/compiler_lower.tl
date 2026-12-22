@@ -33342,31 +33342,44 @@
                     retain?)))])]
         (match ptr-snapshot
           [(Expr ptr-state ptr-value ptr-ty)
-            (match (try
-              (lower-expr-expected-id
-                scope
-                ptr-state
-                offset-box
-                (& (I64))
-                offset-box))
-              [(Expr offset-state offset-value _)
-                (match (tc_core.tc-type-strip-region
-                  (tc_core.tc-resolve-type scope.ctx ptr-ty))
-                  [(or (Ptr elem-ty) (MutPtr elem-ty))
-                    (match (lower-emit-elem-addr-gep
-                      scope.ctx
-                      offset-state
-                      ptr-value
-                      offset-value
-                      (& (tc_core.tc-context-type-get scope.ctx elem-ty)))
-                      [(Expr gep-state gep-value _)
-                        (Ok (Expr gep-state gep-value expr-ty))])]
-                  [_
-                    (Err
-                      (lower-err-at-id
-                        scope.ctx
-                        origin
-                        "lower: ptr-offset requires raw pointer"))])])]))]
+            (match (lower-index-result-type-or-check-id
+              scope
+              ptr-state
+              offset-box)
+              [(tc_core.ResultTcType.Err message)
+                (Err (lower-err-at-id scope.ctx offset-box message))]
+              [(tc_core.ResultTcType.Ok index-ty)
+                (match (try
+                  (lower-expr-expected-id
+                    scope
+                    ptr-state
+                    offset-box
+                    (& index-ty)
+                    offset-box))
+                  [(Expr offset-state offset-value offset-ty)
+                    (match (tc_core.tc-type-strip-region
+                      (tc_core.tc-resolve-type scope.ctx ptr-ty))
+                      [(or (Ptr elem-ty) (MutPtr elem-ty))
+                        (match (lower-emit-bounds-operand
+                          offset-state
+                          offset-value
+                          offset-ty)
+                          [(Expr wide-state wide-offset _)
+                            (match (lower-emit-elem-addr-gep
+                              scope.ctx
+                              wide-state
+                              ptr-value
+                              wide-offset
+                              (&
+                                (tc_core.tc-context-type-get scope.ctx elem-ty)))
+                              [(Expr gep-state gep-value _)
+                                (Ok (Expr gep-state gep-value expr-ty))])])]
+                      [_
+                        (Err
+                          (lower-err-at-id
+                            scope.ctx
+                            origin
+                            "lower: ptr-offset requires raw pointer"))])])])]))]
     [(or (PtrCast ptr-box _) (PtrToInt ptr-box) (IntToPtr ptr-box _))
       (match (try (lower-expr-id scope state ptr-box))
         [(Expr ptr-state ptr-value ptr-ty)
@@ -41610,6 +41623,9 @@
 ;; the returned value and type for both the check and the element address, so
 ;; the two cannot disagree. A check must never read a narrow register directly:
 ;; its upper bits are unspecified.
+;;
+;; `ptr-offset` has no check, but its offset is extended here too, before it is
+;; scaled.
 (define (lower-bounds-operand-width-64? [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (I64) (U64)) true]
@@ -49330,11 +49346,6 @@
   [end-id : i64]
   [init-id : i64]
   [value-id : i64]) : ResultLowerExpr
-  (unless
-    (match (& index-ty)
-      [(I64) true]
-      [_ false])
-    (lower-spmd-select! state (CompilerFallback) (IndexType) 1))
   (let
     [value : ast.AstExpr (lower-context-expr-get ctx value-id)]
     (match (lower-query-with-visible-lifetimes
@@ -49369,9 +49380,7 @@
                   op
                   value-id)])]
           (when
-            (and
-              (lower-mode-simd? (lower-state-mode state))
-              (lower-type-i64? (deref (& index-ty))))
+            (lower-mode-simd? (lower-state-mode state))
             (let
               [reduce-type-env : tc_core.TcTypeEnv
                 (tc_core.tc-bind-id type-env index-id (deref (& index-ty)))]
@@ -49540,11 +49549,6 @@
   [init-id : i64]
   [value-id : i64]
   [body-id : i64]) : ResultLowerExpr
-  (unless
-    (match (& index-ty)
-      [(I64) true]
-      [_ false])
-    (lower-spmd-select! state (CompilerFallback) (IndexType) 1))
   (let
     [scalar-prefix : i64
       (spmd-fold-step-expr
@@ -49567,9 +49571,7 @@
         (lower-context-expr-get ctx value-id)
         (lower-context-expr-get ctx body-id))]
     (when
-      (and
-        (lower-mode-simd? (lower-state-mode state))
-        (lower-type-i64? (deref (& index-ty))))
+      (lower-mode-simd? (lower-state-mode state))
       (match vector-plan
         [(Scan input-var output-var prefix-op elem-ty lanes)
           (lower-spmd-select! state (NativeGangs) (ContiguousScan) lanes)
@@ -53126,6 +53128,9 @@
         (No (LaneType))))
     (No (MapShape))))
 
+;; The arrays a masked body reads or stores at a literal offset from the index.
+;; The gang loop checks their bounds up front, call arguments included, because
+;; the gang body checks none of its accesses.
 (define (lower-masked-array-vars
   [s : (& LowerSpmdScope)]
   [idx : (& str)]
@@ -53138,24 +53143,6 @@
       (ast.ast-expr-segment-bases-get-unspanned
         (tc_core.tc-context-expr-bases ctx)
         id)]
-    (when
-      (or
-        (lower-masked-plain-children? (& u))
-        (match (& u)
-          [(or (If _ _ _) (While _ _)) true]
-          [_ false]))
-      (let
-        [kids (ast.ast-expr-child-ids u)]
-        (for [i (iterator.range 0 kids.len)]
-          (set!
-            out
-            (lower-masked-array-vars
-              s
-              idx
-              b
-              (ast.ast-expr-list-get (& kids) i 0)
-              out)))
-        (return out)))
     (match u
       [(Let let-box)
         (match (__tl-box-place let-box)
@@ -53210,7 +53197,19 @@
             [(ArraySet _ _ val-box)
               (lower-masked-array-vars s idx b val-box out)]
             [_ out]))]
-      [_ out])))
+      [_
+        (let
+          [kids (ast.ast-expr-child-ids u)]
+          (for [i (iterator.range 0 kids.len)]
+            (set!
+              out
+              (lower-masked-array-vars
+                s
+                idx
+                b
+                (ast.ast-expr-list-get (& kids) i 0)
+                out)))
+          out)])))
 
 (define (lower-masked-vector-array-vars
   [scope : LowerSpmdScope]
@@ -56539,6 +56538,8 @@
   (Ok LowerSpmdRange)
   (Err (Box cdiag.CompilerDiagnostic)))
 
+;; Both bounds are `i64` (SPEC 5.15), and so is a bound of literals alone, which
+;; without an expected type would lower as `i32`.
 (define (lower-spmd-range
   [scope : LowerSpmdScope]
   [state : LowerState]
@@ -56555,15 +56556,19 @@
       init-id))
     [(Expr init-state init-value _)
       (match (try
-        (lower-expr-id
+        (lower-expr-expected-id
           (LowerExprScope scope.ctx scope.env scope.type-env)
           init-state
+          end-id
+          (& (I64))
           end-id))
         [(Expr end-state end-value _)
           (match (try
-            (lower-expr-id
+            (lower-expr-expected-id
               (LowerExprScope scope.ctx scope.env scope.type-env)
               end-state
+              start-id
+              (& (I64))
               start-id))
             [(Expr start-state start-value _)
               (Ok (LowerSpmdRange start-state init-value end-value start-value))])])]))
@@ -64736,15 +64741,7 @@
         binding.scope.type-env
         binding.index-id
         (deref (& index-ty)))]
-    (when
-      (or
-        (not (lower-mode-simd? mode))
-        (not (lower-type-i64? (deref (& index-ty)))))
-      (return
-        (Scalar
-          (if (lower-mode-simd? mode)
-            (IndexType)
-            (ScalarBackendSelected)))))
+    (unless (lower-mode-simd? mode) (return (Scalar (ScalarBackendSelected))))
     (match (lower-simple-vector-map
       ctx
       mode
@@ -64937,7 +64934,7 @@
                 index
                 body)]
             [result
-              (if (or (< width 0) (not (lower-type-i64? (deref (& index-ty)))))
+              (if (< width 0)
                 (lower-avx512-masked-unsupported
                   binding.scope.ctx
                   body-id
@@ -66650,7 +66647,6 @@
     (when
       (and
         (lower-mode-simd? (lower-state-mode state))
-        (lower-type-i64? (deref (& index-ty)))
         (lower-spmd-expr-has-call?
           binding.scope.ctx
           (lower-state-function-state state)

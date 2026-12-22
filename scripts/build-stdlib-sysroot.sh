@@ -2,7 +2,9 @@
 set -eu
 
 # build-stdlib-sysroot.sh - build the prebuilt stdlib sysroot (`stdlib.tli` +
-# `libstdlib.a`) from a single checked pass of the embedded stdlib.
+# `libstdlib.a` + `libstdlib-s.a`) from a single checked pass of the embedded
+# stdlib. `stdlib.tli` describes the program before optimization, so it fits
+# both archives: -Os programs link `libstdlib-s.a`, all others `libstdlib.a`.
 #
 # usage:
 #   scripts/build-stdlib-sysroot.sh <compiler> <out-dir> \
@@ -20,12 +22,12 @@ usage() {
     cat >&2 <<'EOF'
 usage: scripts/build-stdlib-sysroot.sh <compiler> <out-dir> [options]
 
-Builds <out-dir>/lib/<triple>/stdlib.tli and <out-dir>/lib/<triple>/libstdlib.a
+Builds stdlib.tli, libstdlib.a and the -Os libstdlib-s.a in <out-dir>/lib/<triple>
 from a single typecheck + lower pass over the embedded stdlib.
 
 Options:
   --target <linux-x86_64|windows-x86_64>  Target platform (default: host target)
-  --opt-level <0|1|2>                     Optimization level (default: 2)
+  --opt-level <0|1|2>                     Optimization level of libstdlib.a (default: 2)
   --jobs <N>                              Maximum concurrent module assemblies (default: 1)
 EOF
 }
@@ -201,6 +203,7 @@ if [ ! -x "$BUILDER_BIN" ]; then
 fi
 
 DEST_DIR="$OUT_DIR/lib/$TRIPLE"
+SYSROOT_FILES="stdlib.tli libstdlib.a libstdlib-s.a"
 LOCK_DIR="$OUT_DIR/lib/.$TRIPLE.publish"
 mkdir -p "$OUT_DIR/lib"
 WORKDIR=$(mktemp -d "$OUT_DIR/lib/.stage.XXXXXX")
@@ -211,7 +214,7 @@ cleanup() {
     keep_backups=0
     trap '' HUP INT TERM
     if [ "$ROLLBACK" -eq 1 ]; then
-        for file in stdlib.tli libstdlib.a; do
+        for file in $SYSROOT_FILES; do
             # A completed rename consumes its staged file. Check the source
             # so a signal between the rename and the next command is safe.
             if [ -e "$STAGED/$file" ]; then
@@ -243,52 +246,58 @@ PARTS="$WORKDIR/parts"
 MANIFEST="$WORKDIR/manifest.txt"
 STAGED="$WORKDIR/lib/$TRIPLE"
 TLI_TMP="$STAGED/stdlib.tli"
-LIB_TMP="$STAGED/libstdlib.a"
-mkdir -p "$ASM_DIR" "$PARTS" "$STAGED"
+mkdir -p "$ASM_DIR" "$ASM_DIR-s" "$PARTS" "$PARTS-s" "$STAGED"
 
 echo "[build-stdlib-sysroot] lowering and emitting per-module assembly ($TARGET, opt-level $OPT_LEVEL, producer=$PRODUCER_IDENTITY)"
 "$BUILDER_BIN" "$TLI_TMP" "$ASM_DIR" "$MANIFEST" "$TARGET" "$OPT_LEVEL" "$PRODUCER_IDENTITY"
 
 [ -s "$TLI_TMP" ] || fail "build-stdlib-sysroot: builder emitted no stdlib.tli"
-[ -s "$MANIFEST" ] || fail "build-stdlib-sysroot: builder emitted empty module manifest"
+[ -s "$MANIFEST" ] && [ -s "$MANIFEST-s" ] ||
+    fail "build-stdlib-sysroot: builder emitted empty module manifest"
 
-echo "[build-stdlib-sysroot] assembling modules (jobs=$JOBS)"
-ASM_QUEUE="$WORKDIR/asm-pool.queue"
-ASM_POOL="$WORKDIR/asm-pool"
-awk '{print $0 "|1"}' "$MANIFEST" > "$ASM_QUEUE"
-
+# The -Os manifest lists crypto modules without assembly for them: both
+# archives carry the same object.
 bounded_pool_run_job() {
-    "$BUILDER_BIN" --member "$TARGET" "$ASM_DIR" "$1" "$PARTS/$1"
+    if [ -n "$VARIANT" ] && [ ! -e "$ASM_DIR$VARIANT/$1" ]; then
+        cp -- "$PARTS/$1" "$PARTS$VARIANT/$1"
+    else
+        "$BUILDER_BIN" --member "$TARGET" "$ASM_DIR$VARIANT" "$1" "$PARTS$VARIANT/$1"
+    fi
 }
 
-BOUNDED_POOL_LABEL=sysroot-asm
-bounded_pool_init "$ASM_POOL" "$JOBS" "$ASM_QUEUE"
-bounded_pool_start "$ASM_POOL" "$JOBS"
-bounded_pool_join "$ASM_POOL"
+for VARIANT in "" -s; do
+    echo "[build-stdlib-sysroot] assembling libstdlib$VARIANT.a modules (jobs=$JOBS)"
+    ASM_QUEUE="$WORKDIR/asm-pool$VARIANT.queue"
+    ASM_POOL="$WORKDIR/asm-pool$VARIANT"
+    awk '{print $0 "|1"}' "$MANIFEST$VARIANT" > "$ASM_QUEUE"
+    BOUNDED_POOL_LABEL=sysroot-asm
+    bounded_pool_init "$ASM_POOL" "$JOBS" "$ASM_QUEUE"
+    bounded_pool_start "$ASM_POOL" "$JOBS"
+    bounded_pool_join "$ASM_POOL"
 
-echo "[build-stdlib-sysroot] archiving deterministic libstdlib.a ($TARGET)"
-"$BUILDER_BIN" --archive "$TARGET" "$PARTS" "$MANIFEST" "$LIB_TMP"
+    LIB_TMP="$STAGED/libstdlib$VARIANT.a"
+    echo "[build-stdlib-sysroot] archiving deterministic libstdlib$VARIANT.a ($TARGET)"
+    "$BUILDER_BIN" --archive "$TARGET" "$PARTS$VARIANT" "$MANIFEST$VARIANT" "$LIB_TMP"
+    [ -s "$LIB_TMP" ] || fail "build-stdlib-sysroot: archiver emitted empty libstdlib$VARIANT.a"
 
-[ -s "$LIB_TMP" ] || fail "build-stdlib-sysroot: archiver emitted empty libstdlib.a"
-chmod 0644 "$TLI_TMP" "$LIB_TMP" 2>/dev/null || true
-
-if [ "$TARGET" = linux-x86_64 ] && command -v nm >/dev/null 2>&1; then
-    DOTL_UNDEF=$(nm -u "$LIB_TMP" 2>/dev/null | grep -E '(^|[[:space:]])\.L_' || true)
+    if [ "$TARGET" = linux-x86_64 ] && command -v nm >/dev/null 2>&1; then
+        SYSROOT_NM=nm
+    elif [ "$TARGET" = windows-x86_64 ] && command -v llvm-nm >/dev/null 2>&1; then
+        SYSROOT_NM=llvm-nm
+    else
+        continue
+    fi
+    DOTL_UNDEF=$("$SYSROOT_NM" -u "$LIB_TMP" 2>/dev/null | grep -E '(^|[[:space:]])\.L_' || true)
     if [ -n "$DOTL_UNDEF" ]; then
         printf '%s\n' "$DOTL_UNDEF" | head -n 20 >&2
-        fail "build-stdlib-sysroot: archive contains undefined assembler-local .L_* symbols"
+        fail "build-stdlib-sysroot: $TARGET libstdlib$VARIANT.a contains undefined assembler-local .L_* symbols"
     fi
-elif [ "$TARGET" = windows-x86_64 ] && command -v llvm-nm >/dev/null 2>&1; then
-    DOTL_UNDEF=$(llvm-nm -u "$LIB_TMP" 2>/dev/null | grep -E '(^|[[:space:]])\.L_' || true)
-    if [ -n "$DOTL_UNDEF" ]; then
-        printf '%s\n' "$DOTL_UNDEF" | head -n 20 >&2
-        fail "build-stdlib-sysroot: Win64 archive contains undefined assembler-local .L_* symbols"
-    fi
-fi
+done
+chmod 0644 "$TLI_TMP" "$STAGED/libstdlib.a" "$STAGED/libstdlib-s.a" 2>/dev/null || true
 
 echo "[build-stdlib-sysroot] verifying staged sysroot ($TARGET)"
 "$COMPILER" inspect sysroot --sysroot "$WORKDIR" --target "$TARGET" > "$WORKDIR/inspect.txt"
-"$BUILDER_BIN" --verify-archive "$TARGET" "$LIB_TMP"
+"$BUILDER_BIN" --verify-archives "$TARGET" "$STAGED/libstdlib.a" "$STAGED/libstdlib-s.a"
 MOD_COUNT=$(awk '$1 == "modules:" { print $2 }' "$WORKDIR/inspect.txt" | tr -d '\r')
 
 BOUNDED_POOL_LABEL=sysroot-publish
@@ -297,9 +306,9 @@ bounded_pool_lock "$LOCK_DIR"
 PUBLISH_LOCK_HELD=1
 publish_portable() {
     # Hosts without directory exchange keep the public files in place.
-    # Back up both paths under the publisher lock before replacing either.
+    # Back up every path under the publisher lock before replacing either.
     mkdir "$WORKDIR/previous"
-    for file in stdlib.tli libstdlib.a; do
+    for file in $SYSROOT_FILES; do
         if [ -e "$DEST_DIR/$file" ] || [ -L "$DEST_DIR/$file" ]; then
             [ -f "$DEST_DIR/$file" ] && [ ! -L "$DEST_DIR/$file" ] ||
                 fail "build-stdlib-sysroot: unexpected publication path $DEST_DIR/$file"
@@ -307,8 +316,9 @@ publish_portable() {
         fi
     done
     ROLLBACK=1
-    mv -f -- "$TLI_TMP" "$DEST_DIR/stdlib.tli"
-    mv -f -- "$LIB_TMP" "$DEST_DIR/libstdlib.a"
+    for file in $SYSROOT_FILES; do
+        mv -f -- "$STAGED/$file" "$DEST_DIR/$file"
+    done
     ROLLBACK=0
 }
 
@@ -319,7 +329,8 @@ elif [ "$NL_HOST_OS" = linux ] &&
     [ ! -L "$DEST_DIR" ] &&
     [ -f "$DEST_DIR/stdlib.tli" ] &&
     [ -f "$DEST_DIR/libstdlib.a" ] &&
-    [ "$(find "$DEST_DIR" -mindepth 1 -maxdepth 1 -printf x)" = xx ]; then
+    [ -f "$DEST_DIR/libstdlib-s.a" ] &&
+    [ "$(find "$DEST_DIR" -mindepth 1 -maxdepth 1 -printf x)" = xxx ]; then
     before_exchange=$(stat -c '%d:%i' -- "$STAGED" "$DEST_DIR")
     if ! mv --no-copy --exchange -T -- "$STAGED" "$DEST_DIR"; then
         # Exchange is atomic, but the filesystem may reject it. Fall back
@@ -332,4 +343,4 @@ else
     publish_portable
 fi
 
-echo "[build-stdlib-sysroot] installed $DEST_DIR/stdlib.tli and $DEST_DIR/libstdlib.a (modules=$MOD_COUNT)"
+echo "[build-stdlib-sysroot] installed stdlib.tli, libstdlib.a and libstdlib-s.a in $DEST_DIR (modules=$MOD_COUNT)"

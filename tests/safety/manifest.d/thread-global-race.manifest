@@ -20,7 +20,7 @@ thread_global_race_readonly_sync_ok|run-exit|tests/safety/thread_global_race_rea
 thread_global_race_sync_mutex_atomic_ok|run-exit|tests/safety/thread_global_race_sync_mutex_atomic_ok.tl|42|-
 thread_global_race_stdlib_call_ok|run-exit|tests/safety/thread_global_race_stdlib_call_ok.tl|42|-
 thread_global_race_spoof_stdlib_module_reject|check-fail|tests/safety/thread_global_race_spoof_stdlib_module_reject.tl|-|error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
-thread_global_race_spoof_sync_mutex_reject|check-fail|tests/safety/thread_global_race_spoof_sync_mutex_reject.tl|-|error[E0217]: typecheck: ti.spawn task cannot access non-Sync global `fake-mu` of type stdlib.sync.mutex.generated.spoof/Mutex without synchronization
+thread_global_race_spoof_sync_mutex_reject|check-fail|tests/safety/thread_global_race_spoof_sync_mutex_reject.tl|tests/safety/thread_global_race_spoof_sync_mutex_reject.tl:8:1|error[E0221]: typecheck: only the stdlib macro stdlib.sync/mutex may declare module `stdlib.sync.mutex.generated.spoof`
 thread_global_race_spoof_atomic_reject|check-fail|tests/safety/thread_global_race_spoof_atomic_reject.tl|-|error[E0217]: typecheck: ti.spawn task cannot access non-Sync global `fake-buf` of type stdlib.atomic/AtomicI64Buffer without synchronization
 thread_global_race_stdlib_io_stdin_ok|run-exit|tests/safety/thread_global_race_stdlib_io_stdin_ok.tl|42|-
 thread_global_race_stdlib_net_fake_reject|check-fail|tests/safety/thread_global_race_stdlib_net_fake_reject.tl|-|error[E0217]: typecheck: ti.spawn task cannot write mutable global `table` without synchronization

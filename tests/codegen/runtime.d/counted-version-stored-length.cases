@@ -1,0 +1,158 @@
+# A loop whose array length is read on every trip and changed by a raw store. The pointer
+# comes from a parameter, from memory or from an integer. The guard of the counted-loop
+# versioner may not use that length, and the loop must see the new one: it ends early or
+# aborts at the -O0 index. A pointer reloaded from a spilled `&mut` is missing here,
+# because -O2 moves that length load out of the loop without the versioner (#12540).
+do none
+target -
+opt 0 1 2 s
+
+file length.tl
+(import stdlib.io)
+(import stdlib.string)
+(defstruct V (n i64) (d (__tl_dyn-array i64)))
+(define (num [at : i64]) : i64 (string.>int (io.arg at)))
+(define (param-header [v : (&mut V)] [p : (MutPtr i64)] [n : i64] [at : i64] [to : i64]) : i64
+  (let [i : i64 0] [acc : i64 0]
+    (while (< i (array-length v.d))
+      (+= acc (array-ref v.d i))
+      (when (= i at) (unsafe (ptr-write! p to)))
+      (+= i 1))
+    (+ (* acc 100) i)))
+(define (param-check [v : (&mut V)] [p : (MutPtr i64)] [n : i64] [at : i64] [to : i64]) : i64
+  (let [i : i64 0] [acc : i64 0]
+    (while (< i n)
+      (+= acc (array-ref v.d i))
+      (when (= i at) (unsafe (ptr-write! p to)))
+      (+= i 1))
+    (+ (* acc 100) i)))
+(define (loaded-header [v : (&mut V)] [ps : (& (Slice (MutPtr i64)))] [n : i64] [at : i64] [to : i64]) : i64
+  (let [i : i64 0] [acc : i64 0]
+    (while (< i (array-length v.d))
+      (+= acc (array-ref v.d i))
+      (when (= i at) (unsafe (ptr-write! (array-ref ps 0) to)))
+      (+= i 1))
+    (+ (* acc 100) i)))
+(define (loaded-check [v : (&mut V)] [ps : (& (Slice (MutPtr i64)))] [n : i64] [at : i64] [to : i64]) : i64
+  (let [i : i64 0] [acc : i64 0]
+    (while (< i n)
+      (+= acc (array-ref v.d i))
+      (when (= i at) (unsafe (ptr-write! (array-ref ps 0) to)))
+      (+= i 1))
+    (+ (* acc 100) i)))
+(define (integer-header [v : (&mut V)] [at-word : u64] [n : i64] [at : i64] [to : i64]) : i64
+  (let [i : i64 0] [acc : i64 0]
+    (while (< i (array-length v.d))
+      (+= acc (array-ref v.d i))
+      (when (= i at) (unsafe (ptr-write! (int->ptr at-word : (MutPtr i64)) to)))
+      (+= i 1))
+    (+ (* acc 100) i)))
+(define (integer-check [v : (&mut V)] [at-word : u64] [n : i64] [at : i64] [to : i64]) : i64
+  (let [i : i64 0] [acc : i64 0]
+    (while (< i n)
+      (+= acc (array-ref v.d i))
+      (when (= i at) (unsafe (ptr-write! (int->ptr at-word : (MutPtr i64)) to)))
+      (+= i 1))
+    (+ (* acc 100) i)))
+(define (main) : i64
+  (let [v : V (V 0 (__tl_make-array i64 9))] [n : i64 (num 2)] [at : i64 (num 3)] [to : i64 (num 4)]
+      [which (io.arg 1)] [j : i64 0]
+    (while (< j 9) (set! (array-ref v.d j) (+ j 1)) (+= j 1))
+    (io.println "start")
+    (let [p : (MutPtr i64) (unsafe (ptr-offset (ptr-cast (ptr-addr-of v.d) : (MutPtr i64)) 1))]
+      [ps : (__tl_dyn-array (MutPtr i64)) (__tl_make-array (MutPtr i64) 1)]
+      (set! (array-ref ps 0) p)
+      (io.println "sum={};"
+        (cond
+          [(string.eq which "param-header") (param-header (&mut v) p n at to)]
+          [(string.eq which "param-check") (param-check (&mut v) p n at to)]
+          [(string.eq which "loaded-header") (loaded-header (&mut v) (slice-view ps 0 1) n at to)]
+          [(string.eq which "loaded-check") (loaded-check (&mut v) (slice-view ps 0 1) n at to)]
+          [(string.eq which "integer-header") (integer-header (&mut v) (unsafe (ptr->int p)) n at to)]
+          [(string.eq which "integer-check") (integer-check (&mut v) (unsafe (ptr->int p)) n at to)]
+          [else 0]))
+      (unsafe (ptr-write! p 9)))
+    0))
+end-file
+
+case counted-version-stored-length
+run build "{{work}}/length.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/length{{exe}}"
+exit 0
+step param-header-99-0
+exec "{{dir}}/length{{exe}}" param-header 9 99 0
+exit 0
+stdout contains sum=4509;
+step param-header-2-5
+exec "{{dir}}/length{{exe}}" param-header 9 2 5
+exit 0
+stdout contains sum=1505;
+step param-header-3-2
+exec "{{dir}}/length{{exe}}" param-header 9 3 2
+exit 0
+stdout contains sum=1004;
+step param-check-99-0
+exec "{{dir}}/length{{exe}}" param-check 9 99 0
+exit 0
+stdout contains sum=4509;
+step param-check-2-5
+exec "{{dir}}/length{{exe}}" param-check 9 2 5
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=5 length=5
+step param-check-3-2
+exec "{{dir}}/length{{exe}}" param-check 9 3 2
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=4 length=2
+step loaded-header-99-0
+exec "{{dir}}/length{{exe}}" loaded-header 9 99 0
+exit 0
+stdout contains sum=4509;
+step loaded-header-2-5
+exec "{{dir}}/length{{exe}}" loaded-header 9 2 5
+exit 0
+stdout contains sum=1505;
+step loaded-header-3-2
+exec "{{dir}}/length{{exe}}" loaded-header 9 3 2
+exit 0
+stdout contains sum=1004;
+step loaded-check-99-0
+exec "{{dir}}/length{{exe}}" loaded-check 9 99 0
+exit 0
+stdout contains sum=4509;
+step loaded-check-2-5
+exec "{{dir}}/length{{exe}}" loaded-check 9 2 5
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=5 length=5
+step loaded-check-3-2
+exec "{{dir}}/length{{exe}}" loaded-check 9 3 2
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=4 length=2
+step integer-header-99-0
+exec "{{dir}}/length{{exe}}" integer-header 9 99 0
+exit 0
+stdout contains sum=4509;
+step integer-header-2-5
+exec "{{dir}}/length{{exe}}" integer-header 9 2 5
+exit 0
+stdout contains sum=1505;
+step integer-header-3-2
+exec "{{dir}}/length{{exe}}" integer-header 9 3 2
+exit 0
+stdout contains sum=1004;
+step integer-check-99-0
+exec "{{dir}}/length{{exe}}" integer-check 9 99 0
+exit 0
+stdout contains sum=4509;
+step integer-check-2-5
+exec "{{dir}}/length{{exe}}" integer-check 9 2 5
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=5 length=5
+step integer-check-3-2
+exec "{{dir}}/length{{exe}}" integer-check 9 3 2
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=4 length=2
