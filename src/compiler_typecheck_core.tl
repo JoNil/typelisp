@@ -27785,9 +27785,10 @@
       [else false])))
 
 ;; Whether occurrence `id`, if it is a call, gives a value of the caller's own.
-;; Its declared result type decides: one with a region tag, `(in r T)`, may be
-;; a view of storage the callee reached; an untagged one can't, whatever
-;; references the value holds.
+;; Its declared signature decides: an untagged result is one, whatever
+;; references it holds. A result `(in r T)` is one only if `r` is the brand of
+;; an arena among the parameters: then the callee may not return a view as it
+;; (E0208 there). Any other tag may name a view of storage the callee reached.
 (define (tc-selected-call-owned?
   [ctx : TcContext]
   [store : (&mut store typed.TypedStore)]
@@ -27810,10 +27811,22 @@
     (match (& signature)
       [(ast.AstType.Func params ret)
         (match (ast.ast-ty-func-declaration params ret)
-          [(ast.AstType.Func _ result)
-            (not
-              (tc-selected-type-contains-view?
-                (tc-resolve-type ctx (ast.ty-node-get result))))]
+          [(ast.AstType.Func args result)
+            (let
+              [type : ast.AstType
+                (tc-resolve-type ctx (ast.ty-node-get result))]
+              (match (& type)
+                [(ast.AstType.Region region inner)
+                  (and
+                    (tc-type-list-lifetime-use?
+                      ctx
+                      args
+                      region
+                      TcLifetimeUse.Brand
+                      Nil)
+                    (not
+                      (tc-selected-type-contains-view? (ast.ty-node-get inner))))]
+                [_ (not (tc-selected-type-contains-view? type))]))]
           [_ false])]
       [_ false])))
 
