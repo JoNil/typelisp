@@ -10808,7 +10808,7 @@
                     (Platform)
                     (pos-xmm-idx c))
                   32))))))
-      (when al? (mov! b mo.mir-op-mov-ri 1 r-rax 0 2 vecs)))))
+      (when al? (mov! b mo.mir-op-mov-ri 4 r-rax 0 0 vecs)))))
 
 ;; The registers reading `v` reads: a deferred value's address leaves its home
 ;; unwritten (as `busy-build` counts it).
@@ -11271,7 +11271,7 @@
       b.readable-symbol
       (bsc.compiler-backend-function-readable-symbol pi fname))
     (mo.mir-fn-builder-commit! sink sym sections? cold? 1 (& b))
-    (bit-and (mo.mir-fn-builder-clobber-gp (& b)) caller-gp-mask)))
+    (bit-and (fx.mir-clobbers (& b) 0 b.instrs.len) caller-gp-mask)))
 
 (define (lower-inline-mem!
   [b : (&mut mo.MirFnBuilder)]

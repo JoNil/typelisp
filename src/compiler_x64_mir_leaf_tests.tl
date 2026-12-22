@@ -22186,7 +22186,7 @@ done:
       [on-elf (mir_print.mir-object-unit-print-asm (& elf))]
       [on-coff (mir_print.mir-object-unit-print-asm (& coff))]
       (test.assert-i64-eq
-        (fn-asm-count (& on-elf) "_many:" "movb $2, %al")
+        (fn-asm-count (& on-elf) "_many:" "movl $2, %eax")
         1
         "a SysV variadic call counts its two XMM arguments in %al")
       (test.assert-i64-eq

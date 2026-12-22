@@ -103,7 +103,7 @@
       0
       0
       (bit-or (shl s-blk 20) 2))
-    ;; mov-rr (4 & 8), mov-ri (all 5 forms incl. flags=1 imm=0 and the low byte).
+    ;; mov-rr (4 & 8), mov-ri (all 4 forms incl. flags=1 imm=0).
     (push-op! (&mut b) mir_obj.mir-op-mov-rr 4 0 0 1 0 0 0 0)
     (push-op! (&mut b) mir_obj.mir-op-mov-rr 8 0 0 1 0 0 0 0)
     (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 0 0 0 0)
@@ -111,7 +111,6 @@
     (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 1 0 0 0 0 42)
     (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 2 0 0 0 0 -17)
     (push-op! (&mut b) mir_obj.mir-op-mov-ri 8 0 3 0 0 0 0 0x123456789abcdef)
-    (push-op! (&mut b) mir_obj.mir-op-mov-ri 1 0 0 0 0 0 2 4)
     ;; mov-zx, mov-sx, load/store/lea.
     (push-op! (&mut b) mir_obj.mir-op-mov-zx 1 0 0 1 0 0 0 0)
     (push-op! (&mut b) mir_obj.mir-op-mov-zx 2 0 0 1 0 0 0 0)
