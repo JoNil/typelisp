@@ -91630,8 +91630,14 @@
 ;; `__bce_fast` provenance keeps the original checked loop as the fallback and
 ;; preserves the guard's in-range proof without reintroducing BoundsChecks.
 ;;
-;; G tests the parity of (bound - seed). For an odd trip count the original
-;; fast body is peeled once; for an even count G enters copy 0 directly. Copy 0
+;; The loop is a do-while: one trip runs whatever the bound says, and a fast
+;; label says nothing about how THIS loop is entered (an inner loop cloned with
+;; a versioned outer one carries it too). So G first repeats the latch test for
+;; trip one, `seed + 1 < bound`: when it holds, the counter climbs to `bound`
+;; without wrapping again and the count is exactly bound - seed, whose parity
+;; the wrapping subtraction keeps; when it fails there is one trip. G enters
+;; copy 0 for an even count of two or more. Every other entry peels the original
+;; fast body once, whose own latch test exits or leaves an even count. Copy 0
 ;; falls through the diamond to copy 1 without an exit test, and copy 1 uses
 ;; the original remapped exit test to loop by two. Thus the steady-state pair
 ;; pays one increment/compare/branch while every memory operation remains in
@@ -91898,7 +91904,7 @@
   [exit-label : i64]) : OptUnrollMbMaybeShape
   (match counter
     [(No) (No)]
-    [(Some iphi seed inext bound step delta _wrap bound-offset interval?)
+    [(Some iphi seed inext bound step delta wrap bound-offset interval?)
       (match (opt-cfg-find-block-ref blocks header)
         [(No) (No)]
         [(Some block)
@@ -91918,6 +91924,9 @@
                   ;; shape whose real limit is `bound + delta` keeps the same
                   ;; refusal rather than being handed the wrong one.
                   (= delta 0)
+                  ;; `inext + 1 <= bound` has delta 0 as well, but its sum can
+                  ;; wrap where `inext < bound` cannot.
+                  (= wrap 1)
                   ;; And VT-1's OFFSET shape, whose real limit is
                   ;; `bound - offset`: the same refusal for the same reason.
                   (opt-i64-zero? bound-offset)
@@ -92342,6 +92351,47 @@
                             shape.latch
                             (opt-unroll-mb-label body-labels shape.latch 1))))])))])))]))
 
+;; `seed + 1 < bound and (bound - seed) even`, branching to the pair. The first
+;; half is dropped where the entry of this very loop already proves seed < bound:
+;; an even count is then at least two.
+(define (opt-unroll-mb-guard-instrs
+  [cell : (&mut cell (__tl_dyn-array i64))]
+  [shape : (& shape OptUnrollMbShape)]
+  [entered? : bool]
+  [pair-label : i64]) : ir.CompilerIrInstrSeq
+  (let
+    [builder : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity 7)]
+    [seed (& shape.seed)]
+    [bound (& shape.bound)]
+    [span : i64 (opt-bce-version-alloc-var cell)]
+    [odd : i64 (opt-bce-version-alloc-var cell)]
+    [even : i64 (opt-bce-version-alloc-var cell)]
+    [paired : i64 even]
+    (opt-bce-guard-binop! (&mut builder) span (Sub) (deref bound) (deref seed))
+    (opt-bce-guard-binop! (&mut builder) odd (BitAnd) (Var span) (I64 1))
+    (opt-bce-guard-binop! (&mut builder) even (Eq) (Var odd) (I64 0))
+    (unless
+      entered?
+      (let
+        [second : i64 (opt-bce-version-alloc-var cell)]
+        [again : i64 (opt-bce-version-alloc-var cell)]
+        (set! paired (opt-bce-version-alloc-var cell))
+        (opt-bce-guard-binop! (&mut builder) second (Add) (deref seed) (I64 1))
+        (opt-bce-guard-binop!
+          (&mut builder)
+          again
+          (Lt)
+          (Var second)
+          (deref bound))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut builder)
+          (ir.ir-binop paired (And) (Var again) (Var even) (Bool)))))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut builder)
+      (Branch (Var paired) pair-label shape.header))
+    (ir.compiler-ir-instr-builder-to-seq builder)))
+
 (define (opt-unroll-mb-apply
   [edits : (&mut edits OptCloneSpans)]
   [blocks : (& ir.CompilerIrBlockList)]
@@ -92384,26 +92434,21 @@
             (&mut remap1)
             shape.iphi
             (opt-unroll-subst-value (& remap0) (Var shape.inext)))]
-        [span : i64 (opt-bce-version-alloc-var (&mut cell))]
-        [odd : i64 (opt-bce-version-alloc-var (&mut cell))]
-        [is-odd : i64 (opt-bce-version-alloc-var (&mut cell))]
         [guard-label : i64 (opt-unroll-mb-guard-label shape.header)]
         [guard-block : ir.CompilerIrBlock
           (Block
             guard-label
-            (ir.compiler-ir-instr-seq4
-              (ir.ir-binop
-                span
-                (Sub)
-                (__tl-project-field shape bound)
-                (__tl-project-field shape seed)
-                (I64))
-              (ir.ir-binop odd (BitAnd) (Var span) (I64 1) (I64))
-              (ir.ir-binop is-odd (Ne) (Var odd) (I64 0) (I64))
-              (Branch
-                (Var is-odd)
-                shape.header
-                (opt-unroll-mb-label body-labels shape.header 0))))]
+            (opt-unroll-mb-guard-instrs
+              (&mut cell)
+              (& shape)
+              (opt-loop-entry-proves?
+                blocks
+                shape.preheader
+                (& (Lt))
+                (& shape.seed)
+                (& shape.bound)
+                2)
+              (opt-unroll-mb-label body-labels shape.header 0)))]
         [copy0 : ir.CompilerIrBlockList
           (opt-blocks-build
             body-blocks

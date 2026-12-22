@@ -3407,6 +3407,13 @@
     "a load-and-store counted loop unrolls twice while a store-only body keeps sixteen"))
 
 (test
+  unroll-multiblock-entry-proof
+  (test.assert-i64-eq
+    (ot.compiler-optimize-unroll-mb-entry-self-test)
+    42
+    "a versioned diamond's label does not stand in for its own entry proof"))
+
+(test
   unroll-versioned-multiblock-quicksort-shape
   (test.assert-i64-eq
     (ot.compiler-optimize-unroll-mb-self-test)

@@ -57421,6 +57421,94 @@ exit:
         17]
       [else 42])))
 
+;; A `__bce_fast` label is not a proof about the loop that carries it. Every mode
+;; is the same store-bearing diamond, a do-while from %1 to %0:
+;;   0 entered unguarded: the pair needs its own `seed + 1 < bound` test
+;;   1 entered through `lt seed, bound`: parity alone decides
+;;   2 the seed is a phi, proven below the bound on both of its edges: as 1
+;;   3 one of those edges proves nothing: as 0
+;;   4 `le i + 2, n`, whose sum can wrap: not unrolled
+(define (opt-unroll-mb-entry-function [mode : i64]) : ir.CompilerIrFunction
+  (irt.func
+    (str_cat.str-cat
+      "function @unroll_mb_entry(n=%0:i64, s=%1:i64, p=%2:u64, r=%3:i64) -> i64 vars 24 {
+       entry:
+       %4 = gep %2, %3 : i64\n"
+      (cond
+        [(or (= mode 0) (= mode 4)) "jump other\n"]
+        [else "%5 = lt %1, %0 : i64\nbranch %5, other, exit\n"])
+      "other:
+       %6 = add %1, 1 : i64\n"
+      (if (= mode 2)
+        "%7 = lt %6, %0 : i64\nbranch %7, step, pre\n"
+        "%7 = lt %3, 9 : i64\nbranch %7, step, pre\n")
+      "step:
+       jump pre
+       pre:
+       %8 = phi [%1, other], ["
+      (if (>= mode 2)
+        "%6"
+        "%1")
+      ", step] : i64
+       jump h__bce_fast
+       h__bce_fast:
+       %9 = phi [%8, pre], [%15, l__bce_fast] : i64
+       %10 = load %4 : i64
+       %11 = lt 7, %10 : i64
+       branch %11, t__bce_fast, e__bce_fast
+       t__bce_fast:
+       %12 = sub %10, 7 : i64
+       store_ptr %4, %12 : i64
+       jump l__bce_fast
+       e__bce_fast:
+       %13 = add %10, 5 : i64
+       store_ptr %4, %13 : i64
+       jump l__bce_fast
+       l__bce_fast:
+       %15 = add %9, 1 : i64\n"
+      (if (= mode 4)
+        "%16 = add %15, 1 : i64\n%17 = le %16, %0 : i64\n"
+        "%17 = lt %15, %0 : i64\n")
+      "branch %17, h__bce_fast, exit
+       exit:
+       return 0
+       }")))
+
+(define (compiler-optimize-unroll-mb-entry-self-test) : i64
+  (for [mode (iterator.range 0 5)]
+    (let
+      [func (opt-unroll-mb-entry-function mode)]
+      [out
+        (opt.opt-unroll-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& func)
+          (& opt-test-representations))]
+      [view (ir.compiler-ir-block-list-view (opt.opt-function-blocks out))]
+      [tests : i64 0]
+      (for [block view]
+        (match block
+          [(Block _ instrs)
+            (for [at (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs at)
+                [(BinOp _ (And) _ _ _) (+= tests 1)]
+                [_ unit]))]))
+      (unless
+        (and
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+          (=
+            (opt-bce-mb-test-matching-blocks view "__unroll2_1" 0)
+            (if (= mode 4)
+              0
+              4))
+          (=
+            tests
+            (if (or (= mode 0) (= mode 3))
+              1
+              0)))
+        (return (+ mode 1)))))
+  42)
+
 ;; --- pre-existing-phi SSA construction self-test --------------------------------
 ;; A value-if join lowers to a Phi while `set!` locals stay multi-def Movs, so
 ;; the function reaches SSA construction with BOTH pre-existing phis and rename
@@ -96625,6 +96713,10 @@ return 5
     (compiler-optimize-bce-version-mbcall-self-test)
     42
     "compiler-optimize-bce-version-mbcall-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-unroll-mb-entry-self-test)
+    42
+    "compiler-optimize-unroll-mb-entry-self-test")
   (test.assert-i64-eq
     (compiler-optimize-unroll-mb-self-test)
     42
