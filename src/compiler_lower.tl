@@ -49346,11 +49346,6 @@
   [end-id : i64]
   [init-id : i64]
   [value-id : i64]) : ResultLowerExpr
-  (unless
-    (match (& index-ty)
-      [(I64) true]
-      [_ false])
-    (lower-spmd-select! state (CompilerFallback) (IndexType) 1))
   (let
     [value : ast.AstExpr (lower-context-expr-get ctx value-id)]
     (match (lower-query-with-visible-lifetimes
@@ -49385,9 +49380,7 @@
                   op
                   value-id)])]
           (when
-            (and
-              (lower-mode-simd? (lower-state-mode state))
-              (lower-type-i64? (deref (& index-ty))))
+            (lower-mode-simd? (lower-state-mode state))
             (let
               [reduce-type-env : tc_core.TcTypeEnv
                 (tc_core.tc-bind-id type-env index-id (deref (& index-ty)))]
@@ -49556,11 +49549,6 @@
   [init-id : i64]
   [value-id : i64]
   [body-id : i64]) : ResultLowerExpr
-  (unless
-    (match (& index-ty)
-      [(I64) true]
-      [_ false])
-    (lower-spmd-select! state (CompilerFallback) (IndexType) 1))
   (let
     [scalar-prefix : i64
       (spmd-fold-step-expr
@@ -49583,9 +49571,7 @@
         (lower-context-expr-get ctx value-id)
         (lower-context-expr-get ctx body-id))]
     (when
-      (and
-        (lower-mode-simd? (lower-state-mode state))
-        (lower-type-i64? (deref (& index-ty))))
+      (lower-mode-simd? (lower-state-mode state))
       (match vector-plan
         [(Scan input-var output-var prefix-op elem-ty lanes)
           (lower-spmd-select! state (NativeGangs) (ContiguousScan) lanes)
@@ -56552,6 +56538,8 @@
   (Ok LowerSpmdRange)
   (Err (Box cdiag.CompilerDiagnostic)))
 
+;; Both bounds are `i64` (SPEC 5.15), and so is a bound of literals alone, which
+;; without an expected type would lower as `i32`.
 (define (lower-spmd-range
   [scope : LowerSpmdScope]
   [state : LowerState]
@@ -56568,15 +56556,19 @@
       init-id))
     [(Expr init-state init-value _)
       (match (try
-        (lower-expr-id
+        (lower-expr-expected-id
           (LowerExprScope scope.ctx scope.env scope.type-env)
           init-state
+          end-id
+          (& (I64))
           end-id))
         [(Expr end-state end-value _)
           (match (try
-            (lower-expr-id
+            (lower-expr-expected-id
               (LowerExprScope scope.ctx scope.env scope.type-env)
               end-state
+              start-id
+              (& (I64))
               start-id))
             [(Expr start-state start-value _)
               (Ok (LowerSpmdRange start-state init-value end-value start-value))])])]))
@@ -64749,15 +64741,7 @@
         binding.scope.type-env
         binding.index-id
         (deref (& index-ty)))]
-    (when
-      (or
-        (not (lower-mode-simd? mode))
-        (not (lower-type-i64? (deref (& index-ty)))))
-      (return
-        (Scalar
-          (if (lower-mode-simd? mode)
-            (IndexType)
-            (ScalarBackendSelected)))))
+    (unless (lower-mode-simd? mode) (return (Scalar (ScalarBackendSelected))))
     (match (lower-simple-vector-map
       ctx
       mode
@@ -64950,7 +64934,7 @@
                 index
                 body)]
             [result
-              (if (or (< width 0) (not (lower-type-i64? (deref (& index-ty)))))
+              (if (< width 0)
                 (lower-avx512-masked-unsupported
                   binding.scope.ctx
                   body-id
@@ -66663,7 +66647,6 @@
     (when
       (and
         (lower-mode-simd? (lower-state-mode state))
-        (lower-type-i64? (deref (& index-ty)))
         (lower-spmd-expr-has-call?
           binding.scope.ctx
           (lower-state-function-state state)

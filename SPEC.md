@@ -6885,6 +6885,8 @@ Semantics:
   for each integer `i` in the half-open range `[start, end)`. `start` and
   `end` are uniform `i64` expressions evaluated once before the loop; if
   `end <= start`, the loop has zero logical iterations.
+- In rank-1 `foreach`, `spmd-reduce`, and `spmd-scan`, the index and both
+  bounds have type `i64`; a body that needs another type casts the index.
 - `body` must have type `unit`; the `foreach` expression has type `unit`.
 - `replace!` is rejected in every SPMD expression context; no lane-wise
   replacement or silent scalarization is defined.
