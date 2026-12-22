@@ -40,6 +40,8 @@ file entry.tl
 (extern (write) : unit (:symbol "write_data"))
 (define (probe) (:export-symbol "probe") : i64
   (cond
+    ; The object's own constructor sets `local` when the loader maps it (#12406).
+    [(!= (read-local) 5) 9]
     [(!= (first) -70000) 1]
     [(!= (compare) 1) 2]
     [(!= (word) 1) 3]

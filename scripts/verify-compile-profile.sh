@@ -7,6 +7,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 . "$ROOT/scripts/lib-native-link.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 native_link_detect_host
 configure_toolchain
 
@@ -706,10 +707,10 @@ ACTIVE_BG_PIDS=
 WORKER_CHILD_PID=
 cleanup_bg_pids() {
     for _bg_pid in $ACTIVE_BG_PIDS; do
-        kill "$_bg_pid" 2>/dev/null || true
+        native_kill "$_bg_pid" 2>/dev/null || true
     done
     if [ -n "$WORKER_CHILD_PID" ]; then
-        kill "$WORKER_CHILD_PID" 2>/dev/null || true
+        native_kill "$WORKER_CHILD_PID" 2>/dev/null || true
     fi
     for _bg_pid in $ACTIVE_BG_PIDS; do
         wait "$_bg_pid" 2>/dev/null || true
@@ -725,7 +726,7 @@ trap 'trap "" HUP INT TERM; cleanup_bg_pids; exit 1' HUP INT TERM
 
 cleanup_worker_child() {
     if [ -n "$WORKER_CHILD_PID" ]; then
-        kill "$WORKER_CHILD_PID" 2>/dev/null || true
+        native_kill "$WORKER_CHILD_PID" 2>/dev/null || true
         wait "$WORKER_CHILD_PID" 2>/dev/null || true
         WORKER_CHILD_PID=
     fi
@@ -971,14 +972,12 @@ ROWS
     cmp "$SURFACE_HYDRATED_ASM" "$SURFACE_SOURCE_ASM" >/dev/null ||
         fail "hydrated prelude assembly differs from source prelude output"
 
-step "verify macro detach structural-change decision"
+step "verify macro structural-change signal"
 run_logged "$DETACH_NOCHANGE_STDOUT" "$DETACH_NOCHANGE_STDERR" "macro detach no-change fixture compile failed" \
     "$PROFILE_BIN" compile tests/integration/compile_profile_macro_detach_unchanged.tl \
     -o "$DETACH_NOCHANGE_ASM" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
     --stdlib-root stdlib
 profile_rows "$DETACH_NOCHANGE_STDOUT" "$DETACH_NOCHANGE_STDERR" <<'ROWS'
-l lower.macro_detach.fast_path_hits = 1
-l lower.macro_detach.fast_path_misses = 0
 l lower.macro_detach.change_reasons = 0
 ROWS
 
@@ -987,8 +986,6 @@ run_logged "$DETACH_CHANGED_STDOUT" "$DETACH_CHANGED_STDERR" "macro detach chang
     -o "$DETACH_CHANGED_ASM" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
     --stdlib-root stdlib
 profile_rows "$DETACH_CHANGED_STDOUT" "$DETACH_CHANGED_STDERR" <<'ROWS'
-l lower.macro_detach.fast_path_hits = 0
-l lower.macro_detach.fast_path_misses = 1
 has compile-profile|lower.macro_handoff|
 has compile-profile|lower.macro_expand|
 has compile-profile|lower.macro_finalize|

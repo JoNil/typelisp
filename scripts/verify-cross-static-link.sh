@@ -170,7 +170,7 @@ inspect_binary "single$exe"
 build graph --manifest-path app/typelisp.pkg
 require_link graph "$archive"
 app="app/target/dev/cross_app$exe"
-lib="dep/target/dev/$archive"
+lib="dep/target/dev/deps/$archive"
 for inputs in "$lib.runtime-inputs" "$app.runtime-inputs"; do
     grep -Fq 'stdlib-mode 6:source' "$inputs" || fail "expected source stdlib in $inputs"
     grep -Fq 'stdlib-tli-sha256 4:none' "$inputs" || fail "unexpected prebuilt stdlib digest in $inputs"

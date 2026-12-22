@@ -1,0 +1,145 @@
+# A program with several plain stdlib imports defers all of their closures.
+# Every case must print and diagnose exactly as with the source stdlib.
+do none
+target -
+opt 0 1 2
+
+# Entry globals, structs and enums do not stop deferral. An entry function
+# shadows a deferred one, and one import's closure contains another import.
+case prebuilt-lazy-roots-run
+file main.tl
+(import stdlib.string as s)
+(import stdlib.json)
+(import stdlib.io)
+(import stdlib.io as console)
+
+(define digits : i64 (s.string-length "1234"))
+
+(defstruct Pair (left i64) (name String))
+
+(defenum Shape (Dot) (Line i64))
+
+(define (string-length [x : i64]) : i64 (+ x digits))
+
+(define (size [shape : Shape]) : i64
+  (match shape
+    [(Dot) 0]
+    [(Line n) n]))
+
+(define (main) : i64
+  (let
+    [pair : Pair (Pair (string-length 30) (s.append "a" "b"))]
+    [text : String "-2.5e3"]
+    (io.println "{} {}" pair.left (s.string-length pair.name))
+    (console.println "{}" (json.stringify (JsonString "a\n")))
+    (match (json.number->f64 (& text))
+      [(OkJsonNumberF64 value) (io.println "{}" (= value -2500.0))]
+      [(ErrJsonNumberF64 _) (io.println "error")])
+    (+ pair.left (size (Line 8)))))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+sh cp "{{stdout}}" "{{dir}}/prebuilt.txt"
+step source
+run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+same "{{dir}}/prebuilt.txt" "{{stdout}}"
+
+# Only the inlined body of the import's function calls a function that returns
+# an enum nothing else mentions.
+case prebuilt-lazy-inlined-body-type
+file main.tl
+(import stdlib.json)
+
+(define (main) : i64
+  (let
+    [text : String "-2.5e3"]
+    (match (json.number->f64 (& text))
+      [(OkJsonNumberF64 value) (if (= value -2500.0) 42 1)]
+      [(ErrJsonNumberF64 _) 0])))
+end-file
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+
+# Two imports define `get`, so the bare name names neither.
+case prebuilt-lazy-roots-name-clash
+file main.tl
+(import stdlib.env)
+(import stdlib.byte_buf)
+
+(define (main) : i64
+  (let [home (get "HOME")] 0))
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains unbound name get
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+same "{{dir}}/prebuilt.txt" "{{stderr}}"
+
+case prebuilt-lazy-roots-alias-clash
+file main.tl
+(import stdlib.io as s)
+(import stdlib.string as s)
+
+(define (main) : i64
+  (if (s.eq "a" "a") 42 0))
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains ambiguous import alias 's' between 'stdlib.io' and 'stdlib.string'
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+same "{{dir}}/prebuilt.txt" "{{stderr}}"
+
+# The suggested name is a row of the second import that nothing demands.
+case prebuilt-lazy-roots-suggestion
+file main.tl
+(import stdlib.io)
+(import stdlib.string as s)
+
+(define (main) : i64
+  (io.println "{}" (s.string-length "ab"))
+  (s.substrin "ab" 0 1)
+  0)
+end-file
+step prebuilt
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
+exit 1
+stderr contains did you mean s.substring?
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
+exit 1
+same "{{dir}}/prebuilt.txt" "{{stderr}}"
+
+# `check` warns about the discarded result of the second import's function.
+case prebuilt-lazy-roots-must-use
+file main.tl
+(import stdlib.string as s)
+(import stdlib.process)
+
+(define (main) : i64
+  (process.output
+    (process.command (s.copy "true") (process.args-single "x")))
+  0)
+end-file
+step prebuilt
+run check "{{dir}}/main.tl"
+exit 0
+stderr contains unused must-use value of type stdlib.process/ResultProcessOutput
+sh cp "{{stderr}}" "{{dir}}/prebuilt.txt"
+step source
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 0
+same "{{dir}}/prebuilt.txt" "{{stderr}}"

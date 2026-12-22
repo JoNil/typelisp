@@ -1709,7 +1709,7 @@
   (let
     [inits : (__tl_dyn-array String)
       (if has-init?
-        (__tl_make-array (tli.tli-module-init-symbol (& mod-name)))
+        (__tl_make-array (tli.tli-module-init-symbol "" (& mod-name)))
         (__tl_make-array String 0))]
     [fn-row : tli.TliFnDecl
       (tli.TliFnDecl
@@ -2903,7 +2903,10 @@
       (set!
         (array-ref cells 0).self-ptr
         (cast (ptr->int (__tl_array-data cells)) : i64)))
-    (set! (array-ref cells 0).projection-root 0)
+    (hydrate.tli-multi-plan-deferral!
+      (&mut (array-ref multis 0))
+      (&mut (array-ref cells 0))
+      (& (__tl_make-array i64 1)))
     (match (hydrate.tli-multi-project-module-closure!
       (&mut (array-ref multis 0))
       (&mut (array-ref cells 0))

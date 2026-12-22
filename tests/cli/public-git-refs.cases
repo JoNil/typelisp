@@ -181,7 +181,7 @@ end-file
 exec sh "{{dir}}/faults" "{{dir}}" "{{native-dir}}" "{{compiler}}"
 stdout empty
 stderr empty
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case gr-origin
