@@ -119643,70 +119643,19 @@
                     0))
                 ok)))))]))
 
-;; Admitted inline sites in the caller currently being rewritten, bumped once
-;; per single-block expansion and per multiblock rewrite. When it is still zero
-;; after the walk, the caller's IR and spans are exactly the input ones, so the
-;; structural re-verify and SSA reconstruction have nothing new to check.
-(define opt-inline-caller-site-count : i64
-  0)
-(define opt-inline-caller-large-sb-sites : i64
-  0)
-(define opt-inline-caller-large-sb-instrs : i64
-  0)
-
-;; Blocks imported into the current caller by the hot-loop-leaf gate alone.
-;; Kept out of `added-so-far` on purpose: a hot-loop-leaf copy must not spend
-;; the caller's shared block fuel, because that fuel is what the caller's own
-;; banked absorptions draw on, and a copy that landed first would evict one of
-;; them. The gate has its own fuel below, and
-;; opt-inline-function-with-spans-walk adds this back when it decides whether
-;; SSA reconstruction has anything new to rebuild.
-(define opt-inline-caller-hot-loop-blocks : i64
-  0)
-
-;; Blocks imported into the current caller by the dominant-reference tier of
-;; the shared-accessor gate alone, on the same terms and for the same reason.
-;; The tier below the dominant floor spends the shared fuel.
-(define opt-inline-caller-accessor-blocks : i64
-  0)
-
-;; Blocks imported into the current caller by the branch-chain gate alone, kept
-;; out of `added-so-far` for exactly the reason above: a chain copy must not
-;; spend the fuel the caller's banked absorptions draw on. The chain gate has
-;; its own fuel (opt-inline-branch-chain-block-fuel), and it needs a separate
-;; accumulator from the hot-loop one because the two admit disjoint shapes --
-;; acyclic bounds-free chains here, cyclic leaves there -- and neither should
-;; be able to exhaust the other's budget.
-(define opt-inline-caller-chain-blocks : i64
-  0)
-
-;; Blocks MOVED into the current caller by the single-reference absorb band,
-;; kept out of `added-so-far` for a reason the three accumulators above do not
-;; have. Those gates copy, and their blocks are held out of the shared fuel so
-;; an import cannot evict a banked absorption. This band does not copy at all:
-;; the callee's body leaves the program at the same moment it enters the
-;; caller, so its blocks are not growth, and charging them to a GROWTH budget
-;; is a category error.
-;;
-;; It is a costly one. The shared fuel is 32 blocks and it is what the ordinary
-;; cost model and the single-block bounds-leaf path spend on cheap accessors;
-;; one large absorption would exhaust it outright and leave every accessor the
-;; caller would have inlined afterwards behind a call.
-;;
-;; The heavy gate still sees these blocks: opt-inline-single-site-absorb-ok?
-;; asks it about `added-so-far` PLUS this accumulator, so the block count past
-;; which the downstream whole-function passes stop running is enforced against
-;; the caller's real size.
-(define opt-inline-caller-absorb-blocks : i64
-  0)
-(define opt-inline-caller-cyclic-absorbed? : bool
-  false)
-(define opt-inline-caller-entry-label : i64
-  (- 0 1))
-(define opt-inline-pred-renames : (__tl_dyn-array OptInlinePredRenameList)
-  (__tl_make-array (OptInlinePredRenameList.Nil)))
-(define opt-inline-current-phi-predecessor? : bool
-  false)
+;; These imports count toward the caller's real size for SSA reconstruction
+;; without spending shared growth fuel. Hot-loop, branch-chain and dominant
+;; accessor copies each have their own budget so none can evict another or a
+;; banked absorption. An absorption moves a body without growing the program,
+;; but the heavy gate still counts its blocks. Checked sites spend the static
+;; planner's residual budget.
+(defstruct OptInlineBandFuel
+  (hot-loop-blocks i64)
+  (chain-blocks i64)
+  (accessor-blocks i64)
+  (absorb-blocks i64)
+  (checked-blocks i64)
+  (cyclic-absorbed? bool))
 
 (define (opt-inline-abort-site-callee? [callee-name : i64]) : bool
   (let
@@ -120722,13 +120671,6 @@
     (ir.compiler-ir-instr-builder-append-seq-range! (&mut builder) b 0 bcount)
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
-;; Per-caller monotonic site counter for `opt-inline-site-prefix`.
-;; `-1` means unseeded for the current caller; lazily seeded above any existing
-;; `i<N>.` label on the caller's first expanded site and preserved across
-;; generations (never reset by `opt-inline-static-generation-begin!`).
-(define opt-inline-caller-next-site : i64
-  -1)
-
 ;; If `label` begins with the inline site prefix `i<N>.` (decimal digits
 ;; followed by `.`), return `N`; otherwise return -1. Used to seed the
 ;; per-caller monotonic site counter above any prefix already present in the
@@ -120781,14 +120723,14 @@
 ;;
 ;; Uniqueness invariant:
 ;; 1. Within one caller invocation (`opt-inline-function-with-spans` or
-;;    `opt-inline-tiny-leaf-function-with-spans`), `opt-inline-caller-next-site`
+;;    `opt-inline-tiny-leaf-function-with-spans`), `next-site`
 ;;    is seeded via `opt-inline-seed-next-site` to `1 + max M` over every
 ;;    pre-existing block label and `BoundsCheck` ok-label beginning with `i<M>.`
 ;;    (or `0` when none exists). Every label emitted by this run therefore has a
 ;;    leading segment `i<N>.` with `N > M`, disjoint from every label already in
 ;;    the caller -- including labels left behind by earlier inline runs, prior
 ;;    generations, or later suffix-appending passes (`__bce_*`, `__preheader`).
-;; 2. `opt-inline-caller-next-site` increments monotonically by 1 on every
+;; 2. `next-site` increments monotonically by 1 on every
 ;;    expanded site across single-block, multiblock, tiny-leaf, throwaway, and
 ;;    multi-generation runs (`opt-inline-static-generation-begin!` does not
 ;;    reset it), so distinct sites in the caller receive distinct leading
@@ -120803,13 +120745,10 @@
 ;;    deterministic block/instruction walk order (never on intern IDs, session
 ;;    state, or cross-function counters), the spelling is byte-identical across
 ;;    single-file, `--batch`, LSP, and TLCI native vs source routes.
-(define (opt-inline-site-prefix [caller-blocks : (& ir.CompilerIrBlockList)]) : String
-  (when
-    (< opt-inline-caller-next-site 0)
-    (set! opt-inline-caller-next-site (opt-inline-seed-next-site caller-blocks)))
+(define (opt-inline-site-prefix [next-site : (&mut i64)]) : String
   (let
-    [site-id : i64 opt-inline-caller-next-site]
-    (+= opt-inline-caller-next-site 1)
+    [site-id : i64 (deref next-site)]
+    (+= (deref next-site) 1)
     (str_cat.str-cat "i" (string.int->string site-id))))
 
 (define (opt-inline-cont-label [prefix : (& str)]) : i64
@@ -120843,12 +120782,6 @@
 (define opt-inline-program-has-cold? : bool
   false)
 (define opt-inline-program-cold-callees : (__tl_dyn-array opt_i64_i64_map.Map)
-  (__tl_make-array (opt_i64_i64_map.with-capacity 0)))
-(define opt-inline-caller-cold? : bool
-  false)
-(define opt-inline-caller-cold-blocks-ready? : bool
-  false)
-(define opt-inline-caller-cold-blocks : (__tl_dyn-array opt_i64_i64_map.Map)
   (__tl_make-array (opt_i64_i64_map.with-capacity 0)))
 
 (define (opt-function-index-defines?
@@ -120893,30 +120826,28 @@
         out))))
 
 (define (opt-inline-current-site-cold?
-  [label : i64]
+  [facts : (&mut OptInlineContext)]
   [caller-blocks : (& ir.CompilerIrBlockList)]) : bool
-  (cond
-    [opt-inline-caller-cold? true]
-    [(not opt-inline-program-has-cold?) false]
-    [else
-      (unless
-        opt-inline-caller-cold-blocks-ready?
-        (set!
-          (array-ref opt-inline-caller-cold-blocks 0)
+  (when facts.cold? (return true))
+  (unless opt-inline-program-has-cold? (return false))
+  (match (& facts.cold-blocks)
+    [(Some labels) (opt_i64_i64_map.contains? labels facts.site.label)]
+    [(No)
+      (let
+        [labels
           (ir.compiler-ir-cold-block-label-set
             caller-blocks
-            (& (array-ref opt-inline-program-cold-callees 0))))
-        (set! opt-inline-caller-cold-blocks-ready? true))
-      (opt_i64_i64_map.contains?
-        (& (array-ref opt-inline-caller-cold-blocks 0))
-        label)]))
+            (& (array-ref opt-inline-program-cold-callees 0)))]
+        [cold? (opt_i64_i64_map.contains? (& labels) facts.site.label)]
+        (set! facts.cold-blocks (OptMaybeBlockLabels.Some labels))
+        cold?)]))
 
 ;; A caller that spent the hot budget must not itself be copied further up.
 (define (opt-inline-lookup-slot
   [census : (& OptInlineCensus)]
   [index : (& OptFunctionIndex)]
   [cname : i64]
-  [caller : i64]
+  [facts : (& OptInlineContext)]
   [scc-result : (& OptSccResult)]
   [caller-scc : i64]
   [multiblock? : bool]
@@ -120930,7 +120861,7 @@
           (= (array-ref scc-result.scc-of slot) caller-scc))
         (and
           (opt-function-is-cold? (& (array-ref index.values slot)))
-          (not opt-inline-caller-cold?)))
+          (not facts.cold?)))
         (None)
         (if (if multiblock?
           (opt-inline-multiblock-callee-ok-cached?
@@ -120938,12 +120869,12 @@
               -1
               slot)
             (& (array-ref index.values slot))
-            caller
+            facts.site.name
             representations)
           (opt-inline-callee-ok-traced?
             slot
             (& (array-ref index.values slot))
-            caller
+            facts.site.name
             representations))
           (Some slot)
           (None)))]
@@ -121036,7 +120967,7 @@
   [callee-instrs : i64]) : bool
   (opt-inline-within-size-cap? blocks callee-instrs 32 6))
 
-(defenum OptMaybeLoopLabels
+(defenum OptMaybeBlockLabels
   (No)
   (Some opt_string_i64_map.Map))
 
@@ -121054,9 +120985,22 @@
   (recursion-known? bool)
   (recursive? bool)
   (instrs i64)
-  (loop-labels OptMaybeLoopLabels))
+  (loop-labels OptMaybeBlockLabels)
+  (entry-label i64)
+  (cold? bool)
+  (cold-blocks OptMaybeBlockLabels)
+  (phi-predecessor? bool)
+  (pred-renames OptInlinePredRenameList)
+  (fuel OptInlineBandFuel)
+  (large-sb-sites i64)
+  (large-sb-instrs i64)
+  (next-site i64))
 
-(define (opt-inline-context [name : i64] [single-site? : bool]) : OptInlineContext
+(define (opt-inline-context
+  [name : i64]
+  [single-site? : bool]
+  [cold? : bool]
+  [blocks : (& ir.CompilerIrBlockList)]) : OptInlineContext
   (OptInlineContext
     (OptInlineLocation name (ir.compiler-ir-label-none))
     single-site?
@@ -121065,7 +121009,16 @@
     false
     false
     -1
-    (OptMaybeLoopLabels.No)))
+    (OptMaybeBlockLabels.No)
+    (opt-cfg-entry-label blocks)
+    cold?
+    (OptMaybeBlockLabels.No)
+    false
+    (OptInlinePredRenameList.Nil)
+    (OptInlineBandFuel 0 0 0 0 0 false)
+    0
+    0
+    -1))
 
 (define (opt-inline-loop-labels-fill!
   [loops : (& loops (Slice OptNaturalLoop))]
@@ -121084,33 +121037,6 @@
               (opt_string_i64_map.insert-ref! out lbl 1))))
         (opt-inline-loop-labels-fill! rest out))]))
 
-(define (opt-inline-caller-walk-begin!
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [cold? : bool]) : unit
-  (opt-inline-checked-literal-table-reset!)
-  (set! opt-inline-caller-cold? cold?)
-  (set! opt-inline-caller-cold-blocks-ready? false)
-  (set! opt-inline-caller-hot-loop-blocks 0)
-  (set! opt-inline-caller-chain-blocks 0)
-  (set! opt-inline-caller-absorb-blocks 0)
-  (set! opt-inline-caller-cyclic-absorbed? false)
-  (set! opt-inline-caller-entry-label (opt-cfg-entry-label blocks))
-  (set! opt-inline-caller-accessor-blocks 0)
-  (set! opt-inline-caller-checked-blocks 0))
-
-;; Drop the remaining global views before rewinding the caller's scratch.
-(define (opt-inline-caller-walk-unpublish!) : unit
-  (opt-inline-checked-literal-table-reset!)
-  (set! opt-inline-caller-cold? false)
-  (when
-    opt-inline-caller-cold-blocks-ready?
-    (set!
-      (array-ref opt-inline-caller-cold-blocks 0)
-      (opt_i64_i64_map.with-capacity 0))
-    (set! opt-inline-caller-cold-blocks-ready? false))
-  (set! (array-ref opt-inline-pred-renames 0) (OptInlinePredRenameList.Nil))
-  (set! opt-inline-caller-next-site -1))
-
 (define (opt-inline-caller-facts-ensure!
   [facts : (&mut OptInlineContext)]
   [caller-blocks : (& ir.CompilerIrBlockList)]) : unit
@@ -121128,7 +121054,7 @@
             (opt-inline-loop-labels-fill!
               (opt_natural_loop_vec.view natural-loops)
               (&mut labels))
-            (set! facts.loop-labels (OptMaybeLoopLabels.Some labels))))))
+            (set! facts.loop-labels (OptMaybeBlockLabels.Some labels))))))
     (set!
       facts.has-bounds?
       (opt-inline-blocks-have-bounds-check? caller-blocks))
@@ -121139,8 +121065,8 @@
   [caller-blocks : (& ir.CompilerIrBlockList)]) : bool
   (opt-inline-caller-facts-ensure! facts caller-blocks)
   (match (& facts.loop-labels)
-    [(OptMaybeLoopLabels.No) false]
-    [(OptMaybeLoopLabels.Some labels)
+    [(OptMaybeBlockLabels.No) false]
+    [(OptMaybeBlockLabels.Some labels)
       (opt_string_i64_map.contains? labels facts.site.label)]))
 
 ;; Recursion is queried independently of the loop and bounds scans.
@@ -121480,8 +121406,7 @@
 ;;      reason every other band refuses it. The shared block fuel is NOT kept:
 ;;      that budget exists to stop a caller from ballooning on copies, and this
 ;;      band makes no copies. Its blocks are not charged to the shared
-;;      accumulator either -- see opt-inline-caller-absorb-blocks, which is
-;;      what makes that statement true rather than merely intended;
+;;      accumulator either (see OptInlineBandFuel);
 ;;   5. AT A STRAIGHT-LINE SITE the body is call-free, the same clause the
 ;;      duplication and recursive-site tiers carry, for the same reason: this
 ;;      band's model cannot price a callee's own calls (see
@@ -121582,7 +121507,7 @@
 ;; prologue, and only an import that costs little can be bought with it.
 ;;
 ;; What the narrow half does NOT keep is the loop phi-predecessor suppression
-;; (opt-inline-current-phi-predecessor?), and that is load-bearing: the
+;; (facts.phi-predecessor?), and that is load-bearing: the
 ;; imports this clause exists for sit in a loop latch that feeds a header phi,
 ;; so the suppression would refuse them. What the suppression stops is the cost
 ;; model's single-reference absorb BONUS buying an admission whose live ranges
@@ -121974,8 +121899,8 @@
     [count : i64 0]
     [labels : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     (match (& facts.loop-labels)
-      [(OptMaybeLoopLabels.No) unit]
-      [(OptMaybeLoopLabels.Some loop-labels)
+      [(OptMaybeBlockLabels.No) unit]
+      [(OptMaybeBlockLabels.Some loop-labels)
         (match blocks
           [(Array seq)
             (for [bi (iterator.range 0 seq.len)]
@@ -122113,19 +122038,17 @@
     (not staging.all?)
     (< staging.sret-index 0)
     (not facts.single-site?)
-    (not opt-inline-caller-cyclic-absorbed?)
-    (= opt-inline-caller-hot-loop-blocks 0)
+    (not facts.fuel.cyclic-absorbed?)
+    (= facts.fuel.hot-loop-blocks 0)
     (opt-inline-within-size-cap? blocks ctx.callee-instrs 128 24)
     (<= ctx.merged-vars 384)
     (<=
       (+
         ctx.caller-blocks
-        (+
-          (+ ctx.added-so-far opt-inline-caller-absorb-blocks)
-          ctx.added-blocks))
+        (+ (+ ctx.added-so-far facts.fuel.absorb-blocks) ctx.added-blocks))
       512)
     (or
-      (= facts.site.label opt-inline-caller-entry-label)
+      (= facts.site.label facts.entry-label)
       (and
         (opt-inline-synth-ready?)
         (<= (opt-inline-synth-for-name index facts.site.name) 1)))
@@ -122155,7 +122078,7 @@
     (not
       (opt-inline-cost-crosses-heavy-gate?
         ctx.caller-blocks
-        (+ ctx.added-so-far opt-inline-caller-absorb-blocks)
+        (+ ctx.added-so-far facts.fuel.absorb-blocks)
         ctx.added-blocks))
     (or
       (and
@@ -122358,8 +122281,8 @@
       (if dominant?
         (opt-inline-gate-budget-ok?
           ctx.caller-blocks
-          (+ ctx.added-so-far opt-inline-caller-accessor-blocks)
-          opt-inline-caller-accessor-blocks
+          (+ ctx.added-so-far facts.fuel.accessor-blocks)
+          facts.fuel.accessor-blocks
           ctx.added-blocks
           160)
         (and
@@ -122430,8 +122353,8 @@
     (opt-inline-within-size-cap? blocks ctx.callee-instrs 128 64)
     (opt-inline-gate-budget-ok?
       ctx.caller-blocks
-      (+ ctx.added-so-far opt-inline-caller-chain-blocks)
-      opt-inline-caller-chain-blocks
+      (+ ctx.added-so-far facts.fuel.chain-blocks)
+      facts.fuel.chain-blocks
       ctx.added-blocks
       128)
     call-free?
@@ -122516,8 +122439,7 @@
 ;; import REMOVES the call, so there is no call hole left to split, and the
 ;; caller's loop-carried values are live across straight-line code instead.
 ;; The per-caller import budget, spent from the gate's own accumulator
-;; (opt-inline-caller-hot-loop-blocks), not from the shared block fuel: see
-;; that variable's comment for the eviction it exists to prevent.
+;; (see OptInlineBandFuel), leaves shared block fuel for other sites.
 ;; 32 blocks is one copy of the largest admitted shape; a caller holding two
 ;; sites of the same leaf takes the first and keeps the second's call. A budget
 ;; for a second probe copy loses: the second copy's allocation churn exceeds a
@@ -122559,8 +122481,8 @@
   (opt-inline-caller-facts-ensure! facts caller-blocks)
   (and
     (match (& facts.loop-labels)
-      [(OptMaybeLoopLabels.No) true]
-      [(OptMaybeLoopLabels.Some labels) (= (opt_string_i64_map.len labels) 0)])
+      [(OptMaybeBlockLabels.No) true]
+      [(OptMaybeBlockLabels.Some labels) (= (opt_string_i64_map.len labels) 0)])
     (not (opt-inline-caller-recursive? facts caller-blocks))))
 
 (define (opt-inline-hot-loop-leaf-ok-with-summary?
@@ -122575,8 +122497,8 @@
     (not addr-taken?)
     (opt-inline-gate-budget-ok?
       ctx.caller-blocks
-      (+ ctx.added-so-far opt-inline-caller-hot-loop-blocks)
-      opt-inline-caller-hot-loop-blocks
+      (+ ctx.added-so-far facts.fuel.hot-loop-blocks)
+      facts.fuel.hot-loop-blocks
       ctx.added-blocks
       32)
     call-free?
@@ -124451,8 +124373,6 @@
   false)
 (define opt-inline-checked-generation : i64
   1)
-(define opt-inline-caller-checked-blocks : i64
-  0)
 (define opt-inline-checked-site-position : i64
   (- 0 1))
 
@@ -124496,7 +124416,6 @@
 (define (opt-inline-static-caller-begin!) : unit
   (set! opt-inline-checked-position-refused? false)
   (set! opt-inline-checked-generation 1)
-  (set! opt-inline-caller-checked-blocks 0)
   (set! opt-inline-static-caller-blocks 0)
   (set! opt-inline-static-caller-instrs 0)
   (set! opt-inline-static-caller-vars 0)
@@ -124507,20 +124426,12 @@
   (set! opt-inline-static-caller-initial-blocks 0)
   (set! opt-inline-static-caller-initial-instrs 0)
   (set! opt-inline-static-gen-call-carrying? false)
-  (set! opt-inline-static-selected-count 0)
-  (set! opt-inline-caller-large-sb-sites 0)
-  (set! opt-inline-caller-large-sb-instrs 0)
-  (set! opt-inline-caller-next-site -1))
+  (set! opt-inline-static-selected-count 0))
 
-;; Intentionally leaves `opt-inline-caller-next-site` untouched so later
-;; generations on the same caller never reuse an earlier generation's `i<N>`.
 (define (opt-inline-static-generation-begin!) : unit
   (+= opt-inline-checked-generation 1)
-  (set! opt-inline-caller-checked-blocks 0)
   (set! opt-inline-static-gen-call-carrying? false)
-  (set! opt-inline-static-selected-count 0)
-  (set! opt-inline-caller-large-sb-sites 0)
-  (set! opt-inline-caller-large-sb-instrs 0))
+  (set! opt-inline-static-selected-count 0))
 
 (define (opt-inline-static-callee-site-count [callee-name : i64]) : i64
   (for [i (iterator.range 0 opt-inline-static-caller-callee-count)]
@@ -125985,7 +125896,7 @@
     (when
       (or
         inputs.census.optimize-for-size
-        (opt-inline-current-site-cold? ctx.facts.site.label ctx.caller-body))
+        (opt-inline-current-site-cold? ctx.facts ctx.caller-body))
       (return
         (or
           (and
@@ -126086,9 +125997,9 @@
         (and
           large-scale?
           (<= ctx.caller-blocks 512)
-          (< opt-inline-caller-large-sb-sites 16)
-          (<= (+ opt-inline-caller-large-sb-instrs callee-instrs) 256)
-          (not opt-inline-caller-cold?)
+          (< ctx.facts.large-sb-sites 16)
+          (<= (+ ctx.facts.large-sb-instrs callee-instrs) 256)
+          (not ctx.facts.cold?)
           (let
             [refs : i64
               (opt-inline-census-refcount
@@ -126114,8 +126025,8 @@
                 (or (<= refs 16) (>= caller-freq 16))
                 (not summary.has-tail-call?)
                 (<= summary.non-trap-call-count 1)))))
-        (+= opt-inline-caller-large-sb-sites 1)
-        (+= opt-inline-caller-large-sb-instrs callee-instrs)
+        (+= ctx.facts.large-sb-sites 1)
+        (+= ctx.facts.large-sb-instrs callee-instrs)
         (return true))
       false)))
 
@@ -126149,7 +126060,7 @@
     inputs.census
     inputs.index
     site.callee
-    ctx.facts.site.name
+    ctx.facts
     inputs.scc-result
     ctx.caller-scc
     false
@@ -126187,13 +126098,13 @@
                     ctx)
                   (return false))
                 (let
-                  [prefix : String (opt-inline-site-prefix ctx.caller-body)]
+                  [prefix : String
+                    (opt-inline-site-prefix (&mut ctx.facts.next-site))]
                   [instrs
                     (match blocks
                       [(Array seq)
                         (match (ir.compiler-ir-block-seq-borrow seq 0)
                           [(Block _ instrs) instrs])])]
-                  (+= opt-inline-caller-site-count 1)
                   (when
                     (< (deref run-start) cursor)
                     (ir.compiler-ir-instr-builder-append-seq-range!
@@ -126603,7 +126514,7 @@
                         caller-name)
                       (not
                         (opt-inline-current-site-cold?
-                          site-ctx.facts.site.label
+                          site-ctx.facts
                           site-ctx.caller-body))
                       (opt-inline-bounds-loop-site-in-loop?
                         site-ctx.facts
@@ -126635,7 +126546,7 @@
                 (or
                   census.optimize-for-size
                   (opt-inline-current-site-cold?
-                    site-ctx.facts.site.label
+                    site-ctx.facts
                     site-ctx.caller-body))
                 (if (and
                   (not tail-site?)
@@ -126777,9 +126688,7 @@
                   callee-instrs
                   added-blocks
                   const-args
-                  (and
-                    absorbable-here?
-                    (not opt-inline-current-phi-predecessor?))
+                  (and absorbable-here? (not site-ctx.facts.phi-predecessor?))
                   site-ctx.caller-blocks
                   site-ctx.added-so-far)
                 (and
@@ -126839,7 +126748,7 @@
                 (not
                   (opt-inline-cost-crosses-heavy-gate?
                     site-ctx.caller-blocks
-                    (+ site-ctx.added-so-far opt-inline-caller-absorb-blocks)
+                    (+ site-ctx.added-so-far site-ctx.facts.fuel.absorb-blocks)
                     added-blocks)))]
             [tail-only-callee? : bool
               (and (<= summary.return-count 0) summary.has-tail-call?)]
@@ -126962,58 +126871,25 @@
               (NoSitePlan)))
           (NoSitePlan)))]))
 
-;; Keep these two emission boundaries separate: prefix rewriting happens
-;; before the site note; label/frame construction happens before import
-;; charging.
-(define (opt-inline-site-note!
-  [ctx : (&mut (OptInlineSpanSiteCtx caller walk))]
-  [plan : (& plan OptInlineSitePlan)]
-  [callee-name : i64]) : unit
-  (+= opt-inline-caller-site-count 1)
-  (when
-    plan.band-admits?
-    (opt-inline-trace-band-admit! ctx.facts ctx.caller-body callee-name plan)))
-
+;; Planning simulates the same independent charges as the cloner.
 (define (opt-inline-site-charge!
+  [fuel : (&mut OptInlineBandFuel)]
   [plan : (& plan OptInlineSitePlan)]
   [prefix-added : i64]) : i64
-  (let
-    [_hot-loop-bump : unit
-      (if plan.hot-import?
-        (+= opt-inline-caller-hot-loop-blocks plan.added-blocks)
-        unit)]
-    [_chain-bump : unit
-      (if plan.chain-import?
-        (+= opt-inline-caller-chain-blocks plan.added-blocks)
-        unit)]
-    [_absorb-bump : unit
-      (when
-        plan.absorb-import?
-        (+= opt-inline-caller-absorb-blocks plan.added-blocks))]
-    [_cyclic-bump : unit
-      (when plan.cyclic-absorb? (set! opt-inline-caller-cyclic-absorbed? true))]
-    [_accessor-bump : unit
-      (if plan.accessor-import?
-        (+= opt-inline-caller-accessor-blocks plan.added-blocks)
-        unit)]
-    [_checked-bump : unit
-      (when
-        plan.checked?
-        (+= opt-inline-caller-checked-blocks plan.added-blocks))]
-    ;; A hot-loop, chain, accessor, absorb or static-residual import's blocks
-    ;; stay out of the shared accumulator; each gate charged its own above.
-    [added2 : i64
-      (+
-        prefix-added
-        (if (or
-          plan.hot-import?
-          plan.chain-import?
-          plan.absorb-import?
-          plan.accessor-import?
-          plan.checked?)
-          0
-          plan.added-blocks))]
-    added2))
+  (when plan.hot-import? (+= fuel.hot-loop-blocks plan.added-blocks))
+  (when plan.chain-import? (+= fuel.chain-blocks plan.added-blocks))
+  (when plan.absorb-import? (+= fuel.absorb-blocks plan.added-blocks))
+  (when plan.cyclic-absorb? (set! fuel.cyclic-absorbed? true))
+  (when plan.accessor-import? (+= fuel.accessor-blocks plan.added-blocks))
+  (when plan.checked? (+= fuel.checked-blocks plan.added-blocks))
+  (if (or
+    plan.hot-import?
+    plan.chain-import?
+    plan.absorb-import?
+    plan.accessor-import?
+    plan.checked?)
+    prefix-added
+    (+ prefix-added plan.added-blocks)))
 
 (defstruct OptInlineStaticPlanState
   (type-segment-bases i64)
@@ -127213,7 +127089,7 @@
       inputs.census
       inputs.index
       cname
-      facts.site.name
+      facts
       inputs.scc-result
       st.caller-scc
       true
@@ -127282,7 +127158,10 @@
                   (set! st.any-site-possible? true)
                   (set!
                     st.sim-added
-                    (opt-inline-site-charge! (& plan) st.sim-added))
+                    (opt-inline-site-charge!
+                      (&mut facts.fuel)
+                      (& plan)
+                      st.sim-added))
                   (+= st.sim-band-total plan.added-blocks)]
                 [(NoSitePlan)
                   (when
@@ -127292,7 +127171,7 @@
                   ;; cloner rejects cold-block residual sites anyway) so they
                   ;; never burn per-caller budgets or evict warm sites.
                   (unless
-                    (opt-inline-current-site-cold? facts.site.label blocks)
+                    (opt-inline-current-site-cold? facts blocks)
                     (let
                       [summary : OptInlineCalleeSummary
                         (opt-inline-callee-summary-at
@@ -127719,7 +127598,7 @@
     (or
       (not opt-inline-checked-active?)
       inputs.census.optimize-for-size
-      opt-inline-caller-cold?
+      facts.cold?
       (and
         (>= (opt-inline-static-icache-scale) 4)
         (or
@@ -127778,7 +127657,7 @@
               (when
                 (opt-inline-instr-seq-has-site-from? iseq)
                 (set!
-                  opt-inline-current-phi-predecessor?
+                  facts.phi-predecessor?
                   (opt_string_i64_map.contains? phi-predecessors label))
                 (set! facts.site.label label)
                 (let
@@ -127797,12 +127676,7 @@
                       shallow-loop-map
                       representations))))]))])
     ;; Reset simulated band counters before the real cloner pass runs.
-    (set! opt-inline-caller-hot-loop-blocks 0)
-    (set! opt-inline-caller-chain-blocks 0)
-    (set! opt-inline-caller-absorb-blocks 0)
-    (set! opt-inline-caller-accessor-blocks 0)
-    (set! opt-inline-caller-cyclic-absorbed? false)
-    (set! opt-inline-caller-checked-blocks 0)
+    (set! facts.fuel (OptInlineBandFuel 0 0 0 0 0 false))
     (let
       [selected : i64
         (if (> st.cand-count 0)
@@ -128069,8 +127943,15 @@
               [(State prefix-instrs prefix-vars prefix-added spans2)
                 (let
                   [_site-note : unit
-                    (opt-inline-site-note! ctx (& plan) callee-name)]
-                  [prefix : String (opt-inline-site-prefix ctx.caller-body)]
+                    (when
+                      plan.band-admits?
+                      (opt-inline-trace-band-admit!
+                        ctx.facts
+                        ctx.caller-body
+                        callee-name
+                        (& plan)))]
+                  [prefix : String
+                    (opt-inline-site-prefix (&mut ctx.facts.next-site))]
                   [entry-label : i64
                     (opt-inline-maybe-prefix-label
                       (& prefix)
@@ -128084,7 +127965,11 @@
                           cvars
                           (opt-inline-frame-growth cvars plan.np))
                         plan.tail-slots))]
-                  [added2 : i64 (opt-inline-site-charge! (& plan) prefix-added)]
+                  [added2 : i64
+                    (opt-inline-site-charge!
+                      (&mut ctx.facts.fuel)
+                      (& plan)
+                      prefix-added)]
                   [clone-base : i64
                     (if (> plan.staging.count 0)
                       (+ prefix-vars plan.np)
@@ -128218,11 +128103,11 @@
                                       caller
                                       call-instr))]
                                 (when
-                                  opt-inline-current-phi-predecessor?
+                                  ctx.facts.phi-predecessor?
                                   (opt-inline-pred-renames-add!
                                     ctx.head-label
                                     cont-label
-                                    (&mut (array-ref opt-inline-pred-renames 0))))
+                                    (&mut ctx.facts.pred-renames)))
                                 (SomeSpanBlockRewrite
                                   (ir.compiler-ir-blocks-with-tail
                                     (opt-blocks-append
@@ -128255,7 +128140,7 @@
     inputs.census
     inputs.index
     site.callee
-    ctx.facts.site.name
+    ctx.facts
     inputs.scc-result
     ctx.caller-scc
     true
@@ -128350,7 +128235,7 @@
           (ir.compiler-ir-instr-seq-set! instrs restore-pos instr))))
     (let
       [whole-block? : bool (and (= lead.len 0) (= ctx.seq-start 0))]
-      [sites-before : i64 opt-inline-caller-site-count]
+      [site-before : i64 ctx.facts.next-site]
       (match (opt-inline-walk-instr-seq-with-spans-from
         instrs
         (ir.compiler-ir-instr-seq-count instrs)
@@ -128360,7 +128245,7 @@
         cur-spans
         representations)
         [(State new-instrs vars2 added2 spans2)
-          (if (and whole-block? (= opt-inline-caller-site-count sites-before))
+          (if (and whole-block? (= ctx.facts.next-site site-before))
             (KeepSpanBlockRewrite spans2)
             (SomeSpanBlockRewrite
               (ir.compiler-ir-blocks
@@ -128381,7 +128266,7 @@
   [out-spans : ir.CompilerSourceSpans]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptInlineMaybeSpanBlockRewrite
   (set!
-    opt-inline-current-phi-predecessor?
+    ctx.facts.phi-predecessor?
     (opt_string_i64_map.contains? phi-predecessors label))
   (set! ctx.facts.site.label label)
   (set! ctx.head-label label)
@@ -128604,18 +128489,6 @@
           (arena.set! enclosing))
         ok))))
 
-;; INL-19: a body the absorb band moved in exposes sites inside the caller.
-(define (opt-inline-checked-absorb-exposed-sites?) : bool
-  (> opt-inline-caller-absorb-blocks 0))
-
-;; SW-SPINE: a walk moved a body in and a hot depth-0 site had been refused on
-;; position against the pre-walk snapshot.
-(define (opt-inline-checked-shape-changed-sites?) : bool
-  (and opt-inline-checked-position-refused? (> opt-inline-caller-site-count 0)))
-
-(define opt-inline-caller-rewrote? : bool
-  false)
-
 (defstruct OptInlineFunctionSpans
   (function ir.CompilerIrFunction)
   (spans ir.CompilerSourceSpans))
@@ -128631,11 +128504,14 @@
     i64
     i64
     OptPureCallTable
-    ir.CompilerSourceSpans))
+    ir.CompilerSourceSpans
+    option_i64.Option))
 
 ;; Run one static planning + single-pass cloner + phi-repair step on a caller
 ;; without running SSA reconstruction yet, so SSA reconstruction runs at most
-;; once per caller after all generations complete.
+;; once per caller after all generations complete. Only a rewrite exposing
+;; more sites returns a rescan seed. Even a label-free splice spends an ID,
+;; so rebuilding that seed from the rewritten blocks would reuse IDs.
 (define (opt-inline-run-static-pass
   [type-segment-bases : i64]
   [name : i64]
@@ -128646,7 +128522,7 @@
   [inputs : (OptInlineSpanInputs index census scc-result source-spans)]
   [caller-scc : i64]
   [out-spans : ir.CompilerSourceSpans]
-  [require-residual? : bool]
+  [resume : option_i64.Option]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptInlinePassResult
   (unless
     (opt-blocks-any-seq? (& blocks) opt-inline-instr-seq-has-site-from?)
@@ -128655,20 +128531,18 @@
     [facts
       (opt-inline-context
         name
-        (opt-inline-census-single-site? inputs.index inputs.census name))]
+        (opt-inline-census-single-site? inputs.index inputs.census name)
+        cold?
+        (& blocks))]
     [caller-blocks : i64 (ir.compiler-ir-block-list-count blocks)]
     [phi-predecessors : opt_string_i64_map.Map
       (opt-inline-blocks-phi-predecessors-map (& blocks))]
     (when
       (= opt-inline-checked-generation 1)
       (set! opt-inline-static-caller-initial-blocks caller-blocks))
-    (set! opt-inline-caller-site-count 0)
-    (set! opt-inline-caller-large-sb-sites 0)
-    (set! opt-inline-caller-large-sb-instrs 0)
-    (opt-inline-caller-walk-begin! (& blocks) cold?)
+    (opt-inline-checked-literal-table-reset!)
     (opt-inline-checked-literal-table-arm! vars)
     (opt-function-addr-taken-invalidate!)
-    (set! (array-ref opt-inline-pred-renames 0) (OptInlinePredRenameList.Nil))
     (let
       [block-mb : (__tl_dyn-array bool) (__tl_make-array bool caller-blocks)]
       [shallow-loop-map : opt_i64_i64_map.Map
@@ -128694,15 +128568,13 @@
       [_recursive : bool (opt-inline-caller-recursive? (&mut facts) (& blocks))]
       [_instr-count : i64
         (opt-inline-caller-facts-instr-count (&mut facts) (& blocks))]
-      [_cold : bool (opt-inline-current-site-cold? facts.site.label (& blocks))]
+      [_cold : bool (opt-inline-current-site-cold? (&mut facts) (& blocks))]
       [_literals : unit (opt-inline-checked-literal-table-ensure! (& blocks))]
       [_addr-taken : unit (opt-addr-taken-refresh! vars (& blocks))]
-      [_site-seed : unit
-        (when
-          (< opt-inline-caller-next-site 0)
-          (set!
-            opt-inline-caller-next-site
-            (opt-inline-seed-next-site (& blocks))))]
+      [first-site : i64
+        (match resume
+          [(Some next-site) next-site]
+          [(None) (opt-inline-seed-next-site (& blocks))])]
       [pure-sites : OptPureCallTable (opt-pure-call-table-empty)]
       [_collect-sites : unit
         (when
@@ -128712,8 +128584,11 @@
             (ir.compiler-ir-block-list-view (& blocks))
             (&mut pure-sites)))]
       (when
-        (or (< selected 0) (and require-residual? (<= selected 0)))
+        (or
+          (< selected 0)
+          (and (option_i64.is-some? (& resume)) (<= selected 0)))
         (return (Unchanged blocks vars out-spans)))
+      (set! facts.next-site first-site)
       (match (opt-inline-blocks-with-spans
         blocks
         (& phi-predecessors)
@@ -128730,35 +128605,43 @@
         [(Blocks new-blocks new-vars added next-spans)
           (let
             [repaired : ir.CompilerIrBlockList
-              (if (> opt-inline-caller-site-count 0)
+              (if (> facts.next-site first-site)
                 (opt-inline-repair-phi-predecessors
                   new-blocks
-                  (& (array-ref opt-inline-pred-renames 0)))
+                  (& facts.pred-renames))
                 new-blocks)]
             (when
-              (> opt-inline-caller-site-count 0)
-              (when
-                (opt-inline-structure-ok-reclaiming? (& repaired))
-                (let
-                  [extra-blocks : i64
+              (and
+                (> facts.next-site first-site)
+                (opt-inline-structure-ok-reclaiming? (& repaired)))
+              (let
+                [extra-blocks : i64
+                  (+
+                    added
                     (+
-                      added
+                      facts.fuel.hot-loop-blocks
                       (+
-                        opt-inline-caller-hot-loop-blocks
+                        facts.fuel.chain-blocks
                         (+
-                          opt-inline-caller-chain-blocks
-                          (+
-                            opt-inline-caller-accessor-blocks
-                            (+
-                              opt-inline-caller-absorb-blocks
-                              opt-inline-caller-checked-blocks)))))]
-                  (return
-                    (Rewritten
-                      repaired
-                      new-vars
-                      extra-blocks
-                      pure-sites
-                      (opt-inline-append-spans out-spans (& next-spans)))))))
+                          facts.fuel.accessor-blocks
+                          (+ facts.fuel.absorb-blocks facts.fuel.checked-blocks)))))]
+                ;; A moved body or a call-bearing copy exposes new sites.
+                ;; A hot site refused on position may fit the changed shape.
+                [rescan : option_i64.Option
+                  (if (or
+                    (> facts.fuel.absorb-blocks 0)
+                    opt-inline-static-gen-call-carrying?
+                    opt-inline-checked-position-refused?)
+                    (Some facts.next-site)
+                    (None))]
+                (return
+                  (Rewritten
+                    repaired
+                    new-vars
+                    extra-blocks
+                    pure-sites
+                    (opt-inline-append-spans out-spans (& next-spans))
+                    rescan))))
             (Unchanged repaired new-vars out-spans))]))))
 
 (define (opt-inline-function-with-spans
@@ -128770,7 +128653,6 @@
   [out-spans : ir.CompilerSourceSpans]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptInlineMaybeFunctionSpans
   (opt-inline-static-caller-begin!)
-  (set! opt-inline-caller-rewrote? false)
   (let
     [name : i64 (opt-function-name func)]
     [frame : i64 (opt-function-frame func)]
@@ -128782,6 +128664,7 @@
     [cur-spans : ir.CompilerSourceSpans out-spans]
     [total-extra : i64 0]
     [rewrote? : bool false]
+    [rescan : option_i64.Option (None)]
     [sites : OptPureCallTable (opt-pure-call-table-empty)]
     (match (opt-inline-run-static-pass
       type-segment-bases
@@ -128793,9 +128676,10 @@
       inputs
       caller-scc
       cur-spans
-      false
+      (None)
       representations)
-      [(Rewritten next-blocks next-vars extra pure-sites next-spans)
+      [(Rewritten next-blocks next-vars extra pure-sites next-spans resume)
+        (set! rescan resume)
         (set! cur-blocks next-blocks)
         (set! cur-vars next-vars)
         (set! total-extra extra)
@@ -128808,14 +128692,10 @@
         (set! cur-spans kept-spans)])
     (when
       (and
-        rewrote?
+        (option_i64.is-some? (& rescan))
         opt-inline-checked-active?
         (< (opt-inline-static-icache-scale) 8)
-        (< opt-inline-checked-generation (opt-inline-static-max-generations))
-        (or
-          (opt-inline-checked-absorb-exposed-sites?)
-          opt-inline-static-gen-call-carrying?
-          (opt-inline-checked-shape-changed-sites?)))
+        (< opt-inline-checked-generation (opt-inline-static-max-generations)))
       (opt-inline-static-generation-begin!)
       (match (opt-inline-run-static-pass
         type-segment-bases
@@ -128827,9 +128707,9 @@
         inputs
         caller-scc
         cur-spans
-        true
+        rescan
         representations)
-        [(Rewritten next-blocks next-vars extra _pure-sites next-spans)
+        [(Rewritten next-blocks next-vars extra _pure-sites next-spans _)
           (set! cur-blocks next-blocks)
           (set! cur-vars next-vars)
           (+= total-extra extra)
@@ -128840,7 +128720,6 @@
           (set! cur-spans kept-spans)]))
     ;; The walk's set describes the body before the rewrite.
     (opt-function-addr-taken-invalidate!)
-    (set! opt-inline-caller-rewrote? rewrote?)
     (let
       [next : ir.CompilerIrFunction
         (opt-function-with-frame-blocks func cur-vars cur-blocks)]
@@ -129034,7 +128913,8 @@
 
 (defstruct OptInlineTinySite
   (caller i64)
-  (vars i64))
+  (vars i64)
+  (next-site i64))
 
 (define (opt-inline-tiny-leaf-expand
   [instr : (& ir.CompilerIrInstr)]
@@ -129064,33 +128944,30 @@
                     [staging : OptInlineArgStaging
                       (opt-inline-arg-staging cparams cargs cblocks false -1)]
                     [prefix : String
-                      (opt-inline-site-prefix
-                        (& (ir.compiler-ir-block-list-empty)))]
+                      (opt-inline-site-prefix (&mut site.next-site))]
                     [cret-ty : ast.AstType (ir-ty cret)]
-                    (+= opt-inline-caller-site-count 1)
-                    (let
-                      [clone-base : i64
-                        (opt-inline-expand-site!
-                          (match cblocks
-                            [(Array seq)
-                              (match (ir.compiler-ir-block-seq-borrow seq 0)
-                                [(Block _ instrs) instrs])])
-                          (OptInlineExit.Bind dst)
-                          (OptInlineExpansion
-                            (& cret-ty)
-                            (OptInlineCloneCtx site.caller cname np site.vars)
-                            (& prefix)
-                            source-spans
-                            instr)
-                          cargs
-                          cparams
-                          (& staging)
-                          spans
-                          builder)]
-                      (set!
-                        site.vars
-                        (+ clone-base (opt-inline-frame-growth cvars np)))
-                      (return true)))))])]
+                    [clone-base : i64
+                      (opt-inline-expand-site!
+                        (match cblocks
+                          [(Array seq)
+                            (match (ir.compiler-ir-block-seq-borrow seq 0)
+                              [(Block _ instrs) instrs])])
+                        (OptInlineExit.Bind dst)
+                        (OptInlineExpansion
+                          (& cret-ty)
+                          (OptInlineCloneCtx site.caller cname np site.vars)
+                          (& prefix)
+                          source-spans
+                          instr)
+                        cargs
+                        cparams
+                        (& staging)
+                        spans
+                        builder)]
+                    (set!
+                      site.vars
+                      (+ clone-base (opt-inline-frame-growth cvars np)))
+                    (return true))))])]
         [(None) unit])]
     [_ unit])
   false)
@@ -129099,7 +128976,7 @@
   [instrs : (&mut instrs ir.CompilerIrInstrSeq)]
   [index : (& OptFunctionIndex)]
   [flags : (& (__tl_dyn-array bool))]
-  [site : OptInlineTinySite]
+  [site : (&mut OptInlineTinySite)]
   [source-spans : (& ir.CompilerSourceSpans)]
   [spans : ir.CompilerSourceSpans]) : OptInlineSpanState
   (let
@@ -129113,7 +128990,7 @@
           (ir.compiler-ir-instr-seq-borrow instrs cursor)
           index
           flags
-          (&mut site)
+          site
           source-spans
           (&mut edits)
           (&mut builder))
@@ -129132,8 +129009,7 @@
   [blocks : ir.CompilerIrBlockList]
   [index : (& index OptFunctionIndex)]
   [flags : (& (__tl_dyn-array bool))]
-  [func-name : i64]
-  [vars : i64]
+  [site : (&mut OptInlineTinySite)]
   [source-spans : (& source-spans ir.CompilerSourceSpans)]
   [out-spans : ir.CompilerSourceSpans]) : OptInlineSpanBlocks
   (match blocks
@@ -129142,7 +129018,6 @@
         [count : i64 (ir.compiler-ir-block-seq-count blocks-owned)]
         [out : ir.CompilerIrBlockBuilder
           (ir.compiler-ir-block-builder-with-capacity count)]
-        [vars-now : i64 vars]
         [spans-now : ir.CompilerSourceSpans out-spans]
         (for [at (iterator.range 0 count)]
           (let
@@ -129165,19 +129040,22 @@
                       (&mut instrs)
                       index
                       flags
-                      (OptInlineTinySite func-name vars-now)
+                      site
                       source-spans
                       spans-now)
-                      [(State next-instrs next-vars _ next-spans)
+                      [(State next-instrs _ _ next-spans)
                         (ir.compiler-ir-block-builder-push!
                           (&mut out)
                           (ir.CompilerIrBlock.Block label next-instrs))
-                        (set! vars-now next-vars)
                         (set! spans-now next-spans)])
                     (ir.compiler-ir-block-builder-push!
                       (&mut out)
                       (ir.CompilerIrBlock.Block label instrs))))])))
-        (Blocks (ir.compiler-ir-block-builder-to-list out) vars-now 0 spans-now))]))
+        (Blocks
+          (ir.compiler-ir-block-builder-to-list out)
+          site.vars
+          0
+          spans-now))]))
 
 (define (opt-inline-tiny-leaf-function-with-spans
   [func : ir.CompilerIrFunction]
@@ -129199,11 +129077,9 @@
           (OptInlineMaybeFunctionSpans.Unchanged
             (Function name params ret-ty vars blocks abi cold?)
             (ir.compiler-source-spans-empty))
-          (begin
-            (set! opt-inline-caller-site-count 0)
-            (set!
-              opt-inline-caller-next-site
-              (opt-inline-seed-next-site (& blocks)))
+          (let
+            [first-site (opt-inline-seed-next-site (& blocks))]
+            [site (OptInlineTinySite name vars first-site)]
             (opt-function-addr-taken-install! vars (& blocks))
             (let
               [rewritten : OptInlineSpanBlocks
@@ -129211,16 +129087,14 @@
                   blocks
                   index
                   flags
-                  name
-                  vars
+                  (&mut site)
                   source-spans
                   (ir.compiler-source-spans-empty))]
-              (set! opt-inline-caller-next-site -1)
               (opt-function-addr-taken-invalidate!)
               (match rewritten
                 [(Blocks new-blocks new-vars _ next-spans)
                   (if (and
-                    (> opt-inline-caller-site-count 0)
+                    (> site.next-site first-site)
                     (opt-inline-structure-ok-reclaiming? (& new-blocks)))
                     (OptInlineMaybeFunctionSpans.Rewritten
                       (Function
@@ -129302,7 +129176,11 @@
               (& current-spans)
               representations
               true)))
-          [(or (Rewritten function added) (Unchanged function added))
+          [(Unchanged function _)
+            (set!
+              (array-ref index.values slot)
+              (opt-optimizer-input-place pools input slot (& function)))]
+          [(Rewritten function added)
             (match (in-arena
               scratch
               (unsafe
@@ -129343,15 +129221,13 @@
                     (opt-optimizer-input-place pools input slot (& next))))])
             (set!
               current-spans
-              (opt-inline-append-spans current-spans (& added)))])
-        (when
-          opt-inline-caller-rewrote?
-          (in-arena
-            scratch
-            (opt-inline-callee-summary-refresh!
-              slot
-              (& (array-ref index.values slot)))))
-        (opt-inline-caller-walk-unpublish!)
+              (opt-inline-append-spans current-spans (& added)))
+            (in-arena
+              scratch
+              (opt-inline-callee-summary-refresh!
+                slot
+                (& (array-ref index.values slot))))])
+        (opt-inline-checked-literal-table-reset!)
         (arena.rewind-safe! phase)
         ;; The slot's caller phase is complete: its body is placed and
         ;; published, its spans escaped and its scratch rewound. Only now may
@@ -129777,7 +129653,6 @@
     [hot? (= scale 0)]
     (unless
       (and
-        opt-inline-caller-rewrote?
         (not census.optimize-for-size)
         (> (opt-inline-census-refcount-slot census slot) 0)
         (if hot?
@@ -129865,7 +129740,7 @@
           (opt-inline-restore! index census slot true))
         (return out))
       (unless fits? (opt-inline-restore! index census slot false))
-      (opt-inline-caller-walk-unpublish!)
+      (opt-inline-checked-literal-table-reset!)
       (opt-inline-caller
         pools
         bases
@@ -142029,16 +141904,9 @@
               (unsafe
                 (arena.tl_arena_set enclosing))]
             [_disarm-input-chunks : unit (opt-inline-input-chunks-disarm!)]
-            ;; The inline stage rebinds its two module-level tables on the way
-            ;; out, and it does so while its own arena is current. Rebind them
-            ;; again here so neither global names storage inside the arena this
-            ;; function is about to destroy.
+            ;; Rebind owned state outside the inline arena before its release.
             [_rebind-inline-globals : unit
-              (begin
-                (opt-inline-owned-state-reset! false)
-                (set!
-                  (array-ref opt-inline-pred-renames 0)
-                  (OptInlinePredRenameList.Nil)))]
+              (opt-inline-owned-state-reset! false)]
             ;; At level 2 the walk has placed every surviving body in the
             ;; optimizer-input arena, and it reset its callee-cost memo and its
             ;; synth, owned-state and pure-call tables on the way out. The prune
