@@ -118800,9 +118800,7 @@
                 (& own)
                 require-global-call-arg?)
               (return false))]))
-      (and
-        main?
-        (or (not require-global-call-arg?) scan.global-call-arg?)))))
+      (and main? (or (not require-global-call-arg?) scan.global-call-arg?)))))
 
 (define (opt-inline-owned-state-install-with-program!
   [globals : (& ir.CompilerIrGlobalSeq)]

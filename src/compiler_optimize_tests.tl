@@ -23736,7 +23736,8 @@
       0
       "small program has icache-scale 0")
     (let
-      [facts (opt.opt-program-facts-build
+      [facts
+        (opt.opt-program-facts-build
           (& (ir.compiler-ir-global-seq-empty))
           (& (ir.compiler-ir-extern-seq-empty))
           (& small-fns))]
@@ -77513,13 +77514,18 @@ done:
     [cell : i64 (opt-test-symbol "shared_cell")]
     [own-cell "global @own_cell : i64 = 1\n"]
     [define-cell "global @shared_cell : i64 = 7\n"]
-    [declare-cell "extern @shared_cell symbol \"shared_cell\" : i64 abi typelisp"]
+    [declare-cell
+      "extern @shared_cell symbol \"shared_cell\" : i64 abi typelisp"]
     [reader
       "\nfunction @main() -> i64 vars 1 {\nentry:\nstore @own_cell, 2 : i64\n%0 = add @shared_cell, 1 : i64\nreturn %0\n}"]
     [stranger
       "\nfunction @main() -> i64 vars 1 {\nentry:\nstore @own_cell, 2 : i64\n%0 = add @own_cell, 1 : i64\nreturn %0\n}"]
-    [own (opt-shared-cell-summaries (str_cat.str-cat (& own-cell) (& define-cell) (& reader)))]
-    [foreign (opt-shared-cell-summaries (str_cat.str-cat (& own-cell) (& declare-cell) (& reader)))]
+    [own
+      (opt-shared-cell-summaries
+        (str_cat.str-cat (& own-cell) (& define-cell) (& reader)))]
+    [foreign
+      (opt-shared-cell-summaries
+        (str_cat.str-cat (& own-cell) (& declare-cell) (& reader)))]
     [provided
       (opt-shared-cell-summaries
         (str_cat.str-cat
@@ -77529,7 +77535,8 @@ done:
           " weak"
           (& reader)))]
     [unnamed
-      (opt-shared-cell-summaries (str_cat.str-cat (& own-cell) (& declare-cell) (& stranger)))]
+      (opt-shared-cell-summaries
+        (str_cat.str-cat (& own-cell) (& declare-cell) (& stranger)))]
     (test.assert-true
       (and
         own.global-cell.mod-ref.built?
@@ -99325,7 +99332,12 @@ i0.cont:
       "a cell of another object is copied at the call")
     (test.assert-true
       (opt-inline-program-case?
-        (str_cat.str-cat (& own) (& define-cell) (& declare-cell) " weak\nfunction @main" (& body))
+        (str_cat.str-cat
+          (& own)
+          (& define-cell)
+          (& declare-cell)
+          " weak\nfunction @main"
+          (& body))
         "main"
         (string.copy (& saved))
         2)
