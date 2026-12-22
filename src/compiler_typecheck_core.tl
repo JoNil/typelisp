@@ -119045,6 +119045,10 @@
     [state : TcMacroState (tc-job-state-macro-state job-state)]
     [expr-bases : i64 (ast.ast-node-pool-active-expr-segment-bases)]
     [delta-has-defmacro : bool (macro-program-has-defmacro? decls)]
+    [gained : i64
+      (if (cload.compiler-load-decl-list-has-module? decls)
+        -2
+        module-id)]
     (tc-macro-walk-set!
       state
       macro-live-prescan-has-defmacro
@@ -119075,13 +119079,14 @@
         decls
         module-id
         (tc-macro-walk-field state macro-live-prescan-visible-names)))
-    (when
-      ;; No earlier import can name a module this splice generates.
-      (not (or new-module? (macro-decls-imports-only? decls)))
-      ;; Replay retained wildcard and item imports over the new symbols before
-      ;; exposing them to the next expansion. The pass visits only
-      ;; module/import events.
-      (macro-alias-cache-build-segmented! job-state BindImportedNames))
+    ;; Replay retained wildcard and item imports over the new symbols. None names
+    ;; the entry module or a module that this splice generates.
+    (unless
+      (or
+        new-module?
+        (= gained cbi.compiler-builtin-id-fix-empty)
+        (macro-decls-imports-only? decls))
+      (macro-alias-cache-build-segmented! job-state (BindImportedNames gained)))
     (when
       delta-has-defmacro
       (tc-macro-walk-set!
@@ -119094,10 +119099,7 @@
           (tc-macro-walk-field state macro-live-prescan-expr-type-names)))
       (macro-expand-set-expr-type-macro-names!
         state
-        (tc-macro-walk-field state macro-live-prescan-expr-type-names))
-      (macro-expand-set-macro-names!
-        state
-        (tc-macro-walk-field state macro-live-prescan-visible-names)))
+        (tc-macro-walk-field state macro-live-prescan-expr-type-names)))
     (tc-macro-walk-set! state macro-live-prescan-ready true)))
 
 ;; Whether the current compile needs the CTFE reflection/layout metadata at all
@@ -131699,66 +131701,66 @@
 
 (defenum MacroAliasReplay
   (IndexModuleAliases)
-  (BindImportedNames))
+  ;; The module that the last append added rows to, or -2 for any.
+  (BindImportedNames i64))
 
 ;; Import replay shares the alias index's event traversal, with symbol-map
 ;; publication confined to the generated-delta path.
 (define (macro-import-replay-at!
   [state : TcMacroState]
+  [gained : i64]
   [decls : (& decls ast.AstDeclList)]
   [index : i64]
   [cur-module-id : i64]) : i64
   (match (ast.ast-decl-list-unwrapped-ref-at decls index)
     [(Module next-module) next-module]
-    [(Import _ (Spec (ModuleItem item) _ (Some target) (Some alias) _))
-      (tc-macro-walk-set!
-        state
-        macro-live-symbols-value
-        (csym.compiler-symbols-add-selected-item-alias
-          (tc-macro-walk-field state macro-live-symbols-value)
-          target
-          item
-          cur-module-id
-          alias))
-      cur-module-id]
-    [(Import _ (Spec _ _ (Some target) (Some alias) _))
-      (when
-        (= alias cbi.compiler-builtin-id-fix-empty)
-        ;; Bind what the import brings, over the rows of the last append only.
+    [(Import _ (Spec kind _ (Some target) (Some alias) _))
+      (when (and (!= gained -2) (!= gained target)) (return cur-module-id))
+      (for [row
+        (iterator.range
+          (tc-macro-walk-field state macro-live-symbols-last-insert-index)
+          (csym.compiler-symbols-decl-count
+            (& (tc-macro-walk-field state macro-live-symbols-value))))]
         (let
-          [first : i64
-            (tc-macro-walk-field state macro-live-symbols-last-insert-index)]
           [symbols : csym.CompilerSymbols
             (tc-macro-walk-field state macro-live-symbols-value)]
           [cell : (__tl_dyn-array csym.CompilerRegistries)
             (tc-macro-walk-field state macro-live-registries-cell)]
-          [registries : csym.CompilerRegistries
-            (replace! (array-ref cell 0) (csym.compiler-registries-empty))]
-          (for [row
-            (iterator.range
-              first
-              (csym.compiler-symbols-decl-count (& symbols)))]
-            (when
-              (=
-                (array-ref
-                  (csym.compiler-symbols-owner-module-ids (& symbols))
-                  row)
-                target)
-              (set!
-                registries
-                (csym.compiler-registries-add-decl-alias-in-module
-                  registries
-                  cur-module-id
-                  (csym.compiler-symbols-decl-ref-at-index (& symbols) row)
-                  row))
-              (set!
-                symbols
-                (csym.compiler-symbols-add-decl-alias-at-index
+          (when
+            (=
+              (array-ref
+                (csym.compiler-symbols-owner-module-ids (& symbols))
+                row)
+              target)
+            (match kind
+              [(ModuleItem item)
+                (set!
                   symbols
-                  cur-module-id
-                  row))))
-          (set! (array-ref cell 0) registries)
-          (tc-macro-walk-set! state macro-live-symbols-value symbols)))
+                  (csym.compiler-symbols-add-selected-item-alias
+                    symbols
+                    target
+                    item
+                    cur-module-id
+                    alias))]
+              [_
+                (when
+                  (= alias cbi.compiler-builtin-id-fix-empty)
+                  (set!
+                    (array-ref cell 0)
+                    (csym.compiler-registries-add-decl-alias-in-module
+                      (replace!
+                        (array-ref cell 0)
+                        (csym.compiler-registries-empty))
+                      cur-module-id
+                      (csym.compiler-symbols-decl-ref-at-index (& symbols) row)
+                      row))
+                  (set!
+                    symbols
+                    (csym.compiler-symbols-add-decl-alias-at-index
+                      symbols
+                      cur-module-id
+                      row)))])
+            (tc-macro-walk-set! state macro-live-symbols-value symbols))))
       cur-module-id]
     [_ cur-module-id]))
 
@@ -131844,10 +131846,11 @@
   [replay : MacroAliasReplay]) : unit
   (let
     [state : TcMacroState (tc-job-state-macro-state job-state)]
-    [index-module-aliases? : bool
+    [gained : i64
       (match replay
-        [(IndexModuleAliases) true]
-        [_ false])]
+        [(BindImportedNames module) module]
+        [_ -1])]
+    [index-module-aliases? : bool (= gained -1)]
     [stub-count : i64
       (if index-module-aliases?
         (tc-lazy-import-stub-count-for-state state)
@@ -131891,6 +131894,7 @@
             true)
           (macro-import-replay-at!
             state
+            gained
             (& prefix)
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
             cur-module-id))))
@@ -131934,6 +131938,7 @@
                   [else cur-module-id]))
               (macro-import-replay-at!
                 state
+                gained
                 (& decls)
                 (- (array-ref events (* next-event 2)) decls.offset)
                 cur-module-id)))
