@@ -107604,10 +107604,12 @@
 ;; the latch's compare read by nothing else (the header may be the latch); the
 ;; checked index a header phi taking a NONNEGATIVE LITERAL `seed` from the
 ;; preheader and `back` from the latch; the preheader's sole predecessor ending
-;; `seed <s n` with the preheader on the true side, which makes `n` invariant
-;; and `n > seed >= 0` so `min` needs no clamp; `len` a container length-slot
-;; load or a nonnegative literal (opt-ubound-len-nonneg?); and the natural loop
-;; it heads reading and writing no address-taken value. One site per function
+;; `seed <s n` with the preheader on the true side, so `n > seed >= 0` and `min`
+;; needs no clamp; `n` a value that every trip shares. That test proves it for a
+;; var, whose definition dominates it, but not for a global: each `@n` is a new
+;; read, and the loop may store it (opt-loop-value-fixed?, #12618). `len` is a
+;; container length-slot load or a nonnegative literal (opt-ubound-len-nonneg?),
+;; and the natural loop it heads reads and writes no address-taken value. One site per function
 ;; per run; the rewritten header has no check, so it is never picked again.
 (defstruct OptBoundsNarrowSite
   (pre i64)
@@ -107700,6 +107702,8 @@
         (= latch-back site.back)
         (!= exit site.pre)
         (!= exit site.latch)
+        ;; A var the entry test below reads is defined before the loop.
+        (opt-loop-value-fixed? (& bound) false)
         (= (opt-bool-branch-use-count uses cmp) 1)
         (opt-ubound-len-nonneg? type-segment-bases blocks (& site.len))
         (match (opt-bounds-narrow-lt-at

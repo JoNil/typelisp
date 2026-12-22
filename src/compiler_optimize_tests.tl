@@ -85639,6 +85639,26 @@ done:
     (opt-bn-latch-block sole-use?)
     (opt-bn-exit-block)))
 
+;; The admitted shape with `bound` in both loop tests.
+(define (opt-bn-bound-blocks [bound : ir.CompilerIrValue]) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (Block
+      (opt-bn-label "entry")
+      (opt-test-instrs
+        (ir.ir-binop 2 (Lt) (I64 0) bound (I64))
+        (irt.instr "branch %2, pre, exit")))
+    (opt-bn-pre-block true)
+    (opt-bn-head-block 0 true)
+    (opt-bn-arm-block "arm_a" 7 1)
+    (opt-bn-arm-block "arm_b" 8 5)
+    (Block
+      (opt-bn-label "latch")
+      (opt-test-instrs
+        (irt.instr "%9 = phi [%7, arm_a], [%8, arm_b] : i64")
+        (ir.ir-binop 10 (Lt) (Var 9) bound (I64))
+        (irt.instr "branch %10, head, exit")))
+    (opt-bn-exit-block)))
+
 (define (opt-bn-function [name : String] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
   (Function
     (opt-test-symbol name)
@@ -85831,6 +85851,17 @@ done:
         "ubound_ref_seed"
         (opt-bn-blocks true true true true (- 0 1))))
     (return 6))
+  ;; A global bound: the two loop tests name one cell, but each reads it again
+  ;; and the loop may store it (#12618). A var in its place is admitted.
+  (unless
+    (opt-bn-changed? "ubound_ref_var" (opt-bn-bound-blocks (Var 0)))
+    (return 7))
+  (unless
+    (not
+      (opt-bn-changed?
+        "ubound_ref_global"
+        (opt-bn-bound-blocks (Global (opt-test-symbol "bn_bound")))))
+    (return 8))
   42)
 
 ;; A header phi wired to ANOTHER header phi rather than to the latch value, and
