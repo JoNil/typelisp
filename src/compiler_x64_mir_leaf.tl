@@ -21,6 +21,7 @@
 (import compiler_regalloc as regalloc)
 (import compiler_tli_types as tli)
 (import compiler_x64_mir_debug as mir_dbg)
+(import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_x64_encode_vector_forms as vf)
 (import compiler_x64_mir_object as mo)
@@ -17344,6 +17345,31 @@
       [else (return false)])
     true))
 
+;; The volatile vector register to zero 16 bytes at a time with, or -1: no home of
+;; `used`, and not used by the block, now in [start, wp) and [i, len).
+(define (zero-xmm
+  [b : (& mo.MirFnBuilder)]
+  [start : i64]
+  [wp : i64]
+  [i : i64]
+  [used : i64]
+  [win? : bool]) : i64
+  (let
+    [busy : i64 used]
+    (for [k (it.range start b.instrs.len)]
+      (when
+        (or (< k wp) (>= k i))
+        (set!
+          busy
+          (bit-or
+            busy
+            (shr (fx.mir-instr-uses (& (array-ref b.instrs.slots k))) 16)))))
+    (for [x (array (cast 4 : i64) 5 6 7 8 9 10 11 12 13 14 15 0 1 2 3)]
+      (when
+        (and (= (bit-and busy (shl 1 x)) 0) (not (and win? (> x 5))))
+        (return x)))
+    -1))
+
 (define (compact-block-xmm!
   [b : (&mut mo.MirFnBuilder)]
   [start : i64]
@@ -17574,7 +17600,7 @@
             (set! (array-ref b.instrs.slots wp) ins))
           (+= wp 1)
           (let
-            [wr : i64 (mo.mir-instr-written-reg ins)]
+            [writes : i64 (bit-and (fx.mir-instr-writes (& ins)) 0xffff)]
             [reset? : bool
               (or
                 (>= op mo.mir-op-count)
@@ -17587,35 +17613,31 @@
               same
               (cond
                 [copy? pair]
-                [(or
-                    reset?
-                    (and (>= wr 0) (< wr 16) (!= (bit-and same (shl 1 wr)) 0)))
-                  0]
-                [else same])))
-          (if (or
-            (= op mo.mir-op-local)
-            (= op mo.mir-op-label)
-            (= op mo.mir-op-blk-label)
-            (= op mo.mir-op-call-sym)
-            (= op mo.mir-op-call-helper)
-            (= op mo.mir-op-call-r)
-            (= op mo.mir-op-call-m)
-            (= op mo.mir-op-sys)
-            (= op mo.mir-op-rep-stosq)
-            (= op mo.mir-op-atomic)
-            (= op mo.mir-op-muldiv)
-            (= op mo.mir-op-cxt)
-            (= op mo.mir-op-pop-r)
-            (= op mo.mir-op-leave))
-            (begin
-              (set! z32 0)
-              (set! s32 0))
-            (let
-              [wr : i64 (mo.mir-instr-written-reg ins)]
+                [(or reset? (!= (bit-and same writes) 0)) 0]
+                [else same]))
+            (if (or
+              (= op mo.mir-op-local)
+              (= op mo.mir-op-label)
+              (= op mo.mir-op-blk-label)
+              (= op mo.mir-op-call-sym)
+              (= op mo.mir-op-call-helper)
+              (= op mo.mir-op-call-r)
+              (= op mo.mir-op-call-m)
+              (= op mo.mir-op-sys)
+              (= op mo.mir-op-rep-stosq)
+              (= op mo.mir-op-atomic)
+              (= op mo.mir-op-muldiv)
+              (= op mo.mir-op-cxt)
+              (= op mo.mir-op-pop-r)
+              (= op mo.mir-op-leave))
+              (begin
+                (set! z32 0)
+                (set! s32 0))
+              ;; What is left writes no general register but `dst`.
               (when
-                (and (>= wr 0) (< wr 16))
+                (!= writes 0)
                 (let
-                  [bit : i64 (shl 1 wr)]
+                  [bit : i64 writes]
                   [nb : i64 (bit-not bit)]
                   [prev-k : i64 kmask]
                   (set! z32 (bit-and z32 nb))
@@ -17632,10 +17654,10 @@
                       (when
                         (and
                           (< s1 16)
-                          (!= wr r-rsp)
+                          (!= d r-rsp)
                           (!= (bit-and prev-k (shl 1 s1)) 0))
                         (set! kmask (bit-or kmask bit))
-                        (set! (array-ref kval wr) (array-ref kval s1)))]
+                        (set! (array-ref kval d) (array-ref kval s1)))]
                     ;; Masked below bit 31: both extensions of the low half.
                     [(and
                       (= op mo.mir-op-alu-ri)
@@ -17680,9 +17702,9 @@
                       (set! s32 (bit-or s32 bit))]
                     [(= op mo.mir-op-mov-ri)
                       (when
-                        (!= wr r-rsp)
+                        (!= d r-rsp)
                         (set! kmask (bit-or kmask bit))
-                        (set! (array-ref kval wr) ins.imm))
+                        (set! (array-ref kval d) ins.imm))
                       (when
                         (and (>= ins.imm 0) (<= ins.imm 0xffffffff))
                         (set! z32 (bit-or z32 bit)))
@@ -17695,52 +17717,10 @@
     [wp : i64 start]
     [i : i64 start]
     [xmm-zero? : bool false]
-    ;; Pick a free volatile XMM register for 16-byte zero-store runs, never
-    ;; clobbering any XMM home or XMM register touched in this block.
-    [blk-xmm : i64 used-xmm]
-    [zorder : (Array i64 16) (array 4 5 6 7 8 9 10 11 12 13 14 15 0 1 2 3)]
-    [zlim : i64 (pick win? 2 16)]
-    [zxmm : i64 -1]
+    ;; `zero-xmm` of the block once a run of zero stores needs it, before: -2.
+    [zxmm : i64 -2]
     [lc : i64 (mo.mir-fn-builder-loc-cursor b start)]
     [remap? : bool (< lc b.locs.len)]
-    (for [k (it.range start end)]
-      (let
-        [xins : mo.MirInstr (array-ref b.instrs.slots k)]
-        [xop : i64 (cast xins.op : i64)]
-        [xw : i64 (mo.mir-instr-written-xmm xins)]
-        (when
-          (and (>= xw 0) (< xw 16))
-          (set! blk-xmm (bit-or blk-xmm (shl 1 xw))))
-        (when
-          (= xop mo.mir-op-store-xmm)
-          (let
-            [xs : i64 (cast xins.src2 : i64)]
-            (when (< xs 16) (set! blk-xmm (bit-or blk-xmm (shl 1 xs))))))
-        (when
-          (= xop mo.mir-op-fp)
-          (when
-            (not (mo.mir-fp-dst-gp? xins))
-            (let
-              [xd : i64 (cast xins.dst : i64)]
-              (when (< xd 16) (set! blk-xmm (bit-or blk-xmm (shl 1 xd))))))
-          (when
-            (not (mo.mir-fp-src1-gp? xins))
-            (let
-              [xs1 : i64 (cast xins.src1 : i64)]
-              (when (< xs1 16) (set! blk-xmm (bit-or blk-xmm (shl 1 xs1))))))
-          (when
-            (= (cast xins.cc : i64) mo.mir-fp-store)
-            (let
-              [xs2 : i64 (cast xins.src2 : i64)]
-              (when (< xs2 16) (set! blk-xmm (bit-or blk-xmm (shl 1 xs2)))))))))
-    (for [zi (it.range 0 zlim)]
-      (let
-        [cand : i64 (array-ref zorder zi)]
-        (when (= (bit-and blk-xmm (shl 1 cand)) 0) (set! zxmm cand) (break))))
-    (when
-      (and win? (< zxmm 0))
-      (for [cand (it.range 0 4)]
-        (when (= (bit-and blk-xmm (shl 1 cand)) 0) (set! zxmm cand) (break))))
     (while (< i end)
       (when remap? (set! lc (mo.mir-fn-builder-remap-locs! b lc i wp)))
       (let
@@ -17767,6 +17747,10 @@
               [bytes : i64 (- edisp sdisp)]
               [gp-cost : i64 (zero-tail-count bytes)]
               [n16 : i64 (/ bytes 16)]
+              [_ : unit
+                (when
+                  (and (= zxmm -2) (>= n16 1))
+                  (set! zxmm (zero-xmm (& (deref b)) start wp i used-xmm win?)))]
               [xmm-cost : i64
                 (if (and (>= zxmm 0) (>= n16 1))
                   (+
@@ -17859,6 +17843,11 @@
     (str.is-string-prefix-at sym ".L_tl_abort_" 0)
     (str.is-string-prefix-at sym "tl_abort_thunk." 0)))
 
+(define (saves? [ins : (& mo.MirInstr)]) : bool
+  (or
+    (= (cast ins.op : i64) mo.mir-op-push-r)
+    (= (cast ins.op : i64) mo.mir-op-pop-r)))
+
 ;; On Win64 (where SEH unwind codes pin `ctx.saved-regs`), if `%rbx` is already
 ;; saved and completely unused in the body while `%r12` is used, rewrite body
 ;; uses of `%r12` to low register `%rbx` (avoiding REX.B/SIB on base/32b ops).
@@ -17876,94 +17865,41 @@
     (unless (and has-rbx? has-r12?) (return unit))
     (let
       [n : i64 b.instrs.len]
-      [used-rbx? : bool false]
-      [used-r12? : bool false]
+      [rbx : i64 (shl 1 abi.compiler-reg-id-rbx)]
+      [r12 : i64 (shl 1 abi.compiler-reg-id-r12)]
+      [used : i64 0]
+      (for [i (it.range 0 n)]
+        (let
+          [ins (& (array-ref b.instrs.slots i))]
+          (when (= (cast ins.op : i64) mo.mir-op-sys) (return unit))
+          (unless
+            (saves? ins)
+            (set! used (bit-or used (fx.mir-instr-uses ins)))
+            (when (!= (bit-and used rbx) 0) (return unit)))))
+      (when (= (bit-and used r12) 0) (return unit))
       (for [i (it.range 0 n)]
         (let
           [ins : mo.MirInstr (array-ref b.instrs.slots i)]
-          [op : i64 (cast ins.op : i64)]
-          (when (= op mo.mir-op-sys) (return unit))
           (unless
-            (or
-              (= op mo.mir-op-push-r)
-              (= op mo.mir-op-pop-r)
-              (= op mo.mir-op-jcc)
-              (= op mo.mir-op-jmp)
-              (= op mo.mir-op-call-sym)
-              (= op mo.mir-op-jmp-sym)
-              (= op mo.mir-op-label)
-              (= op mo.mir-op-blk-label)
-              (= op mo.mir-op-ret)
-              (= op mo.mir-op-ud2)
-              (= op mo.mir-op-leave)
-              (= op mo.mir-op-rep-stosq))
-            (let
-              [d : i64 (cast ins.dst : i64)]
-              [s1 : i64 (cast ins.src1 : i64)]
-              [s2 : i64 (cast ins.src2 : i64)]
-              [dgp? : bool
-                (and
-                  (!= op mo.mir-op-xorps-zero)
-                  (!= op mo.mir-op-load-xmm)
-                  (or (!= op mo.mir-op-fp) (mo.mir-fp-dst-gp? ins)))]
-              [s1gp? : bool (or (!= op mo.mir-op-fp) (mo.mir-fp-src1-gp? ins))]
-              [s2gp? : bool
-                (and
-                  (!= op mo.mir-op-store-xmm)
-                  (or (!= op mo.mir-op-fp) (mo.mir-fp-src2-gp? ins)))]
-              (when
-                (or
-                  (and dgp? (= d abi.compiler-reg-id-rbx))
-                  (and s1gp? (= s1 abi.compiler-reg-id-rbx))
-                  (and s2gp? (= s2 abi.compiler-reg-id-rbx)))
-                (set! used-rbx? true)
-                (break))
-              (when
-                (or
-                  (and dgp? (= d abi.compiler-reg-id-r12))
-                  (and s1gp? (= s1 abi.compiler-reg-id-r12))
-                  (and s2gp? (= s2 abi.compiler-reg-id-r12)))
-                (set! used-r12? true))))))
-      (when (or used-rbx? (not used-r12?)) (return unit))
-      (for [i (it.range 0 n)]
-        (let
-          [ins : mo.MirInstr (array-ref b.instrs.slots i)]
-          [op : i64 (cast ins.op : i64)]
-          (unless
-            (or
-              (= op mo.mir-op-push-r)
-              (= op mo.mir-op-pop-r)
-              (= op mo.mir-op-jcc)
-              (= op mo.mir-op-jmp)
-              (= op mo.mir-op-call-sym)
-              (= op mo.mir-op-jmp-sym)
-              (= op mo.mir-op-label)
-              (= op mo.mir-op-blk-label)
-              (= op mo.mir-op-ret)
-              (= op mo.mir-op-ud2)
-              (= op mo.mir-op-leave)
-              (= op mo.mir-op-rep-stosq))
+            (saves? (& ins))
             (when
               (and
                 (= (cast ins.dst : i64) abi.compiler-reg-id-r12)
-                (!= op mo.mir-op-xorps-zero)
-                (!= op mo.mir-op-load-xmm)
-                (or (!= op mo.mir-op-fp) (mo.mir-fp-dst-gp? ins)))
+                (fx.mir-field-gp? (& ins) 2))
               (set!
                 (array-ref b.instrs.slots i).dst
                 (cast abi.compiler-reg-id-rbx : u8)))
             (when
               (and
                 (= (cast ins.src1 : i64) abi.compiler-reg-id-r12)
-                (or (!= op mo.mir-op-fp) (mo.mir-fp-src1-gp? ins)))
+                (fx.mir-field-gp? (& ins) 1))
               (set!
                 (array-ref b.instrs.slots i).src1
                 (cast abi.compiler-reg-id-rbx : u8)))
             (when
               (and
                 (= (cast ins.src2 : i64) abi.compiler-reg-id-r12)
-                (!= op mo.mir-op-store-xmm)
-                (or (!= op mo.mir-op-fp) (mo.mir-fp-src2-gp? ins)))
+                (fx.mir-field-gp? (& ins) 0))
               (set!
                 (array-ref b.instrs.slots i).src2
                 (cast abi.compiler-reg-id-rbx : u8)))))))))
@@ -17982,10 +17918,15 @@
     [extra : i64 0]
     [calls? : bool false]
     [frame? : bool false]
+    (for [ci (it.range 0 ctx.saved-cnt)]
+      (set! drop (bit-or drop (shl 1 (array-ref ctx.saved-regs ci)))))
     (for [i (it.range 0 n)]
       (let
         [ins : mo.MirInstr (array-ref b.instrs.slots i)]
         [op : i64 (cast ins.op : i64)]
+        (when
+          (and (!= drop 0) (not (saves? (& ins))))
+          (set! drop (bit-and drop (bit-not (fx.mir-instr-uses (& ins))))))
         (when
           (and (mo.mir-instr-mem? ins) (= (cast ins.src1 : i64) r-rsp))
           (set! frame? true))
@@ -17998,37 +17939,9 @@
               (not (abort-call? (& (array-ref b.syms.slots ins.imm))))))
           (set! calls? true))))
     (for [ci (it.range 0 ctx.saved-cnt)]
-      (let
-        [r : i64 (array-ref ctx.saved-regs ci)]
-        [hit : bool false]
-        (for [i (it.range 0 n)]
-          (let
-            [ins : mo.MirInstr (array-ref b.instrs.slots i)]
-            [op : i64 (cast ins.op : i64)]
-            (when
-              (and
-                (!= op mo.mir-op-push-r)
-                (!= op mo.mir-op-pop-r)
-                (or
-                  (and
-                    (= (cast ins.dst : i64) r)
-                    (!= op mo.mir-op-xorps-zero)
-                    (!= op mo.mir-op-load-xmm)
-                    (or (!= op mo.mir-op-fp) (mo.mir-fp-dst-gp? ins)))
-                  (and
-                    (= (cast ins.src1 : i64) r)
-                    (or (!= op mo.mir-op-fp) (mo.mir-fp-src1-gp? ins)))
-                  (and
-                    (= (cast ins.src2 : i64) r)
-                    (!= op mo.mir-op-store-xmm)
-                    (or (!= op mo.mir-op-fp) (mo.mir-fp-src2-gp? ins)))
-                  (and
-                    (= op mo.mir-op-sys)
-                    (= (cast ins.cc : i64) 1)
-                    (= r abi.compiler-reg-id-rbx))))
-              (set! hit true)
-              (break))))
-        (unless hit (set! drop (bit-or drop (shl 1 r))) (+= extra 8))))
+      (when
+        (!= (bit-and drop (shl 1 (array-ref ctx.saved-regs ci))) 0)
+        (+= extra 8)))
     (when
       (or
         (and (= drop 0) (or calls? frame? (= ctx.sub-bytes 0)))
@@ -18226,7 +18139,7 @@
         [ins : mo.MirInstr (array-ref b.instrs.slots i)]
         [op : i64 (cast ins.op : i64)]
         [src : i64 (cast ins.src1 : i64)]
-        [dst : i64 (mo.mir-instr-written-reg ins)]
+        [dst : i64 (cast ins.dst : i64)]
         ;; The offset of the address it leaves in `dst`, or -1.
         [off : i64 -1]
         [lost : i64
@@ -18236,31 +18149,13 @@
                 (= op mo.mir-op-call-r)
                 (= op mo.mir-op-call-m))
               caller-gp-mask]
-            [(= op mo.mir-op-sys)
+            [(= op mo.mir-op-local) 0xffff]
+            [else
               (let
-                [cc : i64 (cast ins.cc : i64)]
-                (cond
-                  [(= cc 0) 0x0803]
-                  [(= cc 1) 0x000f]
-                  [(= cc 2) 0x0005]
-                  [(= cc 3) 0x0001]
-                  [(= cc 4)
-                    (let
-                      [arg : i64 (cast ins.src1 : i64)]
-                      (if (and (>= arg 0) (< arg 16))
-                        (bit-or 0x0801 (shl 1 arg))
-                        0x0fc7))]
-                  [else 0x0fc7]))]
-            [(= op mo.mir-op-rep-stosq) 0x0082]
-            [(= op mo.mir-op-muldiv) ar-div-mask]
-            [(or
-                (= op mo.mir-op-push-r)
-                (= op mo.mir-op-pop-r)
-                (= op mo.mir-op-local)
-                (= dst r-rsp))
-              0xffff]
-            [(>= dst 0) (shl 1 dst)]
-            [else 0])]
+                [writes : i64 (bit-and (fx.mir-instr-writes (& ins)) 0xffff)]
+                (if (!= (bit-and writes (shl 1 r-rsp)) 0)
+                  0xffff
+                  writes))])]
         (cond
           [(and
               (mo.mir-instr-mem? ins)
@@ -18284,7 +18179,6 @@
                   (= (cast ins.src2 : i64) no-reg))
                 (when
                   (and
-                    (>= dst 0)
                     (!= (bit-and known (shl 1 dst)) 0)
                     (= (array-ref at dst) disp))
                   (set!
@@ -20565,7 +20459,8 @@
     [seen : lmap.Map (lmap.with-capacity 4)]
     [tails : TailEnds (tail-ends-new)]
     [clob : ClobberAcc (ClobberAcc 0 0 false)]
-    [ret-gp : i64 0]
+    ;; What reaches a caller: `mir-clobbers`, less general registers of aborts.
+    [written : i64 0]
     [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
     ;; -O0 --debug: code after the body keeps lines of its own too.
     [lines? : bool (and dbg? (bs.compiler-backend-state-unoptimized? st))]
@@ -20771,7 +20666,7 @@
               (set! open? (or (= b.instrs.len blk-start) (falls-in? b)))))]))
     ;; Writes on a cold abort path never reach a caller: summarize the body
     ;; and the Phi edges only, as the legacy IPRA skips noreturn aborts.
-    (set! ret-gp (mo.mir-fn-builder-clobber-gp b))
+    (set! written (fx.mir-clobbers (& (deref b)) 0 b.instrs.len))
     (set! ctx.in-hoist? false)
     (let
       [orig-tramps : i64 tramps.len]
@@ -20901,23 +20796,24 @@
                             tr.mir-blk
                             (mo.mir-encode-block-label ab-lbl true)))]))
                   (mo.mir-fn-builder-set-block-label! b tr.mir-blk 0)))
-              (begin
-                (when
-                  (and
-                    merge-ud2?
-                    (> b.instrs.len tstart)
-                    (=
-                      (cast
-                        (array-ref b.instrs.slots (- b.instrs.len 1)).op
-                        : i64)
-                      mo.mir-op-ud2))
-                  (tail_ends.push-ref! (&mut tails.at) (- b.instrs.len 1))
-                  (tail_ends.push-ref! (&mut tails.lo) tstart))
-                (set!
-                  ret-gp
-                  (bit-or
-                    ret-gp
-                    (mo.mir-fn-builder-clobber-gp-in b t0 b.instrs.len)))))))
+              (when
+                (and
+                  merge-ud2?
+                  (> b.instrs.len tstart)
+                  (=
+                    (cast
+                      (array-ref b.instrs.slots (- b.instrs.len 1)).op
+                      : i64)
+                    mo.mir-op-ud2))
+                (tail_ends.push-ref! (&mut tails.at) (- b.instrs.len 1))
+                (tail_ends.push-ref! (&mut tails.lo) tstart)))
+            (set!
+              written
+              (bit-or
+                written
+                (bit-and
+                  (fx.mir-clobbers (& (deref b)) t0 b.instrs.len)
+                  (pick tr.abort? -65536 -1))))))
         (+= ti 1)))
     (enter-shared-stubs! b (+ (array-length ctx.order) ctx.boff) (& tramps))
     ;; Keep `.word` case offsets of a compact table within 16 bits.
@@ -21069,9 +20965,8 @@
         sym
         b.optional))
     (let
-      [tot-gp : i64 (bit-and (bit-or ret-gp clob.gp) caller-gp-mask)]
-      [tot-xmm : i64
-        (bit-and (bit-or (mo.mir-fn-builder-clobber-xmm b) clob.xmm) 0xffff)]
+      [tot-gp : i64 (bit-and (bit-or written clob.gp) caller-gp-mask)]
+      [tot-xmm : i64 (bit-and (bit-or (shr written 16) clob.xmm) 0xffff)]
       (Some
         (bit-or
           (bit-or tot-gp (shl tot-xmm 16))
@@ -21869,6 +21764,8 @@
 
 ;; Drop spill stores to a candidate word nothing reads back: their reload became
 ;; a register copy in `compact-block!`, or the value was used only in place.
+;; `rep stosq`, whose `mem-bytes` is any number, is no reason to keep one: it
+;; reads no memory, and %rdi holds no address of a candidate.
 ;; Any %rsp use this does not model as a plain access keeps every store (so a
 ;; Linux --debug %rbp frame skips this); --debug line rows move with the code.
 (define (drop-dead-spill-stores!
@@ -21886,52 +21783,28 @@
         (let
           [ins : mo.MirInstr (array-ref b.instrs.slots i)]
           [op : i64 (cast ins.op : i64)]
-          ;; An %xmm register's number is no GP register: %xmm4 is not %rsp.
-          [d : i64
-            (if (or
-              (= op mo.mir-op-xorps-zero)
-              (= op mo.mir-op-load-xmm)
-              (and (= op mo.mir-op-fp) (not (mo.mir-fp-dst-gp? ins))))
-              no-reg
-              (cast ins.dst : i64))]
-          [s1 : i64
-            (if (and (= op mo.mir-op-fp) (not (mo.mir-fp-src1-gp? ins)))
-              no-reg
-              (cast ins.src1 : i64))]
-          [s2 : i64
-            (if (or
-              (= op mo.mir-op-store-xmm)
-              (and (= op mo.mir-op-fp) (not (mo.mir-fp-src2-gp? ins))))
-              no-reg
-              (cast ins.src2 : i64))]
           (when
             (or
               (= op mo.mir-op-leave)
-              (= s2 r-rsp)
-              (and (= d r-rsp) (!= op mo.mir-op-alu-ri)))
+              (and (= (cast ins.src2 : i64) r-rsp) (fx.mir-field-gp? (& ins) 0))
+              (and
+                (= (cast ins.dst : i64) r-rsp)
+                (!= op mo.mir-op-alu-ri)
+                (fx.mir-field-gp? (& ins) 2)))
             (return unit))
           (when
-            (= s1 r-rsp)
+            (and (= (cast ins.src1 : i64) r-rsp) (fx.mir-field-gp? (& ins) 1))
             (cond
               ;; It names the frame, not a word of it.
               [(and anchor? (anchor-lea? (& ins))) unit]
               [(or (= op mo.mir-op-store-r) (= op mo.mir-op-store-i))
-                (when
-                  (and (= d no-reg) (>= (dse-store-word ds ins) 0))
-                  (+= dead 1))]
+                (when (>= (dse-store-word ds ins) 0) (+= dead 1))]
               [(mo.mir-instr-mem? ins)
                 ;; A read (or a partial or wide write: kept, and its word too).
                 (let
                   [d0 : i64 (- (mo.mir-instr-disp ins) ds.bias)]
-                  [d1 : i64
-                    (+
-                      d0
-                      (pick
-                        (or
-                          (= op mo.mir-op-load-xmm)
-                          (= op mo.mir-op-store-xmm))
-                        16
-                        8))]
+                  ;; At least 8, so a narrow read keeps the word after it too.
+                  [d1 : i64 (+ d0 (fx.mir-instr-mem-bytes (& ins)))]
                   [lo : i64 (pick (< d0 0) 0 d0)]
                   [hi : i64 (pick (> d1 (* words 8)) (* words 8) d1)]
                   (when

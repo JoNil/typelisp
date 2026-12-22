@@ -50,6 +50,7 @@ if ($IsWindowsHost) {
 }
 $SysrootTliAsset = "typelisp-stdlib-$SysrootTriple.tli"
 $SysrootLibAsset = "libstdlib-$SysrootTriple.a"
+$SysrootSizeLibAsset = "libstdlib-s-$SysrootTriple.a"
 
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $OutputDirPath = if ([System.IO.Path]::IsPathRooted($OutputDir)) {
@@ -444,6 +445,7 @@ try {
     $script:AssetTmp = $null
     $script:SysrootTliTmp = $null
     $script:SysrootLibTmp = $null
+    $script:SysrootSizeLibTmp = $null
     $script:ReleaseUnavailable = $false
     $script:ChecksumMismatch = $false
     $script:AuthFailure = $false
@@ -472,6 +474,7 @@ try {
         Remove-Item -LiteralPath (Join-Path $TempDir $SingleAsset) -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $TempDir $SysrootTliAsset) -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $TempDir $SysrootLibAsset) -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $TempDir $SysrootSizeLibAsset) -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $SumsTmp -Force -ErrorAction SilentlyContinue
     }
 
@@ -552,6 +555,7 @@ try {
         $script:AssetTmp = $null
         $script:SysrootTliTmp = $null
         $script:SysrootLibTmp = $null
+        $script:SysrootSizeLibTmp = $null
         $script:ReleaseUnavailable = $false
         $script:ChecksumMismatch = $false
         $script:AuthFailure = $false
@@ -636,12 +640,25 @@ try {
             Verify-OptionalAssetSum -AssetName $SysrootLibAsset -AssetPath $CandidateLib -HaveSums $HaveSums
             $script:SysrootTliTmp = $CandidateTli
             $script:SysrootLibTmp = $CandidateLib
+            # Releases that predate the -Os archive do not list it. One that
+            # lists it must serve it: a pair without it is half-published.
+            $SizeLibPat = [regex]::Escape($SysrootSizeLibAsset)
+            if ($HaveSums -and (Select-String -LiteralPath $SumsTmp -Pattern "^\s*[0-9A-Fa-f]{64}\s+$SizeLibPat\s*$" -Quiet)) {
+                $CandidateSizeLib = Try-DownloadOptionalAsset -AssetName $SysrootSizeLibAsset
+                if (-not $CandidateSizeLib) {
+                    $script:ChecksumMismatch = $true
+                    throw "SHA256SUMS lists $SysrootSizeLibAsset, which is not visible yet"
+                }
+                Verify-OptionalAssetSum -AssetName $SysrootSizeLibAsset -AssetPath $CandidateSizeLib -HaveSums $HaveSums
+                $script:SysrootSizeLibTmp = $CandidateSizeLib
+            }
         } elseif (-not $CandidateTli -and -not $CandidateLib) {
             if ($HaveSums) {
                 $TliPat = [regex]::Escape($SysrootTliAsset)
                 $LibPat = [regex]::Escape($SysrootLibAsset)
+                $SizeLibPat = [regex]::Escape($SysrootSizeLibAsset)
                 $ExpectedSysroot = Get-Content -LiteralPath $SumsTmp |
-                    Where-Object { $_ -match "^\s*[0-9A-Fa-f]{64}\s+($TliPat|$LibPat)\s*$" } |
+                    Where-Object { $_ -match "^\s*[0-9A-Fa-f]{64}\s+($TliPat|$LibPat|$SizeLibPat)\s*$" } |
                     Select-Object -First 1
                 if ($ExpectedSysroot) {
                     $script:ChecksumMismatch = $true
@@ -787,10 +804,17 @@ try {
         New-Item -ItemType Directory -Path $SysrootDir -Force -Confirm:$false | Out-Null
         [System.IO.File]::Move($script:SysrootTliTmp, (Join-Path $SysrootDir "stdlib.tli"), $true)
         [System.IO.File]::Move($script:SysrootLibTmp, (Join-Path $SysrootDir "libstdlib.a"), $true)
+        $SizeLibDest = Join-Path $SysrootDir "libstdlib-s.a"
+        if ($script:SysrootSizeLibTmp) {
+            [System.IO.File]::Move($script:SysrootSizeLibTmp, $SizeLibDest, $true)
+        } else {
+            Remove-Item -LiteralPath $SizeLibDest -Force -ErrorAction SilentlyContinue
+        }
         Write-Host "[stage0] installed sysroot in $SysrootDir"
     } else {
         Remove-Item -LiteralPath (Join-Path $SysrootDir "stdlib.tli") -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $SysrootDir "libstdlib.a") -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $SysrootDir "libstdlib-s.a") -Force -ErrorAction SilentlyContinue
     }
 
     Write-Host "[stage0] installed $Dest"
