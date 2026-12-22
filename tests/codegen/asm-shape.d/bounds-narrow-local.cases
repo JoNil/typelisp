@@ -1,6 +1,9 @@
 # bounds_narrow still closes a checked loop whose bound is a local: one unsigned
 # compare against the smaller of the bound and the length, and no check in the
 # body. A global bound is refused (tests/codegen/runtime.d/bounds-narrow-global.cases).
+# The index moves by one or by two. The counted-loop versioner takes only a step of one,
+# so it refuses this loop. With a plain `(+= i 1)` it would take the check out first,
+# and nothing would be left here for bounds_narrow.
 opt 2
 
 file bounds_narrow_local.tl
@@ -12,7 +15,7 @@ file bounds_narrow_local.tl
   (let [i : i64 0] [seen : i64 0]
     (while (< i limit)
       (set! seen (+ seen (+ 1 (array-ref table i))))
-      (when (= i n) (set! (array-ref table 5) 7))
+      (when (= i n) (set! (array-ref table 5) 7) (+= i 1))
       (+= i 1))
     seen))
 

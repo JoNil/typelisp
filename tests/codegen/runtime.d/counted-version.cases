@@ -1,0 +1,206 @@
+# The counted-loop versioner may skip a bounds check only when its guard proves every
+# index of every trip. Each loop below runs inside the array, and then with a seed, a
+# limit, a base or a length at the edge of i64. The abort must name the same index at
+# every level, after the same output.
+do none
+target -
+opt 0 1 2 s
+
+file loops.tl
+(import stdlib.io)
+(import stdlib.string)
+
+(define cell : i64
+  0)
+
+;; The first trip runs whatever the limit is: nothing above the loop proves an entry.
+(define (first-trip
+  [xs : (& (Slice i64))]
+  [seed : i64]
+  [limit : i64]
+  [base : i64]) : i64
+  (let
+    [i : i64 seed]
+    [sum : i64 0]
+    [go : bool true]
+    (when
+      (!= base 77)
+      (while go
+        (+= sum (array-ref xs (+ base i)))
+        (+= i 1)
+        (set! go (< i limit))))
+    (+ sum (- i i))))
+
+;; Three offsets of one base, read and written.
+(define (window
+  [xs : (& (Slice i64))]
+  [ys : (&mut (Slice i64))]
+  [seed : i64]
+  [limit : i64]
+  [base : i64]) : i64
+  (let
+    [i : i64 seed]
+    (while (< i limit)
+      (set!
+        (array-ref ys (+ base i))
+        (+ (array-ref xs (- (+ base i) 1)) (array-ref xs (+ (+ base i) 1))))
+      (+= i 1))
+    (array-ref ys 1)))
+
+;; A second index that moves on some trips only.
+(define (partition
+  [ys : (&mut (Slice i64))]
+  [seed : i64]
+  [limit : i64]
+  [from : i64]) : i64
+  (let
+    [i : i64 seed]
+    [kept : i64 from]
+    (while (< i limit)
+      (let
+        [x : i64 (array-ref ys i)]
+        (when
+          (= (bit-and x 1) 0)
+          (set! (array-ref ys i) (array-ref ys kept))
+          (set! (array-ref ys kept) x)
+          (+= kept 1)))
+      (+= i 1))
+    kept))
+
+;; The limit is a global that a pointer changes while the loop runs.
+(define (moving-limit
+  [xs : (& (Slice i64))]
+  [seed : i64]
+  [limit : (MutPtr i64)]
+  [step : i64]) : i64
+  (let
+    [i : i64 seed]
+    [sum : i64 0]
+    (while (< i cell)
+      (+= sum (array-ref xs i))
+      (when
+        (= i 2)
+        (unsafe
+          (ptr-write! limit (+ (ptr-read limit) step))))
+      (+= i 1))
+    sum))
+
+(define (number [at : i64]) : i64
+  (string.>int (io.arg at)))
+
+(define (main) : i64
+  (let
+    [kind : String (io.arg 1)]
+    [seed : i64 (number 2)]
+    [limit : i64 (number 3)]
+    [base : i64 (number 4)]
+    [len : i64 (number 5)]
+    [store : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+    [k : i64 0]
+    (while (< k 16)
+      (set! (array-ref store k) (+ k 10))
+      (set! (array-ref out k) (+ k 10))
+      (+= k 1))
+    (io.println "start")
+    (io.println
+      "{}"
+      (cond
+        [(string.eq kind "first")
+          (first-trip (slice-view store 0 len) seed limit base)]
+        [(string.eq kind "window")
+          (window
+            (slice-view store 0 len)
+            (slice-mut-view (&mut out) 0 len)
+            seed
+            limit
+            base)]
+        [(string.eq kind "partition")
+          (partition (slice-mut-view (&mut out) 0 len) seed limit base)]
+        [else
+          (set! cell limit)
+          (moving-limit
+            (slice-view store 0 len)
+            seed
+            (unsafe
+              (ptr-cast (ptr-addr-of cell) : (MutPtr i64)))
+            base)]))
+    0))
+end-file
+
+case counted-version
+run build "{{work}}/loops.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/loops{{exe}}"
+exit 0
+step first-inside
+exec "{{dir}}/loops{{exe}}" first 0 8 0 8
+exit 0
+stdout contains 108
+step first-only-trip
+exec "{{dir}}/loops{{exe}}" first 3 -5 0 8
+exit 0
+stdout contains 13
+step first-empty
+exec "{{dir}}/loops{{exe}}" first 0 0 0 0
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=0 length=0
+step first-extremes-cancel
+exec "{{dir}}/loops{{exe}}" first 9223372036854775800 9223372036854775804 -9223372036854775800 8
+exit 0
+stdout contains 46
+step first-counter-wraps
+exec "{{dir}}/loops{{exe}}" first 9223372036854775807 9223372036854775807 -9223372036854775807 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step first-below
+exec "{{dir}}/loops{{exe}}" first -2 8 0 8
+exit nonzero
+stderr contains array index out of bounds: index=-2 length=8
+step first-one-past
+exec "{{dir}}/loops{{exe}}" first 0 9 0 8
+exit nonzero
+stderr contains array index out of bounds: index=8 length=8
+step window-inside
+exec "{{dir}}/loops{{exe}}" window 1 7 0 8
+exit 0
+stdout contains 22
+step window-below
+exec "{{dir}}/loops{{exe}}" window 0 4 0 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=-1 length=8
+step window-above
+exec "{{dir}}/loops{{exe}}" window 1 8 0 8
+exit nonzero
+stderr contains array index out of bounds: index=8 length=8
+step window-huge
+exec "{{dir}}/loops{{exe}}" window 1 9223372036854775807 0 8
+exit nonzero
+stderr contains array index out of bounds: index=8 length=8
+step window-no-trip
+exec "{{dir}}/loops{{exe}}" window 5 5 -100 8
+exit 0
+stdout contains 11
+step partition-inside
+exec "{{dir}}/loops{{exe}}" partition 0 8 0 8
+exit 0
+stdout contains 4
+step partition-behind
+exec "{{dir}}/loops{{exe}}" partition 0 8 5 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step partition-negative
+exec "{{dir}}/loops{{exe}}" partition 0 8 -1 8
+exit nonzero
+stderr contains array index out of bounds: index=-1 length=8
+step limit-grows
+exec "{{dir}}/loops{{exe}}" moving 0 4 2 8
+exit 0
+stdout contains 75
+step limit-grows-past
+exec "{{dir}}/loops{{exe}}" moving 0 4 5 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
