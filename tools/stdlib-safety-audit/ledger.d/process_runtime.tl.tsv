@@ -2166,6 +2166,7 @@ operation	value:stdlib.process_runtime/process-runtime-child-registry-stdout	sur
 reaches-operation	function:stdlib.process_runtime/addr->ptr	surface:cast
 reaches-operation	function:stdlib.process_runtime/addr->ptr	surface:int->ptr
 reaches-operation	function:stdlib.process_runtime/addr->ptr	surface:unsafe
+reaches-operation	function:stdlib.process_runtime/args-cons	surface:!=
 reaches-operation	function:stdlib.process_runtime/args-cons	surface:+
 reaches-operation	function:stdlib.process_runtime/args-cons	surface:-
 reaches-operation	function:stdlib.process_runtime/args-cons	surface:<
@@ -2237,6 +2238,7 @@ reaches-operation	function:stdlib.process_runtime/bind-child-capture-limits	surf
 reaches-operation	function:stdlib.process_runtime/bind-child-capture-limits	surface:return
 reaches-operation	function:stdlib.process_runtime/bind-child-capture-limits	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/bind-child-capture-limits	surface:while
+reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:!=
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:+
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:-
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:<
@@ -2396,6 +2398,7 @@ reaches-operation	function:stdlib.process_runtime/decode-status	surface:cast
 reaches-operation	function:stdlib.process_runtime/decode-status	surface:if
 reaches-operation	function:stdlib.process_runtime/decode-status	surface:not
 reaches-operation	function:stdlib.process_runtime/decode-status	surface:shr
+reaches-operation	function:stdlib.process_runtime/env-cons	surface:!=
 reaches-operation	function:stdlib.process_runtime/env-cons	surface:+
 reaches-operation	function:stdlib.process_runtime/env-cons	surface:-
 reaches-operation	function:stdlib.process_runtime/env-cons	surface:<
@@ -2421,6 +2424,7 @@ reaches-operation	function:stdlib.process_runtime/env-cons	surface:string-length
 reaches-operation	function:stdlib.process_runtime/env-cons	surface:syscall
 reaches-operation	function:stdlib.process_runtime/env-cons	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/env-cons	surface:while
+reaches-operation	function:stdlib.process_runtime/env-cstring	surface:!=
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:+
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:-
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:<
@@ -2448,6 +2452,7 @@ reaches-operation	function:stdlib.process_runtime/env-cstring	surface:syscall
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:while
 reaches-operation	function:stdlib.process_runtime/env-empty	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/env-entry-cons	surface:!=
 reaches-operation	function:stdlib.process_runtime/env-entry-cons	surface:+
 reaches-operation	function:stdlib.process_runtime/env-entry-cons	surface:-
 reaches-operation	function:stdlib.process_runtime/env-entry-cons	surface:<
@@ -2489,6 +2494,7 @@ reaches-operation	function:stdlib.process_runtime/env-name-fold-compare	surface:
 reaches-operation	function:stdlib.process_runtime/env-name-fold-compare	surface:string-length
 reaches-operation	function:stdlib.process_runtime/env-name-fold-compare	surface:string-ref
 reaches-operation	function:stdlib.process_runtime/env-name-fold-compare	surface:while
+reaches-operation	function:stdlib.process_runtime/env-unset-cons	surface:!=
 reaches-operation	function:stdlib.process_runtime/env-unset-cons	surface:+
 reaches-operation	function:stdlib.process_runtime/env-unset-cons	surface:-
 reaches-operation	function:stdlib.process_runtime/env-unset-cons	surface:<
@@ -2645,6 +2651,7 @@ reaches-operation	function:stdlib.process_runtime/inherited-overridden?	surface:
 reaches-operation	function:stdlib.process_runtime/inherited-overridden?	surface:ptr-read
 reaches-operation	function:stdlib.process_runtime/inherited-overridden?	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/inherited-overridden?	surface:while
+reaches-operation	function:stdlib.process_runtime/linux-build-argv	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-build-argv	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-build-argv	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-build-argv	surface:<
@@ -2670,6 +2677,7 @@ reaches-operation	function:stdlib.process_runtime/linux-build-argv	surface:strin
 reaches-operation	function:stdlib.process_runtime/linux-build-argv	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-build-argv	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-build-argv	surface:while
+reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:<
@@ -2703,6 +2711,7 @@ reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:strin
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:while
+reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:<
@@ -2730,6 +2739,7 @@ reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:while
+reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:<
@@ -3225,6 +3235,7 @@ reaches-operation	function:stdlib.process_runtime/linux-contained-wait4	surface:
 reaches-operation	function:stdlib.process_runtime/linux-contained-wait4	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-contained-wait4	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-contained-wait4	surface:while
+reaches-operation	function:stdlib.process_runtime/linux-count-inherited	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-count-inherited	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-count-inherited	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-count-inherited	surface:<
@@ -3762,6 +3773,7 @@ reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:st
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:while
+reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:<
@@ -3796,6 +3808,7 @@ reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:string-r
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:while
+reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:<
@@ -4516,6 +4529,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-capture-sizes	
 reaches-operation	function:stdlib.process_runtime/process-runtime-capture-sizes	surface:syscall
 reaches-operation	function:stdlib.process_runtime/process-runtime-capture-sizes	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/process-runtime-capture-sizes	surface:while
+reaches-operation	function:stdlib.process_runtime/process-runtime-checked-byte-add	surface:!=
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-byte-add	surface:+
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-byte-add	surface:-
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-byte-add	surface:<
@@ -4535,6 +4549,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-checked-byte-a
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-byte-add	surface:syscall
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-byte-add	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-byte-add	surface:while
+reaches-operation	function:stdlib.process_runtime/process-runtime-checked-count-add	surface:!=
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-count-add	surface:+
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-count-add	surface:-
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-count-add	surface:<
@@ -4554,6 +4569,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-checked-count-
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-count-add	surface:syscall
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-count-add	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-count-add	surface:while
+reaches-operation	function:stdlib.process_runtime/process-runtime-checked-layout-add	surface:!=
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-layout-add	surface:+
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-layout-add	surface:-
 reaches-operation	function:stdlib.process_runtime/process-runtime-checked-layout-add	surface:<

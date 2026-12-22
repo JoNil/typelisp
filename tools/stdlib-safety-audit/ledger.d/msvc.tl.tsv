@@ -1915,6 +1915,7 @@ reaches-operation	function:stdlib.msvc/test-candidates-main	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:while
 reaches-operation	function:stdlib.msvc/test-fail	surface:/
 reaches-operation	function:stdlib.msvc/test-fail	surface:begin
+reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:!=
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:+
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:-
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:/
@@ -1946,6 +1947,7 @@ reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:string-ref
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:syscall
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:while
+reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:!=
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:+
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:-
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:/
@@ -2147,6 +2149,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:string-ref
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:syscall
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:while
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:!=
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:*
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:+
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:-
@@ -2269,6 +2272,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:st
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:syscall
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:while
+reaches-operation	function:stdlib.msvc/test-write	surface:!=
 reaches-operation	function:stdlib.msvc/test-write	surface:+
 reaches-operation	function:stdlib.msvc/test-write	surface:-
 reaches-operation	function:stdlib.msvc/test-write	surface:/
@@ -2302,6 +2306,7 @@ reaches-operation	function:stdlib.msvc/tool-executable	surface:ptr-offset
 reaches-operation	function:stdlib.msvc/tool-executable	surface:string-data
 reaches-operation	function:stdlib.msvc/tool-executable	surface:string-from-bytes
 reaches-operation	function:stdlib.msvc/tool-executable	surface:unsafe
+reaches-operation	function:stdlib.msvc/tool-process-env	surface:!=
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:+
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:-
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:<
@@ -2327,6 +2332,7 @@ reaches-operation	function:stdlib.msvc/tool-process-env	surface:string-length
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:syscall
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:unsafe
 reaches-operation	function:stdlib.msvc/tool-process-env	surface:while
+reaches-operation	function:stdlib.msvc/tool-process-env-vec	surface:!=
 reaches-operation	function:stdlib.msvc/tool-process-env-vec	surface:+
 reaches-operation	function:stdlib.msvc/tool-process-env-vec	surface:-
 reaches-operation	function:stdlib.msvc/tool-process-env-vec	surface:<

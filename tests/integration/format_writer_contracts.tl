@@ -53,7 +53,7 @@
 
 (define (resume-helpers?) : bool
   (let
-    [sink (format.Formatter unused-writer 8 -9223372036854775808)]
+    [sink (format.Formatter unused-writer 8 -9223372036854775808 0)]
     [other (format.formatter-writer 4 unused-writer)]
     [cleared
       (format.formatter-resume!
@@ -65,7 +65,7 @@
     [failed
       (format.formatter-resume!
         (&mut sink)
-        (format.Formatter unused-writer -1 9223372036854775807))]
+        (format.Formatter unused-writer -1 9223372036854775807 0))]
     (and
       (= cleared 0)
       (= cleared-status 0)

@@ -33,7 +33,7 @@
   (let
     [buf (bb.ByteBuf (__tl_make-array u8 0) 1)]
     [elided (fmt.formatter-writer 0 observe)]
-    [closed (fmt.Formatter observe 0 77)]
+    [closed (fmt.Formatter observe 0 77 0)]
     [opening-fails (fmt.formatter-writer 2 observe)]
     (let
       [_elided-result (bb.debug (& buf) (&mut elided) (context 0))]

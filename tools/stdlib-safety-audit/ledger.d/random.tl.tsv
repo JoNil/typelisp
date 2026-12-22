@@ -437,6 +437,7 @@ reaches-operation	function:stdlib.random/bounded	surface:<=
 reaches-operation	function:stdlib.random/bounded	surface:=
 reaches-operation	function:stdlib.random/bounded	surface:>
 reaches-operation	function:stdlib.random/bounded	surface:if
+reaches-operation	function:stdlib.random/from-system	surface:!=
 reaches-operation	function:stdlib.random/from-system	surface:%
 reaches-operation	function:stdlib.random/from-system	surface:+
 reaches-operation	function:stdlib.random/from-system	surface:-
@@ -523,6 +524,7 @@ reaches-operation	function:stdlib.random/system-seed	surface:ptr-write!
 reaches-operation	function:stdlib.random/system-seed	surface:syscall
 reaches-operation	function:stdlib.random/system-seed	surface:try
 reaches-operation	function:stdlib.random/system-seed	surface:unsafe
+reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:!=
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:+
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:-
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:<
@@ -546,6 +548,7 @@ reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:strin
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:while
+reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:!=
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:+
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:-
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:<
@@ -566,6 +569,7 @@ reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:string-l
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:while
+reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:!=
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:%
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:*
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:+
@@ -589,6 +593,7 @@ reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:strin
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:while
+reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:!=
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:+
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:-
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:<
@@ -607,6 +612,7 @@ reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:string-lengt
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:while
+reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:!=
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:+
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:-
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:<
@@ -629,6 +635,7 @@ reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:str
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:while
+reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:!=
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:%
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:*
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:+
@@ -651,6 +658,7 @@ reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:s
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:while
+reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:!=
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:+
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:-
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:<
@@ -670,6 +678,7 @@ reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:s
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:while
+reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:!=
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:+
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:-
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:<
@@ -689,6 +698,7 @@ reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:stri
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:while
+reaches-operation	function:stdlib.random/test-assert-true	surface:!=
 reaches-operation	function:stdlib.random/test-assert-true	surface:+
 reaches-operation	function:stdlib.random/test-assert-true	surface:-
 reaches-operation	function:stdlib.random/test-assert-true	surface:<
@@ -707,6 +717,7 @@ reaches-operation	function:stdlib.random/test-assert-true	surface:string-length
 reaches-operation	function:stdlib.random/test-assert-true	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-true	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-true	surface:while
+reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:!=
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:+
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:-
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:<
@@ -730,6 +741,7 @@ reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:stri
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:while
+reaches-operation	function:stdlib.random/test-assert-weighted-ok	surface:!=
 reaches-operation	function:stdlib.random/test-assert-weighted-ok	surface:+
 reaches-operation	function:stdlib.random/test-assert-weighted-ok	surface:-
 reaches-operation	function:stdlib.random/test-assert-weighted-ok	surface:<

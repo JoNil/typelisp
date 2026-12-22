@@ -16,10 +16,7 @@ blocked-call-closure	function:stdlib.io/file-write-handle-status	unknown
 blocked-call-closure	function:stdlib.io/file-write-status	unknown
 blocked-call-closure	function:stdlib.io/float-parse-decimal	unknown
 blocked-call-closure	function:stdlib.io/float-parse-f64	unknown
-blocked-call-closure	function:stdlib.io/format-stderr-write-piece!	unknown
 blocked-call-closure	function:stdlib.io/format-stderr-write-raw	unknown
-blocked-call-closure	function:stdlib.io/format-stdio-write-piece!	unknown
-blocked-call-closure	function:stdlib.io/format-stdout-write-piece!	unknown
 blocked-call-closure	function:stdlib.io/format-stdout-write-raw	unknown
 blocked-call-closure	function:stdlib.io/format-write-raw-FileHandle	unknown
 blocked-call-closure	function:stdlib.io/panic	unknown
@@ -48,8 +45,10 @@ blocked-call-closure	function:stdlib.io/write-print-bool	unknown
 blocked-call-closure	function:stdlib.io/write-print-char	unknown
 blocked-call-closure	function:stdlib.io/write-print-f32	unknown
 blocked-call-closure	function:stdlib.io/write-print-f64	unknown
+blocked-call-closure	function:stdlib.io/write-print-parts	unknown
 blocked-call-closure	function:stdlib.io/write-print-piece	unknown
 blocked-call-closure	function:stdlib.io/write-print-signed	unknown
+blocked-call-closure	function:stdlib.io/write-print-text	unknown
 blocked-call-closure	function:stdlib.io/write-print-unsigned	unknown
 blocked-call-closure	function:stdlib.io/write-string-fd-status	unknown
 call	function:stdlib.io/append-file	function:stdlib.io/error-message
@@ -209,11 +208,8 @@ call	function:stdlib.io/float-ratio-floor-log2	function:stdlib.io/float-bn-bit-l
 call	function:stdlib.io/float-round-div-u64	function:stdlib.io/ftoa-msb-index
 call	function:stdlib.io/float-round-scaled-u64	function:stdlib.io/bn-shl-bits
 call	function:stdlib.io/float-round-scaled-u64	function:stdlib.io/float-round-div-u64
-call	function:stdlib.io/format-stderr-write-piece!	function:stdlib.io/format-stdio-write-piece!
-call	function:stdlib.io/format-stderr-write-raw	function:stdlib.io/write-string-fd-status
-call	function:stdlib.io/format-stdio-write-piece!	function:stdlib.io/write-string-fd-status
-call	function:stdlib.io/format-stdout-write-piece!	function:stdlib.io/format-stdio-write-piece!
-call	function:stdlib.io/format-stdout-write-raw	function:stdlib.io/write-string-fd-status
+call	function:stdlib.io/format-stderr-write-raw	function:stdlib.io/write-print-text
+call	function:stdlib.io/format-stdout-write-raw	function:stdlib.io/write-print-text
 call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.format_writer_core/format-writer-acquire-address
 call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.format_writer_core/format-writer-release
@@ -250,8 +246,10 @@ call	function:stdlib.io/platform-lseek	function:stdlib.io/linux-syscall-lseek
 call	function:stdlib.io/platform-open	function:stdlib.io/linux-syscall-open
 call	function:stdlib.io/platform-read	function:stdlib.io/linux-syscall-read
 call	function:stdlib.io/platform-write	function:stdlib.io/linux-syscall-write
+call	function:stdlib.io/print-check	function:stdlib.io/platform-exit
 call	function:stdlib.io/print-error	function:stdlib.io/platform-exit
 call	function:stdlib.io/print-error	function:stdlib.io/write-string-fd-status
+call	function:stdlib.io/print-lock-wait	function:stdlib.io/print-lock-futex
 call	function:stdlib.io/read-fd-to-byte-buf	function:stdlib.io/panic
 call	function:stdlib.io/read-fd-to-byte-buf	function:stdlib.io/try-read-fd-to-byte-buf
 call	function:stdlib.io/read-file	function:stdlib.io/panic
@@ -346,110 +344,124 @@ call	function:stdlib.io/write-print-f32	function:stdlib.format/format-f32-core
 call	function:stdlib.io/write-print-f32	function:stdlib.io/write-print-piece
 call	function:stdlib.io/write-print-f64	function:stdlib.format/format-float-core
 call	function:stdlib.io/write-print-f64	function:stdlib.io/write-print-piece
-call	function:stdlib.io/write-print-piece	function:stdlib.io/platform-exit
-call	function:stdlib.io/write-print-piece	function:stdlib.io/write-print-piece
-call	function:stdlib.io/write-print-piece	function:stdlib.io/write-string-fd-status
+call	function:stdlib.io/write-print-parts	extern:stdlib.format/format-arena-current
+call	function:stdlib.io/write-print-parts	extern:stdlib.format/format-arena-destroy
+call	function:stdlib.io/write-print-parts	extern:stdlib.format/format-arena-make
+call	function:stdlib.io/write-print-parts	extern:stdlib.format/format-arena-set
+call	function:stdlib.io/write-print-parts	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.io/write-print-parts	function:stdlib.io/print-check
+call	function:stdlib.io/write-print-parts	function:stdlib.io/string-const-ptr
+call	function:stdlib.io/write-print-parts	function:stdlib.io/write-print-text
+call	function:stdlib.io/write-print-parts	function:stdlib.string/str-copy-bytes-into
+call	function:stdlib.io/write-print-piece	function:stdlib.io/string-const-ptr
+call	function:stdlib.io/write-print-piece	function:stdlib.io/write-print-parts
+call	function:stdlib.io/write-print-piece	function:stdlib.io/write-print-text
 call	function:stdlib.io/write-print-signed	function:stdlib.io/write-print-piece
 call	function:stdlib.io/write-print-signed	function:stdlib.string/int->string
+call	function:stdlib.io/write-print-text	function:stdlib.io/print-check
+call	function:stdlib.io/write-print-text	function:stdlib.io/print-lock-futex
+call	function:stdlib.io/write-print-text	function:stdlib.io/print-lock-wait
+call	function:stdlib.io/write-print-text	function:stdlib.io/write-print-text
+call	function:stdlib.io/write-print-text	function:stdlib.io/write-string-fd-status
 call	function:stdlib.io/write-print-unsigned	function:stdlib.format/format-u64-core
 call	function:stdlib.io/write-print-unsigned	function:stdlib.io/write-print-piece
 call	function:stdlib.io/write-string-fd-status	function:stdlib.io/string-const-ptr
 call	function:stdlib.io/write-string-fd-status	function:stdlib.io/write-all-fd-status
 call	macro:stdlib.io/print-default-to-fd	function:stdlib.comptime/expr-shared-let-scope
+call	macro:stdlib.io/print-dispatch	function:stdlib.comptime/expr-string?
+call	macro:stdlib.io/print-dispatch	function:stdlib.comptime/expr-var
 call	macro:stdlib.io/print-positional-to-fd	function:stdlib.string/eq
-call	macro:stdlib.io/print-to-fd-resolved	function:stdlib.comptime/expr-list-nth
-call	macro:stdlib.io/print-to-fd-resolved	function:stdlib.string/eq
-call	macro:stdlib.io/println-to-fd-resolved	function:stdlib.comptime/expr-list-cons
-call	macro:stdlib.io/println-to-fd-resolved	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.io/print-to-fd	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.io/print-to-fd	function:stdlib.comptime/expr-string?
+call	macro:stdlib.io/print-to-fd	function:stdlib.string/eq
+call	macro:stdlib.io/println-to-fd	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.io/println-to-fd	function:stdlib.comptime/expr-list-nth
 call	value:stdlib.io/io-stdin-eof-state	function:stdlib.atomic/i64-buffer
-decl	enum:stdlib.io/IoError	enum	stdlib/io.tl	2446	1	ordinary	-	-	-
-decl	enum:stdlib.io/IoFloatMaybeDecimal	enum	stdlib/io.tl	1538	1	ordinary	-	-	-
-decl	enum:stdlib.io/IoFloatMaybeF64	enum	stdlib/io.tl	1533	1	ordinary	-	-	-
-decl	enum:stdlib.io/OpenMode	enum	stdlib/io.tl	2611	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoBool	enum	stdlib/io.tl	2471	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoBytes	enum	stdlib/io.tl	2461	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoFile	enum	stdlib/io.tl	2619	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoRead	enum	stdlib/io.tl	2636	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoString	enum	stdlib/io.tl	2456	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoUnit	enum	stdlib/io.tl	2466	1	ordinary	-	-	-
+decl	enum:stdlib.io/IoError	enum	stdlib/io.tl	2493	1	ordinary	-	-	-
+decl	enum:stdlib.io/IoFloatMaybeDecimal	enum	stdlib/io.tl	1585	1	ordinary	-	-	-
+decl	enum:stdlib.io/IoFloatMaybeF64	enum	stdlib/io.tl	1580	1	ordinary	-	-	-
+decl	enum:stdlib.io/OpenMode	enum	stdlib/io.tl	2658	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoBool	enum	stdlib/io.tl	2518	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoBytes	enum	stdlib/io.tl	2508	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoFile	enum	stdlib/io.tl	2666	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoRead	enum	stdlib/io.tl	2683	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoString	enum	stdlib/io.tl	2503	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoUnit	enum	stdlib/io.tl	2513	1	ordinary	-	-	-
 decl	extern:stdlib.io/io-linux-error-word	extern	stdlib/io.tl	610	5	unsafe	-	-	-
-decl	function:stdlib.io/append-file	function	stdlib/io.tl	3046	1	ordinary	-	-	-
-decl	function:stdlib.io/append-file-status	function	stdlib/io.tl	2199	1	ordinary	-	-	-
-decl	function:stdlib.io/arg	function	stdlib/io.tl	2042	1	ordinary	-	-	-
-decl	function:stdlib.io/arg-count	function	stdlib/io.tl	2038	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-add	function	stdlib/io.tl	1419	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-cmp	function	stdlib/io.tl	1379	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-from-u64	function	stdlib/io.tl	1364	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-mul-pow10	function	stdlib/io.tl	1514	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-mul-u32	function	stdlib/io.tl	1456	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-norm-len	function	stdlib/io.tl	1410	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-shl-bits	function	stdlib/io.tl	1480	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-zero	function	stdlib/io.tl	1360	1	ordinary	-	-	-
+decl	function:stdlib.io/append-file	function	stdlib/io.tl	3093	1	ordinary	-	-	-
+decl	function:stdlib.io/append-file-status	function	stdlib/io.tl	2246	1	ordinary	-	-	-
+decl	function:stdlib.io/arg	function	stdlib/io.tl	2089	1	ordinary	-	-	-
+decl	function:stdlib.io/arg-count	function	stdlib/io.tl	2085	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-add	function	stdlib/io.tl	1466	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-cmp	function	stdlib/io.tl	1426	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-from-u64	function	stdlib/io.tl	1411	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-mul-pow10	function	stdlib/io.tl	1561	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-mul-u32	function	stdlib/io.tl	1503	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-norm-len	function	stdlib/io.tl	1457	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-shl-bits	function	stdlib/io.tl	1527	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-zero	function	stdlib/io.tl	1407	1	ordinary	-	-	-
 decl	function:stdlib.io/c-string	function	stdlib/io.tl	537	1	ordinary	-	-	-
 decl	function:stdlib.io/c-string-length	function	stdlib/io.tl	591	3	unsafe	-	-	-
 decl	function:stdlib.io/copy-c-string	function	stdlib/io.tl	571	3	unsafe	-	-	-
-decl	function:stdlib.io/copy-path	function	stdlib/io.tl	2686	1	ordinary	-	-	-
-decl	function:stdlib.io/empty-path?	function	stdlib/io.tl	2690	1	ordinary	-	-	-
-decl	function:stdlib.io/error	function	stdlib/io.tl	2034	1	ordinary	-	-	-
-decl	function:stdlib.io/error-from-label	function	stdlib/io.tl	2768	1	ordinary	-	-	-
-decl	function:stdlib.io/error-from-owned-status	function	stdlib/io.tl	2755	1	ordinary	-	-	-
-decl	function:stdlib.io/error-from-status	function	stdlib/io.tl	2739	1	ordinary	-	-	-
-decl	function:stdlib.io/error-invalid-path?	function	stdlib/io.tl	2712	1	ordinary	-	-	-
-decl	function:stdlib.io/error-message	function	stdlib/io.tl	2694	1	ordinary	-	-	-
-decl	function:stdlib.io/error-not-found?	function	stdlib/io.tl	2706	1	ordinary	-	-	-
-decl	function:stdlib.io/error-system-code-or	function	stdlib/io.tl	2476	1	ordinary	-	-	-
-decl	function:stdlib.io/error-unsupported?	function	stdlib/io.tl	2718	1	ordinary	-	-	-
-decl	function:stdlib.io/file-close	function	stdlib/io.tl	2826	1	ordinary	-	-	-
-decl	function:stdlib.io/file-close-status	function	stdlib/io.tl	2257	3	unsafe	-	-	-
-decl	function:stdlib.io/file-exists-status	function	stdlib/io.tl	2208	1	ordinary	-	-	-
-decl	function:stdlib.io/file-exists?	function	stdlib/io.tl	2219	1	ordinary	-	-	-
-decl	function:stdlib.io/file-flush	function	stdlib/io.tl	2957	1	ordinary	-	-	-
-decl	function:stdlib.io/file-flush-status	function	stdlib/io.tl	2331	3	unsafe	-	-	-
-decl	function:stdlib.io/file-flush-unsupported-message	function	stdlib/io.tl	2794	1	ordinary	-	-	-
-decl	function:stdlib.io/file-handle-invalid-message	function	stdlib/io.tl	2782	1	ordinary	-	-	-
-decl	function:stdlib.io/file-handle-token-cleanup	function	stdlib/io.tl	2554	3	unsafe	-	-	-
-decl	function:stdlib.io/file-handle-writer-key	function	stdlib/io.tl	2575	1	ordinary	-	-	-
-decl	function:stdlib.io/file-nonempty?	function	stdlib/io.tl	3052	1	ordinary	-	-	-
-decl	function:stdlib.io/file-open	function	stdlib/io.tl	2806	1	ordinary	-	-	-
-decl	function:stdlib.io/file-open-status	function	stdlib/io.tl	2231	3	unsafe	-	-	-
-decl	function:stdlib.io/file-read-bytes	function	stdlib/io.tl	2871	1	ordinary	-	-	-
-decl	function:stdlib.io/file-read-chunk	function	stdlib/io.tl	2902	1	ordinary	-	-	-
-decl	function:stdlib.io/file-read-chunk-bytes	function	stdlib/io.tl	2350	3	unsafe	-	-	-
-decl	function:stdlib.io/file-read-chunk-eof?	function	stdlib/io.tl	2364	3	unsafe	-	-	-
-decl	function:stdlib.io/file-read-chunk-locked-status	function	stdlib/io.tl	2274	3	unsafe	-	-	-
-decl	function:stdlib.io/file-read-chunk-status	function	stdlib/io.tl	2303	3	unsafe	-	-	-
-decl	function:stdlib.io/file-read-eof?	function	stdlib/io.tl	2875	1	ordinary	-	-	-
-decl	function:stdlib.io/file-read-invalid-count-message	function	stdlib/io.tl	2798	1	ordinary	-	-	-
-decl	function:stdlib.io/file-read-unsupported-message	function	stdlib/io.tl	2786	1	ordinary	-	-	-
-decl	function:stdlib.io/file-seek	function	stdlib/io.tl	2844	3	unsafe	-	-	-
-decl	function:stdlib.io/file-write	function	stdlib/io.tl	2942	1	ordinary	-	-	-
-decl	function:stdlib.io/file-write-handle-status	function	stdlib/io.tl	2931	1	ordinary	-	-	-
-decl	function:stdlib.io/file-write-status	function	stdlib/io.tl	2315	3	unsafe	-	-	-
-decl	function:stdlib.io/file-write-unsupported-message	function	stdlib/io.tl	2790	1	ordinary	-	-	-
-decl	function:stdlib.io/float-bn-append-digit	function	stdlib/io.tl	1555	1	ordinary	-	-	-
-decl	function:stdlib.io/float-bn-bit-length	function	stdlib/io.tl	1724	1	ordinary	-	-	-
-decl	function:stdlib.io/float-decimal-digit-value	function	stdlib/io.tl	1547	1	ordinary	-	-	-
-decl	function:stdlib.io/float-decimal-digit?	function	stdlib/io.tl	1543	1	ordinary	-	-	-
-decl	function:stdlib.io/float-decimal-to-f64	function	stdlib/io.tl	1976	1	ordinary	-	-	-
-decl	function:stdlib.io/float-decimal-to-f64-exact	function	stdlib/io.tl	1918	1	ordinary	-	-	-
-decl	function:stdlib.io/float-exact-pow10	function	stdlib/io.tl	1905	1	ordinary	-	-	-
-decl	function:stdlib.io/float-exponent-char?	function	stdlib/io.tl	1551	1	ordinary	-	-	-
-decl	function:stdlib.io/float-parse-decimal	function	stdlib/io.tl	1576	1	ordinary	-	-	-
-decl	function:stdlib.io/float-parse-f64	function	stdlib/io.tl	2007	1	ordinary	-	-	-
-decl	function:stdlib.io/float-ratio-floor-log2	function	stdlib/io.tl	1734	1	ordinary	-	-	-
-decl	function:stdlib.io/float-round-div-u64	function	stdlib/io.tl	1760	1	ordinary	-	-	-
-decl	function:stdlib.io/float-round-f32-as-f64	function	stdlib/io.tl	2014	1	ordinary	-	-	-
-decl	function:stdlib.io/float-round-scaled-u64	function	stdlib/io.tl	1894	1	ordinary	-	-	-
-decl	function:stdlib.io/flush-stdout	function	stdlib/io.tl	2440	1	ordinary	-	-	-
-decl	function:stdlib.io/format-stderr-write-piece!	function	stdlib/io.tl	1043	1	ordinary	-	-	-
-decl	function:stdlib.io/format-stderr-write-raw	function	stdlib/io.tl	1012	1	ordinary	-	-	-
-decl	function:stdlib.io/format-stdio-write-piece!	function	stdlib/io.tl	1019	1	ordinary	-	-	-
-decl	function:stdlib.io/format-stdout-write-piece!	function	stdlib/io.tl	1037	1	ordinary	-	-	-
-decl	function:stdlib.io/format-stdout-write-raw	function	stdlib/io.tl	1007	1	ordinary	-	-	-
-decl	function:stdlib.io/format-write-raw-FileHandle	function	stdlib/io.tl	2594	1	ordinary	-	-	-
-decl	function:stdlib.io/format-writer-register-FileHandle	function	stdlib/io.tl	2585	3	unsafe	-	-	-
-decl	function:stdlib.io/ftoa-msb-index	function	stdlib/io.tl	1712	1	ordinary	-	-	-
-decl	function:stdlib.io/invalid-path-error	function	stdlib/io.tl	2735	1	ordinary	-	-	-
+decl	function:stdlib.io/copy-path	function	stdlib/io.tl	2733	1	ordinary	-	-	-
+decl	function:stdlib.io/empty-path?	function	stdlib/io.tl	2737	1	ordinary	-	-	-
+decl	function:stdlib.io/error	function	stdlib/io.tl	2081	1	ordinary	-	-	-
+decl	function:stdlib.io/error-from-label	function	stdlib/io.tl	2815	1	ordinary	-	-	-
+decl	function:stdlib.io/error-from-owned-status	function	stdlib/io.tl	2802	1	ordinary	-	-	-
+decl	function:stdlib.io/error-from-status	function	stdlib/io.tl	2786	1	ordinary	-	-	-
+decl	function:stdlib.io/error-invalid-path?	function	stdlib/io.tl	2759	1	ordinary	-	-	-
+decl	function:stdlib.io/error-message	function	stdlib/io.tl	2741	1	ordinary	-	-	-
+decl	function:stdlib.io/error-not-found?	function	stdlib/io.tl	2753	1	ordinary	-	-	-
+decl	function:stdlib.io/error-system-code-or	function	stdlib/io.tl	2523	1	ordinary	-	-	-
+decl	function:stdlib.io/error-unsupported?	function	stdlib/io.tl	2765	1	ordinary	-	-	-
+decl	function:stdlib.io/file-close	function	stdlib/io.tl	2873	1	ordinary	-	-	-
+decl	function:stdlib.io/file-close-status	function	stdlib/io.tl	2304	3	unsafe	-	-	-
+decl	function:stdlib.io/file-exists-status	function	stdlib/io.tl	2255	1	ordinary	-	-	-
+decl	function:stdlib.io/file-exists?	function	stdlib/io.tl	2266	1	ordinary	-	-	-
+decl	function:stdlib.io/file-flush	function	stdlib/io.tl	3004	1	ordinary	-	-	-
+decl	function:stdlib.io/file-flush-status	function	stdlib/io.tl	2378	3	unsafe	-	-	-
+decl	function:stdlib.io/file-flush-unsupported-message	function	stdlib/io.tl	2841	1	ordinary	-	-	-
+decl	function:stdlib.io/file-handle-invalid-message	function	stdlib/io.tl	2829	1	ordinary	-	-	-
+decl	function:stdlib.io/file-handle-token-cleanup	function	stdlib/io.tl	2601	3	unsafe	-	-	-
+decl	function:stdlib.io/file-handle-writer-key	function	stdlib/io.tl	2622	1	ordinary	-	-	-
+decl	function:stdlib.io/file-nonempty?	function	stdlib/io.tl	3099	1	ordinary	-	-	-
+decl	function:stdlib.io/file-open	function	stdlib/io.tl	2853	1	ordinary	-	-	-
+decl	function:stdlib.io/file-open-status	function	stdlib/io.tl	2278	3	unsafe	-	-	-
+decl	function:stdlib.io/file-read-bytes	function	stdlib/io.tl	2918	1	ordinary	-	-	-
+decl	function:stdlib.io/file-read-chunk	function	stdlib/io.tl	2949	1	ordinary	-	-	-
+decl	function:stdlib.io/file-read-chunk-bytes	function	stdlib/io.tl	2397	3	unsafe	-	-	-
+decl	function:stdlib.io/file-read-chunk-eof?	function	stdlib/io.tl	2411	3	unsafe	-	-	-
+decl	function:stdlib.io/file-read-chunk-locked-status	function	stdlib/io.tl	2321	3	unsafe	-	-	-
+decl	function:stdlib.io/file-read-chunk-status	function	stdlib/io.tl	2350	3	unsafe	-	-	-
+decl	function:stdlib.io/file-read-eof?	function	stdlib/io.tl	2922	1	ordinary	-	-	-
+decl	function:stdlib.io/file-read-invalid-count-message	function	stdlib/io.tl	2845	1	ordinary	-	-	-
+decl	function:stdlib.io/file-read-unsupported-message	function	stdlib/io.tl	2833	1	ordinary	-	-	-
+decl	function:stdlib.io/file-seek	function	stdlib/io.tl	2891	3	unsafe	-	-	-
+decl	function:stdlib.io/file-write	function	stdlib/io.tl	2989	1	ordinary	-	-	-
+decl	function:stdlib.io/file-write-handle-status	function	stdlib/io.tl	2978	1	ordinary	-	-	-
+decl	function:stdlib.io/file-write-status	function	stdlib/io.tl	2362	3	unsafe	-	-	-
+decl	function:stdlib.io/file-write-unsupported-message	function	stdlib/io.tl	2837	1	ordinary	-	-	-
+decl	function:stdlib.io/float-bn-append-digit	function	stdlib/io.tl	1602	1	ordinary	-	-	-
+decl	function:stdlib.io/float-bn-bit-length	function	stdlib/io.tl	1771	1	ordinary	-	-	-
+decl	function:stdlib.io/float-decimal-digit-value	function	stdlib/io.tl	1594	1	ordinary	-	-	-
+decl	function:stdlib.io/float-decimal-digit?	function	stdlib/io.tl	1590	1	ordinary	-	-	-
+decl	function:stdlib.io/float-decimal-to-f64	function	stdlib/io.tl	2023	1	ordinary	-	-	-
+decl	function:stdlib.io/float-decimal-to-f64-exact	function	stdlib/io.tl	1965	1	ordinary	-	-	-
+decl	function:stdlib.io/float-exact-pow10	function	stdlib/io.tl	1952	1	ordinary	-	-	-
+decl	function:stdlib.io/float-exponent-char?	function	stdlib/io.tl	1598	1	ordinary	-	-	-
+decl	function:stdlib.io/float-parse-decimal	function	stdlib/io.tl	1623	1	ordinary	-	-	-
+decl	function:stdlib.io/float-parse-f64	function	stdlib/io.tl	2054	1	ordinary	-	-	-
+decl	function:stdlib.io/float-ratio-floor-log2	function	stdlib/io.tl	1781	1	ordinary	-	-	-
+decl	function:stdlib.io/float-round-div-u64	function	stdlib/io.tl	1807	1	ordinary	-	-	-
+decl	function:stdlib.io/float-round-f32-as-f64	function	stdlib/io.tl	2061	1	ordinary	-	-	-
+decl	function:stdlib.io/float-round-scaled-u64	function	stdlib/io.tl	1941	1	ordinary	-	-	-
+decl	function:stdlib.io/flush-stdout	function	stdlib/io.tl	2487	1	ordinary	-	-	-
+decl	function:stdlib.io/format-stderr-write-raw	function	stdlib/io.tl	1085	1	ordinary	-	-	-
+decl	function:stdlib.io/format-stdout-write-raw	function	stdlib/io.tl	1081	1	ordinary	-	-	-
+decl	function:stdlib.io/format-write-raw-FileHandle	function	stdlib/io.tl	2641	1	ordinary	-	-	-
+decl	function:stdlib.io/format-writer-register-FileHandle	function	stdlib/io.tl	2632	3	unsafe	-	-	-
+decl	function:stdlib.io/ftoa-msb-index	function	stdlib/io.tl	1759	1	ordinary	-	-	-
+decl	function:stdlib.io/invalid-path-error	function	stdlib/io.tl	2782	1	ordinary	-	-	-
 decl	function:stdlib.io/last-error-code	function	stdlib/io.tl	696	1	ordinary	-	-	-
 decl	function:stdlib.io/linux-exit	function	stdlib/io.tl	852	1	ordinary	-	-	-
 decl	function:stdlib.io/linux-ptr-arg	function	stdlib/io.tl	732	3	unsafe	-	-	-
@@ -464,12 +476,12 @@ decl	function:stdlib.io/linux-syscall-write	function	stdlib/io.tl	777	3	unsafe	-
 decl	function:stdlib.io/neg-status	function	stdlib/io.tl	967	1	ordinary	-	-	-
 decl	function:stdlib.io/open-flags-for-mode	function	stdlib/io.tl	959	1	ordinary	-	-	-
 decl	function:stdlib.io/open-mode	function	stdlib/io.tl	955	1	ordinary	-	-	-
-decl	function:stdlib.io/open-mode-code	function	stdlib/io.tl	2774	1	ordinary	-	-	-
+decl	function:stdlib.io/open-mode-code	function	stdlib/io.tl	2821	1	ordinary	-	-	-
 decl	function:stdlib.io/open-read-flags	function	stdlib/io.tl	939	1	ordinary	-	-	-
 decl	function:stdlib.io/open-write-append-flags	function	stdlib/io.tl	947	1	ordinary	-	-	-
 decl	function:stdlib.io/open-write-create-new-flags	function	stdlib/io.tl	951	1	ordinary	-	-	-
 decl	function:stdlib.io/open-write-truncate-flags	function	stdlib/io.tl	943	1	ordinary	-	-	-
-decl	function:stdlib.io/panic	function	stdlib/io.tl	2028	1	ordinary	-	-	-
+decl	function:stdlib.io/panic	function	stdlib/io.tl	2075	1	ordinary	-	-	-
 decl	function:stdlib.io/platform-access	function	stdlib/io.tl	931	3	unsafe	-	-	-
 decl	function:stdlib.io/platform-close	function	stdlib/io.tl	904	3	unsafe	-	-	-
 decl	function:stdlib.io/platform-exit	function	stdlib/io.tl	862	1	ordinary	-	-	-
@@ -478,89 +490,93 @@ decl	function:stdlib.io/platform-lseek	function	stdlib/io.tl	922	3	unsafe	-	-	-
 decl	function:stdlib.io/platform-open	function	stdlib/io.tl	876	3	unsafe	-	-	-
 decl	function:stdlib.io/platform-read	function	stdlib/io.tl	886	3	unsafe	-	-	-
 decl	function:stdlib.io/platform-write	function	stdlib/io.tl	895	3	unsafe	-	-	-
-decl	function:stdlib.io/print-error	function	stdlib/io.tl	2018	1	ordinary	-	-	-
-decl	function:stdlib.io/read-fd-to-byte-buf	function	stdlib/io.tl	2109	3	unsafe	-	-	-
-decl	function:stdlib.io/read-file	function	stdlib/io.tl	2142	1	ordinary	-	-	-
-decl	function:stdlib.io/read-file-or	function	stdlib/io.tl	3037	1	ordinary	-	-	-
-decl	function:stdlib.io/read-file-status	function	stdlib/io.tl	2116	1	ordinary	-	-	-
-decl	function:stdlib.io/read-stdin-bytes	function	stdlib/io.tl	2374	1	ordinary	-	-	-
-decl	function:stdlib.io/read-stdin-line	function	stdlib/io.tl	2406	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bool-error-or	function	stdlib/io.tl	2544	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bool-ok?	function	stdlib/io.tl	2532	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bool-value-or	function	stdlib/io.tl	2538	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bytes-error-or	function	stdlib/io.tl	2526	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bytes-ok?	function	stdlib/io.tl	2512	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bytes-value-or	function	stdlib/io.tl	2518	1	ordinary	-	-	-
-decl	function:stdlib.io/result-file-ok?	function	stdlib/io.tl	2625	1	ordinary	-	-	-
-decl	function:stdlib.io/result-string-error-or	function	stdlib/io.tl	2506	1	ordinary	-	-	-
-decl	function:stdlib.io/result-string-ok?	function	stdlib/io.tl	2494	1	ordinary	-	-	-
-decl	function:stdlib.io/result-string-value-or	function	stdlib/io.tl	2500	1	ordinary	-	-	-
-decl	function:stdlib.io/result-unit-error-or	function	stdlib/io.tl	2488	1	ordinary	-	-	-
-decl	function:stdlib.io/result-unit-ok?	function	stdlib/io.tl	2482	1	ordinary	-	-	-
+decl	function:stdlib.io/print-check	function	stdlib/io.tl	1089	1	ordinary	-	-	-
+decl	function:stdlib.io/print-error	function	stdlib/io.tl	2065	1	ordinary	-	-	-
+decl	function:stdlib.io/print-lock-futex	function	stdlib/io.tl	1022	5	unsafe	-	-	-
+decl	function:stdlib.io/print-lock-wait	function	stdlib/io.tl	1035	1	ordinary	-	-	-
+decl	function:stdlib.io/read-fd-to-byte-buf	function	stdlib/io.tl	2156	3	unsafe	-	-	-
+decl	function:stdlib.io/read-file	function	stdlib/io.tl	2189	1	ordinary	-	-	-
+decl	function:stdlib.io/read-file-or	function	stdlib/io.tl	3084	1	ordinary	-	-	-
+decl	function:stdlib.io/read-file-status	function	stdlib/io.tl	2163	1	ordinary	-	-	-
+decl	function:stdlib.io/read-stdin-bytes	function	stdlib/io.tl	2421	1	ordinary	-	-	-
+decl	function:stdlib.io/read-stdin-line	function	stdlib/io.tl	2453	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bool-error-or	function	stdlib/io.tl	2591	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bool-ok?	function	stdlib/io.tl	2579	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bool-value-or	function	stdlib/io.tl	2585	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bytes-error-or	function	stdlib/io.tl	2573	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bytes-ok?	function	stdlib/io.tl	2559	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bytes-value-or	function	stdlib/io.tl	2565	1	ordinary	-	-	-
+decl	function:stdlib.io/result-file-ok?	function	stdlib/io.tl	2672	1	ordinary	-	-	-
+decl	function:stdlib.io/result-string-error-or	function	stdlib/io.tl	2553	1	ordinary	-	-	-
+decl	function:stdlib.io/result-string-ok?	function	stdlib/io.tl	2541	1	ordinary	-	-	-
+decl	function:stdlib.io/result-string-value-or	function	stdlib/io.tl	2547	1	ordinary	-	-	-
+decl	function:stdlib.io/result-unit-error-or	function	stdlib/io.tl	2535	1	ordinary	-	-	-
+decl	function:stdlib.io/result-unit-ok?	function	stdlib/io.tl	2529	1	ordinary	-	-	-
 decl	function:stdlib.io/set-error-code	function	stdlib/io.tl	679	1	ordinary	-	-	-
-decl	function:stdlib.io/status-expected-absence?	function	stdlib/io.tl	2724	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3108	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3118	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-at-eof?	function	stdlib/io.tl	3066	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-eof?	function	stdlib/io.tl	2433	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-buffer	function	stdlib/io.tl	3058	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-bytes	function	stdlib/io.tl	3080	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-eof?	function	stdlib/io.tl	3062	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	3074	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3104	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3086	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3096	1	ordinary	-	-	-
+decl	function:stdlib.io/status-expected-absence?	function	stdlib/io.tl	2771	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3155	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3165	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-at-eof?	function	stdlib/io.tl	3113	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-eof?	function	stdlib/io.tl	2480	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-buffer	function	stdlib/io.tl	3105	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-bytes	function	stdlib/io.tl	3127	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-eof?	function	stdlib/io.tl	3109	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	3121	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3151	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3133	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3143	1	ordinary	-	-	-
 decl	function:stdlib.io/string-const-ptr	function	stdlib/io.tl	559	1	ordinary	-	-	-
-decl	function:stdlib.io/try-append-file	function	stdlib/io.tl	3025	1	ordinary	-	-	-
-decl	function:stdlib.io/try-file-exists?	function	stdlib/io.tl	3007	1	ordinary	-	-	-
-decl	function:stdlib.io/try-read-fd-to-byte-buf	function	stdlib/io.tl	2059	3	unsafe	-	-	-
-decl	function:stdlib.io/try-read-file	function	stdlib/io.tl	2971	1	ordinary	-	-	-
-decl	function:stdlib.io/try-write-file	function	stdlib/io.tl	2992	1	ordinary	-	-	-
+decl	function:stdlib.io/try-append-file	function	stdlib/io.tl	3072	1	ordinary	-	-	-
+decl	function:stdlib.io/try-file-exists?	function	stdlib/io.tl	3054	1	ordinary	-	-	-
+decl	function:stdlib.io/try-read-fd-to-byte-buf	function	stdlib/io.tl	2106	3	unsafe	-	-	-
+decl	function:stdlib.io/try-read-file	function	stdlib/io.tl	3018	1	ordinary	-	-	-
+decl	function:stdlib.io/try-write-file	function	stdlib/io.tl	3039	1	ordinary	-	-	-
 decl	function:stdlib.io/write-all-fd-status	function	stdlib/io.tl	972	3	unsafe	-	-	-
-decl	function:stdlib.io/write-bytes-fd-status	function	stdlib/io.tl	999	3	unsafe	-	-	-
-decl	function:stdlib.io/write-file	function	stdlib/io.tl	2189	1	ordinary	-	-	-
-decl	function:stdlib.io/write-file-failure-message	function	stdlib/io.tl	2182	1	ordinary	-	-	-
-decl	function:stdlib.io/write-file-status	function	stdlib/io.tl	2173	1	ordinary	-	-	-
-decl	function:stdlib.io/write-path-status	function	stdlib/io.tl	2148	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-bool	function	stdlib/io.tl	1087	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-char	function	stdlib/io.tl	1093	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-f32	function	stdlib/io.tl	1081	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-f64	function	stdlib/io.tl	1075	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-piece	function	stdlib/io.tl	1049	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-signed	function	stdlib/io.tl	1063	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-unsigned	function	stdlib/io.tl	1069	1	ordinary	-	-	-
-decl	function:stdlib.io/write-string-fd-status	function	stdlib/io.tl	993	3	unsafe	-	-	-
+decl	function:stdlib.io/write-bytes-fd-status	function	stdlib/io.tl	1002	3	unsafe	-	-	-
+decl	function:stdlib.io/write-file	function	stdlib/io.tl	2236	1	ordinary	-	-	-
+decl	function:stdlib.io/write-file-failure-message	function	stdlib/io.tl	2229	1	ordinary	-	-	-
+decl	function:stdlib.io/write-file-status	function	stdlib/io.tl	2220	1	ordinary	-	-	-
+decl	function:stdlib.io/write-path-status	function	stdlib/io.tl	2195	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-bool	function	stdlib/io.tl	1167	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-char	function	stdlib/io.tl	1173	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-f32	function	stdlib/io.tl	1161	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-f64	function	stdlib/io.tl	1155	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-parts	function	stdlib/io.tl	1096	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-piece	function	stdlib/io.tl	1129	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-signed	function	stdlib/io.tl	1143	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-text	function	stdlib/io.tl	1059	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-unsigned	function	stdlib/io.tl	1149	1	ordinary	-	-	-
+decl	function:stdlib.io/write-string-fd-status	function	stdlib/io.tl	996	3	unsafe	-	-	-
 decl	macro:stdlib.io/array-const-ptr	macro	stdlib/io.tl	554	1	ordinary	-	-	-
 decl	macro:stdlib.io/array-ptr	macro	stdlib/io.tl	549	1	ordinary	-	-	-
-decl	macro:stdlib.io/eprint	macro	stdlib/io.tl	1264	1	ordinary	-	-	-
-decl	macro:stdlib.io/eprintln	macro	stdlib/io.tl	1334	1	ordinary	-	-	-
-decl	macro:stdlib.io/print	macro	stdlib/io.tl	1253	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-default-to-fd	macro	stdlib/io.tl	1099	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-dispatch	macro	stdlib/io.tl	1175	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-format	macro	stdlib/io.tl	1343	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-positional-to-fd	macro	stdlib/io.tl	1147	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-to-fd	macro	stdlib/io.tl	1166	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-to-fd-resolved	macro	stdlib/io.tl	1196	1	ordinary	-	-	-
-decl	macro:stdlib.io/println	macro	stdlib/io.tl	1322	1	ordinary	-	-	-
-decl	macro:stdlib.io/println-to-fd	macro	stdlib/io.tl	1275	1	ordinary	-	-	-
-decl	macro:stdlib.io/println-to-fd-resolved	macro	stdlib/io.tl	1282	1	ordinary	-	-	-
-decl	struct:stdlib.io/BigNum	struct	stdlib/io.tl	1347	1	ordinary	-	-	-
-decl	struct:stdlib.io/FileHandle	struct	stdlib/io.tl	2570	1	ordinary	-	-	-
-decl	struct:stdlib.io/FileRead	struct	stdlib/io.tl	2631	1	ordinary	-	-	-
-decl	struct:stdlib.io/StdinRead	struct	stdlib/io.tl	2641	1	ordinary	-	-	-
-decl	value:stdlib.io/ftoa-cap	value	stdlib/io.tl	1352	1	ordinary	-	-	-
-decl	value:stdlib.io/ftoa-mask32	value	stdlib/io.tl	1356	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-interrupted	value	stdlib/io.tl	2650	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-invalid	value	stdlib/io.tl	2678	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-io-error	value	stdlib/io.tl	2654	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-is-directory	value	stdlib/io.tl	2670	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-name-too-long	value	stdlib/io.tl	2682	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-not-directory	value	stdlib/io.tl	2666	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-not-found	value	stdlib/io.tl	2662	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-ok	value	stdlib/io.tl	2646	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-permission-denied	value	stdlib/io.tl	2658	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-unsupported	value	stdlib/io.tl	2674	1	ordinary	-	-	-
+decl	macro:stdlib.io/eprint	macro	stdlib/io.tl	1348	1	ordinary	-	-	-
+decl	macro:stdlib.io/eprintln	macro	stdlib/io.tl	1386	1	ordinary	-	-	-
+decl	macro:stdlib.io/print	macro	stdlib/io.tl	1344	1	ordinary	-	-	-
+decl	macro:stdlib.io/print-default-to-fd	macro	stdlib/io.tl	1179	1	ordinary	-	-	-
+decl	macro:stdlib.io/print-dispatch	macro	stdlib/io.tl	1248	1	ordinary	-	-	-
+decl	macro:stdlib.io/print-format	macro	stdlib/io.tl	1390	1	ordinary	-	-	-
+decl	macro:stdlib.io/print-positional-to-fd	macro	stdlib/io.tl	1227	1	ordinary	-	-	-
+decl	macro:stdlib.io/print-to-fd	macro	stdlib/io.tl	1287	1	ordinary	-	-	-
+decl	macro:stdlib.io/println	macro	stdlib/io.tl	1378	1	ordinary	-	-	-
+decl	macro:stdlib.io/println-to-fd	macro	stdlib/io.tl	1352	1	ordinary	-	-	-
+decl	struct:stdlib.io/BigNum	struct	stdlib/io.tl	1394	1	ordinary	-	-	-
+decl	struct:stdlib.io/FileHandle	struct	stdlib/io.tl	2617	1	ordinary	-	-	-
+decl	struct:stdlib.io/FileRead	struct	stdlib/io.tl	2678	1	ordinary	-	-	-
+decl	struct:stdlib.io/StdinRead	struct	stdlib/io.tl	2688	1	ordinary	-	-	-
+decl	value:stdlib.io/ftoa-cap	value	stdlib/io.tl	1399	1	ordinary	-	-	-
+decl	value:stdlib.io/ftoa-mask32	value	stdlib/io.tl	1403	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-interrupted	value	stdlib/io.tl	2697	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-invalid	value	stdlib/io.tl	2725	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-io-error	value	stdlib/io.tl	2701	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-is-directory	value	stdlib/io.tl	2717	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-name-too-long	value	stdlib/io.tl	2729	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-not-directory	value	stdlib/io.tl	2713	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-not-found	value	stdlib/io.tl	2709	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-ok	value	stdlib/io.tl	2693	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-permission-denied	value	stdlib/io.tl	2705	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-unsupported	value	stdlib/io.tl	2721	1	ordinary	-	-	-
 decl	value:stdlib.io/io-stdin-eof-state	value	stdlib/io.tl	533	1	ordinary	-	-	-
+decl	value:stdlib.io/print-lock-word	value	stdlib/io.tl	1010	1	ordinary	-	-	-
 extern-link	extern:stdlib.io/io-linux-error-word	tl_thread_local_word_addr
 operation	function:stdlib.io/arg	surface:<
 operation	function:stdlib.io/arg	surface:>=
@@ -860,14 +876,6 @@ operation	function:stdlib.io/float-round-f32-as-f64	surface:cast
 operation	function:stdlib.io/float-round-scaled-u64	surface:-
 operation	function:stdlib.io/float-round-scaled-u64	surface:>=
 operation	function:stdlib.io/float-round-scaled-u64	surface:if
-operation	function:stdlib.io/format-stderr-write-raw	surface:unsafe
-operation	function:stdlib.io/format-stdio-write-piece!	surface:=
-operation	function:stdlib.io/format-stdio-write-piece!	surface:>
-operation	function:stdlib.io/format-stdio-write-piece!	surface:begin
-operation	function:stdlib.io/format-stdio-write-piece!	surface:if
-operation	function:stdlib.io/format-stdio-write-piece!	surface:string-length
-operation	function:stdlib.io/format-stdio-write-piece!	surface:unsafe
-operation	function:stdlib.io/format-stdout-write-raw	surface:unsafe
 operation	function:stdlib.io/format-write-raw-FileHandle	surface:=
 operation	function:stdlib.io/format-write-raw-FileHandle	surface:begin
 operation	function:stdlib.io/format-write-raw-FileHandle	surface:if
@@ -933,9 +941,22 @@ operation	function:stdlib.io/platform-lseek	surface:unsafe
 operation	function:stdlib.io/platform-open	surface:unsafe
 operation	function:stdlib.io/platform-read	surface:unsafe
 operation	function:stdlib.io/platform-write	surface:unsafe
+operation	function:stdlib.io/print-check	surface:!=
+operation	function:stdlib.io/print-check	surface:begin
+operation	function:stdlib.io/print-check	surface:if
 operation	function:stdlib.io/print-error	surface:=
 operation	function:stdlib.io/print-error	surface:if
 operation	function:stdlib.io/print-error	surface:unsafe
+operation	function:stdlib.io/print-lock-futex	surface:begin
+operation	function:stdlib.io/print-lock-futex	surface:cast
+operation	function:stdlib.io/print-lock-futex	surface:ptr->int
+operation	function:stdlib.io/print-lock-futex	surface:ptr-addr-of
+operation	function:stdlib.io/print-lock-futex	surface:syscall
+operation	function:stdlib.io/print-lock-futex	surface:unsafe
+operation	function:stdlib.io/print-lock-wait	surface:atomic-cas!
+operation	function:stdlib.io/print-lock-wait	surface:begin
+operation	function:stdlib.io/print-lock-wait	surface:ptr-addr-of
+operation	function:stdlib.io/print-lock-wait	surface:unsafe
 operation	function:stdlib.io/read-fd-to-byte-buf	surface:unsafe
 operation	function:stdlib.io/read-file-status	surface:<
 operation	function:stdlib.io/read-file-status	surface:__tl_array-data
@@ -1011,6 +1032,7 @@ operation	function:stdlib.io/try-read-file	surface:ptr-cast
 operation	function:stdlib.io/try-read-file	surface:unsafe
 operation	function:stdlib.io/try-write-file	surface:=
 operation	function:stdlib.io/try-write-file	surface:if
+operation	function:stdlib.io/write-all-fd-status	surface:!=
 operation	function:stdlib.io/write-all-fd-status	surface:+
 operation	function:stdlib.io/write-all-fd-status	surface:-
 operation	function:stdlib.io/write-all-fd-status	surface:<
@@ -1031,10 +1053,36 @@ operation	function:stdlib.io/write-path-status	surface:if
 operation	function:stdlib.io/write-path-status	surface:ptr-cast
 operation	function:stdlib.io/write-path-status	surface:unsafe
 operation	function:stdlib.io/write-print-bool	surface:if
-operation	function:stdlib.io/write-print-piece	surface:=
+operation	function:stdlib.io/write-print-parts	surface:!=
+operation	function:stdlib.io/write-print-parts	surface:+
+operation	function:stdlib.io/write-print-parts	surface:<
+operation	function:stdlib.io/write-print-parts	surface:>
+operation	function:stdlib.io/write-print-parts	surface:ann
+operation	function:stdlib.io/write-print-parts	surface:array-length
+operation	function:stdlib.io/write-print-parts	surface:array-ref
+operation	function:stdlib.io/write-print-parts	surface:begin
+operation	function:stdlib.io/write-print-parts	surface:if
+operation	function:stdlib.io/write-print-parts	surface:make-array
+operation	function:stdlib.io/write-print-parts	surface:ptr-addr-of
+operation	function:stdlib.io/write-print-parts	surface:ptr-cast
+operation	function:stdlib.io/write-print-parts	surface:string-from-bytes
+operation	function:stdlib.io/write-print-parts	surface:string-length
+operation	function:stdlib.io/write-print-parts	surface:unsafe
+operation	function:stdlib.io/write-print-parts	surface:while
+operation	function:stdlib.io/write-print-piece	surface:array
 operation	function:stdlib.io/write-print-piece	surface:begin
 operation	function:stdlib.io/write-print-piece	surface:if
+operation	function:stdlib.io/write-print-piece	surface:string-from-bytes
+operation	function:stdlib.io/write-print-piece	surface:string-length
 operation	function:stdlib.io/write-print-piece	surface:unsafe
+operation	function:stdlib.io/write-print-text	surface:!=
+operation	function:stdlib.io/write-print-text	surface:atomic-cas!
+operation	function:stdlib.io/write-print-text	surface:atomic-fetch-add!
+operation	function:stdlib.io/write-print-text	surface:atomic-store!
+operation	function:stdlib.io/write-print-text	surface:begin
+operation	function:stdlib.io/write-print-text	surface:if
+operation	function:stdlib.io/write-print-text	surface:ptr-addr-of
+operation	function:stdlib.io/write-print-text	surface:unsafe
 operation	function:stdlib.io/write-string-fd-status	surface:string-length
 operation	function:stdlib.io/write-string-fd-status	surface:unsafe
 operation	macro:stdlib.io/array-const-ptr	surface:quasiquote
@@ -1044,27 +1092,28 @@ operation	macro:stdlib.io/eprintln	surface:quasiquote
 operation	macro:stdlib.io/print	surface:quasiquote
 operation	macro:stdlib.io/print-default-to-fd	surface:if
 operation	macro:stdlib.io/print-default-to-fd	surface:quasiquote
+operation	macro:stdlib.io/print-dispatch	surface:begin
+operation	macro:stdlib.io/print-dispatch	surface:if
 operation	macro:stdlib.io/print-dispatch	surface:quasiquote
 operation	macro:stdlib.io/print-format	surface:quasiquote
 operation	macro:stdlib.io/print-positional-to-fd	surface:if
+operation	macro:stdlib.io/print-to-fd	surface:!=
+operation	macro:stdlib.io/print-to-fd	surface:+
+operation	macro:stdlib.io/print-to-fd	surface:<
+operation	macro:stdlib.io/print-to-fd	surface:=
+operation	macro:stdlib.io/print-to-fd	surface:begin
+operation	macro:stdlib.io/print-to-fd	surface:if
 operation	macro:stdlib.io/print-to-fd	surface:quasiquote
-operation	macro:stdlib.io/print-to-fd-resolved	surface:!=
-operation	macro:stdlib.io/print-to-fd-resolved	surface:+
-operation	macro:stdlib.io/print-to-fd-resolved	surface:<
-operation	macro:stdlib.io/print-to-fd-resolved	surface:=
-operation	macro:stdlib.io/print-to-fd-resolved	surface:begin
-operation	macro:stdlib.io/print-to-fd-resolved	surface:if
-operation	macro:stdlib.io/print-to-fd-resolved	surface:quasiquote
-operation	macro:stdlib.io/print-to-fd-resolved	surface:while
+operation	macro:stdlib.io/print-to-fd	surface:while
 operation	macro:stdlib.io/println	surface:quasiquote
+operation	macro:stdlib.io/println-to-fd	surface:-
+operation	macro:stdlib.io/println-to-fd	surface:=
+operation	macro:stdlib.io/println-to-fd	surface:>
+operation	macro:stdlib.io/println-to-fd	surface:begin
+operation	macro:stdlib.io/println-to-fd	surface:if
 operation	macro:stdlib.io/println-to-fd	surface:quasiquote
-operation	macro:stdlib.io/println-to-fd-resolved	surface:-
-operation	macro:stdlib.io/println-to-fd-resolved	surface:=
-operation	macro:stdlib.io/println-to-fd-resolved	surface:>
-operation	macro:stdlib.io/println-to-fd-resolved	surface:begin
-operation	macro:stdlib.io/println-to-fd-resolved	surface:if
-operation	macro:stdlib.io/println-to-fd-resolved	surface:quasiquote
-operation	macro:stdlib.io/println-to-fd-resolved	surface:while
+operation	macro:stdlib.io/println-to-fd	surface:while
+reaches-operation	function:stdlib.io/append-file	surface:!=
 reaches-operation	function:stdlib.io/append-file	surface:*
 reaches-operation	function:stdlib.io/append-file	surface:+
 reaches-operation	function:stdlib.io/append-file	surface:-
@@ -1094,6 +1143,7 @@ reaches-operation	function:stdlib.io/append-file	surface:string-length
 reaches-operation	function:stdlib.io/append-file	surface:syscall
 reaches-operation	function:stdlib.io/append-file	surface:unsafe
 reaches-operation	function:stdlib.io/append-file	surface:while
+reaches-operation	function:stdlib.io/append-file-status	surface:!=
 reaches-operation	function:stdlib.io/append-file-status	surface:+
 reaches-operation	function:stdlib.io/append-file-status	surface:-
 reaches-operation	function:stdlib.io/append-file-status	surface:<
@@ -1115,6 +1165,7 @@ reaches-operation	function:stdlib.io/append-file-status	surface:string-length
 reaches-operation	function:stdlib.io/append-file-status	surface:syscall
 reaches-operation	function:stdlib.io/append-file-status	surface:unsafe
 reaches-operation	function:stdlib.io/append-file-status	surface:while
+reaches-operation	function:stdlib.io/arg	surface:!=
 reaches-operation	function:stdlib.io/arg	surface:+
 reaches-operation	function:stdlib.io/arg	surface:-
 reaches-operation	function:stdlib.io/arg	surface:<
@@ -1278,6 +1329,7 @@ reaches-operation	function:stdlib.io/copy-path	surface:string-from-bytes
 reaches-operation	function:stdlib.io/copy-path	surface:unsafe
 reaches-operation	function:stdlib.io/empty-path?	surface:=
 reaches-operation	function:stdlib.io/empty-path?	surface:string-length
+reaches-operation	function:stdlib.io/error	surface:!=
 reaches-operation	function:stdlib.io/error	surface:+
 reaches-operation	function:stdlib.io/error	surface:-
 reaches-operation	function:stdlib.io/error	surface:<
@@ -1412,6 +1464,7 @@ reaches-operation	function:stdlib.io/file-exists-status	surface:string-data
 reaches-operation	function:stdlib.io/file-exists-status	surface:string-length
 reaches-operation	function:stdlib.io/file-exists-status	surface:syscall
 reaches-operation	function:stdlib.io/file-exists-status	surface:unsafe
+reaches-operation	function:stdlib.io/file-exists?	surface:!=
 reaches-operation	function:stdlib.io/file-exists?	surface:+
 reaches-operation	function:stdlib.io/file-exists?	surface:-
 reaches-operation	function:stdlib.io/file-exists?	surface:<
@@ -2043,34 +2096,20 @@ reaches-operation	function:stdlib.io/float-round-scaled-u64	surface:not
 reaches-operation	function:stdlib.io/float-round-scaled-u64	surface:shl
 reaches-operation	function:stdlib.io/float-round-scaled-u64	surface:shr
 reaches-operation	function:stdlib.io/float-round-scaled-u64	surface:while
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:+
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:-
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:<
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:=
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:>
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:>=
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:begin
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:cast
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:if
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:ptr->int
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:ptr-cast
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:ptr-offset
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:ptr-read
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:ptr-write!
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:string-data
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:string-length
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:syscall
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:unsafe
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:while
+reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:!=
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:+
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:-
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:<
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:=
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:>=
+reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:atomic-cas!
+reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:atomic-store!
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:begin
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:cast
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:if
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:ptr->int
+reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:ptr-cast
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:ptr-offset
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:ptr-read
@@ -2080,53 +2119,20 @@ reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:string-leng
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:syscall
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:unsafe
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:while
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:+
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:-
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:<
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:=
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:>
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:>=
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:begin
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:cast
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:if
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:ptr->int
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:ptr-cast
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:ptr-offset
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:ptr-read
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:ptr-write!
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:string-data
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:string-length
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:syscall
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:unsafe
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:while
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:+
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:-
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:<
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:=
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:>
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:>=
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:begin
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:cast
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:if
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:ptr->int
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:ptr-cast
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:ptr-offset
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:ptr-read
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:ptr-write!
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:string-data
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:string-length
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:syscall
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:unsafe
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:while
+reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:!=
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:+
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:-
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:<
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:=
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:>=
+reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:atomic-cas!
+reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:atomic-store!
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:begin
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:cast
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:if
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:ptr->int
+reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:ptr-cast
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:ptr-offset
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:ptr-read
@@ -2285,6 +2291,7 @@ reaches-operation	function:stdlib.io/linux-syscall-write	surface:unsafe
 reaches-operation	function:stdlib.io/neg-status	surface:-
 reaches-operation	function:stdlib.io/open-flags-for-mode	surface:=
 reaches-operation	function:stdlib.io/open-flags-for-mode	surface:if
+reaches-operation	function:stdlib.io/panic	surface:!=
 reaches-operation	function:stdlib.io/panic	surface:+
 reaches-operation	function:stdlib.io/panic	surface:-
 reaches-operation	function:stdlib.io/panic	surface:<
@@ -2371,6 +2378,12 @@ reaches-operation	function:stdlib.io/platform-write	surface:ptr->int
 reaches-operation	function:stdlib.io/platform-write	surface:ptr-write!
 reaches-operation	function:stdlib.io/platform-write	surface:syscall
 reaches-operation	function:stdlib.io/platform-write	surface:unsafe
+reaches-operation	function:stdlib.io/print-check	surface:!=
+reaches-operation	function:stdlib.io/print-check	surface:begin
+reaches-operation	function:stdlib.io/print-check	surface:if
+reaches-operation	function:stdlib.io/print-check	surface:syscall
+reaches-operation	function:stdlib.io/print-check	surface:unsafe
+reaches-operation	function:stdlib.io/print-error	surface:!=
 reaches-operation	function:stdlib.io/print-error	surface:+
 reaches-operation	function:stdlib.io/print-error	surface:-
 reaches-operation	function:stdlib.io/print-error	surface:<
@@ -2389,6 +2402,20 @@ reaches-operation	function:stdlib.io/print-error	surface:string-length
 reaches-operation	function:stdlib.io/print-error	surface:syscall
 reaches-operation	function:stdlib.io/print-error	surface:unsafe
 reaches-operation	function:stdlib.io/print-error	surface:while
+reaches-operation	function:stdlib.io/print-lock-futex	surface:begin
+reaches-operation	function:stdlib.io/print-lock-futex	surface:cast
+reaches-operation	function:stdlib.io/print-lock-futex	surface:ptr->int
+reaches-operation	function:stdlib.io/print-lock-futex	surface:ptr-addr-of
+reaches-operation	function:stdlib.io/print-lock-futex	surface:syscall
+reaches-operation	function:stdlib.io/print-lock-futex	surface:unsafe
+reaches-operation	function:stdlib.io/print-lock-wait	surface:atomic-cas!
+reaches-operation	function:stdlib.io/print-lock-wait	surface:begin
+reaches-operation	function:stdlib.io/print-lock-wait	surface:cast
+reaches-operation	function:stdlib.io/print-lock-wait	surface:ptr->int
+reaches-operation	function:stdlib.io/print-lock-wait	surface:ptr-addr-of
+reaches-operation	function:stdlib.io/print-lock-wait	surface:syscall
+reaches-operation	function:stdlib.io/print-lock-wait	surface:unsafe
+reaches-operation	function:stdlib.io/read-fd-to-byte-buf	surface:!=
 reaches-operation	function:stdlib.io/read-fd-to-byte-buf	surface:+
 reaches-operation	function:stdlib.io/read-fd-to-byte-buf	surface:-
 reaches-operation	function:stdlib.io/read-fd-to-byte-buf	surface:<
@@ -2418,6 +2445,7 @@ reaches-operation	function:stdlib.io/read-fd-to-byte-buf	surface:string-length
 reaches-operation	function:stdlib.io/read-fd-to-byte-buf	surface:syscall
 reaches-operation	function:stdlib.io/read-fd-to-byte-buf	surface:unsafe
 reaches-operation	function:stdlib.io/read-fd-to-byte-buf	surface:while
+reaches-operation	function:stdlib.io/read-file	surface:!=
 reaches-operation	function:stdlib.io/read-file	surface:+
 reaches-operation	function:stdlib.io/read-file	surface:-
 reaches-operation	function:stdlib.io/read-file	surface:<
@@ -2495,6 +2523,7 @@ reaches-operation	function:stdlib.io/read-file-status	surface:string-data
 reaches-operation	function:stdlib.io/read-file-status	surface:string-length
 reaches-operation	function:stdlib.io/read-file-status	surface:syscall
 reaches-operation	function:stdlib.io/read-file-status	surface:unsafe
+reaches-operation	function:stdlib.io/read-stdin-bytes	surface:!=
 reaches-operation	function:stdlib.io/read-stdin-bytes	surface:+
 reaches-operation	function:stdlib.io/read-stdin-bytes	surface:-
 reaches-operation	function:stdlib.io/read-stdin-bytes	surface:<
@@ -2518,6 +2547,7 @@ reaches-operation	function:stdlib.io/read-stdin-bytes	surface:string-length
 reaches-operation	function:stdlib.io/read-stdin-bytes	surface:syscall
 reaches-operation	function:stdlib.io/read-stdin-bytes	surface:unsafe
 reaches-operation	function:stdlib.io/read-stdin-bytes	surface:while
+reaches-operation	function:stdlib.io/read-stdin-line	surface:!=
 reaches-operation	function:stdlib.io/read-stdin-line	surface:+
 reaches-operation	function:stdlib.io/read-stdin-line	surface:-
 reaches-operation	function:stdlib.io/read-stdin-line	surface:<
@@ -2549,6 +2579,7 @@ reaches-operation	function:stdlib.io/set-error-code	surface:ptr-write!
 reaches-operation	function:stdlib.io/set-error-code	surface:unsafe
 reaches-operation	function:stdlib.io/status-expected-absence?	surface:=
 reaches-operation	function:stdlib.io/status-expected-absence?	surface:if
+reaches-operation	function:stdlib.io/stderr-write	surface:!=
 reaches-operation	function:stdlib.io/stderr-write	surface:+
 reaches-operation	function:stdlib.io/stderr-write	surface:-
 reaches-operation	function:stdlib.io/stderr-write	surface:<
@@ -2567,6 +2598,7 @@ reaches-operation	function:stdlib.io/stderr-write	surface:string-length
 reaches-operation	function:stdlib.io/stderr-write	surface:syscall
 reaches-operation	function:stdlib.io/stderr-write	surface:unsafe
 reaches-operation	function:stdlib.io/stderr-write	surface:while
+reaches-operation	function:stdlib.io/stderr-write-line	surface:!=
 reaches-operation	function:stdlib.io/stderr-write-line	surface:+
 reaches-operation	function:stdlib.io/stderr-write-line	surface:-
 reaches-operation	function:stdlib.io/stderr-write-line	surface:<
@@ -2587,6 +2619,7 @@ reaches-operation	function:stdlib.io/stderr-write-line	surface:unsafe
 reaches-operation	function:stdlib.io/stderr-write-line	surface:while
 reaches-operation	function:stdlib.io/stdin-at-eof?	surface:=
 reaches-operation	function:stdlib.io/stdin-eof?	surface:=
+reaches-operation	function:stdlib.io/stdin-read-bytes	surface:!=
 reaches-operation	function:stdlib.io/stdin-read-bytes	surface:+
 reaches-operation	function:stdlib.io/stdin-read-bytes	surface:-
 reaches-operation	function:stdlib.io/stdin-read-bytes	surface:<
@@ -2610,6 +2643,7 @@ reaches-operation	function:stdlib.io/stdin-read-bytes	surface:string-length
 reaches-operation	function:stdlib.io/stdin-read-bytes	surface:syscall
 reaches-operation	function:stdlib.io/stdin-read-bytes	surface:unsafe
 reaches-operation	function:stdlib.io/stdin-read-bytes	surface:while
+reaches-operation	function:stdlib.io/stdin-read-line	surface:!=
 reaches-operation	function:stdlib.io/stdin-read-line	surface:+
 reaches-operation	function:stdlib.io/stdin-read-line	surface:-
 reaches-operation	function:stdlib.io/stdin-read-line	surface:<
@@ -2637,6 +2671,7 @@ reaches-operation	function:stdlib.io/stdin-read-line	surface:string-length
 reaches-operation	function:stdlib.io/stdin-read-line	surface:syscall
 reaches-operation	function:stdlib.io/stdin-read-line	surface:unsafe
 reaches-operation	function:stdlib.io/stdin-read-line	surface:while
+reaches-operation	function:stdlib.io/stdout-write	surface:!=
 reaches-operation	function:stdlib.io/stdout-write	surface:+
 reaches-operation	function:stdlib.io/stdout-write	surface:-
 reaches-operation	function:stdlib.io/stdout-write	surface:<
@@ -2655,6 +2690,7 @@ reaches-operation	function:stdlib.io/stdout-write	surface:string-length
 reaches-operation	function:stdlib.io/stdout-write	surface:syscall
 reaches-operation	function:stdlib.io/stdout-write	surface:unsafe
 reaches-operation	function:stdlib.io/stdout-write	surface:while
+reaches-operation	function:stdlib.io/stdout-write-line	surface:!=
 reaches-operation	function:stdlib.io/stdout-write-line	surface:+
 reaches-operation	function:stdlib.io/stdout-write-line	surface:-
 reaches-operation	function:stdlib.io/stdout-write-line	surface:<
@@ -2675,6 +2711,7 @@ reaches-operation	function:stdlib.io/stdout-write-line	surface:unsafe
 reaches-operation	function:stdlib.io/stdout-write-line	surface:while
 reaches-operation	function:stdlib.io/string-const-ptr	surface:string-data
 reaches-operation	function:stdlib.io/string-const-ptr	surface:unsafe
+reaches-operation	function:stdlib.io/try-append-file	surface:!=
 reaches-operation	function:stdlib.io/try-append-file	surface:+
 reaches-operation	function:stdlib.io/try-append-file	surface:-
 reaches-operation	function:stdlib.io/try-append-file	surface:<
@@ -2777,6 +2814,7 @@ reaches-operation	function:stdlib.io/try-read-file	surface:string-length
 reaches-operation	function:stdlib.io/try-read-file	surface:syscall
 reaches-operation	function:stdlib.io/try-read-file	surface:unsafe
 reaches-operation	function:stdlib.io/try-read-file	surface:while
+reaches-operation	function:stdlib.io/try-write-file	surface:!=
 reaches-operation	function:stdlib.io/try-write-file	surface:+
 reaches-operation	function:stdlib.io/try-write-file	surface:-
 reaches-operation	function:stdlib.io/try-write-file	surface:<
@@ -2800,6 +2838,7 @@ reaches-operation	function:stdlib.io/try-write-file	surface:string-length
 reaches-operation	function:stdlib.io/try-write-file	surface:syscall
 reaches-operation	function:stdlib.io/try-write-file	surface:unsafe
 reaches-operation	function:stdlib.io/try-write-file	surface:while
+reaches-operation	function:stdlib.io/write-all-fd-status	surface:!=
 reaches-operation	function:stdlib.io/write-all-fd-status	surface:+
 reaches-operation	function:stdlib.io/write-all-fd-status	surface:-
 reaches-operation	function:stdlib.io/write-all-fd-status	surface:<
@@ -2816,6 +2855,7 @@ reaches-operation	function:stdlib.io/write-all-fd-status	surface:ptr-write!
 reaches-operation	function:stdlib.io/write-all-fd-status	surface:syscall
 reaches-operation	function:stdlib.io/write-all-fd-status	surface:unsafe
 reaches-operation	function:stdlib.io/write-all-fd-status	surface:while
+reaches-operation	function:stdlib.io/write-bytes-fd-status	surface:!=
 reaches-operation	function:stdlib.io/write-bytes-fd-status	surface:+
 reaches-operation	function:stdlib.io/write-bytes-fd-status	surface:-
 reaches-operation	function:stdlib.io/write-bytes-fd-status	surface:<
@@ -2834,6 +2874,7 @@ reaches-operation	function:stdlib.io/write-bytes-fd-status	surface:string-length
 reaches-operation	function:stdlib.io/write-bytes-fd-status	surface:syscall
 reaches-operation	function:stdlib.io/write-bytes-fd-status	surface:unsafe
 reaches-operation	function:stdlib.io/write-bytes-fd-status	surface:while
+reaches-operation	function:stdlib.io/write-file	surface:!=
 reaches-operation	function:stdlib.io/write-file	surface:*
 reaches-operation	function:stdlib.io/write-file	surface:+
 reaches-operation	function:stdlib.io/write-file	surface:-
@@ -2886,6 +2927,7 @@ reaches-operation	function:stdlib.io/write-file-failure-message	surface:string-d
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:string-from-bytes
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:unsafe
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:while
+reaches-operation	function:stdlib.io/write-file-status	surface:!=
 reaches-operation	function:stdlib.io/write-file-status	surface:+
 reaches-operation	function:stdlib.io/write-file-status	surface:-
 reaches-operation	function:stdlib.io/write-file-status	surface:<
@@ -2907,6 +2949,7 @@ reaches-operation	function:stdlib.io/write-file-status	surface:string-length
 reaches-operation	function:stdlib.io/write-file-status	surface:syscall
 reaches-operation	function:stdlib.io/write-file-status	surface:unsafe
 reaches-operation	function:stdlib.io/write-file-status	surface:while
+reaches-operation	function:stdlib.io/write-path-status	surface:!=
 reaches-operation	function:stdlib.io/write-path-status	surface:+
 reaches-operation	function:stdlib.io/write-path-status	surface:-
 reaches-operation	function:stdlib.io/write-path-status	surface:<
@@ -2928,24 +2971,37 @@ reaches-operation	function:stdlib.io/write-path-status	surface:string-length
 reaches-operation	function:stdlib.io/write-path-status	surface:syscall
 reaches-operation	function:stdlib.io/write-path-status	surface:unsafe
 reaches-operation	function:stdlib.io/write-path-status	surface:while
+reaches-operation	function:stdlib.io/write-print-bool	surface:!=
 reaches-operation	function:stdlib.io/write-print-bool	surface:+
 reaches-operation	function:stdlib.io/write-print-bool	surface:-
 reaches-operation	function:stdlib.io/write-print-bool	surface:<
 reaches-operation	function:stdlib.io/write-print-bool	surface:=
+reaches-operation	function:stdlib.io/write-print-bool	surface:>
 reaches-operation	function:stdlib.io/write-print-bool	surface:>=
+reaches-operation	function:stdlib.io/write-print-bool	surface:ann
+reaches-operation	function:stdlib.io/write-print-bool	surface:array
+reaches-operation	function:stdlib.io/write-print-bool	surface:array-length
+reaches-operation	function:stdlib.io/write-print-bool	surface:array-ref
+reaches-operation	function:stdlib.io/write-print-bool	surface:atomic-cas!
+reaches-operation	function:stdlib.io/write-print-bool	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/write-print-bool	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-bool	surface:begin
 reaches-operation	function:stdlib.io/write-print-bool	surface:cast
 reaches-operation	function:stdlib.io/write-print-bool	surface:if
+reaches-operation	function:stdlib.io/write-print-bool	surface:make-array
 reaches-operation	function:stdlib.io/write-print-bool	surface:ptr->int
+reaches-operation	function:stdlib.io/write-print-bool	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-bool	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-bool	surface:ptr-offset
 reaches-operation	function:stdlib.io/write-print-bool	surface:ptr-read
 reaches-operation	function:stdlib.io/write-print-bool	surface:ptr-write!
 reaches-operation	function:stdlib.io/write-print-bool	surface:string-data
+reaches-operation	function:stdlib.io/write-print-bool	surface:string-from-bytes
 reaches-operation	function:stdlib.io/write-print-bool	surface:string-length
 reaches-operation	function:stdlib.io/write-print-bool	surface:syscall
 reaches-operation	function:stdlib.io/write-print-bool	surface:unsafe
 reaches-operation	function:stdlib.io/write-print-bool	surface:while
+reaches-operation	function:stdlib.io/write-print-char	surface:!=
 reaches-operation	function:stdlib.io/write-print-char	surface:+
 reaches-operation	function:stdlib.io/write-print-char	surface:-
 reaches-operation	function:stdlib.io/write-print-char	surface:<
@@ -2954,10 +3010,19 @@ reaches-operation	function:stdlib.io/write-print-char	surface:=
 reaches-operation	function:stdlib.io/write-print-char	surface:>
 reaches-operation	function:stdlib.io/write-print-char	surface:>=
 reaches-operation	function:stdlib.io/write-print-char	surface:__tl_string_length
+reaches-operation	function:stdlib.io/write-print-char	surface:ann
+reaches-operation	function:stdlib.io/write-print-char	surface:array
+reaches-operation	function:stdlib.io/write-print-char	surface:array-length
+reaches-operation	function:stdlib.io/write-print-char	surface:array-ref
+reaches-operation	function:stdlib.io/write-print-char	surface:atomic-cas!
+reaches-operation	function:stdlib.io/write-print-char	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/write-print-char	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-char	surface:begin
 reaches-operation	function:stdlib.io/write-print-char	surface:cast
 reaches-operation	function:stdlib.io/write-print-char	surface:if
+reaches-operation	function:stdlib.io/write-print-char	surface:make-array
 reaches-operation	function:stdlib.io/write-print-char	surface:ptr->int
+reaches-operation	function:stdlib.io/write-print-char	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-char	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-char	surface:ptr-offset
 reaches-operation	function:stdlib.io/write-print-char	surface:ptr-read
@@ -2968,6 +3033,7 @@ reaches-operation	function:stdlib.io/write-print-char	surface:string-length
 reaches-operation	function:stdlib.io/write-print-char	surface:syscall
 reaches-operation	function:stdlib.io/write-print-char	surface:unsafe
 reaches-operation	function:stdlib.io/write-print-char	surface:while
+reaches-operation	function:stdlib.io/write-print-f32	surface:!=
 reaches-operation	function:stdlib.io/write-print-f32	surface:%
 reaches-operation	function:stdlib.io/write-print-f32	surface:*
 reaches-operation	function:stdlib.io/write-print-f32	surface:+
@@ -2983,15 +3049,22 @@ reaches-operation	function:stdlib.io/write-print-f32	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/write-print-f32	surface:__tl_float_to_bits
 reaches-operation	function:stdlib.io/write-print-f32	surface:__tl_make-array
 reaches-operation	function:stdlib.io/write-print-f32	surface:__tl_string_length
+reaches-operation	function:stdlib.io/write-print-f32	surface:ann
+reaches-operation	function:stdlib.io/write-print-f32	surface:array
 reaches-operation	function:stdlib.io/write-print-f32	surface:array-length
 reaches-operation	function:stdlib.io/write-print-f32	surface:array-ref
+reaches-operation	function:stdlib.io/write-print-f32	surface:atomic-cas!
+reaches-operation	function:stdlib.io/write-print-f32	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/write-print-f32	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-f32	surface:begin
 reaches-operation	function:stdlib.io/write-print-f32	surface:bit-and
 reaches-operation	function:stdlib.io/write-print-f32	surface:bit-or
 reaches-operation	function:stdlib.io/write-print-f32	surface:cast
 reaches-operation	function:stdlib.io/write-print-f32	surface:if
+reaches-operation	function:stdlib.io/write-print-f32	surface:make-array
 reaches-operation	function:stdlib.io/write-print-f32	surface:not
 reaches-operation	function:stdlib.io/write-print-f32	surface:ptr->int
+reaches-operation	function:stdlib.io/write-print-f32	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-f32	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-f32	surface:ptr-offset
 reaches-operation	function:stdlib.io/write-print-f32	surface:ptr-read
@@ -3005,6 +3078,7 @@ reaches-operation	function:stdlib.io/write-print-f32	surface:string-length
 reaches-operation	function:stdlib.io/write-print-f32	surface:syscall
 reaches-operation	function:stdlib.io/write-print-f32	surface:unsafe
 reaches-operation	function:stdlib.io/write-print-f32	surface:while
+reaches-operation	function:stdlib.io/write-print-f64	surface:!=
 reaches-operation	function:stdlib.io/write-print-f64	surface:%
 reaches-operation	function:stdlib.io/write-print-f64	surface:*
 reaches-operation	function:stdlib.io/write-print-f64	surface:+
@@ -3020,15 +3094,22 @@ reaches-operation	function:stdlib.io/write-print-f64	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/write-print-f64	surface:__tl_float_to_bits
 reaches-operation	function:stdlib.io/write-print-f64	surface:__tl_make-array
 reaches-operation	function:stdlib.io/write-print-f64	surface:__tl_string_length
+reaches-operation	function:stdlib.io/write-print-f64	surface:ann
+reaches-operation	function:stdlib.io/write-print-f64	surface:array
 reaches-operation	function:stdlib.io/write-print-f64	surface:array-length
 reaches-operation	function:stdlib.io/write-print-f64	surface:array-ref
+reaches-operation	function:stdlib.io/write-print-f64	surface:atomic-cas!
+reaches-operation	function:stdlib.io/write-print-f64	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/write-print-f64	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-f64	surface:begin
 reaches-operation	function:stdlib.io/write-print-f64	surface:bit-and
 reaches-operation	function:stdlib.io/write-print-f64	surface:bit-or
 reaches-operation	function:stdlib.io/write-print-f64	surface:cast
 reaches-operation	function:stdlib.io/write-print-f64	surface:if
+reaches-operation	function:stdlib.io/write-print-f64	surface:make-array
 reaches-operation	function:stdlib.io/write-print-f64	surface:not
 reaches-operation	function:stdlib.io/write-print-f64	surface:ptr->int
+reaches-operation	function:stdlib.io/write-print-f64	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-f64	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-f64	surface:ptr-offset
 reaches-operation	function:stdlib.io/write-print-f64	surface:ptr-read
@@ -3042,24 +3123,66 @@ reaches-operation	function:stdlib.io/write-print-f64	surface:string-length
 reaches-operation	function:stdlib.io/write-print-f64	surface:syscall
 reaches-operation	function:stdlib.io/write-print-f64	surface:unsafe
 reaches-operation	function:stdlib.io/write-print-f64	surface:while
+reaches-operation	function:stdlib.io/write-print-parts	surface:!=
+reaches-operation	function:stdlib.io/write-print-parts	surface:+
+reaches-operation	function:stdlib.io/write-print-parts	surface:-
+reaches-operation	function:stdlib.io/write-print-parts	surface:<
+reaches-operation	function:stdlib.io/write-print-parts	surface:=
+reaches-operation	function:stdlib.io/write-print-parts	surface:>
+reaches-operation	function:stdlib.io/write-print-parts	surface:>=
+reaches-operation	function:stdlib.io/write-print-parts	surface:ann
+reaches-operation	function:stdlib.io/write-print-parts	surface:array-length
+reaches-operation	function:stdlib.io/write-print-parts	surface:array-ref
+reaches-operation	function:stdlib.io/write-print-parts	surface:atomic-cas!
+reaches-operation	function:stdlib.io/write-print-parts	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/write-print-parts	surface:atomic-store!
+reaches-operation	function:stdlib.io/write-print-parts	surface:begin
+reaches-operation	function:stdlib.io/write-print-parts	surface:cast
+reaches-operation	function:stdlib.io/write-print-parts	surface:if
+reaches-operation	function:stdlib.io/write-print-parts	surface:make-array
+reaches-operation	function:stdlib.io/write-print-parts	surface:ptr->int
+reaches-operation	function:stdlib.io/write-print-parts	surface:ptr-addr-of
+reaches-operation	function:stdlib.io/write-print-parts	surface:ptr-cast
+reaches-operation	function:stdlib.io/write-print-parts	surface:ptr-offset
+reaches-operation	function:stdlib.io/write-print-parts	surface:ptr-read
+reaches-operation	function:stdlib.io/write-print-parts	surface:ptr-write!
+reaches-operation	function:stdlib.io/write-print-parts	surface:string-data
+reaches-operation	function:stdlib.io/write-print-parts	surface:string-from-bytes
+reaches-operation	function:stdlib.io/write-print-parts	surface:string-length
+reaches-operation	function:stdlib.io/write-print-parts	surface:syscall
+reaches-operation	function:stdlib.io/write-print-parts	surface:unsafe
+reaches-operation	function:stdlib.io/write-print-parts	surface:while
+reaches-operation	function:stdlib.io/write-print-piece	surface:!=
 reaches-operation	function:stdlib.io/write-print-piece	surface:+
 reaches-operation	function:stdlib.io/write-print-piece	surface:-
 reaches-operation	function:stdlib.io/write-print-piece	surface:<
 reaches-operation	function:stdlib.io/write-print-piece	surface:=
+reaches-operation	function:stdlib.io/write-print-piece	surface:>
 reaches-operation	function:stdlib.io/write-print-piece	surface:>=
+reaches-operation	function:stdlib.io/write-print-piece	surface:ann
+reaches-operation	function:stdlib.io/write-print-piece	surface:array
+reaches-operation	function:stdlib.io/write-print-piece	surface:array-length
+reaches-operation	function:stdlib.io/write-print-piece	surface:array-ref
+reaches-operation	function:stdlib.io/write-print-piece	surface:atomic-cas!
+reaches-operation	function:stdlib.io/write-print-piece	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/write-print-piece	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-piece	surface:begin
 reaches-operation	function:stdlib.io/write-print-piece	surface:cast
 reaches-operation	function:stdlib.io/write-print-piece	surface:if
+reaches-operation	function:stdlib.io/write-print-piece	surface:make-array
 reaches-operation	function:stdlib.io/write-print-piece	surface:ptr->int
+reaches-operation	function:stdlib.io/write-print-piece	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-piece	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-piece	surface:ptr-offset
 reaches-operation	function:stdlib.io/write-print-piece	surface:ptr-read
 reaches-operation	function:stdlib.io/write-print-piece	surface:ptr-write!
 reaches-operation	function:stdlib.io/write-print-piece	surface:string-data
+reaches-operation	function:stdlib.io/write-print-piece	surface:string-from-bytes
 reaches-operation	function:stdlib.io/write-print-piece	surface:string-length
 reaches-operation	function:stdlib.io/write-print-piece	surface:syscall
 reaches-operation	function:stdlib.io/write-print-piece	surface:unsafe
 reaches-operation	function:stdlib.io/write-print-piece	surface:while
+reaches-operation	function:stdlib.io/write-print-signed	surface:!=
 reaches-operation	function:stdlib.io/write-print-signed	surface:*
 reaches-operation	function:stdlib.io/write-print-signed	surface:+
 reaches-operation	function:stdlib.io/write-print-signed	surface:-
@@ -3068,10 +3191,19 @@ reaches-operation	function:stdlib.io/write-print-signed	surface:<
 reaches-operation	function:stdlib.io/write-print-signed	surface:=
 reaches-operation	function:stdlib.io/write-print-signed	surface:>
 reaches-operation	function:stdlib.io/write-print-signed	surface:>=
+reaches-operation	function:stdlib.io/write-print-signed	surface:ann
+reaches-operation	function:stdlib.io/write-print-signed	surface:array
+reaches-operation	function:stdlib.io/write-print-signed	surface:array-length
+reaches-operation	function:stdlib.io/write-print-signed	surface:array-ref
+reaches-operation	function:stdlib.io/write-print-signed	surface:atomic-cas!
+reaches-operation	function:stdlib.io/write-print-signed	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/write-print-signed	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-signed	surface:begin
 reaches-operation	function:stdlib.io/write-print-signed	surface:cast
 reaches-operation	function:stdlib.io/write-print-signed	surface:if
+reaches-operation	function:stdlib.io/write-print-signed	surface:make-array
 reaches-operation	function:stdlib.io/write-print-signed	surface:ptr->int
+reaches-operation	function:stdlib.io/write-print-signed	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-signed	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-signed	surface:ptr-offset
 reaches-operation	function:stdlib.io/write-print-signed	surface:ptr-read
@@ -3082,17 +3214,51 @@ reaches-operation	function:stdlib.io/write-print-signed	surface:string-length
 reaches-operation	function:stdlib.io/write-print-signed	surface:syscall
 reaches-operation	function:stdlib.io/write-print-signed	surface:unsafe
 reaches-operation	function:stdlib.io/write-print-signed	surface:while
+reaches-operation	function:stdlib.io/write-print-text	surface:!=
+reaches-operation	function:stdlib.io/write-print-text	surface:+
+reaches-operation	function:stdlib.io/write-print-text	surface:-
+reaches-operation	function:stdlib.io/write-print-text	surface:<
+reaches-operation	function:stdlib.io/write-print-text	surface:=
+reaches-operation	function:stdlib.io/write-print-text	surface:>=
+reaches-operation	function:stdlib.io/write-print-text	surface:atomic-cas!
+reaches-operation	function:stdlib.io/write-print-text	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/write-print-text	surface:atomic-store!
+reaches-operation	function:stdlib.io/write-print-text	surface:begin
+reaches-operation	function:stdlib.io/write-print-text	surface:cast
+reaches-operation	function:stdlib.io/write-print-text	surface:if
+reaches-operation	function:stdlib.io/write-print-text	surface:ptr->int
+reaches-operation	function:stdlib.io/write-print-text	surface:ptr-addr-of
+reaches-operation	function:stdlib.io/write-print-text	surface:ptr-cast
+reaches-operation	function:stdlib.io/write-print-text	surface:ptr-offset
+reaches-operation	function:stdlib.io/write-print-text	surface:ptr-read
+reaches-operation	function:stdlib.io/write-print-text	surface:ptr-write!
+reaches-operation	function:stdlib.io/write-print-text	surface:string-data
+reaches-operation	function:stdlib.io/write-print-text	surface:string-length
+reaches-operation	function:stdlib.io/write-print-text	surface:syscall
+reaches-operation	function:stdlib.io/write-print-text	surface:unsafe
+reaches-operation	function:stdlib.io/write-print-text	surface:while
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:!=
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:*
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:+
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:-
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:/
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:<
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:=
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:>
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:>=
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:ann
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:array
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:array-length
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:array-ref
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:atomic-cas!
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:begin
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:cast
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:if
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:make-array
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:ptr->int
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:ptr-offset
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:ptr-read
@@ -3103,6 +3269,7 @@ reaches-operation	function:stdlib.io/write-print-unsigned	surface:string-length
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:syscall
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:unsafe
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:while
+reaches-operation	function:stdlib.io/write-string-fd-status	surface:!=
 reaches-operation	function:stdlib.io/write-string-fd-status	surface:+
 reaches-operation	function:stdlib.io/write-string-fd-status	surface:-
 reaches-operation	function:stdlib.io/write-string-fd-status	surface:<
@@ -3128,6 +3295,8 @@ reaches-operation	macro:stdlib.io/eprintln	surface:quasiquote
 reaches-operation	macro:stdlib.io/print	surface:quasiquote
 reaches-operation	macro:stdlib.io/print-default-to-fd	surface:if
 reaches-operation	macro:stdlib.io/print-default-to-fd	surface:quasiquote
+reaches-operation	macro:stdlib.io/print-dispatch	surface:begin
+reaches-operation	macro:stdlib.io/print-dispatch	surface:if
 reaches-operation	macro:stdlib.io/print-dispatch	surface:quasiquote
 reaches-operation	macro:stdlib.io/print-format	surface:quasiquote
 reaches-operation	macro:stdlib.io/print-positional-to-fd	surface:+
@@ -3148,36 +3317,34 @@ reaches-operation	macro:stdlib.io/print-positional-to-fd	surface:shr
 reaches-operation	macro:stdlib.io/print-positional-to-fd	surface:string-data
 reaches-operation	macro:stdlib.io/print-positional-to-fd	surface:unsafe
 reaches-operation	macro:stdlib.io/print-positional-to-fd	surface:while
+reaches-operation	macro:stdlib.io/print-to-fd	surface:!=
+reaches-operation	macro:stdlib.io/print-to-fd	surface:+
+reaches-operation	macro:stdlib.io/print-to-fd	surface:-
+reaches-operation	macro:stdlib.io/print-to-fd	surface:<
+reaches-operation	macro:stdlib.io/print-to-fd	surface:=
+reaches-operation	macro:stdlib.io/print-to-fd	surface:>=
+reaches-operation	macro:stdlib.io/print-to-fd	surface:__tl_string_length
+reaches-operation	macro:stdlib.io/print-to-fd	surface:begin
+reaches-operation	macro:stdlib.io/print-to-fd	surface:if
+reaches-operation	macro:stdlib.io/print-to-fd	surface:not
+reaches-operation	macro:stdlib.io/print-to-fd	surface:ptr->int
+reaches-operation	macro:stdlib.io/print-to-fd	surface:ptr-cast
+reaches-operation	macro:stdlib.io/print-to-fd	surface:ptr-offset
+reaches-operation	macro:stdlib.io/print-to-fd	surface:ptr-read
 reaches-operation	macro:stdlib.io/print-to-fd	surface:quasiquote
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:!=
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:+
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:-
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:<
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:=
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:>=
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:__tl_string_length
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:begin
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:if
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:not
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:ptr->int
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:ptr-cast
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:ptr-offset
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:ptr-read
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:quasiquote
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:return
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:shr
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:string-data
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:unsafe
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:while
+reaches-operation	macro:stdlib.io/print-to-fd	surface:return
+reaches-operation	macro:stdlib.io/print-to-fd	surface:shr
+reaches-operation	macro:stdlib.io/print-to-fd	surface:string-data
+reaches-operation	macro:stdlib.io/print-to-fd	surface:unsafe
+reaches-operation	macro:stdlib.io/print-to-fd	surface:while
 reaches-operation	macro:stdlib.io/println	surface:quasiquote
+reaches-operation	macro:stdlib.io/println-to-fd	surface:-
+reaches-operation	macro:stdlib.io/println-to-fd	surface:=
+reaches-operation	macro:stdlib.io/println-to-fd	surface:>
+reaches-operation	macro:stdlib.io/println-to-fd	surface:begin
+reaches-operation	macro:stdlib.io/println-to-fd	surface:if
 reaches-operation	macro:stdlib.io/println-to-fd	surface:quasiquote
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:-
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:=
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:>
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:begin
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:if
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:quasiquote
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:while
+reaches-operation	macro:stdlib.io/println-to-fd	surface:while
 reaches-operation	value:stdlib.io/io-stdin-eof-state	surface:__tl_make-array
 scc	enum:stdlib.io/IoError	enum:stdlib.io/IoError
 scc	enum:stdlib.io/IoFloatMaybeDecimal	enum:stdlib.io/IoFloatMaybeDecimal
@@ -3258,10 +3425,7 @@ scc	function:stdlib.io/float-round-div-u64	function:stdlib.io/float-round-div-u6
 scc	function:stdlib.io/float-round-f32-as-f64	function:stdlib.io/float-round-f32-as-f64
 scc	function:stdlib.io/float-round-scaled-u64	function:stdlib.io/float-round-scaled-u64
 scc	function:stdlib.io/flush-stdout	function:stdlib.io/flush-stdout
-scc	function:stdlib.io/format-stderr-write-piece!	function:stdlib.io/format-stderr-write-piece!
 scc	function:stdlib.io/format-stderr-write-raw	function:stdlib.io/format-stderr-write-raw
-scc	function:stdlib.io/format-stdio-write-piece!	function:stdlib.io/format-stdio-write-piece!
-scc	function:stdlib.io/format-stdout-write-piece!	function:stdlib.io/format-stdout-write-piece!
 scc	function:stdlib.io/format-stdout-write-raw	function:stdlib.io/format-stdout-write-raw
 scc	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.io/format-write-raw-FileHandle
 scc	function:stdlib.io/format-writer-register-FileHandle	function:stdlib.io/format-writer-register-FileHandle
@@ -3295,7 +3459,10 @@ scc	function:stdlib.io/platform-lseek	function:stdlib.io/platform-lseek
 scc	function:stdlib.io/platform-open	function:stdlib.io/platform-open
 scc	function:stdlib.io/platform-read	function:stdlib.io/platform-read
 scc	function:stdlib.io/platform-write	function:stdlib.io/platform-write
+scc	function:stdlib.io/print-check	function:stdlib.io/print-check
 scc	function:stdlib.io/print-error	function:stdlib.io/print-error
+scc	function:stdlib.io/print-lock-futex	function:stdlib.io/print-lock-futex
+scc	function:stdlib.io/print-lock-wait	function:stdlib.io/print-lock-wait
 scc	function:stdlib.io/read-fd-to-byte-buf	function:stdlib.io/read-fd-to-byte-buf
 scc	function:stdlib.io/read-file	function:stdlib.io/read-file
 scc	function:stdlib.io/read-file-or	function:stdlib.io/read-file-or
@@ -3343,8 +3510,10 @@ scc	function:stdlib.io/write-print-bool	function:stdlib.io/write-print-bool
 scc	function:stdlib.io/write-print-char	function:stdlib.io/write-print-char
 scc	function:stdlib.io/write-print-f32	function:stdlib.io/write-print-f32
 scc	function:stdlib.io/write-print-f64	function:stdlib.io/write-print-f64
+scc	function:stdlib.io/write-print-parts	function:stdlib.io/write-print-parts
 scc	function:stdlib.io/write-print-piece	function:stdlib.io/write-print-piece
 scc	function:stdlib.io/write-print-signed	function:stdlib.io/write-print-signed
+scc	function:stdlib.io/write-print-text	function:stdlib.io/write-print-text
 scc	function:stdlib.io/write-print-unsigned	function:stdlib.io/write-print-unsigned
 scc	function:stdlib.io/write-string-fd-status	function:stdlib.io/write-string-fd-status
 scc	macro:stdlib.io/array-const-ptr	macro:stdlib.io/array-const-ptr
@@ -3357,10 +3526,8 @@ scc	macro:stdlib.io/print-dispatch	macro:stdlib.io/print-dispatch
 scc	macro:stdlib.io/print-format	macro:stdlib.io/print-format
 scc	macro:stdlib.io/print-positional-to-fd	macro:stdlib.io/print-positional-to-fd
 scc	macro:stdlib.io/print-to-fd	macro:stdlib.io/print-to-fd
-scc	macro:stdlib.io/print-to-fd-resolved	macro:stdlib.io/print-to-fd-resolved
 scc	macro:stdlib.io/println	macro:stdlib.io/println
 scc	macro:stdlib.io/println-to-fd	macro:stdlib.io/println-to-fd
-scc	macro:stdlib.io/println-to-fd-resolved	macro:stdlib.io/println-to-fd-resolved
 scc	struct:stdlib.io/BigNum	struct:stdlib.io/BigNum
 scc	struct:stdlib.io/FileHandle	struct:stdlib.io/FileHandle
 scc	struct:stdlib.io/FileRead	struct:stdlib.io/FileRead
@@ -3378,12 +3545,14 @@ scc	value:stdlib.io/io-status-ok	value:stdlib.io/io-status-ok
 scc	value:stdlib.io/io-status-permission-denied	value:stdlib.io/io-status-permission-denied
 scc	value:stdlib.io/io-status-unsupported	value:stdlib.io/io-status-unsupported
 scc	value:stdlib.io/io-stdin-eof-state	value:stdlib.io/io-stdin-eof-state
+scc	value:stdlib.io/print-lock-word	value:stdlib.io/print-lock-word
 unresolved-call	function:stdlib.io/c-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/empty-path?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/file-close	unknown#1
 unresolved-call	function:stdlib.io/float-parse-decimal	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/float-parse-decimal	function:stdlib.string/string-ref
-unresolved-call	function:stdlib.io/format-stdio-write-piece!	function:stdlib.string/string-length
+unresolved-call	function:stdlib.io/write-print-parts	function:stdlib.string/string-length
+unresolved-call	function:stdlib.io/write-print-piece	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/write-string-fd-status	function:stdlib.string/string-length
 unsafe-declaration-path	extern:stdlib.io/io-linux-error-word	present
 unsafe-declaration-path	function:stdlib.io/append-file	present
@@ -3416,10 +3585,7 @@ unsafe-declaration-path	function:stdlib.io/file-seek	present
 unsafe-declaration-path	function:stdlib.io/file-write	present
 unsafe-declaration-path	function:stdlib.io/file-write-handle-status	present
 unsafe-declaration-path	function:stdlib.io/file-write-status	present
-unsafe-declaration-path	function:stdlib.io/format-stderr-write-piece!	present
 unsafe-declaration-path	function:stdlib.io/format-stderr-write-raw	present
-unsafe-declaration-path	function:stdlib.io/format-stdio-write-piece!	present
-unsafe-declaration-path	function:stdlib.io/format-stdout-write-piece!	present
 unsafe-declaration-path	function:stdlib.io/format-stdout-write-raw	present
 unsafe-declaration-path	function:stdlib.io/format-write-raw-FileHandle	present
 unsafe-declaration-path	function:stdlib.io/format-writer-register-FileHandle	present
@@ -3443,6 +3609,8 @@ unsafe-declaration-path	function:stdlib.io/platform-open	present
 unsafe-declaration-path	function:stdlib.io/platform-read	present
 unsafe-declaration-path	function:stdlib.io/platform-write	present
 unsafe-declaration-path	function:stdlib.io/print-error	present
+unsafe-declaration-path	function:stdlib.io/print-lock-futex	present
+unsafe-declaration-path	function:stdlib.io/print-lock-wait	present
 unsafe-declaration-path	function:stdlib.io/read-fd-to-byte-buf	present
 unsafe-declaration-path	function:stdlib.io/read-file	present
 unsafe-declaration-path	function:stdlib.io/read-file-or	present
@@ -3471,8 +3639,10 @@ unsafe-declaration-path	function:stdlib.io/write-print-bool	present
 unsafe-declaration-path	function:stdlib.io/write-print-char	present
 unsafe-declaration-path	function:stdlib.io/write-print-f32	present
 unsafe-declaration-path	function:stdlib.io/write-print-f64	present
+unsafe-declaration-path	function:stdlib.io/write-print-parts	present
 unsafe-declaration-path	function:stdlib.io/write-print-piece	present
 unsafe-declaration-path	function:stdlib.io/write-print-signed	present
+unsafe-declaration-path	function:stdlib.io/write-print-text	present
 unsafe-declaration-path	function:stdlib.io/write-print-unsigned	present
 unsafe-declaration-path	function:stdlib.io/write-string-fd-status	present
 shared	windows
@@ -3493,10 +3663,7 @@ blocked-call-closure	function:stdlib.io/file-write-handle-status	unknown
 blocked-call-closure	function:stdlib.io/file-write-status	unknown
 blocked-call-closure	function:stdlib.io/float-parse-decimal	unknown
 blocked-call-closure	function:stdlib.io/float-parse-f64	unknown
-blocked-call-closure	function:stdlib.io/format-stderr-write-piece!	unknown
 blocked-call-closure	function:stdlib.io/format-stderr-write-raw	unknown
-blocked-call-closure	function:stdlib.io/format-stdio-write-piece!	unknown
-blocked-call-closure	function:stdlib.io/format-stdout-write-piece!	unknown
 blocked-call-closure	function:stdlib.io/format-stdout-write-raw	unknown
 blocked-call-closure	function:stdlib.io/format-write-raw-FileHandle	unknown
 blocked-call-closure	function:stdlib.io/panic	unknown
@@ -3525,8 +3692,10 @@ blocked-call-closure	function:stdlib.io/write-print-bool	unknown
 blocked-call-closure	function:stdlib.io/write-print-char	unknown
 blocked-call-closure	function:stdlib.io/write-print-f32	unknown
 blocked-call-closure	function:stdlib.io/write-print-f64	unknown
+blocked-call-closure	function:stdlib.io/write-print-parts	unknown
 blocked-call-closure	function:stdlib.io/write-print-piece	unknown
 blocked-call-closure	function:stdlib.io/write-print-signed	unknown
+blocked-call-closure	function:stdlib.io/write-print-text	unknown
 blocked-call-closure	function:stdlib.io/write-print-unsigned	unknown
 blocked-call-closure	function:stdlib.io/write-string-fd-status	unknown
 call	function:stdlib.io/append-file	function:stdlib.io/error-message
@@ -3686,11 +3855,8 @@ call	function:stdlib.io/float-ratio-floor-log2	function:stdlib.io/float-bn-bit-l
 call	function:stdlib.io/float-round-div-u64	function:stdlib.io/ftoa-msb-index
 call	function:stdlib.io/float-round-scaled-u64	function:stdlib.io/bn-shl-bits
 call	function:stdlib.io/float-round-scaled-u64	function:stdlib.io/float-round-div-u64
-call	function:stdlib.io/format-stderr-write-piece!	function:stdlib.io/format-stdio-write-piece!
-call	function:stdlib.io/format-stderr-write-raw	function:stdlib.io/write-string-fd-status
-call	function:stdlib.io/format-stdio-write-piece!	function:stdlib.io/write-string-fd-status
-call	function:stdlib.io/format-stdout-write-piece!	function:stdlib.io/format-stdio-write-piece!
-call	function:stdlib.io/format-stdout-write-raw	function:stdlib.io/write-string-fd-status
+call	function:stdlib.io/format-stderr-write-raw	function:stdlib.io/write-print-text
+call	function:stdlib.io/format-stdout-write-raw	function:stdlib.io/write-print-text
 call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.format_writer_core/format-writer-acquire-address
 call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.format_writer_core/format-writer-release
@@ -3756,8 +3922,10 @@ call	function:stdlib.io/platform-open	function:stdlib.io/io-windows-open
 call	function:stdlib.io/platform-open	function:stdlib.io/io-windows-open-descriptor
 call	function:stdlib.io/platform-read	function:stdlib.io/io-windows-read
 call	function:stdlib.io/platform-write	function:stdlib.io/io-windows-write
+call	function:stdlib.io/print-check	function:stdlib.io/platform-exit
 call	function:stdlib.io/print-error	function:stdlib.io/platform-exit
 call	function:stdlib.io/print-error	function:stdlib.io/write-string-fd-status
+call	function:stdlib.io/print-lock-wait	extern:stdlib.io/io-win-sleep
 call	function:stdlib.io/read-fd-to-byte-buf	function:stdlib.io/panic
 call	function:stdlib.io/read-fd-to-byte-buf	function:stdlib.io/try-read-fd-to-byte-buf
 call	function:stdlib.io/read-file	function:stdlib.io/panic
@@ -3867,32 +4035,48 @@ call	function:stdlib.io/write-print-f32	function:stdlib.format/format-f32-core
 call	function:stdlib.io/write-print-f32	function:stdlib.io/write-print-piece
 call	function:stdlib.io/write-print-f64	function:stdlib.format/format-float-core
 call	function:stdlib.io/write-print-f64	function:stdlib.io/write-print-piece
-call	function:stdlib.io/write-print-piece	function:stdlib.io/platform-exit
-call	function:stdlib.io/write-print-piece	function:stdlib.io/write-print-piece
-call	function:stdlib.io/write-print-piece	function:stdlib.io/write-string-fd-status
+call	function:stdlib.io/write-print-parts	extern:stdlib.format/format-arena-current
+call	function:stdlib.io/write-print-parts	extern:stdlib.format/format-arena-destroy
+call	function:stdlib.io/write-print-parts	extern:stdlib.format/format-arena-make
+call	function:stdlib.io/write-print-parts	extern:stdlib.format/format-arena-set
+call	function:stdlib.io/write-print-parts	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.io/write-print-parts	function:stdlib.io/print-check
+call	function:stdlib.io/write-print-parts	function:stdlib.io/string-const-ptr
+call	function:stdlib.io/write-print-parts	function:stdlib.io/write-print-text
+call	function:stdlib.io/write-print-parts	function:stdlib.string/str-copy-bytes-into
+call	function:stdlib.io/write-print-piece	function:stdlib.io/string-const-ptr
+call	function:stdlib.io/write-print-piece	function:stdlib.io/write-print-parts
+call	function:stdlib.io/write-print-piece	function:stdlib.io/write-print-text
 call	function:stdlib.io/write-print-signed	function:stdlib.io/write-print-piece
 call	function:stdlib.io/write-print-signed	function:stdlib.string/int->string
+call	function:stdlib.io/write-print-text	function:stdlib.io/print-check
+call	function:stdlib.io/write-print-text	function:stdlib.io/print-lock-wait
+call	function:stdlib.io/write-print-text	function:stdlib.io/write-print-text
+call	function:stdlib.io/write-print-text	function:stdlib.io/write-string-fd-status
 call	function:stdlib.io/write-print-unsigned	function:stdlib.format/format-u64-core
 call	function:stdlib.io/write-print-unsigned	function:stdlib.io/write-print-piece
 call	function:stdlib.io/write-string-fd-status	function:stdlib.io/string-const-ptr
 call	function:stdlib.io/write-string-fd-status	function:stdlib.io/write-all-fd-status
 call	macro:stdlib.io/print-default-to-fd	function:stdlib.comptime/expr-shared-let-scope
+call	macro:stdlib.io/print-dispatch	function:stdlib.comptime/expr-string?
+call	macro:stdlib.io/print-dispatch	function:stdlib.comptime/expr-var
 call	macro:stdlib.io/print-positional-to-fd	function:stdlib.string/eq
-call	macro:stdlib.io/print-to-fd-resolved	function:stdlib.comptime/expr-list-nth
-call	macro:stdlib.io/print-to-fd-resolved	function:stdlib.string/eq
-call	macro:stdlib.io/println-to-fd-resolved	function:stdlib.comptime/expr-list-cons
-call	macro:stdlib.io/println-to-fd-resolved	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.io/print-to-fd	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.io/print-to-fd	function:stdlib.comptime/expr-string?
+call	macro:stdlib.io/print-to-fd	function:stdlib.string/eq
+call	macro:stdlib.io/println-to-fd	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.io/println-to-fd	function:stdlib.comptime/expr-list-nth
 call	value:stdlib.io/io-stdin-eof-state	function:stdlib.atomic/i64-buffer
-decl	enum:stdlib.io/IoError	enum	stdlib/io.tl	2446	1	ordinary	-	-	-
-decl	enum:stdlib.io/IoFloatMaybeDecimal	enum	stdlib/io.tl	1538	1	ordinary	-	-	-
-decl	enum:stdlib.io/IoFloatMaybeF64	enum	stdlib/io.tl	1533	1	ordinary	-	-	-
-decl	enum:stdlib.io/OpenMode	enum	stdlib/io.tl	2611	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoBool	enum	stdlib/io.tl	2471	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoBytes	enum	stdlib/io.tl	2461	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoFile	enum	stdlib/io.tl	2619	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoRead	enum	stdlib/io.tl	2636	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoString	enum	stdlib/io.tl	2456	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoUnit	enum	stdlib/io.tl	2466	1	ordinary	-	-	-
+decl	enum:stdlib.io/IoError	enum	stdlib/io.tl	2493	1	ordinary	-	-	-
+decl	enum:stdlib.io/IoFloatMaybeDecimal	enum	stdlib/io.tl	1585	1	ordinary	-	-	-
+decl	enum:stdlib.io/IoFloatMaybeF64	enum	stdlib/io.tl	1580	1	ordinary	-	-	-
+decl	enum:stdlib.io/OpenMode	enum	stdlib/io.tl	2658	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoBool	enum	stdlib/io.tl	2518	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoBytes	enum	stdlib/io.tl	2508	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoFile	enum	stdlib/io.tl	2666	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoRead	enum	stdlib/io.tl	2683	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoString	enum	stdlib/io.tl	2503	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoUnit	enum	stdlib/io.tl	2513	1	ordinary	-	-	-
 decl	extern:stdlib.io/io-win-are-file-apis-ansi	extern	stdlib/io.tl	98	3	ordinary	-	-	-
 decl	extern:stdlib.io/io-win-close-handle	extern	stdlib/io.tl	123	5	unsafe	-	-	-
 decl	extern:stdlib.io/io-win-create-file	extern	stdlib/io.tl	87	5	unsafe	-	-	-
@@ -3907,87 +4091,85 @@ decl	extern:stdlib.io/io-win-multi-byte-to-wide-char	extern	stdlib/io.tl	103	5	u
 decl	extern:stdlib.io/io-win-read-file	extern	stdlib/io.tl	77	5	unsafe	-	-	-
 decl	extern:stdlib.io/io-win-set-file-pointer-ex	extern	stdlib/io.tl	133	5	unsafe	-	-	-
 decl	extern:stdlib.io/io-win-set-last-error	extern	stdlib/io.tl	628	3	ordinary	-	-	-
+decl	extern:stdlib.io/io-win-sleep	extern	stdlib/io.tl	1016	3	ordinary	-	-	-
 decl	extern:stdlib.io/io-win-tls-alloc	extern	stdlib/io.tl	612	14	ordinary	-	-	-
 decl	extern:stdlib.io/io-win-tls-get	extern	stdlib/io.tl	619	5	unsafe	-	-	-
 decl	extern:stdlib.io/io-win-tls-set	extern	stdlib/io.tl	624	5	unsafe	-	-	-
 decl	extern:stdlib.io/io-win-write-file	extern	stdlib/io.tl	67	5	unsafe	-	-	-
-decl	function:stdlib.io/append-file	function	stdlib/io.tl	3046	1	ordinary	-	-	-
-decl	function:stdlib.io/append-file-status	function	stdlib/io.tl	2199	1	ordinary	-	-	-
-decl	function:stdlib.io/arg	function	stdlib/io.tl	2042	1	ordinary	-	-	-
-decl	function:stdlib.io/arg-count	function	stdlib/io.tl	2038	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-add	function	stdlib/io.tl	1419	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-cmp	function	stdlib/io.tl	1379	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-from-u64	function	stdlib/io.tl	1364	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-mul-pow10	function	stdlib/io.tl	1514	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-mul-u32	function	stdlib/io.tl	1456	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-norm-len	function	stdlib/io.tl	1410	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-shl-bits	function	stdlib/io.tl	1480	1	ordinary	-	-	-
-decl	function:stdlib.io/bn-zero	function	stdlib/io.tl	1360	1	ordinary	-	-	-
+decl	function:stdlib.io/append-file	function	stdlib/io.tl	3093	1	ordinary	-	-	-
+decl	function:stdlib.io/append-file-status	function	stdlib/io.tl	2246	1	ordinary	-	-	-
+decl	function:stdlib.io/arg	function	stdlib/io.tl	2089	1	ordinary	-	-	-
+decl	function:stdlib.io/arg-count	function	stdlib/io.tl	2085	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-add	function	stdlib/io.tl	1466	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-cmp	function	stdlib/io.tl	1426	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-from-u64	function	stdlib/io.tl	1411	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-mul-pow10	function	stdlib/io.tl	1561	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-mul-u32	function	stdlib/io.tl	1503	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-norm-len	function	stdlib/io.tl	1457	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-shl-bits	function	stdlib/io.tl	1527	1	ordinary	-	-	-
+decl	function:stdlib.io/bn-zero	function	stdlib/io.tl	1407	1	ordinary	-	-	-
 decl	function:stdlib.io/c-string	function	stdlib/io.tl	537	1	ordinary	-	-	-
 decl	function:stdlib.io/c-string-length	function	stdlib/io.tl	591	3	unsafe	-	-	-
 decl	function:stdlib.io/copy-c-string	function	stdlib/io.tl	571	3	unsafe	-	-	-
-decl	function:stdlib.io/copy-path	function	stdlib/io.tl	2686	1	ordinary	-	-	-
-decl	function:stdlib.io/empty-path?	function	stdlib/io.tl	2690	1	ordinary	-	-	-
-decl	function:stdlib.io/error	function	stdlib/io.tl	2034	1	ordinary	-	-	-
-decl	function:stdlib.io/error-from-label	function	stdlib/io.tl	2768	1	ordinary	-	-	-
-decl	function:stdlib.io/error-from-owned-status	function	stdlib/io.tl	2755	1	ordinary	-	-	-
-decl	function:stdlib.io/error-from-status	function	stdlib/io.tl	2739	1	ordinary	-	-	-
-decl	function:stdlib.io/error-invalid-path?	function	stdlib/io.tl	2712	1	ordinary	-	-	-
-decl	function:stdlib.io/error-message	function	stdlib/io.tl	2694	1	ordinary	-	-	-
-decl	function:stdlib.io/error-not-found?	function	stdlib/io.tl	2706	1	ordinary	-	-	-
-decl	function:stdlib.io/error-system-code-or	function	stdlib/io.tl	2476	1	ordinary	-	-	-
-decl	function:stdlib.io/error-unsupported?	function	stdlib/io.tl	2718	1	ordinary	-	-	-
-decl	function:stdlib.io/file-close	function	stdlib/io.tl	2826	1	ordinary	-	-	-
-decl	function:stdlib.io/file-close-status	function	stdlib/io.tl	2257	3	unsafe	-	-	-
-decl	function:stdlib.io/file-exists-status	function	stdlib/io.tl	2208	1	ordinary	-	-	-
-decl	function:stdlib.io/file-exists?	function	stdlib/io.tl	2219	1	ordinary	-	-	-
-decl	function:stdlib.io/file-flush	function	stdlib/io.tl	2957	1	ordinary	-	-	-
-decl	function:stdlib.io/file-flush-status	function	stdlib/io.tl	2331	3	unsafe	-	-	-
-decl	function:stdlib.io/file-flush-unsupported-message	function	stdlib/io.tl	2794	1	ordinary	-	-	-
-decl	function:stdlib.io/file-handle-invalid-message	function	stdlib/io.tl	2782	1	ordinary	-	-	-
-decl	function:stdlib.io/file-handle-token-cleanup	function	stdlib/io.tl	2554	3	unsafe	-	-	-
-decl	function:stdlib.io/file-handle-writer-key	function	stdlib/io.tl	2575	1	ordinary	-	-	-
-decl	function:stdlib.io/file-nonempty?	function	stdlib/io.tl	3052	1	ordinary	-	-	-
-decl	function:stdlib.io/file-open	function	stdlib/io.tl	2806	1	ordinary	-	-	-
-decl	function:stdlib.io/file-open-status	function	stdlib/io.tl	2231	3	unsafe	-	-	-
-decl	function:stdlib.io/file-read-bytes	function	stdlib/io.tl	2871	1	ordinary	-	-	-
-decl	function:stdlib.io/file-read-chunk	function	stdlib/io.tl	2902	1	ordinary	-	-	-
-decl	function:stdlib.io/file-read-chunk-bytes	function	stdlib/io.tl	2350	3	unsafe	-	-	-
-decl	function:stdlib.io/file-read-chunk-eof?	function	stdlib/io.tl	2364	3	unsafe	-	-	-
-decl	function:stdlib.io/file-read-chunk-locked-status	function	stdlib/io.tl	2274	3	unsafe	-	-	-
-decl	function:stdlib.io/file-read-chunk-status	function	stdlib/io.tl	2303	3	unsafe	-	-	-
-decl	function:stdlib.io/file-read-eof?	function	stdlib/io.tl	2875	1	ordinary	-	-	-
-decl	function:stdlib.io/file-read-invalid-count-message	function	stdlib/io.tl	2798	1	ordinary	-	-	-
-decl	function:stdlib.io/file-read-unsupported-message	function	stdlib/io.tl	2786	1	ordinary	-	-	-
-decl	function:stdlib.io/file-seek	function	stdlib/io.tl	2844	3	unsafe	-	-	-
-decl	function:stdlib.io/file-write	function	stdlib/io.tl	2942	1	ordinary	-	-	-
-decl	function:stdlib.io/file-write-handle-status	function	stdlib/io.tl	2931	1	ordinary	-	-	-
-decl	function:stdlib.io/file-write-status	function	stdlib/io.tl	2315	3	unsafe	-	-	-
-decl	function:stdlib.io/file-write-unsupported-message	function	stdlib/io.tl	2790	1	ordinary	-	-	-
-decl	function:stdlib.io/float-bn-append-digit	function	stdlib/io.tl	1555	1	ordinary	-	-	-
-decl	function:stdlib.io/float-bn-bit-length	function	stdlib/io.tl	1724	1	ordinary	-	-	-
-decl	function:stdlib.io/float-decimal-digit-value	function	stdlib/io.tl	1547	1	ordinary	-	-	-
-decl	function:stdlib.io/float-decimal-digit?	function	stdlib/io.tl	1543	1	ordinary	-	-	-
-decl	function:stdlib.io/float-decimal-to-f64	function	stdlib/io.tl	1976	1	ordinary	-	-	-
-decl	function:stdlib.io/float-decimal-to-f64-exact	function	stdlib/io.tl	1918	1	ordinary	-	-	-
-decl	function:stdlib.io/float-exact-pow10	function	stdlib/io.tl	1905	1	ordinary	-	-	-
-decl	function:stdlib.io/float-exponent-char?	function	stdlib/io.tl	1551	1	ordinary	-	-	-
-decl	function:stdlib.io/float-parse-decimal	function	stdlib/io.tl	1576	1	ordinary	-	-	-
-decl	function:stdlib.io/float-parse-f64	function	stdlib/io.tl	2007	1	ordinary	-	-	-
-decl	function:stdlib.io/float-ratio-floor-log2	function	stdlib/io.tl	1734	1	ordinary	-	-	-
-decl	function:stdlib.io/float-round-div-u64	function	stdlib/io.tl	1760	1	ordinary	-	-	-
-decl	function:stdlib.io/float-round-f32-as-f64	function	stdlib/io.tl	2014	1	ordinary	-	-	-
-decl	function:stdlib.io/float-round-scaled-u64	function	stdlib/io.tl	1894	1	ordinary	-	-	-
-decl	function:stdlib.io/flush-stdout	function	stdlib/io.tl	2440	1	ordinary	-	-	-
-decl	function:stdlib.io/format-stderr-write-piece!	function	stdlib/io.tl	1043	1	ordinary	-	-	-
-decl	function:stdlib.io/format-stderr-write-raw	function	stdlib/io.tl	1012	1	ordinary	-	-	-
-decl	function:stdlib.io/format-stdio-write-piece!	function	stdlib/io.tl	1019	1	ordinary	-	-	-
-decl	function:stdlib.io/format-stdout-write-piece!	function	stdlib/io.tl	1037	1	ordinary	-	-	-
-decl	function:stdlib.io/format-stdout-write-raw	function	stdlib/io.tl	1007	1	ordinary	-	-	-
-decl	function:stdlib.io/format-write-raw-FileHandle	function	stdlib/io.tl	2594	1	ordinary	-	-	-
-decl	function:stdlib.io/format-writer-register-FileHandle	function	stdlib/io.tl	2585	3	unsafe	-	-	-
-decl	function:stdlib.io/ftoa-msb-index	function	stdlib/io.tl	1712	1	ordinary	-	-	-
-decl	function:stdlib.io/invalid-path-error	function	stdlib/io.tl	2735	1	ordinary	-	-	-
+decl	function:stdlib.io/copy-path	function	stdlib/io.tl	2733	1	ordinary	-	-	-
+decl	function:stdlib.io/empty-path?	function	stdlib/io.tl	2737	1	ordinary	-	-	-
+decl	function:stdlib.io/error	function	stdlib/io.tl	2081	1	ordinary	-	-	-
+decl	function:stdlib.io/error-from-label	function	stdlib/io.tl	2815	1	ordinary	-	-	-
+decl	function:stdlib.io/error-from-owned-status	function	stdlib/io.tl	2802	1	ordinary	-	-	-
+decl	function:stdlib.io/error-from-status	function	stdlib/io.tl	2786	1	ordinary	-	-	-
+decl	function:stdlib.io/error-invalid-path?	function	stdlib/io.tl	2759	1	ordinary	-	-	-
+decl	function:stdlib.io/error-message	function	stdlib/io.tl	2741	1	ordinary	-	-	-
+decl	function:stdlib.io/error-not-found?	function	stdlib/io.tl	2753	1	ordinary	-	-	-
+decl	function:stdlib.io/error-system-code-or	function	stdlib/io.tl	2523	1	ordinary	-	-	-
+decl	function:stdlib.io/error-unsupported?	function	stdlib/io.tl	2765	1	ordinary	-	-	-
+decl	function:stdlib.io/file-close	function	stdlib/io.tl	2873	1	ordinary	-	-	-
+decl	function:stdlib.io/file-close-status	function	stdlib/io.tl	2304	3	unsafe	-	-	-
+decl	function:stdlib.io/file-exists-status	function	stdlib/io.tl	2255	1	ordinary	-	-	-
+decl	function:stdlib.io/file-exists?	function	stdlib/io.tl	2266	1	ordinary	-	-	-
+decl	function:stdlib.io/file-flush	function	stdlib/io.tl	3004	1	ordinary	-	-	-
+decl	function:stdlib.io/file-flush-status	function	stdlib/io.tl	2378	3	unsafe	-	-	-
+decl	function:stdlib.io/file-flush-unsupported-message	function	stdlib/io.tl	2841	1	ordinary	-	-	-
+decl	function:stdlib.io/file-handle-invalid-message	function	stdlib/io.tl	2829	1	ordinary	-	-	-
+decl	function:stdlib.io/file-handle-token-cleanup	function	stdlib/io.tl	2601	3	unsafe	-	-	-
+decl	function:stdlib.io/file-handle-writer-key	function	stdlib/io.tl	2622	1	ordinary	-	-	-
+decl	function:stdlib.io/file-nonempty?	function	stdlib/io.tl	3099	1	ordinary	-	-	-
+decl	function:stdlib.io/file-open	function	stdlib/io.tl	2853	1	ordinary	-	-	-
+decl	function:stdlib.io/file-open-status	function	stdlib/io.tl	2278	3	unsafe	-	-	-
+decl	function:stdlib.io/file-read-bytes	function	stdlib/io.tl	2918	1	ordinary	-	-	-
+decl	function:stdlib.io/file-read-chunk	function	stdlib/io.tl	2949	1	ordinary	-	-	-
+decl	function:stdlib.io/file-read-chunk-bytes	function	stdlib/io.tl	2397	3	unsafe	-	-	-
+decl	function:stdlib.io/file-read-chunk-eof?	function	stdlib/io.tl	2411	3	unsafe	-	-	-
+decl	function:stdlib.io/file-read-chunk-locked-status	function	stdlib/io.tl	2321	3	unsafe	-	-	-
+decl	function:stdlib.io/file-read-chunk-status	function	stdlib/io.tl	2350	3	unsafe	-	-	-
+decl	function:stdlib.io/file-read-eof?	function	stdlib/io.tl	2922	1	ordinary	-	-	-
+decl	function:stdlib.io/file-read-invalid-count-message	function	stdlib/io.tl	2845	1	ordinary	-	-	-
+decl	function:stdlib.io/file-read-unsupported-message	function	stdlib/io.tl	2833	1	ordinary	-	-	-
+decl	function:stdlib.io/file-seek	function	stdlib/io.tl	2891	3	unsafe	-	-	-
+decl	function:stdlib.io/file-write	function	stdlib/io.tl	2989	1	ordinary	-	-	-
+decl	function:stdlib.io/file-write-handle-status	function	stdlib/io.tl	2978	1	ordinary	-	-	-
+decl	function:stdlib.io/file-write-status	function	stdlib/io.tl	2362	3	unsafe	-	-	-
+decl	function:stdlib.io/file-write-unsupported-message	function	stdlib/io.tl	2837	1	ordinary	-	-	-
+decl	function:stdlib.io/float-bn-append-digit	function	stdlib/io.tl	1602	1	ordinary	-	-	-
+decl	function:stdlib.io/float-bn-bit-length	function	stdlib/io.tl	1771	1	ordinary	-	-	-
+decl	function:stdlib.io/float-decimal-digit-value	function	stdlib/io.tl	1594	1	ordinary	-	-	-
+decl	function:stdlib.io/float-decimal-digit?	function	stdlib/io.tl	1590	1	ordinary	-	-	-
+decl	function:stdlib.io/float-decimal-to-f64	function	stdlib/io.tl	2023	1	ordinary	-	-	-
+decl	function:stdlib.io/float-decimal-to-f64-exact	function	stdlib/io.tl	1965	1	ordinary	-	-	-
+decl	function:stdlib.io/float-exact-pow10	function	stdlib/io.tl	1952	1	ordinary	-	-	-
+decl	function:stdlib.io/float-exponent-char?	function	stdlib/io.tl	1598	1	ordinary	-	-	-
+decl	function:stdlib.io/float-parse-decimal	function	stdlib/io.tl	1623	1	ordinary	-	-	-
+decl	function:stdlib.io/float-parse-f64	function	stdlib/io.tl	2054	1	ordinary	-	-	-
+decl	function:stdlib.io/float-ratio-floor-log2	function	stdlib/io.tl	1781	1	ordinary	-	-	-
+decl	function:stdlib.io/float-round-div-u64	function	stdlib/io.tl	1807	1	ordinary	-	-	-
+decl	function:stdlib.io/float-round-f32-as-f64	function	stdlib/io.tl	2061	1	ordinary	-	-	-
+decl	function:stdlib.io/float-round-scaled-u64	function	stdlib/io.tl	1941	1	ordinary	-	-	-
+decl	function:stdlib.io/flush-stdout	function	stdlib/io.tl	2487	1	ordinary	-	-	-
+decl	function:stdlib.io/format-stderr-write-raw	function	stdlib/io.tl	1085	1	ordinary	-	-	-
+decl	function:stdlib.io/format-stdout-write-raw	function	stdlib/io.tl	1081	1	ordinary	-	-	-
+decl	function:stdlib.io/format-write-raw-FileHandle	function	stdlib/io.tl	2641	1	ordinary	-	-	-
+decl	function:stdlib.io/format-writer-register-FileHandle	function	stdlib/io.tl	2632	3	unsafe	-	-	-
+decl	function:stdlib.io/ftoa-msb-index	function	stdlib/io.tl	1759	1	ordinary	-	-	-
+decl	function:stdlib.io/invalid-path-error	function	stdlib/io.tl	2782	1	ordinary	-	-	-
 decl	function:stdlib.io/io-windows-access	function	stdlib/io.tl	503	5	unsafe	-	-	-
 decl	function:stdlib.io/io-windows-close	function	stdlib/io.tl	224	5	unsafe	-	-	-
 decl	function:stdlib.io/io-windows-error-index-for-write	function	stdlib/io.tl	648	3	ordinary	-	-	-
@@ -4015,12 +4197,12 @@ decl	function:stdlib.io/linux-syscall-write	function	stdlib/io.tl	777	3	unsafe	-
 decl	function:stdlib.io/neg-status	function	stdlib/io.tl	967	1	ordinary	-	-	-
 decl	function:stdlib.io/open-flags-for-mode	function	stdlib/io.tl	959	1	ordinary	-	-	-
 decl	function:stdlib.io/open-mode	function	stdlib/io.tl	955	1	ordinary	-	-	-
-decl	function:stdlib.io/open-mode-code	function	stdlib/io.tl	2774	1	ordinary	-	-	-
+decl	function:stdlib.io/open-mode-code	function	stdlib/io.tl	2821	1	ordinary	-	-	-
 decl	function:stdlib.io/open-read-flags	function	stdlib/io.tl	939	1	ordinary	-	-	-
 decl	function:stdlib.io/open-write-append-flags	function	stdlib/io.tl	947	1	ordinary	-	-	-
 decl	function:stdlib.io/open-write-create-new-flags	function	stdlib/io.tl	951	1	ordinary	-	-	-
 decl	function:stdlib.io/open-write-truncate-flags	function	stdlib/io.tl	943	1	ordinary	-	-	-
-decl	function:stdlib.io/panic	function	stdlib/io.tl	2028	1	ordinary	-	-	-
+decl	function:stdlib.io/panic	function	stdlib/io.tl	2075	1	ordinary	-	-	-
 decl	function:stdlib.io/platform-access	function	stdlib/io.tl	931	3	unsafe	-	-	-
 decl	function:stdlib.io/platform-close	function	stdlib/io.tl	904	3	unsafe	-	-	-
 decl	function:stdlib.io/platform-exit	function	stdlib/io.tl	862	1	ordinary	-	-	-
@@ -4029,44 +4211,46 @@ decl	function:stdlib.io/platform-lseek	function	stdlib/io.tl	922	3	unsafe	-	-	-
 decl	function:stdlib.io/platform-open	function	stdlib/io.tl	876	3	unsafe	-	-	-
 decl	function:stdlib.io/platform-read	function	stdlib/io.tl	886	3	unsafe	-	-	-
 decl	function:stdlib.io/platform-write	function	stdlib/io.tl	895	3	unsafe	-	-	-
-decl	function:stdlib.io/print-error	function	stdlib/io.tl	2018	1	ordinary	-	-	-
-decl	function:stdlib.io/read-fd-to-byte-buf	function	stdlib/io.tl	2109	3	unsafe	-	-	-
-decl	function:stdlib.io/read-file	function	stdlib/io.tl	2142	1	ordinary	-	-	-
-decl	function:stdlib.io/read-file-or	function	stdlib/io.tl	3037	1	ordinary	-	-	-
-decl	function:stdlib.io/read-file-status	function	stdlib/io.tl	2116	1	ordinary	-	-	-
-decl	function:stdlib.io/read-stdin-bytes	function	stdlib/io.tl	2374	1	ordinary	-	-	-
-decl	function:stdlib.io/read-stdin-line	function	stdlib/io.tl	2406	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bool-error-or	function	stdlib/io.tl	2544	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bool-ok?	function	stdlib/io.tl	2532	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bool-value-or	function	stdlib/io.tl	2538	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bytes-error-or	function	stdlib/io.tl	2526	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bytes-ok?	function	stdlib/io.tl	2512	1	ordinary	-	-	-
-decl	function:stdlib.io/result-bytes-value-or	function	stdlib/io.tl	2518	1	ordinary	-	-	-
-decl	function:stdlib.io/result-file-ok?	function	stdlib/io.tl	2625	1	ordinary	-	-	-
-decl	function:stdlib.io/result-string-error-or	function	stdlib/io.tl	2506	1	ordinary	-	-	-
-decl	function:stdlib.io/result-string-ok?	function	stdlib/io.tl	2494	1	ordinary	-	-	-
-decl	function:stdlib.io/result-string-value-or	function	stdlib/io.tl	2500	1	ordinary	-	-	-
-decl	function:stdlib.io/result-unit-error-or	function	stdlib/io.tl	2488	1	ordinary	-	-	-
-decl	function:stdlib.io/result-unit-ok?	function	stdlib/io.tl	2482	1	ordinary	-	-	-
+decl	function:stdlib.io/print-check	function	stdlib/io.tl	1089	1	ordinary	-	-	-
+decl	function:stdlib.io/print-error	function	stdlib/io.tl	2065	1	ordinary	-	-	-
+decl	function:stdlib.io/print-lock-wait	function	stdlib/io.tl	1035	1	ordinary	-	-	-
+decl	function:stdlib.io/read-fd-to-byte-buf	function	stdlib/io.tl	2156	3	unsafe	-	-	-
+decl	function:stdlib.io/read-file	function	stdlib/io.tl	2189	1	ordinary	-	-	-
+decl	function:stdlib.io/read-file-or	function	stdlib/io.tl	3084	1	ordinary	-	-	-
+decl	function:stdlib.io/read-file-status	function	stdlib/io.tl	2163	1	ordinary	-	-	-
+decl	function:stdlib.io/read-stdin-bytes	function	stdlib/io.tl	2421	1	ordinary	-	-	-
+decl	function:stdlib.io/read-stdin-line	function	stdlib/io.tl	2453	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bool-error-or	function	stdlib/io.tl	2591	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bool-ok?	function	stdlib/io.tl	2579	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bool-value-or	function	stdlib/io.tl	2585	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bytes-error-or	function	stdlib/io.tl	2573	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bytes-ok?	function	stdlib/io.tl	2559	1	ordinary	-	-	-
+decl	function:stdlib.io/result-bytes-value-or	function	stdlib/io.tl	2565	1	ordinary	-	-	-
+decl	function:stdlib.io/result-file-ok?	function	stdlib/io.tl	2672	1	ordinary	-	-	-
+decl	function:stdlib.io/result-string-error-or	function	stdlib/io.tl	2553	1	ordinary	-	-	-
+decl	function:stdlib.io/result-string-ok?	function	stdlib/io.tl	2541	1	ordinary	-	-	-
+decl	function:stdlib.io/result-string-value-or	function	stdlib/io.tl	2547	1	ordinary	-	-	-
+decl	function:stdlib.io/result-unit-error-or	function	stdlib/io.tl	2535	1	ordinary	-	-	-
+decl	function:stdlib.io/result-unit-ok?	function	stdlib/io.tl	2529	1	ordinary	-	-	-
 decl	function:stdlib.io/set-error-code	function	stdlib/io.tl	679	1	ordinary	-	-	-
-decl	function:stdlib.io/status-expected-absence?	function	stdlib/io.tl	2724	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3108	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3118	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-at-eof?	function	stdlib/io.tl	3066	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-eof?	function	stdlib/io.tl	2433	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-buffer	function	stdlib/io.tl	3058	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-bytes	function	stdlib/io.tl	3080	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-eof?	function	stdlib/io.tl	3062	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	3074	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3104	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3086	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3096	1	ordinary	-	-	-
+decl	function:stdlib.io/status-expected-absence?	function	stdlib/io.tl	2771	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3155	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3165	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-at-eof?	function	stdlib/io.tl	3113	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-eof?	function	stdlib/io.tl	2480	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-buffer	function	stdlib/io.tl	3105	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-bytes	function	stdlib/io.tl	3127	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-eof?	function	stdlib/io.tl	3109	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	3121	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3151	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3133	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3143	1	ordinary	-	-	-
 decl	function:stdlib.io/string-const-ptr	function	stdlib/io.tl	559	1	ordinary	-	-	-
-decl	function:stdlib.io/try-append-file	function	stdlib/io.tl	3025	1	ordinary	-	-	-
-decl	function:stdlib.io/try-file-exists?	function	stdlib/io.tl	3007	1	ordinary	-	-	-
-decl	function:stdlib.io/try-read-fd-to-byte-buf	function	stdlib/io.tl	2059	3	unsafe	-	-	-
-decl	function:stdlib.io/try-read-file	function	stdlib/io.tl	2971	1	ordinary	-	-	-
-decl	function:stdlib.io/try-write-file	function	stdlib/io.tl	2992	1	ordinary	-	-	-
+decl	function:stdlib.io/try-append-file	function	stdlib/io.tl	3072	1	ordinary	-	-	-
+decl	function:stdlib.io/try-file-exists?	function	stdlib/io.tl	3054	1	ordinary	-	-	-
+decl	function:stdlib.io/try-read-fd-to-byte-buf	function	stdlib/io.tl	2106	3	unsafe	-	-	-
+decl	function:stdlib.io/try-read-file	function	stdlib/io.tl	3018	1	ordinary	-	-	-
+decl	function:stdlib.io/try-write-file	function	stdlib/io.tl	3039	1	ordinary	-	-	-
 decl	function:stdlib.io/windows-create-file	function	stdlib/io.tl	420	5	unsafe	-	-	-
 decl	function:stdlib.io/windows-device-path?	function	stdlib/io.tl	279	3	ordinary	-	-	-
 decl	function:stdlib.io/windows-extended-path	function	stdlib/io.tl	306	5	unsafe	-	-	-
@@ -4074,51 +4258,52 @@ decl	function:stdlib.io/windows-extended-path-error	function	stdlib/io.tl	292	3	
 decl	function:stdlib.io/windows-extended-wide-path	function	stdlib/io.tl	349	5	unsafe	-	-	-
 decl	function:stdlib.io/windows-file-api-codepage	function	stdlib/io.tl	263	3	ordinary	-	-	-
 decl	function:stdlib.io/write-all-fd-status	function	stdlib/io.tl	972	3	unsafe	-	-	-
-decl	function:stdlib.io/write-bytes-fd-status	function	stdlib/io.tl	999	3	unsafe	-	-	-
-decl	function:stdlib.io/write-file	function	stdlib/io.tl	2189	1	ordinary	-	-	-
-decl	function:stdlib.io/write-file-failure-message	function	stdlib/io.tl	2182	1	ordinary	-	-	-
-decl	function:stdlib.io/write-file-status	function	stdlib/io.tl	2173	1	ordinary	-	-	-
-decl	function:stdlib.io/write-path-status	function	stdlib/io.tl	2148	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-bool	function	stdlib/io.tl	1087	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-char	function	stdlib/io.tl	1093	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-f32	function	stdlib/io.tl	1081	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-f64	function	stdlib/io.tl	1075	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-piece	function	stdlib/io.tl	1049	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-signed	function	stdlib/io.tl	1063	1	ordinary	-	-	-
-decl	function:stdlib.io/write-print-unsigned	function	stdlib/io.tl	1069	1	ordinary	-	-	-
-decl	function:stdlib.io/write-string-fd-status	function	stdlib/io.tl	993	3	unsafe	-	-	-
+decl	function:stdlib.io/write-bytes-fd-status	function	stdlib/io.tl	1002	3	unsafe	-	-	-
+decl	function:stdlib.io/write-file	function	stdlib/io.tl	2236	1	ordinary	-	-	-
+decl	function:stdlib.io/write-file-failure-message	function	stdlib/io.tl	2229	1	ordinary	-	-	-
+decl	function:stdlib.io/write-file-status	function	stdlib/io.tl	2220	1	ordinary	-	-	-
+decl	function:stdlib.io/write-path-status	function	stdlib/io.tl	2195	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-bool	function	stdlib/io.tl	1167	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-char	function	stdlib/io.tl	1173	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-f32	function	stdlib/io.tl	1161	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-f64	function	stdlib/io.tl	1155	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-parts	function	stdlib/io.tl	1096	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-piece	function	stdlib/io.tl	1129	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-signed	function	stdlib/io.tl	1143	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-text	function	stdlib/io.tl	1059	1	ordinary	-	-	-
+decl	function:stdlib.io/write-print-unsigned	function	stdlib/io.tl	1149	1	ordinary	-	-	-
+decl	function:stdlib.io/write-string-fd-status	function	stdlib/io.tl	996	3	unsafe	-	-	-
 decl	macro:stdlib.io/array-const-ptr	macro	stdlib/io.tl	554	1	ordinary	-	-	-
 decl	macro:stdlib.io/array-ptr	macro	stdlib/io.tl	549	1	ordinary	-	-	-
-decl	macro:stdlib.io/eprint	macro	stdlib/io.tl	1264	1	ordinary	-	-	-
-decl	macro:stdlib.io/eprintln	macro	stdlib/io.tl	1334	1	ordinary	-	-	-
-decl	macro:stdlib.io/print	macro	stdlib/io.tl	1253	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-default-to-fd	macro	stdlib/io.tl	1099	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-dispatch	macro	stdlib/io.tl	1175	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-format	macro	stdlib/io.tl	1343	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-positional-to-fd	macro	stdlib/io.tl	1147	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-to-fd	macro	stdlib/io.tl	1166	1	ordinary	-	-	-
-decl	macro:stdlib.io/print-to-fd-resolved	macro	stdlib/io.tl	1196	1	ordinary	-	-	-
-decl	macro:stdlib.io/println	macro	stdlib/io.tl	1322	1	ordinary	-	-	-
-decl	macro:stdlib.io/println-to-fd	macro	stdlib/io.tl	1275	1	ordinary	-	-	-
-decl	macro:stdlib.io/println-to-fd-resolved	macro	stdlib/io.tl	1282	1	ordinary	-	-	-
-decl	struct:stdlib.io/BigNum	struct	stdlib/io.tl	1347	1	ordinary	-	-	-
-decl	struct:stdlib.io/FileHandle	struct	stdlib/io.tl	2570	1	ordinary	-	-	-
-decl	struct:stdlib.io/FileRead	struct	stdlib/io.tl	2631	1	ordinary	-	-	-
-decl	struct:stdlib.io/StdinRead	struct	stdlib/io.tl	2641	1	ordinary	-	-	-
-decl	value:stdlib.io/ftoa-cap	value	stdlib/io.tl	1352	1	ordinary	-	-	-
-decl	value:stdlib.io/ftoa-mask32	value	stdlib/io.tl	1356	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-interrupted	value	stdlib/io.tl	2650	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-invalid	value	stdlib/io.tl	2678	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-io-error	value	stdlib/io.tl	2654	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-is-directory	value	stdlib/io.tl	2670	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-name-too-long	value	stdlib/io.tl	2682	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-not-directory	value	stdlib/io.tl	2666	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-not-found	value	stdlib/io.tl	2662	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-ok	value	stdlib/io.tl	2646	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-permission-denied	value	stdlib/io.tl	2658	1	ordinary	-	-	-
-decl	value:stdlib.io/io-status-unsupported	value	stdlib/io.tl	2674	1	ordinary	-	-	-
+decl	macro:stdlib.io/eprint	macro	stdlib/io.tl	1348	1	ordinary	-	-	-
+decl	macro:stdlib.io/eprintln	macro	stdlib/io.tl	1386	1	ordinary	-	-	-
+decl	macro:stdlib.io/print	macro	stdlib/io.tl	1344	1	ordinary	-	-	-
+decl	macro:stdlib.io/print-default-to-fd	macro	stdlib/io.tl	1179	1	ordinary	-	-	-
+decl	macro:stdlib.io/print-dispatch	macro	stdlib/io.tl	1248	1	ordinary	-	-	-
+decl	macro:stdlib.io/print-format	macro	stdlib/io.tl	1390	1	ordinary	-	-	-
+decl	macro:stdlib.io/print-positional-to-fd	macro	stdlib/io.tl	1227	1	ordinary	-	-	-
+decl	macro:stdlib.io/print-to-fd	macro	stdlib/io.tl	1287	1	ordinary	-	-	-
+decl	macro:stdlib.io/println	macro	stdlib/io.tl	1378	1	ordinary	-	-	-
+decl	macro:stdlib.io/println-to-fd	macro	stdlib/io.tl	1352	1	ordinary	-	-	-
+decl	struct:stdlib.io/BigNum	struct	stdlib/io.tl	1394	1	ordinary	-	-	-
+decl	struct:stdlib.io/FileHandle	struct	stdlib/io.tl	2617	1	ordinary	-	-	-
+decl	struct:stdlib.io/FileRead	struct	stdlib/io.tl	2678	1	ordinary	-	-	-
+decl	struct:stdlib.io/StdinRead	struct	stdlib/io.tl	2688	1	ordinary	-	-	-
+decl	value:stdlib.io/ftoa-cap	value	stdlib/io.tl	1399	1	ordinary	-	-	-
+decl	value:stdlib.io/ftoa-mask32	value	stdlib/io.tl	1403	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-interrupted	value	stdlib/io.tl	2697	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-invalid	value	stdlib/io.tl	2725	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-io-error	value	stdlib/io.tl	2701	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-is-directory	value	stdlib/io.tl	2717	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-name-too-long	value	stdlib/io.tl	2729	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-not-directory	value	stdlib/io.tl	2713	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-not-found	value	stdlib/io.tl	2709	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-ok	value	stdlib/io.tl	2693	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-permission-denied	value	stdlib/io.tl	2705	1	ordinary	-	-	-
+decl	value:stdlib.io/io-status-unsupported	value	stdlib/io.tl	2721	1	ordinary	-	-	-
 decl	value:stdlib.io/io-stdin-eof-state	value	stdlib/io.tl	533	1	ordinary	-	-	-
 decl	value:stdlib.io/io-windows-error-index	value	stdlib/io.tl	636	3	ordinary	-	-	-
+decl	value:stdlib.io/print-lock-word	value	stdlib/io.tl	1010	1	ordinary	-	-	-
 decl	value:stdlib.io/windows-extended-path-max-units	value	stdlib/io.tl	273	3	ordinary	-	-	-
 extern-link	extern:stdlib.io/io-win-are-file-apis-ansi	AreFileApisANSI
 extern-link	extern:stdlib.io/io-win-close-handle	CloseHandle
@@ -4134,6 +4319,7 @@ extern-link	extern:stdlib.io/io-win-multi-byte-to-wide-char	MultiByteToWideChar
 extern-link	extern:stdlib.io/io-win-read-file	ReadFile
 extern-link	extern:stdlib.io/io-win-set-file-pointer-ex	SetFilePointerEx
 extern-link	extern:stdlib.io/io-win-set-last-error	SetLastError
+extern-link	extern:stdlib.io/io-win-sleep	Sleep
 extern-link	extern:stdlib.io/io-win-tls-alloc	TlsAlloc
 extern-link	extern:stdlib.io/io-win-tls-get	TlsGetValue
 extern-link	extern:stdlib.io/io-win-tls-set	TlsSetValue
@@ -4436,14 +4622,6 @@ operation	function:stdlib.io/float-round-f32-as-f64	surface:cast
 operation	function:stdlib.io/float-round-scaled-u64	surface:-
 operation	function:stdlib.io/float-round-scaled-u64	surface:>=
 operation	function:stdlib.io/float-round-scaled-u64	surface:if
-operation	function:stdlib.io/format-stderr-write-raw	surface:unsafe
-operation	function:stdlib.io/format-stdio-write-piece!	surface:=
-operation	function:stdlib.io/format-stdio-write-piece!	surface:>
-operation	function:stdlib.io/format-stdio-write-piece!	surface:begin
-operation	function:stdlib.io/format-stdio-write-piece!	surface:if
-operation	function:stdlib.io/format-stdio-write-piece!	surface:string-length
-operation	function:stdlib.io/format-stdio-write-piece!	surface:unsafe
-operation	function:stdlib.io/format-stdout-write-raw	surface:unsafe
 operation	function:stdlib.io/format-write-raw-FileHandle	surface:=
 operation	function:stdlib.io/format-write-raw-FileHandle	surface:begin
 operation	function:stdlib.io/format-write-raw-FileHandle	surface:if
@@ -4570,9 +4748,22 @@ operation	function:stdlib.io/platform-read	surface:cast
 operation	function:stdlib.io/platform-read	surface:unsafe
 operation	function:stdlib.io/platform-write	surface:cast
 operation	function:stdlib.io/platform-write	surface:unsafe
+operation	function:stdlib.io/print-check	surface:!=
+operation	function:stdlib.io/print-check	surface:begin
+operation	function:stdlib.io/print-check	surface:if
 operation	function:stdlib.io/print-error	surface:=
 operation	function:stdlib.io/print-error	surface:if
 operation	function:stdlib.io/print-error	surface:unsafe
+operation	function:stdlib.io/print-lock-wait	surface:!=
+operation	function:stdlib.io/print-lock-wait	surface:+
+operation	function:stdlib.io/print-lock-wait	surface:<
+operation	function:stdlib.io/print-lock-wait	surface:atomic-load
+operation	function:stdlib.io/print-lock-wait	surface:begin
+operation	function:stdlib.io/print-lock-wait	surface:cast
+operation	function:stdlib.io/print-lock-wait	surface:if
+operation	function:stdlib.io/print-lock-wait	surface:ptr-addr-of
+operation	function:stdlib.io/print-lock-wait	surface:unsafe
+operation	function:stdlib.io/print-lock-wait	surface:while
 operation	function:stdlib.io/read-fd-to-byte-buf	surface:unsafe
 operation	function:stdlib.io/read-file-status	surface:<
 operation	function:stdlib.io/read-file-status	surface:__tl_array-data
@@ -4699,6 +4890,7 @@ operation	function:stdlib.io/windows-extended-wide-path	surface:while
 operation	function:stdlib.io/windows-file-api-codepage	surface:=
 operation	function:stdlib.io/windows-file-api-codepage	surface:cast
 operation	function:stdlib.io/windows-file-api-codepage	surface:if
+operation	function:stdlib.io/write-all-fd-status	surface:!=
 operation	function:stdlib.io/write-all-fd-status	surface:+
 operation	function:stdlib.io/write-all-fd-status	surface:-
 operation	function:stdlib.io/write-all-fd-status	surface:<
@@ -4719,10 +4911,35 @@ operation	function:stdlib.io/write-path-status	surface:if
 operation	function:stdlib.io/write-path-status	surface:ptr-cast
 operation	function:stdlib.io/write-path-status	surface:unsafe
 operation	function:stdlib.io/write-print-bool	surface:if
-operation	function:stdlib.io/write-print-piece	surface:=
+operation	function:stdlib.io/write-print-parts	surface:!=
+operation	function:stdlib.io/write-print-parts	surface:+
+operation	function:stdlib.io/write-print-parts	surface:<
+operation	function:stdlib.io/write-print-parts	surface:>
+operation	function:stdlib.io/write-print-parts	surface:ann
+operation	function:stdlib.io/write-print-parts	surface:array-length
+operation	function:stdlib.io/write-print-parts	surface:array-ref
+operation	function:stdlib.io/write-print-parts	surface:begin
+operation	function:stdlib.io/write-print-parts	surface:if
+operation	function:stdlib.io/write-print-parts	surface:make-array
+operation	function:stdlib.io/write-print-parts	surface:ptr-addr-of
+operation	function:stdlib.io/write-print-parts	surface:ptr-cast
+operation	function:stdlib.io/write-print-parts	surface:string-from-bytes
+operation	function:stdlib.io/write-print-parts	surface:string-length
+operation	function:stdlib.io/write-print-parts	surface:unsafe
+operation	function:stdlib.io/write-print-parts	surface:while
+operation	function:stdlib.io/write-print-piece	surface:array
 operation	function:stdlib.io/write-print-piece	surface:begin
 operation	function:stdlib.io/write-print-piece	surface:if
+operation	function:stdlib.io/write-print-piece	surface:string-from-bytes
+operation	function:stdlib.io/write-print-piece	surface:string-length
 operation	function:stdlib.io/write-print-piece	surface:unsafe
+operation	function:stdlib.io/write-print-text	surface:!=
+operation	function:stdlib.io/write-print-text	surface:atomic-cas!
+operation	function:stdlib.io/write-print-text	surface:atomic-store!
+operation	function:stdlib.io/write-print-text	surface:begin
+operation	function:stdlib.io/write-print-text	surface:if
+operation	function:stdlib.io/write-print-text	surface:ptr-addr-of
+operation	function:stdlib.io/write-print-text	surface:unsafe
 operation	function:stdlib.io/write-string-fd-status	surface:string-length
 operation	function:stdlib.io/write-string-fd-status	surface:unsafe
 operation	macro:stdlib.io/array-const-ptr	surface:quasiquote
@@ -4732,27 +4949,27 @@ operation	macro:stdlib.io/eprintln	surface:quasiquote
 operation	macro:stdlib.io/print	surface:quasiquote
 operation	macro:stdlib.io/print-default-to-fd	surface:if
 operation	macro:stdlib.io/print-default-to-fd	surface:quasiquote
+operation	macro:stdlib.io/print-dispatch	surface:begin
+operation	macro:stdlib.io/print-dispatch	surface:if
 operation	macro:stdlib.io/print-dispatch	surface:quasiquote
 operation	macro:stdlib.io/print-format	surface:quasiquote
 operation	macro:stdlib.io/print-positional-to-fd	surface:if
+operation	macro:stdlib.io/print-to-fd	surface:!=
+operation	macro:stdlib.io/print-to-fd	surface:+
+operation	macro:stdlib.io/print-to-fd	surface:<
+operation	macro:stdlib.io/print-to-fd	surface:=
+operation	macro:stdlib.io/print-to-fd	surface:begin
+operation	macro:stdlib.io/print-to-fd	surface:if
 operation	macro:stdlib.io/print-to-fd	surface:quasiquote
-operation	macro:stdlib.io/print-to-fd-resolved	surface:!=
-operation	macro:stdlib.io/print-to-fd-resolved	surface:+
-operation	macro:stdlib.io/print-to-fd-resolved	surface:<
-operation	macro:stdlib.io/print-to-fd-resolved	surface:=
-operation	macro:stdlib.io/print-to-fd-resolved	surface:begin
-operation	macro:stdlib.io/print-to-fd-resolved	surface:if
-operation	macro:stdlib.io/print-to-fd-resolved	surface:quasiquote
-operation	macro:stdlib.io/print-to-fd-resolved	surface:while
+operation	macro:stdlib.io/print-to-fd	surface:while
 operation	macro:stdlib.io/println	surface:quasiquote
+operation	macro:stdlib.io/println-to-fd	surface:-
+operation	macro:stdlib.io/println-to-fd	surface:=
+operation	macro:stdlib.io/println-to-fd	surface:>
+operation	macro:stdlib.io/println-to-fd	surface:begin
+operation	macro:stdlib.io/println-to-fd	surface:if
 operation	macro:stdlib.io/println-to-fd	surface:quasiquote
-operation	macro:stdlib.io/println-to-fd-resolved	surface:-
-operation	macro:stdlib.io/println-to-fd-resolved	surface:=
-operation	macro:stdlib.io/println-to-fd-resolved	surface:>
-operation	macro:stdlib.io/println-to-fd-resolved	surface:begin
-operation	macro:stdlib.io/println-to-fd-resolved	surface:if
-operation	macro:stdlib.io/println-to-fd-resolved	surface:quasiquote
-operation	macro:stdlib.io/println-to-fd-resolved	surface:while
+operation	macro:stdlib.io/println-to-fd	surface:while
 operation	value:stdlib.io/io-windows-error-index	surface:array
 reaches-operation	function:stdlib.io/append-file	surface:!=
 reaches-operation	function:stdlib.io/append-file	surface:*
@@ -5801,30 +6018,6 @@ reaches-operation	function:stdlib.io/float-round-scaled-u64	surface:not
 reaches-operation	function:stdlib.io/float-round-scaled-u64	surface:shl
 reaches-operation	function:stdlib.io/float-round-scaled-u64	surface:shr
 reaches-operation	function:stdlib.io/float-round-scaled-u64	surface:while
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:!=
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:+
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:-
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:<
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:<=
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:=
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:>
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:__tl_array-data
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:__tl_make-array
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:array-ref
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:atomic-cas!
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:atomic-load
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:atomic-store!
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:begin
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:cast
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:if
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:ptr-addr-of
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:ptr-cast
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:ptr-offset
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:return
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:string-data
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:string-length
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:unsafe
-reaches-operation	function:stdlib.io/format-stderr-write-piece!	surface:while
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:!=
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:+
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:-
@@ -5848,54 +6041,6 @@ reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:string-data
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:string-length
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:unsafe
 reaches-operation	function:stdlib.io/format-stderr-write-raw	surface:while
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:!=
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:+
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:-
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:<
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:<=
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:=
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:>
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:__tl_array-data
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:__tl_make-array
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:array-ref
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:atomic-cas!
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:atomic-load
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:atomic-store!
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:begin
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:cast
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:if
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:ptr-addr-of
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:ptr-cast
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:ptr-offset
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:return
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:string-data
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:string-length
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:unsafe
-reaches-operation	function:stdlib.io/format-stdio-write-piece!	surface:while
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:!=
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:+
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:-
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:<
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:<=
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:=
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:>
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:__tl_array-data
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:__tl_make-array
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:array-ref
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:atomic-cas!
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:atomic-load
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:atomic-store!
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:begin
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:cast
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:if
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:ptr-addr-of
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:ptr-cast
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:ptr-offset
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:return
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:string-data
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:string-length
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:unsafe
-reaches-operation	function:stdlib.io/format-stdout-write-piece!	surface:while
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:!=
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:+
 reaches-operation	function:stdlib.io/format-stdout-write-raw	surface:-
@@ -6342,6 +6487,10 @@ reaches-operation	function:stdlib.io/platform-write	surface:ptr-cast
 reaches-operation	function:stdlib.io/platform-write	surface:return
 reaches-operation	function:stdlib.io/platform-write	surface:unsafe
 reaches-operation	function:stdlib.io/platform-write	surface:while
+reaches-operation	function:stdlib.io/print-check	surface:!=
+reaches-operation	function:stdlib.io/print-check	surface:begin
+reaches-operation	function:stdlib.io/print-check	surface:cast
+reaches-operation	function:stdlib.io/print-check	surface:if
 reaches-operation	function:stdlib.io/print-error	surface:!=
 reaches-operation	function:stdlib.io/print-error	surface:+
 reaches-operation	function:stdlib.io/print-error	surface:-
@@ -6365,6 +6514,16 @@ reaches-operation	function:stdlib.io/print-error	surface:string-data
 reaches-operation	function:stdlib.io/print-error	surface:string-length
 reaches-operation	function:stdlib.io/print-error	surface:unsafe
 reaches-operation	function:stdlib.io/print-error	surface:while
+reaches-operation	function:stdlib.io/print-lock-wait	surface:!=
+reaches-operation	function:stdlib.io/print-lock-wait	surface:+
+reaches-operation	function:stdlib.io/print-lock-wait	surface:<
+reaches-operation	function:stdlib.io/print-lock-wait	surface:atomic-load
+reaches-operation	function:stdlib.io/print-lock-wait	surface:begin
+reaches-operation	function:stdlib.io/print-lock-wait	surface:cast
+reaches-operation	function:stdlib.io/print-lock-wait	surface:if
+reaches-operation	function:stdlib.io/print-lock-wait	surface:ptr-addr-of
+reaches-operation	function:stdlib.io/print-lock-wait	surface:unsafe
+reaches-operation	function:stdlib.io/print-lock-wait	surface:while
 reaches-operation	function:stdlib.io/read-fd-to-byte-buf	surface:!=
 reaches-operation	function:stdlib.io/read-fd-to-byte-buf	surface:+
 reaches-operation	function:stdlib.io/read-fd-to-byte-buf	surface:-
@@ -7124,8 +7283,12 @@ reaches-operation	function:stdlib.io/write-print-bool	surface:-
 reaches-operation	function:stdlib.io/write-print-bool	surface:<
 reaches-operation	function:stdlib.io/write-print-bool	surface:<=
 reaches-operation	function:stdlib.io/write-print-bool	surface:=
+reaches-operation	function:stdlib.io/write-print-bool	surface:>
 reaches-operation	function:stdlib.io/write-print-bool	surface:__tl_array-data
 reaches-operation	function:stdlib.io/write-print-bool	surface:__tl_make-array
+reaches-operation	function:stdlib.io/write-print-bool	surface:ann
+reaches-operation	function:stdlib.io/write-print-bool	surface:array
+reaches-operation	function:stdlib.io/write-print-bool	surface:array-length
 reaches-operation	function:stdlib.io/write-print-bool	surface:array-ref
 reaches-operation	function:stdlib.io/write-print-bool	surface:atomic-cas!
 reaches-operation	function:stdlib.io/write-print-bool	surface:atomic-load
@@ -7133,11 +7296,13 @@ reaches-operation	function:stdlib.io/write-print-bool	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-bool	surface:begin
 reaches-operation	function:stdlib.io/write-print-bool	surface:cast
 reaches-operation	function:stdlib.io/write-print-bool	surface:if
+reaches-operation	function:stdlib.io/write-print-bool	surface:make-array
 reaches-operation	function:stdlib.io/write-print-bool	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-bool	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-bool	surface:ptr-offset
 reaches-operation	function:stdlib.io/write-print-bool	surface:return
 reaches-operation	function:stdlib.io/write-print-bool	surface:string-data
+reaches-operation	function:stdlib.io/write-print-bool	surface:string-from-bytes
 reaches-operation	function:stdlib.io/write-print-bool	surface:string-length
 reaches-operation	function:stdlib.io/write-print-bool	surface:unsafe
 reaches-operation	function:stdlib.io/write-print-bool	surface:while
@@ -7152,6 +7317,9 @@ reaches-operation	function:stdlib.io/write-print-char	surface:>=
 reaches-operation	function:stdlib.io/write-print-char	surface:__tl_array-data
 reaches-operation	function:stdlib.io/write-print-char	surface:__tl_make-array
 reaches-operation	function:stdlib.io/write-print-char	surface:__tl_string_length
+reaches-operation	function:stdlib.io/write-print-char	surface:ann
+reaches-operation	function:stdlib.io/write-print-char	surface:array
+reaches-operation	function:stdlib.io/write-print-char	surface:array-length
 reaches-operation	function:stdlib.io/write-print-char	surface:array-ref
 reaches-operation	function:stdlib.io/write-print-char	surface:atomic-cas!
 reaches-operation	function:stdlib.io/write-print-char	surface:atomic-load
@@ -7159,6 +7327,7 @@ reaches-operation	function:stdlib.io/write-print-char	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-char	surface:begin
 reaches-operation	function:stdlib.io/write-print-char	surface:cast
 reaches-operation	function:stdlib.io/write-print-char	surface:if
+reaches-operation	function:stdlib.io/write-print-char	surface:make-array
 reaches-operation	function:stdlib.io/write-print-char	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-char	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-char	surface:ptr-offset
@@ -7184,6 +7353,8 @@ reaches-operation	function:stdlib.io/write-print-f32	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/write-print-f32	surface:__tl_float_to_bits
 reaches-operation	function:stdlib.io/write-print-f32	surface:__tl_make-array
 reaches-operation	function:stdlib.io/write-print-f32	surface:__tl_string_length
+reaches-operation	function:stdlib.io/write-print-f32	surface:ann
+reaches-operation	function:stdlib.io/write-print-f32	surface:array
 reaches-operation	function:stdlib.io/write-print-f32	surface:array-length
 reaches-operation	function:stdlib.io/write-print-f32	surface:array-ref
 reaches-operation	function:stdlib.io/write-print-f32	surface:atomic-cas!
@@ -7194,6 +7365,7 @@ reaches-operation	function:stdlib.io/write-print-f32	surface:bit-and
 reaches-operation	function:stdlib.io/write-print-f32	surface:bit-or
 reaches-operation	function:stdlib.io/write-print-f32	surface:cast
 reaches-operation	function:stdlib.io/write-print-f32	surface:if
+reaches-operation	function:stdlib.io/write-print-f32	surface:make-array
 reaches-operation	function:stdlib.io/write-print-f32	surface:not
 reaches-operation	function:stdlib.io/write-print-f32	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-f32	surface:ptr-cast
@@ -7224,6 +7396,8 @@ reaches-operation	function:stdlib.io/write-print-f64	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/write-print-f64	surface:__tl_float_to_bits
 reaches-operation	function:stdlib.io/write-print-f64	surface:__tl_make-array
 reaches-operation	function:stdlib.io/write-print-f64	surface:__tl_string_length
+reaches-operation	function:stdlib.io/write-print-f64	surface:ann
+reaches-operation	function:stdlib.io/write-print-f64	surface:array
 reaches-operation	function:stdlib.io/write-print-f64	surface:array-length
 reaches-operation	function:stdlib.io/write-print-f64	surface:array-ref
 reaches-operation	function:stdlib.io/write-print-f64	surface:atomic-cas!
@@ -7234,6 +7408,7 @@ reaches-operation	function:stdlib.io/write-print-f64	surface:bit-and
 reaches-operation	function:stdlib.io/write-print-f64	surface:bit-or
 reaches-operation	function:stdlib.io/write-print-f64	surface:cast
 reaches-operation	function:stdlib.io/write-print-f64	surface:if
+reaches-operation	function:stdlib.io/write-print-f64	surface:make-array
 reaches-operation	function:stdlib.io/write-print-f64	surface:not
 reaches-operation	function:stdlib.io/write-print-f64	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-f64	surface:ptr-cast
@@ -7248,14 +7423,46 @@ reaches-operation	function:stdlib.io/write-print-f64	surface:string-from-bytes
 reaches-operation	function:stdlib.io/write-print-f64	surface:string-length
 reaches-operation	function:stdlib.io/write-print-f64	surface:unsafe
 reaches-operation	function:stdlib.io/write-print-f64	surface:while
+reaches-operation	function:stdlib.io/write-print-parts	surface:!=
+reaches-operation	function:stdlib.io/write-print-parts	surface:+
+reaches-operation	function:stdlib.io/write-print-parts	surface:-
+reaches-operation	function:stdlib.io/write-print-parts	surface:<
+reaches-operation	function:stdlib.io/write-print-parts	surface:<=
+reaches-operation	function:stdlib.io/write-print-parts	surface:=
+reaches-operation	function:stdlib.io/write-print-parts	surface:>
+reaches-operation	function:stdlib.io/write-print-parts	surface:__tl_array-data
+reaches-operation	function:stdlib.io/write-print-parts	surface:__tl_make-array
+reaches-operation	function:stdlib.io/write-print-parts	surface:ann
+reaches-operation	function:stdlib.io/write-print-parts	surface:array-length
+reaches-operation	function:stdlib.io/write-print-parts	surface:array-ref
+reaches-operation	function:stdlib.io/write-print-parts	surface:atomic-cas!
+reaches-operation	function:stdlib.io/write-print-parts	surface:atomic-load
+reaches-operation	function:stdlib.io/write-print-parts	surface:atomic-store!
+reaches-operation	function:stdlib.io/write-print-parts	surface:begin
+reaches-operation	function:stdlib.io/write-print-parts	surface:cast
+reaches-operation	function:stdlib.io/write-print-parts	surface:if
+reaches-operation	function:stdlib.io/write-print-parts	surface:make-array
+reaches-operation	function:stdlib.io/write-print-parts	surface:ptr-addr-of
+reaches-operation	function:stdlib.io/write-print-parts	surface:ptr-cast
+reaches-operation	function:stdlib.io/write-print-parts	surface:ptr-offset
+reaches-operation	function:stdlib.io/write-print-parts	surface:return
+reaches-operation	function:stdlib.io/write-print-parts	surface:string-data
+reaches-operation	function:stdlib.io/write-print-parts	surface:string-from-bytes
+reaches-operation	function:stdlib.io/write-print-parts	surface:string-length
+reaches-operation	function:stdlib.io/write-print-parts	surface:unsafe
+reaches-operation	function:stdlib.io/write-print-parts	surface:while
 reaches-operation	function:stdlib.io/write-print-piece	surface:!=
 reaches-operation	function:stdlib.io/write-print-piece	surface:+
 reaches-operation	function:stdlib.io/write-print-piece	surface:-
 reaches-operation	function:stdlib.io/write-print-piece	surface:<
 reaches-operation	function:stdlib.io/write-print-piece	surface:<=
 reaches-operation	function:stdlib.io/write-print-piece	surface:=
+reaches-operation	function:stdlib.io/write-print-piece	surface:>
 reaches-operation	function:stdlib.io/write-print-piece	surface:__tl_array-data
 reaches-operation	function:stdlib.io/write-print-piece	surface:__tl_make-array
+reaches-operation	function:stdlib.io/write-print-piece	surface:ann
+reaches-operation	function:stdlib.io/write-print-piece	surface:array
+reaches-operation	function:stdlib.io/write-print-piece	surface:array-length
 reaches-operation	function:stdlib.io/write-print-piece	surface:array-ref
 reaches-operation	function:stdlib.io/write-print-piece	surface:atomic-cas!
 reaches-operation	function:stdlib.io/write-print-piece	surface:atomic-load
@@ -7263,11 +7470,13 @@ reaches-operation	function:stdlib.io/write-print-piece	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-piece	surface:begin
 reaches-operation	function:stdlib.io/write-print-piece	surface:cast
 reaches-operation	function:stdlib.io/write-print-piece	surface:if
+reaches-operation	function:stdlib.io/write-print-piece	surface:make-array
 reaches-operation	function:stdlib.io/write-print-piece	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-piece	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-piece	surface:ptr-offset
 reaches-operation	function:stdlib.io/write-print-piece	surface:return
 reaches-operation	function:stdlib.io/write-print-piece	surface:string-data
+reaches-operation	function:stdlib.io/write-print-piece	surface:string-from-bytes
 reaches-operation	function:stdlib.io/write-print-piece	surface:string-length
 reaches-operation	function:stdlib.io/write-print-piece	surface:unsafe
 reaches-operation	function:stdlib.io/write-print-piece	surface:while
@@ -7283,6 +7492,9 @@ reaches-operation	function:stdlib.io/write-print-signed	surface:>
 reaches-operation	function:stdlib.io/write-print-signed	surface:>=
 reaches-operation	function:stdlib.io/write-print-signed	surface:__tl_array-data
 reaches-operation	function:stdlib.io/write-print-signed	surface:__tl_make-array
+reaches-operation	function:stdlib.io/write-print-signed	surface:ann
+reaches-operation	function:stdlib.io/write-print-signed	surface:array
+reaches-operation	function:stdlib.io/write-print-signed	surface:array-length
 reaches-operation	function:stdlib.io/write-print-signed	surface:array-ref
 reaches-operation	function:stdlib.io/write-print-signed	surface:atomic-cas!
 reaches-operation	function:stdlib.io/write-print-signed	surface:atomic-load
@@ -7290,6 +7502,7 @@ reaches-operation	function:stdlib.io/write-print-signed	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-signed	surface:begin
 reaches-operation	function:stdlib.io/write-print-signed	surface:cast
 reaches-operation	function:stdlib.io/write-print-signed	surface:if
+reaches-operation	function:stdlib.io/write-print-signed	surface:make-array
 reaches-operation	function:stdlib.io/write-print-signed	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-signed	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-signed	surface:ptr-offset
@@ -7300,6 +7513,29 @@ reaches-operation	function:stdlib.io/write-print-signed	surface:string-from-byte
 reaches-operation	function:stdlib.io/write-print-signed	surface:string-length
 reaches-operation	function:stdlib.io/write-print-signed	surface:unsafe
 reaches-operation	function:stdlib.io/write-print-signed	surface:while
+reaches-operation	function:stdlib.io/write-print-text	surface:!=
+reaches-operation	function:stdlib.io/write-print-text	surface:+
+reaches-operation	function:stdlib.io/write-print-text	surface:-
+reaches-operation	function:stdlib.io/write-print-text	surface:<
+reaches-operation	function:stdlib.io/write-print-text	surface:<=
+reaches-operation	function:stdlib.io/write-print-text	surface:=
+reaches-operation	function:stdlib.io/write-print-text	surface:__tl_array-data
+reaches-operation	function:stdlib.io/write-print-text	surface:__tl_make-array
+reaches-operation	function:stdlib.io/write-print-text	surface:array-ref
+reaches-operation	function:stdlib.io/write-print-text	surface:atomic-cas!
+reaches-operation	function:stdlib.io/write-print-text	surface:atomic-load
+reaches-operation	function:stdlib.io/write-print-text	surface:atomic-store!
+reaches-operation	function:stdlib.io/write-print-text	surface:begin
+reaches-operation	function:stdlib.io/write-print-text	surface:cast
+reaches-operation	function:stdlib.io/write-print-text	surface:if
+reaches-operation	function:stdlib.io/write-print-text	surface:ptr-addr-of
+reaches-operation	function:stdlib.io/write-print-text	surface:ptr-cast
+reaches-operation	function:stdlib.io/write-print-text	surface:ptr-offset
+reaches-operation	function:stdlib.io/write-print-text	surface:return
+reaches-operation	function:stdlib.io/write-print-text	surface:string-data
+reaches-operation	function:stdlib.io/write-print-text	surface:string-length
+reaches-operation	function:stdlib.io/write-print-text	surface:unsafe
+reaches-operation	function:stdlib.io/write-print-text	surface:while
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:!=
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:*
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:+
@@ -7308,9 +7544,13 @@ reaches-operation	function:stdlib.io/write-print-unsigned	surface:/
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:<
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:<=
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:=
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:>
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:>=
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:__tl_array-data
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:__tl_make-array
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:ann
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:array
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:array-length
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:array-ref
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:atomic-cas!
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:atomic-load
@@ -7318,6 +7558,7 @@ reaches-operation	function:stdlib.io/write-print-unsigned	surface:atomic-store!
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:begin
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:cast
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:if
+reaches-operation	function:stdlib.io/write-print-unsigned	surface:make-array
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:ptr-cast
 reaches-operation	function:stdlib.io/write-print-unsigned	surface:ptr-offset
@@ -7358,6 +7599,8 @@ reaches-operation	macro:stdlib.io/eprintln	surface:quasiquote
 reaches-operation	macro:stdlib.io/print	surface:quasiquote
 reaches-operation	macro:stdlib.io/print-default-to-fd	surface:if
 reaches-operation	macro:stdlib.io/print-default-to-fd	surface:quasiquote
+reaches-operation	macro:stdlib.io/print-dispatch	surface:begin
+reaches-operation	macro:stdlib.io/print-dispatch	surface:if
 reaches-operation	macro:stdlib.io/print-dispatch	surface:quasiquote
 reaches-operation	macro:stdlib.io/print-format	surface:quasiquote
 reaches-operation	macro:stdlib.io/print-positional-to-fd	surface:+
@@ -7378,36 +7621,34 @@ reaches-operation	macro:stdlib.io/print-positional-to-fd	surface:shr
 reaches-operation	macro:stdlib.io/print-positional-to-fd	surface:string-data
 reaches-operation	macro:stdlib.io/print-positional-to-fd	surface:unsafe
 reaches-operation	macro:stdlib.io/print-positional-to-fd	surface:while
+reaches-operation	macro:stdlib.io/print-to-fd	surface:!=
+reaches-operation	macro:stdlib.io/print-to-fd	surface:+
+reaches-operation	macro:stdlib.io/print-to-fd	surface:-
+reaches-operation	macro:stdlib.io/print-to-fd	surface:<
+reaches-operation	macro:stdlib.io/print-to-fd	surface:=
+reaches-operation	macro:stdlib.io/print-to-fd	surface:>=
+reaches-operation	macro:stdlib.io/print-to-fd	surface:__tl_string_length
+reaches-operation	macro:stdlib.io/print-to-fd	surface:begin
+reaches-operation	macro:stdlib.io/print-to-fd	surface:if
+reaches-operation	macro:stdlib.io/print-to-fd	surface:not
+reaches-operation	macro:stdlib.io/print-to-fd	surface:ptr->int
+reaches-operation	macro:stdlib.io/print-to-fd	surface:ptr-cast
+reaches-operation	macro:stdlib.io/print-to-fd	surface:ptr-offset
+reaches-operation	macro:stdlib.io/print-to-fd	surface:ptr-read
 reaches-operation	macro:stdlib.io/print-to-fd	surface:quasiquote
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:!=
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:+
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:-
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:<
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:=
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:>=
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:__tl_string_length
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:begin
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:if
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:not
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:ptr->int
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:ptr-cast
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:ptr-offset
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:ptr-read
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:quasiquote
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:return
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:shr
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:string-data
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:unsafe
-reaches-operation	macro:stdlib.io/print-to-fd-resolved	surface:while
+reaches-operation	macro:stdlib.io/print-to-fd	surface:return
+reaches-operation	macro:stdlib.io/print-to-fd	surface:shr
+reaches-operation	macro:stdlib.io/print-to-fd	surface:string-data
+reaches-operation	macro:stdlib.io/print-to-fd	surface:unsafe
+reaches-operation	macro:stdlib.io/print-to-fd	surface:while
 reaches-operation	macro:stdlib.io/println	surface:quasiquote
+reaches-operation	macro:stdlib.io/println-to-fd	surface:-
+reaches-operation	macro:stdlib.io/println-to-fd	surface:=
+reaches-operation	macro:stdlib.io/println-to-fd	surface:>
+reaches-operation	macro:stdlib.io/println-to-fd	surface:begin
+reaches-operation	macro:stdlib.io/println-to-fd	surface:if
 reaches-operation	macro:stdlib.io/println-to-fd	surface:quasiquote
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:-
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:=
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:>
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:begin
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:if
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:quasiquote
-reaches-operation	macro:stdlib.io/println-to-fd-resolved	surface:while
+reaches-operation	macro:stdlib.io/println-to-fd	surface:while
 reaches-operation	value:stdlib.io/io-stdin-eof-state	surface:__tl_make-array
 reaches-operation	value:stdlib.io/io-windows-error-index	surface:array
 scc	enum:stdlib.io/IoError	enum:stdlib.io/IoError
@@ -7434,6 +7675,7 @@ scc	extern:stdlib.io/io-win-multi-byte-to-wide-char	extern:stdlib.io/io-win-mult
 scc	extern:stdlib.io/io-win-read-file	extern:stdlib.io/io-win-read-file
 scc	extern:stdlib.io/io-win-set-file-pointer-ex	extern:stdlib.io/io-win-set-file-pointer-ex
 scc	extern:stdlib.io/io-win-set-last-error	extern:stdlib.io/io-win-set-last-error
+scc	extern:stdlib.io/io-win-sleep	extern:stdlib.io/io-win-sleep
 scc	extern:stdlib.io/io-win-tls-alloc	extern:stdlib.io/io-win-tls-alloc
 scc	extern:stdlib.io/io-win-tls-get	extern:stdlib.io/io-win-tls-get
 scc	extern:stdlib.io/io-win-tls-set	extern:stdlib.io/io-win-tls-set
@@ -7506,10 +7748,7 @@ scc	function:stdlib.io/float-round-div-u64	function:stdlib.io/float-round-div-u6
 scc	function:stdlib.io/float-round-f32-as-f64	function:stdlib.io/float-round-f32-as-f64
 scc	function:stdlib.io/float-round-scaled-u64	function:stdlib.io/float-round-scaled-u64
 scc	function:stdlib.io/flush-stdout	function:stdlib.io/flush-stdout
-scc	function:stdlib.io/format-stderr-write-piece!	function:stdlib.io/format-stderr-write-piece!
 scc	function:stdlib.io/format-stderr-write-raw	function:stdlib.io/format-stderr-write-raw
-scc	function:stdlib.io/format-stdio-write-piece!	function:stdlib.io/format-stdio-write-piece!
-scc	function:stdlib.io/format-stdout-write-piece!	function:stdlib.io/format-stdout-write-piece!
 scc	function:stdlib.io/format-stdout-write-raw	function:stdlib.io/format-stdout-write-raw
 scc	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.io/format-write-raw-FileHandle
 scc	function:stdlib.io/format-writer-register-FileHandle	function:stdlib.io/format-writer-register-FileHandle
@@ -7556,7 +7795,9 @@ scc	function:stdlib.io/platform-lseek	function:stdlib.io/platform-lseek
 scc	function:stdlib.io/platform-open	function:stdlib.io/platform-open
 scc	function:stdlib.io/platform-read	function:stdlib.io/platform-read
 scc	function:stdlib.io/platform-write	function:stdlib.io/platform-write
+scc	function:stdlib.io/print-check	function:stdlib.io/print-check
 scc	function:stdlib.io/print-error	function:stdlib.io/print-error
+scc	function:stdlib.io/print-lock-wait	function:stdlib.io/print-lock-wait
 scc	function:stdlib.io/read-fd-to-byte-buf	function:stdlib.io/read-fd-to-byte-buf
 scc	function:stdlib.io/read-file	function:stdlib.io/read-file
 scc	function:stdlib.io/read-file-or	function:stdlib.io/read-file-or
@@ -7610,8 +7851,10 @@ scc	function:stdlib.io/write-print-bool	function:stdlib.io/write-print-bool
 scc	function:stdlib.io/write-print-char	function:stdlib.io/write-print-char
 scc	function:stdlib.io/write-print-f32	function:stdlib.io/write-print-f32
 scc	function:stdlib.io/write-print-f64	function:stdlib.io/write-print-f64
+scc	function:stdlib.io/write-print-parts	function:stdlib.io/write-print-parts
 scc	function:stdlib.io/write-print-piece	function:stdlib.io/write-print-piece
 scc	function:stdlib.io/write-print-signed	function:stdlib.io/write-print-signed
+scc	function:stdlib.io/write-print-text	function:stdlib.io/write-print-text
 scc	function:stdlib.io/write-print-unsigned	function:stdlib.io/write-print-unsigned
 scc	function:stdlib.io/write-string-fd-status	function:stdlib.io/write-string-fd-status
 scc	macro:stdlib.io/array-const-ptr	macro:stdlib.io/array-const-ptr
@@ -7624,10 +7867,8 @@ scc	macro:stdlib.io/print-dispatch	macro:stdlib.io/print-dispatch
 scc	macro:stdlib.io/print-format	macro:stdlib.io/print-format
 scc	macro:stdlib.io/print-positional-to-fd	macro:stdlib.io/print-positional-to-fd
 scc	macro:stdlib.io/print-to-fd	macro:stdlib.io/print-to-fd
-scc	macro:stdlib.io/print-to-fd-resolved	macro:stdlib.io/print-to-fd-resolved
 scc	macro:stdlib.io/println	macro:stdlib.io/println
 scc	macro:stdlib.io/println-to-fd	macro:stdlib.io/println-to-fd
-scc	macro:stdlib.io/println-to-fd-resolved	macro:stdlib.io/println-to-fd-resolved
 scc	struct:stdlib.io/BigNum	struct:stdlib.io/BigNum
 scc	struct:stdlib.io/FileHandle	struct:stdlib.io/FileHandle
 scc	struct:stdlib.io/FileRead	struct:stdlib.io/FileRead
@@ -7646,13 +7887,15 @@ scc	value:stdlib.io/io-status-permission-denied	value:stdlib.io/io-status-permis
 scc	value:stdlib.io/io-status-unsupported	value:stdlib.io/io-status-unsupported
 scc	value:stdlib.io/io-stdin-eof-state	value:stdlib.io/io-stdin-eof-state
 scc	value:stdlib.io/io-windows-error-index	value:stdlib.io/io-windows-error-index
+scc	value:stdlib.io/print-lock-word	value:stdlib.io/print-lock-word
 scc	value:stdlib.io/windows-extended-path-max-units	value:stdlib.io/windows-extended-path-max-units
 unresolved-call	function:stdlib.io/c-string	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/empty-path?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/file-close	unknown#1
 unresolved-call	function:stdlib.io/float-parse-decimal	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/float-parse-decimal	function:stdlib.string/string-ref
-unresolved-call	function:stdlib.io/format-stdio-write-piece!	function:stdlib.string/string-length
+unresolved-call	function:stdlib.io/write-print-parts	function:stdlib.string/string-length
+unresolved-call	function:stdlib.io/write-print-piece	function:stdlib.string/string-length
 unresolved-call	function:stdlib.io/write-string-fd-status	function:stdlib.string/string-length
 unsafe-declaration-path	extern:stdlib.io/io-win-close-handle	present
 unsafe-declaration-path	extern:stdlib.io/io-win-create-file	present
@@ -7696,10 +7939,7 @@ unsafe-declaration-path	function:stdlib.io/file-seek	present
 unsafe-declaration-path	function:stdlib.io/file-write	present
 unsafe-declaration-path	function:stdlib.io/file-write-handle-status	present
 unsafe-declaration-path	function:stdlib.io/file-write-status	present
-unsafe-declaration-path	function:stdlib.io/format-stderr-write-piece!	present
 unsafe-declaration-path	function:stdlib.io/format-stderr-write-raw	present
-unsafe-declaration-path	function:stdlib.io/format-stdio-write-piece!	present
-unsafe-declaration-path	function:stdlib.io/format-stdout-write-piece!	present
 unsafe-declaration-path	function:stdlib.io/format-stdout-write-raw	present
 unsafe-declaration-path	function:stdlib.io/format-write-raw-FileHandle	present
 unsafe-declaration-path	function:stdlib.io/format-writer-register-FileHandle	present
@@ -7761,7 +8001,9 @@ unsafe-declaration-path	function:stdlib.io/write-print-bool	present
 unsafe-declaration-path	function:stdlib.io/write-print-char	present
 unsafe-declaration-path	function:stdlib.io/write-print-f32	present
 unsafe-declaration-path	function:stdlib.io/write-print-f64	present
+unsafe-declaration-path	function:stdlib.io/write-print-parts	present
 unsafe-declaration-path	function:stdlib.io/write-print-piece	present
 unsafe-declaration-path	function:stdlib.io/write-print-signed	present
+unsafe-declaration-path	function:stdlib.io/write-print-text	present
 unsafe-declaration-path	function:stdlib.io/write-print-unsigned	present
 unsafe-declaration-path	function:stdlib.io/write-string-fd-status	present

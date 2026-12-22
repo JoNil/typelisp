@@ -272,6 +272,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-buffer	surface:string
 reaches-operation	function:stdlib.text_buf_borrowed/append-buffer	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf_borrowed/append-buffer	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/append-buffer	surface:while
+reaches-operation	function:stdlib.text_buf_borrowed/append-char	surface:!=
 reaches-operation	function:stdlib.text_buf_borrowed/append-char	surface:*
 reaches-operation	function:stdlib.text_buf_borrowed/append-char	surface:+
 reaches-operation	function:stdlib.text_buf_borrowed/append-char	surface:-
@@ -358,6 +359,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:ptr-wri
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:string-length
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:unsafe
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:!=
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:*
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:+
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:-
@@ -445,6 +447,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surfa
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/chunk-count	surface:+
 reaches-operation	function:stdlib.text_buf_borrowed/chunk-length	surface:string-length
+reaches-operation	function:stdlib.text_buf_borrowed/chunk-string	surface:!=
 reaches-operation	function:stdlib.text_buf_borrowed/chunk-string	surface:+
 reaches-operation	function:stdlib.text_buf_borrowed/chunk-string	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/chunk-string	surface:<

@@ -860,6 +860,7 @@ reaches-operation	function:stdlib.process/apply-capture-limits	surface:replace!
 reaches-operation	function:stdlib.process/apply-capture-limits	surface:return
 reaches-operation	function:stdlib.process/apply-capture-limits	surface:unsafe
 reaches-operation	function:stdlib.process/apply-capture-limits	surface:while
+reaches-operation	function:stdlib.process/args-append	surface:!=
 reaches-operation	function:stdlib.process/args-append	surface:+
 reaches-operation	function:stdlib.process/args-append	surface:-
 reaches-operation	function:stdlib.process/args-append	surface:<
@@ -885,6 +886,7 @@ reaches-operation	function:stdlib.process/args-append	surface:string-length
 reaches-operation	function:stdlib.process/args-append	surface:syscall
 reaches-operation	function:stdlib.process/args-append	surface:unsafe
 reaches-operation	function:stdlib.process/args-append	surface:while
+reaches-operation	function:stdlib.process/args-cons	surface:!=
 reaches-operation	function:stdlib.process/args-cons	surface:+
 reaches-operation	function:stdlib.process/args-cons	surface:-
 reaches-operation	function:stdlib.process/args-cons	surface:<
@@ -926,6 +928,7 @@ reaches-operation	function:stdlib.process/args-copy-into	surface:unsafe
 reaches-operation	function:stdlib.process/args-copy-into	surface:while
 reaches-operation	function:stdlib.process/args-count	surface:array-length
 reaches-operation	function:stdlib.process/args-empty	surface:__tl_make-array
+reaches-operation	function:stdlib.process/args-from-string-vec	surface:!=
 reaches-operation	function:stdlib.process/args-from-string-vec	surface:+
 reaches-operation	function:stdlib.process/args-from-string-vec	surface:-
 reaches-operation	function:stdlib.process/args-from-string-vec	surface:<
@@ -1167,6 +1170,7 @@ reaches-operation	function:stdlib.process/command-executable	surface:ptr-offset
 reaches-operation	function:stdlib.process/command-executable	surface:string-data
 reaches-operation	function:stdlib.process/command-executable	surface:string-from-bytes
 reaches-operation	function:stdlib.process/command-executable	surface:unsafe
+reaches-operation	function:stdlib.process/command-from-argv-vec	surface:!=
 reaches-operation	function:stdlib.process/command-from-argv-vec	surface:+
 reaches-operation	function:stdlib.process/command-from-argv-vec	surface:-
 reaches-operation	function:stdlib.process/command-from-argv-vec	surface:<
@@ -1263,6 +1267,7 @@ reaches-operation	function:stdlib.process/command-validation-error	surface:strin
 reaches-operation	function:stdlib.process/command-validation-error	surface:string-ref
 reaches-operation	function:stdlib.process/command-validation-error	surface:unsafe
 reaches-operation	function:stdlib.process/command-validation-error	surface:while
+reaches-operation	function:stdlib.process/command-with-arg	surface:!=
 reaches-operation	function:stdlib.process/command-with-arg	surface:+
 reaches-operation	function:stdlib.process/command-with-arg	surface:-
 reaches-operation	function:stdlib.process/command-with-arg	surface:<
@@ -1288,6 +1293,7 @@ reaches-operation	function:stdlib.process/command-with-arg	surface:string-length
 reaches-operation	function:stdlib.process/command-with-arg	surface:syscall
 reaches-operation	function:stdlib.process/command-with-arg	surface:unsafe
 reaches-operation	function:stdlib.process/command-with-arg	surface:while
+reaches-operation	function:stdlib.process/command-with-args	surface:!=
 reaches-operation	function:stdlib.process/command-with-args	surface:+
 reaches-operation	function:stdlib.process/command-with-args	surface:-
 reaches-operation	function:stdlib.process/command-with-args	surface:<
@@ -1313,6 +1319,7 @@ reaches-operation	function:stdlib.process/command-with-args	surface:string-lengt
 reaches-operation	function:stdlib.process/command-with-args	surface:syscall
 reaches-operation	function:stdlib.process/command-with-args	surface:unsafe
 reaches-operation	function:stdlib.process/command-with-args	surface:while
+reaches-operation	function:stdlib.process/command-with-args-vec	surface:!=
 reaches-operation	function:stdlib.process/command-with-args-vec	surface:+
 reaches-operation	function:stdlib.process/command-with-args-vec	surface:-
 reaches-operation	function:stdlib.process/command-with-args-vec	surface:<
@@ -1338,6 +1345,7 @@ reaches-operation	function:stdlib.process/command-with-args-vec	surface:string-l
 reaches-operation	function:stdlib.process/command-with-args-vec	surface:syscall
 reaches-operation	function:stdlib.process/command-with-args-vec	surface:unsafe
 reaches-operation	function:stdlib.process/command-with-args-vec	surface:while
+reaches-operation	function:stdlib.process/command-with-argv-vec	surface:!=
 reaches-operation	function:stdlib.process/command-with-argv-vec	surface:+
 reaches-operation	function:stdlib.process/command-with-argv-vec	surface:-
 reaches-operation	function:stdlib.process/command-with-argv-vec	surface:<
@@ -1363,6 +1371,7 @@ reaches-operation	function:stdlib.process/command-with-argv-vec	surface:syscall
 reaches-operation	function:stdlib.process/command-with-argv-vec	surface:unsafe
 reaches-operation	function:stdlib.process/command-with-argv-vec	surface:while
 reaches-operation	function:stdlib.process/command-with-cwd	surface:begin
+reaches-operation	function:stdlib.process/command-with-env	surface:!=
 reaches-operation	function:stdlib.process/command-with-env	surface:+
 reaches-operation	function:stdlib.process/command-with-env	surface:-
 reaches-operation	function:stdlib.process/command-with-env	surface:<
@@ -1391,6 +1400,7 @@ reaches-operation	function:stdlib.process/command-with-env	surface:while
 reaches-operation	function:stdlib.process/command-with-env-list	surface:begin
 reaches-operation	function:stdlib.process/command-with-env-unsets	surface:begin
 reaches-operation	function:stdlib.process/command-with-env-unsets	surface:if
+reaches-operation	function:stdlib.process/command-with-env-vec	surface:!=
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:+
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:-
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:<
@@ -1416,6 +1426,7 @@ reaches-operation	function:stdlib.process/command-with-env-vec	surface:string-le
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:syscall
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:unsafe
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:while
+reaches-operation	function:stdlib.process/command-with-exact-env	surface:!=
 reaches-operation	function:stdlib.process/command-with-exact-env	surface:+
 reaches-operation	function:stdlib.process/command-with-exact-env	surface:-
 reaches-operation	function:stdlib.process/command-with-exact-env	surface:<
@@ -1442,6 +1453,7 @@ reaches-operation	function:stdlib.process/command-with-exact-env	surface:syscall
 reaches-operation	function:stdlib.process/command-with-exact-env	surface:unsafe
 reaches-operation	function:stdlib.process/command-with-exact-env	surface:while
 reaches-operation	function:stdlib.process/command-with-exact-env-list	surface:begin
+reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:!=
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:+
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:-
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:<
@@ -1470,6 +1482,7 @@ reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:whi
 reaches-operation	function:stdlib.process/command-with-kill-on-parent-exit	surface:begin
 reaches-operation	function:stdlib.process/command-with-stdin	surface:begin
 reaches-operation	function:stdlib.process/command-with-stdout-to-stderr	surface:begin
+reaches-operation	function:stdlib.process/env-cons	surface:!=
 reaches-operation	function:stdlib.process/env-cons	surface:+
 reaches-operation	function:stdlib.process/env-cons	surface:-
 reaches-operation	function:stdlib.process/env-cons	surface:<
@@ -1714,6 +1727,7 @@ reaches-operation	function:stdlib.process/env-value-ref	surface:ptr-offset
 reaches-operation	function:stdlib.process/env-value-ref	surface:string-data
 reaches-operation	function:stdlib.process/env-value-ref	surface:string-from-bytes
 reaches-operation	function:stdlib.process/env-value-ref	surface:unsafe
+reaches-operation	function:stdlib.process/env-vec-append!	surface:!=
 reaches-operation	function:stdlib.process/env-vec-append!	surface:+
 reaches-operation	function:stdlib.process/env-vec-append!	surface:-
 reaches-operation	function:stdlib.process/env-vec-append!	surface:<
@@ -1738,6 +1752,7 @@ reaches-operation	function:stdlib.process/env-vec-append!	surface:string-length
 reaches-operation	function:stdlib.process/env-vec-append!	surface:syscall
 reaches-operation	function:stdlib.process/env-vec-append!	surface:unsafe
 reaches-operation	function:stdlib.process/env-vec-append!	surface:while
+reaches-operation	function:stdlib.process/env-vec-new	surface:!=
 reaches-operation	function:stdlib.process/env-vec-new	surface:+
 reaches-operation	function:stdlib.process/env-vec-new	surface:-
 reaches-operation	function:stdlib.process/env-vec-new	surface:<
@@ -1763,6 +1778,7 @@ reaches-operation	function:stdlib.process/env-vec-storage-valid?	surface:=
 reaches-operation	function:stdlib.process/env-vec-storage-valid?	surface:>=
 reaches-operation	function:stdlib.process/env-vec-storage-valid?	surface:array-length
 reaches-operation	function:stdlib.process/env-vec-storage-valid?	surface:if
+reaches-operation	function:stdlib.process/env-vec-to-list	surface:!=
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:+
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:-
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:<
@@ -1875,6 +1891,7 @@ reaches-operation	function:stdlib.process/env-vec-validation-error-from	surface:
 reaches-operation	function:stdlib.process/env-vec-validation-error-from	surface:string-ref
 reaches-operation	function:stdlib.process/env-vec-validation-error-from	surface:unsafe
 reaches-operation	function:stdlib.process/env-vec-validation-error-from	surface:while
+reaches-operation	function:stdlib.process/env-vec-with-capacity	surface:!=
 reaches-operation	function:stdlib.process/env-vec-with-capacity	surface:+
 reaches-operation	function:stdlib.process/env-vec-with-capacity	surface:-
 reaches-operation	function:stdlib.process/env-vec-with-capacity	surface:<
@@ -2077,6 +2094,7 @@ reaches-operation	function:stdlib.process/output-stdout	surface:ptr-offset
 reaches-operation	function:stdlib.process/output-stdout	surface:string-data
 reaches-operation	function:stdlib.process/output-stdout	surface:string-from-bytes
 reaches-operation	function:stdlib.process/output-stdout	surface:unsafe
+reaches-operation	function:stdlib.process/process-checked-count-add	surface:!=
 reaches-operation	function:stdlib.process/process-checked-count-add	surface:+
 reaches-operation	function:stdlib.process/process-checked-count-add	surface:-
 reaches-operation	function:stdlib.process/process-checked-count-add	surface:<
@@ -2221,6 +2239,7 @@ reaches-operation	function:stdlib.process/run	surface:string-ref
 reaches-operation	function:stdlib.process/run	surface:syscall
 reaches-operation	function:stdlib.process/run	surface:unsafe
 reaches-operation	function:stdlib.process/run	surface:while
+reaches-operation	function:stdlib.process/runtime-args	surface:!=
 reaches-operation	function:stdlib.process/runtime-args	surface:+
 reaches-operation	function:stdlib.process/runtime-args	surface:-
 reaches-operation	function:stdlib.process/runtime-args	surface:<
@@ -2246,6 +2265,7 @@ reaches-operation	function:stdlib.process/runtime-args	surface:string-length
 reaches-operation	function:stdlib.process/runtime-args	surface:syscall
 reaches-operation	function:stdlib.process/runtime-args	surface:unsafe
 reaches-operation	function:stdlib.process/runtime-args	surface:while
+reaches-operation	function:stdlib.process/runtime-args-from	surface:!=
 reaches-operation	function:stdlib.process/runtime-args-from	surface:+
 reaches-operation	function:stdlib.process/runtime-args-from	surface:-
 reaches-operation	function:stdlib.process/runtime-args-from	surface:<
@@ -2271,6 +2291,7 @@ reaches-operation	function:stdlib.process/runtime-args-from	surface:string-lengt
 reaches-operation	function:stdlib.process/runtime-args-from	surface:syscall
 reaches-operation	function:stdlib.process/runtime-args-from	surface:unsafe
 reaches-operation	function:stdlib.process/runtime-args-from	surface:while
+reaches-operation	function:stdlib.process/runtime-command	surface:!=
 reaches-operation	function:stdlib.process/runtime-command	surface:+
 reaches-operation	function:stdlib.process/runtime-command	surface:-
 reaches-operation	function:stdlib.process/runtime-command	surface:<
@@ -2296,6 +2317,7 @@ reaches-operation	function:stdlib.process/runtime-command	surface:string-length
 reaches-operation	function:stdlib.process/runtime-command	surface:syscall
 reaches-operation	function:stdlib.process/runtime-command	surface:unsafe
 reaches-operation	function:stdlib.process/runtime-command	surface:while
+reaches-operation	function:stdlib.process/runtime-command-env	surface:!=
 reaches-operation	function:stdlib.process/runtime-command-env	surface:+
 reaches-operation	function:stdlib.process/runtime-command-env	surface:-
 reaches-operation	function:stdlib.process/runtime-command-env	surface:<
@@ -2321,6 +2343,7 @@ reaches-operation	function:stdlib.process/runtime-command-env	surface:string-len
 reaches-operation	function:stdlib.process/runtime-command-env	surface:syscall
 reaches-operation	function:stdlib.process/runtime-command-env	surface:unsafe
 reaches-operation	function:stdlib.process/runtime-command-env	surface:while
+reaches-operation	function:stdlib.process/runtime-env	surface:!=
 reaches-operation	function:stdlib.process/runtime-env	surface:+
 reaches-operation	function:stdlib.process/runtime-env	surface:-
 reaches-operation	function:stdlib.process/runtime-env	surface:<
@@ -2346,6 +2369,7 @@ reaches-operation	function:stdlib.process/runtime-env	surface:string-length
 reaches-operation	function:stdlib.process/runtime-env	surface:syscall
 reaches-operation	function:stdlib.process/runtime-env	surface:unsafe
 reaches-operation	function:stdlib.process/runtime-env	surface:while
+reaches-operation	function:stdlib.process/runtime-env-from	surface:!=
 reaches-operation	function:stdlib.process/runtime-env-from	surface:+
 reaches-operation	function:stdlib.process/runtime-env-from	surface:-
 reaches-operation	function:stdlib.process/runtime-env-from	surface:<
@@ -2899,6 +2923,7 @@ reaches-operation	function:stdlib.process/test-assert-string-eq	surface:shr
 reaches-operation	function:stdlib.process/test-assert-string-eq	surface:string-data
 reaches-operation	function:stdlib.process/test-assert-string-eq	surface:unsafe
 reaches-operation	function:stdlib.process/test-assert-string-eq	surface:while
+reaches-operation	function:stdlib.process/test-env-dense-api	surface:!=
 reaches-operation	function:stdlib.process/test-env-dense-api	surface:+
 reaches-operation	function:stdlib.process/test-env-dense-api	surface:-
 reaches-operation	function:stdlib.process/test-env-dense-api	surface:/

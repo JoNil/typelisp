@@ -1311,6 +1311,7 @@ reaches-operation	function:stdlib.json/f32->number-text	surface:string-from-byte
 reaches-operation	function:stdlib.json/f32->number-text	surface:string-length
 reaches-operation	function:stdlib.json/f32->number-text	surface:unsafe
 reaches-operation	function:stdlib.json/f32->number-text	surface:while
+reaches-operation	function:stdlib.json/f64->number	surface:!=
 reaches-operation	function:stdlib.json/f64->number	surface:%
 reaches-operation	function:stdlib.json/f64->number	surface:*
 reaches-operation	function:stdlib.json/f64->number	surface:+
@@ -1889,6 +1890,7 @@ reaches-operation	function:stdlib.json/number-shape	surface:if
 reaches-operation	function:stdlib.json/number-shape	surface:string-length
 reaches-operation	function:stdlib.json/number-shape	surface:string-ref
 reaches-operation	function:stdlib.json/number-shape	surface:while
+reaches-operation	function:stdlib.json/number-text-result->json	surface:!=
 reaches-operation	function:stdlib.json/number-text-result->json	surface:+
 reaches-operation	function:stdlib.json/number-text-result->json	surface:-
 reaches-operation	function:stdlib.json/number-text-result->json	surface:<
@@ -2338,6 +2340,7 @@ reaches-operation	function:stdlib.json/skip-ws	surface:while
 reaches-operation	function:stdlib.json/space-code?	surface:=
 reaches-operation	function:stdlib.json/space-code?	surface:if
 reaches-operation	function:stdlib.json/stdlib-inline-test-array	surface:box
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:<
@@ -2356,6 +2359,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:<
@@ -2378,6 +2382,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surfa
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:<
@@ -2396,6 +2401,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:<
@@ -2418,6 +2424,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	su
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:<
@@ -2436,6 +2443,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:<
@@ -2454,6 +2462,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:<
@@ -2472,6 +2481,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:<
@@ -2490,6 +2500,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surfac
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:<
@@ -2508,6 +2519,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:<
@@ -2530,6 +2542,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-tex
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:<
@@ -2548,6 +2561,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:<
@@ -2570,6 +2584,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-array-count	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-array-count	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-array-count	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-array-count	surface:<
@@ -2593,6 +2608,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-array-cou
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-array-count	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-array-count	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-array-count	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:*
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:-
@@ -2635,6 +2651,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	sur
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:try
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:<
@@ -2658,6 +2675,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	su
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-object-count	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-object-count	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-object-count	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-object-count	surface:<
@@ -2681,6 +2699,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-object-co
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-object-count	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-object-count	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-object-count	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:<
@@ -2704,6 +2723,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	su
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:<
@@ -2724,6 +2744,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-boo
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:<
@@ -2747,6 +2768,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-num
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:<
@@ -2826,6 +2848,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:tls-current-arena
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-escaped	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-escaped	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-escaped	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-escaped	surface:<
@@ -2880,6 +2903,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-member-list-get	surfac
 reaches-operation	function:stdlib.json/stdlib-inline-test-member-list-get	surface:string-from-bytes
 reaches-operation	function:stdlib.json/stdlib-inline-test-member-list-get	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-member-list-get	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-name	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-name	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-name	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-name	surface:<
@@ -2909,6 +2933,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-name	surface:string-le
 reaches-operation	function:stdlib.json/stdlib-inline-test-name	surface:syscall
 reaches-operation	function:stdlib.json/stdlib-inline-test-name	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-name	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-nested	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-nested	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-nested	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-nested	surface:<
@@ -3007,6 +3032,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-number-f64	surface:str
 reaches-operation	function:stdlib.json/stdlib-inline-test-number-f64	surface:try
 reaches-operation	function:stdlib.json/stdlib-inline-test-number-f64	surface:unsafe
 reaches-operation	function:stdlib.json/stdlib-inline-test-number-f64	surface:while
+reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:!=
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:*
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:+
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:-

@@ -9721,8 +9721,8 @@ transparent: they forward the same Debug mode and options and never print a
 checked-reference address. A raw-pointer referent is converted but never
 dereferenced. Retained Arguments replay their stored plan byte-for-byte under
 ordinary, alternate, lower-hex, or upper-hex Debug. Outer Debug options never
-rewrite or enter that plan, and writer/stdout/stderr replay remains direct
-without a final combined String.
+rewrite or enter that plan, and writer replay remains direct without a final
+combined String.
 
 A nominal struct or enum can provide Debug in its canonical owner module with
 `debug` or `debug-<NominalName>`. The hook has signature
@@ -9894,8 +9894,14 @@ borrow of that tuple and returns the updated Formatter state to the caller's
 exclusive reference. The raw formatter-cell and scalar renderer helpers are
 unsafe, as are the raw range helpers behind Debug quoting and padding
 (`format-debug-*`, `format-write-fill!`, `format-copy-rendered-range!`).
-Stdout and stderr
-use the same bounded callback contract without a writer cell. Direct sinks and
+`io.print`, `io.println`, `io.eprint` and `io.eprintln` render their whole
+output, newline included, before they write it with one host write call, which
+repeats only after a partial write. A process-wide lock around the writes keeps
+the output of one call together between threads. It is not held while hooks run,
+so what a hook prints comes out before the output of the call that runs it. No
+output stays buffered between calls. If a hook replaces the Formatter callback,
+the output rendered so far is written first and later pieces go to the new
+callback. Direct sinks and
 retained Arguments construction do not allocate the final combined String,
 although Arguments aggregate storage, scalar conversion, option rendering,
 TextBuf's

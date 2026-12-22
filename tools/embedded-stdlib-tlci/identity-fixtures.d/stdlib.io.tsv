@@ -10,6 +10,4 @@ stdlib.io/println	1	variadic	expr	tests/integration/tlci_native_format_scanner.t
 stdlib.io/eprint	2	variadic	expr	tests/integration/format_stdio_family.tl	ok	default	assembly
 stdlib.io/eprintln	1	variadic	expr	tests/integration/format_stdio_family.tl	ok	default	assembly
 stdlib.io/print-format	2	variadic	expr	tests/integration/tlci_native_format_scanner.tl	ok	default	assembly
-stdlib.io/print-to-fd-resolved	7	variadic	expr	tests/integration/format_stdio_scoped_dispatch.tl	ok	default	assembly
-stdlib.io/println-to-fd-resolved	5	variadic	expr	tests/integration/format_stdio_scoped_dispatch.tl	ok	default	assembly
 stdlib.io/print-dispatch	5	variadic	expr	tests/integration/io_literal_dispatch.tl	ok	default	assembly
