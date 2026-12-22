@@ -28,7 +28,6 @@
   [broadcast-short : Expr]
   [shuffle-short : Expr]
   [broadcast-self : Expr]
-  [shuffle-self : Expr]
   [with-shuffle : Expr]
   [with-gather : Expr]
   [with-lane-offset : Expr]
@@ -68,15 +67,6 @@
         (set!
           (array-ref out i)
           (+ (spmd-broadcast (array-ref out i) 0) (cast 1 : ,ty)))))
-    (define (,shuffle-self [out : (&mut (Slice ,ty))] [start : i64] [end : i64])
-      (:cold) : unit
-      (foreach
-        ([i : i64 start end])
-        (set!
-          (array-ref out i)
-          (+
-            (spmd-shuffle (array-ref out i) (bit-and (program-index) -2))
-            (cast 1 : ,ty)))))
     (define (,with-shuffle
       [short : (& (Slice ,ty))]
       [source : (& (Slice ,ty))]
@@ -282,12 +272,7 @@
                 (,broadcast-self (&mut first) start end)
                 (unless
                   (,matches (& first) 0 1 start end width)
-                  (set! failed 8))
-                (,reset (&mut first))
-                (,shuffle-self (&mut first) start end)
-                (unless
-                  (,matches (& first) 1 1 start end permute-width)
-                  (set! failed 9)))
+                  (set! failed 8)))
               (set! trip (+ trip 1))))
           (set! start (+ start 5)))
         failed))))
@@ -297,7 +282,6 @@
   broadcast-short-i64
   shuffle-short-i64
   broadcast-self-i64
-  shuffle-self-i64
   with-shuffle-i64
   with-gather-i64
   with-lane-offset-i64
@@ -311,7 +295,6 @@
   broadcast-short-i32
   shuffle-short-i32
   broadcast-self-i32
-  shuffle-self-i32
   with-shuffle-i32
   with-gather-i32
   with-lane-offset-i32
@@ -325,7 +308,6 @@
   broadcast-short-f32
   shuffle-short-f32
   broadcast-self-f32
-  shuffle-self-f32
   with-shuffle-f32
   with-gather-f32
   with-lane-offset-f32

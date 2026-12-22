@@ -4088,11 +4088,11 @@
     "multi-block versioning admits loop nests under the nest budget"))
 
 (test
-  bce-version-rejection-retires-one-loop
+  bce-version-budget-versions-one-loop-per-unit
   (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-reject-skip-self-test)
+    (ot.compiler-optimize-bce-version-budget-self-test)
     42
-    "a refused versioning retires that loop, not the function's other loops"))
+    "each application spends one budget unit and leaves the other loops alone"))
 
 (test
   bce-version-multiblock-pipeline
