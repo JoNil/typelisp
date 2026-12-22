@@ -1034,6 +1034,16 @@
                   (ir.compiler-ir-symbol-id global-name)
                   owner-module-id)]))]))))
 
+;; The module name a startup wrapper of OWNER-ID is spelled with.
+(define (lower-init-module-name
+  [lower-state : CompilerLowerState]
+  [owner-id : i64]) : String
+  (let
+    [name : String (lower-name-id-text lower-state owner-id)]
+    (if (or (string.contains (& name) "/") (string.contains (& name) "\\"))
+      (load.compiler-load-canonical-module-id-from-path (& name))
+      name)))
+
 ;; Emit an idempotent `() -> unit` startup wrapper `__tl_mod_init_<mod>` (with a
 ;; private 1-byte done guard) for every module that defines non-const
 ;; `RuntimeGlobal` initializers, invoking its `__global_init_*` functions in
@@ -1089,30 +1099,18 @@
           (for [mod-index (iterator.range 0 init-module-count)]
             (let
               [owner-id : i64 (array-ref init-modules mod-index)]
-              [raw-module-name : String
-                (lower-name-id-text lower-state owner-id)]
               [module-name : String
-                (if (or
-                  (string.contains (& raw-module-name) "/")
-                  (string.contains (& raw-module-name) "\\"))
-                  (load.compiler-load-canonical-module-id-from-path
-                    (& raw-module-name))
-                  raw-module-name)]
-              [package? : bool
-                (not
-                  (string.eq
-                    (compiler-lower-state-spmd-package-name lower-state)
-                    ""))]
+                (lower-init-module-name lower-state owner-id)]
+              [package : String
+                (compiler-lower-state-spmd-package-name lower-state)]
               [wrapper-name : String
-                (if package?
-                  (tli.tli-package-module-init-symbol (& module-name))
-                  (tli.tli-module-init-symbol (& module-name)))]
+                (tli.tli-module-init-symbol (& package) (& module-name))]
               [guard-name : String
-                (if package?
-                  (str_cat.str-cat (string.copy (& wrapper-name)) "_done")
+                (if (string.eq (& package) "")
                   (str_cat.str-cat
                     "__tl_mod_init_done_"
-                    (string.copy (& module-name))))]
+                    (string.copy (& module-name)))
+                  (str_cat.str-cat (string.copy (& wrapper-name)) "_done"))]
               [interns : ci.InternCompatState
                 (compiler-lower-state-interns lower-state)]
               [wrapper-id : i64

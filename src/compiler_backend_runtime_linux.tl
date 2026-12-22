@@ -1176,6 +1176,29 @@ tl_alloc_zeroed:
         body))
     ""))
 
+;; The runtime member's part of `_tl_start`, for a thread that a C program made:
+;; a library's constructor calls it. Generated code never names it, so the
+;; constructor may refer to it weakly.
+(define (compiler-backend-runtime-host-arena-init)
+  (:cold) : String
+  (compiler-backend-runtime-linux-render
+    false
+    true
+    (LinuxRuntimeHostInit)
+    "    .section .text.tl_host_arena_init,\"ax\",@progbits
+    .globl tl_host_arena_init
+    .type tl_host_arena_init,@function
+tl_host_arena_init:
+    movb $17, __tl_null_arena+48(%rip)
+    cmpq $0, %fs:tl_current_arena@tpoff
+    jne .L_tl_host_arena_init_done
+    leaq __tl_null_arena(%rip), %rax
+    movq %rax, %fs:tl_current_arena@tpoff
+.L_tl_host_arena_init_done:
+    ret
+    .size tl_host_arena_init, . - tl_host_arena_init
+"))
+
 (define (compiler-backend-runtime-functions
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : String
   (compiler-backend-runtime-functions-for-executable features false false))

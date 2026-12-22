@@ -1711,6 +1711,20 @@
       (set! compiler-driver-pending-external-summaries-present? false)
       (compiler_optimize.OptExternalSummaries out))))
 
+;; O0 keeps the startup wrapper of every prebuilt module, used or not. In a
+;; `--no-entry` object the constructor would call them all, and an object that
+;; needs none could no longer link without `libstdlib.a`, so prune those there.
+(define (compiler-driver-hydration-level
+  [state : (& CompilerDriverState)]
+  [opt-level : i64])
+  (:cold) : i64
+  (if (and
+    (= opt-level 0)
+    (be_state.compiler-backend-state-no-entry?
+      (compiler-driver-state-backend state)))
+    1
+    opt-level))
+
 (define (compiler-driver-hydrate-tli-compact-ir!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -5291,7 +5305,9 @@
                                   (& state.load-session)
                                   result-pools
                                   program
-                                  opt-level))]
+                                  (compiler-driver-hydration-level
+                                    state
+                                    opt-level)))]
                             (compiler-driver-state-capture-active-interns!
                               state)
                             (compiler-driver-check-tli-failure
@@ -5310,7 +5326,9 @@
                                 (& state.load-session)
                                 result-pools
                                 program
-                                opt-level)]
+                                (compiler-driver-hydration-level
+                                  state
+                                  opt-level))]
                             (compiler-driver-state-capture-active-interns!
                               state)
                             (compiler-driver-check-tli-failure
