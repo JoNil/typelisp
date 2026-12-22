@@ -31706,8 +31706,8 @@
 
 ;; Promote every `Global` operand of a globals-clean loop body to a preheader
 ;; load, and every `load &@g` with it: both read g's cell, so one proof and one
-;; price serve both. `blocks` are the loop's body blocks AFTER the ordinary hoist filter
-;; has removed the instructions it moves, so a promotion never rewrites an
+;; price serve both. `blocks` are the loop's body blocks AFTER the ordinary hoist
+;; filter has removed the instructions it moves, so a promotion never rewrites an
 ;; operand that is about to leave the loop anyway.
 (define (opt-licm-global-promote
   [type-segment-bases : i64]
@@ -132170,8 +132170,9 @@
 ;; (the lowering of `(set! global ...)`, see compiler_lower.tl AstExpr.Set), or
 ;; (2) a write through a pointer derived from its address, which only exists if
 ;; `(& global)` was taken -- lowered to `CompilerIrValue.GlobalAddr name`, other than
-;; as the source of a plain load (opt-direct-cell-load?). Disqualifying a global on EITHER signal leaves only provably-never-written globals, whose value
-;; equals the initializer at every use. The disqualify walk reaches operands
+;; as the source of a plain load (opt-direct-cell-load?). Disqualifying a global on
+;; EITHER signal leaves only provably-never-written globals, whose value equals the
+;; initializer at every use. The disqualify walk reaches operands
 ;; through `ir.compiler-ir-instr-uses-into!`, which has no wildcard arm, so adding
 ;; a new IR instruction fails to compile until its operands are classified
 ;; there -- a new operand position can never silently escape the address-taken
