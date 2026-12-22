@@ -120534,7 +120534,7 @@
   [paths : (& paths ast.AstDeclPathList)]) : unit
   (let
     [count : i64 (ast.ast-decl-list-len decls)]
-    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
+    [module-id : i64 (tc-context-module-id ctx)]
     (for [index (iterator.range 0 count)]
       (match (ast.ast-decl-list-unwrapped-ref-at decls index)
         [(Module name) (set! module-id name)]
@@ -147738,6 +147738,14 @@
       generated-ext
       alias-inert?)
       [(Ok next-ctx next-top-env)
+        ;; An error in a generated macro's output names the macro's file, also
+        ;; when the macro is used before the walk reaches it.
+        (when
+          (and incremental? (macro-program-has-defmacro? spliced-decls))
+          (macro-definition-paths-index!
+            next-ctx
+            (& spliced-decls)
+            (& spliced-paths)))
         (when
           extend-ctfe-metadata?
           (match (compiler-typecheck-ctfe-env-extend-for-splice!
