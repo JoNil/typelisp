@@ -81,7 +81,7 @@
     [(and (= (io.arg-count) 5) (string.eq (io.arg 1) "object"))
       (let
         [search : roots.Vec (roots.new)]
-        [link-inputs : build.SourceToolLinkInputs
+        [link-inputs : build.SourceToolNativeLink
           (build.source-tool-link-inputs-empty)]
         (roots.push-ref! (&mut search) "stdlib")
         (roots.push-ref! (&mut search) "src")
