@@ -6846,6 +6846,46 @@
           "archive-member-count"
           (string.int->string count))))))
 
+;: Whether the runtime inputs OLD record the archive a build that
+;: EMBED-PROVIDERS publishes: a root library carries every source stdlib
+;: provider it reaches, and a dependency drops each for its bin (#12395). A root
+;: library that reaches a provider startup init drops them too, so it never fits.
+(define (build-package-lib-providers-fit?
+  [old : (& str)]
+  [embed-providers : bool])
+  (:cold) : bool
+  (if embed-providers
+    (let
+      [fields : String (load.compiler-load-provider-fields old)]
+      [at : i64 (string.index-of-byte (& fields) 0 (cast 10 : u8))]
+      ;; A module record ends with `/`; a dropped provider names its symbol.
+      (while (> at 0)
+        (unless (= (string.string-ref (& fields) (- at 1)) '/') (return false))
+        (set! at (string.index-of-byte (& fields) (+ at 1) (cast 10 : u8))))
+      true)
+    (let
+      [stem : String
+        (str_cat.str-cat "_" (tli_extract.tli-partition-providers-module) ".")]
+      [at : i64 0]
+      ;; Only an `archive-member` record names the member, never a path.
+      (while (>= at 0)
+        (let
+          [end : i64 (string.index-of-byte old at (cast 10 : u8))]
+          (when
+            (and
+              (> end at)
+              (string.is-string-prefix-at old "archive-member " at)
+              (string.contains
+                (string.substring-view old at (- end at))
+                (& stem)))
+            (return false))
+          (set!
+            at
+            (if (< end 0)
+              -1
+              (+ end 1)))))
+      true)))
+
 (defenum BuildPackageArchiveFreshness
   (Fresh String cli_svec.Vec)
   (Stale))
@@ -6857,7 +6897,8 @@
   [artifact-path : (& str)]
   [tlci-path : (& str)]
   [fingerprint-path : (& str)]
-  [windows? : bool])
+  [windows? : bool]
+  [embed-providers : bool])
   (:cold) : BuildPackageArchiveFreshness
   (unless
     (and
@@ -6877,6 +6918,9 @@
           (match (load.compiler-load-try-read-file-text fingerprint-path)
             [(OkIoString text) text]
             [(ErrIoString _) (return (Stale))])]
+        (unless
+          (build-package-lib-providers-fit? (& old) embed-providers)
+          (return (Stale)))
         (match (build-package-lib-output-fingerprint
           ;; A retained archive keeps the providers it was built with.
           (str_cat.str-cat
@@ -8837,7 +8881,8 @@
                     mode
                     (be_facts.compiler-backend-target-windows? target)
                     request.resolved.values.opt-level
-                    false))]
+                    false
+                    request.embed-providers))]
               (lower.compiler-lower-state-release-arenas! lower-owner)
               (match part-result
                 [(Err message) (BuildPackageLibCode.Failed message)]
@@ -9628,6 +9673,8 @@
     (graph-roots cli_svec.Vec)
     ;; The graph root's debug, which its stdlib providers read (#11970).
     (root-debug bool)
+    ;; Whether the archive carries its source stdlib providers (#12395).
+    (embed-providers bool)
     (invocation cli_option.CompilerInvocationPaths)
     (interface-only bool)
     (validation-deps load.CompilerPkgDeps)
@@ -10019,7 +10066,10 @@
               (string.eq
                 (string.substring-view (& text) 0 base)
                 (& request.lib-input-transcript))
-              (build-package-transcript-sources-unchanged? (& text) base)))]))))
+              (build-package-transcript-sources-unchanged? (& text) base)
+              (build-package-lib-providers-fit?
+                (& text)
+                request.embed-providers)))]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10158,7 +10208,8 @@
                             (& request.artifact-path)))
                         (match (& request.target)
                           [(Windows) true]
-                          [(Linux) false]))
+                          [(Linux) false])
+                        request.embed-providers)
                         [(Fresh digest members)
                           (if (build-package-lint-stamp-replayed!
                             (& request.artifact-path)
@@ -10437,6 +10488,15 @@
           [(ValidateRoot _) true]
           [(ValidateAcquired)
             (not (build-package-declares-test-only? (& manifest.deps)))])]
+      ;; A library built as the command root is the final artifact: no bin
+      ;; re-links its source stdlib providers, so its archive carries them
+      ;; (#12395).
+      [embed-providers : bool
+        (and
+          (build-package-kind-lib? manifest.kind)
+          (match (& validation)
+            [(ValidateRoot _) true]
+            [(ValidateAcquired) false]))]
       [validation-deps : load.CompilerPkgDeps
         (match validation
           [(ValidateRoot deps) deps]
@@ -10630,6 +10690,7 @@
                       (and graph-options.has-debug graph-options.debug)))
                   (cli_svec.clone-vec (& graph-options.stdlib-roots))
                   graph-options.debug
+                  embed-providers
                   invocation
                   interface-only
                   validation-deps
@@ -11747,12 +11808,12 @@
     inputs))
 
 (define (build-package-graph-session
-  [paths : (& cli_option.CompilerInvocationPaths)]
+  [options : (&mut cli_option.CliCompileOptions)]
   [manifest-path : (& str)]
   [manifest : (& load.CompilerPkgManifest)]
   [nodes : (& BuildPackageGraphNodeVec)]) : load.CompilerCommandSession
-  (load.compiler-command-session-enter-with-manifests
-    paths
+  (build_run_core.source-tool-enter-package-session!
+    options
     (build-package-graph-manifest-inputs manifest-path manifest nodes)))
 
 (defstruct BuildPackageGraphGuard
@@ -11982,7 +12043,7 @@
           [(Ok graph)
             (load.compiler-command-session-finish
               (build-package-graph-session
-                (& graph-options.paths)
+                (&mut graph-options)
                 (& normalized-path)
                 (& resolved-manifest)
                 (& graph.order))
@@ -12404,7 +12465,7 @@
           [(Ok graph)
             (load.compiler-command-session-finish
               (build-package-graph-session
-                (& graph-options.paths)
+                (&mut graph-options)
                 (& normalized-path)
                 (& resolved-manifest)
                 (& graph.order))

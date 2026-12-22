@@ -74,12 +74,13 @@
   (associated associations.Vec)
   (unwind-images unwind-images.Vec)
   (sframe-images sframe-images.Vec)
+  ;; Each global name is hashed once: `globals` maps it to a slot, `bindings`
+  ;; holds the slot's winner and `name-slots` each symbol's slot (-1 local).
   (globals names.Map)
+  (bindings ints.Vec)
+  (name-slots ints.Vec)
   (gc gc.Core)
   (explain explain.Ledger)
-  ;; Dense winner per symbol, valid while `winners-current` holds.
-  (winners (__tl_dyn-array i32))
-  (winners-current bool)
   ;; Selected COMDAT sections an adapter offers to identical-code folding.
   (foldable ints.Vec)
   ;; Array contribution keys in input order; the layout sorts them.
@@ -125,10 +126,10 @@
     (unwind-images.new)
     (sframe-images.new)
     (names.with-capacity 256)
+    (ints.new)
+    (ints.new)
     (gc.new)
     (explain.new)
-    (__tl_make-array i32 0)
-    false
     (ints.new)
     (array-keys.new)
     (Invariant)))
@@ -159,8 +160,15 @@
 (define (failed [g : (& Graph)] [message : String]) : Failure
   (Failure (clone-failure-kind (& g.failure)) message))
 
+(define (name-slot [g : (& Graph)] [name : (& str)]) : i64
+  (names.lookup-value-or (names.get-borrowed (& g.globals) name) -1))
+
 (define (global [g : (& Graph)] [name : (& str)]) : i64
-  (names.lookup-value-or (names.get-borrowed (& g.globals) name) absent))
+  (let
+    [slot : i64 (name-slot g name)]
+    (if (< slot 0)
+      absent
+      (array-ref g.bindings.slots slot))))
 
 (define (push-section! [g : (&mut Graph)] [s : LinkSection] [kind : i64]) : i64
   (let
@@ -310,94 +318,85 @@
       (explain.note! (&mut g.explain) code (& s.name) kept s.section))))
 
 (define (add-symbol! [g : (&mut Graph)] [s : LinkSymbol]) : Status
-  ;; Any new symbol invalidates the dense winners until they are rebuilt.
-  (set! (deref g).winners-current false)
-  (when
-    s.global
-    (let
-      [prior : i64 (global g (& s.name))]
-      (cond
-        [(= s.section undefined)
-          (when
-            (or (= prior absent) (and (= prior weak-undefined) (not s.weak)))
-            (names.insert-ref!
-              (&mut g.globals)
-              (string.copy (& s.name))
-              (if s.weak
-                weak-undefined
-                undefined)))]
-        [(< prior 0)
-          (names.insert-ref!
-            (&mut g.globals)
-            (string.copy (& s.name))
-            g.symbols.len)]
-        [(or
-            (and s.tls (array-ref g.symbols.slots prior).common)
-            (and s.common (array-ref g.symbols.slots prior).tls))
-          (return
-            (Err (cat.str-cat "TLS/common symbol type mismatch: " s.name)))]
-        [(and s.common (array-ref g.symbols.slots prior).common)
-          (decide! g explain.symbol-common-merged (& s) prior)
+  (let
+    [slot : i64 -1]
+    (when
+      s.global
+      (if (names.insert-if-absent-ref!
+        (&mut g.globals)
+        (string.copy (& s.name))
+        g.bindings.len)
+        (begin
+          (set! slot g.bindings.len)
+          (ints.push-ref!
+            (&mut g.bindings)
+            (cond
+              [(!= s.section undefined) g.symbols.len]
+              [s.weak weak-undefined]
+              [else undefined])))
+        (begin
+          (set! slot (name-slot g (& s.name)))
           (let
-            [section : i64 (array-ref g.symbols.slots prior).section]
-            [alignment : i64 (array-ref g.sections.slots s.section).alignment]
-            (when
-              (> alignment (array-ref g.sections.slots section).alignment)
-              (set! (array-ref g.sections.slots section).alignment alignment))
-            (when
-              (> s.size (array-ref g.sections.slots section).size)
-              (set! (array-ref g.sections.slots section).size s.size)
-              (set! (array-ref g.symbols.slots prior).size s.size)))]
-        [(and
-          (not s.weak)
-          (or
-            (array-ref g.symbols.slots prior).weak
-            (and (not s.common) (array-ref g.symbols.slots prior).common)))
-          (decide! g explain.symbol-overrides (& s) prior)
-          (names.insert-ref!
-            (&mut g.globals)
-            (string.copy (& s.name))
-            g.symbols.len)]
-        [(and (not s.weak) (not s.common))
-          (decide! g explain.symbol-duplicate (& s) prior)
-          (return
-            (Err
-              (fail!
-                g
-                (DuplicateSymbol)
-                (cat.str-cat
-                  "duplicate symbol: "
-                  s.name
-                  (explain.duplicate-note
-                    (& g.explain)
-                    (array-ref g.symbols.slots prior).section
-                    s.section)))))]
-        [else (decide! g explain.symbol-kept (& s) prior)])))
+            [prior : i64 (array-ref g.bindings.slots slot)]
+            (cond
+              [(= s.section undefined)
+                (when
+                  (and (= prior weak-undefined) (not s.weak))
+                  (set! (array-ref g.bindings.slots slot) undefined))]
+              [(< prior 0)
+                (set! (array-ref g.bindings.slots slot) g.symbols.len)]
+              [(or
+                  (and s.tls (array-ref g.symbols.slots prior).common)
+                  (and s.common (array-ref g.symbols.slots prior).tls))
+                (return
+                  (Err (cat.str-cat "TLS/common symbol type mismatch: " s.name)))]
+              [(and s.common (array-ref g.symbols.slots prior).common)
+                (decide! g explain.symbol-common-merged (& s) prior)
+                (let
+                  [section : i64 (array-ref g.symbols.slots prior).section]
+                  [alignment : i64
+                    (array-ref g.sections.slots s.section).alignment]
+                  (when
+                    (> alignment (array-ref g.sections.slots section).alignment)
+                    (set!
+                      (array-ref g.sections.slots section).alignment
+                      alignment))
+                  (when
+                    (> s.size (array-ref g.sections.slots section).size)
+                    (set! (array-ref g.sections.slots section).size s.size)
+                    (set! (array-ref g.symbols.slots prior).size s.size)))]
+              [(and
+                (not s.weak)
+                (or
+                  (array-ref g.symbols.slots prior).weak
+                  (and (not s.common) (array-ref g.symbols.slots prior).common)))
+                (decide! g explain.symbol-overrides (& s) prior)
+                (set! (array-ref g.bindings.slots slot) g.symbols.len)]
+              [(and (not s.weak) (not s.common))
+                (decide! g explain.symbol-duplicate (& s) prior)
+                (return
+                  (Err
+                    (fail!
+                      g
+                      (DuplicateSymbol)
+                      (cat.str-cat
+                        "duplicate symbol: "
+                        s.name
+                        (explain.duplicate-note
+                          (& g.explain)
+                          (array-ref g.symbols.slots prior).section
+                          s.section)))))]
+              [else (decide! g explain.symbol-kept (& s) prior)])))))
+    (ints.push-ref! (&mut g.name-slots) slot))
   (symbols.push-ref! (&mut g.symbols) s)
   (Ok))
 
 (define (winner [g : (& local Graph)] [index : i64]) : i64
   (let
-    [s : (& local LinkSymbol) (& (array-ref g.symbols.slots index))]
-    (if s.global
-      (global g (& s.name))
-      index)))
-
-(define (resolved [g : (& local Graph)] [index : i64]) : i64
-  (cast (array-ref g.winners index) : i64))
-
-;; Rebuild the dense winners. A reader phase checks `winners-current`, which
-;; every later `add-symbol!` clears.
-(define (resolve-winners! [g : (&mut Graph)]) : unit
-  (let
-    [n : i64 g.symbols.len]
-    [table : (__tl_dyn-array i32) (__tl_make-array i32 n)]
-    [i : i64 0]
-    (while (< i n)
-      (set! (array-ref table i) (cast (winner g i) : i32))
-      (+= i 1))
-    (set! (deref g).winners table)
-    (set! (deref g).winners-current true)))
+    [slot : i64 (array-ref g.name-slots.slots index)]
+    (if (< slot 0)
+      index
+      (array-ref g.bindings.slots slot))))
 
 ;; A live relocation to a strong symbol that no input defines. Call it once
 ;; linker-provided boundaries are defined, before any fixup.
@@ -412,7 +411,7 @@
             [symbol : i64 (array-ref g.edges.slots edge).symbol]
             (when
               (and
-                (< (resolved g symbol) 0)
+                (< (winner g symbol) 0)
                 (not (array-ref g.symbols.slots symbol).weak))
               (explain.note!
                 (&mut g.explain)
@@ -445,7 +444,7 @@
       (array-ref g.sections.slots (gc.subject (& g.gc) source)).first-edge]
     (while (>= edge 0)
       (let
-        [id : i64 (resolved g (array-ref g.edges.slots edge).symbol)]
+        [id : i64 (winner g (array-ref g.edges.slots edge).symbol)]
         (when
           (>= id 0)
           (let
@@ -474,7 +473,6 @@
 
 ;; Mark everything reachable from the pending roots and freeze the ledger.
 (define (mark! [g : (&mut Graph)]) : Status
-  (resolve-winners! g)
   (try (gc-status (gc.validate! (&mut g.gc))))
   (try (flush-roots! g))
   (let

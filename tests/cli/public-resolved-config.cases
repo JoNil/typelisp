@@ -401,5 +401,13 @@ sh printf '%s\n' '(define (value) : i64 5)' > "{{dir}}/dep/src/lib.tl"
 sh awk 'BEGIN {printf "(package (name \"wide\") (version \"1\") (kind bin) (dependencies (dep \"dep\")) (link (linux-args \""; for(i=0;i<140000;i++) printf "x"; print "\")))"}' > "{{dir}}/typelisp.pkg"
 sh awk 'BEGIN {for(i=0;i<30000;i++) print ";...................................................................................................."}' >> "{{dir}}/dep/typelisp.pkg"
 step check-windows-package
+cwd .
 run check --target windows-x86_64 --no-prebuilt-stdlib
+exit 0
 stderr empty
+step check-reads-dependency
+sh printf '%s\n' '(define (value) : i64 "5")' > "{{dir}}/dep/src/lib.tl"
+run check --target windows-x86_64 --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]
+stderr contains worker_dep/src/lib.tl:1:

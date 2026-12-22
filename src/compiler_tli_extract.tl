@@ -4252,10 +4252,11 @@
                         [_ unit]))])))
             found)])]))
 
-(define (tli-partition-function-collect-refs [func : (& ir.CompilerIrFunction)])
-  (:cold) : i64_map.Map
+(define (tli-partition-function-add-refs!
+  [refs : (&mut i64_map.Map)]
+  [func : (& ir.CompilerIrFunction)])
+  (:cold) : unit
   (let
-    [refs : i64_map.Map (i64_map.with-capacity 32)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (match func
       [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
@@ -4266,10 +4267,80 @@
                 [(ir.CompilerIrBlock.Block _ instrs)
                   (for [ii (iterator.range 0 instrs.len)]
                     (tli-partition-collect-instr-refs
-                      (&mut refs)
+                      refs
                       (ir.compiler-ir-instr-seq-borrow instrs ii)
-                      (&mut uses)))]))])])
+                      (&mut uses)))]))])])))
+
+(define (tli-partition-function-collect-refs [func : (& ir.CompilerIrFunction)])
+  (:cold) : i64_map.Map
+  (let
+    [refs : i64_map.Map (i64_map.with-capacity 32)]
+    (tli-partition-function-add-refs! (&mut refs) func)
     refs))
+
+;; Drop the code in provider SLOT that no other slot reaches, as a bin prunes
+;; its providers from its roots (#12395). No C program runs startup init, so a
+;; reached provider global that needs it drops every provider: a bin still links
+;; and initializes them, and a C link fails instead of reading zero.
+(define (tli-partition-drop-unreached-providers!
+  [fn-owners : (&mut (__tl_dyn-array i64))]
+  [gl-owners : (&mut (__tl_dyn-array i64))]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [slot : i64])
+  (:cold) : unit
+  (let
+    [refs : i64_map.Map (i64_map.with-capacity 256)]
+    [runtime-init? : bool false]
+    [fn-kept : (__tl_dyn-array bool) (__tl_make-array bool functions.len)]
+    [gl-kept : (__tl_dyn-array bool) (__tl_make-array bool globals.len)]
+    [changed : bool true]
+    (while changed
+      (set! changed false)
+      (for [i (iterator.range 0 globals.len)]
+        (match (& (array-ref globals.slots i))
+          [(ir.CompilerIrGlobal.Global name _ value _)
+            (when
+              (and
+                (not (array-ref gl-kept i))
+                (or
+                  (!= (array-ref gl-owners i) slot)
+                  (i64_map.contains? (& refs) (ir.compiler-ir-symbol-id name))))
+              (set! (array-ref gl-kept i) true)
+              (set! changed true)
+              (match (& value)
+                [(ir.CompilerIrValue.RuntimeGlobal init)
+                  (tli-partition-note-ref! (&mut refs) init)
+                  (when
+                    (= (array-ref gl-owners i) slot)
+                    (set! runtime-init? true))]
+                [_ (tli-partition-collect-value-refs! (&mut refs) (& value))]))]))
+      (for [i (iterator.range 0 functions.len)]
+        (match (& (array-ref functions.slots i))
+          [(ir.CompilerIrFunction.Function name _ _ _ _ _ _)
+            (when
+              (and
+                (not (array-ref fn-kept i))
+                (or
+                  (!= (array-ref fn-owners i) slot)
+                  (i64_map.contains? (& refs) (ir.compiler-ir-symbol-id name))))
+              (set! (array-ref fn-kept i) true)
+              (set! changed true)
+              (tli-partition-function-add-refs!
+                (&mut refs)
+                (& (array-ref functions.slots i))))])))
+    (for [i (iterator.range 0 functions.len)]
+      (when
+        (and
+          (= (array-ref fn-owners i) slot)
+          (or runtime-init? (not (array-ref fn-kept i))))
+        (set! (array-ref fn-owners i) -1)))
+    (for [i (iterator.range 0 globals.len)]
+      (when
+        (and
+          (= (array-ref gl-owners i) slot)
+          (or runtime-init? (not (array-ref gl-kept i))))
+        (set! (array-ref gl-owners i) -1)))))
 
 (define (tli-partition-windows-syscall-skip-mask
   [functions : (& ir.CompilerIrFunctionSeq)])
@@ -4669,6 +4740,23 @@
           (str_map.get-value-or name-to-slot canonical -1))
         -1))))
 
+;; The member stem of a final archive's providers. Package module names are
+;; dotted, so none sanitizes to it.
+(define (tli-partition-providers-module) : String
+  "stdlib-providers")
+
+;; The partition slot of code owned by SLOT. Unowned code is a source-stdlib
+;; provider: a dependency archive drops it for its bin to re-link, while a
+;; final archive emits it in one extra slot after its MODULES (#12395).
+(define (tli-partition-emit-slot
+  [slot : i64]
+  [modules : i64]
+  [embed-providers? : bool])
+  (:cold) : i64
+  (if (and (< slot 0) embed-providers?)
+    modules
+    slot))
+
 (define (tli-partition-noexecstack-note)
   (:cold) : String
   "\n    .section .note.GNU-stack,\"\",@progbits\n")
@@ -4749,7 +4837,8 @@
   [backend-mode : be_state.CompilerBackendMode]
   [windows? : bool]
   [opt-level : i64]
-  [is-stdlib? : bool])
+  [is-stdlib? : bool]
+  [embed-providers? : bool])
   (:cold) : ResultTliPartitionedEmit
   (let
     [interns : intern.InternCompatState
@@ -4839,7 +4928,9 @@
                           " (owner="
                           owner-name
                           ")"))))
-                  (set! (array-ref fn-owners i) slot)
+                  (set!
+                    (array-ref fn-owners i)
+                    (tli-partition-emit-slot slot module-count embed-providers?))
                   (when
                     (>= slot 0)
                     (let
@@ -4884,7 +4975,9 @@
                           " (owner="
                           owner-name
                           ")"))))
-                  (set! (array-ref gl-owners i) slot)
+                  (set!
+                    (array-ref gl-owners i)
+                    (tli-partition-emit-slot slot module-count embed-providers?))
                   (set!
                     (array-ref gl-private i)
                     (intern.intern-compat-state-generated-role-symbol?
@@ -4899,6 +4992,14 @@
                   (str_cat.str-cat
                     "tli-partition: .tli and archive disagree on startup init for module "
                     (string.copy (& (array-ref sorted-names m))))))))
+          (when
+            embed-providers?
+            (tli-partition-drop-unreached-providers!
+              (&mut fn-owners)
+              (&mut gl-owners)
+              (& whole-functions)
+              (& whole-globals)
+              module-count))
           ;; Precompute cross-module extern descriptors for all functions and
           ;; non-private globals.
           (let
@@ -5076,10 +5177,21 @@
                           (str_cat.str-cat
                             "cannot write stdlib.tli: "
                             (string.copy tli-out))))]))))
-            ;; Emit each non-empty module independently.
-            (for [m (iterator.range 0 module-count)]
+            ;; Emit each non-empty module independently, then any embedded
+            ;; providers.
+            (for [m
+              (iterator.range
+                0
+                (+
+                  module-count
+                  (if embed-providers?
+                    1
+                    0)))]
               (let
-                [mod-name (& (array-ref sorted-names m))]
+                [mod-name : String
+                  (if (< m module-count)
+                    (string.copy (& (array-ref sorted-names m)))
+                    (tli-partition-providers-module))]
                 [g-builder : ir.CompilerIrGlobalBuilder
                   (ir.compiler-ir-global-builder-with-capacity 16)]
                 [f-builder : ir.CompilerIrFunctionBuilder
@@ -5411,7 +5523,7 @@
                                   "-"
                                   "_")
                                 (tli-partition-sanitize-module-filename
-                                  mod-name)
+                                  (& mod-name))
                                 ".s")]
                             (match (if (not
                               (be_state.compiler-backend-state-shared-object-code-model?
@@ -5443,7 +5555,7 @@
                                   (Err
                                     (str_cat.str-cat
                                       "tli-partition: backend failed for module "
-                                      (string.copy mod-name)
+                                      (string.copy (& mod-name))
                                       ": "
                                       (diag.compiler-diagnostic-render
                                         (& (__tl-box-place diag-box))))))]
