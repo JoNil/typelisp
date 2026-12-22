@@ -1373,6 +1373,78 @@
       "no function reads the global any more")))
 
 (test
+  ir-exec-inputs-that-meet
+  (differs!
+    "a number next to a length and one next to minus that"
+    "return 1|return 2"
+    "function @f(p=%0:String, a=%1:i64, b=%2:i64) -> i64 vars 20 {
+     entry:
+       %3 = word %0, 1 : i64
+       %4 = sub %1, %3 : i64
+       %5 = add %4, 1 : i64
+       %6 = le %5, 2 : u64
+       branch %6, near, no
+     near:
+       %7 = add %1, %2 : i64
+       %8 = add %7, 1 : i64
+       %9 = le %8, 2 : u64
+       branch %9, big, no
+     big:
+       %10 = gt %1, 5 : i64
+       branch %10, yes, no
+     yes:
+       return 1
+     no:
+       return 2
+     }"
+    "function @f(p=%0:String, a=%1:i64, b=%2:i64) -> i64 vars 20 {
+     entry:
+       return 2
+     }")
+  (same!
+    "nothing changed for them"
+    "function @f(p=%0:String, a=%1:i64, b=%2:i64) -> i64 vars 20 {
+     entry:
+       %3 = word %0, 1 : i64
+       %4 = sub %1, %3 : i64
+       %5 = add %4, 1 : i64
+       %6 = le %5, 2 : u64
+       branch %6, near, no
+     near:
+       %7 = add %1, %2 : i64
+       %8 = add %7, 1 : i64
+       %9 = le %8, 2 : u64
+       branch %9, big, no
+     big:
+       %10 = gt %1, 5 : i64
+       branch %10, yes, no
+     yes:
+       return 1
+     no:
+       return 2
+     }"
+    "function @f(p=%0:String, a=%1:i64, b=%2:i64) -> i64 vars 20 {
+     entry:
+       %3 = word %0, 1 : i64
+       %4 = add %1, 1 : i64
+       %5 = sub %4, %3 : i64
+       %6 = le %5, 2 : u64
+       branch %6, near, no
+     near:
+       %7 = add %1, %2 : i64
+       %8 = add %7, 1 : i64
+       %9 = le %8, 2 : u64
+       branch %9, big, no
+     big:
+       %10 = gt %1, 5 : i64
+       branch %10, yes, no
+     yes:
+       return 1
+     no:
+       return 2
+     }"))
+
+(test
   ir-exec-steps
   (differs!
     "it ended before and now it never does"

@@ -82,7 +82,8 @@
 (define t-output : i64
   32768)
 
-;; Bits 16 and up: the pointee's size when it is a scalar.
+;; Bits 16 and up: the pointee's size when it is a scalar, or for a nominal value
+;; of one word which type it is.
 ;; The mask of a word nobody computed; the word is the address of the input
 ;; word it is. It turns into a value when something uses it, and only then is it
 ;; known whether it has to be a pointer. Low bits, if any, are the defined bytes
@@ -304,6 +305,8 @@
   ;; words of static objects that are not text, and what input words hold
   (fixed imap.Map)
   (hints imap.Map)
+  ;; nominal types whose values are addresses
+  (handles imap.Map)
   (hints-changed bool)
   (pool (__tl_dyn-array i64))
   (pool-count i64)
@@ -370,6 +373,7 @@
     (set! x.ids (imap.new))
     (set! x.fixed (imap.new))
     (set! x.hints (imap.new))
+    (set! x.handles (imap.new))
     (set! x.quiet (imap.new))
     (set! x.seen (imap.new))
     (set! x.partial (imap.new))
@@ -494,9 +498,10 @@
     [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _))
       (match (ir.compiler-ir-representation-index-kind x.bases (& x.reps) ty)
         [(RegisterGroup _ _) (+ 16 t-nominal)]
-        [(KnownOneWord) (+ 8 t-nominal)]
-        ;; Everything else stays in memory, and the value is its address.
-        [(Unknown) (+ 8 t-ptr)])]
+        [_
+          (match (ast.ast-aggregate-type-key x.bases ty)
+            [(Some key) (+ (shl (+ key 1) 16) (+ 8 t-nominal))]
+            [(None) (+ 8 t-nominal)])])]
     [(or (Func _ _) (CFunc _ _) (Tuple _) (Array _ _) (Str)) (+ 8 t-ptr)]
     [(or (Var _) (VarArgs _ _)) (+ 8 t-nominal)]))
 
@@ -709,7 +714,7 @@
     [kind : i64
       (cond
         [(and second? (has? ty t-pair)) 3]
-        [(and (has? ty t-ptr) (not second?))
+        [(and (address-type? x ty) (not second?))
           (if (has? ty t-desc)
             2
             1)]
@@ -799,7 +804,7 @@
         (slot-address (object! x (mix 16 id) obj-output open-size))]
       [(has? ty t-ptr) (pointer! x (mix 6 id) (has? ty t-desc))]
       [(and (= (width ty) 8) (has? ty t-nominal))
-        (if (= (bit-and x.seed 1) 0)
+        (if (or (address-type? x ty) (= (bit-and x.seed 1) 0))
           (pointer! x (mix 6 id) false)
           (pooled x h))]
       [(= (width ty) 16)
@@ -1344,6 +1349,13 @@
           x.bases
           (ast.ast-type-list-store-get x.bases list i))))
     0))
+
+;; Whether a one-word value of type `ty` is an address. For a nominal type that
+;; is so if the program anywhere loads, stores or indexes through one.
+(define (address-type? [x : (& Exec)] [ty : i64]) : bool
+  (or
+    (has? ty t-ptr)
+    (and (has? ty t-nominal) (imap.contains? (& x.handles) (ushr ty 16)))))
 
 (define (parameter-list [ty : (& ast.AstType)]) : i64
   (match ty
@@ -2609,8 +2621,36 @@
     yes
     no))
 
+;; Parameter `i` for the current seed. Bugs in guards show when a counter, a limit
+;; and a length meet, so a number is often next to an earlier parameter: to its
+;; value or its length, or to minus that.
 (define (parameter! [x : (&mut Exec)] [f : (& ExecFn)] [i : i64]) : i64
-  (input-value! x (array-ref f.params (+ (* 2 i) 1)) (mix (mix 8 f.name) i)))
+  (let
+    [ty (array-ref f.params (+ (* 2 i) 1))]
+    [id (mix (mix 8 f.name) i)]
+    [h (mix (mix id 7) x.seed)]
+    (when
+      (or
+        (= i 0)
+        (= (pick h 2) 0)
+        (< (width ty) 4)
+        (> (width ty) 8)
+        (has? ty (+ t-ptr (+ t-nominal (+ t-float t-output)))))
+      (return (input-value! x ty id)))
+    (let
+      [other (pick (shr h 20) i)]
+      [other-ty (array-ref f.params (+ (* 2 other) 1))]
+      [v : i64 (parameter! x f other)]
+      (cond
+        [(has? other-ty t-pair) (set! v x.rhi)]
+        [(has? other-ty t-desc) (set! v (generated-word! x (+ v 8)))]
+        [(has? other-ty (+ t-ptr (+ t-nominal (+ t-float t-output))))
+          (return (input-value! x ty id))]
+        [else unit])
+      (set! x.rhi 0)
+      (set! x.rmask 255)
+      (when (= (pick (shr h 30) 4) 0) (set! v (- 0 v)))
+      (norm (+ v (- (pick (shr h 40) 3) 1)) ty))))
 
 (define (start! [x : (&mut Exec)] [f : (& ExecFn)]) : unit
   (for [i (iterator.range 0 x.mem-count)]
@@ -3437,6 +3477,17 @@
         [f (replace! (array-ref x.forms index) (form-empty))]
         [pc : i64 0]
         (while (< pc (array-length f.code))
+          (let
+            [op (array-ref f.code pc)]
+            (when
+              (and
+                (or (= op op-load) (= op op-store) (= op op-gep))
+                (= (array-ref f.code (+ pc 5)) k-var))
+              (let
+                [ty (array-ref f.types (array-ref f.code (+ pc 6)))]
+                (when
+                  (has? ty t-nominal)
+                  (imap.insert-ref! (&mut x.handles) (ushr ty 16) 1)))))
           (for [i (iterator.range 0 (array-ref f.code (+ pc 4)))]
             (let
               [at (+ pc (+ 5 (* 2 i)))]
