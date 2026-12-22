@@ -1,6 +1,9 @@
 # The bounds check must abort at every level, whatever the previous call left in
 # registers and on the stack (#12438). The sources are the safety corpus's. That
 # corpus runs them at the default level only.
+# A guard that reads a length nobody loaded compares with whatever a register or
+# stack slot still holds, so with the bug the result depends on that leftover.
+# A pass here does not prove that every guard variable is defined.
 do none
 target -
 opt 0 1 2 s

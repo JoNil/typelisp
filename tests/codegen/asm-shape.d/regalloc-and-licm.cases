@@ -67,15 +67,19 @@ match ^[[:space:]]+movq %rsi, %r(12|13|14|15|bx|bp)$
 not-match \(%rsp\)|\(%rbp\)
 
 # ...a handle argument too, and neither it nor %rdi is reloaded from a slot.
+# With bce_version off the loop has one copy and so one call, which passes the
+# register itself instead of going through an entry the two calls share.
 case handle-arg-csr
 source tests/integration/handle_arg_csr.tl
 in asm
 narrow ranges:^[[:space:]]+\.type _tl_handle_arg_csr_probe,@function$~^_tl_handle_arg_csr_probe:$
-capture entry ^("__tl_arg_entry:[0-9]+"):$
+not-contains __tl_arg_entry
 in fn _tl_handle_arg_csr_sum_args
-match ^[[:space:]]+call {{entry}}$
+count = 1 ^[[:space:]]+call _tl_handle_arg_csr_probe$
 match ^[[:space:]]+movq %rdi, %r(12|13|14|15|bx|bp)$
 capture home ^[[:space:]]*movq %rdi, %(r1[2-5]|rbx|rbp)$
+match ^[[:space:]]+movq %{{home}}, %rdi$
+not-contains __bce_
 not-match ^[[:space:]]+movq [-0-9]*\((%rsp|%rbp)\), %{{home}}$
 not-match ^[[:space:]]+movq [-0-9]*\((%rsp|%rbp)\), %rdi$
 

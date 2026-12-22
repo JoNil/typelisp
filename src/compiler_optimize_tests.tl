@@ -2149,18 +2149,20 @@
 ;; and constant-branch threading, without the rest of the production level-2
 ;; tail (optimize-function-with-level). The pass fixtures below were written
 ;; against exactly this sequence.
-(define (opt-test-optimize-function
+(define (opt-test-optimize-function-rounds
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
-  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  [func : ir.CompilerIrFunction]
+  [rounds : i64]
+  [summaries : (& opt.OptProgramSummaries)]) : ir.CompilerIrFunction
   (let
     [fixed : ir.CompilerIrFunction
       (match (optimize-function-fixed-pass-with-summaries
         pools
         type-segment-bases
         func
-        (opt.optimize-function-max-iterations)
-        (& (opt.opt-program-summaries-empty)))
+        rounds
+        summaries)
         [(Result next _) next])]
     [converted : ir.CompilerIrFunction
       (match (opt.opt-join-select-final-pass
@@ -2174,6 +2176,17 @@
       converted
       false)
       [(Result next _) next])))
+
+(define (opt-test-optimize-function
+  [pools : ast.AstNodePoolContext]
+  [type-segment-bases : i64]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (opt-test-optimize-function-rounds
+    pools
+    type-segment-bases
+    func
+    (opt.optimize-function-max-iterations)
+    (& (opt.opt-program-summaries-empty))))
 
 ;; One past the highest var a block's `addr_of` reads: the frame a test driver
 ;; installs address-taken marks for, so they cover every address-taken var
@@ -47792,9 +47805,7 @@ exit:
 (define (compiler-optimize-bce-version-pipeline-self-test) : i64
   (let
     [optimized : ir.CompilerIrFunction
-      (opt-test-optimize-function
-        (ast.ast-node-pool-reader-context-current)
-        (ast.ast-node-pool-reader-type-segment-bases)
+      (opt-test-version-by-hand
         (Function
           (opt-test-symbol "bce_version_while_fixture")
           (opt-bce-version-test-params)
@@ -47802,12 +47813,11 @@ exit:
           11
           (opt-bce-version-while-blocks false)
           Ordinary
-          false))]
+          false)
+        (& (opt.opt-program-summaries-empty)))]
     [blocks (opt.opt-function-blocks optimized)]
     [scaled : ir.CompilerIrFunction
-      (opt-test-optimize-function
-        (ast.ast-node-pool-reader-context-current)
-        (ast.ast-node-pool-reader-type-segment-bases)
+      (opt-test-version-by-hand
         (Function
           (opt-test-symbol "bce_version_scaled_while_fixture")
           (opt-bce-version-test-params)
@@ -47815,7 +47825,8 @@ exit:
           11
           (opt-bce-version-while-blocks true)
           Ordinary
-          false))]
+          false)
+        (& (opt.opt-program-summaries-empty)))]
     [scaled-blocks (opt.opt-function-blocks scaled)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& optimized))))) 1]
@@ -56065,12 +56076,96 @@ exit:
                   0))
               acc)]))]))
 
+;; bce_version is off in the pipeline (opt.opt-bce-version-enabled?), so the
+;; pipeline must keep a bounds check and leave no `__bce_` block. This brings the
+;; loop to the form the pass gets there (SSA, rotated, constants propagated,
+;; invariants hoisted), runs the pass by hand and then one more round, as the
+;; pass ran in the last one. That keeps the pass and the readers of its fast
+;; copies covered. Drop it once the pipeline runs the pass again.
+(define (opt-test-version-by-hand
+  [func : ir.CompilerIrFunction]
+  [summaries : (& opt.OptProgramSummaries)]) : ir.CompilerIrFunction
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [off : ir.CompilerIrFunction
+      (opt-test-optimize-function-rounds
+        pools
+        bases
+        (ir.clone-compiler-ir-function (& func))
+        (opt.optimize-function-max-iterations)
+        summaries)]
+    [off-blocks
+      (ir.compiler-ir-block-list-view (opt.opt-function-blocks (& off)))]
+    [ssa : ir.CompilerIrFunction
+      (opt.opt-ssa-construct-function
+        bases
+        (& (opt-gc-entry-loads summaries func)))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& off))))
+      "the pipeline without bce_version verifies")
+    (test.assert-i64-eq
+      (opt-bce-mb-test-matching-blocks off-blocks "__bce_" 0)
+      0
+      "the pipeline without bce_version clones no loop")
+    (test.assert-true
+      (> (opt-bce-version-test-prefix-checks off-blocks "" 0) 0)
+      "the pipeline without bce_version keeps a bounds check")
+    (opt.opt-function-addr-taken-install!
+      (opt.opt-function-frame (& ssa))
+      (opt.opt-function-blocks (& ssa)))
+    (let
+      [rotated : ir.CompilerIrFunction
+        (match (opt.opt-rotate-ssa-function-with-context-result
+          (opt.opt-cfg-context-build (opt.opt-function-blocks (& ssa)))
+          false
+          (ir.clone-compiler-ir-function (& ssa)))
+          [(Result next _) next])]
+      [propagated : ir.CompilerIrFunction
+        (opt.opt-function-replace-frame-blocks
+          (ir.clone-compiler-ir-function (& rotated))
+          (opt.opt-function-frame (& rotated))
+          (opt.opt-sccp-blocks
+            bases
+            (opt.opt-function-params (& rotated))
+            (ir.clone-compiler-ir-block-list
+              (opt.opt-function-blocks (& rotated)))))]
+      [numbered : ir.CompilerIrFunction
+        (opt.opt-global-value-number-function-with-immutable
+          bases
+          (&
+            (opt.opt-cfg-context-build (opt.opt-function-blocks (& propagated))))
+          (& summaries.global-cell)
+          false
+          (&mut (opt.opt-use-cache-new))
+          (ir.clone-compiler-ir-function (& propagated)))]
+      [hoisted : ir.CompilerIrFunction
+        (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
+          bases
+          (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& numbered))))
+          false
+          (& (opt.opt-sym-map-empty))
+          (& (opt.opt-sym-map-empty))
+          (& summaries.global-cell)
+          false
+          (&mut (opt.opt-use-cache-new))
+          (& numbered)
+          (& opt-test-representations))
+          [(Result next _) next])]
+      (opt-test-optimize-function-rounds
+        pools
+        bases
+        (opt.opt-bce-version-function-with-types
+          bases
+          (& hoisted)
+          (& opt-test-representations))
+        1
+        summaries))))
+
 (define (compiler-optimize-bce-version-mb-pipeline-self-test) : i64
   (let
     [optimized : ir.CompilerIrFunction
-      (opt-test-optimize-function
-        (ast.ast-node-pool-reader-context-current)
-        (ast.ast-node-pool-reader-type-segment-bases)
+      (opt-test-version-by-hand
         (Function
           (opt-test-symbol "bce_version_mb_while_fixture")
           (opt-bce-version-test-params)
@@ -56078,7 +56173,8 @@ exit:
           9
           (opt-bce-mb-pipeline-blocks)
           Ordinary
-          false))]
+          false)
+        (& (opt.opt-program-summaries-empty)))]
     [blocks (opt.opt-function-blocks optimized)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& optimized))))) 1]
@@ -57183,9 +57279,7 @@ exit:
 (define (compiler-optimize-unroll-mb-self-test) : i64
   (let
     [optimized : ir.CompilerIrFunction
-      (opt-test-optimize-function
-        (ast.ast-node-pool-reader-context-current)
-        (ast.ast-node-pool-reader-type-segment-bases)
+      (opt-test-version-by-hand
         (Function
           (opt-test-symbol "unroll_mb_while_fixture")
           (opt-bce-version-test-params)
@@ -57193,17 +57287,17 @@ exit:
           9
           (opt-bce-mb-pipeline-blocks)
           Ordinary
-          false))]
+          false)
+        (& (opt.opt-program-summaries-empty)))]
     [blocks (opt.opt-function-blocks optimized)]
     ;; The caller's self tail call is rewritten into its loop before the
     ;; pipeline, as the program-wide tailrec stage does ahead of the inliner.
     [merged : ir.CompilerIrFunction
-      (opt-test-optimize-function
-        (ast.ast-node-pool-reader-context-current)
-        (ast.ast-node-pool-reader-type-segment-bases)
+      (opt-test-version-by-hand
         (opt.opt-tailrec-function
           (ast.ast-node-pool-reader-type-segment-bases)
-          (opt-merged-loop-test-function)))]
+          (opt-merged-loop-test-function))
+        (& (opt.opt-program-summaries-empty)))]
     [merged-blocks (opt.opt-function-blocks merged)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& optimized))))) 1]
@@ -73975,12 +74069,9 @@ done:
         (& opt-test-representations))]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [optimized : ir.CompilerIrFunction
-      (optimize-function-with-level-and-summaries
-        pools
-        type-segment-bases
-        (& fixture)
-        2
-        (&mut summaries))]
+      (opt-test-version-by-hand
+        (ir.clone-compiler-ir-function (& fixture))
+        (& summaries))]
     [blocks (opt.opt-function-blocks optimized)]
     ;; control: same summaries minus the global-cell facts -> the pass is a
     ;; no-op, so the cell is never lifted into an entry-loaded value
@@ -80192,28 +80283,21 @@ return 0" true)
             version-functions))
         2
         (& opt-test-representations))]
-    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [versioned : ir.CompilerIrBlockList
       (let
         [func
-          (optimize-function-with-level-and-summaries
-            pools
-            type-segment-bases
-            (& version-fixture)
-            2
-            (&mut version-summaries))]
+          (opt-test-version-by-hand
+            (ir.clone-compiler-ir-function (& version-fixture))
+            (& version-summaries))]
         (opt.opt-function-take-blocks! (&mut func)))]
     ;; control: the same pipeline with the cell facts removed, so no promotion
     ;; happens and the bound stays a `Global` operand the versioner rejects
     [version-control : ir.CompilerIrBlockList
       (let
         [func
-          (optimize-function-with-level-and-summaries
-            pools
-            type-segment-bases
-            (& version-fixture)
-            2
-            (&mut
+          (opt-test-version-by-hand
+            (ir.clone-compiler-ir-function (& version-fixture))
+            (&
               (opt-test-summaries-with-global-cell
                 version-summaries
                 (opt.opt-global-cell-summary-empty))))]
