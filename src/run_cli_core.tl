@@ -30,7 +30,7 @@
     String
     load.ResolvedCompilerConfig
     process.ProcessStringList
-    build_run_core.SourceToolLinkInputs
+    build_run_core.SourceToolNativeLink
     cli_option.CompilerInvocationPaths)
   (Package build_cli_core.BuildConfig process.ProcessStringList))
 
@@ -145,7 +145,7 @@
       [args : cli_option.CliArgs
         (cli_option.cli-args "run" (run-cli-source-options) (+ idx 1) count)]
       [runtime-args : process.ProcessStringList (process.args-empty)]
-      [link-inputs : build_run_core.SourceToolLinkInputs
+      [link-inputs : build_run_core.SourceToolNativeLink
         (build_run_core.source-tool-link-inputs-empty)]
       [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
       (while (cli_option.cli-args-next! (&mut args))
@@ -191,7 +191,7 @@
   [resolved : load.ResolvedCompilerConfig]
   [paths : (& cli_option.CompilerInvocationPaths)]
   [runtime-args : process.ProcessStringList]
-  [link-inputs : build_run_core.SourceToolLinkInputs])
+  [link-inputs : build_run_core.SourceToolNativeLink])
   (:cold) : i64
   (let
     [target : be_state.CompilerBackendTarget

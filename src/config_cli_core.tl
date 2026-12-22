@@ -7,6 +7,7 @@
 (import lint_baseline_cli as baseline)
 (import lint_policy_core as lint_policy)
 (import build_run_core as build_run)
+(import native_link_facts as nlf)
 (import cli_option_core as cli)
 (import compiler_load as load)
 (import compiler_diagnostic as diag)
@@ -675,43 +676,45 @@
 
 (define (config-emit-link
   [output : (&mut ConfigOutput)]
-  [link : (& link build_run.SourceToolLinkInputs)]
+  [link : (& link build_run.SourceToolNativeLink)]
   [verbose : bool]
   [package : bool]) : unit
   (let
-    [origins : (& link build_run.SourceToolLinkOrigins) (& link.origins)]
-    [kinds : (& link (__tl_dyn-array String)) (& origins.kinds.slots)]
-    [values : (& link (__tl_dyn-array String)) (& origins.values.slots)]
-    [reasons : (& link (__tl_dyn-array String)) (& origins.declared-by.slots)]
-    (when (= (array-length kinds) 0) (config-empty-list output "native-link"))
-    (for [index (iterator.range 0 (array-length kinds))]
+    [declared : nlf.NativeLinkFacts (nlf.native-link-declared (& link.facts))]
+    [count : i64 (nlf.native-link-facts-len (& declared))]
+    (when (= count 0) (config-empty-list output "native-link"))
+    (for [index (iterator.range 0 count)]
       (let
-        [kind : (& link str) (& (array-ref kinds index))]
-        [value : (& link str) (& (array-ref values index))]
-        [reason : (& link str) (& (array-ref reasons index))]
+        [fact (nlf.native-link-facts-ref (& declared) index)]
+        [kind : String (nlf.native-link-kind-name (& fact.kind))]
         [duplicate : bool false]
         (when
           package
           (for [earlier (iterator.range 0 index)]
-            (when
-              (and
-                (string.eq kind (& (array-ref kinds earlier)))
-                (string.eq value (& (array-ref values earlier))))
-              (set! duplicate true))))
+            (let
+              [seen (nlf.native-link-facts-ref (& declared) earlier)]
+              (when
+                (and
+                  (nlf.native-link-kind? seen (& fact.kind))
+                  (string.eq (& seen.value) (& fact.value)))
+                (set! duplicate true)))))
         (when
           (or verbose (not duplicate))
           (config-emit
             output
-            (str_cat.str-cat-scoped "link-" kind)
-            (config-text-value value (string.eq kind "arg"))
+            (str_cat.str-cat-scoped "link-" (& kind))
+            (config-text-value (& fact.value) (string.eq (& kind) "arg"))
             (cond
               [(not package) "cli"]
-              [(or
-                  (string.contains reason " field `linux-")
-                  (string.contains reason " field `windows-"))
+              [(match (& fact.origin)
+                  [(Package _ _ platform _)
+                    (match platform
+                      [(AllTargets) false]
+                      [_ true])]
+                  [_ false])
                 "manifest-target"]
               [else "manifest-project"])
-            (string.copy reason)
+            (nlf.native-link-declared-by fact)
             duplicate
             (json.member-list-empty)))))))
 
@@ -1009,7 +1012,7 @@
 (define (config-show
   [resolved : load.ResolvedCompilerConfig]
   [options : (& cli.CliCompileOptions)]
-  [link : build_run.SourceToolLinkInputs]
+  [link : build_run.SourceToolNativeLink]
   [context : String]
   [location : String]
   [explicit-location : bool]
@@ -1203,7 +1206,7 @@
     [baseline-options (baseline.options)]
     [flags : lint_config.LintCompatibility (lint_config.lint-compatibility)]
     [verbose : bool false]
-    [link : build_run.SourceToolLinkInputs
+    [link : build_run.SourceToolNativeLink
       (build_run.source-tool-link-inputs-empty)]
     (while (cli.cli-args-next! (&mut args))
       (cond
@@ -1291,7 +1294,10 @@
             ""))
         (if (or
           (not (string.eq (& out-path) ""))
-          (> (array-length link.origins.kinds.slots) 0))
+          (>
+            (nlf.native-link-facts-len
+              (& (nlf.native-link-declared (& link.facts))))
+            0))
           (config-show-command-error
             (and structured lint)
             "config show: output and native link options require a source file\n")
@@ -1349,14 +1355,12 @@
                         (& manifest.settings)
                         (& directory)
                         (& options))]
-                    [link-inputs : build_run.SourceToolLinkInputs
+                    [link-inputs : build_run.SourceToolNativeLink
                       (build_run.build-package-manifest-link-inputs
                         (& manifest.link)
                         (& directory)
-                        (&
-                          (build_run.build-package-link-owner
-                            (& (config-redact (& manifest.name) false))
-                            (& (config-redact (& path) false))))
+                        (& (config-redact (& manifest.name) false))
+                        (& (config-redact (& path) false))
                         (build_run.source-tool-backend-target
                           (target_cfg.clone-compiler-target-cfg
                             (& resolved.values.target))))]
