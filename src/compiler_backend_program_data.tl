@@ -3738,7 +3738,7 @@
   (match target
     [(be_state.CompilerBackendTarget.Linux)
       (if crt-entry
-        ""
+        (runtime_linux.compiler-backend-runtime-host-arena-init false)
         (compiler-backend-entry
           true
           true

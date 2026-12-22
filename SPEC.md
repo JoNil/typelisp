@@ -3774,6 +3774,12 @@ functions when static data emission is not sufficient. Those initializer
 functions run before the selected `main`, in declaration order within a module
 and after the initializers of the modules it imports.
 
+In a library with a C export (a `staticlib` archive or `--no-entry` output with
+a function that has `:export-symbol` or `:c-export`), the same functions run
+once when the image that links it loads, before ordinary C and C++ constructors
+(§4.3). A raw `--pic` image has no such step, so it rejects a global that needs
+a runtime initializer, even one nothing reads.
+
 An initializer that names another global, directly or through `ann`, `cast`,
 an import alias or a generated module, reads that global's value like any
 other by-value use, so only Copy globals qualify (see Global places in §4.7.2).
@@ -3955,6 +3961,18 @@ argument count, and Windows x64 duplicates variadic floating-point register
 arguments into the corresponding integer argument registers. An 8- or 16-bit
 integer, `bool` or `char` in the tail is promoted to a 32-bit integer, which C
 code reads back as `int`.
+
+When C hosts TypeLisp code, a library with a function that has
+`:export-symbol` or `:c-export` brings a constructor. It runs each of the
+library's global initializers (§4.1) once, on the thread that loads the image.
+On Linux it is an `.init_array` entry at priority 101; on Windows it is in
+`.CRT$XCL`, the slot of `#pragma init_seg(lib)`, so the program must link the C
+runtime. Both precede constructors of ordinary priority, so one of those may
+call an export. A C constructor at an equal or earlier priority may run first
+and read the globals as zero.
+On Linux a C program whose library uses `stdlib.env` or `stdlib.args` needs
+glibc, which passes the program arguments to constructors. Other C libraries,
+such as musl, do not, and those modules then crash.
 
 Example:
 ```lisp test=check name=extern-declaration

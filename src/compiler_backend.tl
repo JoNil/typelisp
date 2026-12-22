@@ -26460,6 +26460,43 @@ tl_shared_object_init:
     .size tl_shared_object_init, . - tl_shared_object_init
 "))
 
+(define (compiler-backend-c-export?
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)])
+  (:cold) : bool
+  (for [i (iterator.range 0 externs.len)]
+    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
+      [(Extern _ _ _ _ (C) _ _ provided _ _ _ _) (when provided (return true))]
+      [_ unit]))
+  false)
+
+;; Run CALLS, the initializers of a library with a C export, when its image
+;; loads (#12406); "" without either. The table slot, GCC priority 101 or MSVC
+;; `init_seg(lib)`, precedes ordinary C and C++ constructors, which may already
+;; call an export. `_tl_start` never ran, so the thread has no current arena:
+;; the runtime member installs one, and saves the program arguments still in this
+;; constructor's registers, if some reference already linked it. That reference
+;; is weak, so the initializer itself never needs `libstdlib.a`.
+;; Windows has no runtime member, so no C program links an allocating library
+;; there. `__xc_a` keeps a COFF object from linking without the CRT that walks
+;; the table.
+(define (compiler-backend-library-init
+  [target : be_state.CompilerBackendTarget]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
+  [calls : (& str)])
+  (:cold) : String
+  (cond
+    [(or (string.eq calls "") (not (compiler-backend-c-export? externs))) ""]
+    [(be_state.compiler-backend-target-elf? target)
+      (str_cat.str-cat
+        "    .section .init_array.00101,\"aw\",@init_array\n    .balign 8\n    .quad tl_library_init\n    .data\n    .balign 8\n.L_tl_library_init_arena:\n    .weak tl_host_arena_init\n    .quad tl_host_arena_init\n    .text\ntl_library_init:\n    subq $8, %rsp\n    movq .L_tl_library_init_arena(%rip), %rax\n    testq %rax, %rax\n    je .L_tl_library_init_calls\n    call *%rax\n.L_tl_library_init_calls:\n"
+        calls
+        "    addq $8, %rsp\n    ret\n")]
+    [else
+      (str_cat.str-cat
+        "    .section .rdata,\"dr\"\n    .balign 8\n    .quad __xc_a\n    .section .CRT$XCL,\"dr\"\n    .balign 8\n    .quad tl_library_init\n    .text\n.seh_proc tl_library_init\ntl_library_init:\n    pushq %rsi\n    .seh_pushreg %rsi\n    pushq %rdi\n    .seh_pushreg %rdi\n    subq $8, %rsp\n    .seh_stackalloc 8\n    .seh_endprologue\n"
+        calls
+        "    addq $8, %rsp\n    popq %rdi\n    popq %rsi\n    ret\n    .seh_endproc\n")]))
+
 ;; Emit a full program for `target`. Windows x64 has ABI-correct user function
 ;; entry/calls and target-specific runtime helpers.
 ;; Backend entry points come in two flavors: the original
@@ -26937,6 +26974,23 @@ tl_shared_object_init:
                                           target-policy.shared-object)))
                                     "")))
                               (cond
+                                ;; An archive member's globals belong to the
+                                ;; wrappers among the startup symbols.
+                                [(be_state.compiler-backend-state-library-object?
+                                    backend-state)
+                                  (compiler-backend-library-init
+                                    target
+                                    externs
+                                    (&
+                                      (if (be_state.compiler-backend-state-no-entry?
+                                        backend-state)
+                                        (be_data.compiler-backend-global-initializers
+                                          type-segment-bases
+                                          target
+                                          globals
+                                          program-index)
+                                        (be_data.compiler-backend-startup-init-calls
+                                          backend-state))))]
                                 [(not emit-entry) ""]
                                 [target-policy.shared-object
                                   (compiler-backend-shared-object-init
@@ -27083,6 +27137,22 @@ tl_shared_object_init:
             (compiler_diagnostic.compiler-diagnostic-at-start
               ""
               (compiler-backend-shared-object-target-message target))))))
+    ;; Nothing runs an initializer in a raw image, so its global would read 0.
+    (when
+      pic-emit?
+      (match (& program)
+        [(Program globals _ _ _)
+          (for [i (iterator.range 0 globals.len)]
+            (match (compiler_ir_types.compiler-ir-global-seq-borrow globals i)
+              [(Global name _ (RuntimeGlobal _) _)
+                (return
+                  (Err
+                    (compiler-backend-pic-error
+                      (str_cat.str-cat
+                        "backend: --pic cannot initialize global `"
+                        (compiler_ir_types.compiler-ir-symbol-text name)
+                        "` at startup; give it a constant initializer"))))]
+              [_ unit]))]))
     (be_state.compiler-backend-state-set-library-object!
       backend-state
       (and (not emit-entry) (not pic-emit?)))
@@ -28661,6 +28731,13 @@ tl_shared_object_init:
         copied
         (- (string.string-length text) copied)))))
 
+(define (compiler-backend-pic-error [message : String])
+  (:cold) : (Box compiler_diagnostic.CompilerDiagnostic)
+  (box
+    (compiler_diagnostic.compiler-diagnostic-emission
+      (PicExternal)
+      (compiler_diagnostic.compiler-diagnostic-at-start "" message))))
+
 (define (compiler-backend-pic-asm
   [final-text : (& str)]
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackendPic
@@ -28672,12 +28749,8 @@ tl_shared_object_init:
           rows))]
     [(ExternalSymbol)
       (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-emission
-            (PicExternal)
-            (compiler_diagnostic.compiler-diagnostic-at-start
-              ""
-              (string.copy (& compiler-backend-pic-extern-message))))))]
+        (compiler-backend-pic-error
+          (string.copy (& compiler-backend-pic-extern-message))))]
     [(Err message)
       (Err
         (box

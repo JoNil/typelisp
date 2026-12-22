@@ -1704,7 +1704,7 @@
   (let
     [inits : (__tl_dyn-array String)
       (if has-init?
-        (__tl_make-array (tli.tli-module-init-symbol (& mod-name)))
+        (__tl_make-array (tli.tli-module-init-symbol "" (& mod-name)))
         (__tl_make-array String 0))]
     [fn-row : tli.TliFnDecl
       (tli.TliFnDecl

@@ -94,6 +94,9 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_specialize as spec))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_tli_compact_ir as compact_ir))
 (import compiler_tli_extract as tli_extract)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -6854,14 +6857,29 @@
           "archive-member-count"
           (string.int->string count))))))
 
+;: The runtime input of a library archive that a C program must initialize, by
+;: whether it is the build's root.
+(define (build-package-library-init-field [root : bool])
+  (:cold) : String
+  (build-package-transcript-field
+    "library-init"
+    (if root
+      "root"
+      "dependency")))
+
 ;: Whether the runtime inputs OLD record the archive a build that
 ;: EMBED-PROVIDERS publishes: a root library carries every source stdlib
-;: provider it reaches, and a dependency drops each for its bin (#12395). A root
-;: library that reaches a provider startup init drops them too, so it never fits.
+;: provider it reaches, and a dependency drops each for its bin (#12395). Only
+;: the root's has the constructor that initializes it for a C program (#12406).
 (define (build-package-lib-providers-fit?
   [old : (& str)]
   [embed-providers : bool])
   (:cold) : bool
+  (when
+    (string.contains
+      old
+      (& (build-package-library-init-field (not embed-providers))))
+    (return false))
   (if embed-providers
     (let
       [fields : String (load.compiler-load-provider-fields old)]
@@ -6933,7 +6951,13 @@
           ;; A retained archive keeps the providers it was built with.
           (str_cat.str-cat
             input-transcript
-            (load.compiler-load-provider-fields (& old)))
+            (load.compiler-load-provider-fields (& old))
+            (let
+              [field : String
+                (build-package-library-init-field embed-providers)]
+              (if (string.contains (& old) (& field))
+                field
+                "")))
           tli-path
           asm-path
           digest
@@ -8817,7 +8841,8 @@
     [mods-dir : (& str)]
     [target : be_state.CompilerBackendTarget]
     [mode : be_state.CompilerBackendMode]
-    [request : (& BuildPackageEmitRequest)])
+    [request : (& BuildPackageEmitRequest)]
+    [load-session : (& load.CompilerLoadSessionState)])
     (:cold) : BuildPackageLibCode
     (let
       [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
@@ -8869,6 +8894,20 @@
           [(Ok whole-program whole-spans lower-owner)
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
             (let
+              ;; Policy 1 keeps the program and only plans which prebuilt
+              ;; startup wrappers it needs.
+              [planned : compact_ir.TliHydratedCompactProgram
+                (compact_ir.tli-hydrate-compact-ir-from-ptrs!
+                  (load.compiler-load-session-state-tli-catalog-ptr
+                    load-session)
+                  (load.compiler-load-session-state-tli-facts-ptr load-session)
+                  pools
+                  whole-program
+                  1)]
+              [prebuilt-inits : (__tl_dyn-array String)
+                (compact_ir.tli-filter-startup-init-symbols
+                  (& planned.startup-plan)
+                  (& planned.program))]
               [part-result : tli_extract.ResultTliPartitionedEmit
                 (events.compiler-phase
                   "emit-modules"
@@ -8878,7 +8917,7 @@
                     ""
                     ""
                     ""
-                    whole-program
+                    planned.program
                     whole-spans
                     lower-owner
                     pools
@@ -8890,7 +8929,8 @@
                     (be_facts.compiler-backend-target-windows? target)
                     request.resolved.values.opt-level
                     false
-                    request.embed-providers))]
+                    request.embed-providers
+                    (& prebuilt-inits)))]
               (lower.compiler-lower-state-release-arenas! lower-owner)
               (match part-result
                 [(Err message) (BuildPackageLibCode.Failed message)]
@@ -9173,7 +9213,10 @@
           stage
           (str_cat.str-cat
             input-transcript
-            (string.copy (& emitted.provider-records)))
+            (string.copy (& emitted.provider-records))
+            (if emitted.library-init?
+              (build-package-library-init-field request.embed-providers)
+              ""))
           (& fingerprint-path)
           (& members)
           tlci-text
@@ -9406,6 +9449,7 @@
                 (tli_extract.tli-extract-extend-records records (& all-sources))]
               [companion : tli_extract.TliPackageCompanionBinding
                 (tli_extract.TliPackageCompanionBinding
+                  (string.copy (& request.manifest.name))
                   (> (array-length macro-names) 0)
                   (make-array u8 32)
                   macro-names)]
@@ -9454,7 +9498,8 @@
                       (& mods-dir)
                       target
                       mode
-                      request))]
+                      request
+                      (& scope.state.load-session)))]
                 ;; Lowering above emits the full bundle's generated objects into
                 ;; the archive; the published interface omits modules an attached
                 ;; upstream bundle owns and pins their imports to its digests.

@@ -730,9 +730,19 @@
     (unsafe
       (string-from-bytes (ptr-cast output : (Ptr u8)) offset))))
 
-;; Shared spelling for the interface producer and the archive producer.
-(define (tli-module-init-symbol [module-name : (& str)]) : String
-  (str_cat.str-cat "__tl_mod_init_" (string.copy module-name)))
+;; Shared spelling for the interface producer and the archive producer, with
+;; PACKAGE empty for the standard library. Two packages in one program may each
+;; have a module of this name; a source stdlib provider is the same in both.
+(define (tli-module-init-symbol [package : (& str)] [module-name : (& str)]) : String
+  (let
+    [name : String (str_cat.str-cat "__tl_mod_init_" (string.copy module-name))]
+    (cond
+      [(string.eq package "") name]
+      [(string.is-string-prefix-at module-name "stdlib." 0)
+        (tli-package-runtime-name (& name))]
+      [else
+        (tli-package-runtime-name
+          (& (str_cat.str-cat (string.copy package) "/" name)))])))
 
 ;; The synthetic function row standing for the lambdas of module
 ;; `module-name` in the `ordinal`th arena-store bucket they join (#11068).
@@ -758,9 +768,6 @@
     (string.copy module-name)
     "_"
     (string.int->string ordinal)))
-
-(define (tli-package-module-init-symbol [module-name : (& str)]) : String
-  (tli-package-runtime-name (& (tli-module-init-symbol module-name))))
 
 ;; Canonical wire tags for AstMacroTypeKindList entries (matching the bit
 ;; positions in `tc-macro-abstract-kind-bit` so `.tli` files never serialize

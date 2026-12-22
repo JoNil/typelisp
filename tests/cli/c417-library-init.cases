@@ -1,0 +1,587 @@
+# A library archive with a C export runs its own global initializers when the
+# C program's image loads (#12406): a constructor at GCC priority 101, or in
+# `.CRT$XCL`, calls each module's run-once wrapper. Before, nothing called
+# them and every such global read 0.
+do none
+target -
+opt 0 1 2 s
+
+# Two archives in one program. A default-priority C constructor already sees
+# the final values, though the archives link after main.o. Each initializer
+# runs once, in import order.
+case c417-staticlib-init
+hosts linux
+file one/typelisp.pkg
+(package (name "c417one") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file one/src/zeta.tl
+(extern (note [n : i64]) : unit (:symbol "c417_note"))
+(define (make) : i64 (begin (unsafe (note 1)) 39))
+(define base : i64 (make))
+end-file
+file one/src/alpha.tl
+(import zeta)
+(extern (note [n : i64]) : unit (:symbol "c417_note"))
+(define (make) : i64 (begin (unsafe (note 2)) (+ zeta.base 1)))
+(define next : i64 (make))
+end-file
+file one/src/lib.tl
+(import alpha)
+(extern (note [n : i64]) : unit (:symbol "c417_note"))
+(define (make) : i64 (begin (unsafe (note 3)) (+ alpha.next 1)))
+(define g : i64 (make))
+(define (answer) (:export-symbol "c417_one") : i64 g)
+end-file
+file two/typelisp.pkg
+(package (name "c417two") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file two/src/lib.tl
+(extern (other) : unit (:symbol "c417_other"))
+(define (make) : i64 (begin (unsafe (other)) 6))
+(define g : i64 (make))
+(define (answer) (:c-export "c417_two") : i64 g)
+end-file
+file main.c
+#include <stdio.h>
+extern long long c417_one(void), c417_two(void);
+static char trace[8];
+static int length, others;
+static long long early;
+void c417_note(long long n) { if (length < 7) trace[length++] = (char)('0' + n); }
+void c417_other(void) { others++; }
+__attribute__((constructor)) static void start(void) { early = c417_one() + c417_two(); }
+int main(void) {
+  long long now = c417_one() + c417_two();
+  printf("early=%lld now=%lld trace=%s others=%d.\n", early, now, trace, others);
+  return 0;
+}
+end-file
+step prebuilt-one
+run build --manifest-path "{{dir}}/one/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-two
+run build --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-link
+exec cc "{{dir}}/main.c" "{{dir}}/one/target/dev/libc417one.a" "{{dir}}/two/target/dev/libc417two.a" -o "{{dir}}/prebuilt"
+step prebuilt-run
+exec "{{dir}}/prebuilt"
+stdout contains early=47 now=47 trace=123 others=1.
+step prebuilt-static-link
+exec cc -static -Wl,--gc-sections "{{dir}}/main.c" "{{dir}}/two/target/dev/libc417two.a" "{{dir}}/one/target/dev/libc417one.a" -o "{{dir}}/static"
+step prebuilt-static-run
+exec "{{dir}}/static"
+stdout contains early=47 now=47 trace=123 others=1.
+step source-one
+run build --manifest-path "{{dir}}/one/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-two
+run build --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-link
+exec cc "{{dir}}/main.c" "{{dir}}/one/target/dev/libc417one.a" "{{dir}}/two/target/dev/libc417two.a" -o "{{dir}}/source"
+step source-run
+exec "{{dir}}/source"
+stdout contains early=47 now=47 trace=123 others=1.
+
+# A TypeLisp bin runs the initializers itself. Whether it links the library as
+# a package, after a root build made the archive, or as a native library that
+# brings its constructor, each still runs once.
+case c417-bin-runs-once
+hosts linux
+file lib/typelisp.pkg
+(package (name "c417dep") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(define count : i64 0)
+(define (make) : i64 (begin (set! count (+ count 1)) 40))
+(define g : i64 (make))
+(define (answer) (:export-symbol "c417_dep") : i64 (+ g count))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../lib")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.answer))
+end-file
+file native.tl
+(extern (answer) : i64 (:symbol "c417_dep"))
+(define (main) : i64 (unsafe (answer)))
+end-file
+step root
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step native
+run build "{{dir}}/native.tl" --link-arg "{{dir}}/lib/target/dev/libc417dep.a" --opt-level {{opt}} -o "{{dir}}/native"
+stdout contains Built
+step native-run
+exec "{{dir}}/native"
+exit 41
+step app
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 41
+
+# A dependency's archive has no constructor, because its bin initializes it.
+# A root build must not take that archive for its own, nor the reverse.
+case c417-root-and-dependency
+hosts linux
+file lib/typelisp.pkg
+(package (name "c417both") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(define count : i64 0)
+(define (make) : i64 (begin (set! count (+ count 1)) 40))
+(define g : i64 (make))
+(define (answer) (:export-symbol "c417_both") : i64 (+ g count))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../lib")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.answer))
+end-file
+file main.c
+extern long long c417_both(void);
+int main(void) { return (int)c417_both(); }
+end-file
+step dependency
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 41
+step dependency-symbols
+exec nm "{{dir}}/lib/target/dev/libc417both.a"
+in stdout
+not-contains tl_library_init
+step root
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step root-link
+exec cc "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc417both.a" -o "{{dir}}/prog"
+step root-run
+exec "{{dir}}/prog"
+exit 41
+step root-again
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Fresh
+step dependency-again
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built {{dir}}/lib/target/dev/libc417both.a
+step dependency-again-run
+exec "{{dir}}/app/target/dev/app"
+exit 41
+step dependency-again-symbols
+exec nm "{{dir}}/lib/target/dev/libc417both.a"
+in stdout
+not-contains tl_library_init
+step dependency-fresh
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Fresh {{dir}}/lib/target/dev/libc417both.a
+
+# `stdlib.env` allocates in its own initializer and finds the environment
+# beside the program arguments, which a C program's loader hands to the
+# constructor. Its archive serves a repeated root build.
+case c417-env
+hosts linux
+file typelisp.pkg
+(package (name "c417env") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(import stdlib.env)
+(import stdlib.string)
+(define (length [name : (& str)]) : i64
+  (string.string-length (& (env.var-value name))))
+(define early : i64 (length "C417_VALUE"))
+(define (answer) (:export-symbol "c417_env") : i64
+  (+ (* 10 early) (length "C417_VALUE")))
+end-file
+file main.c
+extern long long c417_env(void);
+int main(void) { return (int)c417_env(); }
+end-file
+file link.sh
+sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu
+cc $3 "$1/main.c" "$1/target/dev/libc417env.a" "$sysroot/libstdlib.a" -o "$1/prog$3"
+end-file
+step source
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-again
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Fresh
+step source-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" ""
+step source-run
+exec env C417_VALUE=seven77 "{{dir}}/prog" argument
+exit 77
+step static-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" -static
+step static-run
+exec env C417_VALUE=seven77 "{{dir}}/prog-static" argument
+exit 77
+step prebuilt
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}" ""
+step prebuilt-run
+exec env C417_VALUE=seven77 "{{dir}}/prog" argument
+exit 77
+
+# A source provider whose initializer reads a prebuilt stdlib global: the
+# prebuilt module initializes first.
+case c417-provider-reads-prebuilt
+hosts linux
+file typelisp.pkg
+(package (name "c417mixed") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file source/stdlib/variant.tl
+(import stdlib.env)
+(import stdlib.string)
+(define base : i64 (string.string-length (& (env.var-value "C417_VALUE"))))
+(define (choice) : i64 base)
+end-file
+file src/lib.tl
+(import stdlib.variant)
+(define g : i64 (* 10 (variant.choice)))
+(define (answer) (:export-symbol "c417_mixed") : i64 (+ g variant.base))
+end-file
+file main.c
+extern long long c417_mixed(void);
+int main(void) { return (int)c417_mixed(); }
+end-file
+file link.sh
+sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu
+cc -no-pie "$1/main.c" "$1/target/dev/libc417mixed.a" "$sysroot/libstdlib.a" -o "$1/prog"
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+stdout contains Built
+step link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}"
+step run
+exec env C417_VALUE=seven77 "{{dir}}/prog"
+exit 77
+
+# Two libraries that each have a private module of one name: each constructor
+# calls its own wrapper. `register` only fills another module's global, so the
+# wrong wrapper would read as a silent 0.
+case c417-same-module-name
+hosts linux
+file ra/typelisp.pkg
+(package (name "c417ra") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file ra/src/store_a.tl
+(define table : i64 0)
+(define (put [v : i64]) : i64 (begin (set! table v) 1))
+end-file
+file ra/src/register.tl
+(import store_a)
+(define done : i64 (store_a.put 11))
+end-file
+file ra/src/lib.tl
+(import store_a)
+(import register)
+(define (answer) (:export-symbol "c417_ra") : i64 store_a.table)
+end-file
+file rb/typelisp.pkg
+(package (name "c417rb") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file rb/src/store_b.tl
+(define table : i64 0)
+(define (put [v : i64]) : i64 (begin (set! table v) 1))
+end-file
+file rb/src/register.tl
+(import store_b)
+(define done : i64 (store_b.put 22))
+end-file
+file rb/src/lib.tl
+(import store_b)
+(import register)
+(define (answer) (:export-symbol "c417_rb") : i64 store_b.table)
+end-file
+file main.c
+extern long long c417_ra(void), c417_rb(void);
+int main(void) { return c417_ra() == 11 && c417_rb() == 22 ? 42 : 1; }
+end-file
+step ra
+run build --manifest-path "{{dir}}/ra/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step rb
+run build --manifest-path "{{dir}}/rb/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step link-ab
+exec cc "{{dir}}/main.c" "{{dir}}/ra/target/dev/libc417ra.a" "{{dir}}/rb/target/dev/libc417rb.a" -o "{{dir}}/ab"
+step run-ab
+exec "{{dir}}/ab"
+exit 42
+step link-ba
+exec cc "{{dir}}/main.c" "{{dir}}/rb/target/dev/libc417rb.a" "{{dir}}/ra/target/dev/libc417ra.a" -o "{{dir}}/ba"
+step run-ba
+exec "{{dir}}/ba"
+exit 42
+
+# A TypeLisp bin that links a root archive as a native library enters through
+# the C runtime, so the archive's initializers run before its `main` and need
+# the program arguments and an arena by then.
+case c417-bin-hosts-archive
+hosts linux
+file env/typelisp.pkg
+(package (name "c417argenv") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file env/src/lib.tl
+(import stdlib.env)
+(import stdlib.string)
+(define value : String (env.var-value "C417_VALUE"))
+(define (answer) (:export-symbol "c417_argenv") : i64
+  (string.string-length (& value)))
+end-file
+file alloc/typelisp.pkg
+(package (name "c417argal") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file alloc/src/lib.tl
+(define (make) : (__tl_dyn-array i64)
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+    (set! (array-ref a 1) 35)
+    a))
+(define table : (__tl_dyn-array i64) (make))
+(define (answer) (:export-symbol "c417_argal") : i64 (array-ref table 1))
+end-file
+file main.tl
+(extern (length) : i64 (:symbol "c417_argenv"))
+(extern (cell) : i64 (:symbol "c417_argal"))
+(define (main) : i64 (unsafe (+ (length) (cell))))
+end-file
+step env
+run build --manifest-path "{{dir}}/env/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step alloc
+run build --manifest-path "{{dir}}/alloc/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step bin
+run build "{{dir}}/main.tl" --link-arg "{{dir}}/env/target/dev/libc417argenv.a" --link-arg "{{dir}}/alloc/target/dev/libc417argal.a" --opt-level {{opt}} -o "{{dir}}/prog"
+stdout contains Built
+step run
+exec env C417_VALUE=seven77 "{{dir}}/prog" argument
+exit 42
+
+# What an initializer may use before main: a source provider beside a prebuilt
+# stdlib function that allocates, and a module whose globals no export of its
+# own reaches. `libstdlib.a` brings the allocator's runtime.
+case c417-init-allocates
+hosts linux
+file mix/typelisp.pkg
+(package (name "c417mix") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file source/stdlib/variant.tl
+(define base : i64 36)
+(define (choice) : i64 (+ base 2))
+end-file
+file mix/src/lib.tl
+(import stdlib.str_cat as sc)
+(import stdlib.string)
+(import stdlib.variant)
+(define (seed [a : (& str)]) : i64 (string.string-length (& (sc.str-cat a "c"))))
+(define g : i64 (+ (seed "ab") (variant.choice)))
+(define (answer) (:export-symbol "c417_mix") : i64 g)
+end-file
+file table/typelisp.pkg
+(package (name "c417table") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file table/src/dep.tl
+(define (make) : (__tl_dyn-array i64)
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+    (set! (array-ref a 1) 40)
+    a))
+(define table : (__tl_dyn-array i64) (make))
+(define (get) : i64 (array-ref table 1))
+end-file
+file table/src/lib.tl
+(import dep)
+(define (seed) : i64 1)
+(define g : i64 (+ (seed) (dep.get)))
+(define (answer) (:export-symbol "c417_table") : i64 g)
+end-file
+file main.c
+extern long long c417_mix(void), c417_table(void);
+int main(void) { return c417_mix() == 41 && c417_table() == 41 ? 42 : 1; }
+end-file
+file link.sh
+sysroot=$(dirname "$2")/lib/x86_64-unknown-linux-gnu
+cc "$1/main.c" "$1/mix/target/dev/libc417mix.a" "$1/table/target/dev/libc417table.a" "$sysroot/libstdlib.a" -o "$1/prog"
+end-file
+step mix
+run build --manifest-path "{{dir}}/mix/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
+stdout contains Built
+step table
+run build --manifest-path "{{dir}}/table/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step link
+exec sh "{{dir}}/link.sh" "{{dir}}" "{{compiler}}"
+step run
+exec "{{dir}}/prog"
+exit 42
+
+# The constructor itself needs no `libstdlib.a`: an allocating function that
+# nothing calls still goes with `--gc-sections`.
+case c417-init-links-alone
+hosts linux
+file typelisp.pkg
+(package (name "c417alone") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(define (seed) : i64 40)
+(define g : i64 (+ (seed) 1))
+(define (unused [n : i64]) : (__tl_dyn-array i64) (__tl_make-array i64 n))
+(define (answer) (:export-symbol "c417_alone") : i64 g)
+end-file
+file main.c
+extern long long c417_alone(void);
+int main(void) { return (int)c417_alone(); }
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step link
+exec cc -Wl,--gc-sections "{{dir}}/main.c" "{{dir}}/target/dev/libc417alone.a" -o "{{dir}}/prog"
+step run
+exec "{{dir}}/prog"
+exit 41
+
+# `--no-entry` output is such a library too. Without a C export, or without a
+# global to initialize, it has no constructor.
+case c417-no-entry
+hosts linux
+file lib.tl
+(import stdlib.io)
+(define (seed) : i64 40)
+(define g : i64 (+ (seed) 1))
+(define (answer) (:export-symbol "c417_answer") : i64 g)
+end-file
+file constant.tl
+(define g : i64 41)
+(define (answer) (:export-symbol "c417_answer") : i64 g)
+end-file
+file internal.tl
+(define (seed) : i64 40)
+(define g : i64 (+ (seed) 1))
+(define (answer) : i64 g)
+end-file
+file main.c
+extern long long c417_answer(void);
+int main(void) { return (int)c417_answer(); }
+end-file
+step compile
+run compile "{{dir}}/lib.tl" --no-entry --opt-level {{opt}} -o "{{dir}}/lib.s"
+step assemble
+run assemble "{{dir}}/lib.s" -o "{{dir}}/lib.o"
+step table
+exec readelf -SW "{{dir}}/lib.o"
+stdout match [.]init_array[.]00101 +INIT_ARRAY .* WA 
+step link
+exec cc "{{dir}}/main.c" "{{dir}}/lib.o" -o "{{dir}}/prog"
+step run
+exec "{{dir}}/prog"
+exit 41
+step constant
+run compile "{{dir}}/constant.tl" --no-entry --opt-level {{opt}} -o "{{dir}}/constant.s"
+in file {{dir}}/constant.s
+not-contains tl_library_init
+step internal
+run compile "{{dir}}/internal.tl" --no-entry --opt-level {{opt}} -o "{{dir}}/internal.s"
+in file {{dir}}/internal.s
+not-contains tl_library_init
+
+# Nothing runs an initializer in a raw `--pic` image, so it is an error.
+case c417-pic
+target linux-x86_64 windows-x86_64
+file runtime.tl
+(define (seed) : i64 40)
+(define g : i64 (+ (seed) 1))
+(define (answer) (:export-symbol "c417_answer") : i64 g)
+end-file
+file constant.tl
+(define g : i64 41)
+(define (answer) (:export-symbol "c417_answer") : i64 g)
+end-file
+step runtime
+run compile "{{dir}}/runtime.tl" --pic --target {{target}} --opt-level {{opt}} -o "{{dir}}/runtime.s"
+exit 1
+stderr contains --pic cannot initialize global
+step constant
+run compile "{{dir}}/constant.tl" --pic --target {{target}} --opt-level {{opt}} -o "{{dir}}/constant.s"
+
+# The Windows table entry, on either host.
+case c417-windows-table
+file lib.tl
+(define (seed) : i64 40)
+(define g : i64 (+ (seed) 1))
+(define (answer) (:export-symbol "c417_answer") : i64 g)
+end-file
+step compile
+run compile "{{dir}}/lib.tl" --no-entry --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/lib.s"
+in file {{dir}}/lib.s
+contains .section .CRT$XCL,"dr"
+contains .quad __xc_a
+not-contains .init_array
+
+# A C program on Windows, linked by Microsoft's linker and by lld-link.
+case c417-staticlib-init-windows
+hosts windows
+file typelisp.pkg
+(package (name "c417win") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/dep.tl
+(define (make) : i64 40)
+(define base : i64 (make))
+end-file
+file src/lib.tl
+(import dep)
+(define count : i64 0)
+(define (make) : i64 (begin (set! count (+ count 1)) dep.base))
+(define g : i64 (make))
+(define (answer) (:export-symbol "c417_win") : i64 (+ g count))
+end-file
+file main.c
+extern long long c417_win(void);
+static long long early;
+__attribute__((constructor)) static void start(void) { early = c417_win(); }
+int main(void) { return early == 41 && c417_win() == 41 ? 42 : 1; }
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step microsoft-link
+exec clang --target=x86_64-pc-windows-msvc -fuse-ld=link "{{dir}}/main.c" "{{dir}}/target/dev/c417win.lib" -o "{{dir}}/ms.exe"
+step microsoft-run
+exec "{{dir}}/ms.exe"
+exit 42
+step lld-link
+exec clang --target=x86_64-pc-windows-msvc -fuse-ld=lld "{{dir}}/main.c" "{{dir}}/target/dev/c417win.lib" -o "{{dir}}/lld.exe"
+step lld-run
+exec "{{dir}}/lld.exe"
+exit 42
+
+# Windows has no runtime member that gives a C program an arena, so a library
+# that allocates must fail to link there, never start with a broken arena.
+case c417-allocating-windows
+hosts windows
+file typelisp.pkg
+(package (name "c417walloc") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(define (make) : (__tl_dyn-array i64) (__tl_make-array i64 3))
+(define table : (__tl_dyn-array i64) (make))
+(define (answer) (:export-symbol "c417_walloc") : i64 (array-ref table 1))
+end-file
+file main.c
+extern long long c417_walloc(void);
+int main(void) { return (int)c417_walloc(); }
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step link
+exec clang --target=x86_64-pc-windows-msvc -fuse-ld=lld "{{dir}}/main.c" "{{dir}}/target/dev/c417walloc.lib" -o "{{dir}}/prog.exe"
+exit 1
+stderr contains undefined symbol: tl_alloc_zeroed

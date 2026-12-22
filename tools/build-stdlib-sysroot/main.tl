@@ -272,7 +272,8 @@
                       windows?
                       opt-level
                       true
-                      false)
+                      false
+                      (& (__tl_make-array String 0)))
                       [(Err message) (io.panic message)]
                       [(Ok emitted)
                         (io.println
@@ -312,7 +313,8 @@
                 false
                 false
                 true
-                true))
+                true)
+              (linux.compiler-backend-runtime-host-arena-init true))
             backend-target)]
         (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
         (io.append-file manifest-out (byte_buf.str-as-bytes "tl_runtime.s\n"))))))

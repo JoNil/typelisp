@@ -116,8 +116,14 @@ its selected runtime target. `kind "bin"` builds the executable; `kind
 A library archive built as the `build` root also carries the source stdlib
 code it calls (`--no-prebuilt-stdlib`). With the prebuilt stdlib, a C consumer
 links `<sysroot>/lib/<target>/libstdlib.a` after it, as a `bin` does.
-If that code reaches a stdlib global that needs startup init, as `stdlib.env`
-does, the archive carries none of it: only a TypeLisp `bin` can link it.
+A library with a C export initializes its globals before the C program's `main`:
+the archive holds a constructor that runs with the image, ahead of ordinary C
+and C++ constructors. Nothing needs to be called. On Windows the program must
+link the C runtime, which runs that constructor. A library that needs TypeLisp's
+own runtime, for example to allocate, cannot be linked by a C program on Windows
+yet: the link fails on an undefined `tl_` symbol. On Linux a C program whose
+library uses `stdlib.env` or `stdlib.args` needs glibc; with musl it crashes. A
+`bin` that links the library still initializes each global once.
 
 Package `build`, `run`, `check`, `test`, `lint`, and `doc` accept
 `--profile dev|release`. `--release` is shorthand for `--profile release`.

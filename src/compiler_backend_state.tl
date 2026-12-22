@@ -1030,6 +1030,8 @@
   (library-object bool)
   (function-sections bool)
   (test-harness-entry bool)
+  ;; A whole program compiled with `--no-entry`.
+  (no-entry bool)
   (startup-init-symbols (__tl_dyn-array String))
   (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
   (debug-formals compiler_ir_types.CompilerDebugFormals)
@@ -1269,6 +1271,7 @@
         false
         false
         false
+        false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
@@ -1431,6 +1434,16 @@
   [state : CompilerBackendState]) : unit
   (unsafe
     (set! (deref (compiler-backend-state-ptr state)).test-harness-entry true)))
+
+(define (compiler-backend-state-no-entry? [state : CompilerBackendState]) : bool
+  (unsafe
+    (deref (compiler-backend-state-view state)).no-entry))
+
+(define (compiler-backend-state-set-no-entry!
+  [state : CompilerBackendState]
+  [enabled : bool]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).no-entry enabled)))
 
 (define (compiler-backend-state-startup-init-symbols
   [state : CompilerBackendState]) : (__tl_dyn-array String)

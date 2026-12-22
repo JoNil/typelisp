@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c417-library-init.cases	stage2-c417-library-init	@corpus	Library global initializer cases.
