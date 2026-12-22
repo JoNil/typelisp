@@ -983,9 +983,10 @@ not change layout or ABI. It keeps the type's representation inside its
 module's name followed by `.` (its dotted descendants, such as `db.pool` for a
 type defined in `db`), whose source has the same **provider** as the type's.
 The provider is where a source file lies, never the module it declares: the
-stdlib, for the embedded stdlib, a `--stdlib-root`, the working directory's
-`stdlib/` once stdlib resolution has read a module from it, and a prebuilt
-stdlib `.tli`; else the package of the nearest `typelisp.pkg` at or above the file
+stdlib, for the embedded stdlib, a directory named by `--stdlib-root` or by
+the package's own `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
+a `stdlib/` directory that is only found beside the program, unless the file is
+the embedded one; else the package of the nearest `typelisp.pkg` at or above the file
 (the root package or the dependency that holds it, loaded from source or from
 its prebuilt `.tli`); else no package, which every file outside a package
 shares. So a dependency that declares `(module db.extra)` is outside `db`'s
@@ -993,6 +994,11 @@ family, and so is a file that declares itself a stdlib module. Code from a
 compiler-generated source, such as the inline test harness, has no provider and
 is in no family. Files without a `(module ...)` declaration share the entry
 module, which is one family.
+
+Arena ownership, thread and synchronization checks, and the calls the compiler
+replaces with its own code ask for this provider too: a module that only has a
+stdlib module's name is an ordinary module. A `(stdlib-root ...)` or
+`--stdlib-root` therefore grants trust, as `unsafe` does.
 
 Outside the family the type's name stays visible but is usable only as the
 immediate referent of `Ptr`, `MutPtr`, `&` or `&mut`, including inside

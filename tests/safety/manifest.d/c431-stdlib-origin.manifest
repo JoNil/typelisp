@@ -1,0 +1,11 @@
+# Safety corpus cases: a module is the stdlib's by where it was loaded from, not
+# by its name or its import alias (#12654, #12662).
+# A user module named `stdlib.math` or `stdlib.string` runs in
+# tests/cli/c431-stdlib-origin.cases: this corpus names tests/safety as a stdlib
+# root, which is trusted.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+stdlib_origin_arena_atomic_reject|check-fail|tests/safety/stdlib_origin/arena_atomic_reject.tl|tests/safety/stdlib_origin/arena_atomic_reject.tl:5:3|error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `tests/safety/stdlib_origin/arena_lib.tl`, which is not the stdlib; to use a stdlib directory of your own, name it with --stdlib-root
+stdlib_origin_arena_escape_reject|check-fail|tests/safety/stdlib_origin/arena_escape_reject.tl|tests/safety/stdlib_origin/arena_escape_reject.tl:5:3|error[E0212]: typecheck: with-escape arena must be Arena; `stdlib.arena` was loaded from `tests/safety/stdlib_origin/arena_lib.tl`, which is not the stdlib; to use a stdlib directory of your own, name it with --stdlib-root
+stdlib_origin_arena_make_reject|check-fail|tests/safety/stdlib_origin/arena_make_reject.tl|tests/safety/stdlib_origin/arena_make_reject.tl:5:3|error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `tests/safety/stdlib_origin/arena_lib.tl`, which is not the stdlib; to use a stdlib directory of your own, name it with --stdlib-root
+stdlib_origin_string_alias_ok|run-exit|tests/safety/stdlib_origin/string_alias_ok.tl|42|-

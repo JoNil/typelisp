@@ -18731,6 +18731,35 @@
     (tc-free-names-hygienic-binder-ok?)
     "free-name analysis renders a hygienic binder through its session"))
 
+;; A context whose program declares `stdlib.arena/Arena` in the source at
+;; PROVENANCE: only the stdlib's is an arena owner (#12654).
+(define (tc-selected-arena-test-context
+  [pools : ast.AstNodePoolContext]
+  [provenance : String]) : tc_core.TcContext
+  (match (parser.parse-ast-source-diagnostic
+    "arena.tl"
+    "(module stdlib.arena)\n(defstruct Arena (handle i64))")
+    [(Err _) (io.panic "typecheck: arena context source failed to parse")]
+    [(Ok program)
+      (let
+        [paths : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity 2)]
+        (for [_ (iterator.range 0 2)]
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut paths)
+            "arena.tl"
+            cbi.compiler-builtin-id-fix-empty
+            (ci.intern (string.copy (& provenance)))))
+        (match (csym.build-compiler-symbols-with-paths (& program) (& paths))
+          [(Err _) (io.panic "typecheck: arena context symbols failed")]
+          [(Ok symbols)
+            (tc_core.tc-context-new
+              program
+              symbols
+              (csym.compiler-registries-empty)
+              ""
+              cbi.compiler-builtin-id-fix-empty
+              pools)]))]))
+
 ;; A signature's arena brand (#8449): the lifetime an arena owner parameter
 ;; binds, by value or behind `&`, brands its `(in r T)` parameters. The call
 ;; slice takes such a parameter as an owned value of that arena.
@@ -18742,7 +18771,14 @@
       (unsafe
         (ast.ast-node-pool-context-install! pools))]
     [_reader : unit (ast.ast-node-pool-reader-use! pools)]
-    [ctx : tc_core.TcContext (tc-selected-test-context pools)]
+    [_embedded : unit
+      (cload.compiler-load-note-embedded-module! "stdlib/arena.tl")]
+    [ctx : tc_core.TcContext
+      (tc-selected-arena-test-context
+        pools
+        (cload.compiler-load-embedded-stdlib-provenance-path "stdlib/arena.tl"))]
+    [impostor : tc_core.TcContext
+      (tc-selected-arena-test-context pools "stdlib/arena.tl")]
     [brand : i64 (ci.intern "selected-signature-brand")]
     [borrow : i64 (ci.intern "selected-signature-borrow")]
     [brands : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
@@ -18774,7 +18810,10 @@
     [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [referenced : (__tl_dyn-array i64)
       (tc_core.tc-selected-signature-arena-regions ctx (& by-reference))]
+    [untrusted : (__tl_dyn-array i64)
+      (tc_core.tc-selected-signature-arena-regions impostor (& by-value))]
     (and
+      (= (array-length untrusted) 0)
       (= (array-length regions) 1)
       (= (array-ref regions 0) brand)
       (= (array-length referenced) 1)

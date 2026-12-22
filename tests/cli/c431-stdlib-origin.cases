@@ -1,0 +1,318 @@
+# The compiler knows a stdlib module by where it was loaded from, not by its
+# name (#12654). A file found as `stdlib/arena.tl` beside the program is not the
+# stdlib, and the error names `--stdlib-root`. The embedded and the prebuilt
+# stdlib, a `--stdlib-root` and a package's own `(stdlib-root ...)` are; a
+# dependency's root grants nothing to the application.
+do none
+target -
+opt 0 2
+
+case c431-origin-real-stdlib
+file main.tl
+(import stdlib.arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (main) : i64 (work 42))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step embedded
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+step root
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level {{opt}}
+exit 42
+stderr empty
+
+case c431-origin-file-beside-program
+file stdlib/arena.tl
+(defstruct Arena (handle i64))
+(define (make) : Arena (Arena 12345678))
+end-file
+file main.tl
+(import stdlib.arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (main) : i64 (work 42))
+end-file
+step source
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains main.tl:3:3
+stderr contains name it with --stdlib-root
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+
+# An edited copy of the stdlib is the stdlib only when it is named.
+case c431-origin-edited-copy
+file main.tl
+(import stdlib.arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (main) : i64 (work 42))
+end-file
+file bits.tl
+(import stdlib.math)
+(define (main) : i64 (math.f64-to-bits 1.0))
+end-file
+sh cp -R "{{root}}/stdlib" "{{dir}}/stdlib" && echo ";; edited" >> "{{dir}}/stdlib/arena.tl" && echo ";; edited" >> "{{dir}}/stdlib/math.tl"
+step unnamed
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains name it with --stdlib-root
+step unnamed-private-name
+run check "{{dir}}/bits.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name __tl_float_to_bits
+stderr contains name it with --stdlib-root
+step named
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/stdlib" --opt-level {{opt}}
+exit 42
+stderr empty
+
+# A package vouches for its own root, for itself only.
+case c431-origin-package-roots
+cwd {{dir}}
+file own/typelisp.pkg
+(package (name "own") (version "1") (kind bin) (stdlib-root "src"))
+end-file
+file own/src/main.tl
+(import stdlib.arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (main) : i64 (work 42))
+end-file
+sh sed "/^(test/,\$d" "{{root}}/stdlib/arena.tl" > "{{dir}}/own/src/arena.tl"
+step own-root
+run run --manifest-path "{{dir}}/own/typelisp.pkg" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "priv"))
+end-file
+file dep/priv/arena.tl
+(defstruct Arena (handle i64))
+(define (make) : Arena (Arena 12345678))
+end-file
+file dep/src/ar.tl
+(import stdlib.arena)
+(define (mk) : arena.Arena (arena.make))
+end-file
+file dep/src/lib.tl
+(import src.ar as ar)
+(define (use) : i64 (let [_a (ar.mk)] 0))
+end-file
+file app-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app-first/src/main.tl
+(import dep.src.ar as ar)
+(import dep.src.lib as dep)
+(define (main) : i64
+  (let
+    [a (ar.mk)]
+    [b : (Box i64) (in-arena a (box 42))]
+    (+ (deref b) (dep.use))))
+end-file
+step dependency-root-first-prebuilt
+run check --manifest-path "{{dir}}/app-first/typelisp.pkg"
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains dep/priv/arena.tl`, which is not the stdlib
+stderr contains name it with --stdlib-root
+stderr contains src/main.tl:4:3
+step dependency-root-first-source
+run check --manifest-path "{{dir}}/app-first/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains dep/priv/arena.tl`, which is not the stdlib
+stderr contains name it with --stdlib-root
+stderr contains src/main.tl:4:3
+file app-last/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app-last/src/main.tl
+(import dep.src.lib as dep)
+(import dep.src.ar as ar)
+(define (main) : i64
+  (let
+    [a (ar.mk)]
+    [b : (Box i64) (in-arena a (box 42))]
+    (+ (deref b) (dep.use))))
+end-file
+step dependency-root-last-prebuilt
+run check --manifest-path "{{dir}}/app-last/typelisp.pkg"
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains dep/priv/arena.tl`, which is not the stdlib
+stderr contains name it with --stdlib-root
+stderr contains src/main.tl:4:3
+step dependency-root-last-source
+run check --manifest-path "{{dir}}/app-last/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains dep/priv/arena.tl`, which is not the stdlib
+stderr contains name it with --stdlib-root
+stderr contains src/main.tl:4:3
+
+# The files of this stdlib itself, opened as the root.
+case c431-origin-stdlib-root-file
+cwd {{root}}
+opt 0
+step arena-check
+run check stdlib/arena.tl
+exit 0
+stderr not-contains error[
+step arena-check-source
+run check stdlib/arena.tl --no-prebuilt-stdlib
+exit 0
+stderr not-contains error[
+step arena-lint
+run lint stdlib/arena.tl
+exit 0
+stderr not-contains error[
+step thread-check
+run check stdlib/thread.tl
+exit 0
+stderr not-contains error[
+step thread-check-source
+run check stdlib/thread.tl --no-prebuilt-stdlib
+exit 0
+stderr not-contains error[
+step thread-lint
+run lint stdlib/thread.tl
+exit 0
+stderr not-contains error[
+step sync-check
+run check stdlib/sync.tl
+exit 0
+stderr not-contains error[
+step sync-check-source
+run check stdlib/sync.tl --no-prebuilt-stdlib
+exit 0
+stderr not-contains error[
+step sync-lint
+run lint stdlib/sync.tl
+exit 0
+stderr not-contains error[
+step arena-test
+run test stdlib/arena.tl
+exit 0
+
+# #12662: a user module imported `as string` keeps its own functions inside the
+# stdlib's concat, on both routes; so do modules that only have a stdlib name.
+case c431-origin-own-functions
+file math_lib.tl
+(module stdlib.math)
+
+(define (f64-from-bits [_x : i64]) : f64
+  5.0)
+
+(define (f32-to-bits [_x : f32]) : i32
+  (cast 6 : i32))
+
+(define (f64-mul-add [_a : f64] [_b : f64] [_c : f64]) : f64
+  7.0)
+
+(define (f64-to-bits [_x : f64]) : i64
+  24)
+end-file
+file math_ok.tl
+;; #12654: the functions of a user module named `stdlib.math` are its own.
+(import math_lib as m)
+
+(define (main) : i64
+  (+
+    (cast (m.f64-from-bits 0) : i64)
+    (cast (m.f32-to-bits (cast 1.0 : f32)) : i64)
+    (cast (m.f64-mul-add 1.0 1.0 1.0) : i64)
+    (cast (m.f64-to-bits 1.0) : i64)))
+end-file
+file string_lib.tl
+(module stdlib.string)
+
+(define (append [a : String] [_b : String]) : String
+  a)
+
+(define (concat [_a : String] [b : String]) : String
+  b)
+end-file
+file string_name_ok.tl
+;; #12654: nor are nested appends of a fake `stdlib.string` the stdlib ones.
+(import string_lib as st)
+
+(define (main) : i64
+  (* 21 (string-length (st.append (st.append "ab" "cdefg") "z"))))
+end-file
+step string-alias-prebuilt
+run run "{{root}}/tests/safety/stdlib_origin/string_alias_ok.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step string-alias-source
+run run "{{root}}/tests/safety/stdlib_origin/string_alias_ok.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+step string-name-prebuilt
+run run "{{dir}}/string_name_ok.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step string-name-source
+run run "{{dir}}/string_name_ok.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+step math-prebuilt
+run run "{{dir}}/math_ok.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step math-source
+run run "{{dir}}/math_ok.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+
+# Only the real arena type may be written without its lifetime.
+case c431-origin-bare-lifetime
+opt 0
+file arena_lifetime_lib.tl
+(module stdlib.arena)
+
+(defstruct Arena
+  (:lifetimes r)
+  (value (& r i64)))
+end-file
+file main.tl
+;; #12654: a borrowed value of a fake `Arena` keeps its lifetime: only the real
+;; type may be written without one.
+(import arena_lifetime_lib as arena)
+
+(define (leak) : arena.Arena
+  (let
+    [n : i64 5]
+    (arena.Arena (& n))))
+
+(define (main) : i64
+  (deref (leak).value))
+end-file
+step check
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0200]: typecheck: missing nominal lifetime arguments
+stderr contains main.tl:5:18

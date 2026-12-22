@@ -12164,7 +12164,9 @@
           (TcSelectedResult.Err
             (tc-kind-message
               (cdiag.CompilerTypecheckKind.ArenaOwnership)
-              "typecheck: in-arena arena must be Arena")
+              (tc-arena-operand-message
+                ctx
+                "typecheck: in-arena arena must be Arena"))
             noted)))
       (let
         [regions : TcNameIdList
@@ -12479,7 +12481,9 @@
             (TcSelectedResult.Err
               (tc-kind-message
                 (ArenaOwnership)
-                "typecheck: with-escape arena must be Arena")
+                (tc-arena-operand-message
+                  ctx
+                  "typecheck: with-escape arena must be Arena"))
               next)))
         (let
           [escape-targets : TcNameIdList
@@ -54217,17 +54221,56 @@
               "#"
               (string.int->string name-id)))]))))
 
-(define (tc-arena-nominal-name-id? [name-id : i64]) : bool
-  (=
-    (csym.compiler-symbol-name-id-key name-id)
-    (csym.compiler-symbol-name-id-key cbi.compiler-builtin-id-arena-type)))
+;; Whether `stdlib.arena` was loaded from the stdlib. A module that only has
+;; its name gets no arena treatment (#12654).
+(define (tc-arena-trusted? [ctx : TcContext]) : bool
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-type-id-or
+        (tc-context-symbols ctx)
+        cbi.compiler-builtin-id-arena-type
+        (csym.compiler-symbols-missing-handle))]
+    (and
+      (csym.compiler-symbols-handle-found? handle)
+      (tc-stdlib-provided? ctx (csym.compiler-symbol-handle-index handle)))))
+
+;; MESSAGE, naming `--stdlib-root` when the program's `stdlib.arena` is a file
+;; the stdlib does not provide.
+(define (tc-arena-operand-message [ctx : TcContext] [message : String])
+  (:cold) : String
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-type-id-or
+        (tc-context-symbols ctx)
+        cbi.compiler-builtin-id-arena-type
+        (csym.compiler-symbols-missing-handle))]
+    (if (or
+      (not (csym.compiler-symbols-handle-found? handle))
+      (tc-arena-trusted? ctx))
+      message
+      (str_cat.str-cat
+        message
+        "; `stdlib.arena` was loaded from `"
+        (ci.intern-str
+          (csym.compiler-symbols-provenance-id-at-index-or
+            (tc-context-symbols ctx)
+            (csym.compiler-symbol-handle-index handle)
+            cbi.compiler-builtin-id-fix-empty))
+        "`, which is not the stdlib; to use a stdlib directory of your own, name it with --stdlib-root"))))
+
+(define (tc-arena-nominal-name-id? [ctx : TcContext] [name-id : i64]) : bool
+  (and
+    (=
+      (csym.compiler-symbol-name-id-key name-id)
+      (csym.compiler-symbol-name-id-key cbi.compiler-builtin-id-arena-type))
+    (tc-arena-trusted? ctx)))
 
 (define (tc-bare-nominal-lifetime-policy-ok [ctx : TcContext] [name-id : i64]) : ResultTcUnit
   (let
     [params (try (tc-nominal-lifetimes-id ctx name-id))]
     (if (or
       (ast.ast-lifetime-list-empty? (& params))
-      (tc-arena-nominal-name-id? name-id))
+      (tc-arena-nominal-name-id? ctx name-id))
       Ok
       (Err "typecheck: missing nominal lifetime arguments"))))
 
@@ -54574,7 +54617,7 @@
                         (tc-lifetime-list-count params)
                         (tc-lifetime-list-count lifetimes))
                       (and
-                        (tc-arena-nominal-name-id? name-id)
+                        (tc-arena-nominal-name-id? ctx name-id)
                         (= (tc-lifetime-list-count lifetimes) 1)))
                       Ok
                       (Err
@@ -56712,7 +56755,7 @@
           ;; Arena's brand is a capability identity, not a borrowed view. Its
           ;; phantom lifetime stays invariant even though the unchanged runtime
           ;; declaration has no field that ordinary inference could inspect.
-          (if (and (tc-arena-nominal-name-id? name-id) (= index 0))
+          (if (and (tc-arena-nominal-name-id? ctx name-id) (= index 0))
             (TcVarianceInvariant)
             (tc-variance-compose
               position
@@ -56874,7 +56917,7 @@
   [ctx : TcContext]
   [name-id : i64]
   [index : i64]) : TcVariance
-  (if (and (tc-arena-nominal-name-id? name-id) (= index 0))
+  (if (and (tc-arena-nominal-name-id? ctx name-id) (= index 0))
     (TcVarianceInvariant)
     (tc-nominal-lifetime-variance-at ctx name-id index Nil)))
 
@@ -57355,8 +57398,8 @@
         (match actual
           [(StructArgs actual-name actual-lifetimes)
             (and
-              (tc-arena-nominal-name-id? expected-name)
-              (tc-arena-nominal-name-id? actual-name)
+              (tc-arena-nominal-name-id? ctx expected-name)
+              (tc-arena-nominal-name-id? ctx actual-name)
               (= (ast.ty-node-list-len actual-lifetimes) 1))]
           [_ false])]
       [(or (EnumArgs expected-name expected-lifetimes)
@@ -58240,7 +58283,7 @@
                   at
                   (ast.ast-lifetime-fallback))
                 lifetime-id)
-              (if (tc-arena-nominal-name-id? name)
+              (if (tc-arena-nominal-name-id? ctx name)
                 (match use
                   [(TcLifetimeUse.Brand) true]
                   [_ false])
@@ -58893,7 +58936,7 @@
           (tc-nominal-completion-key ctx (& resolved) completed)
           completed)]
       [(StructArgs name lifetimes)
-        (if (and (tc-arena-nominal-name-id? name) (!= lifetimes 0))
+        (if (and (tc-arena-nominal-name-id? ctx name) (!= lifetimes 0))
           (MoveOnly)
           (tc-type-move-kind-nominal-with-stack
             ctx
@@ -58923,7 +58966,7 @@
     [(Func _ _) true]
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
       (or
-        (tc-arena-nominal-name-id? name)
+        (tc-arena-nominal-name-id? ctx name)
         (tc-nominal-arena-handle? ctx name stack include-refs?))]
     [(Tuple elems) (tc-type-list-arena-handle? ctx elems stack include-refs?)]
     [(or (Array inner _) (DynArray inner) (Box inner) (Invalidate _ inner))
@@ -59842,11 +59885,12 @@
 ;; outlives the call is rejected; it may still be passed to a by-value
 ;; parameter, and the arena-store summary checks what that callee does.
 (define (tc-param-elided-arena-brand
+  [ctx : TcContext]
   [name : i64]
   [resolved : (& resolved ast.AstType)]) : i64
   (match resolved
     [(Struct nominal)
-      (if (tc-arena-nominal-name-id? nominal)
+      (if (tc-arena-nominal-name-id? ctx nominal)
         (tc-generated-name-id
           (str_cat.str-cat
             (tc-scratch-region-name-prefix)
@@ -59855,9 +59899,12 @@
         -1)]
     [_ -1]))
 
-(define (tc-param-binding-type [name : i64] [resolved : ast.AstType]) : ast.AstType
+(define (tc-param-binding-type
+  [ctx : TcContext]
+  [name : i64]
+  [resolved : ast.AstType]) : ast.AstType
   (let
-    [brand : i64 (tc-param-elided-arena-brand name (& resolved))]
+    [brand : i64 (tc-param-elided-arena-brand ctx name (& resolved))]
     (if (< brand 0)
       resolved
       (match resolved
@@ -59898,6 +59945,7 @@
               (match ty
                 [(or (Var _) (Struct _))
                   (tc-param-elided-arena-brand
+                    ctx
                     name
                     (& (tc-resolve-type-ref ctx (& ty))))]
                 [_ -1])]
@@ -60140,7 +60188,7 @@
             (if (tc-invalidate-types-present?)
               (tc-type-strip-invalidate resolved-ty)
               resolved-ty)]
-          [resolved : ast.AstType (tc-param-binding-type name binding-ty)]
+          [resolved : ast.AstType (tc-param-binding-type ctx name binding-ty)]
           [next-env : TcTypeEnv
             (cond
               [(= shadow-mode 0) (tc-bind-plain-id env name resolved)]
@@ -60487,7 +60535,7 @@
             (if (tc-invalidate-types-present?)
               (tc-type-strip-invalidate resolved-ty)
               resolved-ty)]
-          [resolved : ast.AstType (tc-param-binding-type name binding-ty)]
+          [resolved : ast.AstType (tc-param-binding-type ctx name binding-ty)]
           [next : TcTypeEnvScopedCarrier
             (tc-type-env-scoped-carrier-bind-value-id carrier name resolved)]
           ;; An `(:invalidate r T)` parameter owns the brand `r`.
@@ -67711,7 +67759,11 @@
     [migration : String
       (if (string.eq name "string->int")
         "string->int was removed — add (import stdlib.string) and use string.>int"
-        "")]
+        (if (and
+          (cbi.compiler-builtin-private-intrinsic-id? name-id)
+          (tc-string-prefix? (tc-env-key-name-text module-id) "stdlib."))
+          "only the stdlib may use this name; to check or use a stdlib directory of your own, name it with --stdlib-root"
+          ""))]
     (if (> (string.string-length migration) 0)
       (Help migration)
       (let
@@ -71173,14 +71225,14 @@
   [access : TcArenaTargetAccess]) : TcArenaTarget
   (match (tc-type-strip-region (tc-resolve-type ctx ty))
     [(ast.AstType.Struct name)
-      (if (tc-arena-nominal-name-id? name)
+      (if (tc-arena-nominal-name-id? ctx name)
         (TcArenaTarget.Target access name (TcMaybeNameId.No))
         (TcArenaTarget.No))]
     [(ast.AstType.StructArgs name lifetimes)
       (let
         [args : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes)]
         (if (and
-          (tc-arena-nominal-name-id? name)
+          (tc-arena-nominal-name-id? ctx name)
           (= (tc-lifetime-list-count args) 1))
           (let
             [brand : i64
@@ -71224,7 +71276,9 @@
     [expected-id : i64 cbi.compiler-builtin-id-arena-phase-type]
     (match (tc-type-strip-region (tc-resolve-type ctx ty))
       [(or (Struct actual) (StructArgs actual _))
-        (tc-nominal-name-id-eq? actual expected-id)]
+        (and
+          (tc-nominal-name-id-eq? actual expected-id)
+          (tc-arena-trusted? ctx))]
       [_ false])))
 
 (define (tc-arena-source-call-base-id?
@@ -71287,10 +71341,18 @@
 
 ;; The value-map handle of `stdlib.arena`'s definition named `base`.
 (define (tc-arena-safe-declaration-handle [ctx : TcContext] [base : i64]) : i64
-  (csym.compiler-symbols-lookup-value-id-or
-    (tc-context-symbols ctx)
-    (tc-module-name-id-by-id cbi.compiler-builtin-id-arena-module base)
-    (csym.compiler-symbols-missing-handle)))
+  (let
+    [missing : i64 (csym.compiler-symbols-missing-handle)]
+    [handle : i64
+      (csym.compiler-symbols-lookup-value-id-or
+        (tc-context-symbols ctx)
+        (tc-module-name-id-by-id cbi.compiler-builtin-id-arena-module base)
+        missing)]
+    (if (and
+      (csym.compiler-symbols-handle-found? handle)
+      (tc-stdlib-provided? ctx (csym.compiler-symbol-handle-index handle)))
+      handle
+      missing)))
 
 ;; The symbol index of `handle`, or -1.
 (define (tc-arena-safe-handle-index [handle : i64]) : i64
@@ -71408,6 +71470,11 @@
     (< tc-arena-safe-rewind-index 0)
     (< tc-arena-safe-destroy-index 0)))
 
+(define (tc-arena-owner-kind-trusted [ctx : TcContext] [kind : i64]) : i64
+  (if (tc-arena-trusted? ctx)
+    kind
+    (tc-arena-owner-kind-none)))
+
 (define (tc-arena-owner-call-kind-ids
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -71426,7 +71493,7 @@
             (tc-context-structural-session ctx)
             lookup-id
             cbi.compiler-builtin-id-arena-make-atomic-base))
-        (tc-arena-owner-kind-atomic)]
+        (tc-arena-owner-kind-trusted ctx (tc-arena-owner-kind-atomic))]
       [(or
           (tc-arena-source-call-base-id?
             ctx
@@ -71437,7 +71504,7 @@
             (tc-context-structural-session ctx)
             lookup-id
             cbi.compiler-builtin-id-arena-make-base))
-        (tc-arena-owner-kind-ordinary)]
+        (tc-arena-owner-kind-trusted ctx (tc-arena-owner-kind-ordinary))]
       [else (tc-arena-owner-kind-none)])
     (tc-arena-owner-kind-none)))
 
@@ -71608,7 +71675,7 @@
           (let
             [args : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes)]
             (if (and
-              (tc-arena-nominal-name-id? arena-name)
+              (tc-arena-nominal-name-id? ctx arena-name)
               (= (tc-lifetime-list-count args) 1))
               (let
                 [brand : i64
@@ -72419,7 +72486,7 @@
       ;; An unbranded arena may be an ordinary one, or one this thread still
       ;; uses (#11544).
       [(Struct name)
-        (if (tc-arena-nominal-name-id? name)
+        (if (tc-arena-nominal-name-id? ctx name)
           (tc-thread-transfer-reject
             "it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding")
           (tc-thread-transfer-aggregate-class-of
@@ -89039,7 +89106,7 @@
   [name-id : i64]
   [args : (& ast.AstLifetimeList)]) : ResultTcLifetimeSubst
   (if (and
-    (tc-arena-nominal-name-id? name-id)
+    (tc-arena-nominal-name-id? ctx name-id)
     (= (tc-lifetime-list-count args) 1))
     ;; Arena's single checker-only brand is phantom: its one-word runtime
     ;; declaration intentionally has no lifetime parameter or field to rewrite.
@@ -97344,8 +97411,8 @@
               (cond
                 [(or
                     (< nominal-id 0)
-                    (tc-arena-nominal-name-id? name-id)
-                    (tc-arena-nominal-name-id? nominal-id)
+                    (tc-arena-nominal-name-id? ctx name-id)
+                    (tc-arena-nominal-name-id? ctx nominal-id)
                     (not
                       (or
                         (= kind (csym.compiler-symbol-kind-defstruct))
@@ -97428,7 +97495,7 @@
           [empty : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
           (tc-clone-out-copy-value-nominal? ctx name (& empty) stack))]
       [(Struct name)
-        (if (tc-arena-nominal-name-id? name)
+        (if (tc-arena-nominal-name-id? ctx name)
           false
           (let
             [empty : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
@@ -97440,7 +97507,7 @@
           (& (ast.ty-node-lifetimes lifetimes))
           stack)]
       [(StructArgs name lifetimes)
-        (if (tc-arena-nominal-name-id? name)
+        (if (tc-arena-nominal-name-id? ctx name)
           false
           (tc-clone-out-copy-value-nominal?
             ctx
@@ -97515,8 +97582,8 @@
         -1)]
     (cond
       [(or
-          (tc-arena-nominal-name-id? name-id)
-          (and (>= nominal-id 0) (tc-arena-nominal-name-id? nominal-id)))
+          (tc-arena-nominal-name-id? ctx name-id)
+          (and (>= nominal-id 0) (tc-arena-nominal-name-id? ctx nominal-id)))
         true]
       [(or (< nominal-id 0) (tc-name-id-list-contains stack nominal-id)) false]
       [else
@@ -97564,7 +97631,7 @@
     [(or (Func _ _) (Ref _ _) (MutRef _ _)) true]
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
       (or
-        (tc-arena-nominal-name-id? name)
+        (tc-arena-nominal-name-id? ctx name)
         (tc-clone-out-forbidden-escape-nominal? ctx name stack))]
     [(Tuple elems) (tc-clone-out-forbidden-escape-type-list? ctx elems stack 0)]
     [(or (Array inner _) (DynArray inner) (Slice inner) (Box inner)
@@ -98054,7 +98121,7 @@
   (match (tc-type-strip-region (tc-resolve-type ctx formal))
     [(StructArgs name lifetimes)
       (if (or
-        (tc-arena-nominal-name-id? name)
+        (tc-arena-nominal-name-id? ctx name)
         (tc-nominal-arena-handle? ctx name Nil true))
         (let
           [acc : TcNameIdList out]
@@ -104314,7 +104381,7 @@
       (tc-move-global-copyable-nominal? ctx name depth)]
     [(StructArgs name lifetimes)
       (if (and
-        (tc-arena-nominal-name-id? name)
+        (tc-arena-nominal-name-id? ctx name)
         (> (ast.ty-node-list-len lifetimes) 0))
         false
         (tc-move-global-copyable-nominal? ctx name depth))]
@@ -106354,8 +106421,8 @@
         (cond
           [(or
               (< nominal-id 0)
-              (tc-arena-nominal-name-id? name-id)
-              (tc-arena-nominal-name-id? nominal-id)
+              (tc-arena-nominal-name-id? ctx name-id)
+              (tc-arena-nominal-name-id? ctx nominal-id)
               (not
                 (or
                   (= kind (csym.compiler-symbol-kind-defstruct))
@@ -112434,7 +112501,7 @@
             [sub? false]
             [ts (ast.ast-type-list-new)]
             [d
-              (if (tc-arena-nominal-name-id? nm)
+              (if (tc-arena-nominal-name-id? (deref c) nm)
                 -3
                 (tc-nominal-expand! (deref c) nm false false sn (&mut ts)))]
             [res (= d -2)]
@@ -112496,7 +112563,9 @@
          (Array in _) (DynArray in) (Slice in))
       (tc-fnflow-has-ptr-walk? c fc (& (ast.ty-node-get in)) sn)]
     [(or (Struct nm) (StructArgs nm _) (Enum nm) (EnumArgs nm _))
-      (if (or (tc-arena-nominal-name-id? nm) (not (tc-fnflow-arg? c fc ty)))
+      (if (or
+        (tc-arena-nominal-name-id? (deref c) nm)
+        (not (tc-fnflow-arg? c fc ty)))
         false
         (let
           [ts (ast.ast-type-list-new)]
@@ -113769,7 +113838,7 @@
                 walked))))
         parts)]
     [(or (Struct name) (Enum name) (StructArgs name _) (EnumArgs name _))
-      (if (tc-arena-nominal-name-id? name)
+      (if (tc-arena-nominal-name-id? ctx name)
         4
         (tc-flow-nominal-parts! ctx name shared? walked))]
     [(or (Var _) (VarArgs _ _)) 24]
@@ -151527,7 +151596,7 @@
       (tc-selected-arena-lifetimes?
         ctx
         regions
-        (tc-arena-nominal-name-id? name)
+        (tc-arena-nominal-name-id? ctx name)
         (& (ast.ty-node-lifetimes lifetimes)))]
     [(ast.AstType.EnumArgs _ lifetimes)
       (tc-selected-arena-lifetimes?
@@ -151656,7 +151725,7 @@
           (tc-selected-arena-erase-lifetimes
             ctx
             regions
-            (tc-arena-nominal-name-id? name)
+            (tc-arena-nominal-name-id? ctx name)
             (& (ast.ty-node-lifetimes lifetimes))))]
       [(ast.AstType.EnumArgs name lifetimes)
         (ast.ast-ty-enum-args
@@ -153338,7 +153407,7 @@
       (tc-selected-bools-push!
         (&mut out.covariant)
         (and
-          (not (and (tc-arena-nominal-name-id? name-id) (= index 0)))
+          (not (and (tc-arena-nominal-name-id? ctx name-id) (= index 0)))
           (match (tc-nominal-lifetime-variance-at
             ctx
             name-id
@@ -154349,7 +154418,7 @@
         [owner? : bool
           (match (& ty)
             [(or (ast.AstType.Struct name) (ast.AstType.StructArgs name _))
-              (tc-arena-nominal-name-id? name)]
+              (tc-arena-nominal-name-id? ctx name)]
             [_ false])]
         [head : i64
           (match (& ty)
@@ -154392,13 +154461,13 @@
             (array-ref
               owner-brand
               (+ (array-ref table.variances.starts index) at))
-            (and (tc-arena-nominal-name-id? name) (= at 0)))
+            (and (tc-arena-nominal-name-id? ctx name) (= at 0)))
           (set!
             (array-ref
               bivariant
               (+ (array-ref table.variances.starts index) at))
             (and
-              (not (and (tc-arena-nominal-name-id? name) (= at 0)))
+              (not (and (tc-arena-nominal-name-id? ctx name) (= at 0)))
               (match (tc-nominal-lifetime-variance-at
                 ctx
                 name
@@ -154644,7 +154713,9 @@
               (when (!= parts 0) (set! held (bit-or held bit)))
               ;; From 63 on a bit stands for several, an owner among others.
               (when
-                (and (< at 63) (tc-call-flow-owner? (& param) (not construct?)))
+                (and
+                  (< at 63)
+                  (tc-call-flow-owner? ctx (& param) (not construct?)))
                 (set! owners (bit-or owners bit)))
               ;; Anything can be allocated through a handle, or held by a function.
               (when
@@ -154775,11 +154846,14 @@
 
 ;; Whether parameter type `ty` is an arena owner by itself, one that the call
 ;; ends if `ends?`.
-(define (tc-call-flow-owner? [ty : (& ty ast.AstType)] [ends? : bool]) : bool
+(define (tc-call-flow-owner?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [ends? : bool]) : bool
   (match ty
-    [(StructArgs name _) (and (not ends?) (tc-arena-nominal-name-id? name))]
+    [(StructArgs name _) (and (not ends?) (tc-arena-nominal-name-id? ctx name))]
     [(Invalidate _ inner)
-      (and ends? (tc-call-flow-owner? (& (ast.ty-node-get inner)) false))]
+      (and ends? (tc-call-flow-owner? ctx (& (ast.ty-node-get inner)) false))]
     [_ false]))
 
 ;; Whether `function` (`tc-flow-function`), else some function value of type
