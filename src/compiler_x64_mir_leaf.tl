@@ -20796,18 +20796,17 @@
                             tr.mir-blk
                             (mo.mir-encode-block-label ab-lbl true)))]))
                   (mo.mir-fn-builder-set-block-label! b tr.mir-blk 0)))
-              (begin
-                (when
-                  (and
-                    merge-ud2?
-                    (> b.instrs.len tstart)
-                    (=
-                      (cast
-                        (array-ref b.instrs.slots (- b.instrs.len 1)).op
-                        : i64)
-                      mo.mir-op-ud2))
-                  (tail_ends.push-ref! (&mut tails.at) (- b.instrs.len 1))
-                  (tail_ends.push-ref! (&mut tails.lo) tstart))))
+              (when
+                (and
+                  merge-ud2?
+                  (> b.instrs.len tstart)
+                  (=
+                    (cast
+                      (array-ref b.instrs.slots (- b.instrs.len 1)).op
+                      : i64)
+                    mo.mir-op-ud2))
+                (tail_ends.push-ref! (&mut tails.at) (- b.instrs.len 1))
+                (tail_ends.push-ref! (&mut tails.lo) tstart)))
             (set!
               written
               (bit-or
