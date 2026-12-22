@@ -84391,6 +84391,7 @@ done:
             (& opt-test-representations))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [broken : ir.CompilerIrFunction (opt-loop-budget-unroll-function 2 true)]
+    [_capture : unit (opt.opt-rewrite-ice-capture! true)]
     [unrolled : ir.CompilerIrFunction
       (match (opt.opt-unroll-function-budget-result
         (&mut (opt.opt-clone-spans-empty))
@@ -84400,14 +84401,16 @@ done:
         (opt.opt-loop-apply-budget)
         (& opt-test-representations))
         [(Result result _) result])]
+    [report : String (opt.opt-rewrite-ice-last)]
+    [_release : unit (opt.opt-rewrite-ice-capture! false)]
     [broken-out (opt.opt-function-blocks unrolled)]
     (cond
       ;; control: both loops of the clean fixture unroll (guard, group and
       ;; zero-trip check X each).
       [(!= (ir.compiler-ir-block-list-count clean-out) 13) 1]
       ;; An unrelated duplicate var definition fails the check of every
-      ;; application. That never stops the pass: both loops unroll as in the
-      ;; clean fixture.
+      ;; application. That never changes what the pass does: both loops unroll
+      ;; as in the clean fixture.
       [(!= (ir.compiler-ir-block-list-count broken-out) 13) 2]
       [(match (opt.opt-cfg-find-block-ref
           broken-out
@@ -84415,6 +84418,13 @@ done:
           [(No) true]
           [(Some _) false])
         3]
+      ;; Outside this capture `--verify-ir` stops at the first of them, and
+      ;; does not blame the unroller.
+      [(not
+          (string.contains
+            (& report)
+            "pass `unroll` rewrote function `loop_budget_unroll_fixture`, which was already invalid when it reached the pass"))
+        4]
       [else 42])))
 
 (define (compiler-optimize-loop-budget-pipeline-self-test) : i64
