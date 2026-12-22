@@ -175,7 +175,8 @@
 (define (loop-step [loop : (& loop CountedLoop)]) : i64
   loop.step)
 
-;; The loop goes round while `next ORDER limit`, compared as this type.
+;; The loop goes round while `next ORDER limit`, compared as this type. A compare with
+;; the limit on its left is not recognised.
 (define (loop-order [loop : (& loop CountedLoop)]) : (& loop ir.CompilerIrBinOp)
   (& loop.order))
 
@@ -184,15 +185,7 @@
     ir.CompilerIrType)
   (& loop.order-type))
 
-;; ORDER with its operands exchanged, or its answer negated. Total for integers.
-(define (loop-order-swap [order : ir.CompilerIrBinOp]) : ir.CompilerIrBinOp
-  (match order
-    [(Lt) (Gt)]
-    [(Le) (Ge)]
-    [(Gt) (Lt)]
-    [(Ge) (Le)]
-    [_ order]))
-
+;; The order that holds exactly when ORDER does not. Total for integers.
 (define (loop-order-negate [order : ir.CompilerIrBinOp]) : ir.CompilerIrBinOp
   (match order
     [(Lt) (Ge)]
@@ -274,10 +267,6 @@
                                   order
                                   (loop-order-negate order))]
                               [_ (return (No))])]
-                          [left : ir.CompilerIrValue
-                            (loop-value blocks defs members lhs)]
-                          [right : ir.CompilerIrValue
-                            (loop-value blocks defs members rhs)]
                           (match (loop-counter-of
                             blocks
                             defs
@@ -285,7 +274,7 @@
                             header-at
                             latch
                             preheader
-                            (& left))
+                            (& (loop-value blocks defs members lhs)))
                             [(Some counter seed next step)
                               (Some
                                 (CountedLoop
@@ -296,34 +285,11 @@
                                   counter
                                   seed
                                   next
-                                  right
+                                  (loop-value blocks defs members rhs)
                                   step
                                   order
                                   ty))]
-                            [(No)
-                              (match (loop-counter-of
-                                blocks
-                                defs
-                                members
-                                header-at
-                                latch
-                                preheader
-                                (& right))
-                                [(Some counter seed next step)
-                                  (Some
-                                    (CountedLoop
-                                      header
-                                      latch
-                                      preheader
-                                      exit
-                                      counter
-                                      seed
-                                      next
-                                      left
-                                      step
-                                      (loop-order-swap order)
-                                      ty))]
-                                [(No) (No)])]))]
+                            [(No) (No)]))]
                       [_ (No)])]
                   [(No) (No)]))]
             [_ (No)]))])))

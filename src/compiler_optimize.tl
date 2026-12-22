@@ -91623,7 +91623,7 @@
 ;; THE GUARD. The counter is i64, steps by one and goes round while `next < limit`.
 ;; Each checked index is `base + p + k` modulo 2^64: `k` a literal, `base` nothing or
 ;; one var from outside, and `p` the counter or another header phi that every path
-;; round the loop raises by 0 or 1. For the checks that share base, `p` and length:
+;; round the loop raises by 0 or 1. For the checks that share base, entry and length:
 ;;
 ;;   seed <s limit                       there is a first trip, and `next` cannot wrap
 ;;   T = limit - seed                    so this u64 is exactly the most trips
@@ -91645,7 +91645,6 @@
   8)
 
 (defstruct OptCountedGroup
-  (phi i64)
   (base i64)
   (entry ir.CompilerIrValue)
   (length ir.CompilerIrValue)
@@ -91895,6 +91894,7 @@
   (preheader i64)
   (counter i64)
   (labels OptLabelSet)
+  (body ir.CompilerIrBlockList)
   (keep OptBceMbKeep)
   (guard OptCountedGuard))
 
@@ -91935,6 +91935,7 @@
   [scan : (& (OptCountedScan blocks defs members doms))]
   [loop : (& counted.CountedLoop)]
   [labels : OptLabelSet]
+  [body : ir.CompilerIrBlockList]
   [latch-at : i64]
   [frame : i64]) : OptMaybeCountedPlan
   (let
@@ -92013,6 +92014,7 @@
             (counted.loop-preheader loop)
             (counted.loop-counter loop)
             labels
+            body
             keep
             guard))
         (No)))))
@@ -92084,8 +92086,8 @@
       [group (&mut (array-ref groups.items at))]
       (when
         (and
-          (= group.phi index.phi)
           (= group.base index.base)
+          (opt-value-eq (& group.entry) (& entry))
           (opt-value-eq (& group.length) (& length)))
         (when (< index.k group.lo) (set! group.lo index.k))
         (when (> index.k group.hi) (set! group.hi index.k))
@@ -92093,7 +92095,7 @@
   (when (>= groups.len (array-length groups.items)) (return (Keep)))
   (set!
     (array-ref groups.items groups.len)
-    (OptCountedGroup index.phi index.base entry length index.k index.k))
+    (OptCountedGroup index.base entry length index.k index.k))
   (+= groups.len 1)
   (Drop))
 
@@ -92146,35 +92148,20 @@
   [cell : (&mut cell (__tl_dyn-array i64))]) : ir.CompilerIrBlockList
   (let
     [guard-label : i64 (opt-clone-suffixed plan.header "__bce_guard")]
+    [body (ir.compiler-ir-block-list-view (& plan.body))]
     [remap : (__tl_dyn-array ir.CompilerIrValue)
       (__tl_make-array ir.CompilerIrValue (array-ref cell 0))]
-    [body : ir.CompilerIrBlockBuilder
-      (ir.compiler-ir-block-builder-with-capacity 8)]
     [out : ir.CompilerIrBlockBuilder
       (ir.compiler-ir-block-builder-with-capacity
         (+ (ir.compiler-ir-block-list-count (& blocks)) 8))]
     (opt-unroll-remap-fill (&mut remap) 0)
-    (for [block (ir.compiler-ir-block-list-view (& blocks))]
-      (match block
-        [(Block label _)
-          (when
-            (opt-label-contains plan.labels label)
-            (ir.compiler-ir-block-builder-push!
-              (&mut body)
-              (ir.clone-compiler-ir-block block)))]))
+    (opt-bce-mb-alloc-defs! body (&mut remap) cell)
     (let
-      [body : ir.CompilerIrBlockList
-        (ir.compiler-ir-block-builder-to-list body)]
-      [_defs : unit
-        (opt-bce-mb-alloc-defs!
-          (ir.compiler-ir-block-list-view (& body))
-          (&mut remap)
-          cell)]
       [fast : ir.CompilerIrBlockSeq
         (ir.compiler-ir-block-list-seq
           (opt-bce-mb-clone-group
             edits
-            (ir.compiler-ir-block-list-view (& body))
+            body
             (&
               (OptBceMbCloneInputs
                 (& remap)
@@ -92214,6 +92201,19 @@
                 (&mut fast)
                 0
                 fast.len))
+            ;; An outer loop can have the preheader as its header and leave this
+            ;; loop straight to it, so its phis need the new edge as well.
+            (when
+              (and
+                (not (opt-label-contains plan.labels label))
+                (> (opt-unroll-phi-prefix-count (& instrs) 0) 0))
+              (set!
+                instrs
+                (opt-clone-extend-exit-instrs
+                  (& instrs)
+                  0
+                  (& remap)
+                  (& fast-labels))))
             (ir.compiler-ir-block-builder-push!
               (&mut out)
               (Block
@@ -92231,16 +92231,7 @@
                       plan.header
                       guard-label
                       false)]
-                  [(or
-                      (opt-label-contains plan.labels label)
-                      (= (opt-unroll-phi-prefix-count (& instrs) 0) 0))
-                    instrs]
-                  [else
-                    (opt-clone-extend-exit-instrs
-                      (& instrs)
-                      0
-                      (& remap)
-                      (& fast-labels))])))]))
+                  [else instrs])))]))
       (ir.compiler-ir-block-builder-to-list out))))
 
 ;; Plan every loop on the function as it is, then rewrite. Loops with no loop inside
@@ -92250,7 +92241,7 @@
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
   [frame : i64]
-  [next-frame : (&mut next-frame i64)]
+  [cell : (&mut cell (__tl_dyn-array i64))]
   [instr-max : i64]) : (__tl_dyn-array OptMaybeCountedPlan)
   (let
     [view (ir.compiler-ir-block-list-view blocks)]
@@ -92284,7 +92275,7 @@
                 (> header-at 0)
                 (>= latch-at 0)
                 (>= preheader-at 0)
-                (opt-counted-jumps-to? (& (array-ref view preheader-at)) header)
+                (opt-bce-mb-preheader-jumps-to-header? blocks preheader header)
                 (not (opt-label-has-marker? header (opt-label-marker-bce-fast)))
                 (not
                   (opt-cfg-block-exists?
@@ -92306,44 +92297,24 @@
                     (& scan)
                     (& loop)
                     labels
+                    (opt-loop-body-clone-blocks blocks index body)
                     latch-at
-                    (deref next-frame))
+                    (array-ref cell 0))
                     [(Some plan)
-                      (let
-                        [body-blocks : ir.CompilerIrBlockList
-                          (opt-loop-body-clone-blocks blocks index body)]
-                        (unless
-                          (opt-bce-mb-dense-defs-escape?
-                            (&mut marks)
-                            (+ li 1)
-                            (ir.compiler-ir-block-list-view (& body-blocks))
-                            view
-                            labels)
-                          (set! (deref next-frame) plan.guard.frame)
-                          (set! (array-ref plans li) (Some plan))))]
+                      (unless
+                        (opt-bce-mb-dense-defs-escape?
+                          (&mut marks)
+                          (+ li 1)
+                          (ir.compiler-ir-block-list-view (& plan.body))
+                          view
+                          labels)
+                        (set! (array-ref cell 0) plan.guard.frame)
+                        (+= (array-ref cell 1) 1)
+                        (set! (array-ref plans li) (Some plan)))]
                     [(No) unit])]
                 [(No) unit])))]
         [_ unit]))
     plans))
-
-(define (opt-counted-jumps-to? [block : (& ir.CompilerIrBlock)] [target : i64]) : bool
-  (match block
-    [(Block _ instrs)
-      (let
-        [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        (and
-          (> count 0)
-          (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
-            [(Jump label) (= label target)]
-            [_ false])))]))
-
-(define (opt-counted-planned?
-  [plans : (& (__tl_dyn-array OptMaybeCountedPlan))]) : bool
-  (for [at (iterator.range 0 (array-length plans))]
-    (match (& (array-ref plans at))
-      [(Some _) (return true)]
-      [(No) unit]))
-  false)
 
 (define (opt-counted-version-function
   [edits : (&mut edits OptCloneSpans)]
@@ -92364,20 +92335,20 @@
         (return (Result func context)))
       (opt-loop-taint-install! frame blocks)
       (let
-        [next-frame : i64 frame]
+        ;; The next free var, and how many loops have a plan.
+        [cell : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+        [_frame : unit (set! (array-ref cell 0) frame)]
         [plans : (__tl_dyn-array OptMaybeCountedPlan)
           (opt-counted-plans
             (& context)
             params
             blocks
             frame
-            (&mut next-frame)
+            (&mut cell)
             (if (>= icache-scale 4)
               64
               160))]
-        [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-        (unless (opt-counted-planned? (& plans)) (return (Result func context)))
-        (set! (array-ref cell 0) next-frame)
+        (when (= (array-ref cell 1) 0) (return (Result func context)))
         (let
           [name : i64 (opt-function-name (& func))]
           [current : ir.CompilerIrBlockList
