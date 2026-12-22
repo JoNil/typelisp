@@ -251,7 +251,9 @@
   ;; The legacy frame slot of each variable's lowest word, or empty.
   (color (__tl_dyn-array i64))
   (params ir.CompilerIrParamSeq)
-  (gep-disp (__tl_dyn-array i64)))
+  (gep-disp (__tl_dyn-array i64))
+  ;; Loop depth of each planned block; empty when unknown (a SIMD plan).
+  (loop-depths (__tl_dyn-array i64)))
 
 ;; Two-word group (`String`, slice refs, 16-B all-GP register groups): word0 at
 ;; the home's low slot / first register, word1 at +8 / second register.
@@ -3901,12 +3903,15 @@
 ;; `x` address-taken, power-of-two element size, and imm32 byte displacement)
 ;; BEFORE regalloc, deleting `t` and recording `c * sizeof(elem)` in `disp[g]`.
 ;; Matches GAP9 so unrolled loop offsets never steal registers from outer-loop
-;; pointers.
+;; pointers. `any` needs a fold at loop depth 2 or more, as the caller plans a
+;; second time for it, which only a nested loop's spills repay. Without
+;; `depths` (empty: unknown, never depth 0) a fold in any block counts.
 (define (fold-gep-offsets
   [bases : i64]
   [vars : i64]
   [params : (& ir.CompilerIrParamSeq)]
-  [blocks : (& ir.CompilerIrBlockList)]) : FoldedGepBlocks
+  [blocks : (& ir.CompilerIrBlockList)]
+  [depths : (& (__tl_dyn-array i64))]) : FoldedGepBlocks
   (match blocks
     [(Array seq)
       (when
@@ -3918,8 +3923,10 @@
             (__tl_make-array i64 0)
             (__tl_make-array bool 0))))
       (let
+        [known? : bool (= (array-length depths) seq.len)]
         [has-gep? : bool false]
         (for [bi (it.range 0 seq.len)]
+          (when (and known? (< (array-ref depths bi) 2)) (continue))
           (let
             [ins (blk-instrs seq bi)]
             (for [i (it.range 0 ins.len)]
@@ -3994,7 +4001,9 @@
                       (&mut drop-var)
                       (&mut gep-idx)
                       (&mut gep-disp))
-                    (set! any true)))))
+                    (when
+                      (or (not known?) (>= (array-ref depths bi) 2))
+                      (set! any true))))))
             (unless
               any
               (return
@@ -16328,7 +16337,8 @@
 ;; As on the text backend, an SSE2 function takes the SIMD plan: one pass with
 ;; separate scalar and 128-bit vector XMM classes, no call-hole split or
 ;; caller-save rewrite, and no %rbp home. An AVX-512 function's plan homes its
-;; lane masks in opmask registers.
+;; lane masks in opmask registers. The pass returns no loop depths, so any fold
+;; gives a spilling SIMD function its second plan (`fold-gep-offsets`).
 (define (plan-o2-vec
   [bases : i64]
   [fn-abi : abi.CompilerRegTargetAbi]
@@ -16379,7 +16389,8 @@
             [out : (__tl_dyn-array i64) (__tl_make-array i64 n)]
             (for [i (it.range 0 n)]
               (set! (array-ref out i) (array-ref gep-disp i)))
-            out)))]))
+            out)
+          (__tl_make-array i64 0)))]))
 
 (define (plan-o2-split
   [bases : i64]
@@ -16397,8 +16408,8 @@
       (regalloc.compiler-reg-function-var-types-with-representations-and-metrics
         func
         (bs.compiler-backend-state-metrics st))]
-    [split : regalloc.CompilerRegCallHoleSplit
-      (regalloc.compiler-reg-plan-and-split-scalar
+    [ps : regalloc.CompilerRegPlanAndSplitResult
+      (regalloc.compiler-reg-plan-and-split-scalar-with-ep-live
         bases
         fn-abi
         func
@@ -16406,6 +16417,7 @@
         wt
         (bs.compiler-backend-program-index-representations-borrow pi)
         (bs.compiler-backend-state-advisory-sink st))]
+    [split : regalloc.CompilerRegCallHoleSplit ps.split]
     [fblks
       (match func
         [(Function _ _ _ _ b _ _) b])]
@@ -16452,7 +16464,8 @@
           (regalloc.compiler-reg-assignment-table-merge extra-asgn asgn)
           color
           (empty-params)
-          (remap-gep-disp gep-disp (& origins) out-vars))])))
+          (remap-gep-disp gep-disp (& origins) out-vars)
+          ps.loop-depths)])))
 
 (define (assign-o2-from-plan!
   [vars : i64]
@@ -22164,14 +22177,23 @@
               ;; Only keep pre-regalloc `fold-gep-offsets` when `plan-o2`
               ;; actually spills and folding eliminates at least one spill of a
               ;; live variable; otherwise `sink-offset-adds` + `defer-scan`
-              ;; already folds displacements without perturbing regalloc.
+              ;; already folds displacements without perturbing regalloc. Where
+              ;; the first plan's loop depths are known (every plan keeps the
+              ;; block order), only a nested loop's fold in a function that is
+              ;; not cold is worth the second plan.
               (when
                 (and
                   (not crypto?)
+                  (or (not cold?) (= (array-length o2p.loop-depths) 0))
                   (regalloc.compiler-reg-assignment-table-has-spill? o2p.asgn))
                 (let
                   [fg : FoldedGepBlocks
-                    (fold-gep-offsets bases orig-vars params orig-blocks)]
+                    (fold-gep-offsets
+                      bases
+                      orig-vars
+                      params
+                      orig-blocks
+                      (& o2p.loop-depths))]
                   (when
                     fg.any
                     (let
@@ -22286,7 +22308,8 @@
                             (if p-owned?
                               (ir.clone-compiler-ir-param-seq params)
                               (empty-params))
-                            gd)))))))
+                            gd
+                            (__tl_make-array i64 0))))))))
               o2p)]))]))
 
 ;; --debug (-O1, as the legacy optimized emitter): `.loc`/`.cv_loc` rows per
@@ -22526,6 +22549,7 @@
               (regalloc.CompilerRegAssignmentTable 0)
               (__tl_make-array i64 0)
               (empty-params)
+              (__tl_make-array i64 0)
               (__tl_make-array i64 0))]
           [taken : O2Plan
             (if planned?

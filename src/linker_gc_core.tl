@@ -108,15 +108,21 @@
   (kind i64)
   (next i64))
 
+;; One record per node, so adding a node is one push.
+(defstruct Node
+  (kind i64)
+  (subject i64)
+  (outcome i64)
+  (reason i64)
+  (witness i64)
+  (depth i64)
+  (owner i64)
+  (first-edge i64))
+
+(import (vector.vector Node core) as node-records)
+
 (defstruct Core
-  (kinds ints.Vec)
-  (subjects ints.Vec)
-  (outcomes ints.Vec)
-  (reasons ints.Vec)
-  (witnesses ints.Vec)
-  (depths ints.Vec)
-  (owners ints.Vec)
-  (first-edge ints.Vec)
+  (nodes node-records.Vec)
   (edges typed-edges.Vec)
   (edge-keys keys.Map)
   ;; Pending roots as (node, reason) pairs, admitted last-first.
@@ -140,14 +146,7 @@
 
 (define (new) : Core
   (Core
-    (ints.new)
-    (ints.new)
-    (ints.new)
-    (ints.new)
-    (ints.new)
-    (ints.new)
-    (ints.new)
-    (ints.new)
+    (node-records.new)
     (typed-edges.new)
     (keys.with-capacity 64)
     (ints.new)
@@ -158,29 +157,29 @@
     false))
 
 (define (count [c : (& Core)]) : i64
-  c.kinds.len)
+  c.nodes.len)
 
 (define (kind [c : (& Core)] [node : i64]) : i64
-  (array-ref c.kinds.slots node))
+  (array-ref c.nodes.slots node).kind)
 
 (define (subject [c : (& Core)] [node : i64]) : i64
-  (array-ref c.subjects.slots node))
+  (array-ref c.nodes.slots node).subject)
 
 (define (outcome [c : (& Core)] [node : i64]) : i64
-  (array-ref c.outcomes.slots node))
+  (array-ref c.nodes.slots node).outcome)
 
 (define (reason [c : (& Core)] [node : i64]) : i64
-  (array-ref c.reasons.slots node))
+  (array-ref c.nodes.slots node).reason)
 
 (define (witness [c : (& Core)] [node : i64]) : i64
-  (array-ref c.witnesses.slots node))
+  (array-ref c.nodes.slots node).witness)
 
 ;; The associative owner of a node, or -1.
 (define (owner [c : (& Core)] [node : i64]) : i64
-  (array-ref c.owners.slots node))
+  (array-ref c.nodes.slots node).owner)
 
 (define (live? [c : (& Core)] [node : i64]) : bool
-  (= (array-ref c.outcomes.slots node) live))
+  (= (array-ref c.nodes.slots node).outcome live))
 
 (define (enabled? [c : (& Core)]) : bool
   c.enabled)
@@ -190,29 +189,24 @@
 
 (define (add-node! [c : (&mut Core)] [node-kind : i64] [node-subject : i64]) : i64
   (let
-    [id : i64 c.kinds.len]
-    (ints.push-ref! (&mut c.kinds) node-kind)
-    (ints.push-ref! (&mut c.subjects) node-subject)
-    (ints.push-ref! (&mut c.outcomes) unreached)
-    (ints.push-ref! (&mut c.reasons) 0)
-    (ints.push-ref! (&mut c.witnesses) -1)
-    (ints.push-ref! (&mut c.depths) 0)
-    (ints.push-ref! (&mut c.owners) -1)
-    (ints.push-ref! (&mut c.first-edge) -1)
+    [id : i64 c.nodes.len]
+    (node-records.push-ref!
+      (&mut c.nodes)
+      (Node node-kind node-subject unreached 0 -1 0 -1 -1))
     id))
 
 ;; A resolver, group, or COMDAT loser. It can never become live.
 (define (discard! [c : (&mut Core)] [node : i64] [why : Discard]) : unit
   (when
-    (= (array-ref c.outcomes.slots node) unreached)
-    (set! (array-ref c.outcomes.slots node) discarded)
-    (set! (array-ref c.reasons.slots node) (discard-id why))))
+    (= (array-ref c.nodes.slots node).outcome unreached)
+    (set! (array-ref c.nodes.slots node).outcome discarded)
+    (set! (array-ref c.nodes.slots node).reason (discard-id why))))
 
 ;; A linker-generated contribution is live by construction; its producer
 ;; adds whatever it needs directly, so it is not expanded.
 (define (add-synthetic! [c : (&mut Core)] [node : i64] [root : Root]) : unit
-  (set! (array-ref c.outcomes.slots node) live)
-  (set! (array-ref c.reasons.slots node) (root-id root)))
+  (set! (array-ref c.nodes.slots node).outcome live)
+  (set! (array-ref c.nodes.slots node).reason (root-id root)))
 
 (define (add-edge!
   [c : (&mut Core)]
@@ -230,35 +224,39 @@
     (when
       (= id (edge-id (Associative)))
       (when
-        (or (= source target) (>= (array-ref c.owners.slots target) 0))
+        (or (= source target) (>= (array-ref c.nodes.slots target).owner 0))
         (return (Err "linker GC: invalid associative owner")))
-      (set! (array-ref c.owners.slots target) source))
+      (set! (array-ref c.nodes.slots target).owner source))
     (keys.insert-ref! (&mut c.edge-keys) key 0)
     (typed-edges.push-ref!
       (&mut c.edges)
-      (GcEdge target id (array-ref c.first-edge.slots source)))
-    (set! (array-ref c.first-edge.slots source) (- c.edges.len 1))
+      (GcEdge target id (array-ref c.nodes.slots source).first-edge))
+    (set! (array-ref c.nodes.slots source).first-edge (- c.edges.len 1))
     (Ok)))
 
 ;; Owner chains must end before marking; a cycle fails the link.
 (define (validate! [c : (&mut Core)]) : Status
   (let
-    [n : i64 c.kinds.len]
+    [n : i64 c.nodes.len]
     [state : (__tl_dyn-array u8) (__tl_make-array u8 n)]
     [i : i64 0]
     (while (< i n)
       (let
-        [at : i64 i]
+        ;; Every node of a cycle has an owner; start walks only there.
+        [at : i64
+          (if (< (array-ref c.nodes.slots i).owner 0)
+            -1
+            i)]
         (while (and (>= at 0) (= (array-ref state at) (cast 0 : u8)))
           (set! (array-ref state at) (cast 1 : u8))
-          (set! at (array-ref c.owners.slots at)))
+          (set! at (array-ref c.nodes.slots at).owner))
         (when
           (and (>= at 0) (= (array-ref state at) (cast 1 : u8)))
           (return (Err "linker GC: cyclic associative owner chain")))
         (set! at i)
         (while (and (>= at 0) (= (array-ref state at) (cast 1 : u8)))
           (set! (array-ref state at) (cast 2 : u8))
-          (set! at (array-ref c.owners.slots at))))
+          (set! at (array-ref c.nodes.slots at).owner)))
       (+= i 1))
     (Ok)))
 
@@ -271,46 +269,46 @@
 ;; their owners. Each node is offered once, however often roots are flushed.
 (define (retain-all! [c : (&mut Core)]) : unit
   (let
-    [i : i64 c.kinds.len]
+    [i : i64 c.nodes.len]
     (while (> i c.retained-upto)
       (-= i 1)
       (when
         (and
-          (= (array-ref c.kinds.slots i) section)
-          (= (array-ref c.outcomes.slots i) unreached))
+          (= (array-ref c.nodes.slots i).kind section)
+          (= (array-ref c.nodes.slots i).outcome unreached))
         (add-root! c i (RetainAll))))
-    (set! (deref c).retained-upto c.kinds.len)))
+    (set! (deref c).retained-upto c.nodes.len)))
 
 (define (reach! [c : (&mut Core)] [node : i64] [why : i64] [source : i64]) : Status
   (let
-    [state : i64 (array-ref c.outcomes.slots node)]
+    [state : i64 (array-ref c.nodes.slots node).outcome]
     [depth : i64
       (if (< source 0)
         0
-        (+ (array-ref c.depths.slots source) 1))]
+        (+ (array-ref c.nodes.slots source).depth 1))]
     (cond
       [(= state discarded)
         (return (Err "reference to discarded input section"))]
       ;; Metadata is reachable only from its owners; any other edge would
       ;; place it in the image.
       [(and
-          (= (array-ref c.kinds.slots node) metadata)
+          (= (array-ref c.nodes.slots node).kind metadata)
           (>= why (edge-id (Relocation)))
           (!= why (edge-id (DebugDependency))))
         (return (Err "reference to discarded input section"))]
       [(= state unreached)
-        (set! (array-ref c.reasons.slots node) why)
-        (set! (array-ref c.witnesses.slots node) source)
-        (set! (array-ref c.depths.slots node) depth)
-        (if (= (array-ref c.kinds.slots node) metadata)
-          (set! (array-ref c.outcomes.slots node) retained)
+        (set! (array-ref c.nodes.slots node).reason why)
+        (set! (array-ref c.nodes.slots node).witness source)
+        (set! (array-ref c.nodes.slots node).depth depth)
+        (if (= (array-ref c.nodes.slots node).kind metadata)
+          (set! (array-ref c.nodes.slots node).outcome retained)
           (begin
-            (set! (array-ref c.outcomes.slots node) live)
+            (set! (array-ref c.nodes.slots node).outcome live)
             (ints.push-ref! (&mut c.queue) node)))]
       [else
         (let
-          [prior : i64 (array-ref c.depths.slots node)]
-          [prior-why : i64 (array-ref c.reasons.slots node)]
+          [prior : i64 (array-ref c.nodes.slots node).depth]
+          [prior-why : i64 (array-ref c.nodes.slots node).reason]
           (when
             (or
               (< depth prior)
@@ -320,10 +318,10 @@
                   (< why prior-why)
                   (and
                     (= why prior-why)
-                    (< source (array-ref c.witnesses.slots node))))))
-            (set! (array-ref c.reasons.slots node) why)
-            (set! (array-ref c.witnesses.slots node) source)
-            (set! (array-ref c.depths.slots node) depth)))])
+                    (< source (array-ref c.nodes.slots node).witness)))))
+            (set! (array-ref c.nodes.slots node).reason why)
+            (set! (array-ref c.nodes.slots node).witness source)
+            (set! (array-ref c.nodes.slots node).depth depth)))])
     (Ok)))
 
 (define (flush-roots! [c : (&mut Core)]) : Status
@@ -357,7 +355,7 @@
 ;; Expand typed structural edges in their list order (newest first).
 (define (expand! [c : (&mut Core)] [node : i64]) : Status
   (let
-    [edge : i64 (array-ref c.first-edge.slots node)]
+    [edge : i64 (array-ref c.nodes.slots node).first-edge]
     (while (>= edge 0)
       (let
         [e : GcEdge (array-ref c.edges.slots edge)]
@@ -396,12 +394,12 @@
     (and
       c.finished
       (!= node keeper)
-      (= (array-ref c.outcomes.slots node) live)
-      (= (array-ref c.outcomes.slots keeper) live))
+      (= (array-ref c.nodes.slots node).outcome live)
+      (= (array-ref c.nodes.slots keeper).outcome live))
     (return (Err "linker GC: invalid fold")))
-  (set! (array-ref c.outcomes.slots node) folded)
-  (set! (array-ref c.reasons.slots node) why)
-  (set! (array-ref c.witnesses.slots node) keeper)
+  (set! (array-ref c.nodes.slots node).outcome folded)
+  (set! (array-ref c.nodes.slots node).reason why)
+  (set! (array-ref c.nodes.slots node).witness keeper)
   (Ok))
 
 ;; Counters over sections and typed edges. Adapter relocation edges are
@@ -414,17 +412,17 @@
     [result : Summary
       (Summary 0 0 relocations-live (- relocations-total relocations-live))]
     [i : i64 0]
-    (while (< i c.kinds.len)
+    (while (< i c.nodes.len)
       (let
-        [is-live : bool (!= (array-ref c.outcomes.slots i) unreached)]
+        [is-live : bool (!= (array-ref c.nodes.slots i).outcome unreached)]
         [is-live : bool
           (and
             is-live
-            (!= (array-ref c.outcomes.slots i) discarded)
-            (!= (array-ref c.outcomes.slots i) folded))]
-        [edge : i64 (array-ref c.first-edge.slots i)]
+            (!= (array-ref c.nodes.slots i).outcome discarded)
+            (!= (array-ref c.nodes.slots i).outcome folded))]
+        [edge : i64 (array-ref c.nodes.slots i).first-edge]
         (when
-          (!= (array-ref c.kinds.slots i) record)
+          (!= (array-ref c.nodes.slots i).kind record)
           (if is-live
             (+= result.sections-live 1)
             (+= result.sections-dead 1)))

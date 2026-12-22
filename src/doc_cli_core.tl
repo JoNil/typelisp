@@ -1338,7 +1338,7 @@
 (defenum ResultDocTestPackageInputs
   (:must-use)
   (Ok
-    build_run_core.SourceToolLinkInputs
+    build_run_core.SourceToolNativeLink
     compiler_load.CompilerPkgDeps
     (__tl_dyn-array compiler_load.CompilerPackageManifestInput))
   (Err build_cli_core.BuildPackageFailure))
@@ -1354,11 +1354,12 @@
     [path : String
       (build_cli_core.build-package-normalize-manifest-path
         (string.copy manifest-path))]
-    [manifest-inputs : build_run_core.SourceToolLinkInputs
+    [manifest-inputs : build_run_core.SourceToolNativeLink
       (build_run_core.build-package-manifest-link-inputs
         (& manifest.link)
         (& (compiler_load.compiler-load-dirname (string.copy (& path))))
-        (& (build_run_core.build-package-link-owner (& manifest.name) (& path)))
+        (& manifest.name)
+        (& path)
         target)]
     ;; Doctests compile in the test-validation context.
     [declared-deps : compiler_load.CompilerPkgDeps
@@ -1405,8 +1406,7 @@
     (Ok
       (build_run_core.source-tool-link-inputs-merge-with
         manifest-inputs
-        dep-inputs
-        false)
+        dep-inputs)
       resolved.deps
       inputs)))
 
@@ -1454,8 +1454,8 @@
           (return 1))
         (set! cli-options.paths.debug-info resolved.values.debug)
         (compiler_load.compiler-command-session-finish
-          (compiler_load.compiler-command-session-enter-with-manifests
-            (& cli-options.paths)
+          (build_run_core.source-tool-enter-package-session!
+            (&mut cli-options)
             (compiler_load.compiler-package-acquire-local-manifests
               (& source-set.manifest-path)
               (& source-set.manifest)))
@@ -1490,8 +1490,8 @@
             [(Err failure) (doc-report-build-failure failure)]
             [(Ok link-inputs deps manifests)
               (compiler_load.compiler-command-session-finish
-                (compiler_load.compiler-command-session-enter-with-manifests
-                  (& cli-options.paths)
+                (build_run_core.source-tool-enter-package-session!
+                  (&mut cli-options)
                   manifests)
                 (begin
                   (compiler_load.compiler-load-session-cache-enable!)

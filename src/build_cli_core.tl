@@ -52,6 +52,7 @@
 (import tli_cli_core as tli_cli)
 (import compiler_target_cfg_core as target_cfg)
 (import build_run_core)
+(import native_link_facts as nlf)
 (import linker_input_file as link_input)
 (import linker_pe_input as pe_input)
 (import build_artifact_generation as gen)
@@ -120,7 +121,7 @@
     load.ResolvedCompilerConfig
     String
     bool
-    build_run_core.SourceToolLinkInputs
+    build_run_core.SourceToolNativeLink
     cli_option.CompilerInvocationPaths))
 
 (defenum ResultBuildCliConfig
@@ -4720,7 +4721,7 @@
   [asm-path : (& str)]
   [obj-path : (& str)]
   [artifact-path : (& str)]
-  [link-inputs : build_run_core.SourceToolLinkInputs]
+  [link-inputs : build_run_core.SourceToolNativeLink]
   [pdb-name : String]
   [external-fallback : (&mut bool)]
   [cancel : (& build_run_core.SourceToolCancel)]
@@ -4791,11 +4792,11 @@
 ;; The dependency section of a binary's link (#6982): every direct
 ;; dependency's static archive, and the native requirements its `(link ...)`
 ;; section declares for `target`, anchored at that dependency's manifest.
-;; Libraries, search paths and archives merge once; raw arguments stay with
-;; each package (source-tool-link-inputs-merge-with).
+;; Libraries, search paths and archives link once; raw arguments stay with
+;; each package (nlf.native-link-values).
 (defenum ResultBuildPackageLinkInputs
   (:must-use)
-  (Ok build_run_core.SourceToolLinkInputs)
+  (Ok build_run_core.SourceToolNativeLink)
   (Err BuildPackageFailure))
 
 (define (build-package-graph-link-inputs
@@ -4807,15 +4808,11 @@
   (:cold) : ResultBuildPackageLinkInputs
   (let
     [index : i64 (- (build-package-graph-node-vec-len nodes) 1)]
-    [out : build_run_core.SourceToolLinkInputs
+    [out : build_run_core.SourceToolNativeLink
       (build_run_core.source-tool-link-inputs-empty)]
     (while (>= index 0)
       (let
         [node (& (array-ref nodes.slots index))]
-        [owner : String
-          (build_run_core.build-package-link-owner
-            (& node.manifest.name)
-            (& node.manifest-path))]
         [archive : String
           (build-package-runtime-artifact-path
             (& (build-package-graph-node-artifact-paths node profile target)))]
@@ -4847,50 +4844,48 @@
           (set!
             out
             (let
-              [manifest-inputs : build_run_core.SourceToolLinkInputs
+              [manifest-inputs : build_run_core.SourceToolNativeLink
                 (build_run_core.build-package-manifest-link-inputs
                   (& node.manifest.link)
                   (& (load.compiler-load-dirname (& node.manifest-path)))
-                  (& owner)
+                  (& node.manifest.name)
+                  (& node.manifest-path)
                   target)]
-              [node-inputs : build_run_core.SourceToolLinkInputs
+              [node-inputs : build_run_core.SourceToolNativeLink
                 (if force-source?
                   manifest-inputs
                   (build_run_core.source-tool-link-inputs-merge-with
                     (&
-                      (build_run_core.source-tool-link-inputs-add-origin
-                        (build_run_core.source-tool-link-inputs-from-archives
-                          (process.args-single (string.copy (& archive))))
-                        "archive"
-                        archive
-                        (& owner)))
-                    (& manifest-inputs)
-                    true))]
+                      (build_run_core.source-tool-link-inputs-add
+                        (build_run_core.source-tool-link-inputs-empty)
+                        (nlf.NativeLinkKind.Archive)
+                        (& archive)
+                        (nlf.NativeLinkOrigin.DependencyArchive
+                          (string.copy (& node.manifest.name))
+                          (string.copy (& node.manifest-path)))))
+                    (& manifest-inputs)))]
               (build_run_core.source-tool-link-inputs-merge-with
                 (& out)
-                (& node-inputs)
-                false))))
+                (&
+                  (build_run_core.source-tool-link-inputs-scoped
+                    (& node-inputs)
+                    (& node.manifest-path)))))))
         (-= index 1)))
     (Ok out)))
 
 ;; A binary's whole native link plan: the root manifest's `(link ...)` inputs,
-;; then its `extern` link metadata, then the dependency section. The dependency
-;; section keeps each package's raw arguments.
+;; then its `extern` link metadata, then the dependency section.
 (define (build-package-effective-link-inputs
-  [manifest-inputs : (& build_run_core.SourceToolLinkInputs)]
-  [metadata-inputs : (& build_run_core.SourceToolLinkInputs)]
-  [dep-inputs : (& build_run_core.SourceToolLinkInputs)])
-  (:cold) : build_run_core.SourceToolLinkInputs
-  (build_run_core.clone-source-tool-link-inputs
+  [manifest-inputs : (& build_run_core.SourceToolNativeLink)]
+  [metadata-inputs : (& build_run_core.SourceToolNativeLink)]
+  [dep-inputs : (& build_run_core.SourceToolNativeLink)])
+  (:cold) : build_run_core.SourceToolNativeLink
+  (build_run_core.source-tool-link-inputs-merge-with
     (&
       (build_run_core.source-tool-link-inputs-merge-with
-        (&
-          (build_run_core.source-tool-link-inputs-merge-with
-            (& (build_run_core.clone-source-tool-link-inputs manifest-inputs))
-            metadata-inputs
-            true))
-        (& (build_run_core.clone-source-tool-link-inputs dep-inputs))
-        false))))
+        manifest-inputs
+        metadata-inputs))
+    dep-inputs))
 
 (define (build-package-catalog-dep-root
   [manifest-dir : (& str)]
@@ -6226,16 +6221,18 @@
     (load.compiler-load-join-root-path (string.copy dir) (string.copy name))))
 
 (define (build-package-link-windows-libraries-transcript
-  [inputs : (& build_run_core.SourceToolLinkInputs)])
+  [inputs : (& build_run_core.SourceToolNativeLink)])
   (:cold) : ResultBuildString
   (let
-    [libraries (& inputs.libs)]
-    [dirs (& inputs.search-dirs)]
-    [count (process.args-count dirs)]
+    [libraries : process.ProcessStringList
+      (build_run_core.source-tool-link-inputs-libs inputs)]
+    [dirs : process.ProcessStringList
+      (build_run_core.source-tool-link-inputs-search-dirs inputs)]
+    [count (process.args-count (& dirs))]
     [out : text_buf.TextBuf (text_buf.empty)]
-    (for [i (iterator.range 0 (process.args-count libraries))]
+    (for [i (iterator.range 0 (process.args-count (& libraries)))]
       (let
-        [library (process.args-ref libraries i)]
+        [library (process.args-ref (& libraries) i)]
         [lib (str_cat.str-cat-scoped (& library) ".lib")]
         (for [j
           (iterator.range
@@ -6247,7 +6244,7 @@
             [dir
               (if (= count 0)
                 ""
-                (process.args-ref dirs j))]
+                (process.args-ref (& dirs) j))]
             [direct
               (try
                 (build-package-link-path-transcript
@@ -6261,7 +6258,7 @@
 
 (define (build-package-link-windows-resources-transcript
   [target : be_state.CompilerBackendTarget]
-  [inputs : (& build_run_core.SourceToolLinkInputs)])
+  [inputs : (& build_run_core.SourceToolNativeLink)])
   (:cold) : ResultBuildString
   (match target
     [(Linux) (Ok "")]
@@ -6270,7 +6267,9 @@
         [out
           (try
             (build-package-link-resources-transcript
-              (& inputs.windows-resources)))]
+              (&
+                (build_run_core.source-tool-link-inputs-windows-resources
+                  inputs))))]
         [mf (& inputs.windows-manifest)]
         [manifest-text : String
           (match (& mf.mode)
@@ -6309,7 +6308,7 @@
 ;; order selection sees. The reserved program object is an output.
 (define (build-package-link-file-transcript
   [target : be_state.CompilerBackendTarget]
-  [inputs : (& build_run_core.SourceToolLinkInputs)]
+  [inputs : (& build_run_core.SourceToolNativeLink)]
   [dynamic : (& build_run_core.SourceToolDynamicLink)])
   (:cold) : ResultBuildString
   (match dynamic
@@ -6372,9 +6371,13 @@
     [(Other)
       (let
         [raw-text
-          (try (build-package-link-paths-transcript (& inputs.raw-args)))]
+          (try
+            (build-package-link-paths-transcript
+              (& (build_run_core.source-tool-link-inputs-raw-args inputs))))]
         [archives
-          (try (build-package-link-paths-transcript (& inputs.archives)))]
+          (try
+            (build-package-link-paths-transcript
+              (& (build_run_core.source-tool-link-inputs-archives inputs))))]
         [library-text
           (match target
             [(Linux) ""]
@@ -6384,29 +6387,30 @@
           (try (build-package-link-windows-resources-transcript target inputs))]
         (Ok (str_cat.str-cat raw-text archives library-text windows-res-text)))]))
 
-;; Each link input's kind, value and declaring package, manifest and field, in
-;; declaration order (source-tool-link-inputs-origins).
+;; Each declared link input's kind, value and declaring package, manifest and
+;; field, in declaration order.
 (define (build-package-link-origins-transcript
-  [inputs : (& build_run_core.SourceToolLinkInputs)])
+  [inputs : (& build_run_core.SourceToolNativeLink)])
   (:cold) : String
   (let
-    [origins : build_run_core.SourceToolLinkOrigins
-      (build_run_core.source-tool-link-inputs-origins inputs)]
+    [declared : nlf.NativeLinkFacts (nlf.native-link-declared (& inputs.facts))]
     [out : String ""]
-    (for [index (iterator.range 0 (process.args-count origins.kinds))]
-      (set!
-        out
-        (str_cat.str-cat
+    (for [index (iterator.range 0 (nlf.native-link-facts-len (& declared)))]
+      (let
+        [fact (nlf.native-link-facts-ref (& declared) index)]
+        (set!
           out
-          (build-package-transcript-field
-            "native-link"
-            (process.args-ref origins.kinds index))
-          (build-package-transcript-field
-            "native-link-value"
-            (process.args-ref origins.values index))
-          (build-package-transcript-field
-            "native-link-declared-by"
-            (process.args-ref origins.declared-by index)))))
+          (str_cat.str-cat
+            out
+            (build-package-transcript-field
+              "native-link"
+              (nlf.native-link-kind-name (& fact.kind)))
+            (build-package-transcript-field
+              "native-link-value"
+              (string.copy (& fact.value)))
+            (build-package-transcript-field
+              "native-link-declared-by"
+              (nlf.native-link-declared-by fact))))))
     out))
 
 (define (build-package-runtime-input-transcript-after-assembler
@@ -6416,7 +6420,7 @@
   [target : be_state.CompilerBackendTarget]
   [obj-path : (& str)]
   [artifact-path : (& str)]
-  [link-inputs : (& build_run_core.SourceToolLinkInputs)]
+  [link-inputs : (& build_run_core.SourceToolNativeLink)]
   [debug? : bool]
   [dynamic : (& build_run_core.SourceToolDynamicLink)])
   (:cold) : ResultBuildString
@@ -6443,7 +6447,11 @@
               (build-package-transcript-field
                 "runtime artifact tool"
                 "typelisp-dynamic-elf-v1")]
-            [(build_run_core.source-tool-static-elf? target link-inputs)
+            [(build_run_core.source-tool-static-elf?
+                target
+                link-inputs
+                (&
+                  (build_run_core.source-tool-link-inputs-archives link-inputs)))
               (str_cat.str-cat
                 (build-package-transcript-field
                   "runtime artifact tool"
@@ -6726,7 +6734,7 @@
   [_asm-path : (& str)]
   [obj-path : (& str)]
   [artifact-path : (& str)]
-  [link-inputs : (& build_run_core.SourceToolLinkInputs)]
+  [link-inputs : (& build_run_core.SourceToolNativeLink)]
   [extra-v3 : String])
   (:cold) : ResultBuildString
   (build-package-runtime-input-transcript-after-assembler
@@ -6846,6 +6854,46 @@
           "archive-member-count"
           (string.int->string count))))))
 
+;: Whether the runtime inputs OLD record the archive a build that
+;: EMBED-PROVIDERS publishes: a root library carries every source stdlib
+;: provider it reaches, and a dependency drops each for its bin (#12395). A root
+;: library that reaches a provider startup init drops them too, so it never fits.
+(define (build-package-lib-providers-fit?
+  [old : (& str)]
+  [embed-providers : bool])
+  (:cold) : bool
+  (if embed-providers
+    (let
+      [fields : String (load.compiler-load-provider-fields old)]
+      [at : i64 (string.index-of-byte (& fields) 0 (cast 10 : u8))]
+      ;; A module record ends with `/`; a dropped provider names its symbol.
+      (while (> at 0)
+        (unless (= (string.string-ref (& fields) (- at 1)) '/') (return false))
+        (set! at (string.index-of-byte (& fields) (+ at 1) (cast 10 : u8))))
+      true)
+    (let
+      [stem : String
+        (str_cat.str-cat "_" (tli_extract.tli-partition-providers-module) ".")]
+      [at : i64 0]
+      ;; Only an `archive-member` record names the member, never a path.
+      (while (>= at 0)
+        (let
+          [end : i64 (string.index-of-byte old at (cast 10 : u8))]
+          (when
+            (and
+              (> end at)
+              (string.is-string-prefix-at old "archive-member " at)
+              (string.contains
+                (string.substring-view old at (- end at))
+                (& stem)))
+            (return false))
+          (set!
+            at
+            (if (< end 0)
+              -1
+              (+ end 1)))))
+      true)))
+
 (defenum BuildPackageArchiveFreshness
   (Fresh String cli_svec.Vec)
   (Stale))
@@ -6857,7 +6905,8 @@
   [artifact-path : (& str)]
   [tlci-path : (& str)]
   [fingerprint-path : (& str)]
-  [windows? : bool])
+  [windows? : bool]
+  [embed-providers : bool])
   (:cold) : BuildPackageArchiveFreshness
   (unless
     (and
@@ -6877,6 +6926,9 @@
           (match (load.compiler-load-try-read-file-text fingerprint-path)
             [(OkIoString text) text]
             [(ErrIoString _) (return (Stale))])]
+        (unless
+          (build-package-lib-providers-fit? (& old) embed-providers)
+          (return (Stale)))
         (match (build-package-lib-output-fingerprint
           ;; A retained archive keeps the providers it was built with.
           (str_cat.str-cat
@@ -7926,7 +7978,7 @@
   [asm-path : String]
   [obj-path : String]
   [artifact-path : String]
-  [link-inputs : build_run_core.SourceToolLinkInputs]
+  [link-inputs : build_run_core.SourceToolNativeLink]
   [asm : String]
   [extra-v3 : String]
   [announce : bool])
@@ -8058,7 +8110,7 @@
                 (events.enabled?)
                 (build_run_core.source-tool-link-plan!
                   target
-                  (& link-inputs.origins)
+                  (& link-inputs.facts)
                   ""))
               (build-runtime-artifacts!
                 (& identity)
@@ -8226,7 +8278,7 @@
     [asm-path : String]
     [obj-path : String]
     [artifact-path : String]
-    [link-inputs : build_run_core.SourceToolLinkInputs]
+    [link-inputs : build_run_core.SourceToolNativeLink]
     [announce : bool]
     [cfgs : sym_i64_env.SymI64Env]
     [stdlib-roots : (& cli_svec.Vec)]
@@ -8321,7 +8373,7 @@
             (Ok asm)])]
       ;; Capture hydrated archive paths BEFORE releasing the runtime scope,
       ;; which resets the driver file state.
-      [final-link-inputs : build_run_core.SourceToolLinkInputs
+      [final-link-inputs : build_run_core.SourceToolNativeLink
         (build_run_core.source-tool-link-inputs-with-hydrated-archives
           link-inputs)]
       [_release : unit (build-package-runtime-scope-release! scope)]
@@ -8837,7 +8889,8 @@
                     mode
                     (be_facts.compiler-backend-target-windows? target)
                     request.resolved.values.opt-level
-                    false))]
+                    false
+                    request.embed-providers))]
               (lower.compiler-lower-state-release-arenas! lower-owner)
               (match part-result
                 [(Err message) (BuildPackageLibCode.Failed message)]
@@ -9619,8 +9672,8 @@
     (tlci-path String)
     (lib-input-transcript String)
     (lib-sources cli_svec.Vec)
-    (manifest-link-inputs build_run_core.SourceToolLinkInputs)
-    (dep-link-inputs build_run_core.SourceToolLinkInputs)
+    (manifest-link-inputs build_run_core.SourceToolNativeLink)
+    (dep-link-inputs build_run_core.SourceToolNativeLink)
     (emit-entry bool)
     (compile-cfgs cfg_core.CompilerCfgSnapshot)
     (announce bool)
@@ -9628,6 +9681,8 @@
     (graph-roots cli_svec.Vec)
     ;; The graph root's debug, which its stdlib providers read (#11970).
     (root-debug bool)
+    ;; Whether the archive carries its source stdlib providers (#12395).
+    (embed-providers bool)
     (invocation cli_option.CompilerInvocationPaths)
     (interface-only bool)
     (validation-deps load.CompilerPkgDeps)
@@ -10019,7 +10074,10 @@
               (string.eq
                 (string.substring-view (& text) 0 base)
                 (& request.lib-input-transcript))
-              (build-package-transcript-sources-unchanged? (& text) base)))]))))
+              (build-package-transcript-sources-unchanged? (& text) base)
+              (build-package-lib-providers-fit?
+                (& text)
+                request.embed-providers)))]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10158,7 +10216,8 @@
                             (& request.artifact-path)))
                         (match (& request.target)
                           [(Windows) true]
-                          [(Linux) false]))
+                          [(Linux) false])
+                        request.embed-providers)
                         [(Fresh digest members)
                           (if (build-package-lint-stamp-replayed!
                             (& request.artifact-path)
@@ -10279,11 +10338,11 @@
                         (build-package-print-failure failure)
                         (return (ObservedLive (Finished 1) scope))]
                       [(Ok _) unit])]
-                  [metadata-link-inputs : build_run_core.SourceToolLinkInputs
+                  [metadata-link-inputs : build_run_core.SourceToolNativeLink
                     (build_run_core.source-tool-link-inputs-from-decls
                       (& decls)
                       (& paths))]
-                  [effective-link-inputs : build_run_core.SourceToolLinkInputs
+                  [effective-link-inputs : build_run_core.SourceToolNativeLink
                     (build-package-effective-link-inputs
                       (& request.manifest-link-inputs)
                       (& metadata-link-inputs)
@@ -10342,7 +10401,7 @@
     [manifest : load.CompilerPkgManifest]
     [node : BuildPackageNodeConfig]
     [graph-options : (& cli_option.CliCompileOptions)]
-    [dep-link-inputs : build_run_core.SourceToolLinkInputs]
+    [dep-link-inputs : build_run_core.SourceToolNativeLink]
     [catalog-deps : load.CompilerPkgDepList]
     [producer-identity : String]
     [announce : bool]
@@ -10401,7 +10460,7 @@
     [manifest : load.CompilerPkgManifest]
     [node : BuildPackageNodeConfig]
     [graph-options : (& cli_option.CliCompileOptions)]
-    [dep-link-inputs : build_run_core.SourceToolLinkInputs]
+    [dep-link-inputs : build_run_core.SourceToolNativeLink]
     [catalog-deps : load.CompilerPkgDepList]
     [producer-identity : String]
     [announce : bool]
@@ -10437,6 +10496,15 @@
           [(ValidateRoot _) true]
           [(ValidateAcquired)
             (not (build-package-declares-test-only? (& manifest.deps)))])]
+      ;; A library built as the command root is the final artifact: no bin
+      ;; re-links its source stdlib providers, so its archive carries them
+      ;; (#12395).
+      [embed-providers : bool
+        (and
+          (build-package-kind-lib? manifest.kind)
+          (match (& validation)
+            [(ValidateRoot _) true]
+            [(ValidateAcquired) false]))]
       [validation-deps : load.CompilerPkgDeps
         (match validation
           [(ValidateRoot deps) deps]
@@ -10584,14 +10652,12 @@
                     [(Ok transcript) transcript])])
               "")]
           (let
-            [manifest-link-inputs : build_run_core.SourceToolLinkInputs
+            [manifest-link-inputs : build_run_core.SourceToolNativeLink
               (build_run_core.build-package-manifest-link-inputs
                 (& manifest.link)
                 (& manifest-dir)
-                (&
-                  (build_run_core.build-package-link-owner
-                    (& manifest.name)
-                    (& manifest-path)))
+                (& manifest.name)
+                (& manifest-path)
                 target)]
             [emit-entry : bool (build-package-kind-entry? kind)]
             [invocation : cli_option.CompilerInvocationPaths
@@ -10630,6 +10696,7 @@
                       (and graph-options.has-debug graph-options.debug)))
                   (cli_svec.clone-vec (& graph-options.stdlib-roots))
                   graph-options.debug
+                  embed-providers
                   invocation
                   interface-only
                   validation-deps
@@ -10648,7 +10715,7 @@
     [_manifest : load.CompilerPkgManifest]
     [_node : BuildPackageNodeConfig]
     [_graph-options : (& cli_option.CliCompileOptions)]
-    [_dep-link-inputs : build_run_core.SourceToolLinkInputs]
+    [_dep-link-inputs : build_run_core.SourceToolNativeLink]
     [_catalog-deps : load.CompilerPkgDepList]
     [_producer-identity : String]
     [_announce : bool]
@@ -11568,7 +11635,7 @@
   [has-output : bool]
   [resolved : load.ResolvedCompilerConfig]
   [paths : (& cli_option.CompilerInvocationPaths)]
-  [link-inputs : build_run_core.SourceToolLinkInputs])
+  [link-inputs : build_run_core.SourceToolNativeLink])
   (:cold) : i64
   (let
     [target : be_state.CompilerBackendTarget
@@ -11614,7 +11681,7 @@
   [source : String]
   [resolved : load.ResolvedCompilerConfig]
   [paths : (& cli_option.CompilerInvocationPaths)]
-  [link-inputs : build_run_core.SourceToolLinkInputs]
+  [link-inputs : build_run_core.SourceToolNativeLink]
   [action : BuildSourceAction])
   (:cold) : i64
   (let
@@ -11747,12 +11814,12 @@
     inputs))
 
 (define (build-package-graph-session
-  [paths : (& cli_option.CompilerInvocationPaths)]
+  [options : (&mut cli_option.CliCompileOptions)]
   [manifest-path : (& str)]
   [manifest : (& load.CompilerPkgManifest)]
   [nodes : (& BuildPackageGraphNodeVec)]) : load.CompilerCommandSession
-  (load.compiler-command-session-enter-with-manifests
-    paths
+  (build_run_core.source-tool-enter-package-session!
+    options
     (build-package-graph-manifest-inputs manifest-path manifest nodes)))
 
 (defstruct BuildPackageGraphGuard
@@ -11982,7 +12049,7 @@
           [(Ok graph)
             (load.compiler-command-session-finish
               (build-package-graph-session
-                (& graph-options.paths)
+                (&mut graph-options)
                 (& normalized-path)
                 (& resolved-manifest)
                 (& graph.order))
@@ -12209,7 +12276,7 @@
     [has-source : bool false]
     [output : String ""]
     [has-output : bool false]
-    [link-inputs : build_run_core.SourceToolLinkInputs
+    [link-inputs : build_run_core.SourceToolNativeLink
       (build_run_core.source-tool-link-inputs-empty)]
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
     (while (cli_option.cli-args-next! (&mut args))
@@ -12404,7 +12471,7 @@
           [(Ok graph)
             (load.compiler-command-session-finish
               (build-package-graph-session
-                (& graph-options.paths)
+                (&mut graph-options)
                 (& normalized-path)
                 (& resolved-manifest)
                 (& graph.order))
