@@ -42981,8 +42981,7 @@ entry:
   return %0
 }"]
                   [(= kind 1)
-                    ;; All word reads are simultaneously live before the summation. The last
-                    ;; ones are added first, so each of those reads its cell at the add.
+                    ;; All word reads are simultaneously live before the summation.
                     "function @read() -> u64 vars 39 {
 entry:
   %0 = load &@subject : u64
@@ -43005,25 +43004,25 @@ entry:
   %17 = load &@subject : u64
   %18 = load &@subject : u64
   %19 = load &@subject : u64
-  %20 = add %19, %18 : u64
-  %21 = add %20, %17 : u64
-  %22 = add %21, %16 : u64
-  %23 = add %22, %15 : u64
-  %24 = add %23, %14 : u64
-  %25 = add %24, %13 : u64
-  %26 = add %25, %12 : u64
-  %27 = add %26, %11 : u64
-  %28 = add %27, %10 : u64
-  %29 = add %28, %9 : u64
-  %30 = add %29, %8 : u64
-  %31 = add %30, %7 : u64
-  %32 = add %31, %6 : u64
-  %33 = add %32, %5 : u64
-  %34 = add %33, %4 : u64
-  %35 = add %34, %3 : u64
-  %36 = add %35, %2 : u64
-  %37 = add %36, %1 : u64
-  %38 = add %37, %0 : u64
+  %20 = add %0, %1 : u64
+  %21 = add %20, %2 : u64
+  %22 = add %21, %3 : u64
+  %23 = add %22, %4 : u64
+  %24 = add %23, %5 : u64
+  %25 = add %24, %6 : u64
+  %26 = add %25, %7 : u64
+  %27 = add %26, %8 : u64
+  %28 = add %27, %9 : u64
+  %29 = add %28, %10 : u64
+  %30 = add %29, %11 : u64
+  %31 = add %30, %12 : u64
+  %32 = add %31, %13 : u64
+  %33 = add %32, %14 : u64
+  %34 = add %33, %15 : u64
+  %35 = add %34, %16 : u64
+  %36 = add %35, %17 : u64
+  %37 = add %36, %18 : u64
+  %38 = add %37, %19 : u64
   return %38
 }"]
                   [else
@@ -43064,7 +43063,7 @@ entry:
                       [_ unit]))
                   (test.assert-true
                     (and (> registers 0) (> reloads 0))
-                    "a load read at its use must keep its original address"))]))
+                    "register pressure must rematerialize a load through its original address"))]))
           (match (compiler-backend-test-emit-program-with-state
             state
             (be_state.CompilerBackendTarget.Linux)

@@ -7627,23 +7627,24 @@
             written-refused?
             written-load-refused?))))))
 
-;; Whether the allocator folds the cell load into `%1` of `body` is `want`.
+;; Whether the allocator marks the cell read into `%1` of `body` as `want`: 1 folds, 2
+;; moves to its use if spilled, 0 stays.
 (cfg
   test
   (define (compiler-reg-cell-fold-is?
     [label : String]
     [body : String]
-    [want : bool]) : bool
+    [want : i64]) : bool
     (let
       [func : ir.CompilerIrFunction
         (irt.func
           (str_cat.str-cat
-            "function @f(p=%0:i64) -> i64 vars 8 {\nentry:\n"
+            "function @f(p=%0:i64) -> i64 vars 25 {\nentry:\n"
             body
             "\n}"))]
       [folded : (__tl_dyn-array i64)
         (reg.compiler-reg-folded-cell-loads (& func))]
-      [got : bool (reg.compiler-reg-marked? (& folded) 1)]
+      [got : i64 (reg.compiler-reg-mark (& folded) 1)]
       (unless (= got want) (io.eprintln "cell fold: {}" (& label)))
       (= got want))))
 
@@ -7662,77 +7663,93 @@
         (for [row
           (array
             (compiler-reg-cell-fold-is?
+              "moves: one use far below"
+              "%1 = load &@foreign : i64\n%2 = mul %0, 7 : i64\n%3 = mul %2, 7 : i64\n%4 = mul %3, 7 : i64\n%5 = mul %4, 7 : i64\n%6 = mul %5, 7 : i64\n%7 = mul %6, 7 : i64\n%8 = mul %7, 7 : i64\n%9 = mul %8, 7 : i64\n%10 = mul %9, 7 : i64\n%11 = mul %10, 7 : i64\n%12 = mul %11, 7 : i64\n%13 = mul %12, 7 : i64\n%14 = mul %13, 7 : i64\n%15 = mul %14, 7 : i64\n%16 = mul %15, 7 : i64\n%17 = mul %16, 7 : i64\n%18 = mul %17, 7 : i64\n%19 = mul %18, 7 : i64\n%20 = mul %19, 7 : i64\n%21 = mul %20, 7 : i64\n%22 = mul %21, 7 : i64\n%23 = mul %22, 7 : i64\n%24 = sub %23, %1 : i64\nreturn %24"
+              2)
+            (compiler-reg-cell-fold-is?
+              "moves: a hidden read, one use in a cast"
+              "%1 = mov @foreign : i64\n%2 = cast %1 : i64 to f64\n%3 = cast %2 : f64 to i64\nreturn %3"
+              2)
+            (compiler-reg-cell-fold-is?
+              "stays: a hidden read, a store before its use"
+              "%1 = mov @foreign : i64\nstore_ptr %0, 3 : i64\n%2 = cast %1 : i64 to f64\n%3 = cast %2 : f64 to i64\nreturn %3"
+              0)
+            (compiler-reg-cell-fold-is?
+              "stays: a hidden read with two uses"
+              "%1 = mov @foreign : i64\n%2 = mul %0, %1 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
+              0)
+            (compiler-reg-cell-fold-is?
               "folds: one use"
               "%1 = load &@written : i64\n%2 = mul %0, 7 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
-              true)
+              1)
             (compiler-reg-cell-fold-is?
               "folds: a cell of another object, one use"
               "%1 = load &@foreign : i64\n%2 = mul %0, 7 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
-              true)
+              1)
             (compiler-reg-cell-fold-is?
               "folds: two uses of a cell nothing writes"
               "%1 = load &@kept : i64\n%2 = mul %0, %1 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
-              true)
+              1)
             (compiler-reg-cell-fold-is?
               "folds: own float"
               "%1 = load &@own_float : f64\n%2 = cast %0 : i64 to f64\n%3 = sub %2, %1 : f64\n%4 = cast %3 : f64 to i64\nreturn %4"
-              true)
+              1)
             (compiler-reg-cell-fold-is?
               "folds: index of a check, its last use"
               "%1 = load &@written : i64\nbounds_check %1, 8 message \"ok\"\nreturn %0"
-              true)
+              1)
             (compiler-reg-cell-fold-is?
               "stays: two uses of a written cell"
               "%1 = load &@written : i64\n%2 = mul %0, %1 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: two uses of another object's cell"
               "%1 = load &@foreign : i64\n%2 = mul %0, %1 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: a use behind the check that saw it"
               "%1 = load &@kept : i64\nbounds_check %1, 8 message \"ok\"\n%3 = sub %0, %1 : i64\nreturn %3"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: a store of the cell between"
               "%1 = load &@written : i64\nstore @written, %0 : i64\n%3 = sub %0, %1 : i64\nreturn %3"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: a store through a pointer between"
               "%1 = load &@written : i64\nstore_ptr %0, 3 : i64\n%3 = sub %0, %1 : i64\nreturn %3"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: a call between"
               "%1 = load &@written : i64\n%2 = call main() : unit\n%3 = sub %0, %1 : i64\nreturn %3"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: one instruction reads it twice"
               "%1 = load &@written : i64\n%3 = mul %1, %1 : i64\nreturn %3"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: a divisor is checked, then used"
               "%1 = load &@written : i64\n%3 = div %0, %1 : i64\nreturn %3"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: a use in another block"
               "%1 = load &@written : i64\njump next\nnext:\n%3 = sub %0, %1 : i64\nreturn %3"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: two definitions"
               "%1 = load &@written : i64\n%3 = sub %0, %1 : i64\n%1 = mov 4 : i64\nreturn %3"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: a float of another object"
               "%1 = load &@foreign_float : f64\n%2 = cast %0 : i64 to f64\n%3 = sub %2, %1 : f64\n%4 = cast %3 : f64 to i64\nreturn %4"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: a narrow cell"
               "%1 = load &@narrow : i32\n%2 = cast %0 : i64 to i32\n%3 = sub %2, %1 : i32\n%4 = cast %3 : i32 to i64\nreturn %4"
-              false)
+              0)
             (compiler-reg-cell-fold-is?
               "stays: the first word of an aggregate, read twice"
               "%1 = load &@pair : i64\n%2 = mul %0, %1 : i64\n%3 = sub %2, %1 : i64\nreturn %3"
-              false))]
+              0))]
           (unless row (set! ok false)))
         (reg.compiler-reg-frozen-globals-begin!)
         ok))))

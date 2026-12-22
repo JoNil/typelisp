@@ -13843,7 +13843,7 @@
             compiler-reg-own-aggregate)))]
     [_ (compiler-reg-remat-recompute-literal? value ty)]))
 
-;; Whether the cell `name`, read at type `ty`, may be read again at any later use.
+;; Whether the cell `name`, read at type `ty`, may be read again at every later use.
 ;; A function without a write of its own proves nothing here: another thread, or
 ;; another object, can write a cell between two reads (#12603).
 (define (compiler-reg-remat-cell? [name : i64] [ty : (& ast.AstType)]) : bool
@@ -14011,7 +14011,45 @@
         true)]
     [_ false]))
 
-;; 1 at each var whose cell load folds; empty when the function has none.
+;; How far apart a cell read and its use are looked for when the value is spilled.
+(define compiler-reg-cell-move-window : i64
+  256)
+
+;; Whether the word `instrs[at]` reads from a global's cell, if it gets no register,
+;; can be read at its use: its only one, in this block, with no write of memory
+;; before it. That moves one read, which is right for any cell. The use may read
+;; its operand once only, as in compiler-reg-cell-operand-ok?.
+(define (compiler-reg-cell-read-moves?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [at : i64]
+  [use-counts : (& (__tl_dyn-array i64))]
+  [def-counts : (& (__tl_dyn-array i64))]) : bool
+  (match (ir.compiler-ir-instr-seq-borrow instrs at)
+    [(or (Load dst (GlobalAddr _) ty) (Mov dst (Global _) ty))
+      (and
+        (compiler-reg-remat-word-int-type? ty)
+        (compiler-reg-sv-single-def? def-counts dst)
+        (= (array-ref use-counts dst) 1)
+        (let
+          [end : i64
+            (if (< instrs.len (+ at 1 compiler-reg-cell-move-window))
+              instrs.len
+              (+ at 1 compiler-reg-cell-move-window))]
+          [use : i64 (compiler-reg-clean-use-after instrs at end dst)]
+          (and
+            (>= use 0)
+            (match (ir.compiler-ir-instr-seq-borrow instrs use)
+              [(Cast _ _ _ _) true]
+              [_
+                (compiler-reg-cell-operand-ok?
+                  (ir.compiler-ir-instr-seq-borrow instrs use)
+                  dst
+                  false
+                  true)]))))]
+    [_ false]))
+
+;; 1 at each var whose cell load folds, 2 at each whose read may move to its use if
+;; the var is spilled; empty when the function has neither.
 (define (compiler-reg-folded-cell-loads [func : (& ir.CompilerIrFunction)]) : (__tl_dyn-array
     i64)
   (let
@@ -14029,27 +14067,39 @@
                 (match (ir.compiler-ir-block-seq-borrow seq b)
                   [(Block _ instrs)
                     (for [at (iterator.range 0 instrs.len)]
-                      (when
-                        (compiler-reg-cell-load-folds?
-                          instrs
-                          at
-                          (& uses)
-                          (& defs))
+                      (let
+                        [mark : i64
+                          (cond
+                            [(compiler-reg-cell-load-folds?
+                                instrs
+                                at
+                                (& uses)
+                                (& defs))
+                              1]
+                            [(compiler-reg-cell-read-moves?
+                                instrs
+                                at
+                                (& uses)
+                                (& defs))
+                              2]
+                            [else 0])]
                         (when
-                          (= (array-length out) 0)
-                          (set! out (__tl_make-array i64 vars)))
-                        (set!
-                          (array-ref
-                            out
-                            (ir.compiler-ir-instr-dst
-                              (ir.compiler-ir-instr-seq-borrow instrs at)))
-                          1)))])))])])
+                          (!= mark 0)
+                          (when
+                            (= (array-length out) 0)
+                            (set! out (__tl_make-array i64 vars)))
+                          (set!
+                            (array-ref
+                              out
+                              (ir.compiler-ir-instr-dst
+                                (ir.compiler-ir-instr-seq-borrow instrs at)))
+                            mark))))])))])])
     out))
 
-(define (compiler-reg-marked?
-  [marks : (& marks (__tl_dyn-array i64))]
-  [var : i64]) : bool
-  (and (>= var 0) (< var (array-length marks)) (= (array-ref marks var) 1)))
+(define (compiler-reg-mark [marks : (& marks (__tl_dyn-array i64))] [var : i64]) : i64
+  (if (and (>= var 0) (< var (array-length marks)))
+    (array-ref marks var)
+    0))
 
 ;; `vars` and each var marked 1 in `marks`.
 (define (compiler-reg-live-set-insert-marked
@@ -14064,7 +14114,7 @@
     out))
 
 ;; Record the recompute home of each eligible single-definition move or load. The
-;; loads marked in `folded` are eligible by their uses.
+;; cell reads marked in `folded` are eligible by their uses.
 (define (compiler-reg-collect-remat-seq!
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [def-counts : (& def-counts (__tl_dyn-array i64))]
@@ -14079,7 +14129,9 @@
           ;; flags[dst]: 0 = not remat, 1 = remat, 2 = poisoned (address-taken,
           ;; must keep a real slot). A poisoned var never becomes remat.
           (when
-            (if (if (compiler-reg-remat-recompute-value? (& value) (& ty))
+            (if (if (or
+              (!= (compiler-reg-mark folded dst) 0)
+              (compiler-reg-remat-recompute-value? (& value) (& ty)))
               (compiler-reg-sv-single-def? def-counts dst)
               false)
               (if (>= dst 0)
@@ -14097,7 +14149,7 @@
             [(GlobalAddr name)
               (when
                 (if (if (or
-                  (compiler-reg-marked? folded dst)
+                  (!= (compiler-reg-mark folded dst) 0)
                   (compiler-reg-remat-cell? name (& ty)))
                   (compiler-reg-sv-single-def? def-counts dst)
                   false)
@@ -14192,7 +14244,7 @@
         (when
           (or
             (compiler-reg-assignment-table-is-spill? assignments v)
-            (compiler-reg-marked? folded v))
+            (= (compiler-reg-mark folded v) 1))
           (compiler-reg-trace-note! v (compiler-reg-trace-reason-remat))
           (let
             [_ins : CompilerRegAssignmentTable
@@ -32505,7 +32557,7 @@
   (group-seed live.CompilerLiveI64Set)
   (has-vector-mask? bool)
   (has-binop? bool)
-  ;; 1 at each var whose cell load its uses read in place.
+  ;; compiler-reg-folded-cell-loads.
   (folded (__tl_dyn-array i64)))
 
 (define (compiler-reg-plan-scan-function
@@ -32582,7 +32634,7 @@
                                 (&mut storage-buf)
                                 var-words
                                 src)]
-                            [(Load _ (GlobalAddr _) _)
+                            [(or (Load _ (GlobalAddr _) _) (Mov _ (Global _) _))
                               (set! has-cell-load? true)]
                             [(Pack dst _ _)
                               (compiler-reg-bit-builder-set!
