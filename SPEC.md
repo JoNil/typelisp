@@ -5650,9 +5650,9 @@ by-value read therefore never manufactures an untracked owning alias of
 mutable global storage. `extern` and raw static storage remain governed by
 their unsafe C boundary rather than this safe ordinary-global rule.
 
-While a reference derived from an ordinary global remains live, safe code
-cannot call a function that may assign, mutate, mutably borrow or take the
-address of that global. This includes transitive calls, recursion, later
+While a reference derived from a global, an `extern` value included, remains
+live, safe code cannot call a function that may assign, mutate, mutably borrow
+(a mutable subview is such a borrow) or take the address of that global. This includes transitive calls, recursion, later
 arguments, borrowed `match` scrutinees, automatic immutable borrows, and
 cleanup calls. A borrowed temporary is cleaned up after its call: ended
 call-argument loans permit cleanup, while returned references and live borrows
@@ -5662,13 +5662,18 @@ labels the original borrow. Writes only through an explicit `&mut` parameter
 retain the ordinary exclusivity rules; by-value Copy reads and calls that
 write a different global remain allowed.
 
-Direct callees use their transitive global write effects. A call through a
-function value or closure conservatively uses every function and lambda
-whose value is taken anywhere in the checked program. A package is checked
-against its own source globals. Dependency interfaces expose functions and
-types, not global places; a function with an unavailable package body also
-conservatively includes consumer callbacks. Raw `extern` calls remain the
-unsafe boundary. These rules do not change task-thread sharing (§6.5).
+Direct callees use their transitive global write and read effects. A call
+through a function value or closure conservatively uses every function and
+lambda of its type whose value is taken anywhere in the checked program.
+Package boundaries do not change the verdict. A dependency's interface names
+the globals its functions write and read, and those functions that may call a
+function value. It also names each borrow of a global that a body of the
+dependency holds across such a call, with the types called. The program that
+uses the dependency checks its own functions and lambdas of those types
+against these borrows, whether or not it calls the borrowing function. E0222
+then points at the function or lambda or, for a function of a dependency and a
+`defdispatch`, at an expression that takes its value. Raw `extern` calls remain
+the unsafe boundary. These rules do not change task-thread sharing (§6.5).
 
 **Move sites.** The checker treats these by-value positions as moves for
 move-only values and as copies for copyable values:

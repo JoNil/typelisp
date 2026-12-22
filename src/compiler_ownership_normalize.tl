@@ -10499,6 +10499,12 @@
                             state
                             (array-ref state.body.loans loan).place)
                           (array-ref state.probe-targets index))
+                        ;; Only an exclusive loan excludes a read.
+                        (or
+                          (<
+                            (array-ref state.probe-globals index)
+                            state.global-writes.read-base)
+                          (array-ref state.body.loans loan).exclusive?)
                         (own.ownership-loan-live? (& liveness) point loan))
                       ;; The borrow reaches the probe: earlier in its block,
                       ;; or in a block with a path of edges to it.

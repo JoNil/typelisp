@@ -135,6 +135,7 @@ cli_transcripts_files() {
                 tests/cli/public-prebuilt-lazy-roots.cases \
                 tests/cli/public-prebuilt-lazy-rows.cases \
                 tests/cli/public-prebuilt-module-calls.cases \
+                tests/cli/public-c415-lent-globals.cases \
                 tests/cli/public-prebuilt-runtime-ownership.cases \
                 tests/cli/public-prebuilt-runtime-call-identity.cases \
                 tests/cli/public-prebuilt-module-id-policy.cases \

@@ -1243,6 +1243,8 @@
   (arena-call-set-base i64)
   ;; The slot of each projected record's `assumed-call-set`.
   (arena-assumed tli_i64_vec.Vec)
+  ;; Every projected record's `borrowed-calls`, as slots of the facts' sets.
+  (borrowed-calls tli_i64_vec.Vec)
   ;; Every projected record's `global-write-sets`, each symbol interned once,
   ;; and the slot of row 0 of the record being projected.
   (write-sets write_set_vec.Vec)
@@ -1278,6 +1280,7 @@
     (call_type_vec.new)
     (archive_symbols_vec.new)
     0
+    (tli_i64_vec.new)
     (tli_i64_vec.new)
     (write_set_vec.new)
     0))
@@ -2963,7 +2966,16 @@
             (TliHydratedGlobalWrite
               (tli-hydrate-name (& (array-ref (deref set) k).symbol))
               (array-ref (deref set) k).flags)))
-        (write_set_vec.push-ref! (&mut facts.write-sets) out)))))
+        (write_set_vec.push-ref! (&mut facts.write-sets) out)))
+    (for [i (iterator.range 0 (array-length record.borrowed-calls))]
+      (let
+        [slot (array-ref record.borrowed-calls i)]
+        (tli_i64_vec.push-ref!
+          (&mut facts.borrowed-calls)
+          (cond
+            [(< slot 0) -1]
+            [(= (% i 2) 0) (+ facts.write-set-base slot)]
+            [else (+ facts.arena-call-set-base slot)]))))))
 
 (define (tli-demand-cleanup!
   [facts : (&mut TliHydratedFacts)]
