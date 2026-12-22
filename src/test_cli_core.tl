@@ -168,7 +168,7 @@
 ;; `tltest-run-from` a provider; a provider reports its own failure.
 (defenum ResultTlTestPackageLinkInputs
   (:must-use)
-  (Ok build_run_core.SourceToolLinkInputs)
+  (Ok build_run_core.SourceToolNativeLink)
   (Failed))
 
 (define (tltest-package-link-inputs-none
@@ -196,7 +196,7 @@
       pkg_profile.PackageProfile
       be_state.CompilerBackendTarget
       ResultTlTestPackageLinkInputs))
-  (package-link-inputs build_run_core.SourceToolLinkInputs))
+  (package-link-inputs build_run_core.SourceToolNativeLink))
 
 (defenum TestOutputPolicy
   (Failures)
@@ -5586,7 +5586,7 @@
           (let
             [hydrated-ir : ir.CompilerIrProgram
               (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
-            [link-inputs : build_run_core.SourceToolLinkInputs
+            [link-inputs : build_run_core.SourceToolNativeLink
               (build_run_core.source-tool-link-inputs-with-hydrated-archives
                 (build_run_core.clone-source-tool-link-inputs
                   (& invocation.compiler.package-link-inputs)))]
@@ -7977,7 +7977,7 @@
                   (let
                     [hydrated-ir : ir.CompilerIrProgram
                       (tltest-hydrate-and-finish-tli-serial! ir opt-level)]
-                    [link-inputs : build_run_core.SourceToolLinkInputs
+                    [link-inputs : build_run_core.SourceToolNativeLink
                       (build_run_core.source-tool-link-inputs-with-hydrated-archives
                         (build_run_core.clone-source-tool-link-inputs
                           (& invocation.compiler.package-link-inputs)))]
