@@ -1806,8 +1806,8 @@ checked loads and string literals of checked pointer types, frame objects
 group's pair). Copies and phis pass roots through; phis are joined by an
 optimistic fixpoint. Raw pointers, integers, casts, pointer arithmetic and
 joins with a literal arm are never evidence. An enum pointer spans only its tag
-word, because a nullary variant is an 8-byte tag global. Global extents and
-value representations are captured at program entry, before inlining, so the
+word, because the tag decides which payload words the value has. Global extents
+and value representations are captured at program entry, before inlining, so the
 priced and final pipelines see the same roots. A block holding an
 always-failing literal bounds check hoists nothing.
 

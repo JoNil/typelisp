@@ -409,7 +409,6 @@
   (gl-id-to-idx i64_map.Map)
   (ex-id-to-idx i64_map.Map)
   (fn-skip (__tl_dyn-array bool))
-  (gl-private (__tl_dyn-array bool))
   (gl-literal (__tl_dyn-array bool))
   ;; The global's cell is its inline aggregate.
   (gl-inline (__tl_dyn-array bool))
@@ -492,16 +491,11 @@
     [sid : i64 (ir.compiler-ir-symbol-id sym-id)]
     (match (i64_map.get (& tables.gl-id-to-idx) sid)
       [(LookupFound gidx)
-        (if (array-ref tables.gl-private gidx)
-          (begin
-            (unless (array-ref tables.gl-literal gidx) (set! st.ok? false))
-            (ir.compiler-ir-symbol-text sym-id))
-          (begin
-            (unless
-              (i64_map.contains? (& st.ref-gls-seen) gidx)
-              (i64_map.insert-ref! (&mut st.ref-gls-seen) gidx 1)
-              (i64_vec.push-ref! (&mut st.ref-gls) gidx))
-            (string.copy (& (array-ref tables.gl-link-syms gidx)))))]
+        (unless
+          (i64_map.contains? (& st.ref-gls-seen) gidx)
+          (i64_map.insert-ref! (&mut st.ref-gls-seen) gidx 1)
+          (i64_vec.push-ref! (&mut st.ref-gls) gidx))
+        (string.copy (& (array-ref tables.gl-link-syms gidx)))]
       [(LookupMissing)
         (match (i64_map.get (& tables.fn-id-to-idx) sid)
           [(LookupFound fidx)
@@ -1174,8 +1168,7 @@
   [whole-externs : (& ir.CompilerIrExternSeq)]
   [fn-skip : (& (__tl_dyn-array bool))]
   [fn-link-syms : (& (__tl_dyn-array String))]
-  [gl-link-syms : (& (__tl_dyn-array String))]
-  [gl-private : (& (__tl_dyn-array bool))]) : unit
+  [gl-link-syms : (& (__tl_dyn-array String))]) : unit
   (let
     [fn-count : i64 whole-functions.len]
     [gl-count : i64 whole-globals.len]
@@ -1196,7 +1189,6 @@
     [ex-id-to-idx : i64_map.Map (i64_map.with-capacity (* (+ ex-count 1) 2))]
     [fn-skip-copy : (__tl_dyn-array bool) (__tl_make-array bool fn-count)]
     [fn-links-copy : (__tl_dyn-array String) (__tl_make-array String fn-count)]
-    [gl-priv-copy : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
     [gl-lit-copy : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
     [gl-inline-copy : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
     [gl-links-copy : (__tl_dyn-array String) (__tl_make-array String gl-count)]
@@ -1232,7 +1224,6 @@
               (ir.compiler-ir-symbol-id ename)
               i))]))
     (for [i (iterator.range 0 gl-count)]
-      (set! (array-ref gl-priv-copy i) (array-ref (deref gl-private) i))
       (set!
         (array-ref gl-links-copy i)
         (string.copy (& (array-ref (deref gl-link-syms) i))))
@@ -1263,9 +1254,7 @@
                   (set! (array-ref gl-lit-copy i) true)
                   (let
                     [gsym : String
-                      (if (array-ref gl-priv-copy i)
-                        (ir.compiler-ir-symbol-text gl-name)
-                        (string.copy (& (array-ref gl-links-copy i))))]
+                      (string.copy (& (array-ref gl-links-copy i)))]
                     [gval : tli.TliCompactValue
                       (match gl-init
                         [(ir.CompilerIrValue.I64 n) (tli.TliCompactValue.I64 n)]
@@ -1303,7 +1292,6 @@
           gl-id-to-idx
           ex-id-to-idx
           fn-skip-copy
-          gl-priv-copy
           gl-lit-copy
           gl-inline-copy
           fn-links-copy
