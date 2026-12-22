@@ -4914,3 +4914,178 @@
   (smoke-loop-call-cast false true)
   (smoke-loop-call-cast true false)
   (smoke-loop-call-cast true true))
+
+(define (smoke-bounds-dom-left [func : ir.CompilerIrFunction]) : i64
+  (smoke-assert-verified (& func))
+  (let
+    [blocks (opt.opt-function-take-blocks! (&mut func))]
+    [ctx (opt.opt-cfg-context-build (& blocks))]
+    [out
+      (opt.opt-bounds-dom-blocks-with-context
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (&mut ctx)
+        (opt.opt-function-params (& func))
+        (opt.opt-function-frame (& func))
+        blocks
+        (& (ir.compiler-ir-representation-index-empty)))]
+    (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view out))))
+
+;; `%4 + 1` passed a check on the last trip. That puts `%4` below this trip's
+;; length only when the length is the same value on both.
+(define (smoke-bounds-induct-cursor
+  [above : (& str)]
+  [inside : (& str)]
+  [length : (& str)]) : i64
+  (smoke-bounds-dom-left
+    (irt.func
+      (str_cat.str-cat
+        "function @cursor(xs=%0:i64, n=%1:i64) -> i64 vars 12 {
+         entry:
+           %2 = gep %0, 1 : i64
+           "
+        above
+        "
+           jump body
+         body:
+           %4 = phi [0, entry], [%5, use] : i64
+           "
+        inside
+        "
+           %6 = gt "
+        length
+        ", 0 : i64
+           branch %6, use, exit
+         use:
+           bounds_check %4, "
+        length
+        " message \"here\"
+           %5 = add %4, 1 : i64
+           bounds_check %5, "
+        length
+        " message \"next\"
+           %7 = lt %5, %1 : i64
+           branch %7, body, exit
+         exit:
+           return %4
+       }"))))
+
+(test
+  bounds-dom-induct-length-per-trip
+  (test.assert-i64-eq
+    (smoke-bounds-induct-cursor "%3 = load %2 : i64" "" "%3")
+    1
+    "an unchanged length still retires the check at the cursor")
+  (test.assert-i64-eq
+    (smoke-bounds-induct-cursor "%3 = load %2 : i64" "%8 = mov %3 : i64" "%8")
+    1
+    "a copy of an unchanged length does too")
+  (test.assert-i64-eq
+    (smoke-bounds-induct-cursor "" "" "%1")
+    1
+    "a parameter is the same length on every trip")
+  (test.assert-i64-eq
+    (smoke-bounds-induct-cursor "" "%3 = load %2 : i64" "%3")
+    2
+    "a length loaded on every trip proves nothing about the next")
+  (test.assert-i64-eq
+    (smoke-bounds-induct-cursor "" "%3 = load %2 : i64\n%8 = mov %3 : i64" "%8")
+    2
+    "nor does a copy of one")
+  (test.assert-i64-eq
+    (smoke-bounds-induct-cursor
+      "%3 = load %2 : i64"
+      "%8 = phi [%3, entry], [%1, use] : i64"
+      "%8")
+    2
+    "nor a length that is itself a phi of the loop"))
+
+;; The inner phi sees one length per run of the inner loop, the outer phi does
+;; not: the proof goes through both.
+(define (smoke-bounds-induct-nested [entry : (& str)] [outer : (& str)]) : i64
+  (smoke-bounds-dom-left
+    (irt.func
+      (str_cat.str-cat
+        "function @nested(xs=%0:i64, n=%1:i64) -> i64 vars 12 {
+         entry:
+           %2 = gep %0, 1 : i64
+           "
+        entry
+        "
+           jump outer
+         outer:
+           %4 = phi [0, entry], [%5, next] : i64
+           "
+        outer
+        "
+           %6 = gt %3, 0 : i64
+           branch %6, inner, exit
+         inner:
+           %5 = phi [%4, outer], [%7, step] : i64
+           bounds_check %5, %3 message \"here\"
+           %8 = lt %5, %1 : i64
+           branch %8, step, next
+         step:
+           %7 = add %5, 1 : i64
+           bounds_check %7, %3 message \"next\"
+           jump inner
+         next:
+           %9 = lt %5, 9 : i64
+           branch %9, outer, exit
+         exit:
+           return %4
+       }"))))
+
+(test
+  bounds-dom-induct-length-nested
+  (test.assert-i64-eq
+    (smoke-bounds-induct-nested "%3 = load %2 : i64" "")
+    1
+    "a length above both loops holds through both phis")
+  (test.assert-i64-eq
+    (smoke-bounds-induct-nested "" "%3 = load %2 : i64")
+    2
+    "a length loaded by the outer loop is refused at the outer phi"))
+
+;; The outer edge knows %5 >= 0. That bounds a value passed through unchanged,
+;; but `%5 - k` below it may have wrapped from a negative %5.
+(define (smoke-bounds-induct-signed [step : (& str)]) : i64
+  (smoke-bounds-dom-left
+    (irt.func
+      (str_cat.str-cat
+        "function @signed(y=%0:i64, len=%1:i64, n=%2:i64) -> i64 vars 12 {
+         entry:
+           %3 = gt %1, 0 : i64
+           branch %3, sized, exit
+         sized:
+           %6 = lt %0, %1 : i64
+           branch %6, outer, exit
+         outer:
+           %4 = phi [0, sized], [%5, next] : i64
+           bounds_check %4, %1 message \"here\"
+           jump inner
+         inner:
+           %5 = phi [%0, outer], [%7, step] : i64
+           %8 = lt %4, %2 : i64
+           branch %8, step, next
+         step:
+           "
+        step
+        "
+           jump inner
+         next:
+           %9 = ge %5, 0 : i64
+           branch %9, outer, exit
+         exit:
+           return %2
+       }"))))
+
+(test
+  bounds-dom-induct-sign-of-edge
+  (test.assert-i64-eq
+    (smoke-bounds-induct-signed "%7 = mov %5 : i64")
+    0
+    "a value the inner loop leaves alone is in range")
+  (test.assert-i64-eq
+    (smoke-bounds-induct-signed "%7 = sub %5, 9223372036854775807 : i64")
+    1
+    "a difference that can wrap is not"))

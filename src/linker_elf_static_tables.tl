@@ -44,7 +44,7 @@
     (when
       (or
         (string.eq (& sym.name) "")
-        (and sym.global (!= (graph.resolved g i) i)))
+        (and sym.global (!= (graph.winner g i) i)))
       (return unit))
     (cond
       [(>= section 0)
@@ -72,7 +72,6 @@
       (le.push-u64! (&mut t.symbols) sym.size))))
 
 (define (build [g : (&mut graph.Graph)] [p : (& p layout.Plan)]) : ResultTables
-  (unless g.winners-current (return (Err "stale static ELF symbol winners")))
   (let
     [t : Tables
       (Tables

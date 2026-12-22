@@ -3,6 +3,7 @@
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_regalloc as reg)
+(import compiler_dirty_arena_test_support as dirty_support)
 (import compiler_profile_state as profile_state)
 (cfg test (import compiler_diagnostic as cdiag))
 (import compiler_abi as cabi)
@@ -1694,14 +1695,14 @@
       [initial-spilled : i64
         (compiler-reg-call-hole-spilled-value-count (& plan) count)]
       [split-res : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           (ast.ast-node-pool-reader-type-segment-bases)
           Linux
           (& func)
           (- 0 1)
           type-info
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [split-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split-res)]
       [rw : reg.CompilerRegCallSaveRewrite
@@ -5669,14 +5670,14 @@
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           func
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       (match (& sp)
         [(Split _ _ splan _ _) (test-rewritten-ir-no-interference? func splan)]))))
 
@@ -23022,14 +23023,14 @@
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types (& func))]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& func)
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-x : bool false]
@@ -23132,25 +23133,25 @@
          }")]
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [sp-c : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& f-call)
           (- 0 1)
           (compiler-reg-function-var-types (& f-call))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [p-c (reg.compiler-reg-call-hole-split-plan sp-c)]
       [le-c (reg.compiler-reg-plan-caller-save-loop-edit (& p-c))]
       [sp-a : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& f-addr)
           (- 0 1)
           (compiler-reg-function-var-types (& f-addr))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [p-a (reg.compiler-reg-call-hole-split-plan sp-a)]
       [le-a (reg.compiler-reg-plan-caller-save-loop-edit (& p-a))]
       [c-has-xmm : bool false]
@@ -23232,14 +23233,14 @@
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types (& func))]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Windows
           (& func)
           (- 0 1)
           ti
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-xmm : bool false]
@@ -23297,14 +23298,14 @@
          }")]
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [sp : reg.CompilerRegCallHoleSplit
-        (reg.compiler-reg-plan-and-split-scalar
+        (reg.compiler-reg-plan-and-split-scalar-with-ep-live
           tsb
           Linux
           (& func)
           (- 0 1)
           (compiler-reg-function-var-types (& func))
           (& (ir.compiler-ir-representation-index-empty))
-          (cdiag.compiler-advisory-sink-new))]
+          (cdiag.compiler-advisory-sink-new)).split]
       [p (reg.compiler-reg-call-hole-split-plan sp)]
       [le (reg.compiler-reg-plan-caller-save-loop-edit (& p))]
       (test.assert-true
@@ -23382,6 +23383,659 @@
           (test.assert-true
             (>= (reg.compiler-reg-assignment-table-reg-or-neg1 asgn 1) 0)
             "short-lived integer Select on-false stays register-homed for cmp+cmov fusion")]))))
+
+(define (compiler-reg-test-pattern [index : i64]) : u8
+  (if (= index 0)
+    (cast 0xA5 : u8)
+    (cast 0x01 : u8)))
+
+(define (compiler-reg-test-interval-seq-defined-eq?
+  [actual : (& actual reg.CompilerRegIntervalSeq)]
+  [expected : (& expected reg.CompilerRegIntervalSeq)]) : bool
+  (when (!= actual.len expected.len) (return false))
+  (let
+    [length : i64 actual.len]
+    (for [index (iterator.range 0 length)]
+      (let
+        [actual-index : i64
+          (dirty_support.test-checked-slot-index index length)]
+        [expected-index : i64
+          (dirty_support.test-checked-slot-index index expected.len)]
+        (when (or (< actual-index 0) (< expected-index 0)) (return false))
+        (let
+          [actual-interval : reg.CompilerRegInterval
+            (reg.compiler-reg-interval-seq-ref actual actual-index)]
+          [expected-interval : reg.CompilerRegInterval
+            (reg.compiler-reg-interval-seq-ref expected expected-index)]
+          (when
+            (or
+              (!= actual-interval.var expected-interval.var)
+              (!= actual-interval.start expected-interval.start)
+              (!= actual-interval.end expected-interval.end))
+            (return false)))))
+    true))
+
+(define (compiler-reg-test-interval-slots-contained?
+  [span : (& span dirty_support.TestDirtyArenaSpan)]
+  [seq : (& seq reg.CompilerRegIntervalSeq)]) : bool
+  (dirty_support.test-dirty-arena-contains?
+    span
+    (unsafe
+      (ptr->int (__tl_array-data seq.slots)))
+    (*
+      (array-length seq.slots)
+      (comptime (size-of (type reg.CompilerRegIntervalPacked))))))
+
+(define (compiler-reg-test-assignment-initialized [capacity : i64]) : reg.CompilerRegAssignmentTable
+  (reg.compiler-reg-assignment-table-new
+    (__tl_make-array bool capacity)
+    (__tl_make-array reg.CompilerRegLocation capacity)))
+
+(define (compiler-reg-test-assignment-items-contained?
+  [span : (& span dirty_support.TestDirtyArenaSpan)]
+  [table : reg.CompilerRegAssignmentTable]) : bool
+  (let
+    [items : (__tl_dyn-array reg.CompilerRegLocation)
+      (reg.compiler-reg-assignment-table-items table)]
+    (dirty_support.test-dirty-arena-contains?
+      span
+      (unsafe
+        (ptr->int (__tl_array-data items)))
+      (*
+        (array-length items)
+        (comptime (size-of (type reg.CompilerRegLocation)))))))
+
+(define (compiler-reg-test-assignment-defined-eq?
+  [actual : reg.CompilerRegAssignmentTable]
+  [expected : reg.CompilerRegAssignmentTable]) : bool
+  (let
+    [actual-present : (__tl_dyn-array bool)
+      (reg.compiler-reg-assignment-table-present actual)]
+    [expected-present : (__tl_dyn-array bool)
+      (reg.compiler-reg-assignment-table-present expected)]
+    [actual-length : i64 (array-length actual-present)]
+    [expected-length : i64 (array-length expected-present)]
+    [limit : i64
+      (if (> actual-length expected-length)
+        actual-length
+        expected-length)]
+    (for [index (iterator.range 0 limit)]
+      (let
+        [actual-index : i64
+          (dirty_support.test-checked-present-index index (& actual-present))]
+        [expected-index : i64
+          (dirty_support.test-checked-present-index index (& expected-present))]
+        (when (!= (>= actual-index 0) (>= expected-index 0)) (return false))
+        (when
+          (and (>= actual-index 0) (>= expected-index 0))
+          (match (reg.compiler-reg-assignment-table-lookup actual actual-index)
+            [(Some actual-location)
+              (match (reg.compiler-reg-assignment-table-lookup
+                expected
+                expected-index)
+                [(Some expected-location)
+                  (when
+                    (not
+                      (reg.compiler-reg-location-eq?
+                        (& actual-location)
+                        (& expected-location)))
+                    (return false))]
+                [(No) (return false)])]
+            [(No) (return false)]))))
+    true))
+
+(define (compiler-reg-test-live-union-slots-contained?
+  [span : (& span dirty_support.TestDirtyArenaSpan)]
+  [union : (& union reg.CompilerRegLiveUnion)]) : bool
+  (dirty_support.test-dirty-arena-contains?
+    span
+    (unsafe
+      (ptr->int (__tl_array-data union.slots)))
+    (* (array-length union.slots) (comptime (size-of (type i32))))))
+
+(define (compiler-reg-test-live-union-defined-eq?
+  [union : (& union reg.CompilerRegLiveUnion)]
+  [expected : (& expected (__tl_dyn-array i32))]
+  [count : i64]) : bool
+  (when (!= union.count count) (return false))
+  (let
+    [length : i64 (* count 3)]
+    [actual-length : i64 (array-length union.slots)]
+    [expected-length : i64 (array-length expected)]
+    (when (< actual-length length) (return false))
+    (for [index (iterator.range 0 length)]
+      (let
+        [actual-index : i64
+          (dirty_support.test-checked-slot-index index length)]
+        [expected-index : i64
+          (dirty_support.test-checked-slot-index index expected-length)]
+        (when
+          (or
+            (< actual-index 0)
+            (< expected-index 0)
+            (>= actual-index actual-length))
+          (return false))
+        (when
+          (!=
+            (cast (array-ref union.slots actual-index) : i64)
+            (cast (array-ref expected expected-index) : i64))
+          (return false))))
+    true))
+
+(define (compiler-reg-test-dirty-interval-capacity-ok? [pattern : u8]) : bool
+  (let
+    [expected : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        (reg.CompilerRegInterval 3 5 9))]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 32768 pattern)]
+    [actual : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-with-capacity 4)]
+    [initial-ok? : bool
+      (and
+        (= actual.len 0)
+        (= (array-length actual.slots) 4)
+        (compiler-reg-test-interval-slots-contained? (& span) (& actual)))]
+    [_append : unit
+      (reg.compiler-reg-interval-seq-append!
+        (&mut actual)
+        (reg.CompilerRegInterval 3 5 9))]
+    [final-ok? : bool
+      (and
+        initial-ok?
+        (compiler-reg-test-interval-slots-contained? (& span) (& actual))
+        (compiler-reg-test-interval-seq-defined-eq? (& actual) (& expected)))]
+    (dirty_support.test-dirty-arena-release (& span))
+    final-ok?))
+
+(define (compiler-reg-test-dirty-interval-growth-ok? [pattern : u8]) : bool
+  (let
+    [i1 : reg.CompilerRegInterval (reg.CompilerRegInterval 1 2 4)]
+    [i2 : reg.CompilerRegInterval (reg.CompilerRegInterval 1 6 8)]
+    [i3 : reg.CompilerRegInterval (reg.CompilerRegInterval 1 10 12)]
+    [e1 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        i1)]
+    [e2 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& e1) i2)]
+    [expected : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& e2) i3)]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 32768 pattern)]
+    [actual : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-with-capacity 2)]
+    [initial-ok? : bool
+      (compiler-reg-test-interval-slots-contained? (& span) (& actual))]
+    [_a1 : unit (reg.compiler-reg-interval-seq-append! (&mut actual) i1)]
+    [_a2 : unit (reg.compiler-reg-interval-seq-append! (&mut actual) i2)]
+    [boundary-ok? : bool
+      (and
+        (= actual.len 2)
+        (= (array-length actual.slots) 2)
+        (compiler-reg-test-interval-slots-contained? (& span) (& actual)))]
+    [_a3 : unit (reg.compiler-reg-interval-seq-append! (&mut actual) i3)]
+    [grown-ok? : bool
+      (and
+        (= actual.len 3)
+        (= (array-length actual.slots) 4)
+        (compiler-reg-test-interval-slots-contained? (& span) (& actual)))]
+    [ok? : bool
+      (and
+        initial-ok?
+        boundary-ok?
+        grown-ok?
+        (compiler-reg-test-interval-seq-defined-eq? (& actual) (& expected)))]
+    (dirty_support.test-dirty-arena-release (& span))
+    ok?))
+
+(define (compiler-reg-test-dirty-interval-prepend-ok? [pattern : u8]) : bool
+  (let
+    [head : reg.CompilerRegInterval (reg.CompilerRegInterval 2 0 1)]
+    [i1 : reg.CompilerRegInterval (reg.CompilerRegInterval 2 2 4)]
+    [i2 : reg.CompilerRegInterval (reg.CompilerRegInterval 2 6 8)]
+    [i3 : reg.CompilerRegInterval (reg.CompilerRegInterval 2 9 12)]
+    [r1 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        i1)]
+    [rest : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& r1) i2)]
+    [c1 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        i1)]
+    [rest-copy : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& c1) i2)]
+    [p1 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        head)]
+    [p2 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& p1) i1)]
+    [prepend-expected : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& p2) i2)]
+    [append-expected : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& rest) i3)]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 32768 pattern)]
+    [prepended : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-prepend head (& rest))]
+    [prepend-contained? : bool
+      (compiler-reg-test-interval-slots-contained? (& span) (& prepended))]
+    [appended : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& rest) i3)]
+    [append-contained? : bool
+      (compiler-reg-test-interval-slots-contained? (& span) (& appended))]
+    [ok? : bool
+      (and
+        prepend-contained?
+        append-contained?
+        (= prepended.len 3)
+        (= (array-length prepended.slots) 4)
+        (= appended.len 3)
+        (= (array-length appended.slots) 3)
+        (= rest.len 2)
+        (compiler-reg-test-interval-seq-defined-eq?
+          (& prepended)
+          (& prepend-expected))
+        (compiler-reg-test-interval-seq-defined-eq?
+          (& appended)
+          (& append-expected))
+        (compiler-reg-test-interval-seq-defined-eq? (& rest) (& rest-copy)))]
+    (dirty_support.test-dirty-arena-release (& span))
+    ok?))
+
+(define (compiler-reg-test-dirty-interval-holes-ok? [pattern : u8]) : bool
+  (let
+    [seg1 : reg.CompilerRegInterval (reg.CompilerRegInterval 7 0 10)]
+    [seg2 : reg.CompilerRegInterval (reg.CompilerRegInterval 7 14 14)]
+    [segs1 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        seg1)]
+    [segs : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& segs1) seg2)]
+    [h1 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 2 3)]
+    [h2 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 5 7)]
+    [h3 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 14 15)]
+    [hs1 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        h1)]
+    [hs2 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& hs1) h2)]
+    [holes : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& hs2) h3)]
+    [empty-holes : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-empty)]
+    [r1 : reg.CompilerRegInterval (reg.CompilerRegInterval 7 0 2)]
+    [r2 : reg.CompilerRegInterval (reg.CompilerRegInterval 7 3 5)]
+    [r3 : reg.CompilerRegInterval (reg.CompilerRegInterval 7 7 10)]
+    [re1 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        r1)]
+    [re2 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& re1) r2)]
+    [expected : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& re2) r3)]
+    [base1 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 2 4)]
+    [base2 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 8 10)]
+    [b1 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        base1)]
+    [base : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& b1) base2)]
+    [m1 : reg.CompilerRegInterval (reg.CompilerRegInterval 0 5 7)]
+    [me1 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        base1)]
+    [me2 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& me1) m1)]
+    [merge-expected : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append (& me2) base2)]
+    [orig : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        (reg.CompilerRegInterval 0 0 10))]
+    [hp : reg.CompilerRegCallHolePlan
+      (reg.CompilerRegCallHolePlan
+        (__tl_make-array i64 1)
+        (__tl_make-array i64 1)
+        (__tl_make-array i64 1)
+        (__tl_make-array i64 1)
+        0
+        (__tl_make-array i64 2)
+        (__tl_make-array i64 2)
+        (__tl_make-array i64 2)
+        (__tl_make-array i64 2)
+        2)]
+    [_hp0 : unit
+      (begin
+        (set! (array-ref hp.hole-lo 0) 4)
+        (set! (array-ref hp.hole-hi 0) 5)
+        (set! (array-ref hp.hole-sel 0) 0)
+        (set! (array-ref hp.hole-lo 1) 0)
+        (set! (array-ref hp.hole-hi 1) 1)
+        (set! (array-ref hp.hole-sel 1) 1))]
+    [ce0 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        (reg.CompilerRegInterval 7 0 4))]
+    [call-expected : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& ce0)
+        (reg.CompilerRegInterval 7 5 10))]
+    [p-orig : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        (reg.CompilerRegInterval 0 0 6))]
+    [pe0 : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& (reg.compiler-reg-interval-seq-empty))
+        (reg.CompilerRegInterval 7 0 0))]
+    [param-expected : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-append
+        (& pe0)
+        (reg.CompilerRegInterval 7 1 6))]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 32768 pattern)]
+    [punched : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-subtract-holes (& segs) (& holes) 7)]
+    [cloned : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-subtract-holes (& segs) (& empty-holes) 7)]
+    [merged : reg.CompilerRegIntervalSeq (reg.reg-lr-merge-seg (& base) 5 7)]
+    [merged-clone : reg.CompilerRegIntervalSeq
+      (reg.reg-lr-merge-seg (& base) 5 5)]
+    [call-sub : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-call-hole-subtract-segments (& orig) (& hp) 0 7 false)]
+    [param-sub : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-call-hole-subtract-segments (& p-orig) (& hp) 1 7 true)]
+    [ok? : bool
+      (and
+        (compiler-reg-test-interval-slots-contained? (& span) (& punched))
+        (compiler-reg-test-interval-slots-contained? (& span) (& cloned))
+        (compiler-reg-test-interval-slots-contained? (& span) (& merged))
+        (compiler-reg-test-interval-slots-contained? (& span) (& merged-clone))
+        (compiler-reg-test-interval-slots-contained? (& span) (& call-sub))
+        (compiler-reg-test-interval-slots-contained? (& span) (& param-sub))
+        (compiler-reg-test-interval-seq-defined-eq? (& punched) (& expected))
+        (compiler-reg-test-interval-seq-defined-eq? (& cloned) (& segs))
+        (compiler-reg-test-interval-seq-defined-eq?
+          (& merged)
+          (& merge-expected))
+        (compiler-reg-test-interval-seq-defined-eq? (& merged-clone) (& base))
+        (compiler-reg-test-interval-seq-defined-eq?
+          (& call-sub)
+          (& call-expected))
+        (compiler-reg-test-interval-seq-defined-eq?
+          (& param-sub)
+          (& param-expected)))]
+    (dirty_support.test-dirty-arena-release (& span))
+    ok?))
+
+(define (compiler-reg-test-dirty-live-union-ok? [pattern : u8]) : bool
+  (let
+    [expected : (__tl_dyn-array i32) (__tl_make-array i32 15)]
+    [_e0 : unit (set! (array-ref expected 0) (cast 2 : i32))]
+    [_e1 : unit (set! (array-ref expected 1) (cast 4 : i32))]
+    [_e2 : unit (set! (array-ref expected 2) (cast 4 : i32))]
+    [_e3 : unit (set! (array-ref expected 3) (cast 6 : i32))]
+    [_e4 : unit (set! (array-ref expected 4) (cast 9 : i32))]
+    [_e5 : unit (set! (array-ref expected 5) (cast 9 : i32))]
+    [_e6 : unit (set! (array-ref expected 6) (cast 10 : i32))]
+    [_e7 : unit (set! (array-ref expected 7) (cast 12 : i32))]
+    [_e8 : unit (set! (array-ref expected 8) (cast 12 : i32))]
+    [_e9 : unit (set! (array-ref expected 9) (cast 14 : i32))]
+    [_e10 : unit (set! (array-ref expected 10) (cast 20 : i32))]
+    [_e11 : unit (set! (array-ref expected 11) (cast 20 : i32))]
+    [_e12 : unit (set! (array-ref expected 12) (cast 22 : i32))]
+    [_e13 : unit (set! (array-ref expected 13) (cast 25 : i32))]
+    [_e14 : unit (set! (array-ref expected 14) (cast 25 : i32))]
+    [union : reg.CompilerRegLiveUnion (reg.compiler-reg-live-union-empty)]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 32768 pattern)]
+    [_i1 : unit (reg.compiler-reg-live-union-insert-segment! (&mut union) 2 4)]
+    [_i2 : unit (reg.compiler-reg-live-union-insert-segment! (&mut union) 6 9)]
+    [_i3 : unit
+      (reg.compiler-reg-live-union-insert-segment! (&mut union) 10 12)]
+    [_i4 : unit
+      (reg.compiler-reg-live-union-insert-segment! (&mut union) 14 20)]
+    [stable-contained? : bool
+      (and
+        (= union.count 4)
+        (= (array-length union.slots) 12)
+        (compiler-reg-test-live-union-slots-contained? (& span) (& union)))]
+    [_i5 : unit
+      (reg.compiler-reg-live-union-insert-segment! (&mut union) 22 25)]
+    [grown-contained? : bool
+      (and
+        (= union.count 5)
+        (= (array-length union.slots) 24)
+        (compiler-reg-test-live-union-slots-contained? (& span) (& union)))]
+    [ok? : bool
+      (and
+        stable-contained?
+        grown-contained?
+        (compiler-reg-test-live-union-defined-eq? (& union) (& expected) 5))]
+    (dirty_support.test-dirty-arena-release (& span))
+    ok?))
+
+(define (compiler-reg-test-dirty-assignment-copy-ok? [pattern : u8]) : bool
+  (let
+    [source : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-make 64)]
+    [_s0 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        source
+        1
+        (Register cabi.compiler-reg-id-r12))]
+    [_s1 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert source 7 (Spill -16))]
+    [_s2 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        source
+        41
+        (RegisterPair cabi.compiler-reg-id-r13 cabi.compiler-reg-id-r14))]
+    [_s3 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert source 60 (SpillPair -24 -32))]
+    [_s4 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-unassign source 7)]
+    [expected1 : reg.CompilerRegAssignmentTable
+      (compiler-reg-test-assignment-initialized 64)]
+    [_e10 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        expected1
+        1
+        (Register cabi.compiler-reg-id-r12))]
+    [_e11 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        expected1
+        41
+        (RegisterPair cabi.compiler-reg-id-r13 cabi.compiler-reg-id-r14))]
+    [_e12 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        expected1
+        60
+        (SpillPair -24 -32))]
+    [expected2 : reg.CompilerRegAssignmentTable
+      (compiler-reg-test-assignment-initialized 64)]
+    [_f10 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        expected2
+        1
+        (Register cabi.compiler-reg-id-r12))]
+    [_f11 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        expected2
+        7
+        (Register cabi.compiler-reg-id-r15))]
+    [_f12 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        expected2
+        41
+        (RegisterPair cabi.compiler-reg-id-r13 cabi.compiler-reg-id-r14))]
+    [_f13 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        expected2
+        60
+        (SpillPair -24 -32))]
+    [extra : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-make 128)]
+    [_x0 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        extra
+        100
+        (Register cabi.compiler-reg-id-r13))]
+    [merged-expected : reg.CompilerRegAssignmentTable
+      (compiler-reg-test-assignment-initialized 128)]
+    [_g0 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        merged-expected
+        1
+        (Register cabi.compiler-reg-id-r12))]
+    [_g1 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        merged-expected
+        7
+        (Register cabi.compiler-reg-id-r15))]
+    [_g2 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        merged-expected
+        41
+        (RegisterPair cabi.compiler-reg-id-r13 cabi.compiler-reg-id-r14))]
+    [_g3 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        merged-expected
+        60
+        (SpillPair -24 -32))]
+    [_g4 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        merged-expected
+        100
+        (Register cabi.compiler-reg-id-r13))]
+    [span1 : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 32768 pattern)]
+    [copy1 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-copy-with-capacity source 128)]
+    [copy1-ok? : bool
+      (and
+        (= (array-length (reg.compiler-reg-assignment-table-present copy1)) 128)
+        (compiler-reg-test-assignment-items-contained? (& span1) copy1)
+        (compiler-reg-test-assignment-defined-eq? copy1 expected1))]
+    [_release1 : unit (dirty_support.test-dirty-arena-release (& span1))]
+    [_reuse : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        source
+        7
+        (Register cabi.compiler-reg-id-r15))]
+    [prefix-expected : reg.CompilerRegAssignmentTable
+      (compiler-reg-test-assignment-initialized 16)]
+    [_p0 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        prefix-expected
+        1
+        (Register cabi.compiler-reg-id-r12))]
+    [_p1 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        prefix-expected
+        7
+        (Register cabi.compiler-reg-id-r15))]
+    [span2 : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 32768 pattern)]
+    [copy2 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-copy-with-capacity source 128)]
+    [copy2-ok? : bool
+      (and
+        (= (array-length (reg.compiler-reg-assignment-table-present copy2)) 128)
+        (compiler-reg-test-assignment-items-contained? (& span2) copy2)
+        (compiler-reg-test-assignment-defined-eq? copy2 expected2))]
+    [prefix : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-prefix source 16)]
+    [prefix-ok? : bool
+      (and
+        (= (array-length (reg.compiler-reg-assignment-table-present prefix)) 16)
+        (compiler-reg-test-assignment-items-contained? (& span2) prefix)
+        (compiler-reg-test-assignment-defined-eq? prefix prefix-expected))]
+    [dest : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-make 64)]
+    [_overlay : unit (reg.compiler-reg-assignment-table-overlay! dest source)]
+    [overlay-ok? : bool
+      (and
+        (compiler-reg-test-assignment-items-contained? (& span2) dest)
+        (compiler-reg-test-assignment-defined-eq? dest expected2))]
+    [merged : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-merge extra source)]
+    [merge-ok? : bool
+      (and
+        (=
+          (array-length (reg.compiler-reg-assignment-table-present merged))
+          128)
+        (compiler-reg-test-assignment-items-contained? (& span2) merged)
+        (compiler-reg-test-assignment-defined-eq? merged merged-expected))]
+    [ok? : bool (and copy2-ok? prefix-ok? overlay-ok? merge-ok?)]
+    (dirty_support.test-dirty-arena-release (& span2))
+    (and copy1-ok? ok?)))
+
+(define (compiler-reg-test-dirty-assignment-rebuild-ok? [pattern : u8]) : bool
+  (let
+    [assignments : reg.CompilerRegAssignmentTable
+      (compiler-reg-test-assignment-initialized 4)]
+    [_a0 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        assignments
+        0
+        (Register cabi.compiler-reg-id-r12))]
+    [_a1 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert assignments 1 (Spill -16))]
+    [_a2 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        assignments
+        2
+        (RegisterPair cabi.compiler-reg-id-r13 cabi.compiler-reg-id-r14))]
+    [remap : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    [_r0 : unit (set! (array-ref remap 0) 1)]
+    [_r1 : unit (set! (array-ref remap 1) 2)]
+    [_r2 : unit (set! (array-ref remap 2) 3)]
+    [_r3 : unit (set! (array-ref remap 3) 4)]
+    [_r4 : unit (set! (array-ref remap 4) 0)]
+    [group-off0 : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    [group-off1 : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    [_o0 : unit (set! (array-ref group-off0 4) -8)]
+    [_o1 : unit (set! (array-ref group-off1 4) -16)]
+    [expected : reg.CompilerRegAssignmentTable
+      (compiler-reg-test-assignment-initialized 5)]
+    [_e0 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert expected 0 (SpillPair -8 -16))]
+    [_e1 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        expected
+        1
+        (Register cabi.compiler-reg-id-r12))]
+    [_e2 : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-assignment-table-insert
+        expected
+        3
+        (RegisterPair cabi.compiler-reg-id-r13 cabi.compiler-reg-id-r14))]
+    [span : dirty_support.TestDirtyArenaSpan
+      (dirty_support.test-dirty-arena-span 32768 pattern)]
+    [rebuilt : reg.CompilerRegAssignmentTable
+      (reg.compiler-reg-color-rebuild-assignments
+        (& remap)
+        (& group-off0)
+        (& group-off1)
+        5
+        assignments)]
+    [ok? : bool
+      (and
+        (compiler-reg-test-assignment-items-contained? (& span) rebuilt)
+        (compiler-reg-test-assignment-defined-eq? rebuilt expected))]
+    (dirty_support.test-dirty-arena-release (& span))
+    ok?))
 
 (cfg
   test
@@ -23495,7 +24149,34 @@
     ;; `reg-ch-init!` path with `compiler-reg-make-i64-filled vars -1` arrays.
     (test.assert-true
       (compiler-reg-call-hole-param-entry-forbidden-split-root-ok?)
-      "call-hole init with uninit-filled -1 arrays preserves param-entry guard")))
+      "call-hole init with uninit-filled -1 arrays preserves param-entry guard")
+    (let
+      [empty : reg.CompilerRegIntervalSeq
+        (reg.compiler-reg-interval-seq-with-capacity 4)]
+      [tbl : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-make 4)]
+      [present : (__tl_dyn-array bool)
+        (reg.compiler-reg-assignment-table-present tbl)]
+      (test.assert-true
+        (and
+          (= (dirty_support.test-checked-slot-index -1 empty.len) -1)
+          (= (dirty_support.test-checked-slot-index 0 empty.len) -1)
+          (= (dirty_support.test-checked-slot-index 0 4) 0)
+          (= (dirty_support.test-checked-present-index -1 (& present)) -1)
+          (= (dirty_support.test-checked-present-index 4 (& present)) -1)
+          (= (dirty_support.test-checked-present-index 2 (& present)) -1))
+        "slot and presence guards reject deliberately invalid indices before reads"))
+    (test.assert-true
+      (and
+        (compiler-reg-test-dirty-assignment-copy-ok?
+          (compiler-reg-test-pattern 0))
+        (compiler-reg-test-dirty-assignment-copy-ok?
+          (compiler-reg-test-pattern 1))
+        (compiler-reg-test-dirty-assignment-rebuild-ok?
+          (compiler-reg-test-pattern 0))
+        (compiler-reg-test-dirty-assignment-rebuild-ok?
+          (compiler-reg-test-pattern 1)))
+      "dirty assignment copy/prefix/overlay/merge/rebuild match initialized reference under two patterns")))
 
 (cfg
   test
@@ -23687,7 +24368,28 @@
           (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 2))))
           (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 3))))
           (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 99)))))
-        "invariant-facts bool/uninit stable-base distinguishes single-def, phi, multi-def, and oob"))))
+        "invariant-facts bool/uninit stable-base distinguishes single-def, phi, multi-def, and oob"))
+    (test.assert-true
+      (and
+        (compiler-reg-test-dirty-interval-capacity-ok?
+          (compiler-reg-test-pattern 0))
+        (compiler-reg-test-dirty-interval-capacity-ok?
+          (compiler-reg-test-pattern 1))
+        (compiler-reg-test-dirty-interval-growth-ok?
+          (compiler-reg-test-pattern 0))
+        (compiler-reg-test-dirty-interval-growth-ok?
+          (compiler-reg-test-pattern 1))
+        (compiler-reg-test-dirty-interval-prepend-ok?
+          (compiler-reg-test-pattern 0))
+        (compiler-reg-test-dirty-interval-prepend-ok?
+          (compiler-reg-test-pattern 1))
+        (compiler-reg-test-dirty-interval-holes-ok?
+          (compiler-reg-test-pattern 0))
+        (compiler-reg-test-dirty-interval-holes-ok?
+          (compiler-reg-test-pattern 1))
+        (compiler-reg-test-dirty-live-union-ok? (compiler-reg-test-pattern 0))
+        (compiler-reg-test-dirty-live-union-ok? (compiler-reg-test-pattern 1)))
+      "dirty interval capacity/growth/prepend/holes/merge/call-hole and live-union reserve match initialized references under two patterns")))
 
 (cfg
   test
