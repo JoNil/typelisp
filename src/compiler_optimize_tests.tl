@@ -67242,6 +67242,21 @@ done:
     (ir.ir-gep 5 (GlobalAddr global) (Var 4) (I64))
     (ir.CompilerIrInstr.Load 6 (Var 5) (I64))))
 
+;; Makes the program's global tables know one global, `name`, of type `ty`.
+(define (opt-test-declare-global! [name : i64] [ty : ast.AstType]) : unit
+  (let
+    [builder : ir.CompilerIrGlobalBuilder
+      (ir.compiler-ir-global-builder-with-capacity 1)]
+    (opt-test-global-builder-push! (&mut builder) name ty (I64 0))
+    (let
+      [globals : ir.CompilerIrGlobalSeq
+        (ir.compiler-ir-global-builder-to-seq builder)]
+      (opt.opt-licm-global-header-tables-fill!
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& globals)
+        2
+        (& opt-test-representations)))))
+
 ;; The shape every access to a global array emits: the gep base is the POINTER
 ;; STORED IN the global (`Global`, a fresh `movq g(%rip)` per copy), not the
 ;; global's address. Distinct temps of one slot must fold across a BoundsCheck.
@@ -67505,6 +67520,57 @@ done:
               (+= shape (opt-count-storeptr-instrs instrs))]))])
     shape))
 
+;; The loads that load CSE leaves of `instrs`, for a program whose global `name`
+;; has type `ty`.
+(define (opt-load-cse-global-loads
+  [name : i64]
+  [ty : ast.AstType]
+  [instrs : ir.CompilerIrInstrSeq]) : i64
+  (opt-test-declare-global! name ty)
+  (let
+    [left (opt-load-cse-run-with-array-param instrs)]
+    (opt-count-load-instr-seq left)))
+
+;; #12611: a word behind a global that holds a raw pointer can be an element or
+;; another global. It keeps its value only while nothing is written.
+(test
+  opt-load-cse-raw-pointer-global
+  (let
+    [name : i64 (opt-test-symbol "gvn_pointer")]
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (MutPtr 0)
+        (opt-load-cse-global-value-base-instrs name))
+      1
+      "without a write the second load reuses the first")
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (MutPtr 0)
+        (opt-load-cse-global-cell-element-store-instrs name))
+      3
+      "an element store can change the word")
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (MutPtr 0)
+        (irt.instrs
+          "%2 = gep @gvn_pointer, 1 : i64
+           %3 = load %2 : i64
+           store @gvn_other, 9 : i64
+           %4 = gep @gvn_pointer, 1 : i64
+           %5 = load %4 : i64"))
+      2
+      "a store in another global can change the word")
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (DynArray 0)
+        (opt-load-cse-global-cell-element-store-instrs name))
+      2
+      "an element store leaves the length of a global array alone")))
+
 ;; #12573: a pointer whose own address is taken can be made to point elsewhere,
 ;; so its definition gives no address for load CSE or dead-store removal.
 (test
@@ -67585,6 +67651,33 @@ done:
        return %7")
     11
     "an ordinary parameter cannot point at such an allocation")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = load %1 : f64
+       %3 = addr_of %2
+       %4 = gep %3, 0 : u8
+       store_ptr %4, 5 : i64
+       %5 = load %1 : f64
+       %6 = cast %2 : f64 to i64
+       %7 = cast %5 : f64 to i64
+       %8 = add %6, %7 : i64
+       return %8")
+    21
+    "a loaded value whose own address is taken is not reused")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%3 = alloc i64
+       %4 = addr_of %3 storage 1
+       %9 = gep %4, 0 : u8
+       %2 = load %1 : f64
+       store_ptr %9, 5 : i64
+       %5 = load %1 : f64
+       %6 = cast %2 : f64 to i64
+       %7 = cast %5 : f64 to i64
+       %8 = add %6, %7 : i64
+       return %8")
+    11
+    "an ordinary loaded value is, past the same kind of store")
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = alloc i64
@@ -68897,6 +68990,7 @@ done:
       (opt-load-cse-run-with-array-param
         (opt-load-cse-element-gep-chain-store-instrs))]
     [global-tokens : i64 (opt-test-symbol "gvn_tokens")]
+    [_tokens : unit (opt-test-declare-global! global-tokens (DynArray 0))]
     [global-canonical-gep : ir.CompilerIrInstrSeq
       (opt-load-cse-run
         (opt-load-cse-global-canonical-gep-instrs global-tokens))]

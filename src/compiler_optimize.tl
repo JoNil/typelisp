@@ -146505,14 +146505,6 @@
   [key : OptLoadKey]
   [value : ir.CompilerIrValue]
   [epoch : i64]) : unit
-  (when
-    (match (& key)
-      [(Raw addr _ _) (opt-addr-taken-operand? addr)]
-      [(Field base _ _ _) (opt-addr-taken-id? base)]
-      [(ScaledField base index _ _ _ _)
-        (or (opt-addr-taken-id? base) (opt-addr-taken-id? index))]
-      [(GlobalField _ _ _ _) false])
-    (return unit))
   (let
     [found : i64
       (opt-load-table-find-index type-segment-bases (& (deref table)) (& key))]
@@ -146530,6 +146522,20 @@
               (+ table.len 1))
             (>= table.len cap)))
         (when (>= table.len cap) (return unit))))
+    ;; A store through its address changes an address-taken var, and an entry
+    ;; that names it, in its key or as its value, does not follow.
+    (when
+      (and
+        (> (opt-addr-taken-count) 0)
+        (or
+          (opt-addr-taken-operand? (& value))
+          (match (& key)
+            [(Raw addr _ _) (opt-addr-taken-operand? addr)]
+            [(Field base _ _ _) (opt-addr-taken-id? base)]
+            [(ScaledField base index _ _ _ _)
+              (or (opt-addr-taken-id? base) (opt-addr-taken-id? index))]
+            [(GlobalField _ _ _ _) false])))
+      (return unit))
     (opt-load-table-add!
       type-segment-bases
       table
@@ -146673,6 +146679,12 @@
       [mask : i64 (opt-load-header-set-struct-mask hs ebase)]
       (and (!= mask 0) (opt-licm-deref-stable-mask-read? mask eoff 8)))))
 
+;; Is a `GlobalField` word storage of that global? A global that holds a raw
+;; pointer can point into an array or at another global, so a word behind it is
+;; only known like any other word behind a pointer (#12611).
+(define (opt-load-global-field-own? [global : i64] [value-base? : bool]) : bool
+  (or (not value-base?) (opt-licm-global-object? global)))
+
 (define (opt-load-entry-survives-store-location-with-headers?
   [type-segment-bases : i64]
   [hs : (& OptLoadHeaderSet)]
@@ -146688,7 +146700,13 @@
               type-segment-bases
               (& sty)
               (& ety)))]
-        [(GlobalField _ _ _ _) true]
+        [(GlobalField global _ ety value-base?)
+          (or
+            (opt-load-global-field-own? global value-base?)
+            (opt-load-alias-classes-distinct?
+              type-segment-bases
+              (& sty)
+              (& ety)))]
         [(or (Raw _ ety _) (ScaledField _ _ _ _ ety _))
           (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
     [(OptLoadStoreSubwordElement sty)
@@ -146707,7 +146725,13 @@
               eoff
               (& sty)
               (& ety)))]
-        [(GlobalField _ _ _ _) true]
+        [(GlobalField global _ ety value-base?)
+          (or
+            (opt-load-global-field-own? global value-base?)
+            (opt-load-alias-classes-distinct?
+              type-segment-bases
+              (& sty)
+              (& ety)))]
         [(Raw addr ety _)
           (or
             (opt-load-alias-classes-distinct?
@@ -146812,11 +146836,13 @@
   [writes : (OptLoadCellWrites index)]
   [entry : (& entry OptLoadEntry)]) : bool
   (match (& entry.key)
-    [(GlobalField global _ _ _)
-      (match writes
-        [(Single written) (!= written global)]
-        [(Row index row)
-          (not (opt-global-mod-ref-mask-may-write? index row global))])]
+    [(GlobalField global _ _ value-base?)
+      (and
+        (opt-load-global-field-own? global value-base?)
+        (match writes
+          [(Single written) (!= written global)]
+          [(Row index row)
+            (not (opt-global-mod-ref-mask-may-write? index row global))]))]
     [(ScaledField _ _ _ _ _ _) false]
     [(or (Field _ _ _ element?) (Raw _ _ element?))
       (match writes
