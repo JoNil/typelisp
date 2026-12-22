@@ -14977,7 +14977,7 @@
 ;;   * a slot smaller than the new view, which cannot lie inside it.
 ;; An assigned view's address has no storage root, so what is read through it is
 ;; never shared or taken over. `set!` changes the view's var, so that var is no
-;; expression's or operand's value: a copy of the address is
+;; expression's, place's or operand's value: a copy of the address is
 ;; (`lower-settle-view-address`), which a later operand cannot change.
 ;; The index in `assigned-views` of the assigned view bound to `var-id`, or -1.
 ;; Only a `set!` of that view's own name asks: an address derived from it answers
@@ -15021,6 +15021,17 @@
         (lower-snapshot-one-word ctx state (& value) ty)
         (Expr state value (deref ty)))]
     [_ (Expr state value (deref ty))]))
+
+(define (lower-settled-expr
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [lowered : ResultLowerExpr]) : ResultLowerExpr
+  (if (= (lower-state-assigned-view-count state) 0)
+    lowered
+    (match lowered
+      [(Ok (Expr value-state value ty))
+        (Ok (lower-settle-view-address ctx value-state value (& ty)))]
+      [(Err error) (Err error)])))
 
 ;; Whether the address in `var-id`, of a value of `size` bytes, lies in the slot
 ;; of an assigned view, as a bool computed when the program runs; `Unit` when no
@@ -33087,15 +33098,10 @@
   [expr : ast.AstExpr]
   [origin : i64]
   [expr-ty : ast.AstType]) : ResultLowerExpr
-  (let
-    [lowered : ResultLowerExpr
-      (lower-expr-form scope state expr origin expr-ty)]
-    (if (= (lower-state-assigned-view-count state) 0)
-      lowered
-      (match lowered
-        [(Ok (Expr value-state value ty))
-          (Ok (lower-settle-view-address scope.ctx value-state value (& ty)))]
-        [(Err error) (Err error)]))))
+  (lower-settled-expr
+    scope.ctx
+    state
+    (lower-expr-form scope state expr origin expr-ty)))
 
 (define (lower-expr-form
   [scope : LowerExprScope]
@@ -45059,12 +45065,15 @@
   [state : LowerState]
   [place-id : i64]
   [origin : i64]) : ResultLowerExpr
-  (lower-mutable-place-address-in-source
-    scope
+  (lower-settled-expr
+    scope.ctx
     state
-    place-id
-    origin
-    (& (lower-expression-id-location scope.ctx state origin))))
+    (lower-mutable-place-address-in-source
+      scope
+      state
+      place-id
+      origin
+      (& (lower-expression-id-location scope.ctx state origin)))))
 
 (define (lower-mutable-place-address-in-source
   [scope : LowerExprScope]

@@ -131,6 +131,49 @@
         0)]
     (+ (* 10 t.a) t.b)))
 
+(define (keep [m : (& a M)] [_n : i64]) : (& a M)
+  m)
+
+;; A frame of its own, over the one `escaped` had.
+(define (dirty [n : i64]) : i64
+  (let
+    [m (mm n)]
+    [s m.s]
+    (+ m.n (+ s.a (+ s.b s.c)))))
+
+;; The reference outlives the frame that assigned the view.
+(define (escaped [r : (& a G)]) : (& a M)
+  (let
+    [u r.m]
+    (keep
+      (& u)
+      (begin
+        (set! u (mm 4))
+        1))))
+
+(define (dead-frame) : i64
+  (let
+    [g (mg 1)]
+    [q (escaped (& g))]
+    [d : i64 (dirty 9)]
+    (+ (* 100 q.n) (+ (* 10 q.s.a) (- d 23)))))
+
+;; The place of a write is chosen before the value runs, too.
+(define (replaced) : i64
+  (let
+    [g (mg 1)]
+    [t : i64 0]
+    (let
+      [u (&mut g).m]
+      [old
+        (replace!
+          u
+          (begin
+            (set! u (mm 4))
+            (mm 7)))]
+      (set! t (+ (* 10 old.n) u.n)))
+    (+ (* 100 g.m.n) t)))
+
 (define (main) : i64
   (begin
     (check "borrowed" (borrowed) 114)
@@ -142,6 +185,8 @@
     (check "borrowed number" (borrowed-number) 14)
     (check "added" (added) 14)
     (check "constructed" (constructed) 14)
+    (check "dead frame" (dead-frame) 110)
+    (check "replaced" (replaced) 714)
     (if (= failures 0)
       42
       1)))
