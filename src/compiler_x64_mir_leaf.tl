@@ -17928,7 +17928,7 @@
           (and (!= drop 0) (not (saves? (& ins))))
           (set! drop (bit-and drop (bit-not (fx.mir-instr-uses (& ins))))))
         (when
-          (and (mo.mir-instr-mem? ins) (= (cast ins.src1 : i64) r-rsp))
+          (and (fx.mir-instr-mem? (& ins)) (= (cast ins.src1 : i64) r-rsp))
           (set! frame? true))
         (when
           (or
@@ -18158,7 +18158,7 @@
                   writes))])]
         (cond
           [(and
-              (mo.mir-instr-mem? ins)
+              (fx.mir-instr-mem? (& ins))
               (!= op mo.mir-op-atomic)
               (= src r-rsp)
               (>= (mo.mir-instr-disp ins) 0)
@@ -21799,7 +21799,7 @@
               [(and anchor? (anchor-lea? (& ins))) unit]
               [(or (= op mo.mir-op-store-r) (= op mo.mir-op-store-i))
                 (when (>= (dse-store-word ds ins) 0) (+= dead 1))]
-              [(mo.mir-instr-mem? ins)
+              [(fx.mir-instr-mem? (& ins))
                 ;; A read (or a partial or wide write: kept, and its word too).
                 (let
                   [d0 : i64 (- (mo.mir-instr-disp ins) ds.bias)]
