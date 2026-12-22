@@ -120126,6 +120126,27 @@
             (ast.ast-decl-list-ref-borrowed decls index)
             (ast.ast-decl-path-list-get paths index ""))]))))
 
+(define (tc-string-literal-text [text : String])
+  (:cold) : String
+  (let
+    [buf : text_buf.TextBuf (text_buf.append (text_buf.empty) "\"")]
+    [index : i64 0]
+    [count : i64 (string.string-length (& text))]
+    (while (< index count)
+      (let
+        [c : char (string.char-at (& text) index)]
+        (set!
+          buf
+          (cond
+            [(= c '"') (text_buf.append buf "\\\"")]
+            [(= c '\\') (text_buf.append buf "\\\\")]
+            [(= c '\n') (text_buf.append buf "\\n")]
+            [(= c '\t') (text_buf.append buf "\\t")]
+            [(= c '\r') (text_buf.append buf "\\r")]
+            [else (text_buf.append buf (string.substring (& text) index 1))])))
+      (set! index (+ index 1)))
+    (text_buf.render (text_buf.append buf "\""))))
+
 (define (macro-decl-expansion-with-frame
   [ctx : TcContext]
   [type-env : TcTypeEnv]
@@ -136841,6 +136862,25 @@
     (tc-defmacro-transformer-leave! state saved)
     result))
 
+;; Rejects the output of a transformer that made an unreadable name (#12591).
+(define (macro-check-made-names [ctx : TcContext] [site : TcMaybeAstSourceSpan]) : ResultMacroCheck
+  (let
+    [name-id : i64
+      (ctfe_support.ctfe-unreadable-made-name (tc-context-ctfe-macro-state ctx))]
+    (if (< name-id 0)
+      (Ok)
+      (Err
+        (macro-error-at-invocation
+          ctx
+          (box
+            (ctfe_support.ctfe-diagnostic-at-span
+              (MacroOutput)
+              (& (ast.AstMaybeSourceSpan.No))
+              (str_cat.str-cat
+                "typecheck: macro makes a name that source cannot write: "
+                (tc-string-literal-text (ci.intern-str name-id)))))
+          site)))))
+
 (define (macro-eval-transformer-interpreted-with-env
   [ctx : TcContext]
   [fallback-module-id : i64]
@@ -136983,6 +137023,7 @@
         (ctfe_support.ctfe-fuel-limit))
         [(Ok value _)
           (begin
+            (try (macro-check-made-names ctx invocation-span))
             (macro-adopt-transformer-env-pools! ctx env)
             (cfg
               compile-profile
@@ -137266,6 +137307,7 @@
                     (macro-invocation-path-id ctx)
                     site)]
                 [_ unit]))
+            (try (macro-check-made-names ctx invocation-span))
             (macro-adopt-transformer-env-pools! ctx env)
             (cfg
               compile-profile
@@ -137443,6 +137485,8 @@
     expanded-args
     call-expr)
     [(Value value)
+      (try
+        (macro-check-made-names ctx (macro-expansion-site-span-id ctx call-id)))
       (when
         comptime_diagnostics.compiler-comptime-route-journal?
         (comptime_diagnostics.compiler-comptime-route-note-native!

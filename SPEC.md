@@ -1260,6 +1260,8 @@ spelling.
 `pattern-list-bindings(prefix, count)` builds a dense ascending list of binding
 patterns named `prefix0` through `prefix<count - 1>`; a negative count is a
 compile-time diagnostic.
+Text that any of these builders makes a name of must be text the reader accepts
+as one symbol (section 2). Otherwise the macro call is rejected with `E0503`.
 Generated matches are still checked by the ordinary typechecker for variant
 resolution, payload arity, arm result types, and exhaustiveness after macro
 expansion.

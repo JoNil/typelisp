@@ -219,15 +219,16 @@ stderr contains error[E0505]: invalid macro name cond allows [else ...] only as 
 stderr after ^error\[E0505\]:
 next-line .*main.tl:6:5$
 
-# A message-named generated binding (comptime.expr-let-scope) cannot capture a
-# cond terminal, and neither can a binding named comptime.comptime-error.
+# A macro cannot make a binding named like cond's message, since source cannot
+# write that name (#12591). A binding named comptime.comptime-error can exist, but
+# cannot capture a cond terminal.
 case cond-else-not-final-generated-capture
 run {{each}} "{{root}}/tests/safety/cond_else_not_final_generated_capture_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
-stderr contains error[E0505]: cond allows [else ...] only as the final arm
-stderr after ^error\[E0505\]:
-next-line .*cond_else_not_final_generated_capture_reject.tl:7:6$
+stderr contains error[E0503]: typecheck: macro makes a name that source cannot write: "cond allows [else ...] only as the final arm"
+stderr after ^error\[E0503\]:
+next-line .*cond_else_not_final_generated_capture_reject.tl:10:4$
 stderr not-contains runtime variable
 stderr not-contains core-cond-else-must-be-final
 stderr not-contains stdlib/core_macros.tl:
@@ -236,9 +237,9 @@ case cond-missing-else-generated-capture
 run {{each}} "{{root}}/tests/safety/cond_missing_else_generated_capture_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
-stderr contains error[E0505]: cond requires a final [else ...] arm
-stderr after ^error\[E0505\]:
-next-line .*cond_missing_else_generated_capture_reject.tl:7:6$
+stderr contains error[E0503]: typecheck: macro makes a name that source cannot write: "cond requires a final [else ...] arm"
+stderr after ^error\[E0503\]:
+next-line .*cond_missing_else_generated_capture_reject.tl:10:4$
 stderr not-contains runtime variable
 stderr not-contains core-cond-else-must-be-final
 stderr not-contains stdlib/core_macros.tl:
@@ -247,9 +248,9 @@ case cond-else-not-final-generated-capture-comptime
 run {{each}} "{{root}}/tests/safety/cond_else_not_final_generated_capture_comptime_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
-stderr contains error[E0505]: cond allows [else ...] only as the final arm
-stderr after ^error\[E0505\]:
-next-line .*cond_else_not_final_generated_capture_comptime_reject.tl:10:3$
+stderr contains error[E0503]: typecheck: macro makes a name that source cannot write: "cond allows [else ...] only as the final arm"
+stderr after ^error\[E0503\]:
+next-line .*cond_else_not_final_generated_capture_comptime_reject.tl:10:14$
 stderr not-contains runtime variable
 stderr not-contains core-cond-else-must-be-final
 stderr not-contains stdlib/core_macros.tl:
@@ -258,9 +259,9 @@ case cond-missing-else-generated-capture-comptime
 run {{each}} "{{root}}/tests/safety/cond_missing_else_generated_capture_comptime_reject.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
-stderr contains error[E0505]: cond requires a final [else ...] arm
-stderr after ^error\[E0505\]:
-next-line .*cond_missing_else_generated_capture_comptime_reject.tl:10:3$
+stderr contains error[E0503]: typecheck: macro makes a name that source cannot write: "cond requires a final [else ...] arm"
+stderr after ^error\[E0503\]:
+next-line .*cond_missing_else_generated_capture_comptime_reject.tl:10:14$
 stderr not-contains runtime variable
 stderr not-contains core-cond-else-must-be-final
 stderr not-contains stdlib/core_macros.tl:
@@ -351,7 +352,7 @@ stderr contains error[E0505]: invalid macro name cond requires a final [else ...
 stderr after ^error\[E0505\]:
 next-line .*main.tl:6:5$
 
-case generated-binding-cond-message-type-error
+case generated-binding-cond-message-reject-modes
 file main.tl
 (import stdlib.comptime)
 (defmacro (generated-binding) : Expr
@@ -366,11 +367,11 @@ end-file
 run {{each}} "{{dir}}/main.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout empty
-stderr contains error[E0206]: typecheck: return type mismatch: expected i64, found i32
-stderr after ^error\[E0206\]:
-next-line .*main.tl:9:3$
+stderr contains error[E0503]: typecheck: macro makes a name that source cannot write: "cond allows [else ...] only as the final arm"
+stderr after ^error\[E0503\]:
+next-line .*main.tl:9:4$
 
-case generated-binding-cond-message-valid
+case generated-binding-cond-message-reject
 opt -
 each -
 file main.tl
@@ -388,10 +389,13 @@ file main.tl
   (if (= (seven) 7) 0 1))
 end-file
 run check "{{dir}}/main.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
-exit 0
-stdout contains Type checking passed!
+exit 1
+stdout empty
+stderr contains error[E0503]: typecheck: macro makes a name that source cannot write: "cond allows [else ...] only as the final arm"
+stderr after ^error\[E0503\]:
+next-line .*main.tl:9:4$
 
-case generated-binding-cond-message-valid-compile
+case generated-binding-cond-message-reject-compile
 each -
 file main.tl
 (import stdlib.comptime)
@@ -408,8 +412,11 @@ file main.tl
   (if (= (seven) 7) 0 1))
 end-file
 run compile "{{dir}}/main.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/valid.s"
-exit 0
-stdout contains Wrote
+exit 1
+stdout empty
+stderr contains error[E0503]: typecheck: macro makes a name that source cannot write: "cond allows [else ...] only as the final arm"
+stderr after ^error\[E0503\]:
+next-line .*main.tl:9:4$
 
 # A valid cond inside comptime still folds.
 case cond-comptime-valid
