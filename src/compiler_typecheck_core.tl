@@ -112119,9 +112119,9 @@
         ;; A C function pointer takes no function value query (kind 2), so
         ;; its call queries nothing outside an arena scope.
         [(and foreign? (< region 0)) -1]
-        ;; Outside a scope only the call-site contract is queried. Do not
-        ;; add such calls (including comptime helpers) to runtime buckets.
-        [(< region 0) indirect]
+        ;; Outside a scope only the call-site contract is queried. A call that
+        ;; passes no function value may have a type no interface can name.
+        [(and (< region 0) (not fnflow?)) indirect]
         [foreign?
           (let
             [inner
