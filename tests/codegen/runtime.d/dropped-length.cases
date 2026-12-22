@@ -1,0 +1,24 @@
+# The bounds check must abort at every level, whatever the previous call left in
+# registers and on the stack (#12438). The sources are the safety corpus's. That
+# corpus runs them at the default level only.
+do none
+target -
+opt 0 1 2 s
+
+case dropped-length-dominated
+run build "{{root}}/tests/safety/dropped_length_dominated_trap.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/dropped{{exe}}"
+exit 0
+step run
+exec "{{dir}}/dropped{{exe}}"
+exit nonzero
+stdout empty
+stderr contains array index out of bounds: index=127 length=96
+
+case dropped-length-family
+run build "{{root}}/tests/safety/dropped_length_family_trap.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/dropped{{exe}}"
+exit 0
+step run
+exec "{{dir}}/dropped{{exe}}"
+exit nonzero
+stdout empty
+stderr contains array index out of bounds: index=96 length=96
